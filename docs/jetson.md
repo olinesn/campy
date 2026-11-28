@@ -300,7 +300,7 @@ then `sudo systemctl enable jetson-clocks.service`. It logs one harmless `write 
 
 ### 4. USB for the cameras
 
-In `/boot/extlinux/extlinux.conf`, add `usbcore.usbfs_memory_mb=1000 usbcore.autosuspend=-1` to the end of the `APPEND` line (keep a copy of the file first), then reboot. The first gives the FLIR cameras the USB buffer memory they need (the default 16 MB drops frames); the second stops Linux from suspending the cameras and the trigger. `cat /sys/module/usbcore/parameters/usbfs_memory_mb` then says 1000. For the trigger's serial port: `sudo usermod -aG dialout $USER`, then log out and in.
+In `/boot/extlinux/extlinux.conf`, add `usbcore.usbfs_memory_mb=1000 usbcore.autosuspend=-1` to the end of the `APPEND` line (keep a copy of the file first), then reboot. The first gives the FLIR cameras the USB buffer memory they need (the default 16 MB drops frames); the second stops Linux from suspending the cameras and the trigger. `cat /sys/module/usbcore/parameters/usbfs_memory_mb` then says 1000. (`campy-linux-setup`, in step 7, also raises it, through a udev rule, whenever a FLIR camera appears; with this line it finds 1000 already and leaves it. Keep this line for `usbcore.autosuspend=-1`, which the rule doesn't set.) For the trigger's serial port: `sudo usermod -aG dialout $USER`, then log out and in.
 
 ### 5. Tools
 
@@ -328,6 +328,8 @@ sudo sh configure_spinnaker.sh     # the udev rule: FLIR cameras belong to the f
 ```
 
 Leave out FLIR's USB-FS step (`configure_usbfs.sh`, through `/etc/rc.local`): step 4 sets it. Log out and in (or reboot) for the `flirimaging` group to apply.
+
+Without Spinnaker (cameras driven by Aravis), `configure_spinnaker.sh`'s rule isn't there: after step 7, run `campy-linux-setup` once (`~/campy/.venv/bin/campy-linux-setup`), which gives the cameras to whoever sits at the desktop and to the `plugdev` group ([Linux: camera access and USB memory](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)). With Spinnaker's rule installed it leaves that rule alone, so `flirimaging` still decides.
 
 ### 7. campy and its two environments
 

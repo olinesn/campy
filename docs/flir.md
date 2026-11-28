@@ -1,6 +1,27 @@
 # FLIR cameras
 
-What campy does with FLIR (Teledyne) cameras through Spinnaker and PySpin, beyond recording their frames: the USB 2 limit a restart can leave them at, Spinnaker's search for GigE cameras, gamma, and the frame rate, frame size and throughput settings campy sets at every open. Installing Spinnaker and PySpin is in [Installation](install.md#installation).
+What campy does with FLIR (Teledyne) cameras through Spinnaker and PySpin, beyond recording their frames: the two settings Linux needs for them, the USB 2 limit a restart can leave them at, Spinnaker's search for GigE cameras, gamma, and the frame rate, frame size and throughput settings campy sets at every open. Installing Spinnaker and PySpin is in [Installation](install.md#installation).
+
+## Linux: camera access and USB memory (`campy-linux-setup`)
+A FLIR camera on Linux needs two settings that only an administrator can make. Spinnaker's installer makes both; without Spinnaker (the open-source Aravis library drives the same cameras), a new computer has neither:
+
+- **Access.** Linux gives a USB device's file (`/dev/bus/usb/<bus>/<device>`) to root only, unless a udev rule says otherwise, so a program run as you finds no camera. Spinnaker's installer writes `/etc/udev/rules.d/40-flir-spinnaker.rules` (group `flirimaging`). Ubuntu's Aravis packages ship no rule.
+- **USB buffer memory.** Linux lets programs use 16 MB of USB buffers (`usbfs_memory_mb`). FLIR cameras need 1000 MB, or frames are dropped. Ubuntu's kernels have USB built in, so an `options usbcore …` line in `/etc/modprobe.d` never applies.
+
+`campy-linux-setup` makes both, once per computer. Run it as yourself, from the campy environment: it asks for your password (sudo in a terminal; without one, the desktop's password window) and then:
+
+1. installs campy's udev rule, [`tools/linux/39-campy-cameras.rules`](../tools/linux/39-campy-cameras.rules), into `/etc/udev/rules.d/`. Its first line gives every FLIR camera (USB vendor `1e10`) to whoever sits at the computer's desktop (`uaccess`) and to the `plugdev` group, for ssh and headless logins. Its second line raises USB buffer memory to 1000 MB whenever a FLIR camera appears, at every startup too; a larger value, or 0 (no limit), is kept;
+2. reloads udev's rules and applies them to the cameras plugged in now (`udevadm control --reload-rules`, `udevadm trigger`), and raises the memory at once if the rule didn't, so no restart is needed;
+3. adds you to `plugdev` (and to `flirimaging` where Spinnaker's rule is installed) if you aren't in it;
+4. says in plain words what it did, and what is now true for each camera.
+
+It can be run again at any time: it changes only what isn't so yet. It never touches another file. Where Spinnaker's own rule is installed, that rule stays as it is, and its group still decides who may use the cameras. That is why campy's rule is numbered 39: udev reads the files in order, and the last group set wins, so Spinnaker's 40 comes after it. Nobody who has access now loses it. If it added you to a group, log out and back in (or restart) before using the cameras from a terminal or over ssh; at the desktop they work at once.
+
+`campy-linux-setup --check` only says what is missing. `campy-acquire`'s launch check says the same on its `access` lines: a FAIL when a FLIR camera is plugged in but its device file isn't yours to open (the camera check then FAILs too, since Spinnaker finds no camera it can't open), and a WARN when USB buffer memory is below 1000 MB. Each gives the command that fixes it, or says to log out and back in when you were added to the group since you logged in. `campy-session`'s panel shows the same checks before Start, with a **Fix** button that runs `campy-linux-setup` and shows the desktop's password window; a camera you can't open stops the start unless the config's `preflight` is `"warn"` or `"off"`.
+
+The other way to raise USB buffer memory is the kernel's command line: `usbcore.usbfs_memory_mb=1000` (on the Jetson, in `/boot/extlinux/extlinux.conf`: [Jetson AGX Orin](jetson.md#4-usb-for-the-cameras); on a PC, in GRUB's `GRUB_CMDLINE_LINUX_DEFAULT`, then `sudo update-grub`). Spinnaker's own `configure_usbfs.sh` sets it from `/etc/rc.local`. Either works beside the rule.
+
+Tested on 28 November 2026 on Ubuntu 24.04 (systemd 255) on a GMKtec EVO-X2 (x86-64) and a Jetson AGX Orin (Arm64), each with a Blackfly S and Spinnaker's rule installed: RESULTS.
 
 ## FLIR cameras at 43 MB/s after a restart
 A Blackfly S sets its USB throughput limit (`DeviceLinkThroughputLimit`) to 43 MB/s whenever it connects at USB 2 speed (FLIR's release notes for firmware 1808, item F-300). A computer's restart leaves its USB ports powered, so a camera that stays plugged in keeps running through it, and the computer's startup connects it at USB 2 and then moves it to USB 3. The camera never restarts, so it keeps the USB 2 limit on its USB 3 link until it is reset or unplugged, although every one of its saved settings says 380 MB/s. A 1280x1024 Mono8 camera then runs at 32.8 fps instead of 170. campy raises such a limit itself (`cameraLinkLimitMBps`), but SpinView and other programs get 43 MB/s.
@@ -36,7 +57,7 @@ EOF
 sudo systemctl enable --now campy-flir-reset.service
 journalctl -b -u campy-flir-reset.service    # what it found and did at this startup
 ```
-The user needs the camera access that Spinnaker's installer sets up on Linux (group `flirimaging`); if a FLIR camera is plugged in but Spinnaker does not see it, the service says so. On the EVO-X2, after each of two restarts, it found the camera at 43 MB/s 7 s into startup and had it back at 380 MB/s by 14.4 s; after both shutdowns it found 380 MB/s and left the camera alone. The login screen came up no later than without it (22.5 s after the kernel started, against 23.3 s). `campy-flir-reset` also runs by hand, on Windows too, but the restart behaviour above was not measured on Windows.
+The user needs access to the cameras (Spinnaker's group `flirimaging`, or `campy-linux-setup`: [above](#linux-camera-access-and-usb-memory-campy-linux-setup)); if a FLIR camera is plugged in but Spinnaker does not see it, the service says so. On the EVO-X2, after each of two restarts, it found the camera at 43 MB/s 7 s into startup and had it back at 380 MB/s by 14.4 s; after both shutdowns it found 380 MB/s and left the camera alone. The login screen came up no later than without it (22.5 s after the kernel started, against 23.3 s). `campy-flir-reset` also runs by hand, on Windows too, but the restart behaviour above was not measured on Windows.
 
 ## Faster startup: Spinnaker's search for GigE cameras
 Each time a program starts Spinnaker (`PySpin.System.GetInstance`), Spinnaker searches for GigE Vision cameras: it broadcasts on every network interface and waits about 0.25 s on each, one after another, whether or not a GigE camera is there. campy starts Spinnaker in `campy-acquire` and again in each camera process. On a computer whose FLIR cameras are all USB3, that is time spent looking for cameras it does not have. Measured on the EVO-X2 (Ubuntu 24.04, Spinnaker 4.4.0.246, one BFS-U3-13Y3M; three network interfaces: Ethernet, Tailscale and Docker's), in October 2026, with 3 runs each way:
