@@ -6,9 +6,11 @@ import types
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux's groups and device files; nothing on Windows")
+from campy import linuxsetup, panel, preflight
 
-from campy import linuxsetup, panel, preflight # noqa: E402
+# Linux's groups and device files, in made-up trees whose names have colons (Windows paths can't); the tests at the
+# end run on Windows too
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="Linux's groups and device files")
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
@@ -53,6 +55,7 @@ def test_rules_file_is_the_modules():
 	assert linuxsetup.RULES_NAME < linuxsetup.SPINNAKER_RULES
 
 
+@POSIX
 def test_flir_cameras_from_sysfs(tmp_path):
 	sysfs, dev = tree(tmp_path, cams=(("2-1", 2, 4, "BFS 13Y3M", "1"), ("4-2.3", 4, 17, "BFS 28S5C", "2")))
 	cams = linuxsetup.FlirCameras(sysfs, dev)
@@ -61,12 +64,14 @@ def test_flir_cameras_from_sysfs(tmp_path):
 		("4-2.3", "2", os.path.join(dev, "bus", "usb", "004", "017"))]
 
 
+@POSIX
 def test_checks_ok(tmp_path):
 	sysfs, dev = tree(tmp_path, usbfs="1000")
 	assert linuxsetup.Checks(sysfs, dev) == [("ok", "1 FLIR camera that {} can open".format(linuxsetup.Me()), None),
 		("ok", "USB buffer memory 1000 MB", None)]
 
 
+@POSIX
 def test_checks_usbfs(tmp_path):
 	sysfs, dev = tree(tmp_path, usbfs="16")
 	warn = [c for c in linuxsetup.Checks(sysfs, dev) if c[0] == "warn"]
@@ -80,6 +85,7 @@ def test_checks_usbfs(tmp_path):
 	assert [c[0] for c in linuxsetup.Checks(sysfs, dev)] == ["warn"]
 
 
+@POSIX
 @pytest.mark.skipif(ROOT, reason="root can open any device file")
 def test_checks_camera_not_writable(tmp_path, monkeypatch):
 	sysfs, dev = tree(tmp_path, usbfs="1000")
@@ -97,12 +103,14 @@ def test_checks_camera_not_writable(tmp_path, monkeypatch):
 	assert "log out and back in" in text and "campy-linux-setup" not in text
 
 
+@POSIX
 def test_checks_missing_device_file(tmp_path):
 	sysfs, dev = tree(tmp_path, usbfs="1000", nodes=False)
 	checks = linuxsetup.Checks(sysfs, dev)
 	assert checks[0][0] == "warn" and "device file" in checks[0][1]
 
 
+@POSIX
 def test_install_rules(tmp_path):
 	rules = tmp_path / "rules.d"
 	rules.mkdir()
@@ -144,6 +152,7 @@ def fake_setup(tmp_path, monkeypatch, groups, spinnaker=False, rule_sets_it=Fals
 	return ok, ran, "\n".join(said), usbfs_path
 
 
+@POSIX
 def test_setup(tmp_path, monkeypatch):
 	groups = ["mouse"]
 	ok, ran, said, usbfs = fake_setup(tmp_path, monkeypatch, groups)
@@ -163,16 +172,19 @@ def test_setup(tmp_path, monkeypatch):
 	assert "log out" not in said
 
 
+@POSIX
 def test_setup_rule_raises_usbfs(tmp_path, monkeypatch):
 	ok, ran, said, usbfs = fake_setup(tmp_path, monkeypatch, ["mouse", "plugdev"], rule_sets_it=True)
 	assert ok and "raised from 16 to 1000 MB by the rule" in said
 
 
+@POSIX
 def test_setup_keeps_more_usbfs(tmp_path, monkeypatch):
 	ok, ran, said, usbfs = fake_setup(tmp_path, monkeypatch, ["mouse", "plugdev"], usbfs="2048")
 	assert open(usbfs).read().strip() == "2048" and "2048 MB already" in said
 
 
+@POSIX
 def test_setup_with_spinnakers_rule(tmp_path, monkeypatch):
 	# Its group decides the cameras' group, so the user joins it too; its file is left as it is
 	ok, ran, said, usbfs = fake_setup(tmp_path, monkeypatch, ["mouse"], spinnaker=True)
@@ -181,6 +193,7 @@ def test_setup_with_spinnakers_rule(tmp_path, monkeypatch):
 	assert (tmp_path / "rules.d" / linuxsetup.SPINNAKER_RULES).read_text() == "# Spinnaker's\n"
 
 
+@POSIX
 def test_as_root(monkeypatch):
 	monkeypatch.setattr(linuxsetup.shutil, "which", lambda name: "/usr/bin/pkexec")
 	cmd = linuxsetup.AsRoot("mouse", gui=True)
@@ -190,6 +203,7 @@ def test_as_root(monkeypatch):
 	assert linuxsetup.AsRoot("mouse", gui=True)[0] == "sudo"
 
 
+@POSIX
 def test_invoker(monkeypatch):
 	monkeypatch.setenv("SUDO_USER", "mouse")
 	assert linuxsetup.Invoker() == "mouse"
@@ -205,6 +219,7 @@ def test_runs_as_a_plain_script():
 	assert "from campy" not in source and "import campy" not in source
 
 
+@POSIX
 def test_launch_check(tmp_path, monkeypatch):
 	sysfs, dev = tree(tmp_path, usbfs="16")
 	cams = [{"cameraMake": "flir", "cameraName": "Camera1"}]
@@ -222,6 +237,7 @@ def test_launch_check(tmp_path, monkeypatch):
 	assert report.lines[0][0] == preflight.OK
 
 
+@POSIX
 @pytest.mark.skipif(ROOT, reason="root can open any device file")
 def test_launch_check_fails(tmp_path, monkeypatch):
 	sysfs, dev = tree(tmp_path, usbfs="1000")
@@ -239,6 +255,7 @@ class Config:
 		return self.values.get(key, default)
 
 
+@POSIX
 @pytest.mark.skipif(ROOT, reason="root can open any device file")
 def test_panel_checks(tmp_path):
 	sysfs, dev = tree(tmp_path, usbfs="16")
@@ -264,3 +281,64 @@ def test_check_command(tmp_path, monkeypatch, capsys):
 	assert "WARN  USB buffer memory is 16 MB" in capsys.readouterr().out
 	monkeypatch.setattr(linuxsetup, "Checks", lambda: [])
 	assert linuxsetup.Main(["--check"]) == 0
+
+
+# ------------------------------------------------------------------ elsewhere than Linux (Windows, macOS)
+
+def not_linux(monkeypatch):
+	monkeypatch.setattr(linuxsetup, "LINUX", False)
+	monkeypatch.setattr(preflight, "WINDOWS", sys.platform == "win32")
+
+
+def test_says_nothing_elsewhere(monkeypatch):
+	# The real /sys: on Windows and macOS there is none, and nothing is checked or said
+	not_linux(monkeypatch)
+	assert linuxsetup.Checks() == []
+	assert panel.LinuxCameraChecks(Config(cameraMake="flir")) == []
+	report = preflight.Report()
+	preflight.CheckAccess([{"cameraMake": "flir", "cameraName": "Camera1"}], report, os.path.join(REPO, "no-sysfs"))
+	assert report.lines == []
+
+
+def test_command_elsewhere(monkeypatch, capsys):
+	not_linux(monkeypatch)
+	assert linuxsetup.Main([]) == 2
+	assert "campy-linux-setup is for Linux" in capsys.readouterr().out
+	assert linuxsetup.Elevate() == (False, "Not Linux.")
+
+
+def test_launch_check_elsewhere(monkeypatch):
+	# preflight.Run with a FLIR camera where there is no sysfs (Windows, macOS): no access lines, nothing fails
+	not_linux(monkeypatch)
+	monkeypatch.setattr(preflight, "CheckEncoders", lambda cams, report, exe=None, encoders=None: {})
+	for name in ("CheckNvenc", "CheckCapacity", "CheckFrameRate", "CheckDisk", "CheckGige"):
+		monkeypatch.setattr(preflight, name, lambda *a, **k: None)
+	monkeypatch.setattr(preflight, "CheckJetson", lambda cams, report, probe=None: cams)
+	monkeypatch.setattr(preflight, "UsbDevices", lambda sysfs_root="/sys": None)
+	params = {"numCams": 1, "cameraMake": "flir", "cameraNames": ["Camera1"], "cameraSelection": 0,
+		"preflight": "warn"}
+	monkeypatch.setattr(preflight, "CameraList", lambda systems, p: [{"cameraMake": "flir", "cameraName": "Camera1",
+		"cameraSelection": 0, "cameraSerialNo": "1", "pixelFormatInput": "gray", "frameWidth": 64, "frameHeight": 64,
+		"frameRate": 10}])
+	report = preflight.Run({"flir": {"serials": ["1"]}}, params, os.path.join(REPO, "no-sysfs"))
+	assert [c for _, c, _ in report.lines if c == "access"] == []
+
+
+def test_imports_without_grp(monkeypatch):
+	# Windows has no grp or pwd module: the import must still work (preflight and the panel import this module)
+	import builtins, importlib
+	real = builtins.__import__
+
+	def no_grp(name, *args, **kwargs):
+		if name in ("grp", "pwd"):
+			raise ImportError(name)
+		return real(name, *args, **kwargs)
+	monkeypatch.setattr(builtins, "__import__", no_grp)
+	try:
+		module = importlib.reload(linuxsetup)
+		assert module.grp is None and module.pwd is None
+		monkeypatch.setattr(module, "LINUX", False)
+		assert module.Checks() == []
+	finally:
+		monkeypatch.undo()
+		importlib.reload(linuxsetup)
