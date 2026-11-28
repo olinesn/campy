@@ -21,7 +21,12 @@ It can be run again at any time: it changes only what isn't so yet. It never tou
 
 The other way to raise USB buffer memory is the kernel's command line: `usbcore.usbfs_memory_mb=1000` (on the Jetson, in `/boot/extlinux/extlinux.conf`: [Jetson AGX Orin](jetson.md#4-usb-for-the-cameras); on a PC, in GRUB's `GRUB_CMDLINE_LINUX_DEFAULT`, then `sudo update-grub`). Spinnaker's own `configure_usbfs.sh` sets it from `/etc/rc.local`. Either works beside the rule.
 
-Tested on 28 November 2026 on Ubuntu 24.04 (systemd 255) on a GMKtec EVO-X2 (x86-64) and a Jetson AGX Orin (Arm64), each with a Blackfly S and Spinnaker's rule installed: RESULTS.
+Tested on 28 November 2026 on Ubuntu 24.04 (systemd 255) on a GMKtec EVO-X2 (x86-64, Blackfly S BFS-U3-13Y3M) and a Jetson AGX Orin (Arm64, BFS-U3-28S5C), each with Spinnaker's rule installed and its user logged in at the desktop. On each:
+- With USB buffer memory first set back to Linux's 16 MB, the setup's re-check of the plugged-in camera (the same event Linux sends for each device at startup) ran the rule's second line, which raised it to 1000 MB by itself.
+- The setup left Spinnaker's rule alone: the camera stayed in `flirimaging`, mode 0660, and gained the desktop user's access (an ACL entry for that user). On the Jetson it added the user to `plugdev`, and said to log out and back in. Run again, it changed nothing.
+- With Spinnaker's rule left out (udev's dry run, `udevadm test`, on a copy of the rules), the camera got group `plugdev`, mode 0660, the `uaccess` tag and the usbfs line.
+- A user who is neither at the desktop nor in the group (`nobody`) got the FAIL, naming `campy-linux-setup`. The desktop user, in a process with no groups at all, could still open the camera: `uaccess` alone gives it.
+- The panel's Fix button from an ssh login, where there is no password window, said to run `campy-linux-setup` in a terminal. The password window itself (the button at the desktop) was not tried. Neither was a real unplug or a restart: the re-check above stands in for both.
 
 ## FLIR cameras at 43 MB/s after a restart
 A Blackfly S sets its USB throughput limit (`DeviceLinkThroughputLimit`) to 43 MB/s whenever it connects at USB 2 speed (FLIR's release notes for firmware 1808, item F-300). A computer's restart leaves its USB ports powered, so a camera that stays plugged in keeps running through it, and the computer's startup connects it at USB 2 and then moves it to USB 3. The camera never restarts, so it keeps the USB 2 limit on its USB 3 link until it is reset or unplugged, although every one of its saved settings says 380 MB/s. A 1280x1024 Mono8 camera then runs at 32.8 fps instead of 170. campy raises such a limit itself (`cameraLinkLimitMBps`), but SpinView and other programs get 43 MB/s.
