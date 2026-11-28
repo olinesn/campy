@@ -28,6 +28,8 @@ Tested on 28 November 2026 on Ubuntu 24.04 (systemd 255) on a GMKtec EVO-X2 (x86
 - A user who is neither at the desktop nor in the group (`nobody`) got the FAIL, naming `campy-linux-setup`. The desktop user, in a process with no groups at all, could still open the camera: `uaccess` alone gives it.
 - The panel's Fix button from an ssh login, where there is no password window, said to run `campy-linux-setup` in a terminal. The password window itself (the button at the desktop) was not tried. Neither was a real unplug or a restart: the re-check above stands in for both.
 
+On Windows none of this applies, and campy says nothing about it: `campy-linux-setup` says it is for Linux, and the launch check and the panel have no `access` lines. Checked the same day with campy's Python 3.12 environment on a Windows 11 PC with 8 Blackfly S cameras and on a Windows virtual machine with none. On the PC, the launch check with its 8 cameras gave the same lines with and without this change.
+
 ## FLIR cameras at 43 MB/s after a restart
 A Blackfly S sets its USB throughput limit (`DeviceLinkThroughputLimit`) to 43 MB/s whenever it connects at USB 2 speed (FLIR's release notes for firmware 1808, item F-300). A computer's restart leaves its USB ports powered, so a camera that stays plugged in keeps running through it, and the computer's startup connects it at USB 2 and then moves it to USB 3. The camera never restarts, so it keeps the USB 2 limit on its USB 3 link until it is reset or unplugged, although every one of its saved settings says 380 MB/s. A 1280x1024 Mono8 camera then runs at 32.8 fps instead of 170. campy raises such a limit itself (`cameraLinkLimitMBps`), but SpinView and other programs get 43 MB/s.
 
