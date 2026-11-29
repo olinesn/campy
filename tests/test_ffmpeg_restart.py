@@ -11,7 +11,9 @@ a calibration video.
 import csv
 import os
 import re
+import stat
 import subprocess
+import sys
 import threading
 
 import imageio_ffmpeg
@@ -188,6 +190,34 @@ def test_not_restarted_when_ffmpeg_says_the_disk_is_full(tmp_path, monkeypatch, 
 	(failure,) = run.recording.Failures()
 	assert failure.endswith(". It was not restarted: the disk is the cause (\"no space left\")"), failure
 	assert run.Metadata()["framesWritten"] == "30"
+
+
+def SmallDiskFfmpeg(tmp_path, limit):
+	# The real ffmpeg on a disk that refuses its writes while it still has free space (a FAT32 or exFAT disk at its
+	# file-size limit, a disk quota): a file-size limit (RLIMIT_FSIZE, SIGXFSZ ignored), so its writes fail with
+	# EFBIG, "File too large". POSIX only.
+	real = imageio_ffmpeg.get_ffmpeg_exe()
+	wrapper = tmp_path / "ffmpeg-on-a-small-disk"
+	wrapper.write_text("#!{}\nimport os, resource, signal, sys\nsignal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+		"resource.setrlimit(resource.RLIMIT_FSIZE, ({limit}, {limit}))\nos.execv({real!r}, [{real!r}] + sys.argv[1:])\n"
+		.format(sys.executable, limit=limit, real=real))
+	wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+	return str(wrapper)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="limits ffmpeg's file size with RLIMIT_FSIZE (POSIX only)")
+def test_not_restarted_when_the_real_ffmpeg_says_the_disk_refused_its_write(tmp_path, monkeypatch, capfd):
+	# imageio-ffmpeg leaves ffmpeg's stderr to the console: its words are not in the error the writer gets, and
+	# the stand-in above put them there. The real ffmpeg's "File too large" must stop the restart all the same.
+	monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", SmallDiskFfmpeg(tmp_path, 4096))
+	run = CameraProcess(monkeypatch, params(tmp_path / "rec", recTimeInSec=6, restartFfmpeg=True,
+		ffmpegLogLevel="error"), FakeCamera())
+	run.Run(timeout=60)
+	err = capfd.readouterr().err
+	assert "File too large" in err, "ffmpeg did not hit the file-size limit: " + err[-2000:]
+	assert run.recording.restarts == 0, (run.recording.restarts, run.recording.videoFiles)
+	(failure,) = run.recording.Failures()
+	assert failure.endswith(". It was not restarted: the disk is the cause (\"file too large\")"), failure
 
 
 def test_a_calibration_video_is_not_restarted(tmp_path, monkeypatch):
