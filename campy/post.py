@@ -1012,7 +1012,19 @@ def Claim(folder, dest):
 	# known to be this recording's when it is made again (OtherCopy)
 	Id(folder)
 	os.makedirs(os.path.join(dest, "logs"), exist_ok=True)
-	shutil.copyfile(os.path.join(folder, "logs", POST_JSON), os.path.join(dest, "logs", POST_JSON))
+	# Written beside it and moved into place, as Save does: a copy that fails part way (a full disk, a share dropping)
+	# leaves the copy's post.json from before whole, its id with it, never a part of the new one
+	path = os.path.join(dest, "logs", POST_JSON)
+	tmp = path + ".tmp"
+	try:
+		shutil.copyfile(os.path.join(folder, "logs", POST_JSON), tmp)
+		ReplaceRetry(tmp, path) # closed first (copyfile): Windows replaces only a closed file
+	except BaseException:
+		try:
+			os.remove(tmp)
+		except OSError:
+			pass
+		raise
 
 
 def RunCopier(command, started=None):
