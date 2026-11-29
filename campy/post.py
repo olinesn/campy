@@ -1584,6 +1584,12 @@ def Save(folder, state):
 	os.replace(tmp, path)
 
 
+def StepLine(step, state, message):
+	"""A step's result, as its line in post.log ("copy: done, ..."): post's own (Steps), and the panel's copies'
+	(copyqueue)."""
+	return "{}: {}, {}.".format(step, state, message)
+
+
 def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None, stop=None, out=None, delete=False):
 	"""
 	Runs the post-steps on folder: those of only (all by default), each
@@ -1719,7 +1725,7 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 		if step == "copy" and copied.get("files") is not None:
 			state["steps"][step].update({k: copied[k] for k in ("dest", "verified", "mismatched", "read_back", "files")})
 		Save(folder, state)
-		log.Say("{}: {}, {}.".format(step, result[0], result[1]))
+		log.Say(StepLine(step, *result))
 		if step == "copy" and not (result[0] == "done" and copied.get("files") is not None):
 			CopyResult(folder, copied.get("dest")) # ended without FinishCopy: the copy's post.json says so too
 		if interrupted is not None:
