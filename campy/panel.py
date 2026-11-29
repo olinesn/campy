@@ -108,7 +108,7 @@ EPHYS_START_S = 60 # and has this long to say its port
 # campy-ephys serve's math library (OpenBLAS, MKL, Accelerate) at one thread. Its matrix products are small: left at
 # its default, it spread one probe over 3.5 cores and its matcher ran slower (busy 77% of the time, against 50% and
 # 0.9 cores with one thread), and with 3 probes at once their matchers fell 2 s behind and left pieces unmatched; with
-# one thread each, 8 probes kept up (ChronicRecord PC, 18 November 2026, docs/live-ephys.md)
+# one thread each, 8 probes kept up (Dell Pro Max Slim FCS1250, 18 November 2026, docs/live-ephys.md)
 EPHYS_MATH_THREADS = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
 	"VECLIB_MAXIMUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"}
 DiskUsage = shutil.disk_usage # (tests replace it: drives of made-up sizes)
