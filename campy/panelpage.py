@@ -378,7 +378,7 @@ function render(s){
   if(s.orphan) $("orphan").textContent = "A recording an earlier panel started is still running, in " + s.orphan.folder +
     " (its window was closed; the recording went on). Stop it, or wait for it to end, before starting another.";
   $("checks").innerHTML = s.checks.map(c => "<li>"+tag(c.level=="block"?"stops the start":c.level=="warn"?"warning":"ok",
-    c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':"")+"</li>").join("");
+    c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':c.action=="linux-setup"?' <button onclick="linuxSetup(this)">Fix</button>':"")+"</li>").join("");
   renderModels(s.models);
   const LP = s.led_power; ledPower = LP; $("ledlast").hidden = !LP;
   if(LP) $("ledlast").innerHTML = "At Start, the page asks for each LED's power at the fiber tip"+(LP.last && LP.last.leds ? ". Last confirmed "+
@@ -790,6 +790,7 @@ function renderDevices(s, st){
   $("lefttext").textContent = D.left_running || ((picoLeft?"The Pico is running a session":"")+(picoLeft&&sglxLeft?", and ":"")+(sglxLeft?"SpikeGLX is running a run":"")+", with no recording on this panel.");
   $("stoppico").hidden = !picoLeft; $("stopsglx").hidden = !sglxLeft || picoLeft;
 }
+async function linuxSetup(b){ b.disabled = true; b.textContent = "This computer asks for your password…"; const e = await post("/linux-setup"); if(e) alert(e); tick(); }
 async function pauseUpdates(b){ b.disabled = true; b.textContent = "Windows asks for administrator rights…"; const e = await post("/pause-updates"); if(e) alert(e); tick(); }
 function gone(title, text){ // the page can't reach its panel: say so plainly, above everything, until it can again
   $("gone").hidden = !title; if(!title) return;
