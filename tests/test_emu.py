@@ -367,6 +367,9 @@ def test_a_stall_ends_on_the_same_pulse_for_every_camera():
 		t.join(10)
 	assert not errors, errors
 	due = start.value + 3 * period + 0.3
-	assert all(polls > 1 for _, polls in came.values()), came # each did wait out the stall
+	# Each did meet the stall: at least one grab with no frame. Not more than one: a stall's grabs end STALL_WAKE_SEC
+	# before its frame is due, and the grab after waits for the frame, so a camera that polls less often than the
+	# 0.05 s left ("slow", or any on a busy runner) meets one (GitHub's Windows runner, 29 November 2026)
+	assert all(polls >= 1 for _, polls in came.values()), came
 	for name, (t, _) in came.items():
 		assert 0 <= t - due < 0.02, (name, t - due)
