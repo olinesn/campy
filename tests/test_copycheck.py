@@ -773,12 +773,12 @@ def test_a_copy_cut_short_or_made_again_goes_into_its_own_copy(tmp_path, monkeyp
 
 # ------------------------------------------------------------------ gaps found by mutation testing
 
-def two_sides(tmp_path, data=b"x" * 5000):
+def two_sides(tmp_path, data=b"x" * (3 * 4096 + 100)):
 	here, there = tmp_path / "here", tmp_path / "there"
 	for side in (here, there):
 		(side / "Camera0").mkdir(parents=True)
 		(side / "Camera0" / "0.mp4").write_bytes(data)
-		(side / "notes.txt").write_text("a note\n")
+		(side / "notes.txt").write_bytes(b"a note\n")
 	return here, there
 
 
@@ -808,8 +808,9 @@ def test_pace_counts_every_byte_of_the_check():
 
 
 def test_a_file_written_to_while_it_is_checked_is_not_verified(tmp_path, monkeypatch):
-	# A recording still being written: the file grows on both sides after its first piece is read
-	monkeypatch.setattr(copycheck, "CHUNK", 1024)
+	# A recording still being written: the file grows on both sides after its first piece is read. (Pieces of
+	# 4096 bytes: a multiple of a sector, as Windows' unbuffered reads need.)
+	monkeypatch.setattr(copycheck, "CHUNK", 4096)
 	here, there = two_sides(tmp_path)
 	grown = []
 
@@ -824,7 +825,7 @@ def test_a_file_written_to_while_it_is_checked_is_not_verified(tmp_path, monkeyp
 
 
 def test_a_stop_ends_the_check_part_way_through_a_file(tmp_path, monkeypatch):
-	monkeypatch.setattr(copycheck, "CHUNK", 1024)
+	monkeypatch.setattr(copycheck, "CHUNK", 4096)
 	here, there = two_sides(tmp_path)
 	asked = []
 	stop = lambda: asked.append(1) or len(asked) > 2
@@ -845,7 +846,7 @@ def test_the_checks_progress_ends_at_its_total(tmp_path):
 	files, _, total = copycheck.Check(str(here), str(there), progress=lambda done, all_: said.append((done, all_)),
 		rate=0)
 	assert all(f["result"] == "verified" for f in files)
-	assert said[-1] == (total, total) and total == 5000 + len("a note\n")
+	assert said[-1] == (total, total) and total == 3 * 4096 + 100 + len(b"a note\n")
 
 
 def test_a_log_that_copies_wrong_or_is_written_to_meanwhile_is_not_taken(tmp_path, monkeypatch):
