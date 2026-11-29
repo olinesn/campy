@@ -990,6 +990,11 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	same = None if remote else SelfCopy(folder, dest)
 	if same:
 		return "failed", "not copied: {}. Copy it somewhere else (nothing was copied, and nothing deleted)".format(same)
+	# None of the recording's files to copy (moved away or deleted since: post's own logs at most): a check of no files
+	# would pass, and say every file was checked
+	if not copycheck.Files(folder, POST_OWN):
+		return "failed", "not copied: {} {} (moved or deleted?); nothing was copied, and nothing deleted".format(folder,
+			"holds none of the recording's files" if os.path.isdir(folder) else "isn't there")
 	t0 = time.monotonic()
 	if not remote:
 		os.makedirs(dest, exist_ok=True) # rsync makes only the last folder of a path (GNU rsync, on Linux)
