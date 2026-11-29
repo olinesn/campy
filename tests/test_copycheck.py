@@ -769,3 +769,186 @@ def test_a_copy_cut_short_or_made_again_goes_into_its_own_copy(tmp_path, monkeyp
 		f.write('{"notes": ["a note"]}')
 	assert post.Main([folder, "--only", "copy", "--to", share, "--delete-after-verify", "--force"]) == 0
 	assert not os.path.exists(folder) and contents(dest) == dict(before, **{"session.json": b'{"notes": ["a note"]}'})
+
+
+# ------------------------------------------------------------------ gaps found by mutation testing
+
+def two_sides(tmp_path, data=b"x" * (3 * 4096 + 100)):
+	here, there = tmp_path / "here", tmp_path / "there"
+	for side in (here, there):
+		(side / "Camera0").mkdir(parents=True)
+		(side / "Camera0" / "0.mp4").write_bytes(data)
+		(side / "notes.txt").write_bytes(b"a note\n")
+	return here, there
+
+
+class ShortReads:
+	"""A file that gives at most 1000 bytes a read, as a network share's can."""
+
+	def __init__(self, data):
+		self.data, self.at = data, 0
+
+	def read(self, n):
+		got = self.data[self.at:self.at + min(n, 1000)]
+		self.at += len(got)
+		return got
+
+
+def test_read_all_goes_on_after_a_short_read():
+	assert copycheck.ReadAll(ShortReads(b"y" * 5000), 4500) == b"y" * 4500
+	assert copycheck.ReadAll(ShortReads(b"y" * 5000), 8000) == b"y" * 5000
+
+
+def test_pace_counts_every_byte_of_the_check():
+	pace = copycheck.Pace(rate=10e6)
+	t0 = time.monotonic()
+	for _ in range(4):
+		pace.Wait(1_000_000)
+	assert time.monotonic() - t0 >= 0.35 # 4 MB at 10 MB/s
+
+
+def test_a_file_written_to_while_it_is_checked_is_not_verified(tmp_path, monkeypatch):
+	# A recording still being written: the file grows on both sides after its first piece is read. (Pieces of
+	# 4096 bytes: a multiple of a sector, as Windows' unbuffered reads need.)
+	monkeypatch.setattr(copycheck, "CHUNK", 4096)
+	here, there = two_sides(tmp_path)
+	grown = []
+
+	def done(n):
+		if not grown:
+			for side in (here, there):
+				with open(side / "Camera0" / "0.mp4", "ab") as f:
+					f.write(b"z" * 3000)
+			grown.append(1)
+	r = copycheck.CompareFile(str(here / "Camera0" / "0.mp4"), str(there / "Camera0" / "0.mp4"), done)
+	assert r["result"] == "mismatch" and "the file changed?" in r["why"]
+
+
+def test_a_stop_ends_the_check_part_way_through_a_file(tmp_path, monkeypatch):
+	monkeypatch.setattr(copycheck, "CHUNK", 4096)
+	here, there = two_sides(tmp_path)
+	asked = []
+	stop = lambda: asked.append(1) or len(asked) > 2
+	r = copycheck.CompareFile(str(here / "Camera0" / "0.mp4"), str(there / "Camera0" / "0.mp4"), stop=stop)
+	assert (r["result"], r["why"], r["sha256"]) == ("error", "stopped", None)
+
+
+def test_a_stopped_check_reads_no_more_files(tmp_path, monkeypatch):
+	here, there = two_sides(tmp_path)
+	monkeypatch.setattr(copycheck, "ReadBack", lambda path: pytest.fail("read a file after the stop"))
+	files, _, _ = copycheck.Check(str(here), str(there), stop=lambda: True, rate=0)
+	assert [(f["result"], f["why"]) for f in files] == [("error", "stopped")] * 2
+
+
+def test_the_checks_progress_ends_at_its_total(tmp_path):
+	here, there = two_sides(tmp_path)
+	said = []
+	files, _, total = copycheck.Check(str(here), str(there), progress=lambda done, all_: said.append((done, all_)),
+		rate=0)
+	assert all(f["result"] == "verified" for f in files)
+	assert said[-1] == (total, total) and total == 3 * 4096 + 100 + len(b"a note\n")
+
+
+def test_a_log_that_copies_wrong_or_is_written_to_meanwhile_is_not_taken(tmp_path, monkeypatch):
+	here, there = two_sides(tmp_path)
+	real = shutil.copyfile
+
+	def bad_copy(src, dst):
+		real(src, dst)
+		with open(dst, "r+b") as f:
+			f.write(b"!")
+	monkeypatch.setattr(copycheck.shutil, "copyfile", bad_copy)
+	ok, why, _ = copycheck.CopyFiles(str(here), str(there), ["notes.txt"])
+	assert not ok and "mismatch" in why
+
+	def written_meanwhile(src, dst):
+		real(src, dst)
+		st = os.stat(src)
+		os.utime(src, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000)) # the same size, written to
+	monkeypatch.setattr(copycheck.shutil, "copyfile", written_meanwhile)
+	ok, why, _ = copycheck.CopyFiles(str(here), str(there), ["notes.txt"])
+	assert not ok and "written to while it was copied" in why
+
+
+def test_changed_says_files_gone_or_written_to_since_the_check(tmp_path):
+	here, _ = two_sides(tmp_path)
+	snapshot = copycheck.Snapshot(str(here))
+	os.remove(here / "notes.txt")
+	assert "gone since the check: notes.txt" in copycheck.Changed(str(here), snapshot)
+	snapshot = copycheck.Snapshot(str(here))
+	st = os.stat(here / "Camera0" / "0.mp4")
+	os.utime(here / "Camera0" / "0.mp4", ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+	assert "written to since the check: Camera0/0.mp4" in copycheck.Changed(str(here), snapshot)
+
+
+def test_a_folder_whose_open_files_cant_be_told_is_kept(tmp_path, monkeypatch):
+	here, _ = two_sides(tmp_path)
+	snapshot = copycheck.Snapshot(str(here))
+
+	def cant_tell(folder):
+		raise OSError("can't tell which files are open on this system")
+	monkeypatch.setattr(copycheck, "OpenFiles", cant_tell)
+	deleted, said = copycheck.Delete(str(here), snapshot)
+	assert not deleted and "can't tell" in said and (here / "Camera0" / "0.mp4").exists()
+
+
+def test_a_file_written_as_the_folder_is_moved_aside_keeps_it_under_its_name(tmp_path, monkeypatch):
+	# Something writes into the folder between the last look and the rename: it is compared again once moved
+	# aside, kept, and given its name back
+	here, _ = two_sides(tmp_path)
+	snapshot = copycheck.Snapshot(str(here))
+	monkeypatch.setattr(copycheck, "OpenFiles", lambda folder: [])
+	real = os.rename
+
+	def rename_then_written(a, b):
+		real(a, b)
+		if b.endswith(copycheck.DELETING):
+			(tmp_path / ("here" + copycheck.DELETING) / "late.txt").write_text("late\n")
+	monkeypatch.setattr(copycheck.os, "rename", rename_then_written)
+	deleted, said = copycheck.Delete(str(here), snapshot)
+	assert not deleted and "new since the check: late.txt" in said
+	assert (here / "late.txt").exists() and not (tmp_path / ("here" + copycheck.DELETING)).exists()
+
+
+def test_a_folder_left_from_an_earlier_deletion_is_not_replaced(tmp_path, monkeypatch):
+	here, _ = two_sides(tmp_path)
+	snapshot = copycheck.Snapshot(str(here))
+	monkeypatch.setattr(copycheck, "OpenFiles", lambda folder: [])
+	(tmp_path / ("here" + copycheck.DELETING)).mkdir() # empty: a rename onto it would succeed on Linux
+	deleted, said = copycheck.Delete(str(here), snapshot)
+	assert not deleted and "is there already" in said and (here / "Camera0" / "0.mp4").exists()
+
+
+def test_a_link_the_removal_refused_is_not_taken_for_done(tmp_path):
+	target = tmp_path / "elsewhere.txt"
+	target.write_text("not the recording's\n")
+	link = tmp_path / "link"
+	try:
+		os.symlink(target, link)
+	except (OSError, NotImplementedError):
+		pytest.skip("can't make a symbolic link here")
+	refused = PermissionError("refused")
+	with pytest.raises(PermissionError):
+		copycheck._Writable(os.unlink, str(link), (None, refused))
+	assert link.is_symlink() and target.read_text() == "not the recording's\n"
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="Linux's /proc")
+def test_a_program_whose_working_folder_is_the_recording_keeps_it(tmp_path):
+	here, _ = two_sides(tmp_path)
+	shell = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=str(here))
+	try:
+		time.sleep(0.2)
+		busy = copycheck.OpenFiles(str(here))
+		assert any("process {}".format(shell.pid) in b for b in busy)
+	finally:
+		shell.kill()
+		shell.wait()
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="Linux's /proc")
+def test_a_file_open_in_a_folder_whose_name_starts_the_same_is_not_in_it(tmp_path):
+	here, _ = two_sides(tmp_path)
+	(tmp_path / "here-2").mkdir()
+	with open(tmp_path / "here-2" / "other.bin", "wb"):
+		assert copycheck.OpenFiles(str(here)) == []
