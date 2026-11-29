@@ -302,6 +302,9 @@ class Recording:
 		self.videoError = None # why the video stopped taking frames, or None
 		self.cameraError = None # why the camera stopped before the end, or None
 		self.frameTimesError = None # what frametimes.npy, hosttimes.npy or frametimes.mat lack (SaveMetadata), or None
+		# why the totals could not go into metadata.csv (SaveMetadata), or None: it then has only the settings, so
+		# the recording reads as not closed (segments.Closed), and campy exits 1
+		self.metadataError = None
 		self.written = threading.Event() # the writer is done: everything below is final
 		# The frame number of each frame in the write queue, in its order: the
 		# camera thread adds a frame's number here before the frame, and the
@@ -318,7 +321,7 @@ class Recording:
 		self.videoFiles = [] # the video's files, when it is in more than one
 
 	def Failures(self):
-		return [why for why in (self.cameraError, self.videoError, self.frameTimesError) if why]
+		return [why for why in (self.cameraError, self.videoError, self.frameTimesError, self.metadataError) if why]
 
 
 # A camera that has sent frames and then sends none for this long (or for
@@ -1107,8 +1110,9 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 			WriteMetadata(cam_params)
 		except Exception as e:
 			saved = False
-			Say("{}: could not write its totals into {}: {}".format(name,
-				os.path.join(full_folder_name, "metadata.csv"), ErrorText(e)))
+			recording.metadataError = "could not write its totals into {}: {}".format(
+				os.path.join(full_folder_name, "metadata.csv"), ErrorText(e))
+			Say("{}: {}".format(name, recording.metadataError))
 
 		# Also save frame data to MATLAB file: the rows frametimes.npy has
 		if times.saved[0]:
