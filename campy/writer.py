@@ -1037,7 +1037,7 @@ def FfmpegStopped(ffmpeg, error, frames, into=None, watch=None):
 	return "{}: {}".format(why, ErrorText(error).splitlines()[0])
 
 
-def VideoFailed(cam_params, recording, stopReadQueue, why, stopping=True):
+def VideoFailed(cam_params, recording, stopReadQueue, why, stopping=True, path=None):
 	# The video takes no more frames: said at once, and the camera is stopped
 	# (stopReadQueue), so that it is closed and its metadata saved, rather
 	# than recording on into nothing
@@ -1047,10 +1047,21 @@ def VideoFailed(cam_params, recording, stopReadQueue, why, stopping=True):
 	if stopping:
 		stopReadQueue.append("STOP")
 	# A fragmented video can be read up to the last fragment ffmpeg wrote; a
-	# plain MP4 only once ffmpeg has closed it (writes its index)
-	kept = "can be read up to its last fragment" if Fragmented(cam_params) else "may be unreadable"
-	said = "{}: {}. {}Its video {}, and its metadata.csv and frametimes.npy count only the frames " \
-		"in it.".format(name, why, "Stopping {}. ".format(name) if stopping else "", kept)
+	# plain MP4 only once ffmpeg has closed it (writes its index). One that
+	# holds nothing (ffmpeg never started, or its encoder never opened) has
+	# nothing to read: path, the file this ffmpeg wrote
+	empty = path is not None and (not os.path.isfile(path) or not os.path.getsize(path))
+	later = path is not None and os.path.normcase(os.path.abspath(path)) != \
+		os.path.normcase(os.path.abspath(newfiles.VideoPath(cam_params)))
+	if empty and later:
+		video = "Its last file, {}, holds no frames (the earlier ones can be read)".format(os.path.basename(path))
+	elif empty:
+		video = "Its video holds no frames"
+	else:
+		video = "Its video {}".format("can be read up to its last fragment" if Fragmented(cam_params) else
+			"may be unreadable")
+	said = "{}: {}. {}{}, and its metadata.csv and frametimes.npy count only the frames " \
+		"in it.".format(name, why, "Stopping {}. ".format(name) if stopping else "", video)
 	if str(cam_params.get("ffmpegLogLevel")) == "quiet":
 		said += " ffmpegLogLevel is \"quiet\", so ffmpeg did not say why: \"warning\" shows its errors."
 	Say(said)
@@ -1389,7 +1400,8 @@ def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue
 				Say("{}: {}".format(cam_params["cameraName"], recording.videoError))
 				return
 			except Exception as e:
-				VideoFailed(cam_params, recording, stopReadQueue, "ffmpeg did not start: {}".format(ErrorText(e)))
+				VideoFailed(cam_params, recording, stopReadQueue, "ffmpeg did not start: {}".format(ErrorText(e)),
+					path=newfiles.VideoPath(cam_params))
 				return
 			part = parts.Add(1, os.path.basename(str(cam_params["videoFilename"])), newfiles.VideoPath(cam_params))
 			ffmpeg = FfmpegProcess(writer)
@@ -1436,7 +1448,8 @@ def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue
 						if restarted is None:
 							if whynot:
 								why += ". It was not restarted: {}".format(whynot)
-							VideoFailed(cam_params, recording, stopReadQueue, why, stopping=not stopWriteQueue)
+							VideoFailed(cam_params, recording, stopReadQueue, why, stopping=not stopWriteQueue,
+								path=part.path)
 							failed = True
 							break
 						writer, ffmpeg, part = restarted
@@ -1479,7 +1492,7 @@ def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue
 		code = ffmpeg.returncode if ffmpeg is not None else None
 		if code:
 			part.ended = "ffmpeg ended with {} as it finished the video".format(ExitCodeText(code))
-			VideoFailed(cam_params, recording, stopReadQueue, part.ended, stopping=False)
+			VideoFailed(cam_params, recording, stopReadQueue, part.ended, stopping=False, path=part.path)
 			parts.Count(part, wait=True)
 			failed = True
 		else:
