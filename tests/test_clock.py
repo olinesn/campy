@@ -18,6 +18,7 @@ CAMPY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 	("linux", 1e-9, time.monotonic_ns),
 	("linux", 0.015625, time.monotonic_ns),    # only Windows' is replaced
 	("darwin", 4.2e-8, time.monotonic_ns),
+	("win32", 1e-3, time.monotonic_ns),        # steps of 1 ms are not coarse: only longer ones are
 	])
 def test_pick(platform, resolution, expected):
 	assert clock.Pick(platform, resolution) is expected
@@ -94,6 +95,8 @@ def test_a_library_stamping_with_monotonic_ns_gets_the_host_clock(monkeypatch):
 	a, b = t.monotonic_ns(), t.monotonic_ns()
 	assert a >= start and b - a == step
 	assert t.sleep is time.sleep and t.perf_counter is time.perf_counter
+	# Its monotonic too: the host clock, in seconds
+	assert t.monotonic() == (start + 2 * step) / 1e9
 
 
 def test_ratcam_stamps_on_the_host_clock(tmp_path, monkeypatch):

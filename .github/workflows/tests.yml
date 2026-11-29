@@ -78,7 +78,7 @@ jobs:
       - name: Install campy
         # OpenCV (opencv-python-headless) comes with campy (setup.py): campy-acquire shows its
         # cameras in campy-live-view, which draws with it in Qt's window
-        # pytest-xdist: the tests run on 6 workers at once (-n 6, below)
+        # pytest-xdist: the tests run on 6 workers at once (4 on Windows; -n, below)
         run: python -m pip install -e . pytest pytest-xdist
       - name: Install sleap-io (campy-live-export's tests)
         # Also campy-live's environment's, with sleap-nn; it needs Python 3.10 or later,
@@ -99,12 +99,15 @@ jobs:
         # 4 cores, 6 workers ran the suite in 300 s, 4 in 423 s and 8 in 303 s (one load-timed test then failed).
         # A number, not -n auto: with psutil installed (campy needs it) auto counts physical cores, which is 2 on
         # GitHub's x64 runners (2 cores of 2 threads) and 4 on ARM.
+        # Windows: 4. On its runner, at 6 a test timed against the clock (mostly ones whose emulated cameras' frames
+        # came late) failed in 3 of 9 jobs (24-29 November 2026), against 3 of 50 at 4; Linux and ARM failed none of
+        # 36 at 6. At 4 its suite takes about as long as the others' at 6.
         # --dist worksteal: a worker that has run out of tests takes some queued on another, so none waits behind
         # a long test while others idle. --durations lists the 25 slowest, to see where the time goes when the job
         # grows. The 'alone' test (campy-live-view's 100 fps frame-writer test, which the other workers' load holds
         # up) is skipped there, and runs on its own in the next step
         run: |
-          python -m pytest -q -rs -n 6 --dist worksteal --durations=25 -m "not alone" tests
+          python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=25 -m "not alone" tests
       - name: Test (the viewer's 100 fps test, alone)
         if: success() || failure()
         run: python -m pytest -q -rs --durations=10 -m alone tests
