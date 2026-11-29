@@ -167,6 +167,8 @@ class EmulatedCamera:
 		self.goneAt = None # lost: when it was unplugged (time.perf_counter)
 		self.resume = False # plugged back in: its next frame is the next pulse's
 		self.due = None # when the frame get_data returned last was due (time.perf_counter): its timestamp
+		self.pulseShift = 0 # the pulse campy's frame number n is: n + pulseShift (from 0; changes when plugged back in)
+		self.firstBack = None # plugged back in: the first frame's pulse, until campy asks for the frame after it
 		self.clockStart = 0.0 # its clock's 0 (time.perf_counter): when it was plugged back in (Reopen)
 
 	def Fault(self, frameNumber):
@@ -190,7 +192,8 @@ class EmulatedCamera:
 				# a pulse apart, and later than the pause, 29 November 2026.)
 				now = time.perf_counter()
 				if self.stalled is None:
-					self.stalled = self.startTime + frame * self.framePeriod + seconds if self.framePeriod > 0 else \
+					self.stalled = self.startTime + (frame + self.pulseShift) * self.framePeriod + seconds \
+						if self.framePeriod > 0 else \
 						now + seconds # no frame rate: no pulses to time it by
 				left = self.stalled - now - (STALL_WAKE_SEC if self.framePeriod > 0 else 0.0)
 				if left > 0:
@@ -235,14 +238,24 @@ class EmulatedCamera:
 		if self.faults:
 			self.Fault(frameNumber)
 			start = self.startTime
+		if self.firstBack is not None:
+			# The frame after the first one back: the next pulse's, whatever number campy gave that first frame
+			# (unicam.Resume.Number, from when it reached the computer against the other cameras' frames), as a real
+			# camera's next frame is. Its pulse followed campy's numbers, so the first frame back numbered a few
+			# pulses early (the other cameras' frames came late) made the next ones the pulses before it, timestamps
+			# going back, or numbered late, pulses skipped
+			self.pulseShift = self.firstBack + 1 - frameNumber
+			self.firstBack = None
+		pulse = frameNumber + self.pulseShift
 		if self.resume and self.framePeriod > 0:
 			# Back after it was unplugged: the trigger went on meanwhile, so its next frame is the next pulse's
 			self.resume = False
-			frameNumber = max(frameNumber, int(np.ceil((time.perf_counter() - start) / self.framePeriod)))
+			pulse = max(pulse, int(np.ceil((time.perf_counter() - start) / self.framePeriod)))
+			self.firstBack = pulse
 		# The frame first, then the wait until its time (relative to frame 0):
 		# reading it does not make it late
-		img = self.clip.get_data(frameNumber)
-		due = start + frameNumber * self.framePeriod
+		img = self.clip.get_data(pulse)
+		due = start + pulse * self.framePeriod
 		delay = due - time.perf_counter()
 		if delay > 0:
 			time.sleep(delay)
