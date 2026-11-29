@@ -1082,3 +1082,103 @@ def test_a_file_open_in_a_folder_whose_name_starts_the_same_is_not_in_it(tmp_pat
 	(tmp_path / "here-2").mkdir()
 	with open(tmp_path / "here-2" / "other.bin", "wb"):
 		assert copycheck.OpenFiles(str(here)) == []
+
+
+# ------------------------------------------------------------------ two copies of one recording at once
+
+@pytest.mark.parametrize("first", ["panel", "hand"])
+def test_two_copies_of_one_recording_at_once_wait_for_each_other_and_one_deletes(tmp_path, monkeypatch, first):
+	# The panel's copy and one by hand (campy-session post --only copy), both deleting after the check: the second
+	# waits for the first's copy, check and delete, says once what it waits for, then says the recording was copied
+	# and deleted by the other, not that its files are missing; exactly one deletes it
+	import io
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-29_10-00-00")
+	before = contents(folder)
+	holder = "campy panel copies" if first == "panel" else "copy by hand"
+	in_check, release = threading.Event(), threading.Event()
+	real_check, real_delete = copycheck.Check, copycheck.Delete
+	deleted = []
+
+	def check(*args, **kwargs): # the first copy held in its check, while the other starts
+		if threading.current_thread().name == holder:
+			in_check.set()
+			release.wait(30)
+		return real_check(*args, **kwargs)
+
+	def delete(*args, **kwargs):
+		got = real_delete(*args, **kwargs)
+		deleted.append((threading.current_thread().name, got))
+		return got
+	monkeypatch.setattr(copycheck, "Check", check)
+	monkeypatch.setattr(copycheck, "Delete", delete)
+	said, sent, out, by_hand = [], [], io.StringIO(), {}
+	queue = copyqueue.CopyQueue(say=said.append, out=open(os.devnull, "w"),
+		alert=lambda key, text, severity: sent.append((key, text)))
+	hand = threading.Thread(name="copy by hand", target=lambda: by_hand.update(post.Run(folder,
+		{"copy": {"to": str(share)}}, only=["copy"], out=out, delete=True)))
+	waiting = "Another copy of this recording is running"
+	if first == "panel":
+		queue.Add(folder, str(share), delete=True)
+		assert in_check.wait(30)
+		hand.start()
+		t0 = time.monotonic()
+		while waiting not in out.getvalue() and hand.is_alive() and time.monotonic() - t0 < 10:
+			time.sleep(0.05)
+	else:
+		hand.start()
+		assert in_check.wait(30)
+		queue.Add(folder, str(share), delete=True)
+		t0 = time.monotonic()
+		while not any(waiting in s for s in said) and queue.Pending() and time.monotonic() - t0 < 10:
+			time.sleep(0.05)
+	release.set()
+	job = finished(queue)
+	hand.join(60)
+	assert not hand.is_alive()
+	assert [got for _, got in deleted if got[0]] and len([got for _, got in deleted if got[0]]) == 1, deleted
+	assert not os.path.exists(folder)
+	assert contents(str(share / "2026-11-29_10-00-00")) == before
+	assert sent == [], sent
+	assert job["state"] == "done", job
+	assert by_hand["copy"][0] == "done" and by_hand["local"][0] == "deleted", by_hand
+	if first == "panel":
+		assert "deleted from this computer" in job["message"]
+		assert out.getvalue().count(waiting) == 1, out.getvalue()
+		assert "process {}".format(os.getpid()) in out.getvalue() and "the panel's copy" in out.getvalue()
+		assert "by another copy of it" in by_hand["copy"][1], by_hand
+	else:
+		assert sum(waiting in s for s in said) == 1, said
+		assert any("campy-session post" in s for s in said if waiting in s), said
+		assert "by another copy of it" in job["message"] and "by another copy of it" in job["local"], job
+		assert "deleted from this computer" in by_hand["local"][1]
+
+
+def test_a_copys_lock_ends_with_the_process_that_held_it(tmp_path):
+	# A copy killed (or a power cut) part way never leaves the recording locked; while it lives, the next copy waits,
+	# saying for what; the lock is never one of the recording's files, nor an open file in it
+	folder = recording(tmp_path, "2026-11-29_11-00-00")
+	files = copycheck.Files(folder)
+	root = os.path.dirname(os.path.dirname(os.path.abspath(post.__file__)))
+	env = dict(os.environ, PYTHONPATH=root + os.pathsep + os.environ.get("PYTHONPATH", ""))
+	child = subprocess.Popen([sys.executable, "-c", "import sys, time; from campy import post; "
+		"post.CopyLock(sys.argv[1]).Take('a test copy'); print('held', flush=True); time.sleep(60)", folder],
+		stdout=subprocess.PIPE, text=True, env=env)
+	try:
+		assert child.stdout.readline().strip() == "held"
+		said, t0 = [], time.monotonic()
+		lock = post.CopyLock(folder)
+		assert not lock.Take("this test", say=said.append, stop=lambda: time.monotonic() - t0 > 1.5)
+		assert len(said) == 1 and "a test copy, process {}".format(child.pid) in said[0], said
+		assert copycheck.Files(folder) == files # nothing of the lock's in the recording
+		if sys.platform != "darwin":
+			assert copycheck.OpenFiles(folder) == []
+	finally:
+		child.kill()
+		child.wait()
+	t0 = time.monotonic()
+	assert lock.Take("this test", stop=lambda: time.monotonic() - t0 > 20)
+	assert copycheck.OpenFiles(folder) == [] if sys.platform != "darwin" else True
+	lock.Release()
+	assert not os.path.exists(lock.path)

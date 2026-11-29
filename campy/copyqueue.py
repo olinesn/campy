@@ -21,7 +21,9 @@ deleted here: never a recording that didn't stop cleanly (post.CleanStop:
 campy-acquire failed, a camera's error), and not while a program has a file in it open, while it is still
 wanted (a recording into it, a copy of it waiting), or when anything in it
 changed since the check (copycheck.Delete). Nothing is ever deleted in the
-copy. A copy that fails, or a folder kept though it was to be deleted (one
+copy. A copy of the same recording by hand at the same time waits for
+this one's copy, check and delete, or this one for it (post.CopyLock).
+A copy that fails, or a folder kept though it was to be deleted (one
 that didn't stop cleanly too), is also sent as an alert (session.Alert: ~/.campy/alerts.yaml's channels).
 
 Measured on the Dell Pro Tower Plus (8 cameras, 60 fps, AV1 on Quick Sync),
@@ -469,6 +471,16 @@ class CopyQueue:
 			self.Copy(job)
 
 	def Copy(self, job):
+		# Its whole copy, check and delete under the recording's lock (post.CopyLock): a copy of it by hand
+		# (campy-session post --only copy) waits for this one, or this one for it
+		from campy import post
+		lock = post.CopyLock(job.folder)
+		try:
+			self.CopyHeld(job, lock)
+		finally:
+			lock.Release()
+
+	def CopyHeld(self, job, lock):
 		from campy import post
 		# Moved or deleted (by hand) while it waited: not copied, and its folder never made again here (post.Log makes
 		# its logs/, and a copy of that held none of its files)
@@ -478,6 +490,7 @@ class CopyQueue:
 		if not gone:
 			self.say("Copying {} ({:.1f} GB) into {}.".format(job.name, job.bytes / 1e9, job.to))
 		details = {}
+		meanwhile = None # copied and deleted by another copy of it while this one waited for it
 
 		def checked(done, total):
 			job.Phase("checking")
@@ -488,8 +501,15 @@ class CopyQueue:
 					"waited?); nothing was copied, and nothing deleted".format(job.folder)
 			else:
 				log = post.Log(job.folder, self.out)
-				state, message = post.StepCopy(job.folder, {"copy": {"to": job.to}}, log, details=details,
-					progress=checked, started=self.Started(job))
+				known = post.Id(job.folder) # the copy's post.json says whose it is (post.CopiedMeanwhile)
+				lock.Take("the panel's copy", say=lambda text: self.say("{}: {}".format(job.name, text)))
+				if not os.path.isdir(job.folder):
+					gone = True
+					state, message = post.CopiedMeanwhile(job.folder, job.to, known)
+					meanwhile = message if state == "done" else None
+				else:
+					state, message = post.StepCopy(job.folder, {"copy": {"to": job.to}}, log, details=details,
+						progress=checked, started=self.Started(job))
 		except Exception as e:
 			state, message = "failed", "{}: {}".format(type(e).__name__, e)
 		job.copier = None
@@ -505,8 +525,11 @@ class CopyQueue:
 			if finish: # under the lock too: from here on Leave lets it end
 				job.Phase("deleting" if job.delete else "finishing")
 		local = None
-		unchecked = state == "done" and details.get("files") is None # an rsync address: never read back
-		if finish:
+		# an rsync address: never read back
+		unchecked = state == "done" and details.get("files") is None and not meanwhile
+		if meanwhile:
+			local, job.local = "deleted", meanwhile
+		elif finish:
 			# Every file the same in the copy: post's logs copied again (the result is in them now), then, ticked,
 			# the folder deleted here
 			try:
