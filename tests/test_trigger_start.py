@@ -496,7 +496,10 @@ def test_trigger_starts_once_after_every_camera_is_grabbing(tmp_path, request, b
 	if not current:
 		assert "runs a sketch without the sync output" in out and "runs a sketch without the test LED" in out
 	assert first(r"All 2 cameras are ready\.") < triggering
-	assert first(r"Camera0 ready to trigger") < triggering and first(r"Camera1 ready to trigger") < triggering
+	# Each camera said it is ready. Its line goes out through its own process's printer thread (utils.Printer),
+	# so on a busy computer it can reach the output after the main process's "triggering": only the main
+	# process's own lines (all ready, then triggering) are in order
+	assert first(r"Camera0 ready to trigger") >= 0 and first(r"Camera1 ready to trigger") >= 0
 
 	# Each video has the clip's frame size, not the config's (1152x1024, the
 	# default), and every frame: it was opened at 1152x1024, and came out empty
