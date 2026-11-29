@@ -4,6 +4,7 @@ the copy (campy/copycheck.py; post.StepCopy and FinishCopy; the panel's copies, 
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -286,6 +287,36 @@ def test_post_by_hand_deletes_after_the_check(tmp_path):
 	dest = os.path.join(str(share), "2026-11-10_10-10-00")
 	assert contents(dest) == before
 	assert "deleted from this computer" in post.Load(dest)["steps"]["copy"]["local"]
+
+
+def test_a_recording_given_through_a_link_is_itself_deleted_not_only_the_link(tmp_path):
+	# A recording moved to a bigger disk with a link left in its place (or a "latest" link to the newest one): what is
+	# said deleted is the recording, not only the link renamed, with every file of it there in the copy
+	share = tmp_path / "share"
+	share.mkdir()
+	real = recording(tmp_path / "bigdisk", "2026-11-10_10-15-00")
+	link = str(tmp_path / "rec" / "2026-11-10_10-15-00")
+	os.makedirs(os.path.dirname(link))
+	try:
+		os.symlink(real, link, target_is_directory=True)
+	except (OSError, NotImplementedError):
+		pytest.skip("this system can't make a link here")
+	before = contents(real)
+	code = post.Main([link, "--only", "copy", "--to", str(share), "--delete-after-verify"])
+	dest = os.path.join(str(share), "2026-11-10_10-15-00")
+	assert "deleted from this computer" in post.Load(dest)["steps"]["copy"]["local"]
+	assert code == 0 and not os.path.exists(real) and not os.path.exists(real + copycheck.DELETING)
+	assert not os.path.lexists(link + copycheck.DELETING) and contents(dest) == before
+	# rmtree's refusal of a link is raised, not taken for done, and leaves what the link leads to as it was
+	real = recording(tmp_path / "bigdisk", "2026-11-10_10-16-00")
+	os.symlink(real, link + "-2", target_is_directory=True)
+	mode = os.stat(real).st_mode
+	with pytest.raises(OSError):
+		if sys.version_info >= (3, 12):
+			shutil.rmtree(link + "-2", onexc=lambda func, path, e: copycheck._Writable(func, path, (None, e)))
+		else:
+			shutil.rmtree(link + "-2", onerror=copycheck._Writable)
+	assert os.stat(real).st_mode == mode and os.path.isfile(os.path.join(real, "Camera0", "0.mp4"))
 
 
 def test_the_check_reads_the_copy_past_this_computers_cache_where_it_can(tmp_path):
