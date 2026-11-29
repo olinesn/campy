@@ -151,6 +151,26 @@ def no_camera_opening():
 	startup.End()
 
 
+def Placement():
+	# This process's niceness and CPUs, which every process it starts inherits (None where they can't be read)
+	nice = os.getpriority(os.PRIO_PROCESS, 0) if hasattr(os, "getpriority") else None
+	cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
+	return nice, cpus
+
+
+@pytest.fixture(autouse=True)
+def placement_kept():
+	# No test leaves the test process niced or pinned. Every campy-acquire and ffmpeg a later test of the same worker
+	# starts inherits it, and a process can't raise its own priority again: campy-ephys templates' LowerPriority, run
+	# in-process by tests/test_ephystemplates.py, left its xdist worker at nice 10, and on a busy runner a later
+	# test_ffmpeg_killed_and_restarted on it waited 20 s for campy's ffmpegs (Linux, 29 November 2026)
+	before = Placement()
+	yield
+	after = Placement()
+	assert after == before, "this test left the test process's (niceness, CPUs) at {}, from {}: every process later " \
+		"tests start inherits them".format(after, before)
+
+
 OUTPUTS_SKETCH = os.path.join(os.path.dirname(HERE), "campy", "outputs_board", "campy_outputs", "campy_outputs.ino")
 
 

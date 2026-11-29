@@ -93,7 +93,6 @@ def Ffmpegs(proc, timeout=20):
 	# campy-acquire had exited, what it said, and which processes it had started
 	deadline = time.monotonic() + timeout
 	seen = {}
-	first, t0 = {}, time.monotonic() # TEMP
 	while time.monotonic() < deadline and proc.poll() is None:
 		found = {}
 		try:
@@ -106,14 +105,9 @@ def Ffmpegs(proc, timeout=20):
 			except psutil.Error:
 				continue
 			seen[child.pid] = " ".join(cmd)
-			first.setdefault((child.pid, os.path.basename(cmd[0]) if cmd else "", cmd[-1][-24:] if cmd else ""),
-				round(time.monotonic() - t0, 2)) # TEMP
 			if cmd and "ffmpeg" in os.path.basename(cmd[0]) and cmd[-1].endswith("emuclip.mp4"):
 				found[os.path.basename(os.path.dirname(cmd[-1]))] = child
 		if len(found) >= 2:
-			import warnings # TEMP
-			warnings.warn("TIMING {} found in {:.2f} s, load {}: {}".format(os.environ.get("PYTEST_CURRENT_TEST", "")
-				.split(" ")[0], time.monotonic() - t0, os.getloadavg(), sorted(first.items(), key=lambda kv: kv[1]))) # TEMP
 			return found
 		time.sleep(0.1)
 	exited = proc.poll()
@@ -129,7 +123,6 @@ def Ffmpegs(proc, timeout=20):
 			except psutil.Error:
 				pass
 	out, _ = proc.communicate(timeout=30)
-	seen["TIMING"] = sorted(first.items(), key=lambda kv: kv[1]) # TEMP
 	raise AssertionError("not every camera's ffmpeg found in {:g} s: campy-acquire {}; the processes it started (by "
 		"pid, as last seen): {}; it said:\n{}".format(timeout, "had exited with {}".format(exited) if exited is not None
 		else "still ran (killed now)", seen, out))
