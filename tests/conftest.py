@@ -82,6 +82,9 @@ def std_streams_kept(request):
 def pytest_configure(config):
 	config.addinivalue_line("markers", "alone: needs the machine to itself (a frame writer kept to 100 fps needs a "
 		"free core), so it runs with no other test beside it: not on pytest-xdist's workers")
+	config.addinivalue_line("markers", "heavy: keeps one or more cores busy for many seconds (numba's spike sorting, "
+		"OpenCV's cage pictures). CI runs these in a step of their own, after the rest, so they don't hold up the "
+		"tests timed against the clock (emulated cameras, the simulated boards)")
 
 
 def pytest_collection_modifyitems(config, items):

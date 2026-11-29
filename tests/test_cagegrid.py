@@ -14,6 +14,9 @@ from campy import cagegrid, pose3d, videoread
 
 import test_pose3d
 
+# CPU-heavy (OpenCV finding the cage's grid in pictures): CI runs these apart from the tests timed against the clock (conftest.py, tests.yml)
+pytestmark = pytest.mark.heavy
+
 INCH = 25.4
 HALF = (6 * INCH, 4 * INCH)          # the floor: 12 x 8 inches, its middle at the world's origin (z up)
 WALL = 6 * INCH                      # the walls' grid goes this high
