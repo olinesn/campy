@@ -973,7 +973,9 @@ class EphysView:
 		self.section, self.pico_status = section, pico_status
 		self.key = secrets.token_urlsafe(24)
 		self.child, self.port, self.error = None, None, None
-		self.log = collections.deque(maxlen=20) # its last lines, for the page when it fails
+		# Its last lines, for the page when it fails: room for a crash's traceback of every thread (faulthandler)
+		self.log = collections.deque(maxlen=100)
+		self.output = None # the thread reading its output into the log
 		self.want, self.stopping = threading.Event(), False
 		threading.Thread(target=self.Keep, name="campy panel ephys", daemon=True).start()
 
@@ -1035,7 +1037,8 @@ class EphysView:
 					self.port = int(line.split()[1])
 				elif line:
 					self.log.append(line)
-		threading.Thread(target=Lines, name="campy panel ephys output", daemon=True).start()
+		self.output = threading.Thread(target=Lines, name="campy panel ephys output", daemon=True)
+		self.output.start()
 		deadline = time.monotonic() + EPHYS_START_S
 		while self.port is None and child.poll() is None and time.monotonic() < deadline:
 			time.sleep(0.05)
@@ -1047,6 +1050,12 @@ class EphysView:
 
 	def Running(self):
 		return self.child is not None and self.child.poll() is None and self.port is not None
+
+	def Output(self, timeout=5):
+		"""The lines it said, once it has ended and they are all read (or after timeout s)."""
+		if self.output is not None:
+			self.output.join(timeout)
+		return list(self.log)
 
 	def Open(self):
 		if not self.Running():
@@ -1083,8 +1092,10 @@ class EphysView:
 	def Status(self):
 		starting = self.child is not None and self.child.poll() is None and self.port is None
 		ended = self.child is not None and self.child.poll() is not None
+		code = self.child.returncode if ended else None
+		how = "" if not code else " (signal {})".format(-code) if code < 0 else " (exit code {})".format(code)
 		return {"open": self.Running(), "starting": starting or self.want.is_set(), "error": self.error or (
-			"campy-ephys serve ended" + (": " + self.log[-1] if self.log else "") if ended else None)}
+			"campy-ephys serve ended" + how + (": " + self.log[-1] if self.log else "") if ended else None)}
 
 
 class Panel:
