@@ -41,6 +41,11 @@ recording with it): the check uses no GPU, and
   reads the lowest memory priority, so they are dropped first.
 
 Delete: only after a check that found every file the same, and only when
+- the copy is truly elsewhere: its folder on another disk (filesystem) than
+  the recording's (SameDisk: their device numbers, links followed; on Windows
+  the volume's serial number). A copy on this computer's own disk, as when
+  the share copied to isn't mounted and the copy went into its empty mount
+  point, keeps the recording: deleting it would leave its only copy here,
 - nothing else wants the folder (a recording into it, a copy of it waiting),
 - no program has a file in it open (SpikeGLX, ffmpeg, campy, a viewer): on
   Windows each file must open for this program alone; on Linux no process's
@@ -467,13 +472,34 @@ def _Writable(func, path, info):
 		raise info[1]
 
 
-def Delete(folder, snapshot, busy=None):
+def Device(path):
+	"""The device number of the disk (filesystem) path is on, links followed: on Windows its volume's serial number."""
+	return os.stat(os.path.realpath(str(path))).st_dev
+
+
+def SameDisk(folder, copy):
+	"""Whether the copy's folder is on the same disk (filesystem) as the recording's folder: then it isn't elsewhere
+	(a share's empty mount point, the share not mounted). OSError when either can't be looked at."""
+	return Device(folder) == Device(copy)
+
+
+def Delete(folder, snapshot, copy, busy=None):
 	"""
-	The recording's folder removed from this computer, its copy having been checked in full. snapshot: every file of
-	it as checked ({file: (size, change time)}). busy: why something still wants the folder, or "".
+	The recording's folder removed from this computer, its copy (in the folder copy, a folder this computer reaches)
+	having been checked in full. snapshot: every file of it as checked ({file: (size, change time)}). busy: why
+	something still wants the folder, or "".
 	Returns (deleted, what happened). Kept (False) when anything below isn't so; nothing is removed then.
 	"""
 	folder = os.path.realpath(folder) # the folder itself, given a link to it: not only the link moved aside
+	# Its copy truly elsewhere: never on the recording's own disk, where deleting the recording would leave its only
+	# copy on this computer (a share's empty mount point, when the share isn't mounted)
+	try:
+		same = SameDisk(folder, copy)
+	except OSError as e:
+		return False, "kept here: couldn't tell which disk its copy is on ({})".format(e)
+	if same:
+		return False, "kept here: its copy in {} is on this computer's own disk, the same as the recording's (as when " \
+			"the share it is copied to isn't mounted), so deleting it would leave its only copy here".format(copy)
 	if busy:
 		return False, "kept here: {}".format(busy)
 	try:

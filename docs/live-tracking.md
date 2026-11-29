@@ -153,7 +153,8 @@ post:
     - any file differs or is missing (the step fails);
     - a program still has a file in it open: SpikeGLX, ffmpeg, `campy-acquire`, a viewer. On Windows, each file must open for campy alone; on Linux, no process may have a file or its working folder in it; on macOS, `lsof` must find none;
     - anything in it changed after the check: a new file, a file gone, or a different size or change time;
-    - the panel still wants it (a recording into it, another copy of it waiting).
+    - the panel still wants it (a recording into it, another copy of it waiting);
+    - the copy is on the same disk (filesystem) as the recording: a copy into a network share's mount point while the share isn't mounted lands in its empty folder on this computer's own disk, and deleting the recording would leave its only copy here. The copy and its check still run; only the deletion is refused, with why. A copy to a second disk of this computer is elsewhere and deletes as usual. (The disks are told apart by their device numbers, links followed; on Windows by the volume's serial number.)
 
     The folder is first renamed to `<name>.deleting-campy`, so nothing can open it by its old name, then compared once more, and only then removed. A folder of that name left behind is one whose removal was cut short; its copy was checked in full. Nothing is ever deleted in the copy. `campy-session run` (from a terminal) checks its copy too but never deletes; the panel and `campy-session post` do. With the copy already done, `campy-session post` needs `--force` to copy, check and then delete.
 - **run** runs your own commands in a shell, with `{folder}` replaced by the recording's folder. One that fails is logged, and the next one still runs.
