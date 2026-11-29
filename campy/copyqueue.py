@@ -512,6 +512,12 @@ class CopyQueue:
 					state, message = post.CopiedMeanwhile(job.folder, job.to, known)
 					meanwhile = message if state == "done" else None
 				else:
+					# Running, in post.json, before the copy's folder gets it (post.Claim, the copy program): a copy cut
+					# short never says an earlier copy's result. Under the lock, so it never replaces what Leave recorded
+					with self.lock:
+						if job.state == "left":
+							return
+						self.Record(job, "running", "copying into {}".format(job.Dest()))
 					state, message = post.StepCopy(job.folder, {"copy": {"to": job.to}}, log, details=details,
 						progress=checked, started=self.Started(job))
 		except Exception as e:
@@ -528,6 +534,8 @@ class CopyQueue:
 			finish = state == "done" and details.get("files") is not None and not details.get("mismatched")
 			if finish: # under the lock too: from here on Leave lets it end
 				job.Phase("deleting" if job.delete else "finishing")
+		if not finish: # the copy's post.json says how it ended too (FinishCopy's does, once its logs are copied)
+			post.CopyResult(job.folder, details.get("dest"))
 		local = None
 		# an rsync address: never read back
 		unchecked = state == "done" and details.get("files") is None and not meanwhile
@@ -640,6 +648,7 @@ class CopyQueue:
 	def Leave(self):
 		"""The panel closes before every copy is done: the folders not copied, with how to copy them by hand. A copy
 		already checked and finishing (post's logs, the delete) is not left: it stays in Pending() until it ends."""
+		from campy import post
 		left = []
 		with self.lock:
 			for job in self.jobs:
@@ -657,6 +666,8 @@ class CopyQueue:
 					left.append(job)
 		for job in left:
 			self.Record(job, "skipped", job.message)
+			if job.message.startswith("the panel closed while it copied"):
+				post.CopyResult(job.folder, job.Dest()) # its copy's post.json says so too, not that it still runs
 		return left
 
 	def Status(self):
