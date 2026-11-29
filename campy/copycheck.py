@@ -201,7 +201,8 @@ def Files(folder, skip=()):
 	for root, dirs, files in os.walk(folder):
 		dirs.sort()
 		for name in sorted(files):
-			rel = os.path.relpath(os.path.join(root, name), folder).replace("\\", "/")
+			# The system's separator made /, no other: on Linux and macOS a backslash is a character of a name
+			rel = os.path.relpath(os.path.join(root, name), folder).replace(os.sep, "/")
 			if rel not in skip:
 				found.append(rel)
 	return found
@@ -454,8 +455,11 @@ def Changed(folder, snapshot):
 
 
 def _Writable(func, path, info):
-	# shutil.rmtree's onerror: a read-only file (Windows) made writable and removed again
+	# shutil.rmtree's onerror: a read-only file (Windows) made writable and removed again. Anything else it refused
+	# (a link it won't follow, a folder it can't list) is raised: not taken for done, nor a link's target made writable
 	import stat
+	if func not in (os.unlink, os.rmdir) or os.path.islink(path):
+		raise info[1]
 	try:
 		os.chmod(path, stat.S_IWRITE)
 		func(path)
@@ -469,7 +473,7 @@ def Delete(folder, snapshot, busy=None):
 	it as checked ({file: (size, change time)}). busy: why something still wants the folder, or "".
 	Returns (deleted, what happened). Kept (False) when anything below isn't so; nothing is removed then.
 	"""
-	folder = os.path.abspath(folder)
+	folder = os.path.realpath(folder) # the folder itself, given a link to it: not only the link moved aside
 	if busy:
 		return False, "kept here: {}".format(busy)
 	try:

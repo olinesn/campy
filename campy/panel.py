@@ -226,8 +226,9 @@ def SameDrive(a, b):
 
 
 def Remote(to):
-	# user@host:/path, for rsync: no drive of this computer's to measure
-	return ":" in to and "@" in to.split(":", 1)[0]
+	# [user@]host:/path, for rsync (post.RsyncAddress): no drive of this computer's to measure
+	from campy import post
+	return post.RsyncAddress(to)
 
 
 LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
@@ -561,11 +562,12 @@ def Alerts(folder, keep=200):
 CALIBRATION_MAX_AGE_H = 24 # a 3D calibration older than this is a warning: one is recorded each day
 
 
-def CalibrationCheck(where, now=None):
+def CalibrationCheck(where, now=None, cage=None):
 	"""
 	The check line for live: calibration: which calibration.toml the next recording uses (a folder of calibration
-	recordings: the newest whole one), how old, and its cameras' reprojection error. Older than a day: a warning
-	(record a calibration today); none: it stops the start.
+	recordings: the newest whole one), how old, its cameras' reprojection error, and its cage (cage: post: cage:,
+	whether the cage step makes one after the recording: CageNote). Older than a day: a warning (record a calibration
+	today); none: it stops the start.
 	"""
 	from campy import calibrate
 	path, summary = calibrate.Newest(where)
@@ -580,11 +582,35 @@ def CalibrationCheck(where, now=None):
 		except OSError:
 			age = None
 	text = "3D calibration: {} ({})".format(path, calibrate.Describe(summary) if summary else "no summary beside it")
+	note = CageNote(path, cage)
 	if age is not None and age > CALIBRATION_MAX_AGE_H:
 		return ("warn", "{}: {:.0f} days old. Record a calibration today (the Calibration experiment), so the 3D "
-			"follows any camera that moved".format(text, age / 24) if age >= 48 else
-			"{}: {:.0f} hours old. Record a calibration today (the Calibration experiment)".format(text, age))
-	return ("ok", text)
+			"follows any camera that moved. {}".format(text, age / 24, note) if age >= 48 else
+			"{}: {:.0f} hours old. Record a calibration today (the Calibration experiment). {}".format(text, age, note))
+	return ("ok", "{}. {}".format(text, note))
+
+
+def CageNote(calibration, option=None):
+	"""
+	What the check line says of the calibration's cage (the one beside it, which campy-live uses): made from the box's
+	grid, drawn by hand, or none yet, and then whether the cage step (post: cage:, option) makes it after this
+	recording.
+	"""
+	from campy import pose3d, post
+	try:
+		with open(pose3d.CagePath(calibration), encoding="utf-8") as f:
+			made = json.load(f).get("made")
+		return "Its cage: made from the box's grid" if made == "grid" else "Its cage: drawn by hand"
+	except FileNotFoundError:
+		pass
+	except (OSError, ValueError, AttributeError) as e:
+		return "Its cage can't be read: {}".format(e)
+	try:
+		on = post.CageOptions(option) is not None
+	except ValueError:
+		on = False
+	return "No cage yet: made from the box's grid after this recording (post: cage)" if on else \
+		"No cage yet (k in the view draws one)"
 
 
 def SerialPorts():
@@ -1213,7 +1239,7 @@ class Panel:
 		if getattr(self, "picker", None) is not None:
 			checks += self.picker.Checks()
 		if live is not None and live.get("calibration"):
-			checks.append(CalibrationCheck(live["calibration"]))
+			checks.append(CalibrationCheck(live["calibration"], cage=(self.config.post or {}).get("cage")))
 		trigger = TriggerCheck(self.config.acquire, self.devices.pico if self.devices is not None else None,
 			box=self.config.box)
 		if trigger is not None:
@@ -1229,6 +1255,7 @@ class Panel:
 			checks.append(("ok", "{} cameras ({}), {} each (recTimeInSec)".format(n, ", ".join(names), Duration(planned))))
 		if self.devices is not None:
 			checks += self.devices.Checks(self.length)
+		checks += LinuxCameraChecks(self.config)
 		need = self.DiskCheck()
 		if need is not None:
 			checks.append(need)
@@ -1500,6 +1527,14 @@ class Panel:
 		Say("Pause Windows Update: {}".format(said))
 		self.checks = self.Checks()
 		return None if ok else "Windows Update was not paused: {}".format(said)
+
+	def LinuxSetup(self):
+		# The Linux camera checks' Fix button: campy-linux-setup as root, through the desktop's password window
+		from campy import linuxsetup
+		ok, said = linuxsetup.Elevate()
+		Say("campy-linux-setup: {}".format(said))
+		self.checks = self.Checks()
+		return None if ok else "The cameras' settings were not made: {}".format(said)
 
 	def Models(self, body, scan=False):
 		# The page's model pick ({set} or {centroid[, instance]}), or a look through panel.models again
@@ -1873,6 +1908,8 @@ class Panel:
 					error = panel.StopLeft(str(body.get("what")))
 				elif url.path == "/pause-updates":
 					error = panel.PauseUpdates()
+				elif url.path == "/linux-setup":
+					error = panel.LinuxSetup()
 				elif url.path == "/length":
 					if panel.session is not None or panel.devices is None:
 						error = "Not now."
@@ -2049,6 +2086,29 @@ def GB(n):
 	return "{:,.1f} GB".format(n / 1e9) if n < 9.95e9 else "{:,.0f} GB".format(n / 1e9)
 
 
+def UsesFlir(config):
+	# The config records from FLIR cameras (cameraMake "flir", alone or in a list of one per camera)
+	make = config.Value("cameraMake", "")
+	return "flir" in ([str(m).lower() for m in make] if isinstance(make, (list, tuple)) else [str(make).lower()])
+
+
+def LinuxCameraChecks(config, sysfs_root="/sys", dev_root="/dev"):
+	"""
+	On Linux, with FLIR cameras: campy/linuxsetup.py's checks (each FLIR
+	camera plugged in can be opened by this user; USB buffer memory 1000 MB),
+	with the action "linux-setup" for the page's Fix button. A camera that
+	can't be opened stops the start, as the launch check would (a "warn"
+	only when the config's preflight is "warn" or "off").
+	"""
+	if not UsesFlir(config):
+		return []
+	from campy import linuxsetup
+	mode = config.Value("preflight", "error")
+	strict = mode is not False and str(mode).lower() == "error"
+	return [("warn" if level == "block" and not strict else level, text, action)
+		for level, text, action in linuxsetup.Checks(sysfs_root, dev_root)]
+
+
 def Duration(seconds):
 	try:
 		s = int(float(seconds))
@@ -2058,7 +2118,8 @@ def Duration(seconds):
 
 
 def RigPy(setting):
-	"""The rig.py that panel.rig_lock names: "auto" is the rig's installed one (RIG_ROOT, else its usual folder)."""
+	"""The lock program that panel.rig_lock names, an external one such as a lab's rig.py: "auto" is rig.py in the
+	rig's lock folder (RIG_ROOT, else its usual folder)."""
 	if setting != "auto":
 		return os.path.abspath(os.path.expanduser(setting))
 	root = os.environ.get("RIG_ROOT") or ("C:\\campy_data\\live" if sys.platform == "win32" else
@@ -2093,8 +2154,10 @@ def IgnoreCtrlC():
 
 def UnderRig(rig_lock, owner, name, argv):
 	"""
-	With panel.rig_lock: this panel run again under rig.py (the rig's lock,
-	held while the panel is open), unless it already runs in the rig's job.
+	With panel.rig_lock: this panel run again under the rig's lock program (an
+	external one, such as a lab's rig.py, run as rig.py run --log-dir <logs>
+	<owner> <tag> -- <command>; held while the panel is open), unless it
+	already runs in the rig's job (RIG_JOB).
 	Its exit code, or None to go on here. name: the config's (or the
 	folder's), for the job's tag.
 	"""
