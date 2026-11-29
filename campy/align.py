@@ -104,8 +104,11 @@ def LoadCamera(folder):
 	if not keep.all():
 		cam["warnings"].append("{} frames lost in a stopped ffmpeg still had rows (the recording stopped without "
 			"closing?), and are left out".format(int((~keep).sum())))
-		if cam["host_ns"] is not None and len(cam["host_ns"]) == len(keep):
-			cam["host_ns"] = cam["host_ns"][keep]
+		if cam["host_ns"] is not None and len(cam["host_ns"]) <= len(keep):
+			# hosttimes.npy's rows are frametimes.npy's, in order, up to its last
+			# write: a recording killed between the two writes of a batch has a
+			# batch fewer (below), and the rows it has lose the lost frames' too
+			cam["host_ns"] = cam["host_ns"][keep[:len(cam["host_ns"])]]
 		cam["frame"], cam["t"] = cam["frame"][keep], cam["t"][keep]
 	cam["ratcam"] = cam["make"] == "ratcam"
 	cam["triggered"] = not cam["ratcam"] and str(meta.get("cameraTrigger", "None")) != "None"
