@@ -7,7 +7,7 @@ calls EncoderArgs() too, so the capacity it measures is for the same ffmpeg
 command a recording runs.
 """
 from imageio_ffmpeg import write_frames
-import os, re, sys, time, shutil, logging, tempfile, fractions, functools, threading, subprocess, collections
+import os, re, sys, time, shutil, logging, tempfile, weakref, fractions, functools, threading, subprocess, collections
 from campy import newfiles, status, segments, startup
 from campy.cameras import unicam
 from campy.utils.utils import QueueKeyboardInterrupt, Say, ErrorText, ExitCodeText
@@ -755,6 +755,51 @@ def SetEnvironment(env):
 			os.environ[key] = value
 
 
+# imageio-ffmpeg leaves ffmpeg's stderr to the console and keeps none of it:
+# the error the writer gets when ffmpeg stops ("Broken pipe") does not have
+# ffmpeg's own words, and the disk's ("File too large", DISK_ERRORS) never
+# reached Parts.NoRestart. So a recording's ffmpeg also writes its errors to
+# a report file of its own (ffmpeg's FFREPORT, level 16: errors only), read
+# when it stops (FfmpegSaid) and removed with its writer. What the console
+# shows is as before.
+REPORT_LEVEL = 16
+REPORTS = weakref.WeakKeyDictionary() # a writer: its ffmpeg's report file
+
+
+def NewReport():
+	# An empty report file, and FFREPORT's value for it; None when none could be made
+	try:
+		fd, path = tempfile.mkstemp(prefix="campy-ffmpeg-", suffix=".log")
+		os.close(fd)
+	except OSError:
+		return None, None
+	# FFREPORT is key=value pairs split by ":", with \ escaping; ffmpeg expands % in the file name
+	escaped = path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("%", "%%")
+	return path, "file={}:level={}".format(escaped, REPORT_LEVEL)
+
+
+def RemoveReport(path):
+	try:
+		os.remove(path)
+	except OSError:
+		pass
+
+
+def FfmpegSaid(writer):
+	"""What a recording's ffmpeg wrote to its report (NewReport): its errors, "" when there is none."""
+	path = REPORTS.get(writer)
+	if path is None:
+		return ""
+	try:
+		with open(path, "rb") as f:
+			lines = f.read().decode("utf-8", "replace").splitlines()
+	except OSError:
+		return ""
+	if "Command line:" in lines:
+		lines = lines[lines.index("Command line:") + 2:] # the report's header: the command, with the video's name
+	return "\n".join(l.strip() for l in lines if l.strip())
+
+
 def OpenWriter(cam_params, queue, new=False, path=None):
 	# new: the video must be a new file (a recording's, WriteFrames). ffmpeg
 	# opens its output with -y (imageio-ffmpeg), and would replace a video
@@ -806,21 +851,39 @@ def OpenWriter(cam_params, queue, new=False, path=None):
 				writer.send(None)
 				writing = True
 				break
-			writer = write_frames(
-				full_file_name,
-				[cam_params["frameWidth"], cam_params["frameHeight"]], # size [W,H]
-				fps=cam_params["frameRate"],
-				quality=None,
-				codec=enc["codec"],
-				pix_fmt_in=cam_params["pixelFormatInput"], # "bayer_bggr8", "gray", "rgb24", "bgr0", "yuv420p"
-				pix_fmt_out=enc["pix_fmt_out"],
-				bitrate=None,
-				ffmpeg_log_level=cam_params["ffmpegLogLevel"], # "warning", "quiet", "info"
-				input_params=enc["input_params"],
-				output_params=enc["output_params"],
-				macro_block_size=enc["macro_block_size"],
-				)
-			writer.send(None) # Initialize the generator
+			report, value = NewReport() if new else (None, None)
+			before = os.environ.get("FFREPORT")
+			if value:
+				os.environ["FFREPORT"] = value # for the ffmpeg write_frames starts, at its first send
+			try:
+				writer = write_frames(
+					full_file_name,
+					[cam_params["frameWidth"], cam_params["frameHeight"]], # size [W,H]
+					fps=cam_params["frameRate"],
+					quality=None,
+					codec=enc["codec"],
+					pix_fmt_in=cam_params["pixelFormatInput"], # "bayer_bggr8", "gray", "rgb24", "bgr0", "yuv420p"
+					pix_fmt_out=enc["pix_fmt_out"],
+					bitrate=None,
+					ffmpeg_log_level=cam_params["ffmpegLogLevel"], # "warning", "quiet", "info"
+					input_params=enc["input_params"],
+					output_params=enc["output_params"],
+					macro_block_size=enc["macro_block_size"],
+					)
+				writer.send(None) # Initialize the generator
+			except BaseException:
+				if report:
+					RemoveReport(report)
+				raise
+			finally:
+				if value:
+					if before is None:
+						os.environ.pop("FFREPORT", None)
+					else:
+						os.environ["FFREPORT"] = before
+			if report:
+				REPORTS[writer] = report
+				weakref.finalize(writer, RemoveReport, report)
 			writing = True
 			break
 
@@ -1369,7 +1432,7 @@ def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue
 						# is stopped, unless it already has (stopWriteQueue).
 						why = first.Failed(why)
 						part.ended = why
-						restarted, whynot = parts.Restart(ErrorText(e))
+						restarted, whynot = parts.Restart("{}\n{}".format(ErrorText(e), FfmpegSaid(writer)))
 						if restarted is None:
 							if whynot:
 								why += ". It was not restarted: {}".format(whynot)
