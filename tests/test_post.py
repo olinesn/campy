@@ -208,6 +208,19 @@ def test_square_brackets_in_the_recordings_path_are_part_of_its_name(tmp_path):
 	assert (dest / folder.name / "Camera0" / "0.mp4").read_bytes() == (folder / "Camera0" / "0.mp4").read_bytes()
 
 
+def test_square_brackets_in_the_recordings_path_find_its_videos_and_live_logs(tmp_path):
+	# The steps after the clean-stop check look in the folder too: remux for the videos, join and export for
+	# campy-live's logs. "[ChR2]" is part of the name, not a pattern that matches none of them
+	plain = recording(tmp_path / "data" / "M12")
+	folder = recording(tmp_path / "data" / "M12 [ChR2]")
+	names = lambda f: [os.path.relpath(v, str(f)) for v in post.Videos(str(f))]
+	assert names(folder) == names(plain) and names(folder)
+	for name in ("campy-live.npy", "campy-live.part2.npy", "campy-live.part3.npy"):
+		(folder / name).write_bytes(b"")
+	assert [os.path.basename(p) for p in post.LivePartLogs(str(folder))] == [
+		"campy-live.npy", "campy-live.part2.npy", "campy-live.part3.npy"]
+
+
 def test_after_a_crash_nothing_runs_and_the_command_is_said(tmp_path, capsys):
 	folder = recording(tmp_path, launcher_code=1)
 	results = post.Run(str(folder), {"remux": True, "export": True})
