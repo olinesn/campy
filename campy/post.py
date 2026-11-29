@@ -84,7 +84,11 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          or one not known to be this one's, and fails the step, nothing
          copied or deleted. This one's own copy from before is copied into.
          Then post's own logs, written after the check, are copied again
-         and checked too. To an rsync address ([user@]host:/path) the copy
+         and checked too. A step that fails or is stopped (Ctrl-C, the
+         panel closing) puts its result into the copy's logs too, so the
+         copy's post.json never stays at running once the step has ended,
+         wherever the copy's folder can still be reached; one cut short by
+         a kill says running, never done. To an rsync address ([user@]host:/path) the copy
          isn't read back. Nothing is deleted here, unless campy-session post
          is given --delete-after-verify (or the config's
          copy.delete_after_verify): then, once every file is the same in the
@@ -1087,6 +1091,8 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	if not remote:
 		os.makedirs(dest, exist_ok=True) # rsync makes only the last folder of a path (GNU rsync, on Linux)
 		Claim(folder, dest)
+		if details is not None:
+			details["dest"] = dest # its post.json there says the step is running until CopyResult or FinishCopy
 	if sys.platform == "win32" and not remote:
 		command = ["robocopy", folder, dest, "/E", "/Z", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
 		out = RunCopier(command, started)
@@ -1149,6 +1155,20 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 			", ".join("{} {}".format(f["file"], f["why"] or f["result"]) for f in bad[:5]))
 	return "done", "copied to {} in {:.0f} s; every file checked byte for byte ({} files, {:.1f} GB, in {:.0f} s; " \
 		"the copy's side read {})".format(dest, copied, len(files), total / 1e9, time.monotonic() - t1, how)
+
+
+def CopyResult(folder, dest):
+	"""
+	The copy step's result, once it is in post's logs, into the copy's folder too, for a step that ended without
+	FinishCopy (failed, stopped, left): its post.json there, from Claim and the copy program, said the step was running.
+	Only into dest when it is this recording's copy (its post.json has the recording's id), never another recording's;
+	nothing when it can't be reached. A copy cut short by a kill keeps saying running, never done.
+	"""
+	try:
+		if dest and os.path.isdir(dest) and Load(dest).get("id") and Load(dest).get("id") == Load(folder).get("id"):
+			copycheck.CopyFiles(folder, dest, [f for f in POST_OWN if not f.endswith(".tmp")])
+	except OSError:
+		pass
 
 
 def RecordLocal(folder, text, dest=False):
@@ -1314,6 +1334,7 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 			results[step] = ("skipped", "stopped (Ctrl-C)")
 			continue
 		t0 = time.monotonic()
+		interrupted = None
 		state["running"] = step
 		state["steps"][step] = {"state": "running", "message": "", "time": Stamp(), "fraction": 0.0}
 		Save(folder, state)
@@ -1338,6 +1359,8 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 				result = StepRun(folder, settings, log, stop=stop)
 		except Exception as e:
 			result = ("failed", "{}: {}".format(type(e).__name__, e))
+		except KeyboardInterrupt as e: # Ctrl-C by hand: said, here and in the copy, before it stops campy-session post
+			result, interrupted = ("failed", "stopped (Ctrl-C)"), e
 		results[step] = result
 		state["running"] = None
 		state["steps"][step] = {"state": result[0], "message": result[1], "time": Stamp(),
@@ -1346,6 +1369,10 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 			state["steps"][step].update({k: copied[k] for k in ("dest", "verified", "mismatched", "read_back", "files")})
 		Save(folder, state)
 		log.Say("{}: {}, {}.".format(step, result[0], result[1]))
+		if step == "copy" and not (result[0] == "done" and copied.get("files") is not None):
+			CopyResult(folder, copied.get("dest")) # ended without FinishCopy: the copy's post.json says so too
+		if interrupted is not None:
+			raise interrupted
 	# Post's logs copied again and checked, now that the copy's result is in them; then, with delete, the folder
 	# deleted here: last, once nothing more is written into it
 	if results.get("copy", ("",))[0] == "done" and copied.get("files") is not None and not copied.get("mismatched"):
