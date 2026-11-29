@@ -110,7 +110,7 @@ def Write(folder, rows, open_file=None):
 	path = Path(folder)
 	tmp = path + ".tmp"
 	opener = open_file or open
-	with opener(tmp, "w", newline="") as f:
+	with opener(tmp, "w", newline="", encoding="utf-8") as f:
 		w = csv.writer(f)
 		w.writerow(COLUMNS)
 		for row in rows:
