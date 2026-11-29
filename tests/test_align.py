@@ -547,3 +547,85 @@ def test_one_camera_can_not_tell_a_pause(tmp_path):
 	summary, text = run(tmp_path)
 	assert summary["trigger_pauses"] == []
 	assert summary["cameras"]["CamA"]["missed_by_camera"] == 68 and "paused" not in text
+
+
+# ------------------------------------------------------------------ gaps found by mutation testing
+
+def test_a_camera_that_missed_the_trigger_after_its_first_frame(tmp_path):
+	# CamA has no frame for trigger 2: its second frame is trigger 3, not 2
+	a = triggered_camera(tmp_path, "CamA", 1, 300, missed={2})
+	b = triggered_camera(tmp_path, "CamB", 1, 300, seed=2)
+	summary, _ = run(tmp_path)
+	for name, truth in (("CamA", a), ("CamB", b)):
+		assert {int(r["frame"]): int(r["trigger"]) for r in aligned(tmp_path, name)} == truth
+	assert summary["cameras"]["CamA"]["missed_by_camera"] == 1
+
+
+def test_a_ready_camera_one_trigger_late(tmp_path, start_record):
+	triggered_camera(tmp_path, "CamA", 1, 300)
+	b = triggered_camera(tmp_path, "CamB", 2, 300, seed=6) # its first frame is trigger 2
+	start_record(tmp_path, {"CamA", "CamB"})
+	summary, text = run(tmp_path)
+	assert summary["cameras"]["CamB"]["start_trigger"] == 2
+	assert {int(r["frame"]): int(r["trigger"]) for r in aligned(tmp_path, "CamB")} == b
+	assert "it missed its first 1" in text
+
+
+def test_ratcam_frames_after_its_last_pulse(tmp_path):
+	# The trigger stopped (or the SYNC wire came loose) before the RatCam's last frames: they are placed on past the
+	# last pulse at its own period, flagged
+	triggered_camera(tmp_path, "CamA", 1, 600)
+	eye = ratcam(tmp_path, "Eye", 1, 450)
+	run(tmp_path)
+	rows = aligned(tmp_path, "Eye")
+	late = [r for r in rows if r["between_pulses"] == "0" and float(r["trigger"]) > 400]
+	assert len(late) > 20
+	got = np.array([float(r["trigger"]) for r in late])
+	want = np.array([eye[int(r["frame"])] for r in late])
+	assert np.max(np.abs(got - want)) < 1e-2 and np.all(np.diff(got) > 0)
+
+
+def test_gaps_that_share_one_trigger_are_a_pause(tmp_path):
+	# CamA has no frames for 100-105, CamB none for 105-110: neither has trigger 105, so the trigger paused there
+	triggered_camera(tmp_path, "CamA", 1, 600, missed=set(range(100, 106)))
+	triggered_camera(tmp_path, "CamB", 1, 600, missed=set(range(105, 111)), seed=2)
+	summary, _ = run(tmp_path)
+	assert [(p["first_trigger"], p["triggers"]) for p in summary["trigger_pauses"]] == [(105, 1)]
+	assert summary["cameras"]["CamA"]["missed_by_camera"] == 5 and summary["cameras"]["CamB"]["missed_by_camera"] == 5
+
+
+def test_a_ratcam_with_one_late_pulse_still_aligns(tmp_path):
+	# One SYNC pulse timestamped 40% of a period late (two irregular steps of 449): still the trigger
+	triggered_camera(tmp_path, "CamA", 1, 600)
+	times = [trigger_s(k) for k in range(1, 451)]
+	times[200] += 0.4 * T_TRUE
+	ratcam(tmp_path, "Eye", 1, 450, pulse_times=times)
+	summary, _ = run(tmp_path)
+	assert summary["cameras"]["Eye"]["aligned"]
+
+
+def test_two_frames_with_one_timestamp_are_irregular(tmp_path):
+	triggered_camera(tmp_path, "CamA", 1, 300)
+	ft = np.load(tmp_path / "CamA" / "frametimes.npy")
+	ft[1, 50] = ft[1, 49]
+	np.save(tmp_path / "CamA" / "frametimes.npy", ft)
+	summary, _ = run(tmp_path)
+	assert "1 steps between frames are not a whole number of trigger periods" in summary["cameras"]["CamA"]["warnings"]
+
+
+def test_frames_lost_in_a_stopped_ffmpeg_take_their_arrival_times_with_them(tmp_path):
+	# A recording cut short after an ffmpeg restart: frametimes.npy and hosttimes.npy still have rows for frames
+	# 100-160, which segments.csv names as lost. Both lose those rows, so every later frame keeps its own arrival.
+	from campy import segments
+	a = triggered_camera(tmp_path, "CamA", 1, 600)
+	b = triggered_camera(tmp_path, "CamB", 4, 600, seed=2)
+	segments.Write(str(tmp_path / "CamB"), [
+		dict(file="0.mp4", first_frame=1, last_frame=160, frames=99, lost=61, lost_frames="100-160", ended="ffmpeg stopped"),
+		dict(file="0.part2.mp4", first_frame=161, last_frame=None, frames=None, lost=None, lost_frames="", ended="")])
+	summary, _ = run(tmp_path)
+	s = summary["cameras"]["CamB"]
+	assert not any("more arrival times" in w for w in s["warnings"])
+	assert (s["start_trigger"], s["start_unsure"]) == (4, False)
+	truth = {n: k for n, k in b.items() if not 100 <= n <= 160}
+	assert {int(r["frame"]): int(r["trigger"]) for r in aligned(tmp_path, "CamB")} == truth
+	assert len(aligned(tmp_path, "CamA")) == len(a)
