@@ -181,6 +181,7 @@ puts every camera on the trigger's timeline (`campy-session` runs it after each 
 - A recording that stopped without closing has each file up to its own last write, about every second:
   - frames in a RatCam's `frametimes.npy` that `ratcam_frames.csv` had not written yet: `campy-align` aligns the frames both have, and says how many it left out. A RatCam with none yet is reported with no frames, and its pulses still place the other cameras;
   - frames in `frametimes.npy` without arrival times in `hosttimes.npy` (written just after it): every frame is aligned, the start is worked out from the arrival times there are, and the summary says so;
+  - more arrival times in `hosttimes.npy` than frames in `frametimes.npy`: campy was killed as it closed the recording, after cutting `frametimes.npy` to the video's frames and before `hosttimes.npy`. The extra arrival times (frames the video never took, and frames lost in a stopped ffmpeg that `segments.csv` names) are left out, every other frame keeps its own, and the summary says so;
   - `ratcam_sync.csv` not yet in order of time (campy sorts it when the recording closes): `campy-align` sorts it.
 
 ## Checking that cameras expose together

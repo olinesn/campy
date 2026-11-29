@@ -49,6 +49,8 @@ HEADER_BYTES = 128 # the whole .npy header: a multiple of 64, as numpy writes it
 CLOSE_TRIES = 3
 CLOSE_WAIT_S = 1.0
 
+COPY_BYTES = 16 << 20 # GrowingNpy.Drop copies a file this much at a time
+
 
 class GrowingNpy:
 	"""
@@ -68,14 +70,17 @@ class GrowingNpy:
 		# Bytes per value, or per column
 		return self.dtype.itemsize * (self.rows or 1)
 
-	def WriteHeader(self, count=None):
-		count = self.count if count is None else count
+	def Header(self, count):
 		shape = (count,) if self.rows is None else (self.rows, count)
 		text = "{{'descr': {!r}, 'fortran_order': {}, 'shape': {}, }}".format(
 			np.lib.format.dtype_to_descr(self.dtype), self.rows is not None, shape)
 		text = text.ljust(self.header_bytes - 11) + "\n" # magic, version and length take 10 bytes
+		return b"\x93NUMPY\x01\x00" + struct.pack("<H", len(text)) + text.encode("latin1")
+
+	def WriteHeader(self, count=None):
+		count = self.count if count is None else count
 		self.file.seek(0)
-		self.file.write(b"\x93NUMPY\x01\x00" + struct.pack("<H", len(text)) + text.encode("latin1"))
+		self.file.write(self.Header(count))
 		self.file.seek(0, os.SEEK_END)
 
 	def Append(self, values):
@@ -115,32 +120,69 @@ class GrowingNpy:
 		self.broken = False
 
 	def Truncate(self, count):
-		# Keeps the first count values (or columns), and drops the rest
+		# Keeps the first count values (or columns), and drops the rest. The
+		# smaller header goes first and the cut after, as Append's order is
+		# the other way round: a file cut off between the two says only what
+		# it holds, and the rest past it is left out (np.load reads as many
+		# as the header says).
 		self.Mend()
 		count = min(self.count, max(0, int(count)))
-		self.file.truncate(self.header_bytes + count * self.Width())
-		self.count = count # the file holds no more than this now, whatever the header says
-		self.WriteHeader()
-		self.file.flush()
+		try:
+			self.WriteHeader(count)
+			self.file.flush()
+			self.count = count # the file surely holds this many, whatever else it holds past them
+			self.file.truncate(self.header_bytes + count * self.Width())
+			self.file.flush()
+		except BaseException:
+			self.broken = True
+			raise
 
-	def Drop(self, places):
-		# Leaves out the values (or columns) at these places, 0 = the first:
-		# the file is rewritten in place, from the first one left out
-		places = sorted(set(int(p) for p in places if 0 <= int(p) < self.count))
+	def Drop(self, places, keep=None):
+		# Leaves out the values (or columns) at these places, 0 = the first,
+		# and with keep, all from keep on. The file is written whole beside
+		# itself (<name>.tmp) and moved into place (os.replace), so that one
+		# cut short at any point is as it was or as it is now, each a valid
+		# .npy, never part of both: rewritten in place, from the first value
+		# left out, it could hold the last values twice. Costs a copy of the
+		# file on the disk while it is written, and its time (about 1 s for a
+		# day's frametimes.npy at 100 fps, 140 MB).
+		count = self.count if keep is None else min(self.count, max(0, int(keep)))
+		places = sorted(set(int(p) for p in places if 0 <= int(p) < count))
 		if not places:
+			if count < self.count:
+				self.Truncate(count)
 			return
 		self.Mend()
-		width = self.Width()
-		start = places[0]
-		self.file.seek(self.header_bytes + start * width)
-		tail = np.frombuffer(self.file.read((self.count - start) * width), self.dtype).reshape(self.count - start, -1)
-		tail = np.delete(tail, [p - start for p in places], axis=0)
-		self.file.seek(self.header_bytes + start * width)
-		self.file.write(tail.tobytes())
-		self.count -= len(places)
-		self.file.truncate(self.header_bytes + self.count * width)
-		self.WriteHeader()
+		width, path = self.Width(), os.fspath(self.path)
+		temp = path + ".tmp"
 		self.file.flush()
+		try:
+			with open(temp, "wb") as out:
+				out.write(self.Header(count - len(places)))
+				for a, b in zip([-1] + places, places + [count]): # the values between two left out
+					self.file.seek(self.header_bytes + (a + 1) * width)
+					left = (b - a - 1) * width
+					while left:
+						block = self.file.read(min(left, COPY_BYTES))
+						if not block:
+							raise OSError("{} ended before its count of values".format(path))
+						out.write(block)
+						left -= len(block)
+				out.flush()
+				os.fsync(out.fileno()) # on the disk before it replaces the file, for a power cut
+			self.file.close() # Windows replaces no file that is open
+			os.replace(temp, path)
+		except BaseException:
+			try:
+				os.remove(temp)
+			except OSError:
+				pass
+			raise
+		finally:
+			if self.file.closed:
+				self.file = open(path, "r+b") # this process's own file, as in Mend
+				self.file.seek(0, os.SEEK_END)
+		self.count = count - len(places)
 
 	def Close(self):
 		self.file.close()
@@ -315,13 +357,16 @@ class FrameTimes:
 			self.count = max(0, int(keep))
 		drop = sorted(set(int(p) for p in drop or () if 0 <= int(p) < self.count))
 		self.count -= len(drop)
+		# Each file is cut in one step (Drop), frametimes.npy first: a process
+		# cut short between the two leaves hosttimes.npy longer than
+		# frametimes.npy, which only this can (Flush writes frametimes.npy
+		# first), and as it was, so its rows are still told apart: the frames
+		# of frametimes.npy and segments.csv's lost frames (segments.HostRows)
 		for i, f in enumerate(self.files):
 			if f is None:
 				continue
 			try:
-				if keep is not None and keep < f.count:
-					f.Truncate(keep)
-				f.Drop(drop)
+				f.Drop(drop, keep=keep)
 			except Exception as e:
 				problems.append("could not cut {} to the video's frames: {}".format(self.FILES[i][0], ErrorText(e)))
 			finally:

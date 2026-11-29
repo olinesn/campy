@@ -236,7 +236,11 @@ class Camera:
 		self.host = np.load(path).astype(np.int64) if os.path.isfile(path) else None
 		# Frames lost in a stopped ffmpeg still have rows when campy was cut
 		# short before it took them out (segments.csv names them)
-		keep = segments.KeepRows(self.frames, segments.LostFrames(self.folder))
+		lost = segments.LostFrames(self.folder)
+		if self.host is not None and len(self.host) > len(self.frames):
+			# Cut short as campy cut frametimes.npy, and not yet hosttimes.npy, to the video's frames
+			self.host = segments.HostRows(self.frames, self.host, lost)
+		keep = segments.KeepRows(self.frames, lost)
 		# A camera that did not close its recording (campy killed, a power
 		# cut): frametimes.npy can have rows for frames that never reached its
 		# video, which ends at its last fragment written. Its files' frames
