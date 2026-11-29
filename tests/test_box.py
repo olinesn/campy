@@ -537,12 +537,23 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 	for e in in_pause:
 		# Stamped with the first bout's last frame and the time since it (0.3 s and more), not a frame of its own
 		assert e["frame"] == k - 1 and e["after_us"] > 250000, e
-	for e in pokes:
-		# In a bout: a frame of that bout, within a few periods of its pulse (more than one if the board missed some)
-		if b1 + 20000 < e["board_us"] < b1_end:
-			assert 1 <= e["frame"] < k and 0 <= e["after_us"] < 100000, e
-		elif b2 + 20000 < e["board_us"] < b2_end:
-			assert e["frame"] >= k and 0 <= e["after_us"] < 100000, e
+	# In a bout: stamped with a frame of that bout and the time since its pulse. The frame the board saw last: the
+	# pulse just before the poke, unless the busy computer held the simulated board's process up past the pulses in
+	# between, which it then missed (it polls the pin in real time, as a real board wouldn't miss them). Once on
+	# GitHub's Linux runner (PR #576, 29 November) it missed 15 in a row, frames 47 to 61, and the poke after them was
+	# stamped frame 46, 257 ms on. So: the time it gives is that of a pulse of the bout (as the polled pin went high,
+	# within its 3 ms), its frame is that pulse's count less the pulses the board missed before it, and the pulses
+	# since, unseen, are no more than the board missed in that bout by its own count
+	counted = json.load(open(str(tmp_path / "box.json")))["board_frames"] # every rise the board counted, both bouts
+	for start, first, missed in ((b1, 1, n - (k - 1)), (b2, k, n - (counted - (k - 1)))):
+		for e in pokes:
+			if not start + 20000 < e["board_us"] < start + (n - 1) * period:
+				continue
+			rise = e["board_us"] - e["after_us"]
+			j = (rise - start + period // 2) // period # the bout's pulse it names, from 0
+			due = (e["board_us"] - start) // period # the bout's last pulse due by the poke
+			assert 0 <= j <= due and -1000 < rise - (start + j * period) < 4000, (e, j)
+			assert first + j - missed <= e["frame"] <= first + j and due - j <= missed, (e, j, due, missed)
 	# Each poke in the pause rewarded and marked at once, by the board's links, with no frame to wait for
 	pulses = [e for e in ev if e["kind"] == "pulse"]
 	for e in in_pause:
