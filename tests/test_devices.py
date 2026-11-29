@@ -177,6 +177,12 @@ def test_spikeglx_files_counted_once_per_gate_opening(tmp_path):
 			"run_g0_t2.obx0.obx.bin"):
 		(tmp_path / name).write_bytes(b"")
 	assert (spikeglx.Files(str(tmp_path)), spikeglx.Openings(str(tmp_path))) == (5, 3)
+	# In a folder such as "M12 [ChR2]" too: the brackets are part of its name, not a pattern
+	lab = tmp_path / "M12 [ChR2]"
+	lab.mkdir()
+	for path in tmp_path.glob("*.bin"):
+		(lab / path.name).write_bytes(b"")
+	assert (spikeglx.Files(str(lab)), spikeglx.Openings(str(lab))) == (5, 3)
 
 
 def test_a_clock_time_for_the_picos_start():

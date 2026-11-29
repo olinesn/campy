@@ -238,7 +238,7 @@ def Videos(folder):
 	videos = []
 	for camera in sorted(Cameras(folder)):
 		for sub in ("", "calibration_images"):
-			for path in sorted(glob.glob(os.path.join(folder, camera, sub, "*"))):
+			for path in sorted(glob.glob(os.path.join(glob.escape(os.path.join(folder, camera, sub)), "*"))):
 				name = os.path.basename(path)
 				if os.path.isfile(path) and name.lower().endswith(VIDEO_EXTENSIONS) and not segments.NotTheVideo(name):
 					videos.append(path)
@@ -374,7 +374,7 @@ def StepRemux(folder, settings, log, ffmpeg=None, stop=None):
 def LivePartLogs(folder):
 	# campy-live's logs in the folder, in the order they were written: campy-live.npy, campy-live.part2.npy, ...
 	logs = [os.path.join(folder, "campy-live.npy")] if os.path.isfile(os.path.join(folder, "campy-live.npy")) else []
-	parts = glob.glob(os.path.join(folder, "campy-live.part*.npy"))
+	parts = glob.glob(os.path.join(glob.escape(folder), "campy-live.part*.npy"))
 	def Number(path):
 		m = re.search(r"\.part(\d+)\.npy$", path)
 		return int(m.group(1)) if m else 0
