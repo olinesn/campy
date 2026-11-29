@@ -62,7 +62,7 @@ campy-cage (Main) does it for a recording's or a folder's pictures:
 docs/pose3d.md, "The cage from the grid".
 """
 
-import argparse, json, math, os, re, subprocess, sys, time
+import argparse, json, math, os, re, subprocess, sys, threading, time
 
 import numpy as np
 
@@ -118,17 +118,75 @@ def Remap(m, uv):
 	return cv2.remap(m, pad[..., 0], pad[..., 1], cv2.INTER_LINEAR).ravel()[:N] if N else np.zeros(0, np.float32)
 
 
+# ---------------------------------------------------------------- numba (optional)
+
+_FAST = {"state": "idle", "module": None, "seconds": None, "error": None, "thread": None}
+_FAST_LOCK = threading.Lock()
+
+
+def StartFast():
+	"""Starts loading numba's compiled loop (campy/cagegrid_numba.py) in a thread of its own, once, and returns at
+	once: compiling it takes seconds the first time (numba keeps it after). CAMPY_NUMBA=0 in the environment: not at
+	all."""
+	with _FAST_LOCK:
+		if _FAST["state"] != "idle":
+			return
+		if os.environ.get("CAMPY_NUMBA", "").strip() == "0":
+			_FAST["state"] = "off"
+			return
+		_FAST["state"] = "loading"
+		_FAST["thread"] = threading.Thread(target=_LoadFast, daemon=True, name="campy cagegrid numba")
+		_FAST["thread"].start()
+
+
+def _LoadFast():
+	t0 = time.perf_counter()
+	try:
+		import importlib
+		module = importlib.import_module("campy.cagegrid_numba")
+		module.WarmUp()
+	except ImportError as e:
+		_FAST.update(state="missing", error=str(e))
+		return
+	except Exception as e: # numba's compiler: numpy does it
+		_FAST.update(state="failed", error="{}: {}".format(type(e).__name__, e))
+		return
+	_FAST.update(module=module, seconds=time.perf_counter() - t0, state="ready")
+
+
+def Fast(wait=False):
+	"""numba's compiled loop (the campy.cagegrid_numba module) once loaded, else None. wait: start loading it if it
+	hasn't started, and wait for it."""
+	if wait:
+		StartFast()
+		thread = _FAST["thread"]
+		if thread is not None:
+			thread.join()
+	return _FAST["module"] if _FAST["state"] == "ready" else None
+
+
+def FastStatus():
+	"""{"state": idle, loading, ready, missing (no numba), failed or off (CAMPY_NUMBA=0), "numba": its version once
+	ready, "seconds": how long loading it took, "error"}."""
+	m = _FAST["module"]
+	return {"state": _FAST["state"], "numba": m.VERSION if m is not None else None, "seconds": _FAST["seconds"],
+		"error": _FAST["error"]}
+
+
 class Views:
 	"""
 	Each camera's ridge maps, sharp and blurred, and where world points land in its picture. The blurs are
 	fractions of the grid's square as each camera sees it (square_px: pixels; None: 40, as the DoublePoke box's
-	cameras see it): a tenth for "coarse", a fifth for "wide", which sweeps from far off.
+	cameras see it): a tenth for "coarse", a fifth for "wide", which sweeps from far off. fast: project with numba's
+	compiled loop (campy/cagegrid_numba.py, the same pixels) when it loads; False: with numpy.
 	"""
 
 	BLUR = {"fine": 0.0, "coarse": 0.1, "wide": 0.2}
 
-	def __init__(self, cameras, images, maps=None, square_px=None):
+	def __init__(self, cameras, images, maps=None, square_px=None, fast=True):
 		import cv2
+		if fast:
+			StartFast() # compiles (the first time) while the ridge maps are made
 		self.cameras = list(cameras)
 		self.maps = {k: [] for k in self.BLUR}
 		ridges = maps if maps is not None else [RidgeMap(im) for im in images]
@@ -139,11 +197,21 @@ class Views:
 		self.shapes = [r.shape for r in ridges]
 		self.fold = [0.8 * FoldRadius2(c.dist) for c in self.cameras]
 		self.centres = np.array([c.center for c in self.cameras])
+		self.fast = Fast(wait=True) if fast else None
 
 	def Project(self, c, P):
 		"""World points (..., 3) -> pixels (..., 2) in camera c, and which land in its picture, in front of it."""
 		cam = self.cameras[c]
 		Xc = np.asarray(P, float) @ cam.R.T + cam.t
+		if self.fast is not None:
+			# What follows, in numba's loop (the same arithmetic in the same order: the same pixels)
+			flat = np.ascontiguousarray(Xc.reshape(-1, 3))
+			uv, ok = np.empty((len(flat), 2)), np.empty(len(flat), np.bool_)
+			k1, k2, p1, p2, k3 = (float(x) for x in cam.dist)
+			h, w = self.shapes[c]
+			self.fast.Project(flat, float(cam.f[0]), float(cam.f[1]), float(cam.c[0]), float(cam.c[1]), k1, k2, p1,
+				p2, k3, float(self.fold[c]), int(h), int(w), uv, ok)
+			return uv.reshape(Xc.shape[:-1] + (2,)), ok.reshape(Xc.shape[:-1])
 		z = Xc[..., 2]
 		with np.errstate(divide="ignore", invalid="ignore"):
 			n = Xc[..., :2] / z[..., None]
@@ -268,8 +336,9 @@ def Fit(cameras, images, size=None, pitch=INCH, up=None, maps=None, say=None):
 	reach = float(np.median(far))                                               # how far the cameras are
 	square = [pitch * float(np.mean(c.f)) / max(d, 1e-9) for c, d in zip(cameras, far)]   # the grid's square, px
 	vw = Views(cameras, images, maps, square)
-	say("{} cameras' ridge maps; the grid's square {} px where they look ({:.1f} s)".format(len(cameras),
-		"-".join("{:.0f}".format(x) for x in (min(square), max(square))), time.monotonic() - t0))
+	say("{} cameras' ridge maps; the grid's square {} px where they look; points projected with {} ({:.1f} s)".format(
+		len(cameras), "-".join("{:.0f}".format(x) for x in (min(square), max(square))),
+		"numba" if vw.fast is not None else "numpy ({})".format(FastStatus()["state"]), time.monotonic() - t0))
 	if up is None:
 		up, spread = CameraUp(cameras)
 		if spread > 0.3:
@@ -684,8 +753,10 @@ def MakeCage(fit, cameras, height=None, margin=pose3d.CAGE_MARGIN):
 
 
 class _Bare(Views):
-	# Views without pictures: only Project, with each camera's calibrated size as its picture's
+	# Views without pictures: only Project, with each camera's calibrated size as its picture's; in numpy (a few
+	# points: the cage's corners, the check's lines)
 	def __init__(self, cameras):
+		self.fast = None
 		self.cameras = list(cameras)
 		self.shapes = [(int(c.size[1]), int(c.size[0])) if c.size is not None else (10 ** 6, 10 ** 6) for c in cameras]
 		self.fold = [0.8 * FoldRadius2(c.dist) for c in self.cameras]

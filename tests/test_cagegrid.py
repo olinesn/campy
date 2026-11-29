@@ -446,3 +446,76 @@ def test_the_view_checks_the_cameras_names_at_the_start_of_a_recording(scene, tm
 	viewer.cageAt = None
 	viewer.WatchCage()
 	assert viewer.cageGrid is None and viewer.names is None
+
+
+# ---------------------------------------------------------------- numba (campy/cagegrid_numba.py)
+
+def awkward_points(cams, n=20000, seed=3):
+	# Around the box, and where a projection can go wrong: behind a camera, on its own plane and at its centre
+	# (dividing by nearly 0), far out past where its lens model folds back, and not numbers at all
+	rng = np.random.default_rng(seed)
+	P = [rng.normal(0, 300, (n, 3))]
+	for c in cams:
+		a, b = rng.normal(0, 200, (2, 200))
+		P += [c.center + a[:, None] * c.R[0] + b[:, None] * c.R[1], # its own plane
+			c.center - (rng.uniform(1, 500, 200)[:, None] * c.R[2]), # behind it
+			c.center + rng.normal(0, 1e-9, (20, 3)), # at its centre
+			c.center + rng.uniform(1, 50, 200)[:, None] * (c.R[2] + 3 * c.R[0])] # far off its axis
+	P.append(np.array([[np.nan, 0, 0], [0, np.inf, 0], [-np.inf, np.inf, np.nan], [0, 0, 0]]))
+	return np.concatenate(P)
+
+
+@pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning") # the not-numbers points
+def test_numba_projection_gives_numpys_pixels_to_the_last_bit(monkeypatch):
+	pytest.importorskip("numba")
+	# numba's loop, whatever CAMPY_NUMBA says for the other tests
+	monkeypatch.delenv("CAMPY_NUMBA", raising=False)
+	monkeypatch.setattr(cagegrid, "_FAST", {"state": "idle", "module": None, "seconds": None, "error": None,
+		"thread": None})
+	assert cagegrid.Fast(wait=True) is not None, cagegrid.FastStatus()
+	cams = rig()
+	maps = [np.random.default_rng(i).uniform(0, 1, SHAPE).astype(np.float32) for i in range(len(cams))]
+	fast, slow = cagegrid.Views(cams, None, maps), cagegrid.Views(cams, None, maps, fast=False)
+	assert fast.fast is not None and slow.fast is None
+	P = awkward_points(cams)
+	for c in range(len(cams)):
+		(a, ok_a), (b, ok_b) = fast.Project(c, P), slow.Project(c, P)
+		assert ok_a.sum() > 1000 and np.array_equal(ok_a, ok_b)
+		assert np.array_equal(a, b, equal_nan=True) # every pixel, in the picture or not, to the last bit
+		# Any shape of points
+		(a, ok_a), (b, ok_b) = fast.Project(c, P[:6000].reshape(20, 300, 3)), slow.Project(c, P[:6000].reshape(20, 300, 3))
+		assert a.shape == (20, 300, 2) and ok_a.shape == (20, 300)
+		assert np.array_equal(a, b, equal_nan=True) and np.array_equal(ok_a, ok_b)
+	# What the sweep reads: each camera's ridge maps at those points, at every blur
+	for level in cagegrid.Views.BLUR:
+		(Sa, Va), (Sb, Vb) = fast.Sample(P[:20000], level), slow.Sample(P[:20000], level)
+		assert np.array_equal(Sa, Sb) and np.array_equal(Va, Vb)
+
+
+@pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning") # the not-numbers points
+def test_numba_off_or_missing_leaves_numpy(monkeypatch):
+	import sys
+	cams = rig()
+	maps = [np.zeros(SHAPE, np.float32) for _ in cams]
+	P = awkward_points(cams, n=2000)
+	want = [cagegrid.Views(cams, None, maps, fast=False).Project(c, P) for c in range(len(cams))]
+	idle = {"state": "idle", "module": None, "seconds": None, "error": None, "thread": None}
+	# CAMPY_NUMBA=0: not loaded at all
+	monkeypatch.setattr(cagegrid, "_FAST", dict(idle))
+	monkeypatch.setenv("CAMPY_NUMBA", "0")
+	vw = cagegrid.Views(cams, None, maps)
+	assert vw.fast is None and cagegrid.FastStatus()["state"] == "off"
+	for c, (uv, ok) in enumerate(want):
+		got = vw.Project(c, P)
+		assert np.array_equal(got[0], uv, equal_nan=True) and np.array_equal(got[1], ok)
+	# No numba: said so, and numpy
+	monkeypatch.setattr(cagegrid, "_FAST", dict(idle))
+	monkeypatch.delenv("CAMPY_NUMBA")
+	monkeypatch.setitem(sys.modules, "numba", None)
+	monkeypatch.delitem(sys.modules, "campy.cagegrid_numba", raising=False)
+	vw = cagegrid.Views(cams, None, maps)
+	status = cagegrid.FastStatus()
+	assert vw.fast is None and status["state"] == "missing" and "numba" in status["error"]
+	for c, (uv, ok) in enumerate(want):
+		got = vw.Project(c, P)
+		assert np.array_equal(got[0], uv, equal_nan=True) and np.array_equal(got[1], ok)
