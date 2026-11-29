@@ -107,7 +107,7 @@ their last second.
 import argparse, csv, glob, json, os, re, shlex, shutil, struct, subprocess, sys, time, uuid
 from datetime import datetime
 
-from campy import align, copycheck, segments, strictjson
+from campy import align, copycheck, newfiles, segments, strictjson
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
@@ -198,7 +198,7 @@ def Metadata(path):
 	# metadata.csv's key, value rows (campy writes one per line)
 	values = {}
 	try:
-		with open(path, newline="") as f:
+		with newfiles.ReadMetadataText(path) as f:
 			for row in csv.reader(f):
 				if len(row) >= 2 and row[0]:
 					values[row[0]] = row[1]
