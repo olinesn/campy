@@ -44,7 +44,9 @@ Delete: only after a check that found every file the same, and only when
 - nothing else wants the folder (a recording into it, a copy of it waiting),
 - no program has a file in it open (SpikeGLX, ffmpeg, campy, a viewer): on
   Windows each file must open for this program alone; on Linux no process's
-  open files or working folder are in it (/proc); on macOS lsof finds none,
+  open files or working folder are in it (/proc: only the processes of the user
+  campy runs as, unless it runs as root; another user's, or a system service's,
+  can't be read and aren't seen); on macOS lsof finds none,
 - and every file is as it was checked (the same names, sizes and change times):
   nothing was written since.
 The folder is first renamed to <name>.deleting-campy (so nothing can open it
@@ -400,7 +402,8 @@ def _OpenWindows(folder):
 
 
 def _OpenLinux(folder):
-	# Every process's open files and working folder, from /proc (those of this user's processes: the rig's programs)
+	# Every process's open files and working folder, from /proc. Only this user's processes can be read (all of them
+	# as root): another user's are skipped, unseen. The rig's programs run as one user; docs/live-tracking.md says so
 	root = os.path.realpath(folder)
 	inside = lambda p: p == root or p.startswith(root + os.sep)
 	busy = []
