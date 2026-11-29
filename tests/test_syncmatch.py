@@ -162,3 +162,168 @@ def test_from_the_sketch_to_frame_times(sim):
 	assert (result["pulse"] >= 0).sum() == n
 	_, frame_rec = syncmatch.FrameTimes(result, SYNC["frame_period_us"], len(camera))
 	assert np.abs(frame_rec - (-3.2 + 1.004 * (camera - t0) / 1e6)).max() < 30e-6
+
+
+# ------------------------------------------------------------------ gaps found by mutation testing
+
+def test_two_rises_on_one_pulse_the_nearer_is_it():
+	# A stray of the sync pulse's own width 5 ms after one pulse, and another 5 ms before a later one: each real
+	# rise keeps its pulse, whichever of the two comes first, and the strays are extra
+	r, f, n = recorder(SYNC, hours=0.2)
+	after, before = r[50] + 0.005, r[100] - 0.005
+	rises, falls = np.r_[r, after, before], np.r_[f, after + 0.01, before + 0.01]
+	order = np.argsort(rises)
+	rises, falls = rises[order], falls[order]
+	result = syncmatch.Match(rises, SYNC, falls)
+	pulse = result["pulse"]
+	assert (pulse >= 0).sum() == n
+	for t in (after, before):
+		assert pulse[np.flatnonzero(rises == t)[0]] == -1
+	for t in (r[50], r[100]):
+		assert pulse[np.flatnonzero(rises == t)[0]] >= 0
+	assert len(result["missing"]) == 0
+
+
+def test_a_stray_far_from_a_lost_pulse_does_not_stand_in_for_it():
+	# The recorder lost pulse 60, and has a stray of the right width 80 ms after where it was: the pulse is missing,
+	# the stray extra (a pulse is one within a quarter of the shortest gap of its planned time)
+	r, f, n = recorder(SYNC, hours=0.2)
+	lost = r[60]
+	stray = lost + 0.08
+	rises = np.r_[np.delete(r, 60), stray]
+	falls = np.r_[np.delete(f, 60), stray + 0.01]
+	order = np.argsort(rises)
+	rises, falls = rises[order], falls[order]
+	result = syncmatch.Match(rises, SYNC, falls)
+	assert result["pulse"][np.flatnonzero(rises == stray)[0]] == -1
+	assert len(result["missing"]) == 1
+	assert abs(result["map"].ToRecorder(result["planned_us"][result["missing"][0]] / 1e6) - lost) < 50e-6
+
+
+def test_a_pulse_too_wide_is_not_the_sync_pulse():
+	# A 30 ms pulse (three times the sync pulse's width) between two pulses is set aside, as a 2 ms one is
+	r, f, n = recorder(SYNC, hours=0.2)
+	wide = (r[40] + r[41]) / 2
+	rises, falls = np.r_[r, wide], np.r_[f, wide + 0.03]
+	order = np.argsort(rises)
+	rises, falls = rises[order], falls[order]
+	result = syncmatch.Match(rises, SYNC, falls)
+	i = np.flatnonzero(rises == wide)[0]
+	assert not result["good"][i] and result["pulse"][i] == -1
+	assert result["good"].sum() == n
+
+
+def test_a_recorder_started_hours_into_a_long_session_matches_with_ends_us():
+	# A ChronicRecord session: the Pico's sync file says when its train ended (ends_us), and a recorder started
+	# 7 hours in (past the 6 hours planned by default) is still placed in the train
+	sync = dict(seed=11, width_us=10000, min_gap_ms=200, max_gap_ms=1000)
+	up, _ = syncmatch.SyncEdges(sync, 7.2 * 3600e6)
+	skip = int((up < 7 * 3600e6).sum())
+	r, f, n = recorder(sync, hours=7.2, offset_s=-25200.0, skip=skip)
+	with pytest.raises(SystemExit, match="Too few sync pulses"):
+		syncmatch.Match(r, sync, f)
+	result = syncmatch.Match(r, dict(sync, ends_us=int(7.2 * 3600e6)), f)
+	assert (result["pulse"] >= 0).sum() == n
+	assert result["pulse"][0] == skip
+
+
+def test_reading_edges_files(tmp_path):
+	# A line that isn't numbers after the first stops it, rather than being skipped
+	bad = tmp_path / "bad.csv"
+	bad.write_text("rise,fall\n1.0,1.01\n2.0,2.01\noops,3.01\n4.0,4.01\n")
+	with pytest.raises(SystemExit, match="isn't numbers"):
+		syncmatch.ReadEdges(str(bad))
+	# Rows of two widths: the rises of all of them, and no falls
+	mixed = tmp_path / "mixed.csv"
+	mixed.write_text("1.0,1.01\n2.0\n3.0,3.01\n")
+	rises, falls = syncmatch.ReadEdges(str(mixed))
+	assert list(rises) == [1.0, 2.0, 3.0] and falls is None
+	# Rows out of order: sorted by rise, each fall staying with its rise
+	shuffled = tmp_path / "shuffled.csv"
+	shuffled.write_text("3.0,3.01\n1.0,1.02\n2.0,2.03\n")
+	rises, falls = syncmatch.ReadEdges(str(shuffled))
+	assert list(rises) == [1.0, 2.0, 3.0] and np.allclose(falls - rises, [0.02, 0.03, 0.01])
+
+
+def test_the_command_reads_a_trigger_json_style_record(tmp_path):
+	# A file holding the settings under "sync" (as trigger.json does) is read as sync.json
+	r, f, n = recorder(SYNC, hours=0.1)
+	np.save(tmp_path / "edges.npy", np.c_[r, f])
+	(tmp_path / "trigger.json").write_text(json.dumps(dict(port="COM3", sync=SYNC)))
+	summary, _ = syncmatch.Main([str(tmp_path / "edges.npy"), "--sync", str(tmp_path / "trigger.json")])
+	assert summary["matched"] == n and summary["seed"] == SYNC["seed"]
+
+
+def plan(sync=SYNC, until_us=3600e6):
+	planned, _ = syncmatch.SyncEdges(sync, until_us)
+	return planned, syncmatch.Gaps(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], len(planned))
+
+
+def test_a_gap_beyond_the_longest_is_not_read_as_another_place_in_the_plan():
+	# Four gaps read as whole ms make a key, one digit per gap: a gap one past the longest (1001 ms here) must not
+	# carry into the next digit and read as another window of the plan
+	planned, gaps = plan()
+	keys, order = syncmatch.Keys(gaps, SYNC["max_gap_ms"] + 1)
+	k = int(np.flatnonzero(gaps[2:] > SYNC["min_gap_ms"])[0]) + 1 # pulse k's second gap can lose 1 ms
+	g = gaps[k + 1:k + 1 + syncmatch.RUN].copy()
+	g[0] += SYNC["max_gap_ms"] + 1
+	g[1] -= 1
+	rises = np.r_[0, np.cumsum(g)] / 1000.0
+	ri, wi, pk = syncmatch.SearchChunk(rises, keys, order, SYNC["min_gap_ms"], SYNC["max_gap_ms"], np.array([1.0]))
+	assert len(pk) == 0
+	# The same window with the true gaps is placed at pulse k
+	rises = np.r_[0, np.cumsum(gaps[k + 1:k + 1 + syncmatch.RUN])] / 1000.0
+	ri, wi, pk = syncmatch.SearchChunk(rises, keys, order, SYNC["min_gap_ms"], SYNC["max_gap_ms"], np.array([1.0]))
+	assert list(pk) == [k]
+
+
+def test_a_window_found_in_two_places_in_the_plan_places_nothing():
+	planned, gaps = plan()
+	keys, order = syncmatch.Keys(gaps, SYNC["max_gap_ms"] + 1)
+	rises = np.r_[0, np.cumsum(gaps[11:11 + syncmatch.RUN])] / 1000.0
+	twice = np.searchsorted(keys, keys[np.flatnonzero(order == 10)[0]])
+	keys2, order2 = np.insert(keys, twice, keys[twice]), np.insert(order, twice, 999)
+	ri, wi, pk = syncmatch.SearchChunk(rises, keys2, order2, SYNC["min_gap_ms"], SYNC["max_gap_ms"], np.array([1.0]))
+	assert len(pk) == 0
+
+
+def test_one_window_alone_does_not_place_rises():
+	# Four gaps that match the plan once, among rises that match nothing, may be chance: no anchor
+	planned, gaps = plan()
+	rng = np.random.default_rng(3)
+	noise = np.cumsum(rng.uniform(0.2, 1.0, 40) + 0.0005) # never whole ms
+	window = noise[-1] + 0.3337 + (planned[500:500 + syncmatch.RUN + 1] - planned[500]) / 1e6
+	rises = np.r_[noise, window]
+	pairs, _ = syncmatch.Anchors(rises, planned, gaps, SYNC, 0.03)
+	assert pairs == []
+
+
+def test_a_window_that_disagrees_with_the_rest_is_dropped():
+	# 40 pulses in a row, then five whose gaps are a window far on in the plan (as if spliced in): the stretch is
+	# placed, the spliced window isn't
+	planned, gaps = plan()
+	run = (planned[100:140] - planned[100]) / 1e6
+	spliced = run[-1] + 0.4123 + (planned[3000:3000 + syncmatch.RUN + 1] - planned[3000]) / 1e6
+	rises = 2.0 + np.r_[run, spliced]
+	pairs, _ = syncmatch.Anchors(rises, planned, gaps, SYNC, 0.03)
+	assert pairs and all(k < 140 for _, k in pairs)
+	assert {i for i, _ in pairs} == set(range(40))
+
+
+def test_nearest_and_the_plans_end():
+	# One planned pulse: how far each time is from it
+	k, d = syncmatch.Nearest(np.array([5000.0]), np.array([4000.0, 7000.0]))
+	assert list(k) == [0, 0] and list(d) == [-1000.0, 2000.0]
+	# A rise planned exactly at until_us is in the plan
+	gaps = syncmatch.Gaps(1, 200, 1000, 10)
+	end = int(np.cumsum(gaps)[5]) * 1000
+	assert len(syncmatch.PlannedRises(1, 200, 1000, end)) == 6
+
+
+def test_a_segment_with_too_few_pulses_is_covered_by_the_line_before():
+	# 10 pulses in 0-30 s, 2 in 30-60 s, 10 in 60-90 s: two lines, the first from the start, the second from 60 s
+	board = np.r_[np.linspace(1, 28, 10), [35, 50], np.linspace(61, 88, 10)]
+	rec = 3 + 1.001 * board + np.where(board >= 60, 0.002, 0) + np.where((board > 30) & (board < 60), 0.0005, 0)
+	cmap = syncmatch.ClockMap.Fit(board, rec, 30)
+	assert len(cmap.lines) == 2 and np.isinf(cmap.bounds[0]) and cmap.bounds[1] == 60
+	assert np.allclose(cmap.ToRecorder([0.0, 10.0]), 3 + 1.001 * np.array([0.0, 10.0]))
