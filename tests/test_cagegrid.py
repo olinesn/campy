@@ -495,6 +495,8 @@ def test_numba_projection_gives_numpys_pixels_to_the_last_bit(monkeypatch):
 @pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning") # the not-numbers points
 def test_numba_off_or_missing_leaves_numpy(monkeypatch):
 	import sys
+	from conftest import NumbaLoadersDone
+	NumbaLoadersDone() # none still compiling when numba is hidden below
 	cams = rig()
 	maps = [np.zeros(SHAPE, np.float32) for _ in cams]
 	P = awkward_points(cams, n=2000)

@@ -335,6 +335,8 @@ def test_numba_loops_give_numpys_numbers_to_the_last_bit():
 
 def test_numba_off_or_missing_leaves_numpy(monkeypatch):
 	import sys
+	from conftest import NumbaLoadersDone
+	NumbaLoadersDone() # none still compiling when numba is hidden below
 	cams = rig()
 	X = scene(3)
 	rng = np.random.default_rng(8)

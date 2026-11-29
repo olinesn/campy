@@ -158,3 +158,17 @@ OUTPUTS_SKETCH = os.path.join(os.path.dirname(HERE), "campy", "outputs_board", "
 def outputs_sim(tmp_path_factory):
 	# campy/outputs_board/campy_outputs: the board campy-rules switches
 	return Compile(OUTPUTS_SKETCH, str(tmp_path_factory.mktemp("outputs") / "sim"))
+
+
+def NumbaLoadersDone():
+	"""
+	Waits for every numba loader thread of this process (ephyssort's, pose3d's, cagegrid's StartFast: "campy ...
+	numba") still compiling or loading. For a test that hides numba (sys.modules["numba"] = None) or replaces a
+	module's _FAST: a loader another test started, still running then, would compile with numba gone from under it,
+	which breaks the compile and can leave numba's on-disk cache (cache=True, shared by every test worker) holding a
+	function it can't load again ("No module named '<dynamic>'"), and would write its state into the test's _FAST.
+	"""
+	import threading
+	for thread in threading.enumerate():
+		if thread.name.startswith("campy ") and thread.name.endswith(" numba"):
+			thread.join()
