@@ -3,6 +3,7 @@ one at a time; the result in the recording's post.json; the folder remembered pe
 
 import json
 import os
+import shutil
 import threading
 import time
 import types
@@ -83,6 +84,38 @@ def test_a_copy_that_fails_says_so_in_post_json(tmp_path):
 	status = finished(queue)
 	assert status["jobs"][0]["state"] == "failed"
 	assert post.Load(folder)["steps"]["copy"]["state"] == "failed"
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_a_recording_moved_away_while_its_copy_waits_is_not_made_again_nor_said_copied(tmp_path, monkeypatch, delete):
+	# Moved by hand (onto a USB drive) while it waits behind a slow copy: its folder isn't made again here, and its copy
+	# fails, said so, instead of "done ... every file checked byte for byte (0 files)"
+	to = tmp_path / "share"
+	to.mkdir()
+	first, second = recording(tmp_path, "2026-11-10_09-00-00"), recording(tmp_path, "2026-11-10_10-00-00")
+	release, real = threading.Event(), post.StepCopy
+
+	def slow(folder, *args, **kwargs):
+		if folder == first:
+			release.wait(10)
+		return real(folder, *args, **kwargs)
+	monkeypatch.setattr(post, "StepCopy", slow)
+	sent = []
+	queue = copyqueue.CopyQueue(say=lambda text: None, out=open(os.devnull, "w"),
+		alert=lambda key, text, severity: sent.append((key, text)))
+	queue.Add(first, str(to), delete=delete)
+	queue.Add(second, str(to), delete=delete) # waits behind it
+	(tmp_path / "usb").mkdir()
+	shutil.move(second, str(tmp_path / "usb" / "2026-11-10_10-00-00"))
+	release.set()
+	jobs = {j["name"]: j for j in finished(queue)["jobs"]}
+	job = jobs["2026-11-10_10-00-00"]
+	assert job["state"] == "failed" and "isn't there any more" in job["message"], job
+	assert not os.path.exists(second) # not made again
+	assert not (to / "2026-11-10_10-00-00").exists() # nothing copied
+	assert jobs["2026-11-10_09-00-00"]["state"] == "done"
+	said = [text for key, text in sent if key == "copy/2026-11-10_10-00-00"]
+	assert len(said) == 1 and "isn't there any more" in said[0] and "kept on this computer" not in said[0], said
 
 
 def test_closing_leaves_the_copies_not_done_and_says_how_to_make_them(tmp_path, monkeypatch):
