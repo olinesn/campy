@@ -381,12 +381,87 @@ def test_ffmpeg_failing_after_the_camera_has_stopped(tmp_path, monkeypatch, caps
 def test_ffmpeg_that_fails_as_it_finishes_the_video(tmp_path, monkeypatch, capsys):
 	monkeypatch.setattr(writer, "write_frames", fake_write_frames())
 	monkeypatch.setattr(writer, "FfmpegProcess", lambda w: types.SimpleNamespace(returncode=1, pid=1234))
+	# Its file is counted; the stand-in writes none: taken to hold the frames it took
+	monkeypatch.setattr(writer.segments, "CountFrames", Uncountable)
 	run = CameraProcess(monkeypatch, params(tmp_path), FakeCamera())
 	run.Run()
 	why = "ffmpeg ended with exit code 1 as it finished the video"
-	assert "Camera0: {}. Its video can be read up to its last fragment".format(why) in capsys.readouterr().out
+	out = capsys.readouterr().out
+	assert "Camera0: {}. Its video can be read up to its last fragment".format(why) in out
+	assert "Camera0: could not count the frames in 0.mp4 (a stand-in ffmpeg); taken to hold the 50 its ffmpeg " \
+		"took.\n" in out
 	meta = run.Metadata()
 	assert meta["videoError"] == why and meta["framesWritten"] == "50"
+
+
+def test_a_restart_then_an_error_as_the_last_file_closes_keeps_a_row_for_every_frame_the_files_hold(tmp_path,
+		monkeypatch):
+	# The first ffmpeg stops (restartFfmpeg: a new one goes on in 0.part2.mp4),
+	# and the second exits non-zero as it finishes the video. frametimes.npy
+	# keeps one row per frame the two files hold: the frame the stopped ffmpeg
+	# held is left out, and the last frames are not cut off.
+	received = {} # file -> the frame numbers (each frame's gray level) that reached it
+
+	def write_frames(path, size, **kwargs):
+		got = received.setdefault(os.path.basename(path), [])
+		while True:
+			frame = yield
+			if frame is None:
+				continue
+			if os.path.basename(path) == "0.mp4" and len(got) >= 10:
+				raise IOError("[Errno 32] Broken pipe\n\nFFMPEG COMMAND:\nffmpeg ...")
+			got.append(int(frame[0, 0]))
+			with open(path, "ab") as f:
+				f.write(b"x")
+
+	started = []
+
+	def ffmpeg_process(w):
+		# The first ffmpeg has no process; the restarted one exits 1 as it finishes the video
+		started.append(w)
+		return None if len(started) == 1 else types.SimpleNamespace(returncode=1, pid=4321)
+
+	def count_frames(path, frame_rate, given, **kwargs):
+		# What the stand-in put in the file: its first frames given, in order
+		n = len(received[os.path.basename(path)])
+		return bytearray([1] * n + [0] * (given - n))
+
+	monkeypatch.setattr(writer, "write_frames", write_frames)
+	monkeypatch.setattr(writer, "FfmpegProcess", ffmpeg_process)
+	monkeypatch.setattr(writer.segments, "CountFrames", count_frames)
+	run = CameraProcess(monkeypatch, params(tmp_path, restartFfmpeg=True), FakeCamera())
+	run.Run()
+	in_files = received["0.mp4"] + received.get("0.part2.mp4", [])
+	assert run.recording.restarts == 1 and received.get("0.part2.mp4"), received
+	assert "as it finished the video" in run.recording.videoError
+	assert [int(n) for n in run.FrameTimes()[0]] == in_files
+	assert run.Metadata()["framesWritten"] == str(len(in_files))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="limits ffmpeg's file size with RLIMIT_FSIZE")
+def test_rows_match_the_video_when_ffmpeg_fails_as_it_finishes_it(tmp_path, monkeypatch):
+	# The disk refuses ffmpeg's last writes as it finishes the video (the disk
+	# fills, or the file reaches a FAT32 disk's 4 GB limit, in the last
+	# second): here the real ffmpeg under a file-size limit, so it writes the
+	# fragments it cuts while the camera records but not all of the last one.
+	# The video is counted, and frametimes.npy and framesWritten have only its
+	# frames.
+	limit = 9216 # bytes: this camera's 3 s video is about 11 kB, its first two fragments under 9 kB
+	real = imageio_ffmpeg.get_ffmpeg_exe()
+	small_disk = tmp_path / "ffmpeg-on-a-small-disk"
+	small_disk.write_text("#!{}\nimport os, resource, signal, sys\nsignal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+		"resource.setrlimit(resource.RLIMIT_FSIZE, ({limit}, {limit}))\nos.execv({real!r}, [{real!r}] + sys.argv[1:])\n"
+		.format(sys.executable, limit=limit, real=real))
+	small_disk.chmod(0o755)
+	monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(small_disk))
+	run = CameraProcess(monkeypatch, params(tmp_path / "rec", recTimeInSec=3), FakeCamera())
+	run.Run(timeout=60)
+	monkeypatch.delenv("IMAGEIO_FFMPEG_EXE")
+	(failure,) = run.recording.Failures()
+	assert "as it finished the video" in failure, failure
+	rows = run.FrameTimes().shape[1]
+	held = sum(writer.segments.CountFrames(os.path.join(run.Folder(), "0.mp4"), 100, rows))
+	assert 0 < held < 300 and int(run.Metadata()["framesWritten"]) == rows == held
 
 
 def test_ffmpeg_that_does_not_start(tmp_path, monkeypatch, capsys):

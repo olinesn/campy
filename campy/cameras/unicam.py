@@ -1048,7 +1048,7 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 	# A write that failed (FrameTimes.Flush) leaves times.error.
 	keep = recording.keepRows
 	if keep is None and recording.videoError:
-		keep = recording.framesSent # its ffmpeg did not start, or failed as it closed: the frames it took
+		keep = recording.framesSent # its ffmpeg did not start: the frames it took
 	try:
 		times.Close(keep=keep, drop=recording.lostRows)
 	except Exception as e: # Close says what went wrong in times.error; anything else, here
