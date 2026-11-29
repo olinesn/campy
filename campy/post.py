@@ -94,8 +94,9 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          copy.delete_after_verify): then, once every file is the same in the
          copy, the recording's folder is deleted from this computer, if its
          copy is truly elsewhere (not on the recording's own disk: a share's
-         empty mount point, the share not mounted, keeps it, said why; a
-         second local disk is elsewhere), no program has a file in it open
+         empty mount point, the share not mounted, keeps it, said why, and
+         so does this computer's own share, from localhost, a loopback
+         address or its own name; a second local disk is elsewhere), no program has a file in it open
          and nothing in it changed since the check (copycheck.Delete): a
          recording is deleted only once its copy is checked in full and is
          on another disk. A recording that didn't stop cleanly

@@ -21,8 +21,9 @@ deleted here: never a recording that didn't stop cleanly (post.CleanStop:
 campy-acquire failed, a camera's error), and not while a program has a file in it open, while it is still
 wanted (a recording into it, a copy of it waiting), when anything in it
 changed since the check, or when its copy is on the recording's own disk
-(the share's mount point, the share not mounted: said, and sent as an alert)
-(copycheck.Delete). Nothing is ever deleted in the
+(the share's mount point, the share not mounted) or on this computer's own
+share (from localhost, a loopback address or its own name): said, and sent as
+an alert (copycheck.Delete). Nothing is ever deleted in the
 copy. A copy of the same recording by hand at the same time waits for
 this one's copy, check and delete, or this one for it (post.CopyLock).
 A copy that fails, or a folder kept though it was to be deleted (one
