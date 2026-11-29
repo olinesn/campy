@@ -89,6 +89,7 @@ On the Dell Pro Tower Plus's 8-camera box: 18 × 10 inches, the grid on its floo
   - On the Dell Pro Tower Plus (Intel Core Ultra 9 285): 27 s from a 12-minute 60 fps AV1 recording's videos (7 s reading 31 frames from each camera's, the line maps 2.5 s, the fit 17 s).
   - The calibration recording (600 frames at 10 fps, few keyframes) is read in one pass: 7 s.
   - The script this came from took about 2 minutes on 4 cores; most of the difference is the cameras' agreement computed for all pairs at once.
+  - The times above are numpy's. **With numba** (`pip install numba`, or campy's `fast3d` extra; pull request 538), where each point lands in each camera's picture is worked out in a compiled loop, with the same pixels to the last bit, so the same cage. On the tests' made-up box (5 cameras, an NVIDIA Jetson AGX Orin, 29 November) a fit took 6.4 s instead of 10.8 s with `--size`, and 11.2 s instead of 18.7 s without. Not yet timed on a real rig's recording. campy-cage says which it used ("points projected with numba"); `CAMPY_NUMBA=0` turns it off.
 
 ## Checked on recorded sessions
 
