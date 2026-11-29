@@ -151,10 +151,14 @@ def no_camera_opening():
 	startup.End()
 
 
+# os's own, taken now: a test can stand in for them (tests/test_cpus.py gives Windows a sched_getaffinity)
+GETPRIORITY, GETAFFINITY = getattr(os, "getpriority", None), getattr(os, "sched_getaffinity", None)
+
+
 def Placement():
 	# This process's niceness and CPUs, which every process it starts inherits (None where they can't be read)
-	nice = os.getpriority(os.PRIO_PROCESS, 0) if hasattr(os, "getpriority") else None
-	cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
+	nice = GETPRIORITY(os.PRIO_PROCESS, 0) if GETPRIORITY else None
+	cpus = sorted(GETAFFINITY(0)) if GETAFFINITY else None
 	return nice, cpus
 
 
