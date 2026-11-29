@@ -23,3 +23,7 @@ Both copies are public ("anyone with the link"), and readers see each republish 
   3. If the publish is refused because another version is live, it shows you that version and the lines that differ. Check that every line only the live page has is an older form of a line dev changed. If so, apply dev's lines to a copy of the live page (leave out the `<!doctype …><body>` first line and the closing `</body></html>`), confirm the result equals dev's file, and publish it. If it is refused once more as identical content, publish it again unchanged. If the live page has something dev lacks, add it to `docs/` in a PR instead of dropping it.
 - **A daily check backs this up.** A scheduled task compares each published page with dev's file every morning and republishes when dev is ahead, so a change isn't stranded when its session is archived before the merge. It doesn't replace the steps above.
 - **Everything in `docs/` and in the published pages is public** (the repo is public). No IP addresses, host names, user names or SSH routes. No lab, institution or backup-software names, and no internal nicknames for machines: name them by make and model, so the Windows Intel PC is the "Dell Pro Max Slim FCS1250". Describe trained models by their settings (crop size, filters, max stride), not by their internal names.
+
+## Before a pull request
+
+Run `ruff check .` from the repository's folder: it must pass (bugs only, no style; `ruff.toml` lists the checks, and CI runs it too). A finding that is intended gets `# noqa: <code> (why)` on its line, never a blanket ignore.

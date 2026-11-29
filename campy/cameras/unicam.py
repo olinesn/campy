@@ -1140,7 +1140,7 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 		if saved:
 			Say('Saved metadata for {}.'.format(name))
 
-	except Exception as e:
+	except Exception:
 		logging.exception("{}: could not save its metadata".format(name))
 
 
