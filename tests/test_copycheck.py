@@ -589,13 +589,17 @@ def test_an_rsync_address_without_a_user_is_one_too_and_nothing_is_deleted(tmp_p
 	queue.Add(folder, "nas:/data", delete=True) # the panel's copies too
 	job = finished(queue)
 	assert job["state"] == "done" and "the copy wasn't checked" in job["local"] and contents(folder) == before, job
-	assert copyqueue.Problem("nas:/data") is None and not copyqueue.Creatable("nas:/data") and panel.Remote("nas:/data")
+	# The page takes it for one too: no folder to make, no drive to measure; on Windows it refuses one (give a folder)
+	problem = copyqueue.Problem("nas:/data")
+	assert "is an rsync address" in problem if sys.platform == "win32" else problem is None
+	assert not copyqueue.Creatable("nas:/data") and panel.Remote("nas:/data")
 	# A folder with a colon in its name is written as rsync has it: a slash before the colon
 	for local in ("./nas:/data", str(tmp_path / "a:b")):
 		assert not post.CopyDest(folder, local)[1] and not panel.Remote(local)
 	monkeypatch.setattr(post.sys, "platform", "win32") # on Windows a drive's letter isn't a host's name
 	assert not post.CopyDest(folder, "D:\\data")[1] and not post.CopyDest(folder, "D:/data")[1]
-	assert post.CopyDest(folder, "nas:/data")[1]
+	assert not panel.Remote("D:\\data") and not panel.Remote("C:/data")
+	assert post.CopyDest(folder, "nas:/data")[1] and "is an rsync address" in copyqueue.Problem("nas:/data")
 
 
 def test_closing_while_a_checked_copy_deletes_lets_it_end(tmp_path, monkeypatch):
