@@ -43,7 +43,25 @@ There is no setting to turn this off: a new recording goes into a new
 videoFolder, or the old one is moved away first.
 """
 
-import os, time
+import io, os, time
+
+# metadata.csv is written as UTF-8, whatever the computer's own encoding, so that a path or name with
+# é, ü or µ in it reads back the same on every computer. One written before that, on Windows, is in
+# Windows' own code page: ReadMetadataText reads it as that (cp1252).
+METADATA_ENCODING = "utf-8"
+OLD_WINDOWS_ENCODING = "cp1252"
+
+
+def ReadMetadataText(path):
+	"""A metadata.csv opened for csv.reader: UTF-8, or Windows' cp1252 for one written before campy wrote UTF-8.
+	Raises OSError as open does."""
+	with open(path, "rb") as f:
+		data = f.read()
+	try:
+		text = data.decode(METADATA_ENCODING)
+	except UnicodeDecodeError:
+		text = data.decode(OLD_WINDOWS_ENCODING, errors="replace")
+	return io.StringIO(text, newline="")
 
 # The session folder, for the camera processes: they read the config again,
 # and would otherwise make a folder of their own (UseSession)

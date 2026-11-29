@@ -966,7 +966,7 @@ def WriteMetadata(cam_params):
 	# metadata.csv: the camera's parameters, one per row (not the objects)
 	folder = CameraFolder(cam_params)
 	os.makedirs(folder, exist_ok=True)
-	with newfiles.Open(os.path.join(folder, "metadata.csv"), "w", newline="") as f:
+	with newfiles.Open(os.path.join(folder, "metadata.csv"), "w", newline="", encoding=newfiles.METADATA_ENCODING) as f:
 		w = csv.writer(f, delimiter=",", quoting=csv.QUOTE_ALL)
 		for row in cam_params.items():
 			if isinstance(row[1], (list, str, int, float)):
