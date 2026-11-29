@@ -1203,7 +1203,8 @@ class Parts:
 		"""
 		Waits for the counts still running, and tells the camera thread which
 		of frametimes.npy's rows the videos hold (recording.keepRows,
-		lostRows). failed: the last ffmpeg stopped, and was not restarted.
+		lostRows). failed: the last ffmpeg stopped, and was not restarted, or
+		failed as it finished the video.
 		"""
 		deadline = time.monotonic() + COUNT_WAIT_S
 		for part in self.items:
@@ -1406,13 +1407,19 @@ def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue
 		Say("Closing video writer for {}. Please wait...".format(cam_params["cameraName"]))
 		time.sleep(1)
 		writer.close()
-		part.closed = True
 
-		# ffmpeg finishes the video as it closes: an error there can leave it unfinished
+		# ffmpeg finishes the video as it closes: an error there can leave it
+		# unfinished. Its file is then counted, as for an ffmpeg that stopped,
+		# so that frametimes.npy keeps only the rows of the frames it holds
+		# (Parts.Finish).
 		code = ffmpeg.returncode if ffmpeg is not None else None
 		if code:
 			part.ended = "ffmpeg ended with {} as it finished the video".format(ExitCodeText(code))
 			VideoFailed(cam_params, recording, stopReadQueue, part.ended, stopping=False)
+			parts.Count(part, wait=True)
+			failed = True
+		else:
+			part.closed = True
 
 	finally:
 		if watch is not None:
