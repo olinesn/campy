@@ -1379,7 +1379,7 @@ def test_a_copys_lock_ends_with_the_process_that_held_it(tmp_path):
 	assert not os.path.exists(lock.path)
 
 
-def hold_lock(folder, wrap=(), progress=False):
+def hold_lock(folder, wrap=()):
 	# Another process holding folder's copy lock (post.CopyLock), reached by the path folder; wrap: what it runs in
 	# (unshare, for a mount of its own). It says "held" once it holds it, and makes no progress unless asked to
 	root = os.path.dirname(os.path.dirname(os.path.abspath(post.__file__)))
@@ -1477,3 +1477,126 @@ def test_a_copy_waiting_behind_a_stalled_one_says_so(tmp_path):
 	finally:
 		child.kill()
 		child.wait()
+
+
+def test_a_copy_moving_slowly_is_never_called_stalled(tmp_path):
+	# The copy it waits for makes progress, however slowly: nothing said of a stall; once it stops making any, said once
+	folder = recording(tmp_path, "2026-11-29_14-00-00")
+	holder = post.CopyLock(folder)
+	holder.WRITE_S = 0.1
+	assert holder.Take("a slow copy")
+	moving = threading.Event()
+	moving.set()
+
+	def run():
+		n = 0
+		while moving.is_set():
+			n += 1000
+			holder.Moved(n, "copying")
+			time.sleep(0.2)
+	thread = threading.Thread(target=run, daemon=True)
+	thread.start()
+	try:
+		said, t0 = [], time.monotonic()
+		lock = post.CopyLock(folder)
+		lock.STALL_S = 1.0
+		assert not lock.Take("this test", say=said.append, stop=lambda: time.monotonic() - t0 > 2.5)
+		assert len(said) == 1 and not any("stalled" in s for s in said), said
+		moving.clear()
+		thread.join(5)
+		said, t0 = [], time.monotonic()
+		assert not lock.Take("this test", say=said.append, stop=lambda: time.monotonic() - t0 > 2.5)
+		stalled = [s for s in said if "seems stalled" in s]
+		assert len(stalled) == 1 and "while copying" in stalled[0] and "a slow copy" in stalled[0], said
+	finally:
+		moving.clear()
+		holder.Release()
+
+
+def test_a_hand_copy_waiting_behind_a_stalled_copy_says_so_and_stops_on_ctrl_c(tmp_path, monkeypatch):
+	import io
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-29_15-00-00")
+	monkeypatch.setattr(post.CopyLock, "STALL_S", 1.0)
+	child, held = hold_lock(folder)
+	try:
+		assert held
+		out, t0 = io.StringIO(), time.monotonic()
+		results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=out, delete=True,
+			stop=lambda: time.monotonic() - t0 > 3.0)
+		assert results["copy"] == ("skipped", "stopped (Ctrl-C) while another copy of it ran"), results
+		assert out.getvalue().count("seems stalled") == 1, out.getvalue()
+		assert "process {}".format(child.pid) in out.getvalue()
+		assert os.path.isdir(folder) and not os.path.exists(share / "2026-11-29_15-00-00")
+	finally:
+		child.kill()
+		child.wait()
+
+
+def test_the_panels_copy_waiting_behind_a_stalled_copy_sends_one_alert(tmp_path, monkeypatch):
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-29_16-00-00")
+	monkeypatch.setattr(post.CopyLock, "STALL_S", 1.0)
+	child, held = hold_lock(folder)
+	try:
+		assert held
+		said, sent = [], []
+		queue = copyqueue.CopyQueue(say=said.append, out=open(os.devnull, "w"),
+			alert=lambda key, text, severity: sent.append((key, text)))
+		queue.Add(folder, str(share), delete=True)
+		t0 = time.monotonic()
+		while not sent and time.monotonic() - t0 < 20:
+			time.sleep(0.05)
+		time.sleep(1.5) # still stalled: no second alert for the same stall
+		assert len(sent) == 1, sent
+		key, text = sent[0]
+		assert key == "copy/2026-11-29_16-00-00/waiting" and "seems stalled" in text, sent
+		assert "process {}".format(child.pid) in text and folder in text, text
+		assert queue.Pending() # still waiting, never taken over
+	finally:
+		child.kill()
+		child.wait()
+	job = finished(queue)
+	assert job["state"] == "done" and not os.path.exists(folder), job
+	assert len(sent) == 1, sent
+
+
+@pytest.mark.parametrize("who", ["panel", "hand"])
+def test_a_copy_holding_the_lock_says_how_far_it_has_got(tmp_path, monkeypatch, who):
+	# What a copy waiting for it reads: this copy's process, its count of bytes so far, and what it is doing
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-29_17-00-00")
+	monkeypatch.setattr(post.CopyLock, "LOOK_S", 0.1)
+	monkeypatch.setattr(post.CopyLock, "WRITE_S", 0.0)
+	in_check, release = threading.Event(), threading.Event()
+	real_check = copycheck.Check
+
+	def check(*args, **kwargs): # held in its check, once the copy program has copied everything
+		in_check.set()
+		release.wait(30)
+		return real_check(*args, **kwargs)
+	monkeypatch.setattr(copycheck, "Check", check)
+	if who == "panel":
+		queue = copyqueue.CopyQueue(say=lambda text: None, out=open(os.devnull, "w"), alert=lambda *a: None)
+		queue.Add(folder, str(share))
+	else:
+		hand = threading.Thread(target=lambda: post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"],
+			out=open(os.devnull, "w")), daemon=True)
+		hand.start()
+	try:
+		assert in_check.wait(30)
+		t0, progress = time.monotonic(), {}
+		while not progress.get("count") and time.monotonic() - t0 < 10:
+			time.sleep(0.1)
+			progress = post.CopyLock(folder).Read()[1]
+		assert progress.get("pid") == os.getpid() and progress["count"] >= 300000, progress
+		assert progress["doing"] == "copying" and time.time() - progress["moved"] < 10, progress
+	finally:
+		release.set()
+	if who == "panel":
+		assert finished(queue)["state"] == "done"
+	else:
+		hand.join(60)

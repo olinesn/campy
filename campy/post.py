@@ -106,7 +106,11 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          OS lock that ends with its holder, kept in campy's status folder,
          not the recording's): a copy by hand beside the panel's waits for
          it, saying so once, then finds it done, or the folder deleted by it
-         (CopiedMeanwhile), and says that, not that files are missing.
+         (CopiedMeanwhile), and says that, not that files are missing. The
+         lock is the recording's folder's, whatever path reaches it (a link,
+         a bind mount, another drive letter: CopyLockKey). A copy waiting
+         never ends the other, but says when it seems stalled (nothing
+         copied or checked for 15 minutes), who holds it and how to end it.
 run      the config's own commands, each with {folder} replaced by the
          recording's folder, in a shell; one that fails is said, and the
          next runs.
@@ -120,7 +124,7 @@ at. A crashed recording keeps its fragmented videos, which are readable up to
 their last second.
 """
 
-import argparse, csv, glob, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, time, uuid
+import argparse, csv, glob, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, uuid
 from datetime import datetime
 
 from campy import align, copycheck, newfiles, segments, strictjson
@@ -1044,6 +1048,29 @@ def Claim(folder, dest):
 
 
 COPY_LOCK_AT = 1 << 30 # the byte a copy's lock holds on Windows (msvcrt.locking): past its text, which stays readable
+# A copy waiting for another copy of its recording (CopyLock) says that one seems stalled once it has copied or checked
+# nothing for this long. Far longer than the page's stall (copyqueue.STALL_S, 15 s): the waiter only says so, never
+# ends or takes over the other copy, which may still finish (a copy can take two days: 2.9 TB at 17 MB/s)
+COPY_WAIT_STALL_S = 15 * 60.0
+
+
+def CopyLockKey(folder):
+	"""
+	What names folder's copy lock (CopyLockPath): the folder itself, whatever path reaches it, so that two copies of a
+	recording reaching it by different paths (a link, a bind mount, another drive letter, a share of this computer's
+	own disk) get one lock. Its name (any case) and its file id (os.stat's st_ino: the inode, on Windows the file
+	index), not its disk's id (st_dev), which a share of the same disk has its own of (Linux's cifs). Two recordings
+	of the same name on two disks whose folders happen to have the same id then share a lock: one waits for the other,
+	never two copies of one recording at once. Where no id can be read (st_ino 0: some network shares; the folder gone),
+	the path with its links resolved, as before: then two paths to it that links don't explain get two locks.
+	"""
+	real = os.path.normcase(os.path.realpath(str(folder)))
+	name = os.path.basename(real.rstrip("\\/")) or "recording"
+	try:
+		ino = os.stat(real).st_ino
+	except OSError:
+		ino = 0
+	return name, ("id {}".format(ino) if ino else "path " + real)
 
 
 def CopyLockPath(folder):
@@ -1051,10 +1078,27 @@ def CopyLockPath(folder):
 	the recording's own, so it is never one of the recording's files: never copied, checked or deleted with them, and
 	never an open file that keeps the folder."""
 	from campy import session
-	real = os.path.normcase(os.path.realpath(str(folder)))
-	name = os.path.basename(real.rstrip("\\/")) or "recording"
-	digest = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+	name, key = CopyLockKey(folder)
+	digest = hashlib.sha256("{}\0{}".format(name.casefold(), key).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 	return os.path.join(session.StatusDir(), "copy-locks", "{}-{}.lock".format(name, digest))
+
+
+def EndCommand(pid):
+	# How to stop a process and the copy program it started (CopyLock's stalled holder)
+	if sys.platform == "win32":
+		return "taskkill /PID {} /T /F".format(pid)
+	return "pkill -P {0}; kill {0}".format(pid)
+
+
+def ProcessText(pid):
+	# What process pid is, for a person to know it (its command line, shortened), or ""
+	try:
+		import psutil
+		p = psutil.Process(pid)
+		text = " ".join(" ".join(p.cmdline()).split()) or p.name() # on one line
+	except Exception:
+		return ""
+	return text if len(text) <= 120 else text[:117] + "..."
 
 
 class CopyLock:
@@ -1062,13 +1106,26 @@ class CopyLock:
 	One copy of a recording at a time, between processes: the panel's (campy/copyqueue.py) and campy-session post's by
 	hand. Held from before the copy to after the delete (Run, the panel's Copy), so one never deletes the recording
 	while another copies or checks it. An OS lock on an open file (fcntl.flock; msvcrt.locking on Windows), so it ends
-	with its holder: a holder killed, or a power cut, never leaves it held. The file says who holds it.
+	with its holder: a holder killed, or a power cut, never leaves it held. Named by the recording's folder, not the
+	path to it (CopyLockKey).
+
+	The file says who holds it (its first line), and, on its second, a JSON line of how far the holder has got: its
+	process, its count (bytes copied and checked, Moved), when that last grew and what it is doing (Doing). A copy
+	waiting for it says once what it waits for, then, whenever the holder's count hasn't grown for STALL_S, that it
+	seems stalled, since when, who it is and how to end it: it is never ended or taken over, only waited for.
 	"""
 	POLL_S = 0.5
+	STALL_S = COPY_WAIT_STALL_S
+	WRITE_S = 10.0 # the holder's progress into the file at most this often (and at once when it starts to move again)
+	LOOK_S = 5.0 # how often the holder's count is measured (Follow)
 
 	def __init__(self, folder):
 		self.path = CopyLockPath(folder)
 		self.fd = None
+		self.who = ""
+		self.count, self.moved, self.doing, self.written = 0, 0.0, "", 0.0
+		self.guard = threading.Lock() # the file's writes (Moved, from Follow's thread) against Release
+		self.follow = None # (its thread, its stop Event) while Follow measures the holder's count
 
 	@staticmethod
 	def _Lock(fd, take=True):
@@ -1080,22 +1137,97 @@ class CopyLock:
 			import fcntl
 			fcntl.flock(fd, (fcntl.LOCK_EX | fcntl.LOCK_NB) if take else fcntl.LOCK_UN)
 
-	def Holder(self):
-		# Who holds it, as its file says ("" when it can't be read)
+	def Read(self):
+		# (who holds it, its progress: a dict, {} when not said), as its file says (("", {}) when it can't be read)
 		try:
 			with open(self.path, encoding="utf-8", errors="replace") as f:
-				return f.read(500).strip()
+				text = f.read(2000)
 		except OSError:
-			return ""
+			return "", {}
+		lines = text.split("\n")
+		progress = {}
+		if len(lines) > 1:
+			try:
+				progress = json.loads(lines[1])
+			except ValueError:
+				progress = {} # being written just now
+			if not isinstance(progress, dict):
+				progress = {}
+		return lines[0].strip(), progress
 
-	def Take(self, who, say=None, stop=None):
+	def Holder(self):
+		# Who holds it, as its file says ("" when it can't be read)
+		return self.Read()[0]
+
+	def _Write(self):
+		# Under guard, held: who holds it, then its progress
+		progress = {"pid": os.getpid(), "count": self.count, "moved": round(self.moved, 1), "doing": self.doing}
+		text = "{}\n{}\n".format(self.who, json.dumps(progress)).encode("utf-8")
+		os.lseek(self.fd, 0, os.SEEK_SET)
+		os.write(self.fd, text)
+		os.ftruncate(self.fd, len(text)) # after the write: a reader never finds it empty
+		self.written = time.time()
+
+	def Moved(self, count, doing=None):
+		"""The holder's progress: count, which grows as it copies and checks (bytes), and what it is doing now."""
+		with self.guard:
+			if self.fd is None:
+				return
+			now = time.time()
+			grew = count > self.count
+			was_still = now - self.moved > self.WRITE_S
+			if grew:
+				self.count, self.moved = count, now
+			if doing is not None and doing != self.doing:
+				self.doing, grew = doing, True
+			if grew and (was_still or now - self.written >= self.WRITE_S):
+				try:
+					self._Write()
+				except OSError:
+					pass
+
+	def Follow(self, measure, doing=None):
+		"""While held: measure() (the holder's count) every LOOK_S, in a thread of its own, into Moved; doing() what
+		it is doing then. Ends with Release."""
+		if self.fd is None or self.follow is not None:
+			return
+		ended = threading.Event()
+
+		def run():
+			while not ended.wait(self.LOOK_S):
+				try:
+					self.Moved(measure(), doing() if doing is not None else None)
+				except Exception:
+					pass
+		thread = threading.Thread(target=run, name="copy lock progress", daemon=True)
+		self.follow = (thread, ended)
+		thread.start()
+
+	def Stalled(self, progress, now):
+		"""The text a waiting copy says of a holder whose progress (Read) hasn't grown for STALL_S, or None."""
+		moved, pid = progress.get("moved"), progress.get("pid")
+		if not isinstance(moved, (int, float)) or not isinstance(pid, int) or now - moved < self.STALL_S:
+			return None # a holder that says no progress (a campy from before): not known to be stalled
+		what = ProcessText(pid)
+		count = progress.get("count") or 0
+		return "The other copy of this recording seems stalled: it has copied or checked nothing since {} ({:.0f} " \
+			"min ago{}{}). It holds the recording as {}{}. This copy goes on waiting, as that one may still finish. " \
+			"To end it, stop that process and the copy program it started ({}; or close the panel or campy-session " \
+			"post that runs it): the lock ends with it, and this copy then goes on.".format(
+			Stamp(moved), (now - moved) / 60,
+			", {:.1f} GB done".format(count / 1e9) if count else "",
+			", while {}".format(progress["doing"]) if progress.get("doing") else "",
+			self.Holder() or "process {}".format(pid), " ({})".format(what) if what else "", EndCommand(pid))
+
+	def Take(self, who, say=None, stop=None, stalled=None):
 		"""
 		The lock, once no other copy holds it: True. While another does, say(what it waits for) once, and stop() asked
-		every POLL_S: False when it says to stop (not held then). Raises OSError when the lock can't be kept at all.
+		every POLL_S: False when it says to stop (not held then). Whenever the other has made no progress for STALL_S:
+		stalled(what to say) once for that stall (default: say). Raises OSError when the lock can't be kept at all.
 		"""
 		if self.fd is not None:
 			return True
-		said = False
+		said, still = False, None # still: the holder's progress time already said stalled
 		os.makedirs(os.path.dirname(self.path), exist_ok=True)
 		while True:
 			try:
@@ -1113,23 +1245,33 @@ class CopyLock:
 				except OSError:
 					os.close(fd) # held by another (or gone meanwhile): a lock taken is let go with it
 				else:
-					text = "{}, process {}, since {}".format(who, os.getpid(), Stamp())
-					os.lseek(fd, 0, os.SEEK_SET)
-					os.ftruncate(fd, 0)
-					os.write(fd, text.encode("utf-8"))
-					self.fd = fd
+					with self.guard:
+						self.fd = fd
+						self.who = "{}, process {}, since {}".format(who, os.getpid(), Stamp())
+						self.count, self.moved, self.doing = 0, time.time(), ""
+						self._Write()
 					return True
 			if not said and say is not None:
 				said = True
 				holder = self.Holder()
 				say("Another copy of this recording is running ({}): this one waits for it to end, then copies what "
 					"is still to copy, or finds the recording copied and deleted.".format(holder or "its holder not said"))
+			if say is not None or stalled is not None:
+				progress = self.Read()[1]
+				text = self.Stalled(progress, time.time())
+				if text and progress.get("moved") != still:
+					still = progress.get("moved") # once for this stall: again only once it has moved and stalled again
+					(stalled or say)(text)
 			if stop is not None and stop():
 				return False
 			time.sleep(self.POLL_S)
 
 	def Release(self):
-		fd, self.fd = self.fd, None
+		if self.follow is not None:
+			self.follow[1].set()
+			self.follow = None
+		with self.guard:
+			fd, self.fd = self.fd, None
 		if fd is None:
 			return
 		if sys.platform != "win32":
@@ -1147,6 +1289,31 @@ class CopyLock:
 				os.remove(self.path) # refused while a copy waiting has it open: it is that one's then
 			except OSError:
 				pass
+
+
+def CopyCount(folder, dest, copier, checked):
+	"""
+	How far a copy has got, for its lock (CopyLock.Moved): the bytes its copy program (a psutil.Process, or None) has
+	written so far (copyqueue.Written), or where that isn't known (macOS; the program ended) the bytes really in its
+	copy's folder dest (copyqueue.Copied); then the bytes its check has read back (checked) on top.
+	"""
+	from campy import copyqueue
+	done = copyqueue.Written(copier)
+	if done is None:
+		try:
+			done = copyqueue.Copied(folder, dest) if dest and os.path.isdir(dest) else 0
+		except OSError:
+			done = 0
+	return done + checked
+
+
+def Copier(proc):
+	# The copy program's psutil.Process (CopyCount), or None
+	try:
+		import psutil
+		return psutil.Process(proc.pid)
+	except Exception:
+		return None
 
 
 def CopyTo(settings):
@@ -1442,6 +1609,7 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 	state = Load(folder)
 	results = {}
 	copied = {} # the copy step's check (StepCopy's details)
+	counts = {"copier": None, "checked": 0} # how far the copy step has got, for its lock (CopyCount)
 	steps = [s for s in STEPS if only is None or s in only]
 	# For the panel while they run: the steps in order (plan), the one running, and its latest line and progress
 	state.update(plan=steps, running=None, started=Stamp())
@@ -1488,6 +1656,11 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 			if not held:
 				results[step] = ("skipped", "stopped (Ctrl-C) while another copy of it ran")
 				continue
+			# How far it gets, into the lock's file: a copy of it waiting meanwhile says when this one seems stalled
+			dest, remote = CopyDest(folder, CopyTo(settings))
+			lock.Follow(lambda: CopyCount(folder, None if remote else dest, counts["copier"], counts["checked"]),
+				doing=lambda: {"copy": "checking the copy" if counts["checked"] else "copying", "run": "running the "
+				"config's commands (post: run)"}.get(state.get("running"), "finishing (post's logs, the delete)"))
 			if not os.path.isdir(folder):
 				results[step] = CopiedMeanwhile(folder, CopyTo(settings), state.get("id"))
 				log.out.write("[post] copy: {}, {}.\n".format(*results[step]))
@@ -1529,7 +1702,9 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 				result = StepExport(folder, settings, log, live_python=live_python, force=force or bool(before), stop=stop)
 			elif step == "copy":
 				copied.clear()
-				result = StepCopy(folder, settings, log, stop=stop, details=copied)
+				result = StepCopy(folder, settings, log, stop=stop, details=copied,
+					progress=lambda done, total: counts.update(checked=done),
+					started=lambda proc: counts.update(copier=Copier(proc)))
 			else:
 				result = StepRun(folder, settings, log, stop=stop)
 		except Exception as e:
