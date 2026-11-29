@@ -206,6 +206,63 @@ def test_a_file_missing_from_the_copy_is_caught(tmp_path, monkeypatch):
 	assert "local" not in results and os.path.isfile(os.path.join(folder, "pico", "bouts.csv"))
 
 
+def with_backslash_names(folder):
+	# Files whose names have a backslash in them, legal on Linux and macOS (a zip made on Windows unzipped here, a script
+	# written for Windows): "Camera0\0.mp4" beside the Camera0 folder, a second video, and a lone "Camera0\notes.txt"
+	odd = {"Camera0\\0.mp4": os.urandom(150000), "Camera0\\notes.txt": b"mouse 42, left ear marked\n"}
+	for name, data in odd.items():
+		with open(os.path.join(folder, name), "wb") as f:
+			f.write(data)
+	return odd
+
+
+def every_file(folder):
+	# Every file's bytes, by its name as the system has it (not as copycheck.Files spells it), post's own logs aside
+	found = {}
+	for root, dirs, files in os.walk(folder):
+		for name in files:
+			rel = os.path.relpath(os.path.join(root, name), folder).replace(os.sep, "/")
+			if rel not in post.POST_OWN:
+				found[rel] = open(os.path.join(root, name), "rb").read()
+	return found
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a backslash is a separator on Windows")
+def test_a_file_with_a_backslash_in_its_name_is_checked_as_itself(tmp_path):
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-10_09-27-00")
+	odd = with_backslash_names(folder)
+	before = every_file(folder)
+	assert set(odd) <= set(before) and "Camera0/0.mp4" in before
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"), delete=True)
+	assert results["copy"][0] == "done", results
+	step = post.Load(str(share / "2026-11-10_09-27-00"))["steps"]["copy"]
+	assert sorted(f["file"] for f in step["files"]) == sorted(before) # every file, each by its own name
+	for f in step["files"]:
+		assert f["result"] == "verified" and f["sha256"] == hashlib.sha256(before[f["file"]]).hexdigest()
+	assert not os.path.exists(folder)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a backslash is a separator on Windows")
+def test_a_file_with_a_backslash_in_its_name_that_differs_in_the_copy_keeps_the_folder(tmp_path, monkeypatch):
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-10_09-28-00")
+	with open(os.path.join(folder, "Camera0\\0.mp4"), "wb") as f: # beside Camera0/0.mp4, alone: the rest is the same
+		f.write(os.urandom(150000))
+	real = copycheck.Check
+
+	def spoiled(folder, dest, *args, **kwargs): # the copy spoiled before it is checked, whichever program made it
+		flip_a_bit(dest, rel="Camera0\\0.mp4", at=1234)
+		return real(folder, dest, *args, **kwargs)
+	monkeypatch.setattr(copycheck, "Check", spoiled)
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], force=True, out=open(os.devnull, "w"),
+		delete=True)
+	assert results["copy"][0] == "failed" and "Camera0\\0.mp4 differs from byte 1,234" in results["copy"][1], results
+	assert "local" not in results and os.path.isfile(os.path.join(folder, "Camera0\\0.mp4"))
+
+
 def test_a_file_open_in_another_program_is_not_deleted(tmp_path):
 	# As SpikeGLX, still writing its run into the recording's folder
 	share = tmp_path / "share"
