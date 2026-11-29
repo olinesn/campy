@@ -257,7 +257,8 @@ def test_a_second_recording_into_the_same_folder_stops_before_recording(tmp_path
 
 
 @pytest.mark.parametrize("existing", [os.path.join("EyeB", file) for file in CAMERA_FILES] +
-	["trigger.json", "session.json", "alerts.log"])
+	["trigger.json", "session.json", "alerts.log", os.path.join("EyeB", "segments.csv"),
+	os.path.join("EyeB", "0.part2.mp4")])
 @pytest.mark.parametrize("preflight", ["error", "warn", "off"])
 def test_any_one_file_already_there_stops_the_recording(tmp_path, existing, preflight):
 	# Only that one file there, of an earlier recording; campy stops before
@@ -336,6 +337,44 @@ def test_a_claim_that_fails_removes_only_what_it_made(tmp_path):
 	assert snapshot(tmp_path / "rec") == {os.path.join("Camera1", "ratcam_sync.csv"):
 		hashlib.sha256(b"pulse,t_us,host_ns\n").hexdigest()}
 	assert "These files are there:\n  Camera1{}ratcam_sync.csv\n".format(os.sep) in str(e.value)
+
+
+@pytest.mark.parametrize("left", ["segments.csv", "0.part2.mp4", "0.part12.mp4"])
+def test_an_earlier_recordings_segments_or_later_part_stops_the_recording(tmp_path, left):
+	# segments.csv and the later parts (0.part2.mp4, ...) a recording writes
+	# only after an ffmpeg restart, so they are not claimed up front; one
+	# left from an earlier recording (its other files moved away) stops the
+	# new one all the same: else a recording without a restart would have the
+	# old segments.csv, whose lost frames come out of its own rows, and one
+	# with a restart would find its part taken
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="0.mp4", sessionFolder=False))
+	(tmp_path / "Camera0").mkdir()
+	(tmp_path / "Camera0" / left).write_bytes(b"an earlier recording's " + left.encode())
+	before = snapshot(tmp_path)
+	listed = "These files are there:\n  Camera0{}{}\n".format(os.sep, left)
+	with pytest.raises(newfiles.WouldOverwrite) as e:
+		newfiles.Check(p)
+	assert listed in str(e.value)
+	with pytest.raises(newfiles.WouldOverwrite) as e:
+		newfiles.Claim(p)
+	assert listed in str(e.value)
+	assert snapshot(tmp_path) == before # Claim made nothing, or removed what it made
+	with pytest.raises(newfiles.WouldOverwrite, match=re.escape(left)):
+		newfiles.CheckCamera(configurator.CameraParams(p, 0))
+
+
+def test_other_videos_parts_do_not_stop_the_recording(tmp_path):
+	# Only the camera's own video's parts: another video's (1.part2.mp4) is
+	# some other file
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="0.mp4", sessionFolder=False))
+	(tmp_path / "Camera0").mkdir()
+	for name in ("1.part2.mp4", "0.part2.avi", "0.joined.mp4"):
+		(tmp_path / "Camera0" / name).write_bytes(b"other")
+	newfiles.Check(p)
+	newfiles.CheckCamera(configurator.CameraParams(p, 0))
+	newfiles.Release(newfiles.Claim(p))
 
 
 def test_release_removes_only_empty_files(tmp_path):
