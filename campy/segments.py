@@ -354,7 +354,10 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 	cut short whose video got further than its frame times. corrupt: a
 	list, to put the places of packets ffmpeg flags as corrupt in instead
 	of counting them as held: the frame a file was cut in the middle of
-	("partial file"), which no decoder gives.
+	("partial file"), which no decoder gives. A packet may be off a whole
+	frame by 0.01 of one, or by one tick of the file's time base if that
+	is more (1 ms in Matroska). An .avi file can't be counted: its packets
+	have no timestamps.
 	"""
 	import tempfile
 	held = bytearray(given)
@@ -362,6 +365,7 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 		"-f", "framecrc", "-"]
 	deadline = time.monotonic() + timeout
 	tb = None
+	tolerance = None # how far off a whole frame a packet's time may be, in frames
 	bad = None
 	with tempfile.TemporaryFile() as errors:
 		try:
@@ -385,15 +389,25 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 						continue
 					fields = line.split(b",")
 					pts = int(fields[2])
+					if pts == -2 ** 63: # AV_NOPTS_VALUE: AVI keeps no packet's time, only their order
+						bad = "its packets have no timestamps (as in an .avi file), so which frames it holds can't be told"
+						continue
 					if frame_rate is None: # not known: the first packet's duration is one frame's
 						duration = int(fields[3])
 						if duration <= 0:
 							bad = "no frame rate, and the first packet has no duration"
 							continue
 						frame_rate = tb[1] / float(tb[0] * duration)
+					if tolerance is None:
+						# A timestamp is a whole number of ticks: Matroska's are 1 ms, 0.06 of a frame at 60 fps
+						tolerance = max(0.01, tb[0] * float(frame_rate) / tb[1])
+						if tolerance >= 0.5:
+							bad = "its time base ({}/{} s) is too coarse to tell frames {:g} a second apart".format(
+								tb[0], tb[1], frame_rate)
+							continue
 					place = pts * tb[0] * float(frame_rate) / tb[1] # its place, from its time
 					i = int(round(place))
-					if abs(place - i) > 0.01:
+					if abs(place - i) > tolerance:
 						bad = "a packet's timestamp ({}) is not a whole frame".format(pts)
 					elif corrupt is not None and any(f.strip().startswith(b"F=") and int(f.strip()[2:], 16) & 2
 							for f in fields[6:]): # AV_PKT_FLAG_CORRUPT
