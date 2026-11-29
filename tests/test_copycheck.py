@@ -1,6 +1,7 @@
 """A recording's copy checked byte for byte, and the recording deleted here only once every file of it is the same in
 the copy (campy/copycheck.py; post.StepCopy and FinishCopy; the panel's copies, campy/copyqueue.py)."""
 
+import errno
 import hashlib
 import json
 import os
@@ -852,6 +853,70 @@ def test_a_copy_cut_short_or_made_again_goes_into_its_own_copy(tmp_path, monkeyp
 	assert not os.path.exists(folder) and contents(dest) == dict(before, **{"session.json": b'{"notes": ["a note"]}'})
 
 
+def full_disk(src, dst):
+	# The disk fills as the file is written (or the share drops): its first bytes there, then ENOSPC
+	with open(src, "rb") as f, open(dst, "wb") as g:
+		g.write(f.read(10))
+		raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_full_disk_as_the_copy_starts_leaves_its_post_json_whole(tmp_path, monkeypatch):
+	# Copied into again after a copy cut short: the copy's logs/post.json (its id) is put there first (Claim). A disk
+	# that fills as it is written leaves the one from before whole, so once there is room the copy goes on in its own
+	# folder, not refused as another recording's
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	folder = recording(tmp_path, "2026-11-10_16-00-00")
+	before = contents(folder)
+	dest = os.path.join(share, "2026-11-10_16-00-00")
+	with monkeypatch.context() as m:
+		cut_short(m, folder)
+		assert post.Main([folder, "--only", "copy", "--to", share]) == 1
+	saved = open(os.path.join(dest, "logs", post.POST_JSON), "rb").read()
+	with monkeypatch.context() as m:
+		m.setattr(post.shutil, "copyfile", full_disk)
+		with pytest.raises(OSError):
+			post.Claim(folder, dest)
+	assert open(os.path.join(dest, "logs", post.POST_JSON), "rb").read() == saved
+	assert not os.path.exists(os.path.join(dest, "logs", post.POST_JSON + ".tmp"))
+	assert post.OtherCopy(folder, dest) is None
+	assert post.Main([folder, "--only", "copy", "--to", share, "--force"]) == 0
+	assert contents(dest) == before
+
+
+def test_a_full_disk_as_posts_logs_are_copied_again_leaves_the_copys_whole(tmp_path, monkeypatch):
+	# Post's logs copied again into the copy after the check (CopyFiles): a write cut short there leaves the copy's
+	# post.json and post.log as they were, never a part of the new ones
+	here, there = two_sides(tmp_path)
+	for side, text in ((here, '{"id": "abc", "steps": {"copy": {"state": "done"}}}'), (there, '{"id": "abc"}')):
+		(side / "logs").mkdir()
+		(side / "logs" / "post.json").write_text(text)
+		(side / "logs" / "post.log").write_text("a line\n" * (2 if side == here else 1))
+	monkeypatch.setattr(copycheck.shutil, "copyfile", full_disk)
+	for name in ("logs/post.json", "logs/post.log"):
+		ok, why, _ = copycheck.CopyFiles(str(here), str(there), [name])
+		assert not ok and "No space left" in why
+	assert (there / "logs" / "post.json").read_text() == '{"id": "abc"}'
+	assert (there / "logs" / "post.log").read_text() == "a line\n"
+	assert sorted(os.listdir(there / "logs")) == ["post.json", "post.log"]
+
+
+def test_a_full_disk_as_post_json_is_saved_leaves_it_whole(tmp_path, monkeypatch):
+	# Each step's result saved (Save): written beside it and moved into place, so a write that fails part way leaves
+	# the one from before, its id and every step's result
+	folder = recording(tmp_path, "2026-11-10_17-00-00")
+	post.Save(folder, {"schema": 1, "steps": {"copy": {"state": "done", "message": "copied"}}})
+	saved = post.Load(folder)
+
+	def dump(state, f, **kwargs):
+		f.write('{"schema": 1, "st')
+		raise OSError(errno.ENOSPC, "No space left on device")
+	monkeypatch.setattr(post.strictjson, "dump", dump)
+	with pytest.raises(OSError):
+		post.Save(folder, dict(saved, steps={}))
+	assert post.Load(folder) == saved and saved["id"]
+
+
 # ------------------------------------------------------------------ gaps found by mutation testing
 
 def two_sides(tmp_path, data=b"x" * (3 * 4096 + 100)):
@@ -911,14 +976,79 @@ def test_a_stop_ends_the_check_part_way_through_a_file(tmp_path, monkeypatch):
 	asked = []
 	stop = lambda: asked.append(1) or len(asked) > 2
 	r = copycheck.CompareFile(str(here / "Camera0" / "0.mp4"), str(there / "Camera0" / "0.mp4"), stop=stop)
-	assert (r["result"], r["why"], r["sha256"]) == ("error", "stopped", None)
+	assert (r["result"], r["why"], r["sha256"]) == ("stopped", "the check was stopped part way through it", None)
 
 
 def test_a_stopped_check_reads_no_more_files(tmp_path, monkeypatch):
 	here, there = two_sides(tmp_path)
 	monkeypatch.setattr(copycheck, "ReadBack", lambda path: pytest.fail("read a file after the stop"))
 	files, _, _ = copycheck.Check(str(here), str(there), stop=lambda: True, rate=0)
-	assert [(f["result"], f["why"]) for f in files] == [("error", "stopped")] * 2
+	assert [(f["result"], f["why"]) for f in files] == [("stopped", "the check was stopped before it")] * 2
+
+
+def stop_at(monkeypatch, name, pieces):
+	# A stop asked (Ctrl-C at campy-session's console: session.Post's stop) once the check is this many pieces into
+	# the file of this name (None: just after it was compared)
+	real, at = copycheck.CompareFile, {"in": False, "after": False, "asked": 0}
+
+	def compare(src, *args, **kwargs):
+		if os.path.basename(src) != name:
+			return real(src, *args, **kwargs)
+		at["in"] = True
+		r = real(src, *args, **kwargs)
+		at["after"] = True
+		return r
+	monkeypatch.setattr(copycheck, "CompareFile", compare)
+
+	def stop():
+		if pieces is None:
+			return at["after"]
+		if at["in"]:
+			at["asked"] += 1 # CompareFile asks once before each piece
+		return at["asked"] > pieces
+	return stop
+
+
+def test_a_check_stopped_part_way_is_said_stopped_not_files_not_the_same(tmp_path, monkeypatch):
+	# Ctrl-C while the copy is checked: the check ends part way through a video. Said as a check not finished, never
+	# as files not the same in the copy, nor as verified, and nothing deleted though the delete was asked for
+	monkeypatch.setattr(copycheck, "CHUNK", 4096)
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-10_14-00-00")
+	before = contents(folder)
+	stop = stop_at(monkeypatch, "0.mp4", 3)
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], stop=stop, out=open(os.devnull, "w"),
+		delete=True)
+	state, message = results["copy"]
+	assert state == "failed" and "not the same" not in message, message
+	assert "stopped" in message and "not finished" in message, message
+	assert "local" not in results and contents(folder) == before # all of it still here
+	step = post.Load(folder)["steps"]["copy"]
+	assert step["mismatched"] == 0, step
+	results_of = {f["file"]: f["result"] for f in step["files"]}
+	assert results_of["Camera0/0.mp4"] == "stopped" and results_of["spikeglx/run_g0_t0.imec0.ap.bin"] == "stopped"
+	assert step["verified"] == list(results_of.values()).count("verified") < len(results_of)
+	log = open(os.path.join(folder, "logs", "post.log"), encoding="utf-8").read()
+	assert "not the same" not in log
+
+
+def test_a_mismatch_found_before_a_stop_is_still_said(tmp_path, monkeypatch):
+	# A byte that differs, found before the stop: said as not the same, and the check as not finished
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-10_14-05-00")
+	spoil_after_copy(monkeypatch, lambda dest: flip_a_bit(dest))
+	stop = stop_at(monkeypatch, "0.mp4", None)
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], stop=stop, out=open(os.devnull, "w"),
+		delete=True)
+	state, message = results["copy"]
+	assert state == "failed" and "1 of " in message and "not the same" in message, message
+	assert "Camera0/0.mp4 differs from byte 123,457" in message and "not finished" in message, message
+	assert os.path.isdir(folder) and "local" not in results
+	step = post.Load(folder)["steps"]["copy"]
+	assert step["mismatched"] == 1, step
+	assert {f["file"]: f["result"] for f in step["files"]}["spikeglx/run_g0_t0.imec0.ap.bin"] == "stopped"
 
 
 def test_the_checks_progress_ends_at_its_total(tmp_path):
