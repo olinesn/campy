@@ -279,7 +279,8 @@ With `--match learned` (`campy-ephys evaluate` and `campy-ephys serve`), the tem
 
 **Checked against Kilosort 4** on two recordings (each probe 384 channels), trained on one span and tested on a later one:
 - Kilosort 4's sample recording: 45 s, Kilosort's own labels;
-- a 63-minute recording sorted by Kilosort 4 and curated in phy (194 good, 61 mua and 282 noise clusters).
+- a 63-minute recording sorted by Kilosort 4 and curated in phy (194 good, 61 mua and 282 noise clusters);
+- that recording's second probe, whose Kilosort sort looks split by Kilosort's own drift estimate, so it says little about the live sorter ([below](#the-curated-recordings-second-probe)).
 
 For good units, each unit's Kilosort spikes and the spikes given to it are paired one to one; the table gives the median per unit, with the 25th to 75th percentile in brackets:
 
@@ -369,8 +370,20 @@ What this says:
 - **Time since training costs spikes found:** the drift ([above](#following-the-probes-drift)).
 - **Refreshing the templates from their own recent spikes,** rather than moving them, didn't work. The means of 2 minutes of a unit's spikes are too noisy (the change they measured was 36% of the template even where nothing had moved), and replacing the templates with them cost spikes right.
 
+### The curated recording's second probe
+
+The same recording's second probe (also a Neuropixels 2.0 four-shank probe, sorted by Kilosort 4 and curated in phy: 313 good, 7 mua and 426 noise clusters) agrees far less. Trained at 60–300 s and tested at 300, 700, 1,500, 2,400 and 3,600 s, its good units had 18% to 30% of their Kilosort spikes found and 24% to 31% right (median per unit; 31% to 36% and 29% to 42% pooled), with or without following the drift. That is the same just after training as an hour later. Most of it comes from Kilosort's sort, not the live sorter:
+
+- **Kilosort's drift estimate for this probe jumps** between about −60, 0 and +50 µm from one 2-second batch to the next: 577 jumps of more than 10 µm in the hour. On the first probe it stays between −4 and +7 µm, with no such jump. The live measure finds no drift on this probe (0.0 µm at every measure).
+- **Its units fire in one of those states only.** 158 of the 266 good units with templates (and 131 of 325 noise ones) have more than 90% of their spikes in batches of one state, while each state covers 18% to 51% of the batches. One good unit has 81,778 spikes, all but 0.2% in the 18% of batches where Kilosort's estimate is about 0.
+- **So one neuron likely became two or three Kilosort units,** one for each state, with nearly the same template: 155 pairs of units with templates at a similarity of 0.85 or more, on the same sites, each pair firing in different states. The live sorter doesn't move the samples, so it can't tell them apart: it gives a neuron's spikes to whichever of them fits a little better. Of good units' Kilosort spikes, about a third went to their own unit, 11% to 22% to such a twin, 16% to 22% to another unit with nearly the same template, 17% to 26% to other units, and 10% to 12% to none.
+- **Counting each set of twins as one unit** raised the share right, pooled, from 38–44% to 56–60%, and the share found from 31–33% to 33–55%. The median per unit hardly changed (26–31% found before, 30–33% after): it is mostly the units with many spikes that gain.
+
+So on this probe the comparison with Kilosort measures Kilosort's splits as much as the live sorter. A fairer reference would be a sort of it with Kilosort's drift correction off, or checked by hand; that hasn't been run.
+
 ## Next
 
+- **The second probe against a fairer reference:** Kilosort 4 on it with its drift correction off, then the live sorter against that ([above](#the-curated-recordings-second-probe)).
 - **A better sorter:** telling apart units whose templates fit a spike about equally, as Kilosort's clustering does (the largest difference from Kilosort that is left), and drift that differs along the probe (one shift for the whole probe now).
 - **Matching on the card, on the ChronicRecord PC:** once its probe is implanted, `campy-ephys templates` on its first session, then `match: learned` tried during the next; then how many probes one PC can match live at once. Until then its probe is on a bench, and its recordings have no units to make templates from.
 - **Accuracy first, then speed.** Speed work waits until the live output matches an automated sort made after the recording (Kilosort 4) in precision and accuracy. After that come tests of how many probes one PC can follow live at once, and only then speedups.
