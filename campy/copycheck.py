@@ -223,8 +223,8 @@ def Snapshot(folder, skip=()):
 def CompareFile(src, dst, done=None, stop=None, pool=None, pace=None):
 	"""
 	One file, here (src) and in the copy (dst), byte for byte: {"bytes", "sha256", "result": verified, mismatch,
-	missing or error, "why", "read_back"}. done(n): bytes compared so far, as it goes. pace: a Pace, shared by the
-	files of one check.
+	missing, error or stopped (stop() said so before it was compared to its end: not known either way), "why",
+	"read_back"}. done(n): bytes compared so far, as it goes. pace: a Pace, shared by the files of one check.
 	"""
 	result = {"bytes": None, "sha256": None, "result": "error", "why": "", "read_back": None}
 	try:
@@ -249,7 +249,7 @@ def CompareFile(src, dst, done=None, stop=None, pool=None, pace=None):
 				at = 0
 				while True:
 					if stop is not None and stop():
-						result["why"] = "stopped"
+						result.update(result="stopped", why="the check was stopped part way through it")
 						return result
 					# The copy's piece read in another thread while this one reads its own: in step, so the two
 					# disks (or the network) work at once, and here is read no faster than there comes back
@@ -286,7 +286,8 @@ def CompareFile(src, dst, done=None, stop=None, pool=None, pace=None):
 def Check(folder, dest, skip=(), progress=None, stop=None, rate=None):
 	"""
 	Every file of folder against its copy in dest, byte for byte (CompareFile). Returns (files: [{"file", ...}],
-	snapshot: Snapshot(folder) taken before the check, total bytes). progress(bytes done, bytes in all). The reading
+	snapshot: Snapshot(folder) taken before the check, total bytes). progress(bytes done, bytes in all). stop(): True
+	ends the check, each file not compared to its end then "stopped" (neither the same nor not). The reading
 	and comparing run in two threads of their own at the lowest priority (Background), no faster than rate bytes a
 	second (MAX_BYTES_PER_S; 0: no limit).
 	"""
@@ -305,8 +306,8 @@ def Check(folder, dest, skip=(), progress=None, stop=None, rate=None):
 		files = []
 		for rel in snapshot:
 			if stop is not None and stop():
-				files.append({"file": rel, "bytes": None, "sha256": None, "result": "error", "why": "stopped",
-					"read_back": None})
+				files.append({"file": rel, "bytes": None, "sha256": None, "result": "stopped",
+					"why": "the check was stopped before it", "read_back": None})
 				continue
 			r = CompareFile(os.path.join(folder, *rel.split("/")), os.path.join(dest, *rel.split("/")), step, stop,
 				pool, pace)
