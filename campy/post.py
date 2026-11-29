@@ -920,7 +920,9 @@ def Within(path, folder):
 	"""
 	Whether path is folder or inside it, both as they really are: links and junctions followed (os.path.realpath),
 	case ignored where the system does, and the same folder reached another way (a network share of this computer's own
-	disk, which realpath can't see through) found by os.path.samefile on path and each of its folders that exists.
+	disk, which realpath can't see through) found on path and each of its folders that exists: by os.path.samefile, and,
+	since samefile compares device numbers and a share or other mount (CIFS, NFS, FUSE) has its own on Linux and macOS,
+	by a file made in folder for the moment, found there through the other path.
 	"""
 	a = os.path.normcase(os.path.realpath(str(path)))
 	b = os.path.normcase(os.path.realpath(str(folder)))
@@ -928,17 +930,30 @@ def Within(path, folder):
 		return True
 	if not os.path.isdir(folder):
 		return False
-	where = os.path.abspath(str(path))
-	while True:
-		try:
-			if os.path.exists(where) and os.path.samefile(where, folder):
-				return True
-		except OSError:
-			pass
-		parent = os.path.dirname(where)
-		if parent == where:
-			return False
-		where = parent
+	mark = ".campy-same-folder-{}".format(os.urandom(8).hex())
+	try:
+		os.close(os.open(os.path.join(str(folder), mark), os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+	except OSError:
+		mark = None # folder can't be written to: samefile alone
+	try:
+		where = os.path.abspath(str(path))
+		while True:
+			try:
+				if os.path.exists(where) and (os.path.samefile(where, folder) or
+						mark and os.path.exists(os.path.join(where, mark))):
+					return True
+			except OSError:
+				pass
+			parent = os.path.dirname(where)
+			if parent == where:
+				return False
+			where = parent
+	finally:
+		if mark:
+			try:
+				os.remove(os.path.join(str(folder), mark))
+			except OSError:
+				pass
 
 
 def SelfCopy(folder, dest):
@@ -990,6 +1005,11 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	same = None if remote else SelfCopy(folder, dest)
 	if same:
 		return "failed", "not copied: {}. Copy it somewhere else (nothing was copied, and nothing deleted)".format(same)
+	# None of the recording's files to copy (moved away or deleted since: post's own logs at most): a check of no files
+	# would pass, and say every file was checked
+	if not copycheck.Files(folder, POST_OWN):
+		return "failed", "not copied: {} {} (moved or deleted?); nothing was copied, and nothing deleted".format(folder,
+			"holds none of the recording's files" if os.path.isdir(folder) else "isn't there")
 	t0 = time.monotonic()
 	if not remote:
 		os.makedirs(dest, exist_ok=True) # rsync makes only the last folder of a path (GNU rsync, on Linux)
