@@ -489,8 +489,11 @@ class CopyQueue:
 			else:
 				log = post.Log(job.folder, self.out)
 				# Running, in post.json, before the copy's folder gets it (post.Claim, the copy program): a copy cut
-				# short never says an earlier copy's result
-				self.Record(job, "running", "copying into {}".format(job.Dest()))
+				# short never says an earlier copy's result. Under the lock, so it never replaces what Leave recorded
+				with self.lock:
+					if job.state == "left":
+						return
+					self.Record(job, "running", "copying into {}".format(job.Dest()))
 				state, message = post.StepCopy(job.folder, {"copy": {"to": job.to}}, log, details=details,
 					progress=checked, started=self.Started(job))
 		except Exception as e:
