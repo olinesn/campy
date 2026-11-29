@@ -503,7 +503,9 @@ class CopyQueue:
 					"waited?); nothing was copied, and nothing deleted".format(job.folder)
 			else:
 				log = post.Log(job.folder, self.out)
-				known = post.Id(job.folder) # the copy's post.json says whose it is (post.CopiedMeanwhile)
+				# Its id, which the copy's post.json has once copied (post.CopiedMeanwhile): read only, never saved here
+				# (Leave may be writing post.json; the post-steps before gave it one)
+				known = post.Load(job.folder).get("id")
 				lock.Take("the panel's copy", say=lambda text: self.say("{}: {}".format(job.name, text)))
 				if not os.path.isdir(job.folder):
 					gone = True
