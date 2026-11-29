@@ -1090,7 +1090,7 @@ def run_one(c, ci, args, device, precision, k, frames_host, what, memory_format=
         crops = torch.randint(0, 256, (n * k, 1, ci["crop"], ci["crop"]), dtype=torch.uint8).to(device)
 
         def fn():
-            return instance_layer.predict(crops)
+            return instance_layer.predict(crops)  # noqa: F821 (deleted below, after the runs)
     else:
         layer = topdown if what == "pipeline" else centroid_layer
 
