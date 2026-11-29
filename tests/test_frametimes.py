@@ -286,6 +286,133 @@ def test_truncate_never_claims_values_a_file_does_not_have(tmp_path):
 	assert os.path.getsize(tmp_path / "times.npy") == 128 + 3 * 8
 
 
+# A camera process killed (SIGKILL, a power cut) while FrameTimes.Close cuts
+# its files to the video's frames: 1000 frames, numbered 0-999, each arriving
+# at 1000 * n + 7 ns. The child kills itself at one file call, so the moment
+# is exact. LOST: frames given to an ffmpeg that stopped, not in its file
+LOST = list(range(300, 320))
+
+KILLED_CLOSE = textwrap.dedent(r"""
+	import os, signal, sys
+	from campy import frametimes
+	folder, which, at, keep, drop = sys.argv[1], int(sys.argv[2]), sys.argv[3], eval(sys.argv[4]), eval(sys.argv[5])
+	times = frametimes.FrameTimes(folder, every=100, name="Camera0")
+	for n in range(1000):
+		times.Add(n, 0.01 * n, 1000 * n + 7)
+	times.Wait()
+
+	def Kill():
+		os.kill(os.getpid(), signal.SIGKILL)
+
+	class KillAt:
+		# The file's own calls; the kill right after the call named (a "write": the header's), or at the first seek
+		def __init__(self, real):
+			self.real = real
+		def __getattr__(self, name):
+			call = getattr(self.real, name)
+			def Called(*a):
+				if (name, at) in (("seek", "seek"), ("truncate", "cut")):
+					Kill()
+				out = call(*a)
+				if name == at:
+					self.real.flush()
+					Kill()
+				return out
+			return Called if name in ("seek", "write", "truncate") else call
+
+	# "cut": as the file is cut, in place or moved into place; "after replace": once it is
+	replace = os.replace
+	def Replace(a, b):
+		if at == "cut":
+			Kill()
+		replace(a, b)
+		if at == "after replace":
+			Kill()
+	frametimes.os.replace = Replace
+	times.files[which].file = KillAt(times.files[which].file)
+	times.Close(keep=keep, drop=drop)
+	""")
+
+
+def close_killed(folder, which, at, keep=None, drop=()):
+	done = subprocess.run([sys.executable, "-c", KILLED_CLOSE, str(folder), str(which), at, repr(keep), repr(list(drop))],
+		capture_output=True, text=True, timeout=60)
+	assert done.returncode == -9, done.stderr # signal.SIGKILL, which Windows lacks
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="kills the child with SIGKILL, which Windows lacks")
+@pytest.mark.parametrize("at", ["write", "truncate"])
+def test_a_kill_as_close_cuts_frametimes_back_leaves_it_valid(tmp_path, at):
+	# Its ffmpeg stopped, so the video has the first 600 frames. Killed after the
+	# smaller header is written, or after the cut, frametimes.npy is a valid
+	# .npy of the first 600 frames: the header goes first, and a file then
+	# longer than its header says is read as the header says
+	folder = tmp_path / "Camera0"
+	close_killed(folder, 0, at, keep=600)
+	assert list(np.load(folder / "frametimes.npy")[0]) == list(range(600))
+	assert list(np.load(folder / "frametimes.npy", mmap_mode="r")[0]) == list(range(600))
+
+
+def restarted(folder):
+	# What a restarted camera cut short has beside its frame times: its settings, and segments.csv naming the lost
+	from campy import segments
+	with open(os.path.join(folder, "metadata.csv"), "w", newline="") as f:
+		csv.writer(f, quoting=csv.QUOTE_ALL).writerows([("cameraName", "Camera0"), ("cameraMake", "emu"),
+			("frameRate", 100), ("cameraTrigger", "None")])
+	segments.Write(str(folder), [
+		dict(file="0.mp4", first_frame=0, last_frame=499, frames=480, lost=20, lost_frames=segments.Ranges(LOST),
+			ended="ffmpeg stopped"),
+		dict(file="0.part2.mp4", first_frame=500, last_frame=None, frames=None, lost=None, lost_frames="", ended="")])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="kills the child with SIGKILL, which Windows lacks")
+@pytest.mark.parametrize("keep", [None, 900])
+@pytest.mark.parametrize("which, at", [(0, "cut"), (0, "after replace"), (1, "seek")])
+def test_a_kill_as_close_leaves_out_lost_frames_keeps_one_row_per_frame_and_its_arrival_time(tmp_path, which, at,
+		keep):
+	# restartFfmpeg: the lost frames' rows are taken out as the recording
+	# closes. Killed as frametimes.npy is cut, after (the two files then out
+	# of step), or as hosttimes.npy's cut starts: frametimes.npy is
+	# never left with rows twice (rewritten in place, it was), and campy-align
+	# still gives every frame its own arrival time (it gave 680 of 980
+	# another frame's)
+	from campy import align, segments
+	folder = tmp_path / "Camera0"
+	close_killed(folder, which, at, keep=keep, drop=[n for n in LOST if keep is None or n < keep])
+	restarted(folder)
+	frames = np.load(folder / "frametimes.npy")[0].astype(int)
+	frames = frames[segments.KeepRows(frames, segments.LostFrames(str(folder)))].tolist()
+	# The video's frames, or (killed before frametimes.npy was cut) every frame the camera gave, as a recording cut
+	# short has them: the readers then keep the frames its video holds (segments.HeldRows)
+	video = [n for n in range(1000 if keep is None else keep) if n not in LOST]
+	assert frames in (video, [n for n in range(1000) if n not in LOST])
+	cam = align.LoadCamera(str(folder))
+	assert cam["frame"].tolist() == frames
+	assert cam["host_ns"].tolist() == [1000 * n + 7 for n in frames]
+
+
+def test_frames_left_out_as_close_cuts_leave_no_file_beside(tmp_path):
+	times = frametimes.FrameTimes(str(tmp_path), 10)
+	for n in range(100):
+		times.Add(n, n / 80, 1000 + n)
+	times.Close(keep=90, drop=[5, 6, 50])
+	assert sorted(os.listdir(tmp_path)) == ["frametimes.npy", "hosttimes.npy"]
+	video = [n for n in range(90) if n not in (5, 6, 50)]
+	assert list(np.load(tmp_path / "frametimes.npy")[0]) == video
+	assert list(np.load(tmp_path / "hosttimes.npy")) == [1000 + n for n in video]
+
+
+def test_arrival_times_are_matched_to_frames_whatever_was_cut_first():
+	# segments.HostRows: hosttimes.npy longer than frametimes.npy, as a write of frametimes.npy that failed leaves
+	# it mid-recording (lost frames' rows in both), or a kill between the two files' cut (in hosttimes.npy only)
+	from campy import segments
+	host = np.arange(100) * 10
+	every = np.arange(100)
+	assert segments.HostRows(every[:90], host, {5, 6}).tolist() == list(host[:90])
+	cut = np.array([n for n in range(90) if n not in (5, 6)])
+	assert segments.HostRows(cut, host, {5, 6, 95}).tolist() == [10 * n for n in cut]
+
+
 def test_a_file_that_could_not_be_made_is_made_with_the_next_batch(tmp_path, monkeypatch):
 	made = frametimes.GrowingNpy.__init__
 	calls = []

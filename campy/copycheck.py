@@ -41,10 +41,17 @@ recording with it): the check uses no GPU, and
   reads the lowest memory priority, so they are dropped first.
 
 Delete: only after a check that found every file the same, and only when
+- the copy is truly elsewhere: its folder on another disk (filesystem) than
+  the recording's (SameDisk: their device numbers, links followed; on Windows
+  the volume's serial number). A copy on this computer's own disk, as when
+  the share copied to isn't mounted and the copy went into its empty mount
+  point, keeps the recording: deleting it would leave its only copy here,
 - nothing else wants the folder (a recording into it, a copy of it waiting),
 - no program has a file in it open (SpikeGLX, ffmpeg, campy, a viewer): on
   Windows each file must open for this program alone; on Linux no process's
-  open files or working folder are in it (/proc); on macOS lsof finds none,
+  open files or working folder are in it (/proc: only the processes of the user
+  campy runs as, unless it runs as root; another user's, or a system service's,
+  can't be read and aren't seen); on macOS lsof finds none,
 - and every file is as it was checked (the same names, sizes and change times):
   nothing was written since.
 The folder is first renamed to <name>.deleting-campy (so nothing can open it
@@ -223,8 +230,8 @@ def Snapshot(folder, skip=()):
 def CompareFile(src, dst, done=None, stop=None, pool=None, pace=None):
 	"""
 	One file, here (src) and in the copy (dst), byte for byte: {"bytes", "sha256", "result": verified, mismatch,
-	missing or error, "why", "read_back"}. done(n): bytes compared so far, as it goes. pace: a Pace, shared by the
-	files of one check.
+	missing, error or stopped (stop() said so before it was compared to its end: not known either way), "why",
+	"read_back"}. done(n): bytes compared so far, as it goes. pace: a Pace, shared by the files of one check.
 	"""
 	result = {"bytes": None, "sha256": None, "result": "error", "why": "", "read_back": None}
 	try:
@@ -249,7 +256,7 @@ def CompareFile(src, dst, done=None, stop=None, pool=None, pace=None):
 				at = 0
 				while True:
 					if stop is not None and stop():
-						result["why"] = "stopped"
+						result.update(result="stopped", why="the check was stopped part way through it")
 						return result
 					# The copy's piece read in another thread while this one reads its own: in step, so the two
 					# disks (or the network) work at once, and here is read no faster than there comes back
@@ -286,7 +293,8 @@ def CompareFile(src, dst, done=None, stop=None, pool=None, pace=None):
 def Check(folder, dest, skip=(), progress=None, stop=None, rate=None):
 	"""
 	Every file of folder against its copy in dest, byte for byte (CompareFile). Returns (files: [{"file", ...}],
-	snapshot: Snapshot(folder) taken before the check, total bytes). progress(bytes done, bytes in all). The reading
+	snapshot: Snapshot(folder) taken before the check, total bytes). progress(bytes done, bytes in all). stop(): True
+	ends the check, each file not compared to its end then "stopped" (neither the same nor not). The reading
 	and comparing run in two threads of their own at the lowest priority (Background), no faster than rate bytes a
 	second (MAX_BYTES_PER_S; 0: no limit).
 	"""
@@ -305,8 +313,8 @@ def Check(folder, dest, skip=(), progress=None, stop=None, rate=None):
 		files = []
 		for rel in snapshot:
 			if stop is not None and stop():
-				files.append({"file": rel, "bytes": None, "sha256": None, "result": "error", "why": "stopped",
-					"read_back": None})
+				files.append({"file": rel, "bytes": None, "sha256": None, "result": "stopped",
+					"why": "the check was stopped before it", "read_back": None})
 				continue
 			r = CompareFile(os.path.join(folder, *rel.split("/")), os.path.join(dest, *rel.split("/")), step, stop,
 				pool, pace)
@@ -327,7 +335,9 @@ def ReadBackText(files):
 def CopyFiles(folder, dest, names):
 	"""
 	These few files (post's logs, written after the big check) copied again into dest and checked byte for byte.
-	(ok, why not, {file: Snapshot entry of the file here as copied}).
+	(ok, why not, {file: Snapshot entry of the file here as copied}). Each is copied beside its copy (<file>.tmp),
+	checked, and moved into place (os.replace): a copy that fails part way (a full disk, a share dropping) or doesn't
+	check leaves the copy's file as it was (its post.json, with the recording's id), never a part of the new one.
 	"""
 	snap = {}
 	for rel in names:
@@ -335,18 +345,32 @@ def CopyFiles(folder, dest, names):
 		if not os.path.isfile(src):
 			continue
 		dst = os.path.join(dest, *rel.split("/"))
+		tmp = dst + ".tmp"
+		why = None
 		try:
 			os.makedirs(os.path.dirname(dst), exist_ok=True)
 			before = os.stat(src)
-			shutil.copyfile(src, dst)
+			shutil.copyfile(src, tmp)
 		except OSError as e:
-			return False, "couldn't copy {}: {}".format(rel, e), snap
-		r = CompareFile(src, dst)
-		if r["result"] != "verified":
-			return False, "{}: {} ({})".format(rel, r["result"], r["why"]), snap
-		after = os.stat(src)
-		if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
-			return False, "{} was written to while it was copied".format(rel), snap
+			why = "couldn't copy {}: {}".format(rel, e)
+		if why is None:
+			r = CompareFile(src, tmp)
+			after = os.stat(src)
+			if r["result"] != "verified":
+				why = "{}: {} ({})".format(rel, r["result"], r["why"])
+			elif (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+				why = "{} was written to while it was copied".format(rel)
+		if why is None:
+			try:
+				os.replace(tmp, dst) # closed first (copyfile): Windows replaces only a closed file
+			except OSError as e:
+				why = "couldn't copy {}: {}".format(rel, e)
+		if why is not None:
+			try:
+				os.remove(tmp)
+			except OSError:
+				pass
+			return False, why, snap
 		snap[rel] = (after.st_size, after.st_mtime_ns)
 	return True, "", snap
 
@@ -383,7 +407,8 @@ def _OpenWindows(folder):
 
 
 def _OpenLinux(folder):
-	# Every process's open files and working folder, from /proc (those of this user's processes: the rig's programs)
+	# Every process's open files and working folder, from /proc. Only this user's processes can be read (all of them
+	# as root): another user's are skipped, unseen. The rig's programs run as one user; docs/live-tracking.md says so
 	root = os.path.realpath(folder)
 	inside = lambda p: p == root or p.startswith(root + os.sep)
 	busy = []
@@ -467,13 +492,34 @@ def _Writable(func, path, info):
 		raise info[1]
 
 
-def Delete(folder, snapshot, busy=None):
+def Device(path):
+	"""The device number of the disk (filesystem) path is on, links followed: on Windows its volume's serial number."""
+	return os.stat(os.path.realpath(str(path))).st_dev
+
+
+def SameDisk(folder, copy):
+	"""Whether the copy's folder is on the same disk (filesystem) as the recording's folder: then it isn't elsewhere
+	(a share's empty mount point, the share not mounted). OSError when either can't be looked at."""
+	return Device(folder) == Device(copy)
+
+
+def Delete(folder, snapshot, copy, busy=None):
 	"""
-	The recording's folder removed from this computer, its copy having been checked in full. snapshot: every file of
-	it as checked ({file: (size, change time)}). busy: why something still wants the folder, or "".
+	The recording's folder removed from this computer, its copy (in the folder copy, a folder this computer reaches)
+	having been checked in full. snapshot: every file of it as checked ({file: (size, change time)}). busy: why
+	something still wants the folder, or "".
 	Returns (deleted, what happened). Kept (False) when anything below isn't so; nothing is removed then.
 	"""
 	folder = os.path.realpath(folder) # the folder itself, given a link to it: not only the link moved aside
+	# Its copy truly elsewhere: never on the recording's own disk, where deleting the recording would leave its only
+	# copy on this computer (a share's empty mount point, when the share isn't mounted)
+	try:
+		same = SameDisk(folder, copy)
+	except OSError as e:
+		return False, "kept here: couldn't tell which disk its copy is on ({})".format(e)
+	if same:
+		return False, "kept here: its copy in {} is on this computer's own disk, the same as the recording's (as when " \
+			"the share it is copied to isn't mounted), so deleting it would leave its only copy here".format(copy)
 	if busy:
 		return False, "kept here: {}".format(busy)
 	try:

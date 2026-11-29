@@ -629,3 +629,32 @@ def test_frames_lost_in_a_stopped_ffmpeg_take_their_arrival_times_with_them(tmp_
 	truth = {n: k for n, k in b.items() if not 100 <= n <= 160}
 	assert {int(r["frame"]): int(r["trigger"]) for r in aligned(tmp_path, "CamB")} == truth
 	assert len(aligned(tmp_path, "CamA")) == len(a)
+
+
+@pytest.mark.parametrize("short", [60, 120])
+def test_lost_frames_in_a_recording_killed_before_its_last_arrival_times(tmp_path, short):
+	# Killed after an ffmpeg restart, between writing a batch to frametimes.npy and to hosttimes.npy: both still
+	# have rows for the lost frames 100-160, and hosttimes.npy is a batch short. The rows it has still lose the lost
+	# frames', so every later frame keeps its own arrival time.
+	from campy import segments
+	a = triggered_camera(tmp_path, "CamA", 1, 600)
+	b = triggered_camera(tmp_path, "CamB", 4, 600, seed=2)
+	host = np.load(tmp_path / "CamB" / "hosttimes.npy")
+	np.save(tmp_path / "CamB" / "hosttimes.npy", host[:-short])
+	segments.Write(str(tmp_path / "CamB"), [
+		dict(file="0.mp4", first_frame=1, last_frame=160, frames=99, lost=61, lost_frames="100-160", ended="ffmpeg stopped"),
+		dict(file="0.part2.mp4", first_frame=161, last_frame=None, frames=None, lost=None, lost_frames="", ended="")])
+	kept = [n for n in sorted(b) if not 100 <= n <= 160]
+	summary, _ = run(tmp_path)
+	s = summary["cameras"]["CamB"]
+	assert not any("more arrival times" in w for w in s["warnings"])
+	assert any("arrival times for {} of its {} frames".format(len(b) - short - 61, len(kept)) in w
+		for w in s["warnings"])
+	assert (s["start_trigger"], s["start_unsure"]) == (4, False)
+	assert {int(r["frame"]): int(r["trigger"]) for r in aligned(tmp_path, "CamB")} == {n: b[n] for n in kept}
+	assert len(aligned(tmp_path, "CamA")) == len(a)
+	# Each frame LoadCamera keeps has its own row of hosttimes.npy
+	cam = align.LoadCamera(str(tmp_path / "CamB"))
+	assert cam["frame"].tolist() == kept
+	rows = [i for i, n in enumerate(sorted(b)) if not 100 <= n <= 160]
+	assert np.array_equal(cam["host_ns"], host[rows[:len(cam["host_ns"])]])
