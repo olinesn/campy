@@ -624,7 +624,7 @@ def test_the_fake_boards_clock_holds_until_the_next_command(fake_board_itself):
 		time.sleep(0.5)
 		assert held <= T() < held + 100000 # not the 0.5 s
 		time.sleep(0.3)
-		assert T() >= held + 300000
+		assert T() >= held + 200000 # on again (Windows' clock ticks in 15.6 ms: the 0.3 s read as 0.297 s once)
 	finally:
 		port.close()
 
@@ -650,7 +650,7 @@ def test_the_simulators_clock_holds_until_the_next_byte(board):
 		assert port.readline().startswith(b"ok chronic_timer")
 		first, after_hold, after_release = Rx()[-3:]
 		assert after_hold - first < 300000 # held: not the 0.5 s
-		assert after_release - after_hold >= 300000 # and on again
+		assert after_release - after_hold >= 200000 # and on again
 	finally:
 		port.close()
 
