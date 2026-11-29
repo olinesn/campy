@@ -721,11 +721,15 @@ def test_a_copy_never_goes_into_another_recordings_copy_of_the_same_name(tmp_pat
 	else:
 		assert copy_and_delete(first, share) == 0 and not os.path.exists(first) # copied, checked, deleted here
 	assert contents(dest) == day1 # its only copy now
+	theirs = os.path.join(dest, "logs", "post.json")
+	theirs = open(theirs, "rb").read() if os.path.isfile(theirs) else None
 	second = recording(tmp_path / ("rigB" if how.startswith("two rigs") else "data"), name)
 	day2 = contents(second)
 	code = copy_and_delete(second, share)
 	assert contents(dest) == day1 # the first recording's copy as it was
 	assert code == 1 and contents(second) == day2 # the second refused, and still here, all of it
+	if theirs is not None: # and the first's post.json there as it was: the second's result never goes into it
+		assert open(os.path.join(dest, "logs", "post.json"), "rb").read() == theirs
 	step = post.Load(second)["steps"]["copy"]
 	assert step["state"] == "failed" and "already holds another recording's files" in step["message"], step
 	assert "nothing was copied, and nothing deleted" in step["message"] and "files" not in step
@@ -769,6 +773,118 @@ def test_a_copy_cut_short_or_made_again_goes_into_its_own_copy(tmp_path, monkeyp
 		f.write('{"notes": ["a note"]}')
 	assert post.Main([folder, "--only", "copy", "--to", share, "--delete-after-verify", "--force"]) == 0
 	assert not os.path.exists(folder) and contents(dest) == dict(before, **{"session.json": b'{"notes": ["a note"]}'})
+
+
+# ------------------------------------------------------------------ the copy's own post.json says how its step ended
+
+def copys_step(dest):
+	# The copy step as the copy's folder says it (its logs/post.json): what anyone reading the share later sees
+	return post.Load(dest)["steps"].get("copy", {})
+
+
+def by_hand(folder, share):
+	return post.Main([folder, "--only", "copy", "--to", share])
+
+
+def by_the_panel(folder, share):
+	queue = queue_with([])
+	queue.Add(folder, share)
+	return 0 if finished(queue)["state"] == "done" else 1
+
+
+@pytest.mark.parametrize("run", [by_hand, by_the_panel], ids=["post", "the panel"])
+@pytest.mark.parametrize("ending", ["a file not the same", "the copy program failed", "done"])
+def test_the_copys_post_json_says_how_its_copy_step_ended(tmp_path, monkeypatch, run, ending):
+	# The recording's post.json goes into the copy's folder before anything is copied (Claim), saying the copy step is
+	# running: once the step has ended, the copy's says so too, failed or done, never still running
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	folder = recording(tmp_path, "2026-11-10_16-00-00")
+	dest = os.path.join(share, "2026-11-10_16-00-00")
+	if ending == "a file not the same":
+		spoil_after_copy(monkeypatch, flip_a_bit)
+	elif ending == "the copy program failed":
+		cut_short(monkeypatch, folder)
+	assert run(folder, share) == (0 if ending == "done" else 1)
+	here, there = post.Load(folder)["steps"]["copy"], copys_step(dest)
+	assert here["state"] == ("done" if ending == "done" else "failed"), here
+	assert there["state"] == here["state"] and there["message"] == here["message"], there
+	if run is by_hand: # the copy's post.log says it too
+		assert here["message"] in open(os.path.join(dest, "logs", "post.log"), encoding="utf-8").read()
+
+
+@pytest.mark.parametrize("run", [by_hand, by_the_panel], ids=["post", "the panel"])
+def test_a_copy_cut_short_never_says_it_is_done(tmp_path, monkeypatch, run):
+	# Copied before (done), then copied again, and killed as the copy program ends (the computer switched off, the
+	# panel's window closed): nothing more can be written into the copy, so what it holds by then must not say done
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	folder = recording(tmp_path, "2026-11-10_16-10-00")
+	dest = os.path.join(share, "2026-11-10_16-10-00")
+	assert run(folder, share) == 0 and copys_step(dest)["state"] == "done"
+	with open(os.path.join(folder, "session.json"), "w") as f: # a note added since: copied again
+		f.write('{"notes": ["a note"]}')
+	real, seen = post.RunCopier, []
+
+	def copier(command, *args, **kwargs):
+		out = real(command, *args, **kwargs)
+		seen.append(copys_step(dest)) # what the copy says if it is killed now
+		return out
+	monkeypatch.setattr(post, "RunCopier", copier)
+	assert (post.Main([folder, "--only", "copy", "--to", share, "--force"]) if run is by_hand else
+		run(folder, share)) == 0
+	assert seen and seen[0].get("state") != "done", seen
+	assert copys_step(dest)["state"] == "done" # and once it has ended, done again
+
+
+def test_a_copy_stopped_by_ctrl_c_says_so_in_the_copy(tmp_path, monkeypatch):
+	# campy-session post by hand, Ctrl-C while the copy program runs: the step stops, and the copy says so
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	folder = recording(tmp_path, "2026-11-10_16-20-00")
+	dest = os.path.join(share, "2026-11-10_16-20-00")
+
+	def copier(command, started=None):
+		raise KeyboardInterrupt
+	monkeypatch.setattr(post, "RunCopier", copier)
+	with pytest.raises(KeyboardInterrupt):
+		by_hand(folder, share)
+	for side in (folder, dest):
+		step = post.Load(side)["steps"]["copy"]
+		assert step["state"] == "failed" and "stopped (Ctrl-C)" in step["message"], (side, step)
+
+
+def test_a_copy_the_panel_left_says_so_in_the_copy(tmp_path, monkeypatch):
+	# Close now, without the copies, while one copies: the copy's folder says it was left, not that it still runs
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	folder = recording(tmp_path, "2026-11-10_16-30-00")
+	dest = os.path.join(share, "2026-11-10_16-30-00")
+	entered, release, ended = threading.Event(), threading.Event(), threading.Event()
+	real, step_copy = post.RunCopier, post.StepCopy
+
+	def copier(command, *args, **kwargs):
+		entered.set()
+		release.wait(20)
+		return real(command, *args, **kwargs)
+
+	def stepped(*args, **kwargs):
+		try:
+			return step_copy(*args, **kwargs)
+		finally:
+			ended.set()
+	monkeypatch.setattr(post, "RunCopier", copier)
+	monkeypatch.setattr(post, "StepCopy", stepped)
+	queue = queue_with([])
+	queue.Add(folder, share)
+	assert entered.wait(30)
+	try:
+		assert len(queue.Leave()) == 1
+		step = copys_step(dest)
+		assert step["state"] == "skipped" and "the panel closed while it copied" in step["message"], step
+	finally:
+		release.set()
+		assert ended.wait(30) # the copy it left ends before the test does
 
 
 # ------------------------------------------------------------------ gaps found by mutation testing
