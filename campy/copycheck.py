@@ -201,7 +201,8 @@ def Files(folder, skip=()):
 	for root, dirs, files in os.walk(folder):
 		dirs.sort()
 		for name in sorted(files):
-			rel = os.path.relpath(os.path.join(root, name), folder).replace("\\", "/")
+			# The system's separator made /, no other: on Linux and macOS a backslash is a character of a name
+			rel = os.path.relpath(os.path.join(root, name), folder).replace(os.sep, "/")
 			if rel not in skip:
 				found.append(rel)
 	return found

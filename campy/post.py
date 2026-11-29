@@ -81,7 +81,7 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          or one not known to be this one's, and fails the step, nothing
          copied or deleted. This one's own copy from before is copied into.
          Then post's own logs, written after the check, are copied again
-         and checked too. To an rsync address (user@host:/path) the copy
+         and checked too. To an rsync address ([user@]host:/path) the copy
          isn't read back. Nothing is deleted here, unless campy-session post
          is given --delete-after-verify (or the config's
          copy.delete_after_verify): then, once every file is the same in the
@@ -915,10 +915,23 @@ def StepExport(folder, settings, log, live_python=None, force=False, stop=None):
 
 # ------------------------------------------------------------------ copy
 
+def RsyncAddress(to):
+	"""
+	Whether to is an rsync address, [user@]host:path, as rsync reads one: a colon before any slash (host:/path, the
+	user from ~/.ssh/config, as much as user@host:/path). A folder with a colon in its name is written with a slash
+	before it (./a:b, /mnt/a:b), as rsync has it. On Windows a drive's letter (D:\\data, D:/data) is a folder's.
+	"""
+	to = str(to)
+	head = to.split(":", 1)[0]
+	if ":" not in to or "/" in head:
+		return False
+	return sys.platform != "win32" or (len(head) > 1 and "\\" not in head)
+
+
 def CopyDest(folder, to):
-	"""(where the copy of folder goes in to, whether to is an rsync address user@host:/path)."""
+	"""(where the copy of folder goes in to, whether to is an rsync address [user@]host:/path: RsyncAddress)."""
 	name = os.path.basename(os.path.normpath(folder))
-	remote = re.match(r"^[^/\\:]+@[^:]+:", str(to)) is not None
+	remote = RsyncAddress(to)
 	return ("{}/{}".format(str(to).rstrip("/"), name) if remote else os.path.join(str(to), name)), remote
 
 
