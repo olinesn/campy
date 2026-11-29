@@ -24,7 +24,8 @@ changed since the check, or when its copy is on the recording's own disk
 (the share's mount point, the share not mounted: said, and sent as an alert)
 (copycheck.Delete). Nothing is ever deleted in the
 copy. A copy of the same recording by hand at the same time waits for
-this one's copy, check and delete, or this one for it (post.CopyLock).
+this one's copy, check and delete, or this one for it (post.CopyLock); one
+that waits behind a copy that seems stalled says so, and sends it as an alert.
 A copy that fails, or a folder kept though it was to be deleted (one
 that didn't stop cleanly too), is also sent as an alert (session.Alert: ~/.campy/alerts.yaml's channels).
 
@@ -506,7 +507,15 @@ class CopyQueue:
 				# Its id, which the copy's post.json has once copied (post.CopiedMeanwhile): read only, never saved here
 				# (Leave may be writing post.json; the post-steps before gave it one)
 				known = post.Load(job.folder).get("id")
-				lock.Take("the panel's copy", say=lambda text: self.say("{}: {}".format(job.name, text)))
+				# Waiting for another copy of it: said once, and, whenever that one seems stalled, said and sent as an
+				# alert, once for each stall; never ended or taken over (it may still finish)
+				lock.Take("the panel's copy", say=lambda text: self.say("{}: {}".format(job.name, text)),
+					stalled=lambda text: (self.say("{}: {}".format(job.name, text)), self.Alert("copy/" + job.name +
+					"/waiting", "{} waits to be copied into {}. {}".format(job.folder, job.to, text))))
+				# How far this one gets, into the lock's file, for a copy of it waiting meanwhile
+				lock.Follow(lambda: post.CopyCount(job.folder, job.Dest(), job.copier, job.checked_bytes or 0),
+					doing=lambda: {"copying": "copying", "checking": "checking the copy"}.get(job.phase,
+					"finishing (post's logs, the delete)"))
 				if not os.path.isdir(job.folder):
 					gone = True
 					state, message = post.CopiedMeanwhile(job.folder, job.to, known)
