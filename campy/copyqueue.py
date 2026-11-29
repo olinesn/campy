@@ -544,6 +544,9 @@ class CopyQueue:
 			finish = state == "done" and details.get("files") is not None and not details.get("mismatched")
 			if finish: # under the lock too: from here on Leave lets it end
 				job.Phase("deleting" if job.delete else "finishing")
+		# Its result line in post.log, as post by hand writes it, before post.log is copied into the copy (CopyResult,
+		# FinishCopy). Not under the lock: Leave lets it end from here (job.ended)
+		self.SayEnded(job, state, message)
 		if not finish: # the copy's post.json says how it ended too (FinishCopy's does, once its logs are copied)
 			post.CopyResult(job.folder, details.get("dest"))
 		local = None
@@ -637,6 +640,17 @@ class CopyQueue:
 		done = max(written or 0, there) # files skipped as already there (a copy made again) aren't written
 		return max(job.done_bytes, min(done, job.bytes or 0))
 
+	def SayEnded(self, job, state, message):
+		# The copy step's result line into the recording's logs/post.log, as campy-session post writes it
+		# (post.StepLine). Never under self.lock; never a folder made again just to hold it (deleted, gone)
+		from campy import post
+		if not os.path.isdir(job.folder):
+			return
+		try:
+			post.Log(job.folder, self.out).Say(post.StepLine("copy", state, message))
+		except OSError:
+			pass
+
 	@staticmethod
 	def Record(job, state, message, details=None):
 		# Into the recording's logs/post.json, as campy-session post's copy step
@@ -662,10 +676,11 @@ class CopyQueue:
 		left = []
 		with self.lock:
 			for job in self.jobs:
-				if job.state == "copying" and job.phase in ("finishing", "deleting"):
-					# Copied and checked, its result in post.json: post's logs copied again and, ticked, the folder
-					# being deleted. Left to end (Pending() keeps it): marking it left would make a folder deleted
-					# meanwhile again (Record) and keep its alert from going out
+				if job.state == "copying" and (job.ended is not None or job.phase in ("finishing", "deleting")):
+					# Ended, its result in post.json (and post.log): failed, or copied and checked, post's logs copied
+					# again and, ticked, the folder being deleted. Left to end (Pending() keeps it, seconds): marking it
+					# left would replace its result with a copy left, make a folder deleted meanwhile again (Record)
+					# and keep its alert from going out
 					continue
 				if job.state in ("waiting", "copying"):
 					copying = job.state == "copying"
@@ -676,6 +691,7 @@ class CopyQueue:
 					left.append(job)
 		for job in left:
 			self.Record(job, "skipped", job.message)
+			self.SayEnded(job, "skipped", job.message) # with the command that copies it by hand
 			if job.message.startswith("the panel closed while it copied"):
 				post.CopyResult(job.folder, job.Dest()) # its copy's post.json says so too, not that it still runs
 		return left
