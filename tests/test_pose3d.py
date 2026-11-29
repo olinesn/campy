@@ -343,12 +343,14 @@ def test_numba_off_or_missing_leaves_numpy(monkeypatch):
 	sets = [observe(cams, X[f], rng)[:2] for f in range(3)]
 	want = [pose3d.Tracker(cams, 5, fast=False).Update(*s, frame=0).points3d for s in sets]
 	# CAMPY_NUMBA=0: not loaded at all
+	NumbaLoadersDone() # the loader the work above started (a sorter, a tracker or views start one), if any
 	monkeypatch.setattr(pose3d, "_FAST", {"state": "idle", "module": None, "seconds": None, "error": None, "thread": None})
 	monkeypatch.setenv("CAMPY_NUMBA", "0")
 	tracker = pose3d.Tracker(cams, 5)
 	assert pose3d.FastStatus()["state"] == "off" and pose3d.Fast(wait=True) is None
 	assert np.array_equal(tracker.Update(*sets[0], frame=0).points3d, want[0], equal_nan=True)
 	# No numba: said so, and numpy
+	NumbaLoadersDone() # the loader the work above started (a sorter, a tracker or views start one), if any
 	monkeypatch.setattr(pose3d, "_FAST", {"state": "idle", "module": None, "seconds": None, "error": None, "thread": None})
 	monkeypatch.delenv("CAMPY_NUMBA")
 	monkeypatch.delitem(sys.modules, "campy.pose3d_numba", raising=False)
