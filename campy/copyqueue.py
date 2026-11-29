@@ -19,8 +19,10 @@ checked" ticked (off by default; the config's post copy.delete_after_verify
 ticks it), a recording whose every file is the same in the copy is then
 deleted here: never a recording that didn't stop cleanly (post.CleanStop:
 campy-acquire failed, a camera's error), and not while a program has a file in it open, while it is still
-wanted (a recording into it, a copy of it waiting), or when anything in it
-changed since the check (copycheck.Delete). Nothing is ever deleted in the
+wanted (a recording into it, a copy of it waiting), when anything in it
+changed since the check, or when its copy is on the recording's own disk
+(the share's mount point, the share not mounted: said, and sent as an alert)
+(copycheck.Delete). Nothing is ever deleted in the
 copy. A copy that fails, or a folder kept though it was to be deleted (one
 that didn't stop cleanly too), is also sent as an alert (session.Alert: ~/.campy/alerts.yaml's channels).
 
