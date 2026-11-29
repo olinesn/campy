@@ -1243,6 +1243,7 @@ class Panel:
 			checks.append(("ok", "{} cameras ({}), {} each (recTimeInSec)".format(n, ", ".join(names), Duration(planned))))
 		if self.devices is not None:
 			checks += self.devices.Checks(self.length)
+		checks += LinuxCameraChecks(self.config)
 		need = self.DiskCheck()
 		if need is not None:
 			checks.append(need)
@@ -1514,6 +1515,14 @@ class Panel:
 		Say("Pause Windows Update: {}".format(said))
 		self.checks = self.Checks()
 		return None if ok else "Windows Update was not paused: {}".format(said)
+
+	def LinuxSetup(self):
+		# The Linux camera checks' Fix button: campy-linux-setup as root, through the desktop's password window
+		from campy import linuxsetup
+		ok, said = linuxsetup.Elevate()
+		Say("campy-linux-setup: {}".format(said))
+		self.checks = self.Checks()
+		return None if ok else "The cameras' settings were not made: {}".format(said)
 
 	def Models(self, body, scan=False):
 		# The page's model pick ({set} or {centroid[, instance]}), or a look through panel.models again
@@ -1887,6 +1896,8 @@ class Panel:
 					error = panel.StopLeft(str(body.get("what")))
 				elif url.path == "/pause-updates":
 					error = panel.PauseUpdates()
+				elif url.path == "/linux-setup":
+					error = panel.LinuxSetup()
 				elif url.path == "/length":
 					if panel.session is not None or panel.devices is None:
 						error = "Not now."
@@ -2061,6 +2072,29 @@ class Panel:
 def GB(n):
 	# Bytes as the page says them: "7.5 GB", "2,910 GB"
 	return "{:,.1f} GB".format(n / 1e9) if n < 9.95e9 else "{:,.0f} GB".format(n / 1e9)
+
+
+def UsesFlir(config):
+	# The config records from FLIR cameras (cameraMake "flir", alone or in a list of one per camera)
+	make = config.Value("cameraMake", "")
+	return "flir" in ([str(m).lower() for m in make] if isinstance(make, (list, tuple)) else [str(make).lower()])
+
+
+def LinuxCameraChecks(config, sysfs_root="/sys", dev_root="/dev"):
+	"""
+	On Linux, with FLIR cameras: campy/linuxsetup.py's checks (each FLIR
+	camera plugged in can be opened by this user; USB buffer memory 1000 MB),
+	with the action "linux-setup" for the page's Fix button. A camera that
+	can't be opened stops the start, as the launch check would (a "warn"
+	only when the config's preflight is "warn" or "off").
+	"""
+	if not UsesFlir(config):
+		return []
+	from campy import linuxsetup
+	mode = config.Value("preflight", "error")
+	strict = mode is not False and str(mode).lower() == "error"
+	return [("warn" if level == "block" and not strict else level, text, action)
+		for level, text, action in linuxsetup.Checks(sysfs_root, dev_root)]
 
 
 def Duration(seconds):
