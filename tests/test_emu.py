@@ -330,3 +330,43 @@ def test_an_emulated_camera_unplugged_and_plugged_back_in(monkeypatch):
 	assert emu.GetTimeStamp(None) < 0.05 # its clock from 0
 	n = camera.get_data(3) # the next pulse's frame, not frame 3's
 	assert n >= 20, n
+
+
+def test_a_stall_ends_on_the_same_pulse_for_every_camera():
+	# CAMPY_EMU_FAULTS "*:stall@3+0.3": every camera's frame 3 comes 0.3 s after it was due, on the shared start's
+	# time. It was timed from when each camera asked for it and ended at its first poll after that, so a camera a busy
+	# computer polled slowly came back later than the others: a pulse apart at 10 fps on GitHub's Windows runner
+	# (29 November 2026), said as that camera's own missed pulse, or as a longer pause
+	import threading
+	start = types.SimpleNamespace(value=time.perf_counter() + 0.1)
+	period, came, errors = 1 / 20.0, {}, []
+
+	def run(name, busy): # busy: seconds more between its grabs, as a busy runner's
+		try:
+			camera = emu.EmulatedCamera(types.SimpleNamespace(get_data=lambda n: n), 20.0, start,
+				emu.Faults(0, "*:stall@3+0.3"))
+			for n in range(3):
+				camera.get_data(n)
+			polls = 0
+			while True:
+				try:
+					assert camera.get_data(3) == 3
+					break
+				except emu.NoFrame:
+					polls += 1
+					time.sleep(busy)
+			came[name] = (time.perf_counter(), polls)
+			assert camera.get_data(4) == 4 and time.perf_counter() >= start.value + 4 * period + 0.3 # on time after
+		except Exception as e:
+			errors.append((name, e))
+
+	threads = [threading.Thread(target=run, args=a) for a in (("prompt", 0.0), ("slow", 0.06))]
+	for t in threads:
+		t.start()
+	for t in threads:
+		t.join(10)
+	assert not errors, errors
+	due = start.value + 3 * period + 0.3
+	assert all(polls > 1 for _, polls in came.values()), came # each did wait out the stall
+	for name, (t, _) in came.items():
+		assert 0 <= t - due < 0.02, (name, t - due)

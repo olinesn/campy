@@ -282,6 +282,7 @@ class Watch:
 		self.pauses = [] # the trigger's pauses: (pulses, the frame after)
 		self.planned = [] # its planned pauses (alertTriggerPauseSec), the same way: logged, not sent
 		self.missedAlone = collections.defaultdict(int) # camera: pulses it missed that the others got
+		self.missedSince = {} # camera: (ns, frame) of its pulses without a frame not yet said, as first seen
 		self.lastError = None
 		self.errors = set() # the checks whose error has been said on the console
 		self.failing = set() # the checks failing now (an alert, watch/<check>)
@@ -638,6 +639,11 @@ class Watch:
 		triggered = [c for c, row in enumerate(rows) if row["grabbed"] > 0 and self.Triggered(c) and
 			row["state"] in (camstatus.GRABBING, camstatus.ENDED)] # a camera that failed is said apart
 		new = {c: rows[c]["missed"] - self.missedSaid[c] for c in triggered if rows[c]["missed"] > self.missedSaid[c]}
+		# When each camera's unsaid pulses came, as first seen: the pause every camera shares is told by these. A
+		# camera's row has only its latest, and one that missed a pulse more within the second it settles in was
+		# taken for not paused with the others: each camera's pause said as its own (GitHub's Windows runner, 29
+		# November 2026, a camera's frame read late 1 s after a planned pause)
+		self.missedSince = {c: self.missedSince.get(c, (rows[c]["missedNs"], rows[c]["missedFrame"])) for c in new}
 		if not new:
 			if self.pauses:
 				self.Clear("trigger/paused", "Trigger: no pause for {} ({} in all)".format(
@@ -648,12 +654,16 @@ class Watch:
 			return
 		if not final and (ns - max(rows[c]["missedNs"] for c in new)) / 1e9 < MISSED_SETTLE_S:
 			return
+		since, self.missedSince = self.missedSince, {}
 		for c in new:
 			self.missedSaid[c] = rows[c]["missed"]
-		resumed = [rows[c]["missedNs"] for c in new]
-		if len(triggered) >= 2 and len(new) == len(triggered) and camstatus.Together(resumed):
+		# Together by each camera's latest pulses without a frame (a camera that missed one just before the pause
+		# too), or by its first unsaid ones (one that missed one more just after it): the frame the pause ended at,
+		# the latest's, or else the first's
+		latest = camstatus.Together(rows[c]["missedNs"] for c in new)
+		if len(triggered) >= 2 and len(new) == len(triggered) and (latest or camstatus.Together(since[c][0] for c in new)):
 			n = min(new.values())
-			frame = min(rows[c]["missedFrame"] for c in new)
+			frame = min(rows[c]["missedFrame"] if latest else since[c][1] for c in new)
 			if self.Planned(n):
 				self.LogPlanned(len(triggered), n, frame, now)
 			else:
