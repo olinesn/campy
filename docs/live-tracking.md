@@ -176,6 +176,28 @@ campy-session post <recording folder> --only copy --to "\\nas\share\recordings" 
 
 `campy-session post` also works on a recording made with `campy-acquire` alone. There, every camera's `metadata.csv` must have its totals and no `cameraError`, `videoError` or `frameTimesError`, unless you give `--force`. What each step did is kept in `<folder>/logs/post.json`, so running `post` again repeats nothing that is done. A Ctrl-C during the steps stops them after the current one.
 
+#### Checking the copy step on a rig: `campy-session copycheck`
+
+`campy-session copycheck` runs the copy step's real code on the rig itself, against small fake sessions it makes for the purpose, and says for each of seven cases whether it behaved as it should. It never touches a recording: every folder it makes is named `campy-copycheck-<date>-<time>-<random>-...` and holds a marker file (`campy-copycheck.json`) with that run's token, and it removes only folders with its own name and marker (or, for a copy cut short, its own session's id in the copy's `post.json`). A copy goes into `--to` as `<--to>/<the fake session's name>`, so it can never land in a recording's copy. Anything it couldn't remove is in the report.
+
+```
+campy-session copycheck --to "\\server\share\<your folder>" --here D:\data\copycheck
+python -m campy.copyrigcheck --to ... --here ...       # the same
+```
+
+`--to` is required: the share's folder, as the panel's **Copy each recording to** box has it. `--here` is where the fake sessions are made, on the recordings' disk; without it, a `campy-copycheck` folder beside the config's `videoFolder` (`--config`, else the rig profile's). Each fake session is a few MB (`--mb`, default 4): four camera folders with a video and a `metadata.csv` with its totals, SpikeGLX's and the Pico's folders, `launcher.json` and `logs/post.json` as a recording that stopped cleanly has them. A copy by hand is `campy-session post <session> --only copy --to <folder>` in a process of its own, as a person runs it; the panel's copy is campy's copy queue (`copyqueue.CopyQueue`), as the panel runs it. Each case has a time limit (`--timeout`, 180 s) and cleans up whatever happened:
+
+1. a copy to the server with the delete on: copied, checked byte for byte, deleted here, the copy's `logs/post.json` and `post.log` saying done (skipped when `--to` is on this computer's own disk or share, where a delete is rightly refused);
+2. a copy into a folder on the session's own disk (as a share not mounted leaves its empty folder): copied and checked, kept here, saying why;
+3. a copy to this computer's own share (`\\localhost\D$\...` to `--here` on Windows, or `--own-share`): kept, saying why (skipped when no such share is reached);
+4. a copy by hand while the panel's copy of the same session runs: it says once that it waits, then that the session was copied and deleted by the other; exactly one deletes it (skipped as 1 is);
+5. a copy waiting behind one that holds the lock and is suspended mid-copy (with its copy program): with the stall time made 2 s for the check's own copies (`--stall-s`; the environment variable `CAMPY_TEST_COPY_WAIT_STALL_S`, which only this check and tests set), it says the other seems stalled, naming its process; resumed, both end;
+6. the share unreachable as a copy starts (a share that isn't on `--to`'s server, or a path under a file): the copy fails with the reason, the session is kept as it was, nothing is written there;
+7. two paths to one session (a `subst` drive letter, Windows only): one lock, the second copy waits.
+
+The report (PASS, FAIL with what was expected and what happened, or SKIPPED with why) is on the screen and in `--here`: `<run>-report.json`, and `<run>-report.txt`, which writes this computer's paths as `<here>`, `<to>` and `~`, to paste into a run book. The exit code is 1 when any case failed. campy's tests run it end to end on Linux, ARM and Windows with test folders standing in for the share (cases 3 and 7 skipped off Windows, 1 and 4 where no second disk is at hand).
+
+
 ### From a page in the browser: `campy-session panel`
 
 The same recording can be run from a page in the browser. On the rigs this is how every recording starts, with live tracking or without, so nobody types a launcher command:

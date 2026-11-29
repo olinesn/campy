@@ -1629,9 +1629,9 @@ def RunMain(argv):
 def Main(argv=None):
 	argv = sys.argv[1:] if argv is None else list(argv)
 	from campy import post
-	from campy import manifest, panel, shortcut
+	from campy import copyrigcheck, manifest, panel, shortcut
 	commands = {"run": RunMain, "register-live": Register, "post": post.Main, "panel": panel.Main,
-		"shortcut": shortcut.Main, "note": manifest.NoteMain}
+		"shortcut": shortcut.Main, "note": manifest.NoteMain, "copycheck": copyrigcheck.Main}
 	if not argv or argv[0] not in commands:
 		print("usage: campy-session run <config>.yaml [--key value ...]\n"
 			"       campy-session post <recording folder> [--only remux,export] [--force]\n"
@@ -1639,6 +1639,8 @@ def Main(argv=None):
 			"       campy-session panel <config>.yaml|<folder of configs> [--port 8765] [--no-browser]\n"
 			"       campy-session shortcut <config>.yaml|<folder of configs> [--name ...]   (a desktop shortcut that "
 			"opens the panel)\n"
+			"       campy-session copycheck --to <server folder> [--here <folder on the data disk>]   (the copy step "
+			"checked on this rig, on fake sessions of its own)\n"
 			"       campy-session register-live   (once, in campy-live's environment)", file=sys.stderr)
 		sys.exit(2)
 	sys.exit(commands[argv[0]](argv[1:]))

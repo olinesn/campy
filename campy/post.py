@@ -1052,7 +1052,9 @@ COPY_LOCK_AT = 1 << 30 # the byte a copy's lock holds on Windows (msvcrt.locking
 # A copy waiting for another copy of its recording (CopyLock) says that one seems stalled once it has copied or checked
 # nothing for this long. Far longer than the page's stall (copyqueue.STALL_S, 15 s): the waiter only says so, never
 # ends or takes over the other copy, which may still finish (a copy can take two days: 2.9 TB at 17 MB/s)
-COPY_WAIT_STALL_S = 15 * 60.0
+# campy-session copycheck (campy/copyrigcheck.py) shortens it for the copies it starts on its own fake sessions
+# (CAMPY_TEST_COPY_WAIT_STALL_S, seconds), as tests shorten CopyLock.STALL_S; nothing else sets it
+COPY_WAIT_STALL_S = float(os.environ.get("CAMPY_TEST_COPY_WAIT_STALL_S") or 15 * 60.0)
 
 
 def CopyLockKey(folder):
