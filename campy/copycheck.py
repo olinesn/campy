@@ -45,7 +45,12 @@ Delete: only after a check that found every file the same, and only when
   the recording's (SameDisk: their device numbers, links followed; on Windows
   the volume's serial number). A copy on this computer's own disk, as when
   the share copied to isn't mounted and the copy went into its empty mount
-  point, keeps the recording: deleting it would leave its only copy here,
+  point, keeps the recording: deleting it would leave its only copy here.
+  So does a copy on this computer's own share (OwnShare): its disk mounted
+  back as a network share (SMB or NFS from localhost, a loopback address,
+  this computer's own name or one of its own addresses; on Windows a UNC
+  path or mapped drive to such a share), which has a device number of its
+  own on Linux and macOS, yet is this computer's disk,
 - nothing else wants the folder (a recording into it, a copy of it waiting),
 - no program has a file in it open (SpikeGLX, ffmpeg, campy, a viewer): on
   Windows each file must open for this program alone; on Linux no process's
@@ -60,7 +65,7 @@ and only then removed. A folder of that name left behind is one whose removal
 was cut short; its copy was checked in full.
 """
 
-import hashlib, os, platform, shutil, subprocess, sys, threading, time
+import hashlib, ipaddress, os, platform, re, shutil, socket, subprocess, sys, threading, time
 
 CHUNK = 8 * 1024 * 1024 # bytes compared at a time (a multiple of every disk's sector size, for unbuffered reads)
 MAX_BYTES_PER_S = 100e6 # the check reads no faster than this (each side), however fast the copy's side answers
@@ -503,6 +508,233 @@ def SameDisk(folder, copy):
 	return Device(folder) == Device(copy)
 
 
+# A copy on this computer's own share. Its disk mounted back as a network share has a device number of its own (on
+# Linux and macOS), so SameDisk calls it elsewhere; the share's server, from the mount table (or the UNC path, on
+# Windows), says it is this computer
+
+NETWORK_FS = ("cifs", "smb3", "smbfs", "nfs", "nfs4")
+LOOPBACK_NAMES = ("localhost", "localhost.localdomain", "localhost6", "localhost6.localdomain6", "ip6-localhost",
+	"ip6-loopback")
+RESOLVE_S = 10 # longest a server's name is looked up for
+
+
+def ParseMountinfo(text):
+	"""Linux's /proc/self/mountinfo: [(mount point, filesystem type, source, its options)], in the table's order."""
+	unescape = lambda s: re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s) # a space is \040
+	mounts = []
+	for line in text.splitlines():
+		left, sep, right = line.partition(" - ")
+		fields, rest = left.split(), right.split()
+		if not sep or len(fields) < 5 or len(rest) < 2:
+			continue
+		mounts.append((unescape(fields[4]), rest[0], unescape(rest[1]), rest[2] if len(rest) > 2 else ""))
+	return mounts
+
+
+def ParseMountOutput(text):
+	"""macOS's mount (each line "<source> on <mount point> (<type>, <options>)"): as ParseMountinfo."""
+	mounts = []
+	for line in text.splitlines():
+		m = re.match(r"^(.+?) on (.+) \(([^,()]+)(?:, ([^()]*))?\)$", line.strip())
+		if m:
+			mounts.append((m.group(2), m.group(3).strip(), m.group(1), (m.group(4) or "").strip()))
+	return mounts
+
+
+def Mounts():
+	"""
+	This computer's mounts, as ParseMountinfo; None when they can't be read (and on Windows, which has none of this
+	kind: WinRemote). Tests replace it.
+	"""
+	if sys.platform.startswith("linux"):
+		try:
+			with open("/proc/self/mountinfo") as f:
+				return ParseMountinfo(f.read())
+		except OSError:
+			return None
+	if sys.platform == "darwin":
+		try:
+			out = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=30)
+		except (OSError, subprocess.SubprocessError):
+			return None
+		return ParseMountOutput(out.stdout) if out.returncode == 0 else None
+	return None
+
+
+def MountOf(path, mounts):
+	"""The mount path (a real path) is on: the one with the longest mount point holding it (the last of equals, which
+	is mounted over the others). None when none does."""
+	found = None
+	for mount in mounts:
+		point = mount[0].rstrip("/") or "/"
+		if path == point or path.startswith(point.rstrip("/") + "/"):
+			if found is None or len(point) >= len(found[0].rstrip("/") or "/"):
+				found = mount
+	return found
+
+
+def Host(name):
+	"""A server's name or address as compared: lower case, no brackets, port, zone or final dot."""
+	h = (name or "").strip().lower()
+	if h.startswith("["):
+		h = h[1:].partition("]")[0]
+	elif h.count(":") == 1:
+		h = h.partition(":")[0] # a port
+	return h.partition("%")[0].rstrip(".")
+
+
+def Server(fstype, source, options):
+	"""
+	(the server, [addresses the mount says it is at: Linux's addr=]) of a network mount (SMB: //[domain;][user@]server
+	[:port]/share; NFS: server:/export or [v6 address]:/export), or None for any other filesystem.
+	"""
+	if fstype not in NETWORK_FS:
+		return None
+	if fstype.startswith("nfs"):
+		host = source.rpartition(":/")[0] if ":/" in source else source.partition(":")[0]
+	else:
+		s = source.replace("\\", "/")
+		if not s.startswith("//"):
+			return None
+		host = s[2:].split("/", 1)[0].rpartition("@")[2]
+	addresses = [o[5:] for o in options.split(",") if o.strip().startswith("addr=")]
+	return Host(host), [Host(a) for a in addresses]
+
+
+def UncServer(path):
+	"""The server of a Windows UNC path (\\\\server\\share\\..., \\\\?\\UNC\\server\\..., either slash), or None."""
+	p = str(path).replace("/", "\\")
+	if p.upper().startswith("\\\\?\\UNC\\"):
+		p = "\\\\" + p[8:]
+	elif p.startswith("\\\\?\\") or p.startswith("\\\\.\\"):
+		return None # a local path written long (\\?\C:\...) or a device
+	if not p.startswith("\\\\"):
+		return None
+	return Host(p[2:].split("\\", 1)[0]) or None
+
+
+def WinRemote(drive):
+	"""Windows: the share a mapped drive ("Z:") is, as \\\\server\\share; None for a local drive, or when it can't
+	tell. Tests replace it."""
+	try:
+		import ctypes
+		mpr = ctypes.WinDLL("mpr")
+		buf = ctypes.create_unicode_buffer(1024)
+		n = ctypes.c_ulong(len(buf))
+		if mpr.WNetGetConnectionW(drive, buf, ctypes.byref(n)) == 0:
+			return buf.value
+	except (OSError, AttributeError, ValueError):
+		pass
+	return None
+
+
+def Resolve(host):
+	"""The addresses host's name resolves to; [] when it doesn't, or not within RESOLVE_S. Tests replace it."""
+	found = []
+
+	def look():
+		try:
+			found.extend(Host(a[4][0]) for a in socket.getaddrinfo(host, None))
+		except (OSError, UnicodeError):
+			pass
+	t = threading.Thread(target=look, daemon=True)
+	t.start()
+	t.join(RESOLVE_S)
+	return list(found) if not t.is_alive() else []
+
+
+def OwnAddresses():
+	"""This computer's own addresses, as many as it can find: its name's, and on Linux every interface's (/proc)."""
+	own = set()
+	for name in {socket.gethostname(), socket.getfqdn()}:
+		own.update(Resolve(name))
+	try:
+		with open("/proc/net/fib_trie") as f:
+			last = None
+			for line in f:
+				m = re.match(r"^[\s|`+-]*-- ([0-9.]+)\s*$", line)
+				if m:
+					last = m.group(1)
+				elif "/32 host LOCAL" in line and last:
+					own.add(last)
+	except OSError:
+		pass
+	try:
+		with open("/proc/net/if_inet6") as f:
+			for line in f:
+				if line.split():
+					own.add(str(ipaddress.ip_address(int(line.split()[0], 16))))
+	except (OSError, ValueError):
+		pass
+	return own
+
+
+def ThisComputer(server, addresses=()):
+	"""
+	Whether a share's server is this computer: localhost, a loopback address, this computer's own name, or (its name
+	resolved, or the addresses the mount gives) one of this computer's own addresses.
+	"""
+	host = Host(server)
+	if not host:
+		return False
+	if host in LOOPBACK_NAMES or host.endswith(".localhost"):
+		return True
+	if host in {Host(socket.gethostname()), Host(socket.getfqdn())}:
+		return True
+	try:
+		ipaddress.ip_address(host)
+		candidates = [host]
+	except ValueError:
+		# A name that doesn't resolve now (the mount does, so rarely): only the mount's own addresses can say
+		candidates = Resolve(host)
+	candidates = list(addresses) + candidates
+	own = None
+	for a in candidates:
+		try:
+			ip = ipaddress.ip_address(Host(a))
+		except ValueError:
+			continue
+		ip = getattr(ip, "ipv4_mapped", None) or ip
+		if ip.is_loopback or ip.is_unspecified:
+			return True
+		if own is None:
+			own = {Host(o) for o in OwnAddresses()}
+		if str(ip) in own:
+			return True
+	return False
+
+
+def OwnShare(copy):
+	"""
+	Where the copy's folder is a network share of this computer's own (ThisComputer), the share (as //server/share or
+	server:/export); None when it isn't, or when that can't be told. Then the device numbers alone (SameDisk) decide,
+	as before: a mount table that can't be read says nothing either way, and keeping every recording for it would
+	keep them on a computer whose copies are fine.
+	"""
+	try:
+		real = os.path.realpath(str(copy))
+		if sys.platform == "win32":
+			server = None
+			for p in (str(copy), real):
+				server = UncServer(p)
+				if server is None and len(os.path.splitdrive(p)[0]) == 2:
+					remote = WinRemote(os.path.splitdrive(p)[0])
+					server = UncServer(remote) if remote else None
+				if server is not None:
+					return "\\\\{}".format(server) if ThisComputer(server) else None
+			return None
+		mounts = Mounts()
+		if not mounts:
+			return None
+		mount = MountOf(real, mounts)
+		found = Server(*mount[1:]) if mount else None
+		if found and ThisComputer(*found):
+			return mount[2]
+	except (OSError, ValueError):
+		pass
+	return None
+
+
 def Delete(folder, snapshot, copy, busy=None):
 	"""
 	The recording's folder removed from this computer, its copy (in the folder copy, a folder this computer reaches)
@@ -520,6 +752,12 @@ def Delete(folder, snapshot, copy, busy=None):
 	if same:
 		return False, "kept here: its copy in {} is on this computer's own disk, the same as the recording's (as when " \
 			"the share it is copied to isn't mounted), so deleting it would leave its only copy here".format(copy)
+	# Nor on this computer's own disk through a share of it (//localhost/share, this computer's own name): a share's
+	# device number is its own, so SameDisk can't see it
+	share = OwnShare(copy)
+	if share:
+		return False, "kept here: its copy in {} is on this computer's own disk, through this computer's own share " \
+			"({}), so deleting it would leave its only copy here".format(copy, share)
 	if busy:
 		return False, "kept here: {}".format(busy)
 	try:

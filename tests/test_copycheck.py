@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -1507,3 +1508,337 @@ def test_a_copys_lock_ends_with_the_process_that_held_it(tmp_path):
 	assert copycheck.OpenFiles(folder) == [] if sys.platform != "darwin" else True
 	lock.Release()
 	assert not os.path.exists(lock.path)
+
+
+# ------------------------------------------------------------------ a copy on this computer's own share
+
+def mounted_from(monkeypatch, share, server, fstype):
+	# The copy's folder on a network share (SMB or NFS) from server: on Linux and macOS in the mount table
+	# (copycheck.Mounts), on Windows its drive mapped to \\server\share (copycheck.WinRemote). A share has a device
+	# number of its own: SameDisk says elsewhere (the autouse fixture), as the real one would
+	point = os.path.realpath(str(share))
+	source = "{}:/export".format(server) if fstype.startswith("nfs") else "//{}/share".format(server)
+	monkeypatch.setattr(copycheck, "Mounts", lambda: [("/", "ext4", "/dev/nvme0n1p2", "rw"),
+		(point, fstype, source, "rw")], raising=False)
+	monkeypatch.setattr(copycheck, "WinRemote", lambda drive: "\\\\{}\\share".format(server.strip("[]")),
+		raising=False)
+
+
+OWN_SERVERS = [("localhost", "cifs"), ("127.0.0.1", "nfs4"), ("[::1]", "nfs"), ("this computer's name", "smb3")]
+
+
+@pytest.mark.parametrize("server,fstype", OWN_SERVERS)
+def test_a_copy_on_this_computers_own_share_keeps_the_recording(tmp_path, monkeypatch, server, fstype):
+	# This computer's own disk mounted back as a share (//localhost/share, 127.0.0.1:/export, its own name; on
+	# Windows \\localhost\share): its device number is the share's, not the disk's, yet the copy is on this computer.
+	# Deleting the recording would leave its only copy here: kept, said why
+	server = socket.gethostname() if server == "this computer's name" else server
+	share = tmp_path / "share"
+	share.mkdir()
+	mounted_from(monkeypatch, share, server, fstype)
+	folder = recording(tmp_path, "2026-11-29_12-00-00")
+	before = contents(folder)
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"), delete=True)
+	assert results["copy"][0] == "done", results
+	local, text = results["local"]
+	assert local == "kept" and "this computer's own share" in text, text
+	assert contents(folder) == before and not os.path.exists(folder + copycheck.DELETING)
+	assert contents(str(share / "2026-11-29_12-00-00")) == before
+
+
+def test_the_panels_copy_on_this_computers_own_share_keeps_it(tmp_path, monkeypatch):
+	share = tmp_path / "share"
+	share.mkdir()
+	mounted_from(monkeypatch, share, "localhost", "cifs")
+	folder = recording(tmp_path, "2026-11-29_12-10-00")
+	before = contents(folder)
+	sent = []
+	queue = queue_with(sent)
+	queue.Add(folder, str(share), delete=True)
+	job = finished(queue)
+	assert job["state"] == "done" and "this computer's own share" in job["local"], job
+	assert contents(folder) == before
+	assert len(sent) == 1 and "not deleted from this computer" in sent[0][1], sent
+
+
+@pytest.mark.parametrize("fstype", ["cifs", "nfs4"])
+def test_a_copy_on_another_servers_share_still_deletes(tmp_path, monkeypatch, fstype):
+	share = tmp_path / "share"
+	share.mkdir()
+	mounted_from(monkeypatch, share, "192.0.2.10", fstype) # a documentation address: no computer's own
+	folder = recording(tmp_path, "2026-11-29_12-20-00")
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"), delete=True)
+	assert results["local"][0] == "deleted" and not os.path.exists(folder), results
+
+
+def test_an_unreadable_mount_table_deletes_as_before(tmp_path, monkeypatch):
+	# Can't tell where the share is from: the device numbers alone decide, as before
+	share = tmp_path / "share"
+	share.mkdir()
+	monkeypatch.setattr(copycheck, "Mounts", lambda: None)
+	monkeypatch.setattr(copycheck, "WinRemote", lambda drive: None)
+	folder = recording(tmp_path, "2026-11-29_12-30-00")
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"), delete=True)
+	assert results["local"][0] == "deleted", results
+
+
+def test_the_mount_tables_are_read_as_each_system_writes_them():
+	mountinfo = (
+		"22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n"
+		"90 22 0:51 / /mnt/back\\040up rw,relatime shared:60 - cifs //localhost/rec rw,vers=3.1.1,addr=127.0.0.1\n"
+		"91 22 0:52 / /mnt/nfs rw,relatime - nfs4 [::1]:/export rw,vers=4.2,clientaddr=::1,addr=::1\n")
+	assert copycheck.ParseMountinfo(mountinfo) == [("/", "ext4", "/dev/nvme0n1p2", "rw"),
+		("/mnt/back up", "cifs", "//localhost/rec", "rw,vers=3.1.1,addr=127.0.0.1"),
+		("/mnt/nfs", "nfs4", "[::1]:/export", "rw,vers=4.2,clientaddr=::1,addr=::1")]
+	mount = ("/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n"
+		"//me@localhost/rec on /Volumes/rec (smbfs, nodev, nosuid, mounted by me)\n"
+		"files:/export on /Volumes/my files (nfs, asynchronous)\n")
+	assert copycheck.ParseMountOutput(mount) == [("/", "apfs", "/dev/disk3s1s1", "sealed, local, read-only, journaled"),
+		("/Volumes/rec", "smbfs", "//me@localhost/rec", "nodev, nosuid, mounted by me"),
+		("/Volumes/my files", "nfs", "files:/export", "asynchronous")]
+	mounts = copycheck.ParseMountinfo(mountinfo)
+	assert copycheck.MountOf("/mnt/back up/rec1", mounts)[1] == "cifs"
+	assert copycheck.MountOf("/mnt/back upper", mounts)[1] == "ext4"
+	assert copycheck.Server("cifs", "//me@localhost/rec", "addr=127.0.0.1") == ("localhost", ["127.0.0.1"])
+	assert copycheck.Server("nfs4", "[::1]:/export", "clientaddr=::2,addr=::1") == ("::1", ["::1"])
+	assert copycheck.Server("smbfs", "//dom;me@files:445/rec", "") == ("files", [])
+	assert copycheck.Server("ext4", "/dev/sda1", "") is None
+	assert copycheck.UncServer("\\\\localhost\\rec\\2026") == "localhost"
+	assert copycheck.UncServer("\\\\?\\UNC\\127.0.0.1\\rec\\2026") == "127.0.0.1"
+	assert copycheck.UncServer("//files/rec") == "files"
+	assert copycheck.UncServer("C:\\data") is None and copycheck.UncServer("\\\\?\\C:\\data") is None
+
+
+def test_this_computer_is_told_apart_from_other_servers(monkeypatch):
+	monkeypatch.setattr(copycheck, "OwnAddresses", lambda: {"10.1.2.3", "fe80::1"})
+	monkeypatch.setattr(copycheck, "Resolve", lambda host: {"rig.example.org": ["10.1.2.3"],
+		"files.example.org": ["10.9.9.9"]}.get(host, []))
+	for own in ("localhost", "LOCALHOST.", "127.0.0.1", "127.0.1.1", "::1", "[::1]", "::ffff:127.0.0.1",
+			socket.gethostname(), "10.1.2.3", "fe80::1%eth0", "rig.example.org"):
+		assert copycheck.ThisComputer(own), own
+	for other in ("files.example.org", "192.0.2.10", "unknown.example.org", ""):
+		assert not copycheck.ThisComputer(other), other
+	assert copycheck.ThisComputer("files.example.org", ["127.0.0.1"]) # the mount's own address says so
+
+
+def hold_lock(folder, wrap=()):
+	# Another process holding folder's copy lock (post.CopyLock), reached by the path folder; wrap: what it runs in
+	# (unshare, for a mount of its own). It says "held" once it holds it, and makes no progress unless asked to
+	root = os.path.dirname(os.path.dirname(os.path.abspath(post.__file__)))
+	env = dict(os.environ, PYTHONPATH=root + os.pathsep + os.environ.get("PYTHONPATH", ""))
+	code = "import sys, time; from campy import post; lock = post.CopyLock(sys.argv[1]); lock.Take('a test copy'); " \
+		"print('held', flush=True); time.sleep(60)"
+	child = subprocess.Popen(list(wrap) + [sys.executable, "-c", code, folder], stdout=subprocess.PIPE, text=True,
+		env=env)
+	held = child.stdout.readline().strip() == "held"
+	return child, held
+
+
+def another_path(tmp_path, folder, how):
+	"""
+	(a second path to folder, how the holder process runs to see it there, a cleanup): a symlink (a junction on
+	Windows) to its parent, or the parent reached another way that resolving links doesn't undo: a bind mount (Linux,
+	in a mount namespace of the holder's own), a drive letter (subst, Windows), another case (macOS's
+	case-insensitive disks)
+	"""
+	parent, name = os.path.split(folder)
+	if how == "link":
+		link = str(tmp_path / "link")
+		if sys.platform == "win32":
+			import _winapi
+			_winapi.CreateJunction(parent, link)
+		else:
+			os.symlink(parent, link)
+		return os.path.join(link, name), (), lambda: None
+	if sys.platform.startswith("linux"):
+		if not shutil.which("unshare"):
+			pytest.skip("no unshare, for a bind mount")
+		mount = str(tmp_path / "mnt")
+		os.mkdir(mount)
+		wrap = ["unshare", "-rm", "sh", "-c", 'mount --bind "$0" "$1" && shift && exec "$@"', parent, mount]
+		if subprocess.run(wrap + ["true"], capture_output=True).returncode != 0:
+			pytest.skip("no mount namespace of its own here (unprivileged user namespaces off)")
+		return os.path.join(mount, name), wrap, lambda: None
+	if sys.platform == "win32":
+		import string
+		used = {d[0].upper() for d in os.listdrives()} if hasattr(os, "listdrives") else set()
+		for letter in reversed(string.ascii_uppercase[3:]):
+			if letter not in used and not os.path.exists(letter + ":\\") and \
+					subprocess.run(["subst", letter + ":", parent], capture_output=True).returncode == 0:
+				return letter + ":\\" + name, (), lambda: subprocess.run(["subst", letter + ":", "/D"],
+					capture_output=True)
+		pytest.skip("no drive letter free for subst")
+	other = folder.swapcase()
+	if other == folder or not os.path.isdir(other) or not os.path.samefile(other, folder):
+		pytest.skip("a case-sensitive disk")
+	return other, (), lambda: None
+
+
+@pytest.mark.parametrize("how", ["link", "mount"])
+def test_two_paths_to_one_recording_wait_for_each_other(tmp_path, how):
+	# The panel copies the recording by its own path while a copy by hand reaches it another way (a link, a bind
+	# mount, a drive letter): one recording, so one copy at a time; the other waits, saying for what
+	folder = recording(tmp_path, "2026-11-29_12-00-00")
+	other, wrap, cleanup = another_path(tmp_path, folder, how)
+	try:
+		child, held = hold_lock(other, wrap)
+		try:
+			assert held
+			said, t0 = [], time.monotonic()
+			lock = post.CopyLock(folder)
+			assert not lock.Take("this test", say=said.append, stop=lambda: time.monotonic() - t0 > 1.5), \
+				"took the lock another process holds through another path to the same recording"
+			assert len(said) == 1 and "a test copy, process" in said[0], said
+		finally:
+			child.kill()
+			child.wait()
+		t0 = time.monotonic()
+		assert lock.Take("this test", stop=lambda: time.monotonic() - t0 > 20)
+		lock.Release()
+	finally:
+		cleanup()
+
+
+def test_a_copy_waiting_behind_a_stalled_one_says_so(tmp_path):
+	# The copy it waits for holds the lock but makes no progress (a hung share, a copy program stuck): the waiting
+	# copy says, besides what it waits for, that the other seems stalled, since when, who holds it and how to end it;
+	# it still waits (a copy may take two days), and Ctrl-C (stop) still stops it
+	folder = recording(tmp_path, "2026-11-29_13-00-00")
+	child, held = hold_lock(folder)
+	try:
+		assert held
+		said, t0 = [], time.monotonic()
+		lock = post.CopyLock(folder)
+		lock.STALL_S = 1.0 # 15 minutes on the rig (post.COPY_WAIT_STALL_S)
+		assert not lock.Take("this test", say=said.append, stop=lambda: time.monotonic() - t0 > 3.0)
+		stalled = [s for s in said if "seems stalled" in s]
+		assert len(stalled) == 1, said
+		assert "process {}".format(child.pid) in stalled[0] and "a test copy" in stalled[0], stalled
+		assert "since" in stalled[0] and ("taskkill" if sys.platform == "win32" else "kill") in stalled[0], stalled
+		assert child.poll() is None # never stolen from it, nor ended
+	finally:
+		child.kill()
+		child.wait()
+
+
+def test_a_copy_moving_slowly_is_never_called_stalled(tmp_path):
+	# The copy it waits for makes progress, however slowly: nothing said of a stall; once it stops making any, said once
+	folder = recording(tmp_path, "2026-11-29_14-00-00")
+	holder = post.CopyLock(folder)
+	holder.WRITE_S = 0.1
+	assert holder.Take("a slow copy")
+	moving = threading.Event()
+	moving.set()
+
+	def run():
+		n = 0
+		while moving.is_set():
+			n += 1000
+			holder.Moved(n, "copying")
+			time.sleep(0.2)
+	thread = threading.Thread(target=run, daemon=True)
+	thread.start()
+	try:
+		said, t0 = [], time.monotonic()
+		lock = post.CopyLock(folder)
+		lock.STALL_S = 1.0
+		assert not lock.Take("this test", say=said.append, stop=lambda: time.monotonic() - t0 > 2.5)
+		assert len(said) == 1 and not any("stalled" in s for s in said), said
+		moving.clear()
+		thread.join(5)
+		said, t0 = [], time.monotonic()
+		assert not lock.Take("this test", say=said.append, stop=lambda: time.monotonic() - t0 > 2.5)
+		stalled = [s for s in said if "seems stalled" in s]
+		assert len(stalled) == 1 and "while copying" in stalled[0] and "a slow copy" in stalled[0], said
+	finally:
+		moving.clear()
+		holder.Release()
+
+
+def test_a_hand_copy_waiting_behind_a_stalled_copy_says_so_and_stops_on_ctrl_c(tmp_path, monkeypatch):
+	import io
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-29_15-00-00")
+	monkeypatch.setattr(post.CopyLock, "STALL_S", 1.0)
+	child, held = hold_lock(folder)
+	try:
+		assert held
+		out, t0 = io.StringIO(), time.monotonic()
+		results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=out, delete=True,
+			stop=lambda: time.monotonic() - t0 > 3.0)
+		assert results["copy"] == ("skipped", "stopped (Ctrl-C) while another copy of it ran"), results
+		assert out.getvalue().count("seems stalled") == 1, out.getvalue()
+		assert "process {}".format(child.pid) in out.getvalue()
+		assert os.path.isdir(folder) and not os.path.exists(share / "2026-11-29_15-00-00")
+	finally:
+		child.kill()
+		child.wait()
+
+
+def test_the_panels_copy_waiting_behind_a_stalled_copy_sends_one_alert(tmp_path, monkeypatch):
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-29_16-00-00")
+	monkeypatch.setattr(post.CopyLock, "STALL_S", 1.0)
+	child, held = hold_lock(folder)
+	try:
+		assert held
+		said, sent = [], []
+		queue = copyqueue.CopyQueue(say=said.append, out=open(os.devnull, "w"),
+			alert=lambda key, text, severity: sent.append((key, text)))
+		queue.Add(folder, str(share), delete=True)
+		t0 = time.monotonic()
+		while not sent and time.monotonic() - t0 < 20:
+			time.sleep(0.05)
+		time.sleep(1.5) # still stalled: no second alert for the same stall
+		assert len(sent) == 1, sent
+		key, text = sent[0]
+		assert key == "copy/2026-11-29_16-00-00/waiting" and "seems stalled" in text, sent
+		assert "process {}".format(child.pid) in text and folder in text, text
+		assert queue.Pending() # still waiting, never taken over
+	finally:
+		child.kill()
+		child.wait()
+	job = finished(queue)
+	assert job["state"] == "done" and not os.path.exists(folder), job
+	assert len(sent) == 1, sent
+
+
+@pytest.mark.parametrize("who", ["panel", "hand"])
+def test_a_copy_holding_the_lock_says_how_far_it_has_got(tmp_path, monkeypatch, who):
+	# What a copy waiting for it reads: this copy's process, its count of bytes so far, and what it is doing
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-29_17-00-00")
+	monkeypatch.setattr(post.CopyLock, "LOOK_S", 0.1)
+	monkeypatch.setattr(post.CopyLock, "WRITE_S", 0.0)
+	in_check, release = threading.Event(), threading.Event()
+	real_check = copycheck.Check
+
+	def check(*args, **kwargs): # held in its check, once the copy program has copied everything
+		in_check.set()
+		release.wait(30)
+		return real_check(*args, **kwargs)
+	monkeypatch.setattr(copycheck, "Check", check)
+	if who == "panel":
+		queue = copyqueue.CopyQueue(say=lambda text: None, out=open(os.devnull, "w"), alert=lambda *a: None)
+		queue.Add(folder, str(share))
+	else:
+		hand = threading.Thread(target=lambda: post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"],
+			out=open(os.devnull, "w")), daemon=True)
+		hand.start()
+	try:
+		assert in_check.wait(30)
+		t0, progress = time.monotonic(), {}
+		while not progress.get("count") and time.monotonic() - t0 < 10:
+			time.sleep(0.1)
+			progress = post.CopyLock(folder).Read()[1]
+		assert progress.get("pid") == os.getpid() and progress["count"] >= 300000, progress
+		assert progress["doing"] == "copying" and time.time() - progress["moved"] < 10, progress
+	finally:
+		release.set()
+	if who == "panel":
+		assert finished(queue)["state"] == "done"
+	else:
+		hand.join(60)
