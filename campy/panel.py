@@ -220,8 +220,9 @@ def SameDrive(a, b):
 
 
 def Remote(to):
-	# user@host:/path, for rsync: no drive of this computer's to measure
-	return ":" in to and "@" in to.split(":", 1)[0]
+	# [user@]host:/path, for rsync (post.RsyncAddress): no drive of this computer's to measure
+	from campy import post
+	return post.RsyncAddress(to)
 
 
 LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")

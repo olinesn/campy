@@ -141,10 +141,11 @@ def Problem(to, video_folder=None):
 	"""Why recordings can't be copied into to, or None: it must be a folder this computer reaches now, and not the
 	folder the recordings go into (video_folder) or inside it (a copy would land in the recording's own place, or the
 	next one's). post.StepCopy refuses a copy onto its own recording too, whatever the page said."""
+	from campy import post
 	to = str(to or "").strip()
 	if not to:
 		return None
-	remote = ":" in to and "@" in to.split(":", 1)[0] # user@host:/path, for rsync
+	remote = post.RsyncAddress(to) # [user@]host:/path, for rsync
 	if remote:
 		return None if sys.platform != "win32" else "{} is an rsync address: on Windows, give a folder (a network " \
 			"share as \\\\server\\share\\folder).".format(to)
@@ -155,7 +156,6 @@ def Problem(to, video_folder=None):
 			"File Explorer (or signing in) first.".format(to)
 	# The folder the recording goes into (the panel's RecordsInto: a Pico length's own videoFolder), as it really is:
 	# links followed, and the same folder through a network share of this disk too (post.Within)
-	from campy import post
 	if video_folder and post.Within(to, str(video_folder)):
 		return "{} is where the recordings are made: copy them somewhere else.".format(to)
 	return None
@@ -166,8 +166,9 @@ def Creatable(to):
 	Whether the page may make the folder to: it isn't there, and the folder it goes in is (one level only, so a
 	mistyped share or parent never makes a tree of wrong folders). Not an rsync address.
 	"""
+	from campy import post
 	to = str(to or "").strip()
-	if not to or (":" in to and "@" in to.split(":", 1)[0]):
+	if not to or post.RsyncAddress(to):
 		return False
 	path = to.rstrip("\\/")
 	parent, name = os.path.dirname(path), os.path.basename(path)
@@ -287,8 +288,8 @@ class Job:
 		self.copier = None # the copy program (robocopy, rsync), a psutil.Process, while it runs (Progress)
 
 	def Dest(self):
-		remote = ":" in self.to and "@" in self.to.split(":", 1)[0]
-		return "{}/{}".format(self.to.rstrip("/"), self.name) if remote else os.path.join(self.to, self.name)
+		from campy import post
+		return post.CopyDest(self.folder, self.to)[0]
 
 	def Dict(self, now):
 		d = {"folder": self.folder, "name": self.name, "to": self.to, "state": self.state, "message": self.message,

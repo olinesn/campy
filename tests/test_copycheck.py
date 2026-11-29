@@ -481,6 +481,41 @@ def test_post_by_hand_to_an_rsync_address_says_the_copy_wasnt_checked(tmp_path, 
 	assert "done already" not in err
 
 
+def test_an_rsync_address_without_a_user_is_one_too_and_nothing_is_deleted(tmp_path, monkeypatch, capsys):
+	# rsync's address is [user@]host:path: nas:/data (the user from ~/.ssh/config) is one, not a folder nas: made
+	# where campy-session post was typed, copied into, "checked" and the recording deleted, its only copy that stray
+	shell = tmp_path / "home"
+	shell.mkdir()
+	monkeypatch.chdir(shell)
+	monkeypatch.setattr(post.shutil, "which", lambda name: None) # no rsync: post's plain copy can't reach it
+	folder = recording(tmp_path, "2026-11-10_14-35-00")
+	before = contents(folder)
+	assert post.Main([folder, "--only", "copy", "--to", "nas:/data", "--delete-after-verify"]) == 1
+	assert contents(folder) == before and os.listdir(str(shell)) == []
+	step = post.Load(folder)["steps"]["copy"]
+	assert step["state"] == "failed" and "needs rsync" in step["message"], step
+	sent = []
+	fake_rsync(monkeypatch) # with rsync: it copies to the server, and the step says that copy isn't checked
+	commands = []
+	monkeypatch.setattr(post, "RunCopier", lambda command, started=None: commands.append(command) or
+		subprocess.CompletedProcess(command, 0, "", ""))
+	post.Main([folder, "--only", "copy", "--to", "nas:/data", "--delete-after-verify", "--force"])
+	assert commands[-1][-1] == "nas:/data/2026-11-10_14-35-00/" and os.listdir(str(shell)) == []
+	assert contents(folder) == before
+	assert "nothing deleted: the copy wasn't checked (an rsync address isn't read back)" in capsys.readouterr().err
+	queue = queue_with(sent)
+	queue.Add(folder, "nas:/data", delete=True) # the panel's copies too
+	job = finished(queue)
+	assert job["state"] == "done" and "the copy wasn't checked" in job["local"] and contents(folder) == before, job
+	assert copyqueue.Problem("nas:/data") is None and not copyqueue.Creatable("nas:/data") and panel.Remote("nas:/data")
+	# A folder with a colon in its name is written as rsync has it: a slash before the colon
+	for local in ("./nas:/data", str(tmp_path / "a:b")):
+		assert not post.CopyDest(folder, local)[1] and not panel.Remote(local)
+	monkeypatch.setattr(post.sys, "platform", "win32") # on Windows a drive's letter isn't a host's name
+	assert not post.CopyDest(folder, "D:\\data")[1] and not post.CopyDest(folder, "D:/data")[1]
+	assert post.CopyDest(folder, "nas:/data")[1]
+
+
 def test_closing_while_a_checked_copy_deletes_lets_it_end(tmp_path, monkeypatch):
 	# The panel closes (Close now, Ctrl-C) while a copy already checked deletes its folder: not marked left (that
 	# made the deleted folder again, with a post.json saying it wasn't copied, and kept its alert from going out)
