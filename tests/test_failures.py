@@ -955,6 +955,9 @@ def test_a_totals_write_that_fails_part_way_leaves_the_settings(tmp_path, monkey
 	assert "totalFrames" not in meta and "Saved metadata" not in out
 	assert sorted(os.listdir(run.Folder())) == ["0.mp4", "frametimes.mat", "frametimes.npy", "hosttimes.npy",
 		"metadata.csv"] # no part-written file beside it
+	# A recording without its totals is not closed: a failure, so campy exits 1
+	assert run.recording.Failures() == ["could not write its totals into {}: [Errno {}] No space left on device".format(
+		os.path.join(run.Folder(), "metadata.csv"), errno.ENOSPC)]
 
 
 # A camera process killed part way through writing frametimes.mat (savemat of a long recording takes seconds),
