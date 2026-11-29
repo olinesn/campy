@@ -598,3 +598,78 @@ def test_a_result_is_never_written_into_a_folder_that_is_gone(tmp_path):
 	job = copyqueue.Job(str(gone), str(tmp_path / "share"))
 	copyqueue.CopyQueue.Record(job, "skipped", "the panel closed")
 	assert not gone.exists()
+
+
+# ------------------------------------------------------------------ another recording's copy of the same name
+
+def copy_and_delete(folder, share):
+	return post.Main([folder, "--only", "copy", "--to", share, "--delete-after-verify"])
+
+
+@pytest.mark.parametrize("how", ["sessionFolder false: the same folder recorded into again",
+	"two rigs: recordings started in the same second", "a copy made by hand, its recording since deleted"])
+def test_a_copy_never_goes_into_another_recordings_copy_of_the_same_name(tmp_path, how):
+	# sessionFolder false records into videoFolder itself (D:\data\cage3), so once a recording there is copied and
+	# deleted, the next one gets the same name; recordings are named by their start, to the second, so two rigs
+	# copying into one share can make the same name. Copied over, the first recording's only copy would be replaced
+	# by the second's, and the second deleted too
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	name = "cage3" if how.startswith("sessionFolder") else "2026-11-10_09-00-00"
+	first = recording(tmp_path / ("rigA" if how.startswith("two rigs") else "data"), name)
+	day1 = contents(first)
+	dest = os.path.join(share, name)
+	if how.startswith("a copy made by hand"):
+		shutil.copytree(first, dest)
+		shutil.rmtree(first)
+	else:
+		assert copy_and_delete(first, share) == 0 and not os.path.exists(first) # copied, checked, deleted here
+	assert contents(dest) == day1 # its only copy now
+	second = recording(tmp_path / ("rigB" if how.startswith("two rigs") else "data"), name)
+	day2 = contents(second)
+	code = copy_and_delete(second, share)
+	assert contents(dest) == day1 # the first recording's copy as it was
+	assert code == 1 and contents(second) == day2 # the second refused, and still here, all of it
+	step = post.Load(second)["steps"]["copy"]
+	assert step["state"] == "failed" and "already holds another recording's files" in step["message"], step
+	assert "nothing was copied, and nothing deleted" in step["message"] and "files" not in step
+
+
+def cut_short(monkeypatch, folder):
+	# The copy program stops partway (the share went away, the panel closed): part of a video in the copy, no more
+	def part(dest):
+		os.makedirs(os.path.join(dest, "Camera0"), exist_ok=True)
+		with open(os.path.join(folder, "Camera0", "0.mp4"), "rb") as f:
+			half = f.read(1000)
+		with open(os.path.join(dest, "Camera0", "0.mp4"), "wb") as f:
+			f.write(half)
+
+	def copier(command, started=None):
+		part((command[2] if command[0] == "robocopy" else command[-1]).rstrip("/\\"))
+		return subprocess.CompletedProcess(command, 16, "", "cut short")
+
+	def copytree(src, dst, **kwargs):
+		part(dst)
+		raise OSError("cut short")
+	monkeypatch.setattr(post, "RunCopier", copier)
+	monkeypatch.setattr(post.shutil, "copytree", copytree)
+
+
+def test_a_copy_cut_short_or_made_again_goes_into_its_own_copy(tmp_path, monkeypatch):
+	# Its own copy's folder, from before, holds the recording's id from the start: copied into again, not refused
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	folder = recording(tmp_path, "2026-11-10_15-00-00")
+	before = contents(folder)
+	dest = os.path.join(share, "2026-11-10_15-00-00")
+	with monkeypatch.context() as m:
+		cut_short(m, folder)
+		assert post.Main([folder, "--only", "copy", "--to", share]) == 1
+	assert os.path.isfile(os.path.join(dest, "Camera0", "0.mp4")) and not os.path.isfile(os.path.join(dest,
+		"session.json")) # cut short, before the rest was copied (rsync copies logs/ after the cameras)
+	assert post.Main([folder, "--only", "copy", "--to", share]) == 0 # made again, by hand
+	assert contents(dest) == before
+	with open(os.path.join(folder, "session.json"), "w") as f: # a note added since
+		f.write('{"notes": ["a note"]}')
+	assert post.Main([folder, "--only", "copy", "--to", share, "--delete-after-verify", "--force"]) == 0
+	assert not os.path.exists(folder) and contents(dest) == dict(before, **{"session.json": b'{"notes": ["a note"]}'})

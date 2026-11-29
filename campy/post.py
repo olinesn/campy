@@ -74,6 +74,12 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          file checked byte for byte: read again on both sides and compared
          (campy/copycheck.py), each file's result and SHA-256 in post.json
          and post.log. One file that differs or is missing fails the step.
+         Never into another recording's copy: a copy.to/<folder's name>
+         that holds files but not this recording's id (post.json's, put
+         into the copy's folder first) is another recording of the same
+         name (sessionFolder false, two rigs starting in the same second)
+         or one not known to be this one's, and fails the step, nothing
+         copied or deleted. This one's own copy from before is copied into.
          Then post's own logs, written after the check, are copied again
          and checked too. To an rsync address (user@host:/path) the copy
          isn't read back. Nothing is deleted here, unless campy-session post
@@ -98,7 +104,7 @@ at. A crashed recording keeps its fragmented videos, which are readable up to
 their last second.
 """
 
-import argparse, csv, glob, json, os, re, shlex, shutil, struct, subprocess, sys, time
+import argparse, csv, glob, json, os, re, shlex, shutil, struct, subprocess, sys, time, uuid
 from datetime import datetime
 
 from campy import align, copycheck, segments, strictjson
@@ -967,6 +973,36 @@ def SelfCopy(folder, dest):
 	return None
 
 
+def Id(folder):
+	"""The recording's id: random, made once and kept in its logs/post.json (Save), which its copy's folder gets
+	first (Claim), so that folder says whose copy it holds (OtherCopy)."""
+	state = Load(folder)
+	if not state.get("id"):
+		Save(folder, state)
+	return state["id"]
+
+
+def OtherCopy(folder, dest):
+	"""Why folder can't be copied into dest, or None: dest already holds files, and not this recording's copy (its
+	post.json has another recording's id, or none: a copy made by hand, or by a campy from before ids). The copy
+	would replace that recording's files, perhaps its only copy, its own folder deleted once the copy was checked.
+	This recording's own copy from before (cut short, failed, or made again) holds its id."""
+	if not os.path.isdir(dest) or Load(dest).get("id") == Id(folder):
+		return None
+	if not any(files for _, _, files in os.walk(dest)):
+		return None # nothing in it to replace
+	return "{} already holds another recording's files (the same name), or files not known to be this " \
+		"recording's copy".format(dest)
+
+
+def Claim(folder, dest):
+	# The recording's post.json, so its id, into the copy's folder before anything else: a copy cut short is still
+	# known to be this recording's when it is made again (OtherCopy)
+	Id(folder)
+	os.makedirs(os.path.join(dest, "logs"), exist_ok=True)
+	shutil.copyfile(os.path.join(folder, "logs", POST_JSON), os.path.join(dest, "logs", POST_JSON))
+
+
 def RunCopier(command, started=None):
 	"""
 	subprocess.run(command, capture_output=True, text=True), with started(the process) called once it runs: the
@@ -1010,9 +1046,16 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	if not copycheck.Files(folder, POST_OWN):
 		return "failed", "not copied: {} {} (moved or deleted?); nothing was copied, and nothing deleted".format(folder,
 			"holds none of the recording's files" if os.path.isdir(folder) else "isn't there")
+	# Never into another recording's copy of the same name either (sessionFolder false records into the same folder
+	# again; two rigs' recordings start in the same second): nothing copied, nothing deleted, that copy as it was
+	other = None if remote else OtherCopy(folder, dest)
+	if other:
+		return "failed", "not copied: {}. Copy it somewhere else, or move that folder away first (nothing was " \
+			"copied, and nothing deleted)".format(other)
 	t0 = time.monotonic()
 	if not remote:
 		os.makedirs(dest, exist_ok=True) # rsync makes only the last folder of a path (GNU rsync, on Linux)
+		Claim(folder, dest)
 	if sys.platform == "win32" and not remote:
 		command = ["robocopy", folder, dest, "/E", "/Z", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
 		out = RunCopier(command, started)
@@ -1170,6 +1213,8 @@ def Load(folder):
 
 
 def Save(folder, state):
+	if not state.get("id"):
+		state["id"] = uuid.uuid4().hex # the recording's own, from its first post.json on (Id)
 	path = os.path.join(folder, "logs", POST_JSON)
 	tmp = path + ".tmp"
 	with open(tmp, "w") as f:
