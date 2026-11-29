@@ -365,8 +365,10 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 	bad = None
 	with tempfile.TemporaryFile() as errors:
 		try:
+			# Without FFREPORT: a camera's ffmpeg may be starting in another thread with a report file of
+			# its own (writer.NewReport), which this one would write into
 			proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, stdin=subprocess.DEVNULL,
-				**LowPriority())
+				env={k: v for k, v in os.environ.items() if k != "FFREPORT"}, **LowPriority())
 		except Exception as e:
 			raise Uncounted("could not run ffmpeg on {}: {}".format(path, e))
 		try:
