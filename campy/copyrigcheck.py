@@ -48,10 +48,10 @@ The report goes to the screen and into --here: <run>-report.json and
 so it can be pasted into the run book.
 """
 
-import argparse, hashlib, json, os, platform, shutil, subprocess, sys, threading, time, traceback, uuid
+import argparse, hashlib, os, platform, shutil, subprocess, sys, threading, time, traceback, uuid
 from datetime import datetime
 
-from campy import copycheck, post
+from campy import copycheck, post, strictjson
 
 PREFIX = "campy-copycheck-"
 MARKER = "campy-copycheck.json"
@@ -104,7 +104,7 @@ def Marker(path):
 	"""The marker this check put in path (a dict), or None."""
 	try:
 		with open(os.path.join(path, MARKER), encoding="utf-8") as f:
-			got = json.load(f)
+			got = strictjson.load(f)
 		return got if isinstance(got, dict) else None
 	except (OSError, ValueError):
 		return None
@@ -445,16 +445,16 @@ class Check:
 		with open(os.path.join(folder, "logs", "campy-acquire.log"), "w") as f:
 			f.write("a fake session of campy-session copycheck: not a recording\n")
 		with open(os.path.join(folder, "launcher.json"), "w") as f:
-			json.dump({"parts": {"acquire": {"state": "ended", "exit_code": 0}}}, f)
+			strictjson.dump({"parts": {"acquire": {"state": "ended", "exit_code": 0}}}, f)
 		with open(os.path.join(folder, "session.json"), "w") as f:
-			json.dump({"note": "a fake session of campy-session copycheck"}, f)
+			strictjson.dump({"note": "a fake session of campy-session copycheck"}, f)
 		post.Save(folder, CleanPostJson())
 		self.ids.append(post.Load(folder)["id"])
 		return folder, Hashes(folder)
 
 	def Mark(self, folder):
 		with open(os.path.join(folder, MARKER), "w", encoding="utf-8") as f:
-			json.dump({"made_by": "campy-session copycheck", "token": self.token, "run": self.run,
+			strictjson.dump({"made_by": "campy-session copycheck", "token": self.token, "run": self.run,
 				"made": post.Stamp(), "note": "a fake session (or a folder) this check made; it removes it"}, f)
 
 	def Folder(self, ctx, slug):
@@ -937,7 +937,7 @@ def Main(argv=None):
 	base = os.path.join(here, check.run + "-report")
 	try:
 		with open(base + ".json", "w", encoding="utf-8") as f:
-			json.dump(report, f, indent=1)
+			strictjson.dump(report, f, indent=1)
 		with open(base + ".txt", "w", encoding="utf-8") as f:
 			f.write(text)
 		saved = "The report is in {}.txt (to paste: this computer's paths written as <here>, <to> and ~) and .json."\
