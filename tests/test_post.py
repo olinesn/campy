@@ -197,6 +197,17 @@ def test_what_a_clean_stop_is(tmp_path):
 	assert post.CleanStop(str(tmp_path / "f"))[0] is False
 
 
+def test_square_brackets_in_the_recordings_path_are_part_of_its_name(tmp_path):
+	# A lab folder such as "M12 [ChR2]": its cameras are found, so a clean stop is one and its steps run
+	folder = recording(tmp_path / "data" / "M12 [ChR2]")
+	assert sorted(post.Cameras(str(folder))) == CAMERAS
+	assert post.CleanStop(str(folder)) == (True, "")
+	dest = tmp_path / "nas"
+	results = post.Run(str(folder), {"copy": {"to": str(dest)}}, only=["copy"], out=open(os.devnull, "w"))
+	assert results["copy"][0] == "done", results
+	assert (dest / folder.name / "Camera0" / "0.mp4").read_bytes() == (folder / "Camera0" / "0.mp4").read_bytes()
+
+
 def test_after_a_crash_nothing_runs_and_the_command_is_said(tmp_path, capsys):
 	folder = recording(tmp_path, launcher_code=1)
 	results = post.Run(str(folder), {"remux": True, "export": True})

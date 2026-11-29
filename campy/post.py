@@ -189,7 +189,7 @@ def CleanStop(folder):
 def Cameras(folder):
 	# camera name: its metadata.csv, for each camera folder of the recording
 	found = {}
-	for meta in sorted(glob.glob(os.path.join(folder, "*", "metadata.csv"))):
+	for meta in sorted(glob.glob(os.path.join(glob.escape(folder), "*", "metadata.csv"))): # "M12 [ChR2]" is a name
 		found[os.path.basename(os.path.dirname(meta))] = meta
 	return found
 
