@@ -63,7 +63,7 @@ class AlignError(Exception):
 
 def ReadMetadata(path):
 	meta = {}
-	with open(path, newline="") as f:
+	with newfiles.ReadMetadataText(path) as f:
 		for row in csv.reader(f):
 			if len(row) == 2:
 				try:
@@ -100,12 +100,16 @@ def LoadCamera(folder):
 	# Frames lost in a stopped ffmpeg (restartFfmpeg) are in no video: campy
 	# takes their rows out as the recording ends, and segments.csv names them
 	# for a recording cut short before it did
-	keep = segments.KeepRows(cam["frame"], segments.LostFrames(folder))
+	lost = segments.LostFrames(folder)
+	keep = segments.KeepRows(cam["frame"], lost)
 	if not keep.all():
 		cam["warnings"].append("{} frames lost in a stopped ffmpeg still had rows (the recording stopped without "
 			"closing?), and are left out".format(int((~keep).sum())))
-		if cam["host_ns"] is not None and len(cam["host_ns"]) == len(keep):
-			cam["host_ns"] = cam["host_ns"][keep]
+		if cam["host_ns"] is not None and len(cam["host_ns"]) <= len(keep):
+			# hosttimes.npy's rows are frametimes.npy's, in order, up to its last
+			# write: a recording killed between the two writes of a batch has a
+			# batch fewer (below), and the rows it has lose the lost frames' too
+			cam["host_ns"] = cam["host_ns"][keep[:len(cam["host_ns"])]]
 		cam["frame"], cam["t"] = cam["frame"][keep], cam["t"][keep]
 	cam["ratcam"] = cam["make"] == "ratcam"
 	cam["triggered"] = not cam["ratcam"] and str(meta.get("cameraTrigger", "None")) != "None"
@@ -124,11 +128,12 @@ def LoadCamera(folder):
 			if not len(cam["host_ns"]):
 				cam["host_ns"] = None
 		else:
-			# FrameTimes.Close(keep) cuts frametimes.npy, then hosttimes.npy, to the
-			# frames the video took: killed between the two
+			# FrameTimes.Close cuts frametimes.npy, then hosttimes.npy, to the
+			# frames the video took: killed between the two. The lost frames'
+			# rows (segments.csv) are left out with the rest
 			cam["warnings"].append("hosttimes.npy has {} more arrival times than frametimes.npy has frames, "
 				"and they are left out".format(len(cam["host_ns"]) - len(cam["frame"])))
-			cam["host_ns"] = cam["host_ns"][:len(cam["frame"])]
+			cam["host_ns"] = segments.HostRows(cam["frame"], cam["host_ns"], lost)
 
 	if cam["ratcam"]:
 		frames = ReadColumns(os.path.join(folder, "ratcam_frames.csv"))

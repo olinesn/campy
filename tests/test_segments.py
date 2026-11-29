@@ -1,11 +1,12 @@
 """campy/segments.py: a camera's video in several files after an ffmpeg restart, and which frames each file holds."""
 
 import io
+import os
 
 import numpy as np
 import pytest
 
-from campy import segments
+from campy import configurator, segments, writer
 
 
 def test_part_names():
@@ -114,6 +115,52 @@ def test_count_frames_refuses_packets_that_are_not_one_frame_each(monkeypatch, p
 	monkeypatch.setattr(segments.subprocess, "Popen", Listing(packets(*pts)))
 	with pytest.raises(segments.Uncounted, match=why):
 		segments.CountFrames("0.mp4", 30, 4, ffmpeg="ffmpeg")
+
+
+def test_count_frames_takes_a_millisecond_time_base(monkeypatch):
+	# Matroska keeps times in whole ms: at 60 fps frame 1 is at 17 ms, 1.02 frames
+	lines = [b"#tb 0: 1/1000"] + [b"0,          0,  %8d,       17,     1000, 0x12345678, F=0x0" % p
+		for p in (0, 17, 33, 50, 67, 83)]
+	monkeypatch.setattr(segments.subprocess, "Popen", Listing(lines))
+	assert list(segments.CountFrames("0.mkv", 60, 6, ffmpeg="ffmpeg")) == [1] * 6
+	# A packet more than a tick off a whole frame is still refused
+	monkeypatch.setattr(segments.subprocess, "Popen", Listing(lines[:2] + [lines[2].replace(b"17,", b"25,", 1)]))
+	with pytest.raises(segments.Uncounted, match="not a whole frame"):
+		segments.CountFrames("0.mkv", 60, 6, ffmpeg="ffmpeg")
+
+
+def test_count_frames_says_packets_without_timestamps_cannot_be_counted(monkeypatch):
+	# AVI: framecrc gives each packet its place in the file, and no pts (AV_NOPTS_VALUE)
+	lines = [b"#tb 0: 1/60"] + [b"0,  %8d, -9223372036854775808,        1,     1000, 0x12345678" % d for d in range(3)]
+	monkeypatch.setattr(segments.subprocess, "Popen", Listing(lines))
+	with pytest.raises(segments.Uncounted, match="no timestamps"):
+		segments.CountFrames("0.avi", 60, 3, ffmpeg="ffmpeg")
+
+
+def written(tmp_path, name, rate, frames):
+	# A video written by campy's own OpenWriter, closed normally
+	p = configurator.DefaultParams()
+	p.update(cameraMake="fake", cameraName="Camera0", n_cam=0, videoFolder=str(tmp_path), videoFilename=name,
+		frameRate=rate, recTimeInSec=1, frameWidth=16, frameHeight=16, pixelFormatInput="gray",
+		pixelFormatOutput="yuv420p", gpuID=-1, ffmpegLogLevel="quiet")
+	w, _, _ = writer.OpenWriter(p, None, new=True)
+	for i in range(frames):
+		w.send(np.full((16, 16), (i * 4) % 256, np.uint8))
+	w.close()
+	return os.path.join(str(tmp_path), "Camera0", name)
+
+
+@pytest.mark.parametrize("name,rate", [("0.mkv", 60), ("0.mkv", 80), ("0.mkv", 100), ("0.mp4", 60), ("0.mp4", 100)])
+def test_the_frames_of_a_whole_video_are_counted(tmp_path, name, rate):
+	path = written(tmp_path, name, rate, 60)
+	assert list(segments.CountFrames(path, rate, 60)) == [1] * 60
+
+
+def test_a_whole_avi_video_is_uncounted_and_says_why(tmp_path):
+	path = written(tmp_path, "0.avi", 60, 60)
+	with pytest.raises(segments.Uncounted, match="no timestamps") as e:
+		segments.CountFrames(path, 60, 60)
+	assert "-9223372036854775808" not in str(e.value)
 
 
 def test_frame_runs():
