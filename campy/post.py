@@ -74,6 +74,9 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          file checked byte for byte: read again on both sides and compared
          (campy/copycheck.py), each file's result and SHA-256 in post.json
          and post.log. One file that differs or is missing fails the step.
+         A check stopped part way (Ctrl-C) fails it too, said as stopped and
+         not finished: a file it didn't compare to its end is "stopped",
+         counted neither the same nor not, and nothing is deleted.
          Never into another recording's copy: a copy.to/<folder's name>
          that holds files but not this recording's id (post.json's, put
          into the copy's folder first) is another recording of the same
@@ -1125,11 +1128,18 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	for f in files:
 		log.Say("  {:9s} {} ({:,} bytes){}".format(f["result"], f["file"], f["bytes"] or 0,
 			", sha256 " + f["sha256"] if f["sha256"] else ": " + f["why"]))
-	bad = [f for f in files if f["result"] != "verified"]
+	# A file the check was stopped on or before (Ctrl-C) is neither the same nor not: never counted as either
+	stopped = [f for f in files if f["result"] == "stopped"]
+	bad = [f for f in files if f["result"] not in ("verified", "stopped")]
 	how = copycheck.ReadBackText(files)
 	if details is not None:
-		details.update(dest=dest, snapshot=snapshot, read_back=how, verified=len(files) - len(bad), mismatched=len(bad),
-			files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files])
+		details.update(dest=dest, snapshot=snapshot, read_back=how, verified=len(files) - len(bad) - len(stopped),
+			mismatched=len(bad), files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files])
+	if stopped:
+		return "failed", "stopped (Ctrl-C): the check of the copy ({}) was not finished ({} of {} files not checked to " \
+			"their end){}; nothing deleted".format(dest, len(stopped), len(files), "; {} of {} files not the same in " \
+			"the copy: {}".format(len(bad), len(files), ", ".join("{} {}".format(f["file"], f["why"] or f["result"])
+			for f in bad[:5])) if bad else "")
 	if bad:
 		return "failed", "{} of {} files not the same in the copy ({}): {}".format(len(bad), len(files), dest,
 			", ".join("{} {}".format(f["file"], f["why"] or f["result"]) for f in bad[:5]))
