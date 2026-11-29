@@ -335,7 +335,7 @@ spikeglx:
 
 **Precision.** Each shank's whitening sums fewer terms than the whole probe's, in 32-bit floats, so a shank's scores can differ from the whole probe's in their last digits: by up to 0.00003 noise units in the synthetic test, where the scores reach 130 to 150. No spike changed in any test, but a score that close to a unit's threshold could in principle fall the other way.
 
-**What it saves**, on the ChronicRecord PC (Intel Core Ultra 9 285, 24 cores), with the curated recording's templates (437 units on four shanks: 123, 93, 167 and 54), numba, under the rig lock, 18 and 19 November. First, 30 s replayed as fast as it could be, the time taken per second of recording:
+**What it saves**, on the Dell Pro Max Slim FCS1250 (Intel Core Ultra 9 285, 24 cores), with the curated recording's templates (437 units on four shanks: 123, 93, 167 and 54), numba, under the rig lock, 18 and 19 November. First, 30 s replayed as fast as it could be, the time taken per second of recording:
 
 | | Matcher, wall clock | Matcher, CPU | Reader and matcher, wall clock |
 |---|---|---|---|
