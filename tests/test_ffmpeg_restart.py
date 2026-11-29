@@ -318,7 +318,6 @@ def test_the_tools_after_a_restart(tmp_path, monkeypatch, capsys, codec):
 	assert align.LoadCamera(folder)["warnings"] == []
 
 	# A recording cut short before campy took the lost frames' rows out: the readers leave them out
-	frames, hosts = np.load(os.path.join(folder, "frametimes.npy")), np.load(os.path.join(folder, "hosttimes.npy"))
 	everything = np.arange(1, 601)
 	np.save(os.path.join(folder, "frametimes.npy"), np.vstack([everything, everything / 100.0]))
 	np.save(os.path.join(folder, "hosttimes.npy"), everything * 1000)

@@ -553,16 +553,6 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 
 # ---------------------------------------------------------------- with a recording (campy-session's box: section)
 
-def read_status(path):
-	# The status file as a reader sees it: campy-box replaces it whole every second, and on Windows a file being
-	# replaced can't be opened for that moment (PermissionError), as campy-session's BoxStatus also allows
-	try:
-		with open(path) as f:
-			return json.load(f)
-	except (OSError, ValueError):
-		return {}
-
-
 def test_with_a_recording_it_waits_for_the_first_frame_and_ends_with_the_stop_file(tmp_path):
 	port = FakeBoard()
 	paths = {k: str(tmp_path / ("box." + k)) for k in ("ready", "stop", "status")}

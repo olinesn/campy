@@ -285,7 +285,6 @@ def Remux(path, ffmpeg, keep=False, log=None):
 	Returns what it did, in a sentence. Raises PostError when it could not
 	(the original is then as it was).
 	"""
-	say = log.Say if log else print
 	stem, ext = os.path.splitext(path)
 	tmp = "{}.remux-tmp{}".format(stem, ext)
 	free = shutil.disk_usage(os.path.dirname(path)).free
