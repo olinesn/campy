@@ -338,7 +338,9 @@ def Uncountable(path, frame_rate, given, **kwargs):
 
 def fake_write_frames(fail_at=None, sent=None):
 	# Stands in for imageio-ffmpeg's write_frames: an ffmpeg that takes
-	# fail_at frames, then breaks its pipe
+	# fail_at frames, then breaks its pipe. Each frame it takes puts a few
+	# bytes in its file, as a real one's fragments do, so that a file it
+	# took frames into is not empty (one that failed at its first is)
 	def write_frames(path, size, **kwargs):
 		count = 0
 		while True:
@@ -348,6 +350,8 @@ def fake_write_frames(fail_at=None, sent=None):
 			if fail_at is not None and count >= fail_at:
 				raise IOError("[Errno 32] Broken pipe\n\nFFMPEG COMMAND:\nffmpeg ...")
 			count += 1
+			with open(path, "ab") as f:
+				f.write(b"frame")
 			if sent is not None:
 				sent.append(count)
 			time.sleep(0.01)
@@ -1650,3 +1654,17 @@ def test_a_frame_whose_timestamp_cannot_be_read_is_counted_as_dropped(tmp_path, 
 	assert gaps == dropped == 1 and total - dropped - written == 0
 	assert "Camera0: could not read frame 20's timestamp (chunk data not available): dropped" in out
 	assert "dropped 1 frame whose timestamp could not be read" in out and "encoder fell" not in out
+
+
+def test_a_video_that_holds_nothing_is_not_said_to_be_readable(tmp_path, monkeypatch, capsys):
+	# The encoder never opened: ffmpeg wrote nothing in 4 tries, so there is no video to read up to any fragment
+	received = []
+	monkeypatch.setattr(writer, "write_frames", opening_write_frames(100, received))
+	run = CameraProcess(monkeypatch, params(tmp_path, recTimeInSec=60), FakeCamera())
+	run.Run()
+	out = capsys.readouterr().out
+	video = os.path.join(run.Folder(), "0.mp4")
+	assert os.path.getsize(video) == 0 and received == []
+	said = [line for line in out.splitlines() if "did not open in" in line and "Stopping Camera0" in line]
+	assert len(said) == 1 and "Its video holds no frames, and its metadata.csv" in said[0], said
+	assert "can be read up to its last fragment" not in said[0]
