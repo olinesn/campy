@@ -1,0 +1,10 @@
+# campy: FLIR (Teledyne) USB3 Vision cameras on Linux, without Spinnaker's installer.
+# Installed by campy-linux-setup into /etc/udev/rules.d/ (campy's docs/install.md).
+#
+# 1. The camera is yours if you sit at the desktop (uaccess), or are in the plugdev group
+#    (ssh, headless). Numbered 39 so that Spinnaker's own 40-flir-spinnaker.rules, where
+#    installed, still decides the group (flirimaging).
+# 2. When a FLIR camera appears (at boot too), USB buffer memory goes to 1000 MB: Linux's
+#    16 MB drops frames. A larger value, or 0 (no limit), is kept.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1e10", TAG+="uaccess", GROUP="plugdev", MODE:="0660"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1e10", RUN+="/bin/sh -c 'f=/sys/module/usbcore/parameters/usbfs_memory_mb; v=$$(cat $$f); if [ $$v -ne 0 ] && [ $$v -lt 1000 ]; then echo 1000 > $$f; fi'"

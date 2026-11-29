@@ -51,6 +51,19 @@ align    campy-align (campy/align.py): every camera on the trigger's
          to). Done is done even when the trigger paused: it is said, here
          and in alignment.json, and the recording watch said it as it
          happened.
+calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
+cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
+         when campy-live tracked the recording in 3D and that calibration has
+         no cage yet (post: cage: {size: [W, D]}, inches): so the first
+         recording after a new (daily) calibration makes the cage every later
+         one uses, with no clicking. Skipped for a calibration recording (its
+         board stays in the pictures), and when the calibration has a cage
+         already, clicked or made from the grid: a cage is never replaced.
+         campy-cage writes it to a file of its own, put in place only if no
+         cage was drawn meanwhile. Its refusals (camera names that look
+         swapped: exit 3; a fit whose grid misses the cameras' lines: exit 4)
+         are the step's result, skipped with why and its check pictures, and
+         the next recording with that calibration tries again.
 export   campy-live-export, in campy-live's environment, when campy-live ran
          (campy-live.npy in the folder). A campy-live started again during
          the recording (campy-session's live.restart) left one log per run
@@ -61,8 +74,14 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          file checked byte for byte: read again on both sides and compared
          (campy/copycheck.py), each file's result and SHA-256 in post.json
          and post.log. One file that differs or is missing fails the step.
+         Never into another recording's copy: a copy.to/<folder's name>
+         that holds files but not this recording's id (post.json's, put
+         into the copy's folder first) is another recording of the same
+         name (sessionFolder false, two rigs starting in the same second)
+         or one not known to be this one's, and fails the step, nothing
+         copied or deleted. This one's own copy from before is copied into.
          Then post's own logs, written after the check, are copied again
-         and checked too. To an rsync address (user@host:/path) the copy
+         and checked too. To an rsync address ([user@]host:/path) the copy
          isn't read back. Nothing is deleted here, unless campy-session post
          is given --delete-after-verify (or the config's
          copy.delete_after_verify): then, once every file is the same in the
@@ -85,14 +104,14 @@ at. A crashed recording keeps its fragmented videos, which are readable up to
 their last second.
 """
 
-import argparse, csv, glob, json, os, re, shlex, shutil, struct, subprocess, sys, time
+import argparse, csv, glob, json, os, re, shlex, shutil, struct, subprocess, sys, time, uuid
 from datetime import datetime
 
 from campy import align, copycheck, segments, strictjson
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
-STEPS = ("remux", "join", "align", "calibrate", "export", "copy", "run")
+STEPS = ("remux", "join", "align", "calibrate", "cage", "export", "copy", "run")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov")
 SPARE_BYTES = 200 * 1024 ** 2 # left free on the disk besides the remuxed copy
 
@@ -170,7 +189,7 @@ def CleanStop(folder):
 def Cameras(folder):
 	# camera name: its metadata.csv, for each camera folder of the recording
 	found = {}
-	for meta in sorted(glob.glob(os.path.join(folder, "*", "metadata.csv"))):
+	for meta in sorted(glob.glob(os.path.join(glob.escape(folder), "*", "metadata.csv"))): # "M12 [ChR2]" is a name
 		found[os.path.basename(os.path.dirname(meta))] = meta
 	return found
 
@@ -219,7 +238,7 @@ def Videos(folder):
 	videos = []
 	for camera in sorted(Cameras(folder)):
 		for sub in ("", "calibration_images"):
-			for path in sorted(glob.glob(os.path.join(folder, camera, sub, "*"))):
+			for path in sorted(glob.glob(os.path.join(glob.escape(os.path.join(folder, camera, sub)), "*"))):
 				name = os.path.basename(path)
 				if os.path.isfile(path) and name.lower().endswith(VIDEO_EXTENSIONS) and not segments.NotTheVideo(name):
 					videos.append(path)
@@ -355,7 +374,7 @@ def StepRemux(folder, settings, log, ffmpeg=None, stop=None):
 def LivePartLogs(folder):
 	# campy-live's logs in the folder, in the order they were written: campy-live.npy, campy-live.part2.npy, ...
 	logs = [os.path.join(folder, "campy-live.npy")] if os.path.isfile(os.path.join(folder, "campy-live.npy")) else []
-	parts = glob.glob(os.path.join(folder, "campy-live.part*.npy"))
+	parts = glob.glob(os.path.join(glob.escape(folder), "campy-live.part*.npy"))
 	def Number(path):
 		m = re.search(r"\.part(\d+)\.npy$", path)
 		return int(m.group(1)) if m else 0
@@ -613,6 +632,254 @@ def StepCalibrate(folder, settings, log, stop=None):
 		"({:.0f} s)".format(len(cams), summary["median_px"], worst, cams[worst]["median_px"], summary["seconds"])
 
 
+# ------------------------------------------------------------------ cage
+
+CAGE_KEYS = ("size", "height", "percentile")
+
+
+def CageOptions(value):
+	"""
+	post: cage: as the step takes it: None when off (not given, false or {}); else {size: the floor's [W, D] in
+	inches or None, height: mm or None, percentile: of the frames, per pixel}. true is on with campy-cage's defaults.
+	ValueError says what is wrong.
+	"""
+	if value is None or value is False or value == {}:
+		return None
+	if value is True:
+		value = {}
+	if not isinstance(value, dict):
+		raise ValueError("{!r} is not a section of keys ({{size: [W, D]}}) or true".format(value))
+	extra = sorted(str(k) for k in value if k not in CAGE_KEYS)
+	if extra:
+		raise ValueError("it takes size: (the floor's [W, D], inches), height: (mm) and percentile: only, not "
+			"{}".format(", ".join(extra)))
+	number = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+	size = value.get("size")
+	if isinstance(size, str):
+		try:
+			size = [float(x) for x in re.split(r"[,x]", size)]
+		except ValueError:
+			pass
+	if size is not None and not (isinstance(size, (list, tuple)) and len(size) == 2 and all(number(x) and x > 0
+			for x in size)):
+		raise ValueError("size: {!r} is not the floor's width and depth in inches, [W, D] (18, 10: [18, 10])".format(
+			value.get("size")))
+	height = value.get("height")
+	if height is not None and not (number(height) and height > 0):
+		raise ValueError("height: {!r} is not a number of mm above 0".format(height))
+	percentile = value.get("percentile", 50)
+	if not (number(percentile) and 0 < percentile <= 100):
+		raise ValueError("percentile: {!r} is not a number from 1 to 100".format(percentile))
+	return {"size": [float(x) for x in size] if size is not None else None,
+		"height": float(height) if height is not None else None, "percentile": float(percentile)}
+
+
+def UsedCalibration(folder):
+	"""
+	The calibration campy-live tracked the recording in 3D with, as it wrote it into the folder
+	(campy-live-session.json, else its summary campy-live.json): {calibration: calibration.toml's path or None (2D
+	only), sha256: its SHA-256 then (None when not known), cage: the cage file it looked at (None: not known, so the
+	one beside the calibration; False: --cage off), known: False when neither file says}. None when campy-live did
+	not run.
+	"""
+	from campy import manifest
+	path = os.path.join(folder, manifest.LIVE_FILE)
+	if os.path.isfile(path):
+		try:
+			with open(path, encoding="utf-8") as f:
+				data = strictjson.load(f)
+			record = data.get("calibration") or {}
+			pose3d = data.get("pose3d") or {}
+			return {"calibration": record.get("path"), "sha256": record.get("sha256"),
+				"cage": (pose3d.get("cage") or False) if "cage" in pose3d else None, "known": True}
+		except (OSError, ValueError, AttributeError):
+			pass
+	logs = LivePartLogs(folder)
+	for log in logs:
+		try:
+			with open(log[:-4] + ".json", encoding="utf-8") as f:
+				summary = strictjson.load(f)
+		except (OSError, ValueError):
+			continue
+		cages = summary.get("cage") or []
+		return {"calibration": summary.get("calibration"), "sha256": None,
+			"cage": cages[0].get("path") if cages and isinstance(cages[0], dict) else None, "known": True}
+	return {"calibration": None, "sha256": None, "cage": None, "known": False} if logs else None
+
+
+def HasCage(cage, calibration):
+	"""What the cage file there is, in words, and why it isn't replaced: (muted, text). muted False when campy-live
+	refuses it on this calibration (drawn for another one), which the panel then shows."""
+	from campy import pose3d
+	try:
+		with open(cage, encoding="utf-8") as f:
+			made = json.load(f).get("made")
+		refused = pose3d.Cage.Load(cage).Check(pose3d.LoadCalibration(calibration))
+	except Exception as e: # a cage campy-live can't read either
+		made, refused = None, "it can't be read ({})".format(e)
+	how = "made from the grid" if made == "grid" else "drawn by hand"
+	if refused:
+		return False, "the calibration's cage {} ({}) isn't used: {}. Not replaced: make a new one by hand " \
+			"(campy-cage, or k in campy-live-view)".format(cage, how, refused)
+	return True, "the calibration has a cage already ({}: {})".format(how, cage)
+
+
+def PlaceNew(src, dst):
+	"""
+	src renamed to dst only if nothing is at dst, in one step, so a cage drawn meanwhile is never replaced: Windows'
+	rename refuses an existing file; elsewhere a hard link does (then src is removed). True when it was put there.
+	"""
+	if sys.platform == "win32":
+		try:
+			os.rename(src, dst)
+			return True
+		except FileExistsError:
+			return False
+	try:
+		os.link(src, dst)
+	except FileExistsError:
+		return False
+	except OSError: # a file system without hard links: as close as it gets
+		if os.path.exists(dst):
+			return False
+		os.replace(src, dst)
+		return True
+	os.remove(src)
+	return True
+
+
+# How far campy-cage has got, from its lines: the pictures (reading each camera's video is about a third of it), the
+# ridge maps, the floor, the walls, the check
+CAGE_STAGES = (("cameras' pictures from", 0.35), ("ridge maps (", 0.4), ("floor (wide)", 0.5), ("floor (coarse)", 0.55),
+	("floor (fine)", 0.6), ("grid axes", 0.62), ("floor's grid ends", 0.68), ("walls along axis 0", 0.75),
+	("walls along axis 1", 0.82), ("walls' grid goes up", 0.86), ("floor between the walls", 0.9),
+	("grid projected into each camera", 0.93), ("picture \\ calibration", 0.97))
+
+
+def RunCage(command, log, stop=None):
+	"""
+	campy-cage, its lines into post.log as it goes (and how far it has got, for the panel). Returns (its exit code,
+	or None when stopped; its lines).
+	"""
+	env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+	lines = []
+	with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+			errors="replace", env=env) as proc:
+		try:
+			for line in proc.stdout:
+				line = line.rstrip()
+				lines.append(line)
+				log.Progress("  " + line, next((f for word, f in CAGE_STAGES if word in line), None))
+				if stop and stop():
+					proc.kill()
+					proc.wait()
+					return None, lines
+			proc.wait()
+		except BaseException:
+			proc.kill()
+			raise
+	return proc.returncode, lines
+
+
+def StepCage(folder, settings, log, stop=None, run=None):
+	"""
+	The cage from the box's grid for the calibration campy-live tracked this recording with, when it has none yet
+	(post: cage: {size: [W, D]}): campy-cage on the recording's videos (the median of 31 frames from each: the animals,
+	which move, are gone). run: RunCage's stand-in, for tests.
+	"""
+	try:
+		options = CageOptions(settings.get("cage"))
+	except ValueError as e:
+		return "failed", "post.cage: {}".format(e)
+	if options is None:
+		return "skipped", "cage is off (post: cage: {size: [W, D]} turns it on, for a box with a 1-inch grid)"
+	from campy import calibrate, cagegrid, manifest, pose3d
+	if calibrate.CalibrationVideos(folder):
+		return "skipped", "a calibration recording: its board would stay in the pictures"
+	used = UsedCalibration(folder)
+	if used is None:
+		return "skipped", "campy-live did not run (no campy-live.npy)"
+	calibration = used["calibration"]
+	if not calibration:
+		return ("skipped", "campy-live tracked in 2D only (no calibration)") if used["known"] else \
+			("skipped", "campy-live's files don't say which calibration it used (no {} or campy-live.json)".format(
+			manifest.LIVE_FILE))
+	if used["cage"] is False:
+		return "skipped", "campy-live ran with --cage off"
+	if not os.path.isfile(calibration):
+		return "failed", "this recording's calibration {} isn't there any more".format(calibration)
+	if used["sha256"] and manifest.Sha256(calibration) != used["sha256"]:
+		return "skipped", "{} changed since this recording was tracked with it: its pictures may not match it; no " \
+			"cage made".format(calibration)
+	cage = used["cage"] or pose3d.CagePath(calibration)
+	if os.path.exists(cage):
+		return "skipped", HasCage(cage, calibration)[1]
+	if stop and stop():
+		return "failed", "stopped (Ctrl-C)"
+	# campy-cage writes into a file of its own; the cage goes in place only if none was drawn meanwhile (campy-live-view
+	# saves one at the recording's end, and may still be open)
+	out = os.path.splitext(cage)[0] + ".post-tmp.json"
+	for path in (out, out + ".old"):
+		if os.path.exists(path):
+			os.remove(path) # left by a step that was stopped
+	command = [sys.executable, "-m", "campy.cagegrid", calibration, folder, "--out", out]
+	if options["size"]:
+		command += ["--size", "{:g},{:g}".format(*options["size"])]
+	if options["height"]:
+		command += ["--height", "{:g}".format(options["height"])]
+	if options["percentile"] != 50:
+		command += ["--percentile", "{:g}".format(options["percentile"])]
+	log.Say("campy-cage: {}".format(" ".join(command)))
+	t0 = time.monotonic()
+	try:
+		code, lines = (run or RunCage)(command, log, stop)
+		sheet = os.path.join(cagegrid.CheckFolder(calibration), "sheet.jpg")
+		again = "The next recording with this calibration tries again."
+		if code is None:
+			return "failed", "stopped (Ctrl-C)"
+		if code == 3:
+			swapped = next((line.strip() for line in lines if line.startswith("CAMERA NAMES SWAPPED?")),
+				"the pictures don't match their cameras' calibrations.")
+			return "skipped", "not saved: {} This recording's 3D is wrong for those cameras. The check's pictures: {}. " \
+				"{}".format(swapped, sheet, again)
+		if code == 4:
+			return "skipped", "not saved: the grid lands on most cameras' lines by less than x{:g}, so the fit found " \
+				"something else (something stayed in most frames, as a mouse asleep in a corner?). The check's " \
+				"pictures: {}. {}".format(cagegrid.GRID_RATIO_OK, sheet, again)
+		if code != 0:
+			last = next((line.strip() for line in reversed(lines) if line.strip()), "")
+			return "failed", "campy-cage ended with exit code {}{}".format(code, ": " + last if last else "")
+		if not os.path.isfile(out):
+			return "failed", "campy-cage ended without writing {}".format(out)
+		if not PlaceNew(out, cage):
+			return "skipped", "a cage was drawn while campy-cage ran ({}): that one is kept, and campy-cage's not " \
+				"saved".format(cage)
+	finally:
+		for path in (out, out + ".old"):
+			if os.path.exists(path):
+				try:
+					os.remove(path)
+				except OSError:
+					pass
+	return "done", CageText(cage, calibration, sheet, time.monotonic() - t0)
+
+
+def CageText(cage, calibration, sheet, seconds):
+	# The step's result: the cage made, from its file (what campy-cage kept of the fit)
+	try:
+		with open(cage, encoding="utf-8") as f:
+			d = json.load(f)
+		fit, identity = d.get("fit") or {}, d.get("identity") or {}
+		box = "floor {:.0f} x {:.0f} mm ({:.2f} x {:.2f} squares), {:.0f} mm high".format(*(fit["floor_mm"] +
+			fit["squares"] + [d["height"]]))
+		names = "every camera's picture matches its own calibration" + ("; weakly: {}".format(", ".join(
+			identity["weak"])) if identity.get("weak") else "")
+	except (OSError, ValueError, KeyError, TypeError, IndexError):
+		box, names = "made", None
+	return "the cage from the box's grid, {}, beside {}: every recording with this calibration uses it{}. The " \
+		"check's pictures: {} ({:.0f} s)".format(box, calibration, "; " + names if names else "", sheet, seconds)
+
+
 def StepExport(folder, settings, log, live_python=None, force=False, stop=None):
 	if not settings.get("export", True):
 		return "skipped", "export is off"
@@ -648,10 +915,23 @@ def StepExport(folder, settings, log, live_python=None, force=False, stop=None):
 
 # ------------------------------------------------------------------ copy
 
+def RsyncAddress(to):
+	"""
+	Whether to is an rsync address, [user@]host:path, as rsync reads one: a colon before any slash (host:/path, the
+	user from ~/.ssh/config, as much as user@host:/path). A folder with a colon in its name is written with a slash
+	before it (./a:b, /mnt/a:b), as rsync has it. On Windows a drive's letter (D:\\data, D:/data) is a folder's.
+	"""
+	to = str(to)
+	head = to.split(":", 1)[0]
+	if ":" not in to or "/" in head:
+		return False
+	return sys.platform != "win32" or (len(head) > 1 and "\\" not in head)
+
+
 def CopyDest(folder, to):
-	"""(where the copy of folder goes in to, whether to is an rsync address user@host:/path)."""
+	"""(where the copy of folder goes in to, whether to is an rsync address [user@]host:/path: RsyncAddress)."""
 	name = os.path.basename(os.path.normpath(folder))
-	remote = re.match(r"^[^/\\:]+@[^:]+:", str(to)) is not None
+	remote = RsyncAddress(to)
 	return ("{}/{}".format(str(to).rstrip("/"), name) if remote else os.path.join(str(to), name)), remote
 
 
@@ -659,7 +939,9 @@ def Within(path, folder):
 	"""
 	Whether path is folder or inside it, both as they really are: links and junctions followed (os.path.realpath),
 	case ignored where the system does, and the same folder reached another way (a network share of this computer's own
-	disk, which realpath can't see through) found by os.path.samefile on path and each of its folders that exists.
+	disk, which realpath can't see through) found on path and each of its folders that exists: by os.path.samefile, and,
+	since samefile compares device numbers and a share or other mount (CIFS, NFS, FUSE) has its own on Linux and macOS,
+	by a file made in folder for the moment, found there through the other path.
 	"""
 	a = os.path.normcase(os.path.realpath(str(path)))
 	b = os.path.normcase(os.path.realpath(str(folder)))
@@ -667,17 +949,30 @@ def Within(path, folder):
 		return True
 	if not os.path.isdir(folder):
 		return False
-	where = os.path.abspath(str(path))
-	while True:
-		try:
-			if os.path.exists(where) and os.path.samefile(where, folder):
-				return True
-		except OSError:
-			pass
-		parent = os.path.dirname(where)
-		if parent == where:
-			return False
-		where = parent
+	mark = ".campy-same-folder-{}".format(os.urandom(8).hex())
+	try:
+		os.close(os.open(os.path.join(str(folder), mark), os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+	except OSError:
+		mark = None # folder can't be written to: samefile alone
+	try:
+		where = os.path.abspath(str(path))
+		while True:
+			try:
+				if os.path.exists(where) and (os.path.samefile(where, folder) or
+						mark and os.path.exists(os.path.join(where, mark))):
+					return True
+			except OSError:
+				pass
+			parent = os.path.dirname(where)
+			if parent == where:
+				return False
+			where = parent
+	finally:
+		if mark:
+			try:
+				os.remove(os.path.join(str(folder), mark))
+			except OSError:
+				pass
 
 
 def SelfCopy(folder, dest):
@@ -689,6 +984,36 @@ def SelfCopy(folder, dest):
 	if Within(folder, dest):
 		return "{} holds the recording's own folder".format(dest)
 	return None
+
+
+def Id(folder):
+	"""The recording's id: random, made once and kept in its logs/post.json (Save), which its copy's folder gets
+	first (Claim), so that folder says whose copy it holds (OtherCopy)."""
+	state = Load(folder)
+	if not state.get("id"):
+		Save(folder, state)
+	return state["id"]
+
+
+def OtherCopy(folder, dest):
+	"""Why folder can't be copied into dest, or None: dest already holds files, and not this recording's copy (its
+	post.json has another recording's id, or none: a copy made by hand, or by a campy from before ids). The copy
+	would replace that recording's files, perhaps its only copy, its own folder deleted once the copy was checked.
+	This recording's own copy from before (cut short, failed, or made again) holds its id."""
+	if not os.path.isdir(dest) or Load(dest).get("id") == Id(folder):
+		return None
+	if not any(files for _, _, files in os.walk(dest)):
+		return None # nothing in it to replace
+	return "{} already holds another recording's files (the same name), or files not known to be this " \
+		"recording's copy".format(dest)
+
+
+def Claim(folder, dest):
+	# The recording's post.json, so its id, into the copy's folder before anything else: a copy cut short is still
+	# known to be this recording's when it is made again (OtherCopy)
+	Id(folder)
+	os.makedirs(os.path.join(dest, "logs"), exist_ok=True)
+	shutil.copyfile(os.path.join(folder, "logs", POST_JSON), os.path.join(dest, "logs", POST_JSON))
 
 
 def RunCopier(command, started=None):
@@ -729,9 +1054,21 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	same = None if remote else SelfCopy(folder, dest)
 	if same:
 		return "failed", "not copied: {}. Copy it somewhere else (nothing was copied, and nothing deleted)".format(same)
+	# None of the recording's files to copy (moved away or deleted since: post's own logs at most): a check of no files
+	# would pass, and say every file was checked
+	if not copycheck.Files(folder, POST_OWN):
+		return "failed", "not copied: {} {} (moved or deleted?); nothing was copied, and nothing deleted".format(folder,
+			"holds none of the recording's files" if os.path.isdir(folder) else "isn't there")
+	# Never into another recording's copy of the same name either (sessionFolder false records into the same folder
+	# again; two rigs' recordings start in the same second): nothing copied, nothing deleted, that copy as it was
+	other = None if remote else OtherCopy(folder, dest)
+	if other:
+		return "failed", "not copied: {}. Copy it somewhere else, or move that folder away first (nothing was " \
+			"copied, and nothing deleted)".format(other)
 	t0 = time.monotonic()
 	if not remote:
 		os.makedirs(dest, exist_ok=True) # rsync makes only the last folder of a path (GNU rsync, on Linux)
+		Claim(folder, dest)
 	if sys.platform == "win32" and not remote:
 		command = ["robocopy", folder, dest, "/E", "/Z", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
 		out = RunCopier(command, started)
@@ -889,6 +1226,8 @@ def Load(folder):
 
 
 def Save(folder, state):
+	if not state.get("id"):
+		state["id"] = uuid.uuid4().hex # the recording's own, from its first post.json on (Id)
 	path = os.path.join(folder, "logs", POST_JSON)
 	tmp = path + ".tmp"
 	with open(tmp, "w") as f:
@@ -963,6 +1302,8 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 				result = StepAlign(folder, settings, log, stop=stop)
 			elif step == "calibrate":
 				result = StepCalibrate(folder, settings, log, stop=stop)
+			elif step == "cage":
+				result = StepCage(folder, settings, log, stop=stop)
 			elif step == "export":
 				result = StepExport(folder, settings, log, live_python=live_python, force=force or bool(before), stop=stop)
 			elif step == "copy":
@@ -994,7 +1335,8 @@ def Main(argv=None):
 	"""campy-session post <folder>: the post-steps again, by hand."""
 	from campy import session
 	p = argparse.ArgumentParser(prog="campy-session post", description="Run the steps after a recording (remux, "
-		"join, align, export, copy, run) on its folder, those not done yet; python -m pydoc campy.post says what each does.")
+		"join, align, calibrate, cage, export, copy, run) on its folder, those not done yet; python -m pydoc campy.post "
+		"says what each does.")
 	p.add_argument("folder", help="the recording's folder")
 	p.add_argument("--config", default="", help="the config whose post: section to use (default: the one "
 		"campy-session ran, logs/session-config.yaml; else remux and export)")

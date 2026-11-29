@@ -141,10 +141,11 @@ def Problem(to, video_folder=None):
 	"""Why recordings can't be copied into to, or None: it must be a folder this computer reaches now, and not the
 	folder the recordings go into (video_folder) or inside it (a copy would land in the recording's own place, or the
 	next one's). post.StepCopy refuses a copy onto its own recording too, whatever the page said."""
+	from campy import post
 	to = str(to or "").strip()
 	if not to:
 		return None
-	remote = ":" in to and "@" in to.split(":", 1)[0] # user@host:/path, for rsync
+	remote = post.RsyncAddress(to) # [user@]host:/path, for rsync
 	if remote:
 		return None if sys.platform != "win32" else "{} is an rsync address: on Windows, give a folder (a network " \
 			"share as \\\\server\\share\\folder).".format(to)
@@ -155,7 +156,6 @@ def Problem(to, video_folder=None):
 			"File Explorer (or signing in) first.".format(to)
 	# The folder the recording goes into (the panel's RecordsInto: a Pico length's own videoFolder), as it really is:
 	# links followed, and the same folder through a network share of this disk too (post.Within)
-	from campy import post
 	if video_folder and post.Within(to, str(video_folder)):
 		return "{} is where the recordings are made: copy them somewhere else.".format(to)
 	return None
@@ -166,8 +166,9 @@ def Creatable(to):
 	Whether the page may make the folder to: it isn't there, and the folder it goes in is (one level only, so a
 	mistyped share or parent never makes a tree of wrong folders). Not an rsync address.
 	"""
+	from campy import post
 	to = str(to or "").strip()
-	if not to or (":" in to and "@" in to.split(":", 1)[0]):
+	if not to or post.RsyncAddress(to):
 		return False
 	path = to.rstrip("\\/")
 	parent, name = os.path.dirname(path), os.path.basename(path)
@@ -287,8 +288,8 @@ class Job:
 		self.copier = None # the copy program (robocopy, rsync), a psutil.Process, while it runs (Progress)
 
 	def Dest(self):
-		remote = ":" in self.to and "@" in self.to.split(":", 1)[0]
-		return "{}/{}".format(self.to.rstrip("/"), self.name) if remote else os.path.join(self.to, self.name)
+		from campy import post
+		return post.CopyDest(self.folder, self.to)[0]
 
 	def Dict(self, now):
 		d = {"folder": self.folder, "name": self.name, "to": self.to, "state": self.state, "message": self.message,
@@ -469,18 +470,26 @@ class CopyQueue:
 
 	def Copy(self, job):
 		from campy import post
+		# Moved or deleted (by hand) while it waited: not copied, and its folder never made again here (post.Log makes
+		# its logs/, and a copy of that held none of its files)
+		gone = not os.path.isdir(job.folder)
 		job.bytes = Size(job.folder)
 		job.Phase("copying")
-		self.say("Copying {} ({:.1f} GB) into {}.".format(job.name, job.bytes / 1e9, job.to))
+		if not gone:
+			self.say("Copying {} ({:.1f} GB) into {}.".format(job.name, job.bytes / 1e9, job.to))
 		details = {}
 
 		def checked(done, total):
 			job.Phase("checking")
 			job.checked_bytes, job.check_bytes, job.measured_at = done, total, time.time()
 		try:
-			log = post.Log(job.folder, self.out)
-			state, message = post.StepCopy(job.folder, {"copy": {"to": job.to}}, log, details=details, progress=checked,
-				started=self.Started(job))
+			if gone:
+				state, message = "failed", "not copied: {} isn't there any more (moved or deleted while its copy " \
+					"waited?); nothing was copied, and nothing deleted".format(job.folder)
+			else:
+				log = post.Log(job.folder, self.out)
+				state, message = post.StepCopy(job.folder, {"copy": {"to": job.to}}, log, details=details,
+					progress=checked, started=self.Started(job))
 		except Exception as e:
 			state, message = "failed", "{}: {}".format(type(e).__name__, e)
 		job.copier = None
@@ -512,7 +521,7 @@ class CopyQueue:
 		elif job.delete and unchecked:
 			job.local = "kept here: the copy wasn't checked (an rsync address isn't read back), so nothing was deleted"
 			message += "; " + job.local
-		elif job.delete:
+		elif job.delete and not gone:
 			job.local = "kept here: the copy isn't the same" if state == "failed" else "kept here"
 		with self.lock:
 			if job.state == "left":
@@ -523,8 +532,8 @@ class CopyQueue:
 				job.done_bytes = job.bytes
 		self.say("Copy of {}: {}, {}.".format(job.name, state, message))
 		if state != "done":
-			self.Alert("copy/" + job.name, "The copy of {} into {} failed: {}. Its folder is kept on this "
-				"computer.".format(job.folder, job.to, message))
+			self.Alert("copy/" + job.name, "The copy of {} into {} failed: {}.{}".format(job.folder, job.to, message,
+				"" if gone else " Its folder is kept on this computer."))
 		elif job.delete and local != "deleted" and (job.local or "").startswith(post.UNCLEAN_KEPT):
 			# Kept on purpose, but the disk isn't freed and the recording failed: said where it is seen away from the page
 			self.Alert("copy/" + job.name, "{} didn't stop cleanly, so it was copied into {} and checked, but kept on "
