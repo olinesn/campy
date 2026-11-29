@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -1377,6 +1378,117 @@ def test_a_copys_lock_ends_with_the_process_that_held_it(tmp_path):
 	assert copycheck.OpenFiles(folder) == [] if sys.platform != "darwin" else True
 	lock.Release()
 	assert not os.path.exists(lock.path)
+
+
+# ------------------------------------------------------------------ a copy on this computer's own share
+
+def mounted_from(monkeypatch, share, server, fstype):
+	# The copy's folder on a network share (SMB or NFS) from server: on Linux and macOS in the mount table
+	# (copycheck.Mounts), on Windows its drive mapped to \\server\share (copycheck.WinRemote). A share has a device
+	# number of its own: SameDisk says elsewhere (the autouse fixture), as the real one would
+	point = os.path.realpath(str(share))
+	source = "{}:/export".format(server) if fstype.startswith("nfs") else "//{}/share".format(server)
+	monkeypatch.setattr(copycheck, "Mounts", lambda: [("/", "ext4", "/dev/nvme0n1p2", "rw"),
+		(point, fstype, source, "rw")], raising=False)
+	monkeypatch.setattr(copycheck, "WinRemote", lambda drive: "\\\\{}\\share".format(server.strip("[]")),
+		raising=False)
+
+
+OWN_SERVERS = [("localhost", "cifs"), ("127.0.0.1", "nfs4"), ("[::1]", "nfs"), ("this computer's name", "smb3")]
+
+
+@pytest.mark.parametrize("server,fstype", OWN_SERVERS)
+def test_a_copy_on_this_computers_own_share_keeps_the_recording(tmp_path, monkeypatch, server, fstype):
+	# This computer's own disk mounted back as a share (//localhost/share, 127.0.0.1:/export, its own name; on
+	# Windows \\localhost\share): its device number is the share's, not the disk's, yet the copy is on this computer.
+	# Deleting the recording would leave its only copy here: kept, said why
+	server = socket.gethostname() if server == "this computer's name" else server
+	share = tmp_path / "share"
+	share.mkdir()
+	mounted_from(monkeypatch, share, server, fstype)
+	folder = recording(tmp_path, "2026-11-29_12-00-00")
+	before = contents(folder)
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"), delete=True)
+	assert results["copy"][0] == "done", results
+	local, text = results["local"]
+	assert local == "kept" and "this computer's own share" in text, text
+	assert contents(folder) == before and not os.path.exists(folder + copycheck.DELETING)
+	assert contents(str(share / "2026-11-29_12-00-00")) == before
+
+
+def test_the_panels_copy_on_this_computers_own_share_keeps_it(tmp_path, monkeypatch):
+	share = tmp_path / "share"
+	share.mkdir()
+	mounted_from(monkeypatch, share, "localhost", "cifs")
+	folder = recording(tmp_path, "2026-11-29_12-10-00")
+	before = contents(folder)
+	sent = []
+	queue = queue_with(sent)
+	queue.Add(folder, str(share), delete=True)
+	job = finished(queue)
+	assert job["state"] == "done" and "this computer's own share" in job["local"], job
+	assert contents(folder) == before
+	assert len(sent) == 1 and "not deleted from this computer" in sent[0][1], sent
+
+
+@pytest.mark.parametrize("fstype", ["cifs", "nfs4"])
+def test_a_copy_on_another_servers_share_still_deletes(tmp_path, monkeypatch, fstype):
+	share = tmp_path / "share"
+	share.mkdir()
+	mounted_from(monkeypatch, share, "192.0.2.10", fstype) # a documentation address: no computer's own
+	folder = recording(tmp_path, "2026-11-29_12-20-00")
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"), delete=True)
+	assert results["local"][0] == "deleted" and not os.path.exists(folder), results
+
+
+def test_an_unreadable_mount_table_deletes_as_before(tmp_path, monkeypatch):
+	# Can't tell where the share is from: the device numbers alone decide, as before
+	share = tmp_path / "share"
+	share.mkdir()
+	monkeypatch.setattr(copycheck, "Mounts", lambda: None)
+	monkeypatch.setattr(copycheck, "WinRemote", lambda drive: None)
+	folder = recording(tmp_path, "2026-11-29_12-30-00")
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"), delete=True)
+	assert results["local"][0] == "deleted", results
+
+
+def test_the_mount_tables_are_read_as_each_system_writes_them():
+	mountinfo = (
+		"22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n"
+		"90 22 0:51 / /mnt/back\\040up rw,relatime shared:60 - cifs //localhost/rec rw,vers=3.1.1,addr=127.0.0.1\n"
+		"91 22 0:52 / /mnt/nfs rw,relatime - nfs4 [::1]:/export rw,vers=4.2,clientaddr=::1,addr=::1\n")
+	assert copycheck.ParseMountinfo(mountinfo) == [("/", "ext4", "/dev/nvme0n1p2", "rw"),
+		("/mnt/back up", "cifs", "//localhost/rec", "rw,vers=3.1.1,addr=127.0.0.1"),
+		("/mnt/nfs", "nfs4", "[::1]:/export", "rw,vers=4.2,clientaddr=::1,addr=::1")]
+	mount = ("/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n"
+		"//me@localhost/rec on /Volumes/rec (smbfs, nodev, nosuid, mounted by me)\n"
+		"files:/export on /Volumes/my files (nfs, asynchronous)\n")
+	assert copycheck.ParseMountOutput(mount) == [("/", "apfs", "/dev/disk3s1s1", "sealed, local, read-only, journaled"),
+		("/Volumes/rec", "smbfs", "//me@localhost/rec", "nodev, nosuid, mounted by me"),
+		("/Volumes/my files", "nfs", "files:/export", "asynchronous")]
+	mounts = copycheck.ParseMountinfo(mountinfo)
+	assert copycheck.MountOf("/mnt/back up/rec1", mounts)[1] == "cifs"
+	assert copycheck.MountOf("/mnt/back upper", mounts)[1] == "ext4"
+	assert copycheck.Server("cifs", "//me@localhost/rec", "addr=127.0.0.1") == ("localhost", ["127.0.0.1"])
+	assert copycheck.Server("nfs4", "[::1]:/export", "clientaddr=::2,addr=::1") == ("::1", ["::1"])
+	assert copycheck.Server("smbfs", "//dom;me@files:445/rec", "") == ("files", [])
+	assert copycheck.Server("ext4", "/dev/sda1", "") is None
+	assert copycheck.UncServer("\\\\localhost\\rec\\2026") == "localhost"
+	assert copycheck.UncServer("\\\\?\\UNC\\127.0.0.1\\rec\\2026") == "127.0.0.1"
+	assert copycheck.UncServer("//files/rec") == "files"
+	assert copycheck.UncServer("C:\\data") is None and copycheck.UncServer("\\\\?\\C:\\data") is None
+
+
+def test_this_computer_is_told_apart_from_other_servers(monkeypatch):
+	monkeypatch.setattr(copycheck, "OwnAddresses", lambda: {"10.1.2.3", "fe80::1"})
+	monkeypatch.setattr(copycheck, "Resolve", lambda host: {"rig.example.org": ["10.1.2.3"],
+		"files.example.org": ["10.9.9.9"]}.get(host, []))
+	for own in ("localhost", "LOCALHOST.", "127.0.0.1", "127.0.1.1", "::1", "[::1]", "::ffff:127.0.0.1",
+			socket.gethostname(), "10.1.2.3", "fe80::1%eth0", "rig.example.org"):
+		assert copycheck.ThisComputer(own), own
+	for other in ("files.example.org", "192.0.2.10", "unknown.example.org", ""):
+		assert not copycheck.ThisComputer(other), other
+	assert copycheck.ThisComputer("files.example.org", ["127.0.0.1"]) # the mount's own address says so
 
 
 def hold_lock(folder, wrap=()):
