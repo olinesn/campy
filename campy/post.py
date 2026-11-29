@@ -1162,7 +1162,7 @@ class CopyLock:
 	def _Write(self):
 		# Under guard, held: who holds it, then its progress
 		progress = {"pid": os.getpid(), "count": self.count, "moved": round(self.moved, 1), "doing": self.doing}
-		text = "{}\n{}\n".format(self.who, json.dumps(progress)).encode("utf-8")
+		text = "{}\n{}\n".format(self.who, strictjson.dumps(progress)).encode("utf-8")
 		os.lseek(self.fd, 0, os.SEEK_SET)
 		os.write(self.fd, text)
 		os.ftruncate(self.fd, len(text)) # after the write: a reader never finds it empty
