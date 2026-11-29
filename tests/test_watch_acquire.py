@@ -106,6 +106,20 @@ def Ffmpegs(proc, timeout=20):
 	raise AssertionError("no ffmpeg found")
 
 
+def Written(ffmpeg, timeout=20):
+	# The video an ffmpeg writes, once it holds something: its encoder has opened and its first fragment is cut
+	# (delay_moov: about a second of frames). Stopped before that, an ffmpeg has written nothing, and campy starts it
+	# again on the same empty file with the same frames, the camera going on (writer.FirstFrames): an encoder that
+	# did not open, not a stop
+	video = ffmpeg.cmdline()[-1]
+	video = video if os.path.isabs(video) else os.path.join(ffmpeg.cwd(), video)
+	deadline = time.monotonic() + timeout
+	while not (os.path.exists(video) and os.path.getsize(video) > 0) and time.monotonic() < deadline:
+		time.sleep(0.05)
+	assert os.path.getsize(video) > 0, video
+	return video
+
+
 def Session(tmp_path):
 	(session,) = [d for d in tmp_path.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", d.name)]
 	return session
@@ -188,7 +202,10 @@ def test_an_error_in_campy_acquire_is_a_critical_end(tmp_path, service):
 def test_ffmpeg_killed(tmp_path, service):
 	proc = Start(tmp_path, service, rec=8)
 	ffmpegs = Ffmpegs(proc)
-	time.sleep(1.5)
+	# Killed once its video holds something. Before, it was killed 1.5 s after the ffmpegs started: on a busy CI
+	# runner Camera1's had then taken 6 frames and written nothing, so campy started it again, and the recording
+	# ended well (GitHub's Windows runner, PR #508, 29 November 2026)
+	Written(ffmpegs["Camera1"])
 	ffmpegs["Camera1"].kill()
 	killed = time.monotonic()
 	while not any("Camera1: ffmpeg stopped" in t for t in Texts(service)) and time.monotonic() - killed < 10:
@@ -214,12 +231,7 @@ def test_ffmpeg_frozen(tmp_path, service):
 	# stall is warned of. Before, it was stopped 1.5 s after the ffmpegs started, before the trigger's first frame
 	# on a busy CI runner now and then: the warning (a quarter of writeQueueMaxSec) came in those first frames' second,
 	# so wasn't said, and the stall was first said already critical, with no "worse:" (Linux, Python 3.9)
-	video = ffmpegs["Camera0"].cmdline()[-1]
-	video = video if os.path.isabs(video) else os.path.join(ffmpegs["Camera0"].cwd(), video)
-	deadline = time.monotonic() + 20
-	while not (os.path.exists(video) and os.path.getsize(video) > 0) and time.monotonic() < deadline:
-		time.sleep(0.05)
-	assert os.path.getsize(video) > 0, video
+	Written(ffmpegs["Camera0"])
 	time.sleep(2.0) # STALL_START_S, the watch's next look (EVERY_S 0.25 s) and a margin
 	ffmpegs["Camera0"].suspend() # SIGSTOP: it takes no frames, as when the disk stops taking writes
 	time.sleep(5)
