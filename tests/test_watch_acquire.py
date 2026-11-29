@@ -338,7 +338,10 @@ def test_the_trigger_pauses(tmp_path, service):
 
 def test_a_short_trigger_pause_is_said(tmp_path, service):
 	# Shorter than alertNoFramesSec: no "stopped", but the pause, from the cameras' own timestamps. At 10 fps, so that
-	# a frame a busy test machine grabs late is no pulse missed.
+	# a frame a busy test machine grabs late is no pulse missed. The emulated pause is 8 pulses to the microsecond on
+	# every camera (campy/cameras/emu.py; it overshot by up to 25 ms, more on Windows, and was once said as 9 pulses on
+	# GitHub's Windows runner, 29 November 2026); what load can still move is when a camera reads the frame either
+	# side of it, as any frame: half a pulse (50 ms) late, one before it makes 7
 	code, out = Finish(Start(tmp_path, service, names=("Camera0", "Camera1", "Camera2"), rec=6, frameRate=10,
 		cameraTrigger='"Line0"', faults="*:stall@20+0.8"))
 	assert code == 0, out
@@ -362,9 +365,10 @@ def test_a_planned_pause_is_said_once_not_per_camera(tmp_path, service):
 	assert code == 0, out
 	assert re.search(r"Trigger: The trigger paused as planned: all 3 cameras got no frame for the same \d+ pulses", out), out
 	# No camera says the pause as its own: no "no frame for 3 s" of one camera, no missed pulses as many as the
-	# pause's. A busy runner can still hold one camera's first frame after it up by a pulse or two, said apart
-	# ("no frame for 1 trigger pulse that the other cameras got": GitHub's Windows runner, 6 tests at once, 29
-	# November 2026), as in test_a_camera_unplugged_and_plugged_back_in
+	# pause's. Every camera's emulated pause is the same length now (campy/cameras/emu.py: each camera's ended at its
+	# own poll, and GitHub's Windows runner, 6 tests at once, had one back a pulse after the others, 28 and 29 November
+	# 2026). A busy runner can still have a camera read a frame half a pulse late, any frame, said apart ("no frame for
+	# 1 trigger pulse that the other cameras got"), as in test_a_camera_unplugged_and_plugged_back_in
 	rest = out.replace("got no frame for the same", "")
 	said = r"no frame for (\d+) trigger pulses?(?: \([\d.]+ s\))?(?: that)? the other cameras got"
 	missed = [int(n) for n in re.findall(said, rest)]

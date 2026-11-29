@@ -16,7 +16,9 @@ environment variable CAMPY_EMU_FAULTS makes emulated cameras fail as real
 ones do. Faults separated by ";", each <camera>:<kind>@<frame>[+<seconds>],
 camera a camera index or * (every camera), from its frame-th frame on:
 	stall   no frame for <seconds> (as when the trigger pauses), then frames
-	        again, on time (the frames meanwhile were never taken)
+	        again, on time (the frames meanwhile were never taken): the
+	        frame comes <seconds> after it was due, on the shared start's
+	        time, so every camera's pause is the same length
 	stop    no frame ever again (a trigger that stopped)
 	lost    the camera is gone (unplugged): unicam.CameraLost; with
 	        <seconds>, plugged back in that long after (Reopen opens it
@@ -42,6 +44,10 @@ import imageio_ffmpeg
 # How long GrabFrame waits for the shared start before it gives up, as a
 # triggered camera's does for its next frame (FrameWatch says nothing about it)
 WAIT_FOR_START_SEC = 0.05
+
+# A stall's last no-frame grab is this long before its frame is due: the grab after it waits for the frame, as a
+# triggered camera's waits for its pulse, so a poll a busy computer holds up does not make that frame late
+STALL_WAKE_SEC = 0.25
 
 # Frame 0 comes this long after campy's main process says go (StartClock), so
 # that every camera process has read the start before it is due
@@ -170,14 +176,21 @@ class EmulatedCamera:
 				time.sleep(0.02)
 				raise NoFrame("emulated: no frame (stopped)")
 			if kind == "stall" and frameNumber == frame:
+				# The trigger's pause, on the trigger's own time: this frame comes seconds after it was due, the same
+				# for every camera, which share one start. (It was timed from when each camera asked for the frame,
+				# and ended at the first of its 20 ms polls after that: on a busy computer cameras came back up to
+				# a pulse apart, and later than the pause, 29 November 2026.)
 				now = time.perf_counter()
 				if self.stalled is None:
-					self.stalled = now
-				if now - self.stalled < seconds:
-					time.sleep(0.02)
+					self.stalled = self.startTime + frame * self.framePeriod + seconds if self.framePeriod > 0 else \
+						now + seconds # no frame rate: no pulses to time it by
+				left = self.stalled - now - (STALL_WAKE_SEC if self.framePeriod > 0 else 0.0)
+				if left > 0:
+					time.sleep(min(0.02, left))
 					raise NoFrame("emulated: no frame (stalled)")
-				# Frames again, on time: the frames due meanwhile were never taken
-				self.startTime += now - self.stalled
+				# Frames again, on time: the frames due meanwhile were never taken. Its grab now waits for the
+				# frame as every other frame's does (get_data), so the frame is no later than they are
+				self.startTime += seconds
 				self.stalled = None
 				self.faults.remove((kind, frame, seconds))
 				return
