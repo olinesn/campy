@@ -44,6 +44,8 @@ out, as campy does itself when a recording ends.
 
 import bisect, csv, os, re, subprocess, sys, time
 
+from campy import newfiles
+
 SEGMENTS_FILE = "segments.csv"
 COLUMNS = ("file", "first_frame", "last_frame", "frames", "lost", "lost_frames", "ended")
 
@@ -108,7 +110,7 @@ def Write(folder, rows, open_file=None):
 	path = Path(folder)
 	tmp = path + ".tmp"
 	opener = open_file or open
-	with opener(tmp, "w", newline="") as f:
+	with opener(tmp, "w", newline="", encoding="utf-8") as f:
 		w = csv.writer(f)
 		w.writerow(COLUMNS)
 		for row in rows:
@@ -228,7 +230,7 @@ def Closed(folder):
 	(HeldRows).
 	"""
 	try:
-		with open(os.path.join(folder, "metadata.csv"), newline="", encoding="utf-8") as f:
+		with newfiles.ReadMetadataText(os.path.join(folder, "metadata.csv")) as f:
 			return any(len(row) >= 2 and row[0] == "framesWritten" for row in csv.reader(f))
 	except (OSError, csv.Error):
 		return False
@@ -237,7 +239,7 @@ def Closed(folder):
 def FrameRate(folder):
 	"""metadata.csv's frameRate, or None."""
 	try:
-		with open(os.path.join(folder, "metadata.csv"), newline="", encoding="utf-8") as f:
+		with newfiles.ReadMetadataText(os.path.join(folder, "metadata.csv")) as f:
 			for row in csv.reader(f):
 				if len(row) >= 2 and row[0] == "frameRate":
 					return float(row[1])

@@ -63,7 +63,7 @@ class AlignError(Exception):
 
 def ReadMetadata(path):
 	meta = {}
-	with open(path, newline="") as f:
+	with newfiles.ReadMetadataText(path) as f:
 		for row in csv.reader(f):
 			if len(row) == 2:
 				try:
