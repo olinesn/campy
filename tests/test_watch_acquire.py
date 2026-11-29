@@ -361,7 +361,14 @@ def test_a_planned_pause_is_said_once_not_per_camera(tmp_path, service):
 		faults="*:stall@20+5"))
 	assert code == 0, out
 	assert re.search(r"Trigger: The trigger paused as planned: all 3 cameras got no frame for the same \d+ pulses", out), out
-	assert "no frame for" not in out.replace("got no frame for the same", ""), out
+	# No camera says the pause as its own: no "no frame for 3 s" of one camera, no missed pulses as many as the
+	# pause's. A busy runner can still hold one camera's first frame after it up by a pulse or two, said apart
+	# ("no frame for 1 trigger pulse that the other cameras got": GitHub's Windows runner, 6 tests at once, 29
+	# November 2026), as in test_a_camera_unplugged_and_plugged_back_in
+	rest = out.replace("got no frame for the same", "")
+	said = r"no frame for (\d+) trigger pulses?(?: \([\d.]+ s\))?(?: that)? the other cameras got"
+	missed = [int(n) for n in re.findall(said, rest)]
+	assert rest.count("no frame for") == len(missed) and all(n <= 3 for n in missed), out
 	assert "frames again" not in out, out
 	for name in ("Camera0", "Camera1", "Camera2"):
 		assert re.search(r"{} collected 70 frames at (9\.\d|10\.\d) fps for 7 sec of frames \(1[12] sec in all, with 1 "
