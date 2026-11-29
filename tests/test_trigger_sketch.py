@@ -111,10 +111,11 @@ def test_the_start_reaches_an_older_campys_sketch(old_sim, after, starts):
 	# Arduino never triggers (the DoublePoke rig, 2026-11-05). campy's check is the first command it gets (opening
 	# the port restarts the board)
 	said = []
-	run(old_sim, 3, "1,2,-1,-1,0", said=said)
+	check, start = arduino.Command([1, 2, -1, -1, 0]), arduino.Command([1, 2, 25, -1, 0]) # as campy sends them
+	run(old_sim, 3, check, said=said)
 	answered = Answered(said)
 	said = []
-	edges = run(old_sim, answered + after + 6, "1,2,-1,-1,0", (answered + after, "1,2,25,-1,0"), said=said)
+	edges = run(old_sim, answered + after + 6, check, (answered + after, start), said=said)
 	assert arduino.ANSWER.search(text_after(said, 0)) # it answers campy's check
 	assert ("Frame rate set to: 25.00" in text_after(said, answered + 1)) == starts
 	assert (len(rises(edges, 2)) > 0) == starts
@@ -247,12 +248,80 @@ def test_upstream_campys_commands_drive_this_sketch(sim, upstream_sim):
 
 
 def test_this_campy_drives_upstreams_sketch(upstream_sim):
-	# This campy's check, start (with the test LED and the sync output, which that sketch hasn't got) and stop
+	# This campy's check, start (with the test LED and the sync output, which that sketch hasn't got) and stop, marked
+	# as it sends them
 	said = []
-	edges = run(upstream_sim, 30, "2,2,3,-1,-1,0", (9, "2,2,3,25,13,43,7,42,10000,200,1000"), (20, "2,2,3,-1,-1,0"),
-		said=said)
+	stop = arduino.Command([2, 2, 3, -1, -1, 0])
+	edges = run(upstream_sim, 30, stop, (9, arduino.Command([2, 2, 3, 25, 13, 43, 7, 42, 10000, 200, 1000])),
+		(20, stop), said=said)
 	assert arduino.ANSWER.search(text_after(said, 0))
 	assert "Test LED" not in text_after(said, 0) and "Sync output" not in text_after(said, 0) # how campy tells
+	assert arduino.AT_ONCE not in text_after(said, 0) # so campy waits START_AFTER_CHECK_S for it
 	assert set(edges) == {2, 3}
 	up = rises(edges, 2)
 	assert len(up) > 100 and np.all(np.abs(np.diff(up) - 40000) <= 3) and up.max() < 20.05e6
+
+
+# ------------------------------------------------------------------ campy's marked commands: at once
+
+def first_rise(edges, pin=2):
+	up = rises(edges, pin)
+	return up[0] / 1e6 if len(up) else None
+
+
+def test_a_marked_command_starts_at_once(sim):
+	# '!' first and a line end last (arduino.Command): read to its line end, no second's wait for one more digit and
+	# no 4 s; the line end is not taken for another command (the trigger runs on, steady)
+	said = []
+	edges = run(sim, 8, arduino.Command([2, 2, 3, 25, 13, 43]), said=said)
+	assert arduino.AT_ONCE in text_after(said, 0)
+	assert abs(first_rise(edges) - (0.5 + 0.02)) < 0.001 # 0.5 s at power-up, then half a period
+	up = rises(edges, 2)
+	assert len(up) > 180 and np.all(np.abs(np.diff(up) - 40000) <= 3)
+	assert np.max(np.abs(rises(edges, 2) - rises(edges, 3))) <= 2
+	assert abs(edges[13][1][0] - up[0]) < 40000 # the test LED with the trigger
+
+
+@pytest.mark.parametrize("after", [0.05, 1.0, 4.9])
+def test_a_marked_start_soon_after_the_check_is_taken(sim, after):
+	# campy's start once every camera is grabbing, however soon after the check's answer; and its stop, at once
+	said = []
+	run(sim, 3, arduino.Command([1, 2, -1, -1, 0]), said=said)
+	answered = Answered(said)
+	edges = run(sim, answered + after + 4, arduino.Command([1, 2, -1, -1, 0]),
+		(answered + after, arduino.Command([1, 2, 25, -1, 0])), (answered + after + 2, arduino.Command([1, 2, -1, -1, 0])))
+	start = answered + after
+	assert start < first_rise(edges) < start + 0.03
+	assert rises(edges, 2).max() / 1e6 < start + 2 + 0.03 and edges[2][-1][1] == 0
+
+
+def test_a_check_sent_twice_does_not_hold_up_the_start(sim):
+	# campy sends the check again every second until it is answered: a board that was still starting gets two. Each is
+	# read as a command of its own, at once, and the start after them is taken
+	check = arduino.Command([1, 2, -1, -1, 0])
+	said = []
+	edges = run(sim, 4, check + check, (1.0, arduino.Command([1, 2, 25, -1, 0])), said=said)
+	assert text_after(said, 0).count("Frame rate set to: 0.00") == 2
+	assert 1.0 < first_rise(edges) < 1.03
+
+
+def test_a_marked_command_without_its_line_end_still_starts(sim):
+	# Cut off before its line end: its last number is read after the second's wait for one more digit, then the line
+	# end is waited for a second more, and the trigger starts; a command after it is read
+	edges = run(sim, 8, "!2,2,3,25,-1,0", (5, arduino.Command([2, 2, 3, -1, -1, 0])))
+	assert 2.5 < first_rise(edges) < 2.55
+	assert rises(edges, 2).max() < 5.05e6
+
+
+@pytest.mark.parametrize("board", ["old_sim", "upstream_sim"])
+def test_older_sketches_read_a_marked_command_as_an_unmarked_one(request, board):
+	# The sketch an older campy flashed, and upstream campy's: Serial.parseFloat skips the '!', the line end ends the
+	# last number, and the second it used to wait for one more digit comes when it throws the line end away. They
+	# trigger the same pins at the same rate from the same moment, and stop the same, as for the unmarked command
+	sim = request.getfixturevalue(board)
+	plain = run(sim, 14, "2,2,3,25,-1,0", (9, "2,2,3,-1,-1,0"))
+	marked = run(sim, 14, arduino.Command([2, 2, 3, 25, -1, 0]), (9, arduino.Command([2, 2, 3, -1, -1, 0])))
+	for pin in (2, 3):
+		a, b = rises(plain, pin), rises(marked, pin)
+		assert len(a) > 20 and len(a) == len(b) and np.max(np.abs(a - b)) < 1000 # within a millisecond
+	assert set(plain) == set(marked) == {2, 3}

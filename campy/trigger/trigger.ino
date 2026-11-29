@@ -25,8 +25,22 @@
 // none may come just before a camera edge: an edge due within SYNC_GUARD_US
 // before one (or on it) waits until SYNC_AFTER_US after it (SyncHold), which
 // the computer works out the same way. Camera edges stay where they were.
+//
+// How soon a command takes effect. A command as upstream campy, an older campy
+// or the Serial Monitor sends it is read until a second has passed with nothing
+// more after its last number; then the sketch waits SETTLE_MS (4 s) for the
+// cameras to start (upstream campy sends its start before it opens them), throws
+// away whatever came meanwhile, and starts. A command campy marks, with a '!'
+// first and a line end last (campy/trigger/arduino.py), is read up to its line
+// end, takes effect at once, and is answered "Starts at once.": that campy sends
+// its start only once every camera is grabbing, and starts the trigger as soon
+// as it hears that. Older sketches read a marked command as an unmarked one
+// (Serial.parseFloat skips the '!', and the line end ends the last number), so
+// any campy drives any sketch as before.
 
 // Declared here so the sketch also compiles as plain C++ (campy's tests run it)
+void ReadCommand();
+void EndOfLine();
 int SetDigPins();
 unsigned long SetFrameRate();
 unsigned long SetFramePeriod(unsigned long fr);
@@ -47,6 +61,8 @@ uint64_t SplitMix64(uint64_t seed, uint64_t j);
 
 // User-set parameters
 uint32_t baudrate = 115200;
+#define SETTLE_MS 4000     // an unmarked command: the wait for the cameras to start
+#define LINE_END_MS 1000   // a marked command: the longest wait for its line end
 
 // Global variables
 int DIG_out_pins[100];
@@ -55,6 +71,7 @@ float frame_rate_in = 0;
 float frame_rate_out = 0;
 unsigned long frame_start, frame_period, time_zero;
 uint32_t frame_count = 0;
+bool marked = false;              // the last command was campy's marked one: at once
 int blink_pin = -1;               // test LED for campy-synctest; -1 = none
 unsigned long blink_half = 0;     // half its period, microseconds; 0 = off
 unsigned long blink_next = 0;
@@ -90,18 +107,40 @@ void setup( void ) {
   Serial.print("Enter comma-separated string in this order: # dig pins, dig pin IDs, frame rate, test LED pin, test LED Hz"
     "[, sync pin, sync seed, sync pulse us, shortest gap ms, longest gap ms]:");
 
-  // Set DigPins using Python or Serial Monitor input
-  n_sync = SetDigPins();
+  // The first command, from Python or the Serial Monitor
+  ReadCommand();
+  
+}
 
-  // Set Frame Rate using Python or Serial Monitor input
+
+void ReadCommand() {
+  // One command: the pins, the frame rate, the test LED, the sync output; then
+  // the trigger starts, at once for a marked command (above), else after SETTLE_MS
+  while (Serial.available() == 0) {}
+  marked = Serial.peek() == '!';
+  if (marked) { Serial.read(); }
+  n_sync = SetDigPins();
   frame_rate_out = SetFrameRate();
   frame_period = SetFramePeriod(frame_rate_out);
   SetBlink();
   SetSync();
+  if (marked) {
+    EndOfLine();
+    Serial.println("");
+    Serial.print("Starts at once.");
+  }
+  ResetTimer();
+}
 
-  // Wait for streams and cams to initialize
-  ResetTimer(); 
-  
+
+void EndOfLine() {
+  // A marked command's line end, and whatever else is before it (up to
+  // LINE_END_MS for it to come): read, so that the loop doesn't take it for
+  // the start of another command
+  unsigned long t0 = micros();
+  while (micros() - t0 < LINE_END_MS * 1000UL) {
+    if (Serial.available() > 0 && Serial.read() == '\n') { return; }
+  }
 }
 
 
@@ -393,8 +432,13 @@ void FlushSerialBuffer() {
 
 void ResetTimer() {
   
-  delay(4000);
-  FlushSerialBuffer();
+  // An unmarked command: wait for streams and cams to initialize, then throw
+  // away what came meanwhile. A marked one: at once, and a command that came
+  // meanwhile is read as the next one
+  if (!marked) {
+    delay(SETTLE_MS);
+    FlushSerialBuffer();
+  }
   frame_count = 0;
   time_zero = frame_count * frame_period;
   frame_start = micros() + time_zero;
@@ -439,12 +483,7 @@ void loop( void ) {
   {
     SetPinsLow();
     SyncOff();
-    n_sync = SetDigPins();
-    frame_rate_out = SetFrameRate();
-    frame_period = SetFramePeriod(frame_rate_out);
-    SetBlink();
-    SetSync();
-    ResetTimer();
+    ReadCommand();
   }
 
   if (frame_rate_out > 0) {

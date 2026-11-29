@@ -174,7 +174,7 @@ def open_with(monkeypatch, port):
 def test_the_check_sends_the_stop_command(monkeypatch, capsys):
 	port = Port()
 	systems = open_with(monkeypatch, port)
-	assert port.written == b"2,2,3,-1,-1,0" # once: it answered
+	assert port.written == b"!2,2,3,-1,-1,0\n" # once: it answered
 	assert systems["serial"] is port and not port.closed
 	assert systems["triggerCheckedAt"] == pytest.approx(port.writes[0][0], abs=0.05) # when it answered
 	assert "Trigger Arduino on COM7 answered." in capsys.readouterr().out
@@ -186,7 +186,7 @@ def test_the_check_tries_again_while_the_arduino_is_busy(monkeypatch):
 	monkeypatch.setattr(arduino, "RESEND_S", 0.1)
 	port = Port(busy=2)
 	systems = open_with(monkeypatch, port)
-	assert [data for _, data in port.writes] == ["2,2,3,-1,-1,0"] * 3
+	assert [data for _, data in port.writes] == ["!2,2,3,-1,-1,0\n"] * 3
 	assert systems["triggerCheckedAt"] == pytest.approx(port.writes[-1][0], abs=0.05)
 
 
@@ -223,12 +223,22 @@ def test_the_start_command_waits_for_the_arduino(monkeypatch):
 	assert arduino.WaitToStart({}) # no check, nothing to wait for
 
 
+def test_the_start_waits_not_at_all_for_a_sketch_that_starts_at_once():
+	# The current trigger.ino says "Starts at once." after its answer to the check (campy's commands are marked): the
+	# start goes out as soon as every camera is grabbing, not START_AFTER_CHECK_S after the answer
+	systems = {"serial": Talking("\r\nTest LED off.\r\nSync output off.\r\nStarts at once."),
+		"triggerCheckedAt": time.monotonic(), "triggerSaid": "\r\nFrame rate set to: 0.00 fps."}
+	t0 = time.monotonic()
+	assert arduino.WaitToStart(systems)
+	assert time.monotonic() - t0 < 0.5 and arduino.Knows(systems, arduino.AT_ONCE)
+
+
 def test_one_pin_without_a_list(capsys):
 	# digitalPins: 2 is one pin. len(2) failed, and the trigger did not start.
 	p = params(n=1)
 	p.update(digitalPins=2, frameRate=60)
 	systems = arduino.StartTriggers({"serial": Port()}, p)
-	assert systems["serial"].written == b"1,2,60,-1,0" # pin count, pins, fps, no test LED
+	assert systems["serial"].written == b"!1,2,60,-1,0\n" # pin count, pins, fps, no test LED
 	assert "is triggering pins [2] at 60 fps" in capsys.readouterr().out
 
 
@@ -238,7 +248,7 @@ def test_the_sync_output_in_the_start_command_and_the_recording(tmp_path, capsys
 	p = params(n=1)
 	p.update(digitalPins=[2, 3], frameRate=100, syncPin=7, syncSeed=42, videoFolder=str(tmp_path / "rec"))
 	systems = arduino.StartTriggers({"serial": Port()}, p)
-	assert systems["serial"].written == b"2,2,3,100,-1,0,7,42,10000,200,1000"
+	assert systems["serial"].written == b"!2,2,3,100,-1,0,7,42,10000,200,1000\n"
 	assert "with sync pulses on pin 7 (seed 42)" in capsys.readouterr().out
 	sync = systems["triggerSync"]
 	assert sync == dict(pin=7, seed=42, width_us=10000, min_gap_ms=200, max_gap_ms=1000, frame_period_us=10000,
@@ -249,7 +259,7 @@ def test_the_sync_output_in_the_start_command_and_the_recording(tmp_path, capsys
 	assert json.loads((tmp_path / "rec" / "sync.json").read_text()) == sync
 	systems["serial"].written = b""
 	arduino.StopTriggers(systems)
-	assert systems["serial"].written == b"2,2,3,-1,-1,0"
+	assert systems["serial"].written == b"!2,2,3,-1,-1,0\n"
 
 
 class Talking(Port):
@@ -272,7 +282,7 @@ def test_a_sketch_without_the_sync_output_gets_no_sync_json(tmp_path, capsys, sk
 	# An older trigger.ino, or upstream campy's, says neither "Test LED off." nor "Sync output off." after its answer
 	# to the check: campy then says so, and records no sync.json, rather than claim pulses nobody makes
 	answer = "\r\nFrame rate set to: 0.00 fps.\r\nFrame period set to: 4294967295 microseconds."
-	rest = "\r\nTest LED off.\r\nSync output off." if sketch == "current" else ""
+	rest = "\r\nTest LED off.\r\nSync output off.\r\nStarts at once." if sketch == "current" else ""
 	p = params(n=1)
 	p.update(digitalPins=[2, 3], frameRate=100, syncPin=7, syncSeed=42, blinkPin=13, blinkHz=43,
 		videoFolder=str(tmp_path / "rec"))
@@ -282,10 +292,10 @@ def test_a_sketch_without_the_sync_output_gets_no_sync_json(tmp_path, capsys, sk
 	systems = arduino.StartTriggers(systems, p)
 	out = capsys.readouterr().out
 	if sketch == "current":
-		assert systems["serial"].written == b"2,2,3,100,13,43,7,42,10000,200,1000"
+		assert systems["serial"].written == b"!2,2,3,100,13,43,7,42,10000,200,1000\n"
 		assert "triggerSync" in systems and "with sync pulses on pin 7" in out and "without the" not in out
 	else:
-		assert systems["serial"].written == b"2,2,3,100,13,43" # no sync settings for a sketch without it
+		assert systems["serial"].written == b"!2,2,3,100,13,43\n" # no sync settings for a sketch without it
 		assert "triggerSync" not in systems
 		assert "runs a sketch without the sync output" in out and "runs a sketch without the test LED" in out
 		assert "with sync pulses" not in out and "blinking the test LED" not in out
@@ -406,9 +416,15 @@ def sim_up(proc, log_path, said, timeout=60):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the fake Arduino")
-def test_trigger_starts_once_after_every_camera_is_grabbing(tmp_path, sim):
+@pytest.mark.parametrize("board", ["sim", "old_sim", "upstream_sim"])
+def test_trigger_starts_once_after_every_camera_is_grabbing(tmp_path, request, board):
 	# The Arduino: trigger.ino itself, in real time (tests/arduino_sim, live) on
 	# the pty's master end. It logs what it received and said, and its pins.
+	# Or the sketch an older campy flashed (old_sim: campy_v03's, 6 s after a
+	# command) or upstream campy's (upstream_sim, 4 s): neither says it starts at
+	# once, has the test LED or the sync output, so campy waits for them as before
+	sim = request.getfixturevalue(board)
+	current = board == "sim"
 	master, slave = pty()
 	log_path = tmp_path / "sim.log"
 	with open(str(log_path), "w") as log:
@@ -445,16 +461,26 @@ def test_trigger_starts_once_after_every_camera_is_grabbing(tmp_path, sim):
 
 	# The check's stop command, which it answered; one start command, from the
 	# main process only (each camera process used to send its own), with the
-	# test LED; and the stop command at the end, with it off
-	assert re.fullmatch(r"(2,2,3,-1,-1,0)+2,2,3,20,13,43,7,42,10000,200,1000" r"2,2,3,-1,-1,0",
+	# test LED (and the sync output, to a sketch that has it); and the stop
+	# command at the end, with it off. Each marked ('!' first, a line end last:
+	# the log shows it as \\n)
+	start_command = r"!2,2,3,20,13,43,7,42,10000,200,1000\\n" if current else r"!2,2,3,20,13,43\\n"
+	assert re.fullmatch(r"(!2,2,3,-1,-1,0\\n)+" + start_command + r"!2,2,3,-1,-1,0\\n",
 		"".join(data for _, data in received))
-	# The start command came START_AFTER_CHECK_S after the check's answer
-	# (the sketch says it as it reads the command), and the sketch took it
-	start = [t for t, data in received if data.startswith("2,2,3,20")][0]
+	start = [t for t, data in received if data.startswith("!2,2,3,20")][0]
 	answered = [t for t, text in said if text == "0.00" and t < start]
-	assert answered and start - answered[-1] >= arduino.START_AFTER_CHECK_S - 0.05
-	assert any(t >= start and text == "20.00" for t, text in said)
-	assert pin2 and min(pin2) > start + 4.9 # 1 s for one more digit, then the sketch's 4 s
+	assert answered and any(t >= start and text == "20.00" for t, text in said) # the sketch took it
+	if current:
+		# It said it starts at once after its answer to the check: the start went out once every camera was
+		# grabbing, and the first pulse came at once (half a period, 25 ms, and the live board's turns), not 5 s on
+		assert any(text == arduino.AT_ONCE and t < start for t, text in said)
+		assert pin2 and start < min(pin2) < start + 0.5
+	else:
+		# The start command came START_AFTER_CHECK_S after the check's answer (the sketch says it as it reads the
+		# command), and the first pulse when that sketch always started
+		assert not any(arduino.AT_ONCE in text for t, text in said)
+		assert start - answered[-1] >= arduino.START_AFTER_CHECK_S - 0.05
+		assert pin2 and min(pin2) > start + 4.9 # its 4 s (6 s) and a second for the leftovers' last digit
 
 	session, = sessions(tmp_path)
 	assert "Recording into {}\n".format(session) in out
@@ -465,7 +491,10 @@ def test_trigger_starts_once_after_every_camera_is_grabbing(tmp_path, sim):
 		assert found, "no line matching {!r} in campy's output:\n{}".format(pattern, out)
 		return found[0]
 	assert first(r"Trigger Arduino on .* answered\.") < first(r"Recording into")
-	triggering = first(r"Arduino on port .* is triggering pins \[2, 3\] at 20 fps, and blinking the test LED on pin 13 at 43 Hz")
+	triggering = first(r"Arduino on port .* is triggering pins \[2, 3\] at 20 fps" +
+		(", and blinking the test LED on pin 13 at 43 Hz" if current else r"\."))
+	if not current:
+		assert "runs a sketch without the sync output" in out and "runs a sketch without the test LED" in out
 	assert first(r"All 2 cameras are ready\.") < triggering
 	assert first(r"Camera0 ready to trigger") < triggering and first(r"Camera1 ready to trigger") < triggering
 
@@ -486,6 +515,9 @@ def test_trigger_starts_once_after_every_camera_is_grabbing(tmp_path, sim):
 	assert (record["triggerStarted"], record["startedBy"]) == (True, "campy")
 	assert record["readyBeforeTrigger"] == ["Camera0", "Camera1"] and record["notReady"] == {}
 	assert isinstance(record["startedHostNs"], int) and record["startedHostNs"] > 0
+	if not current:
+		assert not (session / "sync.json").exists() # no sync pulses from a sketch without them
+		return
 	assert (record["blinkPin"], record["blinkHz"]) == (13, 43) # campy-synctest reads the rate
 	# The sync output: its settings kept for campy-syncmatch, and its pulses, from the trigger's start on (live, the
 	# simulated board's clock is the computer's: a pulse every 200 to 1000 ms)
