@@ -270,9 +270,9 @@ def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service):
 	assert any(t.startswith("Camera1: the camera is gone") and "campy waits for it" in t for t in texts), texts
 	assert any(t.startswith("resolved, after ") and "Camera1: back, plugged in again: recording again (at frame" in t
 		for t in texts), texts
-	# The time it was gone (about 60 pulses) is not counted as trigger pulses it missed. A camera can still miss one or
-	# a few when a busy runner holds its emulated frames up, before or after the gap: camera 2 did, and camera 1 after
-	# it came back, on GitHub's Windows runner, 2026-11-12
+	# The time it was gone (about 60 pulses) is not counted as trigger pulses it missed. (Camera 2, and camera 1 after
+	# it came back, missed one or a few on GitHub's Windows runner, 2026-11-12, when an emulated frame read late had a
+	# late timestamp; its pulse's now. A first frame back numbered a pulse off, above, can still make one)
 	missed = [int(m) for t in texts for line in t.splitlines() if "Camera1" in line
 		for m in re.findall(r"no frame for (\d+) trigger pulses?", line)]
 	assert all(m < 20 for m in missed), (missed, texts)
@@ -309,15 +309,19 @@ def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service):
 	aligned = {n: np.loadtxt(str(session / n / "aligned.csv"), delimiter=",", skiprows=1) for n in ("Camera0", "Camera1")}
 	shift = {n: (a[:, 1] - a[:, 0]).astype(int) for n, a in aligned.items()}
 	# Across the gap, campy-align puts camera 1's first frame back as many triggers after its last frame before as
-	# their numbers are apart; and camera 1 on camera 0's trigger for each number, when both cameras' timestamps came
-	# clean. (Emulated cameras time-stamp a frame as it is read, so on a busy runner one held up lands a trigger off,
-	# and campy-align's view of that camera wanders: camera 0's did by up to 2 triggers on GitHub's Windows runner,
-	# 2026-11-12. That camera 1 is on camera 0's pulses is checked by host time above, and with real cameras, whose
-	# timestamps are their own, in docs/alerts.md.)
+	# their numbers are apart, exactly: an emulated frame's timestamp is its pulse's, however late a busy runner reads
+	# it (campy/cameras/emu.py). It was the time it was read, so on GitHub's Windows runner every camera's steps came
+	# 1.8% longer than the period, and campy-align counted the 63 pulses across the gap as 62 (29 November 2026); and
+	# camera 0's frames wandered by up to 2 triggers (2026-11-12). Camera 0 has no fault, so every frame of it is on
+	# its own number's trigger. Camera 1 on camera 0's trigger for each number: what load can still move is the first
+	# frame back's number, from its host time against the other cameras' (unicam.Resume.Number), a pulse off when the
+	# runner holds that one frame up over half a period; that camera 1 is on camera 0's pulses is checked by host time
+	# above, and with real cameras in docs/alerts.md
 	a1 = aligned["Camera1"]
 	k = int(np.nonzero(a1[:, 0] == before)[0][0])
 	assert int(a1[k + 1, 0]) == after and int(a1[k + 1, 1] - a1[k, 1]) == after - before, a1[k:k + 2]
-	if len(set(shift["Camera0"])) == 1 and len(set(shift["Camera1"])) == 1:
+	assert len(set(shift["Camera0"])) == 1, sorted(set(shift["Camera0"]))
+	if len(set(shift["Camera1"])) == 1:
 		assert set(shift["Camera0"]) == set(shift["Camera1"]), {n: sorted(set(v)) for n, v in shift.items()}
 	assert summary["cameras"]["Camera1"]["triggers_without_frame"] >= after - before - 1, summary["cameras"]["Camera1"]
 

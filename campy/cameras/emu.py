@@ -10,6 +10,10 @@ campy-live's included:
 	  as a hardware trigger starts them all: frame n reaches the computer at
 	  the same moment on every camera.
 	* The loop back to the clip's start does not pause: ffmpeg loops the clip.
+	* Each frame's timestamp (GetTimeStamp) is when it was due, its pulse's
+	  time on the camera's clock, as a triggered camera stamps a frame at its
+	  exposure, not when campy reads it: a frame a busy computer reads late
+	  still has its own pulse's time.
 
 Faults, for tests of campy's recording watch (campy/watch.py): the
 environment variable CAMPY_EMU_FAULTS makes emulated cameras fail as real
@@ -162,6 +166,8 @@ class EmulatedCamera:
 		self.stalled = None # when the stall now going began
 		self.goneAt = None # lost: when it was unplugged (time.perf_counter)
 		self.resume = False # plugged back in: its next frame is the next pulse's
+		self.due = None # when the frame get_data returned last was due (time.perf_counter): its timestamp
+		self.clockStart = 0.0 # its clock's 0 (time.perf_counter): when it was plugged back in (Reopen)
 
 	def Fault(self, frameNumber):
 		# Raises what this frame's fault makes the camera do, if it has one
@@ -170,6 +176,8 @@ class EmulatedCamera:
 				continue
 			if kind == "lost":
 				if self.goneAt is None:
+					# When campy asked for the frame and was told the camera is gone, as unicam times its looks for
+					# it from (WaitForCamera, every RECONNECT_EVERY_S): its look at <seconds> finds it back
 					self.goneAt = time.perf_counter()
 				raise unicam.CameraLost("emulated: the camera is gone")
 			if kind == "stop":
@@ -234,10 +242,20 @@ class EmulatedCamera:
 		# The frame first, then the wait until its time (relative to frame 0):
 		# reading it does not make it late
 		img = self.clip.get_data(frameNumber)
-		delay = start + frameNumber * self.framePeriod - time.perf_counter()
+		due = start + frameNumber * self.framePeriod
+		delay = due - time.perf_counter()
 		if delay > 0:
 			time.sleep(delay)
+		# Its timestamp: when it was due, as a triggered camera's is its pulse's, however late it is read. (It was the
+		# time campy read it: on a busy computer every frame read a little late stretched a recording's timestamps,
+		# and campy-align found a period 1.8% long and a camera's 63-pulse gap 62 pulses, on GitHub's Windows
+		# runner, 29 November 2026.) No frame rate: no pulses, the time it is read
+		self.due = due if self.framePeriod > 0 else time.perf_counter()
 		return img
+
+	def Stamp(self):
+		# The timestamp of the frame get_data returned last, on this camera's clock (from 0 when plugged back in)
+		return self.due - self.clockStart
 
 	def close(self):
 		self.clip.close()
@@ -330,24 +348,30 @@ def StartGrabbing(camera):
 	return True
 
 
+class Grab:
+	# A grabbed frame: its image, and its timestamp (s) on the camera's clock, the time its pulse came (Stamp)
+	__slots__ = ("image", "stamp")
+
+	def __init__(self, image, stamp):
+		self.image, self.stamp = image, stamp
+
+
 def GrabFrame(camera, frameNumber):
 
-	return camera.get_data(frameNumber)
+	image = camera.get_data(frameNumber)
+	return Grab(image, camera.Stamp())
 
 
 def GetImageArray(grabResult):
 
-	return grabResult
+	return grabResult.image
 
 
-# Its clock (GetTimeStamp): time.perf_counter() from here, started again at 0 when it is plugged back in (Reopen), as
-# a FLIR camera's is when it powers up
-_stampBase = 0.0
-
-
+# Its clock: time.perf_counter() from 0, started again at 0 when it is plugged back in (Reopen), as a FLIR camera's
+# is when it powers up; each frame's timestamp the time it was due on it (EmulatedCamera.Stamp)
 def GetTimeStamp(grabResult):
 
-	return time.perf_counter() - _stampBase
+	return grabResult.stamp
 
 
 def Reopen(cam_params, camera):
@@ -356,10 +380,9 @@ def Reopen(cam_params, camera):
 	its lost fault's seconds have passed (CAMPY_EMU_FAULTS "1:lost@20+5"),
 	its clock from 0; None while it is still gone.
 	"""
-	global _stampBase
 	if not camera.Back():
 		return None
-	_stampBase = time.perf_counter()
+	camera.clockStart = time.perf_counter()
 	Say("{}: the emulated camera is plugged back in.".format(cam_params["cameraName"]))
 	return camera
 
