@@ -88,9 +88,13 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          isn't read back. Nothing is deleted here, unless campy-session post
          is given --delete-after-verify (or the config's
          copy.delete_after_verify): then, once every file is the same in the
-         copy, the recording's folder is deleted from this computer, if no
-         program has a file in it open and nothing in it changed since the
-         check (copycheck.Delete). A recording that didn't stop cleanly
+         copy, the recording's folder is deleted from this computer, if its
+         copy is truly elsewhere (not on the recording's own disk: a share's
+         empty mount point, the share not mounted, keeps it, said why; a
+         second local disk is elsewhere), no program has a file in it open
+         and nothing in it changed since the check (copycheck.Delete): a
+         recording is deleted only once its copy is checked in full and is
+         on another disk. A recording that didn't stop cleanly
          is never deleted, even with --force. The panel's copies do the
          same with the page's box ticked. campy-session's own post-steps
          (campy-session run) never delete.
@@ -1166,8 +1170,8 @@ def RecordLocal(folder, text, dest=False):
 def FinishCopy(folder, details, log, delete=False, busy=None):
 	"""
 	After a copy that every file of passed (StepCopy's details) and whose result is in post.json: post's own logs
-	copied again and checked (copycheck.CopyFiles); then, with delete, the folder deleted from this computer
-	(copycheck.Delete; busy: why something still wants it, or ""). Returns (local: "deleted", "kept" or "here", what
+	copied again and checked (copycheck.CopyFiles); then, with delete, the folder deleted from this computer, its copy
+	being on another disk (copycheck.Delete; busy: why something still wants it, or ""). Returns (local: "deleted", "kept" or "here", what
 	happened). Nothing is deleted when anything isn't so, nor when the recording didn't stop cleanly (CleanStop).
 	"""
 	dest = details["dest"]
@@ -1200,7 +1204,7 @@ def FinishCopy(folder, details, log, delete=False, busy=None):
 	if not delete:
 		return "here", "kept here (deleting after the copy is off)"
 	snapshot = dict(details["snapshot"], **snap)
-	deleted, text = copycheck.Delete(folder, snapshot, busy=busy)
+	deleted, text = copycheck.Delete(folder, snapshot, dest, busy=busy)
 	if deleted:
 		text = "{} deleted from this computer, its copy in {} checked byte for byte".format(folder, dest)
 		RecordLocal(folder, text, dest=dest)

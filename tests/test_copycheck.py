@@ -15,10 +15,20 @@ import pytest
 
 from campy import copycheck, copyqueue, panel, post, session
 
+REAL_SAME_DISK = copycheck.SameDisk
+
 
 @pytest.fixture(autouse=True)
 def status_dir(tmp_path, monkeypatch):
 	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "status"))
+
+
+@pytest.fixture(autouse=True)
+def copies_on_another_disk(monkeypatch):
+	# Each test's recording and its copy are both in tmp_path, one disk, where a recording is never deleted
+	# (copycheck.SameDisk): taken here for two disks, a share's as it is on the rig, so that deleting is tested. The
+	# tests of a copy on the recording's own disk put the real SameDisk back
+	monkeypatch.setattr(copycheck, "SameDisk", lambda folder, copy: False)
 
 
 def recording(tmp_path, name, size=300000, exit_code=0):
@@ -306,13 +316,13 @@ def test_a_file_changed_after_the_check_keeps_the_folder(tmp_path):
 	with open(os.path.join(folder, "pico", "bouts.csv"), "a") as f: # written to after the check
 		f.write("2,600\n")
 	os.utime(os.path.join(folder, "pico", "bouts.csv"), ns=(1, 1))
-	deleted, why = copycheck.Delete(folder, snapshot)
+	deleted, why = copycheck.Delete(folder, snapshot, str(tmp_path / "share"))
 	assert not deleted and "written to since the check: pico/bouts.csv" in why
 	(tmp_path / "rec" / "2026-11-10_09-50-00" / "new.txt").write_text("x")
-	deleted, why = copycheck.Delete(folder, copycheck.Snapshot(folder, skip=("new.txt",)))
+	deleted, why = copycheck.Delete(folder, copycheck.Snapshot(folder, skip=("new.txt",)), str(tmp_path / "share"))
 	assert not deleted and "new since the check: new.txt" in why
 	assert os.path.isdir(folder)
-	deleted, why = copycheck.Delete(folder, copycheck.Snapshot(folder))
+	deleted, why = copycheck.Delete(folder, copycheck.Snapshot(folder), str(tmp_path / "share"))
 	assert deleted and not os.path.exists(folder)
 
 
@@ -697,6 +707,77 @@ def test_a_result_is_never_written_into_a_folder_that_is_gone(tmp_path):
 	assert not gone.exists()
 
 
+# ------------------------------------------------------------------ a copy on the recording's own disk
+
+def test_a_copy_on_the_recordings_own_disk_is_checked_but_the_recording_kept(tmp_path, monkeypatch):
+	# copy.to a share's mount point when the share isn't mounted: the copy lands in the empty folder on this computer's
+	# own disk, checks out byte for byte, and deleting the recording would leave its only copy here. Kept, said why;
+	# the copy and its check still run. tmp_path's share and rec are on one filesystem: the real SameDisk says so
+	monkeypatch.setattr(copycheck, "SameDisk", REAL_SAME_DISK)
+	share = tmp_path / "share" # the mount point, nothing mounted on it
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-29_11-00-00")
+	before = contents(folder)
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"), delete=True)
+	assert results["copy"][0] == "done" and "every file checked byte for byte" in results["copy"][1], results
+	local, text = results["local"]
+	assert local == "kept" and "on this computer's own disk" in text and "isn't mounted" in text, text
+	assert contents(folder) == before and not os.path.exists(folder + copycheck.DELETING)
+	assert contents(str(share / "2026-11-29_11-00-00")) == before # the copy made and checked all the same
+	assert "on this computer's own disk" in post.Load(folder)["steps"]["copy"]["local"]
+	assert post.Main([folder, "--only", "copy", "--delete-after-verify", "--force", "--to", str(share)]) == 1 # by hand
+	assert contents(folder) == before
+
+
+def test_the_panels_copy_on_the_recordings_own_disk_keeps_it_and_says_why(tmp_path, monkeypatch):
+	monkeypatch.setattr(copycheck, "SameDisk", REAL_SAME_DISK)
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-29_11-10-00")
+	before = contents(folder)
+	sent = []
+	queue = queue_with(sent)
+	queue.Add(folder, str(share), delete=True)
+	job = finished(queue)
+	assert job["state"] == "done" and job["verified"] == len(before) and job["mismatched"] == 0, job
+	assert "on this computer's own disk" in job["local"] and "deleted from this computer" not in job["message"], job
+	assert contents(folder) == before
+	assert len(sent) == 1 and "not deleted from this computer" in sent[0][1] and "own disk" in sent[0][1], sent
+
+
+def test_a_copy_on_another_disk_of_this_computer_still_deletes(tmp_path, monkeypatch):
+	# A second local disk (another filesystem): its copy is elsewhere, so the recording is deleted as before
+	monkeypatch.setattr(copycheck, "SameDisk", REAL_SAME_DISK)
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-29_11-20-00")
+	monkeypatch.setattr(copycheck, "Device", lambda path: 2 if os.path.realpath(path).startswith(
+		os.path.realpath(str(share))) else 1)
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"), delete=True)
+	assert results["local"][0] == "deleted" and not os.path.exists(folder), results
+
+
+def test_same_disk_compares_the_folders_filesystems_through_links(tmp_path):
+	(tmp_path / "a").mkdir()
+	(tmp_path / "b").mkdir()
+	assert REAL_SAME_DISK(str(tmp_path / "a"), str(tmp_path / "b"))
+	try:
+		os.symlink(str(tmp_path / "b"), str(tmp_path / "link"), target_is_directory=True)
+	except (OSError, NotImplementedError):
+		pass
+	else:
+		assert REAL_SAME_DISK(str(tmp_path / "a"), str(tmp_path / "link"))
+	with pytest.raises(OSError):
+		REAL_SAME_DISK(str(tmp_path / "a"), str(tmp_path / "not there"))
+	# Another filesystem, where this system has one at hand (/dev/shm on Linux; the checkout's or home's disk)
+	here = os.stat(str(tmp_path)).st_dev
+	other = [d for d in ("/dev/shm", os.path.dirname(os.path.abspath(__file__)), os.path.expanduser("~"))
+		if os.path.isdir(d) and os.stat(d).st_dev != here]
+	if not other:
+		pytest.skip("no second filesystem at hand to compare with")
+	assert not REAL_SAME_DISK(str(tmp_path / "a"), other[0])
+
+
 # ------------------------------------------------------------------ another recording's copy of the same name
 
 def copy_and_delete(folder, share):
@@ -1012,20 +1093,20 @@ def test_changed_says_files_gone_or_written_to_since_the_check(tmp_path):
 
 
 def test_a_folder_whose_open_files_cant_be_told_is_kept(tmp_path, monkeypatch):
-	here, _ = two_sides(tmp_path)
+	here, there = two_sides(tmp_path)
 	snapshot = copycheck.Snapshot(str(here))
 
 	def cant_tell(folder):
 		raise OSError("can't tell which files are open on this system")
 	monkeypatch.setattr(copycheck, "OpenFiles", cant_tell)
-	deleted, said = copycheck.Delete(str(here), snapshot)
+	deleted, said = copycheck.Delete(str(here), snapshot, str(there))
 	assert not deleted and "can't tell" in said and (here / "Camera0" / "0.mp4").exists()
 
 
 def test_a_file_written_as_the_folder_is_moved_aside_keeps_it_under_its_name(tmp_path, monkeypatch):
 	# Something writes into the folder between the last look and the rename: it is compared again once moved
 	# aside, kept, and given its name back
-	here, _ = two_sides(tmp_path)
+	here, there = two_sides(tmp_path)
 	snapshot = copycheck.Snapshot(str(here))
 	monkeypatch.setattr(copycheck, "OpenFiles", lambda folder: [])
 	real = os.rename
@@ -1035,17 +1116,17 @@ def test_a_file_written_as_the_folder_is_moved_aside_keeps_it_under_its_name(tmp
 		if b.endswith(copycheck.DELETING):
 			(tmp_path / ("here" + copycheck.DELETING) / "late.txt").write_text("late\n")
 	monkeypatch.setattr(copycheck.os, "rename", rename_then_written)
-	deleted, said = copycheck.Delete(str(here), snapshot)
+	deleted, said = copycheck.Delete(str(here), snapshot, str(there))
 	assert not deleted and "new since the check: late.txt" in said
 	assert (here / "late.txt").exists() and not (tmp_path / ("here" + copycheck.DELETING)).exists()
 
 
 def test_a_folder_left_from_an_earlier_deletion_is_not_replaced(tmp_path, monkeypatch):
-	here, _ = two_sides(tmp_path)
+	here, there = two_sides(tmp_path)
 	snapshot = copycheck.Snapshot(str(here))
 	monkeypatch.setattr(copycheck, "OpenFiles", lambda folder: [])
 	(tmp_path / ("here" + copycheck.DELETING)).mkdir() # empty: a rename onto it would succeed on Linux
-	deleted, said = copycheck.Delete(str(here), snapshot)
+	deleted, said = copycheck.Delete(str(here), snapshot, str(there))
 	assert not deleted and "is there already" in said and (here / "Camera0" / "0.mp4").exists()
 
 
