@@ -108,7 +108,7 @@ def test_the_start_reaches_an_older_campys_sketch(old_sim, after, starts):
 	# The sketch an older campy flashed (campy_v03's) waits 6 s after a command, not 4, then throws away what came
 	# meanwhile; and it reads the check's last two numbers (it has no test LED) as leftovers, the last after its 1 s
 	# timeout. campy's start command, START_AFTER_CHECK_S after the check's answer, must come after all that, or the
-	# Arduino never triggers (the DoublePoke rig, 2026-11-05). campy's check is the first command it gets (opening
+	# Arduino never triggers (the Dell Pro Tower Plus, 2026-11-05). campy's check is the first command it gets (opening
 	# the port restarts the board)
 	said = []
 	check, start = arduino.Command([1, 2, -1, -1, 0]), arduino.Command([1, 2, 25, -1, 0]) # as campy sends them
