@@ -427,13 +427,14 @@ class FakeBoard:
 		self.trains, self.edges = [], []
 		self.t0 = None
 		self.end = None
+		self.base = 0 # board time (us) at t0
 		self.held = None # the clock held at this board time (us)
 		self.closed = False
 		threading.Thread(target=self.Serve, daemon=True).start()
 		threading.Thread(target=self.Clock, daemon=True).start()
 
 	def Now(self):
-		return self.held if self.held is not None else int((time.monotonic() - self.t0) * 1e6)
+		return self.held if self.held is not None else self.base + int((time.monotonic() - self.t0) * 1e6)
 
 	def Hold(self):
 		with self.lock:
@@ -441,9 +442,10 @@ class FakeBoard:
 				self.held = self.Now()
 
 	def Release(self):
-		# The clock on from where it was held (with the lock)
+		# The clock on from where it was held (with the lock), counted from it in whole microseconds: t0 worked
+		# back from it in floats read 1 us before it at once (Windows' runner, 73000 then 72999)
 		if self.held is not None:
-			self.t0 = time.monotonic() - self.held / 1e6
+			self.t0, self.base = time.monotonic(), self.held
 			self.held = None
 
 	def Last(self):
@@ -513,7 +515,7 @@ class FakeBoard:
 			self.trains.append(tuple(int(w) for w in words[1:]))
 			self.Say("ok train {}".format(len(self.trains)))
 		elif words[0] == "go":
-			self.t0 = time.monotonic() + 0.020
+			self.t0, self.base = time.monotonic() + 0.020, 0
 			self.end = self.Last()
 			self.Say("ok go")
 		elif words[0] in ("end", "stop"):
