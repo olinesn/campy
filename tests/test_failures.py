@@ -1629,3 +1629,24 @@ def test_a_second_ctrl_c_ends_campy_when_a_camera_hangs_as_it_closes(tmp_path):
 		time.sleep(0.2)
 	assert not running(ffmpeg["EyeA"])
 	assert imageio_ffmpeg.count_frames_and_secs(str(tmp_path / "rec" / "EyeA" / "0.mp4"))[0] > 0
+
+
+def test_a_frame_whose_timestamp_cannot_be_read_is_counted_as_dropped(tmp_path, monkeypatch, capsys):
+	# A FLIR frame without its chunk data has no timestamp: no row can be written for it, so it is counted with the
+	# dropped frames, its frame number the gap that marks it, and the totals add up
+	class NoChunk(FakeCamera):
+		def GetTimeStamp(self, grab):
+			if grab == 20:
+				raise RuntimeError("chunk data not available")
+			return super().GetTimeStamp(grab)
+	monkeypatch.setattr(writer, "write_frames", fake_write_frames())
+	run = CameraProcess(monkeypatch, params(tmp_path), NoChunk())
+	run.Run()
+	out = capsys.readouterr().out
+	meta = run.Metadata()
+	rows = [int(n) for n in run.FrameTimes()[0]]
+	gaps = sum(b - a - 1 for a, b in zip(rows, rows[1:]))
+	total, dropped, written = int(meta["totalFrames"]), int(meta["framesDropped"]), int(meta["framesWritten"])
+	assert gaps == dropped == 1 and total - dropped - written == 0
+	assert "Camera0: could not read frame 20's timestamp (chunk data not available): dropped" in out
+	assert "dropped 1 frame whose timestamp could not be read" in out and "encoder fell" not in out

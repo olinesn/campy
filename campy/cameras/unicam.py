@@ -597,6 +597,18 @@ def DropFrame(grabdata, frameNumber, maxQueue):
 			.format(grabdata["cameraName"], maxQueue, grabdata["framesDropped"], frameNumber))
 
 
+def UnstampedFrame(grabdata, frameNumber, error):
+	# A frame whose timestamp could not be read: counted with the dropped frames (framesDropped), so that
+	# frametimes.npy's frame-number gaps are all counted, and the totals add up. Said for the first, then counted.
+	grabdata["framesDropped"] += 1
+	grabdata["framesUnstamped"] = grabdata.get("framesUnstamped", 0) + 1
+	if grabdata["framesUnstamped"] == 1:
+		Say("{}: could not read frame {}'s timestamp ({}): dropped, as no row can be written for it. Any more are "
+			"counted with the dropped frames.".format(grabdata["cameraName"], frameNumber, ErrorText(error)))
+	if status.This() is not None:
+		status.This().Dropped(grabdata["framesDropped"])
+
+
 def StartGrabbing(camera, cam_params, cam):
 	grabbing = cam.StartGrabbing(camera)
 	if grabbing:
@@ -878,7 +890,13 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 			try:
 				img = cam.GetImageArray(grabResult)
 				frameNumber += 1 # first frame = 1
-				timeStamp = (cam.GetTimeStamp(grabResult) if stamp is None else stamp) + stampOffset
+				try:
+					timeStamp = (cam.GetTimeStamp(grabResult) if stamp is None else stamp) + stampOffset
+				except Exception as e:
+					# No timestamp (FLIR: a frame without its chunk data): no row is possible, so it is counted as
+					# dropped, like a frame the encoder had no room for, and its frame number is the gap that marks it
+					UnstampedFrame(grabdata, frameNumber, e)
+					continue
 				lastHostNs = hostTime
 				if grabdata.get("firstHostNs") is None:
 					grabdata["firstHostNs"] = hostTime
@@ -1092,9 +1110,13 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 		frame_count = grabdata["framesGrabbed"]
 		if times.count:
 			Say(EndLine(name, grabdata, times.count, recording))
-		if grabdata["framesDropped"]:
+		unstamped = grabdata.get("framesUnstamped", 0)
+		if grabdata["framesDropped"] > unstamped:
 			Say('{} dropped {} of them: the encoder fell more than {} s behind (writeQueueMaxSec).'\
-				.format(name, grabdata["framesDropped"], cam_params["writeQueueMaxSec"]))
+				.format(name, grabdata["framesDropped"] - unstamped, cam_params["writeQueueMaxSec"]))
+		if unstamped:
+			Say("{} dropped {} frame{} whose timestamp could not be read (counted in framesDropped).".format(
+				name, unstamped, "" if unstamped == 1 else "s"))
 
 		# The totals into metadata.csv, before frametimes.mat, so that a .mat
 		# that fails leaves them in. With a failure, also what went wrong
