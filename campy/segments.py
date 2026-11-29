@@ -157,6 +157,27 @@ def KeepRows(frame_numbers, lost):
 	return ~np.isin(frame_numbers.astype(np.int64), np.fromiter(lost, np.int64, len(lost)))
 
 
+def HostRows(frame_numbers, host, lost):
+	"""
+	hosttimes.npy's values (host) for frametimes.npy's rows, when it has
+	more: a process cut short as FrameTimes.Close cut the two files to the
+	video's frames, after frametimes.npy and before hosttimes.npy. hosttimes
+	is then as it was: its first rows are frametimes.npy's frames with the
+	lost frames (segments.csv) it left out put back in order, and its rows
+	past the last of those frames are for frames the video never took.
+	"""
+	import numpy as np
+	frame_numbers, host = np.asarray(frame_numbers, np.int64), np.asarray(host)
+	if len(host) <= len(frame_numbers) or not len(frame_numbers):
+		return host[:len(frame_numbers)]
+	gone = np.array(sorted(n for n in lost if n < frame_numbers[-1]), np.int64)
+	gone = gone[~np.isin(gone, frame_numbers)] # left out of frametimes.npy, not yet of hosttimes.npy
+	rows = np.sort(np.concatenate([frame_numbers, gone])) # frame numbers only grow, row by row
+	if len(gone) and len(rows) <= len(host):
+		return host[:len(rows)][~np.isin(rows, gone)]
+	return host[:len(frame_numbers)]
+
+
 class NeedsJoin(Exception):
 	"""A camera's video is in several files, and they have not been joined into one yet."""
 
