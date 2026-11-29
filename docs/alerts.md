@@ -177,7 +177,7 @@ Two messages say it: as it happens, "Camera1: ffmpeg stopped, and campy started 
 It does not restart, and the camera stops as without it (a critical alert, which says why it was not restarted):
 
 - after 3 restarts of that camera within the last hour;
-- when the disk is the cause: less free space than `stopAtFreeGB` (or than 1 GB, if that is less), or ffmpeg's error says the disk is full, failed or read-only. A new ffmpeg would only fail again, and the disk stop above ends the recording cleanly;
+- when the disk is the cause: less free space than `stopAtFreeGB` or 1 GB, whichever is more, or ffmpeg's error says the disk is full, failed or read-only. A new ffmpeg would only fail again, and the disk stop above ends the recording cleanly;
 - for a calibration video, which is short and watched, and which calibration tools read as one file;
 - when campy is stopping the recording (its stop file, or the disk stop).
 
