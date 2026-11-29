@@ -474,6 +474,36 @@ def test_a_file_this_process_wrote_it_may_write_again(tmp_path):
 	assert other.read_text() == "someone else's"
 
 
+def test_a_file_written_whole_is_moved_into_place_or_left_as_it_was(tmp_path):
+	# Replace: written beside it and moved in once closed. A write that fails
+	# leaves the file this process wrote before, whole, and nothing beside it
+	path = str(tmp_path / "metadata.csv")
+	with newfiles.Replace(path, "w") as f:
+		f.write("as the camera starts")
+	with pytest.raises(OSError):
+		with newfiles.Replace(path, "w") as f:
+			f.write("with the to")
+			raise OSError(28, "No space left on device")
+	assert open(path).read() == "as the camera starts"
+	assert os.listdir(str(tmp_path)) == ["metadata.csv"]
+	with newfiles.Replace(path, "w") as f:
+		f.write("with the totals")
+	assert open(path).read() == "with the totals"
+	# Like Open: an empty one (Claim's) it takes; one holding anything it did not write, it refuses and leaves
+	empty = tmp_path / "frametimes.mat"
+	empty.write_bytes(b"")
+	with newfiles.Replace(str(empty), "wb") as f:
+		f.write(b"whole")
+	assert empty.read_bytes() == b"whole"
+	other = tmp_path / "Camera1.csv"
+	other.write_text("an earlier recording's")
+	with pytest.raises(newfiles.WouldOverwrite):
+		with newfiles.Replace(str(other), "w") as f:
+			f.write("this one's")
+	assert other.read_text() == "an earlier recording's"
+	assert sorted(os.listdir(str(tmp_path))) == ["Camera1.csv", "frametimes.mat", "metadata.csv"]
+
+
 def test_the_encode_tools_open_writers_as_before(tmp_path):
 	# campy-encode-sweep and campy-encode-quality write into folders of their
 	# own (mkdtemp), through OpenWriter without new: it claims nothing

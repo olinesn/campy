@@ -44,7 +44,7 @@ There is no setting to turn this off: a new recording goes into a new
 videoFolder, or the old one is moved away first.
 """
 
-import io, os, re, time
+import contextlib, io, os, re, time
 
 # metadata.csv is written as UTF-8, whatever the computer's own encoding, so that a path or name with
 # é, ü or µ in it reads back the same on every computer. One written before that, on Windows, is in
@@ -332,6 +332,31 @@ def Open(path, mode="w", **kwargs):
 		f = open(path, mode, **kwargs)
 	_written.add(Key(path))
 	return f
+
+
+@contextlib.contextmanager
+def Replace(path, mode="w", **kwargs):
+	"""
+	As Open, for a file written whole: written beside it (<path>.tmp) and
+	moved into place once closed (os.replace), as segments.csv is. A write
+	that fails, or a process killed part way, leaves the file as it was
+	(metadata.csv's settings, written as the camera started; no part of a
+	frametimes.mat), never a part of the new one. Refuses, as Open does, a
+	file this process did not write.
+	"""
+	if Key(path) not in _written:
+		Open(path, mode, **kwargs).close() # refused when it holds anything; an empty one (Claim's) is taken
+	tmp = path + ".tmp"
+	try:
+		with open(tmp, mode, **kwargs) as f:
+			yield f
+		os.replace(tmp, path) # closed first: Windows replaces only a closed file
+	except BaseException:
+		try:
+			os.remove(tmp)
+		except OSError:
+			pass
+		raise
 
 
 def Take(path):

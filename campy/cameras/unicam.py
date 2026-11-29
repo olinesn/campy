@@ -966,7 +966,9 @@ def WriteMetadata(cam_params):
 	# metadata.csv: the camera's parameters, one per row (not the objects)
 	folder = CameraFolder(cam_params)
 	os.makedirs(folder, exist_ok=True)
-	with newfiles.Open(os.path.join(folder, "metadata.csv"), "w", newline="", encoding=newfiles.METADATA_ENCODING) as f:
+	# Written beside it and moved into place (newfiles.Replace): a write that fails as the totals go in leaves
+	# the settings written as the camera started
+	with newfiles.Replace(os.path.join(folder, "metadata.csv"), "w", newline="", encoding=newfiles.METADATA_ENCODING) as f:
 		w = csv.writer(f, delimiter=",", quoting=csv.QUOTE_ALL)
 		for row in cam_params.items():
 			if isinstance(row[1], (list, str, int, float)):
@@ -1117,12 +1119,12 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 				matdata = {}
 				matdata['frameNumber'] = x[0].astype(int) # as integers, as they were
 				matdata['timeStamp'] = x[1]
-				with newfiles.Open(mat_filename, "wb") as f:
+				with newfiles.Replace(mat_filename, "wb") as f:
 					made = True
-					sio.savemat(f, matdata, do_compression=True)
+					sio.savemat(f, matdata, do_compression=True) # beside it, moved in once whole: a kill leaves none
 			except Exception as e:
 				Say("{}: could not write {}: {}".format(name, mat_filename, ErrorText(e)))
-				if made: # this process's own, part-written: it would read as the whole
+				if made: # this process's own, empty (the part-written one was beside it, and is gone)
 					try:
 						os.remove(mat_filename)
 					except OSError:
