@@ -4,6 +4,7 @@ the copy (campy/copycheck.py; post.StepCopy and FinishCopy; the panel's copies, 
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -206,6 +207,63 @@ def test_a_file_missing_from_the_copy_is_caught(tmp_path, monkeypatch):
 	assert "local" not in results and os.path.isfile(os.path.join(folder, "pico", "bouts.csv"))
 
 
+def with_backslash_names(folder):
+	# Files whose names have a backslash in them, legal on Linux and macOS (a zip made on Windows unzipped here, a script
+	# written for Windows): "Camera0\0.mp4" beside the Camera0 folder, a second video, and a lone "Camera0\notes.txt"
+	odd = {"Camera0\\0.mp4": os.urandom(150000), "Camera0\\notes.txt": b"mouse 42, left ear marked\n"}
+	for name, data in odd.items():
+		with open(os.path.join(folder, name), "wb") as f:
+			f.write(data)
+	return odd
+
+
+def every_file(folder):
+	# Every file's bytes, by its name as the system has it (not as copycheck.Files spells it), post's own logs aside
+	found = {}
+	for root, dirs, files in os.walk(folder):
+		for name in files:
+			rel = os.path.relpath(os.path.join(root, name), folder).replace(os.sep, "/")
+			if rel not in post.POST_OWN:
+				found[rel] = open(os.path.join(root, name), "rb").read()
+	return found
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a backslash is a separator on Windows")
+def test_a_file_with_a_backslash_in_its_name_is_checked_as_itself(tmp_path):
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-10_09-27-00")
+	odd = with_backslash_names(folder)
+	before = every_file(folder)
+	assert set(odd) <= set(before) and "Camera0/0.mp4" in before
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"), delete=True)
+	assert results["copy"][0] == "done", results
+	step = post.Load(str(share / "2026-11-10_09-27-00"))["steps"]["copy"]
+	assert sorted(f["file"] for f in step["files"]) == sorted(before) # every file, each by its own name
+	for f in step["files"]:
+		assert f["result"] == "verified" and f["sha256"] == hashlib.sha256(before[f["file"]]).hexdigest()
+	assert not os.path.exists(folder)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a backslash is a separator on Windows")
+def test_a_file_with_a_backslash_in_its_name_that_differs_in_the_copy_keeps_the_folder(tmp_path, monkeypatch):
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2026-11-10_09-28-00")
+	with open(os.path.join(folder, "Camera0\\0.mp4"), "wb") as f: # beside Camera0/0.mp4, alone: the rest is the same
+		f.write(os.urandom(150000))
+	real = copycheck.Check
+
+	def spoiled(folder, dest, *args, **kwargs): # the copy spoiled before it is checked, whichever program made it
+		flip_a_bit(dest, rel="Camera0\\0.mp4", at=1234)
+		return real(folder, dest, *args, **kwargs)
+	monkeypatch.setattr(copycheck, "Check", spoiled)
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], force=True, out=open(os.devnull, "w"),
+		delete=True)
+	assert results["copy"][0] == "failed" and "Camera0\\0.mp4 differs from byte 1,234" in results["copy"][1], results
+	assert "local" not in results and os.path.isfile(os.path.join(folder, "Camera0\\0.mp4"))
+
+
 def test_a_file_open_in_another_program_is_not_deleted(tmp_path):
 	# As SpikeGLX, still writing its run into the recording's folder
 	share = tmp_path / "share"
@@ -286,6 +344,36 @@ def test_post_by_hand_deletes_after_the_check(tmp_path):
 	dest = os.path.join(str(share), "2026-11-10_10-10-00")
 	assert contents(dest) == before
 	assert "deleted from this computer" in post.Load(dest)["steps"]["copy"]["local"]
+
+
+def test_a_recording_given_through_a_link_is_itself_deleted_not_only_the_link(tmp_path):
+	# A recording moved to a bigger disk with a link left in its place (or a "latest" link to the newest one): what is
+	# said deleted is the recording, not only the link renamed, with every file of it there in the copy
+	share = tmp_path / "share"
+	share.mkdir()
+	real = recording(tmp_path / "bigdisk", "2026-11-10_10-15-00")
+	link = str(tmp_path / "rec" / "2026-11-10_10-15-00")
+	os.makedirs(os.path.dirname(link))
+	try:
+		os.symlink(real, link, target_is_directory=True)
+	except (OSError, NotImplementedError):
+		pytest.skip("this system can't make a link here")
+	before = contents(real)
+	code = post.Main([link, "--only", "copy", "--to", str(share), "--delete-after-verify"])
+	dest = os.path.join(str(share), "2026-11-10_10-15-00")
+	assert "deleted from this computer" in post.Load(dest)["steps"]["copy"]["local"]
+	assert code == 0 and not os.path.exists(real) and not os.path.exists(real + copycheck.DELETING)
+	assert not os.path.lexists(link + copycheck.DELETING) and contents(dest) == before
+	# rmtree's refusal of a link is raised, not taken for done, and leaves what the link leads to as it was
+	real = recording(tmp_path / "bigdisk", "2026-11-10_10-16-00")
+	os.symlink(real, link + "-2", target_is_directory=True)
+	mode = os.stat(real).st_mode
+	with pytest.raises(OSError):
+		if sys.version_info >= (3, 12):
+			shutil.rmtree(link + "-2", onexc=lambda func, path, e: copycheck._Writable(func, path, (None, e)))
+		else:
+			shutil.rmtree(link + "-2", onerror=copycheck._Writable)
+	assert os.stat(real).st_mode == mode and os.path.isfile(os.path.join(real, "Camera0", "0.mp4"))
 
 
 def test_the_check_reads_the_copy_past_this_computers_cache_where_it_can(tmp_path):
@@ -429,12 +517,63 @@ def test_a_copy_onto_the_recording_through_another_path_is_refused(tmp_path, mon
 	assert "holds the recording's own folder" in post.SelfCopy(folder, str(tmp_path / "rec"))
 	assert post.SelfCopy(folder, str(tmp_path / "share" / "2026-11-10_14-10-00")) is None
 	assert not post.Within(str(tmp_path / "rec2"), str(tmp_path / "rec")) # a name that only starts the same
+	# On Linux and macOS a share (CIFS, NFS, FUSE) has a device number of its own, which samefile compares too: found
+	# all the same, by the folder's own files, and nothing left in it
+	names = sorted(os.listdir(folder))
+	with monkeypatch.context() as m:
+		m.setattr(post.os.path, "samefile", lambda a, b: False)
+		assert "is the recording's own folder" in post.SelfCopy(folder, str(alias / "2026-11-10_14-10-00"))
+		assert post.Within(str(alias / "2026-11-10_14-10-00" / "logs" / "deeper"), folder)
+		assert "holds the recording's own folder" in post.SelfCopy(folder, str(alias))
+		assert post.SelfCopy(folder, str(tmp_path / "share" / "2026-11-10_14-10-00")) is None
+	assert sorted(os.listdir(folder)) == names and sorted(os.listdir(str(tmp_path / "rec"))) == ["2026-11-10_14-10-00"]
 	sent = []
 	queue = queue_with(sent)
 	queue.Add(folder, str(alias), delete=True) # the panel's copies get it too
 	job = finished(queue)
 	assert job["state"] == "failed" and "recording's own folder" in job["message"], job
 	assert os.path.isdir(folder) and len(sent) == 1 and "Its folder is kept" in sent[0][1]
+
+
+@pytest.fixture
+def share_of_this_disk(tmp_path):
+	# tmp_path/rec, where the recordings are made, mounted again at tmp_path/share as a network share of this disk shows
+	# it: the same files, and the same inode numbers, on a device of its own (as CIFS with serverino and NFS show it).
+	# An overlay mount whose upper layer is rec itself: every read and write through it reaches rec's files. Needs root
+	if not hasattr(os, "geteuid") or os.geteuid() != 0 or not sys.platform.startswith("linux"):
+		pytest.skip("needs root on Linux to mount the share")
+	for d in ("rec", "lower", "work", "share"):
+		(tmp_path / d).mkdir()
+	share = tmp_path / "share"
+	out = subprocess.run(["mount", "-t", "overlay", "overlay", "-o", "lowerdir={},upperdir={},workdir={}".format(
+		tmp_path / "lower", tmp_path / "rec", tmp_path / "work"), str(share)], capture_output=True, text=True)
+	if out.returncode != 0:
+		pytest.skip("can't mount here: {}".format(out.stderr.strip()))
+	try:
+		yield share
+	finally:
+		subprocess.run(["umount", "-l", str(share)])
+
+
+def test_a_copy_onto_the_recording_through_a_share_of_this_disk_is_refused_and_destroys_nothing(tmp_path,
+		share_of_this_disk):
+	# copy.to the share of the recordings' own folder (D:\data shared as \\rig\data, mounted at /mnt/rig), picked by
+	# mistake. samefile never matched it (its device number is the share's), so the copy opened each file for writing
+	# through the share, emptying it, then found every (empty) file the same as itself: "checked byte for byte". Refused
+	# now, before anything is copied: nothing lost, even without --delete-after-verify
+	share = share_of_this_disk
+	folder = recording(tmp_path, "2026-11-29_10-00-00")
+	before = contents(folder)
+	through = os.path.join(str(share), "2026-11-29_10-00-00")
+	assert open(os.path.join(through, "Camera0", "0.mp4"), "rb").read() == before["Camera0/0.mp4"]
+	assert os.stat(through).st_dev != os.stat(folder).st_dev and not os.path.samefile(through, folder)
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"))
+	assert contents(folder) == before
+	assert results["copy"][0] == "failed" and "is the recording's own folder" in results["copy"][1], results["copy"]
+	assert "nothing was copied, and nothing deleted" in results["copy"][1]
+	# The panel refuses it too, as the folder the recordings are made in
+	assert "is where the recordings are made" in copyqueue.Problem(str(share), str(tmp_path / "rec"))
+	assert sorted(os.listdir(str(tmp_path / "rec"))) == ["2026-11-29_10-00-00"] # nothing left behind
 
 
 def test_the_panel_refuses_the_folder_the_chosen_length_records_into(tmp_path):
@@ -481,6 +620,45 @@ def test_post_by_hand_to_an_rsync_address_says_the_copy_wasnt_checked(tmp_path, 
 	assert "done already" not in err
 
 
+def test_an_rsync_address_without_a_user_is_one_too_and_nothing_is_deleted(tmp_path, monkeypatch, capsys):
+	# rsync's address is [user@]host:path: nas:/data (the user from ~/.ssh/config) is one, not a folder nas: made
+	# where campy-session post was typed, copied into, "checked" and the recording deleted, its only copy that stray
+	shell = tmp_path / "home"
+	shell.mkdir()
+	monkeypatch.chdir(shell)
+	monkeypatch.setattr(post.shutil, "which", lambda name: None) # no rsync: post's plain copy can't reach it
+	folder = recording(tmp_path, "2026-11-10_14-35-00")
+	before = contents(folder)
+	assert post.Main([folder, "--only", "copy", "--to", "nas:/data", "--delete-after-verify"]) == 1
+	assert contents(folder) == before and os.listdir(str(shell)) == []
+	step = post.Load(folder)["steps"]["copy"]
+	assert step["state"] == "failed" and "needs rsync" in step["message"], step
+	sent = []
+	fake_rsync(monkeypatch) # with rsync: it copies to the server, and the step says that copy isn't checked
+	commands = []
+	monkeypatch.setattr(post, "RunCopier", lambda command, started=None: commands.append(command) or
+		subprocess.CompletedProcess(command, 0, "", ""))
+	post.Main([folder, "--only", "copy", "--to", "nas:/data", "--delete-after-verify", "--force"])
+	assert commands[-1][-1] == "nas:/data/2026-11-10_14-35-00/" and os.listdir(str(shell)) == []
+	assert contents(folder) == before
+	assert "nothing deleted: the copy wasn't checked (an rsync address isn't read back)" in capsys.readouterr().err
+	queue = queue_with(sent)
+	queue.Add(folder, "nas:/data", delete=True) # the panel's copies too
+	job = finished(queue)
+	assert job["state"] == "done" and "the copy wasn't checked" in job["local"] and contents(folder) == before, job
+	# The page takes it for one too: no folder to make, no drive to measure; on Windows it refuses one (give a folder)
+	problem = copyqueue.Problem("nas:/data")
+	assert "is an rsync address" in problem if sys.platform == "win32" else problem is None
+	assert not copyqueue.Creatable("nas:/data") and panel.Remote("nas:/data")
+	# A folder with a colon in its name is written as rsync has it: a slash before the colon
+	for local in ("./nas:/data", str(tmp_path / "a:b")):
+		assert not post.CopyDest(folder, local)[1] and not panel.Remote(local)
+	monkeypatch.setattr(post.sys, "platform", "win32") # on Windows a drive's letter isn't a host's name
+	assert not post.CopyDest(folder, "D:\\data")[1] and not post.CopyDest(folder, "D:/data")[1]
+	assert not panel.Remote("D:\\data") and not panel.Remote("C:/data")
+	assert post.CopyDest(folder, "nas:/data")[1] and "is an rsync address" in copyqueue.Problem("nas:/data")
+
+
 def test_closing_while_a_checked_copy_deletes_lets_it_end(tmp_path, monkeypatch):
 	# The panel closes (Close now, Ctrl-C) while a copy already checked deletes its folder: not marked left (that
 	# made the deleted folder again, with a post.json saying it wasn't copied, and kept its alert from going out)
@@ -516,3 +694,78 @@ def test_a_result_is_never_written_into_a_folder_that_is_gone(tmp_path):
 	job = copyqueue.Job(str(gone), str(tmp_path / "share"))
 	copyqueue.CopyQueue.Record(job, "skipped", "the panel closed")
 	assert not gone.exists()
+
+
+# ------------------------------------------------------------------ another recording's copy of the same name
+
+def copy_and_delete(folder, share):
+	return post.Main([folder, "--only", "copy", "--to", share, "--delete-after-verify"])
+
+
+@pytest.mark.parametrize("how", ["sessionFolder false: the same folder recorded into again",
+	"two rigs: recordings started in the same second", "a copy made by hand, its recording since deleted"])
+def test_a_copy_never_goes_into_another_recordings_copy_of_the_same_name(tmp_path, how):
+	# sessionFolder false records into videoFolder itself (D:\data\cage3), so once a recording there is copied and
+	# deleted, the next one gets the same name; recordings are named by their start, to the second, so two rigs
+	# copying into one share can make the same name. Copied over, the first recording's only copy would be replaced
+	# by the second's, and the second deleted too
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	name = "cage3" if how.startswith("sessionFolder") else "2026-11-10_09-00-00"
+	first = recording(tmp_path / ("rigA" if how.startswith("two rigs") else "data"), name)
+	day1 = contents(first)
+	dest = os.path.join(share, name)
+	if how.startswith("a copy made by hand"):
+		shutil.copytree(first, dest)
+		shutil.rmtree(first)
+	else:
+		assert copy_and_delete(first, share) == 0 and not os.path.exists(first) # copied, checked, deleted here
+	assert contents(dest) == day1 # its only copy now
+	second = recording(tmp_path / ("rigB" if how.startswith("two rigs") else "data"), name)
+	day2 = contents(second)
+	code = copy_and_delete(second, share)
+	assert contents(dest) == day1 # the first recording's copy as it was
+	assert code == 1 and contents(second) == day2 # the second refused, and still here, all of it
+	step = post.Load(second)["steps"]["copy"]
+	assert step["state"] == "failed" and "already holds another recording's files" in step["message"], step
+	assert "nothing was copied, and nothing deleted" in step["message"] and "files" not in step
+
+
+def cut_short(monkeypatch, folder):
+	# The copy program stops partway (the share went away, the panel closed): part of a video in the copy, no more
+	def part(dest):
+		os.makedirs(os.path.join(dest, "Camera0"), exist_ok=True)
+		with open(os.path.join(folder, "Camera0", "0.mp4"), "rb") as f:
+			half = f.read(1000)
+		with open(os.path.join(dest, "Camera0", "0.mp4"), "wb") as f:
+			f.write(half)
+
+	def copier(command, started=None):
+		part((command[2] if command[0] == "robocopy" else command[-1]).rstrip("/\\"))
+		return subprocess.CompletedProcess(command, 16, "", "cut short")
+
+	def copytree(src, dst, **kwargs):
+		part(dst)
+		raise OSError("cut short")
+	monkeypatch.setattr(post, "RunCopier", copier)
+	monkeypatch.setattr(post.shutil, "copytree", copytree)
+
+
+def test_a_copy_cut_short_or_made_again_goes_into_its_own_copy(tmp_path, monkeypatch):
+	# Its own copy's folder, from before, holds the recording's id from the start: copied into again, not refused
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	folder = recording(tmp_path, "2026-11-10_15-00-00")
+	before = contents(folder)
+	dest = os.path.join(share, "2026-11-10_15-00-00")
+	with monkeypatch.context() as m:
+		cut_short(m, folder)
+		assert post.Main([folder, "--only", "copy", "--to", share]) == 1
+	assert os.path.isfile(os.path.join(dest, "Camera0", "0.mp4")) and not os.path.isfile(os.path.join(dest,
+		"session.json")) # cut short, before the rest was copied (rsync copies logs/ after the cameras)
+	assert post.Main([folder, "--only", "copy", "--to", share]) == 0 # made again, by hand
+	assert contents(dest) == before
+	with open(os.path.join(folder, "session.json"), "w") as f: # a note added since
+		f.write('{"notes": ["a note"]}')
+	assert post.Main([folder, "--only", "copy", "--to", share, "--delete-after-verify", "--force"]) == 0
+	assert not os.path.exists(folder) and contents(dest) == dict(before, **{"session.json": b'{"notes": ["a note"]}'})

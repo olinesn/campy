@@ -18,6 +18,10 @@ FAILs; "warn" reports and records anyway; "off" skips the check.
   capacity  cameras per encoder and GPU, against the table campy-encode-sweep
             measured on this computer (capacityFile). It FAILs only from a
             count the sweep found too slow; a count it did not try is a WARN
+  access    (Linux, FLIR) each FLIR camera plugged in can be opened by this
+            user, and USB buffer memory (usbfs_memory_mb) is 1000 MB or more:
+            the two root settings Spinnaker's installer made, which
+            campy-linux-setup makes without it (campy/linuxsetup.py)
   usb       each USB3 camera on a USB 3 link, and camera data per USB bus
             against a budget (Linux: read from sysfs; Windows: from each
             camera's hub, campy/usbwin.py, where a bus over budget is only
@@ -34,7 +38,7 @@ FAILs; "warn" reports and records anyway; "off" skips the check.
 import os, re, sys, json, shlex, shutil, socket, tempfile, subprocess
 from collections import OrderedDict
 
-from campy import writer, configurator, strictjson
+from campy import writer, configurator, strictjson, linuxsetup
 from campy.cameras import ratcam, unicam
 
 
@@ -536,13 +540,13 @@ def FindEntry(table, cam):
 def EncoderDevice(cam):
 	"""
 	The device a camera's encoder runs on, where a computer can have more than
-	one: NVENC's and AMF's gpuID, VA-API's vaapiDevice. None for the CPU, and
-	for Quick Sync, which takes the default device whatever gpuID says
-	(writer.EncoderArgs passes it none).
+	one: NVENC's gpuID, VA-API's vaapiDevice. None for the CPU, and for Quick
+	Sync and AMF, which take the default device whatever gpuID says
+	(writer.EncoderArgs passes them none).
 	"""
 	if cam["gpuID"] == -1:
 		return None
-	if cam["gpuMake"] in ("nvidia", "amd"):
+	if cam["gpuMake"] == "nvidia":
 		return "GPU {}".format(cam["gpuID"])
 	if cam["gpuMake"] == "vaapi":
 		return str(cam["vaapiDevice"])
@@ -866,6 +870,25 @@ def CheckUsbLink(cam, device, rate, params, report):
 		report.add(OK, "usb", text)
 
 
+# ------------------------------------------------------------------ Linux camera access
+
+def CheckAccess(cams, report, sysfs_root="/sys", dev_root=None):
+	"""
+	(Linux) Each FLIR camera on the USB bus can be opened by this user (its
+	/dev/bus/usb node is writable), and usbfs_memory_mb is 1000 or more:
+	campy/linuxsetup.py's checks. A camera that can't be opened isn't found
+	at all, so this FAIL says why the camera check's does.
+	"""
+	if not any(cam["cameraMake"] == "flir" for cam in cams):
+		return
+	if not os.path.isdir(os.path.join(sysfs_root, "bus", "usb", "devices")):
+		return # not Linux: Windows and macOS give USB devices to their users
+	if dev_root is None:
+		dev_root = "/dev" if sysfs_root == "/sys" else os.path.join(sysfs_root, "dev") # (a test's made-up tree)
+	for level, text, _ in linuxsetup.Checks(sysfs_root, dev_root):
+		report.add({"block": FAIL, "warn": WARN, "ok": OK}[level], "access", text)
+
+
 # ------------------------------------------------------------------ disk
 
 def CheckDisk(cams, params, table, report):
@@ -1004,6 +1027,7 @@ def Run(systems, params, sysfs_root="/sys"):
 	table = LoadCapacity(path)
 
 	report = Report()
+	CheckAccess(cams, report, sysfs_root)
 	CheckDevices(systems, cams, report)
 	CheckGige(cams, report, lambda: FlirDiscovery(systems))
 	encodable = CheckJetson(cams, report) # the encoder checks skip cameras whose settings it FAILed

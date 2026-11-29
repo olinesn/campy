@@ -37,6 +37,36 @@ def NoColoramaWrapping():
 NoColoramaWrapping()
 
 
+def CtrlCAtDefault():
+	# Ctrl-C (SIGINT) at Python's default in this process, whatever started pytest. A job started in the background
+	# by a non-interactive shell (nohup pytest ... &, as a run under the rig lock on a lab machine often is) begins
+	# with SIGINT ignored, and every program a test starts inherits that: the panel tests' Ctrl-C then never reached
+	# the panel, which stayed open and failed its test 30 s later (24 November 2026, 5 tests on one worker of 6)
+	import signal
+	try:
+		signal.signal(signal.SIGINT, signal.default_int_handler)
+	except ValueError: # not the main thread: leave it
+		pass
+
+
+CtrlCAtDefault()
+
+
+@pytest.fixture(autouse=True)
+def ctrl_c_kept():
+	# Each test leaves Ctrl-C's handler as it found it: campy-acquire run in a test's own process installs its own
+	# (campy.utils.utils.QueueKeyboardInterrupt) and leaves it, and an ignored one would be inherited by every program
+	# a later test starts on this worker
+	import signal
+	handler = signal.getsignal(signal.SIGINT)
+	yield
+	if signal.getsignal(signal.SIGINT) is not handler:
+		try:
+			signal.signal(signal.SIGINT, handler)
+		except (ValueError, TypeError):
+			pass
+
+
 @pytest.fixture(autouse=True)
 def std_streams_kept(request):
 	# Each test leaves sys.stdout and sys.stderr as it found them: one that replaced them (or a library it imported)
@@ -50,15 +80,13 @@ def std_streams_kept(request):
 
 
 def pytest_configure(config):
-	config.addinivalue_line("markers", "alone: uses the whole machine (bench/rig.py looks at every process on it, and "
-		"its CPU and disk load; a frame writer kept to 100 fps needs a free core), so it runs with no other test "
-		"beside it: not on pytest-xdist's workers")
+	config.addinivalue_line("markers", "alone: needs the machine to itself (a frame writer kept to 100 fps needs a "
+		"free core), so it runs with no other test beside it: not on pytest-xdist's workers")
 
 
 def pytest_collection_modifyitems(config, items):
-	# Run in parallel (pytest -n, pytest-xdist), the other workers are Python processes, some with ffmpegs, that the
-	# 'alone' tests' rig.py would see as foreign GPU and encoder users, and that hold up the viewer test's 100 fps
-	# frame writer. There they are skipped, and run on their own after: pytest -m alone tests
+	# Run in parallel (pytest -n, pytest-xdist), the other workers are Python processes, some with ffmpegs, that hold
+	# up the viewer test's 100 fps frame writer. There it is skipped, and runs on its own after: pytest -m alone tests
 	# (.github/workflows/tests.yml, docs/development.md)
 	if not os.environ.get("PYTEST_XDIST_WORKER"):
 		return

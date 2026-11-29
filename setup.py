@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
 	name='campy',
-	version='2.8.0',
+	version='2.9.0',
 	packages=find_packages(),
 	python_requires='>=3.9',
 	install_requires=[
@@ -35,9 +35,11 @@ setup(
 			"campy-encode-quality = campy.quality:Main",
 			"campy-align = campy.align:Main",
 			"campy-calibrate = campy.calibrate:Main",
+			"campy-cage = campy.cagegrid:Main",
 			"campy-synctest = campy.synctest:Main",
 			"campy-syncmatch = campy.syncmatch:Main",
 			"campy-flir-reset = campy.flirreset:Main",
+			"campy-linux-setup = campy.linuxsetup:Main",
 			"campy-live = campy.live:Main",
 			"campy-live-view = campy.liveview:Main",
 			"campy-live-export = campy.liveexport:Main",
