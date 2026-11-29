@@ -1232,7 +1232,8 @@ class Parts:
 
 	def CountNow(self, part):
 		try:
-			part.held = segments.CountFrames(part.path, self.cam_params["frameRate"], part.frames.count)
+			# corrupt: the frame the file was cut in the middle of (ffmpeg killed as it wrote it) is not held
+			part.held = segments.CountFrames(part.path, self.cam_params["frameRate"], part.frames.count, corrupt=[])
 		except Exception as e:
 			part.uncounted = ErrorText(e)
 		with self.lock:

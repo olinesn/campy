@@ -70,7 +70,7 @@ its own, uses it too.
 import os, sys, json, time, socket, shlex, hashlib, platform, subprocess, threading, shutil, csv, ast, argparse
 from datetime import datetime
 
-from campy import strictjson
+from campy import newfiles, strictjson
 from campy.strictjson import Strict
 
 SCHEMA = "campy-session/1"
@@ -590,7 +590,7 @@ def ReadMetadata(path):
 	# A camera's metadata.csv as {key: value}, values as Python reads them where it can
 	out = {}
 	try:
-		with open(path, newline="", encoding="utf-8", errors="replace") as f:
+		with newfiles.ReadMetadataText(path) as f:
 			for row in csv.reader(f):
 				if len(row) >= 2:
 					try:
