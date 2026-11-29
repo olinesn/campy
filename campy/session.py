@@ -321,7 +321,6 @@ class Config:
 			if not os.path.isfile(task):
 				raise SessionError("box.task: {} is not a file.".format(task))
 			self.box["task"] = os.path.abspath(task)
-		from campy import configurator
 		if configurator.Board(self.acquire.get("triggerController", "arduino")) == "box":
 			# The box's board makes the camera pulses: no recording without it
 			if self.box is None:

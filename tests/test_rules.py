@@ -375,7 +375,6 @@ class CameraRings:
 
 
 def args_for(prefix, out, *extra):
-	p = ["rules.yaml", "--name", prefix, "--out", out, "--poll-ms", "0.2", "--wait-sec", "5"] + list(extra)
 	# Runner's own parsing, without running Main's signal setup
 	ns = types.SimpleNamespace(rules="rules.yaml", name=prefix, port="", dry_run=False, replay="", out=out,
 		bound_ms=None, stale_ms=200.0, poll_ms=0.2, wait_sec=5.0, duration_s=0.0, live_wait_s=float("inf"))

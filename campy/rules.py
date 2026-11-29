@@ -1228,7 +1228,7 @@ class Runner:
 		while not self.stop.is_set():
 			try:
 				return liveresults.Results(name)
-			except (FileNotFoundError, ValueError) as e:
+			except (FileNotFoundError, ValueError):
 				if not said:
 					self.say("campy-rules: waiting for campy-live's results ({}).".format(name))
 					said = True

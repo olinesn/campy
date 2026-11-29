@@ -14,6 +14,8 @@ A few of campy's waits can be shortened through the environment, for tests only,
 
 GitHub Actions runs them on every push to master or dev and every pull request, on Python 3.9, 3.10 and 3.12 on Linux, Python 3.12 on Windows and Python 3.12 on ARM Linux (`.github/workflows/tests.yml`), each on 6 workers. The RatCam tests need nir-eye-cam's `nireyecam`, from a private repository, and are skipped without it. To run them in CI too, add a repository secret `NIREYECAM_TOKEN`: a fine-grained personal access token with read-only access to the contents of `olinesn/nir-eye-cam`.
 
+Before a pull request, also run [ruff](https://docs.astral.sh/ruff/) from the repository's folder (`pip install ruff`, then `ruff check .`). It checks only for bugs, never style: names that are never defined, a variable assigned and never read, a test defined twice (the first never runs), syntax errors. `ruff.toml` lists the checks. GitHub Actions runs it too, as its own job, which finishes in seconds. Where a finding is intended, say why on the line: `# noqa: F841 (held: ...)`.
+
 The tests run `trigger.ino` as plain C++ against a simulated Arduino. A second workflow (`.github/workflows/sketch.yml`) compiles it for real boards (an Arduino Uno, an Uno R4 Minima, a Nano ESP32, a Teensy 4.0 and a Teensy 3.2) whenever the sketch changes.
 
 ## Timing tests on a shared machine
