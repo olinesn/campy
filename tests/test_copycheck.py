@@ -289,6 +289,36 @@ def test_post_by_hand_deletes_after_the_check(tmp_path):
 	assert "deleted from this computer" in post.Load(dest)["steps"]["copy"]["local"]
 
 
+def test_a_recording_given_through_a_link_is_itself_deleted_not_only_the_link(tmp_path):
+	# A recording moved to a bigger disk with a link left in its place (or a "latest" link to the newest one): what is
+	# said deleted is the recording, not only the link renamed, with every file of it there in the copy
+	share = tmp_path / "share"
+	share.mkdir()
+	real = recording(tmp_path / "bigdisk", "2026-11-10_10-15-00")
+	link = str(tmp_path / "rec" / "2026-11-10_10-15-00")
+	os.makedirs(os.path.dirname(link))
+	try:
+		os.symlink(real, link, target_is_directory=True)
+	except (OSError, NotImplementedError):
+		pytest.skip("this system can't make a link here")
+	before = contents(real)
+	code = post.Main([link, "--only", "copy", "--to", str(share), "--delete-after-verify"])
+	dest = os.path.join(str(share), "2026-11-10_10-15-00")
+	assert "deleted from this computer" in post.Load(dest)["steps"]["copy"]["local"]
+	assert code == 0 and not os.path.exists(real) and not os.path.exists(real + copycheck.DELETING)
+	assert not os.path.lexists(link + copycheck.DELETING) and contents(dest) == before
+	# rmtree's refusal of a link is raised, not taken for done, and leaves what the link leads to as it was
+	real = recording(tmp_path / "bigdisk", "2026-11-10_10-16-00")
+	os.symlink(real, link + "-2", target_is_directory=True)
+	mode = os.stat(real).st_mode
+	with pytest.raises(OSError):
+		if sys.version_info >= (3, 12):
+			shutil.rmtree(link + "-2", onexc=lambda func, path, e: copycheck._Writable(func, path, (None, e)))
+		else:
+			shutil.rmtree(link + "-2", onerror=copycheck._Writable)
+	assert os.stat(real).st_mode == mode and os.path.isfile(os.path.join(real, "Camera0", "0.mp4"))
+
+
 def test_the_check_reads_the_copy_past_this_computers_cache_where_it_can(tmp_path):
 	path = tmp_path / "f.bin"
 	path.write_bytes(os.urandom(copycheck.CHUNK + 5000)) # not a whole number of sectors: the last read is short
@@ -430,12 +460,63 @@ def test_a_copy_onto_the_recording_through_another_path_is_refused(tmp_path, mon
 	assert "holds the recording's own folder" in post.SelfCopy(folder, str(tmp_path / "rec"))
 	assert post.SelfCopy(folder, str(tmp_path / "share" / "2026-11-10_14-10-00")) is None
 	assert not post.Within(str(tmp_path / "rec2"), str(tmp_path / "rec")) # a name that only starts the same
+	# On Linux and macOS a share (CIFS, NFS, FUSE) has a device number of its own, which samefile compares too: found
+	# all the same, by the folder's own files, and nothing left in it
+	names = sorted(os.listdir(folder))
+	with monkeypatch.context() as m:
+		m.setattr(post.os.path, "samefile", lambda a, b: False)
+		assert "is the recording's own folder" in post.SelfCopy(folder, str(alias / "2026-11-10_14-10-00"))
+		assert post.Within(str(alias / "2026-11-10_14-10-00" / "logs" / "deeper"), folder)
+		assert "holds the recording's own folder" in post.SelfCopy(folder, str(alias))
+		assert post.SelfCopy(folder, str(tmp_path / "share" / "2026-11-10_14-10-00")) is None
+	assert sorted(os.listdir(folder)) == names and sorted(os.listdir(str(tmp_path / "rec"))) == ["2026-11-10_14-10-00"]
 	sent = []
 	queue = queue_with(sent)
 	queue.Add(folder, str(alias), delete=True) # the panel's copies get it too
 	job = finished(queue)
 	assert job["state"] == "failed" and "recording's own folder" in job["message"], job
 	assert os.path.isdir(folder) and len(sent) == 1 and "Its folder is kept" in sent[0][1]
+
+
+@pytest.fixture
+def share_of_this_disk(tmp_path):
+	# tmp_path/rec, where the recordings are made, mounted again at tmp_path/share as a network share of this disk shows
+	# it: the same files, and the same inode numbers, on a device of its own (as CIFS with serverino and NFS show it).
+	# An overlay mount whose upper layer is rec itself: every read and write through it reaches rec's files. Needs root
+	if not hasattr(os, "geteuid") or os.geteuid() != 0 or not sys.platform.startswith("linux"):
+		pytest.skip("needs root on Linux to mount the share")
+	for d in ("rec", "lower", "work", "share"):
+		(tmp_path / d).mkdir()
+	share = tmp_path / "share"
+	out = subprocess.run(["mount", "-t", "overlay", "overlay", "-o", "lowerdir={},upperdir={},workdir={}".format(
+		tmp_path / "lower", tmp_path / "rec", tmp_path / "work"), str(share)], capture_output=True, text=True)
+	if out.returncode != 0:
+		pytest.skip("can't mount here: {}".format(out.stderr.strip()))
+	try:
+		yield share
+	finally:
+		subprocess.run(["umount", "-l", str(share)])
+
+
+def test_a_copy_onto_the_recording_through_a_share_of_this_disk_is_refused_and_destroys_nothing(tmp_path,
+		share_of_this_disk):
+	# copy.to the share of the recordings' own folder (D:\data shared as \\rig\data, mounted at /mnt/rig), picked by
+	# mistake. samefile never matched it (its device number is the share's), so the copy opened each file for writing
+	# through the share, emptying it, then found every (empty) file the same as itself: "checked byte for byte". Refused
+	# now, before anything is copied: nothing lost, even without --delete-after-verify
+	share = share_of_this_disk
+	folder = recording(tmp_path, "2026-11-29_10-00-00")
+	before = contents(folder)
+	through = os.path.join(str(share), "2026-11-29_10-00-00")
+	assert open(os.path.join(through, "Camera0", "0.mp4"), "rb").read() == before["Camera0/0.mp4"]
+	assert os.stat(through).st_dev != os.stat(folder).st_dev and not os.path.samefile(through, folder)
+	results = post.Run(folder, {"copy": {"to": str(share)}}, only=["copy"], out=open(os.devnull, "w"))
+	assert contents(folder) == before
+	assert results["copy"][0] == "failed" and "is the recording's own folder" in results["copy"][1], results["copy"]
+	assert "nothing was copied, and nothing deleted" in results["copy"][1]
+	# The panel refuses it too, as the folder the recordings are made in
+	assert "is where the recordings are made" in copyqueue.Problem(str(share), str(tmp_path / "rec"))
+	assert sorted(os.listdir(str(tmp_path / "rec"))) == ["2026-11-29_10-00-00"] # nothing left behind
 
 
 def test_the_panel_refuses_the_folder_the_chosen_length_records_into(tmp_path):
