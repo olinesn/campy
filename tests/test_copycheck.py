@@ -1377,3 +1377,103 @@ def test_a_copys_lock_ends_with_the_process_that_held_it(tmp_path):
 	assert copycheck.OpenFiles(folder) == [] if sys.platform != "darwin" else True
 	lock.Release()
 	assert not os.path.exists(lock.path)
+
+
+def hold_lock(folder, wrap=(), progress=False):
+	# Another process holding folder's copy lock (post.CopyLock), reached by the path folder; wrap: what it runs in
+	# (unshare, for a mount of its own). It says "held" once it holds it, and makes no progress unless asked to
+	root = os.path.dirname(os.path.dirname(os.path.abspath(post.__file__)))
+	env = dict(os.environ, PYTHONPATH=root + os.pathsep + os.environ.get("PYTHONPATH", ""))
+	code = "import sys, time; from campy import post; lock = post.CopyLock(sys.argv[1]); lock.Take('a test copy'); " \
+		"print('held', flush=True); time.sleep(60)"
+	child = subprocess.Popen(list(wrap) + [sys.executable, "-c", code, folder], stdout=subprocess.PIPE, text=True,
+		env=env)
+	held = child.stdout.readline().strip() == "held"
+	return child, held
+
+
+def another_path(tmp_path, folder, how):
+	"""
+	(a second path to folder, how the holder process runs to see it there, a cleanup): a symlink (a junction on
+	Windows) to its parent, or the parent reached another way that resolving links doesn't undo: a bind mount (Linux,
+	in a mount namespace of the holder's own), a drive letter (subst, Windows), another case (macOS's
+	case-insensitive disks)
+	"""
+	parent, name = os.path.split(folder)
+	if how == "link":
+		link = str(tmp_path / "link")
+		if sys.platform == "win32":
+			import _winapi
+			_winapi.CreateJunction(parent, link)
+		else:
+			os.symlink(parent, link)
+		return os.path.join(link, name), (), lambda: None
+	if sys.platform.startswith("linux"):
+		if not shutil.which("unshare"):
+			pytest.skip("no unshare, for a bind mount")
+		mount = str(tmp_path / "mnt")
+		os.mkdir(mount)
+		wrap = ["unshare", "-rm", "sh", "-c", 'mount --bind "$0" "$1" && shift && exec "$@"', parent, mount]
+		if subprocess.run(wrap + ["true"], capture_output=True).returncode != 0:
+			pytest.skip("no mount namespace of its own here (unprivileged user namespaces off)")
+		return os.path.join(mount, name), wrap, lambda: None
+	if sys.platform == "win32":
+		import string
+		used = {d[0].upper() for d in os.listdrives()} if hasattr(os, "listdrives") else set()
+		for letter in reversed(string.ascii_uppercase[3:]):
+			if letter not in used and not os.path.exists(letter + ":\\") and \
+					subprocess.run(["subst", letter + ":", parent], capture_output=True).returncode == 0:
+				return letter + ":\\" + name, (), lambda: subprocess.run(["subst", letter + ":", "/D"],
+					capture_output=True)
+		pytest.skip("no drive letter free for subst")
+	other = folder.swapcase()
+	if other == folder or not os.path.isdir(other) or not os.path.samefile(other, folder):
+		pytest.skip("a case-sensitive disk")
+	return other, (), lambda: None
+
+
+@pytest.mark.parametrize("how", ["link", "mount"])
+def test_two_paths_to_one_recording_wait_for_each_other(tmp_path, how):
+	# The panel copies the recording by its own path while a copy by hand reaches it another way (a link, a bind
+	# mount, a drive letter): one recording, so one copy at a time; the other waits, saying for what
+	folder = recording(tmp_path, "2026-11-29_12-00-00")
+	other, wrap, cleanup = another_path(tmp_path, folder, how)
+	try:
+		child, held = hold_lock(other, wrap)
+		try:
+			assert held
+			said, t0 = [], time.monotonic()
+			lock = post.CopyLock(folder)
+			assert not lock.Take("this test", say=said.append, stop=lambda: time.monotonic() - t0 > 1.5), \
+				"took the lock another process holds through another path to the same recording"
+			assert len(said) == 1 and "a test copy, process" in said[0], said
+		finally:
+			child.kill()
+			child.wait()
+		t0 = time.monotonic()
+		assert lock.Take("this test", stop=lambda: time.monotonic() - t0 > 20)
+		lock.Release()
+	finally:
+		cleanup()
+
+
+def test_a_copy_waiting_behind_a_stalled_one_says_so(tmp_path):
+	# The copy it waits for holds the lock but makes no progress (a hung share, a copy program stuck): the waiting
+	# copy says, besides what it waits for, that the other seems stalled, since when, who holds it and how to end it;
+	# it still waits (a copy may take two days), and Ctrl-C (stop) still stops it
+	folder = recording(tmp_path, "2026-11-29_13-00-00")
+	child, held = hold_lock(folder)
+	try:
+		assert held
+		said, t0 = [], time.monotonic()
+		lock = post.CopyLock(folder)
+		lock.STALL_S = 1.0 # 15 minutes on the rig (post.COPY_WAIT_STALL_S)
+		assert not lock.Take("this test", say=said.append, stop=lambda: time.monotonic() - t0 > 3.0)
+		stalled = [s for s in said if "seems stalled" in s]
+		assert len(stalled) == 1, said
+		assert "process {}".format(child.pid) in stalled[0] and "a test copy" in stalled[0], stalled
+		assert "since" in stalled[0] and ("taskkill" if sys.platform == "win32" else "kill") in stalled[0], stalled
+		assert child.poll() is None # never stolen from it, nor ended
+	finally:
+		child.kill()
+		child.wait()
