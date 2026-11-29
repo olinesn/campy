@@ -327,7 +327,9 @@ def ReadBackText(files):
 def CopyFiles(folder, dest, names):
 	"""
 	These few files (post's logs, written after the big check) copied again into dest and checked byte for byte.
-	(ok, why not, {file: Snapshot entry of the file here as copied}).
+	(ok, why not, {file: Snapshot entry of the file here as copied}). Each is copied beside its copy (<file>.tmp),
+	checked, and moved into place (os.replace): a copy that fails part way (a full disk, a share dropping) or doesn't
+	check leaves the copy's file as it was (its post.json, with the recording's id), never a part of the new one.
 	"""
 	snap = {}
 	for rel in names:
@@ -335,18 +337,32 @@ def CopyFiles(folder, dest, names):
 		if not os.path.isfile(src):
 			continue
 		dst = os.path.join(dest, *rel.split("/"))
+		tmp = dst + ".tmp"
+		why = None
 		try:
 			os.makedirs(os.path.dirname(dst), exist_ok=True)
 			before = os.stat(src)
-			shutil.copyfile(src, dst)
+			shutil.copyfile(src, tmp)
 		except OSError as e:
-			return False, "couldn't copy {}: {}".format(rel, e), snap
-		r = CompareFile(src, dst)
-		if r["result"] != "verified":
-			return False, "{}: {} ({})".format(rel, r["result"], r["why"]), snap
-		after = os.stat(src)
-		if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
-			return False, "{} was written to while it was copied".format(rel), snap
+			why = "couldn't copy {}: {}".format(rel, e)
+		if why is None:
+			r = CompareFile(src, tmp)
+			after = os.stat(src)
+			if r["result"] != "verified":
+				why = "{}: {} ({})".format(rel, r["result"], r["why"])
+			elif (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+				why = "{} was written to while it was copied".format(rel)
+		if why is None:
+			try:
+				os.replace(tmp, dst) # closed first (copyfile): Windows replaces only a closed file
+			except OSError as e:
+				why = "couldn't copy {}: {}".format(rel, e)
+		if why is not None:
+			try:
+				os.remove(tmp)
+			except OSError:
+				pass
+			return False, why, snap
 		snap[rel] = (after.st_size, after.st_mtime_ns)
 	return True, "", snap
 

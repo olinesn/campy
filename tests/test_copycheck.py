@@ -1,6 +1,7 @@
 """A recording's copy checked byte for byte, and the recording deleted here only once every file of it is the same in
 the copy (campy/copycheck.py; post.StepCopy and FinishCopy; the panel's copies, campy/copyqueue.py)."""
 
+import errno
 import hashlib
 import json
 import os
@@ -769,6 +770,70 @@ def test_a_copy_cut_short_or_made_again_goes_into_its_own_copy(tmp_path, monkeyp
 		f.write('{"notes": ["a note"]}')
 	assert post.Main([folder, "--only", "copy", "--to", share, "--delete-after-verify", "--force"]) == 0
 	assert not os.path.exists(folder) and contents(dest) == dict(before, **{"session.json": b'{"notes": ["a note"]}'})
+
+
+def full_disk(src, dst):
+	# The disk fills as the file is written (or the share drops): its first bytes there, then ENOSPC
+	with open(src, "rb") as f, open(dst, "wb") as g:
+		g.write(f.read(10))
+		raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_full_disk_as_the_copy_starts_leaves_its_post_json_whole(tmp_path, monkeypatch):
+	# Copied into again after a copy cut short: the copy's logs/post.json (its id) is put there first (Claim). A disk
+	# that fills as it is written leaves the one from before whole, so once there is room the copy goes on in its own
+	# folder, not refused as another recording's
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	folder = recording(tmp_path, "2026-11-10_16-00-00")
+	before = contents(folder)
+	dest = os.path.join(share, "2026-11-10_16-00-00")
+	with monkeypatch.context() as m:
+		cut_short(m, folder)
+		assert post.Main([folder, "--only", "copy", "--to", share]) == 1
+	saved = open(os.path.join(dest, "logs", post.POST_JSON), "rb").read()
+	with monkeypatch.context() as m:
+		m.setattr(post.shutil, "copyfile", full_disk)
+		with pytest.raises(OSError):
+			post.Claim(folder, dest)
+	assert open(os.path.join(dest, "logs", post.POST_JSON), "rb").read() == saved
+	assert not os.path.exists(os.path.join(dest, "logs", post.POST_JSON + ".tmp"))
+	assert post.OtherCopy(folder, dest) is None
+	assert post.Main([folder, "--only", "copy", "--to", share, "--force"]) == 0
+	assert contents(dest) == before
+
+
+def test_a_full_disk_as_posts_logs_are_copied_again_leaves_the_copys_whole(tmp_path, monkeypatch):
+	# Post's logs copied again into the copy after the check (CopyFiles): a write cut short there leaves the copy's
+	# post.json and post.log as they were, never a part of the new ones
+	here, there = two_sides(tmp_path)
+	for side, text in ((here, '{"id": "abc", "steps": {"copy": {"state": "done"}}}'), (there, '{"id": "abc"}')):
+		(side / "logs").mkdir()
+		(side / "logs" / "post.json").write_text(text)
+		(side / "logs" / "post.log").write_text("a line\n" * (2 if side == here else 1))
+	monkeypatch.setattr(copycheck.shutil, "copyfile", full_disk)
+	for name in ("logs/post.json", "logs/post.log"):
+		ok, why, _ = copycheck.CopyFiles(str(here), str(there), [name])
+		assert not ok and "No space left" in why
+	assert (there / "logs" / "post.json").read_text() == '{"id": "abc"}'
+	assert (there / "logs" / "post.log").read_text() == "a line\n"
+	assert sorted(os.listdir(there / "logs")) == ["post.json", "post.log"]
+
+
+def test_a_full_disk_as_post_json_is_saved_leaves_it_whole(tmp_path, monkeypatch):
+	# Each step's result saved (Save): written beside it and moved into place, so a write that fails part way leaves
+	# the one from before, its id and every step's result
+	folder = recording(tmp_path, "2026-11-10_17-00-00")
+	post.Save(folder, {"schema": 1, "steps": {"copy": {"state": "done", "message": "copied"}}})
+	saved = post.Load(folder)
+
+	def dump(state, f, **kwargs):
+		f.write('{"schema": 1, "st')
+		raise OSError(errno.ENOSPC, "No space left on device")
+	monkeypatch.setattr(post.strictjson, "dump", dump)
+	with pytest.raises(OSError):
+		post.Save(folder, dict(saved, steps={}))
+	assert post.Load(folder) == saved and saved["id"]
 
 
 # ------------------------------------------------------------------ gaps found by mutation testing
