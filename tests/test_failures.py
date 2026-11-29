@@ -460,7 +460,8 @@ def test_rows_match_the_video_when_ffmpeg_fails_as_it_finishes_it(tmp_path, monk
 	(failure,) = run.recording.Failures()
 	assert "as it finished the video" in failure, failure
 	rows = run.FrameTimes().shape[1]
-	held = sum(writer.segments.CountFrames(os.path.join(run.Folder(), "0.mp4"), 100, rows))
+	# Counted as campy counts it (#553): a frame cut in the middle, as the disk refused the rest, is not held
+	held = sum(writer.segments.CountFrames(os.path.join(run.Folder(), "0.mp4"), 100, rows, corrupt=[]))
 	assert 0 < held < 300 and int(run.Metadata()["framesWritten"]) == rows == held
 
 
