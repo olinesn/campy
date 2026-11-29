@@ -7,7 +7,7 @@ calls EncoderArgs() too, so the capacity it measures is for the same ffmpeg
 command a recording runs.
 """
 from imageio_ffmpeg import write_frames
-import os, re, sys, time, shutil, logging, tempfile, fractions, functools, threading, subprocess, collections
+import os, re, sys, time, shutil, logging, tempfile, weakref, fractions, functools, threading, subprocess, collections
 from campy import newfiles, status, segments, startup
 from campy.cameras import unicam
 from campy.utils.utils import QueueKeyboardInterrupt, Say, ErrorText, ExitCodeText
@@ -755,6 +755,51 @@ def SetEnvironment(env):
 			os.environ[key] = value
 
 
+# imageio-ffmpeg leaves ffmpeg's stderr to the console and keeps none of it:
+# the error the writer gets when ffmpeg stops ("Broken pipe") does not have
+# ffmpeg's own words, and the disk's ("File too large", DISK_ERRORS) never
+# reached Parts.NoRestart. So a recording's ffmpeg also writes its errors to
+# a report file of its own (ffmpeg's FFREPORT, level 16: errors only), read
+# when it stops (FfmpegSaid) and removed with its writer. What the console
+# shows is as before.
+REPORT_LEVEL = 16
+REPORTS = weakref.WeakKeyDictionary() # a writer: its ffmpeg's report file
+
+
+def NewReport():
+	# An empty report file, and FFREPORT's value for it; None when none could be made
+	try:
+		fd, path = tempfile.mkstemp(prefix="campy-ffmpeg-", suffix=".log")
+		os.close(fd)
+	except OSError:
+		return None, None
+	# FFREPORT is key=value pairs split by ":", with \ escaping; ffmpeg expands % in the file name
+	escaped = path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("%", "%%")
+	return path, "file={}:level={}".format(escaped, REPORT_LEVEL)
+
+
+def RemoveReport(path):
+	try:
+		os.remove(path)
+	except OSError:
+		pass
+
+
+def FfmpegSaid(writer):
+	"""What a recording's ffmpeg wrote to its report (NewReport): its errors, "" when there is none."""
+	path = REPORTS.get(writer)
+	if path is None:
+		return ""
+	try:
+		with open(path, "rb") as f:
+			lines = f.read().decode("utf-8", "replace").splitlines()
+	except OSError:
+		return ""
+	if "Command line:" in lines:
+		lines = lines[lines.index("Command line:") + 2:] # the report's header: the command, with the video's name
+	return "\n".join(l.strip() for l in lines if l.strip())
+
+
 def OpenWriter(cam_params, queue, new=False, path=None):
 	# new: the video must be a new file (a recording's, WriteFrames). ffmpeg
 	# opens its output with -y (imageio-ffmpeg), and would replace a video
@@ -806,21 +851,39 @@ def OpenWriter(cam_params, queue, new=False, path=None):
 				writer.send(None)
 				writing = True
 				break
-			writer = write_frames(
-				full_file_name,
-				[cam_params["frameWidth"], cam_params["frameHeight"]], # size [W,H]
-				fps=cam_params["frameRate"],
-				quality=None,
-				codec=enc["codec"],
-				pix_fmt_in=cam_params["pixelFormatInput"], # "bayer_bggr8", "gray", "rgb24", "bgr0", "yuv420p"
-				pix_fmt_out=enc["pix_fmt_out"],
-				bitrate=None,
-				ffmpeg_log_level=cam_params["ffmpegLogLevel"], # "warning", "quiet", "info"
-				input_params=enc["input_params"],
-				output_params=enc["output_params"],
-				macro_block_size=enc["macro_block_size"],
-				)
-			writer.send(None) # Initialize the generator
+			report, value = NewReport() if new else (None, None)
+			before = os.environ.get("FFREPORT")
+			if value:
+				os.environ["FFREPORT"] = value # for the ffmpeg write_frames starts, at its first send
+			try:
+				writer = write_frames(
+					full_file_name,
+					[cam_params["frameWidth"], cam_params["frameHeight"]], # size [W,H]
+					fps=cam_params["frameRate"],
+					quality=None,
+					codec=enc["codec"],
+					pix_fmt_in=cam_params["pixelFormatInput"], # "bayer_bggr8", "gray", "rgb24", "bgr0", "yuv420p"
+					pix_fmt_out=enc["pix_fmt_out"],
+					bitrate=None,
+					ffmpeg_log_level=cam_params["ffmpegLogLevel"], # "warning", "quiet", "info"
+					input_params=enc["input_params"],
+					output_params=enc["output_params"],
+					macro_block_size=enc["macro_block_size"],
+					)
+				writer.send(None) # Initialize the generator
+			except BaseException:
+				if report:
+					RemoveReport(report)
+				raise
+			finally:
+				if value:
+					if before is None:
+						os.environ.pop("FFREPORT", None)
+					else:
+						os.environ["FFREPORT"] = before
+			if report:
+				REPORTS[writer] = report
+				weakref.finalize(writer, RemoveReport, report)
 			writing = True
 			break
 
@@ -974,7 +1037,7 @@ def FfmpegStopped(ffmpeg, error, frames, into=None, watch=None):
 	return "{}: {}".format(why, ErrorText(error).splitlines()[0])
 
 
-def VideoFailed(cam_params, recording, stopReadQueue, why, stopping=True):
+def VideoFailed(cam_params, recording, stopReadQueue, why, stopping=True, path=None):
 	# The video takes no more frames: said at once, and the camera is stopped
 	# (stopReadQueue), so that it is closed and its metadata saved, rather
 	# than recording on into nothing
@@ -984,10 +1047,21 @@ def VideoFailed(cam_params, recording, stopReadQueue, why, stopping=True):
 	if stopping:
 		stopReadQueue.append("STOP")
 	# A fragmented video can be read up to the last fragment ffmpeg wrote; a
-	# plain MP4 only once ffmpeg has closed it (writes its index)
-	kept = "can be read up to its last fragment" if Fragmented(cam_params) else "may be unreadable"
-	said = "{}: {}. {}Its video {}, and its metadata.csv and frametimes.npy count only the frames " \
-		"in it.".format(name, why, "Stopping {}. ".format(name) if stopping else "", kept)
+	# plain MP4 only once ffmpeg has closed it (writes its index). One that
+	# holds nothing (ffmpeg never started, or its encoder never opened) has
+	# nothing to read: path, the file this ffmpeg wrote
+	empty = path is not None and (not os.path.isfile(path) or not os.path.getsize(path))
+	later = path is not None and os.path.normcase(os.path.abspath(path)) != \
+		os.path.normcase(os.path.abspath(newfiles.VideoPath(cam_params)))
+	if empty and later:
+		video = "Its last file, {}, holds no frames (the earlier ones can be read)".format(os.path.basename(path))
+	elif empty:
+		video = "Its video holds no frames"
+	else:
+		video = "Its video {}".format("can be read up to its last fragment" if Fragmented(cam_params) else
+			"may be unreadable")
+	said = "{}: {}. {}{}, and its metadata.csv and frametimes.npy count only the frames " \
+		"in it.".format(name, why, "Stopping {}. ".format(name) if stopping else "", video)
 	if str(cam_params.get("ffmpegLogLevel")) == "quiet":
 		said += " ffmpegLogLevel is \"quiet\", so ffmpeg did not say why: \"warning\" shows its errors."
 	Say(said)
@@ -1169,7 +1243,8 @@ class Parts:
 
 	def CountNow(self, part):
 		try:
-			part.held = segments.CountFrames(part.path, self.cam_params["frameRate"], part.frames.count)
+			# corrupt: the frame the file was cut in the middle of (ffmpeg killed as it wrote it) is not held
+			part.held = segments.CountFrames(part.path, self.cam_params["frameRate"], part.frames.count, corrupt=[])
 		except Exception as e:
 			part.uncounted = ErrorText(e)
 		with self.lock:
@@ -1203,7 +1278,8 @@ class Parts:
 		"""
 		Waits for the counts still running, and tells the camera thread which
 		of frametimes.npy's rows the videos hold (recording.keepRows,
-		lostRows). failed: the last ffmpeg stopped, and was not restarted.
+		lostRows). failed: the last ffmpeg stopped, and was not restarted, or
+		failed as it finished the video.
 		"""
 		deadline = time.monotonic() + COUNT_WAIT_S
 		for part in self.items:
@@ -1324,7 +1400,8 @@ def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue
 				Say("{}: {}".format(cam_params["cameraName"], recording.videoError))
 				return
 			except Exception as e:
-				VideoFailed(cam_params, recording, stopReadQueue, "ffmpeg did not start: {}".format(ErrorText(e)))
+				VideoFailed(cam_params, recording, stopReadQueue, "ffmpeg did not start: {}".format(ErrorText(e)),
+					path=newfiles.VideoPath(cam_params))
 				return
 			part = parts.Add(1, os.path.basename(str(cam_params["videoFilename"])), newfiles.VideoPath(cam_params))
 			ffmpeg = FfmpegProcess(writer)
@@ -1367,11 +1444,12 @@ def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue
 						# is stopped, unless it already has (stopWriteQueue).
 						why = first.Failed(why)
 						part.ended = why
-						restarted, whynot = parts.Restart(ErrorText(e))
+						restarted, whynot = parts.Restart("{}\n{}".format(ErrorText(e), FfmpegSaid(writer)))
 						if restarted is None:
 							if whynot:
 								why += ". It was not restarted: {}".format(whynot)
-							VideoFailed(cam_params, recording, stopReadQueue, why, stopping=not stopWriteQueue)
+							VideoFailed(cam_params, recording, stopReadQueue, why, stopping=not stopWriteQueue,
+								path=part.path)
 							failed = True
 							break
 						writer, ffmpeg, part = restarted
@@ -1406,13 +1484,19 @@ def WriteFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue
 		Say("Closing video writer for {}. Please wait...".format(cam_params["cameraName"]))
 		time.sleep(1)
 		writer.close()
-		part.closed = True
 
-		# ffmpeg finishes the video as it closes: an error there can leave it unfinished
+		# ffmpeg finishes the video as it closes: an error there can leave it
+		# unfinished. Its file is then counted, as for an ffmpeg that stopped,
+		# so that frametimes.npy keeps only the rows of the frames it holds
+		# (Parts.Finish).
 		code = ffmpeg.returncode if ffmpeg is not None else None
 		if code:
 			part.ended = "ffmpeg ended with {} as it finished the video".format(ExitCodeText(code))
-			VideoFailed(cam_params, recording, stopReadQueue, part.ended, stopping=False)
+			VideoFailed(cam_params, recording, stopReadQueue, part.ended, stopping=False, path=part.path)
+			parts.Count(part, wait=True)
+			failed = True
+		else:
+			part.closed = True
 
 	finally:
 		if watch is not None:

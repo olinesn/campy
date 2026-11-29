@@ -302,6 +302,9 @@ class Recording:
 		self.videoError = None # why the video stopped taking frames, or None
 		self.cameraError = None # why the camera stopped before the end, or None
 		self.frameTimesError = None # what frametimes.npy, hosttimes.npy or frametimes.mat lack (SaveMetadata), or None
+		# why the totals could not go into metadata.csv (SaveMetadata), or None: it then has only the settings, so
+		# the recording reads as not closed (segments.Closed), and campy exits 1
+		self.metadataError = None
 		self.written = threading.Event() # the writer is done: everything below is final
 		# The frame number of each frame in the write queue, in its order: the
 		# camera thread adds a frame's number here before the frame, and the
@@ -318,7 +321,7 @@ class Recording:
 		self.videoFiles = [] # the video's files, when it is in more than one
 
 	def Failures(self):
-		return [why for why in (self.cameraError, self.videoError, self.frameTimesError) if why]
+		return [why for why in (self.cameraError, self.videoError, self.frameTimesError, self.metadataError) if why]
 
 
 # A camera that has sent frames and then sends none for this long (or for
@@ -592,6 +595,18 @@ def DropFrame(grabdata, frameNumber, maxQueue):
 		grabdata["lastDropReport"] = now
 		Say("{}: the encoder is {} frames behind. Dropped {} frames so far (latest: frame {})."\
 			.format(grabdata["cameraName"], maxQueue, grabdata["framesDropped"], frameNumber))
+
+
+def UnstampedFrame(grabdata, frameNumber, error):
+	# A frame whose timestamp could not be read: counted with the dropped frames (framesDropped), so that
+	# frametimes.npy's frame-number gaps are all counted, and the totals add up. Said for the first, then counted.
+	grabdata["framesDropped"] += 1
+	grabdata["framesUnstamped"] = grabdata.get("framesUnstamped", 0) + 1
+	if grabdata["framesUnstamped"] == 1:
+		Say("{}: could not read frame {}'s timestamp ({}): dropped, as no row can be written for it. Any more are "
+			"counted with the dropped frames.".format(grabdata["cameraName"], frameNumber, ErrorText(error)))
+	if status.This() is not None:
+		status.This().Dropped(grabdata["framesDropped"])
 
 
 def StartGrabbing(camera, cam_params, cam):
@@ -875,7 +890,13 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 			try:
 				img = cam.GetImageArray(grabResult)
 				frameNumber += 1 # first frame = 1
-				timeStamp = (cam.GetTimeStamp(grabResult) if stamp is None else stamp) + stampOffset
+				try:
+					timeStamp = (cam.GetTimeStamp(grabResult) if stamp is None else stamp) + stampOffset
+				except Exception as e:
+					# No timestamp (FLIR: a frame without its chunk data): no row is possible, so it is counted as
+					# dropped, like a frame the encoder had no room for, and its frame number is the gap that marks it
+					UnstampedFrame(grabdata, frameNumber, e)
+					continue
 				lastHostNs = hostTime
 				if grabdata.get("firstHostNs") is None:
 					grabdata["firstHostNs"] = hostTime
@@ -966,7 +987,9 @@ def WriteMetadata(cam_params):
 	# metadata.csv: the camera's parameters, one per row (not the objects)
 	folder = CameraFolder(cam_params)
 	os.makedirs(folder, exist_ok=True)
-	with newfiles.Open(os.path.join(folder, "metadata.csv"), "w", newline="") as f:
+	# Written beside it and moved into place (newfiles.Replace): a write that fails as the totals go in leaves
+	# the settings written as the camera started
+	with newfiles.Replace(os.path.join(folder, "metadata.csv"), "w", newline="", encoding=newfiles.METADATA_ENCODING) as f:
 		w = csv.writer(f, delimiter=",", quoting=csv.QUOTE_ALL)
 		for row in cam_params.items():
 			if isinstance(row[1], (list, str, int, float)):
@@ -1046,7 +1069,7 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 	# A write that failed (FrameTimes.Flush) leaves times.error.
 	keep = recording.keepRows
 	if keep is None and recording.videoError:
-		keep = recording.framesSent # its ffmpeg did not start, or failed as it closed: the frames it took
+		keep = recording.framesSent # its ffmpeg did not start: the frames it took
 	try:
 		times.Close(keep=keep, drop=recording.lostRows)
 	except Exception as e: # Close says what went wrong in times.error; anything else, here
@@ -1087,9 +1110,13 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 		frame_count = grabdata["framesGrabbed"]
 		if times.count:
 			Say(EndLine(name, grabdata, times.count, recording))
-		if grabdata["framesDropped"]:
+		unstamped = grabdata.get("framesUnstamped", 0)
+		if grabdata["framesDropped"] > unstamped:
 			Say('{} dropped {} of them: the encoder fell more than {} s behind (writeQueueMaxSec).'\
-				.format(name, grabdata["framesDropped"], cam_params["writeQueueMaxSec"]))
+				.format(name, grabdata["framesDropped"] - unstamped, cam_params["writeQueueMaxSec"]))
+		if unstamped:
+			Say("{} dropped {} frame{} whose timestamp could not be read (counted in framesDropped).".format(
+				name, unstamped, "" if unstamped == 1 else "s"))
 
 		# The totals into metadata.csv, before frametimes.mat, so that a .mat
 		# that fails leaves them in. With a failure, also what went wrong
@@ -1105,8 +1132,9 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 			WriteMetadata(cam_params)
 		except Exception as e:
 			saved = False
-			Say("{}: could not write its totals into {}: {}".format(name,
-				os.path.join(full_folder_name, "metadata.csv"), ErrorText(e)))
+			recording.metadataError = "could not write its totals into {}: {}".format(
+				os.path.join(full_folder_name, "metadata.csv"), ErrorText(e))
+			Say("{}: {}".format(name, recording.metadataError))
 
 		# Also save frame data to MATLAB file: the rows frametimes.npy has
 		if times.saved[0]:
@@ -1117,12 +1145,12 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 				matdata = {}
 				matdata['frameNumber'] = x[0].astype(int) # as integers, as they were
 				matdata['timeStamp'] = x[1]
-				with newfiles.Open(mat_filename, "wb") as f:
+				with newfiles.Replace(mat_filename, "wb") as f:
 					made = True
-					sio.savemat(f, matdata, do_compression=True)
+					sio.savemat(f, matdata, do_compression=True) # beside it, moved in once whole: a kill leaves none
 			except Exception as e:
 				Say("{}: could not write {}: {}".format(name, mat_filename, ErrorText(e)))
-				if made: # this process's own, part-written: it would read as the whole
+				if made: # this process's own, empty (the part-written one was beside it, and is gone)
 					try:
 						os.remove(mat_filename)
 					except OSError:

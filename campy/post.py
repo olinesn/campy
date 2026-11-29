@@ -74,6 +74,9 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          file checked byte for byte: read again on both sides and compared
          (campy/copycheck.py), each file's result and SHA-256 in post.json
          and post.log. One file that differs or is missing fails the step.
+         A check stopped part way (Ctrl-C) fails it too, said as stopped and
+         not finished: a file it didn't compare to its end is "stopped",
+         counted neither the same nor not, and nothing is deleted.
          Never into another recording's copy: a copy.to/<folder's name>
          that holds files but not this recording's id (post.json's, put
          into the copy's folder first) is another recording of the same
@@ -81,16 +84,29 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          or one not known to be this one's, and fails the step, nothing
          copied or deleted. This one's own copy from before is copied into.
          Then post's own logs, written after the check, are copied again
-         and checked too. To an rsync address ([user@]host:/path) the copy
+         and checked too. A step that fails or is stopped (Ctrl-C, the
+         panel closing) puts its result into the copy's logs too, so the
+         copy's post.json never stays at running once the step has ended,
+         wherever the copy's folder can still be reached; one cut short by
+         a kill says running, never done. To an rsync address ([user@]host:/path) the copy
          isn't read back. Nothing is deleted here, unless campy-session post
          is given --delete-after-verify (or the config's
          copy.delete_after_verify): then, once every file is the same in the
-         copy, the recording's folder is deleted from this computer, if no
-         program has a file in it open and nothing in it changed since the
-         check (copycheck.Delete). A recording that didn't stop cleanly
+         copy, the recording's folder is deleted from this computer, if its
+         copy is truly elsewhere (not on the recording's own disk: a share's
+         empty mount point, the share not mounted, keeps it, said why; a
+         second local disk is elsewhere), no program has a file in it open
+         and nothing in it changed since the check (copycheck.Delete): a
+         recording is deleted only once its copy is checked in full and is
+         on another disk. A recording that didn't stop cleanly
          is never deleted, even with --force. The panel's copies do the
          same with the page's box ticked. campy-session's own post-steps
          (campy-session run) never delete.
+         One copy of a recording at a time, between processes (CopyLock: an
+         OS lock that ends with its holder, kept in campy's status folder,
+         not the recording's): a copy by hand beside the panel's waits for
+         it, saying so once, then finds it done, or the folder deleted by it
+         (CopiedMeanwhile), and says that, not that files are missing.
 run      the config's own commands, each with {folder} replaced by the
          recording's folder, in a shell; one that fails is said, and the
          next runs.
@@ -104,10 +120,10 @@ at. A crashed recording keeps its fragmented videos, which are readable up to
 their last second.
 """
 
-import argparse, csv, glob, json, os, re, shlex, shutil, struct, subprocess, sys, time, uuid
+import argparse, csv, glob, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, time, uuid
 from datetime import datetime
 
-from campy import align, copycheck, segments, strictjson
+from campy import align, copycheck, newfiles, segments, strictjson
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
@@ -198,7 +214,7 @@ def Metadata(path):
 	# metadata.csv's key, value rows (campy writes one per line)
 	values = {}
 	try:
-		with open(path, newline="") as f:
+		with newfiles.ReadMetadataText(path) as f:
 			for row in csv.reader(f):
 				if len(row) >= 2 and row[0]:
 					values[row[0]] = row[1]
@@ -1012,7 +1028,150 @@ def Claim(folder, dest):
 	# known to be this recording's when it is made again (OtherCopy)
 	Id(folder)
 	os.makedirs(os.path.join(dest, "logs"), exist_ok=True)
-	shutil.copyfile(os.path.join(folder, "logs", POST_JSON), os.path.join(dest, "logs", POST_JSON))
+	# Written beside it and moved into place, as Save does: a copy that fails part way (a full disk, a share dropping)
+	# leaves the copy's post.json from before whole, its id with it, never a part of the new one
+	path = os.path.join(dest, "logs", POST_JSON)
+	tmp = path + ".tmp"
+	try:
+		shutil.copyfile(os.path.join(folder, "logs", POST_JSON), tmp)
+		ReplaceRetry(tmp, path) # closed first (copyfile): Windows replaces only a closed file
+	except BaseException:
+		try:
+			os.remove(tmp)
+		except OSError:
+			pass
+		raise
+
+
+COPY_LOCK_AT = 1 << 30 # the byte a copy's lock holds on Windows (msvcrt.locking): past its text, which stays readable
+
+
+def CopyLockPath(folder):
+	"""Where the lock of folder's copies is kept (CopyLock): campy's status folder (~/.campy/status/copy-locks), not
+	the recording's own, so it is never one of the recording's files: never copied, checked or deleted with them, and
+	never an open file that keeps the folder."""
+	from campy import session
+	real = os.path.normcase(os.path.realpath(str(folder)))
+	name = os.path.basename(real.rstrip("\\/")) or "recording"
+	digest = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+	return os.path.join(session.StatusDir(), "copy-locks", "{}-{}.lock".format(name, digest))
+
+
+class CopyLock:
+	"""
+	One copy of a recording at a time, between processes: the panel's (campy/copyqueue.py) and campy-session post's by
+	hand. Held from before the copy to after the delete (Run, the panel's Copy), so one never deletes the recording
+	while another copies or checks it. An OS lock on an open file (fcntl.flock; msvcrt.locking on Windows), so it ends
+	with its holder: a holder killed, or a power cut, never leaves it held. The file says who holds it.
+	"""
+	POLL_S = 0.5
+
+	def __init__(self, folder):
+		self.path = CopyLockPath(folder)
+		self.fd = None
+
+	@staticmethod
+	def _Lock(fd, take=True):
+		if sys.platform == "win32":
+			import msvcrt
+			os.lseek(fd, COPY_LOCK_AT, os.SEEK_SET)
+			msvcrt.locking(fd, msvcrt.LK_NBLCK if take else msvcrt.LK_UNLCK, 1)
+		else:
+			import fcntl
+			fcntl.flock(fd, (fcntl.LOCK_EX | fcntl.LOCK_NB) if take else fcntl.LOCK_UN)
+
+	def Holder(self):
+		# Who holds it, as its file says ("" when it can't be read)
+		try:
+			with open(self.path, encoding="utf-8", errors="replace") as f:
+				return f.read(500).strip()
+		except OSError:
+			return ""
+
+	def Take(self, who, say=None, stop=None):
+		"""
+		The lock, once no other copy holds it: True. While another does, say(what it waits for) once, and stop() asked
+		every POLL_S: False when it says to stop (not held then). Raises OSError when the lock can't be kept at all.
+		"""
+		if self.fd is not None:
+			return True
+		said = False
+		os.makedirs(os.path.dirname(self.path), exist_ok=True)
+		while True:
+			try:
+				fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
+			except PermissionError:
+				fd = None # Windows: its holder removing it just now
+			if fd is not None:
+				try:
+					self._Lock(fd)
+					# Still the file of that name: its holder removes it as it lets go (Release), and one waiting may
+					# have opened it just before
+					mine, now = os.fstat(fd), os.stat(self.path)
+					if (mine.st_dev, mine.st_ino) != (now.st_dev, now.st_ino):
+						raise FileNotFoundError(self.path)
+				except OSError:
+					os.close(fd) # held by another (or gone meanwhile): a lock taken is let go with it
+				else:
+					text = "{}, process {}, since {}".format(who, os.getpid(), Stamp())
+					os.lseek(fd, 0, os.SEEK_SET)
+					os.ftruncate(fd, 0)
+					os.write(fd, text.encode("utf-8"))
+					self.fd = fd
+					return True
+			if not said and say is not None:
+				said = True
+				holder = self.Holder()
+				say("Another copy of this recording is running ({}): this one waits for it to end, then copies what "
+					"is still to copy, or finds the recording copied and deleted.".format(holder or "its holder not said"))
+			if stop is not None and stop():
+				return False
+			time.sleep(self.POLL_S)
+
+	def Release(self):
+		fd, self.fd = self.fd, None
+		if fd is None:
+			return
+		if sys.platform != "win32":
+			try:
+				os.remove(self.path) # while held: a copy waiting on this file finds it gone, and opens it again
+			except OSError:
+				pass
+		try:
+			self._Lock(fd, take=False)
+		except OSError:
+			pass
+		os.close(fd)
+		if sys.platform == "win32":
+			try:
+				os.remove(self.path) # refused while a copy waiting has it open: it is that one's then
+			except OSError:
+				pass
+
+
+def CopyTo(settings):
+	# The post: section's copy.to ("" when none)
+	copy = settings.get("copy")
+	return (copy.get("to") if isinstance(copy, dict) else copy) or ""
+
+
+def CopiedMeanwhile(folder, to, known):
+	"""
+	(state, message) of a copy whose recording's folder went while it waited for another copy of it (CopyLock): that
+	copy deleted it, its copy checked byte for byte (its copy's post.json, with this recording's id known, says so),
+	or it was moved or deleted some other way. Nothing is copied or deleted then.
+	"""
+	dest, remote = CopyDest(folder, to)
+	if not remote:
+		there = Load(dest)
+		local = str(there.get("steps", {}).get("copy", {}).get("local") or "")
+		if known and there.get("id") == known and "deleted from this computer, its copy in" in local:
+			return "done", "already copied into {} and deleted from this computer by another copy of it, which " \
+				"checked every file byte for byte first; nothing copied or deleted by this one".format(dest)
+	aside = os.path.normpath(folder) + copycheck.DELETING
+	return "failed", "not copied: {} isn't there any more (moved or deleted while its copy waited for another copy of " \
+		"it{}); nothing was copied, and nothing deleted".format(folder, ", which left {} half deleted".format(aside)
+		if os.path.isdir(aside) else "")
 
 
 def RunCopier(command, started=None):
@@ -1068,6 +1227,8 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	if not remote:
 		os.makedirs(dest, exist_ok=True) # rsync makes only the last folder of a path (GNU rsync, on Linux)
 		Claim(folder, dest)
+		if details is not None:
+			details["dest"] = dest # its post.json there says the step is running until CopyResult or FinishCopy
 	if sys.platform == "win32" and not remote:
 		command = ["robocopy", folder, dest, "/E", "/Z", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
 		out = RunCopier(command, started)
@@ -1113,16 +1274,37 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	for f in files:
 		log.Say("  {:9s} {} ({:,} bytes){}".format(f["result"], f["file"], f["bytes"] or 0,
 			", sha256 " + f["sha256"] if f["sha256"] else ": " + f["why"]))
-	bad = [f for f in files if f["result"] != "verified"]
+	# A file the check was stopped on or before (Ctrl-C) is neither the same nor not: never counted as either
+	stopped = [f for f in files if f["result"] == "stopped"]
+	bad = [f for f in files if f["result"] not in ("verified", "stopped")]
 	how = copycheck.ReadBackText(files)
 	if details is not None:
-		details.update(dest=dest, snapshot=snapshot, read_back=how, verified=len(files) - len(bad), mismatched=len(bad),
-			files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files])
+		details.update(dest=dest, snapshot=snapshot, read_back=how, verified=len(files) - len(bad) - len(stopped),
+			mismatched=len(bad), files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files])
+	if stopped:
+		return "failed", "stopped (Ctrl-C): the check of the copy ({}) was not finished ({} of {} files not checked to " \
+			"their end){}; nothing deleted".format(dest, len(stopped), len(files), "; {} of {} files not the same in " \
+			"the copy: {}".format(len(bad), len(files), ", ".join("{} {}".format(f["file"], f["why"] or f["result"])
+			for f in bad[:5])) if bad else "")
 	if bad:
 		return "failed", "{} of {} files not the same in the copy ({}): {}".format(len(bad), len(files), dest,
 			", ".join("{} {}".format(f["file"], f["why"] or f["result"]) for f in bad[:5]))
 	return "done", "copied to {} in {:.0f} s; every file checked byte for byte ({} files, {:.1f} GB, in {:.0f} s; " \
 		"the copy's side read {})".format(dest, copied, len(files), total / 1e9, time.monotonic() - t1, how)
+
+
+def CopyResult(folder, dest):
+	"""
+	The copy step's result, once it is in post's logs, into the copy's folder too, for a step that ended without
+	FinishCopy (failed, stopped, left): its post.json there, from Claim and the copy program, said the step was running.
+	Only into dest when it is this recording's copy (its post.json has the recording's id), never another recording's;
+	nothing when it can't be reached. A copy cut short by a kill keeps saying running, never done.
+	"""
+	try:
+		if dest and os.path.isdir(dest) and Load(dest).get("id") and Load(dest).get("id") == Load(folder).get("id"):
+			copycheck.CopyFiles(folder, dest, [f for f in POST_OWN if not f.endswith(".tmp")])
+	except OSError:
+		pass
 
 
 def RecordLocal(folder, text, dest=False):
@@ -1144,8 +1326,8 @@ def RecordLocal(folder, text, dest=False):
 def FinishCopy(folder, details, log, delete=False, busy=None):
 	"""
 	After a copy that every file of passed (StepCopy's details) and whose result is in post.json: post's own logs
-	copied again and checked (copycheck.CopyFiles); then, with delete, the folder deleted from this computer
-	(copycheck.Delete; busy: why something still wants it, or ""). Returns (local: "deleted", "kept" or "here", what
+	copied again and checked (copycheck.CopyFiles); then, with delete, the folder deleted from this computer, its copy
+	being on another disk (copycheck.Delete; busy: why something still wants it, or ""). Returns (local: "deleted", "kept" or "here", what
 	happened). Nothing is deleted when anything isn't so, nor when the recording didn't stop cleanly (CleanStop).
 	"""
 	dest = details["dest"]
@@ -1178,7 +1360,7 @@ def FinishCopy(folder, details, log, delete=False, busy=None):
 	if not delete:
 		return "here", "kept here (deleting after the copy is off)"
 	snapshot = dict(details["snapshot"], **snap)
-	deleted, text = copycheck.Delete(folder, snapshot, busy=busy)
+	deleted, text = copycheck.Delete(folder, snapshot, dest, busy=busy)
 	if deleted:
 		text = "{} deleted from this computer, its copy in {} checked byte for byte".format(folder, dest)
 		RecordLocal(folder, text, dest=dest)
@@ -1242,8 +1424,20 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 	delete: once the copy step has copied and checked every file, and every
 	other step has run, the folder is deleted from this computer
 	(FinishCopy); results then has "local": (deleted or kept, why).
+	The copy step, to its delete, holds the recording's CopyLock: another
+	copy of it (the panel's, or one by hand) is waited for first, and found
+	done, or the recording deleted by it (CopiedMeanwhile).
 	"""
 	folder = os.path.abspath(folder)
+	lock = CopyLock(folder)
+	try:
+		return Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock)
+	finally:
+		lock.Release()
+
+
+def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock):
+	# Run's, the copy step's lock (CopyLock) taken here and let go by Run
 	log = Log(folder, out)
 	state = Load(folder)
 	results = {}
@@ -1279,6 +1473,33 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 		Save(folder, state)
 		return results
 	for step in steps:
+		if step == "copy" and CopyTo(settings) and lock.fd is None:
+			# One copy of a recording at a time (CopyLock): the panel's, or another by hand, may be copying it,
+			# checking it or deleting it. Waited for, said once (not into post.log: that copy checked it), then
+			# what it did is found here
+			try:
+				state["id"] = Id(folder) # the copy's post.json says whose it is (CopiedMeanwhile)
+				held = lock.Take("campy-session post", stop=stop, say=lambda text: (log.out.write(
+					"[post] {}\n".format(text)), log.out.flush()))
+			except OSError as e:
+				results[step] = ("failed", "not copied: couldn't take the lock that keeps two copies of it apart "
+					"({}); nothing was copied, and nothing deleted".format(e))
+				continue
+			if not held:
+				results[step] = ("skipped", "stopped (Ctrl-C) while another copy of it ran")
+				continue
+			if not os.path.isdir(folder):
+				results[step] = CopiedMeanwhile(folder, CopyTo(settings), state.get("id"))
+				log.out.write("[post] copy: {}, {}.\n".format(*results[step]))
+				log.out.flush()
+				for rest in steps[steps.index(step) + 1:]:
+					results[rest] = ("skipped", "the recording's folder isn't here any more")
+				if delete and results[step][0] == "done":
+					results["local"] = ("deleted", results[step][1])
+				return results
+			fresh = Load(folder) # the other copy's result (done already, unless --force)
+			if "copy" in fresh.get("steps", {}):
+				state["steps"]["copy"] = fresh["steps"]["copy"]
 		before = state["steps"].get(step, {})
 		if before.get("state") == "done" and not force:
 			results[step] = ("done", "done already, {}".format(before.get("time")))
@@ -1288,6 +1509,7 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 			results[step] = ("skipped", "stopped (Ctrl-C)")
 			continue
 		t0 = time.monotonic()
+		interrupted = None
 		state["running"] = step
 		state["steps"][step] = {"state": "running", "message": "", "time": Stamp(), "fraction": 0.0}
 		Save(folder, state)
@@ -1312,6 +1534,8 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 				result = StepRun(folder, settings, log, stop=stop)
 		except Exception as e:
 			result = ("failed", "{}: {}".format(type(e).__name__, e))
+		except KeyboardInterrupt as e: # Ctrl-C by hand: said, here and in the copy, before it stops campy-session post
+			result, interrupted = ("failed", "stopped (Ctrl-C)"), e
 		results[step] = result
 		state["running"] = None
 		state["steps"][step] = {"state": result[0], "message": result[1], "time": Stamp(),
@@ -1320,6 +1544,10 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 			state["steps"][step].update({k: copied[k] for k in ("dest", "verified", "mismatched", "read_back", "files")})
 		Save(folder, state)
 		log.Say("{}: {}, {}.".format(step, result[0], result[1]))
+		if step == "copy" and not (result[0] == "done" and copied.get("files") is not None):
+			CopyResult(folder, copied.get("dest")) # ended without FinishCopy: the copy's post.json says so too
+		if interrupted is not None:
+			raise interrupted
 	# Post's logs copied again and checked, now that the copy's result is in them; then, with delete, the folder
 	# deleted here: last, once nothing more is written into it
 	if results.get("copy", ("",))[0] == "done" and copied.get("files") is not None and not copied.get("mismatched"):

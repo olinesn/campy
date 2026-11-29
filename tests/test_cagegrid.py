@@ -503,6 +503,7 @@ def test_numba_off_or_missing_leaves_numpy(monkeypatch):
 	want = [cagegrid.Views(cams, None, maps, fast=False).Project(c, P) for c in range(len(cams))]
 	idle = {"state": "idle", "module": None, "seconds": None, "error": None, "thread": None}
 	# CAMPY_NUMBA=0: not loaded at all
+	NumbaLoadersDone() # the loader the work above started (a sorter, a tracker or views start one), if any
 	monkeypatch.setattr(cagegrid, "_FAST", dict(idle))
 	monkeypatch.setenv("CAMPY_NUMBA", "0")
 	vw = cagegrid.Views(cams, None, maps)
@@ -511,6 +512,7 @@ def test_numba_off_or_missing_leaves_numpy(monkeypatch):
 		got = vw.Project(c, P)
 		assert np.array_equal(got[0], uv, equal_nan=True) and np.array_equal(got[1], ok)
 	# No numba: said so, and numpy
+	NumbaLoadersDone() # the loader the work above started (a sorter, a tracker or views start one), if any
 	monkeypatch.setattr(cagegrid, "_FAST", dict(idle))
 	monkeypatch.delenv("CAMPY_NUMBA")
 	monkeypatch.setitem(sys.modules, "numba", None)
