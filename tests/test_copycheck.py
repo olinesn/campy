@@ -968,6 +968,136 @@ def test_a_copy_the_panel_left_says_so_in_the_copy(tmp_path, monkeypatch):
 	finally:
 		release.set()
 		assert ended.wait(30) # the copy it left ends before the test does
+
+
+# ------------------------------------------------------------------ post.log says how the copy step ended
+
+def result_lines(side):
+	# post.log's lines of the copy step's result, as campy-session post writes them ("copy: done, ..."), stamps aside
+	try:
+		with open(os.path.join(side, "logs", post.POST_LOG), encoding="utf-8") as f:
+			lines = [line.rstrip("\n").split(" ", 1)[-1] for line in f]
+	except OSError:
+		return []
+	return [line for line in lines if line.startswith(("copy: done, ", "copy: failed, ", "copy: skipped, "))]
+
+
+def result_line(step):
+	# The copy step's result line as campy-session post writes it into post.log (post.Steps)
+	return "copy: {}, {}.".format(step["state"], step["message"])
+
+
+def by_hand_deleting(folder, share):
+	return post.Main([folder, "--only", "copy", "--to", share, "--delete-after-verify"])
+
+
+def by_the_panel_deleting(folder, share):
+	queue = queue_with([])
+	queue.Add(folder, share, delete=True)
+	return 0 if finished(queue)["state"] == "done" else 1
+
+
+@pytest.mark.parametrize("ending", ["done", "verified and deleted", "a file not the same", "the copy program failed",
+	"stopped part way"])
+@pytest.mark.parametrize("run", ["post", "the panel"])
+def test_post_log_says_how_the_copy_step_ended(tmp_path, monkeypatch, run, ending):
+	# The recording's post.log, and the copy's, end the copy step with its result line, the panel's copy as post's by
+	# hand: what a person reads to know how it ended (and, failed, to copy it again)
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	folder = recording(tmp_path, "2026-11-10_16-40-00")
+	dest = os.path.join(share, "2026-11-10_16-40-00")
+	if ending == "a file not the same":
+		spoil_after_copy(monkeypatch, flip_a_bit)
+	elif ending == "the copy program failed":
+		cut_short(monkeypatch, folder)
+	elif ending == "stopped part way":
+		def gone(*args, **kwargs):
+			raise OSError("the share went away")
+		monkeypatch.setattr(copycheck, "Check", gone)
+	deleting = ending == "verified and deleted"
+	copy = {("post", False): by_hand, ("post", True): by_hand_deleting, ("the panel", False): by_the_panel,
+		("the panel", True): by_the_panel_deleting}[run, deleting]
+	assert copy(folder, share) == (0 if ending in ("done", "verified and deleted") else 1)
+	step = copys_step(dest) if deleting else post.Load(folder)["steps"]["copy"]
+	line = result_line(step)
+	assert step["state"] == ("done" if ending in ("done", "verified and deleted") else "failed"), step
+	if deleting:
+		assert not os.path.exists(folder)
+	else:
+		assert result_lines(folder) == [line], (line, result_lines(folder))
+	assert result_lines(dest) == [line], (line, result_lines(dest))
+
+
+@pytest.mark.parametrize("copying", [True, False], ids=["while it copied", "before its copy"])
+def test_post_log_says_a_copy_the_panel_left(tmp_path, monkeypatch, copying):
+	# Close now, without the copies: the recording's post.log says it was left, with the command that copies it by
+	# hand; the copy's too, once its folder was claimed
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	first, second = recording(tmp_path, "2026-11-10_16-50-00"), recording(tmp_path, "2026-11-10_16-55-00")
+	folder = first if copying else second
+	dest = os.path.join(share, os.path.basename(folder))
+	entered, release, ended = threading.Event(), threading.Event(), threading.Event()
+	real, step_copy = post.RunCopier, post.StepCopy
+
+	def copier(command, *args, **kwargs):
+		entered.set()
+		release.wait(20)
+		return real(command, *args, **kwargs)
+
+	def stepped(*args, **kwargs):
+		try:
+			return step_copy(*args, **kwargs)
+		finally:
+			ended.set()
+	monkeypatch.setattr(post, "RunCopier", copier)
+	monkeypatch.setattr(post, "StepCopy", stepped)
+	queue = queue_with([])
+	queue.Add(first, share)
+	queue.Add(second, share) # waits behind the first
+	assert entered.wait(30)
+	try:
+		assert len(queue.Leave()) == 2
+		step = post.Load(folder)["steps"]["copy"]
+		line = result_line(step)
+		assert step["state"] == "skipped" and '--only copy --to "{}"'.format(share) in line, step
+		assert result_lines(folder) == [line], (line, result_lines(folder))
+		if copying:
+			assert result_lines(dest) == [line], (line, result_lines(dest))
+		else:
+			assert not os.path.exists(dest)
+	finally:
+		release.set()
+		assert ended.wait(30) # the copy it left ends before the test does
+
+
+def test_a_copy_that_ended_is_not_left_after_it(tmp_path, monkeypatch):
+	# The panel closes just after a copy failed, its result in post.json and post.log: not marked left after it (that
+	# said, in both, that a copy that had ended was left, and replaced its result)
+	share = str(tmp_path / "share")
+	os.makedirs(share)
+	folder = recording(tmp_path, "2026-11-10_17-00-00")
+	cut_short(monkeypatch, folder)
+	entered, release = threading.Event(), threading.Event()
+	real = post.CopyResult
+
+	def slow(*args, **kwargs):
+		entered.set()
+		release.wait(20)
+		return real(*args, **kwargs)
+	monkeypatch.setattr(post, "CopyResult", slow)
+	queue = queue_with([])
+	queue.Add(folder, share)
+	assert entered.wait(30)
+	try:
+		assert queue.Leave() == [] and len(queue.Pending()) == 1
+	finally:
+		release.set()
+	job = finished(queue)
+	step = post.Load(folder)["steps"]["copy"]
+	assert job["state"] == step["state"] == "failed", (job, step)
+	assert result_lines(folder) == [result_line(step)]
 def full_disk(src, dst):
 	# The disk fills as the file is written (or the share drops): its first bytes there, then ENOSPC
 	with open(src, "rb") as f, open(dst, "wb") as g:
