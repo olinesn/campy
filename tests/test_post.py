@@ -599,6 +599,21 @@ def test_copy_puts_the_whole_folder_under_copy_to(tmp_path):
 	assert (folder / "Camera0" / "0.mp4").exists() # nothing deleted
 
 
+def test_a_folder_with_none_of_the_recordings_files_is_not_said_copied_and_checked(tmp_path):
+	# Moved away or deleted since: only post's own logs in it (post.Log makes them), or not there at all. A check of no
+	# files is no check: failed, not "every file checked byte for byte (0 files)", and nothing copied
+	folder = tmp_path / "rec" / "2026-10-23_10-00-00"
+	log = post.Log(str(folder))
+	log.Say("copy...")
+	dest = tmp_path / "nas"
+	state, message = post.StepCopy(str(folder), {"copy": {"to": str(dest)}}, log)
+	assert state == "failed" and "holds none of the recording's files" in message, message
+	gone = tmp_path / "rec" / "2026-10-23_11-00-00"
+	state, message = post.StepCopy(str(gone), {"copy": {"to": str(dest)}}, log)
+	assert state == "failed" and "isn't there" in message, message
+	assert not gone.exists() and not dest.exists()
+
+
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("rsync"), reason="no copy program: shutil copies")
 def test_copy_says_which_process_copies(tmp_path):
 	# The panel follows how much it has written (copyqueue.Written)
