@@ -89,21 +89,43 @@ def Finish(proc, timeout=90):
 
 
 def Ffmpegs(proc, timeout=20):
-	# The ffmpeg of each camera, by its video's folder: once every camera's is running
+	# The ffmpeg of each camera, by its video's folder: once every camera's is running. Failing, it says why: whether
+	# campy-acquire had exited, what it said, and which processes it had started
 	deadline = time.monotonic() + timeout
-	while time.monotonic() < deadline:
+	seen = {}
+	while time.monotonic() < deadline and proc.poll() is None:
 		found = {}
-		for child in psutil.Process(proc.pid).children(recursive=True):
+		try:
+			children = psutil.Process(proc.pid).children(recursive=True)
+		except psutil.Error:
+			children = []
+		for child in children:
 			try:
 				cmd = child.cmdline()
 			except psutil.Error:
 				continue
+			seen[child.pid] = " ".join(cmd)
 			if cmd and "ffmpeg" in os.path.basename(cmd[0]) and cmd[-1].endswith("emuclip.mp4"):
 				found[os.path.basename(os.path.dirname(cmd[-1]))] = child
 		if len(found) >= 2:
 			return found
 		time.sleep(0.1)
-	raise AssertionError("no ffmpeg found")
+	exited = proc.poll()
+	if exited is None:
+		# Every process it started too, which would otherwise hold its output open
+		try:
+			tree = [psutil.Process(proc.pid)] + psutil.Process(proc.pid).children(recursive=True)
+		except psutil.Error:
+			tree = []
+		for p in tree:
+			try:
+				p.kill()
+			except psutil.Error:
+				pass
+	out, _ = proc.communicate(timeout=30)
+	raise AssertionError("not every camera's ffmpeg found in {:g} s: campy-acquire {}; the processes it started (by "
+		"pid, as last seen): {}; it said:\n{}".format(timeout, "had exited with {}".format(exited) if exited is not None
+		else "still ran (killed now)", seen, out))
 
 
 def Written(ffmpeg, timeout=20):
