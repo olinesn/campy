@@ -262,6 +262,30 @@ def test_files_short_of_frames_are_cut_as_the_video_is(tmp_path, monkeypatch):
 	assert "have 19 of the video's 28 frames" in times.error
 
 
+def test_a_frame_lost_just_past_a_short_file_leaves_the_file_alone(tmp_path, monkeypatch):
+	# The files have the first 20 frames (later writes failed), and the video lost frame 21: the first frame the
+	# files don't have. There is nothing of it to leave out, so the files keep their 20 rows, less frame 5
+	FlakyDisk(monkeypatch, lambda name, n: n >= 3)
+	times = frametimes.FrameTimes(str(tmp_path), 10)
+	for k in range(1, 36):
+		times.Add(k, k / 80, 1000 + k)
+	times.Close(keep=30, drop=[4, 20])
+	video = [k for k in range(1, 31) if k not in (5, 21)]
+	assert times.saved == (19, 19)
+	assert list(np.load(tmp_path / "frametimes.npy")[0]) == video[:19]
+	assert list(np.load(tmp_path / "hosttimes.npy")) == [1000 + k for k in video[:19]]
+
+
+def test_truncate_never_claims_values_a_file_does_not_have(tmp_path):
+	# Asked to keep more than it holds, a file keeps what it has: it isn't grown with zeros its header then counts
+	npy = frametimes.GrowingNpy(tmp_path / "times.npy", np.int64)
+	npy.Append([7, 8, 9])
+	npy.Truncate(10)
+	npy.Close()
+	assert npy.count == 3 and list(np.load(tmp_path / "times.npy")) == [7, 8, 9]
+	assert os.path.getsize(tmp_path / "times.npy") == 128 + 3 * 8
+
+
 def test_a_file_that_could_not_be_made_is_made_with_the_next_batch(tmp_path, monkeypatch):
 	made = frametimes.GrowingNpy.__init__
 	calls = []
@@ -446,6 +470,31 @@ def test_trigger_gaps_learns_a_trigger_at_another_rate():
 	for k in range(100):
 		assert gaps.Add(k / 30, k + 1) == 0
 	assert gaps.Add(102 / 30, 101) == 2 and gaps.missed == 2 and gaps.frame == 101
+
+
+def test_trigger_gaps_learns_the_period_past_a_stray_short_step():
+	# One glitch on the trigger line while the period is learned gives a step of a fraction of a period: the period
+	# is the steps' median, not their shortest, so the frames after it are no gaps
+	gaps = frametimes.TriggerGaps()
+	t = [k / 30 for k in range(1, 11)] + [10.3 / 30] + [k / 30 for k in range(11, 101)]
+	assert [gaps.Add(s, n) for n, s in enumerate(t, 1)] == [0] * len(t)
+	assert gaps.period == pytest.approx(1 / 30) and gaps.missed == 0
+
+
+def test_trigger_gaps_counts_every_pulse_of_a_long_gap_before_the_period_is_known():
+	# Pulses 6, 7 and 8 without a frame, while the period is still being learned: all 3 are counted once it is
+	gaps = frametimes.TriggerGaps()
+	t = [k / 30 for k in range(1, 61) if k not in (6, 7, 8)]
+	new = [gaps.Add(s, n) for n, s in enumerate(t, 1)]
+	assert sum(new) == gaps.missed == 3 and gaps.frame == 6
+
+
+def test_trigger_gaps_waits_for_timestamps_that_move():
+	# A camera whose timestamps don't advance (all 0: a camera with its timestamps off) gives no period to learn,
+	# and no gaps: it never divides by a period of 0
+	gaps = frametimes.TriggerGaps()
+	assert [gaps.Add(0.0, n) for n in range(1, 101)] == [0] * 100
+	assert gaps.period is None and gaps.missed == 0
 
 
 def test_the_step_over_a_camera_unplugged_is_no_missed_pulses():
