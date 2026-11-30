@@ -1505,7 +1505,7 @@ def RecoverAcquisition(camera, cam_params):
 # pulse of its own. Taken as that run's first frames, they number each of the
 # camera's later frames one (or more) ahead of the other cameras' frames of the
 # same pulse, for the whole recording, and so does campy-live's live feed. On
-# the ChronicRecord PC (three BFS-U3-13Y3M, PySpin 4.4, Windows, 2026-10-20),
+# the Dell Pro Max Slim FCS1250 (three BFS-U3-13Y3M, PySpin 4.4, Windows, 2026-10-20),
 # runs after a killed one had a camera deliver one frame more than it started
 # (flirStreamDeliveredFrameCount 11741, the others 11740), its frames reached
 # the computer one frame period after the others' of the same number, and

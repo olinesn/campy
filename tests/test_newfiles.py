@@ -237,7 +237,7 @@ def first_recording(tmp_path_factory):
 
 @pytest.mark.parametrize("preflight", ["error", "warn", "off"])
 def test_a_second_recording_into_the_same_folder_stops_before_recording(tmp_path, first_recording, preflight):
-	# The ChronicRecord PC, 2026-10-18: the second replaced the first's video,
+	# The Dell Pro Max Slim FCS1250, 2026-10-18: the second replaced the first's video,
 	# frametimes.npy, hosttimes.npy and metadata.csv, without a word
 	import shutil
 	folder = tmp_path / "rec"

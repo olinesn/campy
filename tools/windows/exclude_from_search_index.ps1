@@ -16,7 +16,7 @@
 #
 # What it changes, and nothing else: it adds "exclude" rules to Windows Search's list of indexed places (the same
 # list as Settings > Privacy & security > Searching Windows > Excluded folders), for
-#   - the recording folders given with -Folder (default C:\campy_data, C:\data and D:\data, the ChronicRecord PC's session
+#   - the recording folders given with -Folder (default C:\campy_data, C:\data and D:\data, the Dell Pro Max Slim FCS1250's session
 #     folders since 2026-11-05, on D: since 2026-11-10; one that doesn't exist is skipped). Windows doesn't index a folder outside the
 #     user folder anyway; the rule keeps it out if "Enhanced" search (the whole disk) is ever turned on. A recording
 #     folder inside the user folder (Documents, Videos, the Desktop) is indexed until excluded;

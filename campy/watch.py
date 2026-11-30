@@ -803,7 +803,7 @@ class Watch:
 		key = "{}/queue".format(name)
 		waiting = row["queued"] / self.frameRate # seconds of frames waiting for ffmpeg
 		# ffmpeg opens its encoder only once its first frame comes: four Quick Sync encoders opening at once let
-		# about a second of frames pile up (the ChronicRecord PC, 60 fps), and then catch up. So for its first
+		# about a second of frames pile up (the Dell Pro Max Slim FCS1250, 60 fps), and then catch up. So for its first
 		# STALL_START_S of frames, a camera's ffmpeg (its first, or a new one after a restart) gets no warning;
 		# critical (frames about to be dropped) is still said, and so are dropped frames
 		begun = self.writeFrom.get(c)
