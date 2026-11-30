@@ -284,6 +284,7 @@ def test_stop_ends_after_the_current_bout(tmp_path, board):
 	time.sleep(1.0) # in bout 1
 	stop = control(tmp_path, port, "stop")
 	assert stop.returncode == 0 and "ends after its current bout" in stop.stdout, stop.stdout
+	assert "(board t=3.0 s)" in stop.stdout, stop.stdout # the end the board said, not when the stop was sent
 	status = wait_done(tmp_path)
 	assert status["state"] == "done"
 	text = timestamps(tmp_path)
@@ -293,6 +294,22 @@ def test_stop_ends_after_the_current_bout(tmp_path, board):
 	assert text.count("Output A (Record Gate): HIGH") == 1 # bout 2 never started
 
 
+def test_a_stop_now_is_kept_whatever_stop_comes_with_it(tmp_path):
+	# Requests the session takes together (Ctrl-C and SIGUSR1, or the stop file and a signal) before it sends one:
+	# "now" wins, in either order
+	for first, then in (("now", "bout"), ("bout", "now"), ("now", "now")):
+		session = cc.Session(cc.Settings(SHORT), "nowhere", str(tmp_path / first / then / "state"),
+			str(tmp_path / first / then / "logs"))
+		session.RequestEnd(first)
+		session.RequestEnd(then)
+		assert session.end_requested == "now", (first, then)
+	session.RequestEnd("bout")
+	assert session.end_requested == "now"
+	only = cc.Session(cc.Settings(SHORT), "nowhere", str(tmp_path / "only" / "state"), str(tmp_path / "only" / "logs"))
+	only.RequestEnd("bout")
+	assert only.end_requested == "bout"
+
+
 def test_stop_now_ends_on_a_whole_pulse(tmp_path, board):
 	# Stop --now mid-bout, as test_stop_now_on_any_computer: in SHORT's bout 1, whose camera runs 1.5 s (0.5 to 2 s),
 	# the stop 1.2 s in plus its Python starting came after the camera's last pulse on a busy CI runner (all 90 made:
@@ -300,11 +317,24 @@ def test_stop_now_ends_on_a_whole_pulse(tmp_path, board):
 	port, log_path = board
 	assert control(tmp_path, port, "start", settings=ONE_LONG_BOUT).returncode == 0
 	time.sleep(1.2) # the camera running (from 0.5 s): over 20 pulses made, 9 s of its 10 left for the stop to come
+	asked = time.time()
 	stop = control(tmp_path, port, "stop", "--now", settings=ONE_LONG_BOUT)
 	assert stop.returncode == 0 and "Session stopped" in stop.stdout, stop.stdout
 	text = timestamps(tmp_path)
 	n = int(re.search(r"Session over: (\d+) camera pulses", text).group(1))
 	assert 20 < n < 600, n
+	# The stop came when it was sent, not seconds later. 20 < n < 600 only says it came mid-bout: a stop a few seconds
+	# late passes that. So: the session sent it soon after 'stop --now' ran (that Python's start and the stop file's
+	# poll; 5 s for a busy runner), the board ended the session when it read it, and the camera's pulses are those
+	# before that end. The simulated board's clock only falls behind this computer's when it is held up (sim.cpp's
+	# Waited), never ahead, so a busy runner can't make the board's end look later than it was
+	status = cc.ReadStatus(str(tmp_path / "state"))
+	(sent,) = re.findall(r"^\[([^\]]+)\] SYSTEM: Stop requested: everything goes low now", text, re.M)
+	sent = datetime.strptime(sent, "%Y-%m-%d %H:%M:%S.%f").timestamp()
+	assert sent - asked < 5.0, sent - asked
+	assert status["end_sent"] and status["ends_s"] < sent - status["started"] + 1.0, (status, sent)
+	first_s, period_s = 0.5, 1 / 60 # ONE_LONG_BOUT's camera: from 0.5 s, at 60 Hz
+	assert n <= (status["ends_s"] - first_s) / period_s + 2, (n, status["ends_s"])
 	p = pins(log_path)
 	up = np.array([t for t, level in p[3] if level == 1])
 	down = np.array([t for t, level in p[3] if level == 0][1:])
