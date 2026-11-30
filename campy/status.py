@@ -20,9 +20,9 @@ from campy import clock
 
 # A camera's row: its fields, in this order
 FIELDS = ("grabbed", "queued", "sent", "dropped", "frameNs", "sentNs", "state", "restarts", "counted", "lost",
-	"missed", "missedNs", "missedFrame", "hostNs", "reconnects", "goneFrames")
+	"missed", "missedNs", "missedFrame", "pulseNs", "reconnects", "goneFrames")
 GRABBED, QUEUED, SENT, DROPPED, FRAME_NS, SENT_NS, STATE, RESTARTS, COUNTED, LOST_FRAMES, MISSED, MISSED_NS, \
-	MISSED_FRAME, HOST_NS, RECONNECTS, GONE_FRAMES = range(len(FIELDS))
+	MISSED_FRAME, PULSE_NS, RECONNECTS, GONE_FRAMES = range(len(FIELDS))
 WIDTH = 16 # words per camera: room for more fields
 
 # Cameras whose last frames are this close stopped together: the trigger, not a camera
@@ -63,12 +63,13 @@ class Camera:
 		self.a = array
 		self.o = n * WIDTH
 
-	def Frame(self, grabbed, queued, hostNs=0):
-		# A frame grabbed (its number), the frames waiting for ffmpeg as it came, and its host time (hosttimes.npy's)
+	def Frame(self, grabbed, queued, pulseNs=0):
+		# A frame grabbed (its number), the frames waiting for ffmpeg as it came, and its trigger pulse's time on
+		# hosttimes.npy's clock, without the delays that come and go (unicam.PulseClock)
 		a = self.a
 		if a is not None:
 			o = self.o
-			a[o + HOST_NS] = hostNs
+			a[o + PULSE_NS] = pulseNs
 			a[o + GRABBED] = grabbed
 			a[o + QUEUED] = queued
 			a[o + FRAME_NS] = Now()
@@ -82,18 +83,22 @@ class Camera:
 
 	def Others(self):
 		"""
-		The other cameras grabbing: [(their newest frame's number, its host
+		The other cameras grabbing: [(their newest frame's number, its pulse's
 		time ns)], for a camera back after it was unplugged to number its
-		frames as theirs (unicam.Resume). Empty outside campy-acquire, or with
-		no other camera grabbing.
+		frames as theirs (unicam.Resume). The pulse's time is on hosttimes.npy's
+		clock, but without the delays that come and go (unicam.PulseClock): a
+		camera whose frames are backed up (a busy writer, a pause, a loaded
+		computer) has its newest frame's own pulse there, not the later time it
+		reached campy. Empty outside campy-acquire, or with no other camera
+		grabbing.
 		"""
 		a = self.a
 		if a is None:
 			return []
 		def Read():
-			return {o: (int(a[o + GRABBED]), int(a[o + HOST_NS])) for o in range(0, len(a) - WIDTH + 1, WIDTH)
+			return {o: (int(a[o + GRABBED]), int(a[o + PULSE_NS])) for o in range(0, len(a) - WIDTH + 1, WIDTH)
 				if o != self.o and a[o + STATE] == GRABBING}
-		# A camera's number and host time are two stores: read twice, 1 ms apart, and kept where both reads agree
+		# A camera's number and pulse time are two stores: read twice, 1 ms apart, and kept where both reads agree
 		# (one taken as its next frame came in between could pair a number with the next frame's time)
 		first = Read()
 		time.sleep(0.001)

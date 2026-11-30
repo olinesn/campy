@@ -27,7 +27,8 @@ camera a camera index or * (every camera), from its frame-th frame on:
 	lost    the camera is gone (unplugged): unicam.CameraLost; with
 	        <seconds>, plugged back in that long after (Reopen opens it
 	        again, cameraReconnect), its clock started again at 0 as a
-	        FLIR camera's is, its next frame on the next pulse
+	        FLIR camera's is, its next frame on the next pulse, and its
+	        own pulses from there, whatever numbers campy gives its frames
 "*:stall@60+5" pauses every camera after 60 frames for 5 s; "1:lost@20+5"
 unplugs camera 1 at its frame 20, and plugs it back in 5 s later.
 """
@@ -167,7 +168,7 @@ class EmulatedCamera:
 		self.goneAt = None # lost: when it was unplugged (time.perf_counter)
 		self.resume = False # plugged back in: its next frame is the next pulse's
 		self.due = None # when the frame get_data returned last was due (time.perf_counter): its timestamp
-		self.firstBack = None # plugged back in: the first frame's pulse, until campy asks for the frame after it
+		self.pulse = None # plugged back in: its next frame's pulse, its own count from then on
 		self.clockStart = 0.0 # its clock's 0 (time.perf_counter): when it was plugged back in (Reopen)
 
 	def Fault(self, frameNumber):
@@ -236,21 +237,17 @@ class EmulatedCamera:
 		if self.faults:
 			self.Fault(frameNumber)
 			start = self.startTime
-		if self.firstBack is not None:
-			# The frame after the first one back. campy numbered that first frame (unicam.Resume.Number) by when it
-			# reached the computer against the other cameras' newest frames, a pulse or more off when theirs came in
-			# late; its frames go on from that number (frameNumber), on those pulses. So that its timestamps step one
-			# period a frame across it, as a camera's do, its clock moves by as many periods as campy's number was
-			# off: as if it had come back on the pulse campy numbered it. (Its timestamps went back, or skipped
-			# pulses, when that number was off.) What this leaves out: a real camera keeps to its own pulses, and its
-			# frames stay that far off campy's numbers
-			self.clockStart += (frameNumber - self.firstBack - 1) * self.framePeriod
-			self.firstBack = None
 		if self.resume and self.framePeriod > 0:
 			# Back after it was unplugged: the trigger went on meanwhile, so its next frame is the next pulse's
 			self.resume = False
-			frameNumber = max(frameNumber, int(np.ceil((time.perf_counter() - start) / self.framePeriod)))
-			self.firstBack = frameNumber
+			self.pulse = max(frameNumber, int(np.ceil((time.perf_counter() - start) / self.framePeriod)))
+		if self.pulse is not None:
+			# Since then, one pulse a frame, its own, whatever number campy asks for: a real camera keeps to its
+			# pulses, so a first frame back that campy numbered off stays that far off the other cameras' frames of
+			# the same number for the rest of the recording, as it would with real cameras. (It followed campy's
+			# number, and moved its clock with it, until campy numbered that frame by the pulses' times, unicam.
+			# PulseClock: so the end-to-end test could not see a number off)
+			frameNumber, self.pulse = self.pulse, self.pulse + 1
 		# The frame first, then the wait until its time (relative to frame 0):
 		# reading it does not make it late
 		img = self.clip.get_data(frameNumber)
