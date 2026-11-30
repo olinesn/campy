@@ -251,7 +251,8 @@ def Files(folder, skip=()):
 			rel = os.path.relpath(os.path.join(root, name), folder).replace(os.sep, "/")
 			if rel not in skip:
 				found.append(rel)
-	return found
+	# one order over every path: os.walk gives a folder's own files before its subfolders'
+	return sorted(found)
 
 
 def Snapshot(folder, skip=()):
