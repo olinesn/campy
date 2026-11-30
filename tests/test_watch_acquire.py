@@ -89,21 +89,57 @@ def Finish(proc, timeout=90):
 
 
 def Ffmpegs(proc, timeout=20):
-	# The ffmpeg of each camera, by its video's folder: once every camera's is running
+	# The ffmpeg of each camera, by its video's folder: once every camera's is running. Failing, it says why: whether
+	# campy-acquire had exited, what it said, and which processes it had started
 	deadline = time.monotonic() + timeout
-	while time.monotonic() < deadline:
+	seen = {}
+	while time.monotonic() < deadline and proc.poll() is None:
 		found = {}
-		for child in psutil.Process(proc.pid).children(recursive=True):
+		try:
+			children = psutil.Process(proc.pid).children(recursive=True)
+		except psutil.Error:
+			children = []
+		for child in children:
 			try:
 				cmd = child.cmdline()
 			except psutil.Error:
 				continue
+			seen[child.pid] = " ".join(cmd)
 			if cmd and "ffmpeg" in os.path.basename(cmd[0]) and cmd[-1].endswith("emuclip.mp4"):
 				found[os.path.basename(os.path.dirname(cmd[-1]))] = child
 		if len(found) >= 2:
 			return found
 		time.sleep(0.1)
-	raise AssertionError("no ffmpeg found")
+	exited = proc.poll()
+	if exited is None:
+		# Every process it started too, which would otherwise hold its output open
+		try:
+			tree = [psutil.Process(proc.pid)] + psutil.Process(proc.pid).children(recursive=True)
+		except psutil.Error:
+			tree = []
+		for p in tree:
+			try:
+				p.kill()
+			except psutil.Error:
+				pass
+	out, _ = proc.communicate(timeout=30)
+	raise AssertionError("not every camera's ffmpeg found in {:g} s: campy-acquire {}; the processes it started (by "
+		"pid, as last seen): {}; it said:\n{}".format(timeout, "had exited with {}".format(exited) if exited is not None
+		else "still ran (killed now)", seen, out))
+
+
+def Written(ffmpeg, timeout=20):
+	# The video an ffmpeg writes, once it holds something: its encoder has opened and its first fragment is cut
+	# (delay_moov: about a second of frames). Stopped before that, an ffmpeg has written nothing, and campy starts it
+	# again on the same empty file with the same frames, the camera going on (writer.FirstFrames): an encoder that
+	# did not open, not a stop
+	video = ffmpeg.cmdline()[-1]
+	video = video if os.path.isabs(video) else os.path.join(ffmpeg.cwd(), video)
+	deadline = time.monotonic() + timeout
+	while not (os.path.exists(video) and os.path.getsize(video) > 0) and time.monotonic() < deadline:
+		time.sleep(0.05)
+	assert os.path.getsize(video) > 0, video
+	return video
 
 
 def Session(tmp_path):
@@ -113,6 +149,15 @@ def Session(tmp_path):
 
 def Texts(service):
 	return [t.split("*Test rig*: ", 1)[1] for t in service.Texts()]
+
+
+def Summary(texts):
+	# The recording's summary: the last message, but for a trigger pulse a triggered camera missed in the last
+	# seconds, said when the recording ends (its count is in the summary too), which can come after it: the summary
+	# goes ahead of the messages still waiting (GitHub's Windows runner, 6 tests at once, 24 November 2026)
+	ends = [t for t in texts if re.match(r"Recording \S+ (ended|stopped by campy) after ", t)]
+	assert ends, texts
+	return ends[-1]
 
 
 def test_a_recording_that_goes_well(tmp_path, service):
@@ -179,7 +224,10 @@ def test_an_error_in_campy_acquire_is_a_critical_end(tmp_path, service):
 def test_ffmpeg_killed(tmp_path, service):
 	proc = Start(tmp_path, service, rec=8)
 	ffmpegs = Ffmpegs(proc)
-	time.sleep(1.5)
+	# Killed once its video holds something. Before, it was killed 1.5 s after the ffmpegs started: on a busy CI
+	# runner Camera1's had then taken 6 frames and written nothing, so campy started it again, and the recording
+	# ended well (GitHub's Windows runner, PR #508, 29 November 2026)
+	Written(ffmpegs["Camera1"])
 	ffmpegs["Camera1"].kill()
 	killed = time.monotonic()
 	while not any("Camera1: ffmpeg stopped" in t for t in Texts(service)) and time.monotonic() - killed < 10:
@@ -205,12 +253,7 @@ def test_ffmpeg_frozen(tmp_path, service):
 	# stall is warned of. Before, it was stopped 1.5 s after the ffmpegs started, before the trigger's first frame
 	# on a busy CI runner now and then: the warning (a quarter of writeQueueMaxSec) came in those first frames' second,
 	# so wasn't said, and the stall was first said already critical, with no "worse:" (Linux, Python 3.9)
-	video = ffmpegs["Camera0"].cmdline()[-1]
-	video = video if os.path.isabs(video) else os.path.join(ffmpegs["Camera0"].cwd(), video)
-	deadline = time.monotonic() + 20
-	while not (os.path.exists(video) and os.path.getsize(video) > 0) and time.monotonic() < deadline:
-		time.sleep(0.05)
-	assert os.path.getsize(video) > 0, video
+	Written(ffmpegs["Camera0"])
 	time.sleep(2.0) # STALL_START_S, the watch's next look (EVERY_S 0.25 s) and a margin
 	ffmpegs["Camera0"].suspend() # SIGSTOP: it takes no frames, as when the disk stops taking writes
 	time.sleep(5)
@@ -246,6 +289,37 @@ def test_a_camera_unplugged_and_never_back(tmp_path, service):
 	assert "it was not plugged back in before the recording ended" in out, out
 
 
+SYSTEM_NOT_CLOSED = """
+import os
+from campy.cameras import emu
+class _Driver:
+	# Stands in for Spinnaker's objects after its system did not close: their own clean-up, as Python ends, throws
+	# in C++ and aborts the process (exit code 134 on the EVO-X2, 30 November 2026)
+	def __del__(self):
+		os.abort()
+def _close(system, device_list):
+	emu._left = _Driver()
+	raise RuntimeError("Spinnaker: Can't clear a camera because something still holds a reference to the camera "
+		"[-1004]")
+emu.CloseSystem = _close
+"""
+
+
+def test_a_camera_system_that_does_not_close_ends_campy_with_its_own_exit_code(tmp_path, service):
+	# A camera unplugged and never back (its USB stuck), then Spinnaker's system did not close: campy said so and
+	# ended with 1 (a camera did not record to the end), not killed by the driver's clean-up as Python ended
+	code, out = Finish(Start(tmp_path, service, rec=4, faults="1:lost@40", extra=SYSTEM_NOT_CLOSED))
+	assert "Could not close the camera systems: " in out and "[-1004]" in out, out
+	assert "it was not plugged back in before the recording ended" in out, out
+	assert code == 1, (code, out)
+	assert "the camera drivers' own clean-up" in out, out
+	assert Session(tmp_path).joinpath("session.json").exists()
+	# A recording that went well, but whose system did not close, ends with 0
+	code, out = Finish(Start(tmp_path, service, rec=2, extra=SYSTEM_NOT_CLOSED))
+	assert "Could not close the camera systems: " in out, out
+	assert code == 0, (code, out)
+
+
 def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service):
 	# Camera 1 unplugged at its frame 60 (2 s in at 30 fps), plugged back in 2 s later (its clock from 0, as a FLIR
 	# camera's after it powers up). It rejoins the recording on the pulse it comes back on: its frame numbers skip the
@@ -261,13 +335,14 @@ def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service):
 	assert any(t.startswith("Camera1: the camera is gone") and "campy waits for it" in t for t in texts), texts
 	assert any(t.startswith("resolved, after ") and "Camera1: back, plugged in again: recording again (at frame" in t
 		for t in texts), texts
-	# The time it was gone (about 60 pulses) is not counted as trigger pulses it missed. A camera can still miss one or
-	# a few when a busy runner holds its emulated frames up, before or after the gap: camera 2 did, and camera 1 after
-	# it came back, on GitHub's Windows runner, 2026-11-12
+	# The time it was gone (about 60 pulses) is not counted as trigger pulses it missed. (Camera 2, and camera 1 after
+	# it came back, missed one or a few on GitHub's Windows runner, 2026-11-12, when an emulated frame read late had a
+	# late timestamp; its pulse's now. A first frame back numbered a pulse off, above, can still make one)
 	missed = [int(m) for t in texts for line in t.splitlines() if "Camera1" in line
 		for m in re.findall(r"no frame for (\d+) trigger pulses?", line)]
 	assert all(m < 20 for m in missed), (missed, texts)
-	assert "with a camera unplugged and plugged back in" in texts[-1] and "unplugged and back 1 time" in texts[-1], texts
+	summary = Summary(texts)
+	assert "with a camera unplugged and plugged back in" in summary and "unplugged and back 1 time" in summary, texts
 	session = Session(tmp_path)
 	frames = {n: np.load(str(session / n / "frametimes.npy")) for n in names}
 	hosts = {n: np.load(str(session / n / "hosttimes.npy")) for n in names}
@@ -299,15 +374,19 @@ def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service):
 	aligned = {n: np.loadtxt(str(session / n / "aligned.csv"), delimiter=",", skiprows=1) for n in ("Camera0", "Camera1")}
 	shift = {n: (a[:, 1] - a[:, 0]).astype(int) for n, a in aligned.items()}
 	# Across the gap, campy-align puts camera 1's first frame back as many triggers after its last frame before as
-	# their numbers are apart; and camera 1 on camera 0's trigger for each number, when both cameras' timestamps came
-	# clean. (Emulated cameras time-stamp a frame as it is read, so on a busy runner one held up lands a trigger off,
-	# and campy-align's view of that camera wanders: camera 0's did by up to 2 triggers on GitHub's Windows runner,
-	# 2026-11-12. That camera 1 is on camera 0's pulses is checked by host time above, and with real cameras, whose
-	# timestamps are their own, in docs/alerts.md.)
+	# their numbers are apart, exactly: an emulated frame's timestamp is its pulse's, however late a busy runner reads
+	# it (campy/cameras/emu.py). It was the time it was read, so on GitHub's Windows runner every camera's steps came
+	# 1.8% longer than the period, and campy-align counted the 63 pulses across the gap as 62 (29 November 2026); and
+	# camera 0's frames wandered by up to 2 triggers (2026-11-12). Camera 0 has no fault, so every frame of it is on
+	# its own number's trigger. Camera 1 on camera 0's trigger for each number: what load can still move is the first
+	# frame back's number, from its host time against the other cameras' (unicam.Resume.Number), a pulse off when the
+	# runner holds that one frame up over half a period; that camera 1 is on camera 0's pulses is checked by host time
+	# above, and with real cameras in docs/alerts.md
 	a1 = aligned["Camera1"]
 	k = int(np.nonzero(a1[:, 0] == before)[0][0])
 	assert int(a1[k + 1, 0]) == after and int(a1[k + 1, 1] - a1[k, 1]) == after - before, a1[k:k + 2]
-	if len(set(shift["Camera0"])) == 1 and len(set(shift["Camera1"])) == 1:
+	assert len(set(shift["Camera0"])) == 1, sorted(set(shift["Camera0"]))
+	if len(set(shift["Camera1"])) == 1:
 		assert set(shift["Camera0"]) == set(shift["Camera1"]), {n: sorted(set(v)) for n, v in shift.items()}
 	assert summary["cameras"]["Camera1"]["triggers_without_frame"] >= after - before - 1, summary["cameras"]["Camera1"]
 
@@ -328,7 +407,10 @@ def test_the_trigger_pauses(tmp_path, service):
 
 def test_a_short_trigger_pause_is_said(tmp_path, service):
 	# Shorter than alertNoFramesSec: no "stopped", but the pause, from the cameras' own timestamps. At 10 fps, so that
-	# a frame a busy test machine grabs late is no pulse missed.
+	# a frame a busy test machine grabs late is no pulse missed. The emulated pause is 8 pulses to the microsecond on
+	# every camera (campy/cameras/emu.py; it overshot by up to 25 ms, more on Windows, and was once said as 9 pulses on
+	# GitHub's Windows runner, 29 November 2026); what load can still move is when a camera reads the frame either
+	# side of it, as any frame: half a pulse (50 ms) late, one before it makes 7
 	code, out = Finish(Start(tmp_path, service, names=("Camera0", "Camera1", "Camera2"), rec=6, frameRate=10,
 		cameraTrigger='"Line0"', faults="*:stall@20+0.8"))
 	assert code == 0, out
@@ -337,8 +419,9 @@ def test_a_short_trigger_pause_is_said(tmp_path, service):
 	assert re.match(r"The trigger paused: all 3 cameras got no frame for the same [78] pulses \(0\.[78]0 s\), just "
 		r"before frame 21, about \d+ s in\.", pause), pause
 	assert not any(t.startswith("No camera has had a frame") for t in texts), texts
-	assert texts[-1].split("\n")[0].endswith(", with the trigger paused:"), texts[-1]
-	assert "- The trigger paused 1 time: " in texts[-1], texts[-1]
+	summary = Summary(texts)
+	assert summary.split("\n")[0].endswith(", with the trigger paused:"), texts
+	assert "- The trigger paused 1 time: " in summary, texts
 
 
 def test_a_planned_pause_is_said_once_not_per_camera(tmp_path, service):
@@ -350,7 +433,15 @@ def test_a_planned_pause_is_said_once_not_per_camera(tmp_path, service):
 		faults="*:stall@20+5"))
 	assert code == 0, out
 	assert re.search(r"Trigger: The trigger paused as planned: all 3 cameras got no frame for the same \d+ pulses", out), out
-	assert "no frame for" not in out.replace("got no frame for the same", ""), out
+	# No camera says the pause as its own: no "no frame for 3 s" of one camera, no missed pulses as many as the
+	# pause's. Every camera's emulated pause is the same length now (campy/cameras/emu.py: each camera's ended at its
+	# own poll, and GitHub's Windows runner, 6 tests at once, had one back a pulse after the others, 28 and 29 November
+	# 2026). A busy runner can still have a camera read a frame half a pulse late, any frame, said apart ("no frame for
+	# 1 trigger pulse that the other cameras got"), as in test_a_camera_unplugged_and_plugged_back_in
+	rest = out.replace("got no frame for the same", "")
+	said = r"no frame for (\d+) trigger pulses?(?: \([\d.]+ s\))?(?: that)? the other cameras got"
+	missed = [int(n) for n in re.findall(said, rest)]
+	assert rest.count("no frame for") == len(missed) and all(n <= 3 for n in missed), out
 	assert "frames again" not in out, out
 	for name in ("Camera0", "Camera1", "Camera2"):
 		assert re.search(r"{} collected 70 frames at (9\.\d|10\.\d) fps for 7 sec of frames \(1[12] sec in all, with 1 "

@@ -375,7 +375,6 @@ class CameraRings:
 
 
 def args_for(prefix, out, *extra):
-	p = ["rules.yaml", "--name", prefix, "--out", out, "--poll-ms", "0.2", "--wait-sec", "5"] + list(extra)
 	# Runner's own parsing, without running Main's signal setup
 	ns = types.SimpleNamespace(rules="rules.yaml", name=prefix, port="", dry_run=False, replay="", out=out,
 		bound_ms=None, stale_ms=200.0, poll_ms=0.2, wait_sec=5.0, duration_s=0.0, live_wait_s=float("inf"))
@@ -607,6 +606,45 @@ class FakePort:
 
 	def close(self):
 		pass
+
+
+class DeadPort(FakePort):
+	"""An open port that hears nothing, whatever is sent: every other open of a Nano ESP32's port on Windows."""
+
+	def __init__(self):
+		super().__init__()
+		self.closed = False
+
+	def write(self, data):
+		with self.lock:
+			self.written.append(data.decode().strip())
+
+	def close(self):
+		self.closed = True
+
+
+def test_an_open_that_hears_nothing_is_opened_again(monkeypatch):
+	# On Windows every other open of the board's port heard nothing (a real Nano ESP32, 23 November): campy-box's
+	# first open of the day landed on one and stopped ("did not answer id"). Now such an open is closed and the port
+	# opened again
+	monkeypatch.setattr(outputs, "OPEN_ANSWER_S", 0.1)
+	opened = []
+
+	def alternating():
+		opened.append(DeadPort() if len(opened) % 2 == 0 else FakePort())
+		return opened[-1]
+
+	board = outputs.Board(port="fake", opener=alternating, heartbeat=0, sync=0)
+	try:
+		assert len(opened) == 2 and board.connection is opened[1] and opened[0].closed
+		assert opened[0].written == ["id"] and opened[1].written[:2] == ["id", "id"] # its own check, then Board's
+	finally:
+		board.Close(off=False)
+	# None answers: OPEN_TRIES opens, then one more whose id fails as before, saying why
+	dead = []
+	with pytest.raises(outputs.BoardError, match=r"did not answer as campy_outputs"):
+		outputs.Board(port="fake", opener=lambda: dead.append(DeadPort()) or dead[-1], heartbeat=0, sync=0)
+	assert len(dead) == outputs.OPEN_TRIES + 1 and all(p.closed for p in dead[:-1])
 
 
 def test_board_refuses_an_older_or_newer_sketch():

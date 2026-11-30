@@ -262,6 +262,157 @@ def test_files_short_of_frames_are_cut_as_the_video_is(tmp_path, monkeypatch):
 	assert "have 19 of the video's 28 frames" in times.error
 
 
+def test_a_frame_lost_just_past_a_short_file_leaves_the_file_alone(tmp_path, monkeypatch):
+	# The files have the first 20 frames (later writes failed), and the video lost frame 21: the first frame the
+	# files don't have. There is nothing of it to leave out, so the files keep their 20 rows, less frame 5
+	FlakyDisk(monkeypatch, lambda name, n: n >= 3)
+	times = frametimes.FrameTimes(str(tmp_path), 10)
+	for k in range(1, 36):
+		times.Add(k, k / 80, 1000 + k)
+	times.Close(keep=30, drop=[4, 20])
+	video = [k for k in range(1, 31) if k not in (5, 21)]
+	assert times.saved == (19, 19)
+	assert list(np.load(tmp_path / "frametimes.npy")[0]) == video[:19]
+	assert list(np.load(tmp_path / "hosttimes.npy")) == [1000 + k for k in video[:19]]
+
+
+def test_truncate_never_claims_values_a_file_does_not_have(tmp_path):
+	# Asked to keep more than it holds, a file keeps what it has: it isn't grown with zeros its header then counts
+	npy = frametimes.GrowingNpy(tmp_path / "times.npy", np.int64)
+	npy.Append([7, 8, 9])
+	npy.Truncate(10)
+	npy.Close()
+	assert npy.count == 3 and list(np.load(tmp_path / "times.npy")) == [7, 8, 9]
+	assert os.path.getsize(tmp_path / "times.npy") == 128 + 3 * 8
+
+
+# A camera process killed (SIGKILL, a power cut) while FrameTimes.Close cuts
+# its files to the video's frames: 1000 frames, numbered 0-999, each arriving
+# at 1000 * n + 7 ns. The child kills itself at one file call, so the moment
+# is exact. LOST: frames given to an ffmpeg that stopped, not in its file
+LOST = list(range(300, 320))
+
+KILLED_CLOSE = textwrap.dedent(r"""
+	import os, signal, sys
+	from campy import frametimes
+	folder, which, at, keep, drop = sys.argv[1], int(sys.argv[2]), sys.argv[3], eval(sys.argv[4]), eval(sys.argv[5])
+	times = frametimes.FrameTimes(folder, every=100, name="Camera0")
+	for n in range(1000):
+		times.Add(n, 0.01 * n, 1000 * n + 7)
+	times.Wait()
+
+	def Kill():
+		os.kill(os.getpid(), signal.SIGKILL)
+
+	class KillAt:
+		# The file's own calls; the kill right after the call named (a "write": the header's), or at the first seek
+		def __init__(self, real):
+			self.real = real
+		def __getattr__(self, name):
+			call = getattr(self.real, name)
+			def Called(*a):
+				if (name, at) in (("seek", "seek"), ("truncate", "cut")):
+					Kill()
+				out = call(*a)
+				if name == at:
+					self.real.flush()
+					Kill()
+				return out
+			return Called if name in ("seek", "write", "truncate") else call
+
+	# "cut": as the file is cut, in place or moved into place; "after replace": once it is
+	replace = os.replace
+	def Replace(a, b):
+		if at == "cut":
+			Kill()
+		replace(a, b)
+		if at == "after replace":
+			Kill()
+	frametimes.os.replace = Replace
+	times.files[which].file = KillAt(times.files[which].file)
+	times.Close(keep=keep, drop=drop)
+	""")
+
+
+def close_killed(folder, which, at, keep=None, drop=()):
+	done = subprocess.run([sys.executable, "-c", KILLED_CLOSE, str(folder), str(which), at, repr(keep), repr(list(drop))],
+		capture_output=True, text=True, timeout=60)
+	assert done.returncode == -9, done.stderr # signal.SIGKILL, which Windows lacks
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="kills the child with SIGKILL, which Windows lacks")
+@pytest.mark.parametrize("at", ["write", "truncate"])
+def test_a_kill_as_close_cuts_frametimes_back_leaves_it_valid(tmp_path, at):
+	# Its ffmpeg stopped, so the video has the first 600 frames. Killed after the
+	# smaller header is written, or after the cut, frametimes.npy is a valid
+	# .npy of the first 600 frames: the header goes first, and a file then
+	# longer than its header says is read as the header says
+	folder = tmp_path / "Camera0"
+	close_killed(folder, 0, at, keep=600)
+	assert list(np.load(folder / "frametimes.npy")[0]) == list(range(600))
+	assert list(np.load(folder / "frametimes.npy", mmap_mode="r")[0]) == list(range(600))
+
+
+def restarted(folder):
+	# What a restarted camera cut short has beside its frame times: its settings, and segments.csv naming the lost
+	from campy import segments
+	with open(os.path.join(folder, "metadata.csv"), "w", newline="") as f:
+		csv.writer(f, quoting=csv.QUOTE_ALL).writerows([("cameraName", "Camera0"), ("cameraMake", "emu"),
+			("frameRate", 100), ("cameraTrigger", "None")])
+	segments.Write(str(folder), [
+		dict(file="0.mp4", first_frame=0, last_frame=499, frames=480, lost=20, lost_frames=segments.Ranges(LOST),
+			ended="ffmpeg stopped"),
+		dict(file="0.part2.mp4", first_frame=500, last_frame=None, frames=None, lost=None, lost_frames="", ended="")])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="kills the child with SIGKILL, which Windows lacks")
+@pytest.mark.parametrize("keep", [None, 900])
+@pytest.mark.parametrize("which, at", [(0, "cut"), (0, "after replace"), (1, "seek")])
+def test_a_kill_as_close_leaves_out_lost_frames_keeps_one_row_per_frame_and_its_arrival_time(tmp_path, which, at,
+		keep):
+	# restartFfmpeg: the lost frames' rows are taken out as the recording
+	# closes. Killed as frametimes.npy is cut, after (the two files then out
+	# of step), or as hosttimes.npy's cut starts: frametimes.npy is
+	# never left with rows twice (rewritten in place, it was), and campy-align
+	# still gives every frame its own arrival time (it gave 680 of 980
+	# another frame's)
+	from campy import align, segments
+	folder = tmp_path / "Camera0"
+	close_killed(folder, which, at, keep=keep, drop=[n for n in LOST if keep is None or n < keep])
+	restarted(folder)
+	frames = np.load(folder / "frametimes.npy")[0].astype(int)
+	frames = frames[segments.KeepRows(frames, segments.LostFrames(str(folder)))].tolist()
+	# The video's frames, or (killed before frametimes.npy was cut) every frame the camera gave, as a recording cut
+	# short has them: the readers then keep the frames its video holds (segments.HeldRows)
+	video = [n for n in range(1000 if keep is None else keep) if n not in LOST]
+	assert frames in (video, [n for n in range(1000) if n not in LOST])
+	cam = align.LoadCamera(str(folder))
+	assert cam["frame"].tolist() == frames
+	assert cam["host_ns"].tolist() == [1000 * n + 7 for n in frames]
+
+
+def test_frames_left_out_as_close_cuts_leave_no_file_beside(tmp_path):
+	times = frametimes.FrameTimes(str(tmp_path), 10)
+	for n in range(100):
+		times.Add(n, n / 80, 1000 + n)
+	times.Close(keep=90, drop=[5, 6, 50])
+	assert sorted(os.listdir(tmp_path)) == ["frametimes.npy", "hosttimes.npy"]
+	video = [n for n in range(90) if n not in (5, 6, 50)]
+	assert list(np.load(tmp_path / "frametimes.npy")[0]) == video
+	assert list(np.load(tmp_path / "hosttimes.npy")) == [1000 + n for n in video]
+
+
+def test_arrival_times_are_matched_to_frames_whatever_was_cut_first():
+	# segments.HostRows: hosttimes.npy longer than frametimes.npy, as a write of frametimes.npy that failed leaves
+	# it mid-recording (lost frames' rows in both), or a kill between the two files' cut (in hosttimes.npy only)
+	from campy import segments
+	host = np.arange(100) * 10
+	every = np.arange(100)
+	assert segments.HostRows(every[:90], host, {5, 6}).tolist() == list(host[:90])
+	cut = np.array([n for n in range(90) if n not in (5, 6)])
+	assert segments.HostRows(cut, host, {5, 6, 95}).tolist() == [10 * n for n in cut]
+
+
 def test_a_file_that_could_not_be_made_is_made_with_the_next_batch(tmp_path, monkeypatch):
 	made = frametimes.GrowingNpy.__init__
 	calls = []
@@ -448,6 +599,31 @@ def test_trigger_gaps_learns_a_trigger_at_another_rate():
 	assert gaps.Add(102 / 30, 101) == 2 and gaps.missed == 2 and gaps.frame == 101
 
 
+def test_trigger_gaps_learns_the_period_past_a_stray_short_step():
+	# One glitch on the trigger line while the period is learned gives a step of a fraction of a period: the period
+	# is the steps' median, not their shortest, so the frames after it are no gaps
+	gaps = frametimes.TriggerGaps()
+	t = [k / 30 for k in range(1, 11)] + [10.3 / 30] + [k / 30 for k in range(11, 101)]
+	assert [gaps.Add(s, n) for n, s in enumerate(t, 1)] == [0] * len(t)
+	assert gaps.period == pytest.approx(1 / 30) and gaps.missed == 0
+
+
+def test_trigger_gaps_counts_every_pulse_of_a_long_gap_before_the_period_is_known():
+	# Pulses 6, 7 and 8 without a frame, while the period is still being learned: all 3 are counted once it is
+	gaps = frametimes.TriggerGaps()
+	t = [k / 30 for k in range(1, 61) if k not in (6, 7, 8)]
+	new = [gaps.Add(s, n) for n, s in enumerate(t, 1)]
+	assert sum(new) == gaps.missed == 3 and gaps.frame == 6
+
+
+def test_trigger_gaps_waits_for_timestamps_that_move():
+	# A camera whose timestamps don't advance (all 0: a camera with its timestamps off) gives no period to learn,
+	# and no gaps: it never divides by a period of 0
+	gaps = frametimes.TriggerGaps()
+	assert [gaps.Add(0.0, n) for n in range(1, 101)] == [0] * 100
+	assert gaps.period is None and gaps.missed == 0
+
+
 def test_the_step_over_a_camera_unplugged_is_no_missed_pulses():
 	# cameraReconnect: the camera's timestamps step over the time it was gone; that step is not counted as trigger
 	# pulses without a frame (the recording watch says the time it was gone apart), and counting goes on after it
@@ -492,3 +668,146 @@ def test_a_camera_back_asks_the_others_again_when_their_counters_were_changing(m
 	# None grabbing at all: given up after MATCH_WAIT_S, by its own last frame
 	monkeypatch.setattr(unicam, "MATCH_WAIT_S", 0.02)
 	assert resume.Number(int(10.0 * 1e9), lambda: []) == (300, False)
+
+
+def test_a_frames_pulse_time_leaves_out_the_delays_that_come_and_go():
+	# unicam.PulseClock: a frame's host time less the delay it had over the earliest arrival of the last window or
+	# two, by the camera's timestamps. Frames 2 ms after their pulse, then a stretch backed up by 1.5 periods (a busy
+	# writer): each still gets its own pulse's time, 2 ms after it, never a time after it reached campy
+	period = 1 / 30
+	clock = unicam.PulseClock(window_s=5.0)
+	t0 = 10**15 # the pulses' host clock (ns); the camera's own clock starts at 1000 s
+	pulse = lambda k: t0 + int(round(k * period * 1e9))
+	for k in range(200):
+		late = 0.050 if k >= 150 else 0.0
+		host = pulse(k) + 2_000_000 + int(late * 1e9)
+		got = clock.Add(host, 1000.0 + k * period)
+		assert got <= host
+		assert abs(got - (pulse(k) + 2_000_000)) < 2000, (k, got - pulse(k))
+	# A camera whose clock started again (Restart): its old timestamps' delay is not kept
+	clock.Restart()
+	assert clock.Add(pulse(300) + 2_000_000, 0.5) == pulse(300) + 2_000_000
+	# The earliest of the last one to two windows only: after a stop of a window or more, the old delay is gone
+	clock = unicam.PulseClock(window_s=1.0)
+	clock.Add(pulse(0), 1000.0)
+	assert clock.Add(pulse(90) + 7_000_000, 1000.0 + 90 * period) == pulse(90) + 7_000_000
+
+
+def test_a_camera_back_is_numbered_as_the_others_whose_frames_are_backed_up():
+	# The other cameras' frames reach campy 1.5 periods late (frames backed up before them), while the camera plugged
+	# back in has none: by their newest frames' host times, its first frame was numbered 2 pulses early, and a real
+	# camera's frames stay that far off for the rest of the recording. By their pulses' times (PulseClock, what
+	# status.Camera.Others reads), it is the same pulse's number
+	from campy import status
+	period = 1 / 30
+	t0 = 10**15
+	pulse = lambda k: t0 + int(round(k * period * 1e9))
+	rows = [0] * (2 * status.WIDTH)
+	other, back = status.Camera(rows, 0), status.Camera(rows, 1)
+	other.State(status.GRABBING)
+	clock = unicam.PulseClock()
+	newest = 300 # camera 0's frame number k + 1 is pulse k's; 300 is the newest in when camera 1's of pulse 301 comes
+	for k in range(newest):
+		late = 0.050 if k >= 250 else 0.0
+		other.Frame(k + 1, 0, clock.Add(pulse(k) + 2_000_000 + int(late * 1e9), 5000.0 + k * period))
+	found = back.Others()
+	assert [n for n, _ in found] == [newest]
+	assert unicam.FrameNumberBack(pulse(301) + 2_000_000, period, found, 100, pulse(99)) == (302, True)
+
+
+class Trigger:
+	"""
+	Two fake cameras on one trigger, for GrabFrames (one thread each): pulse k at
+	t0 + k periods on the host clock, each frame reaching campy `lat(k)` s
+	after its pulse (2 ms; more while frames are backed up), stamped with the
+	pulse's time on the camera's clock. Camera 1 is unplugged as its frame of
+	pulse `lostAt` comes, and is back at pulse `backAt`, its clock from 0.
+	"""
+	period = 1 / 30
+
+	def __init__(self, lat0, lat1, lostAt=30, backAt=60):
+		self.t0 = unicam.clock.HostNs() + 200_000_000
+		self.lat = (lat0, lat1)
+		self.lostAt, self.backAt = lostAt, backAt
+		self.pulses = [] # camera 1's frames' pulses, in the order it sent them
+		self.firstBack = None # the index in pulses of its first frame back
+
+	def Due(self, k):
+		return self.t0 + int(round(k * self.period * 1e9))
+
+	def Module(self, c):
+		state = {"k": 0, "gone": False, "back": None, "first": None}
+
+		def OpenCamera(cam_params):
+			cam_params["cameraModel"], cam_params["cameraSerialNo"] = "fake", str(c)
+			return object(), cam_params
+
+		def GrabFrame(camera, n):
+			if state["gone"]:
+				raise unicam.CameraLost("fake: unplugged")
+			k = state["k"]
+			if c == 1 and k == self.lostAt and state["back"] is None:
+				state["gone"] = True
+				raise unicam.CameraLost("fake: unplugged")
+			at = self.Due(k) + int(self.lat[c](k, state["first"]) * 1e9)
+			while unicam.clock.HostNs() < at:
+				time.sleep(0.0005)
+			state["k"] = k + 1
+			if c == 1:
+				self.pulses.append(k)
+			zero = self.t0 if state["back"] is None else state["back"]
+			return (k, (self.Due(k) - zero) / 1e9 + (1000.0 if c == 0 else 0.0))
+
+		def Reopen(cam_params, camera):
+			if unicam.clock.HostNs() < self.Due(self.backAt) - 20_000_000:
+				return None
+			# Plugged back in: its clock from 0, its next frame the next pulse's
+			state["gone"], state["back"] = False, unicam.clock.HostNs()
+			state["k"] = int(np.ceil((state["back"] - self.t0) / 1e9 / self.period))
+			state["first"] = state["k"]
+			self.firstBack = len(self.pulses)
+			return camera
+
+		return types.SimpleNamespace(
+			OpenCamera=OpenCamera, StartGrabbing=lambda camera: True, GrabFrame=GrabFrame, Reopen=Reopen,
+			GetImageArray=lambda grab: np.full((4, 4), grab[0] % 256, dtype=np.uint8),
+			GetTimeStamp=lambda grab: grab[1], ReleaseFrame=lambda grab: None,
+			CloseCamera=lambda cam_params, camera: None)
+
+
+@pytest.mark.parametrize("case", ["others backed up", "first frame back read late"])
+def test_a_camera_back_is_numbered_on_its_pulse_whatever_the_delays(tmp_path, monkeypatch, case):
+	# Two cameras' GrabFrames on one trigger (Trigger), camera 1 unplugged at its frame 30 and plugged back in a second
+	# later. Every frame of camera 1 after it must have the number camera 0 gives the same pulse (pulse k: k + 1).
+	# "others backed up": camera 0's frames reach campy 1.65 periods late from before camera 1 is back on (camera 1's
+	# first frame was numbered 2 early, by their newest frame's host time). "first frame back read late": camera 1's
+	# first frame back is read 1.65 periods late, as when its process is held up as it comes (2 late, by its own
+	# host time); its next frames come on time
+	from campy import status
+	late = 0.055
+	if case == "others backed up":
+		trigger = Trigger(lambda k, first: late if k >= 45 else 0.002, lambda k, first: 0.002)
+	else:
+		trigger = Trigger(lambda k, first: 0.002, lambda k, first: late if k == first else 0.002)
+	rows = [0] * (2 * status.WIDTH)
+	cams = {"Camera0": status.Camera(rows, 0), "Camera1": status.Camera(rows, 1)}
+	monkeypatch.setattr(status, "This", lambda: cams.get(threading.current_thread().name, status.Camera()))
+	monkeypatch.setattr(unicam, "ImportCam", lambda make: trigger.Module(int(make[-1])))
+	monkeypatch.setattr(unicam, "RECONNECT_EVERY_S", 0.01)
+	threads = []
+	for c, name in enumerate(cams):
+		p = configurator.DefaultParams()
+		p.update(cameraMake="fake{}".format(c), cameraName=name, videoFolder=str(tmp_path), frameRate=30,
+			recTimeInSec=4, chunkLengthInSec=1, displayFrameRate=0, writeQueueMaxSec="None")
+		threads.append(threading.Thread(target=unicam.GrabFrames, name=name,
+			args=(p, deque(), deque([], 1), deque([], 1))))
+	for t in threads:
+		t.start()
+	for t in threads:
+		t.join(30)
+	assert not any(t.is_alive() for t in threads)
+	number = np.load(str(tmp_path / "Camera1" / "frametimes.npy"))[0].astype(int)
+	j = int(np.nonzero(np.diff(number) > 1)[0][0]) + 1 # its first frame back
+	assert number[j - 1] == trigger.lostAt and j == trigger.firstBack
+	pulses = np.array(trigger.pulses[j:j + len(number) - j])
+	assert len(number) - j > 30 and np.array_equal(number[j:], pulses + 1), (number[j:j + 4], pulses[:4] + 1)

@@ -378,7 +378,7 @@ function render(s){
   if(s.orphan) $("orphan").textContent = "A recording an earlier panel started is still running, in " + s.orphan.folder +
     " (its window was closed; the recording went on). Stop it, or wait for it to end, before starting another.";
   $("checks").innerHTML = s.checks.map(c => "<li>"+tag(c.level=="block"?"stops the start":c.level=="warn"?"warning":"ok",
-    c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':"")+"</li>").join("");
+    c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':c.action=="linux-setup"?' <button onclick="linuxSetup(this)">Fix</button>':"")+"</li>").join("");
   renderModels(s.models);
   const LP = s.led_power; ledPower = LP; $("ledlast").hidden = !LP;
   if(LP) $("ledlast").innerHTML = "At Start, the page asks for each LED's power at the fiber tip"+(LP.last && LP.last.leds ? ". Last confirmed "+
@@ -486,12 +486,12 @@ const PROGRAMS = {acquire: "Cameras and video files (campy-acquire)", view: "Vie
   box: "Operant box (campy-box)",
   "campy-live": "Live tracking (campy-live)"};
 const STEPS = {remux: "Video files", join: "Joined video files", align: "Cameras on the trigger's timeline", calibrate: "Calibration (calibrat3)",
-  export: "Tracking files for LUC3D", copy: "Copy", run: "Extra commands"};
-const STEP_ORDER = ["remux","join","align","calibrate","export","copy","run"];
+  cage: "Cage from the box's grid", export: "Tracking files for LUC3D", copy: "Copy", run: "Extra commands"};
+const STEP_ORDER = ["remux","join","align","calibrate","cage","export","copy","run"];
 const FINISHED = ["done","skipped","failed"];
 function since(iso){ const t = Date.parse(iso); return isNaN(t) ? null : Math.max(0, (Date.now() - t) / 1000); }
 // Steps with nothing to do: shown greyed, with why
-const NOTHING = /not a calibration recording|no camera's video is in more than one file|campy-live did not run|no commands|no copy\.to|calibrate is off/;
+const NOTHING = /not a calibration recording|no camera's video is in more than one file|campy-live did not run|no commands|no copy\.to|calibrate is off|cage is off|has a cage already|^a calibration recording|tracked in 2D only|with --cage off/;
 function postProgress(P, plan){
   // How far the steps after the recording have got: finished steps, plus the running one's own progress (half way
   // when it doesn't say). {n, i (1-based, the running one), running, fraction}
@@ -790,6 +790,7 @@ function renderDevices(s, st){
   $("lefttext").textContent = D.left_running || ((picoLeft?"The Pico is running a session":"")+(picoLeft&&sglxLeft?", and ":"")+(sglxLeft?"SpikeGLX is running a run":"")+", with no recording on this panel.");
   $("stoppico").hidden = !picoLeft; $("stopsglx").hidden = !sglxLeft || picoLeft;
 }
+async function linuxSetup(b){ b.disabled = true; b.textContent = "This computer asks for your password…"; const e = await post("/linux-setup"); if(e) alert(e); tick(); }
 async function pauseUpdates(b){ b.disabled = true; b.textContent = "Windows asks for administrator rights…"; const e = await post("/pause-updates"); if(e) alert(e); tick(); }
 function gone(title, text){ // the page can't reach its panel: say so plainly, above everything, until it can again
   $("gone").hidden = !title; if(!title) return;
@@ -927,6 +928,7 @@ function ephysMatchText(H){ // the templates matched in a thread of their own (s
   const M = H.matcher; if(!M) return "";
   return " · templates matched: busy "+Math.round(100*(H.matcher_busy||0))+"% of the time, "+Number(M.behind_s||0).toFixed(2)+" s behind"+
     (M.skipped_pieces ? " · "+(M.skipped_samples/(EPH.rate||30000)).toFixed(1)+" s left unmatched (the matcher fell too far behind: their spikes went out unsorted)" : "")+
+    (M.drift_um != null ? " · templates moved "+(M.drift_um > 0 ? "+" : "")+Number(M.drift_um).toFixed(1)+" µm with the probe's drift" : "")+
     (M.error ? " · matcher: "+esc(M.error) : "");
 }
 function ephysCamText(C){ // the camera's frame, from the OneBox's camera pulses and the Pico's count

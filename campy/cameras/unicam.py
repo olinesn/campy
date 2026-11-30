@@ -302,6 +302,9 @@ class Recording:
 		self.videoError = None # why the video stopped taking frames, or None
 		self.cameraError = None # why the camera stopped before the end, or None
 		self.frameTimesError = None # what frametimes.npy, hosttimes.npy or frametimes.mat lack (SaveMetadata), or None
+		# why the totals could not go into metadata.csv (SaveMetadata), or None: it then has only the settings, so
+		# the recording reads as not closed (segments.Closed), and campy exits 1
+		self.metadataError = None
 		self.written = threading.Event() # the writer is done: everything below is final
 		# The frame number of each frame in the write queue, in its order: the
 		# camera thread adds a frame's number here before the frame, and the
@@ -318,7 +321,7 @@ class Recording:
 		self.videoFiles = [] # the video's files, when it is in more than one
 
 	def Failures(self):
-		return [why for why in (self.cameraError, self.videoError, self.frameTimesError) if why]
+		return [why for why in (self.cameraError, self.videoError, self.frameTimesError, self.metadataError) if why]
 
 
 # A camera that has sent frames and then sends none for this long (or for
@@ -594,6 +597,18 @@ def DropFrame(grabdata, frameNumber, maxQueue):
 			.format(grabdata["cameraName"], maxQueue, grabdata["framesDropped"], frameNumber))
 
 
+def UnstampedFrame(grabdata, frameNumber, error):
+	# A frame whose timestamp could not be read: counted with the dropped frames (framesDropped), so that
+	# frametimes.npy's frame-number gaps are all counted, and the totals add up. Said for the first, then counted.
+	grabdata["framesDropped"] += 1
+	grabdata["framesUnstamped"] = grabdata.get("framesUnstamped", 0) + 1
+	if grabdata["framesUnstamped"] == 1:
+		Say("{}: could not read frame {}'s timestamp ({}): dropped, as no row can be written for it. Any more are "
+			"counted with the dropped frames.".format(grabdata["cameraName"], frameNumber, ErrorText(error)))
+	if status.This() is not None:
+		status.This().Dropped(grabdata["framesDropped"])
+
+
 def StartGrabbing(camera, cam_params, cam):
 	grabbing = cam.StartGrabbing(camera)
 	if grabbing:
@@ -646,10 +661,51 @@ def CountFPS(grabdata, frameNumber, timeStamp):
 RECONNECT_EVERY_S = 1.0
 RECONNECT_REPORT_S = 30.0
 # A camera back numbers its first frame as the other cameras' frame of the same trigger pulse: by their newest
-# frame's host time, when it is within MATCH_S of its own; waiting up to MATCH_WAIT_S for one that is (after a
-# trigger pause, the others' frames of the first pulse may come a moment after its own)
+# frame's pulse time (PulseClock), when it is within MATCH_S of its own; waiting up to MATCH_WAIT_S for one that is
+# (after a trigger pause, the others' frames of the first pulse may come a moment after its own)
 MATCH_S = 1.0
 MATCH_WAIT_S = 0.25
+# Its own first frame's pulse time: from the first BACK_FRAMES frames it sends once it is back (the first, held
+# while the next ones come: a tenth of a second at 30 fps), the earliest to arrive as PulseClock takes it
+BACK_FRAMES = 4
+# PulseClock's windows: a frame's pulse time is by the earliest arrival in the last 1 to 2 windows
+PULSE_WINDOW_S = 5.0
+
+
+class PulseClock:
+	"""
+	Each frame's trigger pulse on the computer's clock (ns, hosttimes.npy's):
+	its camera timestamp (s) plus the smallest (host time - timestamp) of
+	this camera's frames in the last PULSE_WINDOW_S to twice that. A frame
+	reaches campy late when frames back up before it (a busy writer, a
+	garbage collection, a loaded computer) and never early, so the smallest
+	is the delay always there (USB, the driver), without the ones that come
+	and go, as campy-align's ClockMap takes it: a frame read 50 ms late gets
+	its own pulse's time, not the time it was read. Clock drift between the
+	camera and the computer moves it by well under a millisecond over two
+	windows. A camera whose timestamps are the time it was read has the
+	time it was read, as before. Restart: the camera's clock changed (it was
+	plugged back in).
+	"""
+
+	def __init__(self, window_s=None):
+		self.window = int((PULSE_WINDOW_S if window_s is None else window_s) * 1e9)
+		self.Restart()
+
+	def Restart(self):
+		self.low = self.before = self.until = None
+
+	def Add(self, hostNs, stamp):
+		# A frame's host time (ns) and timestamp (s): its pulse's time (ns), never after its host time
+		stampNs = int(round(stamp * 1e9))
+		lag = hostNs - stampNs
+		if self.until is None or hostNs >= self.until:
+			# A new window: the last one's earliest kept with it, unless the frames stopped for a window or more
+			recent = self.until is not None and hostNs < self.until + self.window
+			self.before = self.low if recent else None
+			self.low, self.until = None, hostNs + self.window
+		self.low = lag if self.low is None else min(self.low, lag)
+		return stampNs + (self.low if self.before is None else min(self.low, self.before))
 
 
 def Reconnects(cam_params, cam):
@@ -663,12 +719,14 @@ def FrameNumberBack(hostNs, period, others, lastFrame, lastHostNs):
 	"""
 	The frame number of a camera's first frame after it was unplugged and
 	plugged back in: the trigger kept going, so it is the pulse the frame
-	came on, as the other cameras number it. others: their newest frames
-	[(number, host time ns)] (status.Camera.Others). By the others whose
-	newest frame is within MATCH_S of this one (the median: (host time
-	apart) / period added to their number), else by this camera's own last
-	frame before it was gone (a guess across a trigger pause). Never at or
-	below its last frame. Returns (number, True when by the others).
+	came on, as the other cameras number it. hostNs: that frame's pulse
+	time (Resume.FirstPulse). others: their newest frames [(number, pulse
+	time ns)] (status.Camera.Others, PulseClock's times, so a backlog of
+	their frames does not move it). By the others whose newest frame is
+	within MATCH_S of this one (the median: (time apart) / period added to
+	their number), else by this camera's own last frame before it was gone
+	(lastHostNs, its pulse time too: a guess across a trigger pause). Never
+	at or below its last frame. Returns (number, True when by the others).
 	"""
 	near = [n + int(round((hostNs - h) / 1e9 / period)) for n, h in others if abs(hostNs - h) <= MATCH_S * 1e9]
 	if near:
@@ -693,8 +751,51 @@ class Resume:
 	"""
 
 	def __init__(self, lastFrame, lastHostNs, lastStamp, period, lostAt):
+		# lastHostNs: its last frame's pulse time (PulseClock)
 		self.lastFrame, self.lastHostNs, self.lastStamp = lastFrame, lastHostNs, lastStamp
 		self.period, self.lostAt = period, lostAt
+
+	def Hold(self, cam, camera, frameNumber, first, hostNs):
+		"""
+		The first frame back and the ones that come after it, up to
+		BACK_FRAMES in all: [(grab result, host time ns)], and last, what the
+		camera raised if it stopped them (CameraLost: the camera thread raises
+		it once it gets there). Each waited for as long as its pulse can take,
+		and a few frame periods more: a FLIR camera's grab gives up after
+		50 ms, before a 10 fps trigger's next pulse.
+		"""
+		held = [(first, hostNs)]
+		deadline = time.monotonic() + BACK_FRAMES * max(self.period, 0.0) + 0.1
+		while len(held) < BACK_FRAMES and time.monotonic() < deadline:
+			try:
+				grab = cam.GrabFrame(camera, frameNumber)
+			except CameraLost as e:
+				held.append(e)
+				break
+			except Exception:
+				time.sleep(0.001) # no frame yet
+				continue
+			held.append((grab, clock.HostNs()))
+		return held
+
+	def FirstPulse(self, cam, held):
+		"""
+		The first held frame's pulse time on the computer's clock (ns): its
+		host time less the delay that the earliest of the held frames to
+		arrive shows it had on top of that one's (as PulseClock), by the
+		camera's timestamps. A first frame read late (its process held up as
+		it came) is not numbered a pulse late. Its host time without the
+		timestamps.
+		"""
+		frames = [h for h in held if not isinstance(h, BaseException)]
+		lags = []
+		for grab, hostNs in frames:
+			try:
+				lags.append(hostNs - int(round(cam.GetTimeStamp(grab) * 1e9)))
+			except Exception:
+				if not lags:
+					return frames[0][1] # the first frame's timestamp: none
+		return frames[0][1] - (lags[0] - min(lags))
 
 	def Number(self, hostNs, others=None):
 		# others: a function giving the other cameras' newest frames, asked again for up to MATCH_WAIT_S
@@ -791,7 +892,9 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 	frameNumber = 0
 	resume = None # a camera back after it was unplugged, until its first frame (cameraReconnect)
 	stampOffset = 0.0 # added to its timestamps since (Resume.Offset)
-	lastHostNs = 0 # the last frame's host time
+	pulses = PulseClock() # each frame's pulse on the host clock, for the other cameras' Resume (status.Camera.Others)
+	lastPulseNs = 0 # the last frame's
+	held = deque() # the first frames back after a replug, held while its first frame was numbered (Resume.Hold)
 
 	# Whatever happens from here on, the camera is closed, the writer is told
 	# to stop, and metadata is saved (finally, below). Without
@@ -808,9 +911,17 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 			recording.cameraError = "did not start grabbing"
 
 		while grabbing and not stopReadQueue and not StopRequested():
+			hostTime = None
 			try:
-				# Grab image from camera buffer if available
-				grabResult = cam.GrabFrame(camera, frameNumber)
+				if held:
+					# A frame held as the first one back was numbered, with its own host time; or what stopped them
+					grabResult = held.popleft()
+					if isinstance(grabResult, BaseException):
+						raise grabResult
+					grabResult, hostTime = grabResult
+				else:
+					# Grab image from camera buffer if available
+					grabResult = cam.GrabFrame(camera, frameNumber)
 			except CameraLost as e:
 				gone = "the camera is gone, after frame {}: {}".format(frameNumber, ErrorText(e))
 				mine.State(status.LOST)
@@ -830,9 +941,10 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 					break
 				camera = back
 				# (lastGrabStamp: as frametimes.npy has it, any earlier offset in)
-				resume = Resume(frameNumber, lastHostNs, grabdata["lastGrabStamp"], grabdata["framePeriod"], lostAt)
+				resume = Resume(frameNumber, lastPulseNs, grabdata["lastGrabStamp"], grabdata["framePeriod"], lostAt)
 				if gaps is not None:
 					gaps.Restart()
+				pulses.Restart() # its clock started again
 				continue
 			except Exception as e:
 				# No frame yet. Said when it lasts (FrameWatch).
@@ -842,7 +954,8 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 				time.sleep(0.001)
 				continue
 
-			hostTime = clock.HostNs() # hosttimes.npy's clock, the same in every process
+			if hostTime is None:
+				hostTime = clock.HostNs() # hosttimes.npy's clock, the same in every process
 			# The camera's timestamp of this frame, read once: the offset that carries it on (Resume.Offset) is made
 			# from the same value frametimes.npy gets. A FLIR camera's is the frame's own, read any number of times;
 			# an emulated camera's is its clock as it is read, so read again after Resume.Number (which can wait up
@@ -851,8 +964,11 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 			stamp = None
 			if resume is not None:
 				# Back after it was unplugged: its first frame numbered as the other cameras' of the same pulse, and
-				# its timestamps carried on (Resume)
-				number, matched = resume.Number(hostTime, mine.Others)
+				# its timestamps carried on (Resume). By its pulse's time, from the next few frames too (Hold): its
+				# host time alone was late by as long as this process was held up as the frame came
+				held.extend(resume.Hold(cam, camera, frameNumber, grabResult, hostTime)[1:])
+				number, matched = resume.Number(resume.FirstPulse(cam, [(grabResult, hostTime)] + list(held)),
+					mine.Others)
 				try:
 					stamp = cam.GetTimeStamp(grabResult)
 					stampOffset = resume.Offset(number, stamp)
@@ -875,8 +991,14 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 			try:
 				img = cam.GetImageArray(grabResult)
 				frameNumber += 1 # first frame = 1
-				timeStamp = (cam.GetTimeStamp(grabResult) if stamp is None else stamp) + stampOffset
-				lastHostNs = hostTime
+				try:
+					timeStamp = (cam.GetTimeStamp(grabResult) if stamp is None else stamp) + stampOffset
+				except Exception as e:
+					# No timestamp (FLIR: a frame without its chunk data): no row is possible, so it is counted as
+					# dropped, like a frame the encoder had no room for, and its frame number is the gap that marks it
+					UnstampedFrame(grabdata, frameNumber, e)
+					continue
+				lastPulseNs = pulses.Add(hostTime, timeStamp)
 				if grabdata.get("firstHostNs") is None:
 					grabdata["firstHostNs"] = hostTime
 				if grabdata["firstStamp"] is None:
@@ -902,7 +1024,7 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 					grabdata["frameTimes"].Add(frameNumber, timeStamp, hostTime)
 				else:
 					DropFrame(grabdata, frameNumber, maxQueue)
-				mine.Frame(frameNumber, len(writeQueue), hostTime)
+				mine.Frame(frameNumber, len(writeQueue), lastPulseNs)
 
 				CountFPS(grabdata, frameNumber, timeStamp)
 
@@ -932,6 +1054,9 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 		grabdata["framesGrabbed"] = frameNumber - grabdata["framesWhileGone"] # not the numbers skipped while it was gone
 		startup.Failed(cam_params, recording.cameraError) # a camera that stopped before it was ready: what it did
 		mine.State(status.ENDED, only_from=(status.WAITING, status.GRABBING))
+		for grab in held: # frames held back after a replug, when the recording ended first
+			if not isinstance(grab, BaseException):
+				ReleaseFrame(cam, cam_params, grab[0])
 		CloseCamera(cam, cam_params, camera)
 		feed.Close()
 		stopWriteQueue.append('STOP')
@@ -966,7 +1091,9 @@ def WriteMetadata(cam_params):
 	# metadata.csv: the camera's parameters, one per row (not the objects)
 	folder = CameraFolder(cam_params)
 	os.makedirs(folder, exist_ok=True)
-	with newfiles.Open(os.path.join(folder, "metadata.csv"), "w", newline="") as f:
+	# Written beside it and moved into place (newfiles.Replace): a write that fails as the totals go in leaves
+	# the settings written as the camera started
+	with newfiles.Replace(os.path.join(folder, "metadata.csv"), "w", newline="", encoding=newfiles.METADATA_ENCODING) as f:
 		w = csv.writer(f, delimiter=",", quoting=csv.QUOTE_ALL)
 		for row in cam_params.items():
 			if isinstance(row[1], (list, str, int, float)):
@@ -1046,7 +1173,7 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 	# A write that failed (FrameTimes.Flush) leaves times.error.
 	keep = recording.keepRows
 	if keep is None and recording.videoError:
-		keep = recording.framesSent # its ffmpeg did not start, or failed as it closed: the frames it took
+		keep = recording.framesSent # its ffmpeg did not start: the frames it took
 	try:
 		times.Close(keep=keep, drop=recording.lostRows)
 	except Exception as e: # Close says what went wrong in times.error; anything else, here
@@ -1087,9 +1214,13 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 		frame_count = grabdata["framesGrabbed"]
 		if times.count:
 			Say(EndLine(name, grabdata, times.count, recording))
-		if grabdata["framesDropped"]:
+		unstamped = grabdata.get("framesUnstamped", 0)
+		if grabdata["framesDropped"] > unstamped:
 			Say('{} dropped {} of them: the encoder fell more than {} s behind (writeQueueMaxSec).'\
-				.format(name, grabdata["framesDropped"], cam_params["writeQueueMaxSec"]))
+				.format(name, grabdata["framesDropped"] - unstamped, cam_params["writeQueueMaxSec"]))
+		if unstamped:
+			Say("{} dropped {} frame{} whose timestamp could not be read (counted in framesDropped).".format(
+				name, unstamped, "" if unstamped == 1 else "s"))
 
 		# The totals into metadata.csv, before frametimes.mat, so that a .mat
 		# that fails leaves them in. With a failure, also what went wrong
@@ -1105,8 +1236,9 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 			WriteMetadata(cam_params)
 		except Exception as e:
 			saved = False
-			Say("{}: could not write its totals into {}: {}".format(name,
-				os.path.join(full_folder_name, "metadata.csv"), ErrorText(e)))
+			recording.metadataError = "could not write its totals into {}: {}".format(
+				os.path.join(full_folder_name, "metadata.csv"), ErrorText(e))
+			Say("{}: {}".format(name, recording.metadataError))
 
 		# Also save frame data to MATLAB file: the rows frametimes.npy has
 		if times.saved[0]:
@@ -1117,12 +1249,12 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 				matdata = {}
 				matdata['frameNumber'] = x[0].astype(int) # as integers, as they were
 				matdata['timeStamp'] = x[1]
-				with newfiles.Open(mat_filename, "wb") as f:
+				with newfiles.Replace(mat_filename, "wb") as f:
 					made = True
-					sio.savemat(f, matdata, do_compression=True)
+					sio.savemat(f, matdata, do_compression=True) # beside it, moved in once whole: a kill leaves none
 			except Exception as e:
 				Say("{}: could not write {}: {}".format(name, mat_filename, ErrorText(e)))
-				if made: # this process's own, part-written: it would read as the whole
+				if made: # this process's own, empty (the part-written one was beside it, and is gone)
 					try:
 						os.remove(mat_filename)
 					except OSError:
@@ -1140,7 +1272,7 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 		if saved:
 			Say('Saved metadata for {}.'.format(name))
 
-	except Exception as e:
+	except Exception:
 		logging.exception("{}: could not save its metadata".format(name))
 
 

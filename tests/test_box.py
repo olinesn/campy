@@ -172,6 +172,19 @@ class FakeBoard:
 		pass
 
 
+# How long a test waits for campy-box's run to end once it is stopped or done. Its stop is bounded at about 6 s by
+# design (a second for the cameras' end, the last clock sync's 2 s, linkwatch 0 and alloff a second each, the reading
+# thread a second), about 1.1 s on a free machine; its events file is written out only as the run ends (Run closes
+# it). On GitHub's Windows runner, busy with the other workers' tests, a 5 s join ran out before the run had ended and
+# the events read were none (29 November, PR #576): so a generous ceiling, and the tests that read the run's files
+# check that it ended
+JOIN_S = 30.0
+
+
+def ended(thread, said):
+	assert not thread.is_alive(), ("campy-box's run had not ended {:g} s after it was stopped".format(JOIN_S), said)
+
+
 def until(test, seconds=5.0):
 	deadline = time.monotonic() + seconds
 	while not test() and time.monotonic() < deadline:
@@ -216,12 +229,13 @@ def test_a_poke_rewards_and_the_task_ends_after_its_trials(tmp_path):
 			port.Say("i 0 1 {} {} 300".format(t, 10 * trial)) # poke_left: the board fires both links itself
 			port.Say("x 0 0 {} {} 1".format(t, 10 * trial))
 			port.Say("x 1 0 {} {} 1".format(t, 10 * trial))
+			port.Say("p 2 {} {} {}".format(10 * trial, t + 5, t + 5005)) # mark_pokes' 5 ms pulse, as the board says it
 			port.Say("p 0 {} {} {}".format(10 * trial, t + 5, t + 40005))
 			assert until(lambda: runner.state != "ready"), said
-		thread.join(5)
+		thread.join(JOIN_S)
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	assert result["code"] == 0, said
 	sent = port.Sent()
 	# The setup, the always-armed link, then the states: ready arms the reward once; leaving it disarms it
@@ -245,8 +259,8 @@ def test_a_poke_rewards_and_the_task_ends_after_its_trials(tmp_path):
 	links = [(e["link"], e["done"]) for e in ev if e["kind"] == "link"]
 	assert links == [("mark_pokes", True), ("reward_left", True)] * 2
 	pulses = [e for e in ev if e["kind"] == "pulse"]
-	assert [(p["output"], p["frame"], p["fall_us"] - p["rise_us"]) for p in pulses] == [("valve", 10, 40000),
-		("valve", 20, 40000)]
+	assert [(p["output"], p["frame"], p["fall_us"] - p["rise_us"]) for p in pulses] == [("mark", 10, 5000),
+		("valve", 10, 40000), ("mark", 20, 5000), ("valve", 20, 40000)]
 	assert [e["text"] for e in ev if e["kind"] == "note"] == ["rewarded", "rewarded"]
 	assert ev[-1]["kind"] == "end" and ev[-1]["why"] == "2 trials"
 	summary = json.load(open(str(tmp_path / "box.json")))
@@ -281,10 +295,10 @@ def test_a_poke_the_board_saw_before_the_arm_moves_nothing(tmp_path):
 		port.Say("x 0 0 1000000 10 1")
 		port.Say("x 1 0 1000000 10 1")
 		assert until(lambda: runner.state != "ready"), said
-		thread.join(5)
+		thread.join(JOIN_S)
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	assert result["code"] == 0, said
 	ev = events(tmp_path)
 	pokes = [(e["board_us"], e["state"], e.get("before_arm")) for e in ev if e["kind"] == "input"]
@@ -310,10 +324,10 @@ def test_a_lever_pressed_five_times(tmp_path):
 		time.sleep(0.1)
 		assert runner.state == "ready"
 		port.Say("i 2 1 9000 0 -1")
-		thread.join(5)
+		thread.join(JOIN_S)
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	ev = events(tmp_path)
 	reward = [e for e in ev if e["kind"] == "state" and e["state"] == "reward"]
 	assert len(reward) == 1 and reward[0]["board_us"] == 9000 and reward[0]["frame"] is None # no camera yet
@@ -332,7 +346,7 @@ def test_after_the_watchdog_the_task_starts_over(tmp_path):
 		assert until(lambda: runner.state == "ready" and runner.trial == 2)
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	ev = events(tmp_path)
 	whys = [(e["state"], e["why"]) for e in ev if e["kind"] == "state"]
 	assert ("iti", "watchdog") in whys
@@ -348,7 +362,7 @@ def test_random_times_and_choices_come_again_with_the_seed(tmp_path):
 		folder.mkdir()
 		port = FakeBoard()
 		runner, thread, result, said = start(config, folder, port, duration_s=1.0)
-		thread.join(5)
+		thread.join(JOIN_S)
 		picks.append([e["state"] for e in events(folder) if e["kind"] == "state"])
 		assert json.load(open(str(folder / "box.json")))["seed"] == 7
 	assert picks[0] == picks[1] and "reward" in picks[0]
@@ -360,10 +374,10 @@ def test_a_board_that_restarts_stops_the_task(tmp_path):
 	try:
 		assert until(lambda: runner.state == "ready")
 		port.Say("ready campy_outputs 4")
-		thread.join(5)
+		thread.join(JOIN_S)
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	assert json.load(open(str(tmp_path / "box.json")))["ended"] == "board restarted"
 
 
@@ -489,7 +503,11 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=log, env=env)
 	try:
 		assert until(lambda: sim.poll() is not None or "ready campy_outputs" in log_path.read_text(), 60)
-		config = Task(task__end={"trials": 1000}, task__states__iti__after_s=0.02, servos__door__speed_us_per_s=0)
+		# The board's watchdog at its longest, as above: a test computer that holds campy-box up past the usual 250 ms
+		# trips it, as it should, and the box goes safe, every link disarmed, so a poke then is neither rewarded nor
+		# marked (a 0.5 s hold-up as ready began, in the pause, did just that)
+		config = Task(task__end={"trials": 1000}, task__states__iti__after_s=0.02, servos__door__speed_us_per_s=0,
+			board__watchdog_ms=10000)
 		config["outputs"]["strobe"] = {"channel": 3, "pin": "D5", "run": "session",
 			"train": {"every": 1, "phase": 0, "offset_us": 0, "width_us": 2000}}
 		args = argparse.Namespace(task=None, port=os.ttyname(slave), out=str(tmp_path / "box"), check=False,
@@ -524,20 +542,39 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 	for e in in_pause:
 		# Stamped with the first bout's last frame and the time since it (0.3 s and more), not a frame of its own
 		assert e["frame"] == k - 1 and e["after_us"] > 250000, e
-	for e in pokes:
-		# In a bout: a frame of that bout, within a few periods of its pulse (more than one if the board missed some)
-		if b1 + 20000 < e["board_us"] < b1_end:
-			assert 1 <= e["frame"] < k and 0 <= e["after_us"] < 100000, e
-		elif b2 + 20000 < e["board_us"] < b2_end:
-			assert e["frame"] >= k and 0 <= e["after_us"] < 100000, e
-	# Each poke in the pause rewarded and marked at once, by the board's links, with no frame to wait for
+	# In a bout: stamped with a frame of that bout and the time since its pulse. The frame the board saw last: the
+	# pulse just before the poke, unless the busy computer held the simulated board's process up past the pulses in
+	# between, which it then missed (it polls the pin in real time, as a real board wouldn't miss them). Once on
+	# GitHub's Linux runner (PR #576, 29 November) it missed 15 in a row, frames 47 to 61, and the poke after them was
+	# stamped frame 46, 257 ms on. So: the time it gives is that of a pulse of the bout (as the polled pin went high,
+	# within its 3 ms), its frame is that pulse's count less the pulses the board missed before it, and the pulses
+	# since, unseen, are no more than the board missed in that bout by its own count
+	counted = json.load(open(str(tmp_path / "box.json")))["board_frames"] # every rise the board counted, both bouts
+	for start, first, missed in ((b1, 1, n - (k - 1)), (b2, k, n - (counted - (k - 1)))):
+		for e in pokes:
+			if not start + 20000 < e["board_us"] < start + (n - 1) * period:
+				continue
+			rise = e["board_us"] - e["after_us"]
+			j = (rise - start + period // 2) // period # the bout's pulse it names, from 0
+			due = (e["board_us"] - start) // period # the bout's last pulse due by the poke
+			assert 0 <= j <= due and -1000 < rise - (start + j * period) < 4000, (e, j)
+			assert first + j - missed <= e["frame"] <= first + j and due - j <= missed, (e, j, due, missed)
+	# Each poke in the pause rewarded and marked at once, by the board's links, with no frame to wait for. Unless the
+	# busy computer held campy-box up past the 0.4 s since the poke before (the reward state's 50 ms and the iti's 20 ms,
+	# then ready arms the reward again; a poke went unrewarded once on GitHub's Linux runner, PR #586, 30 November): the
+	# board then sees the poke before ready's arm reaches it, with campy-box still in reward or iti, or in ready with
+	# its arm on the way (before_arm), and rightly doesn't reward it. The mark, always armed, comes either way
 	pulses = [e for e in ev if e["kind"] == "pulse"]
+	late = [e for e in in_pause if e["state"] != "ready" or "reward_left" in (e.get("before_arm") or [])]
+	assert len(late) < len(in_pause), in_pause # (a poke in the pause rewarded, all the same)
 	for e in in_pause:
-		for name in ("valve", "mark"):
+		for name in ("mark",) if e in late else ("valve", "mark"):
 			got = [p for p in pulses if p["output"] == name and 0 <= p["rise_us"] - e["board_us"] < 50000]
 			assert got and got[0]["frame"] == k - 1, (name, e)
+	for e in late:
+		assert not [p for p in pulses if p["output"] == "valve" and 0 <= p["rise_us"] - e["board_us"] < 50000], e
 	rewarded = [e for e in ev if e["kind"] == "link" and e["link"] == "reward_left" and e["done"]]
-	assert sum(1 for r in rewarded if b1_end < r["board_us"] < b2) == 3
+	assert sum(1 for r in rewarded if b1_end < r["board_us"] < b2) == len(in_pause) - len(late)
 
 	# The strobe's train, locked to the frames: a pulse on each frame the board counted in both bouts, none in the pause
 	rises = [int(w[0]) for w in (l.split() for l in log_path.read_text().splitlines())
@@ -552,16 +589,6 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 
 
 # ---------------------------------------------------------------- with a recording (campy-session's box: section)
-
-def read_status(path):
-	# The status file as a reader sees it: campy-box replaces it whole every second, and on Windows a file being
-	# replaced can't be opened for that moment (PermissionError), as campy-session's BoxStatus also allows
-	try:
-		with open(path) as f:
-			return json.load(f)
-	except (OSError, ValueError):
-		return {}
-
 
 def test_with_a_recording_it_waits_for_the_first_frame_and_ends_with_the_stop_file(tmp_path):
 	port = FakeBoard()
@@ -585,10 +612,10 @@ def test_with_a_recording_it_waits_for_the_first_frame_and_ends_with_the_stop_fi
 		assert until(lambda: runner.state == "ready")
 		assert until(lambda: read_status(paths["status"]).get("trial") == 1)
 		open(paths["stop"], "w").write("stop\n")
-		thread.join(5)
+		thread.join(JOIN_S)
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	assert result["code"] == 0, said
 	ev = events(tmp_path)
 	first = [e for e in ev if e["kind"] == "state"][0]
@@ -732,7 +759,7 @@ def test_a_poke_rewarded_only_while_mouse_2_is_at_the_port(tmp_path):
 		assert until(lambda: runner.state == "ready")
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 		feed.Close()
 	assert result["code"] == 0, said
 	ev = events(tmp_path)
@@ -859,7 +886,8 @@ def test_the_cameras_start_once_every_camera_is_ready(tmp_path, alerts):
 		assert until(lambda: runner.state == "iti")
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
+	ended(thread, said)
 	cams = json.load(open(str(tmp_path / "box.cameras.json")))
 	assert (cams["period_us"], cams["frames"], cams["pins"], cams["t0_board_us"]) == (16666, 600, [12, 13], port.t0)
 	assert cams["ready_before_pulses"] == ["Camera0", "Camera1"] # campy-align starts these at trigger 1
@@ -867,8 +895,10 @@ def test_the_cameras_start_once_every_camera_is_ready(tmp_path, alerts):
 	sync = json.load(open(str(folder / "sync.json")))
 	assert (sync["seed"], sync["pin"], sync["frame_period_us"], sync["hold_guard_us"], sync["hold_after_us"],
 		sync["board"]) == (4242, 9, 16666, 0, 0, "campy_outputs")
-	first = [e for e in events(tmp_path) if e["kind"] == "state"][0]
-	assert first["first_frame"] == 1
+	ev = events(tmp_path)
+	states = [e for e in ev if e["kind"] == "state"]
+	assert states, [e["kind"] for e in ev]
+	assert states[0]["first_frame"] == 1
 	# Stopped from here (Ctrl-C): the pulses stopped at a period's end first
 	assert "camstop" in port.Sent()
 
@@ -889,7 +919,7 @@ def test_a_camera_not_ready_the_pulses_start_with_the_others(tmp_path, alerts):
 		assert until(lambda: alerts)
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	cams = json.load(open(str(tmp_path / "box.cameras.json")))
 	assert (cams["ready_before_pulses"], cams["not_ready"]) == (["Camera0"], {"Camera1": NOT_READY})
 	(key, severity, text), = alerts
@@ -921,7 +951,7 @@ def test_with_all_cameras_one_not_ready_holds_the_pulses(tmp_path, alerts):
 		assert until(lambda: "camgo 600" in port.Sent())
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	held = [e for e in events(tmp_path) if e["kind"] == "cameras_held"]
 	assert [(e["ready"], e["not_ready"]) for e in held] == [(["Camera0"], {"Camera1": NOT_READY})]
 
@@ -941,7 +971,7 @@ def test_no_pulses_with_no_camera_ready_or_campy_stopping(tmp_path, alerts, read
 		assert "camgo 600" not in port.Sent() and alerts == []
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 
 
 def test_the_task_ending_leaves_the_cameras_running_to_the_recording_s_end(tmp_path):
@@ -957,11 +987,11 @@ def test_the_task_ending_leaves_the_cameras_running_to_the_recording_s_end(tmp_p
 		time.sleep(0.5)
 		assert thread.is_alive() and "camstop" not in port.Sent() # campy-box goes on for the cameras
 		port.Say("camend 600 {}".format(port.t0 + 600 * 16666))
-		thread.join(5)
+		thread.join(JOIN_S)
 		assert not thread.is_alive()
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	# Started at once, without looking at the cameras: cameras.json names none as waiting, and campy-align places
 	# them from their arrival times
 	assert json.load(open(str(tmp_path / "box.cameras.json")))["ready_before_pulses"] is None
@@ -981,10 +1011,10 @@ def test_the_recording_s_end_stops_the_cameras_at_a_period_end(tmp_path):
 		(tmp_path / "box.stop").write_text("stop\n")
 		assert until(lambda: "camstop" in port.Sent())
 		port.Say("camend 42 {}".format(port.t0 + 42 * 16666))
-		thread.join(5)
+		thread.join(JOIN_S)
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	summary = json.load(open(str(tmp_path / "box.json")))
 	assert summary["ended"] == "stop file" and summary["cameras"]["ended"]["frames"] == 42
 
@@ -1204,7 +1234,7 @@ def test_a_stalled_link_is_opened_again_and_the_task_goes_on(tmp_path):
 		assert until(lambda: runner.state == "ready") # and on from there
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	assert result["code"] == 0, said
 	ev = events(tmp_path)
 	assert [e["what"] for e in ev if e["kind"] == "relink"] == ["down", "back"]
@@ -1227,7 +1257,7 @@ def test_a_board_that_restarted_is_lost_not_relinked(tmp_path):
 		thread.join(15)
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	assert json.load(open(str(tmp_path / "box.json")))["ended"] == "board lost"
 
 
@@ -1261,7 +1291,7 @@ def test_a_link_still_down_gets_a_usb_port_reset_and_comes_back(tmp_path, monkey
 		assert until(lambda: "arm 0 -1" in second.Sent() and runner.state == "ready")
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	assert result["code"] == 0, said
 	assert len(resets) == 1 and runner.counts["usb_resets"] == 1
 	ev = events(tmp_path)
@@ -1298,7 +1328,7 @@ def test_a_usb_port_reset_that_fails_is_said_and_the_board_is_lost(tmp_path, mon
 		thread.join(15)
 	finally:
 		runner.stop.set()
-		thread.join(5)
+		thread.join(JOIN_S)
 	assert json.load(open(str(tmp_path / "box.json")))["ended"] == "board lost"
 	relinks = [e for e in events(tmp_path) if e["kind"] == "relink"]
 	assert [e["what"] for e in relinks] == ["down", "reset"]
@@ -1346,3 +1376,71 @@ def test_the_boards_usb_device_is_found_from_its_port_and_reset(tmp_path):
 		(device / name).unlink()
 	with pytest.raises(outputs.BoardError, match="nothing on the board's USB port"):
 		outputs.ResetUsbPort(usb, dev_root=str(dev / "bus" / "usb"), ioctl=lambda *a: None)
+
+
+def test_the_last_rewards_pulse_heard_after_the_task_ended_is_logged_and_moves_nothing(tmp_path):
+	"""
+	The task ends at its last trial right after the reward (here: its pulse's end comes after the end of the task):
+	campy-box still hears the board's lines for the pulses still on before it closes the board, and logs them. On ARM
+	CI (30 November) the last reward's pulse was missing from the events: the loop stopped at the task's end, with the
+	board's "p" line still to come. A poke heard then is logged, but the task, ended, doesn't move on it.
+	"""
+	port = FakeBoard()
+	runner, thread, result, said = start(Task(), tmp_path, port)
+	try:
+		for trial in (1, 2):
+			assert until(lambda: runner.state == "ready" and runner.trial == trial), (runner.state, said)
+			assert until(lambda: "arm 1 1" in port.Sent()[-3:])
+			t = 1_000_000 * trial
+			port.Say("i 0 1 {} {} 300".format(t, 10 * trial))
+			port.Say("x 0 0 {} {} 1".format(t, 10 * trial)) # mark_pokes: a 5 ms pulse on channel 2
+			port.Say("x 1 0 {} {} 1".format(t, 10 * trial)) # reward_left: a 40 ms pulse on channel 0
+			if trial == 1:
+				port.Say("p 2 {} {} {}".format(10 * trial, t + 5, t + 5005))
+				port.Say("p 0 {} {} {}".format(10 * trial, t + 5, t + 40005))
+			assert until(lambda: runner.state != "ready"), said
+		# The task's end (2 trials), the board's pulses still on: their ends come now
+		assert until(lambda: runner.end_why == "2 trials", 10), (runner.end_why, said)
+		port.Say("i 0 1 2100000 30 300") # a poke after the end: logged, nothing moves
+		port.Say("p 2 20 2000005 2005005")
+		port.Say("p 0 20 2000005 2040005")
+		thread.join(JOIN_S)
+	finally:
+		runner.stop.set()
+		thread.join(JOIN_S)
+	ended(thread, said)
+	assert result["code"] == 0, said
+	ev = events(tmp_path)
+	pulses = [(e["output"], e["rise_us"], e["fall_us"]) for e in ev if e["kind"] == "pulse"]
+	assert pulses == [("mark", 1_000_005, 1_005_005), ("valve", 1_000_005, 1_040_005), ("mark", 2_000_005, 2_005_005),
+		("valve", 2_000_005, 2_040_005)], pulses
+	assert not [e for e in ev if e["kind"] == "pulses_unheard"]
+	late = [e for e in ev if e["kind"] == "input" and e["board_us"] == 2_100_000]
+	assert len(late) == 1, late
+	states = [(e["state"], e["trial"]) for e in ev if e["kind"] == "state"]
+	assert states[-1] == ("iti", 2), states # the late poke moved nothing
+	assert port.Sent()[-1] == "alloff"
+	assert json.load(open(str(tmp_path / "box.json")))["counts"]["pulses"] == 4
+
+
+def test_a_pulse_whose_end_never_comes_is_waited_for_a_bounded_time_and_said(tmp_path):
+	port = FakeBoard()
+	runner, thread, result, said = start(Task(task__end={"trials": 1}), tmp_path, port)
+	try:
+		assert until(lambda: runner.state == "ready" and runner.trial == 1), (runner.state, said)
+		assert until(lambda: "arm 1 1" in port.Sent()[-3:])
+		port.Say("i 0 1 1000000 10 300")
+		port.Say("x 1 0 1000000 10 1") # the reward's 40 ms pulse; its "p" never comes
+		assert until(lambda: runner.end_why == "1 trials", 10), (runner.end_why, said)
+		t0 = time.monotonic()
+		thread.join(JOIN_S)
+		waited = time.monotonic() - t0
+	finally:
+		runner.stop.set()
+		thread.join(JOIN_S)
+	ended(thread, said)
+	assert result["code"] == 0, said
+	# SETTLE_S past the 40 ms pulse, then the rest of the stop (about 1 s on a free machine; generous for CI)
+	assert waited < box.SETTLE_S + 0.04 + JOIN_S / 2, waited
+	unheard = [e for e in events(tmp_path) if e["kind"] == "pulses_unheard"]
+	assert [u["channels"] for u in unheard] == [[0]], unheard

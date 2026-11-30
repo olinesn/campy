@@ -84,14 +84,14 @@ Only the standard library and numpy (campy's recording environment): the
 page is one file of HTML and JavaScript (campy/panelpage.py), no build step.
 """
 
-import argparse, collections, http.server, json, os, platform, re, secrets, shutil, socket, struct, sys, threading, \
-	time, webbrowser, zlib
+import argparse, collections, http.server, json, os, platform, re, secrets, shutil, signal, socket, struct, sys, \
+	threading, time, webbrowser, zlib
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from campy import bookmarks, children, clock, copyqueue, devices, endsummary, livefeed, livehealth, livemodels, \
+from campy import bookmarks, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
 	liveresults, pico, session, stopfile, strictjson
 
 PORT = 8765
@@ -105,6 +105,12 @@ WARN_FRACTION = 0.8 # the disk check warns when a length needs more than this sh
 DRIVE_FRESH_S = 10 # a copy destination's drive is measured at most this often (a network share can be slow to answer)
 EPHYS_IDLE_S = 30 # campy-ephys serve ends when the page hasn't asked for this long (its tab closed)
 EPHYS_START_S = 60 # and has this long to say its port
+# campy-ephys serve's math library (OpenBLAS, MKL, Accelerate) at one thread. Its matrix products are small: left at
+# its default, it spread one probe over 3.5 cores and its matcher ran slower (busy 77% of the time, against 50% and
+# 0.9 cores with one thread), and with 3 probes at once their matchers fell 2 s behind and left pieces unmatched; with
+# one thread each, 8 probes kept up (Dell Pro Max Slim FCS1250, 18 November 2026, docs/live-ephys.md)
+EPHYS_MATH_THREADS = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
+	"VECLIB_MAXIMUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"}
 DiskUsage = shutil.disk_usage # (tests replace it: drives of made-up sizes)
 
 
@@ -220,8 +226,9 @@ def SameDrive(a, b):
 
 
 def Remote(to):
-	# user@host:/path, for rsync: no drive of this computer's to measure
-	return ":" in to and "@" in to.split(":", 1)[0]
+	# [user@]host:/path, for rsync (post.RsyncAddress): no drive of this computer's to measure
+	from campy import post
+	return post.RsyncAddress(to)
 
 
 LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
@@ -555,11 +562,12 @@ def Alerts(folder, keep=200):
 CALIBRATION_MAX_AGE_H = 24 # a 3D calibration older than this is a warning: one is recorded each day
 
 
-def CalibrationCheck(where, now=None):
+def CalibrationCheck(where, now=None, cage=None):
 	"""
 	The check line for live: calibration: which calibration.toml the next recording uses (a folder of calibration
-	recordings: the newest whole one), how old, and its cameras' reprojection error. Older than a day: a warning
-	(record a calibration today); none: it stops the start.
+	recordings: the newest whole one), how old, its cameras' reprojection error, and its cage (cage: post: cage:,
+	whether the cage step makes one after the recording: CageNote). Older than a day: a warning (record a calibration
+	today); none: it stops the start.
 	"""
 	from campy import calibrate
 	path, summary = calibrate.Newest(where)
@@ -574,11 +582,35 @@ def CalibrationCheck(where, now=None):
 		except OSError:
 			age = None
 	text = "3D calibration: {} ({})".format(path, calibrate.Describe(summary) if summary else "no summary beside it")
+	note = CageNote(path, cage)
 	if age is not None and age > CALIBRATION_MAX_AGE_H:
 		return ("warn", "{}: {:.0f} days old. Record a calibration today (the Calibration experiment), so the 3D "
-			"follows any camera that moved".format(text, age / 24) if age >= 48 else
-			"{}: {:.0f} hours old. Record a calibration today (the Calibration experiment)".format(text, age))
-	return ("ok", text)
+			"follows any camera that moved. {}".format(text, age / 24, note) if age >= 48 else
+			"{}: {:.0f} hours old. Record a calibration today (the Calibration experiment). {}".format(text, age, note))
+	return ("ok", "{}. {}".format(text, note))
+
+
+def CageNote(calibration, option=None):
+	"""
+	What the check line says of the calibration's cage (the one beside it, which campy-live uses): made from the box's
+	grid, drawn by hand, or none yet, and then whether the cage step (post: cage:, option) makes it after this
+	recording.
+	"""
+	from campy import pose3d, post
+	try:
+		with open(pose3d.CagePath(calibration), encoding="utf-8") as f:
+			made = json.load(f).get("made")
+		return "Its cage: made from the box's grid" if made == "grid" else "Its cage: drawn by hand"
+	except FileNotFoundError:
+		pass
+	except (OSError, ValueError, AttributeError) as e:
+		return "Its cage can't be read: {}".format(e)
+	try:
+		on = post.CageOptions(option) is not None
+	except ValueError:
+		on = False
+	return "No cage yet: made from the box's grid after this recording (post: cage)" if on else \
+		"No cage yet (k in the view draws one)"
 
 
 def SerialPorts():
@@ -947,7 +979,9 @@ class EphysView:
 		self.section, self.pico_status = section, pico_status
 		self.key = secrets.token_urlsafe(24)
 		self.child, self.port, self.error = None, None, None
-		self.log = collections.deque(maxlen=20) # its last lines, for the page when it fails
+		# Its last lines, for the page when it fails: room for a crash's traceback of every thread (faulthandler)
+		self.log = collections.deque(maxlen=100)
+		self.output = None # the thread reading its output into the log
 		self.want, self.stopping = threading.Event(), False
 		threading.Thread(target=self.Keep, name="campy panel ephys", daemon=True).start()
 
@@ -972,8 +1006,13 @@ class EphysView:
 		except sglxmod.SpikeGLXError as e:
 			match = None
 			self.log.append("{}: the threshold's spikes sorted only".format(e))
+		try: # a multi-shank probe's shanks matched side by side (spikeglx.split)
+			split = sglxmod.Split(self.section)
+		except sglxmod.SpikeGLXError as e:
+			split = "threads"
+			self.log.append("{}: its shanks matched side by side".format(e))
 		if templates and os.path.isfile(templates):
-			cmd += ["--templates", templates] + (["--match", match] if match else [])
+			cmd += ["--templates", templates] + (["--match", match, "--split", split] if match else [])
 		elif templates:
 			self.log.append("spikeglx.templates: {} isn't there: threshold crossings only".format(templates))
 		elif match:
@@ -985,15 +1024,20 @@ class EphysView:
 			cmd += ["--obx-ip", str(ip)] + (["--pico-status", self.pico_status] if self.pico_status else [])
 		return cmd
 
+	def ChildEnv(self):
+		"""campy-ephys serve's environment: the panel's, with the page's key, the same campy as the panel's (wherever it
+		was installed from), and one math-library thread (EPHYS_MATH_THREADS: this process only, not the panel's other
+		children)."""
+		here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+		return dict(os.environ, CAMPY_EPHYS_KEY=self.key, PYTHONPATH=os.pathsep.join(
+			[here] + [v for v in [os.environ.get("PYTHONPATH")] if v]), **EPHYS_MATH_THREADS)
+
 	def StartChild(self):
 		import subprocess
 		cmd = self.Command()
 		kwargs = {"creationflags": 0x00004000} if sys.platform == "win32" else {} # BELOW_NORMAL_PRIORITY_CLASS
 		self.error, self.port = None, None
-		# The same campy as the panel's, wherever it was installed from
-		here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-		env = dict(os.environ, CAMPY_EPHYS_KEY=self.key, PYTHONPATH=os.pathsep.join(
-			[here] + [v for v in [os.environ.get("PYTHONPATH")] if v]))
+		env = self.ChildEnv()
 		try:
 			child = children.Child(cmd, env=env, stdout=subprocess.PIPE,
 				stderr=subprocess.STDOUT, text=True, **kwargs)
@@ -1009,7 +1053,8 @@ class EphysView:
 					self.port = int(line.split()[1])
 				elif line:
 					self.log.append(line)
-		threading.Thread(target=Lines, name="campy panel ephys output", daemon=True).start()
+		self.output = threading.Thread(target=Lines, name="campy panel ephys output", daemon=True)
+		self.output.start()
 		deadline = time.monotonic() + EPHYS_START_S
 		while self.port is None and child.poll() is None and time.monotonic() < deadline:
 			time.sleep(0.05)
@@ -1021,6 +1066,12 @@ class EphysView:
 
 	def Running(self):
 		return self.child is not None and self.child.poll() is None and self.port is not None
+
+	def Output(self, timeout=5):
+		"""The lines it said, once it has ended and they are all read (or after timeout s)."""
+		if self.output is not None:
+			self.output.join(timeout)
+		return list(self.log)
 
 	def Open(self):
 		if not self.Running():
@@ -1057,8 +1108,10 @@ class EphysView:
 	def Status(self):
 		starting = self.child is not None and self.child.poll() is None and self.port is None
 		ended = self.child is not None and self.child.poll() is not None
+		code = self.child.returncode if ended else None
+		how = "" if not code else " (signal {})".format(-code) if code < 0 else " (exit code {})".format(code)
 		return {"open": self.Running(), "starting": starting or self.want.is_set(), "error": self.error or (
-			"campy-ephys serve ended" + (": " + self.log[-1] if self.log else "") if ended else None)}
+			"campy-ephys serve ended" + how + (": " + self.log[-1] if self.log else "") if ended else None)}
 
 
 class Panel:
@@ -1067,6 +1120,7 @@ class Panel:
 		# open, whichever config it records with
 		self.copies = copyqueue.CopyQueue(say=Say, busy=self.CopyBusy)
 		self.close_when_copied = False # the page's Close while copies were running: close once they are done
+		self.pressed, self.recording = False, False # Ctrl-C with nothing recording; recording or setting one up (CatchCtrlC)
 		self.opened, self.args = os.path.abspath(config_path), list(args)
 		self.port, self.browser = port, browser
 		self.token = PanelKey(new=new_key) # the same as the last panel's: a tab left open still works
@@ -1119,9 +1173,12 @@ class Panel:
 		old = self.health
 		if getattr(self, "ephys", None) is not None:
 			self.ephys.Shutdown()
-		# The page's Ephys section: with SpikeGLX in the config
-		self.ephys = EphysView(config.spikeglx, os.path.join(devs.pico.state_dir, "status.json") if devs is not None and
-			devs.pico is not None else None) if getattr(config, "spikeglx", None) is not None else None
+		# The page's Live ephys card: with SpikeGLX in the config, recording a probe (not for the OneBox alone, as for
+		# fiber photometry without a probe: the card would have nothing to read)
+		from campy import spikeglx as sglxmod
+		sglx = getattr(config, "spikeglx", None)
+		self.ephys = EphysView(sglx, os.path.join(devs.pico.state_dir, "status.json") if devs is not None and
+			devs.pico is not None else None) if sglx is not None and sglxmod.RecordsProbe(sglx) else None
 		self.config_path, self.config, self.devices, self.lengths, self.picker = config.path, config, devs, lengths, picker
 		self.length = lengths[0]["seconds"] if lengths else None # the page's choice
 		self.health = health
@@ -1199,7 +1256,7 @@ class Panel:
 		if getattr(self, "picker", None) is not None:
 			checks += self.picker.Checks()
 		if live is not None and live.get("calibration"):
-			checks.append(CalibrationCheck(live["calibration"]))
+			checks.append(CalibrationCheck(live["calibration"], cage=(self.config.post or {}).get("cage")))
 		trigger = TriggerCheck(self.config.acquire, self.devices.pico if self.devices is not None else None,
 			box=self.config.box)
 		if trigger is not None:
@@ -1215,6 +1272,7 @@ class Panel:
 			checks.append(("ok", "{} cameras ({}), {} each (recTimeInSec)".format(n, ", ".join(names), Duration(planned))))
 		if self.devices is not None:
 			checks += self.devices.Checks(self.length)
+		checks += LinuxCameraChecks(self.config)
 		need = self.DiskCheck()
 		if need is not None:
 			checks.append(need)
@@ -1486,6 +1544,14 @@ class Panel:
 		Say("Pause Windows Update: {}".format(said))
 		self.checks = self.Checks()
 		return None if ok else "Windows Update was not paused: {}".format(said)
+
+	def LinuxSetup(self):
+		# The Linux camera checks' Fix button: campy-linux-setup as root, through the desktop's password window
+		from campy import linuxsetup
+		ok, said = linuxsetup.Elevate()
+		Say("campy-linux-setup: {}".format(said))
+		self.checks = self.Checks()
+		return None if ok else "The cameras' settings were not made: {}".format(said)
 
 	def Models(self, body, scan=False):
 		# The page's model pick ({set} or {centroid[, instance]}), or a look through panel.models again
@@ -1859,6 +1925,8 @@ class Panel:
 					error = panel.StopLeft(str(body.get("what")))
 				elif url.path == "/pause-updates":
 					error = panel.PauseUpdates()
+				elif url.path == "/linux-setup":
+					error = panel.LinuxSetup()
 				elif url.path == "/length":
 					if panel.session is not None or panel.devices is None:
 						error = "Not now."
@@ -1928,6 +1996,7 @@ class Panel:
 
 	def Run(self):
 		lock = session.Lock().Take()
+		release_ctrl_c = self.CatchCtrlC()
 		try:
 			self.health.Start()
 			url = self.Serve()
@@ -1946,23 +2015,26 @@ class Panel:
 					pass
 			while True:
 				try:
-					while self.wanted is None and not self.closing:
-						if self.close_when_copied and not self.copies.Pending():
-							self.closing = True
-							break
-						time.sleep(0.2)
-				except KeyboardInterrupt:
+					pressed = self.Idle()
+				except KeyboardInterrupt: # Python's own Ctrl-C, where the panel couldn't set its own (CatchCtrlC)
+					pressed = True
+				if pressed:
 					return self.Interrupted()
 				if self.closing:
 					Say("Closed from the page.")
 					return 0
+				self.recording = True
 				try:
+					if self.pressed: # Ctrl-C as the page's Start came: not recorded
+						raise KeyboardInterrupt
 					self.Record()
 				except KeyboardInterrupt:
 					# Ctrl-C outside the recording itself (campy-session's own Ctrl-C handles that): as the next one
 					# was set up, or once it had ended, while the checks for the next one ran (a Python started for
 					# campy-live's environment, seconds on a busy computer). It used to end the panel with a traceback
 					return self.Interrupted()
+				finally:
+					self.recording = False
 		finally:
 			self.health.Stop()
 			if getattr(self, "ephys", None) is not None:
@@ -1976,18 +2048,47 @@ class Panel:
 			except (OSError, ValueError, AttributeError):
 				pass
 			lock.Release()
+			release_ctrl_c()
+
+	def CatchCtrlC(self):
+		"""
+		While the panel is open, Ctrl-C with nothing recording only sets self.pressed, which Idle and Interrupted
+		look at; while it records, it raises KeyboardInterrupt, as Python's own handler does. Python's own raised it
+		at whichever instruction the main thread was on, and on Python 3.13 that could be the idle loop's jump back,
+		which no handler covers: not the try around the loop, nor Run's finally. The panel then ended with a traceback,
+		its lock, server and panel file left as they were (GitHub's Python 3.13 runner, 30 November 2026). Returns
+		what puts the handler back. Not set outside the main thread, nor where Ctrl-C is ignored (IgnoreCtrlC, under
+		the rig's lock) or already someone else's (campy/ctrlc.py, which campy-watch and campy-ephys serve use too).
+		"""
+		self.pressed, self.recording = False, False
+
+		def pressed():
+			if self.recording:
+				raise KeyboardInterrupt
+			self.pressed = True
+		return ctrlc.Catch(pressed)
+
+	def Idle(self):
+		"""Waits, with nothing recording, for the page's Start or Close: True when Ctrl-C came instead."""
+		while self.wanted is None and not self.closing and not self.pressed:
+			if self.close_when_copied and not self.copies.Pending():
+				self.closing = True
+				break
+			time.sleep(0.2)
+		return self.pressed
 
 	def Interrupted(self):
 		# Ctrl-C with nothing recording: the page's copies not started are left (and said), the one being finished ends
+		self.recording, self.pressed = False, False # a Ctrl-C from now on: only marked, as when idle (CatchCtrlC)
 		for job in self.copies.Leave():
 			Say("Not copied: {} ({}).".format(job.folder, job.message))
 		try:
 			if self.copies.Pending():
 				# A copy checked already, its folder being deleted: let it end (Ctrl-C again: now)
 				Say("Closing once the copy being finished ends (Ctrl-C again closes now).")
-			while self.copies.Pending():
+			while self.copies.Pending() and not self.pressed:
 				time.sleep(0.2)
-		except KeyboardInterrupt:
+		except KeyboardInterrupt: # Python's own Ctrl-C, where the panel couldn't set its own
 			pass
 		Say("Closed.")
 		return 0
@@ -2035,6 +2136,29 @@ def GB(n):
 	return "{:,.1f} GB".format(n / 1e9) if n < 9.95e9 else "{:,.0f} GB".format(n / 1e9)
 
 
+def UsesFlir(config):
+	# The config records from FLIR cameras (cameraMake "flir", alone or in a list of one per camera)
+	make = config.Value("cameraMake", "")
+	return "flir" in ([str(m).lower() for m in make] if isinstance(make, (list, tuple)) else [str(make).lower()])
+
+
+def LinuxCameraChecks(config, sysfs_root="/sys", dev_root="/dev"):
+	"""
+	On Linux, with FLIR cameras: campy/linuxsetup.py's checks (each FLIR
+	camera plugged in can be opened by this user; USB buffer memory 1000 MB),
+	with the action "linux-setup" for the page's Fix button. A camera that
+	can't be opened stops the start, as the launch check would (a "warn"
+	only when the config's preflight is "warn" or "off").
+	"""
+	if not UsesFlir(config):
+		return []
+	from campy import linuxsetup
+	mode = config.Value("preflight", "error")
+	strict = mode is not False and str(mode).lower() == "error"
+	return [("warn" if level == "block" and not strict else level, text, action)
+		for level, text, action in linuxsetup.Checks(sysfs_root, dev_root)]
+
+
 def Duration(seconds):
 	try:
 		s = int(float(seconds))
@@ -2044,7 +2168,8 @@ def Duration(seconds):
 
 
 def RigPy(setting):
-	"""The rig.py that panel.rig_lock names: "auto" is the rig's installed one (RIG_ROOT, else its usual folder)."""
+	"""The lock program that panel.rig_lock names, an external one such as a lab's rig.py: "auto" is rig.py in the
+	rig's lock folder (RIG_ROOT, else its usual folder)."""
 	if setting != "auto":
 		return os.path.abspath(os.path.expanduser(setting))
 	root = os.environ.get("RIG_ROOT") or ("C:\\campy_data\\live" if sys.platform == "win32" else
@@ -2079,8 +2204,10 @@ def IgnoreCtrlC():
 
 def UnderRig(rig_lock, owner, name, argv):
 	"""
-	With panel.rig_lock: this panel run again under rig.py (the rig's lock,
-	held while the panel is open), unless it already runs in the rig's job.
+	With panel.rig_lock: this panel run again under the rig's lock program (an
+	external one, such as a lab's rig.py, run as rig.py run --log-dir <logs>
+	<owner> <tag> -- <command>; held while the panel is open), unless it
+	already runs in the rig's job (RIG_JOB).
 	Its exit code, or None to go on here. name: the config's (or the
 	folder's), for the job's tag.
 	"""

@@ -160,6 +160,21 @@ def test_end_after_a_bout_keeps_its_last_edge(timer_sim):
 	assert any(line.startswith("done ") and "pulses=30" in line for _, line in said)
 
 
+def test_an_end_already_past_ends_the_session_when_it_comes(timer_sim):
+	# "end" at a time already gone: the session ends when the board reads it, and it says so (the computer's
+	# status takes the session's end from that answer), not at the time asked for
+	commands = ["train 1 100000 600 60000 3000", "edge 0 0 1", "edge 0 11000000 0", "go"]
+	edges, said = run(timer_sim, 3, commands, (0.5, ["end 200000"]))
+	t0 = went_go(said)
+	(answer,) = [line for _, line in said if line.startswith("ok end ")]
+	end = int(answer.split()[2])
+	arrived = 500000 - t0 # session time when it came
+	assert arrived <= end <= arrived + 21000, (answer, arrived) # at once; on the Pico, after what's queued (20 ms)
+	n = len(rises(edges, 3))
+	rise = 100000 + np.arange(600) * 10**9 // 60000 # the train's planned rises: those before the end happened
+	assert (rise < end).sum() <= n <= (rise <= end).sum(), (n, end)
+
+
 def test_stop_ends_on_a_whole_pulse_then_everything_low(timer_sim):
 	# Stop while a camera pulse is high and an LED is on: the pulse keeps its
 	# full width, the LED and gate go low with it, no pulse after

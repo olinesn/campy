@@ -16,7 +16,7 @@ Usage:
 campy-acquire ./configs/campy_config.yaml
 """
 
-import os, time, sys, copy, logging, threading, queue
+import os, time, sys, copy, logging, threading, queue, traceback
 from collections import deque
 import multiprocessing as mp
 from campy import writer, configurator, preflight, newfiles, keepawake, stopfile, defaults, manifest, status, watch, statusline, \
@@ -116,10 +116,43 @@ def CloseSystems(systems, params):
 		trigger.StopTriggers(systems, params)
 	except Exception as e:
 		Say("Could not stop the trigger: {}".format(ErrorText(e)))
+	global systemsLeftOpen
 	try:
 		unicam.CloseSystems(systems, params)
 	except Exception as e:
+		systemsLeftOpen = True
 		Say("Could not close the camera systems: {}".format(ErrorText(e)))
+
+
+# A camera system that did not close (CloseSystems): its driver's objects are left as they are, and campy-acquire
+# ends without Python's own clean-up of them (EndNow). Spinnaker's, after its system did not close (-1004, "Can't
+# clear a camera because something still holds a reference to the camera"), threw in C++ as Python ended and
+# aborted campy with exit code 134, after the recording was saved (a camera whose USB link stuck as it was plugged
+# back in, EVO-X2, 30 November 2026)
+systemsLeftOpen = False
+
+
+def ExitCode(code):
+	# A SystemExit's code as the process's exit code, as Python gives it
+	if code is None:
+		return 0
+	if isinstance(code, int):
+		return code
+	print(code, file=sys.stderr, flush=True)
+	return 1
+
+
+def EndNow(code):
+	# Ends campy-acquire with this exit code, without the camera drivers' own clean-up, as the camera processes end
+	# (RunCamera). Everything is saved and said by then: Main's own ends have run.
+	Say("campy-acquire ends now with exit code {}, without the camera drivers' own clean-up: a camera system did not "
+		"close, and that clean-up could crash it.".format(code))
+	try:
+		logging.shutdown()
+		sys.stdout.flush()
+		sys.stderr.flush()
+	finally:
+		os._exit(code)
 
 
 def AcquireOneCamera(n_cam):
@@ -214,6 +247,26 @@ def RunCamera(n_cam, readyQueue, done, start=None, stop=None, counters=None):
 
 
 def Main():
+	"""
+	campy-acquire. Ends as Python ends a program, unless a camera system did
+	not close: then at once with the same exit code (EndNow).
+	"""
+	try:
+		Record()
+	except SystemExit as e:
+		if systemsLeftOpen:
+			EndNow(ExitCode(e.code))
+		raise
+	except BaseException as e:
+		if systemsLeftOpen:
+			traceback.print_exc()
+			EndNow(130 if isinstance(e, KeyboardInterrupt) else 1)
+		raise
+	if systemsLeftOpen:
+		EndNow(0)
+
+
+def Record():
 	global systems
 	# Ctrl-C stops every camera, each closing its video, and Main waits for
 	# them; a second Ctrl-C stops the ones that hang as they close

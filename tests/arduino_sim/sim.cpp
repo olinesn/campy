@@ -26,9 +26,14 @@
 // so that campy can open the other end as the Arduino's port), and logs to
 // stderr every pin change, "rx <microseconds> <text>" for what it received
 // and "serial <microseconds> <text>" for what it said. Not on Windows.
+// Its clock is the computer's, but for the time the computer keeps it waiting on
+// its own input and output (its log, the pseudo-terminal) or oversleeping (Waited):
+// a real board has no log and no other programs, and neither holds it up.
 #include "Arduino.h"
 #include <cctype>
+#include <cstdarg>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -56,17 +61,90 @@ struct Pulses { int pin; unsigned long long start, period, high, count; };
 static std::vector<Pulses> inputs;
 SimSerial Serial;
 
+// Live: the clock held (SIGUSR1) at held_at until the next byte comes. The signal's handler notes the time itself:
+// an idle sketch may not read its clock again until that byte (it waits in poll), and a hold first taken then holds
+// nothing. One thread, and the time written before the flag, so Now reads it whole
+static std::chrono::steady_clock::time_point hold_time;
+static volatile sig_atomic_t hold_asked = 0;
+static bool held = false;
+static unsigned long long held_at = 0;
+
+#ifndef _WIN32
+static void OnHold(int) {
+	hold_time = std::chrono::steady_clock::now();
+	hold_asked = 1;
+}
+#endif
+
+static unsigned long long shown = 0; // live: the clock's last reading
+
 static unsigned long long Now() {
-	if (live) return (unsigned long long) std::chrono::duration_cast<std::chrono::microseconds>(
-		std::chrono::steady_clock::now() - started).count();
+	if (live) {
+		unsigned long long real = (unsigned long long) std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - started).count();
+		if (hold_asked && !held) {
+			held = true;
+			// Signed: a hold asked during a wait the clock then left out (Waited moved started past it) comes before
+			// started. Taken as unsigned, that was a huge time, cut to real: the clock held nowhere, at the next byte
+			long long at = (long long) std::chrono::duration_cast<std::chrono::microseconds>(hold_time - started).count();
+			if (at > (long long) real) at = (long long) real;
+			if (at < (long long) shown) at = (long long) shown;
+			held_at = (unsigned long long) at;
+		}
+		hold_asked = 0;
+		unsigned long long t = held ? held_at : real;
+		if (t < shown) t = shown; // never back: the sketch would take it for micros() wrapping round
+		shown = t;
+		return t;
+	}
 	return now_us;
+}
+
+static void Release() {
+	// The clock on from where it was held
+	Now(); // a hold asked for and not yet taken: taken first
+	if (!held) return;
+	started = std::chrono::steady_clock::now() - std::chrono::microseconds(held_at);
+	held = false;
+}
+
+// Live: what the computer keeps the simulator waiting for, beyond this, is not
+// the board's time. Its clock stands still for it, as when held: a write to its
+// log that the disk holds up, a write to the pseudo-terminal that the program on
+// the other end isn't reading, and a sleep woken late, waiting for a processor.
+// A real board has no log and no other programs, so its clock and its outputs go
+// on; the simulator's stopped instead. The Pico's queue (20 ms ahead) then ran
+// dry, moving every later edge by the wait: 54.8, 184 and 414 ms on GitHub's
+// Linux runners, and log writes held up to 7 s on a Mac with a disk being filled
+// beside it. Up to HOST_SLACK_US of each wait still counts: as long as nothing
+// holds the simulator up, its clock is the computer's.
+static const long long HOST_SLACK_US = 1000;
+
+static void Waited(std::chrono::steady_clock::time_point since, long long asked_us) {
+	long long took = (long long) std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now() - since).count();
+	long long lost = took - asked_us - HOST_SLACK_US;
+	if (live && lost > 0) started += std::chrono::microseconds(lost); // held: Release sets started again
+}
+
+static int Log(const char* format, ...) {
+	// A line of the log: stdout, or live, stderr (the disk may hold it up: Waited)
+	std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+	va_list args;
+	va_start(args, format);
+	int n = std::vfprintf(live ? stderr : stdout, format, args);
+	va_end(args);
+	Waited(since, 0);
+	return n;
 }
 
 static void Sleep(unsigned long long us) {
 	// Live only, which is not on Windows (MinGW may have no std::thread)
 #ifndef _WIN32
+	std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
 	struct timespec wait = {(time_t) (us / 1000000), (long) (us % 1000000) * 1000};
 	nanosleep(&wait, 0);
+	Waited(since, (long long) us);
 #endif
 }
 
@@ -106,7 +184,7 @@ int digitalRead(int pin) {
 static void PrintEdge(unsigned long long t, int pin, int value) {
 	if (level.count(pin) && level[pin] == value) return;
 	level[pin] = value;
-	std::fprintf(live ? stderr : stdout, "%llu %d %d\n", t, pin, value);
+	Log("%llu %d %d\n", t, pin, value);
 }
 
 static struct Cam {
@@ -162,8 +240,8 @@ void SimCamHold() {
 	for (int pin : cam.pins) PrintEdge(Now(), pin, 0);
 }
 
-void SimUsbDetach() { std::fprintf(live ? stderr : stdout, "usb %llu detach\n", Now()); }
-void SimUsbAttach() { std::fprintf(live ? stderr : stdout, "usb %llu attach\n", Now()); }
+void SimUsbDetach() { Log("usb %llu detach\n", Now()); }
+void SimUsbAttach() { Log("usb %llu attach\n", Now()); }
 
 static std::map<int, std::pair<unsigned, unsigned> > pwm; // pin -> its frequency and bits
 
@@ -174,7 +252,7 @@ bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution) {
 
 bool ledcWrite(uint8_t pin, uint32_t duty) {
 	if (!pwm.count(pin)) return false;
-	std::fprintf(live ? stderr : stdout, "pwm %llu %d %u %u %u\n", Now(), (int) pin, duty, pwm[pin].first,
+	Log("pwm %llu %d %u %u %u\n", Now(), (int) pin, duty, pwm[pin].first,
 		pwm[pin].second);
 	return true;
 }
@@ -182,7 +260,7 @@ bool ledcWrite(uint8_t pin, uint32_t duty) {
 bool ledcDetach(uint8_t pin) {
 	if (!pwm.count(pin)) return false;
 	pwm.erase(pin);
-	std::fprintf(live ? stderr : stdout, "pwm %llu %d -1 0 0\n", Now(), (int) pin);
+	Log("pwm %llu %d -1 0 0\n", Now(), (int) pin);
 	return true;
 }
 
@@ -206,7 +284,7 @@ void interrupts() {}
 void digitalWrite(int pin, int value) {
 	if (level.count(pin) && level[pin] == value) return;
 	level[pin] = value;
-	std::fprintf(live ? stderr : stdout, "%llu %d %d\n", Now(), pin, value);
+	Log("%llu %d %d\n", Now(), pin, value);
 }
 
 // A PIO state machine running "out pins, n; out x, 32 - n; jmp x-- self" at 125 MHz:
@@ -235,13 +313,12 @@ void SimPioPush(uint32_t word) {
 	PioAdvance();
 	unsigned long long now = Now() * TICKS_PER_US;
 	if (pio_next < now) pio_next = now;
-	FILE* out = live ? stderr : stdout;
-	std::fprintf(out, "pio %llu %u\n", pio_next, word & ((1u << pio_count) - 1));
+	Log("pio %llu %u\n", pio_next, word & ((1u << pio_count) - 1));
 	for (int i = 0; i < pio_count; i++) {
 		int value = (word >> i) & 1, pin = pio_first + i;
 		if (level.count(pin) && level[pin] == value) continue;
 		level[pin] = value;
-		std::fprintf(out, "%llu %d %d\n", pio_next / TICKS_PER_US, pin, value);
+		Log("%llu %d %d\n", pio_next / TICKS_PER_US, pin, value);
 	}
 	pio_queue.push_back(pio_next);
 	pio_next += (word >> pio_count) + 3;
@@ -311,8 +388,10 @@ static std::string Escaped(const std::string& text) {
 static void Say(const std::string& text) {
 #ifndef _WIN32
 	if (live) {
+		std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
 		if (write(1, text.data(), text.size()) < 0) std::exit(0);
-		std::fprintf(stderr, "serial %llu %s\n", Now(), Escaped(text).c_str());
+		Waited(since, 0); // the program on the other end not reading: a real board's USB doesn't wait for it
+		Log("serial %llu %s\n", Now(), Escaped(text).c_str());
 		return;
 	}
 #endif
@@ -335,12 +414,22 @@ static void Receive(int wait_ms) {
 	// Live: what came on stdin, waiting up to wait_ms for it. Ends at its end.
 #ifndef _WIN32
 	struct pollfd in = {0, POLLIN, 0};
-	if (poll(&in, 1, wait_ms) <= 0) return;
+	std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+	int ready = poll(&in, 1, wait_ms);
+	Waited(since, 1000LL * wait_ms); // a look included: the computer can hold a process up in any call
+	if (ready <= 0) {
+		// A look (wait_ms 0) that found nothing: a short sleep. A sketch waiting for a command looks again and
+		// again, and without it every idle simulated board kept a whole core busy on Linux (18% of one on a Mac),
+		// on a CI runner already short of them. With it: 1%
+		if (wait_ms == 0) Sleep(50);
+		return;
+	}
 	char data[256];
 	ssize_t n = read(0, data, sizeof data);
 	if (n <= 0) std::exit(0);
+	Release();
 	std::string text(data, (size_t) n);
-	std::fprintf(stderr, "rx %llu %s\n", Now(), Escaped(text).c_str());
+	Log("rx %llu %s\n", Now(), Escaped(text).c_str());
 	input += text;
 #else
 	std::exit(2);
@@ -437,6 +526,9 @@ int main(int argc, char** argv) {
 	if (argc == 2 && std::strcmp(argv[1], "live") == 0) {
 		live = true;
 		started = std::chrono::steady_clock::now();
+#ifndef _WIN32
+		signal(SIGUSR1, OnHold);
+#endif
 		setup();
 		while (true) loop();
 	}

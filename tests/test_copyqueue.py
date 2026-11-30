@@ -3,6 +3,7 @@ one at a time; the result in the recording's post.json; the folder remembered pe
 
 import json
 import os
+import shutil
 import threading
 import time
 import types
@@ -83,6 +84,38 @@ def test_a_copy_that_fails_says_so_in_post_json(tmp_path):
 	status = finished(queue)
 	assert status["jobs"][0]["state"] == "failed"
 	assert post.Load(folder)["steps"]["copy"]["state"] == "failed"
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_a_recording_moved_away_while_its_copy_waits_is_not_made_again_nor_said_copied(tmp_path, monkeypatch, delete):
+	# Moved by hand (onto a USB drive) while it waits behind a slow copy: its folder isn't made again here, and its copy
+	# fails, said so, instead of "done ... every file checked byte for byte (0 files)"
+	to = tmp_path / "share"
+	to.mkdir()
+	first, second = recording(tmp_path, "2026-11-10_09-00-00"), recording(tmp_path, "2026-11-10_10-00-00")
+	release, real = threading.Event(), post.StepCopy
+
+	def slow(folder, *args, **kwargs):
+		if folder == first:
+			release.wait(10)
+		return real(folder, *args, **kwargs)
+	monkeypatch.setattr(post, "StepCopy", slow)
+	sent = []
+	queue = copyqueue.CopyQueue(say=lambda text: None, out=open(os.devnull, "w"),
+		alert=lambda key, text, severity: sent.append((key, text)))
+	queue.Add(first, str(to), delete=delete)
+	queue.Add(second, str(to), delete=delete) # waits behind it
+	(tmp_path / "usb").mkdir()
+	shutil.move(second, str(tmp_path / "usb" / "2026-11-10_10-00-00"))
+	release.set()
+	jobs = {j["name"]: j for j in finished(queue)["jobs"]}
+	job = jobs["2026-11-10_10-00-00"]
+	assert job["state"] == "failed" and "isn't there any more" in job["message"], job
+	assert not os.path.exists(second) # not made again
+	assert not (to / "2026-11-10_10-00-00").exists() # nothing copied
+	assert jobs["2026-11-10_09-00-00"]["state"] == "done"
+	said = [text for key, text in sent if key == "copy/2026-11-10_10-00-00"]
+	assert len(said) == 1 and "isn't there any more" in said[0] and "kept on this computer" not in said[0], said
 
 
 def test_closing_leaves_the_copies_not_done_and_says_how_to_make_them(tmp_path, monkeypatch):
@@ -287,10 +320,17 @@ def test_a_big_file_sized_in_full_as_it_starts_counts_only_once_copied(tmp_path,
 
 
 class FakeIo:
-	def __init__(self, counts):
+	# Stands in for psutil.Process, for the copy program's pid only. It replaces psutil.Process in the whole test
+	# process, psutil's own process_iter included, so anything else there that looks at a process meanwhile (another
+	# thread, an earlier test's) gets the real one. It used to get this stand-in, which then said the copy program was
+	# that process (pids 7832 and 8348, GitHub's Windows runner, 29 November 2026)
+	def __init__(self, counts, pid=4321):
 		self.counts = counts # the write count, read each time it is looked at
+		self.copier, self.pid, self.real = pid, None, copyqueue.psutil.Process
 
-	def __call__(self, pid):
+	def __call__(self, pid=None):
+		if pid != self.copier:
+			return self.real(pid) if pid is not None else self.real()
 		self.pid = pid
 		return self
 
@@ -314,6 +354,9 @@ def test_the_copy_programs_write_count_drives_the_progress(tmp_path, monkeypatch
 	queue.Add(folder, str(to))
 	assert began.wait(10)
 	total = queue.Status()["jobs"][0]["bytes"]
+	# Another process looked at meanwhile, as another thread might: the real psutil.Process, and the copy program's
+	# pid kept
+	assert copyqueue.psutil.Process(os.getpid()).pid == os.getpid() and copyqueue.psutil.Process().pid == os.getpid()
 	assert fake.pid == 4321
 	assert done_bytes(queue) == 0 # the big file there in full size: not counted
 	counts[0] = 30_000

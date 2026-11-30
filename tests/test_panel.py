@@ -625,7 +625,7 @@ def test_a_length_that_fits_on_the_disk(tmp_path, home, monkeypatch):
 
 
 def test_a_length_that_does_not_fit_is_refused(tmp_path, home, monkeypatch):
-	# 6 days: about 2,910 GB, against 378 GB free (the ChronicRecord PC's one disk, the day it nearly started)
+	# 6 days: about 2,910 GB, against 378 GB free (the Dell Pro Max Slim FCS1250's one disk, the day it nearly started)
 	p = disk_panel(tmp_path, monkeypatch, 378)
 	assert p.Start({"length": 518400}).startswith("Can't start: Disk: this length needs about 2,910 GB of the 378 GB "
 		"free: 2,534 GB short, an estimate")
@@ -905,6 +905,80 @@ def test_ctrl_c_as_the_checks_run_after_a_recording_closes_the_panel(tmp_path, h
 	except KeyboardInterrupt: # not out of the test: it would end pytest
 		pytest.fail("Ctrl-C as the checks ran ended the panel with a traceback")
 	assert code == 0 and said[-1] == "Closed."
+
+
+def idle_panel(tmp_path):
+	from test_session import write_config
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60})
+	return panel.Panel(str(config), browser=False)
+
+
+def test_ctrl_c_with_nothing_recording_is_only_marked(tmp_path, home):
+	# The panel's own Ctrl-C (CatchCtrlC): with nothing recording it raises nothing, only marks it, and Idle ends at
+	# once; while a recording is set up or runs, it raises KeyboardInterrupt as Python's own does. Python's own,
+	# raised wherever the main thread was, ended an idle panel with a traceback on Python 3.13: at its wait loop's
+	# jump back, which no handler covers (GitHub's 3.13 runner, 30 November 2026)
+	p = idle_panel(tmp_path)
+	before = signal.getsignal(signal.SIGINT)
+	release = p.CatchCtrlC()
+	try:
+		signal.raise_signal(signal.SIGINT) # nothing recording
+		assert p.pressed
+		t0 = time.monotonic()
+		assert p.Idle() is True and time.monotonic() - t0 < 0.1
+		p.pressed, p.recording = False, True
+		with pytest.raises(KeyboardInterrupt):
+			signal.raise_signal(signal.SIGINT) # recording
+		assert not p.pressed
+	finally:
+		release()
+	assert signal.getsignal(signal.SIGINT) is before # put back
+
+
+def test_ctrl_c_ignored_under_the_rigs_lock_stays_ignored(tmp_path, home):
+	# IgnoreCtrlC (panel.rig_lock): SIGINT ignored, which the panel's own handler doesn't undo
+	p = idle_panel(tmp_path)
+	previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+	try:
+		release = p.CatchCtrlC()
+		assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+		release()
+		assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+	finally:
+		signal.signal(signal.SIGINT, previous)
+
+
+@POSIX
+def test_ctrl_c_at_any_instruction_of_the_idle_panel_closes_it(tmp_path, home, monkeypatch):
+	# The panel waiting for the page, its loop not sleeping (so Ctrl-C comes while it runs its own instructions, as it
+	# did on GitHub's runner), Ctrl-C from another thread: the panel closes, every time, its Ctrl-C handler put back
+	class Spin: # the panel's time, its waits taking no time
+		sleep = staticmethod(lambda seconds: None)
+
+		def __getattr__(self, name):
+			return getattr(time, name)
+	monkeypatch.setattr(panel, "time", Spin())
+	said = []
+	monkeypatch.setattr(panel, "Say", said.append)
+	before = signal.getsignal(signal.SIGINT)
+
+	def ctrl_c(wait):
+		# Once Run has set its own handler (or after 2 s, without one), and a moment into its wait
+		deadline = time.monotonic() + 2.0
+		while signal.getsignal(signal.SIGINT) is before and time.monotonic() < deadline:
+			time.sleep(0.01)
+		time.sleep(wait)
+		os.kill(os.getpid(), signal.SIGINT)
+	for trial in range(5):
+		p = idle_panel(tmp_path)
+		threading.Thread(target=ctrl_c, args=(0.2 + 0.05 * trial,), daemon=True).start()
+		try:
+			code = p.Run()
+		except KeyboardInterrupt: # not out of the test: it would end pytest
+			pytest.fail("Ctrl-C to the idle panel ended it with a traceback (trial {})".format(trial))
+		assert code == 0 and said[-1] == "Closed.", said[-3:]
+		assert signal.getsignal(signal.SIGINT) is before
 
 
 # ------------------------------------------------------------------ the LEDs' power, asked for at Start
@@ -1628,7 +1702,10 @@ def test_the_ephys_section_reads_spikeglx_in_a_process_of_its_own(tmp_path, monk
 		while not p.ephys.Running() and time.monotonic() < deadline:
 			time.sleep(0.2)
 		child = p.ephys.child
-		assert child.wait(timeout=30) == 0
+		# Ended by itself, and cleanly: what it said comes with a failure (a crash's traceback of every thread, from
+		# faulthandler; it aborted once on GitHub's Linux runner, 29 November, with nothing to say why)
+		assert child.wait(timeout=30) == 0, p.ephys.Output()
+		assert "nothing asked for 3 s: ending." in p.ephys.Output()[-1], p.ephys.Output()
 	finally:
 		p.ephys.Shutdown()
 		p.server.shutdown()
@@ -1652,11 +1729,12 @@ def test_spikeglx_match_starts_the_reader_matching_with_the_templates(tmp_path):
 			view.Shutdown()
 
 	assert Command() == ([str(templates)], [])
-	assert Command(match="learned") == ([str(templates), "--match", "learned"], [])
-	assert Command(match=" Learned ") == ([str(templates), "--match", "learned"], [])
-	assert Command(match=8) == ([str(templates), "--match", "8"], [])
-	assert Command(match=8.5) == ([str(templates), "--match", "8.5"], [])
-	assert Command(match="9") == ([str(templates), "--match", "9"], [])
+	split = ["--split", "threads"] # a multi-shank probe's shanks side by side, by default
+	assert Command(match="learned") == ([str(templates), "--match", "learned"] + split, [])
+	assert Command(match=" Learned ") == ([str(templates), "--match", "learned"] + split, [])
+	assert Command(match=8) == ([str(templates), "--match", "8"] + split, [])
+	assert Command(match=8.5) == ([str(templates), "--match", "8.5"] + split, [])
+	assert Command(match="9") == ([str(templates), "--match", "9"] + split, [])
 	for off in ("", 0, "0", "off"):
 		assert Command(match=off) == ([str(templates)], [])
 	# No templates: nothing to match, and the panel says so
@@ -1668,6 +1746,82 @@ def test_spikeglx_match_starts_the_reader_matching_with_the_templates(tmp_path):
 			sglx.SpikeGLX(session.Section("spikeglx", dict(base, match=bad), sglx.KEYS))
 	with pytest.raises(session.SessionError, match="spikeglx.match: False is not text or a whole number or a number"):
 		session.Section("spikeglx", dict(base, match=False), sglx.KEYS)
+
+
+def test_spikeglx_split_says_how_the_reader_matches_a_multi_shank_probe(tmp_path):
+	# spikeglx.split: campy-ephys serve gets --split with --match ("threads" by default: a multi-shank probe's shanks
+	# side by side); a value it can't use stops the config at the start, with what it takes
+	from campy import spikeglx as sglx
+	templates = tmp_path / "templates.npz"
+	templates.write_bytes(b"")
+	base = {"sdk": FAKE_SDK, "host": "127.0.0.1", "port": 4142, "stream": [1, 0], "templates": str(templates)}
+
+	def Command(**given):
+		view = panel.EphysView(session.Section("spikeglx", dict(base, **given), sglx.KEYS))
+		try:
+			cmd = view.Command()
+			return cmd[cmd.index("--templates") + 1:cmd.index("--obx-ip")], list(view.log)
+		finally:
+			view.Shutdown()
+
+	for given, want in ((None, "threads"), ("", "threads"), ("threads", "threads"), ("serial", "serial"),
+			(" Whole ", "whole")):
+		extra = {} if given is None else {"split": given}
+		assert Command(match="learned", **extra) == ([str(templates), "--match", "learned", "--split", want], [])
+	assert Command(split="serial") == ([str(templates)], []) # nothing to split without matching
+	for bad in ("shanks", "parallel"):
+		with pytest.raises(sglx.SpikeGLXError, match="spikeglx.split: \"threads\""):
+			sglx.SpikeGLX(session.Section("spikeglx", dict(base, match="learned", split=bad), sglx.KEYS))
+	with pytest.raises(session.SessionError, match="spikeglx.split: 2 is not text"):
+		session.Section("spikeglx", dict(base, split=2), sglx.KEYS)
+
+
+@pytest.mark.parametrize("devices, card", [(None, True), ("(20,1,1)(20,obx)", True), ("(20,1,1)", True),
+	("(20,obx)", False), ("(20,obx)(21,obx)", False), ("(0,nidq)", True)])
+def test_the_live_ephys_card_only_for_an_experiment_that_records_a_probe(tmp_path, home, monkeypatch, devices, card):
+	# A config whose spikeglx.devices names only OneBoxes (fiber photometry without a probe, chronic_photometry.yaml)
+	# has no Live ephys card: there is no probe for it to read. With a probe named, no devices given (SpikeGLX's own
+	# saved settings) or devices campy leaves to SpikeGLX (an NI-DAQ), it has the card as before
+	from campy import spikeglx
+	from test_session import write_config
+	section = dict({"sdk": FAKE_SDK}, **({"devices": devices} if devices else {}))
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 30, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60}, spikeglx=section)
+	monkeypatch.setattr(spikeglx.SpikeGLX, "Check", lambda self: "SpikeGLX: idle, TTL trigger")
+	p = panel.Panel(str(config), browser=False)
+	try:
+		assert (p.ephys is not None) is card
+		assert spikeglx.RecordsProbe(section) is card
+	finally:
+		if p.ephys is not None:
+			p.ephys.Shutdown()
+
+
+def test_the_photometry_only_experiment_has_no_live_ephys_card():
+	# The ChronicRecord rig's own photometry-only config, as campy ships it
+	import yaml
+	from campy import spikeglx
+	with open(os.path.join(REPO, "chronicrecord", "chronic_photometry.yaml")) as f:
+		assert spikeglx.RecordsProbe(yaml.safe_load(f)["spikeglx"]) is False
+	with open(os.path.join(REPO, "chronicrecord", "chronic_session.yaml")) as f:
+		assert spikeglx.RecordsProbe(yaml.safe_load(f)["spikeglx"]) is True
+
+
+def test_the_ephys_reader_runs_with_one_math_thread(monkeypatch):
+	# campy-ephys serve's math library at one thread (several cores each slowed the matcher, and several probes fell
+	# behind); the panel's own environment, and so campy-live's, is left as it is
+	monkeypatch.setenv("OPENBLAS_NUM_THREADS", "8")
+	monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+	view = panel.EphysView({"sdk": FAKE_SDK, "host": "127.0.0.1", "port": 4142, "stream": [1, 0]})
+	try:
+		env = view.ChildEnv()
+		for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+				"NUMEXPR_NUM_THREADS"):
+			assert env[name] == "1", name
+		assert env["CAMPY_EPHYS_KEY"] == view.key and env["PYTHONPATH"].split(os.pathsep)[0] == REPO
+		assert os.environ["OPENBLAS_NUM_THREADS"] == "8" and "OMP_NUM_THREADS" not in os.environ
+	finally:
+		view.Shutdown()
 
 
 def test_no_ephys_section_without_spikeglx():

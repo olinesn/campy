@@ -27,7 +27,8 @@ PC, 2026-10-18). Now:
 
 - campy-acquire stops before it looks for cameras when any of those files is
   there, whatever preflight is set to, and says which and what to do (Check;
-  a new session folder holds none).
+  a new session folder holds none). segments.csv and the later parts count
+  too, though they are not claimed below (LaterFiles).
 - Before the camera processes start, it makes every one of them, empty, each
   only if it is not there (Claim, O_EXCL). Of two campys started into the
   same folder, only one gets them; the other stops, and removes only the
@@ -43,7 +44,25 @@ There is no setting to turn this off: a new recording goes into a new
 videoFolder, or the old one is moved away first.
 """
 
-import os, time
+import contextlib, io, os, re, time
+
+# metadata.csv is written as UTF-8, whatever the computer's own encoding, so that a path or name with
+# é, ü or µ in it reads back the same on every computer. One written before that, on Windows, is in
+# Windows' own code page: ReadMetadataText reads it as that (cp1252).
+METADATA_ENCODING = "utf-8"
+OLD_WINDOWS_ENCODING = "cp1252"
+
+
+def ReadMetadataText(path):
+	"""A metadata.csv opened for csv.reader: UTF-8, or Windows' cp1252 for one written before campy wrote UTF-8.
+	Raises OSError as open does."""
+	with open(path, "rb") as f:
+		data = f.read()
+	try:
+		text = data.decode(METADATA_ENCODING)
+	except UnicodeDecodeError:
+		text = data.decode(OLD_WINDOWS_ENCODING, errors="replace")
+	return io.StringIO(text, newline="")
 
 # The session folder, for the camera processes: they read the config again,
 # and would otherwise make a folder of their own (UseSession)
@@ -60,6 +79,7 @@ SYNC_FILE = "sync.json" # the trigger's sync output: trigger.SaveStart, read by 
 SESSION_FILE = "session.json" # how the recording was made: manifest.Session
 ALERTS_FILE = "alerts.log" # what the recording watch found: watch.Watch
 RATCAM_FILES = ("ratcam_frames.csv", "ratcam_sync.csv") # ratcam.Logs
+SEGMENTS_FILE = "segments.csv" # segments.SEGMENTS_FILE (segments imports this module, so not the other way)
 # campy-box's logs in a recording's folder, as campy-session starts it (its --out): <BOX_LOGS>.events.jsonl,
 # .json, .cameras.json (the camera pulses' start, which campy-align reads), ...
 BOX_LOGS = os.path.join("box", "campy-box")
@@ -106,6 +126,23 @@ def CameraFiles(cam_params):
 	return [VideoPath(cam_params)] + [os.path.join(CameraFolder(cam_params), name) for name in names]
 
 
+def LaterFiles(cam_params):
+	# The camera's segments.csv and its video's later parts (0.part2.mp4, ...:
+	# segments.PartName) already there. A recording writes them only after an
+	# ffmpeg restart, so they are not claimed up front (how many there will be
+	# is not known), but one left from an earlier recording stops it all the same
+	found = [os.path.join(CameraFolder(cam_params), SEGMENTS_FILE)]
+	found = [path for path in found if os.path.lexists(path)]
+	stem, ext = os.path.splitext(os.path.normcase(os.path.basename(VideoPath(cam_params))))
+	part = re.compile(re.escape(stem) + r"\.part(\d+)" + re.escape(ext) + "$")
+	try:
+		names = os.listdir(VideoFolder(cam_params))
+	except OSError:
+		names = []
+	parts = [(int(m.group(1)), name) for name, m in ((name, part.match(os.path.normcase(name))) for name in names) if m]
+	return found + [os.path.join(VideoFolder(cam_params), name) for _, name in sorted(parts)]
+
+
 def RecordingFiles(params):
 	# Every file a recording with these params writes, as (path, n_cam), n_cam
 	# None for trigger.json, session.json, alerts.log and sync.json (with syncPin)
@@ -115,6 +152,15 @@ def RecordingFiles(params):
 	for n in range(params["numCams"]):
 		files += [(path, n) for path in CameraFiles(configurator.CameraParams(params, n))]
 	return files
+
+
+def Existing(params):
+	# The recording's files already there: RecordingFiles' and LaterFiles'
+	from campy import configurator
+	existing = [path for path, n in RecordingFiles(params) if os.path.lexists(path)]
+	for n in range(params["numCams"]):
+		existing += LaterFiles(configurator.CameraParams(params, n))
+	return existing
 
 
 def Key(path):
@@ -200,7 +246,7 @@ def Check(params):
 	write (the same cameraNames). Opens nothing: campy-acquire runs it first.
 	"""
 	CheckNames(params)
-	existing = [path for path, n in RecordingFiles(params) if os.path.lexists(path)]
+	existing = Existing(params)
 	if existing:
 		raise WouldOverwrite(Message(params, existing))
 
@@ -226,6 +272,8 @@ def Claim(params):
 	"""
 	made = []
 	try:
+		if Existing(params):
+			raise FileExistsError
 		for path, n in RecordingFiles(params):
 			os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
 			os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)))
@@ -233,7 +281,7 @@ def Claim(params):
 	except FileExistsError:
 		Release(made)
 		Check(params) # says what is there
-		raise WouldOverwrite(Message(params, [path for path, n in RecordingFiles(params) if os.path.lexists(path)]))
+		raise WouldOverwrite(Message(params, Existing(params)))
 	return made
 
 
@@ -260,7 +308,7 @@ def Taken(path):
 def CheckCamera(cam_params):
 	# In the camera process, before its camera opens: raises WouldOverwrite
 	# if any of its files holds something already
-	taken = [path for path in CameraFiles(cam_params) if Taken(path)]
+	taken = [path for path in CameraFiles(cam_params) + LaterFiles(cam_params) if Taken(path)]
 	if taken:
 		root = os.path.abspath(cam_params["videoFolder"])
 		raise WouldOverwrite("not recording: {} already holds a recording, and campy never replaces one:\n{}"
@@ -284,6 +332,31 @@ def Open(path, mode="w", **kwargs):
 		f = open(path, mode, **kwargs)
 	_written.add(Key(path))
 	return f
+
+
+@contextlib.contextmanager
+def Replace(path, mode="w", **kwargs):
+	"""
+	As Open, for a file written whole: written beside it (<path>.tmp) and
+	moved into place once closed (os.replace), as segments.csv is. A write
+	that fails, or a process killed part way, leaves the file as it was
+	(metadata.csv's settings, written as the camera started; no part of a
+	frametimes.mat), never a part of the new one. Refuses, as Open does, a
+	file this process did not write.
+	"""
+	if Key(path) not in _written:
+		Open(path, mode, **kwargs).close() # refused when it holds anything; an empty one (Claim's) is taken
+	tmp = path + ".tmp"
+	try:
+		with open(tmp, mode, **kwargs) as f:
+			yield f
+		os.replace(tmp, path) # closed first: Windows replaces only a closed file
+	except BaseException:
+		try:
+			os.remove(tmp)
+		except OSError:
+			pass
+		raise
 
 
 def Take(path):

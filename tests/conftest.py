@@ -1,6 +1,16 @@
 import os, shutil, subprocess, sys, warnings
 
 import pytest
+from hypothesis import HealthCheck, settings
+
+# Hypothesis's profiles, for the property tests (tests/test_*_properties.py; docs/development.md).
+# ci (default): the same inputs every run, so a required check never goes red at random; no per-example deadline,
+# so a slow runner can't fail an example; no database, since CI runners start empty anyway
+settings.register_profile("ci", max_examples=100, derandomize=True, deadline=None, database=None,
+	suppress_health_check=[HealthCheck.too_slow])
+# explore: new random inputs every run, many more of them: on request only, never in CI
+settings.register_profile("explore", max_examples=5000, deadline=None, database=None, print_blob=True)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKETCH = os.path.join(os.path.dirname(HERE), "campy", "trigger", "trigger.ino")
@@ -37,6 +47,36 @@ def NoColoramaWrapping():
 NoColoramaWrapping()
 
 
+def CtrlCAtDefault():
+	# Ctrl-C (SIGINT) at Python's default in this process, whatever started pytest. A job started in the background
+	# by a non-interactive shell (nohup pytest ... &, as a run under the rig lock on a lab machine often is) begins
+	# with SIGINT ignored, and every program a test starts inherits that: the panel tests' Ctrl-C then never reached
+	# the panel, which stayed open and failed its test 30 s later (24 November 2026, 5 tests on one worker of 6)
+	import signal
+	try:
+		signal.signal(signal.SIGINT, signal.default_int_handler)
+	except ValueError: # not the main thread: leave it
+		pass
+
+
+CtrlCAtDefault()
+
+
+@pytest.fixture(autouse=True)
+def ctrl_c_kept():
+	# Each test leaves Ctrl-C's handler as it found it: campy-acquire run in a test's own process installs its own
+	# (campy.utils.utils.QueueKeyboardInterrupt) and leaves it, and an ignored one would be inherited by every program
+	# a later test starts on this worker
+	import signal
+	handler = signal.getsignal(signal.SIGINT)
+	yield
+	if signal.getsignal(signal.SIGINT) is not handler:
+		try:
+			signal.signal(signal.SIGINT, handler)
+		except (ValueError, TypeError):
+			pass
+
+
 @pytest.fixture(autouse=True)
 def std_streams_kept(request):
 	# Each test leaves sys.stdout and sys.stderr as it found them: one that replaced them (or a library it imported)
@@ -50,15 +90,16 @@ def std_streams_kept(request):
 
 
 def pytest_configure(config):
-	config.addinivalue_line("markers", "alone: uses the whole machine (bench/rig.py looks at every process on it, and "
-		"its CPU and disk load; a frame writer kept to 100 fps needs a free core), so it runs with no other test "
-		"beside it: not on pytest-xdist's workers")
+	config.addinivalue_line("markers", "alone: needs the machine to itself (a frame writer kept to 100 fps needs a "
+		"free core), so it runs with no other test beside it: not on pytest-xdist's workers")
+	config.addinivalue_line("markers", "heavy: keeps one or more cores busy for many seconds (numba's spike sorting, "
+		"OpenCV's cage pictures). CI runs these in a step of their own, after the rest, so they don't hold up the "
+		"tests timed against the clock (emulated cameras, the simulated boards)")
 
 
 def pytest_collection_modifyitems(config, items):
-	# Run in parallel (pytest -n, pytest-xdist), the other workers are Python processes, some with ffmpegs, that the
-	# 'alone' tests' rig.py would see as foreign GPU and encoder users, and that hold up the viewer test's 100 fps
-	# frame writer. There they are skipped, and run on their own after: pytest -m alone tests
+	# Run in parallel (pytest -n, pytest-xdist), the other workers are Python processes, some with ffmpegs, that hold
+	# up the viewer test's 100 fps frame writer. There it is skipped, and runs on its own after: pytest -m alone tests
 	# (.github/workflows/tests.yml, docs/development.md)
 	if not os.environ.get("PYTEST_XDIST_WORKER"):
 		return
@@ -123,6 +164,30 @@ def no_camera_opening():
 	startup.End()
 
 
+# os's own, taken now: a test can stand in for them (tests/test_cpus.py gives Windows a sched_getaffinity)
+GETPRIORITY, GETAFFINITY = getattr(os, "getpriority", None), getattr(os, "sched_getaffinity", None)
+
+
+def Placement():
+	# This process's niceness and CPUs, which every process it starts inherits (None where they can't be read)
+	nice = GETPRIORITY(os.PRIO_PROCESS, 0) if GETPRIORITY else None
+	cpus = sorted(GETAFFINITY(0)) if GETAFFINITY else None
+	return nice, cpus
+
+
+@pytest.fixture(autouse=True)
+def placement_kept():
+	# No test leaves the test process niced or pinned. Every campy-acquire and ffmpeg a later test of the same worker
+	# starts inherits it, and a process can't raise its own priority again: campy-ephys templates' LowerPriority, run
+	# in-process by tests/test_ephystemplates.py, left its xdist worker at nice 10, and on a busy runner a later
+	# test_ffmpeg_killed_and_restarted on it waited 20 s for campy's ffmpegs (Linux, 29 November 2026)
+	before = Placement()
+	yield
+	after = Placement()
+	assert after == before, "this test left the test process's (niceness, CPUs) at {}, from {}: every process later " \
+		"tests start inherits them".format(after, before)
+
+
 OUTPUTS_SKETCH = os.path.join(os.path.dirname(HERE), "campy", "outputs_board", "campy_outputs", "campy_outputs.ino")
 
 
@@ -130,3 +195,17 @@ OUTPUTS_SKETCH = os.path.join(os.path.dirname(HERE), "campy", "outputs_board", "
 def outputs_sim(tmp_path_factory):
 	# campy/outputs_board/campy_outputs: the board campy-rules switches
 	return Compile(OUTPUTS_SKETCH, str(tmp_path_factory.mktemp("outputs") / "sim"))
+
+
+def NumbaLoadersDone():
+	"""
+	Waits for every numba loader thread of this process (ephyssort's, pose3d's, cagegrid's StartFast: "campy ...
+	numba") still compiling or loading. For a test that hides numba (sys.modules["numba"] = None) or replaces a
+	module's _FAST: a loader another test started, still running then, would compile with numba gone from under it,
+	which breaks the compile and can leave numba's on-disk cache (cache=True, shared by every test worker) holding a
+	function it can't load again ("No module named '<dynamic>'"), and would write its state into the test's _FAST.
+	"""
+	import threading
+	for thread in threading.enumerate():
+		if thread.name.startswith("campy ") and thread.name.endswith(" numba"):
+			thread.join()

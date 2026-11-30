@@ -432,6 +432,7 @@ class Session:
 		self.t0_wall = None
 		self.end_requested = None   # "bout" or "now"
 		self.end_sent = None
+		self.end_sent_as = None     # what the board was told: "end" (after a bout) or "stop"
 		self.done = None
 		self.pulses = 0
 		self.state = "starting"
@@ -551,16 +552,22 @@ class Session:
 			self.end_requested = how
 
 	def SendEnd(self):
-		if self.end_requested is None or self.end_sent is not None:
+		if self.end_requested is None:
+			return
+		# Sent already: only a stop --now after an "end" at a bout's end still has something to say to the board
+		# (its stop only ever moves the end earlier)
+		if self.end_sent is not None and not (self.end_requested == "now" and self.end_sent_as == "end"):
 			return
 		t = self.SessionTime()
 		b = self.Bout(t + 500000) # half a second's margin: a bout about to start still starts
 		if self.end_requested == "bout" and b is not None and not self.s["CAMERA_ONLY"]:
 			answer = self.board.Command("end {}".format(b["gate_off"]))
+			self.end_sent_as = "end"
 			self.Log("SYSTEM: Stop requested: the session ends after bout {}, when its gate goes low at board t={:.6f} s."
 				.format(b["number"], b["gate_off"] / 1e6))
 		else:
 			answer = self.board.Command("stop")
+			self.end_sent_as = "stop"
 			self.Log("SYSTEM: Stop requested{}: everything goes low now (the camera finishes its pulse).".format(
 				"" if self.end_requested == "now" else " between bouts"))
 		words = answer.split()

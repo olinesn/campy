@@ -10,18 +10,25 @@ campy-live's included:
 	  as a hardware trigger starts them all: frame n reaches the computer at
 	  the same moment on every camera.
 	* The loop back to the clip's start does not pause: ffmpeg loops the clip.
+	* Each frame's timestamp (GetTimeStamp) is when it was due, its pulse's
+	  time on the camera's clock, as a triggered camera stamps a frame at its
+	  exposure, not when campy reads it: a frame a busy computer reads late
+	  still has its own pulse's time.
 
 Faults, for tests of campy's recording watch (campy/watch.py): the
 environment variable CAMPY_EMU_FAULTS makes emulated cameras fail as real
 ones do. Faults separated by ";", each <camera>:<kind>@<frame>[+<seconds>],
 camera a camera index or * (every camera), from its frame-th frame on:
 	stall   no frame for <seconds> (as when the trigger pauses), then frames
-	        again, on time (the frames meanwhile were never taken)
+	        again, on time (the frames meanwhile were never taken): the
+	        frame comes <seconds> after it was due, on the shared start's
+	        time, so every camera's pause is the same length
 	stop    no frame ever again (a trigger that stopped)
 	lost    the camera is gone (unplugged): unicam.CameraLost; with
 	        <seconds>, plugged back in that long after (Reopen opens it
 	        again, cameraReconnect), its clock started again at 0 as a
-	        FLIR camera's is, its next frame on the next pulse
+	        FLIR camera's is, its next frame on the next pulse, and its
+	        own pulses from there, whatever numbers campy gives its frames
 "*:stall@60+5" pauses every camera after 60 frames for 5 s; "1:lost@20+5"
 unplugs camera 1 at its frame 20, and plugs it back in 5 s later.
 """
@@ -42,6 +49,10 @@ import imageio_ffmpeg
 # How long GrabFrame waits for the shared start before it gives up, as a
 # triggered camera's does for its next frame (FrameWatch says nothing about it)
 WAIT_FOR_START_SEC = 0.05
+
+# A stall's last no-frame grab is this long before its frame is due: the grab after it waits for the frame, as a
+# triggered camera's waits for its pulse, so a poll a busy computer holds up does not make that frame late
+STALL_WAKE_SEC = 0.25
 
 # Frame 0 comes this long after campy's main process says go (StartClock), so
 # that every camera process has read the start before it is due
@@ -156,6 +167,9 @@ class EmulatedCamera:
 		self.stalled = None # when the stall now going began
 		self.goneAt = None # lost: when it was unplugged (time.perf_counter)
 		self.resume = False # plugged back in: its next frame is the next pulse's
+		self.due = None # when the frame get_data returned last was due (time.perf_counter): its timestamp
+		self.pulse = None # plugged back in: its next frame's pulse, its own count from then on
+		self.clockStart = 0.0 # its clock's 0 (time.perf_counter): when it was plugged back in (Reopen)
 
 	def Fault(self, frameNumber):
 		# Raises what this frame's fault makes the camera do, if it has one
@@ -164,20 +178,29 @@ class EmulatedCamera:
 				continue
 			if kind == "lost":
 				if self.goneAt is None:
+					# When campy asked for the frame and was told the camera is gone, as unicam times its looks for
+					# it from (WaitForCamera, every RECONNECT_EVERY_S): its look at <seconds> finds it back
 					self.goneAt = time.perf_counter()
 				raise unicam.CameraLost("emulated: the camera is gone")
 			if kind == "stop":
 				time.sleep(0.02)
 				raise NoFrame("emulated: no frame (stopped)")
 			if kind == "stall" and frameNumber == frame:
+				# The trigger's pause, on the trigger's own time: this frame comes seconds after it was due, the same
+				# for every camera, which share one start. (It was timed from when each camera asked for the frame,
+				# and ended at the first of its 20 ms polls after that: on a busy computer cameras came back up to
+				# a pulse apart, and later than the pause, 29 November 2026.)
 				now = time.perf_counter()
 				if self.stalled is None:
-					self.stalled = now
-				if now - self.stalled < seconds:
-					time.sleep(0.02)
+					self.stalled = self.startTime + frame * self.framePeriod + seconds if self.framePeriod > 0 else \
+						now + seconds # no frame rate: no pulses to time it by
+				left = self.stalled - now - (STALL_WAKE_SEC if self.framePeriod > 0 else 0.0)
+				if left > 0:
+					time.sleep(min(0.02, left))
 					raise NoFrame("emulated: no frame (stalled)")
-				# Frames again, on time: the frames due meanwhile were never taken
-				self.startTime += now - self.stalled
+				# Frames again, on time: the frames due meanwhile were never taken. Its grab now waits for the
+				# frame as every other frame's does (get_data), so the frame is no later than they are
+				self.startTime += seconds
 				self.stalled = None
 				self.faults.remove((kind, frame, seconds))
 				return
@@ -217,14 +240,31 @@ class EmulatedCamera:
 		if self.resume and self.framePeriod > 0:
 			# Back after it was unplugged: the trigger went on meanwhile, so its next frame is the next pulse's
 			self.resume = False
-			frameNumber = max(frameNumber, int(np.ceil((time.perf_counter() - start) / self.framePeriod)))
+			self.pulse = max(frameNumber, int(np.ceil((time.perf_counter() - start) / self.framePeriod)))
+		if self.pulse is not None:
+			# Since then, one pulse a frame, its own, whatever number campy asks for: a real camera keeps to its
+			# pulses, so a first frame back that campy numbered off stays that far off the other cameras' frames of
+			# the same number for the rest of the recording, as it would with real cameras. (It followed campy's
+			# number, and moved its clock with it, until campy numbered that frame by the pulses' times, unicam.
+			# PulseClock: so the end-to-end test could not see a number off)
+			frameNumber, self.pulse = self.pulse, self.pulse + 1
 		# The frame first, then the wait until its time (relative to frame 0):
 		# reading it does not make it late
 		img = self.clip.get_data(frameNumber)
-		delay = start + frameNumber * self.framePeriod - time.perf_counter()
+		due = start + frameNumber * self.framePeriod
+		delay = due - time.perf_counter()
 		if delay > 0:
 			time.sleep(delay)
+		# Its timestamp: when it was due, as a triggered camera's is its pulse's, however late it is read. (It was the
+		# time campy read it: on a busy computer every frame read a little late stretched a recording's timestamps,
+		# and campy-align found a period 1.8% long and a camera's 63-pulse gap 62 pulses, on GitHub's Windows
+		# runner, 29 November 2026.) No frame rate: no pulses, the time it is read
+		self.due = due if self.framePeriod > 0 else time.perf_counter()
 		return img
+
+	def Stamp(self):
+		# The timestamp of the frame get_data returned last, on this camera's clock (from 0 when plugged back in)
+		return self.due - self.clockStart
 
 	def close(self):
 		self.clip.close()
@@ -317,24 +357,30 @@ def StartGrabbing(camera):
 	return True
 
 
+class Grab:
+	# A grabbed frame: its image, and its timestamp (s) on the camera's clock, the time its pulse came (Stamp)
+	__slots__ = ("image", "stamp")
+
+	def __init__(self, image, stamp):
+		self.image, self.stamp = image, stamp
+
+
 def GrabFrame(camera, frameNumber):
 
-	return camera.get_data(frameNumber)
+	image = camera.get_data(frameNumber)
+	return Grab(image, camera.Stamp())
 
 
 def GetImageArray(grabResult):
 
-	return grabResult
+	return grabResult.image
 
 
-# Its clock (GetTimeStamp): time.perf_counter() from here, started again at 0 when it is plugged back in (Reopen), as
-# a FLIR camera's is when it powers up
-_stampBase = 0.0
-
-
+# Its clock: time.perf_counter() from 0, started again at 0 when it is plugged back in (Reopen), as a FLIR camera's
+# is when it powers up; each frame's timestamp the time it was due on it (EmulatedCamera.Stamp)
 def GetTimeStamp(grabResult):
 
-	return time.perf_counter() - _stampBase
+	return grabResult.stamp
 
 
 def Reopen(cam_params, camera):
@@ -343,10 +389,9 @@ def Reopen(cam_params, camera):
 	its lost fault's seconds have passed (CAMPY_EMU_FAULTS "1:lost@20+5"),
 	its clock from 0; None while it is still gone.
 	"""
-	global _stampBase
 	if not camera.Back():
 		return None
-	_stampBase = time.perf_counter()
+	camera.clockStart = time.perf_counter()
 	Say("{}: the emulated camera is plugged back in.".format(cam_params["cameraName"]))
 	return camera
 
