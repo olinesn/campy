@@ -253,5 +253,5 @@ Tools: a 2.5 mm flat screwdriver, a soldering iron, a wire stripper, a step dril
     - **DIP switch 1 ON, the IN 0 jack unplugged:** the A0 terminal reads 0 V.
     - **A wire from the 3.3V terminal to the IN 0 jack's centre:** A0 reads about 3.3 V. Do the same from the 5V terminal: A0 still reads about 3.3 V, never 5.
     - **DIP switch 1 OFF:** A0 no longer follows the jack.
-    - **With the sketch:** switch DIP 1 back ON and send `in 0 100 2 1 0` (input 0 on A0, pull-down, active high, no lockout). The board answers `ok in 0 100 0`. Touch the 3.3V wire to the IN 0 jack again: the board says `i 0 1 …`, then `i 0 0 …` when you take it away.
+    - **With the sketch:** switch DIP 1 back ON and send `in 0 100 2 1 0` (input 0 on A0, pull-down, active high, no lockout). The board answers `ok in 0 17 0` (17 is A0's pin number on the Nano ESP32's core). Touch the 3.3V wire to the IN 0 jack again: the board says `i 0 1 …`, then `i 0 0 …` when you take it away.
     - Do the same for IN 1–7 (pins 101–107) with their switches.
