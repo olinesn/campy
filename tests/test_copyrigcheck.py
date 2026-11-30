@@ -92,6 +92,10 @@ def test_each_scenario_passes_or_says_why_it_was_skipped_and_leaves_nothing(tmp_
 	assert sorted(f for f in os.listdir(here) if not f.endswith(("-report.json", "-report.txt"))) == [], \
 		os.listdir(here)
 	assert sorted(os.listdir(to)) == before, os.listdir(to)
+	# Its copies went into a folder of its own in --to (named as the run), gone now
+	own = report["copies_in"]
+	assert os.path.dirname(own) == to and os.path.basename(own) == report["run"] and not os.path.lexists(own), report
+	assert report["left"] == [], report
 	# The text to paste writes this computer's paths as <here> and <to>
 	assert "{} {}".format(n, result["result"]) in text and str(here) not in text and to not in text, text
 	assert "Every folder it made was removed." in text
@@ -174,7 +178,15 @@ def test_a_scenario_past_its_time_limit_fails_and_ends_its_copies(tmp_path):
 
 def test_it_refuses_a_share_it_cant_reach_or_an_rsync_address_and_makes_nothing(tmp_path, capsys):
 	here = tmp_path / "here"
-	assert copyrigcheck.Main(["--here", str(here), "--to", str(tmp_path / "no-such-share")]) == 2
+	# A folder that isn't there, in a folder that is: said so (on the rig, 29 November, the check said "can't reach"
+	# for a share it reached, the folder given not made yet)
+	missing = tmp_path / "no-such-folder"
+	assert copyrigcheck.Main(["--here", str(here), "--to", str(missing)]) == 2
+	err = capsys.readouterr().err
+	assert "there's no folder" in err and "can't reach" not in err and not here.exists()
+	assert not missing.exists()
+	# Nothing reached at all (neither the folder nor the one holding it)
+	assert copyrigcheck.Main(["--here", str(here), "--to", str(tmp_path / "no-such-share" / "folder")]) == 2
 	assert "can't reach" in capsys.readouterr().err and not here.exists()
 	if not WINDOWS:
 		assert copyrigcheck.Main(["--here", str(here), "--to", "server:/recordings"]) == 2
@@ -200,3 +212,44 @@ def test_campy_session_runs_it(tmp_path, monkeypatch):
 	with pytest.raises(SystemExit) as e:
 		session.Main(["copycheck", "--to", str(tmp_path)])
 	assert e.value.code == 0 and got == [["--to", str(tmp_path)]]
+
+
+def test_its_copies_go_into_a_folder_of_its_own_that_it_removes_beside_a_recordings_copy(tmp_path):
+	# --to is the folder the panel copies into: a recording's copy there is left as it was, and the check's copies go
+	# into campy-copycheck-<time>-<random> in it, made at the start (with its marker) and removed at the end
+	to = tmp_path / "share"
+	recording = to / "chronic_2026-11-29_10-00-00"
+	(recording / "logs").mkdir(parents=True)
+	(recording / "logs" / "post.json").write_text("{}")
+	check = copyrigcheck.Check(str(tmp_path / "here"), str(to))
+	seen = []
+
+	def scenario(ctx):
+		seen.append(check.to)
+		assert os.path.isdir(check.to) and copyrigcheck.Marker(check.to)["token"] == check.token
+		dest = ctx.Dest(check.to, check.Make(ctx, "own")[0])
+		shutil.copytree(os.path.join(check.here, os.path.basename(dest)), dest)
+
+	check.S2 = scenario
+	report = check.Run({2})
+	assert seen == [str(to / check.run)] and report["copies_in"] == seen[0], (seen, report)
+	assert report["scenarios"][0]["result"] == "PASS" and report["left"] == [], report
+	assert sorted(os.listdir(to)) == [recording.name] and (recording / "logs" / "post.json").read_text() == "{}"
+	assert check.to == str(to) # the folder given again, once it ends
+
+
+def test_a_to_it_cant_make_its_folder_in_is_said_and_nothing_runs(tmp_path, monkeypatch, capsys):
+	to = tmp_path / "share"
+	to.mkdir()
+	real = os.mkdir
+
+	def refused(path, *args, **kwargs):
+		if os.path.dirname(str(path)) == str(to):
+			raise PermissionError(13, "Access is denied", str(path))
+		return real(path, *args, **kwargs)
+
+	monkeypatch.setattr(copyrigcheck.os, "mkdir", refused)
+	assert copyrigcheck.Main(["--here", str(tmp_path / "here"), "--to", str(to)]) == 2
+	err = capsys.readouterr()
+	assert "couldn't make its folder in" in err.err and "Access is denied" in err.err, err
+	assert os.listdir(to) == [] and "PASS" not in err.out and "SKIPPED" not in err.out

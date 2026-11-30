@@ -303,26 +303,42 @@ def test_reads_spikeglx_live_with_read_only_calls(tmp_path, monkeypatch, recordi
 	monkeypatch.setenv("FAKE_SGLX_STATE", str(state))
 	source = el.SpikeGLXSource(FAKE_SDK)
 	engine = el.Engine(source)
-	firsts = []
+	fetched = [] # when each read that brought samples asked SpikeGLX for them (the source's own clock for every_s)
+	caught_up = False
 	t0 = time.monotonic()
-	began = None # the second of reading counted from the first piece, not from the start: opening the stream and the
-	# filter's first piece took 0.3 s of it on a busy runner (GitHub's Python 3.9, 29 November 2026: 20,567 samples)
-	while time.monotonic() - t0 < 10.0 and (began is None or time.monotonic() - began < 1.0):
+	# A second of the live stream, timed from the first piece (opening the stream and the filter's first piece took
+	# 0.3 s of a second timed from the start: GitHub's Python 3.9, 29 November 2026, 20,567 samples), then on until a
+	# read finds no backlog. Each part has its own deadline. The 10 s for the first piece used to end the second of
+	# reading too: when opening took over 9 s on a busy computer, the test stopped after the first piece (1,520
+	# samples; 30 of 48 runs, 6 at a time beside 12 busy loops on a Mac, 29 November 2026). And with no read once the
+	# second was up, a test held up just before it would lose the samples since its last read. The reads after the
+	# second take what came meanwhile, up to max_s each
+	began = None
+	while not caught_up:
+		now = time.monotonic()
+		if began is None and now - t0 > 10.0 or began is not None and now - began > 10.0:
+			break
 		if engine.stream is None:
 			engine.Start()
 		piece_n = engine.Step()
 		if piece_n:
 			began = began or time.monotonic()
-			firsts.append(engine.expected - piece_n)
+			fetched.append(source.fetched_at)
+			caught_up = time.monotonic() - began >= 1.0 and piece_n < int(RATE * source.max_s)
 		time.sleep(0.02)
 	assert began is not None, "no piece read in 10 s"
+	assert caught_up, "still behind 10 s after the first piece"
 	source.Close()
 	assert engine.stream is not None and len(engine.stream.uv) == 32 and engine.stream.rate == 30000
 	assert np.allclose(engine.stream.uv, UV)
 	assert np.allclose(engine.stream.geometry.z, geometry.z[:32]) # from its geomMap, given in alphanumeric order
 	assert engine.stats["samples"] > 0.8 * RATE and engine.stats["gaps"] == 0 and source.skipped == 0
 	assert engine.stats["spikes"] > 0
-	assert engine.stats["reads"] <= 1.0 / 0.05 + 2 # at most a read every 50 ms, not one per 2 ms of samples
+	# At most a read every 50 ms (every_s), not one per 2 ms of samples: counted over the time the reads took, by the
+	# times the source itself spaces them by (when it asked SpikeGLX), so the bound is exact however long they took
+	assert engine.stats["reads"] == len(fetched)
+	# The 50 ms is the promise, not source.every_s: a reader set to pace faster would loosen a bound taken from it
+	assert engine.stats["reads"] <= (fetched[-1] - fetched[0]) / 0.05 + 2
 	# Only fetches: nothing set, started or stopped
 	calls = json.loads(state.read_text())["calls"]
 	assert set(calls) == {"fetch"}
@@ -376,6 +392,51 @@ def test_serve_ends_its_threads_before_closing_spikeglx_s_connection(tmp_path, m
 	assert said[0].startswith("EPHYS_PORT ") and "nothing asked for 1 s" in said[-1]
 	assert closed_during_fetch == [False]
 	assert not [t.name for t in set(threading.enumerate()) - before if t.is_alive()]
+
+
+def test_ctrl_c_ends_serve_through_stop(tmp_path, monkeypatch, recording):
+	# Ctrl-C while campy-ephys serve waits: its own handler marks the press, raising nothing, and serve ends through
+	# Stop as Ctrl-C did; a second Ctrl-C during Stop (the panel's "Ctrl-C again closes now") is only marked too, so
+	# Stop isn't left halfway with SpikeGLX's connection open under the reading thread. The handler is put back after.
+	# Python's own KeyboardInterrupt could escape the loop's except on Python 3.14, at its jump back, and serve then
+	# ended without Stop (campy/ctrlc.py)
+	import argparse, signal, threading
+	data, _, _ = recording
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(FakeState(tmp_path, data[:, :16])))
+	monkeypatch.setenv("CAMPY_EPHYS_KEY", "k")
+	monkeypatch.setattr(el, "LowerPriority", lambda: None) # not this test's process
+	previous = signal.signal(signal.SIGINT, signal.default_int_handler) # as from a console
+	returned = []
+
+	def ParentAlive(pid): # the loop's look at its parent, each half second: Ctrl-C comes here
+		if not returned:
+			signal.raise_signal(signal.SIGINT)
+			returned.append("loop")
+		return True
+	Stop = el.Stop
+
+	def Stopping(*a, **k):
+		signal.raise_signal(signal.SIGINT)
+		returned.append("Stop")
+		return Stop(*a, **k)
+	monkeypatch.setattr(el, "ParentAlive", ParentAlive)
+	monkeypatch.setattr(el, "Stop", Stopping)
+	said = []
+	before = set(threading.enumerate())
+	args = argparse.Namespace(replay=None, sdk=FAKE_SDK, host="127.0.0.1", port=4142, ip=0, spikeglx_filter=False,
+		speed=1.0, threshold=4.5, idle_s=60.0, parent=os.getpid(), obx_ip=-1, camera_bit=2, pico_status=None,
+		templates=None, match="0", threads=1, no_drift=False)
+	try:
+		try:
+			code = el.Serve(args, out=lambda line, flush=False: said.append(line))
+		except KeyboardInterrupt: # not out of the test: it would end pytest
+			pytest.fail("Ctrl-C ended campy-ephys serve with a KeyboardInterrupt ({})".format(returned))
+		assert code == 0 and returned == ["loop", "Stop"], (code, returned)
+		assert not [line for line in said if "ending." in line], said # neither idle nor its parent gone: Ctrl-C
+		assert not [t.name for t in set(threading.enumerate()) - before if t.is_alive()]
+		assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+	finally:
+		signal.signal(signal.SIGINT, previous)
 
 
 def test_serve_with_a_read_that_never_returns_leaves_spikeglx_s_connection_open():

@@ -141,6 +141,8 @@ LINKWATCH_MS = 2000 # the board re-attaches its USB link after this long without
 RELINK_S = 15.0    # campy-box opens a failed link again for this long (the board is back on USB within about 3 s;
                    # still down after 5 s, its USB port is reset from the computer, Linux only: outputs.RESET_AFTER_S)
 STATUS_S = 1.0     # how often the status file is written
+SETTLE_S = 0.5     # at the end, the board's lines still to come are waited for this long, past its pulses still on
+PULSE_WAIT_MAX_S = 5.0 # ... and a pulse still on for at most this long (a longer one is ended by the board's alloff)
 # How the task ended by itself, as the summary's "ended" says it (not stopped from outside), besides "<n> trials"
 # and "state <name>"
 TASK_ENDS = ("time",)
@@ -790,6 +792,12 @@ class Runner:
 			states={n: 0 for n in box.states}, pulses=0, servo_moves=0, commands=0, errors=0, watchdog=0, gaps=0,
 			clash=0, before_arm=0)
 		self.said = set()
+		# Pulses the board started whose end ("p") isn't heard yet: {channel: (board time (us) it is due to end, its
+		# width, us)}. Kept
+		# by the reading thread (a pulse command's answer) and the loop (a link that fired), so under pulse_lock
+		self.pulses_on = {}
+		self.pulse_lock = threading.Lock()
+		self.settling = False # the task has ended: the board's last lines are heard, and none of them moves it
 		self.created = time.time()
 		self.holding = {name: False for name in box.poses} # each pose's state, as the task sees it
 		self.counts["poses"] = {name: 0 for name in box.poses}
@@ -844,6 +852,9 @@ class Runner:
 				t = int(words[pos])
 				record["board_us"] = t
 				record["host_ns"] = self.HostNs(t)
+				said = (record.get("command") or "").split()
+				if words[1] == "pulse" and said[:1] == ["pulse"] and len(said) >= 3:
+					self.PulseOn(int(said[1]), t, int(said[2]))
 			elif words[:1] == ["err"]:
 				self.counts["errors"] += 1
 				said = (record.get("command"), answer.line)
@@ -899,6 +910,9 @@ class Runner:
 			name = link.name if link else "link {}".format(number)
 			if link is not None:
 				self.counts["links" if done else "links_refused"][name] += 1
+				what, a, b = link.action.link
+				if done and what == LINK_WHAT["pulse"]:
+					self.PulseOn(a, t, b)
 			self.Event(dict(kind="link", link=name, done=bool(done), board_us=t, host_ns=self.HostNs(t),
 				frame=k or None, heard_ns=heard_ns, state=self.state, trial=self.trial))
 		elif kind == "m":
@@ -914,6 +928,9 @@ class Runner:
 			ch, k, rise, fall = (int(x) for x in fields[:4])
 			o = box.by_channel.get(ch)
 			self.counts["pulses"] += 1
+			with self.pulse_lock:
+				if ch in self.pulses_on and fall >= self.pulses_on[ch][0] - 2000: # its end, or a later one's
+					del self.pulses_on[ch]
 			self.Event(dict(kind="pulse", output=o.name if o else ch, frame=k if k > 0 else None, rise_us=rise,
 				fall_us=fall, rise_ns=self.HostNs(rise), fall_ns=self.HostNs(fall), state=self.state,
 				trial=self.trial))
@@ -935,7 +952,7 @@ class Runner:
 			self.say("campy-box: the board's watchdog made the box safe ({}): campy-box was held up. The task goes "
 				"on from {}.".format(line, box.after_watchdog))
 			self.armed = set() # the board disarmed them
-			for command in box.SessionStarts():
+			for command in box.SessionStarts() if not self.settling else ():
 				self.Send(command)
 			if self.state is not None:
 				self.Enter(box.after_watchdog, dict(why="watchdog"))
@@ -955,7 +972,7 @@ class Runner:
 				self.say("campy-box: the board's link is back after {:.1f} s; the task goes on from {}.".format(fields[1],
 					box.after_watchdog))
 				self.armed = set()
-				for command in box.SessionStarts():
+				for command in box.SessionStarts() if not self.settling else ():
 					self.Send(command)
 				if self.state is not None and not self.task_done:
 					self.Enter(box.after_watchdog, dict(why="relink"))
@@ -1056,6 +1073,8 @@ class Runner:
 
 	def Enter(self, name, cause, depth=0):
 		"""Leave the state, enter name: its trial, its actions, its links, its timer."""
+		if self.settling:
+			return # the task has ended: its last lines are only logged
 		box = self.box
 		state = box.states[name]
 		for link in sorted(self.armed):
@@ -1436,6 +1455,7 @@ class Runner:
 				threading.Thread(target=self.ReadPoses, name="campy-box poses", daemon=True).start()
 			self.Loop(out)
 			self.EndCameras()
+			self.Settle()
 		except (BoxError, RulesError) as e:
 			self.say("campy-box: {}".format(e))
 			code = 2
@@ -1465,6 +1485,39 @@ class Runner:
 			self.WriteStatus(last=True)
 			self.say("campy-box: {} trials; ended: {}. Summary in {}.json.".format(self.trial, self.end_why, out))
 		return code
+
+	def PulseOn(self, ch, rise_us, width_us):
+		with self.pulse_lock:
+			due, width = self.pulses_on.get(ch, (0, 0))
+			self.pulses_on[ch] = (max(due, rise_us + width_us), max(width, width_us))
+
+	def Settle(self):
+		"""
+		The board's lines the loop hadn't handled when the task ended, and those still to come for pulses still on, each
+		heard and logged before the board is closed (whose alloff would end a pulse unheard): the last reward's pulse,
+		ended by the task right after it, was missing from the events on a busy computer (ARM CI, 30 November). Nothing
+		heard now moves the task. At most SETTLE_S past the longest pulse still on; not after the board was lost.
+		"""
+		if self.board is None or self.board.lost or self.end_why == "board restarted":
+			return
+		self.settling = True
+		with self.pulse_lock:
+			# Each still on ends within its width from now (a pulse is never longer than PULSE_WAIT_MAX_S here)
+			left_s = min(PULSE_WAIT_MAX_S, max([w for _, w in self.pulses_on.values()] or [0]) / 1e6)
+		deadline = time.monotonic() + SETTLE_S + left_s
+		while time.monotonic() < deadline:
+			self.beat = time.monotonic()
+			try:
+				item = self.queue.get(timeout=LOOP_S)
+			except queue.Empty:
+				with self.pulse_lock:
+					if not self.pulses_on:
+						break
+				continue
+			self.Handle(*item)
+		with self.pulse_lock:
+			if self.pulses_on:
+				self.Event(dict(kind="pulses_unheard", channels=sorted(self.pulses_on), host_ns=clock.HostNs()))
 
 	def EndCameras(self):
 		# Leaving with the camera pulses running (Ctrl-C): stopped at a period's end first, their end heard. Not after an

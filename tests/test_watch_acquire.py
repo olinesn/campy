@@ -289,6 +289,37 @@ def test_a_camera_unplugged_and_never_back(tmp_path, service):
 	assert "it was not plugged back in before the recording ended" in out, out
 
 
+SYSTEM_NOT_CLOSED = """
+import os
+from campy.cameras import emu
+class _Driver:
+	# Stands in for Spinnaker's objects after its system did not close: their own clean-up, as Python ends, throws
+	# in C++ and aborts the process (exit code 134 on the EVO-X2, 30 November 2026)
+	def __del__(self):
+		os.abort()
+def _close(system, device_list):
+	emu._left = _Driver()
+	raise RuntimeError("Spinnaker: Can't clear a camera because something still holds a reference to the camera "
+		"[-1004]")
+emu.CloseSystem = _close
+"""
+
+
+def test_a_camera_system_that_does_not_close_ends_campy_with_its_own_exit_code(tmp_path, service):
+	# A camera unplugged and never back (its USB stuck), then Spinnaker's system did not close: campy said so and
+	# ended with 1 (a camera did not record to the end), not killed by the driver's clean-up as Python ended
+	code, out = Finish(Start(tmp_path, service, rec=4, faults="1:lost@40", extra=SYSTEM_NOT_CLOSED))
+	assert "Could not close the camera systems: " in out and "[-1004]" in out, out
+	assert "it was not plugged back in before the recording ended" in out, out
+	assert code == 1, (code, out)
+	assert "the camera drivers' own clean-up" in out, out
+	assert Session(tmp_path).joinpath("session.json").exists()
+	# A recording that went well, but whose system did not close, ends with 0
+	code, out = Finish(Start(tmp_path, service, rec=2, extra=SYSTEM_NOT_CLOSED))
+	assert "Could not close the camera systems: " in out, out
+	assert code == 0, (code, out)
+
+
 def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service):
 	# Camera 1 unplugged at its frame 60 (2 s in at 30 fps), plugged back in 2 s later (its clock from 0, as a FLIR
 	# camera's after it powers up). It rejoins the recording on the pulse it comes back on: its frame numbers skip the
