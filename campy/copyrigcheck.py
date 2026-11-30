@@ -38,9 +38,11 @@ It never touches a real recording. Everything it makes is named
 campy-copycheck-<time>-<random>-... and holds its marker file
 (campy-copycheck.json, with this run's token); it removes only what it made
 (Remove: the name, and the marker's token or the copy's post.json id of a
-fake session of this run), and says what it couldn't remove. A recording's
-copy into --to is never replaced: each fake session's copy is
-<--to>/<its own unique name>. Each scenario has a time limit (--timeout) and
+fake session of this run), and says what it couldn't remove. It makes a folder
+of its own in --to, <--to>/<run> (campy-copycheck-<time>-<random>, with its
+marker), and every copy goes in there, so --to is any folder that is there
+(the one the panel's box has) and a recording's copy in it is never touched;
+that folder is removed at the end. Each scenario has a time limit (--timeout) and
 cleans up after itself, whatever happened.
 
 The report goes to the screen and into --here: <run>-report.json and
@@ -353,7 +355,9 @@ class Check:
 	"""One run of the copy check: its scenarios (Run), each against fake sessions of its own in here."""
 
 	def __init__(self, here, to, own_share=None, mb=MB, timeout=SCENARIO_S, stall_s=STALL_S, out=None):
-		self.here, self.to = os.path.abspath(here), str(to)
+		# to: the folder given (--to); while Run runs, self.to is the run's own folder in it, which the copies go into
+		self.here, self.given = os.path.abspath(here), str(to)
+		self.to = self.given
 		self.own_share = own_share
 		self.mb, self.timeout, self.stall_s = float(mb), float(timeout), float(stall_s)
 		self.out = out or sys.stdout
@@ -399,18 +403,32 @@ class Check:
 		return result
 
 	def Run(self, only=None):
-		"""Every scenario (those numbered in only), in order: the report (a dict)."""
+		"""
+		Every scenario (those numbered in only), in order: the report (a dict). The copies go into a folder of its own
+		in the folder given, made first (an OSError when it can't be) and removed at the end.
+		"""
 		os.makedirs(self.here, exist_ok=True)
-		results = []
-		for n, slug, title, expected in SCENARIOS:
-			if only and n not in only:
-				continue
-			results.append(self.Scenario(n, slug, title, expected, getattr(self, "S{}".format(n))))
+		own = os.path.join(self.given, self.run)
+		os.mkdir(own) # never one that is there already: the name is this run's
+		results, left = [], []
+		try:
+			self.Mark(own)
+			self.to = own
+			for n, slug, title, expected in SCENARIOS:
+				if only and n not in only:
+					continue
+				results.append(self.Scenario(n, slug, title, expected, getattr(self, "S{}".format(n))))
+		finally:
+			self.to = self.given
+			removed, why = Remove(own, self.token)
+			if not removed:
+				left.append(why)
 		counts = {k: sum(r["result"] == k for r in results) for k in ("PASS", "FAIL", "SKIPPED")}
 		return {"check": "campy-session copycheck", "run": self.run, "started": self.started.isoformat(timespec="seconds"),
 			"ended": datetime.now().astimezone().isoformat(timespec="seconds"), "campy": Version(),
 			"system": "{} {} (Python {})".format(platform.system(), platform.release(), platform.python_version()),
-			"here": self.here, "to": self.to, "mb": self.mb, "scenarios": results, "counts": counts}
+			"here": self.here, "to": self.given, "copies_in": own, "mb": self.mb, "scenarios": results,
+			"counts": counts, "left": left}
 
 	# ---------------------------------------------------------- its fake sessions and copies
 
@@ -832,7 +850,9 @@ def Text(report, redact=None):
 			lines.append("    - " + redact(note))
 		for left in r["left"]:
 			lines.append("    left behind: " + redact(left))
-	left = sum(len(r["left"]) for r in report["scenarios"])
+	for gone in report.get("left", []):
+		lines.append("left behind: " + redact(gone))
+	left = sum(len(r["left"]) for r in report["scenarios"]) + len(report.get("left", []))
 	lines += ["", "Result: {} passed, {} failed, {} skipped. {}".format(c["PASS"], c["FAIL"], c["SKIPPED"],
 		"Every folder it made was removed." if not left else "{} things it made couldn't be removed (above).".format(
 		left))]
@@ -883,9 +903,9 @@ def Main(argv=None):
 		"delete, copies that must keep the session, a copy by hand beside the panel's, a stalled copy, an unreachable "
 		"share, two paths to one session. A report (PASS, FAIL or SKIPPED for each) on the screen and in --here. "
 		"python -m pydoc campy.copyrigcheck says more.")
-	p.add_argument("--to", required=True, help="the folder on the server's share the copies go into, as the panel's "
-		"\"Copy each recording to\" box has it (e.g. \\\\server\\share\\folder); each fake session's copy is a folder "
-		"of its own in it, removed after")
+	p.add_argument("--to", required=True, help="a folder on the server's share, as the panel's \"Copy each recording "
+		"to\" box has it (e.g. \\\\server\\share\\folder): the check makes a folder of its own in it "
+		"(campy-copycheck-<time>-<random>) for its copies, and removes it after")
 	p.add_argument("--here", default="", help="the folder its fake sessions are made in, on the data disk (default: "
 		"campy-copycheck beside the config's videoFolder)")
 	p.add_argument("--config", default="", help="the config whose videoFolder says the data disk (default: the rig "
@@ -925,8 +945,8 @@ def Main(argv=None):
 		# root has no such folder: os.path.dirname gives it back)
 		parent = os.path.dirname(os.path.normpath(to))
 		if parent and parent != os.path.normpath(to) and Reachable(parent):
-			print("campy-session copycheck: there's no folder {}: make it first (mkdir \"{}\"), then run the check "
-				"again".format(to, to), file=sys.stderr)
+			print("campy-session copycheck: there's no folder {}: give a folder that is there, such as the one the "
+				"panel copies into (the check makes a folder of its own in it)".format(to), file=sys.stderr)
 		else:
 			print("campy-session copycheck: can't reach {} from this computer (a share may need opening once in File "
 				"Explorer, or signing in, first)".format(to), file=sys.stderr)
@@ -936,9 +956,13 @@ def Main(argv=None):
 		return 2
 	os.makedirs(here, exist_ok=True)
 	check = Check(here, to, own_share=args.own_share or None, mb=args.mb, timeout=args.timeout, stall_s=args.stall_s)
-	print("campy copy check: fake sessions in {}, copies into {}; each scenario at most {:.0f} s.".format(here, to,
-		args.timeout), flush=True)
-	report = check.Run(only)
+	print("campy copy check: fake sessions in {}, copies into {}; each scenario at most {:.0f} s.".format(here,
+		os.path.join(to, check.run), args.timeout), flush=True)
+	try:
+		report = check.Run(only)
+	except OSError as e:
+		print("campy-session copycheck: couldn't make its folder in {}: {}".format(to, e), file=sys.stderr)
+		return 2
 	redact = Redact([(here, "<here>"), (to, "<to>"), (os.path.expanduser("~"), "~")])
 	text = Text(report, redact)
 	base = os.path.join(here, check.run + "-report")
