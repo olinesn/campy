@@ -25,8 +25,26 @@ REAL_NAMES = ["Camera0", "M12 [ChR2]", "day 1 (pilot)", "Ratón_03", "[draft]", 
 CHARS = "abcXYZ019 _-.()[]*?!{}\\'#&%~,;=+ñüé日"
 
 
+# Windows (a CI job) can't hold some names Linux and macOS can: no \\ / : * ? " < > | or control characters, no
+# trailing dot or space, no device names, and short paths (260 characters in all). Its names also ignore case, so
+# "Camera0" and "camera0" are one folder there
+WINDOWS = os.name == "nt"
+WINDOWS_BAD = set('\\/:*?"<>|')
+DEVICES = {"CON", "PRN", "AUX", "NUL"} | {f"{d}{i}" for d in ("COM", "LPT") for i in range(1, 10)}
+
+
 def _ok(name):
-	return name not in (".", "..") and "/" not in name and "\0" not in name and len(name.encode("utf-8")) <= 255
+	if name in (".", "..") or "/" in name or "\0" in name or len(name.encode("utf-8")) > 255:
+		return False
+	if WINDOWS and (set(name) & WINDOWS_BAD or any(ord(c) < 32 for c in name) or name[-1] in " ." or len(name) > 40
+			or name.split(".")[0].upper() in DEVICES):
+		return False
+	return True
+
+
+def same(name):
+	# what makes two names one file: their case, on Windows
+	return name.casefold() if WINDOWS else name
 
 
 def names(hidden=True):
@@ -37,7 +55,7 @@ def names(hidden=True):
 	return made
 
 
-camera_names = st.lists(names(hidden=False), min_size=1, max_size=4, unique=True)
+camera_names = st.lists(names(hidden=False), min_size=1, max_size=4, unique_by=same)
 
 
 @st.composite
@@ -47,9 +65,10 @@ def recordings(draw):
 	parent = draw(names())
 	name = draw(st.one_of(st.just("2026-10-23_14-05-11"), names()))
 	cameras = draw(camera_names)
-	others = draw(st.lists(names(hidden=False).filter(lambda n: n not in cameras), max_size=3, unique=True))
+	taken = {same(c) for c in cameras}
+	others = draw(st.lists(names(hidden=False).filter(lambda n: same(n) not in taken), max_size=3, unique_by=same))
 	# Folders without a metadata.csv: SpikeGLX's, the Pico's, logs, or any other
-	others = [o for o in others + ["spikeglx", "pico", "logs"] if o not in cameras]
+	others = [o for o in others + ["spikeglx", "pico", "logs"] if same(o) not in taken]
 	return parent, name, cameras, sorted(set(others))
 
 
@@ -103,10 +122,11 @@ def test_the_cameras_are_the_recordings_folders_that_have_a_metadata_csv(rec):
 def video_names():
 	stems = st.one_of(st.sampled_from(["0", "1", "Camera0", "M12 [ChR2]", "top*", "a\\b", "Ratón"]), names(hidden=False))
 	made = st.tuples(stems, st.sampled_from([".mp4", ".MP4", ".m4v", ".mov", ".MOV"])).map("".join)
+	# videos=[...] is drawn unique_by=same below: "0.mp4" and "0.MP4" are one file on Windows
 	return made.filter(lambda n: _ok(n) and not segments.NotTheVideo(n))
 
 
-@given(recordings(), st.lists(video_names(), max_size=3, unique=True))
+@given(recordings(), st.lists(video_names(), max_size=3, unique_by=same))
 @example(rec=("Camera0", "2026-10-23_14-05-11", ["M12 [ChR2]"], ["logs", "pico", "spikeglx"]), videos=["0.mp4"])
 @example(rec=("M12 [ChR2]", "2026-10-23_14-05-11", ["Camera0"], ["logs", "pico", "spikeglx"]), videos=["0.mp4"])
 def test_every_cameras_videos_are_found_and_nothing_else(rec, videos):
