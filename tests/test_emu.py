@@ -336,42 +336,30 @@ def test_an_emulated_camera_unplugged_and_plugged_back_in(monkeypatch):
 	assert abs(camera.startTime + n / 100.0 - camera.clockStart - stamp) < 1e-9
 
 
-def test_after_a_replug_the_emulated_cameras_timestamps_step_one_period_whatever_number_campy_gives():
-	# campy numbers the first frame back by when it reached the computer against the other cameras' frames
-	# (unicam.Resume.Number): a pulse or more off when theirs came in late. The emulated camera's next frames are
-	# campy's numbers' pulses, as before, and its timestamps step one period a frame from the first one back, as a
-	# camera's: its clock moves with campy's number. (They stepped by the pulses campy's number was off: back, for a
-	# number 3 early)
+def test_after_a_replug_the_emulated_camera_keeps_to_its_own_pulses_whatever_number_campy_gives():
+	# A real camera plugged back in sends a frame on each pulse from then on, whatever number campy gave its first
+	# frame back, so a number off stays off. The emulated camera does too: its frames after the first one back are the
+	# next pulses', and its timestamps step one period a frame. (It followed campy's number, and moved its clock with
+	# it, so the end-to-end test could not see a first frame back numbered off: until unicam numbered that frame by the
+	# pulses' times, PulseClock)
 	from campy.cameras import unicam
-	camera = emu.EmulatedCamera(types.SimpleNamespace(get_data=lambda n: n), 50.0, None, emu.Faults(1, "1:lost@3+0.1"))
-	for n in range(3):
-		emu.GrabFrame(camera, n)
-	with pytest.raises(unicam.CameraLost):
-		emu.GrabFrame(camera, 3)
-	time.sleep(0.15)
-	assert emu.Reopen({"cameraName": "Camera1"}, camera) is camera
-	first = emu.GrabFrame(camera, 3)
-	m = emu.GetImageArray(first) # the pulse it came back on
-	assert m > 3
-	number = m - 2 # campy numbered it 3 pulses early (m + 1 is on time), and asks for the frame after it by that number
-	grabs = [emu.GrabFrame(camera, n) for n in range(number, number + 3)]
-	assert [emu.GetImageArray(g) for g in grabs] == [m - 2, m - 1, m]
-	stamps = [emu.GetTimeStamp(g) for g in [first] + grabs]
-	assert np.allclose(np.diff(stamps), 0.02, rtol=0, atol=1e-9), np.diff(stamps)
-	# Numbered 2 pulses late: the frames after it wait for those pulses, still one period a frame
-	camera = emu.EmulatedCamera(types.SimpleNamespace(get_data=lambda n: n), 50.0, None, emu.Faults(1, "1:lost@3+0.1"))
-	for n in range(3):
-		emu.GrabFrame(camera, n)
-	with pytest.raises(unicam.CameraLost):
-		emu.GrabFrame(camera, 3)
-	time.sleep(0.15)
-	assert emu.Reopen({"cameraName": "Camera1"}, camera) is camera
-	first = emu.GrabFrame(camera, 3)
-	m = emu.GetImageArray(first)
-	grabs = [emu.GrabFrame(camera, n) for n in range(m + 3, m + 5)]
-	assert time.perf_counter() >= camera.startTime + (m + 4) / 50.0
-	stamps = [emu.GetTimeStamp(g) for g in [first] + grabs]
-	assert np.allclose(np.diff(stamps), 0.02, rtol=0, atol=1e-9), np.diff(stamps)
+	for off in (-3, 2): # campy numbered the first frame back 3 pulses early, or 2 late
+		camera = emu.EmulatedCamera(types.SimpleNamespace(get_data=lambda n: n), 50.0, None,
+			emu.Faults(1, "1:lost@3+0.1"))
+		for n in range(3):
+			emu.GrabFrame(camera, n)
+		with pytest.raises(unicam.CameraLost):
+			emu.GrabFrame(camera, 3)
+		time.sleep(0.15)
+		assert emu.Reopen({"cameraName": "Camera1"}, camera) is camera
+		first = emu.GrabFrame(camera, 3)
+		m = emu.GetImageArray(first) # the pulse it came back on
+		assert m > 3
+		number = m + off # and campy asks for the frames after it by that number
+		grabs = [emu.GrabFrame(camera, n) for n in range(number, number + 3)]
+		assert [emu.GetImageArray(g) for g in grabs] == [m + 1, m + 2, m + 3]
+		stamps = [emu.GetTimeStamp(g) for g in [first] + grabs]
+		assert np.allclose(np.diff(stamps), 0.02, rtol=0, atol=1e-9), np.diff(stamps)
 
 
 def test_an_emulated_frame_read_late_has_its_pulses_time():
