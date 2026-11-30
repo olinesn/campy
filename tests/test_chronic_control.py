@@ -156,25 +156,63 @@ class LiveBoard(tuple):
 		os.kill(self.proc.pid, signal.SIGUSR1)
 
 
-@pytest.fixture
-def board(tmp_path, timer_sim):
-	# The Nano: chronic_timer.ino live on a pty's master end; its log has every pin change
+def live_board(tmp_path, timer_sim, slow_log=False):
+	"""
+	chronic_timer.ino live on a pty's master end; its log has every pin change.
+	slow_log: the log goes through a socket with small buffers that the test can
+	stop reading (live.reading, cleared), so that the simulator's writes to it
+	wait, as a write to a disk the computer holds up does.
+	"""
 	if sys.platform == "win32":
 		pytest.skip("needs a pseudo-terminal")
+	import socket, threading
 	master, slave = pty()
 	log_path = tmp_path / "board.log"
-	with open(str(log_path), "w") as log:
-		proc = subprocess.Popen([timer_sim, "live"], stdin=master, stdout=master, stderr=log)
+	reading = threading.Event()
+	reading.set()
+	if slow_log:
+		ours, theirs = socket.socketpair()
+		theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024)
+		ours.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+		log_path.write_text("")
+		def Copy():
+			with open(str(log_path), "ab") as log:
+				while True:
+					reading.wait()
+					data = ours.recv(256)
+					if not data:
+						return
+					log.write(data)
+					log.flush()
+		proc = subprocess.Popen([timer_sim, "live"], stdin=master, stdout=master, stderr=theirs)
+		theirs.close()
+		threading.Thread(target=Copy, daemon=True).start()
+	else:
+		with open(str(log_path), "w") as log:
+			proc = subprocess.Popen([timer_sim, "live"], stdin=master, stdout=master, stderr=log)
 	sim_up(proc, log_path, "ready chronic_timer")
 	live = LiveBoard((os.ttyname(slave), log_path))
-	live.proc = proc
+	live.proc, live.reading = proc, reading
 	try:
 		yield live
 	finally:
+		reading.set()
 		proc.terminate()
 		proc.wait()
 		os.close(slave)
 		os.close(master)
+		if slow_log:
+			ours.close()
+
+
+@pytest.fixture
+def board(tmp_path, timer_sim):
+	yield from live_board(tmp_path, timer_sim)
+
+
+@pytest.fixture
+def slow_log_board(tmp_path, timer_sim):
+	yield from live_board(tmp_path, timer_sim, slow_log=True)
 
 
 def control(tmp_path, port, *args, settings=SHORT):
@@ -703,13 +741,33 @@ def test_the_sync_settings():
 	assert cc.SYNC_CH not in {ch for _, ch, _ in cc.WiringPlan("ABCD")[0]}
 
 
+SYNC_SESSION = SHORT + ["SYNC=1", "SYNC_SEED=4242"]
+
+
+def sync_gaps(tmp_path, log_path):
+	# How far each of the session's sync pulses' gaps (from time 0 to the first, and from each to the next) is from
+	# the seed's, in microseconds, once its log has the session's end
+	import sync_match as sm
+	deadline = time.monotonic() + 10
+	while " done " not in log_path.read_text() and time.monotonic() < deadline:
+		time.sleep(0.05)
+	bouts, _, _ = cc.Plan(cc.Settings(SYNC_SESSION))
+	want = sm.PlannedRises(4242, 200, 1000, bouts[-1]["gate_off"])
+	p = pins(log_path)
+	t0 = [t for t, level in p[2] if level == 1][0] # the gate rises at the session's time 0
+	up = np.array([t for t, level in p[6] if level == 1]) - t0
+	assert len(up) == len(want), (up, want)
+	assert p[6][-1][1] == 0
+	return np.diff(up, prepend=0) - np.diff(want, prepend=0)
+
+
 def test_a_session_with_the_sync_train(tmp_path, board):
 	# SYNC=1: the board makes the seed's pulses on GP6 from the session's start to its last gate, and the seed is saved
 	# beside timestamps.txt for sync_match.py
 	import json
 	import sync_match as sm
 	port, log_path = board
-	settings = SHORT + ["SYNC=1", "SYNC_SEED=4242"]
+	settings = SYNC_SESSION
 	start = control(tmp_path, port, "start", settings=settings)
 	assert start.returncode == 0, start.stdout + start.stderr
 	assert wait_done(tmp_path)["state"] == "done"
@@ -724,18 +782,29 @@ def test_a_session_with_the_sync_train(tmp_path, board):
 	assert "sync={}".format(len(want)) in sync["done"]
 	text = timestamps(tmp_path)
 	assert "Sync train on output E (GP6): 10000 us pulses, gaps of 200-1000 ms from seed 4242" in text
-	p = pins(log_path)
-	t0 = [t for t, level in p[2] if level == 1][0] # the gate rises at the session's time 0
-	up = np.array([t for t, level in p[6] if level == 1]) - t0
-	# The pulses are the seed's, told by their gaps: from time 0 to the first, and from each to the next. The live
-	# sketch runs on the computer's clock, which a busy CI runner holds up by tens of ms (33.7 ms once; 54.8 ms once
-	# on the Pico, whose queue ran dry, which moved every later pulse by as much). Each gap takes a hold-up once,
-	# where the pulses' times added them up. Within 100 ms: each of seeds 1 to 20,000 has one of these 10 gaps 170 ms
-	# or more from seed 4242's. test_chronic_timer.py checks their timing to the microsecond, on the simulated clock
-	assert len(up) == len(want), (up, want)
-	gaps = np.diff(up, prepend=0) - np.diff(want, prepend=0)
-	assert np.abs(gaps).max() <= 100000, (up - want, gaps)
-	assert p[6][-1][1] == 0
+	# The pulses are the seed's, told by their gaps. Within 100 ms: each of seeds 1 to 20,000 has one of these 10 gaps
+	# 170 ms or more from seed 4242's. test_chronic_timer.py checks their timing to the microsecond, on the simulated
+	# clock. The live simulator's clock is the computer's, but for what the computer holds it up for
+	# (tests/arduino_sim/sim.cpp, Waited): before, a busy runner's disk held a write to its log up, the simulated
+	# Pico's queue ran dry, and every later pulse moved by as much (54.8, 184 and 414 ms, on GitHub's Linux runners)
+	gaps = sync_gaps(tmp_path, log_path)
+	assert np.abs(gaps).max() <= 100000, gaps
+
+
+def test_a_log_the_computer_holds_up_moves_no_sync_pulse(tmp_path, slow_log_board):
+	# The simulator's log not read for 1.5 s, from 0.5 s into the session: its writes to it wait, as on a disk the
+	# computer holds up. The board's time doesn't count the wait, as a real board would have none. Before, the Pico's
+	# queue ran dry for most of it, and every later sync pulse came about a second late
+	port, log_path = slow_log_board
+	start = control(tmp_path, port, "start", settings=SYNC_SESSION)
+	assert start.returncode == 0, start.stdout + start.stderr
+	time.sleep(0.5)
+	slow_log_board.reading.clear()
+	time.sleep(1.5)
+	slow_log_board.reading.set()
+	assert wait_done(tmp_path)["state"] == "done"
+	gaps = sync_gaps(tmp_path, log_path)
+	assert np.abs(gaps).max() <= 100000, gaps
 
 
 def test_sync_needs_chronic_timer_3(tmp_path, fake_board):
