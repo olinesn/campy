@@ -88,7 +88,7 @@ class KeepAwake:
 							"--why=" + self.reason, "--mode=block", "tail", "--pid={}".format(os.getpid()),
 							"-f", "/dev/null"], "systemd-inhibit, blocking " + what.replace(":", " and "))
 						break
-					except RuntimeError as e:
+					except RuntimeError:
 						if what == "idle":
 							raise
 						self.refused.append("sleep")

@@ -14,6 +14,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ruff:
+    # The checks that find bugs without running anything: undefined names, a variable never read, a test defined
+    # twice, syntax errors (ruff.toml). Seconds, so it says at once what the slower test jobs would trip on
+    name: ruff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ruff==0.17.6
+      - run: ruff check --output-format github .
+
   pytest:
     name: Python ${{ matrix.python }}${{ matrix.os == 'windows-latest' && ' on Windows' || '' }}${{ matrix.os == 'ubuntu-24.04-arm' && ' on ARM' || '' }}
     runs-on: ${{ matrix.os }}
@@ -64,7 +78,7 @@ jobs:
       - name: Install campy
         # OpenCV (opencv-python-headless) comes with campy (setup.py): campy-acquire shows its
         # cameras in campy-live-view, which draws with it in Qt's window
-        # pytest-xdist: the tests run on 6 workers at once (-n 6, below)
+        # pytest-xdist: the tests run on 6 workers at once (4 on Windows; -n, below)
         run: python -m pip install -e . pytest pytest-xdist
       - name: Install sleap-io (campy-live-export's tests)
         # Also campy-live's environment's, with sleap-nn; it needs Python 3.10 or later,
@@ -85,12 +99,24 @@ jobs:
         # 4 cores, 6 workers ran the suite in 300 s, 4 in 423 s and 8 in 303 s (one load-timed test then failed).
         # A number, not -n auto: with psutil installed (campy needs it) auto counts physical cores, which is 2 on
         # GitHub's x64 runners (2 cores of 2 threads) and 4 on ARM.
+        # Windows: 4. On its runner, at 6 a test timed against the clock (mostly ones whose emulated cameras' frames
+        # came late) failed in 3 of 9 jobs (24-29 November 2026), against 3 of 50 at 4; Linux and ARM failed none of
+        # 36 at 6. At 4 its suite takes about as long as the others' at 6.
         # --dist worksteal: a worker that has run out of tests takes some queued on another, so none waits behind
         # a long test while others idle. --durations lists the 25 slowest, to see where the time goes when the job
         # grows. The 'alone' test (campy-live-view's 100 fps frame-writer test, which the other workers' load holds
-        # up) is skipped there, and runs on its own in the next step
+        # up) is skipped there, and runs on its own in the last step. The 'heavy' tests run in the next step: beside
+        # them, tests timed against the clock (emulated cameras' frames, the simulated boards, campy-acquire starting
+        # its ffmpegs) missed their deadlines now and then. With every test's CPU time measured (29 November 2026),
+        # tests/test_ephyssort.py alone was 54% of the suite's, and several of its tests keep more than one core busy
+        # (numba's threads); with test_ephystemplates.py and test_cagegrid.py, 62%. The other tests mostly wait
         run: |
-          python -m pytest -q -rs -n 6 --dist worksteal --durations=25 -m "not alone" tests
+          python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=25 -m "not alone and not heavy" tests
+      - name: Test (CPU-heavy, apart)
+        # The tests marked heavy (tests/conftest.py), on 3 workers among themselves: they are bound by the CPU, so
+        # more workers than the runner's 4 threads would only take turns
+        if: success() || failure()
+        run: python -m pytest -q -rs -n 3 --dist worksteal --durations=10 -m "heavy and not alone" tests
       - name: Test (the viewer's 100 fps test, alone)
         if: success() || failure()
         run: python -m pytest -q -rs --durations=10 -m alone tests

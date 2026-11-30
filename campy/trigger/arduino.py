@@ -26,6 +26,19 @@ ANSWER = re.compile(r"Frame rate set to: 0(\.0+)?(?![\d.])")
 # start command goes out this long after the check's answer, with a second to
 # spare, or the sketch never sees it (and no camera gets a frame).
 START_AFTER_CHECK_S = 8.0
+# Unless the sketch says this after its answer: the current trigger.ino takes a
+# command campy marks (Command: a '!' first, a line end last) at once, with no
+# second's wait for one more number and no 4 s, so the start can go out as soon
+# as every camera is grabbing, and the first pulse comes at once. Older
+# sketches, and upstream campy's, read a marked command as before (their
+# Serial.parseFloat skips the '!', and the line end ends the last number) and
+# never say it, so campy waits for them as before.
+AT_ONCE = "Starts at once."
+
+
+def Command(values):
+	# What campy sends trigger.ino: the numbers, comma-separated, marked (AT_ONCE)
+	return "!" + ",".join(str(v) for v in values) + "\n"
 
 
 class TriggerError(Exception):
@@ -62,7 +75,7 @@ def OpenTriggers(systems, params, interrupted=lambda: False):
 	try:
 		pins = Pins(params)
 		said = []
-		systems["triggerCheckedAt"] = Check(connection, ",".join(str(item) for item in [len(pins)] + pins + [-1, -1, 0]),
+		systems["triggerCheckedAt"] = Check(connection, Command([len(pins)] + pins + [-1, -1, 0]),
 			interrupted=interrupted, said=said)
 		systems["triggerSaid"] = "".join(said) # WaitToStart adds the rest of its answer
 	except TriggerInterrupted:
@@ -93,7 +106,8 @@ def Check(connection, command, timeout=None, resend=None, interrupted=lambda: Fa
 		now = time.monotonic()
 		if sent is None or now - sent >= resend:
 			if now - t0 >= timeout:
-				raise TriggerError("no reply to the stop command {} within {:g} s".format(command, timeout))
+				raise TriggerError("no reply to the stop command {} within {:g} s".format(command.strip("!\n"),
+					timeout))
 			connection.write(command.encode())
 			sent = now
 		heard = (heard + connection.read(256).decode("ascii", "replace"))[-1000:]
@@ -104,15 +118,16 @@ def Check(connection, command, timeout=None, resend=None, interrupted=lambda: Fa
 
 
 def WaitToStart(systems, interrupted=lambda: False):
-	# Until the sketch is done with the check's command, START_AFTER_CHECK_S
-	# after its answer. False if interrupted meanwhile. Meanwhile it keeps what
-	# the sketch says (triggerSaid): the rest of its answer, which says whether
-	# it has a test LED and a sync output (Knows)
+	# Until the sketch is done with the check's command: at once when it said
+	# AT_ONCE, else START_AFTER_CHECK_S after its answer. False if interrupted
+	# meanwhile. Meanwhile it keeps what the sketch says (triggerSaid): the rest
+	# of its answer, which says whether it has a test LED and a sync output, and
+	# starts at once (Knows)
 	if "triggerCheckedAt" not in systems:
 		return True
 	while True:
 		Listen(systems)
-		if time.monotonic() >= systems["triggerCheckedAt"] + START_AFTER_CHECK_S:
+		if Knows(systems, AT_ONCE) or time.monotonic() >= systems["triggerCheckedAt"] + START_AFTER_CHECK_S:
 			return True
 		if interrupted():
 			return False
@@ -181,7 +196,7 @@ def StartTriggers(systems, params):
 			serialList += [sync["pin"], sync["seed"], sync["width_us"], sync["min_gap_ms"], sync["max_gap_ms"]]
 			systems["triggerSync"] = SyncRecord(sync, frameRate)
 		systems["serialCommand"] = serialList
-		serialString = ",".join(str(item) for item in serialList)
+		serialString = Command(serialList)
 
 		# Send command string, noting when, on hosttimes.npy's clock (trigger.json): kept only once it went out,
 		# so a start that failed is never written down as started
@@ -215,8 +230,7 @@ def StopTriggers(systems):
 	if "serialCommand" in systems:
 		pins = list(systems["serialCommand"])
 		serialList = pins[:1 + int(pins[0])] + [-1, -1, 0]
-		serialString = ",".join(str(item) for item in serialList)
-		systems["serial"].write(serialString.encode())
+		systems["serial"].write(Command(serialList).encode())
 
 	# Close connection
 	systems["serial"].close()

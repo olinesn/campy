@@ -338,7 +338,9 @@ def Uncountable(path, frame_rate, given, **kwargs):
 
 def fake_write_frames(fail_at=None, sent=None):
 	# Stands in for imageio-ffmpeg's write_frames: an ffmpeg that takes
-	# fail_at frames, then breaks its pipe
+	# fail_at frames, then breaks its pipe. Each frame it takes puts a few
+	# bytes in its file, as a real one's fragments do, so that a file it
+	# took frames into is not empty (one that failed at its first is)
 	def write_frames(path, size, **kwargs):
 		count = 0
 		while True:
@@ -348,6 +350,8 @@ def fake_write_frames(fail_at=None, sent=None):
 			if fail_at is not None and count >= fail_at:
 				raise IOError("[Errno 32] Broken pipe\n\nFFMPEG COMMAND:\nffmpeg ...")
 			count += 1
+			with open(path, "ab") as f:
+				f.write(b"frame")
 			if sent is not None:
 				sent.append(count)
 			time.sleep(0.01)
@@ -381,12 +385,88 @@ def test_ffmpeg_failing_after_the_camera_has_stopped(tmp_path, monkeypatch, caps
 def test_ffmpeg_that_fails_as_it_finishes_the_video(tmp_path, monkeypatch, capsys):
 	monkeypatch.setattr(writer, "write_frames", fake_write_frames())
 	monkeypatch.setattr(writer, "FfmpegProcess", lambda w: types.SimpleNamespace(returncode=1, pid=1234))
+	# Its file is counted; the stand-in writes none: taken to hold the frames it took
+	monkeypatch.setattr(writer.segments, "CountFrames", Uncountable)
 	run = CameraProcess(monkeypatch, params(tmp_path), FakeCamera())
 	run.Run()
 	why = "ffmpeg ended with exit code 1 as it finished the video"
-	assert "Camera0: {}. Its video can be read up to its last fragment".format(why) in capsys.readouterr().out
+	out = capsys.readouterr().out
+	assert "Camera0: {}. Its video can be read up to its last fragment".format(why) in out
+	assert "Camera0: could not count the frames in 0.mp4 (a stand-in ffmpeg); taken to hold the 50 its ffmpeg " \
+		"took.\n" in out
 	meta = run.Metadata()
 	assert meta["videoError"] == why and meta["framesWritten"] == "50"
+
+
+def test_a_restart_then_an_error_as_the_last_file_closes_keeps_a_row_for_every_frame_the_files_hold(tmp_path,
+		monkeypatch):
+	# The first ffmpeg stops (restartFfmpeg: a new one goes on in 0.part2.mp4),
+	# and the second exits non-zero as it finishes the video. frametimes.npy
+	# keeps one row per frame the two files hold: the frame the stopped ffmpeg
+	# held is left out, and the last frames are not cut off.
+	received = {} # file -> the frame numbers (each frame's gray level) that reached it
+
+	def write_frames(path, size, **kwargs):
+		got = received.setdefault(os.path.basename(path), [])
+		while True:
+			frame = yield
+			if frame is None:
+				continue
+			if os.path.basename(path) == "0.mp4" and len(got) >= 10:
+				raise IOError("[Errno 32] Broken pipe\n\nFFMPEG COMMAND:\nffmpeg ...")
+			got.append(int(frame[0, 0]))
+			with open(path, "ab") as f:
+				f.write(b"x")
+
+	started = []
+
+	def ffmpeg_process(w):
+		# The first ffmpeg has no process; the restarted one exits 1 as it finishes the video
+		started.append(w)
+		return None if len(started) == 1 else types.SimpleNamespace(returncode=1, pid=4321)
+
+	def count_frames(path, frame_rate, given, **kwargs):
+		# What the stand-in put in the file: its first frames given, in order
+		n = len(received[os.path.basename(path)])
+		return bytearray([1] * n + [0] * (given - n))
+
+	monkeypatch.setattr(writer, "write_frames", write_frames)
+	monkeypatch.setattr(writer, "FfmpegProcess", ffmpeg_process)
+	monkeypatch.setattr(writer.segments, "CountFrames", count_frames)
+	run = CameraProcess(monkeypatch, params(tmp_path, restartFfmpeg=True), FakeCamera())
+	run.Run()
+	in_files = received["0.mp4"] + received.get("0.part2.mp4", [])
+	assert run.recording.restarts == 1 and received.get("0.part2.mp4"), received
+	assert "as it finished the video" in run.recording.videoError
+	assert [int(n) for n in run.FrameTimes()[0]] == in_files
+	assert run.Metadata()["framesWritten"] == str(len(in_files))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="limits ffmpeg's file size with RLIMIT_FSIZE")
+def test_rows_match_the_video_when_ffmpeg_fails_as_it_finishes_it(tmp_path, monkeypatch):
+	# The disk refuses ffmpeg's last writes as it finishes the video (the disk
+	# fills, or the file reaches a FAT32 disk's 4 GB limit, in the last
+	# second): here the real ffmpeg under a file-size limit, so it writes the
+	# fragments it cuts while the camera records but not all of the last one.
+	# The video is counted, and frametimes.npy and framesWritten have only its
+	# frames.
+	limit = 9216 # bytes: this camera's 3 s video is about 11 kB, its first two fragments under 9 kB
+	real = imageio_ffmpeg.get_ffmpeg_exe()
+	small_disk = tmp_path / "ffmpeg-on-a-small-disk"
+	small_disk.write_text("#!{}\nimport os, resource, signal, sys\nsignal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+		"resource.setrlimit(resource.RLIMIT_FSIZE, ({limit}, {limit}))\nos.execv({real!r}, [{real!r}] + sys.argv[1:])\n"
+		.format(sys.executable, limit=limit, real=real))
+	small_disk.chmod(0o755)
+	monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(small_disk))
+	run = CameraProcess(monkeypatch, params(tmp_path / "rec", recTimeInSec=3), FakeCamera())
+	run.Run(timeout=60)
+	monkeypatch.delenv("IMAGEIO_FFMPEG_EXE")
+	(failure,) = run.recording.Failures()
+	assert "as it finished the video" in failure, failure
+	rows = run.FrameTimes().shape[1]
+	# Counted as campy counts it (#553): a frame cut in the middle, as the disk refused the rest, is not held
+	held = sum(writer.segments.CountFrames(os.path.join(run.Folder(), "0.mp4"), 100, rows, corrupt=[]))
+	assert 0 < held < 300 and int(run.Metadata()["framesWritten"]) == rows == held
 
 
 def test_ffmpeg_that_does_not_start(tmp_path, monkeypatch, capsys):
@@ -821,6 +901,7 @@ def test_the_totals_are_written_when_frametimes_mat_is_not(tmp_path, monkeypatch
 	meta = run.Metadata()
 	assert meta["totalFrames"] == meta["framesWritten"] == "50" and meta["frameTimesError"] == why
 	assert not os.path.exists(os.path.join(run.Folder(), "frametimes.mat")) # not the part of one
+	assert not [name for name in os.listdir(run.Folder()) if name.startswith("frametimes.mat")]
 	assert run.FrameTimes().shape == (2, 50)
 	out = capsys.readouterr().out
 	assert "Camera0: could not write {}: [Errno 5] Input/output error\n".format(
@@ -846,6 +927,81 @@ def test_totals_that_could_not_be_written_are_said(tmp_path, monkeypatch, capsys
 		os.path.join(run.Folder(), "metadata.csv")) in out
 	assert "totalFrames" not in run.Metadata() and "Saved metadata" not in out
 	assert os.path.exists(os.path.join(run.Folder(), "frametimes.mat"))
+
+
+def test_a_totals_write_that_fails_part_way_leaves_the_settings(tmp_path, monkeypatch, capsys):
+	# The disk fills (or a share drops) as the totals go in: the file is open,
+	# its first row written, the next one fails. metadata.csv keeps the settings
+	# written as the camera started, and is not left empty (which campy-acquire's
+	# Release would then remove)
+	writers = []
+	class FullDisk:
+		def __init__(self, w):
+			self.w, self.rows = w, 0
+		def writerow(self, row):
+			self.rows += 1
+			if self.rows > 1:
+				raise OSError(errno.ENOSPC, "No space left on device")
+			self.w.writerow(row)
+	def Writer(f, **kwargs):
+		writers.append(1)
+		w = csv.writer(f, **kwargs)
+		return FullDisk(w) if len(writers) > 1 else w # the end's, with the totals
+	monkeypatch.setattr(unicam, "csv", types.SimpleNamespace(writer=Writer, QUOTE_ALL=csv.QUOTE_ALL))
+	run = CameraProcess(monkeypatch, params(tmp_path), FakeCamera())
+	run.Run()
+	out = capsys.readouterr().out
+	assert len(writers) == 2
+	assert "Camera0: could not write its totals into {}: [Errno {}] No space left on device\n".format(
+		os.path.join(run.Folder(), "metadata.csv"), errno.ENOSPC) in out
+	meta = run.Metadata()
+	assert meta["cameraName"] == "Camera0" and meta["frameRate"] == "100" # the settings, as the camera started
+	assert "totalFrames" not in meta and "Saved metadata" not in out
+	assert sorted(os.listdir(run.Folder())) == ["0.mp4", "frametimes.mat", "frametimes.npy", "hosttimes.npy",
+		"metadata.csv"] # no part-written file beside it
+	# A recording without its totals is not closed: a failure, so campy exits 1
+	assert run.recording.Failures() == ["could not write its totals into {}: [Errno {}] No space left on device".format(
+		os.path.join(run.Folder(), "metadata.csv"), errno.ENOSPC)]
+
+
+# A camera process killed part way through writing frametimes.mat (savemat of a long recording takes seconds),
+# after the totals are in metadata.csv: by itself, at savemat's first bytes, so the time is exact
+KILLED_IN_SAVEMAT = """
+import os, signal, sys
+from campy import configurator, frametimes
+from campy.cameras import unicam
+p = configurator.DefaultParams()
+p.update(cameraMake="fake", cameraName="Camera0", n_cam=0, videoFolder=sys.argv[1], videoFilename="0.mp4",
+	frameRate=100, recTimeInSec=10, frameWidth=16, frameHeight=16)
+unicam.WriteMetadata(p) # as the camera starts
+ft = frametimes.FrameTimes(unicam.CameraFolder(p), every=100, name="Camera0")
+for i in range(500):
+	ft.Add(i, 0.01 * i, 1000 * i + 7)
+def savemat(f, data, **kwargs):
+	f.write(b"MATLAB 5.0 MAT-file, part of one")
+	f.flush()
+	os.kill(os.getpid(), signal.SIGKILL)
+unicam.sio.savemat = savemat
+unicam.SaveMetadata(p, dict(frameTimes=ft, framesGrabbed=500, framesDropped=0, framesWhileGone=0, firstStamp=0.0,
+	lastGrabStamp=4.99), unicam.Recording())
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL")
+def test_a_kill_while_frametimes_mat_is_written_leaves_no_part_of_one(tmp_path):
+	# A part-written frametimes.mat would read as the whole, in a recording
+	# whose metadata.csv says it closed. Killed part way, there is no .mat
+	# (frametimes.npy has every frame), never a part of one
+	env = dict(os.environ, PYTHONPATH=REPO)
+	p = subprocess.run([sys.executable, "-c", KILLED_IN_SAVEMAT, str(tmp_path)], capture_output=True, text=True,
+		timeout=120, env=env)
+	assert p.returncode == -signal.SIGKILL, p.stdout + p.stderr
+	folder = tmp_path / "Camera0"
+	with open(folder / "metadata.csv") as f:
+		assert dict(csv.reader(f))["framesWritten"] == "500" # it reads as closed
+	mat = folder / "frametimes.mat" # none, or the empty one it took first (Claim's, which Release removes)
+	assert not mat.exists() or mat.stat().st_size == 0, "a part of a frametimes.mat"
+	assert np.load(folder / "frametimes.npy").shape == (2, 500)
 
 
 # A sitecustomize for campy-acquire's processes (each camera's is a fresh Python: multiprocessing's spawn), making
@@ -1477,3 +1633,38 @@ def test_a_second_ctrl_c_ends_campy_when_a_camera_hangs_as_it_closes(tmp_path):
 		time.sleep(0.2)
 	assert not running(ffmpeg["EyeA"])
 	assert imageio_ffmpeg.count_frames_and_secs(str(tmp_path / "rec" / "EyeA" / "0.mp4"))[0] > 0
+
+
+def test_a_frame_whose_timestamp_cannot_be_read_is_counted_as_dropped(tmp_path, monkeypatch, capsys):
+	# A FLIR frame without its chunk data has no timestamp: no row can be written for it, so it is counted with the
+	# dropped frames, its frame number the gap that marks it, and the totals add up
+	class NoChunk(FakeCamera):
+		def GetTimeStamp(self, grab):
+			if grab == 20:
+				raise RuntimeError("chunk data not available")
+			return super().GetTimeStamp(grab)
+	monkeypatch.setattr(writer, "write_frames", fake_write_frames())
+	run = CameraProcess(monkeypatch, params(tmp_path), NoChunk())
+	run.Run()
+	out = capsys.readouterr().out
+	meta = run.Metadata()
+	rows = [int(n) for n in run.FrameTimes()[0]]
+	gaps = sum(b - a - 1 for a, b in zip(rows, rows[1:]))
+	total, dropped, written = int(meta["totalFrames"]), int(meta["framesDropped"]), int(meta["framesWritten"])
+	assert gaps == dropped == 1 and total - dropped - written == 0
+	assert "Camera0: could not read frame 20's timestamp (chunk data not available): dropped" in out
+	assert "dropped 1 frame whose timestamp could not be read" in out and "encoder fell" not in out
+
+
+def test_a_video_that_holds_nothing_is_not_said_to_be_readable(tmp_path, monkeypatch, capsys):
+	# The encoder never opened: ffmpeg wrote nothing in 4 tries, so there is no video to read up to any fragment
+	received = []
+	monkeypatch.setattr(writer, "write_frames", opening_write_frames(100, received))
+	run = CameraProcess(monkeypatch, params(tmp_path, recTimeInSec=60), FakeCamera())
+	run.Run()
+	out = capsys.readouterr().out
+	video = os.path.join(run.Folder(), "0.mp4")
+	assert os.path.getsize(video) == 0 and received == []
+	said = [line for line in out.splitlines() if "did not open in" in line and "Stopping Camera0" in line]
+	assert len(said) == 1 and "Its video holds no frames, and its metadata.csv" in said[0], said
+	assert "can be read up to its last fragment" not in said[0]

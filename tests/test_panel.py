@@ -1628,7 +1628,10 @@ def test_the_ephys_section_reads_spikeglx_in_a_process_of_its_own(tmp_path, monk
 		while not p.ephys.Running() and time.monotonic() < deadline:
 			time.sleep(0.2)
 		child = p.ephys.child
-		assert child.wait(timeout=30) == 0
+		# Ended by itself, and cleanly: what it said comes with a failure (a crash's traceback of every thread, from
+		# faulthandler; it aborted once on GitHub's Linux runner, 29 November, with nothing to say why)
+		assert child.wait(timeout=30) == 0, p.ephys.Output()
+		assert "nothing asked for 3 s: ending." in p.ephys.Output()[-1], p.ephys.Output()
 	finally:
 		p.ephys.Shutdown()
 		p.server.shutdown()

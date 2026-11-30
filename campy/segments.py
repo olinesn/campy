@@ -44,6 +44,8 @@ out, as campy does itself when a recording ends.
 
 import bisect, csv, os, re, subprocess, sys, time
 
+from campy import newfiles
+
 SEGMENTS_FILE = "segments.csv"
 COLUMNS = ("file", "first_frame", "last_frame", "frames", "lost", "lost_frames", "ended")
 
@@ -108,7 +110,7 @@ def Write(folder, rows, open_file=None):
 	path = Path(folder)
 	tmp = path + ".tmp"
 	opener = open_file or open
-	with opener(tmp, "w", newline="") as f:
+	with opener(tmp, "w", newline="", encoding="utf-8") as f:
 		w = csv.writer(f)
 		w.writerow(COLUMNS)
 		for row in rows:
@@ -155,6 +157,27 @@ def KeepRows(frame_numbers, lost):
 	if not lost:
 		return np.ones(len(frame_numbers), bool)
 	return ~np.isin(frame_numbers.astype(np.int64), np.fromiter(lost, np.int64, len(lost)))
+
+
+def HostRows(frame_numbers, host, lost):
+	"""
+	hosttimes.npy's values (host) for frametimes.npy's rows, when it has
+	more: a process cut short as FrameTimes.Close cut the two files to the
+	video's frames, after frametimes.npy and before hosttimes.npy. hosttimes
+	is then as it was: its first rows are frametimes.npy's frames with the
+	lost frames (segments.csv) it left out put back in order, and its rows
+	past the last of those frames are for frames the video never took.
+	"""
+	import numpy as np
+	frame_numbers, host = np.asarray(frame_numbers, np.int64), np.asarray(host)
+	if len(host) <= len(frame_numbers) or not len(frame_numbers):
+		return host[:len(frame_numbers)]
+	gone = np.array(sorted(n for n in lost if n < frame_numbers[-1]), np.int64)
+	gone = gone[~np.isin(gone, frame_numbers)] # left out of frametimes.npy, not yet of hosttimes.npy
+	rows = np.sort(np.concatenate([frame_numbers, gone])) # frame numbers only grow, row by row
+	if len(gone) and len(rows) <= len(host):
+		return host[:len(rows)][~np.isin(rows, gone)]
+	return host[:len(frame_numbers)]
 
 
 class NeedsJoin(Exception):
@@ -207,7 +230,7 @@ def Closed(folder):
 	(HeldRows).
 	"""
 	try:
-		with open(os.path.join(folder, "metadata.csv"), newline="", encoding="utf-8") as f:
+		with newfiles.ReadMetadataText(os.path.join(folder, "metadata.csv")) as f:
 			return any(len(row) >= 2 and row[0] == "framesWritten" for row in csv.reader(f))
 	except (OSError, csv.Error):
 		return False
@@ -216,7 +239,7 @@ def Closed(folder):
 def FrameRate(folder):
 	"""metadata.csv's frameRate, or None."""
 	try:
-		with open(os.path.join(folder, "metadata.csv"), newline="", encoding="utf-8") as f:
+		with newfiles.ReadMetadataText(os.path.join(folder, "metadata.csv")) as f:
 			for row in csv.reader(f):
 				if len(row) >= 2 and row[0] == "frameRate":
 					return float(row[1])
@@ -354,7 +377,10 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 	cut short whose video got further than its frame times. corrupt: a
 	list, to put the places of packets ffmpeg flags as corrupt in instead
 	of counting them as held: the frame a file was cut in the middle of
-	("partial file"), which no decoder gives.
+	("partial file"), which no decoder gives. A packet may be off a whole
+	frame by 0.01 of one, or by one tick of the file's time base if that
+	is more (1 ms in Matroska). An .avi file can't be counted: its packets
+	have no timestamps.
 	"""
 	import tempfile
 	held = bytearray(given)
@@ -362,11 +388,14 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 		"-f", "framecrc", "-"]
 	deadline = time.monotonic() + timeout
 	tb = None
+	tolerance = None # how far off a whole frame a packet's time may be, in frames
 	bad = None
 	with tempfile.TemporaryFile() as errors:
 		try:
+			# Without FFREPORT: a camera's ffmpeg may be starting in another thread with a report file of
+			# its own (writer.NewReport), which this one would write into
 			proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, stdin=subprocess.DEVNULL,
-				**LowPriority())
+				env={k: v for k, v in os.environ.items() if k != "FFREPORT"}, **LowPriority())
 		except Exception as e:
 			raise Uncounted("could not run ffmpeg on {}: {}".format(path, e))
 		try:
@@ -385,15 +414,25 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 						continue
 					fields = line.split(b",")
 					pts = int(fields[2])
+					if pts == -2 ** 63: # AV_NOPTS_VALUE: AVI keeps no packet's time, only their order
+						bad = "its packets have no timestamps (as in an .avi file), so which frames it holds can't be told"
+						continue
 					if frame_rate is None: # not known: the first packet's duration is one frame's
 						duration = int(fields[3])
 						if duration <= 0:
 							bad = "no frame rate, and the first packet has no duration"
 							continue
 						frame_rate = tb[1] / float(tb[0] * duration)
+					if tolerance is None:
+						# A timestamp is a whole number of ticks: Matroska's are 1 ms, 0.06 of a frame at 60 fps
+						tolerance = max(0.01, tb[0] * float(frame_rate) / tb[1])
+						if tolerance >= 0.5:
+							bad = "its time base ({}/{} s) is too coarse to tell frames {:g} a second apart".format(
+								tb[0], tb[1], frame_rate)
+							continue
 					place = pts * tb[0] * float(frame_rate) / tb[1] # its place, from its time
 					i = int(round(place))
-					if abs(place - i) > 0.01:
+					if abs(place - i) > tolerance:
 						bad = "a packet's timestamp ({}) is not a whole frame".format(pts)
 					elif corrupt is not None and any(f.strip().startswith(b"F=") and int(f.strip()[2:], 16) & 2
 							for f in fields[6:]): # AV_PKT_FLAG_CORRUPT

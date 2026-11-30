@@ -789,6 +789,7 @@ class Live:
 
 # ---------------------------------------------------------------- running it
 
+SERVE_STOP_S = 10.0 # campy-ephys serve, ending: how long its threads may take to finish what they are doing
 SORT_BEHIND_S = 2.0 # the matcher in its thread may fall this far behind the reader; past it, a piece's threshold
 # spikes go out unsorted, unmatched, and the matcher starts again after the gap
 
@@ -900,12 +901,19 @@ class SortWorker:
 
 	def Status(self):
 		with self.cv:
-			return dict(self.stats, behind_s=round(self.Behind(), 3), error=self.error)
+			drift = getattr(self.sorter, "drift_um", None) # how far its templates have followed the probe's drift
+			return dict(self.stats, behind_s=round(self.Behind(), 3), error=self.error,
+				drift_um=None if drift is None else round(drift, 1))
 
-	def Close(self):
+	def Close(self, timeout=None):
+		"""Stops the thread, after the piece it is matching: True once it has ended (False: still matching after
+		timeout s)."""
 		with self.cv:
 			self.stop = True
 			self.cv.notify_all()
+		if self.thread is not threading.current_thread():
+			self.thread.join(timeout)
+		return not self.thread.is_alive()
 
 
 def Cat(parts):
@@ -1137,6 +1145,10 @@ def Serve(args, out=print):
 	from campy import strictjson
 	from urllib.parse import parse_qs, urlparse
 	LowerPriority()
+	# The filter's library, loaded here before any thread starts: the reading thread loaded it on its first read,
+	# which on a busy computer (this process at below-normal priority) took longer than a page that only looked in,
+	# and serve ended with that thread halfway through loading scipy's compiled modules
+	import scipy.signal # noqa: F401 (loaded for Filter)
 	if args.replay:
 		source = ReplaySource(args.replay, speed=args.speed or 1.0, loop=True)
 	else:
@@ -1146,7 +1158,7 @@ def Serve(args, out=print):
 	sorter = None
 	if args.templates: # a live sorter: templates from a Kilosort 4 sort (campy-ephys train)
 		from campy import ephyssort
-		sorter = ephyssort.Sorter(args.templates, args.match, args.threads)
+		sorter = ephyssort.Sorter(args.templates, args.match, args.threads, not args.no_drift)
 	engine = Engine(source, args.threshold, sorter=sorter, frames=frames)
 	key = os.environ.get("CAMPY_EPHYS_KEY", "")
 	state = {"asked": time.monotonic(), "health": {}, "stop": False}
@@ -1235,9 +1247,13 @@ def Serve(args, out=print):
 					return self.Send(404, {"error": "no such action"})
 			self.Send(200, {"ok": True})
 
+	Handler.timeout = 5 # a request's socket: no thread waits longer than this on a page that stopped reading
 	server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-	server.daemon_threads = True
-	threading.Thread(target=server.serve_forever, daemon=True).start()
+	# Requests' threads are waited for as it ends (server_close), as the reading thread is: none may still be running
+	# when the interpreter shuts down
+	server.daemon_threads = False
+	serving = threading.Thread(target=server.serve_forever, daemon=True, name="campy ephys requests")
+	serving.start()
 	out("EPHYS_PORT {}".format(server.server_address[1]), flush=True)
 
 	def Read():
@@ -1269,7 +1285,8 @@ def Serve(args, out=print):
 			if not got:
 				time.sleep(0.01)
 
-	threading.Thread(target=Read, daemon=True).start()
+	reader = threading.Thread(target=Read, daemon=True, name="campy ephys reader")
+	reader.start()
 	try:
 		while True:
 			time.sleep(0.5)
@@ -1281,10 +1298,50 @@ def Serve(args, out=print):
 				break
 	except KeyboardInterrupt:
 		pass
+	return Stop(state, server, serving, reader, engine, source, out)
+
+
+def Stop(state, server, serving, reader, engine, source, out=print, timeout=SERVE_STOP_S):
+	"""
+	campy-ephys serve's end, in order: no more requests, the reading
+	thread's last read finished, the matcher's last piece and numba's loop
+	loaded (ephyssort.StartFast, compiling in a thread of its own), and only
+	then SpikeGLX's connection closed, so no thread is inside the SDK as its
+	handle goes (a use after free in SpikeGLX's library). It returns 0 once
+	all those threads have ended. One still running after timeout s (a call
+	into the SDK that doesn't return) is said, with where each thread is;
+	the connection is left open, and it returns 3: Main then ends the
+	process without the interpreter's shutdown, which would stop that thread
+	wherever it is (on Linux, Python before 3.14 ends it with pthread_exit,
+	unwinding through the native calls it is in, which can abort the
+	process).
+	"""
 	state["stop"] = True
-	server.shutdown()
+	server.shutdown() # serve_forever returns
+	server.server_close() # and the requests being answered end (daemon_threads off)
+	deadline = time.monotonic() + timeout
+	Left = lambda: max(0.0, deadline - time.monotonic())
+	serving.join(Left())
+	reader.join(Left())
+	threads = [serving, reader]
 	if engine.worker is not None:
-		engine.worker.Close()
+		engine.worker.Close(Left())
+		threads.append(engine.worker.thread)
+	es = sys.modules.get("campy.ephyssort")
+	loader = getattr(es, "_FAST", {}).get("thread") if es is not None else None
+	if loader is not None:
+		loader.join(Left())
+		threads.append(loader)
+	left = [t.name for t in threads if t.is_alive()]
+	if left:
+		out("campy-ephys serve: {} still running after {:g} s: ending without closing SpikeGLX's connection.".format(
+			", ".join(left), timeout), flush=True)
+		try: # where each thread is, on stderr
+			import faulthandler
+			faulthandler.dump_traceback(all_threads=True)
+		except (OSError, ValueError, AttributeError): # no stderr to write to (pythonw), or one without a file
+			pass
+		return 3
 	source.Close()
 	return 0
 
@@ -1341,6 +1398,8 @@ def Main(argv=None):
 		"(noise units); 0: off")
 	v.add_argument("--threads", type=int, default=1, help="with --match: work the templates' scores out in this many "
 		"threads (the same spikes)")
+	v.add_argument("--no-drift", action="store_true", help="with --match: the templates stay where training left "
+		"them, rather than follow the probe's drift measured live")
 	t = sub.add_parser("train", help="a live sorter's templates from a Kilosort 4 sort (its phy folder), the recording "
 		"replayed as live (campy/ephyssort.py)")
 	t.add_argument("--replay", required=True, help="the sorted recording's .ap.bin (its .meta beside it)")
@@ -1369,6 +1428,8 @@ def Main(argv=None):
 		"units); 0: off, the threshold's spikes sorted")
 	e.add_argument("--threads", type=int, default=1, help="with --match: work the templates' scores out in this many "
 		"threads (the same spikes)")
+	e.add_argument("--no-drift", action="store_true", help="with --match: the templates stay where training left "
+		"them, rather than follow the probe's drift measured from the replay")
 	e.add_argument("--report", default="good", help="report the units with these labels only (default good; \"\" "
 		"for all): the others' templates still compete for the spikes")
 	m = sub.add_parser("templates", help="a live sorter's templates from a recording session: its probe's bouts "
@@ -1408,7 +1469,7 @@ def Main(argv=None):
 			else:
 				summary = ephyssort.Evaluate(source.data, source.stream, args.phy, args.templates, args.span,
 					report=tuple(l.strip() for l in args.report.split(",") if l.strip()) or None, match=args.match,
-					threads=args.threads)
+					threads=args.threads, follow=not args.no_drift)
 				if args.json:
 					with open(args.json, "w") as f:
 						strictjson.dump(summary, f, indent=1)
@@ -1417,11 +1478,20 @@ def Main(argv=None):
 			return 1
 		return 0
 	if args.command == "serve":
+		# A fatal signal (a crash in a library, an abort) says where each thread was, on stderr: the panel keeps the
+		# lines (EphysView.log)
+		import faulthandler
+		faulthandler.enable(all_threads=True)
 		try:
-			return Serve(args)
+			code = Serve(args)
 		except (EphysError, OSError, KeyError) as e:
 			print("campy-ephys serve: {}".format(e), file=sys.stderr)
 			return 1
+		if code == 3: # a thread that didn't end (Stop): not through the interpreter's shutdown
+			sys.stdout.flush()
+			sys.stderr.flush()
+			os._exit(code)
+		return code
 	try:
 		Bench(args)
 	except (EphysError, OSError, KeyError) as e:

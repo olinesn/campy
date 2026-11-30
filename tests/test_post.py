@@ -314,7 +314,7 @@ def test_campy_lives_runs_are_joined_in_order(tmp_path):
 
 
 def test_runs_that_do_not_fit_together_are_refused(tmp_path):
-	a = live_log(tmp_path / "a.npy", [1, 50])
+	live_log(tmp_path / "a.npy", [1, 50])
 	live_log(tmp_path / "b.npy", [40])
 	with pytest.raises(post.PostError, match="starts at frame 40, not after the frame 50"):
 		post.JoinLogs([str(tmp_path / "a.npy"), str(tmp_path / "b.npy")], str(tmp_path / "j.npy"))
