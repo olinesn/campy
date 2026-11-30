@@ -7,7 +7,6 @@ import os
 import shutil
 import tempfile
 
-import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
@@ -101,7 +100,6 @@ def test_every_file_of_the_folder_is_listed_once_by_its_own_path(name, tree):
 			assert os.path.isfile(os.path.join(folder, *rel.split("/")))
 
 
-@pytest.mark.xfail(strict=True, reason="copycheck.Files lists a folder's own files before its subfolders', not sorted: fuzz-4")
 @given(recording_names, trees())
 @example(name="2026-10-23_14-05-11", tree={"0.mp4/0.mp4": b"", "Camera0": b""})
 def test_the_files_are_listed_sorted(name, tree):
