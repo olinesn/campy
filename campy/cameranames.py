@@ -29,9 +29,9 @@ camera, whatever order its own list is in (Follow).
 """
 
 import datetime
-import json
 import os
 
+from campy import strictjson
 from campy.cameras import unicam
 
 # Makes whose serial numbers name one camera for good. A ratcam's "serial"
@@ -60,7 +60,7 @@ def Load(path=None):
 		return {}, None
 	try:
 		with open(path) as f:
-			data = json.load(f)
+			data = strictjson.load(f)
 		cameras = data.get("cameras", {})
 		return {str(make): {str(n): str(s) for n, s in names.items()} for make, names in cameras.items()}, None
 	except Exception as e:
@@ -75,7 +75,7 @@ def Save(memory, path=None):
 		"updated": datetime.datetime.now().isoformat(timespec="seconds"), "cameras": memory}
 	tmp = path + ".new"
 	with open(tmp, "w") as f:
-		json.dump(data, f, indent=1, sort_keys=True)
+		strictjson.dump(data, f, indent=1, sort_keys=True)
 		f.write("\n")
 	os.replace(tmp, path)
 
@@ -282,7 +282,7 @@ def Remember(params, serials, memory=None, path=None):
 def Hand(choice):
 	# For the camera processes (Follow): the serials, when they picked the cameras
 	if choice.how == "remembered" or choice.how == "listing order":
-		os.environ[ENV] = json.dumps(choice.serials)
+		os.environ[ENV] = strictjson.dumps(choice.serials)
 	else:
 		os.environ.pop(ENV, None)
 
@@ -297,7 +297,7 @@ def Follow(systems, params):
 	text = os.environ.get(ENV)
 	if not text or Given(params.get("cameraSerials")):
 		return params
-	serials = json.loads(text)
+	serials = strictjson.loads(text)
 	makes = Makes(params)
 	selection = list(params["cameraSelection"])
 	for n in range(min(len(serials), params["numCams"])):
