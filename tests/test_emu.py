@@ -394,6 +394,75 @@ def test_a_stalls_gap_in_the_timestamps_is_exact():
 	assert np.allclose(np.diff(stamps), [0.02, 0.22, 0.02, 0.02], rtol=0, atol=1e-9), np.diff(stamps)
 
 
+class FakeClock:
+	# time for campy.cameras.emu on a clock of its own: perf_counter is the clock, sleep moves it on. So a test of when
+	# grabs are refused, and when frames come, is exact whatever a busy computer does
+	def __init__(self, t=100.0):
+		self.t = t
+
+	def perf_counter(self):
+		return self.t
+
+	def sleep(self, seconds):
+		self.t += max(0.0, seconds)
+
+
+def stalled_grabs(camera, clock, n, poll=0.005):
+	# Asks for frame n as campy does, every poll seconds while there is none: (when each refused grab was asked, when
+	# the one that came was asked, when it came)
+	refused = []
+	while True:
+		asked = clock.t
+		try:
+			camera.get_data(n)
+			return refused, asked, clock.t
+		except emu.NoFrame:
+			refused.append(asked)
+			clock.sleep(poll)
+
+
+def test_a_stall_refuses_grabs_until_just_before_its_frame_on_the_pulses_time(monkeypatch):
+	# "*:stall@3+0.3" at 20 fps, on a clock of the test's own: frame 3 is due 0.3 s after its pulse (0.15 s), and
+	# every grab is refused until STALL_WAKE_SEC before that, then the next waits for it. Timed from the pulse, not
+	# from when the camera asked (test_a_stall_ends_on_the_same_pulse_for_every_camera has it on the real clock,
+	# with a bound a busy runner allows: a stall timed from the ask passes that one)
+	clock = FakeClock()
+	monkeypatch.setattr(emu, "time", clock)
+	period, pause = 1 / 20.0, 0.3
+	start = types.SimpleNamespace(value=clock.t)
+	camera = emu.EmulatedCamera(types.SimpleNamespace(get_data=lambda n: n), 20.0, start,
+		emu.Faults(0, "0:stall@3+{};0:stall@6+{}".format(pause, pause)))
+	for n in range(3):
+		camera.get_data(n)
+	assert clock.t == pytest.approx(start.value + 2 * period) # frame 2 came on its pulse; frame 3 asked at once
+	due = start.value + 3 * period + pause
+	refused, asked, came = stalled_grabs(camera, clock, 3)
+	assert refused and refused[0] == pytest.approx(start.value + 2 * period)
+	assert max(refused) < due - emu.STALL_WAKE_SEC <= asked
+	assert asked - max(refused) <= 0.005 + 1e-9 # refused up to the last poll before then, not a poll earlier
+	assert came == pytest.approx(due) and camera.Stamp() == pytest.approx(due)
+	# Frames on after it, a pulse apart, from its frame on (none of them refused)
+	for n in (4, 5):
+		camera.get_data(n)
+		assert clock.t == pytest.approx(due + (n - 3) * period)
+	# A second stall is its own: timed from its own pulse, on the times the first moved later
+	due6 = due + 3 * period + pause
+	refused, asked, came = stalled_grabs(camera, clock, 6)
+	assert refused and max(refused) < due6 - emu.STALL_WAKE_SEC <= asked and came == pytest.approx(due6)
+
+
+def test_a_stall_is_on_its_frame_only(monkeypatch):
+	# A camera that never asks for the stall's frame (campy numbered its frames on past it, as after it was plugged
+	# back in) has no stall: the trigger's pause came while it wasn't there
+	clock = FakeClock()
+	monkeypatch.setattr(emu, "time", clock)
+	start = types.SimpleNamespace(value=clock.t)
+	camera = emu.EmulatedCamera(types.SimpleNamespace(get_data=lambda n: n), 20.0, start, emu.Faults(0, "0:stall@3+0.3"))
+	for n in (0, 1, 2, 4, 5):
+		assert camera.get_data(n) == n
+		assert clock.t == pytest.approx(start.value + n / 20.0)
+
+
 def test_a_stall_ends_on_the_same_pulse_for_every_camera():
 	# CAMPY_EMU_FAULTS "*:stall@3+0.3": every camera's frame 3 comes 0.3 s after it was due, on the shared start's
 	# time. It was timed from when each camera asked for it and ended at its first poll after that, so a camera a busy
