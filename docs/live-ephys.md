@@ -282,7 +282,7 @@ With `--match learned` (`campy-ephys evaluate` and `campy-ephys serve`), the tem
 **Checked against Kilosort 4** on two recordings (each probe 384 channels), trained on one span and tested on a later one:
 - Kilosort 4's sample recording: 45 s, Kilosort's own labels;
 - a 63-minute recording sorted by Kilosort 4 and curated in phy (194 good, 61 mua and 282 noise clusters);
-- that recording's second probe, whose Kilosort sort looks split by Kilosort's own drift estimate, so it says little about the live sorter ([below](#the-curated-recordings-second-probe)).
+- that recording's second probe. Its first Kilosort sort looks split by Kilosort's own drift estimate. Sorted again without drift correction, it agrees with the live sorter about as well as the first probe's sort does ([below](#the-curated-recordings-second-probe)).
 
 For good units, each unit's Kilosort spikes and the spikes given to it are paired one to one; the table gives the median per unit, with the 25th to 75th percentile in brackets:
 
@@ -405,7 +405,25 @@ The same recording's second probe (also a Neuropixels 2.0 four-shank probe, sort
 - **So one neuron likely became two or three Kilosort units,** one for each state, with nearly the same template: 155 pairs of units with templates at a similarity of 0.85 or more, on the same sites, each pair firing in different states. The live sorter doesn't move the samples, so it can't tell them apart: it gives a neuron's spikes to whichever of them fits a little better. Of good units' Kilosort spikes, about a third went to their own unit, 11% to 22% to such a twin, 16% to 22% to another unit with nearly the same template, 17% to 26% to other units, and 10% to 12% to none.
 - **Counting each set of twins as one unit** raised the share right, pooled, from 38–44% to 56–60%, and the share found from 31–33% to 33–55%. The median per unit hardly changed (26–31% found before, 30–33% after): it is mostly the units with many spikes that gain.
 
-So on this probe the comparison with Kilosort measures Kilosort's splits as much as the live sorter. A fairer reference would be a sort of it with Kilosort's drift correction off, or checked by hand; that hasn't been run.
+So on this probe the comparison with Kilosort measures Kilosort's splits as much as the live sorter.
+
+**Sorted again without drift correction** (29 November): Kilosort 4.1.7 on the same probe, with the original sort's settings and probe layout but `nblocks: 0`, which turns its drift correction off. This Kilosort is newer than the one that made the original sort, and has two settings that one didn't (`batch_downsampling: 1`, `cluster_init_seed: 5`), at their defaults. It took 35 minutes on one cluster GPU (an A100) and up to 48 GB of memory (all it was given), and found 849 units, 302 of them good and 547 mua by Kilosort's own labels (not curated).
+
+- **Far fewer near-identical units.** 41 pairs of good units with templates at a similarity of 0.85 or more (peaks within 120 µm), out of 239 good units with templates. The original sort had 146 such pairs out of 266 (at 0.95: 20 against 74).
+- **Against it, the live sorter agrees about as well as on the first probe** (trained at 60–300 s, following the drift, Kilosort's good units; the median per unit, then pooled over all their spikes):
+
+| Tested at | Found | Right | Pooled found, right |
+|---|---|---|---|
+| 300–360 s | 73% | 83% | 43%, 74% |
+| 700–760 s | 78% | 84% | 52%, 73% |
+| 1,500–1,560 s | 67% | 82% | 72%, 71% |
+| 2,400–2,460 s | 75% | 86% | 86%, 90% |
+| 3,600–3,660 s | 77% | 80% | 86%, 82% |
+
+  On the first probe at 700–760 s, the default gets 76% and 81%. The live measure found no drift on this probe here either.
+- **The pooled shares are low at 300 and 700 s** because of four very busy units, at about 50 to 120 spikes a second each, labelled good by Kilosort, not curated. The live sorter gives them only 1% to 4% of their Kilosort spikes. At 2,400 s and later they aren't among the busiest.
+
+So the second probe's low agreement came from its first sort's drift correction, not from the live sorter: that sort's drift estimate, jumping between about −60, 0 and +50 µm, doesn't fit this probe.
 
 ### A multi-shank probe's shanks, side by side
 
@@ -472,7 +490,6 @@ Beside live tracking, only side by side kept 8 probes up: matching the whole pro
 
 ## Next
 
-- **The second probe against a fairer reference:** Kilosort 4 on it with its drift correction off, then the live sorter against that ([above](#the-curated-recordings-second-probe)).
 - **A better sorter:** telling apart units whose templates fit a spike about equally, as Kilosort's clustering does (the largest difference from Kilosort that is left), and drift that differs along the probe (one shift for the whole probe now).
 - **Matching on the card, on the ChronicRecord PC:** once its probe is implanted, `campy-ephys templates` on its first session, then `match: learned` tried during the next; then how many probes one PC can match live at once. Until then its probe is on a bench, and its recordings have no units to make templates from.
 - **Accuracy first, then speed.** Speed work waits until the live output matches an automated sort made after the recording (Kilosort 4) in precision and accuracy. After that come tests of how many probes one PC can follow live at once, and only then speedups.
