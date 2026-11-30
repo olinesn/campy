@@ -252,14 +252,17 @@ def test_stop_ends_after_the_current_bout(tmp_path, board):
 
 
 def test_stop_now_ends_on_a_whole_pulse(tmp_path, board):
+	# Stop --now mid-bout, as test_stop_now_on_any_computer: in SHORT's bout 1, whose camera runs 1.5 s (0.5 to 2 s),
+	# the stop 1.2 s in plus its Python starting came after the camera's last pulse on a busy CI runner (all 90 made:
+	# "90 < 90", the Nano's sketch, 29 November 2026). ONE_LONG_BOUT's camera runs 10 s
 	port, log_path = board
-	assert control(tmp_path, port, "start").returncode == 0
-	time.sleep(1.2) # camera running, LEDs done
-	stop = control(tmp_path, port, "stop", "--now")
+	assert control(tmp_path, port, "start", settings=ONE_LONG_BOUT).returncode == 0
+	time.sleep(1.2) # the camera running (from 0.5 s): over 20 pulses made, 9 s of its 10 left for the stop to come
+	stop = control(tmp_path, port, "stop", "--now", settings=ONE_LONG_BOUT)
 	assert stop.returncode == 0 and "Session stopped" in stop.stdout, stop.stdout
 	text = timestamps(tmp_path)
 	n = int(re.search(r"Session over: (\d+) camera pulses", text).group(1))
-	assert 20 < n < 90
+	assert 20 < n < 600, n
 	p = pins(log_path)
 	up = np.array([t for t, level in p[3] if level == 1])
 	down = np.array([t for t, level in p[3] if level == 0][1:])
