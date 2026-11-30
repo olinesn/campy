@@ -502,7 +502,11 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=log, env=env)
 	try:
 		assert until(lambda: sim.poll() is not None or "ready campy_outputs" in log_path.read_text(), 60)
-		config = Task(task__end={"trials": 1000}, task__states__iti__after_s=0.02, servos__door__speed_us_per_s=0)
+		# The board's watchdog at its longest, as above: a test computer that holds campy-box up past the usual 250 ms
+		# trips it, as it should, and the box goes safe, every link disarmed, so a poke then is neither rewarded nor
+		# marked (a 0.5 s hold-up as ready began, in the pause, did just that)
+		config = Task(task__end={"trials": 1000}, task__states__iti__after_s=0.02, servos__door__speed_us_per_s=0,
+			board__watchdog_ms=10000)
 		config["outputs"]["strobe"] = {"channel": 3, "pin": "D5", "run": "session",
 			"train": {"every": 1, "phase": 0, "offset_us": 0, "width_us": 2000}}
 		args = argparse.Namespace(task=None, port=os.ttyname(slave), out=str(tmp_path / "box"), check=False,
@@ -554,14 +558,22 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 			due = (e["board_us"] - start) // period # the bout's last pulse due by the poke
 			assert 0 <= j <= due and -1000 < rise - (start + j * period) < 4000, (e, j)
 			assert first + j - missed <= e["frame"] <= first + j and due - j <= missed, (e, j, due, missed)
-	# Each poke in the pause rewarded and marked at once, by the board's links, with no frame to wait for
+	# Each poke in the pause rewarded and marked at once, by the board's links, with no frame to wait for. Unless the
+	# busy computer held campy-box up past the 0.4 s since the poke before (the reward state's 50 ms and the iti's 20 ms,
+	# then ready arms the reward again; a poke went unrewarded once on GitHub's Linux runner, PR #586, 30 November): the
+	# board then sees the poke before ready's arm reaches it, with campy-box still in reward or iti, or in ready with
+	# its arm on the way (before_arm), and rightly doesn't reward it. The mark, always armed, comes either way
 	pulses = [e for e in ev if e["kind"] == "pulse"]
+	late = [e for e in in_pause if e["state"] != "ready" or "reward_left" in (e.get("before_arm") or [])]
+	assert len(late) < len(in_pause), in_pause # (a poke in the pause rewarded, all the same)
 	for e in in_pause:
-		for name in ("valve", "mark"):
+		for name in ("mark",) if e in late else ("valve", "mark"):
 			got = [p for p in pulses if p["output"] == name and 0 <= p["rise_us"] - e["board_us"] < 50000]
 			assert got and got[0]["frame"] == k - 1, (name, e)
+	for e in late:
+		assert not [p for p in pulses if p["output"] == "valve" and 0 <= p["rise_us"] - e["board_us"] < 50000], e
 	rewarded = [e for e in ev if e["kind"] == "link" and e["link"] == "reward_left" and e["done"]]
-	assert sum(1 for r in rewarded if b1_end < r["board_us"] < b2) == 3
+	assert sum(1 for r in rewarded if b1_end < r["board_us"] < b2) == len(in_pause) - len(late)
 
 	# The strobe's train, locked to the frames: a pulse on each frame the board counted in both bouts, none in the pause
 	rises = [int(w[0]) for w in (l.split() for l in log_path.read_text().splitlines())
