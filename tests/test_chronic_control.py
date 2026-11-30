@@ -5,6 +5,7 @@ chronic_timer.ino running in real time on a pseudo-terminal (tests/arduino_sim, 
 """
 
 import os, re, signal, subprocess, sys, time
+from datetime import datetime
 
 import numpy as np
 import pytest
@@ -312,6 +313,31 @@ def test_stop_now_ends_on_a_whole_pulse(tmp_path, board):
 	# serial polls take a millisecond: the microsecond test of a stop is
 	# test_chronic_timer.py's, on the simulated clock)
 	assert np.all(down > up)
+	for pin in (2, 3, 4, 5):
+		assert p[pin][-1][1] == 0
+
+
+def test_stop_now_after_a_stop_still_ends_it_at_once(tmp_path, board):
+	# 'stop' (after this bout), then 'stop --now': the second still ends it at once, as README.md says, rather than
+	# being taken as said already (the board's end stayed at the bout's, so all 600 pulses were made)
+	port, log_path = board
+	assert control(tmp_path, port, "start", settings=ONE_LONG_BOUT).returncode == 0
+	time.sleep(1.2) # the camera running (from 0.5 s), 9 s of its 10 left
+	after_bout = control(tmp_path, port, "stop", settings=ONE_LONG_BOUT)
+	assert after_bout.returncode == 0 and "ends after its current bout" in after_bout.stdout, after_bout.stdout
+	now = control(tmp_path, port, "stop", "--now", settings=ONE_LONG_BOUT)
+	assert now.returncode == 0 and "Session stopped" in now.stdout, now.stdout
+	text = timestamps(tmp_path)
+	n = int(re.search(r"Session over: (\d+) camera pulses", text).group(1))
+	assert 20 < n < 600, n
+	# The board's end came when the session sent the stop, and the pulses are those before it (as
+	# test_stop_now_ends_on_a_whole_pulse; the simulated clock only ever falls behind this computer's)
+	status = cc.ReadStatus(str(tmp_path / "state"))
+	(sent,) = re.findall(r"^\[([^\]]+)\] SYSTEM: Stop requested: everything goes low now", text, re.M)
+	sent = datetime.strptime(sent, "%Y-%m-%d %H:%M:%S.%f").timestamp()
+	assert status["ends_s"] < sent - status["started"] + 1.0, (status, sent)
+	assert n <= (status["ends_s"] - 0.5) * 60 + 2, (n, status["ends_s"]) # ONE_LONG_BOUT's camera: from 0.5 s, 60 Hz
+	p = pins(log_path)
 	for pin in (2, 3, 4, 5):
 		assert p[pin][-1][1] == 0
 

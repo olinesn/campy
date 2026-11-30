@@ -134,7 +134,7 @@ python chronic_control.py stop
 
 - `start` checks that the board answers, loads the session, starts it, and returns. The session keeps running in the background. On Windows, start it from a window on the desktop, not over SSH (see [On the recording PC](#on-the-recording-pc)); `status` and `stop` work over SSH from another computer.
 - `stop` ends the session after the current bout, as typing `cancel` did. The bout's gate still goes low on time.
-- `stop --now` ends it at once. The camera finishes the pulse it is on, then every output goes low. With no session program running, `stop --now` tells the board itself to stop.
+- `stop --now` ends it at once. The camera finishes the pulse it is on, then every output goes low. It does so after a `stop` too. With no session program running, `stop --now` tells the board itself to stop.
 - `plan` prints the session's timeline without touching the board.
 - `run` runs the session in the terminal. Ctrl-C there is `stop --now`.
 - `attach` takes over a session the board is still running after the program that started it stopped (the computer restarted, or the program was killed): it carries on logging to the same `timestamps.txt` until the session ends, and `stop` works again. The board's edges while nothing was attached aren't in the log; SpikeGLX has them. See [On the recording PC](#on-the-recording-pc).
