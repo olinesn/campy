@@ -344,7 +344,7 @@ def Pile(rig, c, seconds, queued, per_second=30):
 
 
 def test_an_encoder_opening_at_the_first_frames_is_no_stall(monkeypatch, tmp_path):
-	# ffmpeg opens its encoder at its first frame: on the ChronicRecord PC, 4 Quick Sync encoders opening at once
+	# ffmpeg opens its encoder at its first frame: on the Dell Pro Max Slim FCS1250, 4 Quick Sync encoders opening at once
 	# after an external trigger's wait let 1.8 s of frames pile up, and then caught up (none dropped)
 	rig = Rig(monkeypatch, tmp_path, systems={}, cameraTrigger="Line3").Start()
 	rig.Run(30, cameras=[]) # waiting for the trigger

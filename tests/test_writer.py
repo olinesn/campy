@@ -107,7 +107,7 @@ def test_quick_sync_is_given_nv12_for_yuv420p(codec):
 	# Quick Sync takes 8-bit frames as NV12 only. Given -pix_fmt yuv420p,
 	# ffmpeg switched to NV12 itself and printed "Incompatible pixel format
 	# 'yuv420p' for codec 'hevc_qsv', auto-selecting format 'nv12'"
-	# (ChronicRecord PC, 2026-10-16)
+	# (Dell Pro Max Slim FCS1250, 2026-10-16)
 	qsv = writer.EncoderArgs(cam(gpuID=0, gpuMake="intel", codec=codec, pixelFormatOutput="yuv420p"))
 	assert qsv["pix_fmt_out"] == "nv12"
 	# Other encoders keep yuv420p
