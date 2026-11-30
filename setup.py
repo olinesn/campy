@@ -4,7 +4,7 @@ setup(
 	name='campy',
 	version='2.9.0',
 	packages=find_packages(),
-	python_requires='>=3.9',
+	python_requires='>=3.12',
 	install_requires=[
 					'imageio',
 					'imageio-ffmpeg',
