@@ -26,8 +26,7 @@ CHARS = "abcXYZ019 _-.()[]*?!{}\\'#&%~,;=+ñüé日"
 
 
 # Windows (a CI job) can't hold some names Linux and macOS can: no \\ / : * ? " < > | or control characters, no
-# trailing dot or space, no device names, and short paths (260 characters in all). Its names also ignore case, so
-# "Camera0" and "camera0" are one folder there
+# trailing dot or space, no device names, and short paths (260 characters in all)
 WINDOWS = os.name == "nt"
 WINDOWS_BAD = set('\\/:*?"<>|')
 DEVICES = {"CON", "PRN", "AUX", "NUL"} | {f"{d}{i}" for d in ("COM", "LPT") for i in range(1, 10)}
@@ -42,9 +41,20 @@ def _ok(name):
 	return True
 
 
+def _ignores_case():
+	# Whether the file system the tests build on (the temp folder) takes names that differ only in case for one: so
+	# "Camera0" and "camera0" are one folder there. Windows's does, and macOS's by default; Linux's doesn't
+	with tempfile.TemporaryDirectory() as folder:
+		open(os.path.join(folder, "Aa"), "w").close()
+		return os.path.exists(os.path.join(folder, "aA"))
+
+
+IGNORES_CASE = _ignores_case()
+
+
 def same(name):
-	# what makes two names one file: their case, on Windows
-	return name.casefold() if WINDOWS else name
+	# what makes two names one file: their case, where the file system ignores it
+	return name.casefold() if IGNORES_CASE else name
 
 
 def names(hidden=True):
@@ -123,7 +133,7 @@ def test_the_cameras_are_the_recordings_folders_that_have_a_metadata_csv(rec):
 def video_names():
 	stems = st.one_of(st.sampled_from(["0", "1", "Camera0", "M12 [ChR2]", "top*", "a\\b", "Ratón"]), names(hidden=False))
 	made = st.tuples(stems, st.sampled_from([".mp4", ".MP4", ".m4v", ".mov", ".MOV"])).map("".join)
-	# videos=[...] is drawn unique_by=same below: "0.mp4" and "0.MP4" are one file on Windows
+	# videos=[...] is drawn unique_by=same below: "0.mp4" and "0.MP4" are one file where names ignore case (Windows, macOS)
 	return made.filter(lambda n: _ok(n) and not segments.NotTheVideo(n))
 
 
