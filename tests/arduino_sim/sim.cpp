@@ -76,17 +76,26 @@ static void OnHold(int) {
 }
 #endif
 
+static unsigned long long shown = 0; // live: the clock's last reading
+
 static unsigned long long Now() {
 	if (live) {
 		unsigned long long real = (unsigned long long) std::chrono::duration_cast<std::chrono::microseconds>(
 			std::chrono::steady_clock::now() - started).count();
 		if (hold_asked && !held) {
 			held = true;
-			held_at = (unsigned long long) std::chrono::duration_cast<std::chrono::microseconds>(hold_time - started).count();
-			if (held_at > real) held_at = real;
+			// Signed: a hold asked during a wait the clock then left out (Waited moved started past it) comes before
+			// started. Taken as unsigned, that was a huge time, cut to real: the clock held nowhere, at the next byte
+			long long at = (long long) std::chrono::duration_cast<std::chrono::microseconds>(hold_time - started).count();
+			if (at > (long long) real) at = (long long) real;
+			if (at < (long long) shown) at = (long long) shown;
+			held_at = (unsigned long long) at;
 		}
 		hold_asked = 0;
-		return held ? held_at : real;
+		unsigned long long t = held ? held_at : real;
+		if (t < shown) t = shown; // never back: the sketch would take it for micros() wrapping round
+		shown = t;
+		return t;
 	}
 	return now_us;
 }
@@ -407,8 +416,14 @@ static void Receive(int wait_ms) {
 	struct pollfd in = {0, POLLIN, 0};
 	std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
 	int ready = poll(&in, 1, wait_ms);
-	Waited(since, 1000LL * wait_ms);
-	if (ready <= 0) return;
+	Waited(since, 1000LL * wait_ms); // a look included: the computer can hold a process up in any call
+	if (ready <= 0) {
+		// A look (wait_ms 0) that found nothing: a short sleep. A sketch waiting for a command looks again and
+		// again, and without it every idle simulated board kept a whole core busy on Linux (18% of one on a Mac),
+		// on a CI runner already short of them. With it: 1%
+		if (wait_ms == 0) Sleep(50);
+		return;
+	}
 	char data[256];
 	ssize_t n = read(0, data, sizeof data);
 	if (n <= 0) std::exit(0);

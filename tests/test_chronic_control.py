@@ -221,7 +221,10 @@ def control(tmp_path, port, *args, settings=SHORT):
 	return subprocess.run(command, capture_output=True, text=True, timeout=60)
 
 
-def wait_done(tmp_path, timeout=20):
+def wait_done(tmp_path, timeout=60):
+	# A session's end, within timeout seconds of the computer's: on a busy computer much longer than the session,
+	# as the simulated board's clock stands still while the computer holds the simulator up (sim.cpp's Waited). Six
+	# sessions of 7 s side by side on 4 loaded cores in a 3 GB memory limit took over 20 s
 	deadline = time.monotonic() + timeout
 	while time.monotonic() < deadline:
 		status = cc.ReadStatus(str(tmp_path / "state"))
@@ -642,7 +645,7 @@ def attach_after_restart(tmp_path, port, hold):
 	command = [sys.executable, CONTROL, "attach", "--state-dir", str(tmp_path / "state")] # its port from the session
 	attach = subprocess.run(command, capture_output=True, text=True, timeout=60)
 	assert attach.returncode == 0 and "Attached" in attach.stdout and "bout 1 of 2" in attach.stdout, attach.stdout + attach.stderr
-	assert wait_done(tmp_path, timeout=30)["state"] == "done" # the 12 s left of the session's 13
+	assert wait_done(tmp_path)["state"] == "done" # the 12 s left of the session's 13
 	return timestamps(tmp_path)
 
 
