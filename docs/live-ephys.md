@@ -221,7 +221,7 @@ campy-ephys templates --session <recording folder> --out <folder> --kilosort-pyt
 
 It writes only in `--out`: the joined file, `kilosort4/`, `templates.npz` and `templates.json` (what it did), then prints the lines for the panel's config. A step whose output is already there is skipped, so a run that stopped goes on from where it was; delete `--out` to start again. Run it when nothing records: Kilosort holds the GPU for minutes. To curate the units first, open `kilosort4/` in phy, then run `campy-ephys train` on the joined file, as above.
 
-**Kilosort 4 on the ChronicRecord PC:** a conda environment of its own, `kilosort4` (Python 3.11, Kilosort 4.1.7, torch 2.11.0 with CUDA 12.8, the build campy-live's environment runs on its RTX 2000 Ada). Installed on 18 November, under the rig lock.
+**Kilosort 4 on the Dell Pro Max Slim FCS1250:** a conda environment of its own, `kilosort4` (Python 3.11, Kilosort 4.1.7, torch 2.11.0 with CUDA 12.8, the build campy-live's environment runs on its RTX 2000 Ada). Installed on 18 November, under the rig lock.
 
 **Run on that PC (18 November), on a session recorded with its probe on a bench, not implanted:** 4 bouts (2.5 s, 257 s, 27 s and 27 s) of its Neuropixels 2.0 four-shank probe (384 channels), under the rig lock, with nothing recording:
 
@@ -295,14 +295,14 @@ For good units, each unit's Kilosort spikes and the spikes given to it are paire
 | **… near ties to the unit that fires more, and the templates following the drift (the default):** found / right | **95% (86–99%) / 96% (88–100%)** | **76% (50–93%) / 81% (55–95%)**, replayed from 5 minutes before, as live; 40 minutes after training (2,400–2,460 s), 71% (46–94%) / 81% (56–95%), where the templates left in place got 63% / 77% ([below](#following-the-probes-drift)) |
 | Spikes given to good units a second, whitened (Kilosort's) | 1,362 (1,389) | 2,008 (1,931) |
 | One core of a cluster node, per second of recording, whitened, with numba (without) | 0.59 s (0.87 s) | 0.71 s; following the drift, 0.74 s against 0.72 s without (another node) |
-| One core of the ChronicRecord PC (Intel Core Ultra 9 285), with numba (without) | 0.49 s (0.70 s) | not timed |
+| One core of the Dell Pro Max Slim FCS1250 (Intel Core Ultra 9 285), with numba (without) | 0.49 s (0.70 s) | not timed |
 
 "Found" is the share of a unit's Kilosort spikes found and given to it; "right" is the share of the spikes given to it that are its.
 
 The curated recording is the harder one: 40% of its good units are at 80% or more on both (the default, at 700–760 s), against 80% of those in Kilosort's sample. Small units do worst there: of the units whose trough is under 40 µV, 11% are; of those over 100 µV, 54%. Where its spikes differ from Kilosort's, and why: [below](#where-its-spikes-differ-from-kilosort-4s).
 
 **What limits it:**
-- **Speed.** Matching takes 0.6 to 0.7 s of one core of a cluster node per second of a 384-channel probe with numba, and about 0.9 s without. On the ChronicRecord PC it took 0.49 s with numba and 0.69 s in the panel's own environment, which had no numba (18 November, Kilosort's sample replayed as fast as it could be, under the rig lock, the same spikes every way). numba went into the panel's environment that night (numba 0.68.1 and llvmlite 0.50.0; pip changed nothing else, numpy stayed 2.5.4), and the card's matcher there then took 0.48 s, with the same 54,413 sorted spikes and the same accuracy.
+- **Speed.** Matching takes 0.6 to 0.7 s of one core of a cluster node per second of a 384-channel probe with numba, and about 0.9 s without. On the Dell Pro Max Slim FCS1250 it took 0.49 s with numba and 0.69 s in the panel's own environment, which had no numba (18 November, Kilosort's sample replayed as fast as it could be, under the rig lock, the same spikes every way). numba went into the panel's environment that night (numba 0.68.1 and llvmlite 0.50.0; pip changed nothing else, numpy stayed 2.5.4), and the card's matcher there then took 0.48 s, with the same 54,413 sorted spikes and the same accuracy.
 - **Live, at the recording's own pace** (the same PC and recording, 20 s replayed as SpikeGLX would give it, under the rig lock):
 
 | | Reader's thread | Matcher's thread | Behind at most | Pieces skipped |
@@ -474,7 +474,7 @@ Beside live tracking, only side by side kept 8 probes up: matching the whole pro
 
 - **The second probe against a fairer reference:** Kilosort 4 on it with its drift correction off, then the live sorter against that ([above](#the-curated-recordings-second-probe)).
 - **A better sorter:** telling apart units whose templates fit a spike about equally, as Kilosort's clustering does (the largest difference from Kilosort that is left), and drift that differs along the probe (one shift for the whole probe now).
-- **Matching on the card, on the ChronicRecord PC:** once its probe is implanted, `campy-ephys templates` on its first session, then `match: learned` tried during the next; then how many probes one PC can match live at once. Until then its probe is on a bench, and its recordings have no units to make templates from.
+- **Matching on the card, on the Dell Pro Max Slim FCS1250:** once its probe is implanted, `campy-ephys templates` on its first session, then `match: learned` tried during the next; then how many probes one PC can match live at once. Until then its probe is on a bench, and its recordings have no units to make templates from.
 - **Accuracy first, then speed.** Speed work waits until the live output matches an automated sort made after the recording (Kilosort 4) in precision and accuracy. After that come tests of how many probes one PC can follow live at once, and only then speedups.
 - **Many probes on another rig:** the same test on another PC, to compare.
 - **Later, on top of live-sorted units:** each neuron's activity plotted live against the population's low-dimensional space and against the behaviour campy-live tracks: keypoint-MoSeq syllables, a PCA or UMAP space of the poses, or another map that describes the behaviour better.
