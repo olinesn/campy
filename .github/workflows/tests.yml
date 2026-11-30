@@ -78,7 +78,9 @@ jobs:
         # OpenCV (opencv-python-headless) comes with campy (setup.py): campy-acquire shows its
         # cameras in campy-live-view, which draws with it in Qt's window
         # pytest-xdist: the tests run on 6 workers at once (4 on Windows; -n, below)
-        run: python -m pip install -e . pytest pytest-xdist
+        # Hypothesis (the property tests, tests/test_*_properties.py) pinned: a new one can generate other inputs,
+        # and the newest for Python 3.9 is older
+        run: python -m pip install -e . pytest pytest-xdist hypothesis==6.170.24
       - name: Install sleap-io (campy-live-export's tests)
         # Also campy-live's environment's, with sleap-nn
         run: python -m pip install sleap-io

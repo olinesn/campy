@@ -921,8 +921,15 @@ def Main(argv=None):
 			"computer reaches", file=sys.stderr)
 		return 2
 	if not Reachable(to):
-		print("campy-session copycheck: can't reach {} from this computer (a share may need opening once in File "
-			"Explorer, or signing in, first)".format(to), file=sys.stderr)
+		# The folder isn't there, or its share isn't reached: which, when the folder holding it is (a share's own
+		# root has no such folder: os.path.dirname gives it back)
+		parent = os.path.dirname(os.path.normpath(to))
+		if parent and parent != os.path.normpath(to) and Reachable(parent):
+			print("campy-session copycheck: there's no folder {}: make it first (mkdir \"{}\"), then run the check "
+				"again".format(to, to), file=sys.stderr)
+		else:
+			print("campy-session copycheck: can't reach {} from this computer (a share may need opening once in File "
+				"Explorer, or signing in, first)".format(to), file=sys.stderr)
 		return 2
 	if post.Within(to, here) or post.Within(here, to):
 		print("campy-session copycheck: --to and --here must be two folders, neither in the other", file=sys.stderr)
