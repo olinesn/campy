@@ -54,7 +54,9 @@ def trees(draw):
 	paths = draw(st.lists(st.lists(names, min_size=1, max_size=3).map(tuple), min_size=1, max_size=8,
 		unique_by=lambda parts: tuple(same(n) for n in parts)))
 	files = {}
+	spelled = {} # where names ignore case, "Camera0/a" and "camera0/b" share one folder, spelled as made first
 	for parts in paths:
+		parts = tuple(spelled.setdefault(tuple(same(n) for n in parts[:i + 1]), n) for i, n in enumerate(parts))
 		folders = {parts[:i] for i in range(1, len(parts))}
 		key = tuple(same(n) for n in parts)
 		taken = {tuple(same(n) for n in f) for f in files}

@@ -11,7 +11,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from campy import post, segments
+from campy import newfiles, post, segments
 
 # ------------------------------------------------------------------ names like the rigs' own
 
@@ -74,7 +74,7 @@ def recordings(draw):
 
 def write_metadata(path, rows):
 	# As campy writes it (campy/cameras/unicam.py WriteMetadata): every value quoted, one key and value per row
-	with open(path, "w", newline="") as f:
+	with open(path, "w", newline="", encoding=newfiles.METADATA_ENCODING) as f:
 		w = csv.writer(f, delimiter=",", quoting=csv.QUOTE_ALL)
 		for row in rows:
 			w.writerow(row)
@@ -91,7 +91,8 @@ def make(root, parent, name, cameras, others, metadata=None, launcher=None):
 		with open(os.path.join(folder, other, "notes.txt"), "w") as f:
 			f.write("not a camera\n")
 	if launcher is not None:
-		with open(os.path.join(folder, "launcher.json"), "w") as f:
+		# UTF-8, as another tool would write it: campy-session's own is ASCII (json.dumps)
+		with open(os.path.join(folder, "launcher.json"), "w", encoding="utf-8") as f:
 			f.write(launcher if isinstance(launcher, str) else json.dumps(launcher))
 	return folder
 
