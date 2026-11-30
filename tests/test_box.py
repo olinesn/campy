@@ -502,7 +502,11 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=log, env=env)
 	try:
 		assert until(lambda: sim.poll() is not None or "ready campy_outputs" in log_path.read_text(), 60)
-		config = Task(task__end={"trials": 1000}, task__states__iti__after_s=0.02, servos__door__speed_us_per_s=0)
+		# The board's watchdog at its longest, as above: a test computer that holds campy-box up past the usual 250 ms
+		# trips it, as it should, and the box goes safe, every link disarmed, so a poke then is neither rewarded nor
+		# marked (a 0.5 s hold-up as ready began, in the pause, did just that)
+		config = Task(task__end={"trials": 1000}, task__states__iti__after_s=0.02, servos__door__speed_us_per_s=0,
+			board__watchdog_ms=10000)
 		config["outputs"]["strobe"] = {"channel": 3, "pin": "D5", "run": "session",
 			"train": {"every": 1, "phase": 0, "offset_us": 0, "width_us": 2000}}
 		args = argparse.Namespace(task=None, port=os.ttyname(slave), out=str(tmp_path / "box"), check=False,
@@ -556,9 +560,9 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 			assert first + j - missed <= e["frame"] <= first + j and due - j <= missed, (e, j, due, missed)
 	# Each poke in the pause rewarded and marked at once, by the board's links, with no frame to wait for. Unless the
 	# busy computer held campy-box up past the 0.4 s since the poke before (the reward state's 50 ms and the iti's 20 ms,
-	# then ready arms the reward again; once on GitHub's Linux runner, PR #586, 30 November): the board then sees the
-	# poke before ready's arm reaches it, with campy-box still in reward or iti, or in ready with its arm on the way
-	# (before_arm), and rightly doesn't reward it. The mark, always armed, comes either way
+	# then ready arms the reward again; a poke went unrewarded once on GitHub's Linux runner, PR #586, 30 November): the
+	# board then sees the poke before ready's arm reaches it, with campy-box still in reward or iti, or in ready with
+	# its arm on the way (before_arm), and rightly doesn't reward it. The mark, always armed, comes either way
 	pulses = [e for e in ev if e["kind"] == "pulse"]
 	late = [e for e in in_pause if e["state"] != "ready" or "reward_left" in (e.get("before_arm") or [])]
 	assert len(late) < len(in_pause), in_pause # (a poke in the pause rewarded, all the same)
