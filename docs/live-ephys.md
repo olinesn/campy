@@ -383,6 +383,27 @@ A probe moves a few micrometres in the brain over an hour, and its units' footpr
   - **Each probe's templates moved once or twice,** to −2.1 µm. The one probe that measured first, from 1.4 s of spikes, moved to −2.4 µm.
   - **A measure and move took 0.08 s** for a single probe, 0.17 s with 8 probes running, and 0.25 s beside live tracking.
   - **The extra cost shows only beside live tracking.** Alone it is too small to see. Beside live tracking, the matchers were busy 6 points more, and the readers handed them bigger pieces: 8,300 to 8,500 in all, against 9,100 to 9,400, none skipped.
+- **On the Dell Precision 7875** (AMD Ryzen Threadripper PRO 7965WX, 24 cores; 30 November, under the rig lock), the same test, with 16 probes added. The probes ran in campy-live's environment, since the panel's has no numba on this PC:
+
+| | Drift following off | On |
+|---|---|---|
+| One probe flat out: matcher, a second of recording (its CPU) | 0.25 s (0.52 to 0.54 s) | 0.26 to 0.27 s (0.55 to 0.56 s) |
+| 8 probes at the recording's pace, 75 s each: matcher busy (mean) | 54% | 55% |
+| … matcher behind at most | 0.12 s | 0.25 s |
+| … CPU cores a probe (reader and matcher); whole PC | 1.52 to 1.54; 29 to 30% | 1.53 to 1.54; 29 to 30% |
+| 8 probes beside campy-live's 3-camera rig check: matcher busy | 54 to 55% | 56% |
+| … matcher behind at most | 0.12 s | 0.25 to 0.31 s |
+| … CPU cores a probe; whole PC | 1.53 to 1.55; 33% | 1.58; 34% |
+| … campy-live: frames skipped; frame to 3D, median and slowest | 0; 3.9 ms, 7.3 to 7.6 ms | 0; 3.9 ms, 7.3 to 7.6 ms |
+
+  - **Every run kept up,** 16 probes too. No piece was left unmatched, and campy-live skipped no frame. Alone, before and after, campy-live's frame to 3D took 3.7 to 3.8 ms median and 7.3 to 8.0 ms at its slowest (on this PC's RTX 6000 Ada).
+  - **16 probes, drift following on,** one run each way:
+    - alone, the matchers were busy 77% (mean) and at most 0.56 s behind, with 2.19 cores a probe and 75% of the PC in use;
+    - beside the rig check, 74%, at most 0.38 s behind, 2.02 cores a probe and 76% of the PC. campy-live took 4.8 ms median and 8.7 ms at its slowest.
+  - **Faster flat out than the Dell Pro Max Slim FCS1250, but busier at the recording's pace:** 0.25 s against 0.29 s a second of recording, but 54 to 55% busy against 45 to 48%, and 1.5 cores a probe against 1.4.
+  - **Beside live tracking the matchers were hardly slowed** (56% busy, against 62 to 69% on the Dell). A third of the PC was in use.
+  - **A measure and move took 0.07 s** for a single probe, 0.18 s with 8 probes, 0.19 to 0.23 s beside live tracking, and 0.34 s with 16. The templates moved as on the Dell.
+  - **The lock counted load outside the job** (`RIG_CONTAMINATED`): Windows' System process at about 2 cores, in 24 of the run's 546 looks. Every sighting came while probes ran, and none during campy-live's runs alone.
 - **What it doesn't do:** follow drift that differs along the probe (one shift for all; on this recording that leaves part of the gap to retraining), nor a unit whose shape changes as it moves.
 
 **Measuring the drift from the threshold's spikes instead,** as Kilosort measures it (each spike's depth, counted by depth and size, aligned with the training span's count), followed Kilosort's estimate closely through the hour (correlation 0.99), but at half its size. A threshold spike keeps only its 12 nearest sites, centred on its own, so its measured depth moves about half as far as its unit while the unit stays within a row of sites. Moving the templates by half of Kilosort's estimate recovered less than by all of it, and 1.5 times it less again: Kilosort's size is the right one, and the units' own spikes measure it.
@@ -514,8 +535,8 @@ Beside live tracking, only side by side kept 8 probes up: matching the whole pro
 
 ## Next
 
-- **A better sorter:** drift that differs along the probe (one shift for the whole probe now). Which unit gets a spike is still the largest difference from Kilosort, but neither the spike's size nor a correction learned from Kilosort's labels does much for it ([above](#where-its-spikes-differ-from-kilosort-4s)).
+- **A better sorter:** drift that differs along the probe (one shift for the whole probe now). Kilosort's sorts of both curated probes also used one shift for the whole probe (`nblocks` 1), so this can't bring the live sorter closer to them; it matters for a sort made with more blocks. Which unit gets a spike is still the largest difference from Kilosort, but neither the spike's size nor a correction learned from Kilosort's labels does much for it ([above](#where-its-spikes-differ-from-kilosort-4s)).
 - **Matching on the card, on the Dell Pro Max Slim FCS1250:** once its probe is implanted, `campy-ephys templates` on its first session, then `match: learned` tried during the next; then how many probes one PC can match live at once. Until then its probe is on a bench, and its recordings have no units to make templates from.
 - **Accuracy first, then speed.** Speed work waits until the live output matches an automated sort made after the recording (Kilosort 4) in precision and accuracy. After that come tests of how many probes one PC can follow live at once, and only then speedups.
-- **Many probes on another rig:** the same test on another PC, to compare.
+- **numba in the panel's environment on the Dell Precision 7875,** as on the Dell Pro Max Slim FCS1250 since 18 November. Without it, the card there matches more slowly than in the test above.
 - **Later, on top of live-sorted units:** each neuron's activity plotted live against the population's low-dimensional space and against the behaviour campy-live tracks: keypoint-MoSeq syllables, a PCA or UMAP space of the poses, or another map that describes the behaviour better.
