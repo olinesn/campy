@@ -295,7 +295,7 @@ For good units, each unit's Kilosort spikes and the spikes given to it are paire
 | **… near ties to the unit that fires more, and the templates following the drift (the default):** found / right | **95% (86–99%) / 96% (88–100%)** | **76% (50–93%) / 81% (55–95%)**, replayed from 5 minutes before, as live; 40 minutes after training (2,400–2,460 s), 71% (46–94%) / 81% (56–95%), where the templates left in place got 63% / 77% ([below](#following-the-probes-drift)) |
 | Spikes given to good units a second, whitened (Kilosort's) | 1,362 (1,389) | 2,008 (1,931) |
 | One core of a cluster node, per second of recording, whitened, with numba (without) | 0.59 s (0.87 s) | 0.71 s; following the drift, 0.74 s against 0.72 s without (another node) |
-| One core of the Dell Pro Max Slim FCS1250 (Intel Core Ultra 9 285), with numba (without) | 0.49 s (0.70 s) | not timed |
+| One core of the Dell Pro Max Slim FCS1250 (Intel Core Ultra 9 285), with numba (without) | 0.49 s (0.70 s) | 0.59 s, the whole probe at once; its shanks side by side, following the drift, 0.30 s (0.67 s of CPU) ([below](#following-the-probes-drift)) |
 
 "Found" is the share of a unit's Kilosort spikes found and given to it; "right" is the share of the spikes given to it that are its.
 
@@ -366,6 +366,23 @@ A probe moves a few micrometres in the brain over an hour, and its units' footpr
 - **Where there is little drift** (300 and 700 s) it changes little either way.
 - **Through `campy-ephys evaluate` on 2,160–2,460 s** (the measure catching up from 0 in its first three moves: 3.2, 4.4, then 5.4 µm): 69% found and 79% right, against 63% and 76% with the templates left where they were; 83% and 80% pooled, against 76% and 79%.
 - **What it costs:** on one core of a cluster node (the curated recording, 700–760 s, the same node for each), the matcher took 0.74 s per second of recording following the drift, against 0.72 s with `--no-drift` and 0.72 s before any of this. Each measure and move takes about 0.3 s of the matcher's thread every 30 s: 0.1 s to measure, 0.2 s to move the templates and work their cross-correlations out again (from the templates' 8 shapes in time: 0.05 s on an Apple M-series Mac, ten times faster than before). That is well within the 2 s the matcher may fall behind. Setting it up when the matcher starts takes 0.9 s.
+- **On the Dell Pro Max Slim FCS1250** (29 November, under the rig lock), as the Live ephys card runs it: shanks side by side, one math thread, numba, the panel's environment. It used the curated recording's 437 templates with their sites and its 90 s piece, as in the probes-per-PC tests ([below](#a-multi-shank-probes-shanks-side-by-side)). Each way twice, taken in turns:
+
+| | Drift following off | On |
+|---|---|---|
+| One probe flat out: matcher, a second of recording (its CPU) | 0.29 s (0.65 to 0.67 s) | 0.30 s (0.65 to 0.67 s) |
+| 8 probes at the recording's pace, 75 s each: matcher busy (mean) | 45 to 48% | 46 to 47% |
+| … matcher behind at most | 0.13 s | 0.19 to 0.25 s |
+| … CPU cores a probe (reader and matcher); whole PC | 1.36 to 1.45; 49 to 53% | 1.41 to 1.44; 51 to 52% |
+| 8 probes beside campy-live's 3-camera rig check: matcher busy | 62 to 63% | 68 to 69% |
+| … matcher behind at most | 0.30 to 0.33 s | 0.45 s |
+| … CPU cores a probe; whole PC | 1.81 to 1.82; 77 to 80% | 1.94; 82 to 84% |
+| … campy-live: frames skipped; frame to 3D, median and slowest | 0; 9.5 ms, 12.0 to 12.1 ms | 0; 9.5 to 9.7 ms, 11.7 to 12.6 ms |
+
+  - **Every run kept up.** No piece was left unmatched, and campy-live skipped no frame. Alone, before and after, campy-live's frame to 3D took 7.5 to 7.6 ms median and 10.6 to 10.7 ms at its slowest.
+  - **Each probe's templates moved once or twice,** to −2.1 µm. The one probe that measured first, from 1.4 s of spikes, moved to −2.4 µm.
+  - **A measure and move took 0.08 s** for a single probe, 0.17 s with 8 probes running, and 0.25 s beside live tracking.
+  - **The extra cost shows only beside live tracking.** Alone it is too small to see. Beside live tracking, the matchers were busy 6 points more, and the readers handed them bigger pieces: 8,300 to 8,500 in all, against 9,100 to 9,400, none skipped.
 - **What it doesn't do:** follow drift that differs along the probe (one shift for all; on this recording that leaves part of the gap to retraining), nor a unit whose shape changes as it moves.
 
 **Measuring the drift from the threshold's spikes instead,** as Kilosort measures it (each spike's depth, counted by depth and size, aligned with the training span's count), followed Kilosort's estimate closely through the hour (correlation 0.99), but at half its size. A threshold spike keeps only its 12 nearest sites, centred on its own, so its measured depth moves about half as far as its unit while the unit stays within a row of sites. Moving the templates by half of Kilosort's estimate recovered less than by all of it, and 1.5 times it less again: Kilosort's size is the right one, and the units' own spikes measure it.

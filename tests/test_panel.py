@@ -907,6 +907,80 @@ def test_ctrl_c_as_the_checks_run_after_a_recording_closes_the_panel(tmp_path, h
 	assert code == 0 and said[-1] == "Closed."
 
 
+def idle_panel(tmp_path):
+	from test_session import write_config
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60})
+	return panel.Panel(str(config), browser=False)
+
+
+def test_ctrl_c_with_nothing_recording_is_only_marked(tmp_path, home):
+	# The panel's own Ctrl-C (CatchCtrlC): with nothing recording it raises nothing, only marks it, and Idle ends at
+	# once; while a recording is set up or runs, it raises KeyboardInterrupt as Python's own does. Python's own,
+	# raised wherever the main thread was, ended an idle panel with a traceback on Python 3.13: at its wait loop's
+	# jump back, which no handler covers (GitHub's 3.13 runner, 30 November 2026)
+	p = idle_panel(tmp_path)
+	before = signal.getsignal(signal.SIGINT)
+	release = p.CatchCtrlC()
+	try:
+		signal.raise_signal(signal.SIGINT) # nothing recording
+		assert p.pressed
+		t0 = time.monotonic()
+		assert p.Idle() is True and time.monotonic() - t0 < 0.1
+		p.pressed, p.recording = False, True
+		with pytest.raises(KeyboardInterrupt):
+			signal.raise_signal(signal.SIGINT) # recording
+		assert not p.pressed
+	finally:
+		release()
+	assert signal.getsignal(signal.SIGINT) is before # put back
+
+
+def test_ctrl_c_ignored_under_the_rigs_lock_stays_ignored(tmp_path, home):
+	# IgnoreCtrlC (panel.rig_lock): SIGINT ignored, which the panel's own handler doesn't undo
+	p = idle_panel(tmp_path)
+	previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+	try:
+		release = p.CatchCtrlC()
+		assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+		release()
+		assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+	finally:
+		signal.signal(signal.SIGINT, previous)
+
+
+@POSIX
+def test_ctrl_c_at_any_instruction_of_the_idle_panel_closes_it(tmp_path, home, monkeypatch):
+	# The panel waiting for the page, its loop not sleeping (so Ctrl-C comes while it runs its own instructions, as it
+	# did on GitHub's runner), Ctrl-C from another thread: the panel closes, every time, its Ctrl-C handler put back
+	class Spin: # the panel's time, its waits taking no time
+		sleep = staticmethod(lambda seconds: None)
+
+		def __getattr__(self, name):
+			return getattr(time, name)
+	monkeypatch.setattr(panel, "time", Spin())
+	said = []
+	monkeypatch.setattr(panel, "Say", said.append)
+	before = signal.getsignal(signal.SIGINT)
+
+	def ctrl_c(wait):
+		# Once Run has set its own handler (or after 2 s, without one), and a moment into its wait
+		deadline = time.monotonic() + 2.0
+		while signal.getsignal(signal.SIGINT) is before and time.monotonic() < deadline:
+			time.sleep(0.01)
+		time.sleep(wait)
+		os.kill(os.getpid(), signal.SIGINT)
+	for trial in range(5):
+		p = idle_panel(tmp_path)
+		threading.Thread(target=ctrl_c, args=(0.2 + 0.05 * trial,), daemon=True).start()
+		try:
+			code = p.Run()
+		except KeyboardInterrupt: # not out of the test: it would end pytest
+			pytest.fail("Ctrl-C to the idle panel ended it with a traceback (trial {})".format(trial))
+		assert code == 0 and said[-1] == "Closed.", said[-3:]
+		assert signal.getsignal(signal.SIGINT) is before
+
+
 # ------------------------------------------------------------------ the LEDs' power, asked for at Start
 
 LEDS = ["Blue LED (465 nm)", "Yellow LED (560 nm)"]
