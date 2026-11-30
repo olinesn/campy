@@ -15,7 +15,11 @@ The copy's side is read past this computer's cache where the system lets it,
 so what is compared is what the other side holds, not what this computer
 still remembers having sent it:
 - Windows: the file opened unbuffered (FILE_FLAG_NO_BUFFERING), which a
-  network share's client doesn't cache: every byte comes from the server.
+  network share's client doesn't cache: every byte comes from the server. A
+  share that refuses an unbuffered read that large (ERROR_INVALID_PARAMETER:
+  seen through \\\\localhost\\C$, campy-session copycheck on GitHub's Windows
+  runner, 2026-11-29) is read in smaller pieces, down to 64 KB, and one that
+  refuses those too is read as any file is ("maybe cached").
 - Linux: the file's cached pages dropped first (posix_fadvise DONTNEED, after
   an fsync); only pages already written out can be dropped.
 - macOS: caching turned off for the file (F_NOCACHE); pages cached before may
@@ -75,9 +79,16 @@ DELETING = ".deleting-campy"
 # ------------------------------------------------------------------ reading the copy's side
 
 class _WinUnbuffered:
-	"""A file opened unbuffered on Windows (FILE_FLAG_NO_BUFFERING): reads into a sector-aligned buffer."""
+	"""
+	A file opened unbuffered on Windows (FILE_FLAG_NO_BUFFERING): reads into a sector-aligned buffer. A read the
+	system refuses as too large (ERROR_INVALID_PARAMETER, 87: a share's limit on unbuffered reads) is tried again at
+	half the size, down to SMALLEST; refused at that too, the rest of the file is read as any file is (how: "maybe
+	cached").
+	"""
+	SMALLEST = 65536
 
 	def __init__(self, path):
+		self.path, self.pos, self.most, self.plain, self.how = str(path), 0, CHUNK, None, "uncached"
 		import ctypes
 		from ctypes import wintypes
 		self.ctypes = ctypes
@@ -102,14 +113,37 @@ class _WinUnbuffered:
 		self.at = address + (-address) % 65536 # aligned for any sector size
 		self.got = wintypes.DWORD()
 
-	def read(self, n):
-		n = min(n, CHUNK) // 4096 * 4096 or 4096
+	def _Read(self, n):
+		# (read, its bytes, the error): one unbuffered read of n bytes (a multiple of 4096) at pos
 		if not self.ReadFile(self.handle, self.at, n, self.ctypes.byref(self.got), None):
-			raise OSError(self.ctypes.get_last_error(), "read failed")
-		return self.ctypes.string_at(self.at, self.got.value)
+			return False, b"", self.ctypes.get_last_error()
+		return True, self.ctypes.string_at(self.at, self.got.value), 0
+
+	def read(self, n):
+		if self.plain is not None:
+			return self.plain.read(n)
+		n = min(n, self.most) // 4096 * 4096 or 4096
+		while True:
+			ok, data, error = self._Read(n)
+			if ok:
+				self.pos += len(data)
+				return data
+			if error != 87:
+				raise OSError(error, "read failed")
+			if n > self.SMALLEST:
+				n = self.most = max(self.SMALLEST, n // 2 // 4096 * 4096) # this size and smaller from here on
+				continue
+			# No unbuffered read taken at all: the rest read as any file is, from where it got to
+			self.plain = open(self.path, "rb", buffering=0)
+			self.plain.seek(self.pos)
+			self.how = "maybe cached"
+			return self.plain.read(n)
 
 	def close(self):
-		if self.handle is not None:
+		if self.plain is not None:
+			self.plain.close()
+			self.plain = None
+		if getattr(self, "handle", None) is not None:
 			self.CloseHandle(self.handle)
 			self.handle = None
 
@@ -284,6 +318,7 @@ def CompareFile(src, dst, done=None, stop=None, pool=None, pace=None):
 					if pace is not None:
 						pace.Wait(len(mine))
 			finally:
+				result["read_back"] = getattr(b, "how", how) # less than hoped for, found as it read (_WinUnbuffered)
 				b.close()
 	except OSError as e:
 		result["why"] = "couldn't read it: {}".format(e)

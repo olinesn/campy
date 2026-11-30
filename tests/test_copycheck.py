@@ -1842,3 +1842,34 @@ def test_a_copy_holding_the_lock_says_how_far_it_has_got(tmp_path, monkeypatch, 
 		assert finished(queue)["state"] == "done"
 	else:
 		hand.join(60)
+
+
+@pytest.mark.parametrize("limit", [1 << 20, 0])
+def test_a_share_refusing_large_unbuffered_reads_is_read_in_smaller_pieces_or_as_any_file(tmp_path, limit):
+	# Windows' unbuffered read of the copy's side (copycheck._WinUnbuffered), its ReadFile made up here: a share that
+	# refuses reads over limit with ERROR_INVALID_PARAMETER (87; \\localhost\C$ on GitHub's Windows runner refused the
+	# 8 MB pieces) is read in smaller ones, still unbuffered; one that refuses every size (limit 0) is read as any file
+	# is from where it got to, said as "maybe cached". Every byte comes back, in order
+	data = os.urandom(3 * copycheck.CHUNK + 12345)
+	path = tmp_path / "copy.bin"
+	path.write_bytes(data)
+	f = copycheck._WinUnbuffered.__new__(copycheck._WinUnbuffered)
+	f.path, f.pos, f.most, f.plain, f.how, f.handle = str(path), 0, copycheck.CHUNK, None, "uncached", None
+	asked = []
+
+	def read(n):
+		asked.append(n)
+		assert n % 4096 == 0 and n <= copycheck.CHUNK
+		if n > limit:
+			return False, b"", 87
+		return True, data[f.pos:f.pos + n], 0
+	f._Read = read
+	got = copycheck.ReadAll(f, len(data) + copycheck.CHUNK)
+	f.close()
+	assert got == data
+	if limit:
+		# 8, 4 and 2 MB refused once each, then 1 MB pieces only
+		assert asked[:3] == [copycheck.CHUNK, copycheck.CHUNK // 2, copycheck.CHUNK // 4], asked
+		assert set(asked[3:]) == {limit} and f.how == "uncached" and f.plain is None, asked
+	else:
+		assert f.how == "maybe cached" and min(asked) == copycheck._WinUnbuffered.SMALLEST
