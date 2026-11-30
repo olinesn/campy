@@ -104,6 +104,12 @@ CHANGES = [
 		"again: its video and frametimes.npy go on from the trigger pulse it comes back on (the frames while it "
 		"was gone are a gap in its frame numbers). Before, its recording ended there.",
 		AnyCamera(lambda cam: Make(cam) in ("flir", "emu")), pr=423),
+	Change("rememberCameraNames", NEXT, False, True,
+		"Without cameraSerials, each camera name goes to the camera (serial number) it had at the last recording on "
+		"this computer, not to its place in the camera driver's list, which follows the USB ports: a cable moved to "
+		"another port no longer swaps two cameras' names. cameraSerials in the rig profile pins them for good.",
+		lambda context: not context.get("camerasNamed") and
+			sum(1 for cam in context.get("cameras", []) if Make(cam) in ("flir", "basler")) > 1),
 
 	# campy-live: options
 	Change("--fixed-crops", "2.1.0", "off", "auto",

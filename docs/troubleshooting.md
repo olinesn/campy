@@ -16,6 +16,8 @@ Before recording, campy checks the config and the computer, and most problems sh
 
 **campy stops with "its camera (serial …) isn't connected, or isn't found".** The config's `cameraSerials` names a camera that isn't there. The message lists the serials that were found. Check that camera's cable and USB port; a camera swapped for another needs its new serial in `cameraSerials` ([Configs](configs.md#names-that-follow-the-cameras-serial-numbers)). Nothing was recorded.
 
+**campy starts with a frame of `!!` lines about camera names.** The rig profile gives no `cameraSerials`, and campy names the cameras either in the order the camera driver lists them (the first recording on that computer, or `rememberCameraNames: False`), or by the serials it remembered while that order changed since the last recording (`... in another order than at the last recording (a cable moved to another USB port?): each kept its name.`), or a remembered camera isn't connected. Check that each name is on the camera you expect (each name's serial is in the lines), then copy the `cameraSerials: [...]` line it gives into the rig profile: from then on each name goes to its serial, and a missing camera stops campy instead ([Configs](configs.md#names-that-follow-the-cameras-serial-numbers)). In campy 2.9.0 and older the names followed the driver's order without a word, so a cable moved to another USB port swapped two cameras' names.
+
 **The launch check FAILs a camera's `cameraSelection`.** It picks a camera that wasn't found: with three FLIR cameras connected, they are 0, 1 and 2, so `cameraSelection` 3 fails ([Scaling the number of cameras](encoding.md#scaling-the-number-of-cameras)).
 
 ## Encoding and ffmpeg

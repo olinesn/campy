@@ -78,6 +78,16 @@ def ctrl_c_kept():
 
 
 @pytest.fixture(autouse=True)
+def camera_names_of_its_own(tmp_path_factory, monkeypatch):
+	# Each test's campy-acquire remembers camera names (campy/cameranames.py) in a file of its own, never in this
+	# computer's ~/.campy/camera-names.json, and none is there as it starts; the programs it starts inherit this
+	folder = tmp_path_factory.mktemp("camera-names")
+	monkeypatch.setenv("CAMPY_CAMERA_NAMES_FILE", str(folder / "camera-names.json"))
+	monkeypatch.delenv("CAMPY_CAMERA_SERIALS", raising=False)
+	monkeypatch.delenv("CAMPY_EMU_SERIALS", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def std_streams_kept(request):
 	# Each test leaves sys.stdout and sys.stderr as it found them: one that replaced them (or a library it imported)
 	# would hand the next test on its worker a stream that may be closed. Put back, and the test that did it is said
