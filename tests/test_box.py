@@ -229,6 +229,7 @@ def test_a_poke_rewards_and_the_task_ends_after_its_trials(tmp_path):
 			port.Say("i 0 1 {} {} 300".format(t, 10 * trial)) # poke_left: the board fires both links itself
 			port.Say("x 0 0 {} {} 1".format(t, 10 * trial))
 			port.Say("x 1 0 {} {} 1".format(t, 10 * trial))
+			port.Say("p 2 {} {} {}".format(10 * trial, t + 5, t + 5005)) # mark_pokes' 5 ms pulse, as the board says it
 			port.Say("p 0 {} {} {}".format(10 * trial, t + 5, t + 40005))
 			assert until(lambda: runner.state != "ready"), said
 		thread.join(JOIN_S)
@@ -258,8 +259,8 @@ def test_a_poke_rewards_and_the_task_ends_after_its_trials(tmp_path):
 	links = [(e["link"], e["done"]) for e in ev if e["kind"] == "link"]
 	assert links == [("mark_pokes", True), ("reward_left", True)] * 2
 	pulses = [e for e in ev if e["kind"] == "pulse"]
-	assert [(p["output"], p["frame"], p["fall_us"] - p["rise_us"]) for p in pulses] == [("valve", 10, 40000),
-		("valve", 20, 40000)]
+	assert [(p["output"], p["frame"], p["fall_us"] - p["rise_us"]) for p in pulses] == [("mark", 10, 5000),
+		("valve", 10, 40000), ("mark", 20, 5000), ("valve", 20, 40000)]
 	assert [e["text"] for e in ev if e["kind"] == "note"] == ["rewarded", "rewarded"]
 	assert ev[-1]["kind"] == "end" and ev[-1]["why"] == "2 trials"
 	summary = json.load(open(str(tmp_path / "box.json")))
@@ -1375,3 +1376,71 @@ def test_the_boards_usb_device_is_found_from_its_port_and_reset(tmp_path):
 		(device / name).unlink()
 	with pytest.raises(outputs.BoardError, match="nothing on the board's USB port"):
 		outputs.ResetUsbPort(usb, dev_root=str(dev / "bus" / "usb"), ioctl=lambda *a: None)
+
+
+def test_the_last_rewards_pulse_heard_after_the_task_ended_is_logged_and_moves_nothing(tmp_path):
+	"""
+	The task ends at its last trial right after the reward (here: its pulse's end comes after the end of the task):
+	campy-box still hears the board's lines for the pulses still on before it closes the board, and logs them. On ARM
+	CI (30 November) the last reward's pulse was missing from the events: the loop stopped at the task's end, with the
+	board's "p" line still to come. A poke heard then is logged, but the task, ended, doesn't move on it.
+	"""
+	port = FakeBoard()
+	runner, thread, result, said = start(Task(), tmp_path, port)
+	try:
+		for trial in (1, 2):
+			assert until(lambda: runner.state == "ready" and runner.trial == trial), (runner.state, said)
+			assert until(lambda: "arm 1 1" in port.Sent()[-3:])
+			t = 1_000_000 * trial
+			port.Say("i 0 1 {} {} 300".format(t, 10 * trial))
+			port.Say("x 0 0 {} {} 1".format(t, 10 * trial)) # mark_pokes: a 5 ms pulse on channel 2
+			port.Say("x 1 0 {} {} 1".format(t, 10 * trial)) # reward_left: a 40 ms pulse on channel 0
+			if trial == 1:
+				port.Say("p 2 {} {} {}".format(10 * trial, t + 5, t + 5005))
+				port.Say("p 0 {} {} {}".format(10 * trial, t + 5, t + 40005))
+			assert until(lambda: runner.state != "ready"), said
+		# The task's end (2 trials), the board's pulses still on: their ends come now
+		assert until(lambda: runner.end_why == "2 trials", 10), (runner.end_why, said)
+		port.Say("i 0 1 2100000 30 300") # a poke after the end: logged, nothing moves
+		port.Say("p 2 20 2000005 2005005")
+		port.Say("p 0 20 2000005 2040005")
+		thread.join(JOIN_S)
+	finally:
+		runner.stop.set()
+		thread.join(JOIN_S)
+	ended(thread, said)
+	assert result["code"] == 0, said
+	ev = events(tmp_path)
+	pulses = [(e["output"], e["rise_us"], e["fall_us"]) for e in ev if e["kind"] == "pulse"]
+	assert pulses == [("mark", 1_000_005, 1_005_005), ("valve", 1_000_005, 1_040_005), ("mark", 2_000_005, 2_005_005),
+		("valve", 2_000_005, 2_040_005)], pulses
+	assert not [e for e in ev if e["kind"] == "pulses_unheard"]
+	late = [e for e in ev if e["kind"] == "input" and e["board_us"] == 2_100_000]
+	assert len(late) == 1, late
+	states = [(e["state"], e["trial"]) for e in ev if e["kind"] == "state"]
+	assert states[-1] == ("iti", 2), states # the late poke moved nothing
+	assert port.Sent()[-1] == "alloff"
+	assert json.load(open(str(tmp_path / "box.json")))["counts"]["pulses"] == 4
+
+
+def test_a_pulse_whose_end_never_comes_is_waited_for_a_bounded_time_and_said(tmp_path):
+	port = FakeBoard()
+	runner, thread, result, said = start(Task(task__end={"trials": 1}), tmp_path, port)
+	try:
+		assert until(lambda: runner.state == "ready" and runner.trial == 1), (runner.state, said)
+		assert until(lambda: "arm 1 1" in port.Sent()[-3:])
+		port.Say("i 0 1 1000000 10 300")
+		port.Say("x 1 0 1000000 10 1") # the reward's 40 ms pulse; its "p" never comes
+		assert until(lambda: runner.end_why == "1 trials", 10), (runner.end_why, said)
+		t0 = time.monotonic()
+		thread.join(JOIN_S)
+		waited = time.monotonic() - t0
+	finally:
+		runner.stop.set()
+		thread.join(JOIN_S)
+	ended(thread, said)
+	assert result["code"] == 0, said
+	# SETTLE_S past the 40 ms pulse, then the rest of the stop (about 1 s on a free machine; generous for CI)
+	assert waited < box.SETTLE_S + 0.04 + JOIN_S / 2, waited
+	unheard = [e for e in events(tmp_path) if e["kind"] == "pulses_unheard"]
+	assert [u["channels"] for u in unheard] == [[0]], unheard
