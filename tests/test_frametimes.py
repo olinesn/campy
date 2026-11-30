@@ -668,3 +668,146 @@ def test_a_camera_back_asks_the_others_again_when_their_counters_were_changing(m
 	# None grabbing at all: given up after MATCH_WAIT_S, by its own last frame
 	monkeypatch.setattr(unicam, "MATCH_WAIT_S", 0.02)
 	assert resume.Number(int(10.0 * 1e9), lambda: []) == (300, False)
+
+
+def test_a_frames_pulse_time_leaves_out_the_delays_that_come_and_go():
+	# unicam.PulseClock: a frame's host time less the delay it had over the earliest arrival of the last window or
+	# two, by the camera's timestamps. Frames 2 ms after their pulse, then a stretch backed up by 1.5 periods (a busy
+	# writer): each still gets its own pulse's time, 2 ms after it, never a time after it reached campy
+	period = 1 / 30
+	clock = unicam.PulseClock(window_s=5.0)
+	t0 = 10**15 # the pulses' host clock (ns); the camera's own clock starts at 1000 s
+	pulse = lambda k: t0 + int(round(k * period * 1e9))
+	for k in range(200):
+		late = 0.050 if k >= 150 else 0.0
+		host = pulse(k) + 2_000_000 + int(late * 1e9)
+		got = clock.Add(host, 1000.0 + k * period)
+		assert got <= host
+		assert abs(got - (pulse(k) + 2_000_000)) < 2000, (k, got - pulse(k))
+	# A camera whose clock started again (Restart): its old timestamps' delay is not kept
+	clock.Restart()
+	assert clock.Add(pulse(300) + 2_000_000, 0.5) == pulse(300) + 2_000_000
+	# The earliest of the last one to two windows only: after a stop of a window or more, the old delay is gone
+	clock = unicam.PulseClock(window_s=1.0)
+	clock.Add(pulse(0), 1000.0)
+	assert clock.Add(pulse(90) + 7_000_000, 1000.0 + 90 * period) == pulse(90) + 7_000_000
+
+
+def test_a_camera_back_is_numbered_as_the_others_whose_frames_are_backed_up():
+	# The other cameras' frames reach campy 1.5 periods late (frames backed up before them), while the camera plugged
+	# back in has none: by their newest frames' host times, its first frame was numbered 2 pulses early, and a real
+	# camera's frames stay that far off for the rest of the recording. By their pulses' times (PulseClock, what
+	# status.Camera.Others reads), it is the same pulse's number
+	from campy import status
+	period = 1 / 30
+	t0 = 10**15
+	pulse = lambda k: t0 + int(round(k * period * 1e9))
+	rows = [0] * (2 * status.WIDTH)
+	other, back = status.Camera(rows, 0), status.Camera(rows, 1)
+	other.State(status.GRABBING)
+	clock = unicam.PulseClock()
+	newest = 300 # camera 0's frame number k + 1 is pulse k's; 300 is the newest in when camera 1's of pulse 301 comes
+	for k in range(newest):
+		late = 0.050 if k >= 250 else 0.0
+		other.Frame(k + 1, 0, clock.Add(pulse(k) + 2_000_000 + int(late * 1e9), 5000.0 + k * period))
+	found = back.Others()
+	assert [n for n, _ in found] == [newest]
+	assert unicam.FrameNumberBack(pulse(301) + 2_000_000, period, found, 100, pulse(99)) == (302, True)
+
+
+class Trigger:
+	"""
+	Two fake cameras on one trigger, for GrabFrames (one thread each): pulse k at
+	t0 + k periods on the host clock, each frame reaching campy `lat(k)` s
+	after its pulse (2 ms; more while frames are backed up), stamped with the
+	pulse's time on the camera's clock. Camera 1 is unplugged as its frame of
+	pulse `lostAt` comes, and is back at pulse `backAt`, its clock from 0.
+	"""
+	period = 1 / 30
+
+	def __init__(self, lat0, lat1, lostAt=30, backAt=60):
+		self.t0 = unicam.clock.HostNs() + 200_000_000
+		self.lat = (lat0, lat1)
+		self.lostAt, self.backAt = lostAt, backAt
+		self.pulses = [] # camera 1's frames' pulses, in the order it sent them
+		self.firstBack = None # the index in pulses of its first frame back
+
+	def Due(self, k):
+		return self.t0 + int(round(k * self.period * 1e9))
+
+	def Module(self, c):
+		state = {"k": 0, "gone": False, "back": None, "first": None}
+
+		def OpenCamera(cam_params):
+			cam_params["cameraModel"], cam_params["cameraSerialNo"] = "fake", str(c)
+			return object(), cam_params
+
+		def GrabFrame(camera, n):
+			if state["gone"]:
+				raise unicam.CameraLost("fake: unplugged")
+			k = state["k"]
+			if c == 1 and k == self.lostAt and state["back"] is None:
+				state["gone"] = True
+				raise unicam.CameraLost("fake: unplugged")
+			at = self.Due(k) + int(self.lat[c](k, state["first"]) * 1e9)
+			while unicam.clock.HostNs() < at:
+				time.sleep(0.0005)
+			state["k"] = k + 1
+			if c == 1:
+				self.pulses.append(k)
+			zero = self.t0 if state["back"] is None else state["back"]
+			return (k, (self.Due(k) - zero) / 1e9 + (1000.0 if c == 0 else 0.0))
+
+		def Reopen(cam_params, camera):
+			if unicam.clock.HostNs() < self.Due(self.backAt) - 20_000_000:
+				return None
+			# Plugged back in: its clock from 0, its next frame the next pulse's
+			state["gone"], state["back"] = False, unicam.clock.HostNs()
+			state["k"] = int(np.ceil((state["back"] - self.t0) / 1e9 / self.period))
+			state["first"] = state["k"]
+			self.firstBack = len(self.pulses)
+			return camera
+
+		return types.SimpleNamespace(
+			OpenCamera=OpenCamera, StartGrabbing=lambda camera: True, GrabFrame=GrabFrame, Reopen=Reopen,
+			GetImageArray=lambda grab: np.full((4, 4), grab[0] % 256, dtype=np.uint8),
+			GetTimeStamp=lambda grab: grab[1], ReleaseFrame=lambda grab: None,
+			CloseCamera=lambda cam_params, camera: None)
+
+
+@pytest.mark.parametrize("case", ["others backed up", "first frame back read late"])
+def test_a_camera_back_is_numbered_on_its_pulse_whatever_the_delays(tmp_path, monkeypatch, case):
+	# Two cameras' GrabFrames on one trigger (Trigger), camera 1 unplugged at its frame 30 and plugged back in a second
+	# later. Every frame of camera 1 after it must have the number camera 0 gives the same pulse (pulse k: k + 1).
+	# "others backed up": camera 0's frames reach campy 1.65 periods late from before camera 1 is back on (camera 1's
+	# first frame was numbered 2 early, by their newest frame's host time). "first frame back read late": camera 1's
+	# first frame back is read 1.65 periods late, as when its process is held up as it comes (2 late, by its own
+	# host time); its next frames come on time
+	from campy import status
+	late = 0.055
+	if case == "others backed up":
+		trigger = Trigger(lambda k, first: late if k >= 45 else 0.002, lambda k, first: 0.002)
+	else:
+		trigger = Trigger(lambda k, first: 0.002, lambda k, first: late if k == first else 0.002)
+	rows = [0] * (2 * status.WIDTH)
+	cams = {"Camera0": status.Camera(rows, 0), "Camera1": status.Camera(rows, 1)}
+	monkeypatch.setattr(status, "This", lambda: cams.get(threading.current_thread().name, status.Camera()))
+	monkeypatch.setattr(unicam, "ImportCam", lambda make: trigger.Module(int(make[-1])))
+	monkeypatch.setattr(unicam, "RECONNECT_EVERY_S", 0.01)
+	threads = []
+	for c, name in enumerate(cams):
+		p = configurator.DefaultParams()
+		p.update(cameraMake="fake{}".format(c), cameraName=name, videoFolder=str(tmp_path), frameRate=30,
+			recTimeInSec=4, chunkLengthInSec=1, displayFrameRate=0, writeQueueMaxSec="None")
+		threads.append(threading.Thread(target=unicam.GrabFrames, name=name,
+			args=(p, deque(), deque([], 1), deque([], 1))))
+	for t in threads:
+		t.start()
+	for t in threads:
+		t.join(30)
+	assert not any(t.is_alive() for t in threads)
+	number = np.load(str(tmp_path / "Camera1" / "frametimes.npy"))[0].astype(int)
+	j = int(np.nonzero(np.diff(number) > 1)[0][0]) + 1 # its first frame back
+	assert number[j - 1] == trigger.lostAt and j == trigger.firstBack
+	pulses = np.array(trigger.pulses[j:j + len(number) - j])
+	assert len(number) - j > 30 and np.array_equal(number[j:], pulses + 1), (number[j:j + 4], pulses[:4] + 1)
