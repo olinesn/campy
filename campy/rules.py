@@ -988,7 +988,8 @@ class Runner:
 		self.rules = None
 		self.results = None   # campy-live's results feed now (None while waiting for campy-live to come back)
 		self.live_gaps = []   # each time campy-live's results were gone while the recording went on (Rejoin)
-		self.writer = None    # the log files' writes, on a thread of their own (frametimes.Writer)
+		self.recording = None # whether the recording goes on, from its cameras' feeds (Recording; made by Loop)
+		self.writer = None   # the log files' writes, on a thread of their own (frametimes.Writer)
 		self.beat = None      # when the decision loop last went round (time.monotonic), None: not looping yet
 		self.watchdog_fired = threading.Event() # the board's watchdog switched everything off: Loop recovers
 		self.said = set()     # the board's errors said already (a retried command's error is said once)
@@ -1073,6 +1074,20 @@ class Runner:
 			self.counts["gaps"] += 1
 			k, gap_us = (int(x) for x in fields[:2])
 			self.Event(dict(kind="gap", board_frame=k, gap_ms=gap_us / 1e3, heard_ns=heard_ns, line=line))
+		elif kind == "relink":
+			self.Event(dict(kind="relink", what=fields[0], detail=fields[1], heard_ns=heard_ns))
+			if fields[0] == "down":
+				self.say("campy-rules: the board's USB link stalled ({}): opening it again.".format(fields[1]))
+			elif fields[0] == "reset":
+				self.say("campy-rules: the board's link is still down: a USB port reset from the computer, {}.".format(
+					fields[1]))
+				self.counts["usb_resets"] = self.counts.get("usb_resets", 0) + 1
+			else:
+				# Over the board's watchdog: it switched everything off; the rules start over, as after "wd"
+				self.say("campy-rules: the board's link is back after {:.1f} s: the rules start over and the session's "
+					"trains start again.".format(fields[1]))
+				self.counts["relinks"] = self.counts.get("relinks", 0) + 1
+				self.watchdog_fired.set()
 		elif kind == "lost":
 			self.say("campy-rules: {}. The board switches its outputs off by itself (its watchdog). "
 				"Stopping.".format(fields[0]))
@@ -1158,11 +1173,13 @@ class Runner:
 				if not port:
 					raise RulesError("no port for the outputs board: --port, or board: port: in the rules")
 				boardlog = open(out + ".board.txt", "x", buffering=1)
+				# The board's USB link, if it stalls, opened again (linkwatch); still down after 5 s, its USB port reset
+				# from the computer (Linux only)
 				self.board = outputs.Board(port, log=LogFile(self, boardlog), listener=self.Listen, say=self.say,
-					alive=self.Alive)
+					alive=self.Alive, relink=15.0)
 				for command in ["alloff"] + rules.Free() + ["trig {}".format(int(board_cfg.get("trigger_pin", 10))),
 						"watchdog {}".format(int(board_cfg.get("watchdog_ms", 250))),
-						"bound {}".format(int(self.bound_ms * 1000))] + rules.Setup():
+						"bound {}".format(int(self.bound_ms * 1000)), "linkwatch 2000"] + rules.Setup():
 					words = self.board.Command(command).Ok().split()
 					if words[:2] == ["ok", "in"] and len(words) == 5 and int(words[2]) in rules.by_input:
 						rules.by_input[int(words[2])].Set(words[4] == "1") # its level now
@@ -1211,7 +1228,7 @@ class Runner:
 		while not self.stop.is_set():
 			try:
 				return liveresults.Results(name)
-			except (FileNotFoundError, ValueError) as e:
+			except (FileNotFoundError, ValueError):
 				if not said:
 					self.say("campy-rules: waiting for campy-live's results ({}).".format(name))
 					said = True
@@ -1227,7 +1244,8 @@ class Runner:
 		stale = self.args.stale_ms / 1e3
 		released = True
 		end = time.monotonic() + self.args.duration_s if self.args.duration_s else None
-		recording = Recording() # whether the recording goes on, from its cameras' feeds: taken once sets come
+		# Whether the recording goes on, from its cameras' feeds: taken once sets come
+		recording = self.recording = Recording()
 		snapped = False # this results feed's camera rings taken
 		looked = 0.0 # when the recording was last looked at, while no set came
 		while not self.stop.is_set():

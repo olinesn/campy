@@ -19,9 +19,15 @@ checked" ticked (off by default; the config's post copy.delete_after_verify
 ticks it), a recording whose every file is the same in the copy is then
 deleted here: never a recording that didn't stop cleanly (post.CleanStop:
 campy-acquire failed, a camera's error), and not while a program has a file in it open, while it is still
-wanted (a recording into it, a copy of it waiting), or when anything in it
-changed since the check (copycheck.Delete). Nothing is ever deleted in the
-copy. A copy that fails, or a folder kept though it was to be deleted (one
+wanted (a recording into it, a copy of it waiting), when anything in it
+changed since the check, or when its copy is on the recording's own disk
+(the share's mount point, the share not mounted) or on this computer's own
+share (from localhost, a loopback address or its own name): said, and sent as
+an alert (copycheck.Delete). Nothing is ever deleted in the
+copy. A copy of the same recording by hand at the same time waits for
+this one's copy, check and delete, or this one for it (post.CopyLock); one
+that waits behind a copy that seems stalled says so, and sends it as an alert.
+A copy that fails, or a folder kept though it was to be deleted (one
 that didn't stop cleanly too), is also sent as an alert (session.Alert: ~/.campy/alerts.yaml's channels).
 
 Measured on the Dell Pro Tower Plus (8 cameras, 60 fps, AV1 on Quick Sync),
@@ -43,7 +49,7 @@ The folder a page last copied into is remembered for each config, as the
 bout settings are (campy/pico.py): RememberFile(), keyed by the config's path.
 """
 
-import itertools, os, sys, threading, time
+import collections, itertools, os, sys, threading, time
 from datetime import datetime
 
 import psutil
@@ -52,6 +58,11 @@ REMEMBER = "panel_copy.json"
 KEEP = 30 # finished copies the page lists
 LOOK_S = 3.0 # how often a copy's progress is looked at (a network share is slow to list)
 ETA_AFTER_S = 5.0 # a phase's time left is only estimated once it has run this long (its rate means something then)
+FRESH_S = 2 * LOOK_S + 1 # a count looked at longer ago than this is old: no speed, no stall from it
+RATE_S = 20.0 # the copy's speed (and its time left): its rate over about this long, so a slowdown or a stall shows
+RATE_MIN_S = 6.0 # ... once its counts span this long (two looks): before, the time left goes by the phase's average
+PLOT_POINTS = 120 # the page's speed plot: at most this many points for a phase, evenly spread over all of it
+STALL_S = 15.0 # nothing copied (or read back) for this long: the page says so instead of a speed and a time left
 SAME_TIME_S = 2.0 # a copied file's modification time is its original's to within this (FAT keeps it to 2 s)
 
 
@@ -136,10 +147,11 @@ def Problem(to, video_folder=None):
 	"""Why recordings can't be copied into to, or None: it must be a folder this computer reaches now, and not the
 	folder the recordings go into (video_folder) or inside it (a copy would land in the recording's own place, or the
 	next one's). post.StepCopy refuses a copy onto its own recording too, whatever the page said."""
+	from campy import post
 	to = str(to or "").strip()
 	if not to:
 		return None
-	remote = ":" in to and "@" in to.split(":", 1)[0] # user@host:/path, for rsync
+	remote = post.RsyncAddress(to) # [user@]host:/path, for rsync
 	if remote:
 		return None if sys.platform != "win32" else "{} is an rsync address: on Windows, give a folder (a network " \
 			"share as \\\\server\\share\\folder).".format(to)
@@ -150,7 +162,6 @@ def Problem(to, video_folder=None):
 			"File Explorer (or signing in) first.".format(to)
 	# The folder the recording goes into (the panel's RecordsInto: a Pico length's own videoFolder), as it really is:
 	# links followed, and the same folder through a network share of this disk too (post.Within)
-	from campy import post
 	if video_folder and post.Within(to, str(video_folder)):
 		return "{} is where the recordings are made: copy them somewhere else.".format(to)
 	return None
@@ -161,8 +172,9 @@ def Creatable(to):
 	Whether the page may make the folder to: it isn't there, and the folder it goes in is (one level only, so a
 	mistyped share or parent never makes a tree of wrong folders). Not an rsync address.
 	"""
+	from campy import post
 	to = str(to or "").strip()
-	if not to or (":" in to and "@" in to.split(":", 1)[0]):
+	if not to or post.RsyncAddress(to):
 		return False
 	path = to.rstrip("\\/")
 	parent, name = os.path.dirname(path), os.path.basename(path)
@@ -271,13 +283,19 @@ class Job:
 		# When the phase began, and when its count (done_bytes, checked_bytes) was last measured: what eta_s is
 		# estimated from (Eta)
 		self.phase_at, self.measured_at = None, None
+		# The phase's count as looked at (Sample), the last RATE_S of it: its recent speed (Rate); and when it last
+		# grew (Stalled)
+		self.samples, self.moved_at = collections.deque(), None
+		# The phase's count at points plot_step apart (every look at first, the step doubled each time they fill up):
+		# the page's speed plot (Speeds)
+		self.checkpoints, self.plot_step = [], 0.0
 		self.verified, self.mismatched = None, None # files the same in the copy, and not, once checked
 		self.local = None # what became of the folder here: deleted, kept (why) or here
 		self.copier = None # the copy program (robocopy, rsync), a psutil.Process, while it runs (Progress)
 
 	def Dest(self):
-		remote = ":" in self.to and "@" in self.to.split(":", 1)[0]
-		return "{}/{}".format(self.to.rstrip("/"), self.name) if remote else os.path.join(self.to, self.name)
+		from campy import post
+		return post.CopyDest(self.folder, self.to)[0]
 
 	def Dict(self, now):
 		d = {"folder": self.folder, "name": self.name, "to": self.to, "state": self.state, "message": self.message,
@@ -287,23 +305,110 @@ class Job:
 		if self.started:
 			d["seconds"] = round((self.ended or now) - self.started, 1)
 		d["eta_s"] = self.Eta(now)
+		rate, stalled = self.Rate(now), self.Stalled(now)
+		d["speed"] = None if rate is None or stalled is not None else round(rate) # bytes a second, recently
+		d["stalled_s"] = stalled
+		d["speeds"] = self.Speeds() if self.state == "copying" and self.Count()[0] is not None else []
 		return d
 
 	def Phase(self, phase, now=None):
 		if phase != self.phase:
 			self.phase_at = time.time() if now is None else now
 			self.measured_at = None
+			# A new count, from none (a deque of its own: Status may be reading the old one)
+			self.samples, self.moved_at = collections.deque([(self.phase_at, 0)]), self.phase_at
+			self.checkpoints, self.plot_step = [(self.phase_at, 0)], 0.0
 		self.phase = phase
+
+	def Count(self):
+		# What the phase counts, and of how many: bytes copied, or read back by the check; (None, None) in a phase that
+		# counts none
+		if self.phase == "copying":
+			return self.done_bytes, self.bytes
+		if self.phase == "checking":
+			return self.checked_bytes, self.check_bytes
+		return None, None
+
+	def Counting(self):
+		# A phase with a count still to go: one that can have a speed, or stall (all of it done: the copy program
+		# ending, the check about to say so; not a stall)
+		count, total = self.Count()
+		return self.state == "copying" and count is not None and not (total and count >= total)
+
+	def Sample(self, now):
+		"""The phase's count now, for its recent speed (Rate): Status takes one every LOOK_S."""
+		count, samples = self.Count()[0], self.samples
+		if count is None or self.state != "copying":
+			return
+		if not samples or count > samples[-1][1]:
+			self.moved_at = now
+		samples.append((now, count))
+		while len(samples) > 2 and samples[1][0] <= now - RATE_S:
+			samples.popleft() # the oldest kept is the last one at least RATE_S old: the rate spans RATE_S once it can
+		if self.Counting():
+			self.Checkpoint(now, count)
+
+	def Checkpoint(self, now, count):
+		"""
+		The count onto the plot's points (checkpoints): a new point once the last is plot_step past the one before,
+		else the last one moved up to now. Over PLOT_POINTS: every other one dropped (the first and last kept) and the
+		step doubled, so the whole phase stays on the plot, evenly, however long it runs (days), and each speed on it
+		is the exact mean between two points (a pause of a few seconds early on drops to 0).
+		"""
+		points = list(self.checkpoints) or [(now, count)]
+		if len(points) >= 2 and points[-1][0] - points[-2][0] < self.plot_step:
+			points[-1] = (now, count)
+		elif now > points[-1][0]:
+			points.append((now, count))
+		if len(points) > PLOT_POINTS + 1:
+			points = points[:-1:2] + [points[-1]]
+			self.plot_step = max(LOOK_S, 2 * self.plot_step) if self.plot_step else 2 * LOOK_S
+		self.checkpoints = points # a new list: Status may be reading the old one
+
+	def Speeds(self):
+		"""The page's plot: [seconds into the phase, bytes/s between the point before and this one]."""
+		points = list(self.checkpoints)
+		if self.phase_at is None:
+			return []
+		return [[round(t1 - self.phase_at, 1), round(max(0.0, (c1 - c0) / (t1 - t0)))]
+			for (t0, c0), (t1, c1) in zip(points, points[1:]) if t1 > t0]
+
+	def Rate(self, now):
+		"""
+		Bytes a second over the last RATE_S or so of the phase (from its counts, Sample), not its average since it
+		began: a slowdown or a stall shows within seconds. None while the counts span under RATE_MIN_S, when the
+		newest is old (no one has looked for a while: the page closed), in a phase with no count, or once all of it
+		is done.
+		"""
+		samples = list(self.samples)
+		if not self.Counting() or len(samples) < 2:
+			return None
+		(t0, c0), (t1, c1) = samples[0], samples[-1]
+		if t1 - t0 < RATE_MIN_S or now - t1 > FRESH_S:
+			return None
+		return max(0.0, (c1 - c0) / (t1 - t0))
+
+	def Stalled(self, now):
+		"""
+		Seconds since the phase's count last grew, once that is STALL_S or more; else None. Only from counts looked at
+		lately (Sample): a count no one has looked at for a while is not known to have stalled.
+		"""
+		samples = self.samples
+		if not self.Counting() or self.moved_at is None or not samples or now - samples[-1][0] > FRESH_S:
+			return None
+		quiet = now - self.moved_at
+		return round(quiet) if quiet >= STALL_S else None
 
 	def Eta(self, now):
 		"""
-		Seconds left (from now) in what the copy does now: copying, at the
-		phase's average rate so far, or the byte-for-byte check, at its own.
-		The rate is the one when the count was last measured (every LOOK_S
-		for the copy), counted down from that moment, so it doesn't creep up
-		between measurements. None while it can't be estimated yet (under
-		ETA_AFTER_S into the phase, nothing done) or the phase has none
-		(finishing, deleting).
+		Seconds left (from now) in what the copy does now: copying, or the
+		byte-for-byte check. At the phase's recent rate (Rate, the speed the
+		page shows) once there is one, else at its average so far; counted
+		down from when the count was last measured (every LOOK_S for the
+		copy), so it doesn't creep up between measurements. None while it
+		can't be estimated yet (under ETA_AFTER_S into the phase, nothing
+		done), while it is stalled (Stalled: no end to say), or the phase has
+		none (finishing, deleting).
 		"""
 		if self.state != "copying" or self.phase_at is None or self.measured_at is None:
 			return None
@@ -314,9 +419,12 @@ class Job:
 		else:
 			return None
 		ran = self.measured_at - self.phase_at
-		if not total or not done or ran < ETA_AFTER_S:
+		if not total or not done or ran < ETA_AFTER_S or self.Stalled(now) is not None:
 			return None
-		left = (total - done) / (done / ran) - (now - self.measured_at)
+		rate = self.Rate(now)
+		if not rate: # none yet, or nothing done lately but not a stall yet: the average holds it meanwhile
+			rate = done / ran
+		left = (total - done) / rate - (now - self.measured_at)
 		return round(max(0.0, left), 1)
 
 
@@ -367,19 +475,61 @@ class CopyQueue:
 			self.Copy(job)
 
 	def Copy(self, job):
+		# Its whole copy, check and delete under the recording's lock (post.CopyLock): a copy of it by hand
+		# (campy-session post --only copy) waits for this one, or this one for it
 		from campy import post
+		lock = post.CopyLock(job.folder)
+		try:
+			self.CopyHeld(job, lock)
+		finally:
+			lock.Release()
+
+	def CopyHeld(self, job, lock):
+		from campy import post
+		# Moved or deleted (by hand) while it waited: not copied, and its folder never made again here (post.Log makes
+		# its logs/, and a copy of that held none of its files)
+		gone = not os.path.isdir(job.folder)
 		job.bytes = Size(job.folder)
 		job.Phase("copying")
-		self.say("Copying {} ({:.1f} GB) into {}.".format(job.name, job.bytes / 1e9, job.to))
+		if not gone:
+			self.say("Copying {} ({:.1f} GB) into {}.".format(job.name, job.bytes / 1e9, job.to))
 		details = {}
+		meanwhile = None # copied and deleted by another copy of it while this one waited for it
 
 		def checked(done, total):
 			job.Phase("checking")
 			job.checked_bytes, job.check_bytes, job.measured_at = done, total, time.time()
 		try:
-			log = post.Log(job.folder, self.out)
-			state, message = post.StepCopy(job.folder, {"copy": {"to": job.to}}, log, details=details, progress=checked,
-				started=self.Started(job))
+			if gone:
+				state, message = "failed", "not copied: {} isn't there any more (moved or deleted while its copy " \
+					"waited?); nothing was copied, and nothing deleted".format(job.folder)
+			else:
+				log = post.Log(job.folder, self.out)
+				# Its id, which the copy's post.json has once copied (post.CopiedMeanwhile): read only, never saved here
+				# (Leave may be writing post.json; the post-steps before gave it one)
+				known = post.Load(job.folder).get("id")
+				# Waiting for another copy of it: said once, and, whenever that one seems stalled, said and sent as an
+				# alert, once for each stall; never ended or taken over (it may still finish)
+				lock.Take("the panel's copy", say=lambda text: self.say("{}: {}".format(job.name, text)),
+					stalled=lambda text: (self.say("{}: {}".format(job.name, text)), self.Alert("copy/" + job.name +
+					"/waiting", "{} waits to be copied into {}. {}".format(job.folder, job.to, text))))
+				# How far this one gets, into the lock's file, for a copy of it waiting meanwhile
+				lock.Follow(lambda: post.CopyCount(job.folder, job.Dest(), job.copier, job.checked_bytes or 0),
+					doing=lambda: {"copying": "copying", "checking": "checking the copy"}.get(job.phase,
+					"finishing (post's logs, the delete)"))
+				if not os.path.isdir(job.folder):
+					gone = True
+					state, message = post.CopiedMeanwhile(job.folder, job.to, known)
+					meanwhile = message if state == "done" else None
+				else:
+					# Running, in post.json, before the copy's folder gets it (post.Claim, the copy program): a copy cut
+					# short never says an earlier copy's result. Under the lock, so it never replaces what Leave recorded
+					with self.lock:
+						if job.state == "left":
+							return
+						self.Record(job, "running", "copying into {}".format(job.Dest()))
+					state, message = post.StepCopy(job.folder, {"copy": {"to": job.to}}, log, details=details,
+						progress=checked, started=self.Started(job))
 		except Exception as e:
 			state, message = "failed", "{}: {}".format(type(e).__name__, e)
 		job.copier = None
@@ -394,9 +544,17 @@ class CopyQueue:
 			finish = state == "done" and details.get("files") is not None and not details.get("mismatched")
 			if finish: # under the lock too: from here on Leave lets it end
 				job.Phase("deleting" if job.delete else "finishing")
+		# Its result line in post.log, as post by hand writes it, before post.log is copied into the copy (CopyResult,
+		# FinishCopy). Not under the lock: Leave lets it end from here (job.ended)
+		self.SayEnded(job, state, message)
+		if not finish: # the copy's post.json says how it ended too (FinishCopy's does, once its logs are copied)
+			post.CopyResult(job.folder, details.get("dest"))
 		local = None
-		unchecked = state == "done" and details.get("files") is None # an rsync address: never read back
-		if finish:
+		# an rsync address: never read back
+		unchecked = state == "done" and details.get("files") is None and not meanwhile
+		if meanwhile:
+			local, job.local = "deleted", meanwhile
+		elif finish:
 			# Every file the same in the copy: post's logs copied again (the result is in them now), then, ticked,
 			# the folder deleted here
 			try:
@@ -411,7 +569,7 @@ class CopyQueue:
 		elif job.delete and unchecked:
 			job.local = "kept here: the copy wasn't checked (an rsync address isn't read back), so nothing was deleted"
 			message += "; " + job.local
-		elif job.delete:
+		elif job.delete and not gone:
 			job.local = "kept here: the copy isn't the same" if state == "failed" else "kept here"
 		with self.lock:
 			if job.state == "left":
@@ -422,8 +580,8 @@ class CopyQueue:
 				job.done_bytes = job.bytes
 		self.say("Copy of {}: {}, {}.".format(job.name, state, message))
 		if state != "done":
-			self.Alert("copy/" + job.name, "The copy of {} into {} failed: {}. Its folder is kept on this "
-				"computer.".format(job.folder, job.to, message))
+			self.Alert("copy/" + job.name, "The copy of {} into {} failed: {}.{}".format(job.folder, job.to, message,
+				"" if gone else " Its folder is kept on this computer."))
 		elif job.delete and local != "deleted" and (job.local or "").startswith(post.UNCLEAN_KEPT):
 			# Kept on purpose, but the disk isn't freed and the recording failed: said where it is seen away from the page
 			self.Alert("copy/" + job.name, "{} didn't stop cleanly, so it was copied into {} and checked, but kept on "
@@ -482,6 +640,17 @@ class CopyQueue:
 		done = max(written or 0, there) # files skipped as already there (a copy made again) aren't written
 		return max(job.done_bytes, min(done, job.bytes or 0))
 
+	def SayEnded(self, job, state, message):
+		# The copy step's result line into the recording's logs/post.log, as campy-session post writes it
+		# (post.StepLine). Never under self.lock; never a folder made again just to hold it (deleted, gone)
+		from campy import post
+		if not os.path.isdir(job.folder):
+			return
+		try:
+			post.Log(job.folder, self.out).Say(post.StepLine("copy", state, message))
+		except OSError:
+			pass
+
 	@staticmethod
 	def Record(job, state, message, details=None):
 		# Into the recording's logs/post.json, as campy-session post's copy step
@@ -503,13 +672,15 @@ class CopyQueue:
 	def Leave(self):
 		"""The panel closes before every copy is done: the folders not copied, with how to copy them by hand. A copy
 		already checked and finishing (post's logs, the delete) is not left: it stays in Pending() until it ends."""
+		from campy import post
 		left = []
 		with self.lock:
 			for job in self.jobs:
-				if job.state == "copying" and job.phase in ("finishing", "deleting"):
-					# Copied and checked, its result in post.json: post's logs copied again and, ticked, the folder
-					# being deleted. Left to end (Pending() keeps it): marking it left would make a folder deleted
-					# meanwhile again (Record) and keep its alert from going out
+				if job.state == "copying" and (job.ended is not None or job.phase in ("finishing", "deleting")):
+					# Ended, its result in post.json (and post.log): failed, or copied and checked, post's logs copied
+					# again and, ticked, the folder being deleted. Left to end (Pending() keeps it, seconds): marking it
+					# left would replace its result with a copy left, make a folder deleted meanwhile again (Record)
+					# and keep its alert from going out
 					continue
 				if job.state in ("waiting", "copying"):
 					copying = job.state == "copying"
@@ -520,6 +691,9 @@ class CopyQueue:
 					left.append(job)
 		for job in left:
 			self.Record(job, "skipped", job.message)
+			self.SayEnded(job, "skipped", job.message) # with the command that copies it by hand
+			if job.message.startswith("the panel closed while it copied"):
+				post.CopyResult(job.folder, job.Dest()) # its copy's post.json says so too, not that it still runs
 		return left
 
 	def Status(self):
@@ -533,6 +707,7 @@ class CopyQueue:
 				job.done_bytes = self.Progress(job)
 				if job.phase == "copying":
 					job.measured_at = now
+				job.Sample(now) # bytes copied, or read back by the check: the copy's recent speed
 		shown = [j for j in jobs if j.state in ("waiting", "copying")] + \
 			[j for j in jobs if j.state not in ("waiting", "copying")][-KEEP:]
 		return {"pending": sum(j.state in ("waiting", "copying") for j in jobs),

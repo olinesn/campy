@@ -29,6 +29,7 @@
 #include "Arduino.h"
 #include <cctype>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -56,10 +57,42 @@ struct Pulses { int pin; unsigned long long start, period, high, count; };
 static std::vector<Pulses> inputs;
 SimSerial Serial;
 
+// Live: the clock held (SIGUSR1) at held_at until the next byte comes. The signal's handler notes the time itself:
+// an idle sketch may not read its clock again until that byte (it waits in poll), and a hold first taken then holds
+// nothing. One thread, and the time written before the flag, so Now reads it whole
+static std::chrono::steady_clock::time_point hold_time;
+static volatile sig_atomic_t hold_asked = 0;
+static bool held = false;
+static unsigned long long held_at = 0;
+
+#ifndef _WIN32
+static void OnHold(int) {
+	hold_time = std::chrono::steady_clock::now();
+	hold_asked = 1;
+}
+#endif
+
 static unsigned long long Now() {
-	if (live) return (unsigned long long) std::chrono::duration_cast<std::chrono::microseconds>(
-		std::chrono::steady_clock::now() - started).count();
+	if (live) {
+		unsigned long long real = (unsigned long long) std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - started).count();
+		if (hold_asked && !held) {
+			held = true;
+			held_at = (unsigned long long) std::chrono::duration_cast<std::chrono::microseconds>(hold_time - started).count();
+			if (held_at > real) held_at = real;
+		}
+		hold_asked = 0;
+		return held ? held_at : real;
+	}
 	return now_us;
+}
+
+static void Release() {
+	// The clock on from where it was held
+	Now(); // a hold asked for and not yet taken: taken first
+	if (!held) return;
+	started = std::chrono::steady_clock::now() - std::chrono::microseconds(held_at);
+	held = false;
 }
 
 static void Sleep(unsigned long long us) {
@@ -161,6 +194,9 @@ void SimCamHold() {
 	cam.on = false;
 	for (int pin : cam.pins) PrintEdge(Now(), pin, 0);
 }
+
+void SimUsbDetach() { std::fprintf(live ? stderr : stdout, "usb %llu detach\n", Now()); }
+void SimUsbAttach() { std::fprintf(live ? stderr : stdout, "usb %llu attach\n", Now()); }
 
 static std::map<int, std::pair<unsigned, unsigned> > pwm; // pin -> its frequency and bits
 
@@ -336,6 +372,7 @@ static void Receive(int wait_ms) {
 	char data[256];
 	ssize_t n = read(0, data, sizeof data);
 	if (n <= 0) std::exit(0);
+	Release();
 	std::string text(data, (size_t) n);
 	std::fprintf(stderr, "rx %llu %s\n", Now(), Escaped(text).c_str());
 	input += text;
@@ -434,6 +471,9 @@ int main(int argc, char** argv) {
 	if (argc == 2 && std::strcmp(argv[1], "live") == 0) {
 		live = true;
 		started = std::chrono::steady_clock::now();
+#ifndef _WIN32
+		signal(SIGUSR1, OnHold);
+#endif
 		setup();
 		while (true) loop();
 	}

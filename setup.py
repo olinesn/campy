@@ -2,9 +2,9 @@ from setuptools import setup, find_packages
 
 setup(
 	name='campy',
-	version='2.8.0',
+	version='2.9.0',
 	packages=find_packages(),
-	python_requires='>=3.9',
+	python_requires='>=3.12',
 	install_requires=[
 					'imageio',
 					'imageio-ffmpeg',
@@ -21,8 +21,8 @@ setup(
 					'opencv-python-headless',
 					],
 	extras_require={
-		# campy-live's 3D step (campy/pose3d.py) in numba's compiled loops: the same numbers,
-		# faster; without it, numpy
+		# campy-live's 3D step (campy/pose3d.py) and campy-ephys's template matching
+		# (campy/ephyssort.py) in numba's compiled loops: the same numbers, faster; without it, numpy
 		"fast3d": ["numba"],
 		# RatCam (cameraMake "ratcam"): the host package of nir-eye-cam
 		"ratcam": ["nireyecam @ git+https://github.com/olinesn/nir-eye-cam.git#subdirectory=host"],
@@ -35,9 +35,11 @@ setup(
 			"campy-encode-quality = campy.quality:Main",
 			"campy-align = campy.align:Main",
 			"campy-calibrate = campy.calibrate:Main",
+			"campy-cage = campy.cagegrid:Main",
 			"campy-synctest = campy.synctest:Main",
 			"campy-syncmatch = campy.syncmatch:Main",
 			"campy-flir-reset = campy.flirreset:Main",
+			"campy-linux-setup = campy.linuxsetup:Main",
 			"campy-live = campy.live:Main",
 			"campy-live-view = campy.liveview:Main",
 			"campy-live-export = campy.liveexport:Main",
@@ -53,6 +55,7 @@ setup(
 			"campy-watch = campy.livewatch:Main",
 			"campy-infer = campy.infer:Main",
 			"campy-train-check = campy.traincheck:Main",
+			"campy-ephys = campy.ephyslive:Main",
 		]
 	}
 )

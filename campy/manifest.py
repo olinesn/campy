@@ -20,7 +20,10 @@ three times, each time adding to it, never changing what it said before
              status "recording".
   recording  once the trigger has started (or campy has given up waiting for
              the cameras): "recording": trigger.json's record, and each
-             camera's model, firmware and frame size, from its metadata.csv.
+             camera's model, firmware and frame size, from its metadata.csv;
+             "stopping" true when campy was stopped (Ctrl-C) or its cameras
+             ended meanwhile, so a trigger started from outside (campy-box)
+             is not.
   end        when the cameras have stopped: "end": how each camera ended
              (frames grabbed, written, dropped, lost, seconds, errors; after
              an ffmpeg restart its video files, the restarts and the frames
@@ -67,7 +70,7 @@ its own, uses it too.
 import os, sys, json, time, socket, shlex, hashlib, platform, subprocess, threading, shutil, csv, ast, argparse
 from datetime import datetime
 
-from campy import strictjson
+from campy import newfiles, strictjson
 from campy.strictjson import Strict
 
 SCHEMA = "campy-session/1"
@@ -587,7 +590,7 @@ def ReadMetadata(path):
 	# A camera's metadata.csv as {key: value}, values as Python reads them where it can
 	out = {}
 	try:
-		with open(path, newline="", encoding="utf-8", errors="replace") as f:
+		with newfiles.ReadMetadataText(path) as f:
 			for row in csv.reader(f):
 				if len(row) >= 2:
 					try:
@@ -760,13 +763,14 @@ class Session:
 	def CameraMetadata(self, n):
 		return ReadMetadata(os.path.join(self.newfiles.CameraFolder(self.cams[n]), "metadata.csv")) or {}
 
-	def Recording(self, ready=None, missing=None):
-		# The trigger has started, or campy gave up waiting for the cameras
+	def Recording(self, ready=None, missing=None, stopping=False):
+		# The trigger has started, or campy gave up waiting for the cameras. stopping: campy was stopped, or its cameras
+		# ended, meanwhile: no trigger started, and none should be from outside (campy-box's camera pulses)
 		def recording(old):
 			data = self.Merge(old)
 			if "recording" in data:
 				return data
-			record = {"at": Now()}
+			record = {"at": Now(), "stopping": bool(stopping)}
 			trigger_path = os.path.join(self.folder, self.newfiles.TRIGGER_FILE)
 			try:
 				with open(trigger_path, encoding="utf-8") as f:

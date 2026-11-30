@@ -579,7 +579,7 @@ def Main(argv=None):
 	results, failed = [], []
 	for k, (v, out) in enumerate(todo):
 		if args.read_ahead == "on" and k + 1 < len(todo):
-			videoAhead = prefetch.Video(todo[k + 1][0]) # the next one, while this one runs
+			videoAhead = prefetch.Video(todo[k + 1][0]) # noqa: F841 (held: the next one reads ahead while this one runs)
 		try:
 			results.append(RunVideo(model, v, out, args))
 			if len(results) == 1:

@@ -299,7 +299,7 @@ def test_the_panel_warns_in_red_and_shows_the_tracking_strip(qt, window):
 	assert "above 20 px, drawn dimmed" in win.status.text()
 	# The strip: #2's newest columns red
 	image = win.strips.pixmap().toImage()
-	h, w = image.height(), image.width()
+	w = image.width()
 	strip = np.array([[image.pixelColor(x, y).getRgb()[:3] for x in range(w - 6, w - 1)]
 		for y in range(2 * (liveview.STRIP_H + 6) + 4, 2 * (liveview.STRIP_H + 6) + liveview.STRIP_H)])
 	assert like(strip[..., ::-1], liveview.WARN).all() # RGB as BGR
@@ -388,7 +388,7 @@ def test_the_labels_are_qts_text_over_the_view(qt, window):
 
 
 def test_the_health_badge_and_labels_are_qts_text_apart(qt, window):
-	# On small tiles (2026-10-21, the ChronicRecord PC over RDP), the tile's badge (camera 1 a frame ahead:
+	# On small tiles (2026-10-21, the Dell Pro Max Slim FCS1250 over RDP), the tile's badge (camera 1 a frame ahead:
 	# white on red) is Qt's text too, under the name line where Qt's font has no room for both at its
 	# height; nothing covers another, measured in Qt's font
 	win, viewer = window.win, window.viewer

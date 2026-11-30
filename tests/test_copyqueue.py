@@ -3,6 +3,7 @@ one at a time; the result in the recording's post.json; the folder remembered pe
 
 import json
 import os
+import shutil
 import threading
 import time
 import types
@@ -83,6 +84,38 @@ def test_a_copy_that_fails_says_so_in_post_json(tmp_path):
 	status = finished(queue)
 	assert status["jobs"][0]["state"] == "failed"
 	assert post.Load(folder)["steps"]["copy"]["state"] == "failed"
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_a_recording_moved_away_while_its_copy_waits_is_not_made_again_nor_said_copied(tmp_path, monkeypatch, delete):
+	# Moved by hand (onto a USB drive) while it waits behind a slow copy: its folder isn't made again here, and its copy
+	# fails, said so, instead of "done ... every file checked byte for byte (0 files)"
+	to = tmp_path / "share"
+	to.mkdir()
+	first, second = recording(tmp_path, "2026-11-10_09-00-00"), recording(tmp_path, "2026-11-10_10-00-00")
+	release, real = threading.Event(), post.StepCopy
+
+	def slow(folder, *args, **kwargs):
+		if folder == first:
+			release.wait(10)
+		return real(folder, *args, **kwargs)
+	monkeypatch.setattr(post, "StepCopy", slow)
+	sent = []
+	queue = copyqueue.CopyQueue(say=lambda text: None, out=open(os.devnull, "w"),
+		alert=lambda key, text, severity: sent.append((key, text)))
+	queue.Add(first, str(to), delete=delete)
+	queue.Add(second, str(to), delete=delete) # waits behind it
+	(tmp_path / "usb").mkdir()
+	shutil.move(second, str(tmp_path / "usb" / "2026-11-10_10-00-00"))
+	release.set()
+	jobs = {j["name"]: j for j in finished(queue)["jobs"]}
+	job = jobs["2026-11-10_10-00-00"]
+	assert job["state"] == "failed" and "isn't there any more" in job["message"], job
+	assert not os.path.exists(second) # not made again
+	assert not (to / "2026-11-10_10-00-00").exists() # nothing copied
+	assert jobs["2026-11-10_09-00-00"]["state"] == "done"
+	said = [text for key, text in sent if key == "copy/2026-11-10_10-00-00"]
+	assert len(said) == 1 and "isn't there any more" in said[0] and "kept on this computer" not in said[0], said
 
 
 def test_closing_leaves_the_copies_not_done_and_says_how_to_make_them(tmp_path, monkeypatch):
@@ -287,10 +320,17 @@ def test_a_big_file_sized_in_full_as_it_starts_counts_only_once_copied(tmp_path,
 
 
 class FakeIo:
-	def __init__(self, counts):
+	# Stands in for psutil.Process, for the copy program's pid only. It replaces psutil.Process in the whole test
+	# process, psutil's own process_iter included, so anything else there that looks at a process meanwhile (another
+	# thread, an earlier test's) gets the real one. It used to get this stand-in, which then said the copy program was
+	# that process (pids 7832 and 8348, GitHub's Windows runner, 29 November 2026)
+	def __init__(self, counts, pid=4321):
 		self.counts = counts # the write count, read each time it is looked at
+		self.copier, self.pid, self.real = pid, None, copyqueue.psutil.Process
 
-	def __call__(self, pid):
+	def __call__(self, pid=None):
+		if pid != self.copier:
+			return self.real(pid) if pid is not None else self.real()
 		self.pid = pid
 		return self
 
@@ -314,6 +354,9 @@ def test_the_copy_programs_write_count_drives_the_progress(tmp_path, monkeypatch
 	queue.Add(folder, str(to))
 	assert began.wait(10)
 	total = queue.Status()["jobs"][0]["bytes"]
+	# Another process looked at meanwhile, as another thread might: the real psutil.Process, and the copy program's
+	# pid kept
+	assert copyqueue.psutil.Process(os.getpid()).pid == os.getpid() and copyqueue.psutil.Process().pid == os.getpid()
 	assert fake.pid == 4321
 	assert done_bytes(queue) == 0 # the big file there in full size: not counted
 	counts[0] = 30_000
@@ -396,6 +439,116 @@ def test_a_copys_time_left_is_estimated_from_its_rate_and_counted_down_from_its_
 	assert job.Dict(time.time())["eta_s"] is None
 
 
+def test_a_copys_speed_is_its_recent_rate_and_a_stall_says_so():
+	# speed: bytes a second over the last RATE_S or so (the counts the status looks at every LOOK_S), not the average
+	# since the start, so a slowdown shows; the time left goes by it too. Nothing copied for STALL_S: stalled_s, and no
+	# speed or time left (never a stale one)
+	job = copyqueue.Job("/rec/2026-11-17_15-08-09", "/share")
+	job.state, job.bytes = "copying", 7_700_000_000
+	job.Phase("copying", now=0.0)
+	d = job.Dict(0.0)
+	assert d["speed"] is None and d["stalled_s"] is None # just begun
+	t, done = 0.0, 0
+	for _ in range(20): # 60 s at 110 MB/s
+		t += 3.0
+		done += 330_000_000
+		job.done_bytes, job.measured_at = done, t
+		job.Sample(t)
+	assert job.Dict(t)["speed"] == pytest.approx(110e6, rel=1e-6)
+	assert job.Eta(t) == pytest.approx((7.7e9 - done) / 110e6, abs=0.1)
+	assert job.samples[-1][0] - job.samples[0][0] <= copyqueue.RATE_S + copyqueue.LOOK_S # only the last 20 s or so
+	# It slows to 30 MB/s: the speed follows within RATE_S (the average since the start would still say over 90)
+	for _ in range(8):
+		t += 3.0
+		done += 90_000_000
+		job.done_bytes, job.measured_at = done, t
+		job.Sample(t)
+	assert job.Dict(t)["speed"] == pytest.approx(30e6, rel=1e-6)
+	assert done / t > 80e6
+	assert job.Eta(t) == pytest.approx((7.7e9 - done) / 30e6, abs=0.1)
+	# Then nothing more: no speed nor time left once it has stood still for STALL_S, but how long it has
+	moved = t
+	for _ in range(4): # 12 s: not a stall yet; the recent rate falls, the time left holds by the average meanwhile
+		t += 3.0
+		job.measured_at = t
+		job.Sample(t)
+	d = job.Dict(t)
+	assert d["stalled_s"] is None and d["speed"] < 30e6 and d["eta_s"] is not None
+	t += 3.0
+	job.measured_at = t
+	job.Sample(t)
+	d = job.Dict(t)
+	assert d["stalled_s"] == round(t - moved) == 15 and d["speed"] is None and d["eta_s"] is None
+	# It goes on: no longer stalled, a speed again
+	for _ in range(3):
+		t += 3.0
+		done += 100_000_000
+		job.done_bytes, job.measured_at = done, t
+		job.Sample(t)
+	d = job.Dict(t)
+	assert d["stalled_s"] is None and d["speed"] > 0 and d["eta_s"] is not None
+	# No one looking (the page closed): nothing said from old counts, neither a speed nor a stall
+	d = job.Dict(t + 60)
+	assert d["speed"] is None and d["stalled_s"] is None
+	# All of it copied, the copy program ending: no speed, never a stall
+	job.done_bytes = job.bytes
+	for _ in range(8):
+		t += 3.0
+		job.Sample(t)
+	d = job.Dict(t)
+	assert d["speed"] is None and d["stalled_s"] is None
+
+
+def test_the_speed_plot_keeps_the_whole_phase_in_a_few_points():
+	# speeds: the page's small plot, [seconds into the phase, bytes/s], the exact mean between two of its points (every
+	# look at first: a pause of a few seconds drops to 0, where the 20 s speed only dips); never more than PLOT_POINTS
+	# however long the copy, still from its start and evenly spread; a new one for the check
+	job = copyqueue.Job("/rec/2026-11-17_15-08-09", "/share")
+	job.state, job.bytes = "copying", 10**15
+	job.Phase("copying", now=0.0)
+	assert job.Dict(0.0)["speeds"] == []
+	t, done = 0.0, 0
+	for i in range(1, 11):
+		t += 3.0
+		done += 0 if i in (5, 6) else 300_000_000 # a 6 s pause
+		job.done_bytes = done
+		job.Sample(t)
+	speeds = job.Dict(t)["speeds"]
+	assert [p[0] for p in speeds] == [3.0 * i for i in range(1, 11)]
+	assert [p[1] for p in speeds] == [100_000_000] * 4 + [0, 0] + [100_000_000] * 4
+	for _ in range(2000): # hours more
+		t += 3.0
+		done += 300_000_000
+		job.done_bytes = done
+		job.Sample(t)
+	speeds = job.Dict(t)["speeds"]
+	assert len(speeds) <= copyqueue.PLOT_POINTS and speeds[-1][0] == t
+	assert all(a[0] < b[0] for a, b in zip(speeds, speeds[1:])) # in order, the whole phase
+	gaps = [b[0] - a[0] for a, b in zip(speeds, speeds[1:])]
+	assert speeds[0][0] <= 2 * max(gaps) and max(gaps[:-1]) <= 2 * min(gaps[:-1]) # from its start, evenly spread
+	assert len(speeds) > copyqueue.PLOT_POINTS / 2 - 2 and all(p[1] == pytest.approx(1e8, rel=0.1) for p in speeds)
+	job.Phase("checking", now=t)
+	assert job.Dict(t)["speeds"] == []
+	job.state = "done"
+	assert job.Dict(t)["speeds"] == []
+
+
+def test_the_checks_read_speed_has_its_own_count():
+	# The byte-for-byte check: its read-back speed from its own count, from none at its start; finishing has none
+	job = copyqueue.Job("/rec/2026-11-17_15-08-09", "/share")
+	job.state, job.bytes, job.done_bytes = "copying", 7_700_000_000, 7_700_000_000
+	job.Phase("checking", now=100.0)
+	job.check_bytes = 7_700_000_000
+	for i in range(1, 6):
+		job.checked_bytes, job.measured_at = i * 600_000_000, 100.0 + 3 * i
+		job.Sample(100.0 + 3 * i)
+	assert job.Dict(115.0)["speed"] == pytest.approx(200e6, rel=1e-6)
+	job.Phase("finishing", now=120.0)
+	job.Sample(123.0)
+	d = job.Dict(123.0)
+	assert d["speed"] is None and d["stalled_s"] is None and d["eta_s"] is None
+
+
 def test_the_status_measures_the_copy_and_gives_its_time_left(tmp_path, monkeypatch):
 	counts = [0]
 	monkeypatch.setattr(copyqueue.psutil, "Process", FakeIo(counts))
@@ -416,5 +569,13 @@ def test_the_status_measures_the_copy_and_gives_its_time_left(tmp_path, monkeypa
 	assert status["done_bytes"] == 40_000 and job.measured_at is not None
 	ran = job.measured_at - job.phase_at
 	assert status["eta_s"] == pytest.approx((status["bytes"] - 40_000) / (40_000 / ran), abs=0.2)
+	assert status["speed"] is None # one look: no recent rate yet (the time left went by the average)
+	# Looked at again, every LOOK_S: the speed from the copy program's count
+	job.samples[0] = (job.samples[0][0] - 10, 0) # its start, further back (as the phase's)
+	job.looked = 0
+	counts[0] = 90_000
+	status = queue.Status()["jobs"][0]
+	span = job.samples[-1][0] - job.samples[0][0]
+	assert status["speed"] == pytest.approx(90_000 / span, rel=0.01) and status["stalled_s"] is None
 	release.set()
 	assert finished(queue)["jobs"][0]["eta_s"] is None

@@ -344,7 +344,7 @@ def Pile(rig, c, seconds, queued, per_second=30):
 
 
 def test_an_encoder_opening_at_the_first_frames_is_no_stall(monkeypatch, tmp_path):
-	# ffmpeg opens its encoder at its first frame: on the ChronicRecord PC, 4 Quick Sync encoders opening at once
+	# ffmpeg opens its encoder at its first frame: on the Dell Pro Max Slim FCS1250, 4 Quick Sync encoders opening at once
 	# after an external trigger's wait let 1.8 s of frames pile up, and then caught up (none dropped)
 	rig = Rig(monkeypatch, tmp_path, systems={}, cameraTrigger="Line3").Start()
 	rig.Run(30, cameras=[]) # waiting for the trigger
@@ -1055,6 +1055,52 @@ def test_a_camera_misses_trigger_pulses(monkeypatch, tmp_path):
 	assert lines[0].endswith(", with the trigger paused:")
 	assert lines[2].startswith("- Camera1: 722 frames, no frame for 4 trigger pulses the other cameras got")
 	assert lines[1] == "- Camera0: 721 frames" # (Camera1 had one more: its first pause's frame)
+
+
+def test_a_pause_is_still_every_cameras_when_one_misses_a_pulse_more_just_after(monkeypatch, tmp_path):
+	# Every camera's pause counted, then Camera2 misses one more pulse before the pause has settled
+	# (MISSED_SETTLE_S): the pause is still all three's, and Camera2's one pulse its own. Its row's latest miss, 1.1 s
+	# after the others', made the pause each camera's own (GitHub's Windows runner, 29 November 2026)
+	rig = Rig(monkeypatch, tmp_path, cameraTrigger="Line3").Start()
+	rig.Run(20)
+	for c in range(3):
+		rig.Pause(c, 30)
+	rig.watch.Check() # seen, not settled yet
+	assert len(rig.Sent()) == 1
+	rig.clock.now += 1.1 # (the check that would have settled the pause comes just after: a busy computer's)
+	rig.Frame(0, 33)
+	rig.Frame(1, 33)
+	rig.Frame(2, 32)
+	rig.Pause(2, 1)
+	rig.clock.now += 0.3
+	rig.watch.Check() # Camera2's latest not settled yet
+	assert len(rig.Sent()) == 1
+	rig.clock.now += 1.0
+	rig.watch.Check()
+	assert rig.Sent()[1].startswith(":large_orange_circle: *Test rig*: The trigger paused: all 3 cameras got no frame "
+		"for the same 30 pulses (1.00 s), just before frame 601, ")
+	assert rig.watch.Open()["Camera2/missed"].text.startswith("Camera2: no frame for 1 trigger pulse (0.03 s) that "
+		"the other cameras got, just before its frame 634.")
+	assert not any(k in rig.watch.Open() for k in ("Camera0/missed", "Camera1/missed"))
+
+
+def test_a_pause_is_still_every_cameras_when_one_missed_a_pulse_just_before(monkeypatch, tmp_path):
+	# The mirror: Camera2 misses a pulse, and the trigger pauses 1.2 s later, before a check has said that pulse (a
+	# check every 2 s): still one pause, just before the frame it ended at, and Camera2's pulse its own
+	rig = Rig(monkeypatch, tmp_path, cameraTrigger="Line3").Start()
+	rig.Run(20)
+	rig.Pause(2, 1)
+	rig.watch.Check() # seen, not settled yet
+	rig.clock.now += 1.2
+	for c in range(3):
+		rig.Frame(c, 36)
+		rig.Pause(c, 30)
+	rig.clock.now += 1.0
+	rig.watch.Check()
+	assert rig.Sent()[1].startswith(":large_orange_circle: *Test rig*: The trigger paused: all 3 cameras got no frame "
+		"for the same 30 pulses (1.00 s), just before frame 637, ") # (Camera2's 638: it has its first miss's frame more)
+	assert rig.watch.Open()["Camera2/missed"].text.startswith("Camera2: no frame for 1 trigger pulse (0.03 s) that "
+		"the other cameras got, just before its frame 638.")
 
 
 def test_untriggered_cameras_have_no_pulses_to_miss(monkeypatch, tmp_path):

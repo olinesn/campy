@@ -11,6 +11,9 @@ a calibration video.
 import csv
 import os
 import re
+import stat
+import subprocess
+import sys
 import threading
 
 import imageio_ffmpeg
@@ -18,7 +21,9 @@ import numpy as np
 import pytest
 
 from campy import newfiles, segments, writer
+from campy.cameras import unicam
 from test_failures import CameraProcess, FakeCamera, fake_write_frames, params
+from test_videoread import Frame, Index
 
 
 def Killer(at):
@@ -187,6 +192,34 @@ def test_not_restarted_when_ffmpeg_says_the_disk_is_full(tmp_path, monkeypatch, 
 	assert run.Metadata()["framesWritten"] == "30"
 
 
+def SmallDiskFfmpeg(tmp_path, limit):
+	# The real ffmpeg on a disk that refuses its writes while it still has free space (a FAT32 or exFAT disk at its
+	# file-size limit, a disk quota): a file-size limit (RLIMIT_FSIZE, SIGXFSZ ignored), so its writes fail with
+	# EFBIG, "File too large". POSIX only.
+	real = imageio_ffmpeg.get_ffmpeg_exe()
+	wrapper = tmp_path / "ffmpeg-on-a-small-disk"
+	wrapper.write_text("#!{}\nimport os, resource, signal, sys\nsignal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+		"resource.setrlimit(resource.RLIMIT_FSIZE, ({limit}, {limit}))\nos.execv({real!r}, [{real!r}] + sys.argv[1:])\n"
+		.format(sys.executable, limit=limit, real=real))
+	wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+	return str(wrapper)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="limits ffmpeg's file size with RLIMIT_FSIZE (POSIX only)")
+def test_not_restarted_when_the_real_ffmpeg_says_the_disk_refused_its_write(tmp_path, monkeypatch, capfd):
+	# imageio-ffmpeg leaves ffmpeg's stderr to the console: its words are not in the error the writer gets, and
+	# the stand-in above put them there. The real ffmpeg's "File too large" must stop the restart all the same.
+	monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", SmallDiskFfmpeg(tmp_path, 4096))
+	run = CameraProcess(monkeypatch, params(tmp_path / "rec", recTimeInSec=6, restartFfmpeg=True,
+		ffmpegLogLevel="error"), FakeCamera())
+	run.Run(timeout=60)
+	err = capfd.readouterr().err
+	assert "File too large" in err, "ffmpeg did not hit the file-size limit: " + err[-2000:]
+	assert run.recording.restarts == 0, (run.recording.restarts, run.recording.videoFiles)
+	(failure,) = run.recording.Failures()
+	assert failure.endswith(". It was not restarted: the disk is the cause (\"file too large\")"), failure
+
+
 def test_a_calibration_video_is_not_restarted(tmp_path, monkeypatch):
 	ffmpeg_process, on_frame, found = Killer({150})
 	monkeypatch.setattr(writer, "FfmpegProcess", ffmpeg_process)
@@ -318,7 +351,6 @@ def test_the_tools_after_a_restart(tmp_path, monkeypatch, capsys, codec):
 	assert align.LoadCamera(folder)["warnings"] == []
 
 	# A recording cut short before campy took the lost frames' rows out: the readers leave them out
-	frames, hosts = np.load(os.path.join(folder, "frametimes.npy")), np.load(os.path.join(folder, "hosttimes.npy"))
 	everything = np.arange(1, 601)
 	np.save(os.path.join(folder, "frametimes.npy"), np.vstack([everything, everything / 100.0]))
 	np.save(os.path.join(folder, "hosttimes.npy"), everything * 1000)
@@ -362,3 +394,44 @@ def test_a_plain_mp4_cut_off_holds_nothing(tmp_path, monkeypatch, capsys):
 		capsys.readouterr().out
 	assert post.StepJoin(str(tmp_path), {}, type("Log", (), {"Say": lambda self, t: None})())[0] == "done"
 	assert len(Levels(os.path.join(run.Folder(), "0.joined.mp4"))) == 400 - int(first["last_frame"])
+
+
+def test_a_frame_cut_in_half_is_not_counted_as_held(tmp_path):
+	# A killed ffmpeg's file cut in the middle of a frame (it writes a fragment 32 KB at a time): the packet ffmpeg
+	# flags corrupt is a frame no decoder gives, so it is lost, not held. Counted as held, its row was kept in
+	# frametimes.npy, and every row after it was one frame off the joined video
+	n = 120
+	whole = str(tmp_path / "whole.mp4")
+	frames = np.stack([Frame(i) for i in range(n)])
+	h, w = frames.shape[1:]
+	ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+	subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "{}x{}".format(w, h),
+		"-r", "30", "-i", "-", "-c:v", "libx264", "-bf", "3", "-g", "10", "-crf", "12", "-pix_fmt", "yuv420p",
+		"-movflags", "+frag_keyframe+empty_moov+delay_moov+default_base_moof", "-frag_duration", "300000", whole],
+		input=frames.tobytes(), check=True)
+	with open(whole, "rb") as f:
+		data = f.read()
+	cam_params = {"cameraName": "Camera0", "frameRate": 30, "videoFolder": str(tmp_path), "videoFilename": "0.mp4"}
+	wrong, counted = [], 0
+	for k in range(30, 96, 3):
+		path = str(tmp_path / "cut{}.mp4".format(k))
+		with open(path, "wb") as f:
+			f.write(data[:len(data) * k // 100])
+		parts = writer.Parts(cam_params, unicam.Recording())
+		part = parts.Add(1, os.path.basename(path), path)
+		for i in range(1, n + 1):
+			part.frames.Add(i)
+		part.sent, part.ended = n, "ffmpeg stopped"
+		parts.Count(part, wait=True) # as WriteFrames does for the ffmpeg that stopped
+		if part.held is None:
+			continue # not readable at this cut: taken as uncounted
+		counted += 1
+		lost = set(part.Lost())
+		kept = [i for i in range(n) if i not in lost]
+		out = subprocess.run([ffmpeg, "-v", "quiet", "-i", path, "-fps_mode", "passthrough", "-f", "rawvideo",
+			"-pix_fmt", "gray", "-"], capture_output=True).stdout
+		got = sorted(Index(f) for f in np.frombuffer(out, np.uint8).reshape(-1, h, w))
+		if kept != got:
+			wrong.append((k, len(kept), len(got), sorted(set(kept) - set(got))))
+	assert counted
+	assert not wrong, "frames counted as held that no decoder gives (cut %, counted, decoded, which): {}".format(wrong)

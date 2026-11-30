@@ -51,6 +51,19 @@ align    campy-align (campy/align.py): every camera on the trigger's
          to). Done is done even when the trigger paused: it is said, here
          and in alignment.json, and the recording watch said it as it
          happened.
+calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
+cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
+         when campy-live tracked the recording in 3D and that calibration has
+         no cage yet (post: cage: {size: [W, D]}, inches): so the first
+         recording after a new (daily) calibration makes the cage every later
+         one uses, with no clicking. Skipped for a calibration recording (its
+         board stays in the pictures), and when the calibration has a cage
+         already, clicked or made from the grid: a cage is never replaced.
+         campy-cage writes it to a file of its own, put in place only if no
+         cage was drawn meanwhile. Its refusals (camera names that look
+         swapped: exit 3; a fit whose grid misses the cameras' lines: exit 4)
+         are the step's result, skipped with why and its check pictures, and
+         the next recording with that calibration tries again.
 export   campy-live-export, in campy-live's environment, when campy-live ran
          (campy-live.npy in the folder). A campy-live started again during
          the recording (campy-session's live.restart) left one log per run
@@ -61,17 +74,44 @@ copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          file checked byte for byte: read again on both sides and compared
          (campy/copycheck.py), each file's result and SHA-256 in post.json
          and post.log. One file that differs or is missing fails the step.
+         A check stopped part way (Ctrl-C) fails it too, said as stopped and
+         not finished: a file it didn't compare to its end is "stopped",
+         counted neither the same nor not, and nothing is deleted.
+         Never into another recording's copy: a copy.to/<folder's name>
+         that holds files but not this recording's id (post.json's, put
+         into the copy's folder first) is another recording of the same
+         name (sessionFolder false, two rigs starting in the same second)
+         or one not known to be this one's, and fails the step, nothing
+         copied or deleted. This one's own copy from before is copied into.
          Then post's own logs, written after the check, are copied again
-         and checked too. To an rsync address (user@host:/path) the copy
+         and checked too. A step that fails or is stopped (Ctrl-C, the
+         panel closing) puts its result into the copy's logs too, so the
+         copy's post.json never stays at running once the step has ended,
+         wherever the copy's folder can still be reached; one cut short by
+         a kill says running, never done. To an rsync address ([user@]host:/path) the copy
          isn't read back. Nothing is deleted here, unless campy-session post
          is given --delete-after-verify (or the config's
          copy.delete_after_verify): then, once every file is the same in the
-         copy, the recording's folder is deleted from this computer, if no
-         program has a file in it open and nothing in it changed since the
-         check (copycheck.Delete). A recording that didn't stop cleanly
+         copy, the recording's folder is deleted from this computer, if its
+         copy is truly elsewhere (not on the recording's own disk: a share's
+         empty mount point, the share not mounted, keeps it, said why, and
+         so does this computer's own share, from localhost, a loopback
+         address or its own name; a second local disk is elsewhere), no program has a file in it open
+         and nothing in it changed since the check (copycheck.Delete): a
+         recording is deleted only once its copy is checked in full and is
+         on another disk. A recording that didn't stop cleanly
          is never deleted, even with --force. The panel's copies do the
          same with the page's box ticked. campy-session's own post-steps
          (campy-session run) never delete.
+         One copy of a recording at a time, between processes (CopyLock: an
+         OS lock that ends with its holder, kept in campy's status folder,
+         not the recording's): a copy by hand beside the panel's waits for
+         it, saying so once, then finds it done, or the folder deleted by it
+         (CopiedMeanwhile), and says that, not that files are missing. The
+         lock is the recording's folder's, whatever path reaches it (a link,
+         a bind mount, another drive letter: CopyLockKey). A copy waiting
+         never ends the other, but says when it seems stalled (nothing
+         copied or checked for 15 minutes), who holds it and how to end it.
 run      the config's own commands, each with {folder} replaced by the
          recording's folder, in a shell; one that fails is said, and the
          next runs.
@@ -85,14 +125,14 @@ at. A crashed recording keeps its fragmented videos, which are readable up to
 their last second.
 """
 
-import argparse, csv, glob, json, os, re, shlex, shutil, struct, subprocess, sys, time
+import argparse, csv, glob, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, uuid
 from datetime import datetime
 
-from campy import align, copycheck, segments, strictjson
+from campy import align, copycheck, newfiles, segments, strictjson
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
-STEPS = ("remux", "join", "align", "calibrate", "export", "copy", "run")
+STEPS = ("remux", "join", "align", "calibrate", "cage", "export", "copy", "run")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov")
 SPARE_BYTES = 200 * 1024 ** 2 # left free on the disk besides the remuxed copy
 
@@ -170,7 +210,7 @@ def CleanStop(folder):
 def Cameras(folder):
 	# camera name: its metadata.csv, for each camera folder of the recording
 	found = {}
-	for meta in sorted(glob.glob(os.path.join(folder, "*", "metadata.csv"))):
+	for meta in sorted(glob.glob(os.path.join(glob.escape(folder), "*", "metadata.csv"))): # "M12 [ChR2]" is a name
 		found[os.path.basename(os.path.dirname(meta))] = meta
 	return found
 
@@ -179,7 +219,7 @@ def Metadata(path):
 	# metadata.csv's key, value rows (campy writes one per line)
 	values = {}
 	try:
-		with open(path, newline="") as f:
+		with newfiles.ReadMetadataText(path) as f:
 			for row in csv.reader(f):
 				if len(row) >= 2 and row[0]:
 					values[row[0]] = row[1]
@@ -219,7 +259,7 @@ def Videos(folder):
 	videos = []
 	for camera in sorted(Cameras(folder)):
 		for sub in ("", "calibration_images"):
-			for path in sorted(glob.glob(os.path.join(folder, camera, sub, "*"))):
+			for path in sorted(glob.glob(os.path.join(glob.escape(os.path.join(folder, camera, sub)), "*"))):
 				name = os.path.basename(path)
 				if os.path.isfile(path) and name.lower().endswith(VIDEO_EXTENSIONS) and not segments.NotTheVideo(name):
 					videos.append(path)
@@ -266,7 +306,6 @@ def Remux(path, ffmpeg, keep=False, log=None):
 	Returns what it did, in a sentence. Raises PostError when it could not
 	(the original is then as it was).
 	"""
-	say = log.Say if log else print
 	stem, ext = os.path.splitext(path)
 	tmp = "{}.remux-tmp{}".format(stem, ext)
 	free = shutil.disk_usage(os.path.dirname(path)).free
@@ -355,7 +394,7 @@ def StepRemux(folder, settings, log, ffmpeg=None, stop=None):
 def LivePartLogs(folder):
 	# campy-live's logs in the folder, in the order they were written: campy-live.npy, campy-live.part2.npy, ...
 	logs = [os.path.join(folder, "campy-live.npy")] if os.path.isfile(os.path.join(folder, "campy-live.npy")) else []
-	parts = glob.glob(os.path.join(folder, "campy-live.part*.npy"))
+	parts = glob.glob(os.path.join(glob.escape(folder), "campy-live.part*.npy"))
 	def Number(path):
 		m = re.search(r"\.part(\d+)\.npy$", path)
 		return int(m.group(1)) if m else 0
@@ -613,6 +652,254 @@ def StepCalibrate(folder, settings, log, stop=None):
 		"({:.0f} s)".format(len(cams), summary["median_px"], worst, cams[worst]["median_px"], summary["seconds"])
 
 
+# ------------------------------------------------------------------ cage
+
+CAGE_KEYS = ("size", "height", "percentile")
+
+
+def CageOptions(value):
+	"""
+	post: cage: as the step takes it: None when off (not given, false or {}); else {size: the floor's [W, D] in
+	inches or None, height: mm or None, percentile: of the frames, per pixel}. true is on with campy-cage's defaults.
+	ValueError says what is wrong.
+	"""
+	if value is None or value is False or value == {}:
+		return None
+	if value is True:
+		value = {}
+	if not isinstance(value, dict):
+		raise ValueError("{!r} is not a section of keys ({{size: [W, D]}}) or true".format(value))
+	extra = sorted(str(k) for k in value if k not in CAGE_KEYS)
+	if extra:
+		raise ValueError("it takes size: (the floor's [W, D], inches), height: (mm) and percentile: only, not "
+			"{}".format(", ".join(extra)))
+	number = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+	size = value.get("size")
+	if isinstance(size, str):
+		try:
+			size = [float(x) for x in re.split(r"[,x]", size)]
+		except ValueError:
+			pass
+	if size is not None and not (isinstance(size, (list, tuple)) and len(size) == 2 and all(number(x) and x > 0
+			for x in size)):
+		raise ValueError("size: {!r} is not the floor's width and depth in inches, [W, D] (18, 10: [18, 10])".format(
+			value.get("size")))
+	height = value.get("height")
+	if height is not None and not (number(height) and height > 0):
+		raise ValueError("height: {!r} is not a number of mm above 0".format(height))
+	percentile = value.get("percentile", 50)
+	if not (number(percentile) and 0 < percentile <= 100):
+		raise ValueError("percentile: {!r} is not a number from 1 to 100".format(percentile))
+	return {"size": [float(x) for x in size] if size is not None else None,
+		"height": float(height) if height is not None else None, "percentile": float(percentile)}
+
+
+def UsedCalibration(folder):
+	"""
+	The calibration campy-live tracked the recording in 3D with, as it wrote it into the folder
+	(campy-live-session.json, else its summary campy-live.json): {calibration: calibration.toml's path or None (2D
+	only), sha256: its SHA-256 then (None when not known), cage: the cage file it looked at (None: not known, so the
+	one beside the calibration; False: --cage off), known: False when neither file says}. None when campy-live did
+	not run.
+	"""
+	from campy import manifest
+	path = os.path.join(folder, manifest.LIVE_FILE)
+	if os.path.isfile(path):
+		try:
+			with open(path, encoding="utf-8") as f:
+				data = strictjson.load(f)
+			record = data.get("calibration") or {}
+			pose3d = data.get("pose3d") or {}
+			return {"calibration": record.get("path"), "sha256": record.get("sha256"),
+				"cage": (pose3d.get("cage") or False) if "cage" in pose3d else None, "known": True}
+		except (OSError, ValueError, AttributeError):
+			pass
+	logs = LivePartLogs(folder)
+	for log in logs:
+		try:
+			with open(log[:-4] + ".json", encoding="utf-8") as f:
+				summary = strictjson.load(f)
+		except (OSError, ValueError):
+			continue
+		cages = summary.get("cage") or []
+		return {"calibration": summary.get("calibration"), "sha256": None,
+			"cage": cages[0].get("path") if cages and isinstance(cages[0], dict) else None, "known": True}
+	return {"calibration": None, "sha256": None, "cage": None, "known": False} if logs else None
+
+
+def HasCage(cage, calibration):
+	"""What the cage file there is, in words, and why it isn't replaced: (muted, text). muted False when campy-live
+	refuses it on this calibration (drawn for another one), which the panel then shows."""
+	from campy import pose3d
+	try:
+		with open(cage, encoding="utf-8") as f:
+			made = json.load(f).get("made")
+		refused = pose3d.Cage.Load(cage).Check(pose3d.LoadCalibration(calibration))
+	except Exception as e: # a cage campy-live can't read either
+		made, refused = None, "it can't be read ({})".format(e)
+	how = "made from the grid" if made == "grid" else "drawn by hand"
+	if refused:
+		return False, "the calibration's cage {} ({}) isn't used: {}. Not replaced: make a new one by hand " \
+			"(campy-cage, or k in campy-live-view)".format(cage, how, refused)
+	return True, "the calibration has a cage already ({}: {})".format(how, cage)
+
+
+def PlaceNew(src, dst):
+	"""
+	src renamed to dst only if nothing is at dst, in one step, so a cage drawn meanwhile is never replaced: Windows'
+	rename refuses an existing file; elsewhere a hard link does (then src is removed). True when it was put there.
+	"""
+	if sys.platform == "win32":
+		try:
+			os.rename(src, dst)
+			return True
+		except FileExistsError:
+			return False
+	try:
+		os.link(src, dst)
+	except FileExistsError:
+		return False
+	except OSError: # a file system without hard links: as close as it gets
+		if os.path.exists(dst):
+			return False
+		os.replace(src, dst)
+		return True
+	os.remove(src)
+	return True
+
+
+# How far campy-cage has got, from its lines: the pictures (reading each camera's video is about a third of it), the
+# ridge maps, the floor, the walls, the check
+CAGE_STAGES = (("cameras' pictures from", 0.35), ("ridge maps (", 0.4), ("floor (wide)", 0.5), ("floor (coarse)", 0.55),
+	("floor (fine)", 0.6), ("grid axes", 0.62), ("floor's grid ends", 0.68), ("walls along axis 0", 0.75),
+	("walls along axis 1", 0.82), ("walls' grid goes up", 0.86), ("floor between the walls", 0.9),
+	("grid projected into each camera", 0.93), ("picture \\ calibration", 0.97))
+
+
+def RunCage(command, log, stop=None):
+	"""
+	campy-cage, its lines into post.log as it goes (and how far it has got, for the panel). Returns (its exit code,
+	or None when stopped; its lines).
+	"""
+	env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+	lines = []
+	with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+			errors="replace", env=env) as proc:
+		try:
+			for line in proc.stdout:
+				line = line.rstrip()
+				lines.append(line)
+				log.Progress("  " + line, next((f for word, f in CAGE_STAGES if word in line), None))
+				if stop and stop():
+					proc.kill()
+					proc.wait()
+					return None, lines
+			proc.wait()
+		except BaseException:
+			proc.kill()
+			raise
+	return proc.returncode, lines
+
+
+def StepCage(folder, settings, log, stop=None, run=None):
+	"""
+	The cage from the box's grid for the calibration campy-live tracked this recording with, when it has none yet
+	(post: cage: {size: [W, D]}): campy-cage on the recording's videos (the median of 31 frames from each: the animals,
+	which move, are gone). run: RunCage's stand-in, for tests.
+	"""
+	try:
+		options = CageOptions(settings.get("cage"))
+	except ValueError as e:
+		return "failed", "post.cage: {}".format(e)
+	if options is None:
+		return "skipped", "cage is off (post: cage: {size: [W, D]} turns it on, for a box with a 1-inch grid)"
+	from campy import calibrate, cagegrid, manifest, pose3d
+	if calibrate.CalibrationVideos(folder):
+		return "skipped", "a calibration recording: its board would stay in the pictures"
+	used = UsedCalibration(folder)
+	if used is None:
+		return "skipped", "campy-live did not run (no campy-live.npy)"
+	calibration = used["calibration"]
+	if not calibration:
+		return ("skipped", "campy-live tracked in 2D only (no calibration)") if used["known"] else \
+			("skipped", "campy-live's files don't say which calibration it used (no {} or campy-live.json)".format(
+			manifest.LIVE_FILE))
+	if used["cage"] is False:
+		return "skipped", "campy-live ran with --cage off"
+	if not os.path.isfile(calibration):
+		return "failed", "this recording's calibration {} isn't there any more".format(calibration)
+	if used["sha256"] and manifest.Sha256(calibration) != used["sha256"]:
+		return "skipped", "{} changed since this recording was tracked with it: its pictures may not match it; no " \
+			"cage made".format(calibration)
+	cage = used["cage"] or pose3d.CagePath(calibration)
+	if os.path.exists(cage):
+		return "skipped", HasCage(cage, calibration)[1]
+	if stop and stop():
+		return "failed", "stopped (Ctrl-C)"
+	# campy-cage writes into a file of its own; the cage goes in place only if none was drawn meanwhile (campy-live-view
+	# saves one at the recording's end, and may still be open)
+	out = os.path.splitext(cage)[0] + ".post-tmp.json"
+	for path in (out, out + ".old"):
+		if os.path.exists(path):
+			os.remove(path) # left by a step that was stopped
+	command = [sys.executable, "-m", "campy.cagegrid", calibration, folder, "--out", out]
+	if options["size"]:
+		command += ["--size", "{:g},{:g}".format(*options["size"])]
+	if options["height"]:
+		command += ["--height", "{:g}".format(options["height"])]
+	if options["percentile"] != 50:
+		command += ["--percentile", "{:g}".format(options["percentile"])]
+	log.Say("campy-cage: {}".format(" ".join(command)))
+	t0 = time.monotonic()
+	try:
+		code, lines = (run or RunCage)(command, log, stop)
+		sheet = os.path.join(cagegrid.CheckFolder(calibration), "sheet.jpg")
+		again = "The next recording with this calibration tries again."
+		if code is None:
+			return "failed", "stopped (Ctrl-C)"
+		if code == 3:
+			swapped = next((line.strip() for line in lines if line.startswith("CAMERA NAMES SWAPPED?")),
+				"the pictures don't match their cameras' calibrations.")
+			return "skipped", "not saved: {} This recording's 3D is wrong for those cameras. The check's pictures: {}. " \
+				"{}".format(swapped, sheet, again)
+		if code == 4:
+			return "skipped", "not saved: the grid lands on most cameras' lines by less than x{:g}, so the fit found " \
+				"something else (something stayed in most frames, as a mouse asleep in a corner?). The check's " \
+				"pictures: {}. {}".format(cagegrid.GRID_RATIO_OK, sheet, again)
+		if code != 0:
+			last = next((line.strip() for line in reversed(lines) if line.strip()), "")
+			return "failed", "campy-cage ended with exit code {}{}".format(code, ": " + last if last else "")
+		if not os.path.isfile(out):
+			return "failed", "campy-cage ended without writing {}".format(out)
+		if not PlaceNew(out, cage):
+			return "skipped", "a cage was drawn while campy-cage ran ({}): that one is kept, and campy-cage's not " \
+				"saved".format(cage)
+	finally:
+		for path in (out, out + ".old"):
+			if os.path.exists(path):
+				try:
+					os.remove(path)
+				except OSError:
+					pass
+	return "done", CageText(cage, calibration, sheet, time.monotonic() - t0)
+
+
+def CageText(cage, calibration, sheet, seconds):
+	# The step's result: the cage made, from its file (what campy-cage kept of the fit)
+	try:
+		with open(cage, encoding="utf-8") as f:
+			d = json.load(f)
+		fit, identity = d.get("fit") or {}, d.get("identity") or {}
+		box = "floor {:.0f} x {:.0f} mm ({:.2f} x {:.2f} squares), {:.0f} mm high".format(*(fit["floor_mm"] +
+			fit["squares"] + [d["height"]]))
+		names = "every camera's picture matches its own calibration" + ("; weakly: {}".format(", ".join(
+			identity["weak"])) if identity.get("weak") else "")
+	except (OSError, ValueError, KeyError, TypeError, IndexError):
+		box, names = "made", None
+	return "the cage from the box's grid, {}, beside {}: every recording with this calibration uses it{}. The " \
+		"check's pictures: {} ({:.0f} s)".format(box, calibration, "; " + names if names else "", sheet, seconds)
+
+
 def StepExport(folder, settings, log, live_python=None, force=False, stop=None):
 	if not settings.get("export", True):
 		return "skipped", "export is off"
@@ -648,10 +935,23 @@ def StepExport(folder, settings, log, live_python=None, force=False, stop=None):
 
 # ------------------------------------------------------------------ copy
 
+def RsyncAddress(to):
+	"""
+	Whether to is an rsync address, [user@]host:path, as rsync reads one: a colon before any slash (host:/path, the
+	user from ~/.ssh/config, as much as user@host:/path). A folder with a colon in its name is written with a slash
+	before it (./a:b, /mnt/a:b), as rsync has it. On Windows a drive's letter (D:\\data, D:/data) is a folder's.
+	"""
+	to = str(to)
+	head = to.split(":", 1)[0]
+	if ":" not in to or "/" in head:
+		return False
+	return sys.platform != "win32" or (len(head) > 1 and "\\" not in head)
+
+
 def CopyDest(folder, to):
-	"""(where the copy of folder goes in to, whether to is an rsync address user@host:/path)."""
+	"""(where the copy of folder goes in to, whether to is an rsync address [user@]host:/path: RsyncAddress)."""
 	name = os.path.basename(os.path.normpath(folder))
-	remote = re.match(r"^[^/\\:]+@[^:]+:", str(to)) is not None
+	remote = RsyncAddress(to)
 	return ("{}/{}".format(str(to).rstrip("/"), name) if remote else os.path.join(str(to), name)), remote
 
 
@@ -659,7 +959,9 @@ def Within(path, folder):
 	"""
 	Whether path is folder or inside it, both as they really are: links and junctions followed (os.path.realpath),
 	case ignored where the system does, and the same folder reached another way (a network share of this computer's own
-	disk, which realpath can't see through) found by os.path.samefile on path and each of its folders that exists.
+	disk, which realpath can't see through) found on path and each of its folders that exists: by os.path.samefile, and,
+	since samefile compares device numbers and a share or other mount (CIFS, NFS, FUSE) has its own on Linux and macOS,
+	by a file made in folder for the moment, found there through the other path.
 	"""
 	a = os.path.normcase(os.path.realpath(str(path)))
 	b = os.path.normcase(os.path.realpath(str(folder)))
@@ -667,17 +969,30 @@ def Within(path, folder):
 		return True
 	if not os.path.isdir(folder):
 		return False
-	where = os.path.abspath(str(path))
-	while True:
-		try:
-			if os.path.exists(where) and os.path.samefile(where, folder):
-				return True
-		except OSError:
-			pass
-		parent = os.path.dirname(where)
-		if parent == where:
-			return False
-		where = parent
+	mark = ".campy-same-folder-{}".format(os.urandom(8).hex())
+	try:
+		os.close(os.open(os.path.join(str(folder), mark), os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+	except OSError:
+		mark = None # folder can't be written to: samefile alone
+	try:
+		where = os.path.abspath(str(path))
+		while True:
+			try:
+				if os.path.exists(where) and (os.path.samefile(where, folder) or
+						mark and os.path.exists(os.path.join(where, mark))):
+					return True
+			except OSError:
+				pass
+			parent = os.path.dirname(where)
+			if parent == where:
+				return False
+			where = parent
+	finally:
+		if mark:
+			try:
+				os.remove(os.path.join(str(folder), mark))
+			except OSError:
+				pass
 
 
 def SelfCopy(folder, dest):
@@ -689,6 +1004,344 @@ def SelfCopy(folder, dest):
 	if Within(folder, dest):
 		return "{} holds the recording's own folder".format(dest)
 	return None
+
+
+def Id(folder):
+	"""The recording's id: random, made once and kept in its logs/post.json (Save), which its copy's folder gets
+	first (Claim), so that folder says whose copy it holds (OtherCopy)."""
+	state = Load(folder)
+	if not state.get("id"):
+		Save(folder, state)
+	return state["id"]
+
+
+def OtherCopy(folder, dest):
+	"""Why folder can't be copied into dest, or None: dest already holds files, and not this recording's copy (its
+	post.json has another recording's id, or none: a copy made by hand, or by a campy from before ids). The copy
+	would replace that recording's files, perhaps its only copy, its own folder deleted once the copy was checked.
+	This recording's own copy from before (cut short, failed, or made again) holds its id."""
+	if not os.path.isdir(dest) or Load(dest).get("id") == Id(folder):
+		return None
+	if not any(files for _, _, files in os.walk(dest)):
+		return None # nothing in it to replace
+	return "{} already holds another recording's files (the same name), or files not known to be this " \
+		"recording's copy".format(dest)
+
+
+def Claim(folder, dest):
+	# The recording's post.json, so its id, into the copy's folder before anything else: a copy cut short is still
+	# known to be this recording's when it is made again (OtherCopy)
+	Id(folder)
+	os.makedirs(os.path.join(dest, "logs"), exist_ok=True)
+	# Written beside it and moved into place, as Save does: a copy that fails part way (a full disk, a share dropping)
+	# leaves the copy's post.json from before whole, its id with it, never a part of the new one
+	path = os.path.join(dest, "logs", POST_JSON)
+	tmp = path + ".tmp"
+	try:
+		shutil.copyfile(os.path.join(folder, "logs", POST_JSON), tmp)
+		ReplaceRetry(tmp, path) # closed first (copyfile): Windows replaces only a closed file
+	except BaseException:
+		try:
+			os.remove(tmp)
+		except OSError:
+			pass
+		raise
+
+
+COPY_LOCK_AT = 1 << 30 # the byte a copy's lock holds on Windows (msvcrt.locking): past its text, which stays readable
+# A copy waiting for another copy of its recording (CopyLock) says that one seems stalled once it has copied or checked
+# nothing for this long. Far longer than the page's stall (copyqueue.STALL_S, 15 s): the waiter only says so, never
+# ends or takes over the other copy, which may still finish (a copy can take two days: 2.9 TB at 17 MB/s)
+# campy-session copycheck (campy/copyrigcheck.py) shortens it for the copies it starts on its own fake sessions
+# (CAMPY_TEST_COPY_WAIT_STALL_S, seconds), as tests shorten CopyLock.STALL_S; nothing else sets it
+COPY_WAIT_STALL_S = float(os.environ.get("CAMPY_TEST_COPY_WAIT_STALL_S") or 15 * 60.0)
+
+
+def CopyLockKey(folder):
+	"""
+	What names folder's copy lock (CopyLockPath): the folder itself, whatever path reaches it, so that two copies of a
+	recording reaching it by different paths (a link, a bind mount, another drive letter, a share of this computer's
+	own disk) get one lock. Its name (any case) and its file id (os.stat's st_ino: the inode, on Windows the file
+	index), not its disk's id (st_dev), which a share of the same disk has its own of (Linux's cifs). Two recordings
+	of the same name on two disks whose folders happen to have the same id then share a lock: one waits for the other,
+	never two copies of one recording at once. Where no id can be read (st_ino 0: some network shares; the folder gone),
+	the path with its links resolved, as before: then two paths to it that links don't explain get two locks.
+	"""
+	real = os.path.normcase(os.path.realpath(str(folder)))
+	name = os.path.basename(real.rstrip("\\/")) or "recording"
+	try:
+		ino = os.stat(real).st_ino
+	except OSError:
+		ino = 0
+	return name, ("id {}".format(ino) if ino else "path " + real)
+
+
+def CopyLockPath(folder):
+	"""Where the lock of folder's copies is kept (CopyLock): campy's status folder (~/.campy/status/copy-locks), not
+	the recording's own, so it is never one of the recording's files: never copied, checked or deleted with them, and
+	never an open file that keeps the folder."""
+	from campy import session
+	name, key = CopyLockKey(folder)
+	digest = hashlib.sha256("{}\0{}".format(name.casefold(), key).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+	return os.path.join(session.StatusDir(), "copy-locks", "{}-{}.lock".format(name, digest))
+
+
+def EndCommand(pid):
+	# How to stop a process and the copy program it started (CopyLock's stalled holder)
+	if sys.platform == "win32":
+		return "taskkill /PID {} /T /F".format(pid)
+	return "pkill -P {0}; kill {0}".format(pid)
+
+
+def ProcessText(pid):
+	# What process pid is, for a person to know it (its command line, shortened), or ""
+	try:
+		import psutil
+		p = psutil.Process(pid)
+		text = " ".join(" ".join(p.cmdline()).split()) or p.name() # on one line
+	except Exception:
+		return ""
+	return text if len(text) <= 120 else text[:117] + "..."
+
+
+class CopyLock:
+	"""
+	One copy of a recording at a time, between processes: the panel's (campy/copyqueue.py) and campy-session post's by
+	hand. Held from before the copy to after the delete (Run, the panel's Copy), so one never deletes the recording
+	while another copies or checks it. An OS lock on an open file (fcntl.flock; msvcrt.locking on Windows), so it ends
+	with its holder: a holder killed, or a power cut, never leaves it held. Named by the recording's folder, not the
+	path to it (CopyLockKey).
+
+	The file says who holds it (its first line), and, on its second, a JSON line of how far the holder has got: its
+	process, its count (bytes copied and checked, Moved), when that last grew and what it is doing (Doing). A copy
+	waiting for it says once what it waits for, then, whenever the holder's count hasn't grown for STALL_S, that it
+	seems stalled, since when, who it is and how to end it: it is never ended or taken over, only waited for.
+	"""
+	POLL_S = 0.5
+	STALL_S = COPY_WAIT_STALL_S
+	WRITE_S = 10.0 # the holder's progress into the file at most this often (and at once when it starts to move again)
+	LOOK_S = 5.0 # how often the holder's count is measured (Follow)
+
+	def __init__(self, folder):
+		self.path = CopyLockPath(folder)
+		self.fd = None
+		self.who = ""
+		self.count, self.moved, self.doing, self.written = 0, 0.0, "", 0.0
+		self.guard = threading.Lock() # the file's writes (Moved, from Follow's thread) against Release
+		self.follow = None # (its thread, its stop Event) while Follow measures the holder's count
+
+	@staticmethod
+	def _Lock(fd, take=True):
+		if sys.platform == "win32":
+			import msvcrt
+			os.lseek(fd, COPY_LOCK_AT, os.SEEK_SET)
+			msvcrt.locking(fd, msvcrt.LK_NBLCK if take else msvcrt.LK_UNLCK, 1)
+		else:
+			import fcntl
+			fcntl.flock(fd, (fcntl.LOCK_EX | fcntl.LOCK_NB) if take else fcntl.LOCK_UN)
+
+	def Read(self):
+		# (who holds it, its progress: a dict, {} when not said), as its file says (("", {}) when it can't be read)
+		try:
+			with open(self.path, encoding="utf-8", errors="replace") as f:
+				text = f.read(2000)
+		except OSError:
+			return "", {}
+		lines = text.split("\n")
+		progress = {}
+		if len(lines) > 1:
+			try:
+				progress = json.loads(lines[1])
+			except ValueError:
+				progress = {} # being written just now
+			if not isinstance(progress, dict):
+				progress = {}
+		return lines[0].strip(), progress
+
+	def Holder(self):
+		# Who holds it, as its file says ("" when it can't be read)
+		return self.Read()[0]
+
+	def _Write(self):
+		# Under guard, held: who holds it, then its progress
+		progress = {"pid": os.getpid(), "count": self.count, "moved": round(self.moved, 1), "doing": self.doing}
+		text = "{}\n{}\n".format(self.who, strictjson.dumps(progress)).encode("utf-8")
+		os.lseek(self.fd, 0, os.SEEK_SET)
+		os.write(self.fd, text)
+		os.ftruncate(self.fd, len(text)) # after the write: a reader never finds it empty
+		self.written = time.time()
+
+	def Moved(self, count, doing=None):
+		"""The holder's progress: count, which grows as it copies and checks (bytes), and what it is doing now."""
+		with self.guard:
+			if self.fd is None:
+				return
+			now = time.time()
+			grew = count > self.count
+			was_still = now - self.moved > self.WRITE_S
+			if grew:
+				self.count, self.moved = count, now
+			if doing is not None and doing != self.doing:
+				self.doing, grew = doing, True
+			if grew and (was_still or now - self.written >= self.WRITE_S):
+				try:
+					self._Write()
+				except OSError:
+					pass
+
+	def Follow(self, measure, doing=None):
+		"""While held: measure() (the holder's count) every LOOK_S, in a thread of its own, into Moved; doing() what
+		it is doing then. Ends with Release."""
+		if self.fd is None or self.follow is not None:
+			return
+		ended = threading.Event()
+
+		def run():
+			while not ended.wait(self.LOOK_S):
+				try:
+					self.Moved(measure(), doing() if doing is not None else None)
+				except Exception:
+					pass
+		thread = threading.Thread(target=run, name="copy lock progress", daemon=True)
+		self.follow = (thread, ended)
+		thread.start()
+
+	def Stalled(self, progress, now):
+		"""The text a waiting copy says of a holder whose progress (Read) hasn't grown for STALL_S, or None."""
+		moved, pid = progress.get("moved"), progress.get("pid")
+		if not isinstance(moved, (int, float)) or not isinstance(pid, int) or now - moved < self.STALL_S:
+			return None # a holder that says no progress (a campy from before): not known to be stalled
+		what = ProcessText(pid)
+		count = progress.get("count") or 0
+		return "The other copy of this recording seems stalled: it has copied or checked nothing since {} ({:.0f} " \
+			"min ago{}{}). It holds the recording as {}{}. This copy goes on waiting, as that one may still finish. " \
+			"To end it, stop that process and the copy program it started ({}; or close the panel or campy-session " \
+			"post that runs it): the lock ends with it, and this copy then goes on.".format(
+			Stamp(moved), (now - moved) / 60,
+			", {:.1f} GB done".format(count / 1e9) if count else "",
+			", while {}".format(progress["doing"]) if progress.get("doing") else "",
+			self.Holder() or "process {}".format(pid), " ({})".format(what) if what else "", EndCommand(pid))
+
+	def Take(self, who, say=None, stop=None, stalled=None):
+		"""
+		The lock, once no other copy holds it: True. While another does, say(what it waits for) once, and stop() asked
+		every POLL_S: False when it says to stop (not held then). Whenever the other has made no progress for STALL_S:
+		stalled(what to say) once for that stall (default: say). Raises OSError when the lock can't be kept at all.
+		"""
+		if self.fd is not None:
+			return True
+		said, still = False, None # still: the holder's progress time already said stalled
+		os.makedirs(os.path.dirname(self.path), exist_ok=True)
+		while True:
+			try:
+				fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
+			except PermissionError:
+				fd = None # Windows: its holder removing it just now
+			if fd is not None:
+				try:
+					self._Lock(fd)
+					# Still the file of that name: its holder removes it as it lets go (Release), and one waiting may
+					# have opened it just before
+					mine, now = os.fstat(fd), os.stat(self.path)
+					if (mine.st_dev, mine.st_ino) != (now.st_dev, now.st_ino):
+						raise FileNotFoundError(self.path)
+				except OSError:
+					os.close(fd) # held by another (or gone meanwhile): a lock taken is let go with it
+				else:
+					with self.guard:
+						self.fd = fd
+						self.who = "{}, process {}, since {}".format(who, os.getpid(), Stamp())
+						self.count, self.moved, self.doing = 0, time.time(), ""
+						self._Write()
+					return True
+			if not said and say is not None:
+				said = True
+				holder = self.Holder()
+				say("Another copy of this recording is running ({}): this one waits for it to end, then copies what "
+					"is still to copy, or finds the recording copied and deleted.".format(holder or "its holder not said"))
+			if say is not None or stalled is not None:
+				progress = self.Read()[1]
+				text = self.Stalled(progress, time.time())
+				if text and progress.get("moved") != still:
+					still = progress.get("moved") # once for this stall: again only once it has moved and stalled again
+					(stalled or say)(text)
+			if stop is not None and stop():
+				return False
+			time.sleep(self.POLL_S)
+
+	def Release(self):
+		if self.follow is not None:
+			self.follow[1].set()
+			self.follow = None
+		with self.guard:
+			fd, self.fd = self.fd, None
+		if fd is None:
+			return
+		if sys.platform != "win32":
+			try:
+				os.remove(self.path) # while held: a copy waiting on this file finds it gone, and opens it again
+			except OSError:
+				pass
+		try:
+			self._Lock(fd, take=False)
+		except OSError:
+			pass
+		os.close(fd)
+		if sys.platform == "win32":
+			try:
+				os.remove(self.path) # refused while a copy waiting has it open: it is that one's then
+			except OSError:
+				pass
+
+
+def CopyCount(folder, dest, copier, checked):
+	"""
+	How far a copy has got, for its lock (CopyLock.Moved): the bytes its copy program (a psutil.Process, or None) has
+	written so far (copyqueue.Written), or where that isn't known (macOS; the program ended) the bytes really in its
+	copy's folder dest (copyqueue.Copied); then the bytes its check has read back (checked) on top.
+	"""
+	from campy import copyqueue
+	done = copyqueue.Written(copier)
+	if done is None:
+		try:
+			done = copyqueue.Copied(folder, dest) if dest and os.path.isdir(dest) else 0
+		except OSError:
+			done = 0
+	return done + checked
+
+
+def Copier(proc):
+	# The copy program's psutil.Process (CopyCount), or None
+	try:
+		import psutil
+		return psutil.Process(proc.pid)
+	except Exception:
+		return None
+
+
+def CopyTo(settings):
+	# The post: section's copy.to ("" when none)
+	copy = settings.get("copy")
+	return (copy.get("to") if isinstance(copy, dict) else copy) or ""
+
+
+def CopiedMeanwhile(folder, to, known):
+	"""
+	(state, message) of a copy whose recording's folder went while it waited for another copy of it (CopyLock): that
+	copy deleted it, its copy checked byte for byte (its copy's post.json, with this recording's id known, says so),
+	or it was moved or deleted some other way. Nothing is copied or deleted then.
+	"""
+	dest, remote = CopyDest(folder, to)
+	if not remote:
+		there = Load(dest)
+		local = str(there.get("steps", {}).get("copy", {}).get("local") or "")
+		if known and there.get("id") == known and "deleted from this computer, its copy in" in local:
+			return "done", "already copied into {} and deleted from this computer by another copy of it, which " \
+				"checked every file byte for byte first; nothing copied or deleted by this one".format(dest)
+	aside = os.path.normpath(folder) + copycheck.DELETING
+	return "failed", "not copied: {} isn't there any more (moved or deleted while its copy waited for another copy of " \
+		"it{}); nothing was copied, and nothing deleted".format(folder, ", which left {} half deleted".format(aside)
+		if os.path.isdir(aside) else "")
 
 
 def RunCopier(command, started=None):
@@ -729,9 +1382,23 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	same = None if remote else SelfCopy(folder, dest)
 	if same:
 		return "failed", "not copied: {}. Copy it somewhere else (nothing was copied, and nothing deleted)".format(same)
+	# None of the recording's files to copy (moved away or deleted since: post's own logs at most): a check of no files
+	# would pass, and say every file was checked
+	if not copycheck.Files(folder, POST_OWN):
+		return "failed", "not copied: {} {} (moved or deleted?); nothing was copied, and nothing deleted".format(folder,
+			"holds none of the recording's files" if os.path.isdir(folder) else "isn't there")
+	# Never into another recording's copy of the same name either (sessionFolder false records into the same folder
+	# again; two rigs' recordings start in the same second): nothing copied, nothing deleted, that copy as it was
+	other = None if remote else OtherCopy(folder, dest)
+	if other:
+		return "failed", "not copied: {}. Copy it somewhere else, or move that folder away first (nothing was " \
+			"copied, and nothing deleted)".format(other)
 	t0 = time.monotonic()
 	if not remote:
 		os.makedirs(dest, exist_ok=True) # rsync makes only the last folder of a path (GNU rsync, on Linux)
+		Claim(folder, dest)
+		if details is not None:
+			details["dest"] = dest # its post.json there says the step is running until CopyResult or FinishCopy
 	if sys.platform == "win32" and not remote:
 		command = ["robocopy", folder, dest, "/E", "/Z", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
 		out = RunCopier(command, started)
@@ -777,16 +1444,37 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	for f in files:
 		log.Say("  {:9s} {} ({:,} bytes){}".format(f["result"], f["file"], f["bytes"] or 0,
 			", sha256 " + f["sha256"] if f["sha256"] else ": " + f["why"]))
-	bad = [f for f in files if f["result"] != "verified"]
+	# A file the check was stopped on or before (Ctrl-C) is neither the same nor not: never counted as either
+	stopped = [f for f in files if f["result"] == "stopped"]
+	bad = [f for f in files if f["result"] not in ("verified", "stopped")]
 	how = copycheck.ReadBackText(files)
 	if details is not None:
-		details.update(dest=dest, snapshot=snapshot, read_back=how, verified=len(files) - len(bad), mismatched=len(bad),
-			files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files])
+		details.update(dest=dest, snapshot=snapshot, read_back=how, verified=len(files) - len(bad) - len(stopped),
+			mismatched=len(bad), files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files])
+	if stopped:
+		return "failed", "stopped (Ctrl-C): the check of the copy ({}) was not finished ({} of {} files not checked to " \
+			"their end){}; nothing deleted".format(dest, len(stopped), len(files), "; {} of {} files not the same in " \
+			"the copy: {}".format(len(bad), len(files), ", ".join("{} {}".format(f["file"], f["why"] or f["result"])
+			for f in bad[:5])) if bad else "")
 	if bad:
 		return "failed", "{} of {} files not the same in the copy ({}): {}".format(len(bad), len(files), dest,
 			", ".join("{} {}".format(f["file"], f["why"] or f["result"]) for f in bad[:5]))
 	return "done", "copied to {} in {:.0f} s; every file checked byte for byte ({} files, {:.1f} GB, in {:.0f} s; " \
 		"the copy's side read {})".format(dest, copied, len(files), total / 1e9, time.monotonic() - t1, how)
+
+
+def CopyResult(folder, dest):
+	"""
+	The copy step's result, once it is in post's logs, into the copy's folder too, for a step that ended without
+	FinishCopy (failed, stopped, left): its post.json there, from Claim and the copy program, said the step was running.
+	Only into dest when it is this recording's copy (its post.json has the recording's id), never another recording's;
+	nothing when it can't be reached. A copy cut short by a kill keeps saying running, never done.
+	"""
+	try:
+		if dest and os.path.isdir(dest) and Load(dest).get("id") and Load(dest).get("id") == Load(folder).get("id"):
+			copycheck.CopyFiles(folder, dest, [f for f in POST_OWN if not f.endswith(".tmp")])
+	except OSError:
+		pass
 
 
 def RecordLocal(folder, text, dest=False):
@@ -808,8 +1496,8 @@ def RecordLocal(folder, text, dest=False):
 def FinishCopy(folder, details, log, delete=False, busy=None):
 	"""
 	After a copy that every file of passed (StepCopy's details) and whose result is in post.json: post's own logs
-	copied again and checked (copycheck.CopyFiles); then, with delete, the folder deleted from this computer
-	(copycheck.Delete; busy: why something still wants it, or ""). Returns (local: "deleted", "kept" or "here", what
+	copied again and checked (copycheck.CopyFiles); then, with delete, the folder deleted from this computer, its copy
+	being on another disk (copycheck.Delete; busy: why something still wants it, or ""). Returns (local: "deleted", "kept" or "here", what
 	happened). Nothing is deleted when anything isn't so, nor when the recording didn't stop cleanly (CleanStop).
 	"""
 	dest = details["dest"]
@@ -842,7 +1530,7 @@ def FinishCopy(folder, details, log, delete=False, busy=None):
 	if not delete:
 		return "here", "kept here (deleting after the copy is off)"
 	snapshot = dict(details["snapshot"], **snap)
-	deleted, text = copycheck.Delete(folder, snapshot, busy=busy)
+	deleted, text = copycheck.Delete(folder, snapshot, dest, busy=busy)
 	if deleted:
 		text = "{} deleted from this computer, its copy in {} checked byte for byte".format(folder, dest)
 		RecordLocal(folder, text, dest=dest)
@@ -889,11 +1577,19 @@ def Load(folder):
 
 
 def Save(folder, state):
+	if not state.get("id"):
+		state["id"] = uuid.uuid4().hex # the recording's own, from its first post.json on (Id)
 	path = os.path.join(folder, "logs", POST_JSON)
 	tmp = path + ".tmp"
 	with open(tmp, "w") as f:
 		strictjson.dump(state, f, indent=1)
 	os.replace(tmp, path)
+
+
+def StepLine(step, state, message):
+	"""A step's result, as its line in post.log ("copy: done, ..."): post's own (Steps), and the panel's copies'
+	(copyqueue)."""
+	return "{}: {}, {}.".format(step, state, message)
 
 
 def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None, stop=None, out=None, delete=False):
@@ -904,12 +1600,25 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 	delete: once the copy step has copied and checked every file, and every
 	other step has run, the folder is deleted from this computer
 	(FinishCopy); results then has "local": (deleted or kept, why).
+	The copy step, to its delete, holds the recording's CopyLock: another
+	copy of it (the panel's, or one by hand) is waited for first, and found
+	done, or the recording deleted by it (CopiedMeanwhile).
 	"""
 	folder = os.path.abspath(folder)
+	lock = CopyLock(folder)
+	try:
+		return Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock)
+	finally:
+		lock.Release()
+
+
+def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock):
+	# Run's, the copy step's lock (CopyLock) taken here and let go by Run
 	log = Log(folder, out)
 	state = Load(folder)
 	results = {}
 	copied = {} # the copy step's check (StepCopy's details)
+	counts = {"copier": None, "checked": 0} # how far the copy step has got, for its lock (CopyCount)
 	steps = [s for s in STEPS if only is None or s in only]
 	# For the panel while they run: the steps in order (plan), the one running, and its latest line and progress
 	state.update(plan=steps, running=None, started=Stamp())
@@ -941,6 +1650,38 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 		Save(folder, state)
 		return results
 	for step in steps:
+		if step == "copy" and CopyTo(settings) and lock.fd is None:
+			# One copy of a recording at a time (CopyLock): the panel's, or another by hand, may be copying it,
+			# checking it or deleting it. Waited for, said once (not into post.log: that copy checked it), then
+			# what it did is found here
+			try:
+				state["id"] = Id(folder) # the copy's post.json says whose it is (CopiedMeanwhile)
+				held = lock.Take("campy-session post", stop=stop, say=lambda text: (log.out.write(
+					"[post] {}\n".format(text)), log.out.flush()))
+			except OSError as e:
+				results[step] = ("failed", "not copied: couldn't take the lock that keeps two copies of it apart "
+					"({}); nothing was copied, and nothing deleted".format(e))
+				continue
+			if not held:
+				results[step] = ("skipped", "stopped (Ctrl-C) while another copy of it ran")
+				continue
+			# How far it gets, into the lock's file: a copy of it waiting meanwhile says when this one seems stalled
+			dest, remote = CopyDest(folder, CopyTo(settings))
+			lock.Follow(lambda: CopyCount(folder, None if remote else dest, counts["copier"], counts["checked"]),
+				doing=lambda: {"copy": "checking the copy" if counts["checked"] else "copying", "run": "running the "
+				"config's commands (post: run)"}.get(state.get("running"), "finishing (post's logs, the delete)"))
+			if not os.path.isdir(folder):
+				results[step] = CopiedMeanwhile(folder, CopyTo(settings), state.get("id"))
+				log.out.write("[post] copy: {}, {}.\n".format(*results[step]))
+				log.out.flush()
+				for rest in steps[steps.index(step) + 1:]:
+					results[rest] = ("skipped", "the recording's folder isn't here any more")
+				if delete and results[step][0] == "done":
+					results["local"] = ("deleted", results[step][1])
+				return results
+			fresh = Load(folder) # the other copy's result (done already, unless --force)
+			if "copy" in fresh.get("steps", {}):
+				state["steps"]["copy"] = fresh["steps"]["copy"]
 		before = state["steps"].get(step, {})
 		if before.get("state") == "done" and not force:
 			results[step] = ("done", "done already, {}".format(before.get("time")))
@@ -950,6 +1691,7 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 			results[step] = ("skipped", "stopped (Ctrl-C)")
 			continue
 		t0 = time.monotonic()
+		interrupted = None
 		state["running"] = step
 		state["steps"][step] = {"state": "running", "message": "", "time": Stamp(), "fraction": 0.0}
 		Save(folder, state)
@@ -963,15 +1705,21 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 				result = StepAlign(folder, settings, log, stop=stop)
 			elif step == "calibrate":
 				result = StepCalibrate(folder, settings, log, stop=stop)
+			elif step == "cage":
+				result = StepCage(folder, settings, log, stop=stop)
 			elif step == "export":
 				result = StepExport(folder, settings, log, live_python=live_python, force=force or bool(before), stop=stop)
 			elif step == "copy":
 				copied.clear()
-				result = StepCopy(folder, settings, log, stop=stop, details=copied)
+				result = StepCopy(folder, settings, log, stop=stop, details=copied,
+					progress=lambda done, total: counts.update(checked=done),
+					started=lambda proc: counts.update(copier=Copier(proc)))
 			else:
 				result = StepRun(folder, settings, log, stop=stop)
 		except Exception as e:
 			result = ("failed", "{}: {}".format(type(e).__name__, e))
+		except KeyboardInterrupt as e: # Ctrl-C by hand: said, here and in the copy, before it stops campy-session post
+			result, interrupted = ("failed", "stopped (Ctrl-C)"), e
 		results[step] = result
 		state["running"] = None
 		state["steps"][step] = {"state": result[0], "message": result[1], "time": Stamp(),
@@ -979,7 +1727,11 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 		if step == "copy" and copied.get("files") is not None:
 			state["steps"][step].update({k: copied[k] for k in ("dest", "verified", "mismatched", "read_back", "files")})
 		Save(folder, state)
-		log.Say("{}: {}, {}.".format(step, result[0], result[1]))
+		log.Say(StepLine(step, *result))
+		if step == "copy" and not (result[0] == "done" and copied.get("files") is not None):
+			CopyResult(folder, copied.get("dest")) # ended without FinishCopy: the copy's post.json says so too
+		if interrupted is not None:
+			raise interrupted
 	# Post's logs copied again and checked, now that the copy's result is in them; then, with delete, the folder
 	# deleted here: last, once nothing more is written into it
 	if results.get("copy", ("",))[0] == "done" and copied.get("files") is not None and not copied.get("mismatched"):
@@ -994,7 +1746,8 @@ def Main(argv=None):
 	"""campy-session post <folder>: the post-steps again, by hand."""
 	from campy import session
 	p = argparse.ArgumentParser(prog="campy-session post", description="Run the steps after a recording (remux, "
-		"join, align, export, copy, run) on its folder, those not done yet; python -m pydoc campy.post says what each does.")
+		"join, align, calibrate, cage, export, copy, run) on its folder, those not done yet; python -m pydoc campy.post "
+		"says what each does.")
 	p.add_argument("folder", help="the recording's folder")
 	p.add_argument("--config", default="", help="the config whose post: section to use (default: the one "
 		"campy-session ran, logs/session-config.yaml; else remux and export)")

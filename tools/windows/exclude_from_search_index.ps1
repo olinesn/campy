@@ -2,7 +2,7 @@
 #
 # Windows indexes the user folder (C:\Users\<you>) for Start-menu search, and conda keeps its environments there.
 # Creating or updating an environment (tens of thousands of files) keeps the indexer busy for hours: on one PC a
-# single new file in it made the indexer read about 10 GB of its own index, and bench/rig.py marked timing runs
+# single new file in it made the indexer read about 10 GB of its own index, and the rig lock (rig.py) marked timing runs
 # RIG_CONTAMINATED. See docs/troubleshooting.md, "Timing tests".
 #
 # Run at the machine (or over Remote Desktop), as administrator, while nothing is recording or being measured:
@@ -16,7 +16,7 @@
 #
 # What it changes, and nothing else: it adds "exclude" rules to Windows Search's list of indexed places (the same
 # list as Settings > Privacy & security > Searching Windows > Excluded folders), for
-#   - the recording folders given with -Folder (default C:\campy_data, C:\data and D:\data, the ChronicRecord PC's session
+#   - the recording folders given with -Folder (default C:\campy_data, C:\data and D:\data, the Dell Pro Max Slim FCS1250's session
 #     folders since 2026-11-05, on D: since 2026-11-10; one that doesn't exist is skipped). Windows doesn't index a folder outside the
 #     user folder anyway; the rule keeps it out if "Enhanced" search (the whole disk) is ever turned on. A recording
 #     folder inside the user folder (Documents, Videos, the Desktop) is indexed until excluded;

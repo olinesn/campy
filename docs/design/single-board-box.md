@@ -1,8 +1,12 @@
 # One Nano ESP32 for the cameras and the box: design
 
 > **Status: agreed on 2026-11-13; being built.** Piece 1, the sketch (version 4), is pull request 459, tested on the
-> simulated board and compiled for the Nano ESP32; piece 2, `campy-box` driving it, is pull request 460. Nothing has
-> run on a real board yet. Pieces 3 and 4 are to come. It adds a mode beside the two-board setup, which stays: each rig picks one.
+> simulated board and compiled for the Nano ESP32; piece 2, `campy-box` driving it, is pull request 460; piece 3,
+> `triggerController: box`, is pull request 461. Piece 4 ran on 14 November 2026 on the EVO-X2's Nano ESP32 with its
+> three FLIR cameras, the box idle: every frame, steadier than `trigger.ino` at 60 fps and as steady at 100 fps, a stop
+> and a crash as designed ([results](../operant-boxes.md#what-has-been-tested)). With the box busy, the camera pulses
+> were unchanged and went on alone when the board's USB serial link stopped under the box's traffic (its Arduino
+> core's driver, found on 14 November); pull request 463 recovers from it 3 times out of 4 on the real board (the board re-attaches its USB, campy-box opens the port again); the 4th needed a USB port reset from the computer's side, which pull request 469 makes `campy-box` and `campy-rules` do themselves on Linux. On the real board (17 November), 5 min of heavy traffic had 6 stalls, all back, one by that reset, and a 10-min recording with the box busy had none. On Windows only the board's own re-attach is there. It adds a mode beside the two-board setup, which stays: each rig picks one.
 
 Today a rig with an [operant box](../operant-boxes.md) has two Arduino Nano ESP32s. One runs `trigger.ino` and pulses
 the cameras; campy-acquire drives it. The other runs `campy_outputs` for the box; `campy-box` (or `campy-rules`) drives
@@ -61,7 +65,9 @@ which `campy-syncmatch` already reads as no hold).
 **Start and stop.**
 
 - **Start**: once every camera is ready. `campy-box` reads that from the recording's `session.json` (each camera's
-  `ready`), as the panel does for the Pico, and starts the pulses. Nothing to press.
+  `ready`), as the panel does for the Pico, and starts the pulses. Nothing to press. (Since pull request 478: once
+  campy-acquire stops waiting for the cameras, with those that are ready, as it starts its own trigger, and an alert
+  naming the others; `box.all_cameras: true` keeps every camera or nothing.)
 - **Stop**: the planned count; or a stop from the panel or Ctrl-C (`campy-box` asks the board to stop at the next
   period boundary, campy-acquire's stop file stops the cameras); or the recording's end.
 

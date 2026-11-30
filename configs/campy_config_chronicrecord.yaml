@@ -1,4 +1,4 @@
-# The ChronicRecord PC (Windows 11, Core Ultra 9 285 + RTX 2000 Ada): three
+# The Dell Pro Max Slim FCS1250 (Windows 11, Core Ultra 9 285 + RTX 2000 Ada): three
 # FLIR Blackfly S USB3 cameras (BFS-U3-13Y3M: 1280x1024, mono) at 30 fps,
 # triggered on Line3 by an Arduino Nano (trigger.ino) on COM9, pin 6, and
 # encoded with Intel Quick Sync (H.265) on the processor's GPU.

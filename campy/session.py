@@ -130,6 +130,11 @@ POST = {
 		"calibration.toml: {calibrat3: <its checkout>, board: {board_x: 14, board_y: 9, square_length: 20, "
 		"marker_length: 15, marker_bits: 5, dict_size: 1000}, target: 300 (frames sampled), browser: chrome} "
 		"(campy/calibrate.py); {} (the default): off"),
+	"cage": ((dict, bool), {}, "for a box with a 1-inch grid: when campy-live tracked the recording in 3D with a "
+		"calibration that has no cage yet, campy-cage makes it from the recording's videos (campy/cagegrid.py), so the "
+		"first recording after each new calibration makes the cage for every later one: {size: [W, D] (the floor, "
+		"inches), height: (mm; default: as high as the walls' grid goes), percentile: 50}, or true; a cage there "
+		"already, clicked or made from the grid, is never replaced; {} (the default): off"),
 	"copy": ((dict, str), {}, "copy the recording to copy.to/<its folder's name> (robocopy or rsync), then every file "
 		"checked byte for byte; copy.delete_after_verify: true ticks the panel's 'Delete each recording from this "
 		"computer once its copy is checked' box by default, and makes campy-session post delete it (default: false; "
@@ -138,8 +143,9 @@ POST = {
 	"ffmpeg": ((str,), "", "the ffmpeg to remux with (default: imageio-ffmpeg's)"),
 	}
 PANEL = {
-	"rig_lock": ((str,), "", "rig.py (bench/rig.py, installed on the rig): the panel holds the rig's lock while it is "
-		"open, and Ctrl-C in its window does nothing (the page's Close ends it); \"auto\": the rig's installed one"),
+	"rig_lock": ((str,), "", "an external lock program installed on the rig, such as a lab's rig.py: the panel runs "
+		"under it and holds the rig's lock while it is open, and Ctrl-C in its window does nothing (the page's Close "
+		"ends it); \"auto\": rig.py in the lock's folder (RIG_ROOT, else C:\\campy_data\\live or ~/sleap-bench)"),
 	"owner": ((str,), "panel", "who holds the rig lock, as rig.py status shows it"),
 	"title": ((str,), "", "the experiment's name on a panel opened with a folder of configs (its Experiment list; "
 		"default: the file's name); before any star on that page, the configs with a title are its favourites. Only "
@@ -163,6 +169,9 @@ BOX = {
 	"ready_timeout_s": ((int, float), 30, "how long to wait for campy-box to set the board up"),
 	"end_recording": ((bool,), False, "when the task ends by itself (its end: trials or minutes, or an end: true "
 		"state), stop the recording too; false: the recording goes on to its own end"),
+	"all_cameras": ((bool,), False, "with triggerController: box: true: the board's camera pulses start only if every "
+		"camera is ready, else the recording gets no frames (and an alert says so); false: once campy-acquire stops "
+		"waiting for the cameras (readyTimeoutSec), with those that are ready, the others named in a critical alert"),
 	"args": ((list,), [], "more campy-box options, as a list"),
 	}
 VIEW["python"] = ((str,), "", "the python that runs campy-live-view (default: campy-live's, when the config has a "
@@ -312,6 +321,15 @@ class Config:
 			if not os.path.isfile(task):
 				raise SessionError("box.task: {} is not a file.".format(task))
 			self.box["task"] = os.path.abspath(task)
+		if configurator.Board(self.acquire.get("triggerController", "arduino")) == "box":
+			# The box's board makes the camera pulses: no recording without it
+			if self.box is None:
+				raise SessionError("triggerController: box: the operant box's board makes this rig's camera pulses, and "
+					"campy-box runs it, but this config has no box: section: the cameras would wait for pulses nobody "
+					"makes. Add one (box: {task: <the task file>}).")
+			if not self.box["required"]:
+				raise SessionError("box.required: false, but the box's board makes this rig's camera pulses "
+					"(triggerController: box): there is no recording without it. Leave box.required out (true).")
 		if self.post["remux"] not in (True, False, "keep"):
 			raise SessionError("post.remux: {!r} is not true, false or keep.".format(self.post["remux"]))
 		if isinstance(self.post["copy"], str):
@@ -322,6 +340,11 @@ class Config:
 		if not isinstance(self.post["copy"].get("delete_after_verify", False), bool):
 			raise SessionError("post.copy.delete_after_verify: {!r} is not true or false.".format(
 				self.post["copy"]["delete_after_verify"]))
+		from campy import post
+		try:
+			post.CageOptions(self.post["cage"])
+		except ValueError as e:
+			raise SessionError("post.cage: {}.".format(e))
 		for name, keys in DeviceSections().items():
 			setattr(self, name, Section(name, sections[name], keys) if name in sections else None)
 		self.CheckPicker()
@@ -1205,7 +1228,7 @@ class Session:
 			self.Status()
 
 	def BoxPaths(self):
-		return dict(out=os.path.join(self.folder, "box", "campy-box"), ready=os.path.join(self.logs, "campy-box.ready"),
+		return dict(out=os.path.join(self.folder, newfiles.BOX_LOGS), ready=os.path.join(self.logs, "campy-box.ready"),
 			stop=os.path.join(self.logs, "campy-box.stop"), status=os.path.join(self.logs, "campy-box.status.json"))
 
 	def StartBox(self):
@@ -1222,6 +1245,7 @@ class Session:
 			"--live-name", str(self.config.Value("liveFeedName", "campy-live"))] # for a task's poses
 		if box["port"]:
 			command += ["--port", box["port"]]
+		command += self.CameraArgs()
 		command += [str(a) for a in box["args"]]
 		env = dict(os.environ, PYTHONUNBUFFERED="1")
 		env.pop(newfiles.SESSION_ENV, None)
@@ -1246,6 +1270,33 @@ class Session:
 			box["ready_timeout_s"], part.log))
 		self.EndBox()
 		return False
+
+	def CameraArgs(self):
+		"""
+		campy-box's options when its board makes the camera pulses (triggerController: box): the settings
+		campy-acquire would give its Arduino. As many pulses as campy-acquire takes frames (recTimeInSec x frameRate,
+		rounded as campy/cameras/unicam.py does), started once campy-acquire has stopped waiting for the cameras: with
+		those that are ready, as it starts its own trigger, or only with every one (box.all_cameras).
+		"""
+		from campy import configurator
+		v = self.config.Value
+		if configurator.Board(v("triggerController", "arduino")) != "box":
+			return []
+		pins = v("digitalPins", [])
+		pins = pins if isinstance(pins, (list, tuple)) else [pins]
+		args = ["--camera-fps", str(float(v("frameRate"))), "--camera-frames",
+			str(int(round(float(v("recTimeInSec")) * float(v("frameRate"))))),
+			"--camera-pins", ",".join(str(p) for p in pins), "--cameras-when-ready"]
+		if self.config.box["all_cameras"]:
+			args.append("--all-cameras")
+		if str(v("syncPin", "None")) != "None":
+			gaps = v("syncGapMs", [200, 1000])
+			gaps = gaps if isinstance(gaps, (list, tuple)) else [gaps]
+			args += ["--sync-pin", str(v("syncPin")), "--sync-pulse-ms", str(v("syncPulseMs", 10)),
+				"--sync-gap-ms", ",".join(str(g) for g in gaps)]
+			if str(v("syncSeed", "None")) != "None":
+				args += ["--sync-seed", str(v("syncSeed"))]
+		return args
 
 	def BoxSummary(self):
 		try:
@@ -1578,9 +1629,9 @@ def RunMain(argv):
 def Main(argv=None):
 	argv = sys.argv[1:] if argv is None else list(argv)
 	from campy import post
-	from campy import manifest, panel, shortcut
+	from campy import copyrigcheck, manifest, panel, shortcut
 	commands = {"run": RunMain, "register-live": Register, "post": post.Main, "panel": panel.Main,
-		"shortcut": shortcut.Main, "note": manifest.NoteMain}
+		"shortcut": shortcut.Main, "note": manifest.NoteMain, "copycheck": copyrigcheck.Main}
 	if not argv or argv[0] not in commands:
 		print("usage: campy-session run <config>.yaml [--key value ...]\n"
 			"       campy-session post <recording folder> [--only remux,export] [--force]\n"
@@ -1588,6 +1639,8 @@ def Main(argv=None):
 			"       campy-session panel <config>.yaml|<folder of configs> [--port 8765] [--no-browser]\n"
 			"       campy-session shortcut <config>.yaml|<folder of configs> [--name ...]   (a desktop shortcut that "
 			"opens the panel)\n"
+			"       campy-session copycheck --to <server folder> [--here <folder on the data disk>]   (the copy step "
+			"checked on this rig, on fake sessions of its own)\n"
 			"       campy-session register-live   (once, in campy-live's environment)", file=sys.stderr)
 		sys.exit(2)
 	sys.exit(commands[argv[0]](argv[1:]))

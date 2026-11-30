@@ -237,7 +237,7 @@ def first_recording(tmp_path_factory):
 
 @pytest.mark.parametrize("preflight", ["error", "warn", "off"])
 def test_a_second_recording_into_the_same_folder_stops_before_recording(tmp_path, first_recording, preflight):
-	# The ChronicRecord PC, 2026-10-18: the second replaced the first's video,
+	# The Dell Pro Max Slim FCS1250, 2026-10-18: the second replaced the first's video,
 	# frametimes.npy, hosttimes.npy and metadata.csv, without a word
 	import shutil
 	folder = tmp_path / "rec"
@@ -257,7 +257,8 @@ def test_a_second_recording_into_the_same_folder_stops_before_recording(tmp_path
 
 
 @pytest.mark.parametrize("existing", [os.path.join("EyeB", file) for file in CAMERA_FILES] +
-	["trigger.json", "session.json", "alerts.log"])
+	["trigger.json", "session.json", "alerts.log", os.path.join("EyeB", "segments.csv"),
+	os.path.join("EyeB", "0.part2.mp4")])
 @pytest.mark.parametrize("preflight", ["error", "warn", "off"])
 def test_any_one_file_already_there_stops_the_recording(tmp_path, existing, preflight):
 	# Only that one file there, of an earlier recording; campy stops before
@@ -336,6 +337,44 @@ def test_a_claim_that_fails_removes_only_what_it_made(tmp_path):
 	assert snapshot(tmp_path / "rec") == {os.path.join("Camera1", "ratcam_sync.csv"):
 		hashlib.sha256(b"pulse,t_us,host_ns\n").hexdigest()}
 	assert "These files are there:\n  Camera1{}ratcam_sync.csv\n".format(os.sep) in str(e.value)
+
+
+@pytest.mark.parametrize("left", ["segments.csv", "0.part2.mp4", "0.part12.mp4"])
+def test_an_earlier_recordings_segments_or_later_part_stops_the_recording(tmp_path, left):
+	# segments.csv and the later parts (0.part2.mp4, ...) a recording writes
+	# only after an ffmpeg restart, so they are not claimed up front; one
+	# left from an earlier recording (its other files moved away) stops the
+	# new one all the same: else a recording without a restart would have the
+	# old segments.csv, whose lost frames come out of its own rows, and one
+	# with a restart would find its part taken
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="0.mp4", sessionFolder=False))
+	(tmp_path / "Camera0").mkdir()
+	(tmp_path / "Camera0" / left).write_bytes(b"an earlier recording's " + left.encode())
+	before = snapshot(tmp_path)
+	listed = "These files are there:\n  Camera0{}{}\n".format(os.sep, left)
+	with pytest.raises(newfiles.WouldOverwrite) as e:
+		newfiles.Check(p)
+	assert listed in str(e.value)
+	with pytest.raises(newfiles.WouldOverwrite) as e:
+		newfiles.Claim(p)
+	assert listed in str(e.value)
+	assert snapshot(tmp_path) == before # Claim made nothing, or removed what it made
+	with pytest.raises(newfiles.WouldOverwrite, match=re.escape(left)):
+		newfiles.CheckCamera(configurator.CameraParams(p, 0))
+
+
+def test_other_videos_parts_do_not_stop_the_recording(tmp_path):
+	# Only the camera's own video's parts: another video's (1.part2.mp4) is
+	# some other file
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="0.mp4", sessionFolder=False))
+	(tmp_path / "Camera0").mkdir()
+	for name in ("1.part2.mp4", "0.part2.avi", "0.joined.mp4"):
+		(tmp_path / "Camera0" / name).write_bytes(b"other")
+	newfiles.Check(p)
+	newfiles.CheckCamera(configurator.CameraParams(p, 0))
+	newfiles.Release(newfiles.Claim(p))
 
 
 def test_release_removes_only_empty_files(tmp_path):
@@ -433,6 +472,36 @@ def test_a_file_this_process_wrote_it_may_write_again(tmp_path):
 	with pytest.raises(newfiles.WouldOverwrite):
 		newfiles.Open(str(other), "w")
 	assert other.read_text() == "someone else's"
+
+
+def test_a_file_written_whole_is_moved_into_place_or_left_as_it_was(tmp_path):
+	# Replace: written beside it and moved in once closed. A write that fails
+	# leaves the file this process wrote before, whole, and nothing beside it
+	path = str(tmp_path / "metadata.csv")
+	with newfiles.Replace(path, "w") as f:
+		f.write("as the camera starts")
+	with pytest.raises(OSError):
+		with newfiles.Replace(path, "w") as f:
+			f.write("with the to")
+			raise OSError(28, "No space left on device")
+	assert open(path).read() == "as the camera starts"
+	assert os.listdir(str(tmp_path)) == ["metadata.csv"]
+	with newfiles.Replace(path, "w") as f:
+		f.write("with the totals")
+	assert open(path).read() == "with the totals"
+	# Like Open: an empty one (Claim's) it takes; one holding anything it did not write, it refuses and leaves
+	empty = tmp_path / "frametimes.mat"
+	empty.write_bytes(b"")
+	with newfiles.Replace(str(empty), "wb") as f:
+		f.write(b"whole")
+	assert empty.read_bytes() == b"whole"
+	other = tmp_path / "Camera1.csv"
+	other.write_text("an earlier recording's")
+	with pytest.raises(newfiles.WouldOverwrite):
+		with newfiles.Replace(str(other), "w") as f:
+			f.write("this one's")
+	assert other.read_text() == "an earlier recording's"
+	assert sorted(os.listdir(str(tmp_path))) == ["Camera1.csv", "frametimes.mat", "metadata.csv"]
 
 
 def test_the_encode_tools_open_writers_as_before(tmp_path):

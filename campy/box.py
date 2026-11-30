@@ -55,7 +55,8 @@ is, so at the start each servo jumps to its safe position (its pulses stop for a
 Links: when (an input), edge (active, the default, or inactive), do (an output with action pulse, the default for
 an output with pulse_ms, on, off or train; or a servo with to). armed: always (the whole session) or task (the
 default: armed by states). The board fires a link itself, within microseconds of the edge, so a reward never
-waits for the computer.
+waits for the computer. An edge the board saw before a state's arm reached it (campy-box held up as the state
+began) fired none of the state's links on it, so the state doesn't move on it either (logged: before_arm).
 
 States: do (actions on entering: {output, action: on, off, pulse (ms: to override pulse_ms), train, stop, burst
 (pulses: n)}, {servo, to}, {note: text}), arm (links armed while in the state, {link: times} or a list for once
@@ -102,13 +103,17 @@ One board for the cameras and the box (docs/design/single-board-box.md): with --
 camera pulses itself (sketch version 4), and its frames come from them. --camera-pins are the cameras' pins on the
 board (campy's digitalPins), --camera-frames how many pulses (recTimeInSec x frameRate; 0 until stopped), and
 --sync-pin (with --sync-seed, --sync-pulse-ms, --sync-gap-ms: campy's syncPin, syncSeed, syncPulseMs, syncGapMs) the
-sync output for other recorders. The pulses start at once, or with --cameras-when-ready once every camera of the
-recording (--recording-folder's session.json) is waiting for them. campy-box then keeps the board's pulses going to
+sync output for other recorders. The pulses start at once, or with --cameras-when-ready once campy-acquire has
+stopped waiting for the cameras of the recording (--recording-folder's session.json): with those that are ready, as
+campy-acquire starts its own trigger, the others named in a critical alert. With --all-cameras too, only if every
+camera is ready (else there are no pulses, and an alert says why). campy-box then keeps the board's pulses going to
 the end of the recording, the task's own end aside: the cameras stop at their count, or at a period's end when the
 recording ends (the stop file, the recording's watch, Ctrl-C). If campy-box itself fails, they go on to their count
 (the board's own watchdog never stops them; --camera-watch-ms, after that long a silence, does). It writes
-<out>.cameras.json (time 0 on the board's and the host's clocks, the period, the count) and sync.json (into the
-recording's folder, else <out>.sync.json) for campy-syncmatch: frame k (from 0) rose at time 0 + k x P + P / 2.
+<out>.cameras.json (time 0 on the board's and the host's clocks, the period, the count, and with
+--cameras-when-ready the cameras that were waiting, which campy-align starts at trigger 1, and those that were
+not) and sync.json (into the recording's folder, else <out>.sync.json) for campy-syncmatch: frame k (from 0) rose
+at time 0 + k x P + P / 2.
 
 Output (--out, default campy-box_<date_time>):
   <out>.events.jsonl  every event: input edges, link firings, state changes, trials, pulses, levels, servo
@@ -132,6 +137,9 @@ LOOP_ALIVE_S = 0.1 # the board's heartbeat goes only while the task's loop has g
 LOOP_S = 0.02      # the loop's longest sleep: timers are kept to about this
 IMMEDIATE_MAX = 100 # states that move on at once, one after another: more is a loop in the task
 LOOK_S = 0.5       # how often to look at the stop file, the recording's state and campy-session
+LINKWATCH_MS = 2000 # the board re-attaches its USB link after this long without a byte (a heartbeat goes every 50 ms)
+RELINK_S = 15.0    # campy-box opens a failed link again for this long (the board is back on USB within about 3 s;
+                   # still down after 5 s, its USB port is reset from the computer, Linux only: outputs.RESET_AFTER_S)
 STATUS_S = 1.0     # how often the status file is written
 # How the task ended by itself, as the summary's "ended" says it (not stopped from outside), besides "<n> trials"
 # and "state <name>"
@@ -509,7 +517,7 @@ class Cameras:
 	"""
 
 	def __init__(self, fps, frames, pins, sync_pin=None, sync_seed=None, sync_pulse_ms=10.0, sync_gap_ms=(200, 1000),
-			when_ready=False, watch_ms=0):
+			when_ready=False, watch_ms=0, all_cameras=False):
 		from campy import syncmatch
 		self.fps = float(fps)
 		self.period = syncmatch.TriggerPeriodUs(self.fps)
@@ -535,6 +543,7 @@ class Cameras:
 			self.sync = dict(pin=Pin(sync_pin, "sync pin"), seed=int(sync_seed), width_us=width_us,
 				min_gap_ms=gaps[0], max_gap_ms=gaps[1])
 		self.when_ready = bool(when_ready)
+		self.all_cameras = bool(all_cameras) # with when_ready: only once every camera is ready, else with those that are
 		self.watch_ms = int(watch_ms)
 
 	def Pins(self):
@@ -604,6 +613,7 @@ class Box:
 		self.trigger_pin = None if trigger is None or str(trigger).lower() == "none" else Pin(trigger, "board: "
 			"trigger_pin")
 		self.cameras = None
+		self.all_lines = False # --all-lines: the board says every frame's line and every train pulse (quiet off)
 		self.CheckPins()
 		links = Mapping(config.get("links"), "links")
 		if len(links) > MAX_LINK:
@@ -694,6 +704,10 @@ class Box:
 		out += [l.Command() for l in self.links.values()]
 		if self.cameras is not None:
 			out += self.cameras.Commands()
+		# The USB link: re-attached by the board if it goes quiet 2 s (campy-box sends a heartbeat every 50 ms), and
+		# fewer lines: a frame's line once a second (frame 1 always), none per train pulse (they are the train's,
+		# frame-locked: the trains' settings say where each one was)
+		out += ["linkwatch {}".format(LINKWATCH_MS), "quiet 1 1" if self.all_lines else "quiet 60 0"]
 		return out
 
 	def SessionStarts(self):
@@ -705,14 +719,24 @@ class Box:
 
 # ---------------------------------------------------------------- running it
 
-def WriteJson(path, value):
-	# Whole or not at all: a reader never sees half of it
+def WriteJson(path, value, wait_s=0.0):
+	# Whole or not at all: a reader never sees half of it. On Windows a reader that has the file open stops it being
+	# replaced for that moment (PermissionError): tried again for up to wait_s, as campy-session's WriteJson does
 	folder = os.path.dirname(os.path.abspath(path))
 	os.makedirs(folder, exist_ok=True)
 	part = path + ".part"
 	with open(part, "w") as f:
 		strictjson.dump(value, f)
-	os.replace(part, path)
+	deadline = time.monotonic() + wait_s
+	while True:
+		try:
+			os.replace(part, path)
+			return
+		except PermissionError:
+			if time.monotonic() >= deadline:
+				os.remove(part)
+				raise
+			time.sleep(0.02)
 
 
 class LogFile:
@@ -724,15 +748,22 @@ class LogFile:
 		self.runner.Write(self.f, text)
 
 
+def Missing(missing):
+	# The cameras not ready, and why: "Camera3 (not ready after 30 s (readyTimeoutSec))"
+	return ", ".join("{} ({})".format(name, why) for name, why in sorted(missing.items()))
+
+
 class Runner:
 	"""
 	The task's loop: the board's lines come in on its reading thread (Listen) and wait in a queue; the loop takes
 	them, moves the task from state to state, and keeps its timers.
 	"""
 
-	def __init__(self, args, box, connection=None):
+	def __init__(self, args, box, connection=None, opener=None, resetter=None):
 		self.args, self.box = args, box
 		self.connection = connection # tests: a port of their own
+		self.opener = opener         # tests: a new one, for a relink
+		self.resetter = resetter     # tests: the USB port reset
 		self.stop = threading.Event()
 		self.say = lambda text: print(text, flush=True)
 		self.lock = threading.Lock()
@@ -749,13 +780,15 @@ class Runner:
 		self.next = None        # the state it then goes to
 		self.edges = {}         # (input, active) -> edges since the state was entered
 		self.armed = set()      # the links the state armed
+		self.arming = {}        # each of them: its arm command's (record, answer); line_no in the record once heard
+		self.heard = 0          # the board's lines heard so far (Listen): the board says everything in its order
 		self.trial = 0
 		self.started = None
 		self.end_why = None
 		self.counts = dict(inputs={n: 0 for n in box.inputs}, releases={n: 0 for n in box.inputs},
 			links={n: 0 for n in box.links}, links_refused={n: 0 for n in box.links},
 			states={n: 0 for n in box.states}, pulses=0, servo_moves=0, commands=0, errors=0, watchdog=0, gaps=0,
-			clash=0)
+			clash=0, before_arm=0)
 		self.said = set()
 		self.created = time.time()
 		self.holding = {name: False for name in box.poses} # each pose's state, as the task sees it
@@ -765,6 +798,7 @@ class Runner:
 		# The camera pulses the board makes (box.cameras): started, running, ended, their time 0
 		self.cams = dict(started=False, running=False, ended=None, t0_board_us=None, t0_host_ns=None, frames=None,
 			stop_asked=False)
+		self.cams_held = False   # said why the pulses won't start (--all-cameras, a camera not ready)
 		self.task_done = False   # the task ended, the camera pulses going on to the recording's end
 		self.cams_stop_by = None # campy-box ends by this time (time.monotonic) once it asked the pulses to stop
 
@@ -795,12 +829,15 @@ class Runner:
 	# ------------------------------------------------------------ the board's lines (its reading thread)
 
 	def Listen(self, kind, fields, heard_ns, line):
+		# Numbered as heard: the board sends its answers and its lines in the order it did things, so an input's line
+		# before the answer to an arm is an edge the board saw before it armed the link
+		self.heard += 1
 		if kind == "answer":
 			answer = fields
 			record = answer.record
 			if record is None:
 				return
-			record.update(sent_ns=answer.sent_ns, heard_ns=answer.heard_ns, answer=answer.line)
+			record.update(sent_ns=answer.sent_ns, heard_ns=answer.heard_ns, answer=answer.line, line_no=self.heard)
 			words = answer.line.split()
 			if words[:1] == ["ok"] and words[1:2] and words[1] in ("on", "off", "pulse", "move", "run"):
 				pos = {"on": 3, "off": 3, "pulse": 3, "move": 4, "run": 4}[words[1]]
@@ -816,7 +853,13 @@ class Runner:
 			self.Event(record)
 			return
 		if kind == "t":
-			return # a camera trigger: Board keeps it (rises), for the frames
+			# A camera trigger: Board keeps it (rises), for the frames. While the task waits for the first one, it wakes
+			# the loop, so that the task starts with it, not up to a loop's wait (LOOP_S) later, a frame or two on
+			if self.state is None:
+				self.queue.put((kind, fields, heard_ns, line))
+			return
+		if kind == "i":
+			fields = list(fields[:5]) + [self.heard]
 		self.queue.put((kind, fields, heard_ns, line))
 
 	# ------------------------------------------------------------ the loop's side
@@ -824,7 +867,8 @@ class Runner:
 	def Send(self, command, record=None):
 		self.counts["commands"] += 1
 		record = dict(record or {}, kind="command", command=command, state=self.state, trial=self.trial)
-		self.board.Command(command, record)
+		answer = self.board.Command(command, record)
+		return record, answer
 
 	def Handle(self, kind, fields, heard_ns, line):
 		box = self.box
@@ -837,8 +881,17 @@ class Runner:
 			record = dict(kind="input", input=name, active=active, board_us=t, host_ns=self.HostNs(t),
 				frame=k or None, after_us=after if after >= 0 else None, heard_ns=heard_ns, state=self.state,
 				trial=self.trial)
+			early = self.BeforeArm(inp, bool(active), fields[5] if len(fields) > 5 else None) if inp else []
+			if early:
+				record["before_arm"] = early
+				self.counts["before_arm"] += 1
+				if "before_arm" not in self.said:
+					self.said.add("before_arm")
+					self.say("campy-box: the board saw {} before it had {} armed (campy-box was held up entering {}): "
+						"no link fired, and the task doesn't move on it. Logged as before_arm.".format(name,
+						" and ".join(early), self.state))
 			self.Event(record)
-			if inp is not None:
+			if inp is not None and not early:
 				self.Edge(inp, bool(active), record)
 		elif kind == "x":
 			number, index, t, k, done = (int(x) for x in fields[:5])
@@ -886,6 +939,28 @@ class Runner:
 				self.Send(command)
 			if self.state is not None:
 				self.Enter(box.after_watchdog, dict(why="watchdog"))
+		elif kind == "relink":
+			what = fields[0]
+			count = {"down": "link_down", "reset": "usb_resets"}.get(what, "relinks")
+			self.counts[count] = self.counts.get(count, 0) + 1
+			self.Event(dict(kind="relink", what=what, detail=fields[1], heard_ns=heard_ns, state=self.state,
+				trial=self.trial))
+			if what == "down":
+				self.say("campy-box: the board's USB link stalled ({}): opening it again.".format(fields[1]))
+			elif what == "reset":
+				self.say("campy-box: the board's link is still down: a USB port reset from the computer, {}.".format(
+					fields[1]))
+			else:
+				# Gone over the board's watchdog (250 ms): it made the box safe, as after "wd", so the same again here
+				self.say("campy-box: the board's link is back after {:.1f} s; the task goes on from {}.".format(fields[1],
+					box.after_watchdog))
+				self.armed = set()
+				for command in box.SessionStarts():
+					self.Send(command)
+				if self.state is not None and not self.task_done:
+					self.Enter(box.after_watchdog, dict(why="relink"))
+		elif kind == "link":
+			self.Event(dict(kind="link_reattached", line=line, heard_ns=heard_ns))
 		elif kind == "camend":
 			frames, t = (int(x) for x in fields[:2])
 			self.cams.update(running=False, ended=dict(frames=frames, board_us=t, host_ns=self.HostNs(t)))
@@ -928,6 +1003,29 @@ class Runner:
 			self.cams["running"] = False # its camera pulses too
 			self.end_why = "board restarted"
 			self.stop.set()
+
+	def BeforeArm(self, inp, active, line_no):
+		"""
+		The links this state armed on this edge that the board hadn't armed yet when it saw the edge: the answer to
+		their arm came after the edge's line, or hasn't come. The board fired none of them, so the state doesn't move
+		on the edge either (a held-up campy-box arms them late). An arm the board refused, or sent while its link was
+		down, armed nothing: left out.
+		"""
+		if line_no is None or self.state is None or self.task_done:
+			return []
+		early = []
+		for name in sorted(self.armed):
+			link = self.box.links[name]
+			sent = self.arming.get(name)
+			if link.input is not inp or (link.edge == "active") != active or sent is None:
+				continue
+			record, answer = sent
+			if answer.line is not None and not answer.line.startswith("ok"):
+				continue
+			heard = record.get("line_no")
+			if heard is None or heard > line_no:
+				early.append(name)
+		return early
 
 	def Edge(self, inp, active, record, pose=None):
 		# An input's edge (inp), or a pose starting or ending (pose: its name): the state's move on it, if any
@@ -982,8 +1080,9 @@ class Runner:
 				self.Event(dict(kind="note", text=a.note, state=name, trial=self.trial, host_ns=clock.HostNs()))
 			else:
 				self.Send(a.command, dict(action=a.action, target=a.Name(), position=getattr(a, "position", None)))
+		self.arming = {}
 		for link, n in state.arm.items():
-			self.Send("arm {} {}".format(box.links[link].number, n), dict(link=link))
+			self.arming[link] = self.Send("arm {} {}".format(box.links[link].number, n), dict(link=link))
 			self.armed.add(link)
 		if state.end:
 			self.Finish("state {}".format(name), dict(why="end state"))
@@ -1121,29 +1220,62 @@ class Runner:
 		self.cams_stop_by = time.monotonic() + 1.0 + 2 * self.box.cameras.period / 1e6
 
 	def CamerasReady(self):
-		# Every camera of the recording waiting for its pulses (session.json's recording.cameras[].ready, as the panel
-		# reads it for the Pico); without a recording folder, at once
+		"""
+		Whether the pulses can start: (True or False, the cameras waiting for them, {each camera that is not: why}).
+		Once campy-acquire has stopped waiting for the cameras (session.json's recording, written then, with each
+		camera's ready and notReady), as it starts its own trigger: with the cameras that are ready, if any is, or
+		with --all-cameras only if every one is; never when it was stopping by then (Ctrl-C, its cameras ended). The
+		names go into cameras.json for campy-align. Without a recording folder or --cameras-when-ready: at once, with
+		None (nobody waited for them).
+		"""
 		folder = getattr(self.args, "recording_folder", "")
 		if not folder or not self.box.cameras.when_ready:
-			return True
+			return True, None, {}
 		try:
 			with open(os.path.join(folder, "session.json"), encoding="utf-8") as f:
 				record = strictjson.load(f).get("recording")
 		except (OSError, ValueError, AttributeError, TypeError):
-			return False
-		cams = (record or {}).get("cameras") or []
-		return bool(cams) and all(c.get("ready") for c in cams)
+			return False, None, {}
+		if not isinstance(record, dict) or record.get("stopping"):
+			return False, None, {} # still waiting for them, or stopping: campy-acquire starts no trigger then either
+		cams = [c for c in record.get("cameras") or [] if isinstance(c, dict) and c.get("name") is not None]
+		ready = [str(c["name"]) for c in cams if c.get("ready")]
+		missing = {str(c["name"]): str(c.get("notReady") or "not ready") for c in cams if not c.get("ready")}
+		if not ready or missing and self.box.cameras.all_cameras:
+			if missing and ready and not self.cams_held:
+				self.cams_held = True
+				text = ("campy-box: no camera pulses for this recording, so no frames: box.all_cameras (--all-cameras) "
+					"starts them only with every camera, and campy stopped waiting without {}. Stop, and start "
+					"again.".format(Missing(missing)))
+				self.say(text)
+				self.Event(dict(kind="cameras_held", ready=sorted(ready), not_ready=missing, host_ns=clock.HostNs()))
+				self.Alert("session/campy-box-cameras", text)
+			return False, None, {}
+		return True, ready, missing
 
-	def StartCameras(self, out):
-		"""camgo: the pulses from now; their time 0 into <out>.cameras.json, and sync.json."""
+	def Alert(self, key, text):
+		# To the alerts' channels, as campy-session sends its own (session.Alert), in a thread of its own: sending can
+		# take seconds, and the loop keeps the board's watchdog fed
+		from campy import session
+		threading.Thread(target=session.Alert, args=(key, text), name="campy-box alert", daemon=True).start()
+
+	def StartCameras(self, out, ready=None, missing=None):
+		"""
+		camgo: the pulses from now; their time 0 into <out>.cameras.json, and sync.json. ready: the cameras that were
+		waiting for them (CamerasReady), kept as ready_before_pulses: campy-align starts those at trigger 1. missing:
+		those that were not, and why (not_ready), named in a critical alert.
+		"""
 		cams = self.box.cameras
 		words = self.board.Command("camgo {}".format(cams.frames)).Ok().split()
 		t0, period = int(words[3]), int(words[4])
 		t0_ns = self.HostNs(t0)
-		self.cams.update(started=True, running=True, t0_board_us=t0, t0_host_ns=t0_ns, frames=cams.frames)
+		missing = dict(missing or {})
+		self.cams.update(started=True, running=True, t0_board_us=t0, t0_host_ns=t0_ns, frames=cams.frames,
+			not_ready=missing)
 		record = dict(board="campy_outputs", fps=cams.fps, period_us=period, frames=cams.frames, pins=cams.pins,
 			t0_board_us=t0, t0_host_ns=t0_ns, rises="frame k (from 0) at t0 + k * period_us + period_us // 2",
-			sync=cams.SyncRecord(t0, t0_ns) if cams.sync else None)
+			sync=cams.SyncRecord(t0, t0_ns) if cams.sync else None,
+			ready_before_pulses=sorted(ready) if ready is not None else None, not_ready=missing)
 		WriteJson(out + ".cameras.json", record)
 		if cams.sync:
 			folder = getattr(self.args, "recording_folder", "")
@@ -1156,6 +1288,14 @@ class Runner:
 		self.Event(dict(kind="cameras_start", **record))
 		self.say("campy-box: the camera pulses started: {:g} fps ({} us), {}.".format(cams.fps, period,
 			"{} frames".format(cams.frames) if cams.frames else "until stopped"))
+		if missing:
+			text = ("campy-box started the camera pulses with {} of {} cameras, without {}. The recording goes on "
+				"without {}; one that comes up later joins at a later pulse, and campy-align places it from its "
+				"arrival times. To record with every camera, stop and start again (box.all_cameras: true holds the "
+				"pulses instead).").format(len(ready or []), len(ready or []) + len(missing), Missing(missing),
+				"it" if len(missing) == 1 else "them")
+			self.say(text)
+			self.Alert("session/campy-box-cameras", text)
 
 	def Waiting(self):
 		# --start-with-frames: no camera frame yet
@@ -1191,8 +1331,9 @@ class Runner:
 			self.beat = now = time.monotonic()
 			if box.cameras is not None and not self.cams["started"] and now - ready_at >= 0.2:
 				ready_at = now
-				if self.CamerasReady():
-					self.StartCameras(out)
+				ready, names, missing = self.CamerasReady()
+				if ready:
+					self.StartCameras(out, names, missing)
 			if self.state is None and not self.Waiting():
 				# The start: now, or at the first camera frame
 				self.started = now
@@ -1244,12 +1385,14 @@ class Runner:
 			inputs=self.counts["inputs"], links=self.counts["links"], watchdog=self.counts["watchdog"],
 			errors=self.counts["errors"], cameras=dict(self.cams) if self.box.cameras is not None else None)
 
-	def WriteStatus(self):
+	def WriteStatus(self, last=False):
+		# Every second from the loop: tried once, so a reader (campy-session) never holds up the task; the next comes in
+		# a second. The last, with how it ended: tried for up to a second, as nothing comes after it
 		path = getattr(self.args, "status_file", "")
 		if not path:
 			return
 		try:
-			WriteJson(path, self.StatusDict())
+			WriteJson(path, self.StatusDict(), wait_s=1.0 if last else 0.0)
 		except OSError:
 			pass
 
@@ -1275,7 +1418,8 @@ class Runner:
 				raise BoxError("no port for the board: --port, or board: port: in the task file")
 			boardlog = open(out + ".board.txt", "x", buffering=1)
 			self.board = outputs.Board(port, connection=self.connection, log=LogFile(self, boardlog),
-				listener=self.Listen, say=self.say, alive=self.Alive)
+				listener=self.Listen, say=self.say, alive=self.Alive, relink=RELINK_S, opener=self.opener,
+				resetter=self.resetter)
 			for command in box.Setup():
 				self.board.Command(command).Ok()
 			for command in box.SessionStarts():
@@ -1300,6 +1444,10 @@ class Runner:
 			code = 1
 		finally:
 			if self.board is not None:
+				# The frames the board counted, to the last (its t lines come once a second): beside a trigger it
+				# doesn't make (a Pico, an Arduino), what to compare with each camera's frames
+				if not self.board.lost:
+					self.board.SafeSync()
 				self.board.Close() # alloff: outputs low, links disarmed, servos to their safe positions
 			try:
 				self.writer.Close()
@@ -1314,7 +1462,7 @@ class Runner:
 				boardlog.close()
 			with open(out + ".json", "x") as f:
 				strictjson.dump(summary, f, indent=2)
-			self.WriteStatus()
+			self.WriteStatus(last=True)
 			self.say("campy-box: {} trials; ended: {}. Summary in {}.json.".format(self.trial, self.end_why, out))
 		return code
 
@@ -1339,7 +1487,7 @@ class Runner:
 			out=os.path.abspath(out), seed=self.seed, trials=self.trial, ended=self.end_why,
 			task_ended=self.StatusDict()["task_ended"], last_state=self.state, cameras=self.StatusDict()["cameras"],
 			seconds=round(time.monotonic() - self.started, 3) if self.started else 0, counts=self.counts,
-			last_frame=self.LastFrame(), clock=dict(
+			last_frame=self.LastFrame(), board_frames=board.frames if board is not None else None, clock=dict(
 				round_trip_ms=board.clock.RoundTrip() / 1e6 if board is not None and board.clock.RoundTrip() else None,
 				fit=list(board.clock.fit) if board is not None and board.clock.fit else None))
 
@@ -1408,14 +1556,19 @@ def Main(argv=None):
 		"stopped")
 	p.add_argument("--camera-pins", default="", help="the cameras' pins on the board, comma-separated (campy's "
 		"digitalPins)")
-	p.add_argument("--cameras-when-ready", action="store_true", help="start the pulses once every camera of the "
-		"recording (--recording-folder) is waiting for them")
+	p.add_argument("--cameras-when-ready", action="store_true", help="start the pulses once campy-acquire has stopped "
+		"waiting for the cameras of the recording (--recording-folder), with those that are ready")
+	p.add_argument("--all-cameras", action="store_true", help="with --cameras-when-ready: start the pulses only if every "
+		"camera is ready (else none: no frames); without it, with those that are once campy-acquire stops waiting")
 	p.add_argument("--camera-watch-ms", type=int, default=0, help="the board stops the pulses after that long without a "
 		"word from campy-box (0: never)")
 	p.add_argument("--sync-pin", default=None, help="the sync output's pin (campy's syncPin)")
 	p.add_argument("--sync-seed", default=None, help="its seed (campy's syncSeed; default: a new one)")
 	p.add_argument("--sync-pulse-ms", type=float, default=10.0, help="its pulse (syncPulseMs)")
 	p.add_argument("--sync-gap-ms", default="200,1000", help="its shortest and longest gap (syncGapMs)")
+	p.add_argument("--all-lines", action="store_true", help="the board says every frame's line and every train pulse "
+		"(logged), not a frame's line a second and none per train pulse: more USB traffic, which its link stalls "
+		"under now and then (recovered: docs/operant-boxes.md, The USB link)")
 	p.add_argument("--live-name", default="", help="campy-live's liveFeedName, for the poses (default: live: name: in "
 		"the task file, else campy-live)")
 	p.add_argument("--ready-file", default="", help="written once the board is set up")
@@ -1423,11 +1576,12 @@ def Main(argv=None):
 	args = p.parse_args(argv)
 	try:
 		box = Box(Load(args.task))
+		box.all_lines = args.all_lines
 		if args.camera_fps:
 			box.UseCameras(Cameras(args.camera_fps, args.camera_frames, [p for p in args.camera_pins.split(",") if p],
 				sync_pin=args.sync_pin, sync_seed=args.sync_seed, sync_pulse_ms=args.sync_pulse_ms,
 				sync_gap_ms=[g for g in args.sync_gap_ms.split(",") if g], when_ready=args.cameras_when_ready,
-				watch_ms=args.camera_watch_ms))
+				watch_ms=args.camera_watch_ms, all_cameras=args.all_cameras))
 	except (BoxError, RulesError, OSError) as e:
 		print("campy-box: {}".format(e))
 		return 2

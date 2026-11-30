@@ -375,7 +375,6 @@ class CameraRings:
 
 
 def args_for(prefix, out, *extra):
-	p = ["rules.yaml", "--name", prefix, "--out", out, "--poll-ms", "0.2", "--wait-sec", "5"] + list(extra)
 	# Runner's own parsing, without running Main's signal setup
 	ns = types.SimpleNamespace(rules="rules.yaml", name=prefix, port="", dry_run=False, replay="", out=out,
 		bound_ms=None, stale_ms=200.0, poll_ms=0.2, wait_sec=5.0, duration_s=0.0, live_wait_s=float("inf"))
@@ -609,19 +608,60 @@ class FakePort:
 		pass
 
 
+class DeadPort(FakePort):
+	"""An open port that hears nothing, whatever is sent: every other open of a Nano ESP32's port on Windows."""
+
+	def __init__(self):
+		super().__init__()
+		self.closed = False
+
+	def write(self, data):
+		with self.lock:
+			self.written.append(data.decode().strip())
+
+	def close(self):
+		self.closed = True
+
+
+def test_an_open_that_hears_nothing_is_opened_again(monkeypatch):
+	# On Windows every other open of the board's port heard nothing (a real Nano ESP32, 23 November): campy-box's
+	# first open of the day landed on one and stopped ("did not answer id"). Now such an open is closed and the port
+	# opened again
+	monkeypatch.setattr(outputs, "OPEN_ANSWER_S", 0.1)
+	opened = []
+
+	def alternating():
+		opened.append(DeadPort() if len(opened) % 2 == 0 else FakePort())
+		return opened[-1]
+
+	board = outputs.Board(port="fake", opener=alternating, heartbeat=0, sync=0)
+	try:
+		assert len(opened) == 2 and board.connection is opened[1] and opened[0].closed
+		assert opened[0].written == ["id"] and opened[1].written[:2] == ["id", "id"] # its own check, then Board's
+	finally:
+		board.Close(off=False)
+	# None answers: OPEN_TRIES opens, then one more whose id fails as before, saying why
+	dead = []
+	with pytest.raises(outputs.BoardError, match=r"did not answer as campy_outputs"):
+		outputs.Board(port="fake", opener=lambda: dead.append(DeadPort()) or dead[-1], heartbeat=0, sync=0)
+	assert len(dead) == outputs.OPEN_TRIES + 1 and all(p.closed for p in dead[:-1])
+
+
 def test_board_refuses_an_older_or_newer_sketch():
 	# A board still running the sketch from before pull request 304 answers id with version 1, one from before the
-	# operant box's inputs and servos 2, one from before the camera pulses 3: campy-rules says to upload the new one,
-	# and why
-	with pytest.raises(outputs.BoardError, match=r"older campy_outputs \(version 1\).*needs version 4.*frames.*Upload"):
+	# operant box's inputs and servos 2, one from before the camera pulses 3, one from before linkwatch 4: campy-rules
+	# says to upload the new one, and why
+	with pytest.raises(outputs.BoardError, match=r"older campy_outputs \(version 1\).*needs version 5.*frames.*Upload"):
 		outputs.Board(connection=FakePort(version=1), port="fake", heartbeat=0, sync=0)
-	with pytest.raises(outputs.BoardError, match=r"older campy_outputs \(version 2\).*needs version 4.*servos.*Upload"):
+	with pytest.raises(outputs.BoardError, match=r"older campy_outputs \(version 2\).*needs version 5.*servos.*Upload"):
 		outputs.Board(connection=FakePort(version=2), port="fake", heartbeat=0, sync=0)
-	with pytest.raises(outputs.BoardError, match=r"older campy_outputs \(version 3\).*needs version 4.*camera pulses.*Upload"):
+	with pytest.raises(outputs.BoardError, match=r"older campy_outputs \(version 3\).*needs version 5.*camera pulses.*Upload"):
 		outputs.Board(connection=FakePort(version=3), port="fake", heartbeat=0, sync=0)
-	with pytest.raises(outputs.BoardError, match=r"newer campy_outputs \(version 5\).*Update campy"):
-		outputs.Board(connection=FakePort(version=5), port="fake", heartbeat=0, sync=0)
-	assert "not campy_outputs version 4" in outputs.Mismatch("fake", "ok something 2")
+	with pytest.raises(outputs.BoardError, match=r"older campy_outputs \(version 4\).*needs version 5.*USB link.*Upload"):
+		outputs.Board(connection=FakePort(version=4), port="fake", heartbeat=0, sync=0)
+	with pytest.raises(outputs.BoardError, match=r"newer campy_outputs \(version 6\).*Update campy"):
+		outputs.Board(connection=FakePort(version=6), port="fake", heartbeat=0, sync=0)
+	assert "not campy_outputs version 5" in outputs.Mismatch("fake", "ok something 2")
 
 
 def test_a_lost_answer_never_goes_to_the_wrong_command():
@@ -1012,8 +1052,18 @@ def test_the_recording_ending_while_campy_live_is_gone_ends_campy_rules_with_all
 	assert any("the recording ended while campy-live was gone" in x for x in runner.said_lines)
 
 
+def knows_the_cameras(runner):
+	# campy-rules has taken the recording's cameras (Recording.Snap: at its first look between sets, once sets came)
+	return lambda: runner.recording is not None and runner.recording.Known()
+
+
 def test_the_recording_ending_first_ends_campy_rules_with_campy_live(monkeypatch, tmp_path):
-	# The usual end: the cameras stop, then campy-live ends: no waiting, everything off as before
+	# The usual end: the cameras stop, then campy-live ends: no waiting, everything off as before.
+	# The recording ends only once campy-rules has taken its cameras, as with a real one (campy-rules started before
+	# it, looking between sets 0.2 ms apart). This test's recording is 5 sets, about 150 ms, and campy-rules sets its
+	# board up (about 10 commands and their answers) after the test sees it: GitHub's Windows runner, busy, twice
+	# looked first only after the recording had ended (18 November), and so said "campy-live ended." alone (the test
+	# below makes that start late on purpose)
 	port = SketchPort()
 	marks = {}
 
@@ -1021,6 +1071,7 @@ def test_the_recording_ending_first_ends_campy_rules_with_campy_live(monkeypatch
 		for k in range(1, 6):
 			feed.Write(make_row(k, IN_NEST, t_ns=clock.HostNs()))
 			time.sleep(1 / 60)
+		assert until(knows_the_cameras(runner))
 		time.sleep(0.05)
 		marks["ended"] = clock.HostNs()
 		feed.cameras.Close()
@@ -1031,7 +1082,44 @@ def test_the_recording_ending_first_ends_campy_rules_with_campy_live(monkeypatch
 	assert (alloff - marks["ended"]) / 1e6 < 1000
 	assert runner.counts["live_gaps"] == 0
 	assert not [e for e in events if e["kind"] in ("live_gone", "live_back")]
-	assert any("campy-live ended, and the recording with it" in x for x in runner.said_lines), runner.said_lines
+	# How it says so: campy-live's results ending with the cameras' (seen together), or, when it looks at the cameras
+	# between the two (the test closes them a moment apart, as campy-acquire and campy-live end; a busy runner let it
+	# look in between once, GitHub's Windows runner on 18 November), the cameras' feeds ending, then the results'. Both
+	# are this test's end; "campy-live ended." alone would mean it never knew the recording's cameras
+	ends = [x for x in runner.said_lines if "ended" in x]
+	assert any("campy-live ended, and the recording with it" in x or "the recording ended (its cameras' live feeds "
+		"did), and campy-live's results stopped with it" in x for x in ends), ends
+
+
+def test_a_recording_over_before_campy_rules_looks_ends_it_at_once(monkeypatch, tmp_path):
+	# campy-rules' loop starts only after the recording's cameras and campy-live's results have both ended (what a
+	# busy runner did to the test above, here on purpose): its first look finds the cameras ended, so it never knew
+	# them recording. It ends at once all the same: everything off, no wait for campy-live, no gap counted
+	port = SketchPort()
+	marks = {}
+	over = threading.Event()
+	loop = rules.Runner.Loop
+
+	def late(self, *args):
+		assert until(over.is_set)
+		return loop(self, *args)
+	monkeypatch.setattr(rules.Runner, "Loop", late)
+
+	def feed_rows(feed, runner):
+		for k in range(1, 6):
+			feed.Write(make_row(k, IN_NEST, t_ns=clock.HostNs()))
+			time.sleep(1 / 60)
+		marks["ended"] = clock.HostNs()
+		feed.cameras.Close()
+		feed.Close()
+		over.set()
+		assert until(lambda: alloff_after(port, marks["ended"]), 3)
+	runner, events = run_on_port(monkeypatch, tmp_path, port, LASER_RULE, feed_rows, cameras=True)
+	assert (alloff_after(port, marks["ended"]) - marks["ended"]) / 1e6 < 1000
+	assert not runner.recording.Known() # the cameras had ended at its first look
+	assert runner.counts["rows"] == 5 and runner.counts["live_gaps"] == 0
+	assert not [e for e in events if e["kind"] in ("live_gone", "live_back")]
+	assert [x for x in runner.said_lines if "ended" in x] == ["campy-rules: campy-live ended."]
 
 
 @pytest.mark.parametrize("cameras, arg", [(False, {}), (True, {"live_wait_s": 0.0})])
@@ -1310,10 +1398,17 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 	assert len(pokes) >= 4, events
 	for e in pokes:
 		# (seen in real time: later than the edge on a busy computer)
-		assert e["input"] == "poke" and (e["board_us"] - 500000) % 250000 < 50000 and e["board_frame"] >= 1, e
+		# (or a little before it: the sketch stamps an edge with the time it read just before looking at the pins,
+		# and the edge can come in between; seen 1 us early on GitHub's runner. On a busy computer the simulated
+		# board's process can pause between the two reads: up to 3.7 ms in 472 runs on a loaded Mac, so 10 ms)
+		off = (e["board_us"] - 500000) % 250000
+		assert e["input"] == "poke" and (off < 50000 or off > 250000 - 10000) and e["board_frame"] >= 1, e
 	pulses = [e for e in events if e["kind"] == "command" and e["command"].startswith("pulse 3 2000")]
-	# Each poke rewarded once (a poke lasts 40 ms: two or three sets, one start of the rule), within a few sets
-	assert abs(len(pulses) - len(pokes)) <= 1, (pokes, pulses)
+	# Each poke rewarded once (a poke lasts 40 ms: two or three sets, one start of the rule), within a few sets. Only
+	# pokes in the frames fed (up to set k0 + 89): the board keeps stamping pokes during the wait and the stop after
+	# the last set, with no set to reward them, one usually and two when a busy computer makes the stop slow
+	fed = [e for e in pokes if e["board_frame"] <= k0 + 89]
+	assert abs(len(pulses) - len(fed)) <= 1, (pokes, pulses)
 	summary = json.load(open(out + ".json"))
 	assert summary["inputs"]["poke"]["went_active"] == len(pokes) and summary["counts"]["inputs"] >= 2 * len(pokes) - 1
 	assert any(l.startswith("> in 0 100 1 0 1000") for l in [x.split(" ", 1)[1] for x in open(out + ".board.txt")])

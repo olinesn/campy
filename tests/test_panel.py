@@ -24,7 +24,7 @@ import zlib
 import numpy as np
 import pytest
 
-from campy import bookmarks, panel
+from campy import bookmarks, panel, session
 from test_session import NAMES, emu_session, frames, home, recorded, the_folder # noqa: F401 (home: a fixture)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -226,6 +226,37 @@ def raw(p, method, path, headers=None, body=None):
 		return r.status, json.loads(data or b"{}")
 	finally:
 		c.close()
+
+
+def test_a_refused_post_has_its_body_read_first():
+	# The panel reads a POST's body before answering it, a refusal too: on Windows a connection closed with its
+	# request's body unread is reset, and the client saw "connection aborted" (WinError 10053) instead of the 403
+	# (now and then on GitHub's Windows runner). Read: the refusal comes back whole, the body sent first in full
+	import socket
+	p, calls = stub_panel()
+	try:
+		body = b'{"notes": "' + b"x" * 200000 + b'"}' # more than a socket buffer holds
+		for headers, want in (([b"Origin: https://evil.example"], 403), ([b"Content-Length: -5"], 400)):
+			s = socket.create_connection(("127.0.0.1", p.port), timeout=10)
+			try:
+				length = [] if any(h.startswith(b"Content-Length") for h in headers) else \
+					[b"Content-Length: %d" % len(body)]
+				request = b"\r\n".join([b"POST /start?t=" + p.token.encode() + b" HTTP/1.1", b"Host: 127.0.0.1",
+					b"Content-Type: text/plain"] + headers + length + [b"", b""])
+				s.sendall(request + (body if length else b""))
+				answer = b""
+				while True:
+					chunk = s.recv(65536)
+					if not chunk:
+						break
+					answer += chunk
+			finally:
+				s.close()
+			assert answer.startswith(b"HTTP/1.0 %d" % want) or answer.startswith(b"HTTP/1.1 %d" % want), answer[:200]
+		assert calls == []
+	finally:
+		p.server.shutdown()
+		p.server.server_close()
 
 
 def test_the_page_answers_only_its_key_from_this_computer():
@@ -594,7 +625,7 @@ def test_a_length_that_fits_on_the_disk(tmp_path, home, monkeypatch):
 
 
 def test_a_length_that_does_not_fit_is_refused(tmp_path, home, monkeypatch):
-	# 6 days: about 2,910 GB, against 378 GB free (the ChronicRecord PC's one disk, the day it nearly started)
+	# 6 days: about 2,910 GB, against 378 GB free (the Dell Pro Max Slim FCS1250's one disk, the day it nearly started)
 	p = disk_panel(tmp_path, monkeypatch, 378)
 	assert p.Start({"length": 518400}).startswith("Can't start: Disk: this length needs about 2,910 GB of the 378 GB "
 		"free: 2,534 GB short, an estimate")
@@ -1127,7 +1158,8 @@ def run_node(code):
 	node = shutil.which("node")
 	if node is None:
 		pytest.skip("no node to run the page's script")
-	r = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=60)
+	# node writes UTF-8; Windows would read it in its own code page (a "·" in the page's text then comes back garbled)
+	r = subprocess.run([node, "-e", code], capture_output=True, text=True, encoding="utf-8", timeout=60)
 	assert r.returncode == 0, r.stderr
 	return json.loads(r.stdout)
 
@@ -1177,6 +1209,56 @@ console.log(JSON.stringify({first, pct, steady1, eased, check, none, gone}));
 	assert out["steady1"] == 199 # the same end time: a second less
 	assert out["eased"] == pytest.approx(198 + 30 / 3) # the estimate went 30 s up: a third of it now
 	assert out["check"] == 400 and out["none"] is None and out["gone"] is None
+
+
+def test_the_copy_card_shows_the_copys_speed_or_its_stall():
+	# The row: "7.2 of 7.7 GB at 110 MB/s, 5:52, …" (the server's recent speed), "… read back at 210 MB/s" while it is
+	# checked; stalled: how long nothing was done, and no time left. The corner, under the big numbers: the speed and
+	# when it should be done, or "stalled" and for how long, counting on every second
+	_, fns = page_functions("copyText", "copyRate", "copyEta", "etaLeft", "speedText", "gb", "dur", "mss", "clockAt",
+		"followEta", "paintEta")
+	out = run_node("""
+let T = 1e12; Date.now = () => T; let bgEta = null, etaHtml = null; const el = {};
+function $(id){ return el[id] = el[id] || {}; }
+""" + fns + """
+const j = {state: "copying", phase: "copying", folder: "f", to: "/share", done_bytes: 7.2e9, bytes: 7.7e9, seconds: 352,
+  eta_s: 30, speed: 110.4e6, stalled_s: null};
+followEta(j); paintEta(); const row = copyText(j), corner = $("bgetaend").textContent, big = $("bgetanum").textContent;
+const slow = copyText(Object.assign({}, j, {speed: 4.26e6})), crawl = copyText(Object.assign({}, j, {speed: 0.5e6}));
+const unknown = copyText(Object.assign({}, j, {speed: null}));
+const check = copyText({state: "copying", phase: "checking", checked_bytes: 3.1e9, check_bytes: 7.7e9, seconds: 400,
+  speed: 210e6, stalled_s: null, eta_s: null});
+const st = Object.assign({}, j, {speed: null, eta_s: null, stalled_s: 45});
+const stalled = copyText(st); followEta(st); paintEta(); const stallBig = $("bgetanum").textContent, stall1 = $("bgetaend").textContent;
+T += 2000; followEta(Object.assign({}, st, {stalled_s: 46})); paintEta(); const stall2 = $("bgetaend").textContent;
+console.log(JSON.stringify({row, corner, big, slow, crawl, unknown, check, stalled, stallBig, stall1, stall2}));
+""")
+	assert out["row"].startswith("copying into /share: 7.2 of 7.7 GB at 110 MB/s, 5:52, under a minute left (done around ")
+	assert out["corner"].startswith("110 MB/s · done around ") and out["corner"].endswith(", then checked")
+	assert out["big"] == "0:30"
+	assert " at 4.3 MB/s, " in out["slow"] and " at 0.50 MB/s, " in out["crawl"]
+	assert out["unknown"].startswith("copying into /share: 7.2 of 7.7 GB, 5:52")
+	assert out["check"].startswith("checking the copy byte for byte: 3.1 of 7.7 GB read back at 210 MB/s, 6:40")
+	assert out["stalled"] == "copying into /share: 7.2 of 7.7 GB, nothing copied for the last 0:45, 5:52" # no time left
+	assert out["stallBig"] == "stalled" and out["stall1"] == "nothing copied for 0:45"
+	assert out["stall2"] == "nothing copied for 0:47" # counted on from the first status, not back with a poll's delay
+
+
+def test_the_copy_card_plots_the_speed_since_the_phase_began():
+	# A small area under a line in the corner, from 0 to the phase's peak, time across; nothing under two points
+	from campy import panelpage
+	assert 'id="bgetaplot"' in panelpage.PAGE
+	_, fns = page_functions("speedPlot", "speedText", "dur")
+	out = run_node(fns + """
+const svg = speedPlot([[3, 100e6], [6, 0], [9, 50e6]]);
+console.log(JSON.stringify({svg, none: speedPlot([[3, 1e8]]), empty: speedPlot(null)}));
+""")
+	svg = out["svg"]
+	assert svg.startswith("<svg") and "<polyline" in svg and "<polygon" in svg
+	line = re.search(r'<polyline points="([^"]+)"', svg).group(1).split()
+	assert line == ["0.0,2.0", "150.0,38.0", "300.0,20.0"] # the peak at the top, none at the bottom
+	assert "since it began (0:09) · peak 100 MB/s" in svg
+	assert out["none"] == "" and out["empty"] == ""
 
 
 def test_the_pages_text_is_in_rem_and_can_be_made_larger():
@@ -1336,6 +1418,22 @@ def test_a_folder_panel_takes_the_rig_lock_when_a_config_asks(tmp_path, home, mo
 	assert ran == [("auto", "panel-look", "configs")]
 
 
+def test_the_panel_takes_the_rig_with_ephys_allowed(tmp_path, home, monkeypatch):
+	# SpikeGLX started by hand beside the panel (ChronicRecord's OneBox) mustn't keep it waiting for the rig
+	rig = tmp_path / "rig.py"
+	rig.write_text("")
+	calls = []
+	monkeypatch.setattr(subprocess, "call", lambda cmd, env=None: calls.append((cmd, env)) or 0)
+	# Not in this test's process: SIGINT ignored here would be every later test's child's too (a panel that
+	# then can't be stopped with Ctrl-C)
+	monkeypatch.setattr(panel, "IgnoreCtrlC", lambda: None)
+	monkeypatch.delenv("RIG_JOB", raising=False)
+	monkeypatch.setenv("RIG_ALLOW", "trigger")
+	assert panel.UnderRig(str(rig), "panel-look", "configs", ["--no-browser"]) == 0
+	(cmd, env), = calls
+	assert cmd[1:3] == [str(rig), "run"] and env["RIG_ALLOW"] == "ephys,trigger"
+
+
 @POSIX
 def test_a_folder_panel_records_with_the_experiment_picked_on_its_page(tmp_path, home):
 	# Opened on one experiment (3 cameras that never take a frame), switched on the page to the emulated cameras'
@@ -1416,6 +1514,14 @@ def test_trigger_check(monkeypatch):
 	assert level == "block" and "no pico: section to start it" in text
 	assert panel.TriggerCheck(pico, object(), ports=lambda: []) == ("ok", "Trigger: the Pico")
 	assert panel.TriggerCheck(dict(pico, cameraTrigger="None"), None, ports=lambda: []) is None
+	# With an operant box beside it (box:, its board counting the Pico's pulses on D10): still the Pico's
+	assert panel.TriggerCheck(pico, object(), ports=lambda: [], box={"task": "t.yaml"}) == ("ok", "Trigger: the Pico")
+	# A rig whose operant box's board pulses the cameras: the config must run the box (its box: section)
+	boxrig = {"startArduino": False, "triggerController": "box", "cameraTrigger": "Line3"}
+	level, text = panel.TriggerCheck(boxrig, None, ports=lambda: [])
+	assert level == "block" and "no box: section to run it" in text
+	assert panel.TriggerCheck(boxrig, None, ports=lambda: [], box={"task": "t.yaml"}) == ("ok",
+		"Trigger: the operant box's board (campy-box)")
 	# An external trigger on a rig that names no board (startArduino False): as before, no line
 	assert panel.TriggerCheck({"startArduino": False, "cameraTrigger": "Line3"}, None, ports=lambda: []) is None
 
@@ -1452,3 +1558,205 @@ def test_the_panel_says_a_camera_unplugged_and_shows_the_others(monkeypatch):
 		for w in writers:
 			w.Close()
 		health.Detach()
+
+
+# ------------------------------------------------------------------ the Ephys section (campy/ephyslive.py)
+
+def test_the_ephys_section_reads_spikeglx_in_a_process_of_its_own(tmp_path, monkeypatch):
+	# The page opens the section: the panel starts campy-ephys serve, which reads the stand-in SpikeGLX (a run going,
+	# a probe of 32 channels) with read-only calls; the page's requests go through the panel with the page's key, and
+	# on to the process with its own. Closing the section ends the process, and so does a page that stops asking
+	from test_ephyslive import FakeState, Synthetic
+	data, geometry, truth = Synthetic(seconds=2.0, n=32)
+	# Camera pulses on the OneBox (spikeglx.stream [1, 0]), a bout of 120 (2 s) every 10 s from the run's 3rd second;
+	# the Pico's status says 1,200 so far: the frames are numbered from 1,200 at the first bout the reading sees start
+	state = FakeState(tmp_path, data, t_run=time.time(), camera={"fps": 60, "bit": 2, "bouts": [[3 + 10 * b, 120]
+		for b in range(6)]})
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(state))
+	monkeypatch.setattr(panel, "EPHYS_IDLE_S", 3)
+	pico_status = tmp_path / "status.json"
+	pico_status.write_text(json.dumps({"pulses": 1200, "bout": 3}))
+	p, calls = stub_panel(SERVE_PORT + 60)
+	p.ephys = panel.EphysView({"sdk": FAKE_SDK, "host": "127.0.0.1", "port": 4142, "stream": [1, 0]}, str(pico_status))
+	key = "?t=" + p.token
+	post = lambda path, body: raw(p, "POST", path + key, {"Content-Type": "application/json"}, json.dumps(body))
+	try:
+		code, said = raw(p, "GET", "/ephys.json" + key)
+		assert code == 200 and said["open"] is False and said["status"]["open"] is False
+		assert raw(p, "GET", "/ephys.json?t=wrong")[0] == 403
+		assert post("/ephys", {"open": True})[0] == 200
+		deadline, said = time.monotonic() + 60, {}
+		while time.monotonic() < deadline:
+			code, said = raw(p, "GET", "/ephys.json" + key + "&stream=1&snippets=0")
+			if code == 200 and said.get("live") and said["live"]["spikes"]["sample"] and said.get("stream"):
+				break
+			time.sleep(0.3)
+		assert said["status"]["open"] and said["health"]["reading"], said
+		assert len(said["stream"]["x"]) == 32 and said["stream"]["threshold"] == [4.5] * 32
+		assert said["live"]["scope"]["channels"] and len(said["live"]["rates"]["channel"]) == 32
+		# Each spike's camera frame: numbered from the Pico's count once a bout's start is seen
+		deadline = time.monotonic() + 30
+		while time.monotonic() < deadline:
+			code, said = raw(p, "GET", "/ephys.json" + key)
+			if (said["health"].get("camera") or {}).get("known"):
+				break
+			time.sleep(0.3)
+		assert said["health"]["camera"]["state"].startswith("counting camera pulses") and said["health"]["camera"]["known"]
+		assert 1200 <= said["health"]["camera"]["frame"] < 1320 and said["health"]["camera"]["bout"] == 3
+		code, said = raw(p, "GET", "/ephys.json" + key)
+		numbered = [f for f in said["live"]["camera"]["frame"] if f >= 0]
+		assert numbered and min(numbered) >= 1200 and all(f == -1 or f >= 1200 for f in said["live"]["camera"]["frame"])
+		# The page's scope and threshold, on to the process
+		assert post("/ephys-scope", {"channels": [3, 4, 5, 6]}) == (200, {"ok": True})
+		assert post("/ephys-threshold", {"k": 6, "channel": 3}) == (200, {"ok": True})
+		code, said = post("/ephys-threshold", {"k": 50})
+		assert code == 409 and "2 to 20" in said["error"]
+		time.sleep(0.5)
+		code, said = raw(p, "GET", "/ephys.json" + key + "&stream=1")
+		assert said["live"]["scope"]["channels"] == [3, 4, 5, 6] and said["stream"]["threshold"][3] == 6.0
+		# Closing the section ends the process
+		child = p.ephys.child
+		assert post("/ephys", {"open": False})[0] == 200
+		assert child.poll() is not None and p.ephys.Status()["open"] is False
+		# Only reads: nothing set, started or stopped in SpikeGLX. Read once the process has ended: the stand-in
+		# rewrites its state at every read, and Windows can't open a file while it's being replaced (GitHub's Windows
+		# runner, 18 November)
+		assert set(json.loads(state.read_text())["calls"]) == {"fetch"}
+		# A page that stops asking (its tab closed): the process ends by itself
+		post("/ephys", {"open": True})
+		deadline = time.monotonic() + 60
+		while not p.ephys.Running() and time.monotonic() < deadline:
+			time.sleep(0.2)
+		child = p.ephys.child
+		# Ended by itself, and cleanly: what it said comes with a failure (a crash's traceback of every thread, from
+		# faulthandler; it aborted once on GitHub's Linux runner, 29 November, with nothing to say why)
+		assert child.wait(timeout=30) == 0, p.ephys.Output()
+		assert "nothing asked for 3 s: ending." in p.ephys.Output()[-1], p.ephys.Output()
+	finally:
+		p.ephys.Shutdown()
+		p.server.shutdown()
+		p.server.server_close()
+
+
+def test_spikeglx_match_starts_the_reader_matching_with_the_templates(tmp_path):
+	# spikeglx.match: campy-ephys serve gets --match with the templates, and only with them; off by default
+	from campy import spikeglx as sglx
+	templates = tmp_path / "templates.npz"
+	templates.write_bytes(b"")
+	base = {"sdk": FAKE_SDK, "host": "127.0.0.1", "port": 4142, "stream": [1, 0], "templates": str(templates)}
+
+	def Command(**given):
+		view = panel.EphysView(session.Section("spikeglx", dict(base, **given), sglx.KEYS))
+		try:
+			cmd = view.Command()
+			return cmd[cmd.index("--templates") + 1:cmd.index("--obx-ip")] if "--templates" in cmd else None, \
+				list(view.log)
+		finally:
+			view.Shutdown()
+
+	assert Command() == ([str(templates)], [])
+	split = ["--split", "threads"] # a multi-shank probe's shanks side by side, by default
+	assert Command(match="learned") == ([str(templates), "--match", "learned"] + split, [])
+	assert Command(match=" Learned ") == ([str(templates), "--match", "learned"] + split, [])
+	assert Command(match=8) == ([str(templates), "--match", "8"] + split, [])
+	assert Command(match=8.5) == ([str(templates), "--match", "8.5"] + split, [])
+	assert Command(match="9") == ([str(templates), "--match", "9"] + split, [])
+	for off in ("", 0, "0", "off"):
+		assert Command(match=off) == ([str(templates)], [])
+	# No templates: nothing to match, and the panel says so
+	cmd, log = Command(match="learned", templates="")
+	assert cmd is None and log == ["spikeglx.match: no templates to match (spikeglx.templates): threshold crossings only"]
+	# A value it can't use stops the config at the start, with what it takes (YAML's off is False: not a match)
+	for bad in ("fast", -1, float("nan"), float("inf")):
+		with pytest.raises(sglx.SpikeGLXError, match="spikeglx.match: \"learned\""):
+			sglx.SpikeGLX(session.Section("spikeglx", dict(base, match=bad), sglx.KEYS))
+	with pytest.raises(session.SessionError, match="spikeglx.match: False is not text or a whole number or a number"):
+		session.Section("spikeglx", dict(base, match=False), sglx.KEYS)
+
+
+def test_spikeglx_split_says_how_the_reader_matches_a_multi_shank_probe(tmp_path):
+	# spikeglx.split: campy-ephys serve gets --split with --match ("threads" by default: a multi-shank probe's shanks
+	# side by side); a value it can't use stops the config at the start, with what it takes
+	from campy import spikeglx as sglx
+	templates = tmp_path / "templates.npz"
+	templates.write_bytes(b"")
+	base = {"sdk": FAKE_SDK, "host": "127.0.0.1", "port": 4142, "stream": [1, 0], "templates": str(templates)}
+
+	def Command(**given):
+		view = panel.EphysView(session.Section("spikeglx", dict(base, **given), sglx.KEYS))
+		try:
+			cmd = view.Command()
+			return cmd[cmd.index("--templates") + 1:cmd.index("--obx-ip")], list(view.log)
+		finally:
+			view.Shutdown()
+
+	for given, want in ((None, "threads"), ("", "threads"), ("threads", "threads"), ("serial", "serial"),
+			(" Whole ", "whole")):
+		extra = {} if given is None else {"split": given}
+		assert Command(match="learned", **extra) == ([str(templates), "--match", "learned", "--split", want], [])
+	assert Command(split="serial") == ([str(templates)], []) # nothing to split without matching
+	for bad in ("shanks", "parallel"):
+		with pytest.raises(sglx.SpikeGLXError, match="spikeglx.split: \"threads\""):
+			sglx.SpikeGLX(session.Section("spikeglx", dict(base, match="learned", split=bad), sglx.KEYS))
+	with pytest.raises(session.SessionError, match="spikeglx.split: 2 is not text"):
+		session.Section("spikeglx", dict(base, split=2), sglx.KEYS)
+
+
+@pytest.mark.parametrize("devices, card", [(None, True), ("(20,1,1)(20,obx)", True), ("(20,1,1)", True),
+	("(20,obx)", False), ("(20,obx)(21,obx)", False), ("(0,nidq)", True)])
+def test_the_live_ephys_card_only_for_an_experiment_that_records_a_probe(tmp_path, home, monkeypatch, devices, card):
+	# A config whose spikeglx.devices names only OneBoxes (fiber photometry without a probe, chronic_photometry.yaml)
+	# has no Live ephys card: there is no probe for it to read. With a probe named, no devices given (SpikeGLX's own
+	# saved settings) or devices campy leaves to SpikeGLX (an NI-DAQ), it has the card as before
+	from campy import spikeglx
+	from test_session import write_config
+	section = dict({"sdk": FAKE_SDK}, **({"devices": devices} if devices else {}))
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 30, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60}, spikeglx=section)
+	monkeypatch.setattr(spikeglx.SpikeGLX, "Check", lambda self: "SpikeGLX: idle, TTL trigger")
+	p = panel.Panel(str(config), browser=False)
+	try:
+		assert (p.ephys is not None) is card
+		assert spikeglx.RecordsProbe(section) is card
+	finally:
+		if p.ephys is not None:
+			p.ephys.Shutdown()
+
+
+def test_the_photometry_only_experiment_has_no_live_ephys_card():
+	# The ChronicRecord rig's own photometry-only config, as campy ships it
+	import yaml
+	from campy import spikeglx
+	with open(os.path.join(REPO, "chronicrecord", "chronic_photometry.yaml")) as f:
+		assert spikeglx.RecordsProbe(yaml.safe_load(f)["spikeglx"]) is False
+	with open(os.path.join(REPO, "chronicrecord", "chronic_session.yaml")) as f:
+		assert spikeglx.RecordsProbe(yaml.safe_load(f)["spikeglx"]) is True
+
+
+def test_the_ephys_reader_runs_with_one_math_thread(monkeypatch):
+	# campy-ephys serve's math library at one thread (several cores each slowed the matcher, and several probes fell
+	# behind); the panel's own environment, and so campy-live's, is left as it is
+	monkeypatch.setenv("OPENBLAS_NUM_THREADS", "8")
+	monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+	view = panel.EphysView({"sdk": FAKE_SDK, "host": "127.0.0.1", "port": 4142, "stream": [1, 0]})
+	try:
+		env = view.ChildEnv()
+		for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+				"NUMEXPR_NUM_THREADS"):
+			assert env[name] == "1", name
+		assert env["CAMPY_EPHYS_KEY"] == view.key and env["PYTHONPATH"].split(os.pathsep)[0] == REPO
+		assert os.environ["OPENBLAS_NUM_THREADS"] == "8" and "OMP_NUM_THREADS" not in os.environ
+	finally:
+		view.Shutdown()
+
+
+def test_no_ephys_section_without_spikeglx():
+	p, calls = stub_panel(SERVE_PORT + 61)
+	p.ephys = None
+	try:
+		key = "?t=" + p.token
+		assert raw(p, "GET", "/ephys.json" + key)[0] == 404
+		assert raw(p, "POST", "/ephys" + key, {"Content-Type": "application/json"}, "{}")[0] == 404
+	finally:
+		p.server.shutdown()
+		p.server.server_close()
