@@ -84,8 +84,8 @@ Only the standard library and numpy (campy's recording environment): the
 page is one file of HTML and JavaScript (campy/panelpage.py), no build step.
 """
 
-import argparse, collections, http.server, json, os, platform, re, secrets, shutil, socket, struct, sys, threading, \
-	time, webbrowser, zlib
+import argparse, collections, http.server, json, os, platform, re, secrets, shutil, signal, socket, struct, sys, \
+	threading, time, webbrowser, zlib
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
@@ -1120,6 +1120,7 @@ class Panel:
 		# open, whichever config it records with
 		self.copies = copyqueue.CopyQueue(say=Say, busy=self.CopyBusy)
 		self.close_when_copied = False # the page's Close while copies were running: close once they are done
+		self.pressed, self.recording = False, False # Ctrl-C with nothing recording; recording or setting one up (CatchCtrlC)
 		self.opened, self.args = os.path.abspath(config_path), list(args)
 		self.port, self.browser = port, browser
 		self.token = PanelKey(new=new_key) # the same as the last panel's: a tab left open still works
@@ -1995,6 +1996,7 @@ class Panel:
 
 	def Run(self):
 		lock = session.Lock().Take()
+		release_ctrl_c = self.CatchCtrlC()
 		try:
 			self.health.Start()
 			url = self.Serve()
@@ -2013,23 +2015,26 @@ class Panel:
 					pass
 			while True:
 				try:
-					while self.wanted is None and not self.closing:
-						if self.close_when_copied and not self.copies.Pending():
-							self.closing = True
-							break
-						time.sleep(0.2)
-				except KeyboardInterrupt:
+					pressed = self.Idle()
+				except KeyboardInterrupt: # Python's own Ctrl-C, where the panel couldn't set its own (CatchCtrlC)
+					pressed = True
+				if pressed:
 					return self.Interrupted()
 				if self.closing:
 					Say("Closed from the page.")
 					return 0
+				self.recording = True
 				try:
+					if self.pressed: # Ctrl-C as the page's Start came: not recorded
+						raise KeyboardInterrupt
 					self.Record()
 				except KeyboardInterrupt:
 					# Ctrl-C outside the recording itself (campy-session's own Ctrl-C handles that): as the next one
 					# was set up, or once it had ended, while the checks for the next one ran (a Python started for
 					# campy-live's environment, seconds on a busy computer). It used to end the panel with a traceback
 					return self.Interrupted()
+				finally:
+					self.recording = False
 		finally:
 			self.health.Stop()
 			if getattr(self, "ephys", None) is not None:
@@ -2043,18 +2048,51 @@ class Panel:
 			except (OSError, ValueError, AttributeError):
 				pass
 			lock.Release()
+			release_ctrl_c()
+
+	def CatchCtrlC(self):
+		"""
+		While the panel is open, Ctrl-C with nothing recording only sets self.pressed, which Idle and Interrupted
+		look at; while it records, it raises KeyboardInterrupt, as Python's own handler does. Python's own raised it
+		at whichever instruction the main thread was on, and on Python 3.13 that could be the idle loop's jump back,
+		which no handler covers: not the try around the loop, nor Run's finally. The panel then ended with a traceback,
+		its lock, server and panel file left as they were (GitHub's Python 3.13 runner, 30 November 2026). Returns
+		what puts the handler back. Not set outside the main thread, nor where Ctrl-C is ignored (IgnoreCtrlC, under
+		the rig's lock) or already someone else's.
+		"""
+		self.pressed, self.recording = False, False
+		if threading.current_thread() is not threading.main_thread() or \
+				signal.getsignal(signal.SIGINT) is not signal.default_int_handler:
+			return lambda: None
+
+		def pressed(signum, frame):
+			if self.recording:
+				raise KeyboardInterrupt
+			self.pressed = True
+		previous = signal.signal(signal.SIGINT, pressed)
+		return lambda: signal.signal(signal.SIGINT, previous)
+
+	def Idle(self):
+		"""Waits, with nothing recording, for the page's Start or Close: True when Ctrl-C came instead."""
+		while self.wanted is None and not self.closing and not self.pressed:
+			if self.close_when_copied and not self.copies.Pending():
+				self.closing = True
+				break
+			time.sleep(0.2)
+		return self.pressed
 
 	def Interrupted(self):
 		# Ctrl-C with nothing recording: the page's copies not started are left (and said), the one being finished ends
+		self.recording, self.pressed = False, False # a Ctrl-C from now on: only marked, as when idle (CatchCtrlC)
 		for job in self.copies.Leave():
 			Say("Not copied: {} ({}).".format(job.folder, job.message))
 		try:
 			if self.copies.Pending():
 				# A copy checked already, its folder being deleted: let it end (Ctrl-C again: now)
 				Say("Closing once the copy being finished ends (Ctrl-C again closes now).")
-			while self.copies.Pending():
+			while self.copies.Pending() and not self.pressed:
 				time.sleep(0.2)
-		except KeyboardInterrupt:
+		except KeyboardInterrupt: # Python's own Ctrl-C, where the panel couldn't set its own
 			pass
 		Say("Closed.")
 		return 0
