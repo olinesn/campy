@@ -91,7 +91,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from campy import bookmarks, children, clock, copyqueue, devices, endsummary, livefeed, livehealth, livemodels, \
+from campy import bookmarks, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
 	liveresults, pico, session, stopfile, strictjson
 
 PORT = 8765
@@ -2058,19 +2058,15 @@ class Panel:
 		which no handler covers: not the try around the loop, nor Run's finally. The panel then ended with a traceback,
 		its lock, server and panel file left as they were (GitHub's Python 3.13 runner, 30 November 2026). Returns
 		what puts the handler back. Not set outside the main thread, nor where Ctrl-C is ignored (IgnoreCtrlC, under
-		the rig's lock) or already someone else's.
+		the rig's lock) or already someone else's (campy/ctrlc.py, which campy-watch and campy-ephys serve use too).
 		"""
 		self.pressed, self.recording = False, False
-		if threading.current_thread() is not threading.main_thread() or \
-				signal.getsignal(signal.SIGINT) is not signal.default_int_handler:
-			return lambda: None
 
-		def pressed(signum, frame):
+		def pressed():
 			if self.recording:
 				raise KeyboardInterrupt
 			self.pressed = True
-		previous = signal.signal(signal.SIGINT, pressed)
-		return lambda: signal.signal(signal.SIGINT, previous)
+		return ctrlc.Catch(pressed)
 
 	def Idle(self):
 		"""Waits, with nothing recording, for the page's Start or Close: True when Ctrl-C came instead."""
