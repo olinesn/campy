@@ -109,7 +109,7 @@ CHANGES = [
 		"this computer, not to its place in the camera driver's list, which follows the USB ports: a cable moved to "
 		"another port no longer swaps two cameras' names. cameraSerials in the rig profile pins them for good.",
 		lambda context: not context.get("camerasNamed") and
-			sum(1 for cam in context.get("cameras", []) if Make(cam) in ("flir", "basler")) > 1),
+			sum(1 for cam in context.get("cameras", []) if Make(cam) in ("flir", "basler")) > 1, pr=616),
 
 	# campy-live: options
 	Change("--fixed-crops", "2.1.0", "off", "auto",
