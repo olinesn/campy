@@ -625,7 +625,7 @@ def test_a_length_that_fits_on_the_disk(tmp_path, home, monkeypatch):
 
 
 def test_a_length_that_does_not_fit_is_refused(tmp_path, home, monkeypatch):
-	# 6 days: about 2,910 GB, against 378 GB free (the ChronicRecord PC's one disk, the day it nearly started)
+	# 6 days: about 2,910 GB, against 378 GB free (the Dell Pro Max Slim FCS1250's one disk, the day it nearly started)
 	p = disk_panel(tmp_path, monkeypatch, 378)
 	assert p.Start({"length": 518400}).startswith("Can't start: Disk: this length needs about 2,910 GB of the 378 GB "
 		"free: 2,534 GB short, an estimate")

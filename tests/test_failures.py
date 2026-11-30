@@ -1282,7 +1282,7 @@ class WindowsWait:
 
 
 def test_a_wait_for_the_camera_processes_that_ctrl_c_interrupts_goes_on(monkeypatch):
-	# On Windows (the ChronicRecord PC) the InterruptedError ended Main while
+	# On Windows (the Dell Pro Max Slim FCS1250) the InterruptedError ended Main while
 	# its camera closed its video, and the camera process (daemon) with it
 	ctx = mp.get_context("spawn")
 	interrupts = types.SimpleNamespace(count=0)
@@ -1444,7 +1444,7 @@ def test_ctrl_c_as_campy_waits_for_its_cameras_to_be_ready(ctrl_c):
 
 
 def test_ctrl_c_as_campy_waits_for_its_camera_processes(ctrl_c):
-	# The ChronicRecord PC's first rc3 recording, stopped with one Ctrl-C
+	# The Dell Pro Max Slim FCS1250's first rc3 recording, stopped with one Ctrl-C
 	ctx = mp.get_context("spawn")
 	with utils.HandleKeyboardInterrupt() as interrupts:
 		cameras = unicam.CameraProcesses(ctx, camera_process, camera_params(1), ctx.Queue(), log=lambda text: None)
