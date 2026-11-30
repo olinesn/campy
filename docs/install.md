@@ -3,7 +3,7 @@
 How to install campy for recording, with each camera maker's software. Tracking animals live needs a second Python environment, with PyTorch and sleap-nn: [Live tracking](live-tracking.md#two-python-environments) says how, and the [quickstart](quickstart.md) does both in a few minutes.
 
 1. Update graphics drivers
-2. Create and activate a new Anaconda environment with Python 3.12. campy needs Python 3.9 or newer, and 3.12 is the version it is set up for: FLIR's PySpin (Spinnaker 4.4) is built for Python 3.12 on Windows, macOS and Ubuntu 24.04. On Ubuntu 22.04, PySpin is built for Python 3.10 only, so use `python=3.10` there.
+2. Create and activate a new Anaconda environment with Python 3.12. campy needs Python 3.12 or newer, and 3.12 is the version it is set up for: FLIR's PySpin (Spinnaker 4.4) is built for Python 3.12 on Windows, macOS and Ubuntu 24.04. On Ubuntu 22.04, PySpin is built for Python 3.10 only, which campy no longer supports, so use Ubuntu 24.04 for FLIR cameras.
 ```
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
