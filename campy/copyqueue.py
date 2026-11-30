@@ -19,9 +19,15 @@ checked" ticked (off by default; the config's post copy.delete_after_verify
 ticks it), a recording whose every file is the same in the copy is then
 deleted here: never a recording that didn't stop cleanly (post.CleanStop:
 campy-acquire failed, a camera's error), and not while a program has a file in it open, while it is still
-wanted (a recording into it, a copy of it waiting), or when anything in it
-changed since the check (copycheck.Delete). Nothing is ever deleted in the
-copy. A copy that fails, or a folder kept though it was to be deleted (one
+wanted (a recording into it, a copy of it waiting), when anything in it
+changed since the check, or when its copy is on the recording's own disk
+(the share's mount point, the share not mounted) or on this computer's own
+share (from localhost, a loopback address or its own name): said, and sent as
+an alert (copycheck.Delete). Nothing is ever deleted in the
+copy. A copy of the same recording by hand at the same time waits for
+this one's copy, check and delete, or this one for it (post.CopyLock); one
+that waits behind a copy that seems stalled says so, and sends it as an alert.
+A copy that fails, or a folder kept though it was to be deleted (one
 that didn't stop cleanly too), is also sent as an alert (session.Alert: ~/.campy/alerts.yaml's channels).
 
 Measured on the Dell Pro Tower Plus (8 cameras, 60 fps, AV1 on Quick Sync),
@@ -469,6 +475,16 @@ class CopyQueue:
 			self.Copy(job)
 
 	def Copy(self, job):
+		# Its whole copy, check and delete under the recording's lock (post.CopyLock): a copy of it by hand
+		# (campy-session post --only copy) waits for this one, or this one for it
+		from campy import post
+		lock = post.CopyLock(job.folder)
+		try:
+			self.CopyHeld(job, lock)
+		finally:
+			lock.Release()
+
+	def CopyHeld(self, job, lock):
 		from campy import post
 		# Moved or deleted (by hand) while it waited: not copied, and its folder never made again here (post.Log makes
 		# its logs/, and a copy of that held none of its files)
@@ -478,6 +494,7 @@ class CopyQueue:
 		if not gone:
 			self.say("Copying {} ({:.1f} GB) into {}.".format(job.name, job.bytes / 1e9, job.to))
 		details = {}
+		meanwhile = None # copied and deleted by another copy of it while this one waited for it
 
 		def checked(done, total):
 			job.Phase("checking")
@@ -488,8 +505,31 @@ class CopyQueue:
 					"waited?); nothing was copied, and nothing deleted".format(job.folder)
 			else:
 				log = post.Log(job.folder, self.out)
-				state, message = post.StepCopy(job.folder, {"copy": {"to": job.to}}, log, details=details,
-					progress=checked, started=self.Started(job))
+				# Its id, which the copy's post.json has once copied (post.CopiedMeanwhile): read only, never saved here
+				# (Leave may be writing post.json; the post-steps before gave it one)
+				known = post.Load(job.folder).get("id")
+				# Waiting for another copy of it: said once, and, whenever that one seems stalled, said and sent as an
+				# alert, once for each stall; never ended or taken over (it may still finish)
+				lock.Take("the panel's copy", say=lambda text: self.say("{}: {}".format(job.name, text)),
+					stalled=lambda text: (self.say("{}: {}".format(job.name, text)), self.Alert("copy/" + job.name +
+					"/waiting", "{} waits to be copied into {}. {}".format(job.folder, job.to, text))))
+				# How far this one gets, into the lock's file, for a copy of it waiting meanwhile
+				lock.Follow(lambda: post.CopyCount(job.folder, job.Dest(), job.copier, job.checked_bytes or 0),
+					doing=lambda: {"copying": "copying", "checking": "checking the copy"}.get(job.phase,
+					"finishing (post's logs, the delete)"))
+				if not os.path.isdir(job.folder):
+					gone = True
+					state, message = post.CopiedMeanwhile(job.folder, job.to, known)
+					meanwhile = message if state == "done" else None
+				else:
+					# Running, in post.json, before the copy's folder gets it (post.Claim, the copy program): a copy cut
+					# short never says an earlier copy's result. Under the lock, so it never replaces what Leave recorded
+					with self.lock:
+						if job.state == "left":
+							return
+						self.Record(job, "running", "copying into {}".format(job.Dest()))
+					state, message = post.StepCopy(job.folder, {"copy": {"to": job.to}}, log, details=details,
+						progress=checked, started=self.Started(job))
 		except Exception as e:
 			state, message = "failed", "{}: {}".format(type(e).__name__, e)
 		job.copier = None
@@ -504,9 +544,17 @@ class CopyQueue:
 			finish = state == "done" and details.get("files") is not None and not details.get("mismatched")
 			if finish: # under the lock too: from here on Leave lets it end
 				job.Phase("deleting" if job.delete else "finishing")
+		# Its result line in post.log, as post by hand writes it, before post.log is copied into the copy (CopyResult,
+		# FinishCopy). Not under the lock: Leave lets it end from here (job.ended)
+		self.SayEnded(job, state, message)
+		if not finish: # the copy's post.json says how it ended too (FinishCopy's does, once its logs are copied)
+			post.CopyResult(job.folder, details.get("dest"))
 		local = None
-		unchecked = state == "done" and details.get("files") is None # an rsync address: never read back
-		if finish:
+		# an rsync address: never read back
+		unchecked = state == "done" and details.get("files") is None and not meanwhile
+		if meanwhile:
+			local, job.local = "deleted", meanwhile
+		elif finish:
 			# Every file the same in the copy: post's logs copied again (the result is in them now), then, ticked,
 			# the folder deleted here
 			try:
@@ -592,6 +640,17 @@ class CopyQueue:
 		done = max(written or 0, there) # files skipped as already there (a copy made again) aren't written
 		return max(job.done_bytes, min(done, job.bytes or 0))
 
+	def SayEnded(self, job, state, message):
+		# The copy step's result line into the recording's logs/post.log, as campy-session post writes it
+		# (post.StepLine). Never under self.lock; never a folder made again just to hold it (deleted, gone)
+		from campy import post
+		if not os.path.isdir(job.folder):
+			return
+		try:
+			post.Log(job.folder, self.out).Say(post.StepLine("copy", state, message))
+		except OSError:
+			pass
+
 	@staticmethod
 	def Record(job, state, message, details=None):
 		# Into the recording's logs/post.json, as campy-session post's copy step
@@ -613,13 +672,15 @@ class CopyQueue:
 	def Leave(self):
 		"""The panel closes before every copy is done: the folders not copied, with how to copy them by hand. A copy
 		already checked and finishing (post's logs, the delete) is not left: it stays in Pending() until it ends."""
+		from campy import post
 		left = []
 		with self.lock:
 			for job in self.jobs:
-				if job.state == "copying" and job.phase in ("finishing", "deleting"):
-					# Copied and checked, its result in post.json: post's logs copied again and, ticked, the folder
-					# being deleted. Left to end (Pending() keeps it): marking it left would make a folder deleted
-					# meanwhile again (Record) and keep its alert from going out
+				if job.state == "copying" and (job.ended is not None or job.phase in ("finishing", "deleting")):
+					# Ended, its result in post.json (and post.log): failed, or copied and checked, post's logs copied
+					# again and, ticked, the folder being deleted. Left to end (Pending() keeps it, seconds): marking it
+					# left would replace its result with a copy left, make a folder deleted meanwhile again (Record)
+					# and keep its alert from going out
 					continue
 				if job.state in ("waiting", "copying"):
 					copying = job.state == "copying"
@@ -630,6 +691,9 @@ class CopyQueue:
 					left.append(job)
 		for job in left:
 			self.Record(job, "skipped", job.message)
+			self.SayEnded(job, "skipped", job.message) # with the command that copies it by hand
+			if job.message.startswith("the panel closed while it copied"):
+				post.CopyResult(job.folder, job.Dest()) # its copy's post.json says so too, not that it still runs
 		return left
 
 	def Status(self):

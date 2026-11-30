@@ -320,10 +320,17 @@ def test_a_big_file_sized_in_full_as_it_starts_counts_only_once_copied(tmp_path,
 
 
 class FakeIo:
-	def __init__(self, counts):
+	# Stands in for psutil.Process, for the copy program's pid only. It replaces psutil.Process in the whole test
+	# process, psutil's own process_iter included, so anything else there that looks at a process meanwhile (another
+	# thread, an earlier test's) gets the real one. It used to get this stand-in, which then said the copy program was
+	# that process (pids 7832 and 8348, GitHub's Windows runner, 29 November 2026)
+	def __init__(self, counts, pid=4321):
 		self.counts = counts # the write count, read each time it is looked at
+		self.copier, self.pid, self.real = pid, None, copyqueue.psutil.Process
 
-	def __call__(self, pid):
+	def __call__(self, pid=None):
+		if pid != self.copier:
+			return self.real(pid) if pid is not None else self.real()
 		self.pid = pid
 		return self
 
@@ -347,6 +354,9 @@ def test_the_copy_programs_write_count_drives_the_progress(tmp_path, monkeypatch
 	queue.Add(folder, str(to))
 	assert began.wait(10)
 	total = queue.Status()["jobs"][0]["bytes"]
+	# Another process looked at meanwhile, as another thread might: the real psutil.Process, and the copy program's
+	# pid kept
+	assert copyqueue.psutil.Process(os.getpid()).pid == os.getpid() and copyqueue.psutil.Process().pid == os.getpid()
 	assert fake.pid == 4321
 	assert done_bytes(queue) == 0 # the big file there in full size: not counted
 	counts[0] = 30_000

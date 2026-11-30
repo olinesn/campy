@@ -82,6 +82,9 @@ def std_streams_kept(request):
 def pytest_configure(config):
 	config.addinivalue_line("markers", "alone: needs the machine to itself (a frame writer kept to 100 fps needs a "
 		"free core), so it runs with no other test beside it: not on pytest-xdist's workers")
+	config.addinivalue_line("markers", "heavy: keeps one or more cores busy for many seconds (numba's spike sorting, "
+		"OpenCV's cage pictures). CI runs these in a step of their own, after the rest, so they don't hold up the "
+		"tests timed against the clock (emulated cameras, the simulated boards)")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -151,6 +154,30 @@ def no_camera_opening():
 	startup.End()
 
 
+# os's own, taken now: a test can stand in for them (tests/test_cpus.py gives Windows a sched_getaffinity)
+GETPRIORITY, GETAFFINITY = getattr(os, "getpriority", None), getattr(os, "sched_getaffinity", None)
+
+
+def Placement():
+	# This process's niceness and CPUs, which every process it starts inherits (None where they can't be read)
+	nice = GETPRIORITY(os.PRIO_PROCESS, 0) if GETPRIORITY else None
+	cpus = sorted(GETAFFINITY(0)) if GETAFFINITY else None
+	return nice, cpus
+
+
+@pytest.fixture(autouse=True)
+def placement_kept():
+	# No test leaves the test process niced or pinned. Every campy-acquire and ffmpeg a later test of the same worker
+	# starts inherits it, and a process can't raise its own priority again: campy-ephys templates' LowerPriority, run
+	# in-process by tests/test_ephystemplates.py, left its xdist worker at nice 10, and on a busy runner a later
+	# test_ffmpeg_killed_and_restarted on it waited 20 s for campy's ffmpegs (Linux, 29 November 2026)
+	before = Placement()
+	yield
+	after = Placement()
+	assert after == before, "this test left the test process's (niceness, CPUs) at {}, from {}: every process later " \
+		"tests start inherits them".format(after, before)
+
+
 OUTPUTS_SKETCH = os.path.join(os.path.dirname(HERE), "campy", "outputs_board", "campy_outputs", "campy_outputs.ino")
 
 
@@ -158,3 +185,17 @@ OUTPUTS_SKETCH = os.path.join(os.path.dirname(HERE), "campy", "outputs_board", "
 def outputs_sim(tmp_path_factory):
 	# campy/outputs_board/campy_outputs: the board campy-rules switches
 	return Compile(OUTPUTS_SKETCH, str(tmp_path_factory.mktemp("outputs") / "sim"))
+
+
+def NumbaLoadersDone():
+	"""
+	Waits for every numba loader thread of this process (ephyssort's, pose3d's, cagegrid's StartFast: "campy ...
+	numba") still compiling or loading. For a test that hides numba (sys.modules["numba"] = None) or replaces a
+	module's _FAST: a loader another test started, still running then, would compile with numba gone from under it,
+	which breaks the compile and can leave numba's on-disk cache (cache=True, shared by every test worker) holding a
+	function it can't load again ("No module named '<dynamic>'"), and would write its state into the test's _FAST.
+	"""
+	import threading
+	for thread in threading.enumerate():
+		if thread.name.startswith("campy ") and thread.name.endswith(" numba"):
+			thread.join()

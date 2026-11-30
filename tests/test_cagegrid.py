@@ -14,6 +14,9 @@ from campy import cagegrid, pose3d, videoread
 
 import test_pose3d
 
+# CPU-heavy (OpenCV finding the cage's grid in pictures): CI runs these apart from the tests timed against the clock (conftest.py, tests.yml)
+pytestmark = pytest.mark.heavy
+
 INCH = 25.4
 HALF = (6 * INCH, 4 * INCH)          # the floor: 12 x 8 inches, its middle at the world's origin (z up)
 WALL = 6 * INCH                      # the walls' grid goes this high
@@ -495,12 +498,15 @@ def test_numba_projection_gives_numpys_pixels_to_the_last_bit(monkeypatch):
 @pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning") # the not-numbers points
 def test_numba_off_or_missing_leaves_numpy(monkeypatch):
 	import sys
+	from conftest import NumbaLoadersDone
+	NumbaLoadersDone() # none still compiling when numba is hidden below
 	cams = rig()
 	maps = [np.zeros(SHAPE, np.float32) for _ in cams]
 	P = awkward_points(cams, n=2000)
 	want = [cagegrid.Views(cams, None, maps, fast=False).Project(c, P) for c in range(len(cams))]
 	idle = {"state": "idle", "module": None, "seconds": None, "error": None, "thread": None}
 	# CAMPY_NUMBA=0: not loaded at all
+	NumbaLoadersDone() # the loader the work above started (a sorter, a tracker or views start one), if any
 	monkeypatch.setattr(cagegrid, "_FAST", dict(idle))
 	monkeypatch.setenv("CAMPY_NUMBA", "0")
 	vw = cagegrid.Views(cams, None, maps)
@@ -509,6 +515,7 @@ def test_numba_off_or_missing_leaves_numpy(monkeypatch):
 		got = vw.Project(c, P)
 		assert np.array_equal(got[0], uv, equal_nan=True) and np.array_equal(got[1], ok)
 	# No numba: said so, and numpy
+	NumbaLoadersDone() # the loader the work above started (a sorter, a tracker or views start one), if any
 	monkeypatch.setattr(cagegrid, "_FAST", dict(idle))
 	monkeypatch.delenv("CAMPY_NUMBA")
 	monkeypatch.setitem(sys.modules, "numba", None)
