@@ -33,13 +33,20 @@ time.sleep(60)
 """
 
 
-def Alive(pid):
-	if sys.platform.startswith("linux"):
+LINUX = sys.platform.startswith("linux")
+
+
+def Alive(pid, linux=LINUX, opener=open):
+	if linux:
+		# Its /proc stat, to tell a zombie (ended, not yet reaped) from a running process. A process that ends between
+		# the open and the read fails the read with ESRCH, ProcessLookupError: gone too, not an error (it ended as the
+		# test waited for it to: GitHub's ARM runner, 29 November 2026)
 		try:
-			with open("/proc/{}/stat".format(pid)) as f:
-				return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X") # not a zombie
-		except FileNotFoundError:
+			with opener("/proc/{}/stat".format(pid)) as f:
+				stat = f.read()
+		except (FileNotFoundError, ProcessLookupError):
 			return False
+		return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X") # not a zombie
 	try:
 		os.kill(pid, 0)
 	except ProcessLookupError:
@@ -47,6 +54,39 @@ def Alive(pid):
 	except PermissionError:
 		pass
 	return True
+
+
+class Stat:
+	# Stands in for a process's /proc stat as Alive opens it: its text, or the error opening or reading it raises
+	def __init__(self, text=None, on_open=None, on_read=None):
+		self.text, self.on_open, self.on_read = text, on_open, on_read
+
+	def __call__(self, path):
+		if self.on_open:
+			raise self.on_open
+		return self
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *exc):
+		return False
+
+	def read(self):
+		if self.on_read:
+			raise self.on_read
+		return self.text
+
+
+@pytest.mark.parametrize("stat, alive", [
+	(Stat("4321 (systemd-inhibit) S 4320 4321"), True),
+	(Stat("4321 (a (b) c) R 4320 4321"), True), # its name has parentheses: the state is after the last one
+	(Stat("4321 (systemd-inhibit) Z 4320 4321"), False), # ended, its parent not told yet
+	(Stat(on_open=FileNotFoundError(2, "No such file or directory")), False), # ended and reaped
+	(Stat(on_read=ProcessLookupError(3, "No such process")), False), # ended between the open and the read
+], ids=["running", "parentheses", "zombie", "reaped", "ended-mid-read"])
+def test_alive_tells_a_process_that_ended_from_its_proc_stat(stat, alive):
+	assert Alive(4321, linux=True, opener=stat) is alive
 
 
 def Gone(pid, within=10):
