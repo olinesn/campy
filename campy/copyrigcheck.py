@@ -212,7 +212,7 @@ class Child:
 		with self.guard:
 			return "\n".join(self.lines)
 
-	def WaitText(self, needle, deadline, poll=0.05):
+	def WaitText(self, needle, deadline, poll=0.1):
 		"""Whether it said needle, within the deadline (False once it ended without)."""
 		while True:
 			if needle in self.Text():
@@ -299,7 +299,7 @@ class Deadline:
 			raise TimedOut(what)
 
 
-def Holding(folder, pid, deadline, poll=0.005):
+def Holding(folder, pid, deadline, poll=0.01):
 	"""Whether process pid holds folder's copy lock (its file says so), within the deadline; polled often, so a copy
 	is caught as it starts."""
 	lock = post.CopyLock(folder)
@@ -594,7 +594,7 @@ class Check:
 		lock = post.CopyLock(folder)
 		while not lock.Holder().startswith("the panel's copy"):
 			ctx.deadline.Check("the panel's copy never took the session's lock")
-			time.sleep(0.01)
+			time.sleep(0.02)
 		ctx.Note("the panel's copy holds the lock ({}); the copy by hand starts".format(lock.Holder()))
 		hand.append(self.Hand(ctx, folder, self.to, delete=True))
 		started.set()
@@ -634,7 +634,7 @@ class Check:
 		# before the copy program starts)
 		claimed = os.path.join(dest, "logs", post.POST_JSON)
 		while not os.path.isfile(claimed) and holder.proc.poll() is None and ctx.deadline.Left() > 0:
-			time.sleep(0.002)
+			time.sleep(0.005)
 		holder.Suspend()
 		ctx.Require(holder.proc.poll() is None and StillHeld(folder), "the first copy let go of the lock before it "
 			"could be suspended (it copied too fast here: give a larger --mb)")

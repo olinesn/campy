@@ -48,7 +48,9 @@ def share(tmp_path):
 
 
 def run(here, to, *args):
-	code = copyrigcheck.Main(["--here", str(here), "--to", str(to), "--timeout", "90"] + list(args))
+	# Sessions of 1 MB (4 on the rig): the copies' work is small beside the tests timed against the clock on the other
+	# workers (tests/test_ephyslive.py's live reading)
+	code = copyrigcheck.Main(["--here", str(here), "--to", str(to), "--timeout", "90", "--mb", "1"] + list(args))
 	reports = sorted(f for f in os.listdir(here) if f.endswith("-report.json"))
 	assert len(reports) == 1, os.listdir(here)
 	with open(os.path.join(here, reports[0]), encoding="utf-8") as f:
