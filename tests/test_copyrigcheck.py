@@ -174,7 +174,15 @@ def test_a_scenario_past_its_time_limit_fails_and_ends_its_copies(tmp_path):
 
 def test_it_refuses_a_share_it_cant_reach_or_an_rsync_address_and_makes_nothing(tmp_path, capsys):
 	here = tmp_path / "here"
-	assert copyrigcheck.Main(["--here", str(here), "--to", str(tmp_path / "no-such-share")]) == 2
+	# A folder not made yet, in a folder that is there: said so, with the command that makes it (on the rig, 29
+	# November, the check said "can't reach" for a share it reached, its folder not made yet)
+	missing = tmp_path / "no-such-folder"
+	assert copyrigcheck.Main(["--here", str(here), "--to", str(missing)]) == 2
+	err = capsys.readouterr().err
+	assert "there's no folder" in err and "mkdir" in err and "can't reach" not in err and not here.exists()
+	assert not missing.exists()
+	# Nothing reached at all (neither the folder nor the one holding it)
+	assert copyrigcheck.Main(["--here", str(here), "--to", str(tmp_path / "no-such-share" / "folder")]) == 2
 	assert "can't reach" in capsys.readouterr().err and not here.exists()
 	if not WINDOWS:
 		assert copyrigcheck.Main(["--here", str(here), "--to", "server:/recordings"]) == 2
