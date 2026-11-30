@@ -284,6 +284,7 @@ def test_stop_ends_after_the_current_bout(tmp_path, board):
 	time.sleep(1.0) # in bout 1
 	stop = control(tmp_path, port, "stop")
 	assert stop.returncode == 0 and "ends after its current bout" in stop.stdout, stop.stdout
+	assert "(board t=3.0 s)" in stop.stdout, stop.stdout # the end the board said, not when the stop was sent
 	status = wait_done(tmp_path)
 	assert status["state"] == "done"
 	text = timestamps(tmp_path)
@@ -291,6 +292,22 @@ def test_stop_ends_after_the_current_bout(tmp_path, board):
 	assert "Output A (Record Gate): LOW (SpikeGLX File Closed)  [board t=3.000000 s" in text
 	assert "OFF after exactly 90 pulses (planned 90)" in text and "Session over: 90 camera pulses" in text
 	assert text.count("Output A (Record Gate): HIGH") == 1 # bout 2 never started
+
+
+def test_a_stop_now_is_kept_whatever_stop_comes_with_it(tmp_path):
+	# Requests the session takes together (Ctrl-C and SIGUSR1, or the stop file and a signal) before it sends one:
+	# "now" wins, in either order
+	for first, then in (("now", "bout"), ("bout", "now"), ("now", "now")):
+		session = cc.Session(cc.Settings(SHORT), "nowhere", str(tmp_path / first / then / "state"),
+			str(tmp_path / first / then / "logs"))
+		session.RequestEnd(first)
+		session.RequestEnd(then)
+		assert session.end_requested == "now", (first, then)
+	session.RequestEnd("bout")
+	assert session.end_requested == "now"
+	only = cc.Session(cc.Settings(SHORT), "nowhere", str(tmp_path / "only" / "state"), str(tmp_path / "only" / "logs"))
+	only.RequestEnd("bout")
+	assert only.end_requested == "bout"
 
 
 def test_stop_now_ends_on_a_whole_pulse(tmp_path, board):
