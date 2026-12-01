@@ -199,7 +199,8 @@ SETTINGS = [
 		help="Pixel format output. Use 'rgb0' for best results."),
 	Setting("colorRange", "limited", str, section=ENC, choices=("limited", "full"), fold_case=True,
 		help="Video color range: 'limited' (16-235, the default) or 'full' (0-255: every gray level of the \
-			camera, and less CPU for ffmpeg; raise quality by about 2 for the same file size)."),
+			camera, and less CPU for ffmpeg; raise quality by about 2 for the same file size). Check a computer \
+			with campy-encode-check before recording full range on it."),
 	Setting("gpuID", -1, int, section=ENC, low=-1,
 		help="List of integers assigning the gpu index to stream each camera. Set to -1 to stream with CPU."),
 	Setting("gpuMake", "nvidia", str, section=ENC, choices=("nvidia", "amd", "intel", "vaapi", "jetson"),
@@ -317,10 +318,11 @@ SETTINGS = [
 	# Launch check
 	Setting("preflight", "error", TEXT, section=CHECK, per_camera=ONE, choices=("error", "warn", "off"),
 		fold_case=True,
-		help="Launch check of USB bandwidth, encoder capacity and disk: 'error' (stop if the configuration \
-			does not fit), 'warn' (report only) or 'off'."),
+		help="Launch check of USB bandwidth, encoder capacity, full-range video and disk: 'error' (stop if the \
+			configuration does not fit), 'warn' (report only) or 'off'."),
 	Setting("capacityFile", "None", TEXT, section=CHECK, per_camera=ONE,
-		help="Encoder capacity table written by campy-encode-sweep (default: ~/.campy/capacity.json)."),
+		help="Encoder capacity table written by campy-encode-sweep (default: ~/.campy/capacity.json). \
+			campy-encode-check's results (encodecheck.json) go in the same folder."),
 	Setting("usbBudgetMBps", "None", float, section=CHECK, per_camera=ONE, words=("None",), above=0,
 		help="Most camera data per USB bus, in MB/s, for the launch check. Default: by bus speed."),
 
