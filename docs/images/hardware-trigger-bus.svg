@@ -1,0 +1,205 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 480" width="900" height="480" role="img" aria-label="Another way to wire the trigger, with fewer parts. 1: the trigger board, an Arduino Nano ESP32, makes a short pulse for every frame. 2: a BNC cable carries it to the rig. 3: there the cable ends in one breakout, a BNC socket on a short lead: its signal pin goes into the signal rail of a distribution block, and its ground pin into the ground rail. 4: the distribution block has two rails of screw terminals, and every screw on a rail is joined to the others by a metal bar. 5: each camera's trigger cable has its Line3 wire screwed to the signal rail and its ground wire to the ground rail. 6: so every camera gets each pulse at the same moment, as with T adapters. No T adapter, breakout or lever connector at each camera. Each trigger cable must reach the block: FLIR's is 1 m, or 4.5 m.">
+<style>
+svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;
+--body:#34383e;--bodys:#15171a;--lens:#1b1d21;--ring:#8d949d;--glass:#9fc4d8;--led:#2da44e;
+--usb:#1f6feb;--trig:#d97706;--gnd:#57606a;--usbc:#8c959f;--pcb:#0f766e;--pcbs:#0a4f4a;--nano:#1d4f73;--term:#b7bec7;
+--p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
+--ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
+--mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
+--lever:#f39a45;--levers:#a3590f;--copper:#c8892e;--insul:#ffffff;
+color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
+--panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
+--usb:#6ea8ff;--trig:#f5a524;--gnd:#9aa4ae;--usbc:#7d8590;--pcb:#138a80;--pcbs:#5fc4b8;--nano:#2c6a96;--term:#6b7480;
+--p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
+--ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
+--mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0;
+--lever:#d9822b;--levers:#f6b26b;--copper:#e0a246;--insul:#d9dde2}}
+.bg{fill:var(--bg)}
+.h{fill:var(--fg);font-size:19px;font-weight:650}
+.t{fill:var(--fg);font-size:14px}
+.ts{fill:var(--fg);font-size:12.5px}
+.m{fill:var(--muted);font-size:13px}
+.ms{fill:var(--muted);font-size:11.5px}
+.b{font-weight:650}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.fg{fill:var(--fg)}.muted{fill:var(--muted)}
+.panel{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.panel2{fill:var(--panel2);stroke:var(--edge);stroke-width:1.2}
+.lead{stroke:var(--muted);stroke-width:1;fill:none}
+.axis{stroke:var(--muted);stroke-width:1;fill:none}
+.grid{stroke:var(--line);stroke-width:.8;fill:none;stroke-dasharray:3 3}
+.cam-body{fill:var(--body);stroke:var(--bodys);stroke-width:1.2}
+.cam-lens{fill:var(--lens);stroke:var(--bodys);stroke-width:1.2}
+.cam-ring{fill:var(--ring)}
+.cam-glass{fill:var(--glass)}
+.cam-led{fill:var(--led)}
+.glass{fill:var(--glass);fill-opacity:.14;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.glass-top{fill:var(--glass);fill-opacity:.22;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.bedding{fill:var(--amfill);stroke:none}
+.frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.metal{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.ridge{stroke:var(--metals);stroke-width:.9}
+.boot{fill:var(--body);stroke:var(--bodys);stroke-width:.8}
+.lead-c{stroke:var(--body);stroke-width:4.5;fill:none;stroke-linecap:round}
+.wago{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.lever{fill:var(--lever);stroke:var(--levers);stroke-width:.8}
+.hole{fill:var(--inside)}
+.coax{stroke:var(--body);stroke-width:8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.coax-core{stroke:var(--trig);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.jacket{stroke:var(--body);stroke-width:6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.badge{fill:var(--fg)}.badge-t{fill:var(--bg);font-size:12px;font-weight:700}
+.wood{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.usb{stroke:var(--usb);stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig{stroke:var(--trig);stroke-width:3;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig-thin{stroke:var(--trig);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.gnd{stroke:var(--gnd);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.usbc{stroke:var(--usbc);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.pcb{fill:var(--pcb);stroke:var(--pcbs);stroke-width:1}
+.nano{fill:var(--nano);stroke:var(--bodys);stroke-width:1}
+.term{fill:var(--term);stroke:var(--metals);stroke-width:.8}
+.mA{fill:var(--mA);stroke:var(--mAs);stroke-width:1.1}
+.mB{fill:var(--mB);stroke:var(--mBs);stroke-width:1.1}
+.tailA{stroke:var(--mAs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.tailB{stroke:var(--mBs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.eye{fill:#111}
+.nose{fill:#e58fa0}
+.screen{fill:var(--screen);stroke:var(--bodys);stroke-width:2}
+.inside{fill:var(--inside)}
+.cone{fill:var(--usb);fill-opacity:.06;stroke:none}
+.ray{stroke:var(--ir);stroke-width:1.4;stroke-dasharray:2 5;stroke-linecap:round;fill:none;opacity:.75}
+.p-core{fill:var(--pfill);stroke:var(--p);stroke-width:1.6}
+.e-core{fill:var(--efill);stroke:var(--e);stroke-width:1.4}
+.w-core{fill:var(--wfill);stroke:var(--warn);stroke-width:1.8}
+.good{fill:var(--ok)}.badf{fill:var(--bad)}
+.okline{stroke:var(--ok)}.badline{stroke:var(--bad)}
+.set{fill:var(--usb)}
+.set-slow{fill:var(--warn)}
+.threed{fill:var(--purple)}
+.hatch-line{stroke:var(--muted);stroke-width:1.2;opacity:.6}
+</style>
+<defs>
+<pattern id="hw-trigger-bus-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<rect width="6" height="6" fill="none"/><line x1="0" y1="0" x2="0" y2="6" class="hatch-line"/></pattern>
+<pattern id="hw-trigger-bus-whatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<line x1="0" y1="0" x2="0" y2="7" style="stroke:var(--warn);stroke-width:1.4;opacity:.55"/></pattern>
+<linearGradient id="hw-trigger-bus-spectrum" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7b3fe4"/><stop offset=".17" stop-color="#2f6bff"/><stop offset=".33" stop-color="#19b6c9"/>
+<stop offset=".5" stop-color="#3fbf3f"/><stop offset=".67" stop-color="#f2d22e"/><stop offset=".83" stop-color="#f08a24"/>
+<stop offset="1" stop-color="#d7263d"/></linearGradient>
+<linearGradient id="hw-trigger-bus-infrared" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7a1426"/><stop offset="1" stop-color="#2a0a10"/></linearGradient>
+<linearGradient id="hw-trigger-bus-fadeR" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".55" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".08"/></linearGradient>
+<linearGradient id="hw-trigger-bus-mouseSee" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".28" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset=".45" stop-color="var(--fg)" stop-opacity=".1"/><stop offset=".6" stop-color="var(--fg)" stop-opacity=".03"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".02"/></linearGradient>
+<marker id="hw-trigger-bus-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker>
+</defs>
+<rect class="bg" width="900" height="480" rx="10"/>
+<text x="24" y="34" class="h">Or: one distribution block for every camera</text>
+<text x="24" y="58" class="m">The same circuit with fewer parts: the BNC cable ends in one breakout, whose pins go into the block's</text>
+<text x="24" y="76" class="m">two rails, and every camera's trigger cable screws into the same rails. Nothing to fit at each camera.</text>
+<rect x="24" y="286" width="84" height="56" rx="5" class="screen"/>
+<rect x="59" y="342" width="14" height="9" class="frame"/><rect x="43" y="351" width="46" height="5" rx="2" class="frame"/>
+<text x="66" y="318" class="mono" text-anchor="middle" style="fill:#c9d1d9">campy</text>
+<text x="66" y="374" class="ts" text-anchor="middle">computer</text>
+<path d="M108,314 C126,314 124,322 140,322" class="usbc"/>
+<g transform="translate(140,308) scale(1.0)"><rect x="0" y="0" width="92" height="40" rx="3" class="pcb"/><rect x="6.0" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="6.0" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="14.2" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="14.2" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="22.4" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="22.4" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="30.6" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="30.6" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="38.8" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="38.8" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="47.0" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="47.0" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="55.2" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="55.2" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="63.4" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="63.4" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="71.6" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="71.6" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="79.8" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="79.8" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="12" y="11" width="70" height="18" rx="2" class="nano"/><rect x="4" y="15" width="10" height="10" rx="1.5" class="term"/><rect x="40" y="15" width="14" height="10" rx="1" style="fill:#0d1117;opacity:.7"/><circle cx="70" cy="20" r="1.8" class="cam-led"/></g>
+<circle cx="140" cy="298" r="9.5" class="badge"/>
+<text x="140" y="302.2" class="badge-t" text-anchor="middle">1</text>
+<text x="186" y="366" class="ts" text-anchor="middle">trigger board</text>
+<text x="186" y="381" class="ts" text-anchor="middle">(Arduino Nano ESP32)</text>
+<path d="M266,326.5 C243.9,326.5 223,280.9 223,303" class="trig-thin"/><g transform="translate(223,303) rotate(90) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--trig)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M266,329.5 C236.7,329.5 206.6,273.7 206.6,303" class="gnd"/><g transform="translate(206.6,303) rotate(90) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--gnd)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<g transform="translate(304,328) rotate(180) scale(1.0)"><rect x="0" y="-6.5" width="13" height="13" rx="1.5" class="metal"/><circle cx="3.6" cy="-7.4" r="1.5" class="metal"/><circle cx="3.6" cy="7.4" r="1.5" class="metal"/><rect x="13" y="-4.5" width="6" height="9" class="metal"/><path d="M26,0 L38,0" class="lead-c"/><path d="M19,-4.2 L26,-2.8 L26,2.8 L19,4.2 Z" class="boot"/></g>
+<path d="M304,328 L396,328" class="coax"/><path d="M304,328 L396,328" class="coax-core"/>
+<circle cx="322" cy="354" r="9.5" class="badge"/>
+<text x="322" y="358.2" class="badge-t" text-anchor="middle">2</text>
+<text x="336" y="358" class="ts">BNC cable</text>
+<rect x="480" y="282" width="342" height="92" rx="6" class="cam-body"/>
+<circle cx="487" cy="328" r="3" class="hole"/><circle cx="815" cy="328" r="3" class="hole"/>
+<rect x="494" y="299" width="314" height="14" rx="2" class="metal"/>
+<rect x="494" y="343" width="314" height="14" rx="2" class="metal"/>
+<path d="M434,326.5 C448,326.5 482,306 496,306" class="trig-thin"/><g transform="translate(496,306) rotate(0) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--trig)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M434,329.5 C448,329.5 504.5,350 518.5,350" class="gnd"/><g transform="translate(518.5,350) rotate(0) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--gnd)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<g transform="translate(396,328) rotate(0) scale(1.0)"><rect x="0" y="-6.5" width="13" height="13" rx="1.5" class="metal"/><circle cx="3.6" cy="-7.4" r="1.5" class="metal"/><circle cx="3.6" cy="7.4" r="1.5" class="metal"/><rect x="13" y="-4.5" width="6" height="9" class="metal"/><path d="M26,0 L38,0" class="lead-c"/><path d="M19,-4.2 L26,-2.8 L26,2.8 L19,4.2 Z" class="boot"/></g>
+<path d="M572.5,297 L572.5,315" style="stroke:var(--body);stroke-width:6"/>
+<path d="M559.8,226 C559.8,236 550,232 550,246 L550,302" class="trig-thin"/>
+<path d="M550,302 L550,306" style="stroke:var(--copper);stroke-width:1.8"/>
+<path d="M562.8,226 C562.8,236 572.5,232 572.5,246 L572.5,346" class="gnd"/>
+<path d="M572.5,346 L572.5,350" style="stroke:var(--copper);stroke-width:1.8"/>
+<path d="M561.2,226 L561.2,194" class="jacket"/>
+<circle cx="561.2" cy="187" r="7" class="metal"/>
+<g transform="translate(561.2,150) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<path d="M662.5,297 L662.5,315" style="stroke:var(--body);stroke-width:6"/>
+<path d="M649.8,226 C649.8,236 640,232 640,246 L640,302" class="trig-thin"/>
+<path d="M640,302 L640,306" style="stroke:var(--copper);stroke-width:1.8"/>
+<path d="M652.8,226 C652.8,236 662.5,232 662.5,246 L662.5,346" class="gnd"/>
+<path d="M662.5,346 L662.5,350" style="stroke:var(--copper);stroke-width:1.8"/>
+<path d="M651.2,226 L651.2,194" class="jacket"/>
+<circle cx="651.2" cy="187" r="7" class="metal"/>
+<g transform="translate(651.2,150) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<path d="M752.5,297 L752.5,315" style="stroke:var(--body);stroke-width:6"/>
+<path d="M739.8,226 C739.8,236 730,232 730,246 L730,302" class="trig-thin"/>
+<path d="M730,302 L730,306" style="stroke:var(--copper);stroke-width:1.8"/>
+<path d="M742.8,226 C742.8,236 752.5,232 752.5,246 L752.5,346" class="gnd"/>
+<path d="M752.5,346 L752.5,350" style="stroke:var(--copper);stroke-width:1.8"/>
+<path d="M741.2,226 L741.2,194" class="jacket"/>
+<circle cx="741.2" cy="187" r="7" class="metal"/>
+<g transform="translate(741.2,150) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<circle cx="505" cy="306" r="5.6" class="term"/>
+<path d="M501.4,304.2 L508.6,307.8" class="ridge"/>
+<circle cx="550" cy="306" r="5.6" class="term"/>
+<path d="M546.4,304.2 L553.6,307.8" class="ridge"/>
+<circle cx="595" cy="306" r="5.6" class="term"/>
+<path d="M591.4,304.2 L598.6,307.8" class="ridge"/>
+<circle cx="640" cy="306" r="5.6" class="term"/>
+<path d="M636.4,304.2 L643.6,307.8" class="ridge"/>
+<circle cx="685" cy="306" r="5.6" class="term"/>
+<path d="M681.4,304.2 L688.6,307.8" class="ridge"/>
+<circle cx="730" cy="306" r="5.6" class="term"/>
+<path d="M726.4,304.2 L733.6,307.8" class="ridge"/>
+<circle cx="775" cy="306" r="5.6" class="term"/>
+<path d="M771.4,304.2 L778.6,307.8" class="ridge"/>
+<circle cx="527.5" cy="350" r="5.6" class="term"/>
+<path d="M523.9,348.2 L531.1,351.8" class="ridge"/>
+<circle cx="572.5" cy="350" r="5.6" class="term"/>
+<path d="M568.9,348.2 L576.1,351.8" class="ridge"/>
+<circle cx="617.5" cy="350" r="5.6" class="term"/>
+<path d="M613.9,348.2 L621.1,351.8" class="ridge"/>
+<circle cx="662.5" cy="350" r="5.6" class="term"/>
+<path d="M658.9,348.2 L666.1,351.8" class="ridge"/>
+<circle cx="707.5" cy="350" r="5.6" class="term"/>
+<path d="M703.9,348.2 L711.1,351.8" class="ridge"/>
+<circle cx="752.5" cy="350" r="5.6" class="term"/>
+<path d="M748.9,348.2 L756.1,351.8" class="ridge"/>
+<circle cx="797.5" cy="350" r="5.6" class="term"/>
+<path d="M793.9,348.2 L801.1,351.8" class="ridge"/>
+<circle cx="550" cy="306" r="1.6" style="fill:var(--copper)"/>
+<circle cx="572.5" cy="350" r="1.6" style="fill:var(--copper)"/>
+<circle cx="640" cy="306" r="1.6" style="fill:var(--copper)"/>
+<circle cx="662.5" cy="350" r="1.6" style="fill:var(--copper)"/>
+<circle cx="730" cy="306" r="1.6" style="fill:var(--copper)"/>
+<circle cx="752.5" cy="350" r="1.6" style="fill:var(--copper)"/>
+<circle cx="404" cy="298" r="9.5" class="badge"/>
+<text x="404" y="302.2" class="badge-t" text-anchor="middle">3</text>
+<text x="418" y="302" class="ts">breakout</text>
+<text x="832" y="310" class="ms" style="fill:var(--trig)">signal rail</text>
+<text x="832" y="354" class="ms">ground rail</text>
+<circle cx="500" cy="398" r="9.5" class="badge"/>
+<text x="500" y="402.2" class="badge-t" text-anchor="middle">4</text>
+<text x="514" y="402" class="ts">distribution block: two rails of screw terminals;</text>
+<text x="514" y="417" class="ts">every screw on a rail is joined to the others</text>
+<circle cx="790" cy="214" r="9.5" class="badge"/>
+<text x="790" y="218.2" class="badge-t" text-anchor="middle">5</text>
+<text x="804" y="218" class="ts">trigger cables</text>
+<circle cx="790" cy="134" r="9.5" class="badge"/>
+<text x="790" y="138.2" class="badge-t" text-anchor="middle">6</text>
+<text x="804" y="138" class="ts">cameras</text>
+<text x="24" y="444" class="m">Each camera's trigger cable must reach the block: FLIR's is 1 m, or 4.5 m (ACC-01-3010), so put it in the</text>
+<text x="24" y="462" class="m">middle of the rig. campy's config is the same: cameraTrigger: "Line3" and digitalPins: the board's pin.</text>
+</svg>
