@@ -399,20 +399,22 @@ Both are on the Tower Plus since 11 November, in its panel's Live models box bes
 
 **Precision.** These scores ran in PyTorch fp16, without compiled engines, on a cluster GPU: the teacher has no TensorRT engine, so every model ran the same way. The model on the Tower Plus scores 5.97 px here, against 6.00 px with TensorRT fp16 in round 4. The teacher also ran in fp16 under autocast during training. Its maps differ from fp32 maps by fp16 rounding, which is far smaller than their spot widths.
 
-#### Training with a teacher (`campy-distill-train`)
+#### Training with a teacher
 
-`campy-distill-train` runs sleap-nn's own trainer with the teacher's maps added to the loss. It needs sleap-nn 0.3.5 or later, and for a DINOv2 teacher, transformers.
+The models above were trained with our own code around sleap-nn's trainer. The same method is proposed to sleap-nn itself as a config option, `trainer_config.distillation` ([talmolab/sleap-nn#923](https://github.com/talmolab/sleap-nn/pull/923), not merged yet). Once a sleap-nn release has it, a student is trained with an ordinary `sleap-nn train` and this in its config:
 
+```yaml
+trainer_config:
+  distillation:
+    teacher_model_path: runs/big_instance   # a trained centered-instance model
+    alpha: 0.5        # half the loss from the teacher's maps, half from the labels
+    peak_floor: 0.3   # body parts the teacher is sure of are scaled to a peak of 1
 ```
-campy-distill-train student.yaml --teacher runs/big_instance --alpha 0.5 trainer_config.optimizer.lr=5e-5
-```
 
-- `student.yaml` is an ordinary sleap-nn centered-instance config for the light model. Anything after the options goes to `sleap-nn train` as a config override.
-- `--teacher` is a trained centered-instance model folder, with any backbone sleap-nn can load. It must crop at full size; it may have more body parts than the student, which are matched by name.
-- `--alpha` is how much of the loss comes from the teacher's maps: 0.5 is half the teacher and half the labels, and 0 is plain sleap-nn training.
-- `--peak-floor` (default 0.3) scales body parts the teacher is sure of to a peak of 1, as above.
-- How it works: on every training step the teacher sees the same augmented crop as the student, cut to its own size around the same centre. Its maps are blurred to the student's spot size and sampled at the student's output pixels. Validation, and so `best.ckpt`, uses the labels only. The teacher isn't saved in the student's checkpoint.
-- Speed: fine-tuning the 128 px model for 40 epochs of 500 steps took about 10 minutes on one data-centre GPU (A100 or L40S), with the DINOv2 teacher on the same GPU.
+- **What it does.** On every training step the teacher sees the same augmented crop as the student, cut to its own size around the same centre. Its maps are blurred to the student's spot size and sampled at the student's output pixels.
+- **Validation is unchanged.** Validation, and so `best.ckpt`, uses the labels only. The teacher isn't saved in the student's checkpoint, so the student runs at its own speed.
+- **The teacher's maps can come from any backbone sleap-nn can load.** It may have more body parts than the student; they are matched by name.
+- **Training time.** The teacher runs on every training batch. With sleap-nn#923's code, an epoch of 500 steps of the 128 px, 16-filter model took 19.8 s with the DINOv2 teacher and 11.4 s without, on one A100 (1 December).
 
 ## Where a set's time goes
 
