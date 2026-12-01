@@ -112,7 +112,11 @@ Before recording, campy checks the config and the computer, and most problems sh
 
 **`campy-live` says a camera's feed `was left by a recording that ended without closing it`.** The last recording was killed (or crashed) and left its live feed behind. `campy-live` doesn't track those old frames: it waits for the next recording's feed, as usual. Nothing to do.
 
-**`campy-live` misses the start of the recording.** Start it before `campy-acquire`, and wait for `Waiting for the live feed`. If the cameras' frames aren't 1280 × 1024 grey, give `--frame-shape` so the model is ready for them.
+**`campy-live` misses the start of the recording.** Start it before `campy-acquire`, and wait for `Waiting for the live feed`. If the cameras' frames aren't 1280 × 1024 grey, give `--frame-shape` so the model is ready for them (one shape per camera, separated by commas, when they differ; `campy-session` gives it from the config).
+
+**`campy-live` says `Warning: <camera>'s animals are 0.667 times their size in its own frames`.** That camera's frames are another size than the model was trained on, and `campy-live` resized them to the model's frame size, as sleap-nn does offline. If that camera shows animals at about the size the model learned, keep it at its own pixels: `--camera-fit pixels`, or each camera's scale with `--camera-scale` ([Cameras of different sizes](live-tracking.md#cameras-of-different-sizes)).
+
+**`campy-live` stops with `the cameras' frames have different channels`.** A grey camera and a colour one can't share a set yet: track them in separate runs, or record both in grey.
 
 **`campy-live` takes up to 40 s to start.** The first start with a new model, GPU or update builds compiled copies of the networks, and keeps them for later starts. Start it before the recording and wait for `Waiting for the live feed` ([Compiled networks](live-tracking.md#compiled-networks---engine-on-by-default-with-a-gpu)).
 

@@ -282,7 +282,8 @@ The checks list then says what the pick means:
 - **only warns:**
   - skeletons that differ but share the anchor;
   - a pair `--fixed-crops` can't run: a multi-class model, or box-scaled crops. `campy-live` then runs sleap-nn's own top-down layer, which is slower. If the config's `live.args` force `--fixed-crops on`, this one stops the start too;
-  - a model trained on another frame size than the cameras', or an instance crop larger than the frames.
+  - a model trained on another frame size than the cameras', or an instance crop larger than a camera's frames;
+  - with cameras of different sizes, each camera's scale into the model's frame, and a warning when one is resized ([Cameras of different sizes](#cameras-of-different-sizes)).
 - **a note:** a pair new to the rig builds its compiled engines at its first start (`--engine`: about 26–28 s on the Windows rigs' NVIDIA GPUs), then loads them from the cache. `live.ready_timeout_s` (120 s) leaves room for it.
 
 The `campy-live` environment's sleap-nn version is checked as before.
@@ -312,7 +313,7 @@ The three programs can also be started separately, as `campy-session` does:
    campy-live --cameras 3 --model sleap --centroid <centroid model folder> --instance <centered-instance model folder> \
        --animals 5 --calibration calibration.toml
    ```
-   It loads the models and warms them up before any frame exists, compiling the networks if it can ([Compiled networks](#compiled-networks---engine-on-by-default-with-a-gpu)), then prints `Waiting for the live feed`. On a computer with performance and efficiency cores (Intel Core Ultra and 12th-generation Core or later) it first moves itself onto the performance cores at High priority, and once the feed appears it moves campy-acquire, its camera processes and their encoders onto the efficiency cores (see below, On Windows). The wait is 5–8 s on the EVO-X2 and up to about 18 s on Windows, mostly imports. The first start with a new model, GPU or update takes 13–35 s longer while the compiled networks are made; they are kept, and later starts take 0–4 s longer than without. It assumes 1280 × 1024 grey frames. For other cameras, give `--frame-shape <height>x<width>x<channels>`, or it builds the model again when the frames arrive and misses the first seconds.
+   It loads the models and warms them up before any frame exists, compiling the networks if it can ([Compiled networks](#compiled-networks---engine-on-by-default-with-a-gpu)), then prints `Waiting for the live feed`. On a computer with performance and efficiency cores (Intel Core Ultra and 12th-generation Core or later) it first moves itself onto the performance cores at High priority, and once the feed appears it moves campy-acquire, its camera processes and their encoders onto the efficiency cores (see below, On Windows). The wait is 5–8 s on the EVO-X2 and up to about 18 s on Windows, mostly imports. The first start with a new model, GPU or update takes 13–35 s longer while the compiled networks are made; they are kept, and later starts take 0–4 s longer than without. It assumes 1280 × 1024 grey frames. For other cameras, give `--frame-shape <height>x<width>x<channels>` (one per camera, separated by commas, when the cameras differ in size: [Cameras of different sizes](#cameras-of-different-sizes)), or it builds the model again when the frames arrive and misses the first seconds. `campy-session` gives it from the config's `frameHeight`, `frameWidth` and `pixelFormatInput`.
 2. **Start the recording** with the live feed on:
    ```
    campy-acquire <config>.yaml --liveFeed True
@@ -1304,6 +1305,32 @@ On the EVO-X2, 5 mice, 3 cameras, 60 fps, the trained models of the table above,
 2D and 3D accuracy against the offline SLEAP predictions were the same in every run (2D median 3.8 px; 3D median 4.2 mm). Run in one process on the same 400 sets, the keypoints were identical to the last bit, with and without it, on the EVO-X2 and on the RTX 6000 Ada (with `--memory-format nchw` forced there: 11.6 to 9.5 ms per set, still slower than channels-last's 8.6).
 
 **The GPU clock hold matters on the EVO-X2.** With `--hold-gpu-clock-blocks auto`, `campy-live` stops its spinning block once the GPU's clock reads above 90% of its fastest, about 10 s in. On the EVO-X2 the clock does read high after that, but every set gets about 1 ms slower, and so does the 3D step, which runs on the CPU. So the whole chip seems to drop to a lower power state between sets, not just the GPU's clock. That hid most of `--fast-upsample`'s gain in runs without fixed crops (about 15.2 ms with or without it once the block stopped, against 12.1 and 14.3 ms while it spun). Keeping one block spinning (`--hold-gpu-clock-blocks 1`) avoids it, as the table shows. With `--fast-upsample` the GPU has more idle time, the clock dips, and `auto` kept its block spinning 95% of the time anyway. Changing `auto` to keep one block on the EVO-X2 was a separate change (pull request 141); since pull request 325 `auto` keeps one block on every GPU.
+
+## Cameras of different sizes
+
+A rig can mix cameras of different resolutions, a 1920 × 1200 camera beside 1280 × 1024 ones, say. Give each camera's size in the config as a list, one per camera (`frameWidth: [1280, 1280, 1280, 1920]`, `frameHeight: [1024, 1024, 1024, 1200]`); a Basler camera takes its size from its settings file and an emulated one from its clip, as before. Recording needs nothing else: each camera has its own video, encoder and live feed at its own size. Binning comes only from a camera's own saved settings; campy has no binning setting.
+
+`campy-live` runs every camera's frame through the model in one set, so it first fits each camera's frame on its own into one shared frame: resized by that camera's scale, then padded with black on the right and at the bottom. This is what sleap-nn does to each frame when it tracks a video offline. Each camera's centroids and keypoints are then put back on its own pixels, and an animal found in a camera's black padding is dropped. Cameras that are all one size go to the model as they always have.
+
+Each camera's scale is set by `--camera-fit`:
+- `model` (the default): the model's own frame size, the `max_height` and `max_width` it was trained with. A camera of another size is resized to fit it, as sleap-nn does offline. With the rigs' models, trained on 1024 × 1280 frames, a 1920 × 1200 camera is shrunk to 0.667, so its animals are two-thirds their size in its own frames. A model with no frame size of its own leaves every camera at its own pixels.
+- `pixels`: every camera at its own pixels. The shared frame is then the largest camera's, and the model's own frame size is left out (it would shrink the whole shared frame).
+
+`--camera-scale 1,1,1,0.5` sets each camera's scale instead, one per camera (or one for all). Use it for a camera whose animals are more or fewer pixels than the model learned: a camera with twice the others' pixels on the same view at 0.5, say, so its animals are as many pixels as in the others.
+
+The right choice depends on what the new camera sees, not on its resolution: what matters is how many pixels an animal covers. A higher-resolution camera on the same view (more pixels per animal) needs a scale below 1 for a model trained on the other cameras; a camera with a wider view on more pixels may already show animals at about the others' size, and is best kept at its own pixels.
+
+`campy-live` says each camera's scale at the start, with a warning for each camera `--camera-fit model` resized:
+```
+Cameras of different sizes: Camera0 1280x1024; Camera1 1280x1024; Camera2 1280x1024; Camera3 1920x1200 at 0.667 (1280x800), each into a 1280x1024 frame (the model's frame size, as sleap-nn fits each frame). Warning: Camera3's animals are 0.667 times their size in its own frames. ...
+```
+The panel's checks say the same before a start, and `campy-live-session.json` keeps it (`camera_fit`: each camera's frame, scale and fitted size, and the shared frame), with each camera's frame size (`frame_shapes`).
+
+What it costs: the centroid model runs on the shared frame for every camera. With a model of its own frame size (`--camera-fit model`) that is the model's frame, the same as before. At each camera's own pixels, the smaller cameras are padded up to the largest: one 1920 × 1200 camera beside three 1280 × 1024 ones is 1.76 times the centroid model's pixels of four 1280 × 1024 cameras (estimated from the pixel counts, not measured). The instance model's crops are the same size either way. The sets are still copied to the GPU in one copy, of the largest camera's size for every camera.
+
+Not supported yet: grey cameras beside colour ones in one set (`campy-live` stops and says so).
+
+A model meant for such a rig is best trained with `max_height` and `max_width` set on purpose: left empty, sleap-nn takes them from the largest frame in the labels, and enlarges the smaller cameras' frames to it ([Models](models.md#check-two-settings-when-you-reuse-an-old-config)).
 
 ## Opening a tracked recording in LUC3D
 

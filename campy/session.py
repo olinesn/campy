@@ -207,6 +207,37 @@ LIVE_STALL_S = TestSeconds("CAMPY_TEST_LIVE_STALL_S", 30) # campy-watch's (livew
 STATUS_EVERY_S = 2.0
 
 
+# pixelFormatInput: the formats whose frames have one channel in the live feed (livefeed.CHANNELS); the others, 3
+ONE_CHANNEL = ("gray", "mono8", "bayer_rggb8", "bayer_bggr8", "bayer_gbrg8", "bayer_grbg8")
+
+
+def FrameShapes(config):
+	"""
+	Each camera's frames, (height, width, channels), from the config's
+	frameHeight, frameWidth and pixelFormatInput (each one value, or one
+	per camera); None when they can't be read.
+	"""
+	def Values(key, default=None):
+		v = config.Value(key, default)
+		return list(v) if isinstance(v, (list, tuple)) else [v]
+	try:
+		n = max(1, int(config.Value("numCams", 1) or 1))
+		hs, ws, fs = Values("frameHeight"), Values("frameWidth"), Values("pixelFormatInput", "")
+		pick = lambda values, k: values[k] if len(values) > 1 else values[0]
+		return [(int(pick(hs, k)), int(pick(ws, k)), 1 if str(pick(fs, k)) in ONE_CHANNEL else 3) for k in range(n)]
+	except (TypeError, ValueError, IndexError):
+		return None
+
+
+def FrameShapeText(shapes):
+	# campy-live's --frame-shape: "1024x1280x1", or one per camera when they differ ("1024x1280x1,1200x1920x1");
+	# "" for none
+	if not shapes:
+		return ""
+	text = ["x".join(str(v) for v in s) for s in shapes]
+	return text[0] if len(set(text)) == 1 else ",".join(text)
+
+
 class SessionError(Exception):
 	pass
 
@@ -959,12 +990,8 @@ class Session:
 		return command + [str(a) for a in live["args"]]
 
 	def FrameShape(self):
-		try:
-			h, w = int(self.config.Value("frameHeight")), int(self.config.Value("frameWidth"))
-		except (TypeError, ValueError):
-			return ""
-		channels = 1 if str(self.config.Value("pixelFormatInput", "")) in ("gray", "mono8") else 3
-		return "{}x{}x{}".format(h, w, channels)
+		# --frame-shape: the cameras' frames, one shape, or one per camera when they differ
+		return FrameShapeText(FrameShapes(self.config))
 
 	def LiveEnv(self):
 		env = dict(os.environ)
