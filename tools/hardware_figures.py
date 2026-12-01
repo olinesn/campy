@@ -2,7 +2,7 @@
 """Draw docs/hardware.md's cartoons and diagrams (docs/images/hardware-*.svg).
 
 Each drawing explains one idea of the page in pictures: the rig at a glance, one
-camera's parts, the trigger wiring, how many cameras a USB controller takes, how a
+camera's parts, the trigger wiring (and the same with a distribution block), how many cameras a USB controller takes, how a
 lens's focal length sets the width it sees, which light each camera sees, why a
 PWM-dimmed light flickers, the GPU's clock, the CPU's cores, the time each set of
 frames has, the machines measured, how long a video disk lasts, and how to test a
@@ -1194,7 +1194,97 @@ def fig_measuring():
     return fig
 
 
-FIGS = {"rig": fig_rig, "camera-kit": fig_camera_kit, "trigger-wiring": fig_trigger, "usb": fig_usb,
+def fig_trigger_bus():
+    H = 480
+    fig = Fig("trigger-bus", H, "Another way to wire the trigger, with fewer parts. 1: the trigger board, an Arduino Nano "
+              "ESP32, makes a short pulse for every frame. 2: a BNC cable carries it to the rig. 3: there the cable ends "
+              "in one breakout, a BNC socket on a short lead: its signal pin goes into the signal rail of a "
+              "distribution block, and its ground pin into the ground rail. 4: the distribution block has two rails "
+              "of screw terminals, and every screw on a rail is joined to the others by a metal bar. 5: each "
+              "camera's trigger cable has its Line3 wire screwed to the signal rail and its ground wire to the ground "
+              "rail. 6: so every camera gets each pulse at the same moment, as with T adapters. No T adapter, "
+              "breakout or lever connector at each camera. Each trigger cable must reach the block: FLIR's is 1 m, "
+              "or 4.5 m.")
+    fig.text(24, 34, "Or: one distribution block for every camera", "h")
+    fig.lines(24, 58, ["The same circuit with fewer parts: the BNC cable ends in one breakout, whose pins go into the block's",
+                       "two rails, and every camera's trigger cable screws into the same rails. Nothing to fit at each camera."],
+              "m", dy=18)
+    M = 328  # the BNC line, level with the middle of the block
+    # computer and trigger board, as in the drawing above
+    fig.add(f'<rect x="24" y="{M - 42}" width="84" height="56" rx="5" class="screen"/>',
+            f'<rect x="59" y="{M + 14}" width="14" height="9" class="frame"/>'
+            f'<rect x="43" y="{M + 23}" width="46" height="5" rx="2" class="frame"/>')
+    fig.text(66, M - 10, "campy", "mono", "middle", ' style="fill:#c9d1d9"')
+    fig.text(66, M + 46, "computer", "ts", "middle")
+    fig.add(f'<path d="M108,{M - 14} C126,{M - 14} 124,{M - 6} 140,{M - 6}" class="usbc"/>')
+    fig.add(nano_board(140, M - 20, 1.0))
+    badge(fig, 140, M - 30, 1)
+    fig.lines(186, M + 38, ["trigger board", "(Arduino Nano ESP32)"], "ts", "middle", dy=15)
+    brk, end = bnc_breakout(304, M, 180, 1.0, lead=12)
+    fig.add(wire((end[0], end[1] - 1.5), 180, (223, M - 16), 90, "trig-thin", 1.0, "pin"),
+            wire((end[0], end[1] + 1.5), 180, (206.6, M - 16), 90, "gnd", 1.0, "pin"), brk)
+    # the BNC cable to the rig, and its one breakout there
+    mouth = 396
+    fig.add(coax([(304, M), (mouth, M)]))
+    badge(fig, 322, M + 26, 2)
+    fig.text(336, M + 30, "BNC cable", "ts")
+    # the distribution block: two metal bars, each with a row of screws; the ground row sits half a step along
+    bx0, bx1, sy, gy = 480, 822, 306, 350
+    S = [505 + 45 * k for k in range(7)]
+    G = [s + 22.5 for s in S]
+    fig.add(f'<rect x="{bx0}" y="{sy - 24}" width="{bx1 - bx0}" height="{gy - sy + 48}" rx="6" class="cam-body"/>',
+            f'<circle cx="{bx0 + 7}" cy="{(sy + gy) / 2:g}" r="3" class="hole"/><circle cx="{bx1 - 7}" cy="{(sy + gy) / 2:g}" r="3" class="hole"/>',
+            f'<rect x="{bx0 + 14}" y="{sy - 7}" width="{bx1 - bx0 - 28}" height="14" rx="2" class="metal"/>',
+            f'<rect x="{bx0 + 14}" y="{gy - 7}" width="{bx1 - bx0 - 28}" height="14" rx="2" class="metal"/>')
+
+    def screws(xs, y):
+        for x in xs:
+            fig.add(f'<circle cx="{f(x)}" cy="{y}" r="5.6" class="term"/>',
+                    f'<path d="M{f(x - 3.6)},{f(y - 1.8)} L{f(x + 3.6)},{f(y + 1.8)}" class="ridge"/>')
+
+    # the breakout's pins: signal into the first screw of the signal rail, ground into the ground rail's
+    brk, end = bnc_breakout(mouth, M, 0, 1.0, lead=12)
+    fig.add(wire((end[0], end[1] - 1.5), 0, (S[0], sy), 0, "trig-thin", 1.0, "pin", bend=14),
+            wire((end[0], end[1] + 1.5), 0, (G[0], gy), 0, "gnd", 1.0, "pin", bend=14), brk)
+    # the cameras, each on a pair of screws: Line3 into the signal rail, ground into the ground rail
+    cams = [S[1], S[3], S[5]]
+    jy = 226  # where each trigger cable's jacket ends
+    for xs in cams:
+        xg, xc = xs + 22.5, xs + 11.25
+        fig.add(f'<path d="M{f(xg)},{sy - 9} L{f(xg)},{sy + 9}" style="stroke:var(--body);stroke-width:6"/>',
+                f'<path d="M{f(xc - 1.5)},{jy} C{f(xc - 1.5)},{jy + 10} {f(xs)},{jy + 6} {f(xs)},{jy + 20} L{f(xs)},{sy - 4}" class="trig-thin"/>',
+                f'<path d="M{f(xs)},{sy - 4} L{f(xs)},{sy}" style="stroke:var(--copper);stroke-width:1.8"/>',
+                f'<path d="M{f(xc + 1.5)},{jy} C{f(xc + 1.5)},{jy + 10} {f(xg)},{jy + 6} {f(xg)},{jy + 20} L{f(xg)},{gy - 4}" class="gnd"/>',
+                f'<path d="M{f(xg)},{gy - 4} L{f(xg)},{gy}" style="stroke:var(--copper);stroke-width:1.8"/>',
+                f'<path d="M{f(xc)},{jy} L{f(xc)},{jy - 32}" class="jacket"/>',
+                f'<circle cx="{f(xc)}" cy="{jy - 39}" r="7" class="metal"/>',
+                camera(xc, jy - 76, -90, 1.0))
+    screws(S, sy)
+    screws(G, gy)
+    # the wires' bare ends sit under their screws
+    for xs in cams:
+        fig.add(f'<circle cx="{f(xs)}" cy="{sy}" r="1.6" style="fill:var(--copper)"/>',
+                f'<circle cx="{f(xs + 22.5)}" cy="{gy}" r="1.6" style="fill:var(--copper)"/>')
+    # labels
+    badge(fig, 404, M - 30, 3)
+    fig.text(418, M - 26, "breakout", "ts")
+    fig.text(bx1 + 10, sy + 4, "signal rail", "ms", extra=' style="fill:var(--trig)"')
+    fig.text(bx1 + 10, gy + 4, "ground rail", "ms")
+    badge(fig, 500, gy + 48, 4)
+    fig.lines(514, gy + 52, ["distribution block: two rails of screw terminals;",
+                             "every screw on a rail is joined to the others"], "ts", dy=15)
+    badge(fig, 790, jy - 12, 5)
+    fig.text(804, jy - 8, "trigger cables", "ts")
+    badge(fig, 790, jy - 92, 6)
+    fig.text(804, jy - 88, "cameras", "ts")
+    fig.lines(24, H - 36, ["Each camera's trigger cable must reach the block: FLIR's is 1 m, or 4.5 m (ACC-01-3010), so put it in the",
+                           "middle of the rig. campy's config is the same: cameraTrigger: \"Line3\" and digitalPins: the board's pin."],
+              "m", dy=18)
+    return fig
+
+
+FIGS = {"rig": fig_rig, "camera-kit": fig_camera_kit, "trigger-wiring": fig_trigger,
+        "trigger-bus": fig_trigger_bus, "usb": fig_usb,
         "lens-width": fig_lens, "light-spectrum": fig_spectrum, "light-flicker": fig_flicker,
         "gpu-clock": fig_gpu_clock, "cpu-cores": fig_cpu, "frame-budget": fig_budget,
         "computers": fig_computers, "disk-days": fig_disk, "measuring": fig_measuring}
