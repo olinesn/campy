@@ -693,6 +693,9 @@ class Session:
 				pass
 			record = {"index": n, "name": cam["cameraName"], "make": make, "selection": cam["cameraSelection"],
 				"serial": None if serial in (None, []) else str(serial),
+				# what gave this name to this camera (campy/cameranames.py): "cameraSerials", "remembered",
+				# "listing order", "cameraSelection", or None for a make named by its place only
+				"namedBy": cam.get("cameraNamedBy") or None,
 				"folder": Rel(self.newfiles.CameraFolder(cam), self.folder),
 				"video": Rel(self.newfiles.VideoPath(cam), self.folder),
 				"calibrationVideo": self.newfiles.Calibration(cam)}
