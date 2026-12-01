@@ -48,7 +48,7 @@ settings, so the live identities and 3D are what LUC3D would make offline:
     loses its worst view (down to 2), then is dropped;
   - new targets are paired by the median epipolar distance of their nodes,
     where LUC3D takes the mean.
-  On the ChronicRecord rig (3 cameras, 3 white mice, a model trained on
+  On the Dell Pro Max Slim FCS1250 (3 cameras, 3 white mice, a model trained on
   another rig) LUC3D's way grouped 56% of the mice right across the cameras
   and this one 97% (of the mice whose views can be grouped cleanly: every
   camera within 15 px; bench/pose3d_live_log.py). On 22 proofread sessions

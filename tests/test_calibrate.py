@@ -165,7 +165,7 @@ def a_config(tmp_path, video="calibration.mp4", calibrate_=None):
 
 def test_the_panel_checks_a_calibration_recording_can_be_calibrated(tmp_path):
 	# Before 10 Nov 2026 a rig without calibrat3 or Playwright recorded the calibration, and its calibration.toml
-	# failed only after it (the ChronicRecord rig had neither)
+	# failed only after it (the Dell Pro Max Slim FCS1250 had neither)
 	assert panel.CalibrateCheck(a_config(tmp_path, video="0.mp4")) is None # not a calibration recording
 	level, text = panel.CalibrateCheck(a_config(tmp_path))
 	assert level == "warn" and "post: calibrate: isn't set" in text

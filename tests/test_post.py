@@ -718,7 +718,7 @@ def test_while_the_steps_run_post_json_says_which_and_how_far(tmp_path, monkeypa
 
 
 def test_robocopy_copies_unbuffered_not_restartable():
-	# /Z (restartable) copied a 4 GB file to the lab's share at 25.6 MB/s on the ChronicRecord rig, /J at 114.8 MB/s
+	# /Z (restartable) copied a 4 GB file to the lab's share at 25.6 MB/s on the Dell Pro Max Slim FCS1250, /J at 114.8 MB/s
 	# (30 November 2026); the copy tests on GitHub's Windows runner run this command end to end
 	command = post.Robocopy(r"D:\data\gatetest\2026-11-30_22-56-54", r"\\server\share\x")
 	assert command[:3] == ["robocopy", r"D:\data\gatetest\2026-11-30_22-56-54", r"\\server\share\x"]

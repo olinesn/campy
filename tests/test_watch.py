@@ -545,7 +545,7 @@ def test_a_disk_filled_in_bouts_is_counted_in_frames(monkeypatch, tmp_path):
 
 
 def bouts_with_spikeglx(rig, cycles):
-	# The ChronicRecord rig's kind of plan: one long bout then five short ones, one every 300 s. The cameras' videos
+	# ChronicRecord's kind of plan: one long bout then five short ones, one every 300 s. The cameras' videos
 	# fill the disk at 100 MB/s while they record, and SpikeGLX at 25 MB/s while the gate is open around them, frames
 	# or none (5 s before the cameras, 15 s after a short bout's, 5 s after a long one's)
 	def quiet(seconds):

@@ -149,7 +149,7 @@ def upstream_sim(tmp_path_factory):
 
 @pytest.fixture(scope="session", params=["pico", "nano"])
 def timer_sim(request, tmp_path_factory):
-	# chronicrecord/chronic_timer/chronic_timer.ino: the ChronicRecord rig's timer,
+	# chronicrecord/chronic_timer/chronic_timer.ino: ChronicRecord's timer,
 	# as the Pico runs it (a PIO state machine makes the outputs) and as the Nano ESP32 does
 	flags = ["-DSIM_PIO"] if request.param == "pico" else []
 	return Compile(TIMER_SKETCH, str(tmp_path_factory.mktemp("timer") / "sim"), *flags)

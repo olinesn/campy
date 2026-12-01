@@ -1798,7 +1798,7 @@ def test_the_live_ephys_card_only_for_an_experiment_that_records_a_probe(tmp_pat
 
 
 def test_the_photometry_only_experiment_has_no_live_ephys_card():
-	# The ChronicRecord rig's own photometry-only config, as campy ships it
+	# ChronicRecord's own photometry-only config, as campy ships it
 	import yaml
 	from campy import spikeglx
 	with open(os.path.join(REPO, "chronicrecord", "chronic_photometry.yaml")) as f:
