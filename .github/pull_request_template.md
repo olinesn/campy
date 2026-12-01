@@ -2,8 +2,8 @@
 
 ## In short <!-- optional: larger changes. What it's for, what went wrong, the fix in one sentence, the result -->
 
-## What went wrong
-<!-- The observed behavior with its evidence, and how it was found ("Found by ...", "Found on <machine> on <date>") -->
+## Why
+<!-- A fix: what went wrong, with its evidence, and how it was found ("Found by ...", "Found on <machine> on <date>"). A feature or other planned change: what it's for, who asked for it, and what it makes possible -->
 
 ## Evidence <!-- optional: measurements. Numbers in a table, with date, time and machine (make and model) -->
 
