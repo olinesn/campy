@@ -2,6 +2,7 @@
 
 import csv
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -107,8 +108,9 @@ def test_frames_are_not_rescaled(tmp_path):
 		assert enc["macro_block_size"] == 1 # imageio-ffmpeg adds no -vf of its own, which would replace campy's
 		params = enc["output_params"]
 		return params[params.index("-vf") + 1]
-	assert "scale=" not in vf()
-	assert vf(cameraMake="emu").startswith("scale=160:128,")
+	resize = lambda chain: re.findall(r"scale=(\d+:\d+)", chain) # a size, not only a range (scale=out_range=full)
+	assert resize(vf()) == [] and resize(vf(colorRange="limited")) == []
+	assert resize(vf(cameraMake="emu")) == ["160:128"] and resize(vf(cameraMake="emu", colorRange="limited")) == ["160:128"]
 
 
 def test_a_rate_the_sensor_cannot_reach(tmp_path):
