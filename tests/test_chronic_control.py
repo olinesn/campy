@@ -294,6 +294,39 @@ def test_stop_ends_after_the_current_bout(tmp_path, board):
 	assert text.count("Output A (Record Gate): HIGH") == 1 # bout 2 never started
 
 
+def test_a_stop_request_goes_to_the_board_at_the_next_poll(tmp_path, monkeypatch):
+	# The session passes a stop on as soon as it takes the stop file, at its next look at the board: not with its
+	# status (once a second). On a clock that stands still, so no status is ever due: a stop that waited for one
+	# would never go. (On the live board, test_stop_now_ends_on_a_whole_pulse can't tell a second's lag from the
+	# stop command's own start on a busy runner)
+	import types
+	state = tmp_path / "state"
+	session = cc.Session(cc.Settings(ONE_LONG_BOUT), "nowhere", str(state), str(tmp_path / "logs"))
+	polls, said = [], []
+
+	class Board:
+		def Poll(self):
+			polls.append(len(polls))
+			if len(polls) == 3: # the stop file comes while the session runs
+				(state / cc.STOP_FILE).write_text("now")
+			if len(polls) > 50:
+				session.done = "never stopped"
+
+		def Command(self, text, timeout=2.0):
+			said.append((len(polls), text))
+			session.done = "stopped"
+			return "ok stop 1234567"
+
+		def close(self):
+			pass
+
+	monkeypatch.setattr(cc, "time", types.SimpleNamespace(time=time.time, monotonic=lambda: 0.0, sleep=lambda s: None))
+	session.board, session.t0_wall, session.state = Board(), time.time() - 1.2, "running"
+	assert session.Follow() == 0
+	assert said == [(3, "stop")], said # taken and sent before the board's next poll
+	assert session.done == "stopped" and session.end_sent == 1234567
+
+
 def test_a_stop_now_is_kept_whatever_stop_comes_with_it(tmp_path):
 	# Requests the session takes together (Ctrl-C and SIGUSR1, or the stop file and a signal) before it sends one:
 	# "now" wins, in either order

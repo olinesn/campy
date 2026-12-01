@@ -1051,7 +1051,8 @@ def Claim(folder, dest):
 COPY_LOCK_AT = 1 << 30 # the byte a copy's lock holds on Windows (msvcrt.locking): past its text, which stays readable
 # A copy waiting for another copy of its recording (CopyLock) says that one seems stalled once it has copied or checked
 # nothing for this long. Far longer than the page's stall (copyqueue.STALL_S, 15 s): the waiter only says so, never
-# ends or takes over the other copy, which may still finish (a copy can take two days: 2.9 TB at 17 MB/s)
+# ends or takes over the other copy, which may still finish (a copy can take hours: 2.9 TB in 7 h at 115 MB/s, and its
+# check after it about as long)
 # campy-session copycheck (campy/copyrigcheck.py) shortens it for the copies it starts on its own fake sessions
 # (CAMPY_TEST_COPY_WAIT_STALL_S, seconds), as tests shorten CopyLock.STALL_S; nothing else sets it
 COPY_WAIT_STALL_S = float(os.environ.get("CAMPY_TEST_COPY_WAIT_STALL_S") or 15 * 60.0)
@@ -1344,6 +1345,17 @@ def CopiedMeanwhile(folder, to, known):
 		if os.path.isdir(aside) else "")
 
 
+def Robocopy(folder, dest):
+	"""
+	The copy, on Windows: robocopy, every file of folder into dest. /J (unbuffered I/O, robocopy's for large files),
+	not /Z (restartable mode): on the ChronicRecord rig (Windows 11, a gigabit link to the lab's share, 30 November
+	2026) one 4 GB file copied at 25.6 MB/s with /Z and at 114.8 MB/s with /J, the link's own speed. A file cut short
+	is copied again from its start (with /Z, from where it got to); unbuffered, the copy doesn't fill this computer's
+	memory with what it read either.
+	"""
+	return ["robocopy", folder, dest, "/E", "/J", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
+
+
 def RunCopier(command, started=None):
 	"""
 	subprocess.run(command, capture_output=True, text=True), with started(the process) called once it runs: the
@@ -1363,11 +1375,17 @@ def RunCopier(command, started=None):
 	return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 
+# What the copy step's details put into logs/post.json's copy step (campy-session post's, and the panel's: copyqueue):
+# its check's result, and how long the copy and its check took (bytes: the files checked, in all), for MB/s
+COPY_DETAILS = ("dest", "verified", "mismatched", "read_back", "files", "bytes", "copy_seconds", "check_seconds")
+
+
 def StepCopy(folder, settings, log, stop=None, details=None, progress=None, started=None):
 	"""
 	The copy (robocopy on Windows, rsync elsewhere), then every file checked byte for byte (copycheck.Check).
 	started(the copy program's process), once it runs: the panel's copies follow how much it has written (copyqueue).
-	details (a dict): filled with the check's dest, files (each one's result), snapshot and read_back, for FinishCopy.
+	details (a dict): filled with the check's dest, files (each one's result), snapshot and read_back, for FinishCopy,
+	and bytes, copy_seconds and check_seconds (how long the copy program ran, and the check after it).
 	progress(bytes checked, in all).
 	"""
 	copy = settings.get("copy")
@@ -1400,7 +1418,7 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 		if details is not None:
 			details["dest"] = dest # its post.json there says the step is running until CopyResult or FinishCopy
 	if sys.platform == "win32" and not remote:
-		command = ["robocopy", folder, dest, "/E", "/Z", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
+		command = Robocopy(folder, dest)
 		out = RunCopier(command, started)
 		ok = out.returncode < 8 # robocopy: 0-7 copied (or nothing to copy), 8 and up failed
 	elif shutil.which("rsync"):
@@ -1450,7 +1468,8 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	how = copycheck.ReadBackText(files)
 	if details is not None:
 		details.update(dest=dest, snapshot=snapshot, read_back=how, verified=len(files) - len(bad) - len(stopped),
-			mismatched=len(bad), files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files])
+			mismatched=len(bad), files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files],
+			bytes=total, copy_seconds=round(copied, 3), check_seconds=round(time.monotonic() - t1, 3))
 	if stopped:
 		return "failed", "stopped (Ctrl-C): the check of the copy ({}) was not finished ({} of {} files not checked to " \
 			"their end){}; nothing deleted".format(dest, len(stopped), len(files), "; {} of {} files not the same in " \
@@ -1725,7 +1744,7 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 		state["steps"][step] = {"state": result[0], "message": result[1], "time": Stamp(),
 			"seconds": round(time.monotonic() - t0, 1)}
 		if step == "copy" and copied.get("files") is not None:
-			state["steps"][step].update({k: copied[k] for k in ("dest", "verified", "mismatched", "read_back", "files")})
+			state["steps"][step].update({k: copied[k] for k in COPY_DETAILS if k in copied})
 		Save(folder, state)
 		log.Say(StepLine(step, *result))
 		if step == "copy" and not (result[0] == "done" and copied.get("files") is not None):

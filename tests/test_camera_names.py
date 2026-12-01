@@ -31,8 +31,8 @@ def systems(listed, make="flir"):
 	return {make: {"serials": list(listed)}}
 
 
-def name(listed, memory, p=None, sources=None):
-	return cameranames.Name(systems(listed), p or params(), sources, memory=memory)
+def name(listed, memory, p=None, sources=None, before=None):
+	return cameranames.Name(systems(listed), p or params(), sources, memory=memory, listed_before=before or {})
 
 
 def serials_of(listed, p):
@@ -61,6 +61,38 @@ def test_cables_swapped_between_ports_the_names_stay_with_their_cameras(tmp_path
 	assert choice.how == "remembered" and choice.loud
 	assert "lists Camera0, Camera1 in another order than at the last recording" in choice.Text()
 	assert "cameraSerials: [23571687, 24243514, 24243505]" in choice.Text()
+
+
+def test_the_swap_is_said_loudly_when_the_drivers_order_changed_since_the_last_recording():
+	p, choice = name(AFTER, {"flir": dict(zip(NAMES, BEFORE))}, before={"flir": BEFORE})
+	assert serials_of(AFTER, p) == BEFORE and choice.loud
+	assert "lists Camera0, Camera1 in another order than at the last recording" in choice.Text()
+
+
+def test_names_out_of_the_drivers_order_as_last_time_are_one_quiet_line():
+	# The recording after the swap: the driver lists them as it did then, the names still kept by serial. On the
+	# EVO-X2 (30 November 2026) this third recording said the swap again, loudly
+	p, choice = name(AFTER, {"flir": dict(zip(NAMES, BEFORE))}, before={"flir": AFTER})
+	assert serials_of(AFTER, p) == BEFORE
+	assert choice.how == "remembered" and not choice.loud
+	assert "another order" not in choice.Text()
+	assert "Camera0, Camera1 are not in the camera driver's order, as at the last recording" in choice.Text()
+
+
+def test_the_drivers_order_is_compared_on_the_cameras_there_both_times():
+	assert cameranames.OrderChanged(None, BEFORE) is None
+	assert cameranames.OrderChanged(BEFORE, AFTER) is True
+	assert cameranames.OrderChanged(BEFORE, ["99999999"] + BEFORE[:2]) is False # one camera replaced, one more
+	assert cameranames.OrderChanged(BEFORE[:2], BEFORE) is False
+
+
+def test_the_drivers_order_is_remembered_with_the_names(tmp_path):
+	path = str(tmp_path / "names.json")
+	cameranames.Remember(params(), BEFORE, path=path, systems=systems(AFTER))
+	assert cameranames.LastListed(path) == {"flir": AFTER}
+	cameranames.Remember(params(), BEFORE, path=path) # without systems, the last order is kept
+	assert cameranames.LastListed(path) == {"flir": AFTER}
+	assert cameranames.LastListed(str(tmp_path / "none.json")) == {}
 
 
 def test_nothing_moved_one_quiet_line_and_the_pin():
@@ -126,6 +158,17 @@ def test_makes_without_lasting_serials_are_left_alone():
 	p = params(n=2, make="ratcam")
 	p, choice = cameranames.Name({"ratcam": {"serials": ["COM5", "COM3"]}}, p, memory={})
 	assert p["cameraSelection"] == [0, 1] and choice.how == "" and choice.Text() == ""
+
+
+def test_emulated_cameras_are_remembered_only_with_a_memory_file_of_their_own(monkeypatch):
+	# An emulated rig check or demo never writes this computer's camera-names.json, nor says the !! frame
+	p = params(n=2, make="emu")
+	monkeypatch.delenv("CAMPY_CAMERA_NAMES_FILE")
+	p, choice = cameranames.Name({"emu": {"serials": ["emu0", "emu1"]}}, p, memory={})
+	assert choice.how == "" and choice.Text() == ""
+	assert "emu" not in cameranames.Makes_()
+	monkeypatch.setenv("CAMPY_CAMERA_NAMES_FILE", "x.json")
+	assert "emu" in cameranames.Makes_()
 
 
 def test_each_serial_has_one_name_and_each_name_one_serial(tmp_path):
@@ -237,3 +280,9 @@ def test_a_second_recording_keeps_each_name_on_its_camera_when_the_order_changes
 		cams = json.load(f)["cameras"]
 	assert [(c["name"], c["serial"], c["namedBy"]) for c in cams] == [("Top", "emu0", "remembered"),
 		("Side", "emu1", "remembered")]
+
+	third = acquire(tmp_path, "emu1,emu0") # the cables left where they are now: said quietly, not as a new swap
+	assert third.returncode == 0, third.stdout + third.stderr
+	assert "another order" not in third.stdout and "!!" not in third.stdout
+	assert "Top, Side are not in the camera driver's order, as at the last recording" in third.stdout
+	assert recorded(sessions(tmp_path)[2]) == {"Top": "emu0", "Side": "emu1"}
