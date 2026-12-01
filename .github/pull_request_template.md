@@ -1,4 +1,4 @@
-<!-- Title: the outcome in plain words, with its key number when there is one. Standard: /pr-standards:write -->
+<!-- Title: the outcome in plain words, with its key number when there is one. If an AI tool wrote this description, say so at the end -->
 
 ## In short <!-- optional: larger changes. What it's for, what went wrong, the fix in one sentence, the result -->
 
@@ -18,6 +18,3 @@
 
 ## Docs
 <!-- What changed in the docs, or that nothing needed to (CLAUDE.md requires this section) -->
-
----
-🤖 Generated with Claude Code
