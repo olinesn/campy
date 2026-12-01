@@ -22,7 +22,8 @@ How campy-acquire names the cameras, first that applies:
 In every case campy says the cameraSerials line that pins the names.
 
 After a recording starts (cameras found, preflight passed) the names it used
-are remembered (Remember), unless cameraSelection picked them.
+are remembered (Remember), unless cameraSerials or cameraSelection picked
+them: a profile that pins some cameras never moves another profile's names.
 
 Every camera process lists the cameras again (campy.OpenSystems): the main
 process hands it the serials it chose (ENV), so that each opens the same
@@ -36,10 +37,19 @@ from campy import strictjson
 from campy.cameras import unicam
 
 # Makes whose serial numbers name one camera for good. A ratcam's "serial"
-# is its port; emu's serials (emu0, emu1, ...) stand in for a real camera's
-# in tests (CAMPY_EMU_SERIALS lists them in another order, as a USB port
-# swap does).
-MAKES = ("flir", "basler", "emu")
+# is its port.
+MAKES = ("flir", "basler")
+
+
+def Makes_():
+	"""
+	The makes remembered in this run: MAKES, and emulated cameras (emu0,
+	emu1, ..., standing in for real ones) only with a memory file of their
+	own (CAMPY_CAMERA_NAMES_FILE, as every test has), so that an emulated
+	rig check or demo never writes this computer's camera-names.json.
+	CAMPY_EMU_SERIALS lists them in another order, as a USB port swap does.
+	"""
+	return MAKES + (("emu",) if os.environ.get("CAMPY_CAMERA_NAMES_FILE") else ())
 
 # The serials the main process chose, one per camera (null: not by serial),
 # as JSON, for the camera processes
@@ -185,7 +195,7 @@ def Name(systems, params, sources=None, memory=None, listed_before=None):
 	each read from Path() if None.
 	"""
 	makes = Makes(params)
-	cams = [n for n, make in enumerate(makes) if make in MAKES]
+	cams = [n for n, make in enumerate(makes) if make in Makes_()]
 	if not cams:
 		return params, Choice("", Current(systems, params), [])
 	if Given(params.get("cameraSerials")):
@@ -310,7 +320,7 @@ def Remember(params, serials, memory=None, path=None, systems=None):
 			memory, _ = Load(path)
 		for n, make in enumerate(Makes(params)):
 			serial = serials[n]
-			if make not in MAKES or serial is None:
+			if make not in Makes_() or serial is None:
 				continue
 			mine = memory.setdefault(make, {})
 			name = params["cameraNames"][n]
@@ -319,7 +329,7 @@ def Remember(params, serials, memory=None, path=None, systems=None):
 			mine[name] = str(serial)
 		listed = LastListed(path)
 		for make in set(Makes(params)):
-			if make in MAKES and systems is not None and make in systems:
+			if make in Makes_() and systems is not None and make in systems:
 				listed[make] = Listed(systems, make)
 		Save(memory, path, listed)
 		return None

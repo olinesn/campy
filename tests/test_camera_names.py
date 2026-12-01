@@ -160,6 +160,17 @@ def test_makes_without_lasting_serials_are_left_alone():
 	assert p["cameraSelection"] == [0, 1] and choice.how == "" and choice.Text() == ""
 
 
+def test_emulated_cameras_are_remembered_only_with_a_memory_file_of_their_own(monkeypatch):
+	# An emulated rig check or demo never writes this computer's camera-names.json, nor says the !! frame
+	p = params(n=2, make="emu")
+	monkeypatch.delenv("CAMPY_CAMERA_NAMES_FILE")
+	p, choice = cameranames.Name({"emu": {"serials": ["emu0", "emu1"]}}, p, memory={})
+	assert choice.how == "" and choice.Text() == ""
+	assert "emu" not in cameranames.Makes_()
+	monkeypatch.setenv("CAMPY_CAMERA_NAMES_FILE", "x.json")
+	assert "emu" in cameranames.Makes_()
+
+
 def test_each_serial_has_one_name_and_each_name_one_serial(tmp_path):
 	path = str(tmp_path / "names.json")
 	cameranames.Remember(params(), BEFORE, path=path)
