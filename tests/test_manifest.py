@@ -59,7 +59,7 @@ def test_only_changes_that_apply_are_said():
 
 def test_defaults_version_says_only_later_changes():
 	later = [l.split()[0] for l in defaults.Warnings({}, {}, flir(), known="2.1.0")]
-	# the campy-acquire keys changed after 2.1.0 that apply to one FLIR camera (pull requests 423 and 637)
+	# the campy-acquire keys changed after 2.1.0 that apply to one FLIR camera (pull requests 423 and 638)
 	assert later == ["cameraReconnect", "colorRange"]
 	assert defaults.Warnings({}, {}, flir(), known=defaults.NEXT) == []
 	assert len(defaults.Warnings({}, {}, flir(), known="2.0.0")) == len(defaults.Warnings({}, {}, flir()))

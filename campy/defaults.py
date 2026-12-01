@@ -124,7 +124,7 @@ CHANGES = [
 		"Videos keep the camera's own levels, 0-255, instead of squeezing them into 16-235: every gray level comes "
 		"back, and ffmpeg spends less CPU on each frame. At the same quality the files are about 20% larger; raise "
 		"quality by about 2 to keep their size. colorRange: \"limited\" keeps the old videos.",
-		AnyCamera(RangeApplies), pr=637),
+		AnyCamera(RangeApplies), pr=638),
 
 	# campy-live: options
 	Change("--fixed-crops", "2.1.0", "off", "auto",
