@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" width="900" height="470" role="img" aria-label="Why campy-live holds the GPU's clock up. Top: without the hold, frames come at 60 fps and each set of frames is a short burst of work; between bursts the GPU looks idle and lowers its clock, so each set starts slow and takes longer. Bottom: campy-live keeps one tiny block running on the GPU all the time, the clock stays high, and each set is short.">
+<style>
+svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;
+--body:#34383e;--bodys:#15171a;--lens:#1b1d21;--ring:#8d949d;--glass:#9fc4d8;--led:#2da44e;
+--usb:#1f6feb;--trig:#d97706;--gnd:#57606a;--usbc:#8c959f;--pcb:#0f766e;--pcbs:#0a4f4a;--nano:#1d4f73;--term:#b7bec7;
+--p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
+--ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
+--mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
+color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
+--panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
+--usb:#6ea8ff;--trig:#f5a524;--gnd:#9aa4ae;--usbc:#7d8590;--pcb:#138a80;--pcbs:#5fc4b8;--nano:#2c6a96;--term:#6b7480;
+--p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
+--ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
+--mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0}}
+.bg{fill:var(--bg)}
+.h{fill:var(--fg);font-size:19px;font-weight:650}
+.t{fill:var(--fg);font-size:14px}
+.ts{fill:var(--fg);font-size:12.5px}
+.m{fill:var(--muted);font-size:13px}
+.ms{fill:var(--muted);font-size:11.5px}
+.b{font-weight:650}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.fg{fill:var(--fg)}.muted{fill:var(--muted)}
+.panel{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.panel2{fill:var(--panel2);stroke:var(--edge);stroke-width:1.2}
+.lead{stroke:var(--muted);stroke-width:1;fill:none}
+.axis{stroke:var(--muted);stroke-width:1;fill:none}
+.grid{stroke:var(--line);stroke-width:.8;fill:none;stroke-dasharray:3 3}
+.cam-body{fill:var(--body);stroke:var(--bodys);stroke-width:1.2}
+.cam-lens{fill:var(--lens);stroke:var(--bodys);stroke-width:1.2}
+.cam-ring{fill:var(--ring)}
+.cam-glass{fill:var(--glass)}
+.cam-led{fill:var(--led)}
+.glass{fill:var(--glass);fill-opacity:.14;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.glass-top{fill:var(--glass);fill-opacity:.22;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.bedding{fill:var(--amfill);stroke:none}
+.frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.wood{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.usb{stroke:var(--usb);stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig{stroke:var(--trig);stroke-width:3;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig-thin{stroke:var(--trig);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.gnd{stroke:var(--gnd);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.usbc{stroke:var(--usbc);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.pcb{fill:var(--pcb);stroke:var(--pcbs);stroke-width:1}
+.nano{fill:var(--nano);stroke:var(--bodys);stroke-width:1}
+.term{fill:var(--term);stroke:var(--metals);stroke-width:.8}
+.mA{fill:var(--mA);stroke:var(--mAs);stroke-width:1.1}
+.mB{fill:var(--mB);stroke:var(--mBs);stroke-width:1.1}
+.tailA{stroke:var(--mAs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.tailB{stroke:var(--mBs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.eye{fill:#111}
+.nose{fill:#e58fa0}
+.screen{fill:var(--screen);stroke:var(--bodys);stroke-width:2}
+.inside{fill:var(--inside)}
+.cone{fill:var(--usb);fill-opacity:.06;stroke:none}
+.ray{stroke:var(--ir);stroke-width:1.4;stroke-dasharray:2 5;stroke-linecap:round;fill:none;opacity:.75}
+.p-core{fill:var(--pfill);stroke:var(--p);stroke-width:1.6}
+.e-core{fill:var(--efill);stroke:var(--e);stroke-width:1.4}
+.w-core{fill:var(--wfill);stroke:var(--warn);stroke-width:1.8}
+.good{fill:var(--ok)}.badf{fill:var(--bad)}
+.okline{stroke:var(--ok)}.badline{stroke:var(--bad)}
+.set{fill:var(--usb)}
+.set-slow{fill:var(--warn)}
+.spare{fill:url(#hatch)}
+.threed{fill:var(--purple)}
+.hatch-line{stroke:var(--muted);stroke-width:1.2;opacity:.6}
+</style>
+<defs>
+<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<rect width="6" height="6" fill="none"/><line x1="0" y1="0" x2="0" y2="6" class="hatch-line"/></pattern>
+<pattern id="whatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<line x1="0" y1="0" x2="0" y2="7" style="stroke:var(--warn);stroke-width:1.4;opacity:.55"/></pattern>
+<linearGradient id="spectrum" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7b3fe4"/><stop offset=".17" stop-color="#2f6bff"/><stop offset=".33" stop-color="#19b6c9"/>
+<stop offset=".5" stop-color="#3fbf3f"/><stop offset=".67" stop-color="#f2d22e"/><stop offset=".83" stop-color="#f08a24"/>
+<stop offset="1" stop-color="#d7263d"/></linearGradient>
+<linearGradient id="infrared" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7a1426"/><stop offset="1" stop-color="#2a0a10"/></linearGradient>
+<linearGradient id="fadeR" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".55" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".08"/></linearGradient>
+<linearGradient id="mouseSee" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".28" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset=".45" stop-color="var(--fg)" stop-opacity=".1"/><stop offset=".6" stop-color="var(--fg)" stop-opacity=".03"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".02"/></linearGradient>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker>
+</defs>
+<rect class="bg" width="900" height="470" rx="10"/>
+<text x="24" y="34" class="h">Why campy-live holds the GPU's clock up</text>
+<text x="24" y="58" class="m">Live tracking gives the GPU a short burst of work for each set of frames. That doesn't look busy to it.</text>
+<rect x="16" y="78" width="868" height="168" rx="8" class="panel"/>
+<text x="32" y="104" class="t b">Without the hold</text>
+<g transform="translate(36,140) scale(.86)"><g transform="translate(0,0)"><rect x="0" y="0" width="104" height="56" rx="7" class="cam-body"/><rect x="8" y="56" width="60" height="7" style="fill:var(--term)"/><circle cx="30" cy="28" r="17" style="fill:var(--lens);stroke:var(--ring)"/><circle cx="76" cy="28" r="17" style="fill:var(--lens);stroke:var(--ring)"/><path d="M22,26 q6,5 12,0 M68,26 q6,5 12,0" style="stroke:#e6edf3;stroke-width:2;fill:none;stroke-linecap:round"/><text x="104" y="-4" style="fill:var(--muted);font-size:15px;font-weight:650">z</text><text x="114" y="-16" style="fill:var(--muted);font-size:12px;font-weight:650">z</text></g></g>
+<text x="238" y="130" class="ms" text-anchor="end">fast</text>
+<text x="238" y="168" class="ms" text-anchor="end">slow</text>
+<text x="238" y="149" class="ts" text-anchor="end">GPU clock</text>
+<text x="238" y="193" class="ts" text-anchor="end">sets</text>
+<path d="M250,118 L250,200" class="grid"/>
+<path d="M420.9,118 L420.9,200" class="grid"/>
+<path d="M590.8,118 L590.8,200" class="grid"/>
+<path d="M761.7,118 L761.7,200" class="grid"/>
+<path d="M250,164 L252.6,162.1 L255.1,160.4 L257.7,158.7 L260.2,157.1 L262.8,155.6 L265.4,154.2 L267.9,152.8 L270.5,151.5 L273,150.2 L275.6,149 L278.1,147.9 L280.7,146.9 L283.3,145.8 L285.8,144.9 L288.4,143.9 L290.9,143.1 L293.5,142.2 L296.1,141.4 L298.6,140.7 L301.2,140 L303.7,139.3 L306.3,138.6 L308.8,138 L311.4,137.4 L314,136.9 L316.5,136.4 L319.1,135.9 L321.6,135.4 L324.2,134.9 L326.8,134.5 L329.3,134.1 L331.9,133.7 L334.4,133.3 L337,132.9 L339.5,132.6 L342.1,132.3 L344.7,132 L347.2,131.7 L349.8,131.4 L352.3,131.1 L354.9,130.9 L357.4,130.7 L360,130.4 L362.6,130.2 L365.1,135.1 L367.7,139.3 L370.2,142.9 L372.8,145.9 L375.4,148.5 L377.9,150.8 L380.5,152.7 L383,154.3 L385.6,155.7 L388.1,156.9 L390.7,157.9 L393.3,158.8 L395.8,159.6 L398.4,160.2 L400.9,160.8 L403.5,161.2 L406.1,161.6 L408.6,162 L411.2,162.3 L413.7,162.5 L416.3,162.7 L418.9,162.9 L421.4,163.6 L424,161.8 L426.5,160 L429.1,158.4 L431.6,156.8 L434.2,155.3 L436.8,153.9 L439.3,152.5 L441.9,151.2 L444.4,150 L447,148.8 L449.5,147.7 L452.1,146.6 L454.7,145.6 L457.2,144.7 L459.8,143.8 L462.3,142.9 L464.9,142.1 L467.5,141.3 L470,140.5 L472.6,139.8 L475.1,139.2 L477.7,138.5 L480.2,137.9 L482.8,137.3 L485.4,136.8 L487.9,136.3 L490.5,135.8 L493,135.3 L495.6,134.8 L498.2,134.4 L500.7,134 L503.3,133.6 L505.8,133.2 L508.4,132.9 L510.9,132.5 L513.5,132.2 L516.1,131.9 L518.6,131.6 L521.2,131.4 L523.7,131.1 L526.3,130.8 L528.9,130.6 L531.4,130.4 L534,131.3 L536.5,136 L539.1,140 L541.6,143.5 L544.2,146.5 L546.8,149 L549.3,151.2 L551.9,153 L554.4,154.6 L557,156 L559.6,157.1 L562.1,158.1 L564.7,159 L567.2,159.7 L569.8,160.3 L572.3,160.9 L574.9,161.3 L577.5,161.7 L580,162 L582.6,162.3 L585.1,162.6 L587.7,162.8 L590.3,162.9 L592.8,162.5 L595.4,160.7 L597.9,159 L600.5,157.4 L603,155.9 L605.6,154.4 L608.2,153 L610.7,151.7 L613.3,150.5 L615.8,149.3 L618.4,148.1 L621,147.1 L623.5,146 L626.1,145.1 L628.6,144.1 L631.2,143.2 L633.8,142.4 L636.3,141.6 L638.9,140.8 L641.4,140.1 L644,139.4 L646.5,138.8 L649.1,138.2 L651.7,137.6 L654.2,137 L656.8,136.5 L659.3,136 L661.9,135.5 L664.5,135 L667,134.6 L669.6,134.1 L672.1,133.7 L674.7,133.4 L677.2,133 L679.8,132.7 L682.4,132.3 L684.9,132 L687.5,131.7 L690,131.5 L692.6,131.2 L695.1,130.9 L697.7,130.7 L700.3,130.5 L702.8,130.3 L705.4,134.2 L707.9,138.5 L710.5,142.2 L713.1,145.3 L715.6,148 L718.2,150.3 L720.7,152.3 L723.3,154 L725.8,155.5 L728.4,156.7 L731,157.7 L733.5,158.7 L736.1,159.4 L738.6,160.1 L741.2,160.7 L743.8,161.1 L746.3,161.6 L748.9,161.9 L751.4,162.2 L754,162.5 L756.5,162.7 L759.1,162.9 L761.7,164 L764.2,162.1 L766.8,160.4 L769.3,158.7 L771.9,157.1 L774.5,155.6 L777,154.2 L779.6,152.8 L782.1,151.5 L784.7,150.2 L787.2,149 L789.8,147.9 L792.4,146.9 L794.9,145.8 L797.5,144.9 L800,143.9 L802.6,143.1 L805.2,142.2 L807.7,141.4 L810.3,140.7 L812.8,140 L815.4,139.3 L817.9,138.6 L820.5,138 L823.1,137.4 L825.6,136.9 L828.2,136.4 L830.7,135.9 L833.3,135.4 L835.9,134.9 L838.4,134.5 L841,134.1 L843.5,133.7 L846.1,133.3 L848.6,132.9 L851.2,132.6 L853.8,132.3 L856.3,132 L858.9,131.7 L861.4,131.4 L864,131.1" style="stroke:var(--warn);stroke-width:2.2;fill:none;stroke-linejoin:round"/>
+<path d="M250,164 L864,164" class="axis"/>
+<rect x="250" y="178" width="112.6" height="20" rx="3" class="set-slow"/>
+<rect x="420.9" y="178" width="112.6" height="20" rx="3" class="set-slow"/>
+<rect x="590.8" y="178" width="112.6" height="20" rx="3" class="set-slow"/>
+<rect x="761.7" y="178" width="112.6" height="20" rx="3" class="set-slow"/>
+<text x="32" y="234" class="ts">Between bursts the GPU lowers its clock, so each set starts slow and takes longer.</text>
+<text x="864" y="104" class="ms" text-anchor="end">a new set of frames every 16.7 ms (60 fps)</text>
+<rect x="16" y="262" width="868" height="168" rx="8" class="panel"/>
+<text x="32" y="288" class="t b">With the hold (campy-live's default)</text>
+<g transform="translate(36,324) scale(.86)"><g transform="translate(0,0)"><rect x="0" y="0" width="104" height="56" rx="7" class="cam-body"/><rect x="8" y="56" width="60" height="7" style="fill:var(--term)"/><circle cx="30" cy="28" r="17" style="fill:var(--lens);stroke:var(--ring)"/><circle cx="76" cy="28" r="17" style="fill:var(--lens);stroke:var(--ring)"/><circle cx="28" cy="26" r="4" style="fill:#e6edf3"/><circle cx="74" cy="26" r="4" style="fill:#e6edf3"/><circle cx="29" cy="27" r="2" style="fill:#111"/><circle cx="75" cy="27" r="2" style="fill:#111"/></g></g>
+<text x="238" y="314" class="ms" text-anchor="end">fast</text>
+<text x="238" y="352" class="ms" text-anchor="end">slow</text>
+<text x="238" y="333" class="ts" text-anchor="end">GPU clock</text>
+<text x="238" y="377" class="ts" text-anchor="end">sets</text>
+<path d="M250,302 L250,384" class="grid"/>
+<path d="M420.9,302 L420.9,384" class="grid"/>
+<path d="M590.8,302 L590.8,384" class="grid"/>
+<path d="M761.7,302 L761.7,384" class="grid"/>
+<path d="M250,312 L864,312" style="stroke:var(--ok);stroke-width:2.2"/>
+<rect x="250" y="388" width="614" height="5" rx="2" style="fill:var(--ok);opacity:.45"/>
+<text x="864" y="408" class="ms" text-anchor="end" style="fill:var(--ok)">1 tiny block, always running</text>
+<path d="M250,348 L864,348" class="axis"/>
+<rect x="250" y="362" width="51.2" height="20" rx="3" class="set"/>
+<rect x="420.9" y="362" width="51.2" height="20" rx="3" class="set"/>
+<rect x="590.8" y="362" width="51.2" height="20" rx="3" class="set"/>
+<rect x="761.7" y="362" width="51.2" height="20" rx="3" class="set"/>
+<text x="32" y="418" class="ts">One tiny block keeps running (--hold-gpu-clock), so the clock stays up and sets stay short.</text>
+<text x="24" y="458" class="m">Benchmark at the cameras' pace with the clock held (--pace 60 --hold-clock on), as campy-live runs.</text>
+</svg>

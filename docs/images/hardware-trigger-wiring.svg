@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" width="900" height="400" role="img" aria-label="Trigger wiring. The computer sends the frame rate to an Arduino Nano ESP32 over USB-C. The Nano, on a screw-terminal adapter, puts out a pulse for every frame on one pin. Its pin and ground go into a BNC cable, the signal on the centre pin and ground on the shell. T adapters split the line to a BNC breakout at each camera, whose screw terminals join the camera's Line3 wire to the signal and the camera's ground wire to the ground. Every camera then exposes on the same pulse.">
+<style>
+svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;
+--body:#34383e;--bodys:#15171a;--lens:#1b1d21;--ring:#8d949d;--glass:#9fc4d8;--led:#2da44e;
+--usb:#1f6feb;--trig:#d97706;--gnd:#57606a;--usbc:#8c959f;--pcb:#0f766e;--pcbs:#0a4f4a;--nano:#1d4f73;--term:#b7bec7;
+--p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
+--ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
+--mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
+color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
+--panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
+--usb:#6ea8ff;--trig:#f5a524;--gnd:#9aa4ae;--usbc:#7d8590;--pcb:#138a80;--pcbs:#5fc4b8;--nano:#2c6a96;--term:#6b7480;
+--p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
+--ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
+--mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0}}
+.bg{fill:var(--bg)}
+.h{fill:var(--fg);font-size:19px;font-weight:650}
+.t{fill:var(--fg);font-size:14px}
+.ts{fill:var(--fg);font-size:12.5px}
+.m{fill:var(--muted);font-size:13px}
+.ms{fill:var(--muted);font-size:11.5px}
+.b{font-weight:650}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.fg{fill:var(--fg)}.muted{fill:var(--muted)}
+.panel{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.panel2{fill:var(--panel2);stroke:var(--edge);stroke-width:1.2}
+.lead{stroke:var(--muted);stroke-width:1;fill:none}
+.axis{stroke:var(--muted);stroke-width:1;fill:none}
+.grid{stroke:var(--line);stroke-width:.8;fill:none;stroke-dasharray:3 3}
+.cam-body{fill:var(--body);stroke:var(--bodys);stroke-width:1.2}
+.cam-lens{fill:var(--lens);stroke:var(--bodys);stroke-width:1.2}
+.cam-ring{fill:var(--ring)}
+.cam-glass{fill:var(--glass)}
+.cam-led{fill:var(--led)}
+.glass{fill:var(--glass);fill-opacity:.14;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.glass-top{fill:var(--glass);fill-opacity:.22;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.bedding{fill:var(--amfill);stroke:none}
+.frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.wood{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.usb{stroke:var(--usb);stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig{stroke:var(--trig);stroke-width:3;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig-thin{stroke:var(--trig);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.gnd{stroke:var(--gnd);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.usbc{stroke:var(--usbc);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.pcb{fill:var(--pcb);stroke:var(--pcbs);stroke-width:1}
+.nano{fill:var(--nano);stroke:var(--bodys);stroke-width:1}
+.term{fill:var(--term);stroke:var(--metals);stroke-width:.8}
+.mA{fill:var(--mA);stroke:var(--mAs);stroke-width:1.1}
+.mB{fill:var(--mB);stroke:var(--mBs);stroke-width:1.1}
+.tailA{stroke:var(--mAs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.tailB{stroke:var(--mBs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.eye{fill:#111}
+.nose{fill:#e58fa0}
+.screen{fill:var(--screen);stroke:var(--bodys);stroke-width:2}
+.inside{fill:var(--inside)}
+.cone{fill:var(--usb);fill-opacity:.06;stroke:none}
+.ray{stroke:var(--ir);stroke-width:1.4;stroke-dasharray:2 5;stroke-linecap:round;fill:none;opacity:.75}
+.p-core{fill:var(--pfill);stroke:var(--p);stroke-width:1.6}
+.e-core{fill:var(--efill);stroke:var(--e);stroke-width:1.4}
+.w-core{fill:var(--wfill);stroke:var(--warn);stroke-width:1.8}
+.good{fill:var(--ok)}.badf{fill:var(--bad)}
+.okline{stroke:var(--ok)}.badline{stroke:var(--bad)}
+.set{fill:var(--usb)}
+.set-slow{fill:var(--warn)}
+.spare{fill:url(#hatch)}
+.threed{fill:var(--purple)}
+.hatch-line{stroke:var(--muted);stroke-width:1.2;opacity:.6}
+</style>
+<defs>
+<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<rect width="6" height="6" fill="none"/><line x1="0" y1="0" x2="0" y2="6" class="hatch-line"/></pattern>
+<pattern id="whatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<line x1="0" y1="0" x2="0" y2="7" style="stroke:var(--warn);stroke-width:1.4;opacity:.55"/></pattern>
+<linearGradient id="spectrum" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7b3fe4"/><stop offset=".17" stop-color="#2f6bff"/><stop offset=".33" stop-color="#19b6c9"/>
+<stop offset=".5" stop-color="#3fbf3f"/><stop offset=".67" stop-color="#f2d22e"/><stop offset=".83" stop-color="#f08a24"/>
+<stop offset="1" stop-color="#d7263d"/></linearGradient>
+<linearGradient id="infrared" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7a1426"/><stop offset="1" stop-color="#2a0a10"/></linearGradient>
+<linearGradient id="fadeR" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".55" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".08"/></linearGradient>
+<linearGradient id="mouseSee" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".28" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset=".45" stop-color="var(--fg)" stop-opacity=".1"/><stop offset=".6" stop-color="var(--fg)" stop-opacity=".03"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".02"/></linearGradient>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker>
+</defs>
+<rect class="bg" width="900" height="400" rx="10"/>
+<text x="24" y="34" class="h">The trigger: one pulse per frame, to every camera at once</text>
+<text x="24" y="58" class="m">campy sends the frame rate to the trigger board, which pulses its pin; each pulse starts an exposure on every camera.</text>
+<rect x="30" y="160" width="90" height="64" rx="5" class="screen"/>
+<rect x="68" y="224" width="14" height="10" class="frame"/><rect x="52" y="234" width="46" height="6" rx="2" class="frame"/>
+<text x="75" y="262" class="ts" text-anchor="middle">computer</text>
+<text x="75" y="197" class="mono" text-anchor="middle" style="fill:#c9d1d9">campy</text>
+<path d="M120,200 C150,200 150,232 178,232" class="usbc"/>
+<text x="150" y="186" class="ms" text-anchor="middle">USB-C</text>
+<g transform="translate(178,212) scale(1.0)"><rect x="0" y="0" width="92" height="40" rx="3" class="pcb"/><rect x="6.0" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="6.0" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="14.2" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="14.2" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="22.4" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="22.4" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="30.6" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="30.6" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="38.8" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="38.8" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="47.0" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="47.0" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="55.2" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="55.2" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="63.4" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="63.4" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="71.6" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="71.6" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="79.8" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="79.8" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="12" y="11" width="70" height="18" rx="2" class="nano"/><rect x="4" y="15" width="10" height="10" rx="1.5" class="term"/><rect x="40" y="15" width="14" height="10" rx="1" style="fill:#0d1117;opacity:.7"/><circle cx="70" cy="20" r="1.8" class="cam-led"/></g>
+<text x="214" y="272" class="ts" text-anchor="middle">Arduino Nano ESP32</text>
+<text x="214" y="287" class="ts" text-anchor="middle">on a screw-terminal</text>
+<text x="214" y="302" class="ts" text-anchor="middle">adapter, running</text>
+<text x="214" y="317" class="ts" text-anchor="middle">trigger.ino</text>
+<path d="M200,150 L214,150 L214,130 L223,130 L223,150 L260,150 L260,130 L269,130 L269,150 L306,150 L306,130 L315,130 L315,150 L352,150 L352,130 L361,130 L361,150 L398,150 L398,130 L407,130 L407,150 L436,150" style="stroke:var(--trig);stroke-width:2;fill:none"/>
+<text x="200" y="104" class="ts">a pulse per frame</text>
+<text x="200" y="120" class="ms">3.3 V from the Nano ESP32</text>
+<path d="M270,226 L296,226 L296,300 L318,300" class="trig-thin"/>
+<path d="M270,244 L288,244 L288,308 L318,308" class="gnd"/>
+<g transform="translate(330,304)"><rect x="-11" y="-9" width="22" height="18" rx="3" class="frame"/><circle cx="0" cy="0" r="5.5" class="cam-lens"/><circle cx="0" cy="0" r="1.8" class="term"/></g>
+<path d="M341,304 L790,304" style="stroke:var(--body);stroke-width:7;stroke-linecap:round"/>
+<path d="M341,304 L790,304" class="trig" style="stroke-width:2.4"/>
+<text x="344" y="334" class="ms">BNC cable: signal on the centre pin, ground on the shell</text>
+<rect x="461" y="296" width="18" height="16" rx="3" class="frame"/>
+<path d="M470,296 L470,272" style="stroke:var(--body);stroke-width:7"/>
+<path d="M470,296 L470,272" class="trig" style="stroke-width:2.4"/>
+<g transform="translate(470,262)"><rect x="-11" y="-9" width="22" height="18" rx="3" class="frame"/><circle cx="0" cy="0" r="5.5" class="cam-lens"/><circle cx="0" cy="0" r="1.8" class="term"/></g>
+<path d="M466,253 C466,220 460,210 460,184" class="trig-thin"/>
+<path d="M474,253 C474,220 480,210 480,184" class="gnd"/>
+<circle cx="470" cy="180" r="9" class="frame"/>
+<g transform="translate(470,142) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<text x="488" y="204" class="ms">Line3</text>
+<text x="488" y="218" class="ms">ground</text>
+<text x="456" y="286" class="ms" text-anchor="end">T adapter</text>
+<text x="452" y="260" class="ms" text-anchor="end">breakout</text>
+<rect x="621" y="296" width="18" height="16" rx="3" class="frame"/>
+<path d="M630,296 L630,272" style="stroke:var(--body);stroke-width:7"/>
+<path d="M630,296 L630,272" class="trig" style="stroke-width:2.4"/>
+<g transform="translate(630,262)"><rect x="-11" y="-9" width="22" height="18" rx="3" class="frame"/><circle cx="0" cy="0" r="5.5" class="cam-lens"/><circle cx="0" cy="0" r="1.8" class="term"/></g>
+<path d="M626,253 C626,220 620,210 620,184" class="trig-thin"/>
+<path d="M634,253 C634,220 640,210 640,184" class="gnd"/>
+<circle cx="630" cy="180" r="9" class="frame"/>
+<g transform="translate(630,142) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<text x="648" y="204" class="ms">Line3</text>
+<text x="648" y="218" class="ms">ground</text>
+<path d="M790,296 L790,272" style="stroke:var(--body);stroke-width:7"/>
+<path d="M790,296 L790,272" class="trig" style="stroke-width:2.4"/>
+<g transform="translate(790,262)"><rect x="-11" y="-9" width="22" height="18" rx="3" class="frame"/><circle cx="0" cy="0" r="5.5" class="cam-lens"/><circle cx="0" cy="0" r="1.8" class="term"/></g>
+<path d="M786,253 C786,220 780,210 780,184" class="trig-thin"/>
+<path d="M794,253 C794,220 800,210 800,184" class="gnd"/>
+<circle cx="790" cy="180" r="9" class="frame"/>
+<g transform="translate(790,142) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<text x="808" y="204" class="ms">Line3</text>
+<text x="808" y="218" class="ms">ground</text>
+<text x="24" y="380" class="m">In campy's config: cameraTrigger: "Line3" and digitalPins: the board's pin. Check FLIR's pinout before wiring.</text>
+</svg>

@@ -1,0 +1,229 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 612" width="900" height="612" role="img" aria-label="A campy rig drawn as a cartoon. Three cameras with lenses look at two mice in a clear box on a table: one from above, hanging from a frame, and one from each side. An infrared light hangs beside the top camera. Each camera has a blue USB 3 cable to a USB 3 card in the recording computer, which also holds the GPU for live tracking and a second disk for the videos; the computer's screen shows the live view. An Arduino Nano trigger board on the desk, connected to the computer by USB-C, sends an orange BNC trigger line along the floor, split by a T adapter to a breakout for each camera.">
+<style>
+svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;
+--body:#34383e;--bodys:#15171a;--lens:#1b1d21;--ring:#8d949d;--glass:#9fc4d8;--led:#2da44e;
+--usb:#1f6feb;--trig:#d97706;--gnd:#57606a;--usbc:#8c959f;--pcb:#0f766e;--pcbs:#0a4f4a;--nano:#1d4f73;--term:#b7bec7;
+--p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
+--ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
+--mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
+color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
+--panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
+--usb:#6ea8ff;--trig:#f5a524;--gnd:#9aa4ae;--usbc:#7d8590;--pcb:#138a80;--pcbs:#5fc4b8;--nano:#2c6a96;--term:#6b7480;
+--p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
+--ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
+--mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0}}
+.bg{fill:var(--bg)}
+.h{fill:var(--fg);font-size:19px;font-weight:650}
+.t{fill:var(--fg);font-size:14px}
+.ts{fill:var(--fg);font-size:12.5px}
+.m{fill:var(--muted);font-size:13px}
+.ms{fill:var(--muted);font-size:11.5px}
+.b{font-weight:650}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.fg{fill:var(--fg)}.muted{fill:var(--muted)}
+.panel{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.panel2{fill:var(--panel2);stroke:var(--edge);stroke-width:1.2}
+.lead{stroke:var(--muted);stroke-width:1;fill:none}
+.axis{stroke:var(--muted);stroke-width:1;fill:none}
+.grid{stroke:var(--line);stroke-width:.8;fill:none;stroke-dasharray:3 3}
+.cam-body{fill:var(--body);stroke:var(--bodys);stroke-width:1.2}
+.cam-lens{fill:var(--lens);stroke:var(--bodys);stroke-width:1.2}
+.cam-ring{fill:var(--ring)}
+.cam-glass{fill:var(--glass)}
+.cam-led{fill:var(--led)}
+.glass{fill:var(--glass);fill-opacity:.14;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.glass-top{fill:var(--glass);fill-opacity:.22;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.bedding{fill:var(--amfill);stroke:none}
+.frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.wood{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.usb{stroke:var(--usb);stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig{stroke:var(--trig);stroke-width:3;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig-thin{stroke:var(--trig);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.gnd{stroke:var(--gnd);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.usbc{stroke:var(--usbc);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.pcb{fill:var(--pcb);stroke:var(--pcbs);stroke-width:1}
+.nano{fill:var(--nano);stroke:var(--bodys);stroke-width:1}
+.term{fill:var(--term);stroke:var(--metals);stroke-width:.8}
+.mA{fill:var(--mA);stroke:var(--mAs);stroke-width:1.1}
+.mB{fill:var(--mB);stroke:var(--mBs);stroke-width:1.1}
+.tailA{stroke:var(--mAs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.tailB{stroke:var(--mBs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.eye{fill:#111}
+.nose{fill:#e58fa0}
+.screen{fill:var(--screen);stroke:var(--bodys);stroke-width:2}
+.inside{fill:var(--inside)}
+.cone{fill:var(--usb);fill-opacity:.06;stroke:none}
+.ray{stroke:var(--ir);stroke-width:1.4;stroke-dasharray:2 5;stroke-linecap:round;fill:none;opacity:.75}
+.p-core{fill:var(--pfill);stroke:var(--p);stroke-width:1.6}
+.e-core{fill:var(--efill);stroke:var(--e);stroke-width:1.4}
+.w-core{fill:var(--wfill);stroke:var(--warn);stroke-width:1.8}
+.good{fill:var(--ok)}.badf{fill:var(--bad)}
+.okline{stroke:var(--ok)}.badline{stroke:var(--bad)}
+.set{fill:var(--usb)}
+.set-slow{fill:var(--warn)}
+.spare{fill:url(#hatch)}
+.threed{fill:var(--purple)}
+.hatch-line{stroke:var(--muted);stroke-width:1.2;opacity:.6}
+</style>
+<defs>
+<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<rect width="6" height="6" fill="none"/><line x1="0" y1="0" x2="0" y2="6" class="hatch-line"/></pattern>
+<pattern id="whatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<line x1="0" y1="0" x2="0" y2="7" style="stroke:var(--warn);stroke-width:1.4;opacity:.55"/></pattern>
+<linearGradient id="spectrum" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7b3fe4"/><stop offset=".17" stop-color="#2f6bff"/><stop offset=".33" stop-color="#19b6c9"/>
+<stop offset=".5" stop-color="#3fbf3f"/><stop offset=".67" stop-color="#f2d22e"/><stop offset=".83" stop-color="#f08a24"/>
+<stop offset="1" stop-color="#d7263d"/></linearGradient>
+<linearGradient id="infrared" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7a1426"/><stop offset="1" stop-color="#2a0a10"/></linearGradient>
+<linearGradient id="fadeR" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".55" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".08"/></linearGradient>
+<linearGradient id="mouseSee" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".28" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset=".45" stop-color="var(--fg)" stop-opacity=".1"/><stop offset=".6" stop-color="var(--fg)" stop-opacity=".03"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".02"/></linearGradient>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker>
+</defs>
+<rect class="bg" width="900" height="612" rx="10"/>
+<text x="24" y="34" class="h">A campy rig at a glance</text>
+<text x="24" y="58" class="m">The trigger board tells every camera when to take a frame. The frames go over USB 3 to the computer,</text>
+<text x="24" y="76" class="m">which records them to its video disk and, for live tracking, finds the animals' poses on its GPU.</text>
+<rect x="66" y="118" width="10" height="448" class="frame"/>
+<rect x="466" y="118" width="10" height="448" class="frame"/>
+<rect x="66" y="118" width="410" height="10" class="frame"/>
+<rect x="54" y="561" width="34" height="5" class="frame"/>
+<rect x="454" y="561" width="34" height="5" class="frame"/>
+<rect x="118" y="440" width="306" height="9" rx="2" class="wood"/>
+<rect x="130" y="449" width="8" height="117" class="wood"/>
+<rect x="404" y="449" width="8" height="117" class="wood"/>
+<polygon points="168,440 194,424 394,424 368,440" class="bedding"/>
+<polygon points="194,356 394,356 394,424 194,424" class="glass"/>
+<polygon points="271,201 172,360 390,360" class="cone"/>
+<g transform="translate(226,434) scale(0.9,0.9)"><path d="M-20,-6 C-34,-2 -38,-13 -54,-7" class="tailA"/><ellipse cx="-2" cy="-11" rx="21" ry="11" class="mA"/><path d="M8,-19 C18,-23 30,-17 36,-11 C30,-6 20,-4 8,-5 Z" class="mA"/><ellipse cx="12" cy="-20" rx="4.6" ry="5.6" class="mA"/><circle cx="25" cy="-14" r="1.6" class="eye"/><circle cx="36" cy="-11" r="1.5" class="nose"/><ellipse cx="-12" cy="-0.5" rx="4" ry="1.6" class="mA"/><ellipse cx="15" cy="-1" rx="3.5" ry="1.5" class="mA"/></g>
+<g transform="translate(312,432) scale(-0.9,0.9)"><path d="M-8,-4 C-20,-1 -28,-5 -44,-3" class="tailB"/><ellipse cx="-3" cy="-19" rx="10.5" ry="19" transform="rotate(14,-3,-19)" class="mB"/><path d="M-6,-34 C-6,-46 4,-52 18,-52 C13,-44 8,-37 4,-33 Z" class="mB"/><ellipse cx="-4" cy="-45" rx="4.4" ry="5.4" class="mB"/><circle cx="7" cy="-45" r="1.5" class="eye"/><circle cx="18" cy="-52" r="1.4" class="nose"/><ellipse cx="8" cy="-28" rx="3.6" ry="2.2" class="mB"/><ellipse cx="1" cy="-1" rx="5" ry="1.8" class="mB"/></g>
+<polygon points="168,372 194,356 394,356 368,372" class="glass-top"/>
+<polygon points="368,372 394,356 394,424 368,440" class="glass"/>
+<rect x="168" y="372" width="200" height="68" class="glass"/>
+<rect x="130" y="128" width="84" height="16" rx="3" class="cam-body"/>
+<circle cx="138.0" cy="136" r="2.6" style="fill:var(--ir)"/>
+<circle cx="149.3" cy="136" r="2.6" style="fill:var(--ir)"/>
+<circle cx="160.6" cy="136" r="2.6" style="fill:var(--ir)"/>
+<circle cx="171.9" cy="136" r="2.6" style="fill:var(--ir)"/>
+<circle cx="183.2" cy="136" r="2.6" style="fill:var(--ir)"/>
+<circle cx="194.5" cy="136" r="2.6" style="fill:var(--ir)"/>
+<circle cx="205.8" cy="136" r="2.6" style="fill:var(--ir)"/>
+<path d="M140,148 L178,350" class="ray"/>
+<path d="M160,148 L214,350" class="ray"/>
+<path d="M182,148 L262,350" class="ray"/>
+<path d="M204,148 L318,350" class="ray"/>
+<text x="172" y="110" class="ts" text-anchor="middle">infrared light, 850 nm</text>
+<rect x="268" y="128" width="6" height="10" class="frame"/>
+<g transform="translate(271,168) rotate(90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<path d="M76,259.1 L92.7,259.1" style="stroke:var(--metals);stroke-width:5"/>
+<polygon points="140.1,301.5 392,358 268,440" class="cone"/>
+<g transform="translate(116,282) rotate(39) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<path d="M466,259.6 L449.7,259.6" style="stroke:var(--metals);stroke-width:5"/>
+<polygon points="401.5,301 170,358 268,440" class="cone"/>
+<g transform="translate(426,282) rotate(142.1) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<text x="292" y="160" class="ts">camera and lens:</text>
+<text x="292" y="176" class="ts">3 to 8 of them,</text>
+<text x="292" y="192" class="ts">all around the arena</text>
+<text x="271" y="472" class="ts" text-anchor="middle">the arena</text>
+<path d="M277,140 C288,133 296,131 312,131 L464,131" class="usb"/>
+<path d="M76,536 L76,557 L586,557 L586,452 L616,452" class="usb"/>
+<path d="M476,536 L476,552 L591,552 L591,458 L616,458" class="usb"/>
+<path d="M476,542 L480,547 L596,547 L596,464 L616,464" class="usb"/>
+<rect x="560" y="250" width="332" height="10" rx="2" class="wood"/>
+<rect x="566" y="260" width="8" height="306" class="wood"/>
+<rect x="878" y="260" width="8" height="306" class="wood"/>
+<path d="M808,240 L578,240 L578,526 L88,526" class="trig"/>
+<path d="M92,526 L92,512" class="trig"/>
+<g transform="translate(92,504)"><rect x="-11" y="-9" width="22" height="18" rx="3" class="frame"/><circle cx="0" cy="0" r="5.5" class="cam-lens"/><circle cx="0" cy="0" r="1.8" class="term"/></g>
+<path d="M488,526 L488,512" class="trig"/>
+<g transform="translate(488,504)"><rect x="-11" y="-9" width="22" height="18" rx="3" class="frame"/><circle cx="0" cy="0" r="5.5" class="cam-lens"/><circle cx="0" cy="0" r="1.8" class="term"/></g>
+<path d="M516,526 L516,512" class="trig"/>
+<g transform="translate(516,504)"><rect x="-11" y="-9" width="22" height="18" rx="3" class="frame"/><circle cx="0" cy="0" r="5.5" class="cam-lens"/><circle cx="0" cy="0" r="1.8" class="term"/></g>
+<path d="M92,495 C92,466 76,466 72,446" class="trig-thin"/>
+<path d="M488,495 C488,466 474,466 470,446" class="trig-thin"/>
+<path d="M516,495 C516,456 476,456 473,426" class="trig-thin"/>
+<text x="271" y="500" class="ts" text-anchor="middle">BNC trigger line: a T adapter</text>
+<text x="271" y="516" class="ts" text-anchor="middle">and a breakout for each camera</text>
+<rect x="580" y="120" width="180" height="114" rx="6" class="screen"/>
+<rect x="663" y="234" width="14" height="10" class="frame"/>
+<rect x="639" y="244" width="62" height="6" rx="2" class="frame"/>
+<rect x="590" y="132" width="50" height="40" rx="2" style="fill:#2b313a"/>
+<ellipse cx="605" cy="146" rx="9" ry="5" style="fill:#8b949e"/>
+<path d="M596,146 L605,145 L613,144" style="stroke:#ff7b72;stroke-width:1.6;fill:none"/>
+<circle cx="596" cy="146" r="1.7" style="fill:#ff7b72"/>
+<circle cx="605" cy="145" r="1.7" style="fill:#ff7b72"/>
+<circle cx="613" cy="144" r="1.7" style="fill:#ff7b72"/>
+<ellipse cx="624" cy="160" rx="9" ry="5" style="fill:#8b949e"/>
+<path d="M615,160 L624,159 L632,158" style="stroke:#79c0ff;stroke-width:1.6;fill:none"/>
+<circle cx="615" cy="160" r="1.7" style="fill:#79c0ff"/>
+<circle cx="624" cy="159" r="1.7" style="fill:#79c0ff"/>
+<circle cx="632" cy="158" r="1.7" style="fill:#79c0ff"/>
+<rect x="645" y="132" width="50" height="40" rx="2" style="fill:#2b313a"/>
+<ellipse cx="660" cy="150" rx="9" ry="5" style="fill:#8b949e"/>
+<path d="M651,150 L660,149 L668,148" style="stroke:#ff7b72;stroke-width:1.6;fill:none"/>
+<circle cx="651" cy="150" r="1.7" style="fill:#ff7b72"/>
+<circle cx="660" cy="149" r="1.7" style="fill:#ff7b72"/>
+<circle cx="668" cy="148" r="1.7" style="fill:#ff7b72"/>
+<ellipse cx="679" cy="157" rx="9" ry="5" style="fill:#8b949e"/>
+<path d="M670,157 L679,156 L687,155" style="stroke:#79c0ff;stroke-width:1.6;fill:none"/>
+<circle cx="670" cy="157" r="1.7" style="fill:#79c0ff"/>
+<circle cx="679" cy="156" r="1.7" style="fill:#79c0ff"/>
+<circle cx="687" cy="155" r="1.7" style="fill:#79c0ff"/>
+<rect x="700" y="132" width="50" height="40" rx="2" style="fill:#2b313a"/>
+<ellipse cx="715" cy="154" rx="9" ry="5" style="fill:#8b949e"/>
+<path d="M706,154 L715,153 L723,152" style="stroke:#ff7b72;stroke-width:1.6;fill:none"/>
+<circle cx="706" cy="154" r="1.7" style="fill:#ff7b72"/>
+<circle cx="715" cy="153" r="1.7" style="fill:#ff7b72"/>
+<circle cx="723" cy="152" r="1.7" style="fill:#ff7b72"/>
+<ellipse cx="734" cy="154" rx="9" ry="5" style="fill:#8b949e"/>
+<path d="M725,154 L734,153 L742,152" style="stroke:#79c0ff;stroke-width:1.6;fill:none"/>
+<circle cx="725" cy="154" r="1.7" style="fill:#79c0ff"/>
+<circle cx="734" cy="153" r="1.7" style="fill:#79c0ff"/>
+<circle cx="742" cy="152" r="1.7" style="fill:#79c0ff"/>
+<rect x="590" y="180" width="160" height="44" rx="2" style="fill:#2b313a"/>
+<path d="M598,214 L634,196 L668,206 L702,188 L742,200" style="stroke:#d2a8ff;stroke-width:1.6;fill:none"/>
+<text x="598" y="194" style="fill:#c9d1d9;font-size:10.5px">3D</text>
+<text x="670" y="110" class="ts" text-anchor="middle">the live view</text>
+<g transform="translate(808,222) scale(0.72)"><rect x="0" y="0" width="92" height="40" rx="3" class="pcb"/><rect x="6.0" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="6.0" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="14.2" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="14.2" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="22.4" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="22.4" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="30.6" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="30.6" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="38.8" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="38.8" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="47.0" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="47.0" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="55.2" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="55.2" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="63.4" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="63.4" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="71.6" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="71.6" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="79.8" y="2" width="6.4" height="6" rx="1" class="term"/><rect x="79.8" y="32" width="6.4" height="6" rx="1" class="term"/><rect x="12" y="11" width="70" height="18" rx="2" class="nano"/><rect x="4" y="15" width="10" height="10" rx="1.5" class="term"/><rect x="40" y="15" width="14" height="10" rx="1" style="fill:#0d1117;opacity:.7"/><circle cx="70" cy="20" r="1.8" class="cam-led"/></g>
+<text x="892" y="196" class="ts" text-anchor="end">trigger board:</text>
+<text x="892" y="211" class="ts" text-anchor="end">Arduino Nano ESP32</text>
+<path d="M811,236 C790,238 786,262 760,280 C748,288 744,300 740,316" class="usbc"/>
+<rect x="600" y="300" width="140" height="266" rx="7" class="panel2"/>
+<rect x="612" y="314" width="116" height="236" rx="4" class="inside"/>
+<rect x="640" y="330" width="40" height="40" rx="4" style="fill:#59606a"/><circle cx="660" cy="350" r="14" style="fill:#3a4048;stroke:#8b949e"/>
+<rect x="616" y="392" width="108" height="34" rx="3" style="fill:#1b1f24;stroke:#8b949e"/>
+<circle cx="645" cy="409" r="12" style="fill:#30363d;stroke:#8b949e"/><circle cx="695" cy="409" r="12" style="fill:#30363d;stroke:#8b949e"/>
+<rect x="616" y="446" width="64" height="22" rx="2" class="pcb"/>
+<rect x="618" y="448" width="6" height="3.6" style="fill:var(--usb)"/>
+<rect x="618" y="453" width="6" height="3.6" style="fill:var(--usb)"/>
+<rect x="618" y="458" width="6" height="3.6" style="fill:var(--usb)"/>
+<rect x="618" y="463" width="6" height="3.6" style="fill:var(--usb)"/>
+<rect x="640" y="496" width="70" height="12" rx="2" style="fill:#1b1f24;stroke:#8b949e"/>
+<rect x="646" y="499" width="20" height="6" style="fill:#8b949e"/>
+<text x="752" y="322" class="ts b">recording computer</text>
+<path d="M712,409 L750,400" class="lead"/>
+<circle cx="712" cy="409" r="2.4" class="muted"/>
+<text x="754" y="397" class="ts">GPU: the pose</text>
+<text x="754" y="412" class="ts">models, live</text>
+<path d="M676,457 L750,455" class="lead"/>
+<circle cx="676" cy="457" r="2.4" class="muted"/>
+<text x="754" y="452" class="ts">USB 3 card: a</text>
+<text x="754" y="467" class="ts">controller per port</text>
+<path d="M706,502 L750,510" class="lead"/>
+<circle cx="706" cy="502" r="2.4" class="muted"/>
+<text x="754" y="507" class="ts">video disk:</text>
+<text x="754" y="522" class="ts">a second SSD</text>
+<path d="M24,589 L58,589" class="usb"/>
+<text x="66" y="594" class="m">USB 3: the frames, one cable per camera</text>
+<path d="M350,589 L384,589" class="trig"/>
+<text x="392" y="594" class="m">trigger: when to take each frame</text>
+<path d="M626,589 L660,589" class="usbc"/>
+<text x="668" y="594" class="m">USB-C: sets up the trigger board</text>
+</svg>
