@@ -84,6 +84,11 @@ def test_each_scenario_passes_or_says_why_it_was_skipped_and_leaves_nothing(tmp_
 		assert result["happened"], result
 	# What the copies said, in its notes
 	notes = " ".join(result["happened"])
+	if result["result"] == "PASS" and n == 1:
+		# How fast the copy went and its check, from the copy's own logs/post.json, in the report and its text
+		measured = result["measured"]
+		assert measured["bytes"] > 0 and measured["copy_mbps"] and measured["check_mbps"], measured
+		assert "copied in" in notes and "read back on both sides and compared in" in notes and "MB/s" in notes, notes
 	if result["result"] == "PASS":
 		assert {1: "deleted here", 2: "own disk", 3: "own disk", 4: "exactly one deleted it", 5: "seems stalled",
 			6: "the copy step says failed", 7: "one lock for both paths"}[n] in notes, result
@@ -284,3 +289,93 @@ def test_a_to_it_cant_make_its_folder_in_is_said_and_nothing_runs(tmp_path, monk
 	err = capsys.readouterr()
 	assert "couldn't make its folder in" in err.err and "Access is denied" in err.err, err
 	assert os.listdir(to) == [] and "PASS" not in err.out and "SKIPPED" not in err.out
+
+
+def test_a_large_session_is_written_a_piece_at_a_time_and_its_hashes_are_right(tmp_path, monkeypatch):
+	# --mb 200000 on the rig: a 70 GB SpikeGLX file and four of 30 GB, never whole in memory (64 GB on that PC)
+	monkeypatch.setattr(copyrigcheck, "PIECE", 64 * 1024)
+	asked = []
+	real = os.urandom
+	monkeypatch.setattr(copyrigcheck.os, "urandom", lambda n: asked.append(n) or real(n))
+	check = copyrigcheck.Check(str(tmp_path / "here"), str(tmp_path / "share"), mb=2)
+	os.makedirs(check.here)
+	ctx = copyrigcheck.Context(check, 1, "big")
+	folder, made = check.Make(ctx, "big")
+	assert max(asked) <= 64 * 1024 and len(asked) > 20, (max(asked), len(asked))
+	assert made == copyrigcheck.Hashes(folder) # hashed as written: the same as read back
+	glx = "spikeglx/chronic_g0/chronic_g0_t0.imec0.ap.bin"
+	assert os.path.getsize(os.path.join(folder, *glx.split("/"))) == int(2e6 * 0.35)
+	ctx.End()
+
+
+def test_a_large_sessions_copy_is_compared_by_its_size_and_pieces(tmp_path, monkeypatch):
+	monkeypatch.setattr(copyrigcheck, "PIECE", 16 * 1024)
+	monkeypatch.setattr(copyrigcheck, "SAMPLED_MB", 1.0)
+	check = copyrigcheck.Check(str(tmp_path / "here"), str(tmp_path / "share"), mb=2)
+	os.makedirs(check.here)
+	ctx = copyrigcheck.Context(check, 1, "big")
+	folder, made = check.Make(ctx, "big")
+	sampled = check.sampled[folder]
+	glx = "spikeglx/chronic_g0/chronic_g0_t0.imec0.ap.bin"
+	assert sorted(sampled) == sorted(["Camera{}/0.mp4".format(i) for i in range(4)] + [glx])
+	# 16 pieces of the 700,000-byte file's 43: its first and its last among them
+	starts = sorted(int(a) for a in sampled[glx]["pieces"])
+	assert len(starts) == 16 and starts[0] == 0 and starts[-1] == (int(2e6 * 0.35) - 1) // (16 * 1024) * 16 * 1024
+	copy = str(tmp_path / "copy")
+	shutil.copytree(folder, copy)
+	assert copyrigcheck.Differs(made, copy, sampled) == ""
+	path = os.path.join(copy, *glx.split("/"))
+	with open(path, "r+b") as f: # a byte of its last piece
+		f.seek(starts[-1] + 5)
+		byte = f.read(1)
+		f.seek(starts[-1] + 5)
+		f.write(bytes([byte[0] ^ 1]))
+	assert glx in copyrigcheck.Differs(made, copy, sampled)
+	with open(path, "r+b") as f:
+		f.seek(starts[-1] + 5)
+		f.write(byte)
+	with open(path, "ab") as f: # a byte more
+		f.write(b"x")
+	assert "not the same bytes: " + glx in copyrigcheck.Differs(made, copy, sampled)
+	# A small file is still compared byte for byte
+	with open(os.path.join(copy, "Camera0", "metadata.csv"), "a") as f:
+		f.write("x")
+	assert "Camera0/metadata.csv" in copyrigcheck.Differs(made, copy, sampled)
+	ctx.End()
+
+
+def test_the_time_limit_grows_with_the_sessions_size(tmp_path):
+	assert copyrigcheck.TimeLimit(4) == pytest.approx(copyrigcheck.SCENARIO_S, abs=2)
+	# --mb 200000 (190 GB): made, copied and read back at no less than 8 MB/s each: about 20 h
+	assert 19 * 3600 < copyrigcheck.TimeLimit(200000) < 21 * 3600
+	assert copyrigcheck.Check(str(tmp_path), str(tmp_path), mb=200000).timeout == copyrigcheck.TimeLimit(200000)
+	assert copyrigcheck.Check(str(tmp_path), str(tmp_path), mb=200000, timeout=60).timeout == 60
+	assert copyrigcheck.Duration(42) == "42 s" and copyrigcheck.Duration(600) == "10.0 min" and \
+		copyrigcheck.Duration(11520) == "3.2 h"
+
+
+def test_a_disk_without_room_for_the_session_fails_before_anything_is_written(tmp_path, monkeypatch):
+	check = copyrigcheck.Check(str(tmp_path / "here"), str(tmp_path / "share"), mb=200000)
+	os.makedirs(check.here)
+	monkeypatch.setattr(copyrigcheck, "Free", lambda path: 150 * 10 ** 9)
+	result = check.Scenario(2, "samedisk", "too big", "nothing", lambda ctx: check.Make(ctx, "samedisk"))
+	assert result["result"] == "FAIL" and "not enough free space" in result["why"] and "150.0 GB free" in \
+		result["why"] and "192.0 GB needed" in result["why"], result
+	assert result["left"] == [] and os.listdir(check.here) == []
+
+
+def test_a_large_copy_to_the_server_passes_and_says_how_fast(tmp_path, share, monkeypatch):
+	# Scenario 1 as --mb 200000 runs it, made small: its files sampled (SAMPLED_MB) and written in pieces
+	to, elsewhere = share
+	if not elsewhere:
+		pytest.skip("no second disk to stand in for the server's share here")
+	monkeypatch.setattr(copyrigcheck, "PIECE", 64 * 1024)
+	monkeypatch.setattr(copyrigcheck, "SAMPLED_MB", 0.5)
+	code, report, text = run(tmp_path / "here", to, "--only", "1")
+	[result] = report["scenarios"]
+	assert code == 0 and result["result"] == "PASS", result
+	notes = " ".join(result["happened"])
+	assert "made a fake session of" in notes and "MB/s written" in notes, notes
+	assert "compared the copy's 5 large files by their size and up to 16 pieces" in notes, notes
+	assert result["measured"]["copy_mbps"] and result["measured"]["check_mbps"], result
+	assert "read back on both sides and compared in" in text

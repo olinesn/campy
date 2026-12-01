@@ -1363,11 +1363,17 @@ def RunCopier(command, started=None):
 	return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 
+# What the copy step's details put into logs/post.json's copy step (campy-session post's, and the panel's: copyqueue):
+# its check's result, and how long the copy and its check took (bytes: the files checked, in all), for MB/s
+COPY_DETAILS = ("dest", "verified", "mismatched", "read_back", "files", "bytes", "copy_seconds", "check_seconds")
+
+
 def StepCopy(folder, settings, log, stop=None, details=None, progress=None, started=None):
 	"""
 	The copy (robocopy on Windows, rsync elsewhere), then every file checked byte for byte (copycheck.Check).
 	started(the copy program's process), once it runs: the panel's copies follow how much it has written (copyqueue).
-	details (a dict): filled with the check's dest, files (each one's result), snapshot and read_back, for FinishCopy.
+	details (a dict): filled with the check's dest, files (each one's result), snapshot and read_back, for FinishCopy,
+	and bytes, copy_seconds and check_seconds (how long the copy program ran, and the check after it).
 	progress(bytes checked, in all).
 	"""
 	copy = settings.get("copy")
@@ -1450,7 +1456,8 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	how = copycheck.ReadBackText(files)
 	if details is not None:
 		details.update(dest=dest, snapshot=snapshot, read_back=how, verified=len(files) - len(bad) - len(stopped),
-			mismatched=len(bad), files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files])
+			mismatched=len(bad), files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files],
+			bytes=total, copy_seconds=round(copied, 3), check_seconds=round(time.monotonic() - t1, 3))
 	if stopped:
 		return "failed", "stopped (Ctrl-C): the check of the copy ({}) was not finished ({} of {} files not checked to " \
 			"their end){}; nothing deleted".format(dest, len(stopped), len(files), "; {} of {} files not the same in " \
@@ -1725,7 +1732,7 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 		state["steps"][step] = {"state": result[0], "message": result[1], "time": Stamp(),
 			"seconds": round(time.monotonic() - t0, 1)}
 		if step == "copy" and copied.get("files") is not None:
-			state["steps"][step].update({k: copied[k] for k in ("dest", "verified", "mismatched", "read_back", "files")})
+			state["steps"][step].update({k: copied[k] for k in COPY_DETAILS if k in copied})
 		Save(folder, state)
 		log.Say(StepLine(step, *result))
 		if step == "copy" and not (result[0] == "done" and copied.get("files") is not None):
