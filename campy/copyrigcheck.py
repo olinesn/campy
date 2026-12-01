@@ -214,6 +214,14 @@ class Child:
 		with self.guard:
 			return "\n".join(self.lines)
 
+	def Tail(self, chars=500):
+		"""The end of what it said, then whether it is still running or how it ended (its exit code): for a failure's
+		reason, which a copy that ended without a word otherwise leaves empty."""
+		text = self.Text()[-chars:]
+		code = self.proc.poll()
+		state = "it is still running" if code is None else "it ended with exit code {}".format(ExitText(code))
+		return "{}\n({})".format(text, state) if text.strip() else "nothing ({})".format(state)
+
 	def WaitText(self, needle, deadline, poll=0.1):
 		"""Whether it said needle, within the deadline (False once it ended without)."""
 		while True:
@@ -282,6 +290,35 @@ class Child:
 				self.proc.stdout.close()
 			except OSError:
 				pass
+
+
+# Windows' codes for a process that ended without running its program (NTSTATUS), as an exit code says them
+NTSTATUS = {
+	0xC0000005: "an access violation",
+	0xC000001D: "an illegal instruction",
+	0xC00000FD: "a stack overflow",
+	0xC000013A: "Ctrl+C, or its console closed",
+	0xC0000142: "it couldn't start: a DLL failed to initialize (Windows short of desktop heap, as under load)",
+	0xC0000409: "a fail-fast exit (a security check or abort)",
+	0xC0000417: "an invalid parameter in the C runtime",
+}
+
+
+def ExitText(code):
+	"""An exit code as said in a failure: Windows' NTSTATUS codes in hex with what they mean, a signal by its name."""
+	if code is None:
+		return "none (still running)"
+	if code < 0 and sys.platform != "win32":
+		import signal
+		try:
+			return "{} (killed by {})".format(code, signal.Signals(-code).name)
+		except ValueError:
+			return "{} (killed by signal {})".format(code, -code)
+	unsigned = code & 0xFFFFFFFF
+	if unsigned >= 0xC0000000:
+		return "{} (0x{:08X}{})".format(code, unsigned, ": " + NTSTATUS[unsigned] if unsigned in NTSTATUS else
+			", a Windows error status")
+	return str(code)
 
 
 def Shown(command):
@@ -543,7 +580,7 @@ class Check:
 		code = hand.Wait(ctx.deadline)
 		ctx.Note("campy-session post ... --only copy --delete-after-verify ended with exit code {}".format(code))
 		ctx.Require(not os.path.exists(folder), "the session is still here: " + str(post.Load(folder).get(
-			"steps", {}).get("copy", {}).get("local") or hand.Text()[-500:]))
+			"steps", {}).get("copy", {}).get("local") or hand.Tail()))
 		ctx.Require(not os.path.exists(folder + copycheck.DELETING), "its folder was left half deleted")
 		differs = Differs(made, dest)
 		ctx.Require(not differs, "the copy isn't the session's files: " + differs)
@@ -647,7 +684,7 @@ class Check:
 		dest = ctx.Dest(self.to, folder)
 		holder = self.Hand(ctx, folder, self.to)
 		if Holding(folder, holder.pid, ctx.deadline) is None:
-			raise Failed("the first copy never took the session's lock: " + holder.Text()[-500:])
+			raise Failed("the first copy never took the session's lock: " + holder.Tail())
 		# Mid-copy: once its copy has begun (the copy's folder on --to has the session's post.json: post.Claim, just
 		# before the copy program starts)
 		claimed = os.path.join(dest, "logs", post.POST_JSON)
@@ -660,9 +697,9 @@ class Check:
 			"the copy program it started".format(holder.pid))
 		waiter = self.Hand(ctx, folder, self.to, stall_s=self.stall_s)
 		ctx.Require(waiter.WaitText(WAITING, ctx.deadline), "the second copy didn't say it waits: " +
-			waiter.Text()[-500:])
+			waiter.Tail())
 		ctx.Require(waiter.WaitText(STALLED, ctx.deadline), "the second copy didn't say the first seems stalled "
-			"(stall time {} s): {}".format(self.stall_s, waiter.Text()[-500:]))
+			"(stall time {} s): {}".format(self.stall_s, waiter.Tail()))
 		stalled = [line for line in waiter.Text().splitlines() if STALLED in line]
 		ctx.Require(len(stalled) == 1, "it said the other seems stalled {} times, not once".format(len(stalled)))
 		ctx.Require("process {}".format(holder.pid) in stalled[0], "it didn't name the stalled copy's process ({}): {}"
@@ -672,11 +709,11 @@ class Check:
 			"suspended")
 		holder.Resume()
 		code = holder.Wait(ctx.deadline)
-		ctx.Require(code == 0, "the first copy, resumed, ended with exit code {}: {}".format(code, holder.Text()[-500:]))
+		ctx.Require(code == 0, "the first copy, resumed, failed: " + holder.Tail())
 		code = waiter.Wait(ctx.deadline)
-		ctx.Require(code == 0, "the second copy ended with exit code {}: {}".format(code, waiter.Text()[-500:]))
+		ctx.Require(code == 0, "the second copy failed: " + waiter.Tail())
 		ctx.Require("copy: done already" in waiter.Text(), "the second copy didn't find the copy done already: " +
-			waiter.Text()[-500:])
+			waiter.Tail())
 		differs = Differs(made, dest)
 		ctx.Require(not differs, "the copy isn't the session's files: " + differs)
 		ctx.Note("resumed, the first copy finished (copied and checked); the second then found it done already")
@@ -730,21 +767,21 @@ class Check:
 		holder = self.Hand(ctx, folder, self.to)
 		progress = Holding(folder, holder.pid, ctx.deadline)
 		if progress is None:
-			raise Failed("the first copy never took the session's lock: " + holder.Text()[-500:])
+			raise Failed("the first copy never took the session's lock: " + holder.Tail())
 		holder.Suspend() # held while the other starts, however fast this PC copies
 		ctx.Require(holder.proc.poll() is None and StillHeld(folder), "the first copy let go of the lock before it "
 			"could be held (it copied too fast here: give a larger --mb)")
 		waiter = self.Hand(ctx, other, self.to)
 		ctx.Require(waiter.WaitText(WAITING, ctx.deadline), "the copy through {} didn't wait for the one through "
-			"--here's path: {}".format(other, waiter.Text()[-500:]))
+			"--here's path: {}".format(other, waiter.Tail()))
 		line = [x for x in waiter.Text().splitlines() if WAITING in x][0]
 		ctx.Require("process {}".format(holder.pid) in line, "it waits, but not for the first copy: " + line)
 		ctx.Note("the copy through {} said: {}".format(other, line.replace("[post] ", "")))
 		holder.Resume()
-		ctx.Require(holder.Wait(ctx.deadline) == 0, "the first copy failed: " + holder.Text()[-500:])
-		ctx.Require(waiter.Wait(ctx.deadline) == 0, "the second copy failed: " + waiter.Text()[-500:])
+		ctx.Require(holder.Wait(ctx.deadline) == 0, "the first copy failed: " + holder.Tail())
+		ctx.Require(waiter.Wait(ctx.deadline) == 0, "the second copy failed: " + waiter.Tail())
 		ctx.Require("copy: done already" in waiter.Text(), "the second copy didn't find the copy done: " +
-			waiter.Text()[-500:])
+			waiter.Tail())
 		differs = Differs(made, dest)
 		ctx.Require(not differs, "the copy isn't the session's files: " + differs)
 		ctx.Note("then it found the copy done already: one lock for both paths")

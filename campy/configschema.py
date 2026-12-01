@@ -108,7 +108,14 @@ SETTINGS = [
 		help="Each camera's serial number, in the order of cameraNames: each name then goes to the camera with \
 			that serial, wherever the camera driver lists it, instead of to cameraSelection's place in the \
 			list. A serial that isn't connected stops campy before anything records, naming the camera and the \
-			serials found. Default: none (cameras are picked by cameraSelection)."),
+			serials found. Default: none (each name goes to the serial it had at the last recording on this \
+			computer, rememberCameraNames, or else by cameraSelection)."),
+	Setting("rememberCameraNames", True, bool, section=REC, per_camera=ONE,
+		help="Without cameraSerials or a cameraSelection of its own, each camera name goes to the camera (by its \
+			serial number) it had at the last recording on this computer (~/.campy/camera-names.json), \
+			wherever the camera driver lists it now: a cable moved to another USB port no longer swaps the \
+			names. A camera not seen before takes a free name in the driver's order. FLIR and Basler \
+			cameras. False names them in the driver's order, as before 2.9.1."),
 	Setting("videoFolder", "./test", TEXT, section=REC,
 		help="Folder in which to save videos. Each run records into a new folder inside it, named by the \
 			date and time it started (sessionFolder)."),

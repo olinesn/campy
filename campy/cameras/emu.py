@@ -278,6 +278,11 @@ def LoadSystem(params):
 	if not isinstance(selection, list):
 		selection = [selection]
 	count = max([params["numCams"]] + [s + 1 for s in selection if isinstance(s, int)])
+	# CAMPY_EMU_SERIALS: the emulated driver lists its cameras in this order ("emu1,emu0"), as a real one's order
+	# changes when cables move to other USB ports (tests of campy/cameranames.py)
+	order = [s.strip() for s in os.environ.get("CAMPY_EMU_SERIALS", "").split(",") if s.strip()]
+	if order:
+		return order
 	return ["emu{}".format(n) for n in range(count)]
 
 
