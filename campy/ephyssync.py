@@ -430,6 +430,10 @@ def Main(argv=None):
 	said = FillRecord(args.folder, out)
 	if said:
 		print(said)
+	from campy import manifest
+	added = manifest.AddLabRuns(args.folder)
+	if added:
+		print("session.json: lab.runs + {}.".format(", ".join(r.get("device", "?") for r in added)))
 	said = LabStatus(args.folder, out)
 	if said:
 		print(said)

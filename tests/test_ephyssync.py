@@ -297,3 +297,20 @@ def test_the_probes_sync_channel_pulled_out_without_numpy(tmp_path):
 	channel, k = ephyssync.DigitalWord(meta)
 	rises = ephyssync.Edges(str(sy), channel, k, 6)[0] / ephyssync.Rate(meta)
 	assert np.allclose(rises, [0.3, 2.3], atol=1 / rate)
+
+
+def test_ephys_runs_join_the_lab_block(tmp_path):
+	# A recording whose session.json has a lab block (campy/manifest.py): campy-ephyssync adds SpikeGLX's NI stream to
+	# lab.runs, and sets lab.sync.status
+	rec, n, _ = make_recording(tmp_path)
+	meta = rec / "spikeglx" / "run_g0" / "run_g0_t0.nidq.meta"
+	meta.write_text(meta.read_text() + "niXDChans1=0:7\nfileSHA1=FEED\nfileSizeBytes=12\n")
+	(rec / "session.json").write_text(json.dumps({"schema": "campy-session/1", "lab": {"schema": "lab-session/1",
+		"sessionId": "doublepoke_x", "runs": [], "sync": {"status": "pending"}}}))
+	assert ephyssync.Main([str(rec), "--no-probe"]) == 0
+	lab = json.loads((rec / "session.json").read_text())["lab"]
+	assert lab["sync"]["status"] == "ok"
+	nidq = [r for r in lab["runs"] if r.get("device") == "nidq"]
+	assert len(nidq) == 1 and nidq[0]["path"] == "spikeglx/run_g0"
+	ephyssync.Main([str(rec), "--no-probe"]) # a second run adds nothing twice
+	assert len([r for r in json.loads((rec / "session.json").read_text())["lab"]["runs"] if r.get("device") == "nidq"]) == 1

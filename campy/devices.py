@@ -464,6 +464,11 @@ class Devices:
 				f["path"] = run_path + "/" + f["path"]
 		self.sglx.Write(self.folder, copiedTo=run_path, runPath=run_path, copiedFiles=files, copiedBytes=nbytes,
 			streams=streams, referenceClock=reference)
+		try: # the lab block's ephys runs (session.json, when the config has lab:)
+			from campy import manifest
+			manifest.AddLabRuns(self.folder)
+		except Exception as e:
+			self.say("SpikeGLX copy: the lab block's ephys runs not added ({})".format(e))
 
 	# ---------------------------------------------------------- the page
 
