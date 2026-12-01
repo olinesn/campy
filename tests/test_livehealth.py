@@ -212,7 +212,7 @@ def test_every_camera_quiet_at_once_is_a_planned_pause_with_alert_trigger_pause_
 
 def bouts(gap_s):
 	# Two bouts of 300 frames each with the trigger paused gap_s seconds between them: the cameras' timestamps
-	# jump over the pause, as the ChronicRecord rig's did between its Pico's bouts (LOST 3600 at 60 fps, 60 s)
+	# jump over the pause, as ChronicRecord's did between its Pico's bouts (LOST 3600 at 60 fps, 60 s)
 	first = frames()
 	shift = 300 * P + int(gap_s * 1e9)
 	return {c: f + [(k + 300, h + shift, s + shift / 1e9, w + shift) for k, h, s, w in f] for c, f in first.items()}

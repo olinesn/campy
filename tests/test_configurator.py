@@ -277,7 +277,7 @@ def test_disable_gamma_and_camera_gamma_together_are_refused(tmp_path, monkeypat
 
 
 def test_flir_example_configs_gamma(monkeypatch):
-	# The ChronicRecord rig's exposure and gains were tuned with gamma off, to keep
+	# ChronicRecord's exposure and gains were tuned with gamma off, to keep
 	# its white mice at 20-80% of the range. The EVO-X2 records with gamma off as its
 	# live-tracking models' training videos were. The other FLIR example uses the default.
 	monkeypatch.setattr(os, "environ", dict(os.environ)) # the configs' ffmpegPath sets IMAGEIO_FFMPEG_EXE
