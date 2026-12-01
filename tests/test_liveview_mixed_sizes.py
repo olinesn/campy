@@ -176,10 +176,12 @@ def test_a_recording_of_cameras_of_different_sizes_tracked_and_viewed(tmp_path):
 	assert "Live feed: 2 cameras (Camera0 48x64x1, Camera1 80x96x1)" in said_live
 	assert len(np.load(out + ".npy")) >= 60
 	# The view: both cameras' frames drawn, each at its own size (the tiles' layout itself:
-	# test_each_camera_is_shown_whole_in_its_own_shape). No results to draw with --model none, so no PNG saved
+	# test_each_camera_is_shown_whole_in_its_own_shape)
 	assert "Live feed: Camera0 64x48, Camera1 96x80." in said_view
 	summary = json.load(open(str(tmp_path / "view.json")))
-	assert summary["frames_alone"] >= 40, summary
+	# results or frames alone, as campy-live's results come in time or not (the Mac drew frames alone, CI's
+	# runners results)
+	assert summary["results_drawn"] + summary["frames_alone"] >= 40, summary
 	session, = [d for d in tmp_path.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", d.name)]
 	for cam in sizes:
 		assert (session / cam / "emuclip.mp4").exists()
