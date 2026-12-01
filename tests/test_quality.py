@@ -62,7 +62,7 @@ def test_real_clip_is_read_at_its_own_size_and_rate(tmp_path):
 
 	out = tmp_path / "q.json"
 	quality.Main(["--input", clip, "--seconds", "1", "--encoder", "cpu:ultrafast", "--quality", "0,30",
-		"--json", str(out)])
+		"--colorRange", "limited", "--json", str(out)])
 	result = json.load(open(out))
 	assert (result["width"], result["height"], result["fps"], result["frames"]) == (96, 64, 25.0, 25)
 	lossless, lossy = result["rows"]
@@ -79,7 +79,7 @@ def test_a_size_the_writer_stretches_is_scored(tmp_path, capsys):
 	# ffmpeg's psnr and ssim gave NaN for inputs of two sizes, saying nothing
 	out = tmp_path / "q.json"
 	quality.Main(["--width", "200", "--height", "150", "--frameRate", "30", "--seconds", "1",
-		"--encoder", "cpu:ultrafast", "--quality", "0,30", "--json", str(out)])
+		"--encoder", "cpu:ultrafast", "--quality", "0,30", "--colorRange", "limited", "--json", str(out)])
 	lossless, lossy = json.load(open(out))["rows"]
 	for row in (lossless, lossy):
 		assert all(math.isfinite(row[k]) for k in ("psnr_clean", "psnr_input", "ssim_clean", "ssim_input"))
@@ -131,3 +131,16 @@ def test_psnr_and_ssim_come_from_one_ffmpeg_run(tmp_path, monkeypatch):
 			capture_output=True, text=True).stderr
 		assert scores[metric] == float(re.search(pattern, err).group(1))
 	assert 20 < scores["psnr"] < 99 and 0.5 < scores["ssim"] <= 1
+
+
+def test_full_range_by_default_keeps_every_level(tmp_path):
+	# colorRange "full" is the default since 2.9.1: quality 0 then gives every gray level back (inf dB), where
+	# limited range rounds 256 levels to 220 (~57 dB). --colorRange picks one, as the config's would.
+	assert sweep.BaseParams(quality.ParseArgs([]))["colorRange"] == "full"
+	assert sweep.BaseParams(quality.ParseArgs(["--colorRange", "limited"]))["colorRange"] == "limited"
+	assert sweep.BaseParams(sweep.ParseArgs(["--colorRange", "limited"]))["colorRange"] == "limited"
+	out = tmp_path / "q.json"
+	quality.Main(["--width", "96", "--height", "64", "--frameRate", "25", "--seconds", "1",
+		"--encoder", "cpu:ultrafast", "--quality", "0", "--json", str(out)])
+	[lossless] = json.load(open(out))["rows"]
+	assert float(lossless["psnr_input"]) == math.inf and lossless["ssim_input"] == 1

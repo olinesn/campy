@@ -22,9 +22,11 @@ FRAMES = "setparams=color_primaries=bt709:color_trc=iec61966-2-1"
 
 
 def cam(**overrides):
+	# colorRange "limited": these tests pin each path's limited-range command; full range, the default since
+	# 2.9.1, has its own tests (test_full_range_*)
 	params = configurator.DefaultParams()
 	params.update(cameraName="Camera0", frameWidth=320, frameHeight=240,
-		pixelFormatInput="gray", pixelFormatOutput="yuv420p")
+		pixelFormatInput="gray", pixelFormatOutput="yuv420p", colorRange="limited")
 	params.update(overrides)
 	return params
 
@@ -312,12 +314,18 @@ def test_libx265_video_is_hvc1_and_seeks_exactly(tmp_path):
 
 # colorRange: "full" keeps a camera's 0-255 levels (writer.EncoderArgs)
 
-def test_limited_range_is_the_default_and_unchanged():
+def test_full_range_is_the_default():
+	# Since 2.9.1 (campy/defaults.py): a config that leaves colorRange out records full range
+	assert configurator.DefaultParams()["colorRange"] == "full"
 	for make in (None, "nvidia", "intel", "amd", "vaapi"):
 		gpu = {} if make is None else {"gpuID": 0, "gpuMake": make}
-		default = writer.EncoderArgs(cam(**gpu))
-		assert writer.EncoderArgs(cam(colorRange="limited", **gpu)) == default
-		assert default["output_params"][-len(LIMITED):] == LIMITED # tagged limited range (tv)
+		params = cam(**gpu)
+		del params["colorRange"] # as a camera whose params lack it (writer.FullRange's own default)
+		default = writer.EncoderArgs(dict(cam(**gpu), colorRange=configurator.DefaultParams()["colorRange"]))
+		assert writer.EncoderArgs(params) == default == writer.EncoderArgs(cam(colorRange="full", **gpu))
+		assert default["output_params"][-len(FULL):] == FULL # tagged full range (pc)
+		limited = writer.EncoderArgs(cam(colorRange="limited", **gpu))
+		assert limited["output_params"][-len(LIMITED):] == LIMITED # and "limited" still as before
 
 
 @pytest.fixture
@@ -424,7 +432,9 @@ def test_full_range_pads_as_imageio_would():
 
 def test_full_range_leaves_nvenc_rgb_input_alone(tmp_path, monkeypatch, capsys):
 	# NVENC given RGB converts it to YUV itself, in limited range: marking that
-	# video full range would be wrong, so campy leaves it and says so
+	# video full range would be wrong, so campy leaves it, and says so when the
+	# config asked for full range
+	monkeypatch.setattr(configurator, "Sources", lambda: {"colorRange": "file"})
 	params = cam(gpuID=0, gpuMake="nvidia", pixelFormatOutput="rgb0", colorRange="full",
 		videoFolder=str(tmp_path), videoFilename="v.mp4")
 	enc = writer.EncoderArgs(params)
@@ -438,6 +448,18 @@ def test_full_range_leaves_nvenc_rgb_input_alone(tmp_path, monkeypatch, capsys):
 	cmd = CapturedCommand(params, monkeypatch)
 	assert 'colorRange "full" does nothing with pixelFormatOutput "rgb0"' in capsys.readouterr().out
 	assert cmd[cmd.index("-color_range") + 1] == "tv"
+
+
+def test_default_full_range_says_nothing_on_nvenc_rgb_input(tmp_path, monkeypatch, capsys):
+	# The same camera with colorRange left to its default (full since 2.9.1): it records limited range, as
+	# before, without a word on every start (most example configs give NVENC rgb0)
+	for sources in ({"colorRange": "default"}, {}):
+		monkeypatch.setattr(configurator, "Sources", lambda: sources)
+		params = cam(gpuID=0, gpuMake="nvidia", pixelFormatOutput="rgb0", colorRange="full",
+			videoFolder=str(tmp_path), videoFilename="v.mp4")
+		cmd = CapturedCommand(params, monkeypatch)
+		assert "does nothing" not in capsys.readouterr().out
+		assert cmd[cmd.index("-color_range") + 1] == "tv"
 
 
 def CapturedCommand(params, monkeypatch):

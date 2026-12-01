@@ -59,13 +59,30 @@ def test_only_changes_that_apply_are_said():
 
 def test_defaults_version_says_only_later_changes():
 	later = [l.split()[0] for l in defaults.Warnings({}, {}, flir(), known="2.1.0")]
-	assert later == ["cameraReconnect"] # the one campy-acquire key changed after 2.1.0 (pull request 423)
+	# the campy-acquire keys changed after 2.1.0 that apply to one FLIR camera (pull requests 423 and 637)
+	assert later == ["cameraReconnect", "colorRange"]
 	assert defaults.Warnings({}, {}, flir(), known=defaults.NEXT) == []
 	assert len(defaults.Warnings({}, {}, flir(), known="2.0.0")) == len(defaults.Warnings({}, {}, flir()))
 	live = defaults.Warnings({}, {}, {"gpu": True}, program="campy-live", known="2.1.0")
 	assert [l.split()[0] for l in live] == ["--engine"] # the one after 2.1.0
 	with pytest.raises(ValueError, match="defaultsVersion"):
 		defaults.Warnings({}, {}, flir(), known="soon")
+
+
+def test_color_range_is_said_where_it_changes_the_video():
+	# colorRange's default went from limited to full (2.9.1): said for a camera whose range it sets, not for
+	# NVENC given RGB (limited whatever colorRange says) nor a Jetson (always full)
+	said = lambda **cam: "colorRange" in [l.split()[0] for l in defaults.Warnings({}, {}, flir(**cam))]
+	assert said() # the CPU
+	assert said(gpuID=0, gpuMake="nvidia", pixelFormatOutput="yuv420p")
+	assert said(gpuID=0, gpuMake="intel", pixelFormatOutput="rgb0") # Quick Sync: ffmpeg makes its NV12
+	assert said(gpuID=0, gpuMake="vaapi", pixelFormatOutput="rgb0")
+	assert not said(gpuID=0, gpuMake="nvidia", pixelFormatOutput="rgb0")
+	assert not said(gpuID=0, gpuMake="jetson", pixelFormatOutput="yuv420p")
+	line = next(l for l in defaults.Warnings({}, {}, flir()) if l.startswith("colorRange"))
+	assert line.startswith("colorRange not set: since {} the default is full (was limited).".format(defaults.NEXT))
+	assert 'colorRange: "limited" keeps the old videos' in line
+	assert not any(l.startswith("colorRange") for l in defaults.Warnings({}, {"colorRange": "file"}, flir()))
 
 
 def test_default_warnings_false_silences_all():

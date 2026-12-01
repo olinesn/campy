@@ -217,6 +217,9 @@ def ParseArgs(argv=None):
 	parser.add_argument("--keyframeInterval", type=float)
 	parser.add_argument("--denoise", choices=configschema.BY_NAME["denoise"].choices,
 		help="filter before the encoder, as the config's denoise (default: the config's, else None)")
+	parser.add_argument("--colorRange", choices=configschema.BY_NAME["colorRange"].choices,
+		help="video range, as the config's colorRange (default: the config's, else full). In limited range "
+		"even quality 0 rounds the 256 gray levels to 220 (~57 dB); full range keeps them (inf dB)")
 	parser.add_argument("--ffmpegPath")
 	parser.add_argument("--vaapiDevice")
 	parser.add_argument("--noise", type=float, default=3.0, help="synthetic sensor noise, gray levels (default: 3)")

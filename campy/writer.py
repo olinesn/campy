@@ -213,8 +213,9 @@ def EncoderArgs(cam_params):
 		input_params += ["-filter_threads", "1"]
 
 	# Color range (colorRange). "limited" is video's usual range, 16-235, and
-	# what campy has always written: ffmpeg rescales every pixel of a camera's
-	# 0-255 frame into it. "full" keeps 0-255: a mono frame goes into the video
+	# what campy wrote by default before 2.9.1: ffmpeg rescales every pixel of
+	# a camera's 0-255 frame into it. "full", the default since 2.9.1
+	# (campy/defaults.py), keeps 0-255: a mono frame goes into the video
 	# as it is, with all 256 of its gray levels, ffmpeg does less work (Quick
 	# Sync H.265 at 1280x1024: 1.7 ms of CPU a frame instead of 3.3), and the
 	# video is marked full range, so readers decode the camera's own levels
@@ -796,7 +797,17 @@ def DenoiseFilters(cam_params):
 
 
 def FullRange(cam_params):
-	return str(cam_params.get("colorRange", "limited")).lower() == "full"
+	# colorRange, "full" by default since 2.9.1 (campy/defaults.py)
+	return str(cam_params.get("colorRange", "full")).lower() == "full"
+
+
+def RangeChosen():
+	# Whether the config or the command line set colorRange, rather than
+	# leaving it to the default. Each camera's process reads the config
+	# itself, so configurator knows; a tool without a config (campy-encode-
+	# sweep) counts as not.
+	from campy import configurator
+	return configurator.Sources().get("colorRange", "default") != "default"
 
 
 def Extension(cam_params):
@@ -923,7 +934,10 @@ def OpenWriter(cam_params, queue, new=False, path=None):
 		else:
 			startup.Video("Opened: {} using GPU {} to compress the stream.".format(full_file_name, cam_params["gpuID"]),
 				cam_params, first=path is None)
-		if FullRange(cam_params) and TaggedRange(enc["output_params"]) != "pc" and "gst" not in enc:
+		# Only when the config asks for full range: by default (full since
+		# 2.9.1) such a camera simply records limited range, as before
+		if FullRange(cam_params) and TaggedRange(enc["output_params"]) != "pc" and "gst" not in enc \
+				and RangeChosen():
 			Say("{}: colorRange \"full\" does nothing with pixelFormatOutput \"{}\": {} converts RGB to limited-range "
 				"video itself. Use pixelFormatOutput \"yuv420p\" for full range.".format(
 				cam_params["cameraName"], enc["pix_fmt_out"], enc["codec"]))

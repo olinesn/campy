@@ -77,6 +77,16 @@ def Video(cam):
 	return str(cam.get("videoFilename", "")).lower().endswith((".mp4", ".mov"))
 
 
+def RangeApplies(cam):
+	# colorRange makes a difference to this camera's video: not with NVENC given
+	# RGB (pixelFormatOutput "rgb0"), which makes limited range itself, nor with
+	# a Jetson's encoder, always full range (campy/writer.py)
+	gpu = str(cam.get("gpuID", -1)) != "-1"
+	make = str(cam.get("gpuMake", "")).lower()
+	rgb = str(cam.get("pixelFormatOutput", "")).lower() in ("rgb0", "bgr0", "rgb24", "bgr24", "rgba", "bgra")
+	return not (gpu and (make == "jetson" or (make == "nvidia" and rgb)))
+
+
 def Gpu(context):
 	return bool(context.get("gpu"))
 
@@ -110,6 +120,11 @@ CHANGES = [
 		"another port no longer swaps two cameras' names. cameraSerials in the rig profile pins them for good.",
 		lambda context: not context.get("camerasNamed") and
 			sum(1 for cam in context.get("cameras", []) if Make(cam) in ("flir", "basler")) > 1, pr=616),
+	Change("colorRange", NEXT, "limited", "full",
+		"Videos keep the camera's own levels, 0-255, instead of squeezing them into 16-235: every gray level comes "
+		"back, and ffmpeg spends less CPU on each frame. At the same quality the files are about 20% larger; raise "
+		"quality by about 2 to keep their size. colorRange: \"limited\" keeps the old videos.",
+		AnyCamera(RangeApplies), pr=637),
 
 	# campy-live: options
 	Change("--fixed-crops", "2.1.0", "off", "auto",

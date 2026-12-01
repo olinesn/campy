@@ -171,6 +171,7 @@ Each warning appears only where it applies (`cameraGamma` and `cameraLinkLimitMB
 | `writeQueueMaxSec` | 2.1.0 | `None` (no limit) | 5 s, then frames are dropped and counted | always |
 | `fragmentedVideo` | 2.1.0 | `False` (plain MP4) | `True` | .mp4 or .mov videos |
 | `sessionFolder` | 2.1.0 | `False` (records into `videoFolder` itself) | `True` | always |
+| `colorRange` | 2.9.1 | `limited` (16-235) | `full` (0-255, the camera's own levels) | a camera whose range it sets (not NVENC given `pixelFormatOutput: "rgb0"`, nor a Jetson) |
 | campy-live `--fixed-crops` | 2.1.0 | `off` | `auto` (on with a GPU) | a GPU |
 | campy-live `--cuda-graphs` | 2.1.0 | `off` | `auto` (on with a GPU) | a GPU |
 | campy-live `--fast-upsample` | 2.1.0 | `off` | `auto` (on with ROCm) | ROCm |
