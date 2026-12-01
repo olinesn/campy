@@ -663,8 +663,7 @@ class CopyQueue:
 			saved["steps"]["copy"] = {"state": state, "message": message, "time": post.Stamp(), "to": job.to,
 				"seconds": round((job.ended or time.time()) - (job.started or time.time()), 1)}
 			if details and details.get("files") is not None:
-				saved["steps"]["copy"].update({k: details[k] for k in ("dest", "verified", "mismatched", "read_back",
-					"files")})
+				saved["steps"]["copy"].update({k: details[k] for k in post.COPY_DETAILS if k in details})
 			post.Save(job.folder, saved)
 		except (OSError, ValueError, KeyError):
 			pass
