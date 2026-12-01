@@ -28,8 +28,47 @@ jobs:
       - run: python -m pip install ruff==0.17.6
       - run: ruff check --output-format github .
 
+  changes:
+    # Whether a pull request changes anything the tests run on. One that only changes docs/ or Markdown files (a run
+    # book update, a rig result) doesn't: its test jobs still run, so the required checks report under their names,
+    # but skip every step after the checkout. docs/config-reference.md is not docs-only: test_configcheck.py checks
+    # it against campy/configschema.py. A push to dev, a manual run, or any doubt here: the tests run in full
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Every file the pull request touches, and a renamed file's old name too
+          if ! files=$(gh api "repos/${{ github.repository }}/pulls/$PR/files?per_page=100" --paginate \
+              --jq '.[] | .filename, (.previous_filename // empty)'); then
+            echo "Could not list the pull request's files: running every test"
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Not docs only: any file outside docs/ that isn't Markdown, or the one docs file a test reads (grep finding
+          # nothing is not an error here)
+          code=$( { printf '%s\n' "$files" | grep -v '^$' | grep -Ev '^docs/|\.md$' || true; \
+            printf '%s\n' "$files" | grep -x 'docs/config-reference.md' || true; } )
+          if [ -z "$files" ] || [ -n "$code" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            printf 'Files the tests run on:\n%s\n' "${code:-(none listed)}"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            printf 'Docs only: the test jobs skip their steps. Files:\n%s\n' "$files"
+          fi
+
   pytest:
     name: Python ${{ matrix.python }}${{ matrix.os == 'windows-latest' && ' on Windows' || '' }}${{ matrix.os == 'ubuntu-24.04-arm' && ' on ARM' || '' }}
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -59,7 +98,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        if: matrix.os != 'ubuntu-24.04-arm'
+        if: (matrix.os != 'ubuntu-24.04-arm') && needs.changes.outputs.code == 'true'
         with:
           python-version: ${{ matrix.python }}
           cache: pip
@@ -68,13 +107,14 @@ jobs:
         # PyPI has no PyQt5 wheel for ARM Linux, and building one takes too long. As on
         # a Jetson: Ubuntu's PyQt5, for its own Python 3.12, in a venv that
         # sees it
-        if: matrix.os == 'ubuntu-24.04-arm'
+        if: (matrix.os == 'ubuntu-24.04-arm') && needs.changes.outputs.code == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-pyqt5 python3-venv
           python3 -m venv --system-site-packages "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - name: Install campy
+        if: needs.changes.outputs.code == 'true'
         # OpenCV (opencv-python-headless) comes with campy (setup.py): campy-acquire shows its
         # cameras in campy-live-view, which draws with it in Qt's window
         # pytest-xdist: the tests run on 6 workers at once (4 on Windows; -n, below)
@@ -82,16 +122,19 @@ jobs:
         # and the newest for Python 3.9 is older
         run: python -m pip install -e . pytest pytest-xdist hypothesis==6.170.24
       - name: Install sleap-io (campy-live-export's tests)
+        if: needs.changes.outputs.code == 'true'
         # Also campy-live's environment's, with sleap-nn
         run: python -m pip install sleap-io
       - name: Install numba (the 3D step's compiled loops, campy[fast3d])
+        if: needs.changes.outputs.code == 'true'
         # So the tests run campy/pose3d.py both ways: numba's loops, which must give numpy's
         # numbers to the last bit, and numpy alone
         run: python -m pip install numba
       - name: Install nireyecam (RatCam support)
-        if: env.NIREYECAM_TOKEN != ''
+        if: (env.NIREYECAM_TOKEN != '') && needs.changes.outputs.code == 'true'
         run: python -m pip install "nireyecam @ git+https://x-access-token:${NIREYECAM_TOKEN}@github.com/olinesn/nir-eye-cam.git#subdirectory=host"
       - name: Test
+        if: needs.changes.outputs.code == 'true'
         # On 6 workers at once (pytest-xdist): most tests wait on real-time recordings, timers and child
         # processes rather than the CPU, so they overlap well, more workers than the runner's 4 threads. Pinned to
         # 4 cores, 6 workers ran the suite in 300 s, 4 in 423 s and 8 in 303 s (one load-timed test then failed).
@@ -113,8 +156,8 @@ jobs:
       - name: Test (CPU-heavy, apart)
         # The tests marked heavy (tests/conftest.py), on 3 workers among themselves: they are bound by the CPU, so
         # more workers than the runner's 4 threads would only take turns
-        if: success() || failure()
+        if: (success() || failure()) && needs.changes.outputs.code == 'true'
         run: python -m pytest -q -rs -n 3 --dist worksteal --durations=10 -m "heavy and not alone" tests
       - name: Test (the viewer's 100 fps test, alone)
-        if: success() || failure()
+        if: (success() || failure()) && needs.changes.outputs.code == 'true'
         run: python -m pytest -q -rs --durations=10 -m alone tests
