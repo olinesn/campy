@@ -4,7 +4,7 @@ campy-live's results already on it.
 
 	campy-live-export ./rec/2026-10-22_15-46-09 --log ./campy-live_2026-10-22_15-46-09.npy
 
-campy-live logs its results (luc3d_live/live.py: <out>.npy, and <out>.json, the
+campy-live logs its results (luc3d_live_pose/live.py: <out>.npy, and <out>.json, the
 summary) by campy's frame numbers, and writes nothing LUC3D (talmolab/luc3d,
 the multi-view annotation app) can load. This writes, into the recording's
 folder, next to the camera folders:

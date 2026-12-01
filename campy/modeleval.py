@@ -243,7 +243,11 @@ class Pair:
 	on sets of frames of one shape."""
 
 	def __init__(self, name, centroid, instance, live_args, n_frames, shape):
-		from luc3d_live import live
+		try:
+			from luc3d_live_pose import live
+		except ImportError as e:
+			raise SystemExit("campy-model-eval runs campy-live's engine, LUC3D-LIVE's pose module, which this "
+				"environment lacks ({}): pip install --no-deps -e <LUC3D-LIVE folder>/modules/pose".format(e))
 		self.name = name
 		argv = ["--model", "sleap", "--centroid", centroid, "--instance", instance] + list(live_args)
 		self.args = live.ParseArgs(argv)

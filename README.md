@@ -12,10 +12,12 @@ A conda environment with Python 3.12 and ffmpeg, then campy from this repository
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
 git clone -b master https://github.com/olinesn/campy.git
+git clone https://github.com/olinesn/LUC3D-LIVE.git
 cd campy
+pip install -e ../LUC3D-LIVE/packages/feeds
 pip install -e .
 ```
-Each camera maker's software (Spinnaker and PySpin for FLIR, Pylon and pypylon for Basler), GPU encoding and its drivers: [Installation](docs/install.md). Live tracking runs in a second environment, with PyTorch and sleap-nn: [Live tracking](docs/live-tracking.md#two-python-environments). The live programs (`campy-live`, `campy-live-view`, `campy-live-flag`, `campy-watch`, `campy-ephys`) are [LUC3D-LIVE](https://github.com/olinesn/LUC3D-LIVE)'s, the live companion to LUC3D, which runs on campy: install it beside campy ([Installation](docs/install.md)).
+Each camera maker's software (Spinnaker and PySpin for FLIR, Pylon and pypylon for Basler), GPU encoding and its drivers: [Installation](docs/install.md). Live tracking runs in a second environment, with PyTorch and sleap-nn: [Live tracking](docs/live-tracking.md#two-python-environments). The live programs (`campy-live`, `campy-live-view`, `campy-live-flag`, `campy-watch`, `campy-ephys`) are [LUC3D-LIVE](https://github.com/olinesn/LUC3D-LIVE)'s, the live companion to LUC3D: a platform of modules (pose, ephys) that runs beside campy. campy itself needs only LUC3D-LIVE's small contract package, the cameras' live feed ([Installation](docs/install.md)).
 
 ## Record
 

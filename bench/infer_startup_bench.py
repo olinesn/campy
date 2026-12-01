@@ -52,7 +52,7 @@ def Main():
 	if T0:
 		print("{:<28s} {:7.2f} s".format("python start", START - T0), flush=True)
 	import numpy # noqa: F401
-	from luc3d_live import live
+	from luc3d_live_pose import live
 	from campy import infer, videoread
 	Step("numpy + campy")
 	import torch

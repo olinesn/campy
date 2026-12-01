@@ -1,30 +1,29 @@
 """
-campy-acquire's one window: every camera in one campy-live-view.
+campy-acquire's one window: every camera in one camera window.
 
 campy-acquire run by itself (from a prompt, not by campy-session) with
-displayFrameRate above 0 shows its cameras in one campy-live-view window, at
-displayFrameRate frames per second. campy has no window per camera any more.
+displayFrameRate above 0 shows its cameras in one window (campy/cameraview.py),
+at displayFrameRate frames per second. campy has no window per camera any more.
 To feed it, the live feed (liveFeed) is turned on for every camera: the
 camera processes read the config again, so the main process tells them in
 their environment (FEED_ENV), which livefeed.Feed reads. displayFrameRate 0
 opens no window (over SSH, headless).
 
-campy-session (and its panel) starts its own campy-live-view, with campy-live's
-results when it tracks; campy-acquire then opens none (manifest.LAUNCHER_ENV
-in its environment says campy-session started it).
+campy-session (and its panel) starts LUC3D-LIVE's campy-live-view instead, with
+campy-live's results when it tracks; campy-acquire then opens none
+(manifest.LAUNCHER_ENV in its environment says campy-session started it).
 
-campy-live-view is LUC3D-LIVE's (github.com/olinesn/LUC3D-LIVE, campy's
-"live" extra). The view is its Qt window (PyQt5, luc3d_live/liveviewqt.py),
-drawn with OpenCV (opencv-python-headless, both in campy's requirements);
-without PyQt5, OpenCV's own window where it has one. It is a program of its own
-(python -m luc3d_live.liveview), at a low
-priority (its --priority low), tied to campy-acquire (campy/children.py): it
+The camera window is campy's own, so it needs no LUC3D-LIVE: the cameras'
+newest frames and their health, drawn with OpenCV (opencv-python-headless) in
+Qt's window (PyQt5, both in campy's requirements); without PyQt5, OpenCV's own
+window where it has one. It is a program of its own (python -m
+campy.cameraview: VIEW_MODULE), tied to campy-acquire (campy/children.py): it
 dies with it, and is closed when the recording ends. Ctrl-C at the console
-does not reach it, only campy-acquire. Its python is this
-environment's when it has OpenCV and LUC3D-LIVE, else campy-live's registered
-one (campy-session register-live). Its output goes to campy-live-view.log in the
-recording's folder. If it cannot start, or stops early (no OpenCV or LUC3D-LIVE, no
-desktop), campy says so once and records on.
+does not reach it, only campy-acquire. Its python is this environment's when
+it has OpenCV, else campy-live's registered one (campy-session register-live).
+Its output goes to camera-view.log in the recording's folder. If it cannot
+start, or stops early (no OpenCV, no desktop), campy says so once and records
+on.
 """
 
 import importlib.util, os, subprocess, sys, tempfile, threading, time
@@ -33,7 +32,9 @@ from campy import children, livefeed, manifest
 from campy.utils.utils import Say, ErrorText
 
 FEED_ENV = livefeed.FEED_ENV # set by campy-acquire's main process for its camera processes: "1" turns liveFeed on
-LOG = "campy-live-view.log"
+# The window's program, its name in what campy says, and its log. LUC3D-LIVE's tests set them to campy-live-view's
+# (luc3d_live.liveview, which takes the same options), to test that view on campy-acquire's cameras
+VIEW_MODULE, VIEW_NAME, LOG = "campy.cameraview", "camera window", "camera-view.log"
 
 
 def ByLauncher():
@@ -53,16 +54,12 @@ def Wanted(params):
 def Python():
 	"""
 	The python that runs the view, and None with why when there is none:
-	this environment's when it has OpenCV and LUC3D-LIVE (campy-live-view is
-	LUC3D-LIVE's), else campy-live's registered one.
+	this environment's when it has OpenCV, else campy-live's registered one.
 	"""
 	exe = sys.executable
 	if sys.platform == "win32" and os.path.basename(exe).lower() == "pythonw.exe":
 		exe = os.path.join(os.path.dirname(exe), "python.exe")
-	missing = [why for module, why in (("cv2", "no OpenCV (pip install opencv-python-headless: campy needs it since "
-		"2.5.2)"), ("luc3d_live", "no LUC3D-LIVE (campy-live-view is LUC3D-LIVE's: docs/install.md)"))
-		if importlib.util.find_spec(module) is None]
-	if not missing:
+	if importlib.util.find_spec("cv2") is not None:
 		return exe, None
 	from campy import session
 	try:
@@ -71,12 +68,12 @@ def Python():
 		python = None
 	if python and os.path.exists(python):
 		return python, None
-	return None, "this environment has {}, and no campy-live environment is registered (campy-session " \
-		"register-live)".format(" and ".join(missing))
+	return None, "this environment has no OpenCV (pip install opencv-python-headless: campy needs it since 2.5.2), " \
+		"and no campy-live environment is registered (campy-session register-live)"
 
 
 def Args(params):
-	"""campy-live-view's options: the cameras, their feed, displayFrameRate, and the trigger's planned pauses."""
+	"""The window's options: the cameras, their feed, displayFrameRate, and the trigger's planned pauses."""
 	args = ["--cameras", str(int(params["numCams"])), "--name", str(params.get("liveFeedName", "campy-live")),
 		"--fps", "{:g}".format(float(params["displayFrameRate"]))]
 	for key, option in (("alertTriggerPauseSec", "--pause-sec"), ("alertNoFramesSec", "--stop-sec")):
@@ -91,7 +88,7 @@ def Args(params):
 
 class View:
 	"""
-	campy-acquire's campy-live-view (see above). Prepare() before the camera
+	campy-acquire's camera window (see above). Prepare() before the camera
 	processes start (the feed on in their environment), Start() once they
 	are, Stop() at the end. Meanwhile a thread checks it every second
 	(Check): one that stopped early is said once. Nothing here ever stops
@@ -118,8 +115,8 @@ class View:
 			return self
 		python, why = Python()
 		if python is None:
-			return self.Tell("No campy-live-view window: {}. Recording without it.".format(why))
-		command = [python, "-m", "luc3d_live.liveview"] + Args(self.params)
+			return self.Tell("No {}: {}. Recording without it.".format(VIEW_NAME, why))
+		command = [python, "-m", VIEW_MODULE] + Args(self.params)
 		folder = self.folder if self.folder and os.path.isdir(self.folder) else tempfile.gettempdir()
 		self.log = os.path.join(folder, LOG)
 		try:
@@ -129,9 +126,9 @@ class View:
 				self.process = popen(command, stdout=out, stderr=out, stdin=subprocess.DEVNULL, env=env, **Apart())
 		except Exception as e:
 			self.process = None
-			return self.Tell("campy-live-view did not start: {}. Recording without it.".format(ErrorText(e)))
-		self.say("All {} cameras in one campy-live-view window, at {:g} fps (displayFrameRate; 0 for none). Its "
-			"output: {}".format(self.params["numCams"], float(self.params["displayFrameRate"]), self.log))
+			return self.Tell("The {} did not start: {}. Recording without it.".format(VIEW_NAME, ErrorText(e)))
+		self.say("All {} cameras in one {}, at {:g} fps (displayFrameRate; 0 for none). Its "
+			"output: {}".format(self.params["numCams"], VIEW_NAME, float(self.params["displayFrameRate"]), self.log))
 		threading.Thread(target=self.Watch, daemon=True).start()
 		return self
 
@@ -151,7 +148,7 @@ class View:
 		if code == 0:
 			self.told = True # closed by hand: nothing to say
 			return
-		self.Tell("campy-live-view stopped (exit code {}){}. Recording goes on without it; see {}.".format(code,
+		self.Tell("The {} stopped (exit code {}){}. Recording goes on without it; see {}.".format(VIEW_NAME, code,
 			LastLine(self.log), self.log))
 
 	def Tell(self, text):
@@ -173,7 +170,7 @@ class View:
 				process.terminate()
 				process.wait(timeout=5)
 		except Exception as e:
-			self.say("Could not close campy-live-view: {}".format(ErrorText(e)))
+			self.say("Could not close the {}: {}".format(VIEW_NAME, ErrorText(e)))
 
 
 def Apart():

@@ -1634,7 +1634,7 @@ def test_the_panel_says_a_camera_unplugged_and_shows_the_others(monkeypatch):
 		health.Detach()
 
 
-# ------------------------------------------------------------------ the Ephys section (luc3d_live/ephyslive.py)
+# ------------------------------------------------------------------ the Ephys section (luc3d_live_ephys/ephyslive.py)
 
 
 def test_spikeglx_match_starts_the_reader_matching_with_the_templates(tmp_path):

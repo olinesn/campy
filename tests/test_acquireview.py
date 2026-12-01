@@ -61,12 +61,12 @@ def test_one_view_for_every_camera_at_display_frame_rate(tmp_path, monkeypatch):
 	assert os.environ[livefeed.FEED_ENV] == "1" and p["liveFeed"] is True
 	view.Start(popen=popen)
 	[(command, kwargs)] = popen.calls
-	assert command == ["py", "-m", "luc3d_live.liveview", "--cameras", "3", "--name", "rigfeed", "--fps", "10",
+	assert command == ["py", "-m", "campy.cameraview", "--cameras", "3", "--name", "rigfeed", "--fps", "10",
 		"--pause-sec", "60.0", "--stop-sec", "900.0"]
 	assert livefeed.FEED_ENV not in kwargs["env"] # the view's own feed is campy-acquire's, not one it would make
 	assert kwargs.get("start_new_session") or kwargs.get("creationflags") # out of the console's Ctrl-C
-	assert said == ["All 3 cameras in one campy-live-view window, at 10 fps (displayFrameRate; 0 for none). Its "
-		"output: {}".format(tmp_path / "campy-live-view.log")]
+	assert said == ["All 3 cameras in one camera window, at 10 fps (displayFrameRate; 0 for none). Its "
+		"output: {}".format(tmp_path / "camera-view.log")]
 	view.Stop()
 	assert popen.process.closed and livefeed.FEED_ENV not in os.environ
 
@@ -92,20 +92,20 @@ def test_a_view_that_cannot_start_is_said_once_and_the_recording_goes_on(tmp_pat
 	view = acquireview.View(params(), str(tmp_path), say=said.append).Prepare().Start(popen=Popen())
 	view.Check()
 	view.Stop()
-	assert said == ["No campy-live-view window: this environment has no OpenCV. Recording without it."]
+	assert said == ["No camera window: this environment has no OpenCV. Recording without it."]
 
 
 def test_a_view_that_stops_early_is_said_once(tmp_path, monkeypatch):
 	monkeypatch.setattr(acquireview, "Python", lambda: ("py", None))
-	(tmp_path / "campy-live-view.log").write_text("Cannot open a window (no desktop).\n")
+	(tmp_path / "camera-view.log").write_text("Cannot open a window (no desktop).\n")
 	said, popen = [], Popen(code=1)
 	view = acquireview.View(params(), str(tmp_path), say=said.append).Prepare()
 	view.Start(popen=popen)
 	view.Check()
 	view.Check()
 	view.Stop()
-	assert said[1:] == ["campy-live-view stopped (exit code 1): Cannot open a window (no desktop).. Recording goes "
-		"on without it; see {}.".format(tmp_path / "campy-live-view.log")]
+	assert said[1:] == ["The camera window stopped (exit code 1): Cannot open a window (no desktop).. Recording goes "
+		"on without it; see {}.".format(tmp_path / "camera-view.log")]
 
 
 def test_the_view_closed_by_hand_or_at_the_end_is_not_a_problem(tmp_path, monkeypatch):
@@ -136,13 +136,10 @@ def test_the_environment_switch_turns_the_feed_on(monkeypatch):
 
 
 def test_its_python_has_opencv(monkeypatch):
-	# This environment's, with OpenCV and LUC3D-LIVE; else campy-live's registered one; else none, and why
+	# This environment's, with OpenCV; else campy-live's registered one; else none, and why
 	from campy import session
 	monkeypatch.setattr(acquireview.importlib.util, "find_spec", lambda m: object())
 	assert acquireview.Python()[0]
-	monkeypatch.setattr(acquireview.importlib.util, "find_spec", lambda m: None if m == "luc3d_live" else object())
-	monkeypatch.setattr(session, "LivePython", lambda live: (sys.executable, "registered"))
-	assert acquireview.Python() == (sys.executable, None) # OpenCV but no LUC3D-LIVE here: the registered one
 	monkeypatch.setattr(acquireview.importlib.util, "find_spec", lambda m: None)
 	monkeypatch.setattr(session, "LivePython", lambda live: (sys.executable, "registered"))
 	assert acquireview.Python() == (sys.executable, None)
@@ -150,4 +147,4 @@ def test_its_python_has_opencv(monkeypatch):
 		raise session.SessionError("not registered")
 	monkeypatch.setattr(session, "LivePython", Unknown)
 	python, why = acquireview.Python()
-	assert python is None and "no OpenCV (" in why and "and no LUC3D-LIVE (" in why
+	assert python is None and "no OpenCV" in why

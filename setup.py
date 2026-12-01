@@ -19,16 +19,18 @@ setup(
 					# draws with OpenCV, in Qt's window (PyQt5, above). Headless: no GUI of its own, whose Qt
 					# would clash with PyQt5's
 					'opencv-python-headless',
+					# LUC3D-LIVE's contract (github.com/olinesn/LUC3D-LIVE, packages/feeds): the cameras' live feed,
+					# the results ring, their health checks and the host clock, which campy.livefeed, campy.liveresults,
+					# campy.livehealth, campy.clock and campy.strictjson are. campy needs nothing else of LUC3D-LIVE.
+					# Not on PyPI: install it first (docs/install.md)
+					'luc3d-live-feeds',
 					],
+	# Live tracking and live ephys (campy-live, campy-live-view, campy-live-flag, campy-watch, campy-ephys) are
+	# LUC3D-LIVE's, installed in the environments that run them (docs/install.md)
 	extras_require={
 		# The 3D step (campy/pose3d.py, which campy-live runs) in numba's compiled loops: the same numbers, faster;
 		# without it, numpy
 		"fast3d": ["numba"],
-		# Live tracking, live ephys and the camera window: campy-live, campy-live-view, campy-live-flag, campy-watch
-		# and campy-ephys are LUC3D-LIVE's (github.com/olinesn/LUC3D-LIVE), which runs on campy. Install it in
-		# each environment that runs them (docs/install.md): campy-acquire's, for its camera window
-		# (displayFrameRate), and campy-live's
-		"live": ["luc3d-live @ git+https://github.com/olinesn/LUC3D-LIVE.git"],
 		# RatCam (cameraMake "ratcam"): the host package of nir-eye-cam
 		"ratcam": ["nireyecam @ git+https://github.com/olinesn/nir-eye-cam.git#subdirectory=host"],
 	},

@@ -15,7 +15,7 @@ top, or one next to a higher pixel, gives no peak. A pixel with no equal
 neighbour gets the same answer as before.
 
 campy-live's layer (sleap-nn's own TopDownLayer) uses sleap-nn's peak
-finding as it is. FixedCrops (luc3d_live/live.py) finds the peaks itself, with
+finding as it is. FixedCrops (luc3d_live_pose/live.py) finds the peaks itself, with
 fixed shapes and no wait for the host, so it can run in one CUDA graph:
 FlatTopPeaks is that rule as a whole-map computation, the way sleap-nn's
 exported models do it (#785, BaseExportWrapper._local_peaks), so FixedCrops
@@ -23,7 +23,7 @@ finds the same peaks at the same points as the layer.
 
 Before sleap-nn 0.3.5, campy patched sleap-nn's peak finding with its own
 tie-break (pull request 132: keep the first of two equal pixels). campy
-needs sleap-nn 0.3.5 or later now (luc3d_live/live.py: SleapProblem), and that
+needs sleap-nn 0.3.5 or later now (luc3d_live_pose/live.py: SleapProblem), and that
 patch is gone.
 """
 

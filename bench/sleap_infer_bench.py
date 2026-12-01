@@ -64,7 +64,7 @@ What is measured
   (pp_dpm_sclk) and busy percent; --no-clock-log turns it off.
   --hold-clock on keeps one block of the GPU spinning (torch.cuda._sleep) on
   a stream of the lowest priority while a row runs, as campy-live's
-  --hold-gpu-clock does (luc3d_live/live.py, GpuClock): the GPU then looks busy
+  --hold-gpu-clock does (luc3d_live_pose/live.py, GpuClock): the GPU then looks busy
   and keeps its full clock, and the model's own work goes first.
   --hold-clock off,on times both.
 * With --pace FPS, sets start on a frame cadence (one every 1/FPS s), as
@@ -90,7 +90,7 @@ campy-live's own pipeline: --fixed-crops, --engine, --cpus
 ----------------------------------------------------------
 By default each set is sleap-nn's TopDownLayer.predict, which waits for the
 centroid model before it crops. campy-live runs a set differently by
-default: --fixed-crops (luc3d_live/live.py, FixedCrops) always cuts
+default: --fixed-crops (luc3d_live_pose/live.py, FixedCrops) always cuts
 max_instances crops per frame, finds the peaks with fixed shapes, and, with
 --cuda-graphs, records the whole set, upload to results, as one CUDA graph;
 --engine auto runs the two networks as compiled engines (FixedEngine:
@@ -484,7 +484,7 @@ class CUDAGraphed(torch.nn.Module):
     capture and so outside the pool the graphs share. In the pool, a graph
     captured later could be given, for its output, memory an earlier graph
     uses as scratch, and replaying the earlier graph would then overwrite it
-    (luc3d_live/live.py's CUDAGraphed does the same). With fp16 the copy is the
+    (luc3d_live_pose/live.py's CUDAGraphed does the same). With fp16 the copy is the
     cast to fp32 done anyway, so it adds no work there.
     """
 
@@ -540,7 +540,7 @@ class CUDAGraphed(torch.nn.Module):
 
 
 _STREAMS = {}
-_LIVE = None  # luc3d_live.live, with --fixed-crops
+_LIVE = None  # luc3d_live_pose.live, with --fixed-crops
 
 
 def fixed_stream(name, priority=0):
@@ -579,7 +579,7 @@ THROTTLE_NAMES = ((0x1, "idle"), (0x2, "app clocks"), (0x4, "SW power cap"), (0x
 class ClockKeeper:
     """--hold-clock on: one block of the GPU spinning on a lowest-priority stream.
 
-    The same method as campy-live's --hold-gpu-clock (luc3d_live/live.py,
+    The same method as campy-live's --hold-gpu-clock (luc3d_live_pose/live.py,
     GpuClock, while sets come): torch.cuda._sleep spins one block for about
     2 ms at 2.5 GHz (ROCm_CYCLES on ROCm, whose _sleep counts a fixed 100 MHz
     clock: CYCLES there spun 50 ms on the EVO-X2), its thread waits on a
@@ -1237,7 +1237,7 @@ def parse_args():
     p.add_argument("--compile", action="store_true",
                    help="experimental: TorchBackend(use_compile=True, compile_mode='reduce-overhead')")
     p.add_argument("--fixed-crops", action="store_true",
-                   help="time campy-live's own set (luc3d_live/live.py FixedCrops): crops-per-frame crops per frame "
+                   help="time campy-live's own set (luc3d_live_pose/live.py FixedCrops): crops-per-frame crops per frame "
                         "whatever is found, fixed-shape peaks, with --cuda-graphs one graph per set; needs campy")
     p.add_argument("--engine", default="off", choices=["off", "auto", "compile", "tensorrt", "openvino"],
                    help="with --fixed-crops: the networks as compiled engines, as campy-live --engine (auto: "
@@ -1301,7 +1301,7 @@ def main():
     placed, skipped = None, []
     if args.fixed_crops or args.cpus != "none":
         try:
-            from luc3d_live import live as _LIVE
+            from luc3d_live_pose import live as _LIVE
         except ImportError as e:
             sys.exit(f"--fixed-crops and --cpus use campy's own code: campy must be importable ({e})")
     if args.fixed_crops:
@@ -1384,7 +1384,7 @@ def main():
         "device_name": device_description(device),
         "env": env,
         "args": vars(args),
-        "method": ("campy-live's FixedCrops (luc3d_live/live.py) on sleap-nn's TopDownLayer: Upload and Predict, "
+        "method": ("campy-live's FixedCrops (luc3d_live_pose/live.py) on sleap-nn's TopDownLayer: Upload and Predict, "
                    "K crops per frame whatever the centroid model finds, one CUDA graph per set with "
                    "--cuda-graphs, networks as --engine; results back in one copy and one wait"
                    if args.fixed_crops else

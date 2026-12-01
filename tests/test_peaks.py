@@ -103,7 +103,7 @@ def test_the_maps_shape_and_offsets_as_float32():
 @pytest.fixture
 def sleap():
 	pytest.importorskip("sleap_nn")
-	from luc3d_live import live
+	from luc3d_live_pose import live
 	if live.SleapProblem():
 		pytest.skip(live.SleapProblem())
 	from sleap_nn.inference.ops import peaks as ops
@@ -148,7 +148,7 @@ def test_same_as_sleap_nn_on_fp16_animals(sleap):
 
 def test_integral_refinement_as_sleap_nn(sleap):
 	# sleap-nn refines a flat top around the pixel its point floors to; so
-	# does FixedCrops (luc3d_live/live.py), checked there against the layer
+	# does FixedCrops (luc3d_live_pose/live.py), checked there against the layer
 	cm = Blob(20, 24, 10.5, 8)[None, None]
 	points = sleap.find_local_peaks(cm, threshold=0.2, refinement="integral")[0]
 	assert points.shape == (1, 2) and 10 < points[0, 0].item() < 10.5 and abs(points[0, 1].item() - 8) < 1e-4

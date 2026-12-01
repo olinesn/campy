@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from luc3d_live import live
+from luc3d_live_pose import live
 from campy import defaults, pose3d
 
 import test_pose3d as scene3d
