@@ -283,7 +283,7 @@ def test_campy_live_says_it_is_ready(tmp_path):
 	# --model none needs no torch: it is ready at once, then finds no feed
 	ready = tmp_path / "logs" / "campy-live.ready"
 	env = dict(os.environ, PYTHONPATH=REPO, PYTHONUNBUFFERED="1")
-	proc = subprocess.run([sys.executable, "-m", "campy.live", "--model", "none", "--cameras", "1", "--name",
+	proc = subprocess.run([sys.executable, "-m", "luc3d_live.live", "--model", "none", "--cameras", "1", "--name",
 		"campy-test-ready-{}".format(os.getpid()), "--wait-sec", "0.5", "--ready-file", str(ready)],
 		cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60)
 	assert proc.returncode == 1, proc.stdout + proc.stderr # no live feed

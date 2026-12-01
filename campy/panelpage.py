@@ -899,7 +899,7 @@ let orphanArmed = 0;
 $("stoporphan").onclick = async () => { const e = await post("/stop-orphan", {now: !!orphanArmed});
   if(e) alert(e); else if(!orphanArmed){ orphanArmed = 1; $("stoporphan").textContent = "Stop now, without closing"; setTimeout(() => { orphanArmed = 0; $("stoporphan").textContent = "Stop that recording"; }, 5000); } tick(); };
 $("viewer").onclick = async () => { const e = await post("/viewer"); if(e) alert(e); };
-// ---- Live ephys (campy/ephyslive.py, through the panel): polled 5 times a second while shown
+// ---- Live ephys (luc3d_live/ephyslive.py, through the panel): polled 5 times a second while shown
 const EPH = {selUnit:null, units:[], unitRates:{}, open:false, timer:null, sinceSample:null, sinceBin:null, b0:null, lo:[], hi:[], chans:[], spikes:[], rates:null, cam:[], binN:30,
   stream:null, streamAt:0, sel:null, snips:[], scale:150, newest:null, rate:30000, health:null, busy:false};
 const SCOPE_BINS = 2000, SCOPE_KEEP = 3000, RASTER_S = 10, PLAY_DELAY_S = 0.3, POLL_MS = 100, DRAW_MS = 33;

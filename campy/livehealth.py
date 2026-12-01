@@ -1,6 +1,6 @@
 """
 campy-live-view's checks of the rig and of the tracking, as campy records:
-what campy-live-view (campy/liveview.py) warns of, in red, and draws in its
+what campy-live-view (luc3d_live/liveview.py) warns of, in red, and draws in its
 tracking strip. Like campy/livefeed.py, it needs only numpy.
 
 The rig (Rig)

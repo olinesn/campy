@@ -1,8 +1,8 @@
 """
 campy-live's results as it makes them, in shared memory, for a program that
-shows them as campy records (campy-live-view, campy/liveview.py).
+shows them as campy records (campy-live-view, luc3d_live/liveview.py).
 
-campy-live logs one row per set of frames (campy/live.py says the fields);
+campy-live logs one row per set of frames (luc3d_live/live.py says the fields);
 with --results-feed on (the default) it also puts each row in a ring of
 shared memory of its own, "<name>-results" (campy-live-results). Writing a
 row is one copy of a few kB (3 cameras, 3 animals, 12 nodes: 3 kB), and never

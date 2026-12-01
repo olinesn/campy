@@ -13,16 +13,17 @@ campy-session (and its panel) starts its own campy-live-view, with campy-live's
 results when it tracks; campy-acquire then opens none (manifest.LAUNCHER_ENV
 in its environment says campy-session started it).
 
-The view is campy-live-view's Qt window (PyQt5, campy/liveviewqt.py), drawn
-with OpenCV (opencv-python-headless, both in campy's requirements); without
-PyQt5, OpenCV's own window where it has one. It is a program of its own
-(python -m campy.liveview), at a low
+campy-live-view is LUC3D-LIVE's (github.com/olinesn/LUC3D-LIVE, campy's
+"live" extra). The view is its Qt window (PyQt5, luc3d_live/liveviewqt.py),
+drawn with OpenCV (opencv-python-headless, both in campy's requirements);
+without PyQt5, OpenCV's own window where it has one. It is a program of its own
+(python -m luc3d_live.liveview), at a low
 priority (its --priority low), tied to campy-acquire (campy/children.py): it
 dies with it, and is closed when the recording ends. Ctrl-C at the console
 does not reach it, only campy-acquire. Its python is this
-environment's when it has OpenCV, else campy-live's registered one
-(campy-session register-live). Its output goes to campy-live-view.log in the
-recording's folder. If it cannot start, or stops early (no OpenCV, no
+environment's when it has OpenCV and LUC3D-LIVE, else campy-live's registered
+one (campy-session register-live). Its output goes to campy-live-view.log in the
+recording's folder. If it cannot start, or stops early (no OpenCV or LUC3D-LIVE, no
 desktop), campy says so once and records on.
 """
 
@@ -52,12 +53,16 @@ def Wanted(params):
 def Python():
 	"""
 	The python that runs the view, and None with why when there is none:
-	this environment's when it has OpenCV, else campy-live's registered one.
+	this environment's when it has OpenCV and LUC3D-LIVE (campy-live-view is
+	LUC3D-LIVE's), else campy-live's registered one.
 	"""
 	exe = sys.executable
 	if sys.platform == "win32" and os.path.basename(exe).lower() == "pythonw.exe":
 		exe = os.path.join(os.path.dirname(exe), "python.exe")
-	if importlib.util.find_spec("cv2") is not None:
+	missing = [why for module, why in (("cv2", "no OpenCV (pip install opencv-python-headless: campy needs it since "
+		"2.5.2)"), ("luc3d_live", "no LUC3D-LIVE (campy-live-view is LUC3D-LIVE's: docs/install.md)"))
+		if importlib.util.find_spec(module) is None]
+	if not missing:
 		return exe, None
 	from campy import session
 	try:
@@ -66,8 +71,8 @@ def Python():
 		python = None
 	if python and os.path.exists(python):
 		return python, None
-	return None, "this environment has no OpenCV (pip install opencv-python-headless: campy needs it since 2.5.2), " \
-		"and no campy-live environment is registered (campy-session register-live)"
+	return None, "this environment has {}, and no campy-live environment is registered (campy-session " \
+		"register-live)".format(" and ".join(missing))
 
 
 def Args(params):
@@ -114,7 +119,7 @@ class View:
 		python, why = Python()
 		if python is None:
 			return self.Tell("No campy-live-view window: {}. Recording without it.".format(why))
-		command = [python, "-m", "campy.liveview"] + Args(self.params)
+		command = [python, "-m", "luc3d_live.liveview"] + Args(self.params)
 		folder = self.folder if self.folder and os.path.isdir(self.folder) else tempfile.gettempdir()
 		self.log = os.path.join(folder, LOG)
 		try:

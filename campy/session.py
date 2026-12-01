@@ -70,7 +70,7 @@ go to <folder>/box/, its live status (state, trial, counts) into launcher.json a
 Finding campy-live's environment (its python): live.python in the config,
 else the CAMPY_LIVE_PYTHON environment variable, else the one registered
 with `campy-session register-live` run in that environment (written to
-~/.campy/envs.json). It is run as <python> -m campy.live, so no PATH or
+~/.campy/envs.json). It is run as <python> -m luc3d_live.live, so no PATH or
 activation is needed, on Windows or Linux. Both environments must run the
 same campy live feed code (campy/livefeed.py, compared by its contents), or
 campy-session stops before anything starts.
@@ -478,16 +478,19 @@ except importlib.metadata.PackageNotFoundError:
 	version = None
 print(json.dumps({"python": sys.executable, "campy": here, "feed": code,
 	"torch": importlib.util.find_spec("torch") is not None, "sleap_nn": importlib.util.find_spec("sleap_nn") is not None,
-	"sleap_nn_version": version}))
+	"sleap_nn_version": version, "luc3d_live": importlib.util.find_spec("luc3d_live") is not None}))
 """
 
-# The oldest sleap-nn campy-live runs a SLEAP model with (campy/live.py:
+# The oldest sleap-nn campy-live runs a SLEAP model with (luc3d_live/live.py:
 # SLEAP_NN, which campy-live itself checks by the fixes it needs)
 LIVE_SLEAP_NN = "0.3.5"
 
 
 def LiveEnvProblem(python, found, model):
 	"""Why campy-live's environment (CheckLiveEnv's found) can't run model, or None."""
+	if found.get("luc3d_live") is False: # campy-live is LUC3D-LIVE's, whatever the model
+		return "campy-live's environment ({}) has no LUC3D-LIVE, whose campy-live is: in that environment, pip " \
+			"install --no-deps -e <LUC3D-LIVE folder> (docs/install.md).".format(python)
 	if model != "sleap":
 		return None
 	if not (found["torch"] and found["sleap_nn"]):
@@ -559,6 +562,9 @@ def Register(argv=None):
 	p.parse_args(argv)
 	here, code = FeedCode()
 	import importlib.util
+	if importlib.util.find_spec("luc3d_live") is None:
+		print("This environment has no LUC3D-LIVE, whose campy-live, campy-live-view and campy-watch are: pip install "
+			"--no-deps -e <LUC3D-LIVE folder> here (docs/install.md).")
 	missing = [m for m in ("torch", "sleap_nn") if importlib.util.find_spec(m) is None]
 	os.makedirs(CampyFolder(), exist_ok=True)
 	try:
@@ -939,7 +945,7 @@ class Session:
 		out = os.path.join(self.folder, "campy-live" if part == 1 else "campy-live.part{}".format(part))
 		self.liveReady = os.path.join(self.logs, "campy-live{}.ready".format("" if part == 1 else ".part{}".format(part)))
 		self.liveStop = os.path.join(self.logs, "campy-live.stop")
-		command = [self.live_python, "-m", "campy.live", "--cameras", str(n),
+		command = [self.live_python, "-m", "luc3d_live.live", "--cameras", str(n),
 			"--name", str(self.config.Value("liveFeedName", "campy-live")), "--model", live["model"],
 			"--out", out, "--ready-file", self.liveReady, "--stop-file", self.liveStop, "--wait-sec", str(live["wait_s"]),
 			"--launcher-pid", str(os.getpid())]
@@ -1116,7 +1122,7 @@ class Session:
 			stop=lambda: self.presses > pressed)
 
 	def StartView(self):
-		view = Part("view", [self.ViewPython(), "-m", "campy.liveview", "--cameras", str(self.config.Cameras()[0]),
+		view = Part("view", [self.ViewPython(), "-m", "luc3d_live.liveview", "--cameras", str(self.config.Cameras()[0]),
 			"--name", str(self.config.Value("liveFeedName", "campy-live"))] + self.RateArgs() + self.PauseArgs() +
 			[str(a) for a in self.config.view["args"]],
 			os.path.join(self.logs, "campy-live-view.log"), env=self.ViewEnv(), tied=True)
@@ -1364,11 +1370,11 @@ class Session:
 		return status
 
 	def StartWatch(self):
-		# campy-watch (campy/livewatch.py), beside campy-live: what campy-live-view shows in red, sent as alerts once
+		# campy-watch (luc3d_live/livewatch.py), beside campy-live: what campy-live-view shows in red, sent as alerts once
 		# it lasts, into alerts-live.log in the recording's folder. Not tied to campy-session: it watches the recording
 		# to its end, as campy-live tracks it
 		self.watchStop = os.path.join(self.logs, "campy-watch.stop")
-		watch = Part("watch", [self.live_python or Python(), "-m", "campy.livewatch",
+		watch = Part("watch", [self.live_python or Python(), "-m", "luc3d_live.livewatch",
 			"--name", str(self.config.Value("liveFeedName", "campy-live")), "--cameras", str(self.config.Cameras()[0]),
 			"--stop-file", self.watchStop, "--launcher-pid", str(os.getpid())],
 			os.path.join(self.logs, "campy-watch.log"), env=self.LiveEnv(), cwd=self.folder,

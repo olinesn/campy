@@ -116,11 +116,19 @@ jobs:
       - name: Install campy
         if: needs.changes.outputs.code == 'true'
         # OpenCV (opencv-python-headless) comes with campy (setup.py): campy-acquire shows its
-        # cameras in campy-live-view, which draws with it in Qt's window
+        # cameras in campy-live-view (LUC3D-LIVE's), which draws with it in Qt's window
         # pytest-xdist: the tests run on 6 workers at once (4 on Windows; -n, below)
         # Hypothesis (the property tests, tests/test_*_properties.py) pinned: a new one can generate other inputs,
         # and the newest for Python 3.9 is older
         run: python -m pip install -e . pytest pytest-xdist hypothesis==6.170.24
+      - name: Install LUC3D-LIVE (campy-live, campy-live-view, campy-ephys)
+        if: needs.changes.outputs.code == 'true'
+        # The live programs are LUC3D-LIVE's (github.com/olinesn/LUC3D-LIVE), which runs on campy; campy's tests
+        # of the feed, the results, the panel, the session and the 3D step run them too. Its main branch, unless the
+        # LUC3D_LIVE_REF repository variable names another; --no-deps: campy is the one installed above
+        env:
+          LUC3D_LIVE_REF: ${{ vars.LUC3D_LIVE_REF || 'main' }}
+        run: python -m pip install --no-deps "luc3d-live @ git+https://github.com/olinesn/LUC3D-LIVE.git@${LUC3D_LIVE_REF}"
       - name: Install sleap-io (campy-live-export's tests)
         if: needs.changes.outputs.code == 'true'
         # Also campy-live's environment's, with sleap-nn
@@ -145,12 +153,12 @@ jobs:
         # 36 at 6. At 4 its suite takes about as long as the others' at 6.
         # --dist worksteal: a worker that has run out of tests takes some queued on another, so none waits behind
         # a long test while others idle. --durations lists the 25 slowest, to see where the time goes when the job
-        # grows. The 'alone' test (campy-live-view's 100 fps frame-writer test, which the other workers' load holds
-        # up) is skipped there, and runs on its own in the last step. The 'heavy' tests run in the next step: beside
-        # them, tests timed against the clock (emulated cameras' frames, the simulated boards, campy-acquire starting
-        # its ffmpegs) missed their deadlines now and then. With every test's CPU time measured (29 November 2026),
-        # tests/test_ephyssort.py alone was 54% of the suite's, and several of its tests keep more than one core busy
-        # (numba's threads); with test_ephystemplates.py and test_cagegrid.py, 62%. The other tests mostly wait
+        # grows. The 'alone' marker (tests/conftest.py) is for a test that needs the machine to itself; campy has
+        # none now (campy-live-view's 100 fps test went to LUC3D-LIVE, which runs it alone). The 'heavy' tests run
+        # in the next step: beside them, tests timed against the clock (emulated cameras' frames, the simulated
+        # boards, campy-acquire starting its ffmpegs) missed their deadlines now and then. With every test's CPU time
+        # measured (29 November 2026), the spike sorter's tests (now LUC3D-LIVE's) were 54% of the suite's, and
+        # with test_cagegrid.py 62%. The other tests mostly wait
         run: |
           python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=25 -m "not alone and not heavy" tests
       - name: Test (CPU-heavy, apart)
@@ -158,6 +166,3 @@ jobs:
         # more workers than the runner's 4 threads would only take turns
         if: (success() || failure()) && needs.changes.outputs.code == 'true'
         run: python -m pytest -q -rs -n 3 --dist worksteal --durations=10 -m "heavy and not alone" tests
-      - name: Test (the viewer's 100 fps test, alone)
-        if: (success() || failure()) && needs.changes.outputs.code == 'true'
-        run: python -m pytest -q -rs --durations=10 -m alone tests

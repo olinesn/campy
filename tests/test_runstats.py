@@ -9,7 +9,8 @@ import types
 import numpy as np
 import pytest
 
-from campy import live, runstats
+from luc3d_live import live
+from campy import runstats
 
 
 @pytest.fixture

@@ -196,7 +196,7 @@ def main():
     import sleap_nn
     from sleap_nn.inference.ops import peaks as ops
     from sleap_nn.inference.predictor import Predictor
-    from campy import live
+    from luc3d_live import live
     if live.SleapProblem():
         sys.exit(live.SleapProblem())
     rules = {"flat": ops.find_local_peaks_rough, "first": Rough("first"), "strict": Rough("strict")}

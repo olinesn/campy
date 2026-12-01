@@ -11,7 +11,8 @@ from collections import deque
 import numpy as np
 import pytest
 
-from campy import clock, configurator, frametimes, livefeed, live, strictjson
+from luc3d_live import live
+from campy import clock, configurator, frametimes, livefeed, strictjson
 from campy.cameras import unicam
 
 _count = itertools.count()

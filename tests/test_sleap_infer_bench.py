@@ -65,7 +65,7 @@ def test_same_weights_every_build():
 
 
 def test_fixed_crops_row_cpu():
-	from campy import live
+	from luc3d_live import live
 	bench._LIVE = live
 	try:
 		args = Args(fixed_crops=True, engine="eager", iters=3, warmup=1)

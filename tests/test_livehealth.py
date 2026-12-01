@@ -8,7 +8,8 @@ rings, and what the view draws of it.
 
 import numpy as np
 
-from campy import live, livehealth
+from luc3d_live import live
+from campy import livehealth
 
 P = 33_333_333 # ns: 30 fps
 T0 = 10 ** 12

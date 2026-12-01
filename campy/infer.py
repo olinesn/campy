@@ -21,7 +21,7 @@ What makes it fast (each measured in docs/offline-inference.md):
 
 - the frames are decoded on the GPU (NVDEC, PyNvVideoCodec) where it can,
   else by ffmpeg on the CPU, a batch ahead of the models;
-- the two models run as campy-live runs them (campy/live.py FixedCrops):
+- the two models run as campy-live runs them (luc3d_live/live.py FixedCrops):
   the whole batch with fixed shapes, every frame giving --max-instances
   crops, on the GPU from the frames to the results, which come back in one
   copy;
@@ -87,7 +87,7 @@ class Model:
 	def __init__(self, args, predictor=None):
 		t0 = time.perf_counter()
 		import torch, warnings
-		from campy import live
+		from luc3d_live import live
 		self.torch, self.live, self.args = torch, live, args
 		live.PROGRAM = "campy-infer"
 		problem = live.SleapProblem()
@@ -515,7 +515,7 @@ def Parser():
 
 
 def EngineCache(args):
-	# --engine-cache's folder, as campy.live's FixedEngine.CacheDir has it (not imported yet: it brings numpy)
+	# --engine-cache's folder, as luc3d_live.live's FixedEngine.CacheDir has it (not imported yet: it brings numpy)
 	return os.path.expanduser(args.engine_cache or os.path.join("~", ".cache", "campy", "engines"))
 
 
@@ -593,7 +593,7 @@ def Main(argv=None):
 				# wrong here is a note, never this video's FAILED or the exit status (its .slp is written)
 				why = ""
 				try:
-					from campy import live
+					from luc3d_live import live
 					listed = prefetch.Record(EngineCache(args), list(live.FixedEngine.PLANS) + [videoread.FfmpegExe()])
 				except Exception as e:
 					listed, why = None, ": {}: {}".format(type(e).__name__, e)

@@ -243,7 +243,7 @@ class Pair:
 	on sets of frames of one shape."""
 
 	def __init__(self, name, centroid, instance, live_args, n_frames, shape):
-		from campy import live
+		from luc3d_live import live
 		self.name = name
 		argv = ["--model", "sleap", "--centroid", centroid, "--instance", instance] + list(live_args)
 		self.args = live.ParseArgs(argv)

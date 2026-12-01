@@ -21,9 +21,14 @@ setup(
 					'opencv-python-headless',
 					],
 	extras_require={
-		# campy-live's 3D step (campy/pose3d.py) and campy-ephys's template matching
-		# (campy/ephyssort.py) in numba's compiled loops: the same numbers, faster; without it, numpy
+		# The 3D step (campy/pose3d.py, which campy-live runs) in numba's compiled loops: the same numbers, faster;
+		# without it, numpy
 		"fast3d": ["numba"],
+		# Live tracking, live ephys and the camera window: campy-live, campy-live-view, campy-live-flag, campy-watch
+		# and campy-ephys are LUC3D-LIVE's (github.com/olinesn/LUC3D-LIVE), which runs on campy. Install it in
+		# each environment that runs them (docs/install.md): campy-acquire's, for its camera window
+		# (displayFrameRate), and campy-live's
+		"live": ["luc3d-live @ git+https://github.com/olinesn/LUC3D-LIVE.git"],
 		# RatCam (cameraMake "ratcam"): the host package of nir-eye-cam
 		"ratcam": ["nireyecam @ git+https://github.com/olinesn/nir-eye-cam.git#subdirectory=host"],
 	},
@@ -40,22 +45,17 @@ setup(
 			"campy-syncmatch = campy.syncmatch:Main",
 			"campy-flir-reset = campy.flirreset:Main",
 			"campy-linux-setup = campy.linuxsetup:Main",
-			"campy-live = campy.live:Main",
-			"campy-live-view = campy.liveview:Main",
 			"campy-live-export = campy.liveexport:Main",
 			"campy-rules = campy.rules:Main",
 			"campy-box = campy.box:Main",
-			"campy-live-flag = campy.liveflag:Main",
 			"campy-label-pack = campy.labelpack:Main",
 			"campy-label-merge = campy.labelmerge:Main",
 			"campy-session = campy.session:Main",
 			"campy-model-eval = campy.modeleval:Main",
 			"campy-model-fit = campy.modelfit:Main",
 			"campy-notify = campy.notify:Main",
-			"campy-watch = campy.livewatch:Main",
 			"campy-infer = campy.infer:Main",
 			"campy-train-check = campy.traincheck:Main",
-			"campy-ephys = campy.ephyslive:Main",
 		]
 	}
 )

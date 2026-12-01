@@ -19,7 +19,7 @@ frames one lower than the others; readers can tell from the host times
 
 This module needs only numpy and Python's standard library, so a program in
 another environment (one with torch and sleap-nn, but no camera drivers) can
-read the feed: python -m campy.live, or with campy's folder on PYTHONPATH.
+read the feed: python -m luc3d_live.live, or with campy's folder on PYTHONPATH.
 
 Layout
 ------
