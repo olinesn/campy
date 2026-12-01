@@ -8,6 +8,8 @@ PWM-dimmed light flickers, the GPU's clock, the CPU's cores, the time each set o
 frames has, the machines measured, how long a video disk lasts, and how to test a
 new machine. Their numbers are the page's own; when the page changes one, change
 it here too and run the script again. Never hand-edit the SVGs.
+Then run tools/figcheck.py, which finds any label that overlaps another or runs off
+its drawing, and look at its contact sheets (--sheets).
 
 Every drawing follows the reader's light or dark theme (prefers-color-scheme).
 
