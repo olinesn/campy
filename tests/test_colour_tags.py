@@ -50,7 +50,13 @@ def test_every_path_is_tagged(make, codec, pix_fmt_out, pix_fmt_in, color_range)
 	assert params.count("-vf") <= 1
 	if nvenc_rgb:
 		assert FRAMES not in " ".join(params)
+		# its stream's primaries and transfer come from a bitstream filter (writer.NvencRgbFilter)
+		bsf = params[params.index("-bsf:v") + 1]
+		assert bsf.split("=")[0] == {"h264": "h264_metadata", "h265": "hevc_metadata", "av1": "av1_metadata"}[codec]
+		assert bsf.endswith("_primaries=1:transfer_characteristics=13")
 	else:
+		assert "-bsf:v" not in params
+	if not nvenc_rgb:
 		assert FRAMES in Vf(params).split(",")
 		if make == "vaapi":
 			assert Vf(params).endswith(FRAMES + ",format=nv12,hwupload")
@@ -59,13 +65,14 @@ def test_every_path_is_tagged(make, codec, pix_fmt_out, pix_fmt_in, color_range)
 
 
 def test_the_tags_are_bt601s():
-	# What every encoder path measured (tools/colour_matrix_check.py): BT.601's matrix
+	# What every encoder path measured (tools/colour_matrix_check.py): BT.601's matrix. Primaries and transfer
+	# sRGB's: with BT.709's transfer Chrome drew gray 7.4 levels brighter (docs/encoding.md, "Colour tags")
 	assert writer.COLOUR_MATRIX == "smpte170m"
 	assert writer.ColourTags(False) == ["-color_range", "tv", "-colorspace", "smpte170m",
-		"-color_primaries", "bt709", "-color_trc", "bt709"]
+		"-color_primaries", "bt709", "-color_trc", "iec61966-2-1"]
 	assert writer.ColourTags(True)[:2] == ["-color_range", "pc"]
-	# The same numbers in an H.264 or H.265 stream: primaries 1 and transfer 1 (BT.709), matrix 6 (SMPTE 170M)
-	assert writer.COLOUR_VUI == "colour_primaries=1:transfer_characteristics=1:matrix_coefficients=6"
+	# The same numbers in an H.264 or H.265 stream: primaries 1 (BT.709), transfer 13 (sRGB), matrix 6 (SMPTE 170M)
+	assert writer.COLOUR_VUI == "colour_primaries=1:transfer_characteristics=13:matrix_coefficients=6"
 
 
 @pytest.mark.parametrize("codec, bsf", [("h264", "h264_metadata"), ("h265", "hevc_metadata")])
@@ -156,17 +163,17 @@ def ReadBack(path, width, height):
 def test_a_real_video_is_tagged_and_its_colours_come_back(tmp_path, codec, pix_fmt_in, color_range):
 	path, img, boxes = Record(tmp_path, codec, pix_fmt_in, color_range)
 	full = color_range == "full"
-	# The file's colr box: primaries 1, transfer 1 (BT.709), matrix 6 (SMPTE 170M, BT.601), the range
-	assert Colr(path) == (1, 1, 6, full)
+	# The file's colr box: primaries 1 (BT.709), transfer 13 (sRGB), matrix 6 (SMPTE 170M, BT.601), the range
+	assert Colr(path) == (1, 13, 6, full)
 	# What ffmpeg reads from the stream
 	tags = check.Tags(imageio_ffmpeg.get_ffmpeg_exe(), path)
 	assert (tags["range"], tags["matrix"], tags["primaries"], tags["transfer"]) == \
-		("pc" if full else "tv", "smpte170m", "bt709", "bt709")
+		("pc" if full else "tv", "smpte170m", "bt709", "iec61966-2-1")
 	# and another ffmpeg's ffprobe, where there is one (CI's Linux job installs Ubuntu's)
 	probe = Ffprobe(path)
 	if probe is not None:
 		assert probe == {"color_range": "pc" if full else "tv", "color_space": "smpte170m",
-			"color_primaries": "bt709", "color_transfer": "bt709"}
+			"color_primaries": "bt709", "color_transfer": "iec61966-2-1"}
 	# A reader that follows the tags gets the patches back: colours within a level on average, gray with
 	# neutral chroma
 	mean, largest = check.Errors(ReadBack(path, *img.shape[1::-1]), boxes, gray=pix_fmt_in == "gray")

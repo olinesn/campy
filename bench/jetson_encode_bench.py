@@ -101,9 +101,9 @@ FRAGMENTED_MP4 = [
 # H.265 in an MP4 is tagged hvc1 (writer.py: Apple's decoder refuses hev1)
 HVC1 = ["-tag:v", "hvc1"]
 # campy's colour tags (writer.COLOUR_VUI, writer.ColourTags(True)): BT.601's
-# matrix, BT.709's primaries and transfer, full range
-COLOUR_VUI = "colour_primaries=1:transfer_characteristics=1:matrix_coefficients=6"
-COLOUR_TAGS = ["-color_range", "pc", "-colorspace", "smpte170m", "-color_primaries", "bt709", "-color_trc", "bt709"]
+# matrix, sRGB's primaries and transfer, full range
+COLOUR_VUI = "colour_primaries=1:transfer_characteristics=13:matrix_coefficients=6"
+COLOUR_TAGS = ["-color_range", "pc", "-colorspace", "smpte170m", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1"]
 
 # nvv4l2h265enc properties used, as campy/writer.py's JetsonEncoderArgs sets
 # them (tests/test_jetson_bench.py checks that they match), named as in

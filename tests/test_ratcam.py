@@ -99,9 +99,16 @@ def test_led_on_while_open_and_off_after(tmp_path):
 
 
 def test_frames_are_not_rescaled(tmp_path):
-	# 120 is not a multiple of 16: imageio-ffmpeg would stretch it to 128
-	assert writer.EncoderArgs(cam_params(tmp_path))["macro_block_size"] == 2
-	assert writer.EncoderArgs(cam_params(tmp_path, cameraMake="emu"))["macro_block_size"] == 16
+	# 120 is not a multiple of 16: imageio-ffmpeg would stretch it to 128. campy's own filter chain (its
+	# colour label, writer.COLOUR_FRAMES) does the padding imageio-ffmpeg would: none for a RatCam, whose
+	# sides need only be even, and up to 16 for another camera
+	def vf(**values):
+		enc = writer.EncoderArgs(cam_params(tmp_path, **values))
+		assert enc["macro_block_size"] == 1 # imageio-ffmpeg adds no -vf of its own, which would replace campy's
+		params = enc["output_params"]
+		return params[params.index("-vf") + 1]
+	assert "scale=" not in vf()
+	assert vf(cameraMake="emu").startswith("scale=160:128,")
 
 
 def test_a_rate_the_sensor_cannot_reach(tmp_path):

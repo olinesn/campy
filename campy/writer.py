@@ -255,10 +255,13 @@ def EncoderArgs(cam_params):
 		gpu_params[vf] = ",".join(pre + [COLOUR_FRAMES, gpu_params[vf]])
 	else:
 		# Not for NVENC given RGB (pixelFormatOutput "rgb0"): it tags its video
-		# itself (BT.601, limited range), and with the frames labelled, ffmpeg
+		# BT.601 and limited range itself, and with the frames labelled, ffmpeg
 		# 8.1.2 gave it the RGB frames' own colour space and range instead, so
-		# the video said RGB, full range (measured on the Precision 7875)
+		# the video said RGB, full range (measured on the Precision 7875). Its
+		# stream gets the primaries and transfer afterwards (NvencRgbFilter).
 		frames = [] if pix_fmt_out in RGB_FORMATS else [COLOUR_FRAMES]
+		if pix_fmt_out in RGB_FORMATS and codec.endswith("_nvenc"):
+			gpu_params.extend(["-bsf:v", NvencRgbFilter(codec)])
 		if pre or frames:
 			# imageio-ffmpeg's padding -vf would be replaced by this one, as above
 			size = PaddedSize(cam_params, macro_block_size)
@@ -329,13 +332,18 @@ RGB_FORMATS = ("rgb0", "bgr0", "rgb24", "bgr24", "rgba", "bgra")
 # tools/colour_matrix_check.py (docs/encoding.md, "Colour tags"). The tags
 # say so, so that every reader decodes with the matrix the video was made
 # with; untagged, readers guess, and Chrome on Linux decodes BT.709 video on
-# the GPU as BT.601 anyway (limited range, every version). Primaries and
-# transfer are BT.709's, which are sRGB's primaries and a camera's usual
-# gamma: what a colour camera's RGB is. No pixel changes: the tags say what
-# the conversion already did. A mono camera's video is gray, which every
-# matrix decodes the same.
+# the GPU as BT.601 anyway (limited range, every version). No pixel changes:
+# the tags say what the conversion already did.
+# Primaries and transfer are sRGB's (BT.709's primaries, the sRGB curve),
+# what a camera's RGB is, and what Chrome (so LUC3D) then draws as it is.
+# Measured in Chrome 157 and 158 on the EVO-X2, hardware and software
+# decode alike: with the transfer tagged BT.709 (or SMPTE 170M), Chrome
+# drew every gray 7.4 levels brighter, mono video too; with either left
+# unknown, it ignored the matrix and decoded colour as BT.709 in software.
+# Tagged as here, gray came back exactly and colour as ffmpeg decodes it.
 COLOUR_MATRIX = "smpte170m"
-COLOUR_TAGS = ["-colorspace", COLOUR_MATRIX, "-color_primaries", "bt709", "-color_trc", "bt709"]
+COLOUR_TRANSFER = "iec61966-2-1" # sRGB
+COLOUR_TAGS = ["-colorspace", COLOUR_MATRIX, "-color_primaries", "bt709", "-color_trc", COLOUR_TRANSFER]
 # ffmpeg 7.1 and 8.1.2 give the encoder the frames' primaries and transfer,
 # not -color_primaries' and -color_trc's: the video came out with neither,
 # and an MP4 then had no colr box at all. So the frames are tagged too, at
@@ -343,10 +351,24 @@ COLOUR_TAGS = ["-colorspace", COLOUR_MATRIX, "-color_primaries", "bt709", "-colo
 # changes, and the matrix and range stay -colorspace's and -color_range's,
 # which ffmpeg converts with. The chain is also why every path pads frames
 # itself (PaddedSize), as imageio-ffmpeg's own -vf would be replaced.
-COLOUR_FRAMES = "setparams=color_primaries=bt709:color_trc=bt709"
+COLOUR_FRAMES = "setparams=color_primaries=bt709:color_trc=" + COLOUR_TRANSFER
 # The same as numbers in an H.264 or H.265 stream (Jetson: h264_metadata,
-# hevc_metadata): primaries 1 (BT.709), transfer 1 (BT.709), matrix 6 (SMPTE 170M)
-COLOUR_VUI = "colour_primaries=1:transfer_characteristics=1:matrix_coefficients=6"
+# hevc_metadata): primaries 1 (BT.709), transfer 13 (sRGB), matrix 6 (SMPTE 170M)
+COLOUR_VUI = "colour_primaries=1:transfer_characteristics=13:matrix_coefficients=6"
+
+
+def NvencRgbFilter(codec):
+	"""
+	The bitstream filter that gives NVENC's video from RGB frames its
+	primaries and transfer (COLOUR_VUI's): NVENC writes its own matrix
+	(bt470bg, BT.601) and range (limited) but neither of those, whatever
+	-color_primaries and -color_trc say, and Chrome ignores a matrix whose
+	primaries or transfer are unknown. The frames themselves can't be
+	labelled on this path (see EncoderArgs).
+	"""
+	if codec.startswith("av1"):
+		return "av1_metadata=color_primaries=1:transfer_characteristics=13"
+	return "{}_metadata=colour_primaries=1:transfer_characteristics=13".format("hevc" if codec.startswith("hevc") else "h264")
 
 
 def ColourTags(full):

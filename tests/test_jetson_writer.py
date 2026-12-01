@@ -53,8 +53,8 @@ def test_h265_pipeline():
 	# A copy, marked full range and BT.601 (the stream, and the MP4's colr box), in
 	# campy's fragmented MP4, tagged hvc1
 	assert enc["output_params"] == ["-c", "copy", "-bsf:v", "hevc_metadata=video_full_range_flag=1:colour_primaries=1:"
-		"transfer_characteristics=1:matrix_coefficients=6", "-color_range", "pc", "-colorspace", "smpte170m",
-		"-color_primaries", "bt709", "-color_trc", "bt709"] + FRAGMENTED + ["-tag:v", "hvc1"]
+		"transfer_characteristics=13:matrix_coefficients=6", "-color_range", "pc", "-colorspace", "smpte170m",
+		"-color_primaries", "bt709", "-color_trc", "iec61966-2-1"] + FRAGMENTED + ["-tag:v", "hvc1"]
 
 
 def test_h264_preset_and_frame_rate():
@@ -67,7 +67,7 @@ def test_h264_preset_and_frame_rate():
 	assert "framerate=2997/50" in gst
 	assert enc["mux_input"] == ["-f", "h264", "-framerate", "2997/50", "-r", "2997/50"]
 	assert enc["output_params"] == ["-c", "copy", "-bsf:v", "h264_metadata=video_full_range_flag=1:colour_primaries=1:"
-		"transfer_characteristics=1:matrix_coefficients=6"] + writer.ColourTags(True) # .mkv: no MP4 options
+		"transfer_characteristics=13:matrix_coefficients=6"] + writer.ColourTags(True) # .mkv: no MP4 options
 
 
 def test_the_cpu_path_is_unchanged():
@@ -178,9 +178,9 @@ def test_frames_go_through_both_processes_into_a_full_range_mp4(tmp_path, fake_g
 	info = Probe(video)
 	assert re.search(r"Video: h264 .*(yuvj?420p|gray)\(pc", info), info # marked full range, as the frames are
 	# and BT.601, as every campy video (writer.ColourTags): in the stream, and in the MP4's colr box
-	assert re.search(r"Video: h264 .*\(pc, smpte170m/bt709/bt709", info), info
+	assert re.search(r"Video: h264 .*\(pc, smpte170m/bt709/iec61966-2-1", info), info
 	data = open(video, "rb").read()
-	assert data[data.find(b"colrnclx") + 8:][:7] == bytes([0, 1, 0, 1, 0, 6, 0x80])
+	assert data[data.find(b"colrnclx") + 8:][:7] == bytes([0, 1, 0, 13, 0, 6, 0x80])
 	assert "Duration: 00:00:02.50" in info # 75 frames at 30 fps: each frame's time from the frame rate
 	got = GrayFrames(video, 64, 48)
 	assert len(got) == len(frames) # every frame, in order, each gray level as it was sent

@@ -238,8 +238,10 @@ def Check(name, gpu_make, codec, pix_fmt_out, pix_fmt_in, color_range, args, ffm
 	expected_range = "limited" if pix_fmt_out in ("rgb0", "bgr0") and gpu_make == "nvidia" else color_range
 	if gpu_make == "jetson":
 		expected_range = "full"
+	# and the primaries and transfer campy writes (sRGB's): Chrome ignores a matrix if either is unknown
 	row["tags_agree"] = TAG_MATRIX.get(row["tags"]["matrix"]) in (best, row["encoded"] == "either" and "bt601") \
 		and row["range_tag"] == expected_range \
+		and (row["tags"]["primaries"], row["tags"]["transfer"]) == ("bt709", "iec61966-2-1") \
 		and row["levels_ok"]
 	row["file"] = path
 	return row

@@ -14,11 +14,11 @@ FRAGMENTED = ["-movflags", "+frag_keyframe+empty_moov+delay_moov+default_base_mo
 	"-frag_duration", "1000000", "-flush_packets", "1"]
 # and an H.265 one also this (Apple's decoders need hvc1)
 HVC1 = ["-tag:v", "hvc1"]
-# Every video ends with its colour tags (writer.ColourTags): range, then BT.601's matrix
-LIMITED = ["-color_range", "tv", "-colorspace", "smpte170m", "-color_primaries", "bt709", "-color_trc", "bt709"]
+# Every video ends with its colour tags (writer.ColourTags): range, BT.601's matrix, sRGB's primaries and transfer
+LIMITED = ["-color_range", "tv", "-colorspace", "smpte170m", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1"]
 FULL = ["-color_range", "pc"] + LIMITED[2:]
 # and the frames are labelled with the same primaries and transfer (writer.COLOUR_FRAMES)
-FRAMES = "setparams=color_primaries=bt709:color_trc=bt709"
+FRAMES = "setparams=color_primaries=bt709:color_trc=iec61966-2-1"
 
 
 def cam(**overrides):
@@ -432,6 +432,9 @@ def test_full_range_leaves_nvenc_rgb_input_alone(tmp_path, monkeypatch, capsys):
 	# tagged limited range, as NVENC makes it, and no filter: with its frames
 	# labelled (COLOUR_FRAMES), ffmpeg 8.1 had NVENC tag the video RGB, full range
 	assert enc["output_params"][-len(LIMITED):] == LIMITED and "-vf" not in enc["output_params"]
+	# its stream gets the primaries and transfer from a bitstream filter instead
+	assert enc["output_params"][enc["output_params"].index("-bsf:v") + 1] == \
+		"h264_metadata=colour_primaries=1:transfer_characteristics=13"
 	cmd = CapturedCommand(params, monkeypatch)
 	assert 'colorRange "full" does nothing with pixelFormatOutput "rgb0"' in capsys.readouterr().out
 	assert cmd[cmd.index("-color_range") + 1] == "tv"
