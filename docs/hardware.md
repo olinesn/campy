@@ -2,7 +2,7 @@
 
 What to buy for a whole rig (cameras, lenses, cables, trigger, lights, computer, disk and calibration board, with prices) is the [shopping list](#what-to-buy) at the end of this page. The rest is about the computer.
 
-![A campy rig drawn as a cartoon. Three cameras with lenses look at two mice in a clear box on a table: one from above, hanging from a frame, and one from each side. An infrared light hangs beside the top camera. Each camera has a blue USB 3 cable to a USB 3 card in the recording computer, which also holds the GPU for live tracking and a second disk for the videos; the computer's screen shows the live view. An Arduino Nano trigger board on the desk, connected to the computer by USB-C, sends an orange BNC trigger line along the floor, split by a T adapter to a breakout for each camera.](images/hardware-rig.svg)
+![A campy rig drawn as a cartoon. Three cameras with lenses look at two mice in a clear box on a table: one from above, hanging from a frame, and one from each side. An infrared light hangs beside the top camera. Each camera has a blue USB 3 cable to a USB 3 card in the recording computer, which also holds the GPU for live tracking and a second disk for the videos; the computer's screen shows the live view. An Arduino Nano trigger board on the desk, connected to the computer by USB-C, sends an orange BNC trigger line along the floor and around the frame. A T adapter splits it beside the left camera and another beside the top camera, and the line ends beside the right camera. At each camera a breakout, a BNC plug with two screw terminals, takes the trigger off the line, and a short trigger cable runs from it to the back of the camera.](images/hardware-rig.svg)
 
 <!-- The drawings on this page (images/hardware-*.svg) are made by tools/hardware_figures.py: change the script and run it again, never the SVGs. -->
 
@@ -56,7 +56,7 @@ Prices were checked on 29 October 2026, in US dollars before tax and shipping, o
 
 ### For each camera
 
-![One camera's parts, pulled apart along a line: an infrared-pass filter that screws onto the front of the lens, a C-mount lens, the camera, and under it a tripod adapter and a mount. From the back of the camera a blue USB 3 locking cable goes to the computer, and an orange trigger cable with a 6-pin plug ends in bare wires, Line3 and ground, screwed into a BNC breakout that joins the BNC trigger line.](images/hardware-camera-kit.svg)
+![One camera's parts, pulled apart along a line: an infrared-pass filter that screws onto the front of the lens, a C-mount lens, the camera, and under it a tripod adapter and a mount. From the back of the camera a blue USB 3 locking cable goes to the computer, and a trigger cable with a 6-pin plug ends in bare wires: its Line3 and ground wires are screwed into a breakout, a BNC plug with two screw terminals, which plugs into a T adapter on the BNC trigger line.](images/hardware-camera-kit.svg)
 
 | Part | What to get | Price | Alternatives and notes |
 |---|---|---|---|
@@ -86,7 +86,7 @@ Prices were checked on 29 October 2026, in US dollars before tax and shipping, o
 
 The lab's 4-camera list comes to about $5,200 before the computer and the video disk, with mono or colour cameras alike: four cameras with adapters, varifocal lenses, cables and BNC breakouts ($1,129 each), magnetic mounts, the USB card, two Nanos, the trigger wiring, the CMVision light and the calibration board. At DigiKey's $480 for a mono camera it would be about $4,200. NIR filters add $109–117 a camera.
 
-![Trigger wiring. The computer sends the frame rate to an Arduino Nano ESP32 over USB-C. The Nano, on a screw-terminal adapter, puts out a pulse for every frame on one pin. Its pin and ground go into a BNC cable, the signal on the centre pin and ground on the shell. T adapters split the line to a BNC breakout at each camera, whose screw terminals join the camera's Line3 wire to the signal and the camera's ground wire to the ground. Every camera then exposes on the same pulse.](images/hardware-trigger-wiring.svg)
+![The trigger, step by step. 1: the computer tells a trigger board, an Arduino Nano ESP32, the frame rate over USB-C, and the board makes a short pulse for every frame. 2: a BNC cable carries the pulse: its centre wire is the signal and the braided shield around it is ground. 3: at each camera a T adapter splits the cable, so one line reaches every camera. 4: a breakout, a BNC plug with two screw terminals, plugs into the T and brings the signal and ground out on its two screws. 5: the camera's trigger cable, a 6-pin plug with bare wires, has its Line3 wire screwed to signal and its ground wire to ground. 6: each pulse on Line3 starts an exposure, on every camera at the same moment.](images/hardware-trigger-wiring.svg)
 
 ### Choosing lenses
 

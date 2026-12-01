@@ -11,6 +11,11 @@ it here too and run the script again. Never hand-edit the SVGs.
 
 Every drawing follows the reader's light or dark theme (prefers-color-scheme).
 
+The script also keeps the two pages that show them in step: it rewrites each drawing's
+alt text in docs/hardware.md, and the drawings that docs/hardware-guide.html shows inline
+(between its "hardware_figures.py: <name>" comments, with their shared CSS between its
+"hardware_figures.py" CSS comments), so they follow the guide's own theme switch too.
+
     python3 tools/hardware_figures.py          # writes every drawing
     python3 tools/hardware_figures.py rig usb  # only these (names below)
 
@@ -18,10 +23,14 @@ Standard library only.
 """
 import math
 import os
+import re
 import sys
 from xml.sax.saxutils import escape
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "images")
+DOCS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs")
+OUT = os.path.join(DOCS, "images")
+MD = os.path.join(DOCS, "hardware.md")
+GUIDE = os.path.join(DOCS, "hardware-guide.html")
 W = 900
 
 CSS = """
@@ -31,13 +40,15 @@ svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--p
 --p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
 --ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
 --mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
+--tb:#2f855a;--tbs:#1c5a3b;--copper:#c8892e;--insul:#ffffff;
 color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
 @media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
 --panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
 --usb:#6ea8ff;--trig:#f5a524;--gnd:#9aa4ae;--usbc:#7d8590;--pcb:#138a80;--pcbs:#5fc4b8;--nano:#2c6a96;--term:#6b7480;
 --p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
 --ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
---mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0}}
+--mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0;
+--tb:#2f855a;--tbs:#8fd9b0;--copper:#e0a246;--insul:#d9dde2}}
 .bg{fill:var(--bg)}
 .h{fill:var(--fg);font-size:19px;font-weight:650}
 .t{fill:var(--fg);font-size:14px}
@@ -61,6 +72,15 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 .glass-top{fill:var(--glass);fill-opacity:.22;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
 .bedding{fill:var(--amfill);stroke:none}
 .frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.metal{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.ridge{stroke:var(--metals);stroke-width:.9}
+.tblock{fill:var(--tb);stroke:var(--tbs);stroke-width:1}
+.screw{fill:var(--term);stroke:var(--metals);stroke-width:.8}
+.slot{stroke:var(--metals);stroke-width:1}
+.coax{stroke:var(--body);stroke-width:8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.coax-core{stroke:var(--trig);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.jacket{stroke:var(--body);stroke-width:6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.badge{fill:var(--fg)}.badge-t{fill:var(--bg);font-size:12px;font-weight:700}
 .wood{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
 .usb{stroke:var(--usb);stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .trig{stroke:var(--trig);stroke-width:3;fill:none;stroke-linecap:round;stroke-linejoin:round}
@@ -87,7 +107,6 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 .okline{stroke:var(--ok)}.badline{stroke:var(--bad)}
 .set{fill:var(--usb)}
 .set-slow{fill:var(--warn)}
-.spare{fill:url(#hatch)}
 .threed{fill:var(--purple)}
 .hatch-line{stroke:var(--muted);stroke-width:1.2;opacity:.6}
 """
@@ -147,11 +166,24 @@ class Fig:
         if dot:
             self.add(f'<circle cx="{f(x1)}" cy="{f(y1)}" r="2.4" class="muted"/>')
 
+    def body(self):
+        """Defs, background and parts, with this drawing's own ids, so several can share a page."""
+        ns = f"hw-{self.name}-"
+        inner = "\n".join([DEFS, f'<rect class="bg" width="{W}" height="{self.h}" rx="10"/>', *self.parts])
+        return inner.replace("url(#", f"url(#{ns}").replace(' id="', f' id="{ns}')
+
+    def aria(self):
+        return escape(self.label, {chr(34): "&quot;"})
+
     def svg(self):
         head = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {self.h}" width="{W}" height="{self.h}" '
-                f'role="img" aria-label="{escape(self.label, {chr(34): "&quot;"})}">')
-        return "\n".join([head, f"<style>{CSS}</style>", DEFS,
-                          f'<rect class="bg" width="{W}" height="{self.h}" rx="10"/>', *self.parts, "</svg>\n"])
+                f'role="img" aria-label="{self.aria()}">')
+        return "\n".join([head, f"<style>{CSS}</style>", self.body(), "</svg>\n"])
+
+    def inline(self):
+        """For docs/hardware-guide.html: no style of its own (guide_css() is in the guide's)."""
+        return (f'<svg class="hwfig" viewBox="0 0 {W} {self.h}" role="img" aria-label="{self.aria()}">\n'
+                f"{self.body()}\n</svg>")
 
     def save(self):
         path = os.path.join(OUT, f"hardware-{self.name}.svg")
@@ -222,23 +254,62 @@ def nano_board(x, y, s=1.0):
     return "".join(out)
 
 
-def bnc_breakout(x, y):
-    """A BNC breakout: a socket on a short cable to two screw terminals; (x, y) is the socket's centre."""
-    return (f'<g transform="translate({f(x)},{f(y)})">'
-            '<rect x="-11" y="-9" width="22" height="18" rx="3" class="frame"/>'
-            '<circle cx="0" cy="0" r="5.5" class="cam-lens"/><circle cx="0" cy="0" r="1.8" class="term"/></g>')
+def rot_pt(x, y, px, py, rot, s):
+    """Where a part's local point (px, py) lands, for a part at (x, y) turned by rot degrees and scaled by s."""
+    r = math.radians(rot)
+    return x + s * (px * math.cos(r) - py * math.sin(r)), y + s * (px * math.sin(r) + py * math.cos(r))
+
+
+def bnc_breakout(x, y, rot=0.0, s=1.0):
+    """A BNC breakout: a BNC plug with two screw terminals on its back.
+
+    (x, y) is the plug's tip; the part runs along rot (degrees) from there. Its two wires leave the
+    terminals at local (41, -4.5) (signal) and (41, 4.5) (ground): see rot_pt."""
+    return (f'<g transform="translate({f(x)},{f(y)}) rotate({f(rot)}) scale({s})">'
+            '<rect x="0" y="-8.5" width="11" height="17" rx="1.5" class="metal"/>'
+            '<path d="M3,-8.5 L3,8.5 M5.5,-8.5 L5.5,8.5 M8,-8.5 L8,8.5" class="ridge"/>'
+            '<rect x="11" y="-6" width="8" height="12" class="metal"/>'
+            '<rect x="19" y="-10" width="22" height="20" rx="2" class="tblock"/>'
+            '<circle cx="29" cy="-4.5" r="3.3" class="screw"/><path d="M26.8,-4.5 L31.2,-4.5" class="slot"/>'
+            '<circle cx="29" cy="4.5" r="3.3" class="screw"/><path d="M26.8,4.5 L31.2,4.5" class="slot"/></g>')
+
+
+def bnc_tee(x, y, rot=0.0, s=1.0):
+    """A BNC T adapter, centred on (x, y): a barrel with a socket at each end and a branch at
+    local (0, -18), turned by rot degrees (0: the branch points up)."""
+    return (f'<g transform="translate({f(x)},{f(y)}) rotate({f(rot)}) scale({s})">'
+            '<rect x="-5.5" y="-18" width="11" height="14" rx="1" class="metal"/>'
+            '<rect x="-7" y="-18" width="14" height="5" rx="1" class="metal"/>'
+            '<rect x="-18" y="-6" width="36" height="12" rx="2" class="metal"/>'
+            '<rect x="-18" y="-7.5" width="6" height="15" rx="1" class="metal"/>'
+            '<rect x="12" y="-7.5" width="6" height="15" rx="1" class="metal"/>'
+            '<path d="M-15.5,-7.5 L-15.5,7.5 M15.5,-7.5 L15.5,7.5 M-7,-15.5 L7,-15.5" class="ridge"/></g>')
+
+
+def coax(points, end=True):
+    """A BNC cable along points: dark jacket with the signal's colour down its middle."""
+    d = "M" + " L".join(f"{f(a)},{f(b)}" for a, b in points)
+    return f'<path d="{d}" class="coax"/><path d="{d}" class="coax-core"/>'
+
+
+def badge(fig, x, y, n):
+    fig.add(f'<circle cx="{f(x)}" cy="{f(y)}" r="9.5" class="badge"/>')
+    fig.text(x, y + 4.2, str(n), "badge-t", "middle")
 
 
 # --- the drawings -------------------------------------------------------------
 
 def fig_rig():
-    floor, H = 566, 612
+    floor, H = 566, 640
     fig = Fig("rig", H, "A campy rig drawn as a cartoon. Three cameras with lenses look at two mice in a clear box "
               "on a table: one from above, hanging from a frame, and one from each side. An infrared light hangs "
               "beside the top camera. Each camera has a blue USB 3 cable to a USB 3 card in the recording computer, "
               "which also holds the GPU for live tracking and a second disk for the videos; the computer's screen "
               "shows the live view. An Arduino Nano trigger board on the desk, connected to the computer by USB-C, "
-              "sends an orange BNC trigger line along the floor, split by a T adapter to a breakout for each camera.")
+              "sends an orange BNC trigger line along the floor and around the frame. A T adapter splits it beside "
+              "the left camera and another beside the top camera, and the line ends beside the right camera. At "
+              "each camera a breakout, a BNC plug with two screw terminals, takes the trigger off the line, and a "
+              "short trigger cable runs from it to the back of the camera.")
     fig.text(24, 34, "A campy rig at a glance", "h")
     fig.lines(24, 58, ["The trigger board tells every camera when to take a frame. The frames go over USB 3 to the computer,",
                        "which records them to its video disk and, for live tracking, finds the animals' poses on its GPU."],
@@ -264,47 +335,70 @@ def fig_rig():
     fig.add(f'<polygon points="{bx0},{by0} {bx0 + dx},{by0 + dy} {bx1 + dx},{by0 + dy} {bx1},{by0}" class="glass-top"/>',
             f'<polygon points="{bx1},{by0} {bx1 + dx},{by0 + dy} {bx1 + dx},{by1 + dy} {bx1},{by1}" class="glass"/>',
             f'<rect x="{bx0}" y="{by0}" width="{bx1 - bx0}" height="{by1 - by0}" class="glass"/>')
-    # infrared light, hanging from the bar
-    fig.add('<rect x="130" y="128" width="84" height="16" rx="3" class="cam-body"/>')
+    # infrared light, hanging from the bar on two rods
+    fig.add('<rect x="146" y="128" width="4" height="22" class="frame"/><rect x="194" y="128" width="4" height="22" class="frame"/>',
+            '<rect x="130" y="150" width="84" height="16" rx="3" class="cam-body"/>')
     for i in range(7):
-        fig.add(f'<circle cx="{138 + i * 11.3:.1f}" cy="136" r="2.6" style="fill:var(--ir)"/>')
+        fig.add(f'<circle cx="{138 + i * 11.3:.1f}" cy="158" r="2.6" style="fill:var(--ir)"/>')
     for x0, x1 in ((140, 178), (160, 214), (182, 262), (204, 318)):
-        fig.add(f'<path d="M{x0},148 L{x1},{by0 + dy - 6}" class="ray"/>')
+        fig.add(f'<path d="M{x0},170 L{x1},{by0 + dy - 6}" class="ray"/>')
     fig.text(172, 110, "infrared light, 850 nm", "ts", "middle")
-    # cameras: top (from the bar), left and right (on the posts), aimed at the box
-    fig.add(f'<rect x="268" y="128" width="6" height="10" class="frame"/>', camera(271, 168, 90))
+    # the side cameras: where they sit and where their backs are
     target = (268, 405)
+    side_cams = []
     for mx, side in ((116, 1), (426, -1)):
         my = 282
         ang = math.degrees(math.atan2(target[1] - my, target[0] - mx))
-        bxk = mx - 30 * math.cos(math.radians(ang))
-        byk = my - 30 * math.sin(math.radians(ang))
+        back = (mx - 30 * math.cos(math.radians(ang)), my - 30 * math.sin(math.radians(ang)))
+        side_cams.append((mx, my, side, ang, back))
+    (_, _, _, _, lback), (_, _, _, _, rback) = side_cams
+    # the BNC trigger line, one cable: from the board along the floor, up the left post to a T adapter beside
+    # the left camera, along the bar to a T beside the top camera, and down the right post to the right camera's
+    # breakout, where it ends. Each breakout (a BNC plug with screw terminals) sits on its T, and a short trigger
+    # cable runs from it to the back of its camera.
+    ps = 0.8
+    trig_y, lx, rx, by_ = floor - 40, xl + 16, xr - 6, bar + 19
+    t_left, t_top = (lx, 352), (322, by_)
+    fig.add(f'<path d="M808,240 L578,240 L578,{trig_y} L{lx},{trig_y} L{lx},{by_} L{rx},{by_} L{rx},342 '
+            f'Q{rx},352 {rx - 10},352 L{rx - 13},352" class="trig"/>')
+    brk_left = (lx + 18 * ps, 352, 0)    # tip and turn: runs right from the T's branch
+    brk_top = (322, by_ + 18 * ps, 90)   # runs down from the T's branch
+    brk_right = (rx - 13, 352, 180)      # on the line's end; runs left
+    # USB 3 cables: from each camera over its post (the top camera's along the bar), down the post's outer side,
+    # then along the floor to the computer's USB card
+    fig.add(f'<path d="M{f(lback[0])},{f(lback[1])} C{f(lback[0] - 14)},{f(lback[1] - 12)} {xl - 2},{f(lback[1] - 14)} {xl - 6},{f(lback[1] - 2)} '
+            f'L{xl - 6},{floor - 9} L586,{floor - 9} L586,452 L616,452" class="usb"/>',
+            f'<path d="M{f(rback[0])},{f(rback[1])} C{f(rback[0] + 14)},{f(rback[1] - 12)} {xr + 12},{f(rback[1] - 14)} {xr + 16},{f(rback[1] - 2)} '
+            f'L{xr + 16},{floor - 14} L591,{floor - 14} L591,458 L616,458" class="usb"/>',
+            f'<path d="M265,139 C265,132 270,131 280,131 L{xr + 14},131 C{xr + 22},131 {xr + 24},135 {xr + 24},142 '
+            f'L{xr + 24},{floor - 19} L596,{floor - 19} L596,464 L616,464" class="usb"/>')
+    # each camera's trigger cable, from its breakout's screws to the back of the camera
+    el = rot_pt(brk_left[0], brk_left[1], 41, 0, brk_left[2], ps)
+    et = rot_pt(brk_top[0], brk_top[1], 41, 0, brk_top[2], ps)
+    er = rot_pt(brk_right[0], brk_right[1], 41, 0, brk_right[2], ps)
+    fig.add(f'<path d="M{f(el[0])},{f(el[1])} C{f(el[0] + 16)},{f(el[1])} {f(el[0] + 4)},300 {f(lback[0] - 3)},{f(lback[1] + 14)}" class="trig-thin"/>',
+            f'<path d="M{f(er[0])},{f(er[1])} C{f(er[0] - 16)},{f(er[1])} {f(er[0] - 4)},300 {f(rback[0] + 3)},{f(rback[1] + 14)}" class="trig-thin"/>',
+            f'<path d="M{f(et[0])},{f(et[1])} C{f(et[0])},{f(et[1] + 14)} 296,{f(et[1] + 6)} 287,150" class="trig-thin"/>')
+    # cameras: top (from the bar), left and right (on the posts), aimed at the box
+    fig.add(f'<rect x="268" y="128" width="6" height="10" class="frame"/>', camera(271, 168, 90))
+    for mx, my, side, ang, back in side_cams:
         post = xl + 10 if side == 1 else xr
-        fig.add(f'<path d="M{post},{f(byk - 4)} L{f(bxk)},{f(byk - 4)}" style="stroke:var(--metals);stroke-width:5"/>')
+        fig.add(f'<path d="M{post},{f(back[1] - 4)} L{f(back[0])},{f(back[1] - 4)}" style="stroke:var(--metals);stroke-width:5"/>')
         tip = (mx + 31 * math.cos(math.radians(ang)), my + 31 * math.sin(math.radians(ang)))
         far = bx0 + 2 if side == -1 else bx1 + dx - 2
         fig.add(f'<polygon points="{f(tip[0])},{f(tip[1])} {far},{by0 + dy + 2} {(bx0 + bx1) // 2},{by1}" class="cone"/>')
         fig.add(camera(mx, my, ang))
-    fig.lines(292, 160, ["camera and lens:", "3 to 8 of them,", "all around the arena"], "ts", dy=16)
+    # T adapters and breakouts, drawn over the cables
+    fig.add(bnc_tee(t_left[0], t_left[1], 90, ps), bnc_tee(t_top[0], t_top[1], 180, ps))
+    for bx_, by2, r in (brk_left, brk_top, brk_right):
+        fig.add(bnc_breakout(bx_, by2, r, ps))
+    fig.lines(338, 206, ["camera and lens:", "3 to 8 of them,", "all around the arena"], "ts", dy=16)
     fig.text(271, 472, "the arena", "ts", "middle")
-    # USB 3 cables: from each camera into its post, then along the floor to the computer's USB card
-    fig.add(f'<path d="M277,140 C288,133 296,131 312,131 L{xr - 2},131" class="usb"/>')
-    fig.add(f'<path d="M{xl + 10},{floor - 30} L{xl + 10},{floor - 9} L586,{floor - 9} L586,452 L616,452" class="usb"/>')
-    fig.add(f'<path d="M{xr + 10},{floor - 30} L{xr + 10},{floor - 14} L591,{floor - 14} L591,458 L616,458" class="usb"/>')
-    fig.add(f'<path d="M{xr + 10},{floor - 24} L{xr + 14},{floor - 19} L596,{floor - 19} L596,464 L616,464" class="usb"/>')
+    fig.text(271, trig_y - 8, "BNC trigger line", "ts", "middle")
     # desk, monitor with the live view, trigger board
     fig.add('<rect x="560" y="250" width="332" height="10" rx="2" class="wood"/>',
             f'<rect x="566" y="260" width="8" height="{floor - 260}" class="wood"/>',
             f'<rect x="878" y="260" width="8" height="{floor - 260}" class="wood"/>')
-    # trigger line: from the board along the desk, down its leg, along the floor to each camera's breakout
-    trig_y = floor - 40
-    fig.add(f'<path d="M808,240 L578,240 L578,{trig_y} L{xl + 22},{trig_y}" class="trig"/>')
-    for tx in (xl + 26, xr + 22, xr + 50):
-        fig.add(f'<path d="M{tx},{trig_y} L{tx},{trig_y - 14}" class="trig"/>', bnc_breakout(tx, trig_y - 22))
-    fig.add(f'<path d="M{xl + 26},{trig_y - 31} C{xl + 26},{trig_y - 60} {xl + 10},{trig_y - 60} {xl + 6},{trig_y - 80}" class="trig-thin"/>',
-            f'<path d="M{xr + 22},{trig_y - 31} C{xr + 22},{trig_y - 60} {xr + 8},{trig_y - 60} {xr + 4},{trig_y - 80}" class="trig-thin"/>',
-            f'<path d="M{xr + 50},{trig_y - 31} C{xr + 50},{trig_y - 70} {xr + 10},{trig_y - 70} {xr + 7},{trig_y - 100}" class="trig-thin"/>')
-    fig.lines(271, 500, ["BNC trigger line: a T adapter", "and a breakout for each camera"], "ts", "middle", dy=16)
     fig.add('<rect x="580" y="120" width="180" height="114" rx="6" class="screen"/>',
             '<rect x="663" y="234" width="14" height="10" class="frame"/>',
             '<rect x="639" y="244" width="62" height="6" rx="2" class="frame"/>')
@@ -343,13 +437,18 @@ def fig_rig():
     fig.lead(706, 502, 750, 510)
     fig.lines(754, 507, ["video disk:", "a second SSD"], "ts", dy=15)
     # legend
-    y = H - 18
+    y = H - 46
     fig.add(f'<path d="M24,{y - 5} L58,{y - 5}" class="usb"/>')
     fig.text(66, y, "USB 3: the frames, one cable per camera", "m")
     fig.add(f'<path d="M350,{y - 5} L384,{y - 5}" class="trig"/>')
     fig.text(392, y, "trigger: when to take each frame", "m")
     fig.add(f'<path d="M626,{y - 5} L660,{y - 5}" class="usbc"/>')
     fig.text(668, y, "USB-C: sets up the trigger board", "m")
+    y = H - 18
+    fig.add(bnc_tee(42, y - 1, 0, 0.7))
+    fig.text(66, y, "T adapter: splits the BNC line", "m")
+    fig.add(bnc_breakout(352, y - 5, 0, 0.7))
+    fig.text(392, y, "breakout: a BNC plug with screw terminals for the camera's trigger cable", "m")
     return fig
 
 
@@ -357,9 +456,9 @@ def fig_camera_kit():
     H = 330
     fig = Fig("camera-kit", H, "One camera's parts, pulled apart along a line: an infrared-pass filter that screws "
               "onto the front of the lens, a C-mount lens, the camera, and under it a tripod adapter and a mount. "
-              "From the back of the camera a blue USB 3 locking cable goes to the computer, and an orange trigger "
-              "cable with a 6-pin plug ends in bare wires, Line3 and ground, screwed into a BNC breakout that "
-              "joins the BNC trigger line.")
+              "From the back of the camera a blue USB 3 locking cable goes to the computer, and a trigger cable "
+              "with a 6-pin plug ends in bare wires: its Line3 and ground wires are screwed into a breakout, a BNC "
+              "plug with two screw terminals, which plugs into a T adapter on the BNC trigger line.")
     fig.text(24, 34, "One camera's parts", "h")
     fig.text(24, 58, "Each camera needs all of these; the shopping list below has a row for each.", "m")
     ay = 160
@@ -395,16 +494,19 @@ def fig_camera_kit():
             f'<circle cx="368" cy="{ay + 18}" r="8" class="frame"/>',
             f'<path d="M372,{ay - 16} C420,{ay - 16} 440,{ay - 70} 520,{ay - 70} L700,{ay - 70}" class="usb" style="stroke-width:4"/>',
             f'<rect x="700" y="{ay - 78}" width="26" height="16" rx="3" class="frame"/>',
-            f'<path d="M376,{ay + 18} C430,{ay + 18} 440,{ay + 60} 500,{ay + 60} L560,{ay + 60}" class="trig" style="stroke-width:4"/>')
-    fig.add(f'<path d="M560,{ay + 60} C580,{ay + 60} 582,{ay + 50} 600,{ay + 50}" class="trig-thin"/>',
-            f'<path d="M560,{ay + 60} C580,{ay + 60} 582,{ay + 70} 600,{ay + 70}" class="gnd"/>',
-            f'<path d="M560,{ay + 60} l14,-22 M560,{ay + 60} l10,24" style="stroke:var(--line);stroke-width:1.6"/>')
-    fig.add(f'<rect x="600" y="{ay + 40}" width="44" height="40" rx="3" class="pcb"/>',
-            f'<rect x="604" y="{ay + 45}" width="12" height="10" rx="1" class="term"/>',
-            f'<rect x="604" y="{ay + 65}" width="12" height="10" rx="1" class="term"/>',
-            f'<path d="M644,{ay + 60} L690,{ay + 60}" style="stroke:var(--body);stroke-width:5"/>',
-            bnc_breakout(700, ay + 60),
-            f'<path d="M711,{ay + 60} L780,{ay + 60}" class="trig" style="stroke-width:4"/>')
+            f'<path d="M376,{ay + 18} C430,{ay + 18} 440,{ay + 60} 500,{ay + 60} L566,{ay + 60}" class="jacket"/>')
+    # its bare wires: Line3 and ground into the breakout's screws, the other four unused
+    ps, tip = 1.4, (676, ay + 60)
+    w_sig = rot_pt(*tip, 41, -4.5, 180, ps)
+    w_gnd = rot_pt(*tip, 41, 4.5, 180, ps)
+    fig.add(f'<path d="M566,{ay + 61} C590,{ay + 61} 596,{f(w_sig[1])} {f(w_sig[0])},{f(w_sig[1])}" class="trig-thin"/>',
+            f'<path d="M566,{ay + 59} C590,{ay + 59} 596,{f(w_gnd[1])} {f(w_gnd[0])},{f(w_gnd[1])}" class="gnd"/>')
+    for dyy, col in ((-14, "#8b949e"), (-8, "#b08968"), (9, "#9a7fd1"), (15, "#6b9bd1")):
+        fig.add(f'<path d="M566,{ay + 60} C574,{ay + 60} 580,{ay + 60 + dyy} 588,{ay + 60 + dyy * 1.3:.1f}" '
+                f'style="stroke:{col};stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>')
+    tee = (tip[0] + 18 * ps, tip[1])
+    fig.add(coax([(tee[0], ay - 8), (tee[0], ay + 60 - 18 * ps)]), coax([(tee[0], ay + 60 + 18 * ps), (tee[0], ay + 128)]),
+            bnc_tee(*tee, -90, ps), bnc_breakout(*tip, 180, ps))
     # labels
     fig.lines(62, ay + 52, ["IR-pass filter", "(mono camera,", "infrared light):", "screws onto the", "lens's filter thread"],
               "ts", "middle", dy=15)
@@ -415,67 +517,129 @@ def fig_camera_kit():
     fig.lines(284, ay + 122, ["mount: magnetic,", "clamp or rail"], "ts", "end", dy=15)
     fig.text(612, ay - 80, "USB 3 locking cable, 3 m", "ts", "middle")
     fig.lines(736, ay - 74, ["to the computer's", "USB 3 card"], "ts", dy=15)
-    fig.lines(420, ay + 100, ["trigger cable: a 6-pin plug to bare wires.", "Use Line3 and ground; check FLIR's",
-                              "pinout before wiring."], "ts", dy=15)
-    fig.lines(622, ay + 2, ["BNC breakout:", "screw terminals", "to a BNC socket"], "ts", "middle", dy=15)
-    fig.lines(790, ay + 56, ["to the BNC", "trigger line"], "ts", dy=15)
+    fig.lines(420, ay + 100, ["trigger cable: a 6-pin plug to bare wires.", "Only Line3 and ground are used; check",
+                              "FLIR's pinout for their colours."], "ts", dy=15)
+    fig.lines(612, ay + 8, ["breakout: a BNC plug with", "two screw terminals"], "ts", "middle", dy=15)
+    fig.lines(tee[0] + 22, ay + 56, ["T adapter on the", "BNC trigger line"], "ts", dy=15)
+    fig.text(tee[0] + 12, ay - 4, "from the trigger board", "ms")
+    fig.text(tee[0] + 12, ay + 126, "on to the next camera", "ms")
     return fig
 
 
 def fig_trigger():
-    H = 400
-    fig = Fig("trigger-wiring", H, "Trigger wiring. The computer sends the frame rate to an Arduino Nano ESP32 over "
-              "USB-C. The Nano, on a screw-terminal adapter, puts out a pulse for every frame on one pin. Its pin "
-              "and ground go into a BNC cable, the signal on the centre pin and ground on the shell. T adapters "
-              "split the line to a BNC breakout at each camera, whose screw terminals join the camera's Line3 wire "
-              "to the signal and the camera's ground wire to the ground. Every camera then exposes on the same pulse.")
+    H = 664
+    fig = Fig("trigger-wiring", H, "The trigger, step by step. 1: the computer tells a trigger board, an Arduino Nano "
+              "ESP32, the frame rate over USB-C, and the board makes a short pulse for every frame. 2: a BNC cable "
+              "carries the pulse: its centre wire is the signal and the braided shield around it is ground. 3: at "
+              "each camera a T adapter splits the cable, so one line reaches every camera. 4: a breakout, a BNC plug "
+              "with two screw terminals, plugs into the T and brings the signal and ground out on its two screws. "
+              "5: the camera's trigger cable, a 6-pin plug with bare wires, has its Line3 wire screwed to signal and "
+              "its ground wire to ground. 6: each pulse on Line3 starts an exposure, on every camera at the same moment.")
     fig.text(24, 34, "The trigger: one pulse per frame, to every camera at once", "h")
-    fig.text(24, 58, "campy sends the frame rate to the trigger board, which pulses its pin; each pulse starts an exposure on every camera.", "m")
-    ly = 300
-    # computer
-    fig.add('<rect x="30" y="160" width="90" height="64" rx="5" class="screen"/>',
-            '<rect x="68" y="224" width="14" height="10" class="frame"/><rect x="52" y="234" width="46" height="6" rx="2" class="frame"/>')
-    fig.text(75, 262, "computer", "ts", "middle")
-    fig.text(75, 197, "campy", "mono", "middle", ' style="fill:#c9d1d9"')
-    fig.add('<path d="M120,200 C150,200 150,232 178,232" class="usbc"/>')
-    fig.text(150, 186, "USB-C", "ms", "middle")
-    fig.add(nano_board(178, 212, 1.0))
-    fig.lines(214, 272, ["Arduino Nano ESP32", "on a screw-terminal", "adapter, running", "trigger.ino"], "ts", "middle", dy=15)
-    # pulse train, above the board
-    px0, py = 200, 150
-    pts = []
-    for k in range(5):
-        x = px0 + 14 + k * 46
-        pts += [(x, py), (x, py - 20), (x + 9, py - 20), (x + 9, py)]
-    fig.add('<path d="M' + " L".join(f"{a},{b}" for a, b in [(px0, py)] + pts + [(px0 + 5 * 46 + 6, py)]) + '" '
+    fig.lines(24, 58, ["A trigger board sends a short electrical pulse for each frame. One cable carries it to every camera,",
+                       "so they all take their picture at the same moment. Follow the numbers; the panel below shows them up close."],
+              "m", dy=18)
+    M = 268  # the BNC line
+    # computer and trigger board
+    fig.add('<rect x="24" y="226" width="84" height="56" rx="5" class="screen"/>',
+            '<rect x="59" y="282" width="14" height="9" class="frame"/><rect x="43" y="291" width="46" height="5" rx="2" class="frame"/>')
+    fig.text(66, 258, "campy", "mono", "middle", ' style="fill:#c9d1d9"')
+    fig.text(66, 314, "computer", "ts", "middle")
+    fig.add('<path d="M108,254 C126,254 124,262 140,262" class="usbc"/>')
+    fig.add(nano_board(140, 248, 1.0))
+    badge(fig, 140, 238, 1)
+    fig.lines(186, 306, ["trigger board", "(Arduino Nano ESP32)"], "ts", "middle", dy=15)
+    # the board's pin and ground into a breakout, then the BNC line
+    btip = (304, M)
+    sig = rot_pt(*btip, 41, -4.5, 180, 1.0)
+    gnd = rot_pt(*btip, 41, 4.5, 180, 1.0)
+    fig.add(f'<path d="M232,262 C246,262 248,{f(gnd[1])} {f(gnd[0])},{f(gnd[1])}" class="gnd"/>',
+            f'<path d="M232,276 C246,276 248,{f(sig[1])} {f(sig[0])},{f(sig[1])}" class="trig-thin"/>',
+            bnc_breakout(*btip, 180, 1.0))
+    xs = [470, 660, 846]
+    fig.add(coax([(304, M), (836, M), (846, M - 10), (846, M - 18)]))
+    # pulse train above the first stretch of cable
+    pts, px0, py = [], 318, 236
+    for k in range(4):
+        x = px0 + 12 + k * 32
+        pts += [(x, py), (x, py - 18), (x + 7, py - 18), (x + 7, py)]
+    fig.add('<path d="M' + " L".join(f"{a},{b}" for a, b in [(px0, py)] + pts + [(px0 + 4 * 32 + 6, py)]) + '" '
             'style="stroke:var(--trig);stroke-width:2;fill:none"/>')
-    fig.text(px0, py - 46, "a pulse per frame", "ts")
-    fig.text(px0, py - 30, "3.3 V from the Nano ESP32", "ms")
-    # BNC line from the board's pin and ground
-    fig.add(f'<path d="M270,226 L296,226 L296,{ly} L318,{ly}" class="trig-thin"/>',
-            f'<path d="M270,244 L288,244 L288,{ly + 8} L318,{ly + 8}" class="gnd"/>',
-            bnc_breakout(330, ly + 4))
-    fig.add(f'<path d="M341,{ly + 4} L790,{ly + 4}" style="stroke:var(--body);stroke-width:7;stroke-linecap:round"/>',
-            f'<path d="M341,{ly + 4} L790,{ly + 4}" class="trig" style="stroke-width:2.4"/>')
-    fig.text(344, ly + 34, "BNC cable: signal on the centre pin, ground on the shell", "ms")
-    for i, cx in enumerate((470, 630, 790)):
-        last = i == 2
+    fig.text(px0, 206, "one pulse per frame", "ms")
+    badge(fig, 360, M + 26, 2)
+    fig.text(374, M + 30, "BNC cable", "ts")
+    # each camera: T adapter (not the last), breakout, trigger cable, camera
+    for i, x in enumerate(xs):
+        last = i == len(xs) - 1
         if not last:
-            fig.add(f'<rect x="{cx - 9}" y="{ly - 4}" width="18" height="16" rx="3" class="frame"/>')
-        fig.add(f'<path d="M{cx},{ly - 4} L{cx},{ly - 28}" style="stroke:var(--body);stroke-width:7"/>',
-                f'<path d="M{cx},{ly - 4} L{cx},{ly - 28}" class="trig" style="stroke-width:2.4"/>',
-                bnc_breakout(cx, ly - 38))
-        fig.add(f'<path d="M{cx - 4},{ly - 47} C{cx - 4},{ly - 80} {cx - 10},{ly - 90} {cx - 10},{ly - 116}" class="trig-thin"/>',
-                f'<path d="M{cx + 4},{ly - 47} C{cx + 4},{ly - 80} {cx + 10},{ly - 90} {cx + 10},{ly - 116}" class="gnd"/>',
-                f'<circle cx="{cx}" cy="{ly - 120}" r="9" class="frame"/>',
-                camera(cx, ly - 158, -90, 1.0))
-        fig.text(cx + 18, ly - 96, "Line3", "ms")
-        fig.text(cx + 18, ly - 82, "ground", "ms")
+            fig.add(bnc_tee(x, M, 0, 1.0))
+        tip_y = M - 18
+        fig.add(bnc_breakout(x, tip_y, -90, 1.0))
+        top = tip_y - 41
+        fig.add(f'<path d="M{x - 4.5},{top} L{x - 4.5},{top - 8} L{x},{top - 14}" class="trig-thin"/>',
+                f'<path d="M{x + 4.5},{top} L{x + 4.5},{top - 8} L{x},{top - 14}" class="gnd"/>',
+                f'<path d="M{x},{top - 14} L{x},{top - 40}" class="jacket"/>',
+                f'<circle cx="{x}" cy="{top - 46}" r="7" class="metal"/>',
+                camera(x, top - 83, -90, 1.0))
         if i == 0:
-            fig.text(cx - 14, ly - 14, "T adapter", "ms", "end")
-            fig.text(cx - 18, ly - 40, "breakout", "ms", "end")
-    fig.text(24, H - 20, "In campy's config: cameraTrigger: \"Line3\" and digitalPins: the board's pin. "
-             "Check FLIR's pinout before wiring.", "m")
+            for n, (by, label) in zip((3, 4, 5, 6), ((M + 26, "T adapter"), (tip_y - 22, "breakout"),
+                                                    (top - 28, "trigger cable"), (top - 98, "camera"))):
+                badge(fig, x + 32, by, n)
+                fig.text(x + 46, by + 4, label, "ts")
+    # up close
+    py0 = 352
+    fig.add(f'<rect x="16" y="{py0}" width="{W - 32}" height="270" rx="10" class="panel"/>')
+    fig.text(32, py0 + 28, "Up close: one camera's connection", "t b")
+    # 2: the cable, cut across
+    cx, cy = 92, py0 + 118
+    fig.add(f'<circle cx="{cx}" cy="{cy}" r="27" style="fill:var(--body)"/>',
+            f'<circle cx="{cx}" cy="{cy}" r="21" style="fill:var(--metal);stroke:var(--metals);stroke-dasharray:2 2"/>',
+            f'<circle cx="{cx}" cy="{cy}" r="15" style="fill:var(--insul)"/>',
+            f'<circle cx="{cx}" cy="{cy}" r="5.5" style="fill:var(--copper)"/>')
+    badge(fig, cx - 40, cy - 34, 2)
+    fig.lines(cx, cy + 46, ["BNC cable,", "cut across:"], "ts b", "middle", dy=15)
+    fig.lines(cx, cy + 80, ["centre wire:", "the signal", "braided shield:", "ground"], "ts", "middle", dy=15)
+    # 3: the T adapter, its line running up and down
+    tx, ty, ts_ = 250, py0 + 128, 1.8
+    fig.add(coax([(tx, py0 + 52), (tx, ty - 32)]), coax([(tx, ty + 32), (tx, py0 + 254)]),
+            bnc_tee(tx, ty, 90, ts_))
+    fig.text(tx - 12, py0 + 58, "on to the next camera", "ms", "end")
+    fig.text(tx + 12, py0 + 254, "from the trigger board", "ms")
+    badge(fig, tx - 64, py0 + 76, 3)
+    fig.lines(tx - 16, py0 + 100, ["T adapter:", "one line in,", "two out"], "ts", "end", dy=15)
+    # 4: the breakout on the T's branch
+    btx = tx + 18 * ts_
+    fig.add(bnc_breakout(btx, ty, 0, ts_))
+    s_pt = rot_pt(btx, ty, 41, -4.5, 0, ts_)
+    g_pt = rot_pt(btx, ty, 41, 4.5, 0, ts_)
+    scr_s = rot_pt(btx, ty, 29, -4.5, 0, ts_)
+    scr_g = rot_pt(btx, ty, 29, 4.5, 0, ts_)
+    fig.text(scr_s[0], scr_s[1] - 20, "signal", "ms", "middle")
+    fig.text(scr_g[0], scr_g[1] + 30, "ground", "ms", "middle")
+    badge(fig, btx + 30, py0 + 62, 4)
+    fig.lines(btx + 44, py0 + 66, ["breakout: a BNC plug", "with two screw terminals"], "ts", dy=15)
+    # 5: the camera's trigger cable: two wires used, the other four left loose, then a 6-pin plug
+    jx0, jx1 = 452, 598
+    fig.add(f'<path d="M{f(s_pt[0])},{f(s_pt[1])} C400,{f(s_pt[1])} 420,{ty - 4} {jx0},{ty - 3}" class="trig-thin"/>',
+            f'<path d="M{f(g_pt[0])},{f(g_pt[1])} C400,{f(g_pt[1])} 420,{ty + 4} {jx0},{ty + 3}" class="gnd"/>')
+    for k, (dyy, col) in enumerate(((-16, "#8b949e"), (-10, "#b08968"), (10, "#9a7fd1"), (16, "#6b9bd1"))):
+        fig.add(f'<path d="M{jx0},{ty + dyy * 0.2:.1f} C{jx0 - 14},{ty + dyy * 0.4:.1f} {jx0 - 22},{ty + dyy} {jx0 - 30},{ty + dyy * 1.3:.1f}" '
+                f'style="stroke:{col};stroke-width:1.6;fill:none;opacity:.7;stroke-linecap:round"/>')
+    fig.add(f'<path d="M{jx0},{ty} L{jx1},{ty}" class="jacket" style="stroke-width:9"/>',
+            f'<circle cx="{jx1 + 12}" cy="{ty}" r="13" class="metal"/>')
+    for k in range(6):
+        a = math.radians(k * 60)
+        fig.add(f'<circle cx="{f(jx1 + 12 + 6 * math.cos(a))}" cy="{f(ty + 6 * math.sin(a))}" r="1.6" style="fill:var(--metals)"/>')
+    fig.text(362, ty - 12, "Line3 wire", "ms", extra=' style="fill:var(--trig)"')
+    fig.text(362, ty + 24, "ground wire", "ms")
+    badge(fig, 480, py0 + 168, 5)
+    fig.lines(494, py0 + 172, ["the camera's trigger cable: a 6-pin plug with", "bare wires. Only Line3 and ground are used;",
+                               "check FLIR's pinout for their colours."], "ts", dy=15)
+    # 6: the camera
+    fig.add(camera(jx1 + 25 + 30 * 1.6, ty, 0, 1.6))
+    badge(fig, 760, py0 + 76, 6)
+    fig.lines(774, py0 + 80, ["each pulse on", "Line3 starts", "an exposure"], "ts", dy=15)
+    fig.text(24, H - 18, "In campy's config: cameraTrigger: \"Line3\" and digitalPins: the board's pin. The Nano ESP32's pulses are 3.3 V.", "m")
     return fig
 
 
@@ -841,8 +1005,8 @@ def fig_budget():
         fig.text(X(t) + 14, lanes["cam"] + 5, ["frame n", "frame n+1", "n+2"][k], "ms")
     for k, t in enumerate((0, 16.7)):
         fig.add(f'<rect x="{f(X(t))}" y="{lanes["gpu"]}" width="{f(14 * ms)}" height="28" rx="4" class="set"/>',
-                f'<rect x="{f(X(t + 14))}" y="{lanes["gpu"]}" width="{f(2.6 * ms)}" height="28" rx="2" class="spare" '
-                'style="stroke:var(--muted);stroke-width:1"/>',
+                f'<rect x="{f(X(t + 14))}" y="{lanes["gpu"]}" width="{f(2.6 * ms)}" height="28" rx="2" '
+                'style="fill:url(#hatch);stroke:var(--muted);stroke-width:1"/>',
                 f'<rect x="{f(X(t + 16.7))}" y="{lanes["cpu"]}" width="{f(1.5 * ms)}" height="24" rx="3" class="threed"/>')
         fig.text(X(t) + 7 * ms, lanes["gpu"] + 19, f"set {'n' if k == 0 else 'n+1'}: the pose models",
                  "ts b", "middle", ' style="fill:#fff"')
@@ -869,7 +1033,7 @@ def fig_computers():
               "60 fps with 2 mice and lighter models. NVIDIA Jetson AGX Orin, Linux: 3 cameras at 60 fps with 5 mice, "
               "8 at 30 fps.")
     fig.text(24, 34, "The machines measured, and how many cameras each tracked live", "h")
-    fig.text(24, 58, "Tracking and recording at once. The table below has the parts and prices; the guide, every measurement.", "m")
+    fig.text(24, 58, "Tracking and recording at once. Each machine's parts are in the table below.", "m")
     base = 236
     cols = [
         ("GMKtec EVO-X2", "AMD integrated GPU · Linux", [(3, "at 60 fps, 5 mice"), (8, "with a light model")],
@@ -980,14 +1144,61 @@ FIGS = {"rig": fig_rig, "camera-kit": fig_camera_kit, "trigger-wiring": fig_trig
         "computers": fig_computers, "disk-days": fig_disk, "measuring": fig_measuring}
 
 
+def guide_css():
+    """The drawings' CSS for docs/hardware-guide.html: scoped to .hwfig, dark with the guide's own switch."""
+    m = re.match(r"\s*svg\{(.*?)\}\s*@media \(prefers-color-scheme: dark\)\{svg\{(.*?)\}\}(.*)", CSS, re.S)
+    light, dark, rules = (g.strip().replace("\n", "") for g in m.groups())
+    scoped = re.sub(r"([^{}]+)\{", lambda r: ",".join(".hwfig " + x.strip() for x in r.group(1).split(",")) + "{", rules)
+    scoped = scoped.replace("}", "}\n")
+    surface = ";--bg:var(--surface)"  # each drawing's background is the guide's own
+    return ("\n.hwfig-wrap{overflow-x:auto;margin:6px 0}\nol.recs .hwfig-wrap{grid-column:2}\n"
+            f".hwfig{{display:block;min-width:640px;width:100%;height:auto;{light}{surface}}}\n"
+            f'@media (prefers-color-scheme: dark){{:root:not([data-theme="light"]) .hwfig{{{dark}{surface}}}}}\n'
+            f':root[data-theme="dark"] .hwfig{{{dark}{surface}}}\n{scoped}')
+
+
+CSS_START, CSS_END = "/* hardware_figures.py: the drawings' CSS (tools/hardware_figures.py writes it) */", "/* /hardware_figures.py */"
+
+
+def sync_pages(figs):
+    """Put each drawing's alt text in docs/hardware.md, and the drawings into docs/hardware-guide.html."""
+    with open(MD, encoding="utf-8") as fh:
+        md = fh.read()
+    new = md
+    for name, fig in figs.items():
+        new = re.sub(r"!\[[^\]]*\]\(images/hardware-" + re.escape(name) + r"\.svg\)",
+                     lambda m: f"![{fig.label}](images/hardware-{name}.svg)", new)
+    if new != md:
+        with open(MD, "w", encoding="utf-8") as fh:
+            fh.write(new)
+        print(MD)
+    with open(GUIDE, encoding="utf-8") as fh:
+        html = fh.read()
+    new = html
+    if CSS_START in new:
+        a, b = new.index(CSS_START) + len(CSS_START), new.index(CSS_END)
+        new = new[:a] + guide_css() + new[b:]
+    for name, fig in figs.items():
+        start, end = f"<!-- hardware_figures.py: {name} -->", f"<!-- /hardware_figures.py: {name} -->"
+        if start in new:
+            a, b = new.index(start) + len(start), new.index(end)
+            new = new[:a] + f'\n<div class="hwfig-wrap">{fig.inline()}</div>\n' + new[b:]
+    if new != html:
+        with open(GUIDE, "w", encoding="utf-8") as fh:
+            fh.write(new)
+        print(GUIDE)
+
+
 def main(argv):
     names = argv or list(FIGS)
     unknown = [n for n in names if n not in FIGS]
     if unknown:
         sys.exit(f"unknown drawing(s): {', '.join(unknown)}; choose from {', '.join(FIGS)}")
     os.makedirs(OUT, exist_ok=True)
-    for n in names:
-        print(FIGS[n]().save())
+    figs = {n: FIGS[n]() for n in names}
+    for fig in figs.values():
+        print(fig.save())
+    sync_pages(figs)
 
 
 if __name__ == "__main__":

@@ -6,13 +6,15 @@ svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--p
 --p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
 --ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
 --mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
+--tb:#2f855a;--tbs:#1c5a3b;--copper:#c8892e;--insul:#ffffff;
 color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
 @media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
 --panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
 --usb:#6ea8ff;--trig:#f5a524;--gnd:#9aa4ae;--usbc:#7d8590;--pcb:#138a80;--pcbs:#5fc4b8;--nano:#2c6a96;--term:#6b7480;
 --p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
 --ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
---mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0}}
+--mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0;
+--tb:#2f855a;--tbs:#8fd9b0;--copper:#e0a246;--insul:#d9dde2}}
 .bg{fill:var(--bg)}
 .h{fill:var(--fg);font-size:19px;font-weight:650}
 .t{fill:var(--fg);font-size:14px}
@@ -36,6 +38,15 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 .glass-top{fill:var(--glass);fill-opacity:.22;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
 .bedding{fill:var(--amfill);stroke:none}
 .frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.metal{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.ridge{stroke:var(--metals);stroke-width:.9}
+.tblock{fill:var(--tb);stroke:var(--tbs);stroke-width:1}
+.screw{fill:var(--term);stroke:var(--metals);stroke-width:.8}
+.slot{stroke:var(--metals);stroke-width:1}
+.coax{stroke:var(--body);stroke-width:8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.coax-core{stroke:var(--trig);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.jacket{stroke:var(--body);stroke-width:6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.badge{fill:var(--fg)}.badge-t{fill:var(--bg);font-size:12px;font-weight:700}
 .wood{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
 .usb{stroke:var(--usb);stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .trig{stroke:var(--trig);stroke-width:3;fill:none;stroke-linecap:round;stroke-linejoin:round}
@@ -62,36 +73,35 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 .okline{stroke:var(--ok)}.badline{stroke:var(--bad)}
 .set{fill:var(--usb)}
 .set-slow{fill:var(--warn)}
-.spare{fill:url(#hatch)}
 .threed{fill:var(--purple)}
 .hatch-line{stroke:var(--muted);stroke-width:1.2;opacity:.6}
 </style>
 <defs>
-<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<pattern id="hw-light-spectrum-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
 <rect width="6" height="6" fill="none"/><line x1="0" y1="0" x2="0" y2="6" class="hatch-line"/></pattern>
-<pattern id="whatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<pattern id="hw-light-spectrum-whatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
 <line x1="0" y1="0" x2="0" y2="7" style="stroke:var(--warn);stroke-width:1.4;opacity:.55"/></pattern>
-<linearGradient id="spectrum" x1="0" x2="1" y1="0" y2="0">
+<linearGradient id="hw-light-spectrum-spectrum" x1="0" x2="1" y1="0" y2="0">
 <stop offset="0" stop-color="#7b3fe4"/><stop offset=".17" stop-color="#2f6bff"/><stop offset=".33" stop-color="#19b6c9"/>
 <stop offset=".5" stop-color="#3fbf3f"/><stop offset=".67" stop-color="#f2d22e"/><stop offset=".83" stop-color="#f08a24"/>
 <stop offset="1" stop-color="#d7263d"/></linearGradient>
-<linearGradient id="infrared" x1="0" x2="1" y1="0" y2="0">
+<linearGradient id="hw-light-spectrum-infrared" x1="0" x2="1" y1="0" y2="0">
 <stop offset="0" stop-color="#7a1426"/><stop offset="1" stop-color="#2a0a10"/></linearGradient>
-<linearGradient id="fadeR" x1="0" x2="1" y1="0" y2="0">
+<linearGradient id="hw-light-spectrum-fadeR" x1="0" x2="1" y1="0" y2="0">
 <stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".55" stop-color="var(--fg)" stop-opacity=".45"/>
 <stop offset="1" stop-color="var(--fg)" stop-opacity=".08"/></linearGradient>
-<linearGradient id="mouseSee" x1="0" x2="1" y1="0" y2="0">
+<linearGradient id="hw-light-spectrum-mouseSee" x1="0" x2="1" y1="0" y2="0">
 <stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".28" stop-color="var(--fg)" stop-opacity=".45"/>
 <stop offset=".45" stop-color="var(--fg)" stop-opacity=".1"/><stop offset=".6" stop-color="var(--fg)" stop-opacity=".03"/>
 <stop offset="1" stop-color="var(--fg)" stop-opacity=".02"/></linearGradient>
-<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<marker id="hw-light-spectrum-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
 <path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker>
 </defs>
 <rect class="bg" width="900" height="382" rx="10"/>
 <text x="24" y="34" class="h">Which light each camera sees</text>
 <text x="24" y="58" class="m">Mice are often recorded under 850 nm infrared light, which they barely see.</text>
-<rect x="236" y="78" width="240" height="14" style="fill:url(#spectrum)"/>
-<rect x="476" y="78" width="240" height="14" style="fill:url(#infrared)"/>
+<rect x="236" y="78" width="240" height="14" style="fill:url(#hw-light-spectrum-spectrum)"/>
+<rect x="476" y="78" width="240" height="14" style="fill:url(#hw-light-spectrum-infrared)"/>
 <path d="M236,92 L236,98" class="axis"/>
 <text x="236" y="110" class="ms" text-anchor="middle">400</text>
 <path d="M316,92 L316,98" class="axis"/>
@@ -121,7 +131,7 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 <path d="M596,166 L596,328" style="stroke:var(--ir);stroke-width:1.2;stroke-dasharray:4 3"/>
 <text x="24" y="227" class="t">Mice</text>
 <rect x="236" y="214" width="480" height="18" rx="3" class="panel"/>
-<rect x="236" y="214" width="480" height="18" rx="3" style="fill:url(#mouseSee)"/>
+<rect x="236" y="214" width="480" height="18" rx="3" style="fill:url(#hw-light-spectrum-mouseSee)"/>
 <text x="756" y="228" class="t b" text-anchor="middle" style="fill:var(--muted)">barely</text>
 <text x="840" y="228" class="t b" text-anchor="middle" style="fill:var(--ok)">✓</text>
 <text x="24" y="257" class="t">Colour camera</text>
@@ -133,7 +143,7 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 <text x="840" y="258" class="t b" text-anchor="middle" style="fill:var(--ok)">✓</text>
 <text x="24" y="287" class="t">Mono camera</text>
 <rect x="236" y="274" width="480" height="18" rx="3" class="panel"/>
-<rect x="236" y="274" width="480" height="18" rx="3" style="fill:url(#fadeR)"/>
+<rect x="236" y="274" width="480" height="18" rx="3" style="fill:url(#hw-light-spectrum-fadeR)"/>
 <text x="756" y="288" class="t b" text-anchor="middle" style="fill:var(--ok)">✓</text>
 <text x="840" y="288" class="t b" text-anchor="middle" style="fill:var(--ok)">✓</text>
 <text x="24" y="317" class="t">Mono + IR-pass filter</text>
