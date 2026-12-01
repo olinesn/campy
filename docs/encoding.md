@@ -125,10 +125,10 @@ Measured on 1 December 2026 with `tools/colour_matrix_check.py`, which encodes 3
 
 | Path | Computer, ffmpeg | Before | After |
 |---|---|---|---|
-| libx264, libx265 | Mac (7.1), Dell Precision 7875 (8.1.2), Jetson AGX Orin (9.0.2) | BT.601 (0.3 / 6.3), untagged | the same pixels, tagged BT.601 |
+| libx264, libx265 | Mac (7.1), Dell Precision 7875 (8.1.2), EVO-X2 (6.1), Jetson AGX Orin (9.0.2) | BT.601 (0.3 / 6.3), untagged | the same pixels, tagged BT.601 |
 | NVENC H.264, H.265, AV1, given `yuv420p` | Dell Precision 7875, RTX 4000 Ada (8.1.2) | BT.601 (0.3 / 6.3), untagged | tagged BT.601 |
 | NVENC H.264, H.265, AV1, given RGB | Dell Precision 7875, RTX 4000 Ada (8.1.2) | BT.601 (0.3 / 6.3), tagged BT.601 (`bt470bg`), limited | the same |
-| VA-API H.264, H.265, AV1 | EVO-X2, Radeon 8060S (Ubuntu's 6.1) | BT.601 (0.8 / 6.2), untagged | tagged BT.601 |
+| VA-API H.264, H.265, AV1 | EVO-X2, Radeon 8060S (Ubuntu's 6.1) | BT.601 (0.3 / 6.3), untagged | tagged BT.601 |
 | Jetson H.264, H.265 (gray frames only) | Jetson AGX Orin (9.0.2) | full range, untagged matrix | tagged BT.601, full |
 | Any path, Bayer frames | all of the above | 16-20 / 15-20 (neither) | as RGB frames |
 
