@@ -16,7 +16,8 @@ How campy-acquire names the cameras, first that applies:
   3. rememberCameraNames (default True): each name goes to the serial it
      had at the last recording on this computer (Path(), a file per user
      and computer). A camera not seen before takes a name that is free, in
-     the driver's order. Said at startup, louder when a camera moved.
+     the driver's order. Said at startup, louder when the driver's order
+     changed since the last recording (a cable moved to another USB port).
   4. The driver's list order, as campy did before 2.9.1, said loudly.
 In every case campy says the cameraSerials line that pins the names.
 
@@ -67,12 +68,30 @@ def Load(path=None):
 		return {}, "{} could not be read ({}), so no camera names are remembered".format(path, e)
 
 
-def Save(memory, path=None):
+def LastListed(path=None):
+	"""
+	{make: [serial, ...]}: the order the camera driver listed each make's
+	cameras in at the last recording ("listed", since a recording saved it);
+	{} when not known.
+	"""
+	path = path or Path()
+	try:
+		with open(path) as f:
+			listed = strictjson.load(f).get("listed", {})
+		return {str(make): [str(s) for s in serials] for make, serials in listed.items()}
+	except Exception:
+		return {}
+
+
+def Save(memory, path=None, listed=None):
+	# listed: {make: [serial, ...]}, the driver's order at this recording (LastListed)
 	path = path or Path()
 	os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
 	data = {"about": "Each camera name's serial number at the last recording on this computer (campy-acquire, "
-		"rememberCameraNames). cameraSerials in the rig profile pins them for good.",
-		"updated": datetime.datetime.now().isoformat(timespec="seconds"), "cameras": memory}
+		"rememberCameraNames), and the order the camera driver listed the cameras in then (listed). cameraSerials "
+		"in the rig profile pins the names for good.",
+		"updated": datetime.datetime.now().isoformat(timespec="seconds"), "cameras": memory,
+		"listed": listed or {}}
 	tmp = path + ".new"
 	with open(tmp, "w") as f:
 		strictjson.dump(data, f, indent=1, sort_keys=True)
@@ -146,11 +165,24 @@ class Choice:
 		return "\n".join([bar] + ["!! " + line for line in self.lines] + [bar])
 
 
-def Name(systems, params, sources=None, memory=None):
+def OrderChanged(before, now):
+	"""
+	Whether the driver lists the cameras in another order than before: the
+	serials listed both times, in another order. None when before is not
+	known.
+	"""
+	if not before:
+		return None
+	both = [s for s in now if s in before]
+	return both != [s for s in before if s in both]
+
+
+def Name(systems, params, sources=None, memory=None, listed_before=None):
 	"""
 	The main process's choice of which camera each name opens (see the module's
 	docstring), after unicam.SelectBySerial: cameraSelection set to it in
-	params, and a Choice. memory: Load()'s, read from Path() if None.
+	params, and a Choice. memory: Load()'s, and listed_before: LastListed()'s,
+	each read from Path() if None.
 	"""
 	makes = Makes(params)
 	cams = [n for n, make in enumerate(makes) if make in MAKES]
@@ -172,6 +204,8 @@ def Name(systems, params, sources=None, memory=None):
 	problem = None
 	if memory is None and remember:
 		memory, problem = Load()
+		if listed_before is None:
+			listed_before = LastListed()
 	if not remember:
 		return params, Choice("listing order", listed, [
 			"Camera names in the order the camera driver lists the cameras (rememberCameraNames: False, and no "
@@ -197,9 +231,17 @@ def Name(systems, params, sources=None, memory=None):
 	else:
 		lines += ["Camera names by the serial numbers remembered on this computer ({}): {}.".format(Path(),
 			Pairs(params, serials, cams))]
-	if moved:
+	# Names not in the driver's order: loud only when that order changed since the last recording (or isn't known),
+	# not at every recording after (on the GMKtec EVO-X2, 30 November 2026, the third of three said it again)
+	changed = [n for n in moved if OrderChanged((listed_before or {}).get(makes[n]), Listed(systems, makes[n]))
+		is not False]
+	if changed:
 		lines.append("The camera driver lists {} in another order than at the last recording (a cable moved to "
-			"another USB port?): each kept its name.".format(", ".join(names[n] for n in moved)))
+			"another USB port?): each kept its name.".format(", ".join(names[n] for n in changed)))
+	steady = [n for n in moved if n not in changed]
+	if steady:
+		lines.append("{} {} not in the camera driver's order, as at the last recording: each keeps its name by its "
+			"serial.".format(", ".join(names[n] for n in steady), "is" if len(steady) == 1 else "are"))
 	for n in gone:
 		lines.append("{}: its camera (serial {}) isn't connected; {} takes the name, a camera not seen with it "
 			"before.".format(names[n], memory[makes[n]][names[n]], serials[n] if serials[n] else "no camera"))
@@ -210,7 +252,7 @@ def Name(systems, params, sources=None, memory=None):
 	lines.append("To pin each name to its camera in the rig profile itself: {}".format(PinLine(params, serials)))
 	lines = [line for line in lines if line]
 	return params, Choice("remembered" if known else "listing order", serials, lines,
-		loud=bool(not known or moved or gone or problem))
+		loud=bool(not known or changed or gone or problem))
 
 
 def Assign(systems, params, cams, memory):
@@ -255,11 +297,13 @@ def Assign(systems, params, cams, memory):
 	return serials, moved, gone, new
 
 
-def Remember(params, serials, memory=None, path=None):
+def Remember(params, serials, memory=None, path=None, systems=None):
 	"""
 	Remembers each camera's name by its serial (cameras of MAKES with one):
 	a name or a serial seen with another before loses that pairing, so each
-	name has one serial and each serial one name. Returns the error, or None.
+	name has one serial and each serial one name; and, with systems, the
+	order the driver listed each make's cameras in (LastListed). Returns the
+	error, or None.
 	"""
 	try:
 		if memory is None:
@@ -273,7 +317,11 @@ def Remember(params, serials, memory=None, path=None):
 			for other in [k for k, s in mine.items() if s == serial and k != name]:
 				del mine[other]
 			mine[name] = str(serial)
-		Save(memory, path)
+		listed = LastListed(path)
+		for make in set(Makes(params)):
+			if make in MAKES and systems is not None and make in systems:
+				listed[make] = Listed(systems, make)
+		Save(memory, path, listed)
 		return None
 	except Exception as e:
 		return "Could not remember the camera names in {}: {}".format(path or Path(), e)

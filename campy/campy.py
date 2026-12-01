@@ -118,7 +118,7 @@ def OpenSystems():
 			sys.exit(1)
 		# The names this recording goes by, for the next one (not when cameraSelection picked them)
 		if naming.how in ("cameraSerials", "remembered", "listing order"):
-			problem = cameranames.Remember(params, naming.serials)
+			problem = cameranames.Remember(params, naming.serials, systems=systems)
 			if problem:
 				print(problem, flush=True)
 
