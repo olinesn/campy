@@ -607,3 +607,57 @@ def test_a_manifest_that_cannot_be_written_never_stops_campy_live(tmp_path, monk
 		"--wait-sec", "30"], frames=60) == 0
 	assert "Could not write campy-live-session.json: disk full. Tracking goes on." in capsys.readouterr().out
 	assert json.loads(open(out + ".json").read())["session"] is None
+
+
+# ------------------------------------------------------------------ the lab block (lab-session/1)
+
+def test_a_recording_without_lab_keys_has_no_lab_block(tmp_path):
+	proc, out, folder = record(tmp_path)
+	assert proc.returncode == 0, out
+	assert "lab" not in strict_json((folder / "session.json").read_text())
+
+
+def test_the_lab_block_names_the_session_its_animals_and_its_cameras(tmp_path):
+	listed = tmp_path / "subjects.csv"
+	listed.write_text("id,sex\nCD1F20,F\nCD1F21,F\n")
+	proc, out, folder = record(tmp_path, extra=[
+		"lab: {rig: doublepoke, project: dp-ephys, user: oline, root: falkner/oline/rigs/doublepoke, "
+		"subjects: [{id: CD1F20, role: implanted}, CD1F21], subjectList: '" + listed.as_posix() + "'}"])
+	assert proc.returncode == 0, out
+	lab = strict_json((folder / "session.json").read_text())["lab"]
+	assert lab["schema"] == "lab-session/1" and lab["sessionId"] == "doublepoke_" + folder.name
+	assert lab["subjects"] == [{"id": "CD1F20", "role": "implanted"}, {"id": "CD1F21", "role": ""}]
+	assert lab["root"] == "falkner/oline/rigs/doublepoke/" + folder.name
+	assert lab["referenceClock"] == "tracking" and lab["frameRate"] == 20
+	assert [r["path"] for r in lab["runs"]] == ["Camera0/emuclip.mp4", "Camera1/emuclip.mp4"]
+	assert all(r["modality"] == "video" and r["clock"] == "camera:" + r["camera"] for r in lab["runs"])
+	assert lab["sync"]["status"] == "pending" and "problems" not in lab
+
+
+def test_a_subject_the_list_does_not_know_is_a_problem(tmp_path):
+	listed = tmp_path / "subjects.csv"
+	listed.write_text("id\nCD1F20\n")
+	block = manifest.LabBlock({"rig": "dp", "subjects": ["CD1F20", "M9"], "subjectList": str(listed)},
+		str(tmp_path / "2026-12-01_10-00-00"), [], say=lambda *a: None)
+	assert block["problems"] == ["subjects not in the subject list: M9"]
+	assert manifest.LabBlock({}, str(tmp_path / "x"), [], say=lambda *a: None)["sessionId"] is None
+
+
+def test_spikeglx_runs_are_added_to_the_lab_block_once(tmp_path):
+	(tmp_path / "session.json").write_text(json.dumps({"schema": "campy-session/1", "lab": {"runs": [
+		{"modality": "video", "camera": "Camera0", "path": "Camera0/0.mp4", "clock": "camera:Camera0"}]}}))
+	(tmp_path / "spikeglx.json").write_text(json.dumps({"runPath": "spikeglx/dp_x_g0", "streams": [
+		{"name": "imec0", "probe": {"pn": "NP2013", "sn": "1"}, "implant": "CD1F20"},
+		{"name": "nidq", "lines": {"XD2": "camera trigger"}}]}))
+	assert [r["device"] for r in manifest.AddLabRuns(str(tmp_path))] == ["imec0", "nidq"]
+	assert manifest.AddLabRuns(str(tmp_path)) == [] # already there
+	runs = json.loads((tmp_path / "session.json").read_text())["lab"]["runs"]
+	assert [r["modality"] for r in runs] == ["video", "ephys", "ephys-aux"]
+	assert runs[1] == {"modality": "ephys", "device": "imec0", "path": "spikeglx/dp_x_g0", "clock": "imec0",
+		"probe": {"pn": "NP2013", "sn": "1"}, "implant": "CD1F20"}
+	(tmp_path / "plain").mkdir()
+	(tmp_path / "plain" / "session.json").write_text('{"schema": "campy-session/1"}')
+	(tmp_path / "plain" / "spikeglx.json").write_text((tmp_path / "spikeglx.json").read_text())
+	before = (tmp_path / "plain" / "session.json").read_bytes()
+	assert manifest.AddLabRuns(str(tmp_path / "plain")) == [] # no lab block: nothing changes
+	assert (tmp_path / "plain" / "session.json").read_bytes() == before

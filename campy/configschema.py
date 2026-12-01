@@ -394,6 +394,11 @@ SETTINGS = [
 	Setting("sessionFields", {}, MAPPING, section=SESSION, per_camera=ONE,
 		help="Anything else to keep with the recording in session.json, as a mapping: \
 			{cage: B3, condition: saline}."),
+	Setting("lab", {}, MAPPING, section=SESSION, per_camera=ONE,
+		help="The lab's database fields (lab-session/1), so the recording loads into DataJoint with nobody \
+			typing anything: {rig: rig1, project: social, user: jdoe, subjects: [{id: M1, role: implanted}, M2], \
+			root: lab/rigs/rig1, referenceClock: imec0, subjectList: <a CSV with an id column>}. session.json then gets a lab block (sessionId = <rig>_<the recording folder's \
+			name>); without lab, it has none. See docs/recordings.md, \"The lab block\"."),
 	Setting("defaultsVersion", "None", str, section=SESSION, per_camera=ONE,
 		help="The campy version whose defaults this config was written for, e.g. \"2.1.0\": campy then \
 			says only the defaults changed after it that the config relies on (campy/defaults.py). \

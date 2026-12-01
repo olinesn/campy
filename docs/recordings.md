@@ -105,6 +105,29 @@ campy-session note C:\campy_data\chronicRecording\2026-10-23_14-05-11 "M3 lost i
 
 The note goes into `annotations`, with the time it was added, and nothing else in the file changes. Until the `campy-session` launcher is installed, `python -m campy.manifest note <folder> "text"` does the same. A note can be added while the recording is still running: campy keeps it when it next writes the file. On Windows, a program that has `session.json` open (a viewer, an editor) holds up a note for up to 5 seconds; a program that also stops others from writing to the file (Excel, some editors) makes the note fail with a message saying so, and the file is not changed: close that program and add the note again.
 
+## The lab block
+
+A recording can carry the fields a lab database needs to load it with nobody typing anything: who the animals are, which project, where the recording goes, and which clock its times are on. Give them as one config key, `lab`, and the first write of `session.json` adds a `lab` block (schema `"lab-session/1"`). Without `lab` in the config there is no block, and `session.json` is as before.
+
+```yaml
+lab:
+  rig: rig1                       # the session's ID is <rig>_<the recording folder's name>
+  project: social
+  user: jdoe
+  subjects: [{id: M1, role: implanted}, M2]
+  subjectList: /path/to/subjects.csv   # a CSV with an id column: IDs it lacks are listed as problems
+  root: lab/rigs/rig1             # where the recording goes on shared storage ('/' separators)
+  referenceClock: imec0           # the clock the database puts every time on (default: tracking, the video)
+  cameraRoles: {Camera0: top}     # optional: a camera's role, if its name doesn't end in _<role>
+```
+
+The block holds `sessionId`, `rig`, `project`, `user`, `subjects` (each `{id, role}`), `start`, `root`, `referenceClock`, `frameRate`, `runs` (one per camera: `modality`, `camera`, `role`, `path`, `clock`) and `sync` (`{status: "pending", files: [...]}`). Anything it can't fill, such as a missing `rig` or a subject the list doesn't know, goes into `problems`, which the database refuses to ingest. The recording itself never stops for the block.
+
+Later steps add to it, under the file's lock:
+
+- `python -m campy.manifest lab-runs <folder>` adds a run for each SpikeGLX stream in `spikeglx.json` (its `runPath` and `streams`), once.
+- `campy-ephyssync` sets `sync.status` to `ok` or `problem`, and `referenceClock`.
+
 ## campy-live-session.json
 
 When `campy-live` tracks a recording, it writes `campy-live-session.json` next to `session.json` (schema `"campy-live-session/1"`). It finds the recording's folder from the live feed. A second `campy-live` on the same recording writes `campy-live-session_2.json`. If the feed doesn't say where the recording is (an older campy, or a test feed), the file goes next to campy-live's log as `<log>.session.json`. Each program writes only its own file, because two programs rewriting the same file can lose each other's changes.

@@ -76,6 +76,7 @@ from campy.strictjson import Strict
 SCHEMA = "campy-session/1"
 LIVE_SCHEMA = "campy-live-session/1"
 SESSION_FILE = "session.json"
+LAB_SCHEMA = "lab-session/1" # the lab block: the lab's DataJoint ingestion reads it (lab-datajoint, docs/manifest.md)
 LIVE_FILE = "campy-live-session.json"
 
 STATUS_RECORDING, STATUS_COMPLETE, STATUS_INTERRUPTED, STATUS_FAILED = "recording", "complete", "interrupted", "failed"
@@ -756,6 +757,8 @@ class Session:
 				"cameras": self.Cameras(),
 				"trigger": self.Trigger(),
 				}
+			if p.get("lab"): # opt-in: without lab keys session.json is as before, byte for byte
+				data["lab"] = LabBlock(p["lab"], self.folder, data["cameras"], p.get("frameRate"), self.say)
 			self.Probed(data, timeout=3)
 			return data
 		self.Write(start, fresh=True)
@@ -840,6 +843,116 @@ class Session:
 		if old and isinstance(old.get("annotations"), list):
 			data["annotations"] = old["annotations"]
 		return data
+
+
+# ------------------------------------------------------------------ the lab block
+
+def LabSubjects(lab, say=print):
+	"""lab's subjects as [{"id", "role"}] (an ID alone is a subject without a role), and the IDs that the
+	subject list (lab.subjectList: a CSV with an id column) does not know."""
+	subjects = []
+	for s in lab.get("subjects") or []:
+		s = s if isinstance(s, dict) else {"id": s}
+		subjects.append({"id": str(s.get("id")), "role": str(s.get("role", ""))})
+	unknown = []
+	listed = lab.get("subjectList")
+	if listed:
+		import csv
+		try:
+			with open(listed, newline="") as f:
+				known = {row["id"].strip() for row in csv.DictReader(f) if row.get("id")}
+			unknown = [s["id"] for s in subjects if s["id"] not in known]
+		except Exception as e:
+			say("Could not read the subject list {}: {}".format(listed, e))
+			unknown = [s["id"] for s in subjects]
+	return subjects, unknown
+
+
+def LabBlock(lab, folder, cameras, frame_rate=None, say=print):
+	"""
+	session.json's lab block (lab-session/1) from the config's lab mapping: the session's ID, rig, project,
+	user, subjects with roles, where it goes on the lab's storage, the clock its times are on, and a run per
+	camera. lab.sync.status is "pending" until campy-ephyssync checks the recording (ephyssync.py LabStatus);
+	ephys runs are added once SpikeGLX's run is in the folder (AddLabRuns). What it can't fill goes into
+	"problems": the lab's ingestion refuses a block that has any.
+	"""
+	name = os.path.basename(os.path.normpath(folder))
+	rig = str(lab.get("rig") or "")
+	subjects, unknown = LabSubjects(lab, say)
+	problems = []
+	if not rig:
+		problems.append("lab.rig is not set: the session has no ID")
+	if unknown:
+		problems.append("subjects not in the subject list: {}".format(", ".join(unknown)))
+	roles = lab.get("cameraRoles") or {}
+	runs = []
+	for c in cameras:
+		cam = os.path.basename(os.path.dirname(c["video"])) or c["name"]
+		runs.append({"modality": "video", "camera": cam, "role": str(roles.get(c["name"], cam.split("_", 1)[1] if "_" in cam else "")),
+			"path": c["video"], "clock": "camera:" + cam})
+	block = {"schema": LAB_SCHEMA, "sessionId": "{}_{}".format(rig, name) if rig else None, "rig": rig or None,
+		"project": lab.get("project"), "user": lab.get("user"), "subjects": subjects, "start": Now(),
+		"root": "{}/{}".format(str(lab["root"]).rstrip("/"), name) if lab.get("root") else None,
+		"referenceClock": str(lab.get("referenceClock") or "tracking"), "frameRate": frame_rate, "runs": runs,
+		"sync": {"status": "pending", "files": ["ephyssync.json", "*/ephys_times.csv"]}}
+	if problems:
+		block["problems"] = problems
+		for line in problems:
+			say("session.json lab block: " + line)
+	return block
+
+
+def LabEphysRuns(folder):
+	"""The ephys runs SpikeGLX's spikeglx.json names (runPath + streams), for the lab block."""
+	path = os.path.join(folder, "spikeglx.json")
+	if not os.path.isfile(path):
+		return []
+	with open(path) as f:
+		sg = json.load(f)
+	runs = []
+	for s in sg.get("streams") or []:
+		name = str(s.get("name", ""))
+		run = {"modality": "ephys" if name.startswith("imec") else "ephys-aux", "device": name,
+			"path": sg.get("runPath", ""), "clock": name}
+		for key in ("probe", "implant", "lines"):
+			if s.get(key):
+				run[key] = s[key]
+		runs.append(run)
+	return runs
+
+
+def AddLabRuns(folder):
+	"""
+	Adds the ephys runs of <folder>/spikeglx.json to session.json's lab block, under its lock (runs already
+	there are kept; one per device). For campy-session after it copies SpikeGLX's run, and campy-ephyssync
+	after it fills spikeglx.json in. Returns the runs added; [] when there is no lab block or nothing to add.
+	"""
+	path = SessionPath(folder)
+	runs = LabEphysRuns(os.path.dirname(os.path.abspath(path)))
+	if not runs or not os.path.isfile(path):
+		return []
+	try:
+		with open(path) as f:
+			current = json.load(f)
+	except Exception:
+		return []
+	have = {r.get("device") for r in (current.get("lab") or {}).get("runs") or [] if isinstance(r, dict)}
+	if not isinstance(current.get("lab"), dict) or all(r["device"] in have for r in runs):
+		return [] # no lab block, or nothing new: the file is not touched
+	added = []
+	f = JsonFile(path)
+	f.written = True
+	def add(old):
+		if not isinstance(old, dict) or not isinstance(old.get("lab"), dict):
+			return old
+		have = {r.get("device") for r in old["lab"].setdefault("runs", []) if r.get("device")}
+		for r in runs:
+			if r["device"] not in have:
+				old["lab"]["runs"].append(r)
+				added.append(r)
+		return old
+	f.Update(add)
+	return added
 
 
 # ------------------------------------------------------------------ notes
@@ -1155,7 +1268,11 @@ def Main(argv=None):
 	argv = sys.argv[1:] if argv is None else list(argv)
 	if argv and argv[0] == "note":
 		return NoteMain(argv[1:])
-	print("usage: python -m campy.manifest note <folder> \"text\"", file=sys.stderr)
+	if argv[:1] == ["lab-runs"] and len(argv) == 2:
+		added = AddLabRuns(argv[1])
+		print("lab block: {} ephys run(s) added".format(len(added)))
+		return 0
+	print("usage: python -m campy.manifest note <folder> \"text\" | lab-runs <folder>", file=sys.stderr)
 	return 2
 
 
