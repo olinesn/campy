@@ -466,6 +466,7 @@ def test_nvenc_probe_command():
 		"-f", "lavfi", "-i", "testsrc2=size=1008x752:rate=60.00", "-frames:v", "10",
 		"-vcodec", "hevc_nvenc", "-pix_fmt", "rgb0",
 		"-preset", "fast", "-qp", "24", "-bf:v", "0", "-gpu", "0",
+		"-color_range", "tv", "-colorspace", "smpte170m", "-color_primaries", "bt709", "-color_trc", "bt709",
 		"-y", "nvenc_test.mkv"]
 	cmd = preflight.NvencProbeCommand("ffmpeg", dict(cam, keyframeInterval=0.5, gpuID=1, codec="h264"))
 	assert cmd[cmd.index("-vcodec") + 1] == "h264_nvenc"
@@ -518,7 +519,7 @@ def test_nvenc_probe_old_ffmpeg(monkeypatch):
 	assert rest[0] == "  [hevc_nvenc @ 000002b8e1f0c2c0] Cannot get the preset configuration: unsupported param (12)"
 	assert rest[1].startswith("  Error initializing output stream 0:0")
 	assert "ffmpeg 4.4 or newer" in rest[2] and "ffmpegPath" in rest[2] and "591.44" in rest[2]
-	assert rest[3].startswith("To run it by hand: ffmpeg -hide_banner") and rest[3].endswith("-gpu 0 -y nvenc_test.mp4")
+	assert rest[3].startswith("To run it by hand: ffmpeg -hide_banner") and rest[3].endswith("-color_trc bt709 -y nvenc_test.mp4")
 	# In the printed check, ffmpeg's lines sit under the finding
 	printed = report.text("Launch check:").splitlines()
 	assert printed[1].startswith("  FAIL  encoders  hevc_nvenc on GPU 0")

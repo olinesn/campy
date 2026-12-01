@@ -45,7 +45,7 @@ AV1 needed 10-20% fewer bits than H.265 and H.264 for the same detail on a movin
 
 - **`codec`**: `"h264"` or `"h265"`. **`quality`**: the QP of every frame, 0-51, as on NVENC. **`preset`**: the encoder's preset, `"ultrafast"` (the default) to `"slow"`.
 - **Gray frames only** (`pixelFormatInput: "gray"`; a colour FLIR camera sends Mono8 too). They go straight to the Jetson's video converter, which keeps every gray level.
-- **Always full range**, whatever `colorRange` says: the video holds the camera's own levels, 0-255, and ffmpeg marks it so (the encoder marks it limited range itself, which would make readers stretch the contrast).
+- **Always full range**, whatever `colorRange` says: the video holds the camera's own levels, 0-255, and ffmpeg marks it so (the encoder marks it limited range itself, which would make readers stretch the contrast), with BT.601's matrix like every campy video ([Colour tags](#colour-tags-bt601)).
 - **No `denoise`** (an ffmpeg filter, and ffmpeg doesn't see the frames here), and no AV1 (the Orin's AV1 encoder ignores the QP).
 - **At most 8 cameras at once** on a Jetson AGX Orin: its converter and encoder have memory for 8, and with 9 they take turns and `gst-launch-1.0` can crash. The launch check FAILs more than 8, and encodes 10 test frames through the same two processes before any camera starts.
 
@@ -109,10 +109,39 @@ This makes a copy that every reader shows right, re-encoded at high quality:
 ffmpeg -i 0.mp4 -vf lutyuv=u=128:v=128 -c:v libx264 -crf 12 -color_range pc 0-fixed.mp4
 ```
 
+## Colour tags (BT.601)
+In short: every video campy writes now says how its colours were made: BT.601's matrix (`smpte170m`), BT.709's primaries and transfer, and its range (limited, `tv`, or full, `pc`, as `colorRange` asks). There is no setting for it. A mono camera's video looks the same as before, and is tagged too. Colour cameras sending Bayer frames now come out in the right colours.
+
+A colour video stores YUV, made from the camera's RGB with a matrix, BT.601 or BT.709. A reader has to undo it with the same matrix, which it takes from the file's tags. Untagged, it guesses, and a wrong guess shifts every colour: saturated red by about 20 levels of 255, 6 on average over a set of test colours. Gray is the same in both, so mono video was never affected. Chrome on Linux (and so LUC3D) decodes on the GPU with BT.601 for anything but BT.709 or BT.2020, and limited-range BT.709 too (a ChromeOS workaround that every Chrome version has). Tagged BT.601, the video shows the same on the GPU and in software, at either range, in any Chrome.
+
+- **Why BT.601.** Every encoder path campy has already made its YUV with BT.601: ffmpeg's own conversion (libx264, libx265, AMF, Quick Sync, VA-API, and NVENC given `yuv420p`), and NVENC given RGB (`pixelFormatOutput: "rgb0"`), which also tagged its video BT.601 itself. The tag now says what the pixels already were, and no pixel changed: lossless libx264 and libx265 videos of a gray ramp and of random RGB frames, in both ranges, decoded to the same pixels before and after (ffmpeg 7.1).
+- **Primaries and transfer** are BT.709's: those of sRGB, and a camera's usual gamma, which is what a colour camera's RGB is. They don't change how the video decodes.
+- **ffmpeg 7.1 and 8.1.2** give the encoder the frames' primaries and transfer rather than `-color_primaries` and `-color_trc` (7.0 doesn't): their videos came out with neither, and an MP4 with no `colr` box at all. So campy also labels the frames, with a last filter in each camera's chain (`setparams`). That needs a filter chain on every path, so campy now pads frames to the encoder's block size itself, as it already did with `colorRange: "full"` or `denoise`.
+- **NVENC given RGB** is the exception: it tags its video itself, BT.601 and limited range, but without primaries or transfer. With its RGB frames labelled, ffmpeg 8.1.2 had it tag the video RGB and full range, which every reader would show wrong, so its frames aren't labelled.
+- **Bayer frames** (`pixelFormatInput: "bayer_rggb8"` and the other patterns) now go through RGB before ffmpeg makes them YUV. ffmpeg's direct Bayer-to-YUV conversion gets the colours wrong (ffmpeg 6.1, 7.0, 7.1, 8.1.2 and 9.0.2): red came back as 203 of 255, and blue with 62 of green, 16 levels off on average and up to 65. Through RGB they come back within a level. NVENC given RGB was right already. Every camera on campy's rigs is mono, so no recording so far is affected.
+- **A Jetson** (`gpuMake: "jetson"`): ffmpeg sets the same fields in the stream as it copies it (`h264_metadata`, `hevc_metadata`, with the full-range flag it already set), and the same tags in the MP4.
+
+Measured on 1 December 2026 with `tools/colour_matrix_check.py`, which encodes 32 coloured patches through campy's own commands, decodes them with BT.601 and with BT.709, and reports which matches and what the file says. Mean error of each decode, in levels of 255 (BT.601 / BT.709), for RGB frames:
+
+| Path | Computer, ffmpeg | Before | After |
+|---|---|---|---|
+| libx264, libx265 | Mac (7.1), Dell Precision 7875 (8.1.2), Jetson AGX Orin (9.0.2) | BT.601 (0.3 / 6.3), untagged | the same pixels, tagged BT.601 |
+| NVENC H.264, H.265, AV1, given `yuv420p` | Dell Precision 7875, RTX 4000 Ada (8.1.2) | BT.601 (0.3 / 6.3), untagged | tagged BT.601 |
+| NVENC H.264, H.265, AV1, given RGB | Dell Precision 7875, RTX 4000 Ada (8.1.2) | BT.601 (0.3 / 6.3), tagged BT.601 (`bt470bg`), limited | the same |
+| VA-API H.264, H.265, AV1 | EVO-X2, Radeon 8060S (Ubuntu's 6.1) | BT.601 (0.8 / 6.2), untagged | tagged BT.601 |
+| Jetson H.264, H.265 (gray frames only) | Jetson AGX Orin (9.0.2) | full range, untagged matrix | tagged BT.601, full |
+| Any path, Bayer frames | all of the above | 16-20 / 15-20 (neither) | as RGB frames |
+
+Gray frames decoded the same with either matrix, with neutral chroma, before and after, on every path. Not measured: AMF (no computer here has it) and Quick Sync. Both take frames that ffmpeg has already made YUV, with the same conversion as libx264. To check another computer or a new ffmpeg (it writes its videos to a temporary folder, or `--out`):
+```
+python tools/colour_matrix_check.py
+python tools/colour_matrix_check.py --paths hevc_qsv av1_qsv --inputs gray rgb24 bayer_rggb8
+```
+
 ## Denoising before encoding (denoise)
 `denoise: "atadenoise"` runs ffmpeg's temporal denoiser `atadenoise` (`s=5`) on each camera's frames before they are encoded. It is off by default (`denoise: "None"`), and can be set for each camera. Each pixel is averaged with the same pixel in the 2 frames before and the 2 after, but only while they differ from it by at most 4 gray levels (of 255), so no pixel moves by more than 4 and a moving animal's edges are left as they are. Measured on 9 November 2026 with two white mice in an 8-camera arena (Dell Pro Tower Plus), on frames close to what the cameras send: AV1 on Quick Sync at quality 88 wrote files 20-28% smaller, and SLEAP keypoints and 3D agreement between cameras didn't change measurably. The section "Denoising before encoding (atadenoise)" below has the measurements.
 
-- **Where it runs.** On the CPU, first, on the frames as the camera sends them (gray for a mono camera), then ffmpeg converts them to what the encoder takes: NV12 for Quick Sync and VA-API (whose `format=nv12,hwupload` it joins into one filter chain), yuv420p for the CPU, NVENC and AMF, RGB for NVENC given `pixelFormatOutput: "rgb0"`. It works with every encoder and with `colorRange: "full"`. Colour and Bayer frames are converted before the filter as well as after it, which costs more CPU; only mono cameras were measured.
+- **Where it runs.** On the CPU, first, on the frames as the camera sends them (gray for a mono camera), then ffmpeg converts them to what the encoder takes: NV12 for Quick Sync and VA-API (whose `format=nv12,hwupload` it joins into one filter chain), yuv420p for the CPU, NVENC and AMF, RGB for NVENC given `pixelFormatOutput: "rgb0"`. It works with every encoder and with `colorRange: "full"`. Colour frames are converted before the filter as well as after it, and Bayer frames go to RGB first ([Colour tags](#colour-tags-bt601)), which costs more CPU; only mono cameras were measured.
 - **CPU.** campy runs it on one thread per camera (`-filter_threads 1`). ffmpeg would otherwise start a filter thread per CPU core for each camera: about 1.5 more cores for 8 cameras at 60 fps. On one thread, 8 cameras at 60 fps used about the CPU of no filter on a Core Ultra 9 285 (1.8 cores in all with Quick Sync AV1).
 - **Measuring it on a rig.** `campy-encode-sweep --denoise atadenoise` and `campy-encode-quality --denoise atadenoise` encode with the filter on, as a recording would (both take it from `--config` too). The launch check's capacity table doesn't tell a sweep with the filter from one without.
 - **In real recordings (9 November 2026).** Two white mice in the 8-camera arena on the Dell Pro Tower Plus: 8 mono 1280 × 1024 cameras at 60 fps, AV1 on Quick Sync at quality 88, and live tracking on its RTX A2000. Two recordings with the filter on were compared with one made with it off.

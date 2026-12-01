@@ -222,7 +222,9 @@ def EncoderArgs(cam_params):
 	# levels: for the same file size, raise it by about 2. Only where ffmpeg
 	# makes the YUV frames: NVENC given RGB (pixelFormatOutput "rgb0") converts
 	# them itself, to limited range.
-	if FullRange(cam_params) and pix_fmt_out not in RGB_FORMATS:
+	pre = BayerToRgb(cam_params, pix_fmt_out) + denoise
+	full = FullRange(cam_params) and pix_fmt_out not in RGB_FORMATS
+	if full:
 		# ffmpeg before 8 converts gray frames to full-range NV12, what Quick
 		# Sync and VA-API take, with both chroma planes 0 instead of 128: the
 		# gray levels are right, but a reader that shows the video in colour
@@ -238,26 +240,39 @@ def EncoderArgs(cam_params):
 			to_nv12 = ["format=yuv420p", "scale=in_range=full:out_range=full"]
 		if pix_fmt_out == "vaapi":
 			vf = gpu_params.index("-vf") + 1
-			gpu_params[vf] = ",".join(denoise + ["scale=out_range=full"] + to_nv12 + [gpu_params[vf]])
+			gpu_params[vf] = ",".join(pre + ["scale=out_range=full"] + to_nv12 + [COLOUR_FRAMES, gpu_params[vf]])
 		else:
 			# imageio-ffmpeg pads a frame to macro_block_size with a -vf of its
 			# own, which this one would replace (ffmpeg keeps the last -vf), so
 			# the padding is done here instead
 			size = PaddedSize(cam_params, macro_block_size)
 			scale = "scale=out_range=full" if size is None else "scale={}:{}:out_range=full".format(*size)
-			gpu_params.extend(["-vf", ",".join(denoise + [scale] + to_nv12)])
+			gpu_params.extend(["-vf", ",".join(pre + [scale] + to_nv12 + [COLOUR_FRAMES])])
 			macro_block_size = 1
-		gpu_params.extend(["-color_range", "pc"])
-	elif denoise:
-		if "-vf" in gpu_params:
-			# VA-API's format=nv12,hwupload: one chain (ffmpeg keeps only the last -vf)
-			vf = gpu_params.index("-vf") + 1
-			gpu_params[vf] = ",".join(denoise + [gpu_params[vf]])
-		else:
+	elif "-vf" in gpu_params:
+		# VA-API's format=nv12,hwupload: one chain (ffmpeg keeps only the last -vf)
+		vf = gpu_params.index("-vf") + 1
+		gpu_params[vf] = ",".join(pre + [COLOUR_FRAMES, gpu_params[vf]])
+	else:
+		# Not for NVENC given RGB (pixelFormatOutput "rgb0"): it tags its video
+		# itself (BT.601, limited range), and with the frames labelled, ffmpeg
+		# 8.1.2 gave it the RGB frames' own colour space and range instead, so
+		# the video said RGB, full range (measured on the Precision 7875)
+		frames = [] if pix_fmt_out in RGB_FORMATS else [COLOUR_FRAMES]
+		if pre or frames:
 			# imageio-ffmpeg's padding -vf would be replaced by this one, as above
 			size = PaddedSize(cam_params, macro_block_size)
-			gpu_params.extend(["-vf", ",".join(denoise + ([] if size is None else ["scale={}:{}".format(*size)]))])
+			gpu_params.extend(["-vf", ",".join(pre + ([] if size is None else ["scale={}:{}".format(*size)])
+				+ frames)])
 			macro_block_size = 1
+
+	# The video's colour tags (ColourTags), on every path: its range, and the
+	# matrix it was made with. Without them each reader guesses, and a guess
+	# of the wrong matrix shifts every colour of a colour camera's video
+	# (Chrome on Linux decodes BT.709 on the GPU as BT.601). Every path's
+	# filter chain above ends with COLOUR_FRAMES, which tags the frames too,
+	# except NVENC's given RGB.
+	gpu_params.extend(ColourTags(full))
 
 	# Fragmented MP4 (fragmentedVideo, on by default), for .mp4 and .mov. A
 	# plain MP4 keeps its index (the moov atom) in memory and writes it when
@@ -306,6 +321,58 @@ def EncoderArgs(cam_params):
 
 
 RGB_FORMATS = ("rgb0", "bgr0", "rgb24", "bgr24", "rgba", "bgra")
+
+# Colour tags. Every encoder path makes YUV from a colour camera's RGB with
+# the BT.601 matrix: ffmpeg's own conversion (libx264, libx265, AMF, Quick
+# Sync, VA-API, and NVENC given yuv420p) and NVENC given RGB, which also
+# marks its video BT.601 itself (bt470bg, the same matrix). Measured with
+# tools/colour_matrix_check.py (docs/encoding.md, "Colour tags"). The tags
+# say so, so that every reader decodes with the matrix the video was made
+# with; untagged, readers guess, and Chrome on Linux decodes BT.709 video on
+# the GPU as BT.601 anyway (limited range, every version). Primaries and
+# transfer are BT.709's, which are sRGB's primaries and a camera's usual
+# gamma: what a colour camera's RGB is. No pixel changes: the tags say what
+# the conversion already did. A mono camera's video is gray, which every
+# matrix decodes the same.
+COLOUR_MATRIX = "smpte170m"
+COLOUR_TAGS = ["-colorspace", COLOUR_MATRIX, "-color_primaries", "bt709", "-color_trc", "bt709"]
+# ffmpeg 7.1 and 8.1.2 give the encoder the frames' primaries and transfer,
+# not -color_primaries' and -color_trc's: the video came out with neither,
+# and an MP4 then had no colr box at all. So the frames are tagged too, at
+# the end of each path's filter chain. This only labels them: no pixel
+# changes, and the matrix and range stay -colorspace's and -color_range's,
+# which ffmpeg converts with. The chain is also why every path pads frames
+# itself (PaddedSize), as imageio-ffmpeg's own -vf would be replaced.
+COLOUR_FRAMES = "setparams=color_primaries=bt709:color_trc=bt709"
+# The same as numbers in an H.264 or H.265 stream (Jetson: h264_metadata,
+# hevc_metadata): primaries 1 (BT.709), transfer 1 (BT.709), matrix 6 (SMPTE 170M)
+COLOUR_VUI = "colour_primaries=1:transfer_characteristics=1:matrix_coefficients=6"
+
+
+def ColourTags(full):
+	"""ffmpeg's output options that tag a video's colour: its range (full: 0-255, "pc"; else 16-235, "tv") and matrix"""
+	return ["-color_range", "pc" if full else "tv"] + COLOUR_TAGS
+
+
+def BayerToRgb(cam_params, pix_fmt_out):
+	"""
+	The filter that makes a Bayer camera's frames RGB before ffmpeg makes them
+	YUV. ffmpeg's direct Bayer-to-YUV conversion (6.1, 7.0, 7.1, 8.1 and 9.0
+	checked) gets the colours wrong: saturated red came back as 203 of 255, blue with
+	62 of green, 16 levels off on average and 65 at most (tools/
+	colour_matrix_check.py --inputs bayer_rggb8). Through RGB they come back
+	within a level. NVENC given RGB (pixelFormatOutput "rgb0") needs nothing.
+	"""
+	if str(cam_params.get("pixelFormatInput", "")).startswith("bayer_") and pix_fmt_out not in RGB_FORMATS:
+		return ["format=rgb24"]
+	return []
+
+
+def TaggedRange(output_params):
+	"""The range an encoder's output options tag the video with: "pc" (full), "tv" (limited), or None"""
+	if "-color_range" in output_params:
+		return output_params[output_params.index("-color_range") + 1]
+	return None
 
 
 def MuxerParams(cam_params, h265):
@@ -457,8 +524,11 @@ def JetsonEncoderArgs(cam_params):
 		"framerate={}/{}".format(fps.numerator, fps.denominator), "plane-strides=<{}>".format(width), "!",
 		"nvvidconv", "!", "video/x-raw(memory:NVMM),format=I420", "!",
 		element] + properties + ["!", parser, "!"]
-	output_params = ["-c", "copy", "-bsf:v", "{}=video_full_range_flag=1".format(metadata)] \
-		+ MuxerParams(cam_params, codec == "h265")
+	# The stream's own colour fields, which the encoder leaves at limited
+	# range and no matrix, set as ffmpeg copies it (its frames untouched), and
+	# the file's (the MP4's colr box) from the same tags as the other paths
+	output_params = ["-c", "copy", "-bsf:v", "{}=video_full_range_flag=1:{}".format(metadata, COLOUR_VUI)] \
+		+ ColourTags(True) + MuxerParams(cam_params, codec == "h265")
 	return {
 		"codec": element,
 		"pix_fmt_out": "yuv420p", # the video's: I420, full range
@@ -831,7 +901,7 @@ def OpenWriter(cam_params, queue, new=False, path=None):
 		else:
 			startup.Video("Opened: {} using GPU {} to compress the stream.".format(full_file_name, cam_params["gpuID"]),
 				cam_params, first=path is None)
-		if FullRange(cam_params) and "-color_range" not in enc["output_params"] and "gst" not in enc:
+		if FullRange(cam_params) and TaggedRange(enc["output_params"]) != "pc" and "gst" not in enc:
 			Say("{}: colorRange \"full\" does nothing with pixelFormatOutput \"{}\": {} converts RGB to limited-range "
 				"video itself. Use pixelFormatOutput \"yuv420p\" for full range.".format(
 				cam_params["cameraName"], enc["pix_fmt_out"], enc["codec"]))

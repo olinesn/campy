@@ -14,6 +14,11 @@ FRAGMENTED = ["-movflags", "+frag_keyframe+empty_moov+delay_moov+default_base_mo
 	"-frag_duration", "1000000", "-flush_packets", "1"]
 # and an H.265 one also this (Apple's decoders need hvc1)
 HVC1 = ["-tag:v", "hvc1"]
+# Every video ends with its colour tags (writer.ColourTags): range, then BT.601's matrix
+LIMITED = ["-color_range", "tv", "-colorspace", "smpte170m", "-color_primaries", "bt709", "-color_trc", "bt709"]
+FULL = ["-color_range", "pc"] + LIMITED[2:]
+# and the frames are labelled with the same primaries and transfer (writer.COLOUR_FRAMES)
+FRAMES = "setparams=color_primaries=bt709:color_trc=bt709"
 
 
 def cam(**overrides):
@@ -24,34 +29,35 @@ def cam(**overrides):
 	return params
 
 
-def test_cpu_args_unchanged():
+def test_cpu_args():
 	enc = writer.EncoderArgs(cam(pixelFormatOutput="rgb0"))
 	assert enc["codec"] == "libx264"
 	assert enc["pix_fmt_out"] == "yuv420p" # rgb0 is mapped for the CPU path
 	assert enc["output_params"] == FRAGMENTED + ["-preset", "fast", "-tune", "fastdecode", "-crf", "21",
-		"-bufsize", "20M", "-maxrate", "10M", "-bf:v", "4"]
+		"-bufsize", "20M", "-maxrate", "10M", "-bf:v", "4", "-vf", FRAMES] + LIMITED
 	assert enc["input_params"] == ["-an"]
-	assert enc["macro_block_size"] == 16
+	assert enc["macro_block_size"] == 1 # campy's -vf pads, if a frame needs it: imageio's would replace it
 	assert enc["key"] == "libx264/fast"
 	assert enc["device"] == "cpu"
 
 
-def test_nvidia_amd_intel_args_unchanged():
+def test_nvidia_amd_intel_args():
 	nv = writer.EncoderArgs(cam(gpuID=1, gpuMake="nvidia", codec="h265"))
 	assert nv["codec"] == "hevc_nvenc"
-	assert nv["output_params"] == FRAGMENTED + HVC1 + ["-preset", "fast", "-qp", "21", "-bf:v", "0", "-gpu", "1"]
+	assert nv["output_params"] == FRAGMENTED + HVC1 + ["-preset", "fast", "-qp", "21", "-bf:v", "0", "-gpu", "1",
+		"-vf", FRAMES] + LIMITED
 	assert nv["key"] == "hevc_nvenc/fast"
 
 	amd = writer.EncoderArgs(cam(gpuID=0, gpuMake="amd"))
 	assert amd["codec"] == "h264_amf"
 	assert amd["output_params"] == FRAGMENTED + ["-usage", "lowlatency", "-rc", "cqp", "-qp_i", "21",
-		"-qp_p", "21", "-qp_b", "21", "-bf:v", "0"]
+		"-qp_p", "21", "-qp_b", "21", "-bf:v", "0", "-vf", FRAMES] + LIMITED
 	assert amd["key"] == "h264_amf"
 
 	qsv = writer.EncoderArgs(cam(gpuID=0, gpuMake="intel", pixelFormatOutput="rgb0"))
 	assert qsv["codec"] == "h264_qsv"
 	assert qsv["pix_fmt_out"] == "nv12"
-	assert qsv["output_params"] == FRAGMENTED + ["-bf:v", "0", "-preset", "faster", "-q", "22"]
+	assert qsv["output_params"] == FRAGMENTED + ["-bf:v", "0", "-preset", "faster", "-q", "22", "-vf", FRAMES] + LIMITED
 
 
 # ffmpeg options that apply to an input only (OPT_INPUT in fftools/ffmpeg_opt.c).
@@ -121,7 +127,8 @@ def test_vaapi_args():
 	assert enc["codec"] == "h264_vaapi"
 	assert enc["input_params"] == ["-an", "-init_hw_device", "vaapi=va:/dev/dri/renderD129",
 		"-filter_hw_device", "va"]
-	assert enc["output_params"] == FRAGMENTED + ["-vf", "format=nv12,hwupload", "-rc_mode", "CQP", "-qp", "21", "-bf", "0"]
+	assert enc["output_params"] == FRAGMENTED + ["-vf", FRAMES + ",format=nv12,hwupload", "-rc_mode", "CQP", "-qp", "21",
+		"-bf", "0"] + LIMITED
 	assert enc["pix_fmt_out"] == "vaapi"
 	assert enc["macro_block_size"] == 1 # no padding filter: it would replace -vf
 	assert enc["key"] == "h264_vaapi"
@@ -144,24 +151,27 @@ def test_av1_on_nvenc_and_quick_sync():
 	# As on VA-API, quality is AV1's quantizer index (0-255), passed as it is
 	nv = writer.EncoderArgs(cam(gpuID=0, gpuMake="nvidia", codec="av1", quality=88))
 	assert nv["codec"] == "av1_nvenc"
-	assert nv["output_params"] == FRAGMENTED + ["-preset", "fast", "-qp", "88", "-bf:v", "0", "-gpu", "0"]
+	assert nv["output_params"] == FRAGMENTED + ["-preset", "fast", "-qp", "88", "-bf:v", "0", "-gpu", "0",
+		"-vf", FRAMES] + LIMITED
 	assert nv["key"] == "av1_nvenc/fast"
 
 	qsv = writer.EncoderArgs(cam(gpuID=0, gpuMake="intel", codec="av1", quality=88))
 	assert qsv["codec"] == "av1_qsv"
-	assert qsv["output_params"] == FRAGMENTED + ["-bf:v", "0", "-preset", "faster", "-q", "88"]
+	assert qsv["output_params"] == FRAGMENTED + ["-bf:v", "0", "-preset", "faster", "-q", "88", "-vf", FRAMES] + LIMITED
 	assert qsv["key"] == "av1_qsv/faster"
 
 	# H.264 and H.265 on Quick Sync keep quality + 1
 	for codec, name in (("h264", "h264_qsv"), ("h265", "hevc_qsv")):
 		enc = writer.EncoderArgs(cam(gpuID=0, gpuMake="intel", codec=codec, quality=24))
 		tag = HVC1 if codec == "h265" else []
-		assert enc["codec"] == name and enc["output_params"] == FRAGMENTED + tag + ["-bf:v", "0", "-preset", "faster", "-q", "25"]
+		assert enc["codec"] == name and enc["output_params"] == FRAGMENTED + tag + ["-bf:v", "0", "-preset", "faster", "-q", "25",
+			"-vf", FRAMES] + LIMITED
 
 
 def test_keyframe_interval_applies_to_vaapi():
 	enc = writer.EncoderArgs(cam(gpuID=0, gpuMake="vaapi", frameRate=60, keyframeInterval=0.5))
-	assert enc["output_params"][-2:] == ["-g", "30"]
+	params = enc["output_params"]
+	assert params[params.index("-g") + 1] == "30"
 
 
 class Captured(Exception):
@@ -307,7 +317,7 @@ def test_limited_range_is_the_default_and_unchanged():
 		gpu = {} if make is None else {"gpuID": 0, "gpuMake": make}
 		default = writer.EncoderArgs(cam(**gpu))
 		assert writer.EncoderArgs(cam(colorRange="limited", **gpu)) == default
-		assert "-color_range" not in default["output_params"]
+		assert default["output_params"][-len(LIMITED):] == LIMITED # tagged limited range (tv)
 
 
 @pytest.fixture
@@ -323,7 +333,7 @@ def test_full_range_args(make, ffmpeg_version):
 	ffmpeg_version((8, 1))
 	gpu = {} if make is None else {"gpuID": 0, "gpuMake": make}
 	enc = writer.EncoderArgs(cam(colorRange="full", **gpu))
-	assert enc["output_params"][-4:] == ["-vf", "scale=out_range=full", "-color_range", "pc"]
+	assert enc["output_params"][-10:] == ["-vf", "scale=out_range=full," + FRAMES] + FULL
 	assert enc["output_params"].count("-vf") == 1
 	assert enc["macro_block_size"] == 1 # 320x240 needs no padding, and imageio's would replace -vf
 	assert writer.EncoderArgs(cam(colorRange="FULL", **gpu)) == enc
@@ -333,8 +343,8 @@ def test_full_range_on_vaapi_scales_before_the_upload(ffmpeg_version):
 	ffmpeg_version((8, 1))
 	enc = writer.EncoderArgs(cam(gpuID=0, gpuMake="vaapi", colorRange="full"))
 	params = enc["output_params"]
-	assert params[params.index("-vf") + 1] == "scale=out_range=full,format=nv12,hwupload"
-	assert params.count("-vf") == 1 and params[-2:] == ["-color_range", "pc"]
+	assert params[params.index("-vf") + 1] == "scale=out_range=full," + FRAMES + ",format=nv12,hwupload"
+	assert params.count("-vf") == 1 and params[-len(FULL):] == FULL
 
 
 # ffmpeg before 8 converts gray frames to full-range NV12 with chroma 0 (a
@@ -349,14 +359,17 @@ def test_full_range_nv12_from_gray_goes_through_yuv420p_before_ffmpeg_8(version,
 	def vf(**values):
 		params = writer.EncoderArgs(cam(colorRange="full", **values))["output_params"]
 		return params[params.index("-vf") + 1]
-	assert vf(gpuID=0, gpuMake="intel") == "scale=out_range=full," + DETOUR
-	assert vf(gpuID=0, gpuMake="intel", frameWidth=330, frameHeight=250) == "scale=336:256:out_range=full," + DETOUR
-	assert vf(gpuID=0, gpuMake="vaapi") == "scale=out_range=full," + DETOUR + ",format=nv12,hwupload"
+	assert vf(gpuID=0, gpuMake="intel") == "scale=out_range=full," + DETOUR + "," + FRAMES
+	assert vf(gpuID=0, gpuMake="intel", frameWidth=330, frameHeight=250) == \
+		"scale=336:256:out_range=full," + DETOUR + "," + FRAMES
+	assert vf(gpuID=0, gpuMake="vaapi") == "scale=out_range=full," + DETOUR + "," + FRAMES + ",format=nv12,hwupload"
 	# yuv420p (CPU, NVENC, AMF) and colour cameras' frames come out right as they are
 	for gpu in ({}, {"gpuID": 0, "gpuMake": "nvidia"}, {"gpuID": 0, "gpuMake": "amd"}):
-		assert vf(**gpu) == "scale=out_range=full"
-	assert vf(gpuID=0, gpuMake="intel", pixelFormatInput="bayer_bggr8") == "scale=out_range=full"
-	assert vf(gpuID=0, gpuMake="vaapi", pixelFormatInput="rgb24") == "scale=out_range=full,format=nv12,hwupload"
+		assert vf(**gpu) == "scale=out_range=full," + FRAMES
+	# (Bayer frames go through RGB first: test_bayer_frames_go_through_rgb)
+	assert vf(gpuID=0, gpuMake="intel", pixelFormatInput="bayer_bggr8") == "format=rgb24,scale=out_range=full," + FRAMES
+	assert vf(gpuID=0, gpuMake="vaapi", pixelFormatInput="rgb24") == \
+		"scale=out_range=full," + FRAMES + ",format=nv12,hwupload"
 
 
 @pytest.mark.parametrize("version", [(8, 0), (8, 1), (9, 0)])
@@ -402,11 +415,11 @@ def test_full_range_pads_as_imageio_would():
 	# imageio-ffmpeg scales 330x250 up to 336x256 with a -vf of its own; with
 	# full range that scaling is in campy's -vf, and imageio adds none
 	enc = writer.EncoderArgs(cam(colorRange="full", frameWidth=330, frameHeight=250))
-	assert enc["output_params"][-4:-2] == ["-vf", "scale=336:256:out_range=full"]
+	assert enc["output_params"][-10:-8] == ["-vf", "scale=336:256:out_range=full," + FRAMES]
 	assert enc["macro_block_size"] == 1
 	# A RatCam's sides only need to be even
 	ratcam = writer.EncoderArgs(cam(colorRange="full", cameraMake="ratcam", frameWidth=160, frameHeight=120))
-	assert ratcam["output_params"][-4:-2] == ["-vf", "scale=out_range=full"]
+	assert ratcam["output_params"][-10:-8] == ["-vf", "scale=out_range=full," + FRAMES]
 
 
 def test_full_range_leaves_nvenc_rgb_input_alone(tmp_path, monkeypatch, capsys):
@@ -416,10 +429,12 @@ def test_full_range_leaves_nvenc_rgb_input_alone(tmp_path, monkeypatch, capsys):
 		videoFolder=str(tmp_path), videoFilename="v.mp4")
 	enc = writer.EncoderArgs(params)
 	assert enc == writer.EncoderArgs(dict(params, colorRange="limited"))
-	assert "-color_range" not in enc["output_params"] and "-vf" not in enc["output_params"]
+	# tagged limited range, as NVENC makes it, and no filter: with its frames
+	# labelled (COLOUR_FRAMES), ffmpeg 8.1 had NVENC tag the video RGB, full range
+	assert enc["output_params"][-len(LIMITED):] == LIMITED and "-vf" not in enc["output_params"]
 	cmd = CapturedCommand(params, monkeypatch)
 	assert 'colorRange "full" does nothing with pixelFormatOutput "rgb0"' in capsys.readouterr().out
-	assert "-color_range" not in cmd
+	assert cmd[cmd.index("-color_range") + 1] == "tv"
 
 
 def CapturedCommand(params, monkeypatch):
@@ -443,7 +458,7 @@ def test_full_range_command(tmp_path, monkeypatch):
 	params = cam(colorRange="full", frameWidth=330, frameHeight=250, videoFolder=str(tmp_path), videoFilename="v.mp4")
 	cmd = CapturedCommand(params, monkeypatch)
 	assert cmd.count("-vf") == 1 # campy's, which pads; not imageio's as well
-	assert cmd[cmd.index("-vf") + 1] == "scale=336:256:out_range=full"
+	assert cmd[cmd.index("-vf") + 1] == "scale=336:256:out_range=full," + FRAMES
 	assert cmd[cmd.index("-color_range") + 1] == "pc" and cmd.index("-color_range") > cmd.index("-i")
 
 
