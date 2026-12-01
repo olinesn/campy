@@ -134,10 +134,11 @@ Measured on 1 December 2026 with `tools/colour_matrix_check.py`, which encodes 3
 | NVENC H.264, H.265, AV1, given `yuv420p` | Dell Precision 7875, RTX 4000 Ada (8.1.2) | BT.601 (0.3 / 6.3), untagged | tagged BT.601 |
 | NVENC H.264, H.265, AV1, given RGB | Dell Precision 7875, RTX 4000 Ada (8.1.2) | BT.601 (0.3 / 6.3), tagged BT.601 (`bt470bg`), limited, no primaries or transfer | the same, with sRGB's primaries and transfer |
 | VA-API H.264, H.265, AV1 | EVO-X2, Radeon 8060S (Ubuntu's 6.1) | BT.601 (0.3 / 6.3), untagged | tagged BT.601 |
+| Quick Sync H.264, H.265, AV1 | Dell Pro Tower Plus, Core Ultra 9 285 (8.1.3) | BT.601 (0.3-0.4 / 6.2-6.3), untagged | tagged BT.601 |
 | Jetson H.264, H.265 (gray frames only) | Jetson AGX Orin (9.0.2) | full range, untagged matrix | tagged BT.601, full |
 | Any path, Bayer frames | all of the above | 16-20 / 15-20 (neither) | as RGB frames |
 
-Gray frames decoded the same with either matrix, with neutral chroma, before and after, on every path. Not measured: AMF (no computer here has it) and Quick Sync. Both take frames that ffmpeg has already made YUV, with the same conversion as libx264. To check another computer or a new ffmpeg (it writes its videos to a temporary folder, or `--out`):
+Gray frames decoded the same with either matrix, with neutral chroma, before and after, on every path. Not measured: AMF (no computer here has it), which takes frames that ffmpeg has already made YUV, with the same conversion as libx264. To check another computer or a new ffmpeg (it writes its videos to a temporary folder, or `--out`):
 ```
 python tools/colour_matrix_check.py
 python tools/colour_matrix_check.py --paths hevc_qsv av1_qsv --inputs gray rgb24 bayer_rggb8
