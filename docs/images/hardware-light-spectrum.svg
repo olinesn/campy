@@ -6,7 +6,7 @@ svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--p
 --p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
 --ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
 --mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
---tb:#2f855a;--tbs:#1c5a3b;--copper:#c8892e;--insul:#ffffff;
+--lever:#f39a45;--levers:#a3590f;--copper:#c8892e;--insul:#ffffff;
 color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
 @media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
 --panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
@@ -14,7 +14,7 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 --p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
 --ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
 --mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0;
---tb:#2f855a;--tbs:#8fd9b0;--copper:#e0a246;--insul:#d9dde2}}
+--lever:#d9822b;--levers:#f6b26b;--copper:#e0a246;--insul:#d9dde2}}
 .bg{fill:var(--bg)}
 .h{fill:var(--fg);font-size:19px;font-weight:650}
 .t{fill:var(--fg);font-size:14px}
@@ -40,9 +40,11 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 .frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
 .metal{fill:var(--metal);stroke:var(--metals);stroke-width:1}
 .ridge{stroke:var(--metals);stroke-width:.9}
-.tblock{fill:var(--tb);stroke:var(--tbs);stroke-width:1}
-.screw{fill:var(--term);stroke:var(--metals);stroke-width:.8}
-.slot{stroke:var(--metals);stroke-width:1}
+.boot{fill:var(--body);stroke:var(--bodys);stroke-width:.8}
+.lead-c{stroke:var(--body);stroke-width:4.5;fill:none;stroke-linecap:round}
+.wago{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.lever{fill:var(--lever);stroke:var(--levers);stroke-width:.8}
+.hole{fill:var(--inside)}
 .coax{stroke:var(--body);stroke-width:8;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .coax-core{stroke:var(--trig);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .jacket{stroke:var(--body);stroke-width:6;fill:none;stroke-linecap:round;stroke-linejoin:round}

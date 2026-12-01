@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 664" width="900" height="664" role="img" aria-label="The trigger, step by step. 1: the computer tells a trigger board, an Arduino Nano ESP32, the frame rate over USB-C, and the board makes a short pulse for every frame. 2: a BNC cable carries the pulse: its centre wire is the signal and the braided shield around it is ground. 3: at each camera a T adapter splits the cable, so one line reaches every camera. 4: a breakout, a BNC plug with two screw terminals, plugs into the T and brings the signal and ground out on its two screws. 5: the camera's trigger cable, a 6-pin plug with bare wires, has its Line3 wire screwed to signal and its ground wire to ground. 6: each pulse on Line3 starts an exposure, on every camera at the same moment.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 664" width="900" height="664" role="img" aria-label="The trigger, step by step. 1: the computer tells a trigger board, an Arduino Nano ESP32, the frame rate over USB-C, and the board makes a short pulse for every frame. 2: a BNC cable carries the pulse: its centre wire is the signal and the braided shield around it is ground. 3: at each camera a T adapter splits the cable, so one line reaches every camera. 4: a breakout, a BNC socket on a short lead, takes the T's middle, which is a plug, and brings the signal and ground out on two wires that end in pins. At the board, another breakout's pins go into the board's screw terminals. 5: the camera's trigger cable, a 6-pin plug with bare wires: its Line3 wire and the breakout's signal pin go into one lever connector, its ground wire and the ground pin into another. 6: each pulse on Line3 starts an exposure, on every camera at the same moment.">
 <style>
 svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;
 --body:#34383e;--bodys:#15171a;--lens:#1b1d21;--ring:#8d949d;--glass:#9fc4d8;--led:#2da44e;
@@ -6,7 +6,7 @@ svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--p
 --p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
 --ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
 --mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
---tb:#2f855a;--tbs:#1c5a3b;--copper:#c8892e;--insul:#ffffff;
+--lever:#f39a45;--levers:#a3590f;--copper:#c8892e;--insul:#ffffff;
 color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
 @media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
 --panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
@@ -14,7 +14,7 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 --p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
 --ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
 --mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0;
---tb:#2f855a;--tbs:#8fd9b0;--copper:#e0a246;--insul:#d9dde2}}
+--lever:#d9822b;--levers:#f6b26b;--copper:#e0a246;--insul:#d9dde2}}
 .bg{fill:var(--bg)}
 .h{fill:var(--fg);font-size:19px;font-weight:650}
 .t{fill:var(--fg);font-size:14px}
@@ -40,9 +40,11 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 .frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
 .metal{fill:var(--metal);stroke:var(--metals);stroke-width:1}
 .ridge{stroke:var(--metals);stroke-width:.9}
-.tblock{fill:var(--tb);stroke:var(--tbs);stroke-width:1}
-.screw{fill:var(--term);stroke:var(--metals);stroke-width:.8}
-.slot{stroke:var(--metals);stroke-width:1}
+.boot{fill:var(--body);stroke:var(--bodys);stroke-width:.8}
+.lead-c{stroke:var(--body);stroke-width:4.5;fill:none;stroke-linecap:round}
+.wago{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.lever{fill:var(--lever);stroke:var(--levers);stroke-width:.8}
+.hole{fill:var(--inside)}
 .coax{stroke:var(--body);stroke-width:8;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .coax-core{stroke:var(--trig);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .jacket{stroke:var(--body);stroke-width:6;fill:none;stroke-linecap:round;stroke-linejoin:round}
@@ -111,9 +113,9 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 <text x="140" y="242.2" class="badge-t" text-anchor="middle">1</text>
 <text x="186" y="306" class="ts" text-anchor="middle">trigger board</text>
 <text x="186" y="321" class="ts" text-anchor="middle">(Arduino Nano ESP32)</text>
-<path d="M232,262 C246,262 248,263.5 263,263.5" class="gnd"/>
-<path d="M232,276 C246,276 248,272.5 263,272.5" class="trig-thin"/>
-<g transform="translate(304,268) rotate(180) scale(1.0)"><rect x="0" y="-8.5" width="11" height="17" rx="1.5" class="metal"/><path d="M3,-8.5 L3,8.5 M5.5,-8.5 L5.5,8.5 M8,-8.5 L8,8.5" class="ridge"/><rect x="11" y="-6" width="8" height="12" class="metal"/><rect x="19" y="-10" width="22" height="20" rx="2" class="tblock"/><circle cx="29" cy="-4.5" r="3.3" class="screw"/><path d="M26.8,-4.5 L31.2,-4.5" class="slot"/><circle cx="29" cy="4.5" r="3.3" class="screw"/><path d="M26.8,4.5 L31.2,4.5" class="slot"/></g>
+<path d="M266,266.5 C243.9,266.5 223,220.9 223,243" class="trig-thin"/><g transform="translate(223,243) rotate(90) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--trig)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M266,269.5 C236.7,269.5 206.6,213.7 206.6,243" class="gnd"/><g transform="translate(206.6,243) rotate(90) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--gnd)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<g transform="translate(304,268) rotate(180) scale(1.0)"><rect x="0" y="-6.5" width="13" height="13" rx="1.5" class="metal"/><circle cx="3.6" cy="-7.4" r="1.5" class="metal"/><circle cx="3.6" cy="7.4" r="1.5" class="metal"/><rect x="13" y="-4.5" width="6" height="9" class="metal"/><path d="M26,0 L38,0" class="lead-c"/><path d="M19,-4.2 L26,-2.8 L26,2.8 L19,4.2 Z" class="boot"/></g>
 <path d="M304,268 L836,268 L846,258 L846,250" class="coax"/><path d="M304,268 L836,268 L846,258 L846,250" class="coax-core"/>
 <path d="M318,236 L330,236 L330,218 L337,218 L337,236 L362,236 L362,218 L369,218 L369,236 L394,236 L394,218 L401,218 L401,236 L426,236 L426,218 L433,218 L433,236 L452,236" style="stroke:var(--trig);stroke-width:2;fill:none"/>
 <text x="318" y="206" class="ms">one pulse per frame</text>
@@ -121,37 +123,50 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 <text x="360" y="298.2" class="badge-t" text-anchor="middle">2</text>
 <text x="374" y="298" class="ts">BNC cable</text>
 <g transform="translate(470,268) rotate(0) scale(1.0)"><rect x="-5.5" y="-18" width="11" height="14" rx="1" class="metal"/><rect x="-7" y="-18" width="14" height="5" rx="1" class="metal"/><rect x="-18" y="-6" width="36" height="12" rx="2" class="metal"/><rect x="-18" y="-7.5" width="6" height="15" rx="1" class="metal"/><rect x="12" y="-7.5" width="6" height="15" rx="1" class="metal"/><path d="M-15.5,-7.5 L-15.5,7.5 M15.5,-7.5 L15.5,7.5 M-7,-15.5 L7,-15.5" class="ridge"/></g>
-<g transform="translate(470,250) rotate(-90) scale(1.0)"><rect x="0" y="-8.5" width="11" height="17" rx="1.5" class="metal"/><path d="M3,-8.5 L3,8.5 M5.5,-8.5 L5.5,8.5 M8,-8.5 L8,8.5" class="ridge"/><rect x="11" y="-6" width="8" height="12" class="metal"/><rect x="19" y="-10" width="22" height="20" rx="2" class="tblock"/><circle cx="29" cy="-4.5" r="3.3" class="screw"/><path d="M26.8,-4.5 L31.2,-4.5" class="slot"/><circle cx="29" cy="4.5" r="3.3" class="screw"/><path d="M26.8,4.5 L31.2,4.5" class="slot"/></g>
-<path d="M465.5,209 L465.5,201 L470,195" class="trig-thin"/>
-<path d="M474.5,209 L474.5,201 L470,195" class="gnd"/>
-<path d="M470,195 L470,169" class="jacket"/>
-<circle cx="470" cy="163" r="7" class="metal"/>
-<g transform="translate(470,126) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<path d="M468.5,218 C468.5,212 471,199.9 465,199.9" class="trig-thin"/><g transform="translate(465,199.9) rotate(180) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--trig)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M471.5,218 C471.5,212 469,199.9 475,199.9" class="gnd"/><g transform="translate(475,199.9) rotate(0) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--gnd)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M468.5,180 C468.5,186 466,192.1 460,192.1" class="trig-thin"/><path d="M460,192.1 L456,192.1" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<path d="M471.5,180 C471.5,186 474,192.1 480,192.1" class="gnd"/><path d="M480,192.1 L484,192.1" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<g transform="translate(448,196) rotate(-90) scale(1.0)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<g transform="translate(492,196) rotate(90) scale(1.0)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<g transform="translate(470,250) rotate(-90) scale(1.0)"><rect x="0" y="-6.5" width="13" height="13" rx="1.5" class="metal"/><circle cx="3.6" cy="-7.4" r="1.5" class="metal"/><circle cx="3.6" cy="7.4" r="1.5" class="metal"/><rect x="13" y="-4.5" width="6" height="9" class="metal"/><path d="M26,0 L32,0" class="lead-c"/><path d="M19,-4.2 L26,-2.8 L26,2.8 L19,4.2 Z" class="boot"/></g>
+<path d="M470,180.0 L470,166.0" class="jacket"/>
+<circle cx="470" cy="159.0" r="7" class="metal"/>
+<g transform="translate(470,122) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
 <circle cx="502" cy="294" r="9.5" class="badge"/>
 <text x="502" y="298.2" class="badge-t" text-anchor="middle">3</text>
 <text x="516" y="298" class="ts">T adapter</text>
-<circle cx="502" cy="228" r="9.5" class="badge"/>
-<text x="502" y="232.2" class="badge-t" text-anchor="middle">4</text>
-<text x="516" y="232" class="ts">breakout</text>
-<circle cx="502" cy="181" r="9.5" class="badge"/>
-<text x="502" y="185.2" class="badge-t" text-anchor="middle">5</text>
-<text x="516" y="185" class="ts">trigger cable</text>
-<circle cx="502" cy="111" r="9.5" class="badge"/>
-<text x="502" y="115.2" class="badge-t" text-anchor="middle">6</text>
-<text x="516" y="115" class="ts">camera</text>
+<circle cx="502" cy="234" r="9.5" class="badge"/>
+<text x="502" y="238.2" class="badge-t" text-anchor="middle">4</text>
+<text x="516" y="238" class="ts">breakout</text>
+<circle cx="502" cy="168" r="9.5" class="badge"/>
+<text x="502" y="172.2" class="badge-t" text-anchor="middle">5</text>
+<text x="516" y="172" class="ts">trigger cable</text>
+<circle cx="502" cy="106" r="9.5" class="badge"/>
+<text x="502" y="110.2" class="badge-t" text-anchor="middle">6</text>
+<text x="516" y="110" class="ts">camera</text>
+<text x="506" y="200" class="ms">lever connectors</text>
 <g transform="translate(660,268) rotate(0) scale(1.0)"><rect x="-5.5" y="-18" width="11" height="14" rx="1" class="metal"/><rect x="-7" y="-18" width="14" height="5" rx="1" class="metal"/><rect x="-18" y="-6" width="36" height="12" rx="2" class="metal"/><rect x="-18" y="-7.5" width="6" height="15" rx="1" class="metal"/><rect x="12" y="-7.5" width="6" height="15" rx="1" class="metal"/><path d="M-15.5,-7.5 L-15.5,7.5 M15.5,-7.5 L15.5,7.5 M-7,-15.5 L7,-15.5" class="ridge"/></g>
-<g transform="translate(660,250) rotate(-90) scale(1.0)"><rect x="0" y="-8.5" width="11" height="17" rx="1.5" class="metal"/><path d="M3,-8.5 L3,8.5 M5.5,-8.5 L5.5,8.5 M8,-8.5 L8,8.5" class="ridge"/><rect x="11" y="-6" width="8" height="12" class="metal"/><rect x="19" y="-10" width="22" height="20" rx="2" class="tblock"/><circle cx="29" cy="-4.5" r="3.3" class="screw"/><path d="M26.8,-4.5 L31.2,-4.5" class="slot"/><circle cx="29" cy="4.5" r="3.3" class="screw"/><path d="M26.8,4.5 L31.2,4.5" class="slot"/></g>
-<path d="M655.5,209 L655.5,201 L660,195" class="trig-thin"/>
-<path d="M664.5,209 L664.5,201 L660,195" class="gnd"/>
-<path d="M660,195 L660,169" class="jacket"/>
-<circle cx="660" cy="163" r="7" class="metal"/>
-<g transform="translate(660,126) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
-<g transform="translate(846,250) rotate(-90) scale(1.0)"><rect x="0" y="-8.5" width="11" height="17" rx="1.5" class="metal"/><path d="M3,-8.5 L3,8.5 M5.5,-8.5 L5.5,8.5 M8,-8.5 L8,8.5" class="ridge"/><rect x="11" y="-6" width="8" height="12" class="metal"/><rect x="19" y="-10" width="22" height="20" rx="2" class="tblock"/><circle cx="29" cy="-4.5" r="3.3" class="screw"/><path d="M26.8,-4.5 L31.2,-4.5" class="slot"/><circle cx="29" cy="4.5" r="3.3" class="screw"/><path d="M26.8,4.5 L31.2,4.5" class="slot"/></g>
-<path d="M841.5,209 L841.5,201 L846,195" class="trig-thin"/>
-<path d="M850.5,209 L850.5,201 L846,195" class="gnd"/>
-<path d="M846,195 L846,169" class="jacket"/>
-<circle cx="846" cy="163" r="7" class="metal"/>
-<g transform="translate(846,126) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<path d="M658.5,218 C658.5,212 661,199.9 655,199.9" class="trig-thin"/><g transform="translate(655,199.9) rotate(180) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--trig)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M661.5,218 C661.5,212 659,199.9 665,199.9" class="gnd"/><g transform="translate(665,199.9) rotate(0) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--gnd)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M658.5,180 C658.5,186 656,192.1 650,192.1" class="trig-thin"/><path d="M650,192.1 L646,192.1" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<path d="M661.5,180 C661.5,186 664,192.1 670,192.1" class="gnd"/><path d="M670,192.1 L674,192.1" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<g transform="translate(638,196) rotate(-90) scale(1.0)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<g transform="translate(682,196) rotate(90) scale(1.0)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<g transform="translate(660,250) rotate(-90) scale(1.0)"><rect x="0" y="-6.5" width="13" height="13" rx="1.5" class="metal"/><circle cx="3.6" cy="-7.4" r="1.5" class="metal"/><circle cx="3.6" cy="7.4" r="1.5" class="metal"/><rect x="13" y="-4.5" width="6" height="9" class="metal"/><path d="M26,0 L32,0" class="lead-c"/><path d="M19,-4.2 L26,-2.8 L26,2.8 L19,4.2 Z" class="boot"/></g>
+<path d="M660,180.0 L660,166.0" class="jacket"/>
+<circle cx="660" cy="159.0" r="7" class="metal"/>
+<g transform="translate(660,122) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<path d="M844.5,218 C844.5,212 847,199.9 841,199.9" class="trig-thin"/><g transform="translate(841,199.9) rotate(180) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--trig)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M847.5,218 C847.5,212 845,199.9 851,199.9" class="gnd"/><g transform="translate(851,199.9) rotate(0) scale(1.0)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--gnd)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M844.5,180 C844.5,186 842,192.1 836,192.1" class="trig-thin"/><path d="M836,192.1 L832,192.1" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<path d="M847.5,180 C847.5,186 850,192.1 856,192.1" class="gnd"/><path d="M856,192.1 L860,192.1" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<g transform="translate(824,196) rotate(-90) scale(1.0)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<g transform="translate(868,196) rotate(90) scale(1.0)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<g transform="translate(846,250) rotate(-90) scale(1.0)"><rect x="0" y="-6.5" width="13" height="13" rx="1.5" class="metal"/><circle cx="3.6" cy="-7.4" r="1.5" class="metal"/><circle cx="3.6" cy="7.4" r="1.5" class="metal"/><rect x="13" y="-4.5" width="6" height="9" class="metal"/><path d="M26,0 L32,0" class="lead-c"/><path d="M19,-4.2 L26,-2.8 L26,2.8 L19,4.2 Z" class="boot"/></g>
+<path d="M846,180.0 L846,166.0" class="jacket"/>
+<circle cx="846" cy="159.0" r="7" class="metal"/>
+<g transform="translate(846,122) rotate(-90) scale(1.0)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
 <rect x="16" y="352" width="868" height="270" rx="10" class="panel"/>
 <text x="32" y="380" class="t b">Up close: one camera's connection</text>
 <circle cx="92" cy="470" r="27" style="fill:var(--body)"/>
@@ -176,35 +191,40 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 <text x="234" y="452" class="ts" text-anchor="end">T adapter:</text>
 <text x="234" y="467" class="ts" text-anchor="end">one line in,</text>
 <text x="234" y="482" class="ts" text-anchor="end">two out</text>
-<g transform="translate(282.4,480) rotate(0) scale(1.8)"><rect x="0" y="-8.5" width="11" height="17" rx="1.5" class="metal"/><path d="M3,-8.5 L3,8.5 M5.5,-8.5 L5.5,8.5 M8,-8.5 L8,8.5" class="ridge"/><rect x="11" y="-6" width="8" height="12" class="metal"/><rect x="19" y="-10" width="22" height="20" rx="2" class="tblock"/><circle cx="29" cy="-4.5" r="3.3" class="screw"/><path d="M26.8,-4.5 L31.2,-4.5" class="slot"/><circle cx="29" cy="4.5" r="3.3" class="screw"/><path d="M26.8,4.5 L31.2,4.5" class="slot"/></g>
-<text x="334.6" y="451.9" class="ms" text-anchor="middle">signal</text>
-<text x="334.6" y="518.1" class="ms" text-anchor="middle">ground</text>
-<circle cx="312.4" cy="414" r="9.5" class="badge"/>
-<text x="312.4" y="418.2" class="badge-t" text-anchor="middle">4</text>
-<text x="326.4" y="418" class="ts">breakout: a BNC plug</text>
-<text x="326.4" y="433" class="ts">with two screw terminals</text>
-<path d="M356.2,471.9 C400,471.9 420,476 452,477" class="trig-thin"/>
-<path d="M356.2,488.1 C400,488.1 420,484 452,483" class="gnd"/>
-<path d="M452,476.8 C438,473.6 430,464 422,459.2" style="stroke:#8b949e;stroke-width:1.6;fill:none;opacity:.7;stroke-linecap:round"/>
-<path d="M452,478.0 C438,476.0 430,470 422,467.0" style="stroke:#b08968;stroke-width:1.6;fill:none;opacity:.7;stroke-linecap:round"/>
-<path d="M452,482.0 C438,484.0 430,490 422,493.0" style="stroke:#9a7fd1;stroke-width:1.6;fill:none;opacity:.7;stroke-linecap:round"/>
-<path d="M452,483.2 C438,486.4 430,496 422,500.8" style="stroke:#6b9bd1;stroke-width:1.6;fill:none;opacity:.7;stroke-linecap:round"/>
-<path d="M452,480 L598,480" class="jacket" style="stroke-width:9"/>
-<circle cx="610" cy="480" r="13" class="metal"/>
+<circle cx="300" cy="392" r="9.5" class="badge"/>
+<text x="300" y="396.2" class="badge-t" text-anchor="middle">4</text>
+<text x="314" y="396" class="ts">breakout: a BNC socket on a short lead.</text>
+<text x="314" y="411" class="ts">The T's middle is a plug: it goes in here.</text>
+<path d="M354.4,478 C364.4,478 377.8,475.2 377.8,465.2" class="trig-thin"/><g transform="translate(377.8,465.2) rotate(-90) scale(1.6)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--trig)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M354.4,482 C364.4,482 377.8,484.8 377.8,494.8" class="gnd"/><g transform="translate(377.8,494.8) rotate(90) scale(1.6)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--gnd)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M500,477 C484,477 390.2,473.2 390.2,457.2" class="trig-thin"/><path d="M390.2,457.2 L390.2,450.8" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<path d="M500,483 C484,483 390.2,486.8 390.2,502.8" class="gnd"/><path d="M390.2,502.8 L390.2,509.2" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<g transform="translate(384,438) rotate(0) scale(1.6)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<g transform="translate(384,522) rotate(180) scale(1.6)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<g transform="translate(282.4,480) rotate(0) scale(1.8)"><rect x="0" y="-6.5" width="13" height="13" rx="1.5" class="metal"/><circle cx="3.6" cy="-7.4" r="1.5" class="metal"/><circle cx="3.6" cy="7.4" r="1.5" class="metal"/><rect x="13" y="-4.5" width="6" height="9" class="metal"/><path d="M26,0 L40,0" class="lead-c"/><path d="M19,-4.2 L26,-2.8 L26,2.8 L19,4.2 Z" class="boot"/></g>
+<path d="M500,476.8 C490,473.6 484,464 478,459.2" style="stroke:#8b949e;stroke-width:1.6;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M500,478.0 C490,476.0 484,470 478,467.0" style="stroke:#b08968;stroke-width:1.6;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M500,482.0 C490,484.0 484,490 478,493.0" style="stroke:#9a7fd1;stroke-width:1.6;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M500,483.2 C490,486.4 484,496 478,500.8" style="stroke:#6b9bd1;stroke-width:1.6;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M500,480 L610,480" class="jacket" style="stroke-width:9"/>
+<circle cx="622" cy="480" r="13" class="metal"/>
+<circle cx="628" cy="480" r="1.6" style="fill:var(--metals)"/>
+<circle cx="625" cy="485.2" r="1.6" style="fill:var(--metals)"/>
+<circle cx="619" cy="485.2" r="1.6" style="fill:var(--metals)"/>
 <circle cx="616" cy="480" r="1.6" style="fill:var(--metals)"/>
-<circle cx="613" cy="485.2" r="1.6" style="fill:var(--metals)"/>
-<circle cx="607" cy="485.2" r="1.6" style="fill:var(--metals)"/>
-<circle cx="604" cy="480" r="1.6" style="fill:var(--metals)"/>
-<circle cx="607" cy="474.8" r="1.6" style="fill:var(--metals)"/>
-<circle cx="613" cy="474.8" r="1.6" style="fill:var(--metals)"/>
-<text x="362" y="468" class="ms" style="fill:var(--trig)">Line3 wire</text>
-<text x="362" y="504" class="ms">ground wire</text>
+<circle cx="619" cy="474.8" r="1.6" style="fill:var(--metals)"/>
+<circle cx="625" cy="474.8" r="1.6" style="fill:var(--metals)"/>
+<text x="352" y="458" class="ms" text-anchor="middle" style="fill:var(--trig)">signal</text>
+<text x="352" y="512" class="ms" text-anchor="middle">ground</text>
+<text x="404" y="440" class="ms">lever connectors: each joins a wire to a pin</text>
+<text x="430" y="466" class="ms" text-anchor="middle" style="fill:var(--trig)">Line3 wire</text>
+<text x="430" y="504" class="ms" text-anchor="middle">ground wire</text>
 <circle cx="480" cy="520" r="9.5" class="badge"/>
 <text x="480" y="524.2" class="badge-t" text-anchor="middle">5</text>
-<text x="494" y="524" class="ts">the camera's trigger cable: a 6-pin plug with</text>
-<text x="494" y="539" class="ts">bare wires. Only Line3 and ground are used;</text>
-<text x="494" y="554" class="ts">check FLIR's pinout for their colours.</text>
-<g transform="translate(671,480) rotate(0) scale(1.6)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
+<text x="494" y="524" class="ts">the camera's trigger cable: a 6-pin plug with bare wires.</text>
+<text x="494" y="539" class="ts">Line3 and ground each go into a lever connector with a</text>
+<text x="494" y="554" class="ts">breakout pin. Check FLIR's pinout for their colours.</text>
+<g transform="translate(683,480) rotate(0) scale(1.6)"><rect x="-30" y="-15" width="30" height="30" rx="4" class="cam-body"/><circle cx="-7" cy="-9" r="1.9" class="cam-led"/><rect x="0" y="-9" width="3" height="18" class="cam-ring"/><rect x="3" y="-12" width="26" height="24" rx="3" class="cam-lens"/><rect x="9" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="18" y="-12" width="3.5" height="24" class="cam-ring"/><rect x="29" y="-10" width="2.5" height="20" rx="1" class="cam-glass"/></g>
 <circle cx="760" cy="428" r="9.5" class="badge"/>
 <text x="760" y="432.2" class="badge-t" text-anchor="middle">6</text>
 <text x="774" y="432" class="ts">each pulse on</text>

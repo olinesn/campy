@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 330" width="900" height="330" role="img" aria-label="One camera's parts, pulled apart along a line: an infrared-pass filter that screws onto the front of the lens, a C-mount lens, the camera, and under it a tripod adapter and a mount. From the back of the camera a blue USB 3 locking cable goes to the computer, and a trigger cable with a 6-pin plug ends in bare wires: its Line3 and ground wires are screwed into a breakout, a BNC plug with two screw terminals, which plugs into a T adapter on the BNC trigger line.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 330" width="900" height="330" role="img" aria-label="One camera's parts, pulled apart along a line: an infrared-pass filter that screws onto the front of the lens, a C-mount lens, the camera, and under it a tripod adapter and a mount. From the back of the camera a blue USB 3 locking cable goes to the computer, and a trigger cable with a 6-pin plug ends in bare wires. Its Line3 and ground wires are joined to a breakout's two pins, each pair in a lever connector. The breakout is a BNC socket on a short lead, and the middle of a T adapter on the BNC trigger line plugs into it.">
 <style>
 svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;
 --body:#34383e;--bodys:#15171a;--lens:#1b1d21;--ring:#8d949d;--glass:#9fc4d8;--led:#2da44e;
@@ -6,7 +6,7 @@ svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--p
 --p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
 --ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
 --mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
---tb:#2f855a;--tbs:#1c5a3b;--copper:#c8892e;--insul:#ffffff;
+--lever:#f39a45;--levers:#a3590f;--copper:#c8892e;--insul:#ffffff;
 color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
 @media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
 --panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
@@ -14,7 +14,7 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 --p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
 --ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
 --mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0;
---tb:#2f855a;--tbs:#8fd9b0;--copper:#e0a246;--insul:#d9dde2}}
+--lever:#d9822b;--levers:#f6b26b;--copper:#e0a246;--insul:#d9dde2}}
 .bg{fill:var(--bg)}
 .h{fill:var(--fg);font-size:19px;font-weight:650}
 .t{fill:var(--fg);font-size:14px}
@@ -40,9 +40,11 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 .frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
 .metal{fill:var(--metal);stroke:var(--metals);stroke-width:1}
 .ridge{stroke:var(--metals);stroke-width:.9}
-.tblock{fill:var(--tb);stroke:var(--tbs);stroke-width:1}
-.screw{fill:var(--term);stroke:var(--metals);stroke-width:.8}
-.slot{stroke:var(--metals);stroke-width:1}
+.boot{fill:var(--body);stroke:var(--bodys);stroke-width:.8}
+.lead-c{stroke:var(--body);stroke-width:4.5;fill:none;stroke-linecap:round}
+.wago{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.lever{fill:var(--lever);stroke:var(--levers);stroke-width:.8}
+.hole{fill:var(--inside)}
 .coax{stroke:var(--body);stroke-width:8;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .coax-core{stroke:var(--trig);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .jacket{stroke:var(--body);stroke-width:6;fill:none;stroke-linecap:round;stroke-linejoin:round}
@@ -135,17 +137,21 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 <circle cx="368" cy="178" r="8" class="frame"/>
 <path d="M372,144 C420,144 440,90 520,90 L700,90" class="usb" style="stroke-width:4"/>
 <rect x="700" y="82" width="26" height="16" rx="3" class="frame"/>
-<path d="M376,178 C430,178 440,220 500,220 L566,220" class="jacket"/>
-<path d="M566,221 C590,221 596,226.3 618.6,226.3" class="trig-thin"/>
-<path d="M566,219 C590,219 596,213.7 618.6,213.7" class="gnd"/>
-<path d="M566,220 C574,220 580,206 588,201.8" style="stroke:#8b949e;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
-<path d="M566,220 C574,220 580,212 588,209.6" style="stroke:#b08968;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
-<path d="M566,220 C574,220 580,229 588,231.7" style="stroke:#9a7fd1;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
-<path d="M566,220 C574,220 580,235 588,239.5" style="stroke:#6b9bd1;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
-<path d="M701.2,152 L701.2,194.8" class="coax"/><path d="M701.2,152 L701.2,194.8" class="coax-core"/>
-<path d="M701.2,245.2 L701.2,288" class="coax"/><path d="M701.2,245.2 L701.2,288" class="coax-core"/>
-<g transform="translate(701.2,220) rotate(-90) scale(1.4)"><rect x="-5.5" y="-18" width="11" height="14" rx="1" class="metal"/><rect x="-7" y="-18" width="14" height="5" rx="1" class="metal"/><rect x="-18" y="-6" width="36" height="12" rx="2" class="metal"/><rect x="-18" y="-7.5" width="6" height="15" rx="1" class="metal"/><rect x="12" y="-7.5" width="6" height="15" rx="1" class="metal"/><path d="M-15.5,-7.5 L-15.5,7.5 M15.5,-7.5 L15.5,7.5 M-7,-15.5 L7,-15.5" class="ridge"/></g>
-<g transform="translate(676,220) rotate(180) scale(1.4)"><rect x="0" y="-8.5" width="11" height="17" rx="1.5" class="metal"/><path d="M3,-8.5 L3,8.5 M5.5,-8.5 L5.5,8.5 M8,-8.5 L8,8.5" class="ridge"/><rect x="11" y="-6" width="8" height="12" class="metal"/><rect x="19" y="-10" width="22" height="20" rx="2" class="tblock"/><circle cx="29" cy="-4.5" r="3.3" class="screw"/><path d="M26.8,-4.5 L31.2,-4.5" class="slot"/><circle cx="29" cy="4.5" r="3.3" class="screw"/><path d="M26.8,4.5 L31.2,4.5" class="slot"/></g>
+<path d="M376,178 C430,178 440,220 490,220 L536,220" class="jacket"/>
+<path d="M536,218 C546,218 579.3,210.4 579.3,200.4" class="trig-thin"/><path d="M579.3,200.4 L579.3,195.6" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<path d="M536,222 C546,222 579.3,229.6 579.3,239.6" class="gnd"/><path d="M579.3,239.6 L579.3,244.4" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<path d="M636.8,220 C628.8,220 588.7,214.4 588.7,206.4" class="trig-thin"/><g transform="translate(588.7,206.4) rotate(-90) scale(1.2)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--trig)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M636.8,220 C628.8,220 588.7,225.6 588.7,233.6" class="gnd"/><g transform="translate(588.7,233.6) rotate(90) scale(1.2)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--gnd)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<g transform="translate(584,186) rotate(0) scale(1.2)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<g transform="translate(584,254) rotate(180) scale(1.2)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<path d="M536,220 C544,220 548,206 554,201.8" style="stroke:#8b949e;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M536,220 C544,220 548,212 554,209.6" style="stroke:#b08968;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M536,220 C544,220 548,229 554,231.7" style="stroke:#9a7fd1;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M536,220 C544,220 548,235 554,239.5" style="stroke:#6b9bd1;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M715.2,152 L715.2,194.8" class="coax"/><path d="M715.2,152 L715.2,194.8" class="coax-core"/>
+<path d="M715.2,245.2 L715.2,288" class="coax"/><path d="M715.2,245.2 L715.2,288" class="coax-core"/>
+<g transform="translate(715.2,220) rotate(-90) scale(1.4)"><rect x="-5.5" y="-18" width="11" height="14" rx="1" class="metal"/><rect x="-7" y="-18" width="14" height="5" rx="1" class="metal"/><rect x="-18" y="-6" width="36" height="12" rx="2" class="metal"/><rect x="-18" y="-7.5" width="6" height="15" rx="1" class="metal"/><rect x="12" y="-7.5" width="6" height="15" rx="1" class="metal"/><path d="M-15.5,-7.5 L-15.5,7.5 M15.5,-7.5 L15.5,7.5 M-7,-15.5 L7,-15.5" class="ridge"/></g>
+<g transform="translate(690,220) rotate(180) scale(1.4)"><rect x="0" y="-6.5" width="13" height="13" rx="1.5" class="metal"/><circle cx="3.6" cy="-7.4" r="1.5" class="metal"/><circle cx="3.6" cy="7.4" r="1.5" class="metal"/><rect x="13" y="-4.5" width="6" height="9" class="metal"/><path d="M26,0 L38,0" class="lead-c"/><path d="M19,-4.2 L26,-2.8 L26,2.8 L19,4.2 Z" class="boot"/></g>
 <text x="62" y="212" class="ts" text-anchor="middle">IR-pass filter</text>
 <text x="62" y="227" class="ts" text-anchor="middle">(mono camera,</text>
 <text x="62" y="242" class="ts" text-anchor="middle">infrared light):</text>
@@ -164,13 +170,18 @@ color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,H
 <text x="612" y="80" class="ts" text-anchor="middle">USB 3 locking cable, 3 m</text>
 <text x="736" y="86" class="ts">to the computer's</text>
 <text x="736" y="101" class="ts">USB 3 card</text>
-<text x="420" y="260" class="ts">trigger cable: a 6-pin plug to bare wires.</text>
-<text x="420" y="275" class="ts">Only Line3 and ground are used; check</text>
-<text x="420" y="290" class="ts">FLIR's pinout for their colours.</text>
-<text x="612" y="168" class="ts" text-anchor="middle">breakout: a BNC plug with</text>
-<text x="612" y="183" class="ts" text-anchor="middle">two screw terminals</text>
-<text x="723.2" y="216" class="ts">T adapter on the</text>
-<text x="723.2" y="231" class="ts">BNC trigger line</text>
-<text x="713.2" y="156" class="ms">from the trigger board</text>
-<text x="713.2" y="286" class="ms">on to the next camera</text>
+<text x="380" y="264" class="ts">trigger cable: a 6-pin plug</text>
+<text x="380" y="279" class="ts">to bare wires. Only Line3 and</text>
+<text x="380" y="294" class="ts">ground are used; check FLIR's</text>
+<text x="380" y="309" class="ts">pinout for their colours</text>
+<text x="568" y="160" class="ts" text-anchor="end">lever connectors:</text>
+<text x="568" y="175" class="ts" text-anchor="end">each joins a</text>
+<text x="568" y="190" class="ts" text-anchor="end">wire to a pin</text>
+<text x="704" y="278" class="ts" text-anchor="end">breakout:</text>
+<text x="704" y="293" class="ts" text-anchor="end">a BNC socket</text>
+<text x="704" y="308" class="ts" text-anchor="end">on a short lead</text>
+<text x="737.2" y="216" class="ts">T adapter on the</text>
+<text x="737.2" y="231" class="ts">BNC trigger line</text>
+<text x="727.2" y="156" class="ms">from the trigger board</text>
+<text x="727.2" y="286" class="ms">on to the next camera</text>
 </svg>
