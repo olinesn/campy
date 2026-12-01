@@ -176,6 +176,37 @@ def test_a_scenario_past_its_time_limit_fails_and_ends_its_copies(tmp_path):
 	assert children[0].proc.poll() is not None
 
 
+def test_a_copy_that_ends_without_a_word_says_its_exit_code(tmp_path):
+	# Scenario 7 on GitHub's Windows runner (30 November 2026) failed with "didn't wait ...: " and nothing after: its
+	# copy had ended without a line, and how it ended wasn't said
+	child = copyrigcheck.Child([sys.executable, "-c", "import sys; sys.exit(15)"], dict(os.environ), str(tmp_path))
+	assert not child.WaitText(copyrigcheck.WAITING, copyrigcheck.Deadline(30))
+	assert child.Tail() == "nothing (it ended with exit code 15)"
+	talks = copyrigcheck.Child([sys.executable, "-c", "print('a line'); import time; time.sleep(60)"],
+		dict(os.environ, PYTHONUNBUFFERED="1"), str(tmp_path))
+	try:
+		assert talks.WaitText("a line", copyrigcheck.Deadline(30))
+		assert talks.Tail() == "a line\n(it is still running)"
+	finally:
+		talks.End()
+	child.End()
+
+
+@pytest.mark.parametrize("code, said", [
+	(0, "0"), (1, "1"),
+	(3221225794, "3221225794 (0xC0000142: it couldn't start: a DLL failed to initialize"),
+	(0xC0000005, "3221225477 (0xC0000005: an access violation)"),
+	(0xC0000001, "3221225473 (0xC0000001, a Windows error status)"),
+])
+def test_exit_codes_are_said_with_what_windows_means_by_them(code, said):
+	assert copyrigcheck.ExitText(code).startswith(said)
+
+
+@pytest.mark.skipif(WINDOWS, reason="POSIX signals")
+def test_a_copy_killed_by_a_signal_says_which():
+	assert copyrigcheck.ExitText(-9) == "-9 (killed by SIGKILL)"
+
+
 def test_it_refuses_a_share_it_cant_reach_or_an_rsync_address_and_makes_nothing(tmp_path, capsys):
 	here = tmp_path / "here"
 	# A folder that isn't there, in a folder that is: said so (on the rig, 29 November, the check said "can't reach"

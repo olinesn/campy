@@ -6,8 +6,9 @@ parent hard (TerminateProcess on Windows, SIGKILL on Linux), and looks for
 the child.
 """
 
-import os, signal, subprocess, sys, tempfile, time
+import os, subprocess, sys, tempfile, time
 
+import psutil
 import pytest
 
 from campy import children
@@ -56,11 +57,15 @@ def Gone(pid, within=10):
 	return False
 
 
-def Kill(pid):
+def Kill(child):
+	# The child (a psutil.Process taken while it ran), if it still runs; never another process that took its pid. A
+	# bare os.kill(pid) once the child had ended was TerminateProcess on whatever Windows gave that pid next: another
+	# test worker's process, ended at once without a word (test_copyrigcheck's scenario 7, GitHub's Windows runner, 30
+	# November 2026). psutil's kill checks the process is the one taken (its pid and start time) first
 	try:
-		os.kill(pid, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
-	except OSError:
-		pass
+		child.kill()
+	except psutil.Error:
+		pass # ended (or its pid another's now)
 
 
 def ChildOfKilledParent(how):
@@ -71,33 +76,49 @@ def ChildOfKilledParent(how):
 	parent = subprocess.Popen([sys.executable, "-c", PARENT, how], stdout=subprocess.PIPE, text=True, env=env)
 	try:
 		pid, tied = parent.stdout.readline().strip().split(None, 1)
+		child = psutil.Process(int(pid)) # while the parent waits, the child runs: this is it, not a later holder of pid
 	finally:
 		parent.kill() # TerminateProcess / SIGKILL: no clean-up in the parent
 		parent.wait()
 		parent.stdout.close()
-	return int(pid), tied
+	return child, tied
 
 
 @pytest.mark.skipif(not TIED, reason="children are tied to their parent on Windows and Linux only")
 def test_child_dies_with_its_killed_parent():
-	pid, tied = ChildOfKilledParent("tied")
+	child, tied = ChildOfKilledParent("tied")
 	try:
 		assert tied == ("a job object" if sys.platform == "win32" else "PR_SET_PDEATHSIG")
-		assert Gone(pid), "the child outlived its killed parent"
+		assert Gone(child.pid), "the child outlived its killed parent"
 	finally:
-		Kill(pid)
+		Kill(child)
 
 
 @pytest.mark.skipif(not TIED, reason="Alive() reads Windows' and Linux's processes")
 def test_a_plain_popen_child_outlives_its_killed_parent():
 	# What the test above guards against, and that Alive() sees it
-	pid, _ = ChildOfKilledParent("plain")
+	child, _ = ChildOfKilledParent("plain")
 	try:
 		time.sleep(0.5)
-		assert Alive(pid)
+		assert Alive(child.pid)
 	finally:
-		Kill(pid)
-	assert Gone(pid)
+		Kill(child)
+	assert Gone(child.pid)
+
+
+def test_kill_leaves_alone_a_process_that_took_the_childs_pid():
+	# Kill's guard: a child taken earlier whose pid another process has now (Windows reuses pids at once) is not that
+	# process. Its pid reused is stood in for by a start time other than the running process's
+	other = subprocess.Popen(SLEEP)
+	try:
+		child = psutil.Process(other.pid)
+		child._ident = (other.pid, child._ident[1] - 100.0) # psutil's identity: (pid, start time)
+		Kill(child)
+		time.sleep(0.2)
+		assert other.poll() is None, "Kill ended the process that has the child's pid now"
+	finally:
+		other.kill()
+		other.wait()
 
 
 def test_close_ends_the_child_and_it_starts_in_the_temporary_folder():
