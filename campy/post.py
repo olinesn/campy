@@ -1051,7 +1051,8 @@ def Claim(folder, dest):
 COPY_LOCK_AT = 1 << 30 # the byte a copy's lock holds on Windows (msvcrt.locking): past its text, which stays readable
 # A copy waiting for another copy of its recording (CopyLock) says that one seems stalled once it has copied or checked
 # nothing for this long. Far longer than the page's stall (copyqueue.STALL_S, 15 s): the waiter only says so, never
-# ends or takes over the other copy, which may still finish (a copy can take two days: 2.9 TB at 17 MB/s)
+# ends or takes over the other copy, which may still finish (a copy can take hours: 2.9 TB in 7 h at 115 MB/s, and its
+# check after it about as long)
 # campy-session copycheck (campy/copyrigcheck.py) shortens it for the copies it starts on its own fake sessions
 # (CAMPY_TEST_COPY_WAIT_STALL_S, seconds), as tests shorten CopyLock.STALL_S; nothing else sets it
 COPY_WAIT_STALL_S = float(os.environ.get("CAMPY_TEST_COPY_WAIT_STALL_S") or 15 * 60.0)
@@ -1344,6 +1345,17 @@ def CopiedMeanwhile(folder, to, known):
 		if os.path.isdir(aside) else "")
 
 
+def Robocopy(folder, dest):
+	"""
+	The copy, on Windows: robocopy, every file of folder into dest. /J (unbuffered I/O, robocopy's for large files),
+	not /Z (restartable mode): on the ChronicRecord rig (Windows 11, a gigabit link to the lab's share, 30 November
+	2026) one 4 GB file copied at 25.6 MB/s with /Z and at 114.8 MB/s with /J, the link's own speed. A file cut short
+	is copied again from its start (with /Z, from where it got to); unbuffered, the copy doesn't fill this computer's
+	memory with what it read either.
+	"""
+	return ["robocopy", folder, dest, "/E", "/J", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
+
+
 def RunCopier(command, started=None):
 	"""
 	subprocess.run(command, capture_output=True, text=True), with started(the process) called once it runs: the
@@ -1406,7 +1418,7 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 		if details is not None:
 			details["dest"] = dest # its post.json there says the step is running until CopyResult or FinishCopy
 	if sys.platform == "win32" and not remote:
-		command = ["robocopy", folder, dest, "/E", "/Z", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
+		command = Robocopy(folder, dest)
 		out = RunCopier(command, started)
 		ok = out.returncode < 8 # robocopy: 0-7 copied (or nothing to copy), 8 and up failed
 	elif shutil.which("rsync"):
