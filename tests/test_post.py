@@ -715,3 +715,11 @@ def test_while_the_steps_run_post_json_says_which_and_how_far(tmp_path, monkeypa
 	assert after["running"] is None and after["steps"]["align"] == dict(after["steps"]["align"], state="done",
 		message="aligned")
 	assert "fraction" not in after["steps"]["align"]
+
+
+def test_robocopy_copies_unbuffered_not_restartable():
+	# /Z (restartable) copied a 4 GB file to the lab's share at 25.6 MB/s on the ChronicRecord rig, /J at 114.8 MB/s
+	# (30 November 2026); the copy tests on GitHub's Windows runner run this command end to end
+	command = post.Robocopy(r"D:\data\gatetest\2026-11-30_22-56-54", r"\\server\share\x")
+	assert command[:3] == ["robocopy", r"D:\data\gatetest\2026-11-30_22-56-54", r"\\server\share\x"]
+	assert "/J" in command and "/Z" not in command and "/ZB" not in command and "/E" in command
