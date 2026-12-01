@@ -37,7 +37,9 @@ cameraSelection: 1 is one value for 2 cameras. It takes one per camera, e.g. cam
 
 ### Names that follow the cameras' serial numbers
 
-By default campy gives `cameraNames` to the cameras in the order the camera driver lists them (`cameraSelection` 0 is the first camera listed). That order can change when a cable or a USB port changes, and then two cameras swap names without a warning. Their videos still look fine, but a calibration or a model that goes by camera name then gets the wrong views. `cameraSerials` ties each name to a camera's serial number instead, in the order of `cameraNames`:
+The camera driver lists the cameras in an order that follows the USB ports. In campy 2.9.0 and older, `cameraNames` went to the cameras in that order (`cameraSelection` 0 is the first camera listed), so a cable moved to another port swapped two cameras' names without a word. Their videos still look fine, but a calibration, a cage or a model that goes by camera name then gets the wrong views. On the GMKtec EVO-X2 on 30 November 2026, two cables swapped between ports for a USB test swapped Camera0 and Camera1 this way: its profile gave no serials.
+
+**The surest way: `cameraSerials` in the rig profile.** It ties each name to a camera's serial number, in the order of `cameraNames`:
 
 ```yaml
 numCams: 3
@@ -52,6 +54,17 @@ Camera1_mid: its camera (serial 19060810) isn't connected, or isn't found.
 2 flir cameras found: 19490066, 18475377.
 Check the camera's cable and USB port. If a camera was swapped for another, put the new one's serial in cameraSerials. Nothing was recorded.
 ```
+
+**Without `cameraSerials`, campy remembers each name's serial on that computer** (`rememberCameraNames`, on by default since 2.9.1, for FLIR and Basler cameras). After each recording starts, it notes which serial each name went to, in `~/.campy/camera-names.json` (on Windows `C:\Users\<user>\.campy\camera-names.json`). At the next recording each name goes to the camera with that serial, wherever the driver lists it now, and campy says so as it starts, with the line that would pin them for good:
+
+```
+Camera names by the serial numbers remembered on this computer (/home/<user>/.campy/camera-names.json): Camera0 23571687, Camera1 24243514, Camera2 24243505.
+To pin each name to its camera in the rig profile itself: cameraSerials: [23571687, 24243514, 24243505]
+```
+
+When the driver lists them in another order than last time, that is said in a frame of `!!` lines: `The camera driver lists Camera0, Camera1 in another order than at the last recording (a cable moved to another USB port?): each kept its name.` A camera not seen before on that computer takes a name that no connected camera has, in the driver's order; a remembered camera that isn't connected lets a new one take its name, and campy says which. The first recording on a computer has nothing to go by: campy names the cameras in the driver's order, says so in a frame of `!!` lines with each name's serial, and remembers that. Check those names once, or better, copy the `cameraSerials` line it gives into the rig profile.
+
+The memory is per computer and per user, and goes by name: two profiles on one computer that use the same names for different cameras would move each other's names. Give those `cameraSerials`. `rememberCameraNames: False` names the cameras in the driver's order, as before, and says so loudly. With `cameraSerials`, or a `cameraSelection` of the config's own, the memory has no say (a `cameraSelection` of the config's own isn't remembered either). Each recording's `session.json` says what named each camera (`cameras[].namedBy`: `cameraSerials`, `remembered`, `listing order` or `cameraSelection`), beside its serial.
 
 `cameraSerials` takes the place of `cameraSelection`: give one of them, not both. A `cameraSelection` of `[0, 1, 2, ...]`, the default, counts as none, since `campy-session` and `campy-config` write it into the configs they save (`logs/campy-acquire.yaml`). The serials are on each camera's label, in SpinView or pylon, and in campy-acquire's "ready to trigger" lines and every camera's `metadata.csv` (`cameraSerialNo`) from an earlier recording. A camera swapped for a new one needs its new serial in the list.
 

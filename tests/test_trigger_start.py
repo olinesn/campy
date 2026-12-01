@@ -564,7 +564,9 @@ def test_campy_stops_before_the_cameras_when_the_arduino_does_not_answer(tmp_pat
 			"Unplug its USB cable and plug it back in (or power-cycle it), then run campy again.".format(port) in out
 		assert time.monotonic() - t0 > arduino.CHECK_TIMEOUT_S
 	# Before anything started: no camera, no recording folder
-	assert "Camera0" not in out and "Recording into" not in out, out
+	# no camera started: no line about Camera0 but the camera names campy says as it starts (campy/cameranames.py)
+	assert not [line for line in out.splitlines() if "Camera0" in line and not line.startswith("!!")], out
+	assert "Recording into" not in out, out
 	assert sessions(tmp_path) == []
 
 
@@ -605,7 +607,9 @@ def test_ctrl_c_during_the_check_stops_campy_at_once(tmp_path):
 	assert "Stopped (Ctrl-C) while checking the trigger Arduino on {}, before any camera started: "\
 		"nothing was recorded.".format(port) in out, out
 	assert "did not answer" not in out
-	assert "Camera0" not in out and "Recording into" not in out, out
+	# no camera started: no line about Camera0 but the camera names campy says as it starts (campy/cameranames.py)
+	assert not [line for line in out.splitlines() if "Camera0" in line and not line.startswith("!!")], out
+	assert "Recording into" not in out, out
 	assert sessions(tmp_path) == []
 
 
