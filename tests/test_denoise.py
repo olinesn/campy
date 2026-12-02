@@ -8,7 +8,7 @@ import pytest
 import imageio_ffmpeg
 
 from campy import configurator, sweep, quality, writer
-from test_writer import cam, CapturedCommand
+from test_writer import cam, CapturedCommand, FRAMES
 
 ATADENOISE = "atadenoise=s=5"
 ENCODERS = {
@@ -57,9 +57,11 @@ def test_on_for_every_encoder(make, codec):
 	# one filter thread per camera, not one per CPU core
 	assert on["input_params"] == off["input_params"] + ["-filter_threads", "1"]
 	# the filter first, on the camera's frames, before VA-API's conversion and upload
-	assert Vf(on) == (ATADENOISE + ",format=nv12,hwupload" if make == "vaapi" else ATADENOISE)
+	# (then the frames' colour label, writer.COLOUR_FRAMES)
+	assert Vf(on) == ATADENOISE + "," + FRAMES + (",format=nv12,hwupload" if make == "vaapi" else "")
 	# everything else as it was: encoder, its pixel format, its options
 	assert WithoutVf(on["output_params"]) == WithoutVf(off["output_params"])
+	assert Vf(off) == FRAMES + (",format=nv12,hwupload" if make == "vaapi" else "")
 	for key in ("codec", "pix_fmt_out", "key", "device", "env"):
 		assert on[key] == off[key]
 	# 320x240 needs no padding; imageio-ffmpeg's padding -vf would replace this one
@@ -79,33 +81,33 @@ def test_pads_as_imageio_would():
 	# imageio-ffmpeg scales 330x250 up to 336x256 with a -vf of its own, which
 	# campy's would replace: campy pads, after the filter
 	enc = writer.EncoderArgs(cam(denoise="atadenoise", frameWidth=330, frameHeight=250))
-	assert Vf(enc) == ATADENOISE + ",scale=336:256" and enc["macro_block_size"] == 1
+	assert Vf(enc) == ATADENOISE + ",scale=336:256," + FRAMES and enc["macro_block_size"] == 1
 	# A RatCam's sides only need to be even
 	ratcam = writer.EncoderArgs(cam(denoise="atadenoise", cameraMake="ratcam", frameWidth=160, frameHeight=120))
-	assert Vf(ratcam) == ATADENOISE
+	assert Vf(ratcam) == ATADENOISE + "," + FRAMES
 	# VA-API pads nothing
 	assert Vf(writer.EncoderArgs(cam(gpuID=0, gpuMake="vaapi", denoise="atadenoise", frameWidth=330, frameHeight=250))) \
-		== ATADENOISE + ",format=nv12,hwupload"
+		== ATADENOISE + "," + FRAMES + ",format=nv12,hwupload"
 
 
 def test_with_full_range(monkeypatch):
 	def vf(**values):
 		return Vf(writer.EncoderArgs(cam(colorRange="full", denoise="atadenoise", **values)))
 	for make in ("cpu", "nvidia", "amd", "intel"):
-		assert vf(**ENCODERS[make]) == ATADENOISE + ",scale=out_range=full"
-	assert vf(frameWidth=330, frameHeight=250) == ATADENOISE + ",scale=336:256:out_range=full"
-	assert vf(gpuID=0, gpuMake="vaapi") == ATADENOISE + ",scale=out_range=full,format=nv12,hwupload"
+		assert vf(**ENCODERS[make]) == ATADENOISE + ",scale=out_range=full," + FRAMES
+	assert vf(frameWidth=330, frameHeight=250) == ATADENOISE + ",scale=336:256:out_range=full," + FRAMES
+	assert vf(gpuID=0, gpuMake="vaapi") == ATADENOISE + ",scale=out_range=full," + FRAMES + ",format=nv12,hwupload"
 	# ffmpeg before 8: the gray frames' detour through yuv420p comes after the filter too
 	monkeypatch.setattr(writer, "FfmpegVersion", lambda exe=None: (7, 1))
 	assert vf(gpuID=0, gpuMake="intel") == \
-		ATADENOISE + ",scale=out_range=full,format=yuv420p,scale=in_range=full:out_range=full"
+		ATADENOISE + ",scale=out_range=full,format=yuv420p,scale=in_range=full:out_range=full," + FRAMES
 
 
 def test_command(tmp_path, monkeypatch):
 	params = cam(denoise="atadenoise", frameWidth=330, frameHeight=250, videoFolder=str(tmp_path), videoFilename="v.mp4")
 	cmd = CapturedCommand(params, monkeypatch)
 	assert cmd.count("-vf") == 1 # campy's, which pads; not imageio's as well
-	assert cmd[cmd.index("-vf") + 1] == ATADENOISE + ",scale=336:256"
+	assert cmd[cmd.index("-vf") + 1] == ATADENOISE + ",scale=336:256," + FRAMES
 	assert cmd[cmd.index("-filter_threads") + 1] == "1" and cmd.index("-filter_threads") < cmd.index("-i")
 
 

@@ -422,6 +422,45 @@ def CheckNvenc(cams, report, exe=None, encoders=None):
 				+ [NvencHint(said), "To run it by hand: " + CommandText(list(cmd))]))
 
 
+# ------------------------------------------------------------------ colour range
+
+def CheckColorRange(cams, report, table, exe=None, config=None):
+	"""
+	For cameras recording full range (colorRange "full", or a Jetson's
+	encoder): whether campy-encode-check found that this computer's encoder
+	and ffmpeg give every gray level back in it (campy/encodecheck.py). Full
+	range only works where the encoder, ffmpeg and the video's tags all get
+	it right, and a video whose levels come out wrong can't be put right
+	afterwards: a failed check FAILs, a missing one (never run, or run with
+	another ffmpeg) WARNs. Limited range, campy's default, needs no check.
+	"""
+	from campy import encodecheck
+	full = [cam for cam in cams if encodecheck.RangeApplies(cam, "full") and
+		(writer.FullRange(cam) or "gst" in writer.EncoderArgs(cam))]
+	if not full:
+		return
+	exe = exe or FfmpegExe()
+	version = encodecheck.FfmpegVersionLine(exe) or "?"
+	groups = OrderedDict()
+	for cam in full:
+		groups.setdefault(encodecheck.Identity(cam), []).append(cam)
+	run = "campy-encode-check{}".format(" --config " + str(config) if config else "")
+	for (key, pix_fmt_in, pix_fmt_out), group in groups.items():
+		entry = encodecheck.FindEntry(table, group[0], "full", exe)
+		what = "{} ({} -> {}) in full range ({})".format(key, pix_fmt_in, pix_fmt_out, Names(group))
+		if entry is None:
+			report.add(WARN, "range", "{}: not checked on this computer with this ffmpeg ({}). Run {} once: it "
+				"records a test ramp with each encoder and reads it back (under a minute). Or record with "
+				"colorRange: \"limited\", campy's default.".format(what, version, run))
+		elif entry.get("ok"):
+			report.add(OK, "range", "{}: every gray level came back in campy-encode-check ({})".format(
+				what, str(entry.get("date", "")).split("T")[0]))
+		else:
+			report.add(FAIL, "range", "{}: campy-encode-check found it wrong on this computer ({}): {}. Record with "
+				"colorRange: \"limited\", or update ffmpeg or the graphics driver and run {} again.".format(
+				what, str(entry.get("date", "")).split("T")[0], "; ".join(entry.get("problems") or ["?"]), run))
+
+
 # ------------------------------------------------------------------ Jetson
 
 def IsJetson(cam):
@@ -1033,6 +1072,9 @@ def Run(systems, params, sysfs_root="/sys"):
 	encodable = CheckJetson(cams, report) # the encoder checks skip cameras whose settings it FAILed
 	encoders = CheckEncoders(encodable, report)
 	CheckNvenc(encodable, report, encoders=encoders)
+	from campy import encodecheck
+	CheckColorRange(encodable, report, encodecheck.LoadTable(encodecheck.TablePath(params)),
+		config=configurator.ConfigPath())
 	CheckCapacity(encodable, table, report, path)
 	CheckUsb(cams, params, report, sysfs_root)
 	CheckFrameRate(cams, report, lambda cam: CameraLimits(systems, cam))
