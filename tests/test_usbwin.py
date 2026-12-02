@@ -32,9 +32,15 @@ class FakeWindows:
 	answers from it as the hub driver would; set gone to make DeviceIds fail.
 	"""
 
-	def __init__(self, devices, gone=None):
+	def __init__(self, devices, gone=None, services=None):
 		self.devices, self.gone = dict(devices), gone
+		self.services = dict(services or {}) # instance ID -> its driver service; FLIR cameras PGRUSBCam3
 		self.asked = []
+
+	def Service(self, iid):
+		if iid in self.services:
+			return self.services[iid]
+		return "PGRUSBCam3" if iid.upper().startswith(r"USB\VID_1E10&") else None
 
 	def DeviceIds(self):
 		if self.gone:
@@ -138,8 +144,41 @@ def test_controller_names():
 	assert usbwin.ControllerName("unknown") == "unknown"
 
 
+# ------------------------------------------------------------------ FLIR cameras' drivers
+
+def test_each_devices_driver_is_read():
+	windows = slim()
+	windows.services[camera("0171ED30")] = "WINUSB"
+	devices = {d["serial"]: d for d in usbwin.ListUsbDevices(windows)}
+	assert (devices["01524401"]["service"], devices["0171ED30"]["service"]) == ("PGRUSBCam3", "WINUSB")
+	assert devices["ECDA3B60A290"]["service"] is None
+
+
+def test_the_cameras_on_the_driver_their_library_cant_open():
+	# 22168577 (01524401) on FLIR's driver, 24243504 (0171ED30) on WinUSB
+	windows = slim()
+	windows.services[camera("0171ED30")] = "WINUSB"
+	devices = usbwin.ListUsbDevices(windows)
+	assert usbwin.FlirOnWrongDriver(None, aravis=True, devices=devices) == [("22168577", "PGRUSBCam3")]
+	assert usbwin.FlirOnWrongDriver(None, aravis=False, devices=devices) == [("24243504", "WINUSB")]
+	# Only the serials asked about
+	assert usbwin.FlirOnWrongDriver(["24243504"], aravis=True, devices=devices) == []
+	assert usbwin.FlirOnWrongDriver(["22168577", "1"], aravis=True, devices=devices) == [("22168577", "PGRUSBCam3")]
+
+
+def test_what_to_do_about_them():
+	text = usbwin.DriverAdvice([("22168577", "PGRUSBCam3")], aravis=True)
+	assert text == ("Camera 22168577 is on FLIR's own driver (PGRUSBCam3), which Aravis can't open (flirBackend: "
+		"\"aravis\"). Move it to Microsoft's WinUSB driver, as administrator: powershell -ExecutionPolicy Bypass "
+		"-File tools\\windows\\flir_winusb.ps1 winusb 22168577 (Spinnaker then no longer sees it).")
+	text = usbwin.DriverAdvice([("1", "WINUSB"), ("2", "WINUSB")], aravis=False)
+	assert text.startswith("Cameras 1, 2 are on Microsoft's WinUSB driver, so Spinnaker doesn't find them.")
+	assert "flir_winusb.ps1 spinnaker 1 2;" in text
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' Configuration Manager and USB hubs")
 def test_this_computers_usb_devices():
 	# Whatever is plugged in (perhaps nothing, on a CI machine): read without an error, each with a speed or why not
 	for device in usbwin.ListUsbDevices():
 		assert device["speed"] in (1.5, 12.0, 480.0, 5000.0, 10000.0) or device.get("error")
+		assert device["service"] is None or isinstance(device["service"], str)

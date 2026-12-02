@@ -141,6 +141,11 @@ SETTINGS = [
 	Setting("cameraMake", "basler", str, section=CAM, choices=("basler", "flir", "ratcam", "emu"),
 		help="Company that produced the camera. Currently supported: 'basler', 'flir', 'ratcam' \
 			(nir-eye-cam), 'emu' (plays a video file)."),
+	Setting("flirBackend", "spinnaker", str, section=CAM, per_camera=ONE, choices=("spinnaker", "aravis"),
+		help="The library that drives FLIR cameras: \"spinnaker\" (FLIR's Spinnaker and PySpin, the default) or \
+			\"aravis\" (Aravis, open source: no Spinnaker needed). Both make the same settings and record the same \
+			frames. On Windows a camera Aravis drives must be on Microsoft's WinUSB driver, and Spinnaker then no \
+			longer sees it. See docs/flir.md, \"Aravis instead of Spinnaker\"."),
 	Setting("cameraSettings", "None", TEXT, section=CAM, help="Path to camera settings file."),
 	Setting("frameWidth", 1152, int, section=CAM, low=1, help="Frame width in pixels."),
 	Setting("frameHeight", 1024, int, section=CAM, low=1, help="Frame height in pixels."),

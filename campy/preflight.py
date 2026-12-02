@@ -27,6 +27,9 @@ FAILs; "warn" reports and records anyway; "off" skips the check.
             camera's hub, campy/usbwin.py, where a bus over budget is only
             a WARN: Windows doesn't say how fast a controller is)
   disk      free space for the recording, when the sweep measured a bitrate
+  driver    (Windows, FLIR) each camera is on the driver its library opens:
+            WinUSB for Aravis (flirBackend "aravis"), FLIR's own for
+            Spinnaker; tools/windows/flir_winusb.ps1 moves one
   gige      (FLIR) Spinnaker searches for GigE cameras, about a second at
             each start, although every FLIR camera is USB3
   camera    each camera's cameraSelection picks a device that was found;
@@ -179,16 +182,17 @@ def CheckDevices(systems, cams, report):
 
 # ------------------------------------------------------------------ GigE search
 
-def FlirDiscovery(systems):
+def FlirDiscovery(systems, params=None):
 	"""
 	(whether Spinnaker searches for GigE cameras, how each FLIR camera found is
 	connected: "USB3Vision", "GigEVision" or None, by its index in the device
-	list), or None without a FLIR system
+	list), or None without a FLIR system. Through Aravis (flirBackend), the
+	first is None: there is no Spinnaker to search.
 	"""
 	flir = systems.get("flir", {})
 	if "system" not in flir or "deviceList" not in flir:
 		return None
-	module = unicam.ImportCam("flir")
+	module = unicam.ImportCam("flir", params)
 	devices = flir["deviceList"]
 	return module.GigeDiscovery(flir["system"]), [module.DeviceType(devices[i]) for i in range(len(devices))]
 
@@ -928,6 +932,33 @@ def CheckAccess(cams, report, sysfs_root="/sys", dev_root=None):
 		report.add({"block": FAIL, "warn": WARN, "ok": OK}[level], "access", text)
 
 
+def CheckDriver(cams, params, report, devices=None):
+	"""
+	(Windows) Each FLIR camera is on the driver its library opens: Microsoft's
+	WinUSB for Aravis (flirBackend "aravis"), FLIR's own (PGRUSBCam3) for
+	Spinnaker. A camera on the other isn't found at all, so this says why the
+	camera check's FAIL is there, and how to move it
+	(tools/windows/flir_winusb.ps1). The cameras cameraSerials names are a
+	FAIL; without cameraSerials, any FLIR camera plugged in is a WARN.
+	"""
+	if not WINDOWS or not any(cam["cameraMake"] == "flir" for cam in cams):
+		return
+	from campy import usbwin
+	try:
+		devices = usbwin.ListUsbDevices() if devices is None else devices
+	except OSError as e:
+		report.add(WARN, "driver", "could not read the FLIR cameras' drivers ({})".format(e))
+		return
+	aravis = unicam.FlirBackend(params) == "aravis"
+	named = params.get("cameraSerials")
+	named = None if named in (None, "None") else [str(s).strip() for s in named]
+	wrong = usbwin.FlirOnWrongDriver(named, aravis, devices)
+	if wrong:
+		report.add(FAIL if named is not None else WARN, "driver", usbwin.DriverAdvice(wrong, aravis))
+	elif aravis and usbwin.FlirOnWrongDriver(named, False, devices):
+		report.add(OK, "driver", "the FLIR cameras are on Microsoft's WinUSB driver, which Aravis opens")
+
+
 # ------------------------------------------------------------------ disk
 
 def CheckDisk(cams, params, table, report):
@@ -964,7 +995,7 @@ def CameraLimits(systems, cam):
 	make = cam["cameraMake"]
 	if "deviceList" not in systems.get(make, {}) or cam["cameraSerialNo"] is None:
 		return None
-	module = unicam.ImportCam(make)
+	module = unicam.ImportCam(make, cam)
 	if not hasattr(module, "FrameRateLimits"):
 		return None
 	return module.FrameRateLimits(systems[make]["deviceList"][cam["cameraSelection"]], cam)
@@ -1067,8 +1098,9 @@ def Run(systems, params, sysfs_root="/sys"):
 
 	report = Report()
 	CheckAccess(cams, report, sysfs_root)
+	CheckDriver(cams, params, report)
 	CheckDevices(systems, cams, report)
-	CheckGige(cams, report, lambda: FlirDiscovery(systems))
+	CheckGige(cams, report, lambda: FlirDiscovery(systems, params))
 	encodable = CheckJetson(cams, report) # the encoder checks skip cameras whose settings it FAILed
 	encoders = CheckEncoders(encodable, report)
 	CheckNvenc(encodable, report, encoders=encoders)

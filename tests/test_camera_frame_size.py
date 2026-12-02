@@ -337,7 +337,7 @@ def test_a_camera_that_does_not_open(monkeypatch, tmp_path, caplog):
 def test_open_camera_returns_no_camera_when_it_fails(monkeypatch):
 	def fail(cam_params):
 		raise RuntimeError("no such device")
-	monkeypatch.setattr(unicam, "ImportCam", lambda make: types.SimpleNamespace(OpenCamera=fail))
+	monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: types.SimpleNamespace(OpenCamera=fail))
 	stopWriteQueue = deque([], 1)
 	cam, camera, cam_params = unicam.OpenCamera({"n_cam": 0, "cameraName": "Camera0", "cameraMake": "x"},
 		stopWriteQueue)
