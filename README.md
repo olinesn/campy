@@ -33,7 +33,7 @@ Each run records into a new folder inside the config's `videoFolder`, named by t
 | `campy-config` | Check, show and compare configs without recording (`check`, `show`, `diff`, `where`, `new`); rig profiles | [Configs](docs/configs.md) |
 | `campy-encode-sweep`, `campy-encode-quality` | Measure how many cameras each encoder keeps up with, and what each quality costs | [Video encoding](docs/encoding.md#scaling-the-number-of-cameras) |
 | `campy-encode-check` | Check, once per computer, that each encoder records every gray level and colour right, in full and limited range (needed for `colorRange: "full"`) | [Installation](docs/install.md), [Full-range video](docs/encoding.md#full-range-video-colorrange) |
-| `campy-flir-reset` | Reset FLIR cameras a restart left at USB 2 speed; turn Spinnaker's GigE search off | [FLIR cameras](docs/flir.md) |
+| `campy-flir-reset` | Reset FLIR cameras a restart left at USB 2 speed (through Spinnaker or Aravis); turn Spinnaker's GigE search off | [FLIR cameras](docs/flir.md) |
 | `campy-linux-setup` | Linux, once per computer: give the FLIR cameras to their users and raise USB buffer memory, without Spinnaker's installer | [FLIR cameras](docs/flir.md#linux-camera-access-and-usb-memory-campy-linux-setup) |
 | `campy-align`, `campy-synctest` | Put every camera on the trigger's timeline; check that cameras expose together | [Triggering and synchronization](docs/sync.md) |
 | `campy-session` | A tracked recording in one command (`run`), from a page in the browser (`panel`), and what to do after a clean stop (`post`: remux, export, copy) | [Live tracking](docs/live-tracking.md#in-one-command-campy-session) |
