@@ -23,7 +23,7 @@ def grab(tmp_path, monkeypatch, **params):
 		ReleaseFrame=lambda grab: None,
 		CloseCamera=lambda cam_params, camera: None,
 		)
-	monkeypatch.setattr(unicam, "ImportCam", lambda make: camera)
+	monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: camera)
 	p = configurator.DefaultParams()
 	p.update(cameraMake="fake", cameraName="Camera0", videoFolder=str(tmp_path), writeQueueMaxSec="None")
 	p.update(params)

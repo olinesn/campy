@@ -96,7 +96,7 @@ def fake_camera_module():
 
 def test_a_recording_prints_whole_lines(tmp_path, monkeypatch):
 	# What one camera process says while it records, from grabbing and from the writer
-	monkeypatch.setattr(unicam, "ImportCam", lambda make: fake_camera_module())
+	monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: fake_camera_module())
 	p = configurator.DefaultParams()
 	p.update(cameraMake="fake", cameraName="Camera0", videoFolder=str(tmp_path), videoFilename="v.mp4",
 		frameRate=100, recTimeInSec=0.2, chunkLengthInSec=0.1, displayFrameRate=0, writeQueueMaxSec=0.05,
@@ -128,7 +128,7 @@ def test_a_stuck_stdout_does_not_hold_up_the_camera_thread(tmp_path, monkeypatch
 	# dropped, saved) wait in the printer while stdout takes nothing; the
 	# camera still grabs every frame, and once stdout is free, all of them
 	# are written, in order
-	monkeypatch.setattr(unicam, "ImportCam", lambda make: fake_camera_module())
+	monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: fake_camera_module())
 	p = configurator.DefaultParams()
 	p.update(cameraMake="fake", cameraName="Camera0", videoFolder=str(tmp_path), videoFilename="v.mp4",
 		frameRate=100, recTimeInSec=0.2, chunkLengthInSec=0.1, displayFrameRate=0, writeQueueMaxSec=0.05,

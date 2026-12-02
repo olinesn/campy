@@ -59,7 +59,7 @@ Each run records into a new folder inside the config's `videoFolder`, named by t
 | [Recording folders](docs/recordings.md) | What a recording holds, and `session.json` |
 | [Alerts](docs/alerts.md) | Slack direct messages and a healthchecks.io heartbeat for unattended recordings |
 | [Video encoding](docs/encoding.md) | NVENC, Quick Sync, VA-API, colour range, H.265 on a Mac, how many cameras an encoder keeps up with, building ffmpeg |
-| [FLIR cameras](docs/flir.md) | 43 MB/s after a restart, GigE search, gamma, frame rate, frame size and USB limit |
+| [FLIR cameras](docs/flir.md) | Aravis instead of Spinnaker, 43 MB/s after a restart, GigE search, gamma, frame rate, frame size and USB limit |
 | [Triggering and synchronization](docs/sync.md) | Arduino and external triggers, `campy-align`, `campy-synctest` |
 | [RatCam cameras](docs/ratcam.md) | nir-eye-cam's NIR eye cameras |
 | [Live tracking](docs/live-tracking.md), [Watching it live](docs/live-view.md), [3D poses](docs/pose3d.md) | `campy-live`, `campy-live-view`, `campy-live-export`, and the 3D tracker |

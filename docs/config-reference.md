@@ -27,6 +27,7 @@ Every key a campy config file can have, and its command-line option (`--key valu
 | Key | Default | Takes | Per camera | What it does |
 |---|---|---|---|---|
 | `cameraMake` | `"basler"` | "basler", "flir", "ratcam" or "emu" | one, or one per camera | Company that produced the camera. Currently supported: 'basler', 'flir', 'ratcam' (nir-eye-cam), 'emu' (plays a video file). |
+| `flirBackend` | `"spinnaker"` | "spinnaker" or "aravis" | one for the rig | The library that drives FLIR cameras: "spinnaker" (FLIR's Spinnaker and PySpin, the default) or "aravis" (Aravis, open source: no Spinnaker needed). Both make the same settings and record the same frames. On Windows a camera Aravis drives must be on Microsoft's WinUSB driver, and Spinnaker then no longer sees it. See docs/flir.md, "Aravis instead of Spinnaker". |
 | `cameraSettings` | `"None"` | text, as typed | one, or one per camera | Path to camera settings file. |
 | `frameWidth` | `1152` | a whole number, 1 or more | one, or one per camera | Frame width in pixels. |
 | `frameHeight` | `1024` | a whole number, 1 or more | one, or one per camera | Frame height in pixels. |
