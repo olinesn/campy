@@ -20,6 +20,7 @@ select = [
 # arguments, which pyflakes calls a redefinition
 "tests/test_devices.py" = ["F811"]
 "tests/test_livemodels.py" = ["F811"]
+"tests/test_live_mixed_sizes.py" = ["F811"]
 "tests/test_liveview.py" = ["F811"]
 "tests/test_liveview_color.py" = ["F811"]
 "tests/test_liveviewqt.py" = ["F811"]

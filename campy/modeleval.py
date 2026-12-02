@@ -240,7 +240,8 @@ def LabelArray(lf, names, model_names):
 
 class Pair:
 	"""A centroid and instance model, run by campy-live's code (live.Prepare)
-	on sets of frames of one shape."""
+	on sets of frames of shape: one shape, or one per camera (cameras of
+	different sizes, fitted into one frame as campy-live fits them)."""
 
 	def __init__(self, name, centroid, instance, live_args, n_frames, shape):
 		from campy import live
@@ -248,10 +249,16 @@ class Pair:
 		argv = ["--model", "sleap", "--centroid", centroid, "--instance", instance] + list(live_args)
 		self.args = live.ParseArgs(argv)
 		self.model, self.host = live.Prepare(self.args, n_frames, shape, np.uint8)
+		self.views = live.HostViews(self.host, live.CameraShapes(shape, n_frames))
 		self.names = list(self.model.nodeNames or [])
 
 	def Run(self, images):
-		self.host.array[...] = images
+		# images: each camera's frame (a list, or an array of one shape), None or missing: black
+		for k, view in enumerate(self.views):
+			if k < len(images) and images[k] is not None:
+				view[...] = images[k]
+			else:
+				view[...] = 0
 		frames = self.model.Upload(self.host.tensor)
 		r = self.model.Predict(frames)
 		return r
@@ -263,11 +270,22 @@ def Evaluate(test_path, pairs, live_args=(), match_px=50.0, wrong_px=30.0, say=S
 	tests = TestSets(test_path)
 	if not tests.sets:
 		raise EvalError("{} has no test sets".format(test_path))
-	shapes = {lf.image.shape for _, _, _, frames in tests.sets for lf in frames.values()}
-	if len(shapes) != 1:
-		raise EvalError("the test frames have several sizes ({}): evaluate each rig's on its own".format(shapes))
-	shape = shapes.pop()
+	# Each camera's frame size: cameras of different sizes are fitted into one frame as campy-live fits them;
+	# one camera's frames must all be one size
 	n_frames = max(len(cams) for _, _, cams, _ in tests.sets)
+	sizes = {}
+	for _, _, _, frames in tests.sets:
+		for c, lf in frames.items():
+			sizes.setdefault(c, set()).add(lf.image.shape)
+	several = {c: s for c, s in sizes.items() if len(s) > 1}
+	if several:
+		raise EvalError("a camera's test frames have several sizes ({}): evaluate each rig's on its own".format(
+			"; ".join("camera {}: {}".format(c, sorted(s)) for c, s in sorted(several.items()))))
+	if len({next(iter(s)) for s in sizes.values()}) == 1:
+		shape = next(iter(next(iter(sizes.values()))))
+	else:
+		any_shape = next(iter(next(iter(sizes.values()))))
+		shape = [next(iter(sizes[c])) if c in sizes else any_shape for c in range(n_frames)]
 	results = {}
 	for name, (centroid, instance) in pairs:
 		pair = Pair(name, centroid, instance, live_args, n_frames, shape)
@@ -278,9 +296,7 @@ def Evaluate(test_path, pairs, live_args=(), match_px=50.0, wrong_px=30.0, say=S
 			return scores.setdefault(key, Score(wrong_px))
 
 		for rnd, j, cameras, frames in tests.sets:
-			images = np.zeros((n_frames,) + shape, np.uint8)
-			for c, lf in frames.items():
-				images[c] = lf.image
+			images = [frames[c].image if c in frames else None for c in range(n_frames)]
 			r = pair.Run(images)
 			why = "random" if tests.Why(rnd, j) == "random" else "flagged"
 			slots = {}
