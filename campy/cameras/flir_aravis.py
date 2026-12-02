@@ -30,6 +30,14 @@ Aravis 0.8.30-0.8.36):
 - on Windows a camera must be on Microsoft's WinUSB driver for Aravis to open
   it, and Spinnaker then no longer sees it (tools/windows/flir_winusb.ps1
   switches one camera; the launch check's driver line says which).
+- on Windows WinUSB lets one process at a time open a camera, and Aravis opens
+  every camera to read its serial number as it lists them. campy's camera
+  processes start together and each lists the cameras again, so one listing can
+  miss a camera another process has open for that moment, and opening one can
+  fail with "USB device with GUID ... not found": ListDevices lists until it
+  finds nothing new, and OpenDevice tries again for OPEN_RETRY_S. (Before, 1 to
+  3 of 8 cameras were left out of each of three recordings on the Dell Pro Tower
+  Plus, on 2 December 2026.)
 """
 import gc
 import logging
@@ -68,6 +76,12 @@ PROBE_EVERY_S = 1.0  # with no frame, how often to ask the camera whether it is 
 # timeout), so the camera counts as lost and campy reopens it (cameraReconnect).
 # A triggered camera waiting for pulses gets timeouts, never incomplete buffers.
 BROKEN_STREAM_S = 2.0
+# Listing the cameras (ListDevices): again every LIST_GAP_S until LIST_QUIET passes in a row find no camera
+# not seen yet, for at most LIST_FOR_S; and how long opening one is tried again (OpenDevice)
+LIST_GAP_S = 0.25
+LIST_QUIET = 2
+LIST_FOR_S = 3.0
+OPEN_RETRY_S = 5.0
 
 
 class ImageNotCompleteException(Exception):
@@ -101,7 +115,7 @@ class Camera:
 
 	def __init__(self, device_id, cam_params):
 		self.device_id = device_id
-		self.arv = Aravis.Camera.new(device_id)
+		self.arv = OpenDevice(device_id)
 		self.dev = self.arv.get_device()
 		self.stream = None
 		self.width = self.height = None
@@ -150,38 +164,80 @@ def _read(dev, name):
 
 # ------------------------------------------------------------------ system
 
-def LoadSystem(params):
+# Every camera listed in this process: device ID -> (FLIR's serial number, protocol). ListDevices keeps a camera
+# it saw once, though a later listing misses it (another process had it open)
+seen = {}
+
+
+def SerialOf(i):
+	"""FLIR's DeviceSerialNumber (decimal), as Spinnaker gives it, of the i-th
+	device listed: Aravis's USB serial is the same number in hex."""
+	serial = Aravis.get_device_serial_nbr(i)
+	vendor = (Aravis.get_device_vendor(i) or "").lower()
+	# firmware 1608 and older still says Point Grey; FLIR's serial is the decimal one in hex either way
+	if Aravis.get_device_protocol(i) == "USB3Vision" and ("flir" in vendor or "point grey" in vendor):
+		try:
+			return str(int(serial, 16))
+		except (TypeError, ValueError):
+			pass
+	return serial
+
+
+def ListOnce():
+	# One listing: {device ID: (serial, protocol)}, also kept in seen
 	Aravis.update_device_list()
+	found = {Aravis.get_device_id(i): (SerialOf(i), Aravis.get_device_protocol(i))
+		for i in range(Aravis.get_n_devices())}
+	seen.update(found)
+	return found
+
+
+def ListDevices():
+	"""
+	Every camera Aravis finds, {device ID: (serial, protocol)}: listed again
+	until LIST_QUIET listings in a row add none, for at most LIST_FOR_S,
+	since a listing can miss a camera another process has open (module notes).
+	"""
+	found = ListOnce()
+	quiet, deadline = 0, time.monotonic() + LIST_FOR_S
+	while quiet < LIST_QUIET and time.monotonic() < deadline:
+		time.sleep(LIST_GAP_S)
+		more = {k: v for k, v in ListOnce().items() if k not in found}
+		found.update(more)
+		quiet = 0 if more else quiet + 1
+	return found
+
+
+def OpenDevice(device_id):
+	"""Aravis's camera for a device ID, tried again for OPEN_RETRY_S while it
+	can't be opened (another process listing the cameras has it open)."""
+	deadline = time.monotonic() + OPEN_RETRY_S
+	while True:
+		try:
+			return Aravis.Camera.new(device_id)
+		except Exception:
+			if time.monotonic() >= deadline:
+				raise
+			time.sleep(LIST_GAP_S)
+
+
+def LoadSystem(params):
 	return System()
 
 
 def GetDeviceList(system):
-	Aravis.update_device_list()
-	return [Aravis.get_device_id(i) for i in range(Aravis.get_n_devices())]
+	return list(ListDevices())
 
 
 def GetSerialNumber(device_id):
-	"""FLIR's DeviceSerialNumber (decimal), as Spinnaker gives it: Aravis's USB
-	serial is the same number in hex."""
-	for i in range(Aravis.get_n_devices()):
-		if Aravis.get_device_id(i) == device_id:
-			serial = Aravis.get_device_serial_nbr(i)
-			vendor = (Aravis.get_device_vendor(i) or "").lower()
-			# firmware 1608 and older still says Point Grey; FLIR's serial is the decimal one in hex either way
-			if Aravis.get_device_protocol(i) == "USB3Vision" and ("flir" in vendor or "point grey" in vendor):
-				try:
-					return str(int(serial, 16))
-				except (TypeError, ValueError):
-					pass
-			return serial
-	return None
+	if device_id not in seen:
+		ListOnce()
+	return seen.get(device_id, (None, None))[0]
 
 
 def DeviceType(device_id):
-	for i in range(Aravis.get_n_devices()):
-		if Aravis.get_device_id(i) == device_id:
-			return {"USB3Vision": "USB3Vision", "GigEVision": "GigEVision"}.get(Aravis.get_device_protocol(i))
-	return None
+	protocol = seen.get(device_id, (None, None))[1]
+	return {"USB3Vision": "USB3Vision", "GigEVision": "GigEVision"}.get(protocol)
 
 
 def GigeDiscovery(system):
@@ -567,10 +623,9 @@ def CloseCamera(cam_params, camera):
 
 
 def Find(serial):
-	Aravis.update_device_list()
-	for i in range(Aravis.get_n_devices()):
-		device_id = Aravis.get_device_id(i)
-		if str(GetSerialNumber(device_id)).strip() == serial:
+	# The device ID of the camera with this serial number in one listing, or None (cameraReconnect asks again)
+	for device_id, (found, _) in ListOnce().items():
+		if str(found).strip() == serial:
 			return device_id
 	return None
 

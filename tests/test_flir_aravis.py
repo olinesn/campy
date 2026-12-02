@@ -164,31 +164,44 @@ class FakeAravis(types.ModuleType):
 		super().__init__("Aravis")
 		self.devices = devices
 		self.updates = 0
+		self.hidden = {} # device ID -> listings it is missing from (another process has it open, on Windows)
+		self.fail_opens = 0 # opens that fail first ("USB device with GUID ... not found")
+		self.opens = 0
 		this = self
 
 		class CameraClass:
 			@staticmethod
 			def new(device_id):
+				this.opens += 1
+				if this.fail_opens > 0:
+					this.fail_opens -= 1
+					raise RuntimeError("arv-device-error-quark: USB device with GUID {} not found (6)".format(device_id))
 				for d in this.devices:
 					if d[0] == device_id:
 						return Camera(d[3])
 				raise RuntimeError("no device " + device_id)
 		self.Camera = CameraClass
 
+	@property
+	def listed(self):
+		return [d for d in self.devices if self.hidden.get(d[0], 0) <= 0]
+
 	def update_device_list(self):
 		self.updates += 1
+		for device_id in list(self.hidden):
+			self.hidden[device_id] -= 1
 
 	def get_n_devices(self):
-		return len(self.devices)
+		return len(self.listed)
 
 	def get_device_id(self, i):
-		return self.devices[i][0]
+		return self.listed[i][0]
 
 	def get_device_vendor(self, i):
-		return self.devices[i][1]
+		return self.listed[i][1]
 
 	def get_device_serial_nbr(self, i):
-		return self.devices[i][2]
+		return self.listed[i][2]
 
 	def get_device_protocol(self, i):
 		return "USB3Vision"
@@ -221,6 +234,7 @@ def aravis(monkeypatch):
 	monkeypatch.setitem(sys.modules, "gi.repository", repository)
 	monkeypatch.delitem(sys.modules, "campy.cameras.flir_aravis", raising=False)
 	module = importlib.import_module("campy.cameras.flir_aravis")
+	monkeypatch.setattr(module, "LIST_GAP_S", 0.0)
 	yield module, fake
 	sys.modules.pop("campy.cameras.flir_aravis", None)
 
@@ -268,6 +282,34 @@ def test_serial_numbers_are_flirs_decimal_ones_on_both_firmwares(aravis):
 	assert [module.GetSerialNumber(d) for d in devices] == ["19490066", "19060810"]
 	assert module.Find("19060810") == TOPC[0]
 	assert module.Find("12345") is None
+
+
+def test_a_camera_missing_from_one_listing_is_still_found(aravis):
+	# On Windows a camera another process has open that moment is missing from a listing (WinUSB): campy's camera
+	# processes list the cameras together as they start, and one left out of its own process's list exited
+	module, fake = aravis
+	fake.hidden[TOPC[0]] = 2 # missing from the first two listings
+	assert module.GetDeviceList(module.LoadSystem({})) == [TOPB[0], TOPC[0]]
+	assert module.GetSerialNumber(TOPC[0]) == "19060810"
+	assert fake.updates >= 3 + module.LIST_QUIET - 1 # listed until nothing new came twice in a row
+
+
+def test_listing_stops_once_nothing_new_comes(aravis):
+	module, fake = aravis
+	module.GetDeviceList(module.LoadSystem({}))
+	assert fake.updates == 1 + module.LIST_QUIET
+
+
+def test_opening_is_tried_again_while_another_process_has_it(aravis, monkeypatch):
+	module, fake = aravis
+	fake.fail_opens = 3
+	camera, cam = open_camera(module)
+	assert cam["settingsConfig"] is True and fake.opens == 4
+	# Not for ever: after OPEN_RETRY_S it fails as before
+	monkeypatch.setattr(module, "OPEN_RETRY_S", 0.0)
+	fake.fail_opens = 10
+	with pytest.raises(RuntimeError, match="not found"):
+		module.OpenDevice(TOPB[0])
 
 
 def test_another_makers_serial_is_left_as_it_is(aravis):
