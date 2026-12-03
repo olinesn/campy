@@ -115,7 +115,7 @@ SETTINGS = [
 			serial number) it had at the last recording on this computer (~/.campy/camera-names.json), \
 			wherever the camera driver lists it now: a cable moved to another USB port no longer swaps the \
 			names. A camera not seen before takes a free name in the driver's order. FLIR and Basler \
-			cameras. False names them in the driver's order, as before 2.9.1."),
+			cameras. False names them in the driver's order, as before 2.10.0."),
 	Setting("videoFolder", "./test", TEXT, section=REC,
 		help="Folder in which to save videos. Each run records into a new folder inside it, named by the \
 			date and time it started (sessionFolder)."),

@@ -86,7 +86,7 @@ from datetime import datetime
 
 import yaml
 
-from campy import children, newfiles, stopfile, strictjson
+from campy import children, defaults, newfiles, stopfile, strictjson
 from campy.utils.utils import ExitCodeText
 
 SCHEMA = 1 # launcher.json's: bumped when a field changes meaning
@@ -100,7 +100,9 @@ LIVE = {
 	"model": ((str,), "sleap", "campy-live --model: sleap (trained models), random or none"),
 	"centroid": ((str,), "", "the trained centroid model's folder (--centroid)"),
 	"instance": ((str,), "", "the trained centered-instance model's folder (--instance)"),
-	"animals": ((int,), 0, "how many animals (--animals, and --max-instances unless args give it); 0: campy-live's default"),
+	"animals": ((int,), 0, "how many animals (--animals, and --max-instances unless args give it: one more with "
+		"calibration); 0: campy-live's default (5); "
+		"campy-session panel's page can set it for each recording (Animals to track)"),
 	"calibration": ((str,), "", "calibration.toml, for 3D (--calibration); or a folder of calibration recordings: "
 		"the newest one's calibration.toml that campy-calibrate made whole (campy/calibrate.py's Newest)"),
 	"frame_shape": ((str,), "", "--frame-shape, if not the cameras' frameHeight x frameWidth"),
@@ -112,6 +114,49 @@ LIVE = {
 	"restart": ((bool,), True, "start campy-live again if it dies, or hangs, while the cameras record"),
 	"watch": ((bool,), True, "start campy-watch beside campy-live: alerts about the live tracking (docs/alerts.md)"),
 	}
+LIVE_ANIMALS = 5 # campy-live's own --animals and --max-instances, when live.animals is 0
+# With 3D (live.calibration), campy-live is given this many more detections per camera frame than animals
+# (--max-instances): --fixed-crops keeps a frame's most confident centroids, so with exactly as many as
+# animals a mouse found twice pushes out another mouse's weaker detection; the 3D step matches by where
+# the detections are and leaves a spare one over. Over four 10-minute recordings of 3 and 5 mice, one more
+# gave a sixth to a third fewer identity jumps and lost nothing (bench/max_instances_headroom.py, docs/live-tracking.md).
+MAX_INSTANCES_HEADROOM = 1
+MOST_ANIMALS = 20 # the panel's animal count goes up to this (a typo guard: --fixed-crops crops this many in every frame)
+
+
+def MaxInstancesFor(animals, calibration):
+	"""campy-live's --max-instances for this many animals: one more with 3D (a calibration), as many without."""
+	return int(animals) + (MAX_INSTANCES_HEADROOM if calibration else 0)
+
+
+def LiveDefaultWarnings(config):
+	"""The changed defaults (campy/defaults.py) campy-session's live command relies on, as lines; [] when
+	silenced (defaultWarnings: False) or the config's defaultsVersion knows them."""
+	live = config.live or {}
+	pinned = any(str(a) == "--max-instances" or str(a).startswith("--max-instances=") for a in live.get("args", []))
+	sources = {"--max-instances": "live.args" if pinned else "default"}
+	context = {"animals": live.get("animals"), "calibration": live.get("calibration")}
+	try:
+		return defaults.Warnings({}, sources, context, program="campy-session", known=config.Value("defaultsVersion"),
+			enabled=config.Value("defaultWarnings", True))
+	except ValueError: # a defaultsVersion that is not a version: campy-acquire says so
+		return []
+
+
+def LiveMaxInstances(args):
+	"""The --max-instances live.args gives (--max-instances 3 or --max-instances=3), or None."""
+	args = [str(a) for a in args]
+	for k, a in enumerate(args):
+		value = args[k + 1] if a == "--max-instances" and k + 1 < len(args) else \
+			a.split("=", 1)[1] if a.startswith("--max-instances=") else None
+		if value is not None:
+			try:
+				return int(value)
+			except ValueError:
+				return None
+	return None
+
+
 VIEW = {
 	"show": ((bool,), True, "start campy-live-view (view: true or false says it alone; without a view: section, "
 		"when campy-live tracks or displayFrameRate is above 0)"),
@@ -305,7 +350,8 @@ class Config:
 	def __init__(self, path, overrides=(), live=None, pico_set=None):
 		from campy import configurator
 		self.path = os.path.abspath(path)
-		# live: keys the panel's model picker set for this recording ({centroid, instance}), over the config's
+		# live: keys the panel set for this recording, over the config's: the model picker's {centroid, instance}, and
+		# the page's animal count {animals}
 		self.picked = dict(live or {})
 		# pico.set's settings the panel's page set for this recording ({setting: value}), over the config's
 		self.pico_page = dict(pico_set or {})
@@ -418,7 +464,7 @@ class Config:
 			for key, value in self.picked.items():
 				resolved.sections["live"][key] = value
 				resolved.section_sources.setdefault("live", {})[key] = configurator.Source("panel",
-					note="picked on campy-session panel's page")
+					note="entered on campy-session panel's page" if key == "animals" else "picked on campy-session panel's page")
 		if self.pico_page and isinstance(resolved.sections.get("pico"), dict):
 			# The page's bout settings, in pico.set over the config's, the line saying which came from the page
 			given = resolved.sections["pico"].get("set")
@@ -984,8 +1030,8 @@ class Session:
 			command += ["--instance", live["instance"]]
 		if live["animals"]:
 			command += ["--animals", str(live["animals"])]
-			if "--max-instances" not in live["args"]:
-				command += ["--max-instances", str(live["animals"])]
+			if not any(str(a) == "--max-instances" or str(a).startswith("--max-instances=") for a in live["args"]):
+				command += ["--max-instances", str(MaxInstancesFor(live["animals"], live["calibration"]))]
 		if live["calibration"]:
 			command += ["--calibration", LiveCalibration(live["calibration"])]
 		shape = live["frame_shape"] or self.FrameShape()
@@ -1194,6 +1240,10 @@ class Session:
 		return self.LiveEnv() if self.config.live is not None else dict(os.environ, PYTHONUNBUFFERED="1")
 
 	def StartLive(self, part, wait=False):
+		if part == 1:
+			lines = LiveDefaultWarnings(self.config)
+			if lines:
+				Say(defaults.Message(lines, "campy-session"))
 		live = Part("live" if part == 1 else "live.part{}".format(part), self.LiveCommand(part),
 			os.path.join(self.logs, "campy-live.log" if part == 1 else "campy-live.part{}.log".format(part)),
 			env=self.LiveEnv(), cwd=self.folder, apart="console" if self.detached else True)
@@ -1617,7 +1667,8 @@ class Session:
 			"live": [part.Status() for part in self.live_parts],
 			"live_restarts": len(self.live_parts) - 1 if self.live_parts else 0,
 			"live_models": {"centroid": self.config.live["centroid"], "instance": self.config.live["instance"],
-				"picked": bool(self.config.picked)} if self.config.live is not None else None,
+				"picked": bool({"centroid", "instance"} & set(self.config.picked)), "animals": self.config.live["animals"]}
+				if self.config.live is not None else None,
 			"problems": [{"time": t, "text": text} for t, text in self.problems],
 			"post": self.PostStatus(),
 			"post_plan": self.post_plan,

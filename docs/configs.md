@@ -55,7 +55,7 @@ Camera1_mid: its camera (serial 19060810) isn't connected, or isn't found.
 Check the camera's cable and USB port. If a camera was swapped for another, put the new one's serial in cameraSerials. Nothing was recorded.
 ```
 
-**Without `cameraSerials`, campy remembers each name's serial on that computer** (`rememberCameraNames`, on by default since 2.9.1, for FLIR and Basler cameras). After each recording starts, it notes which serial each name went to, in `~/.campy/camera-names.json` (on Windows `C:\Users\<user>\.campy\camera-names.json`). At the next recording each name goes to the camera with that serial, wherever the driver lists it now, and campy says so as it starts, with the line that would pin them for good:
+**Without `cameraSerials`, campy remembers each name's serial on that computer** (`rememberCameraNames`, on by default since 2.10.0, for FLIR and Basler cameras). After each recording starts, it notes which serial each name went to, in `~/.campy/camera-names.json` (on Windows `C:\Users\<user>\.campy\camera-names.json`). At the next recording each name goes to the camera with that serial, wherever the driver lists it now, and campy says so as it starts, with the line that would pin them for good:
 
 ```
 Camera names by the serial numbers remembered on this computer (/home/<user>/.campy/camera-names.json): Camera0 23571687, Camera1 24243514, Camera2 24243505.
