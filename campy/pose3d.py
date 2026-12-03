@@ -28,7 +28,12 @@ settings, so the live identities and 3D are what LUC3D would make offline:
   fewer identity switches against LUC3D's own 8-camera tracking on 3 of 12
   camera triples and more on none.
 - Detections left over in two cameras start new targets, paired by epipolar
-  distance (the median over nodes), until there are n_animals targets.
+  distance (the median over nodes), until there are n_animals targets. The
+  best pairs start first, and none starts with its 3D within birth_apart
+  (30 mm) of a target there already: a mouse found twice in two cameras
+  (with --max-instances above the number of animals, or a doubled peak)
+  doesn't take a second identity while another mouse has none. LUC3D takes
+  its pairs in the order of the detections and doesn't look.
   Targets never end, so identities are the numbers 0 .. n_animals-1 for the
   whole recording: an animal that is lost (unseen) keeps its number and is
   matched again when it comes back.
@@ -694,6 +699,8 @@ class Tracker:
 	reproj_threshold    px: in this set's 3D, a node over it loses its worst view (down to 2), then is dropped
 	                    (0: off, as LUC3D; 50 here)
 	birth_threshold     px: new targets only from detection pairs within this median epipolar distance (0: any, as LUC3D)
+	birth_apart         mm: no new target whose 3D centre is within this of a target there already (0: off, and the
+	                    pairs taken in the detections' order, as LUC3D; 30 here: see the module docstring)
 	max_penalty         a node's 3D term is never below -max_penalty x corr3d (None: no floor, as LUC3D; 4 here:
 	                    see the module docstring)
 	match_reproj        px: each target's own 3D, which the next set is matched against, keeps only nodes whose
@@ -706,7 +713,7 @@ class Tracker:
 
 	def __init__(self, cameras, n_animals, corr2d=1.0, corr3d=6.0, velocity_threshold=10.0,
 			distance_threshold=25.0, time_penalty=0.1, stale=60, node_weights=None, min_nodes=0,
-			min_score=0.0, weighted=False, reproj_threshold=50.0, birth_threshold=0.0,
+			min_score=0.0, weighted=False, reproj_threshold=50.0, birth_threshold=0.0, birth_apart=30.0,
 			max_penalty=4.0, match_reproj=20.0, cage=None, fast=True):
 		self.cameras = list(cameras)
 		self.n_animals = int(n_animals)
@@ -718,6 +725,7 @@ class Tracker:
 		self.weighted = bool(weighted)
 		self.reproj_threshold = float(reproj_threshold)
 		self.birth_threshold = float(birth_threshold)
+		self.birth_apart = float(birth_apart)
 		self.max_penalty = None if max_penalty is None else float(max_penalty)
 		self.match_reproj = float(match_reproj)
 		self.cage = cage
@@ -956,7 +964,9 @@ class Tracker:
 
 	def _Births(self, leftovers, xy, w, f):
 		# LUC3D's births: the last two cameras (so far this set) with leftover detections,
-		# paired by mean epipolar distance (Hungarian); each pair is a new target.
+		# paired by mean epipolar distance (Hungarian); each pair is a new target. With
+		# birth_apart, the best pairs first, and none on top of a target there already (or
+		# one just started): a mouse found twice can't start two.
 		if self.n_targets >= self.n_animals:
 			return 0
 		views = [c for c in leftovers if leftovers[c]]
@@ -967,6 +977,9 @@ class Tracker:
 		cost = self._Epipolar(a, b, xy[a, La], xy[b, Lb])
 		rows, cols = linear_sum_assignment(np.where(np.isfinite(cost), cost, 1e15))
 		born, usedA, usedB = 0, set(), set()
+		if self.birth_apart > 0:
+			order = np.argsort(cost[rows, cols], kind="stable")
+			rows, cols = rows[order], cols[order]
 		for i, j in zip(rows, cols):
 			if self.n_targets >= self.n_animals:
 				break
@@ -976,8 +989,13 @@ class Tracker:
 			pair = np.full(self.det_xy.shape[1:], np.nan)
 			pair[a], pair[b] = xy[a, La[i]], xy[b, Lb[j]]
 			X = TriangulateChecked(pair, self.cameras, None, self.match_reproj, self.frame_of_cameras)[0]
-			if self.cage is not None and self.cage.Outside(AnimalCentres(X)):
+			centre = AnimalCentres(X)
+			if self.cage is not None and self.cage.Outside(centre):
 				continue # two animals' detections, or one's and something else's: no identity for it
+			if self.birth_apart > 0 and t:
+				with np.errstate(invalid="ignore"):
+					if (np.linalg.norm(AnimalCentres(self.X[:t]) - centre, axis=-1) < self.birth_apart).any():
+						continue # the same animal again: it keeps the one identity
 			self._Take(t, a, La[i], xy[a, La[i]], w[a, La[i]], f)
 			self._Take(t, b, Lb[j], xy[b, Lb[j]], w[b, Lb[j]], f)
 			self.X[t] = X
