@@ -1196,14 +1196,14 @@ Since pull request 653, `campy-session` (and its panel) gives `campy-live` `--ma
 
 | 10 minutes, 18,000 sets | 5 mice, 4 cameras (a) | 5 mice, 4 cameras (b) | 3 mice, 3 cameras | 3 mice, 4 cameras |
 |---|---|---|---|---|
-| Camera frames with more detections than mice, at K = mice | 18.0% | 18.6% | 6.2% | MICE3B_OVER |
-| … where a detection K cut was one the 3D step gave to a mouse | 39% | 45% | 13% | MICE3B_GIVEN |
-| Identity jumps per 1,000 sets (a 3D centre moving over 50 mm in one set), K = mice / +1 / +2 | 9.41 / 5.93 / 5.26 | 10.57 / 7.01 / 6.08 | 2.18 / 1.81 / 1.79 | MICE3B_JUMPS |
-| Sets with every mouse in 3D, K = mice / +1 / +2 | 94.59 / 94.66 / 94.68% | 92.85 / 93.17 / 93.17% | 98.77% each | MICE3B_ALL |
-| Sets with every mouse once (no two identities' centres within 20 mm), K = mice / +1 / +2 | 92.02 / 92.32 / 92.31% | 87.71 / 88.21 / 88.20% | 98.60 / 98.63 / 98.63% | MICE3B_ONCE |
+| Camera frames with more detections than mice, at K = mice | 18.0% | 18.6% | 6.2% | 10.7% |
+| … where a detection K cut was one the 3D step gave to a mouse | 39% | 45% | 13% | 24% |
+| Identity jumps per 1,000 sets (a 3D centre moving over 50 mm in one set), K = mice / +1 / +2 | 9.41 / 5.93 / 5.26 | 10.57 / 7.01 / 6.08 | 2.18 / 1.81 / 1.79 | 2.49 / 1.69 / 1.58 |
+| Sets with every mouse in 3D, K = mice / +1 / +2 | 94.59 / 94.66 / 94.68% | 92.85 / 93.17 / 93.17% | 98.77% each | 99.57 / 99.58 / 99.58% |
+| Sets with every mouse once (no two identities' centres within 20 mm), K = mice / +1 / +2 | 92.02 / 92.32 / 92.31% | 87.71 / 88.21 / 88.20% | 98.60 / 98.63 / 98.63% | 98.57 / 98.59 / 98.59% |
 
-- **A duplicate pushing a real mouse out is common with 5 mice.** At K = 5, in 7.0% and 8.4% of all camera frames the detection cut was one the 3D step (given every detection) put on a mouse, while a spare one was kept.
-- **One more removes most of the identity jumps and loses nothing:** a third fewer with 5 mice, a sixth fewer with 3. A second spare one adds little (5.93 to 5.26, 7.01 to 6.08).
+- **A duplicate pushing a real mouse out is common with 5 mice.** At K = 5, in 7.0% and 8.4% of all camera frames the detection cut was one the 3D step (given every detection) put on a mouse, while a spare one was kept; with 3 mice, in 0.8% and 2.6%.
+- **One more removes most of the identity jumps and loses nothing:** a third fewer with 5 mice, a sixth to a third fewer with 3. A second spare one adds little (5.93 to 5.26, 7.01 to 6.08, 1.69 to 1.58).
 - **No mouse loses its identity to a duplicate for long.** A mouse found twice before another mouse has an identity takes two identities, but only while it is found twice: every set gives each identity a detection, so the first set without the duplicate gives the other mouse its own (`tests/test_pose3d.py`). Starting the 3D step afresh every 10 s (58 starts per recording, each run for 30 s), no start at any K ended with two identities on one mouse for most of its last 15 s. Births taken best pair first, and none within 30 mm of an identity already there, changed nothing in these recordings.
 
 **What it costs.** Each camera frame runs one crop more. The trained pair as `campy-live` runs it by default (`bench/sleap_infer_bench.py --trained … --precision fp16 --fixed-crops --cuda-graphs --engine auto --cpus auto --hold-clock on`, 2,000 sets per row, 3 December 2026, each machine under its rig lock, `RIG_CLEAN`), time per set in ms, p50 / p99:
@@ -1216,9 +1216,9 @@ Since pull request 653, `campy-session` (and its panel) gives `campy-live` `--ma
 | 8 cameras at 30 fps, `--max-instances` | 2 | 3 |
 |---|---|---|
 | GMKtec EVO-X2 | 7.47 / 7.57 | 9.15 / 9.27 |
-| NVIDIA Jetson AGX Orin 64GB | ORIN8_2 | ORIN8_3 |
+| NVIDIA Jetson AGX Orin 64GB | 14.20 / 14.37 | 17.41 / 17.59 |
 
-So one more costs about 0.6 ms per set with 3 cameras on the EVO-X2 and 1–1.6 ms on the Jetson AGX Orin, the slowest machine; with 8 cameras, 1.7 ms on the EVO-X2. Every row stays well inside its frame interval. The first start with the new number builds the compiled engines again once for its size (about 26–28 s on the Windows rigs' NVIDIA GPUs), then they load from the cache.
+So one more costs about 0.6 ms per set with 3 cameras on the EVO-X2 and 1–1.6 ms on the Jetson AGX Orin, the slowest machine; with 8 cameras, 1.7 ms on the EVO-X2 and 3.2 ms on the Jetson AGX Orin. Every row stays well inside its frame interval. The first start with the new number builds the compiled engines again once for its size (about 26–28 s on the Windows rigs' NVIDIA GPUs), then they load from the cache.
 
 ## Crops cut at their real size (a sleap-nn bug, fixed in sleap-nn 0.3.5)
 

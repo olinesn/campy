@@ -118,8 +118,8 @@ LIVE_ANIMALS = 5 # campy-live's own --animals and --max-instances, when live.ani
 # With 3D (live.calibration), campy-live is given this many more detections per camera frame than animals
 # (--max-instances): --fixed-crops keeps a frame's most confident centroids, so with exactly as many as
 # animals a mouse found twice pushes out another mouse's weaker detection; the 3D step matches by where
-# the detections are and leaves a spare one over. Over 10-minute recordings of 3 and 5 mice, one more
-# halved to a third fewer identity jumps and lost nothing (bench/max_instances_headroom.py, docs/live-tracking.md).
+# the detections are and leaves a spare one over. Over four 10-minute recordings of 3 and 5 mice, one more
+# gave a sixth to a third fewer identity jumps and lost nothing (bench/max_instances_headroom.py, docs/live-tracking.md).
 MAX_INSTANCES_HEADROOM = 1
 MOST_ANIMALS = 20 # the panel's animal count goes up to this (a typo guard: --fixed-crops crops this many in every frame)
 
