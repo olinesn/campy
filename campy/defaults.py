@@ -135,8 +135,7 @@ CHANGES = [
 		"found twice no longer pushes another mouse's weaker detection out (the 3D step leaves the spare one over): "
 		"with 5 mice about a third fewer identity jumps. Each camera's frame runs one crop more, and the compiled "
 		"engines are built again once for the new size. live.args: [--max-instances, <animals>] keeps the old number.",
-		lambda context: bool(context.get("animals")) and bool(context.get("calibration")), program="campy-session",
-		pr=None),
+		lambda context: bool(context.get("animals")) and bool(context.get("calibration")), program="campy-session", pr=656),
 	]
 
 
