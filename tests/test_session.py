@@ -156,6 +156,25 @@ def test_campy_lives_options_come_from_the_config(tmp_path):
 	assert s.LiveCommand(2)[s.LiveCommand(2).index("--out") + 1] == str(tmp_path / "campy-live.part2")
 
 
+def test_the_panels_live_tracking_switch_leaves_the_live_section_out(tmp_path):
+	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "videoFolder": str(tmp_path / "data")},
+		live={"model": "none", "animals": 3})
+	c = session.Config(str(config), switches={"live": False})
+	assert c.live is None and c.switched_off == ["live"] and c.Feed()
+	assert c.view["show"] is True # the view it would have had, showing the cameras
+	assert "live" not in yaml.safe_load(c.AcquireYaml())
+	s = session.Session(c)
+	s.MakeFolder()
+	with open(os.path.join(s.logs, "session-config.yaml"), encoding="utf-8") as f:
+		first = f.readline()
+	assert first.startswith("# Switched off on campy-session panel's page, for this recording: Live tracking")
+	# On, or not given: as before
+	assert session.Config(str(config), switches={"live": True}).live["animals"] == 3
+	assert session.Config(str(config)).switched_off == []
+	with pytest.raises(session.SessionError, match="No switch called video"):
+		session.Config(str(config), switches={"video": False})
+
+
 def test_the_panels_animal_count_is_the_configs_live_animals_for_that_recording(tmp_path):
 	# campy-session panel's count (Config(live={"animals": n})): --animals and --max-instances, as live.animals would,
 	# and session-config.yaml / campy-acquire.yaml say it came from the page
