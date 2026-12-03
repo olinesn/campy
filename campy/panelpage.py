@@ -385,6 +385,8 @@ function render(s){
   $("checks").innerHTML = s.checks.map(c => "<li>"+tag(c.level=="block"?"stops the start":c.level=="warn"?"warning":"ok",
     c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':c.action=="linux-setup"?' <button onclick="linuxSetup(this)">Fix</button>':"")+"</li>").join("");
   renderSwitches(s.switches); renderModels(s.models); renderAnimals(s.animals);
+  // Video off: no cameras record (the next recording's, or the one recording now)
+  const L0v = s.launcher; $("cams").hidden = (L0v && L0v.video === false) || (!L0v || ["done","failed"].includes(L0v.state)) && s.video === false;
   const LP = s.led_power; ledPower = LP; $("ledlast").hidden = !LP;
   if(LP) $("ledlast").innerHTML = "At Start, the page asks for each LED's power at the fiber tip"+(LP.last && LP.last.leds ? ". Last confirmed "+
     esc(confirmedWhen(LP.last.at))+": "+LP.last.leds.map(ledText).join("; ") : "")+".";
@@ -623,7 +625,8 @@ let switchSig = "";
 function renderSwitches(W){
   W = W || []; $("switchbox").hidden = !W.length; const sig = JSON.stringify(W);
   if(sig == switchSig) return; switchSig = sig;
-  $("switches").innerHTML = W.map(w => '<label><input type="checkbox" data-switch="'+esc(w.name)+'"'+(w.on ? " checked" : "")+'>'+esc(w.label)+'</label>').join("");
+  $("switches").innerHTML = W.map(w => '<label'+(w.disabled ? ' class="muted" title="'+esc(w.disabled)+'"' : "")+'><input type="checkbox" data-switch="'+
+    esc(w.name)+'"'+(w.on && !w.disabled ? " checked" : "")+(w.disabled ? " disabled" : "")+'>'+esc(w.label)+(w.disabled ? " ("+esc(w.disabled)+")" : "")+'</label>').join("");
   $("switches").querySelectorAll("input").forEach(b => b.onchange = async () => {
     b.disabled = true; const e = await post("/switch", {name: b.dataset.switch, on: b.checked});
     $("starterr").textContent = e || ""; switchSig = ""; tick(); }); }
@@ -708,7 +711,8 @@ function boutPicture(D){
   for(let k = Math.ceil((z0 - b.camera[0]) / frame - 1e-6); b.camera[0] + k*frame < z1 - 1e-9; k++) pulses.push(b.camera[0] + k*frame);
   [[b.camera[0], z0, 2], [z1, b.camera[1], 4]].forEach(([a, c, i]) => { if(c - a <= 1e-9) return;
     const m = Math.max(2, Math.round(weights[i] * 6)); for(let j = 0; j < m; j++) pulses.push(a + (c - a) * (j + 0.3) / m); });
-  const pulseSpans = pulses.map(t => [t, t + Math.min(D.pulse_s, frame/2)]);
+  // With the Video switch off the Pico sends no camera pulse (b.pulses 0): the camera's row stays low
+  const pulseSpans = b.pulses ? pulses.map(t => [t, t + Math.min(D.pulse_s, frame/2)]) : [];
   const guide = '<rect x="'+starts[3]+'" y="0" width="'+(weights[3]*100)+'" height="'+H+'" fill="var(--soft)"/>' +
     starts.slice(1, -1).map(v => '<line x1="'+v+'" x2="'+v+'" y1="0" y2="'+H+'" stroke="var(--line)" stroke-dasharray="2 2" vector-effect="non-scaling-stroke"/>').join("");
   const svg = (inner, title) => '<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" aria-hidden="true">'+guide+inner+'</svg>';

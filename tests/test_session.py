@@ -171,8 +171,8 @@ def test_the_panels_live_tracking_switch_leaves_the_live_section_out(tmp_path):
 	# On, or not given: as before
 	assert session.Config(str(config), switches={"live": True}).live["animals"] == 3
 	assert session.Config(str(config)).switched_off == []
-	with pytest.raises(session.SessionError, match="No switch called video"):
-		session.Config(str(config), switches={"video": False})
+	with pytest.raises(session.SessionError, match="No switch called lasers"):
+		session.Config(str(config), switches={"lasers": False})
 
 
 def test_the_panels_animal_count_is_the_configs_live_animals_for_that_recording(tmp_path):

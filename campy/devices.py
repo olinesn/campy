@@ -85,6 +85,10 @@ class Devices:
 		self.left_running = None # what was left running after campy failed on its own
 		self.cameras_ready = None # (ready, cameras) as the page last showed it
 
+	def Video(self):
+		# Whether the recording has cameras (the panel's Video switch: session.Config's video)
+		return getattr(self.config, "video", True)
+
 	def Enabled(self):
 		return self.pico is not None or self.sglx is not None or self.windows is not None
 
@@ -129,7 +133,8 @@ class Devices:
 		seconds, folder, plan = self.Length(seconds)
 		if plan is None:
 			return []
-		args = ["--recTimeInSec", str(plan["camera_s"])]
+		# No camera pulses (the Video switch off): nothing for campy-acquire, which doesn't run
+		args = ["--recTimeInSec", str(plan["camera_s"])] if plan["camera_s"] else []
 		if folder:
 			args += ["--videoFolder", folder]
 		return args
@@ -143,7 +148,8 @@ class Devices:
 				seconds, folder, plan = self.Length(seconds)
 				planned = plan["ends_s"]
 				checks.append(("ok", "The Pico's plan: {}; campy records {} s of it (recTimeInSec), into {}".format(
-					plan["text"], plan["camera_s"], folder or self.config.Value("videoFolder")), None))
+					plan["text"], plan["camera_s"], folder or self.config.Value("videoFolder")) if plan["camera_s"] else
+					"The Pico's plan: {}; into {}".format(plan["text"], folder or self.config.Value("videoFolder")), None))
 				if self.pico.page:
 					checks.append(("ok", "Bout settings changed on this page (the config file is unchanged): {}".format(
 						self.PageText()), None))
@@ -274,6 +280,11 @@ class Devices:
 				self.StopSpikeGLX()
 				raise sessionmod.SessionError("The gate check failed: " + text)
 			self.Step("Gate check", "done", "SpikeGLX opened a file for the blink (its run's first file)")
+		if not self.Video():
+			# No cameras to wait for: the Pico waits for the page alone
+			self.Step("Pico", "waiting", "video is off: no cameras; starts {}".format("at " + Clock(self.start_at)
+				if self.start_at else "when you press Start the Pico"))
+			return
 		self.Step("Cameras", "running", "campy is starting them: each one waits for the Pico's pulses once it's ready")
 		if self.pico is not None:
 			self.Step("Pico", "waiting", "starts once every camera is ready{}".format(", at " + Clock(self.start_at)
@@ -297,7 +308,9 @@ class Devices:
 	def Watch(self, s):
 		"""Each moment while campy-acquire runs: the page's asks, the cameras getting ready, the Pico's start at its
 		time, a stop after its bout."""
-		if self.folder and self.cameras_ready is None or self.cameras_ready and self.cameras_ready[0] < self.cameras_ready[1]:
+		if not self.Video():
+			pass # no cameras to get ready
+		elif self.folder and self.cameras_ready is None or self.cameras_ready and self.cameras_ready[0] < self.cameras_ready[1]:
 			ready = self.Ready() if self.folder else None
 			if ready and ready != self.cameras_ready:
 				self.cameras_ready = ready
@@ -311,7 +324,8 @@ class Devices:
 			if ask[0] == "start-pico":
 				if ask[1]:
 					self.start_at = ask[1]
-					self.Step("Pico", "waiting", "starts at {}, once every camera is ready".format(Clock(ask[1])))
+					self.Step("Pico", "waiting", "starts at {}{}".format(Clock(ask[1]), ", once every camera is ready"
+						if self.Video() else ""))
 				else:
 					self.StartPico(s)
 			elif ask[0] == "stop":
@@ -335,6 +349,8 @@ class Devices:
 			return "Stopping."
 		if self.folder is None or s is not None and s.state != "recording":
 			return "campy isn't recording yet."
+		if not self.Video():
+			return None # no cameras to wait for
 		ready = self.Ready()
 		if ready is None:
 			return "The cameras aren't ready yet."
