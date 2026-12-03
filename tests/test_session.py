@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 import yaml
 
-from campy import session
+from campy import defaults, session
 from test_emu import write_clip
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -149,7 +149,7 @@ def test_campy_lives_options_come_from_the_config(tmp_path):
 	command = s.LiveCommand(1)
 	text = " ".join(command)
 	for part in ("py -m campy.live --cameras 3 --name rig --model sleap", "--centroid C --instance I",
-			"--animals 4 --max-instances 4", "--calibration cal.toml", "--frame-shape 1024x1280x1", "--engine off",
+			"--animals 4 --max-instances 5", "--calibration cal.toml", "--frame-shape 1024x1280x1", "--engine off",
 			"--ready-file", "--stop-file", "--wait-sec 600"):
 		assert part in text, (part, text)
 	assert command[command.index("--out") + 1] == str(tmp_path / "campy-live")
@@ -173,6 +173,58 @@ def test_the_panels_live_tracking_switch_leaves_the_live_section_out(tmp_path):
 	assert session.Config(str(config)).switched_off == []
 	with pytest.raises(session.SessionError, match="No switch called lasers"):
 		session.Config(str(config), switches={"lasers": False})
+
+
+def test_the_panels_animal_count_is_the_configs_live_animals_for_that_recording(tmp_path):
+	# campy-session panel's count (Config(live={"animals": n})): --animals and --max-instances, as live.animals would,
+	# and session-config.yaml / campy-acquire.yaml say it came from the page
+	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "liveFeedName": "rig"},
+		live={"centroid": "C", "instance": "I", "animals": 2})
+	c = session.Config(str(config), live={"animals": 3})
+	s = session.Session(c, live_python="py")
+	s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
+	text = " ".join(s.LiveCommand(1))
+	assert "--animals 3 --max-instances 3" in text and "--animals 2" not in text
+	assert s.StatusDict()["live_models"] == {"centroid": "C", "instance": "I", "picked": False, "animals": 3}
+	line = next(l for l in c.AcquireYaml().splitlines() if l.strip().startswith("animals:"))
+	assert "3" in line and "entered on campy-session panel's page" in line, line
+	assert "animals: 2" in open(config).read() # the config itself is as it was
+	# A --max-instances in live.args stays, in either spelling
+	for args in (["--max-instances", "4"], ["--max-instances=4"]):
+		config = write_config(tmp_path / "c.yaml", {"numCams": 2}, live={"model": "none", "args": args})
+		s = session.Session(session.Config(str(config), live={"animals": 3}), live_python="py")
+		s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
+		command = s.LiveCommand(1)
+		assert command[command.index("--animals") + 1] == "3" and command.count("--max-instances") == len(args) - 1
+		assert session.LiveMaxInstances(args) == 4
+	assert session.LiveMaxInstances(["--engine", "off"]) is None and session.LiveMaxInstances(["--max-instances"]) is None
+
+
+def test_with_3d_campy_live_gets_one_spare_detection_per_camera_frame(tmp_path):
+	# --max-instances = animals + 1 with a calibration (a mouse found twice no longer pushes another out), = animals
+	# without one; a --max-instances in live.args is kept
+	def command(live, **more):
+		config = write_config(tmp_path / "c.yaml", dict({"numCams": 2}, **more), live=dict({"model": "none"}, **live))
+		s = session.Session(session.Config(str(config)), live_python="py")
+		s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
+		c = s.LiveCommand(1)
+		return c, session.LiveDefaultWarnings(s.config)
+	c, warned = command({"animals": 3, "calibration": "cal.toml"})
+	assert c[c.index("--max-instances") + 1] == "4" and c[c.index("--animals") + 1] == "3"
+	assert len(warned) == 1 and warned[0].startswith("--max-instances not set: since {} the default is live.animals + 1 "
+		"with live.calibration (was live.animals)".format(defaults.NEXT)), warned
+	assert "defaultWarnings: False silences these" in defaults.Message(warned, "campy-session")
+	c, warned = command({"animals": 3})
+	assert c[c.index("--max-instances") + 1] == "3" and warned == []
+	c, warned = command({"animals": 3, "calibration": "cal.toml", "args": ["--max-instances", "3"]})
+	assert c.count("--max-instances") == 1 and c[c.index("--max-instances") + 1] == "3" and warned == []
+	# live.animals 0: campy-live's own --animals and --max-instances, none given
+	c, warned = command({"calibration": "cal.toml"})
+	assert "--max-instances" not in c and "--animals" not in c and warned == []
+	# A config written for this default, or with the warnings off, isn't told
+	assert command({"animals": 3, "calibration": "cal.toml"}, defaultsVersion=defaults.NEXT)[1] == []
+	assert command({"animals": 3, "calibration": "cal.toml"}, defaultWarnings=False)[1] == []
+	assert session.MaxInstancesFor(5, "cal.toml") == 6 and session.MaxInstancesFor(5, "") == 5
 
 
 # ------------------------------------------------------------------ campy-live's environment
