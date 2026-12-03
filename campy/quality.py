@@ -199,7 +199,8 @@ def ParseArgs(argv=None):
 	parser = argparse.ArgumentParser(description=__doc__,
 		formatter_class=argparse.RawDescriptionHelpFormatter)
 	parser.add_argument("--config", help="campy config .yaml: frame shape and encoder settings "
-		"are taken from it (its first camera), then overridden by the options below.")
+		"are taken from it (its first camera; it says so when the cameras differ in size), then "
+		"overridden by the options below.")
 	parser.add_argument("--input", help="video to encode (default: synthetic frames); "
 		"its size and frame rate replace the config's")
 	parser.add_argument("--start", type=float, default=0, help="seconds into --input (default: 0)")
@@ -209,8 +210,8 @@ def ParseArgs(argv=None):
 	parser.add_argument("--encoder", action="append", dest="encoders",
 		help="cpu[:preset], vaapi, nvidia[:preset], intel[:preset] or amd. Repeat to compare. "
 		"Default: the config's encoder, else cpu.")
-	parser.add_argument("--width", type=int, dest="frameWidth")
-	parser.add_argument("--height", type=int, dest="frameHeight")
+	parser.add_argument("--width", type=int, dest="frameWidth", help="frame width (default: the config's first camera's)")
+	parser.add_argument("--height", type=int, dest="frameHeight", help="frame height (default: the config's first camera's)")
 	parser.add_argument("--frameRate", type=float)
 	# The config's names only: anything else (e.g. "hevc") would reach ffmpeg as a CPU encoder.
 	parser.add_argument("--codec", choices=configschema.BY_NAME["codec"].choices)
@@ -237,9 +238,32 @@ def Qualities(text, default):
 	return sorted({max(0, v) for v in (q - 6, q - 3, q, q + 3, q + 6)})
 
 
+def SizeNote(cams):
+	"""
+	When the config's cameras differ in frame size: which camera's size this
+	measures, and the --width and --height that measure each other's. None
+	when they are all one size (or --width and --height set it for all).
+	"""
+	sizes = {}
+	for cam in cams:
+		sizes.setdefault((cam["frameWidth"], cam["frameHeight"]), []).append(sweep.CameraLabel(cam))
+	if len(sizes) < 2:
+		return None
+	(w, h), names = next(iter(sizes.items()))
+	lines = ["The config's cameras have {} frame sizes. This measures the first camera's, {}x{} ({}). "
+		"For the others':".format(len(sizes), w, h, ", ".join(names))]
+	for (w, h), names in list(sizes.items())[1:]:
+		lines.append("  --width {} --height {}   ({})".format(w, h, ", ".join(names)))
+	return "\n".join(lines)
+
+
 def Main(argv=None):
 	args = ParseArgs(argv)
-	base = sweep.BaseParams(args)
+	cams = sweep.CameraParamsList(args)
+	base = cams[0]
+	note = None if args.input else SizeNote(cams)
+	if note:
+		print(note)
 	base["pixelFormatInput"] = "gray"
 	base["videoFilename"] = "quality.mp4"
 	encoders = args.encoders or [sweep.DefaultEncoder(base)]

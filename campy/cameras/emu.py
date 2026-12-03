@@ -315,6 +315,20 @@ def ClipPath(cam_params):
 	return os.path.join(folder, cam_params["cameraName"], videoFileName)
 
 
+def ClipSize(path):
+	"""
+	(width, height) of the clip's frames, as Clip reads them (the size its
+	camera sends), from ffmpeg's header without decoding a frame. For the
+	launch check, before any camera opens. Raises OSError when the clip cannot
+	be read.
+	"""
+	frames = imageio_ffmpeg.read_frames(path, pix_fmt="gray", bits_per_pixel=8)
+	try:
+		return tuple(int(v) for v in next(frames)["size"])
+	finally:
+		frames.close()
+
+
 def ClipFrames(path, timeout=30):
 	"""
 	How many frames the clip has, so that a recording of it says where each

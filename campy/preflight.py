@@ -32,6 +32,10 @@ FAILs; "warn" reports and records anyway; "off" skips the check.
             Spinnaker; tools/windows/flir_winusb.ps1 moves one
   gige      (FLIR) Spinnaker searches for GigE cameras, about a second at
             each start, although every FLIR camera is USB3
+  size      a camera whose frame size is not the config's frameWidth x
+            frameHeight: a Basler camera's from its cameraSettings (.pfs),
+            an emulated camera's from its clip, read without opening it;
+            the other checks use that size
   camera    each camera's cameraSelection picks a device that was found;
             each camera can run at frameRate with campy's settings, and
             (FLIR) sends frames of frameWidth x frameHeight: each is opened,
@@ -136,18 +140,98 @@ class Report:
 
 # ------------------------------------------------------------------ cameras
 
-def CameraList(systems, params):
-	# Each camera's parameters, as its process will see them, plus the serial
-	# number of the device it will open (None when there is no such device)
+def CameraList(systems, params, read_sizes=True):
+	"""
+	Each camera's parameters, as its process will see them, plus the serial
+	number of the device it will open (None when there is no such device).
+	read_sizes: each camera's frame size as it will send frames, where that
+	is not the config's and can be read without opening it (FrameSize): the
+	checks of camera data, encoders and capacity then use it.
+	"""
 	cams = []
 	for n in range(params["numCams"]):
 		cam = configurator.CameraParams(params, n)
 		if cam["cameraMake"] == "ratcam":
 			cam = ratcam.FixedParams(cam)
+		if read_sizes:
+			cam = ReadFrameSize(cam)
 		serials = systems.get(cam["cameraMake"], {}).get("serials", [])
 		cam["cameraSerialNo"] = serials[cam["cameraSelection"]] if Selects(cam, serials) else None
 		cams.append(cam)
 	return cams
+
+
+def PfsFrameSize(path):
+	"""
+	(Width, Height) a Basler settings file (.pfs, pylon's FeaturePersistence:
+	a feature and its value on each line, # before comments) sets, which
+	basler.LoadSettings loads into the camera as it opens. The last of each,
+	as loading them in order leaves it. Raises OSError, or ValueError when it
+	does not set both.
+	"""
+	values = {}
+	with open(path, encoding="utf-8", errors="replace") as f:
+		for line in f:
+			parts = line.split(None, 1)
+			if len(parts) == 2 and parts[0] in ("Width", "Height"):
+				values[parts[0]] = int(parts[1].strip())
+	missing = [k for k in ("Width", "Height") if k not in values]
+	if missing:
+		raise ValueError("it sets no {}".format(" or ".join(missing)))
+	return values["Width"], values["Height"]
+
+
+def FrameSize(cam):
+	"""
+	(width, height, where it comes from) of the frames a camera will send,
+	where they do not come from frameWidth and frameHeight and can be read
+	without opening it: a Basler camera's from its cameraSettings file, an
+	emulated camera's from its clip (both then set it, unicam.SetFrameSize).
+	None for the other makes: they send frameWidth x frameHeight (FLIR's is
+	checked by opening it, FrameSizeFinding). Raises OSError or ValueError when
+	the file cannot be read.
+	"""
+	make = cam["cameraMake"]
+	if make == "basler" and str(cam.get("cameraSettings", "None")) != "None":
+		path = str(cam["cameraSettings"])
+		return PfsFrameSize(path) + ("its cameraSettings {}".format(os.path.basename(path)),)
+	if make == "emu":
+		from campy.cameras import emu
+		path = emu.ClipPath(cam)
+		return emu.ClipSize(path) + ("its clip {}".format(os.path.basename(path)),)
+	return None
+
+
+def ReadFrameSize(cam):
+	"""
+	The camera with frameWidth and frameHeight of the frames it will send
+	(FrameSize), and in sizeNote what the size finding says: where a size
+	other than the config's came from, or that the config's is used because
+	the size could not be read.
+	"""
+	asked = (cam["frameWidth"], cam["frameHeight"])
+	try:
+		found = FrameSize(cam)
+	except (OSError, ValueError, StopIteration, RuntimeError) as e:
+		cam["sizeNote"] = (WARN, "{}: could not read its frame size from {} ({}), so these checks use the "
+			"config's frameWidth x frameHeight, {}x{}, which it may not send.".format(cam["cameraName"],
+			"its cameraSettings" if cam["cameraMake"] == "basler" else "its clip", e, *asked))
+		return cam
+	if found is None:
+		return cam
+	width, height, source = found
+	if (width, height) != asked:
+		cam["sizeNote"] = (OK, "{}: sends {}x{} frames, from {}, not the config's frameWidth x frameHeight "
+			"{}x{}; these checks use {}x{}.".format(cam["cameraName"], width, height, source, *(asked + (width, height))))
+		cam["frameWidth"], cam["frameHeight"] = width, height
+	return cam
+
+
+def CheckFrameSizes(cams, report):
+	# What ReadFrameSize found: a size the checks use other than the config's, or one it could not read
+	for cam in cams:
+		if cam.get("sizeNote"):
+			report.add(cam["sizeNote"][0], "size", cam["sizeNote"][1])
 
 
 def Selects(cam, serials):
@@ -1097,6 +1181,7 @@ def Run(systems, params, sysfs_root="/sys"):
 	table = LoadCapacity(path)
 
 	report = Report()
+	CheckFrameSizes(cams, report)
 	CheckAccess(cams, report, sysfs_root)
 	CheckDriver(cams, params, report)
 	CheckDevices(systems, cams, report)
