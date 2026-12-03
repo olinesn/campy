@@ -453,6 +453,60 @@ def test_tracker_ignores_padding_and_extra_detections():
 		assert ids == first and len(ids) == 3
 
 
+def doubled(cams, X, rng, twice, instances=4):
+	# Every camera sees each animal once, and the animals in twice a second time, 6 mm off (a mouse found
+	# twice by the centroid model): keypoints, and order[c][slot] = true animal
+	kp = np.full((len(cams), instances, X.shape[1], 2), np.nan)
+	order = []
+	for c, cam in enumerate(cams):
+		o = sorted(list(range(len(X))) + list(twice))
+		for slot, a in enumerate(o):
+			shift = [6.0, 4.0, 0.0] if slot and o[slot - 1] == a else 0.0
+			kp[c, slot] = cam.Project(X[a] + shift) + rng.normal(0, 0.5, (X.shape[1], 2))
+		order.append(o)
+	return kp, order
+
+
+def test_a_duplicate_before_the_other_mouse_holds_its_identity_only_while_it_lasts():
+	# --max-instances above the number of animals passes a mouse found twice on to the 3D step. If that happens
+	# before the other mouse has an identity, both identities start on the doubled mouse (births pair leftovers
+	# until there are n_animals). Identities never end, but every set matches every identity to a detection,
+	# so the first set without the duplicate gives the other mouse its identity.
+	cams = rig()
+	X = scene(90, n=2, seed=11)
+	rng = np.random.default_rng(1)
+	tracker = pose3d.Tracker(cams, n_animals=2)
+	later = None
+	for f in range(len(X)):
+		kp, order = doubled(cams, X[f], rng, twice=[0] if f < 30 else [])
+		poses = tracker.Update(kp, frame=f)
+		if f < 30:
+			continue
+		ids = identities(order, poses.members)
+		assert sorted(ids) == [0, 1] and (poses.n_views == 3).all(), f
+		later = later or ids
+		assert ids == later, f
+
+
+def test_a_lasting_duplicate_never_takes_the_other_mouses_identity():
+	# With the identities made, a mouse found twice in every camera for a second: the duplicate is left over,
+	# the other mouse keeps its identity and its 3D in every set
+	cams = rig()
+	X = scene(120, n=2, seed=12)
+	rng = np.random.default_rng(2)
+	tracker = pose3d.Tracker(cams, n_animals=2)
+	first = None
+	for f in range(len(X)):
+		twice = [0] if 30 <= f < 60 else [1] if 60 <= f < 90 else []
+		kp, order = doubled(cams, X[f], rng, twice)
+		poses = tracker.Update(kp, frame=f)
+		used = {(c, slot) for row in poses.members for c, slot in enumerate(row) if slot >= 0}
+		ids = identities(order, poses.members)
+		first = first or ids
+		assert ids == first and (poses.n_views == 3).all(), f
+		assert len(used) == 2 * len(cams), f                     # one detection per camera left over while doubled
+
+
 def junk_nodes(kp, sc, order, rng, rate):
 	# What a model trained on another rig does: some nodes put anywhere in the image,
 	# at a low score

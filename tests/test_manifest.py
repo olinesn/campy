@@ -89,6 +89,8 @@ def test_every_change_names_a_real_default():
 	for change in defaults.CHANGES:
 		if change.program == "campy-acquire":
 			assert params[change.key] == change.now, change.key
+		elif change.program == "campy-session":
+			assert change.key in options, change.key # an option campy-session gives campy-live
 		else:
 			assert change.key in options, change.key
 			assert live.Parser().get_default(change.key[2:].replace("-", "_")) == change.now, change.key

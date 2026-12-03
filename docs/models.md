@@ -520,7 +520,7 @@ It doesn't change `campy-live` or slow it down: everything it needs is already i
 | `jump` | An animal's 3D position jumped more than 50 mm in one set (a wrong match). | yes |
 | `unmatched` | A detection that the 3D matched to no animal, though there were no more detections than animals: the cameras disagree on where the animals are. | yes |
 | `disagree` | One camera's skeleton is more than 15 px from where the animal's 3D pose puts it. | yes |
-| `extra` | More detections than animals (seen only when `--max-instances` is above the number of animals). | no |
+| `extra` | More detections than animals (seen only when `--max-instances` is above the number of animals, as `campy-session` sets it with 3D since pull request 656). | no |
 | `fewer` | Fewer detections than animals. | no |
 | `low_score` | A detection whose points scored under 0.5 (the median). | no |
 
