@@ -74,6 +74,11 @@ in it. Then --budget sets are picked:
   box, the cage moved or opened, animals still being put in. Those are no
   mistakes of the model's, and while they last every camera disagrees, so
   they would take most of the picks and swell the counts;
+- with --test-sets N, at most N picks are in test minutes and at most
+  --budget - N in training minutes (campy-label-pack's split, which this
+  reads from the recording): flagged moments bunch up in a few minutes, so
+  without it the test share of a sample can be far from a third (24 of 40
+  on one 25-minute recording). It needs the recording on this computer;
 - when the events run out, the rest of the budget is taken at random.
 
 A set is labelled whole (every camera's frame), so each pick also lists every
@@ -196,6 +201,12 @@ class Log:
 		else:
 			self.split_source, split_s = None, (frames - 1) / self.frame_rate
 		self.guarded = labelpack.GuardBand(self.split_source, split_s, guard_s=settings.guard_s)
+		# Which sets campy-label-pack will make test sets (their minute's), for --test-sets; None: unknown
+		self.test = None
+		if self.split_source is not None:
+			minutes = np.floor(np.asarray(split_s, float) / 60.0).astype(np.int64)
+			sides = {int(m): labelpack.IsTest(self.split_source, 60.0 * m) for m in np.unique(minutes)}
+			self.test = np.array([sides[int(m)] for m in minutes], bool)
 		# --skip: stretches of the recording that aren't the model's doing, neither flagged nor picked
 		self.skips = Skips(settings.skip, index)
 		self.skipped = np.zeros(self.n, bool)
@@ -486,10 +497,22 @@ def Sample(logs, flags, events, s):
 	"""The sets to label: dicts (log, row, why), --budget of them at most."""
 	rng = np.random.default_rng(s.seed)
 	picked, described = [], []
+	if s.test_sets >= 0:
+		if s.test_sets > s.budget:
+			raise FlagError("--test-sets {} is more than --budget {}".format(s.test_sets, s.budget))
+		unknown = [os.path.basename(lg.path) for lg in logs if lg.test is None]
+		if unknown:
+			raise FlagError("--test-sets needs to know which minutes are test minutes, from the recording: "
+				"give --recording for {}".format(", ".join(unknown)))
 
 	def free(lg, row):
 		if logs[lg].guarded[row] or logs[lg].skipped[row]:
 			return False
+		if s.test_sets >= 0: # a side already full
+			test = bool(logs[lg].test[row])
+			taken = sum(1 for p in picked if bool(logs[p["log"]].test[p["row"]]) == test)
+			if taken >= (s.test_sets if test else s.budget - s.test_sets):
+				return False
 		t = logs[lg].time_s[row]
 		return all(p["log"] != lg or abs(logs[lg].time_s[p["row"]] - t) >= s.min_gap_s for p in picked)
 
@@ -602,6 +625,7 @@ def SampleJson(logs, flags, events, picked, s):
 		logs=[dict(path=lg.path, sets=lg.n, cameras=lg.cameras, animals=lg.animals, has3d=lg.has3d,
 			calibration=bool(lg.calibration), recording=lg.recording, split_source=lg.split_source,
 			guarded=int(lg.guarded.sum()), skipped=int(lg.skipped.sum()),
+			test_picks=None if lg.test is None else sum(1 for p in picked if logs[p["log"]] is lg and lg.test[p["row"]]),
 			skips=[list(w) for w in lg.skips]) for lg in logs],
 		settings={k: v for k, v in vars(s).items() if k not in ("logs", "out")},
 		counts=Counts(logs, flags, events, picked), sets=sets)
@@ -637,6 +661,10 @@ def Report(logs, flags, events, picked, s):
 	n_random = sum(p["why"] == "random" for p in picked)
 	Say("Picked {} sets to label: {} for their flags, {} at random.".format(len(picked), len(picked) - n_random,
 		n_random))
+	if all(lg.test is not None for lg in logs):
+		n_test = sum(1 for p in picked if logs[p["log"]].test[p["row"]])
+		Say("{} of them in test minutes (campy-label-pack makes those test sets), {} in training minutes.".format(
+			n_test, len(picked) - n_test))
 	for lg in logs:
 		if s.guard_s > 0:
 			Say("{}: {} sets not picked, as campy-label-pack would leave them out ({}).".format(
@@ -702,6 +730,9 @@ def Parser():
 	p.add_argument("--guard-s", type=float, default=labelpack.GUARD_S, help="Don't pick sets that "
 		"campy-label-pack would leave out: in a training minute this close to a test minute (its --guard-s). "
 		"Without the recording, this close to any minute line.")
+	p.add_argument("--test-sets", type=int, default=-1, help="Pick at most this many sets in test minutes "
+		"(campy-label-pack's split) and at most --budget minus this many in training minutes; -1: don't steer "
+		"the split. Needs the recording.")
 	p.add_argument("--skip", action="append", default=[], metavar="[N:]START-END", help="Leave out this "
 		"stretch, in seconds since the log's first set (flags.csv's time_s): no flags, no picks. For a hand in "
 		"the box, the cage moved, animals still going in. Again for more; N: for log N only (1-based).")

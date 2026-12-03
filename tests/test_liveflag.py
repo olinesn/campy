@@ -414,3 +414,35 @@ def test_skip_takes_a_log_number_and_refuses_nonsense():
 	for bad in (["3"], ["4-2"], ["a:1-2"]):
 		with pytest.raises(liveflag.FlagError):
 			liveflag.Skips(bad, 0)
+
+
+def test_test_sets_steers_how_many_picks_fall_in_test_minutes(tmp_path):
+	# Ten minutes of sets in a recording folder, so the split's minutes are known; each side gets what was asked
+	from campy import labelpack
+	cams = rig()
+	n = 600 * 60
+	base = make_rows(cams, scene3d.scene(SETS, n=ANIMALS), plant=False)
+	rows = np.concatenate([base] * (n // SETS + 1))[:n]
+	rows["frame"] = 1 + np.arange(n)
+	rows["host_ns"] = 10 ** 12 + (rows["frame"][:, None] * PERIOD) + np.arange(3)
+	rec = tmp_path / "2026-12-03_14-46-48"
+	for name in CAMERAS:
+		(rec / name).mkdir(parents=True)
+		with open(rec / name / "metadata.csv", "w") as f:
+			f.write('"frameRate","60"\n"cameraMake","flir"\n')
+	path = str(rec / "campy-live")
+	np.save(path + ".npy", rows)
+	with open(path + ".json", "w") as f:
+		json.dump({"cameras": CAMERAS, "animals": ANIMALS, "frame_rate": 60.0}, f)
+	for want in (3, 12):
+		s = liveflag.Settings(logs=[path + ".npy"], budget=20, random=1.0, min_gap_s=1.0, test_sets=want)
+		lg = liveflag.Log(path + ".npy", s)
+		t = (lg.frames - 1) / 60.0
+		assert np.array_equal(lg.test, [labelpack.TestSide(lg.split_source, x)[0] is True or
+			(labelpack.IsTest(lg.split_source, x)) for x in t])
+		picked = liveflag.Sample([lg], liveflag.FlagLog(lg, s), [], s)
+		sides = [labelpack.TestSide(lg.split_source, t[p["row"]])[0] for p in picked]
+		assert len(picked) == 20 and sides.count(True) == want and sides.count(False) == 20 - want
+	with pytest.raises(liveflag.FlagError):
+		liveflag.Sample([lg], liveflag.FlagLog(lg, s), [], liveflag.Settings(logs=[path + ".npy"], budget=2,
+			test_sets=3))
