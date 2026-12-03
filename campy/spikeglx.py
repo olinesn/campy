@@ -26,9 +26,16 @@ rig) holds more samples than the trigger's margin plus 2 s, recording is
 enabled. (SpikeGLX says it is running about 6 s before the OneBox's samples
 flow, and a gate edge then would open no file.) At the end: the run stops,
 which closes its files.
+
+Before campy opens SpikeGLX: the data folder SpikeGLX remembers (the first
+dataDir entry in _Configs/mainapp.ini, next to spikeglx.exe) must exist. If
+it doesn't (a copy step deleted that recording from the disk, say), SpikeGLX
+opens on a dialog, "Created Data Directory", and its command server stays
+closed until someone clicks OK: so that entry is pointed at the new
+recording's spikeglx folder first (the ini backed up, its other lines kept).
 """
 
-import glob, math, os, subprocess, sys, tempfile, threading, time
+import glob, math, os, re, shutil, subprocess, sys, tempfile, threading, time
 
 KEYS = {
 	"sdk": ((str,), "", "the folder holding SpikeGLX's SDK (sglx_pkg, from SpikeGLX-CPP-SDK)"),
@@ -64,7 +71,6 @@ class SpikeGLXError(Exception):
 
 def Entries(text):
 	"""The parenthesized entries of a SpikeGLX devices string, each split at its commas: [[str, ...]]."""
-	import re
 	return [[v.strip() for v in e.split(",")] for e in re.findall(r"\(([^()]*)\)", text or "") if e.strip()]
 
 
@@ -332,20 +338,33 @@ class SpikeGLX:
 			line += "; devices {}".format(devices)
 		return line
 
-	def Open(self):
-		"""Open SpikeGLX (spikeglx.exe) if it doesn't answer, and wait until it does: True when it answers."""
+	def Open(self, folder=None):
+		"""
+		Open SpikeGLX (spikeglx.exe) if it doesn't answer, and wait until it
+		does: True when it answers. folder (the recording's spikeglx folder,
+		made if missing) is where its remembered data folder is pointed if that
+		one is gone (DataDirFixed).
+		"""
 		if self.Answers():
 			return True
 		exe = self.section["exe"]
 		if ProgramRunning(exe):
 			raise SpikeGLXError("SpikeGLX is open, but its command server doesn't answer: in SpikeGLX, Options > Command "
-				"Server Settings > Enable (127.0.0.1, port {}); or close SpikeGLX, and it is opened at Start.".format(
+				"Server Settings > Enable (127.0.0.1, port {}); or close SpikeGLX, and it is opened at Start. (Just opened? "
+				"Is a SpikeGLX dialog waiting for OK, such as \"Created Data Directory\"?)".format(
 				self.section["port"]))
 		if not exe:
 			raise SpikeGLXError("SpikeGLX doesn't answer: open it, with its command server on (or give spikeglx.exe, to "
 				"have it opened from here).")
 		if not os.path.isfile(exe):
 			raise SpikeGLXError("SpikeGLX doesn't answer, and {} isn't there to open it (spikeglx.exe).".format(exe))
+		if folder:
+			try:
+				said = DataDirFixed(exe, folder)
+			except OSError as e: # never a new way for the start to fail: SpikeGLX is opened anyway
+				said = "SpikeGLX: couldn't check or fix the data folder in its mainapp.ini ({}); opening it anyway.".format(e)
+			if said:
+				self.say(said)
 		self.say("Opening SpikeGLX ({}).".format(exe))
 		Launch(exe)
 		deadline = time.monotonic() + self.section["open_timeout_s"]
@@ -353,7 +372,8 @@ class SpikeGLX:
 			time.sleep(3)
 			if self.Answers():
 				return True
-		raise SpikeGLXError("SpikeGLX was opened, but didn't answer within {:g} s (its command server on?).".format(
+		raise SpikeGLXError("SpikeGLX was opened, but didn't answer within {:g} s. Is a SpikeGLX dialog waiting for OK "
+			"(\"Created Data Directory\": the data folder it remembers was gone)? Is its command server on?".format(
 			self.section["open_timeout_s"]))
 
 	def Start(self, folder, run):
@@ -404,6 +424,69 @@ class SpikeGLX:
 			self.lock.release()
 
 
+DATADIR_KEY = re.compile(rb"^([ \t]*dataDir[ \t]*=[ \t]*)([^\r\n]*)", re.M)
+
+
+def FirstEntry(value):
+	"""(first entry, the rest as written) of a QSettings list value (bytes): "a, b" or ""a,b", c"."""
+	if value.startswith(b'"'):
+		end = value.find(b'"', 1)
+		if end < 0:
+			return None, None
+		return value[1:end], value[end + 1:]
+	first, comma, rest = value.partition(b",")
+	return first.strip(), comma + rest
+
+
+def DataDirFixed(exe, folder):
+	"""
+	SpikeGLX's remembered data folder, made to exist before it opens: when the
+	first dataDir entry of mainapp.ini (in _Configs next to exe) names a folder
+	that isn't there, that entry becomes folder (made here), the ini first
+	copied to mainapp.ini.campy-<date_time>.bak beside it; every other byte of
+	the ini is kept. A line saying what was done (or that the ini has no
+	dataDir line), or None (nothing to do: no ini, or its folder there).
+	"""
+	ini = os.path.join(os.path.dirname(os.path.abspath(exe)), "_Configs", "mainapp.ini")
+	try:
+		with open(ini, "rb") as f:
+			data = f.read()
+	except OSError:
+		return None
+	m = DATADIR_KEY.search(data)
+	if not m:
+		return ("SpikeGLX: its {} has no dataDir line, so its data folder wasn't checked (it may open on a dialog "
+			"saying it made one).".format(ini))
+	first, rest = FirstEntry(m.group(2))
+	if first is None:
+		return None
+	old = first.decode("utf-8", errors="replace")
+	if old and os.path.isdir(old):
+		return None
+	new = os.path.abspath(folder).replace("\\", "/")
+	os.makedirs(folder, exist_ok=True)
+	if not new.isascii() or any(c in new for c in ',";#='):
+		# QSettings would quote or escape this one: the old folder made instead, the ini untouched
+		if not old:
+			return None
+		os.makedirs(old, exist_ok=True)
+		return ("SpikeGLX: its data folder {} was gone, so SpikeGLX would have opened on a dialog; made it again."
+			.format(old))
+	backup = "{}.campy-{}.bak".format(ini, time.strftime("%Y-%m-%d_%H-%M-%S"))
+	shutil.copy2(ini, backup)
+	fixed = data[:m.start(2)] + new.encode() + rest + data[m.end(2):]
+	tmp = ini + ".campy-tmp"
+	try:
+		with open(tmp, "wb") as f:
+			f.write(fixed)
+		os.replace(tmp, ini)
+	finally:
+		if os.path.exists(tmp):
+			os.remove(tmp)
+	return ("SpikeGLX: its data folder {} was gone, so SpikeGLX would have opened on a dialog; its mainapp.ini now "
+		"names {} (the old one in {}).".format(old or "(none)", new, os.path.basename(backup)))
+
+
 def ProgramRunning(exe):
 	"""True when SpikeGLX's program (exe's name, else any SpikeGLX*) is running on this computer; False elsewhere than
 	Windows, or when that can't be told."""
@@ -425,7 +508,6 @@ def Files(folder):
 
 def Openings(folder):
 	"""How many times SpikeGLX opened files in folder: its files' run_g<g>_t<t> trigger indices, each counted once."""
-	import re
 	found = set()
 	for path in glob.glob(os.path.join(glob.escape(folder), "**", "*.bin"), recursive=True):
 		m = re.search(r"_g(\d+)_t(\d+)\.", os.path.basename(path))

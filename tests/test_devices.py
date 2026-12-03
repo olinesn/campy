@@ -614,6 +614,112 @@ def test_spikeglx_open_without_its_command_server_is_not_opened_again(tmp_path, 
 	assert launched == []
 
 
+def a_spikeglx_folder(tmp_path, data_dir):
+	# spikeglx.exe and its _Configs/mainapp.ini as SpikeGLX leaves them (CRLF, other sections around the dataDir line)
+	exe = tmp_path / "SpikeGLX" / "SpikeGLX.exe"
+	(exe.parent / "_Configs").mkdir(parents=True)
+	exe.write_text("")
+	ini = exe.parent / "_Configs" / "mainapp.ini"
+	ini.write_bytes(b"[CmdSrv]\r\nenabled=true\r\nipAddr=127.0.0.1\r\nport=4142\r\n\r\n[DataDir]\r\ndataDir="
+		+ data_dir + b"\r\nisMultiDir=false\r\n\r\n[Main]\r\nlastRunName=chronic_x\r\n")
+	return exe, ini
+
+
+def test_spikeglx_opens_on_a_data_folder_that_exists(tmp_path, sglx_state, monkeypatch):
+	# 3 Dec 2026: the copy step deleted the folder SpikeGLX remembered (mainapp.ini's first dataDir entry), so
+	# SpikeGLX opened on its "Created Data Directory" dialog and its command server stayed closed until an OK
+	gone, other = tmp_path / "gatetest" / "s1" / "spikeglx", tmp_path / "other"
+	other.mkdir()
+	# the rig's own form (read on 3 Dec 2026): forward slashes, ", " between entries, older ones gone too, and a
+	# trailing ", " after the last
+	exe, ini = a_spikeglx_folder(tmp_path, "{}, {}, C:/data/gatetest/2026-11-10_11-39-31/spikeglx, ".format(
+		gone.as_posix(), other.as_posix()).encode())
+	before = ini.read_bytes()
+	set_state(sglx_state, open=False)
+	monkeypatch.setattr(spikeglx, "ProgramRunning", lambda exe: False)
+	monkeypatch.setattr(spikeglx, "time", types.SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic,
+		strftime=time.strftime))
+	seen = []
+	def launch(path):
+		seen.append(ini.read_bytes())
+		set_state(sglx_state, open=True)
+	monkeypatch.setattr(spikeglx, "Launch", launch)
+	folder = tmp_path / "rec" / "spikeglx"
+	said = []
+	s = spikeglx.SpikeGLX(section("spikeglx", {"sdk": FAKE_SDK, "exe": str(exe)}), say=said.append)
+	assert s.Open(str(folder)) is True
+	assert folder.is_dir() and not gone.exists()
+	# only the first entry changed, before SpikeGLX opened; the old ini kept beside it
+	assert seen == [before.replace(gone.as_posix().encode(), os.path.abspath(folder).replace("\\", "/").encode())]
+	assert ini.read_bytes() == seen[0]
+	backups = list(ini.parent.glob("mainapp.ini.campy-*.bak"))
+	assert len(backups) == 1 and backups[0].read_bytes() == before
+	assert "was gone" in said[0] and said[1].startswith("Opening SpikeGLX")
+	assert not list(ini.parent.glob("*.campy-tmp"))
+
+	# opened again: the folder is there now, so nothing is written
+	set_state(sglx_state, open=False)
+	assert s.Open(str(tmp_path / "rec2" / "spikeglx")) is True
+	assert ini.read_bytes() == seen[0] and len(list(ini.parent.glob("*.bak"))) == 1
+
+	# SpikeGLX already open: its ini isn't touched at all
+	ini.write_bytes(before)
+	assert s.Open(str(tmp_path / "rec3" / "spikeglx")) is True
+	assert ini.read_bytes() == before and len(seen) == 2
+
+
+def test_spikeglx_data_folder_kinds_of_entry(tmp_path):
+	gone = tmp_path / "gone, quoted"
+	exe, ini = a_spikeglx_folder(tmp_path, '"{}", C:/elsewhere'.format(gone.as_posix()).encode())
+	folder = tmp_path / "rec" / "spikeglx"
+	assert "was gone" in spikeglx.DataDirFixed(str(exe), str(folder))
+	assert b"dataDir=" + folder.as_posix().encode() + b", C:/elsewhere\r\n" in ini.read_bytes()
+	assert spikeglx.DataDirFixed(str(exe), str(folder)) is None # there now
+
+	# a folder QSettings would quote: the remembered one is made again instead, the ini left as it was
+	gone2 = tmp_path / "gatetest" / "s1" / "spikeglx"
+	exe2, ini2 = a_spikeglx_folder(tmp_path / "b", gone2.as_posix().encode())
+	before = ini2.read_bytes()
+	assert "made it again" in spikeglx.DataDirFixed(str(exe2), str(tmp_path / "a,b" / "spikeglx"))
+	assert gone2.is_dir() and ini2.read_bytes() == before
+
+	# no ini, or no dataDir line: nothing to do
+	assert spikeglx.DataDirFixed(str(tmp_path / "none" / "SpikeGLX.exe"), str(folder)) is None
+	ini2.write_bytes(b"[Main]\r\n")
+	assert "no dataDir line" in spikeglx.DataDirFixed(str(exe2), str(folder)) and ini2.read_bytes() == b"[Main]\r\n"
+
+
+def test_spikeglx_opens_even_when_its_ini_cant_be_written(tmp_path, sglx_state, monkeypatch):
+	# the ini held open by another program (a security scan, say): said, and SpikeGLX opened all the same
+	exe, ini = a_spikeglx_folder(tmp_path, (tmp_path / "gone").as_posix().encode())
+	before = ini.read_bytes()
+	set_state(sglx_state, open=False)
+	monkeypatch.setattr(spikeglx, "ProgramRunning", lambda exe: False)
+	monkeypatch.setattr(spikeglx, "time", types.SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic,
+		strftime=time.strftime))
+	def refused(*a):
+		raise PermissionError(13, "Access is denied")
+	monkeypatch.setattr(spikeglx.os, "replace", refused)
+	launched = []
+	monkeypatch.setattr(spikeglx, "Launch", lambda exe: (launched.append(exe), set_state(sglx_state, open=True)))
+	said = []
+	s = spikeglx.SpikeGLX(section("spikeglx", {"sdk": FAKE_SDK, "exe": str(exe)}), say=said.append)
+	assert s.Open(str(tmp_path / "rec" / "spikeglx")) is True and launched == [str(exe)]
+	assert "couldn't check or fix" in said[0] and "Access is denied" in said[0] and ini.read_bytes() == before
+	assert not list(ini.parent.glob("*.campy-tmp"))
+
+
+def test_spikeglx_that_never_answers_names_the_dialog(tmp_path, sglx_state, monkeypatch):
+	exe, ini = a_spikeglx_folder(tmp_path, tmp_path.as_posix().encode())
+	set_state(sglx_state, open=False)
+	monkeypatch.setattr(spikeglx, "ProgramRunning", lambda exe: False)
+	monkeypatch.setattr(spikeglx, "Launch", lambda exe: None)
+	monkeypatch.setattr(spikeglx, "time", types.SimpleNamespace(sleep=lambda s: None, monotonic=iter(
+		range(0, 1000, 50)).__next__, strftime=time.strftime))
+	with pytest.raises(spikeglx.SpikeGLXError, match="Created Data Directory"):
+		a_sglx(exe=str(exe)).Open(str(tmp_path / "rec" / "spikeglx"))
+
+
 # ------------------------------------------------------------------ the disk a session needs
 
 class NeedConfig:

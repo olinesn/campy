@@ -250,7 +250,7 @@ class Devices:
 		if self.sglx is not None:
 			self.Step("SpikeGLX", "running", "opening, starting its run")
 			try:
-				self.sglx.Open()
+				self.sglx.Open(os.path.join(s.folder, sglxmod.FOLDER))
 				run = "{}{}".format(self.sglx.section["run_prefix"], os.path.basename(os.path.normpath(s.folder)))
 				said = self.sglx.Start(os.path.join(s.folder, sglxmod.FOLDER), run)
 			except sglxmod.SpikeGLXError as e:
