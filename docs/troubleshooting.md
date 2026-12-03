@@ -60,6 +60,8 @@ Before recording, campy checks the config and the computer, and most problems sh
 
 **`Camera0: frameWidth x frameHeight 1152x1024 changed to 1280x1024`.** A Basler camera's video takes the frame size its `.pfs` file gives the camera, and an emulated camera's the clip's. Set `frameWidth` and `frameHeight` to match to make the message go ([Configuration](configs.md#configuration)).
 
+**The launch check says `could not read its frame size from its cameraSettings` (or `from its clip`).** A Basler camera's `.pfs` file, or an emulated camera's clip, could not be read, or the `.pfs` file sets no `Width` or `Height`. The USB and capacity checks then use `frameWidth` x `frameHeight`, which may not be the size the camera sends. Check the path in `cameraSettings` (relative to the folder campy runs in) or the clip's ([Scaling the number of cameras](encoding.md#scaling-the-number-of-cameras)).
+
 **campy takes about a second longer to start than it should, and the launch check WARNs on `gige`.** Spinnaker searches every network interface for GigE cameras each time it starts. On a computer whose FLIR cameras are all USB3, turn the search off with `campy-flir-reset --gige off` ([Faster startup](flir.md#faster-startup-spinnakers-search-for-gige-cameras)).
 
 **A camera fails to open with Spinnaker's "Could not read the XML URL [-1008]".** Seen once, on one of three cameras; campy then recorded the other two. It opened normally on the next run.

@@ -7,6 +7,9 @@ writer a recording uses (writer.OpenWriter) as fast as ffmpeg takes them. A
 count passes when every stream sustains frameRate x headroom. The largest
 passing count, per encoder and frame shape, goes into the capacity table that
 campy-acquire's launch check reads (default ~/.campy/capacity.json).
+A config whose cameras differ in frame size (frameWidth and frameHeight
+lists) is measured one frame shape at a time, each shape on its own: the
+table holds a measurement per encoder and frame shape.
 
 The frames are a lit background with moving bright blobs and sensor noise.
 Encoding speed depends on content (noise costs the most), so treat the
@@ -378,9 +381,10 @@ def ParseArgs(argv=None):
 	parser = argparse.ArgumentParser(description=__doc__,
 		formatter_class=argparse.RawDescriptionHelpFormatter)
 	parser.add_argument("--config", help="campy config .yaml: frame shape and encoder settings "
-		"are taken from it (its first camera), then overridden by the options below.")
-	parser.add_argument("--width", type=int, dest="frameWidth")
-	parser.add_argument("--height", type=int, dest="frameHeight")
+		"are taken from it, then overridden by the options below. Cameras of different frame "
+		"shapes (frameWidth and frameHeight per camera) are measured one shape at a time.")
+	parser.add_argument("--width", type=int, dest="frameWidth", help="frame width, for every camera")
+	parser.add_argument("--height", type=int, dest="frameHeight", help="frame height, for every camera")
 	parser.add_argument("--frameRate", type=float)
 	parser.add_argument("--pixelFormatInput", help="default: gray")
 	parser.add_argument("--pixelFormatOutput", help="default: yuv420p")
@@ -396,7 +400,7 @@ def ParseArgs(argv=None):
 	parser.add_argument("--vaapiDevice")
 	parser.add_argument("--encoder", action="append", dest="encoders",
 		help="cpu[:preset], vaapi, nvidia[:preset], intel[:preset], amd or jetson[:preset]. Repeat to compare. "
-		"Default: the config's encoder, else cpu.")
+		"Default: the config's encoder (each camera's), else cpu.")
 	parser.add_argument("--streams", default="1,2,4,6,8",
 		help="camera counts to try, in increasing order (default: 1,2,4,6,8)")
 	parser.add_argument("--seconds", type=float, default=8, help="measured time per count (default: 8)")
@@ -413,27 +417,76 @@ def ParseArgs(argv=None):
 	return parser.parse_args(argv)
 
 
-def BaseParams(args):
+# The options that replace a config's value, for every camera
+OVERRIDES = ("frameWidth", "frameHeight", "frameRate", "pixelFormatInput", "pixelFormatOutput",
+	"codec", "quality", "keyframeInterval", "denoise", "colorRange", "ffmpegPath", "vaapiDevice")
+
+# What sets a capacity-table entry apart besides the encoder (SaveEntries), and the codec, which
+# the encoder's key names: cameras that differ in any of these are measured apart
+SHAPE_KEYS = ("frameWidth", "frameHeight", "frameRate", "pixelFormatInput", "pixelFormatOutput", "codec")
+
+
+def CameraParamsList(args):
+	"""
+	Each camera's parameters as campy-encode-sweep and campy-encode-quality
+	use them: each of the config's cameras (frameWidth and frameHeight can
+	differ from camera to camera), or one camera of campy's defaults without
+	--config, with the command line's options over them.
+	"""
 	params = configurator.DefaultParams()
 	params["pixelFormatInput"] = "gray"
 	params["pixelFormatOutput"] = "yuv420p"
+	cams = [params]
 	if args.config:
 		try:
 			params.update(configurator.ReadCheckedConfig(args.config))
 		except configurator.ConfigError as e:
 			sys.exit(str(e)) # campy-encode-quality reads its config here too
 		params = configurator.FillCameraLists(params)
-		params = configurator.CameraParams(params, 0)
-	for key in ("frameWidth", "frameHeight", "frameRate", "pixelFormatInput", "pixelFormatOutput",
-			"codec", "quality", "keyframeInterval", "denoise", "colorRange", "ffmpegPath", "vaapiDevice"):
-		value = getattr(args, key, None)
-		if value is not None:
-			params[key] = value
-	params["videoFilename"] = "sweep.mp4"
-	params["ffmpegLogLevel"] = "error"
-	if str(params.get("ffmpegPath", "None")) != "None":
-		os.environ["IMAGEIO_FFMPEG_EXE"] = params["ffmpegPath"]
-	return params
+		cams = [configurator.CameraParams(params, n) for n in range(params["numCams"])]
+	for cam in cams:
+		for key in OVERRIDES:
+			value = getattr(args, key, None)
+			if value is not None:
+				cam[key] = value
+		cam["videoFilename"] = "sweep.mp4"
+		cam["ffmpegLogLevel"] = "error"
+	if str(cams[0].get("ffmpegPath", "None")) != "None":
+		os.environ["IMAGEIO_FFMPEG_EXE"] = cams[0]["ffmpegPath"]
+	return cams
+
+
+def BaseParams(args):
+	# The first camera's parameters
+	return CameraParamsList(args)[0]
+
+
+def CameraLabel(cam):
+	return cam.get("cameraName", cam.get("cameraNames", "camera {}".format(cam.get("n_cam", 0))))
+
+
+def ShapeGroups(cams):
+	"""
+	The cameras in groups of one frame shape (SHAPE_KEYS), in the config's
+	order: the capacity table holds a measurement per encoder and frame
+	shape, so a rig whose cameras differ in size needs one for each.
+	"""
+	groups = {}
+	for cam in cams:
+		groups.setdefault(tuple(str(cam.get(k)) for k in SHAPE_KEYS), []).append(cam)
+	return list(groups.values())
+
+
+def ShapeText(cam):
+	return "{}x{} {} at {:g} fps, {}".format(cam["frameWidth"], cam["frameHeight"], cam["pixelFormatInput"],
+		float(cam["frameRate"]), cam["codec"])
+
+
+def GroupEncoders(group, encoders):
+	# --encoder for every group, else each camera's own encoder, once each
+	if encoders:
+		return list(encoders)
+	return list(dict.fromkeys(DefaultEncoder(cam) for cam in group))
 
 
 def DefaultEncoder(params):
@@ -444,13 +497,25 @@ def DefaultEncoder(params):
 
 def Main(argv=None):
 	args = ParseArgs(argv)
-	params = BaseParams(args)
-	encoders = args.encoders or [DefaultEncoder(params)]
+	groups = ShapeGroups(CameraParamsList(args))
+	params = groups[0][0]
 	counts = [int(n) for n in args.streams.split(",")]
 	settings = {"seconds": args.seconds, "warmup": args.warmup, "headroom": args.headroom,
 		"frames": args.frames, "noise": args.noise}
 
-	entries = Sweep(params, encoders, counts, settings, keep_going=args.keep_going)
+	if len(groups) > 1:
+		print("The config's cameras have {} frame shapes, so each is measured on its own, as many streams of it "
+			"as --streams says:".format(len(groups)))
+		for group in groups:
+			print("  {}: {}".format(ShapeText(group[0]), ", ".join(CameraLabel(cam) for cam in group)))
+		print("To measure one only, give its --width, --height and --frameRate (and --codec or --pixelFormatInput, "
+			"where those differ).")
+	entries = []
+	for g, group in enumerate(groups):
+		if g:
+			print()
+		entries += Sweep(group[0], GroupEncoders(group, args.encoders), counts, settings,
+			keep_going=args.keep_going)
 
 	print()
 	for e in entries:
