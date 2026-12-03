@@ -191,6 +191,7 @@ class Pico:
 		self.module = Module(self.control)
 		self.spans = {} # Spans' answers, by length
 		self.page = {} # the page's bout settings ({setting: its value}), over pico.set: Choose
+		self.switched = {} # the panel's switches' settings ({"LEDS": 0}: photometry off), over the page's: Switch
 		self.remembered = None # when the page's settings were last set, if they come from an earlier panel: Restore
 		self.state_dir = section["state_dir"] or self.module.STATE_DIR
 		self.lengths = []
@@ -217,9 +218,18 @@ class Pico:
 
 	# ---------------------------------------------------------- the plan
 
+	def Switch(self, settings):
+		"""The panel's switches' settings for its recordings ({} for none; {"LEDS": 0}: the bouts without the LEDs)."""
+		settings = dict(settings or {})
+		if settings != self.switched:
+			self.switched = settings
+			self.spans = {}
+
 	def Sets(self, seconds):
-		# chronic_control.py's --set NAME=VALUE for a session of seconds: pico.set, with the page's over it
+		# chronic_control.py's --set NAME=VALUE for a session of seconds: pico.set, with the page's over it, then the
+		# panel's switches'
 		values = dict(self.section["set"], **self.page)
+		values.update(self.switched)
 		if self.sync:
 			values["SYNC"] = 1
 		sets = ["{}={}".format(k, SetText(v)) for k, v in values.items()]
@@ -333,9 +343,15 @@ class Pico:
 		at = lambda b, us: "{:g} s".format(round((us - b["gate_on"]) / 1e6, 3))
 		lit = lambda b, colour: self.module.LitFrames(b, b[colour][0], b[colour][1], s)
 		first = bouts[0]
+		ends = lambda b: (at(b, b["camera_start"] + b["pulses"] / fps * 1e6), at(b, b["gate_off"]))
+		if first["blue"] is None:
+			# LEDS=0 (the panel's Photometry switch off): the gate and the camera alone
+			return {"text": "From the gate's opening: camera on at {}; no LEDs (photometry is switched off); camera off at "
+				"{} and gate closed at {} in a long bout{}. The next bout starts {:g} s after the gate opened.".format(
+				at(first, first["camera_start"]), *ends(first), ", at {} and {} in a normal one".format(*ends(bouts[1]))
+				if len(bouts) > 1 else " (every bout is long)", s["INTERVAL"]), "warnings": []}
 		blue, blue_part = lit(first, "blue")
 		yellow, yellow_part = lit(first, "yellow")
-		ends = lambda b: (at(b, b["camera_start"] + b["pulses"] / fps * 1e6), at(b, b["gate_off"]))
 		# The LEDs in the order they light: (name, its on and off, its lit frames)
 		one, two = sorted((("blue", first["blue"], blue), ("yellow", first["yellow"], yellow)), key=lambda led: led[1][0])
 		ms = lambda led: round((led[1][1] - led[1][0]) / 1000, 3)

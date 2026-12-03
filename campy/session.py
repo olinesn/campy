@@ -114,7 +114,11 @@ LIVE = {
 	}
 # The panel's switches (campy/panel.py): parts of an experiment the page can turn off for a recording, each shown when
 # the config has it. {name: what the page calls it}
-SWITCHES = {"live": "Live tracking"}
+SWITCHES = {"live": "Live tracking", "photometry": "Photometry"}
+
+# What each switch, off, leaves out (session-config.yaml's first line)
+SWITCH_TEXT = {"live": "Live tracking (the config's live: section, left out below)",
+	"photometry": "Photometry (the Pico's bouts without the LEDs: pico.set LEDS=0 below)"}
 
 
 VIEW = {
@@ -443,6 +447,16 @@ class Config:
 			resolved.sections["pico"]["set"] = dict(given if isinstance(given, dict) else {}, **self.pico_page)
 			resolved.section_sources.setdefault("pico", {})["set"] = configurator.Source("panel",
 				note="bout settings set on campy-session panel's page: {}".format(", ".join(sorted(self.pico_page))))
+		if self.switches.get("photometry") is False and isinstance(resolved.sections.get("pico"), dict):
+			# The panel's Photometry switch off: the Pico's bouts without the LEDs (chronic_control.py's LEDS=0)
+			given = resolved.sections["pico"].get("set")
+			resolved.sections["pico"]["set"] = dict(given if isinstance(given, dict) else {}, LEDS=0)
+			source = resolved.section_sources.setdefault("pico", {}).get("set")
+			resolved.section_sources["pico"]["set"] = configurator.Source("panel", note="{}LEDS=0: photometry switched "
+				"off on campy-session panel's page".format(source.note + "; " if getattr(source, "kind", None) == "panel"
+				and source.note else ""))
+			if "photometry" not in self.switched_off:
+				self.switched_off.append("photometry")
 		return resolved
 
 	def Value(self, key, default=None):
@@ -976,8 +990,8 @@ class Session:
 			f.write(self.config.text)
 		with open(os.path.join(self.logs, "session-config.yaml"), "w", encoding="utf-8") as f:
 			if self.config.switched_off:
-				f.write("# Switched off on campy-session panel's page, for this recording: {} (left out below).\n".format(
-					", ".join("{} (the config's {}: section)".format(SWITCHES[k], k) for k in self.config.switched_off)))
+				f.write("# Switched off on campy-session panel's page, for this recording: {}.\n".format(", ".join(
+					SWITCH_TEXT[k] for k in self.config.switched_off)))
 			f.write(self.config.resolved.ToYaml())
 		self.acquireConfig = os.path.join(self.logs, "campy-acquire.yaml")
 		with open(self.acquireConfig, "w", encoding="utf-8") as f:

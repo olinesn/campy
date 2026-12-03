@@ -568,7 +568,7 @@ def test_live_tracking_switched_off_on_the_page_records_without_campy_live(tmp_p
 		with open(os.path.join(folder, "logs", "session-config.yaml"), encoding="utf-8") as f:
 			text = f.read()
 		assert text.startswith("# Switched off on campy-session panel's page, for this recording: Live tracking (the "
-			"config's live: section)") and "\nlive:" not in text
+			"config's live: section, left out below).") and "\nlive:" not in text
 		assert not os.path.exists(os.path.join(folder, "campy-live.npy"))
 		# Kept for the next panel with this config
 		assert json.loads((home / "status" / "panel-switches.json").read_text()) == {

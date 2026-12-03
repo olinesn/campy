@@ -120,6 +120,21 @@ def test_the_pico_holds_2048_bouts():
 	assert time.monotonic() - t0 < 1
 
 
+def test_the_panels_photometry_switch_runs_the_bouts_without_the_leds():
+	p = a_pico(set={"PULSE_WIDTH_C": 0.05})
+	assert p.Diagram()["bouts"][0]["leds"] and "blue LED" in p.Bout()["text"]
+	plan = p.Plan(3600)
+	p.Switch({"LEDS": 0})
+	assert "LEDS=0" in p.Sets(3600) and p.Settings(3600)["LEDS"] == 0
+	assert p.Sets(3600).index("LEDS=0") > p.Sets(3600).index("PULSE_WIDTH_C=0.05") # over pico.set and the page's
+	assert p.Plan(3600) == plan # the same bouts and camera pulses
+	assert p.Diagram()["bouts"][0]["leds"] == []
+	assert p.Bout()["text"].startswith("From the gate's opening: camera on at 5 s; no LEDs (photometry is switched off); "
+		"camera off at 245 s and gate closed at 255 s in a long bout, at 15 s and 25 s in a normal one.")
+	p.Switch({})
+	assert "LEDS=0" not in p.Sets(3600)
+
+
 def test_the_last_bout_settings_are_remembered(tmp_path):
 	# For each config, the page's settings as the last panel left them; the next panel starts from them
 	where = str(tmp_path / "status" / pico.REMEMBER)
@@ -532,6 +547,45 @@ def test_a_bout_session_from_the_page(tmp_path, home, rig, sglx_state):
 	finally:
 		close_panel(proc, url, lines)
 	assert pico.ConfigKey(config) not in json.loads((home / "status" / pico.REMEMBER).read_text())
+
+
+@POSIX
+def test_photometry_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
+	# panel.led_power: the page asks for the LED powers at Start; Photometry off, the Pico's bouts run without the LEDs
+	# and nothing is asked
+	config, clips = chronic_config(tmp_path, home, rig)
+	config.write_text(config.read_text() + yaml.safe_dump({"panel": {"led_power": ["Blue LED (465 nm)",
+		"Yellow LED (560 nm)"]}}))
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state), CAMPY_EMU_FAULTS="*:stall@2+6")
+	try:
+		status = call(url, "/status.json")[1]
+		assert status["switches"] == [{"name": "photometry", "label": "Photometry", "on": True}]
+		assert status["led_power"]["leds"] and call(url, "/start", {})[1]["error"].startswith("LED power:")
+		assert call(url, "/switch", {"name": "photometry", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["led_power"] is None and status["bouts"]["diagram"]["bouts"][0]["leds"] == []
+		assert "no LEDs (photometry is switched off)" in status["bouts"]["bout"]["text"]
+		assert any(c["level"] == "warn" and c["text"].startswith("Photometry is switched off") for c in status["checks"])
+		assert call(url, "/start", {"experiment": "No photometry", "length": 12}) == (200, {"ok": True})
+		recording_with_cameras_ready(url)
+		folder = the_folder(clips)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done",
+			timeout=90)
+		assert steps(status)["Pico"] == "done" and len(list((folder / "spikeglx").glob("*.bin"))) == 3
+		# The Pico was given no LED edge: the gate's alone (channel 0)
+		assert rig.edges and {ch for _, ch, _ in rig.edges} == {0}
+		assert json.loads((tmp_path / "pico-state" / "session.json").read_text())["settings"]["LEDS"] == 0
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["experiment"]["fields"] == {"switches": {"photometry": False}}
+		recorded = (folder / "logs" / "session-config.yaml").read_text()
+		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Photometry (the "
+			"Pico's bouts without the LEDs: pico.set LEDS=0 below).")
+		assert re.search(r"set: .*LEDS: 0.*# panel \(LEDS=0: photometry switched off on campy-session panel's page\)",
+			recorded), recorded
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
 
 
 @POSIX
