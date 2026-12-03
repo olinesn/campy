@@ -61,6 +61,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 .eph canvas{width:100%;display:block;background:var(--soft);border-radius:6px;cursor:crosshair}.ephgrid{display:grid;grid-template-columns:2fr 1fr 1.4fr;gap:.625rem;margin-top:.5rem}@media (max-width:52rem){.ephgrid{grid-template-columns:1fr}}.eph label{display:block;margin-bottom:.125rem}.eph input.k{width:5em}
 .legend{font-size:.9375rem;margin-top:.125rem}.legend i{display:inline-block;width:.7em;height:.7em;border-radius:2px;margin:0 .25em 0 .5em}.legend i:first-child{margin-left:0}
 .bgrid>div{display:flex;flex-direction:column;justify-content:flex-end}.bgrid input.changed{border-color:var(--accent);border-width:2px}details summary{cursor:pointer;font-size:1rem;margin-top:.375rem}
+.switches{display:flex;flex-wrap:wrap;gap:.375rem 1.25rem;margin:.25rem 0}.switches label{display:flex;gap:.5rem;align-items:center;font-size:1rem;color:var(--text);font-weight:500;cursor:pointer}.switches input{width:auto;margin:0}
 .ledrows{display:grid;grid-template-columns:auto minmax(6rem,1fr) minmax(6rem,1fr);gap:.375rem .75rem;align-items:end;margin:.5rem 0}
 .ledrows b{font-weight:500;align-self:center;white-space:nowrap}
 .sw{display:inline-block;width:.9em;height:.9em;border-radius:3px;margin-right:.4em;vertical-align:-.1em;border:1px solid var(--line)}
@@ -105,6 +106,8 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   <h2>Next recording</h2>
   <div class="two">
     <div>
+      <div id="switchbox" hidden style="margin-bottom:10px"><h3>Record</h3><div id="switches" class="switches"></div>
+        <div class="muted note">Off: this recording runs without that part of the experiment. The config file isn't changed; the next panel with this experiment starts from these, and the recording's session.json says which were on.</div></div>
       <div id="modelbox" hidden style="margin-bottom:10px"><h2>Live models</h2>
         <label for="mset">Pair</label><select id="mset"></select>
         <label for="mcen">Centroid model</label><select id="mcen"></select><div class="muted" id="mcentext"></div>
@@ -379,7 +382,7 @@ function render(s){
     " (its window was closed; the recording went on). Stop it, or wait for it to end, before starting another.";
   $("checks").innerHTML = s.checks.map(c => "<li>"+tag(c.level=="block"?"stops the start":c.level=="warn"?"warning":"ok",
     c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':c.action=="linux-setup"?' <button onclick="linuxSetup(this)">Fix</button>':"")+"</li>").join("");
-  renderModels(s.models);
+  renderSwitches(s.switches); renderModels(s.models);
   const LP = s.led_power; ledPower = LP; $("ledlast").hidden = !LP;
   if(LP) $("ledlast").innerHTML = "At Start, the page asks for each LED's power at the fiber tip"+(LP.last && LP.last.leds ? ". Last confirmed "+
     esc(confirmedWhen(LP.last.at))+": "+LP.last.leds.map(ledText).join("; ") : "")+".";
@@ -535,7 +538,7 @@ function renderTypes(T, st, s){
 async function chooseType(path){
   choosing = true; $("type").disabled = true; $("typetext").textContent = "Loading the experiment's config and its checks…";
   const e = await post("/type", {path}); choosing = false; $("typeerr").textContent = e || "";
-  if(!e){ refill = true; modelSig = ""; boutSig = ""; typeSig = ""; listSig = ""; $("length").innerHTML = ""; $("starterr").textContent = ""; }
+  if(!e){ refill = true; modelSig = ""; switchSig = ""; boutSig = ""; typeSig = ""; listSig = ""; $("length").innerHTML = ""; $("starterr").textContent = ""; }
   typeSig = ""; tick();
 }
 function base(p){ return String(p||"").split(/[\\/]/).filter(x => x).pop() || ""; }
@@ -612,6 +615,15 @@ function renderCopies(C, folder, st){
   $("copylist").innerHTML = jobs.map(j => "<li>"+tag(j.state, j.state=="done"?"ok":j.state=="failed"||j.state=="left"?"bad":"warn")+copyCheck(j)+" <b>"+esc(j.name)+"</b> "+esc(copyText(j))+copyBar(j)+"</li>").join("");
 }
 let modelSig = "";
+// The switches (session.SWITCHES): a box for each part of the experiment the config has, drawn again only when they change
+let switchSig = "";
+function renderSwitches(W){
+  W = W || []; $("switchbox").hidden = !W.length; const sig = JSON.stringify(W);
+  if(sig == switchSig) return; switchSig = sig;
+  $("switches").innerHTML = W.map(w => '<label><input type="checkbox" data-switch="'+esc(w.name)+'"'+(w.on ? " checked" : "")+'>'+esc(w.label)+'</label>').join("");
+  $("switches").querySelectorAll("input").forEach(b => b.onchange = async () => {
+    b.disabled = true; const e = await post("/switch", {name: b.dataset.switch, on: b.checked});
+    $("starterr").textContent = e || ""; switchSig = ""; tick(); }); }
 function renderModels(M){
   $("modelbox").hidden = !M; if(!M) return;
   // The lists only when they change, so a list being opened isn't redrawn under the pointer

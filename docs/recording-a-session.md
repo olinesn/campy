@@ -30,7 +30,13 @@ The first box on the page, **Experiment**, lists the rig's kinds of recording, f
 
 ## 2. Fill in the experiment and check the list
 
-At the top of the page, under **Next recording** and **Saved with the recording**:
+At the top of the page, under **Next recording**, **Record** has a switch for each part of the experiment that can be left out of a recording. Untick one, and the next recording runs without it. There is one switch so far:
+
+- **Live tracking** (for experiments with live tracking): off, the recording runs without `campy-live`. The cameras are recorded and shown in the viewer as usual, but nothing is tracked, the live models can't be picked, and the checks don't look at `campy-live`'s environment. A yellow line in the checks says it's off.
+
+The switches are remembered for that experiment, so the next panel starts with them as you left them at the last Start. The recording's `session.json` says which were on (under `fields`, `switches`), and its `logs/session-config.yaml` begins with a line naming any that were off. The config file isn't changed.
+
+Under **Saved with the recording**:
 
 - **Experiment name**: for example `Social hierarchy, week 3`.
 - **Animal IDs**: the animals in the cage, separated by commas: `M12, M14, M15`.

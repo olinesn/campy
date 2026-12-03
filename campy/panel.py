@@ -28,8 +28,11 @@ held when any config in the folder asks for it.
 
 What the page shows, once a second:
 
-- before the start: the experiment's fields (experiment, animal IDs, notes,
-  for session.json); with trained models (live: model: sleap), the model
+- before the start: the switches, one for each part of the experiment the
+  page can turn off for a recording (Switches; Live tracking, with a live:
+  section), each remembered for the config's next panel and kept in the
+  recording's session.json (sessionFields.switches); the experiment's
+  fields (experiment, animal IDs, notes, for session.json); with trained models (live: model: sleap), the model
   picker: the centroid and instance models campy-live tracks with, from the
   config's pair, panel.model_sets and the folders in panel.models, each with its
   settings and score (campy/livemodels.py), for this panel's recordings only
@@ -219,6 +222,46 @@ def LedPower(names, given):
 		leds.append({"led": name, "driver_mA": values[0], "fiber_tip_uW": values[1]})
 	return {"leds": leds, "at": datetime.now().astimezone().isoformat(timespec="seconds"),
 		"measured": "at the fiber tip, before the animal was connected (confirmed on the panel's page at Start)"}, None
+
+
+SWITCHES_REMEMBER = "panel-switches.json" # the page's switches at the last Start, for each config
+
+
+def SwitchesFile():
+	return os.path.join(session.StatusDir(), SWITCHES_REMEMBER)
+
+
+def SwitchesRemembered(path, config):
+	"""The switches at the last Start with this config: {name: on}, or {}."""
+	try:
+		with open(path) as f:
+			got = strictjson.load(f).get(pico.ConfigKey(config))
+		return {k: v for k, v in got.items() if k in session.SWITCHES and isinstance(v, bool)} \
+			if isinstance(got, dict) else {}
+	except (OSError, ValueError, AttributeError):
+		return {}
+
+
+def SwitchesRemember(path, config, switches):
+	try:
+		with open(path) as f:
+			everything = strictjson.load(f)
+		if not isinstance(everything, dict):
+			everything = {}
+	except (OSError, ValueError):
+		everything = {}
+	everything[pico.ConfigKey(config)] = dict(switches)
+	try:
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		session.WriteJson(path, everything)
+	except OSError:
+		pass
+
+
+def Switches(config):
+	"""The switches this config offers, each on: {name: True}, in session.SWITCHES' order. Live tracking: a live: section."""
+	offered = {"live": config.live is not None}
+	return {name: True for name in session.SWITCHES if offered.get(name)}
 
 
 def SameDrive(a, b):
@@ -1180,6 +1223,10 @@ class Panel:
 		self.ephys = EphysView(sglx, os.path.join(devs.pico.state_dir, "status.json") if devs is not None and
 			devs.pico is not None else None) if sglx is not None and sglxmod.RecordsProbe(sglx) else None
 		self.config_path, self.config, self.devices, self.lengths, self.picker = config.path, config, devs, lengths, picker
+		# The page's switches: the config's parts, each as the last Start with this config left it (else on)
+		self.switches = Switches(config)
+		self.switches.update({k: v for k, v in SwitchesRemembered(SwitchesFile(), config.path).items()
+			if k in self.switches})
 		self.length = lengths[0]["seconds"] if lengths else None # the page's choice
 		self.health = health
 		self.disk.clear()
@@ -1188,6 +1235,27 @@ class Panel:
 		if old is not None and old.thread is not None: # the panel is open: this config's cameras from now on
 			old.Stop()
 			health.Start()
+
+	def On(self, name):
+		# Whether a part of the experiment records: on unless the page switched it off (a part the config lacks: False)
+		return getattr(self, "switches", {}).get(name, False)
+
+	def Live(self):
+		# The config's live: section, unless the page's Live tracking switch is off
+		return self.config.live if self.On("live") else None
+
+	def SetSwitch(self, name, on):
+		# The page's switch (/switch), for this panel's next recordings; an error text, or None
+		if name not in getattr(self, "switches", {}):
+			return "This experiment has no switch called {!r}.".format(name)
+		if self.session is not None or self.wanted is not None:
+			return "A recording is running: the switches change for the next one."
+		if not isinstance(on, bool):
+			return "A switch is on (true) or off (false)."
+		self.switches[name] = on
+		Say("{}: {} for the next recording.".format(session.SWITCHES[name], "on" if on else "off"))
+		self.checks = self.Checks()
+		return None
 
 	def Busy(self):
 		# Why the experiment can't be changed now, or None
@@ -1241,7 +1309,10 @@ class Panel:
 	def Checks(self):
 		"""[(level, text) or (level, text, action)]: "block" stops a start, "warn" only warns."""
 		checks = []
-		live = self.config.live
+		live = self.Live()
+		if self.config.live is not None and live is None:
+			# Remembered for the next panel too: said where it can't be missed
+			checks.append(("warn", "Live tracking is switched off (Record, above): this recording runs without campy-live."))
 		if live is not None:
 			try:
 				python, where = session.LivePython(live)
@@ -1253,7 +1324,7 @@ class Panel:
 					checks.append(("ok", "campy-live's environment: {} ({})".format(python, where)))
 			except session.SessionError as e:
 				checks.append(("block", str(e)))
-		if getattr(self, "picker", None) is not None:
+		if getattr(self, "picker", None) is not None and live is not None:
 			checks += self.picker.Checks()
 		if live is not None and live.get("calibration"):
 			checks.append(CalibrationCheck(live["calibration"], cage=(self.config.post or {}).get("cage")))
@@ -1449,6 +1520,13 @@ class Panel:
 				LedRemember(LedPowerFile(), self.config.path, fields["led_power"])
 				Say("LED power, confirmed for this recording: {}".format("; ".join("{} {:g} mA, {:g} µW at the fiber tip".format(
 					l["led"], l["driver_mA"], l["fiber_tip_uW"]) for l in fields["led_power"]["leds"])))
+			if self.switches:
+				# The switches as they stand: into session.json, and for this config's next panel
+				fields = dict(fields, switches=dict(self.switches))
+				SwitchesRemember(SwitchesFile(), self.config.path, self.switches)
+				off = [session.SWITCHES[k] for k, v in self.switches.items() if not v]
+				if off:
+					Say("Switched off for this recording: {}.".format(", ".join(off)))
 			self.close_when_copied = False # recording again: the page's earlier Close no longer stands
 			self.wanted = fields
 			self.error = None
@@ -1469,11 +1547,15 @@ class Panel:
 		notes = " ".join(str(fields.get("notes") or "").split())
 		if notes:
 			args += ["--notes", notes]
+		# Into session.json's fields, with the config's own (sessionFields): the LED powers, the switches
+		more = {}
 		if isinstance(fields.get("led_power"), dict):
-			# Into session.json's fields, with the config's own (sessionFields)
+			more["ledPower"] = fields["led_power"]
+		if isinstance(fields.get("switches"), dict) and fields["switches"]:
+			more["switches"] = fields["switches"]
+		if more:
 			own = self.config.Value("sessionFields", {})
-			args += ["--sessionFields", strictjson.dumps(dict(own if isinstance(own, dict) else {},
-				ledPower=fields["led_power"]))]
+			args += ["--sessionFields", strictjson.dumps(dict(own if isinstance(own, dict) else {}, **more))]
 		return args
 
 	def LedNames(self):
@@ -1557,6 +1639,8 @@ class Panel:
 		# The page's model pick ({set} or {centroid[, instance]}), or a look through panel.models again
 		if self.picker is None:
 			return "This config has no trained models to pick (live: model: sleap)."
+		if not self.On("live"):
+			return "Live tracking is switched off: switch it on to pick its models."
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: the models change for the next one."
 		if scan:
@@ -1723,7 +1807,8 @@ class Panel:
 			"length": self.length,
 			"bouts": self.BoutStatus(),
 			"launcher": launcher, "health": self.health.snapshot, "recording": recording,
-			"models": self.picker.Status() if getattr(self, "picker", None) is not None else None,
+			"models": self.picker.Status() if getattr(self, "picker", None) is not None and self.On("live") else None,
+			"switches": [{"name": k, "label": session.SWITCHES[k], "on": v} for k, v in getattr(self, "switches", {}).items()],
 			"disk": self.Disk(free, rate, s, folder or self.RecordsInto()),
 			"alerts": {"open": open_, "resolved": resolved}, "problems": problems, "bookmarks": marks, "summary": summary,
 			"copies": dict(self.copies.Status(), close_when_copied=self.close_when_copied),
@@ -1957,6 +2042,8 @@ class Panel:
 					error, mark = panel.Bookmark(body.get("note", ""))
 				elif url.path == "/bouts":
 					error = panel.Bouts(body)
+				elif url.path == "/switch":
+					error = panel.SetSwitch(body.get("name"), body.get("on"))
 				elif url.path == "/models":
 					error = panel.Models(body)
 				elif url.path == "/models-scan":
@@ -2099,9 +2186,10 @@ class Panel:
 		copy_to = str(fields.get("copy_to") or "").strip()
 		self.copy_to = copy_to
 		try:
-			pick = self.picker.Pick() if self.picker is not None else None
+			pick = self.picker.Pick() if self.picker is not None and self.On("live") else None
 			page = dict(self.devices.pico.page) if self.devices is not None and self.devices.pico is not None else None
-			config = session.Config(self.config_path, args, live=pick, pico_set=page)
+			switches = fields.get("switches") or {}
+			config = session.Config(self.config_path, args, live=pick, pico_set=page, switches=switches)
 			# The page's box copies it, in the background, once it has ended: not the post copy step, which would keep
 			# the next recording waiting
 			config.post["copy"] = {}

@@ -542,6 +542,75 @@ def test_a_start_that_a_check_stops(tmp_path, home):
 
 
 @POSIX
+def test_live_tracking_switched_off_on_the_page_records_without_campy_live(tmp_path, home):
+	# campy-live's python is missing, which stops a start; with the page's Live tracking switch off, the recording runs
+	# without campy-live, and says so
+	config, clips = emu_session(tmp_path, home, 4, live={"model": "none", "python": str(tmp_path / "no-python")})
+	proc, lines, url = start_panel(tmp_path, home, config)
+	try:
+		status = call(url, "/status.json")[1]
+		assert status["switches"] == [{"name": "live", "label": "Live tracking", "on": True}]
+		assert status["checks"][0]["level"] == "block"
+		assert call(url, "/switch", {"name": "photometry", "on": False})[1]["error"].startswith("This experiment has no "
+			"switch called 'photometry'")
+		assert call(url, "/switch", {"name": "live", "on": "no"})[0] == 409
+		assert call(url, "/switch", {"name": "live", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["switches"][0]["on"] is False and not any(c["level"] == "block" for c in status["checks"])
+		assert status["checks"][0]["text"].startswith("Live tracking is switched off")
+		assert call(url, "/start", {"experiment": "No tracking"}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done")
+		launcher = status["launcher"]
+		assert launcher["live"] == [] and launcher["live_models"] is None
+		folder = launcher["folder"]
+		manifest = json.load(open(os.path.join(folder, "session.json")))
+		assert manifest["experiment"]["fields"] == {"switches": {"live": False}}
+		with open(os.path.join(folder, "logs", "session-config.yaml"), encoding="utf-8") as f:
+			text = f.read()
+		assert text.startswith("# Switched off on campy-session panel's page, for this recording: Live tracking (the "
+			"config's live: section)") and "\nlive:" not in text
+		assert not os.path.exists(os.path.join(folder, "campy-live.npy"))
+		# Kept for the next panel with this config
+		assert json.loads((home / "status" / "panel-switches.json").read_text()) == {
+			os.path.normcase(os.path.abspath(str(config))): {"live": False}}
+	finally:
+		if proc.poll() is None:
+			os.killpg(proc.pid, signal.SIGINT)
+		proc.wait(timeout=30)
+	assert proc.returncode == 0, "".join(lines)
+
+
+def test_the_live_tracking_switch_leaves_out_the_live_checks_and_models(tmp_path, home, monkeypatch):
+	from test_session import write_config
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60}, live={"model": "none", "python": str(tmp_path / "no-python")})
+	p = panel.Panel(str(config), browser=False)
+	assert p.switches == {"live": True} and p.Live() is p.config.live
+	assert any(c[0] == "block" for c in p.checks)
+	assert p.SetSwitch("live", False) is None and p.Live() is None and not any(c[0] == "block" for c in p.checks)
+	assert p.checks[0] == ("warn", "Live tracking is switched off (Record, above): this recording runs without campy-live.")
+	assert p.Models({}) == "This config has no trained models to pick (live: model: sleap)."
+	assert p.Start({}) is None and p.wanted["switches"] == {"live": False}
+	args = p.Args(p.wanted)
+	assert json.loads(args[args.index("--sessionFields") + 1]) == {"switches": {"live": False}}
+	assert "A recording is running" in p.SetSwitch("live", True)
+	# The next panel with this config starts from it; one without a live: section has no switch
+	assert panel.Panel(str(config), browser=False).switches == {"live": False}
+	plain = write_config(tmp_path / "plain.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60})
+	q = panel.Panel(str(plain), browser=False)
+	assert q.switches == {} and q.Status()["switches"] == [] and "no switch called 'live'" in q.SetSwitch("live", False)
+	assert q.Start({}) is None and "switches" not in q.wanted and "--sessionFields" not in q.Args(q.wanted)
+
+
+def test_the_page_has_the_switches():
+	from campy import panelpage
+	page = panelpage.PAGE
+	assert 'id="switchbox" hidden' in page and "renderSwitches(s.switches)" in page
+	assert 'post("/switch", {name: b.dataset.switch, on: b.checked})' in page
+
+
+@POSIX
 def test_a_recording_outlives_its_panel_and_the_next_panel_finds_it(tmp_path, home):
 	# The panel's window closed (here: the panel killed) mid-recording: the recording goes on, apart from it; a
 	# panel opened again refuses to start another, says where it is, and can stop it

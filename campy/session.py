@@ -112,6 +112,11 @@ LIVE = {
 	"restart": ((bool,), True, "start campy-live again if it dies, or hangs, while the cameras record"),
 	"watch": ((bool,), True, "start campy-watch beside campy-live: alerts about the live tracking (docs/alerts.md)"),
 	}
+# The panel's switches (campy/panel.py): parts of an experiment the page can turn off for a recording, each shown when
+# the config has it. {name: what the page calls it}
+SWITCHES = {"live": "Live tracking"}
+
+
 VIEW = {
 	"show": ((bool,), True, "start campy-live-view (view: true or false says it alone; without a view: section, "
 		"when campy-live tracks or displayFrameRate is above 0)"),
@@ -302,9 +307,15 @@ class Config:
 	checked (live, view, post; live None when there is none).
 	"""
 
-	def __init__(self, path, overrides=(), live=None, pico_set=None):
+	def __init__(self, path, overrides=(), live=None, pico_set=None, switches=None):
 		from campy import configurator
 		self.path = os.path.abspath(path)
+		# The panel's switches for this recording ({name: False} turns that part off; SWITCHES), and what they took out
+		self.switches = {k: bool(v) for k, v in (switches or {}).items()}
+		unknown = set(self.switches) - set(SWITCHES)
+		if unknown:
+			raise SessionError("No switch called {}.".format(", ".join(sorted(unknown))))
+		self.switched_off = []
 		# live: keys the panel's model picker set for this recording ({centroid, instance}), over the config's
 		self.picked = dict(live or {})
 		# pico.set's settings the panel's page set for this recording ({setting: value}), over the config's
@@ -335,8 +346,9 @@ class Config:
 		self.live = Section("live", sections["live"], LIVE) if "live" in sections else None
 		self.view = Section("view", sections.get("view"), VIEW)
 		if "view" not in sections:
-			# Without tracking, the view shows the cameras alone, as campy-acquire's own window does (displayFrameRate)
-			self.view["show"] = self.live is not None or self.DisplayRate() > 0
+			# Without tracking, the view shows the cameras alone, as campy-acquire's own window does (displayFrameRate);
+			# with tracking switched off on the panel's page, the view it would have had, showing the cameras
+			self.view["show"] = self.live is not None or "live" in self.switched_off or self.DisplayRate() > 0
 		self.post = Section("post", sections.get("post"), POST)
 		self.panel = Section("panel", sections.get("panel"), PANEL)
 		self.box = Section("box", sections["box"], BOX) if "box" in sections else None
@@ -412,6 +424,12 @@ class Config:
 		except SystemExit:
 			# argparse refused an option, and said which
 			raise SessionError("campy-acquire does not take these options: {}".format(" ".join(self.args)))
+		if self.switches.get("live") is False and "live" in resolved.sections:
+			# The panel's Live tracking switch off: this recording runs as if the config had no live: section
+			resolved.sections.pop("live")
+			resolved.section_sources.pop("live", None)
+			if "live" not in self.switched_off:
+				self.switched_off.append("live")
 		if self.picked and isinstance(resolved.sections.get("live"), dict):
 			# The panel's pick, as if the config said it, each line saying where it came from (session-config.yaml,
 			# campy-acquire.yaml and so session.json)
@@ -957,6 +975,9 @@ class Session:
 				Stamp(time.time()), " ".join(self.config.args) or "none"))
 			f.write(self.config.text)
 		with open(os.path.join(self.logs, "session-config.yaml"), "w", encoding="utf-8") as f:
+			if self.config.switched_off:
+				f.write("# Switched off on campy-session panel's page, for this recording: {} (left out below).\n".format(
+					", ".join("{} (the config's {}: section)".format(SWITCHES[k], k) for k in self.config.switched_off)))
 			f.write(self.config.resolved.ToYaml())
 		self.acquireConfig = os.path.join(self.logs, "campy-acquire.yaml")
 		with open(self.acquireConfig, "w", encoding="utf-8") as f:
