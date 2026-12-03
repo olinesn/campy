@@ -175,6 +175,31 @@ def test_the_panels_live_tracking_switch_leaves_the_live_section_out(tmp_path):
 		session.Config(str(config), switches={"lasers": False})
 
 
+def test_the_panels_animal_count_is_the_configs_live_animals_for_that_recording(tmp_path):
+	# campy-session panel's count (Config(live={"animals": n})): --animals and --max-instances, as live.animals would,
+	# and session-config.yaml / campy-acquire.yaml say it came from the page
+	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "liveFeedName": "rig"},
+		live={"centroid": "C", "instance": "I", "animals": 2})
+	c = session.Config(str(config), live={"animals": 3})
+	s = session.Session(c, live_python="py")
+	s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
+	text = " ".join(s.LiveCommand(1))
+	assert "--animals 3 --max-instances 3" in text and "--animals 2" not in text
+	assert s.StatusDict()["live_models"] == {"centroid": "C", "instance": "I", "picked": False, "animals": 3}
+	line = next(l for l in c.AcquireYaml().splitlines() if l.strip().startswith("animals:"))
+	assert "3" in line and "entered on campy-session panel's page" in line, line
+	assert "animals: 2" in open(config).read() # the config itself is as it was
+	# A --max-instances in live.args stays, in either spelling
+	for args in (["--max-instances", "4"], ["--max-instances=4"]):
+		config = write_config(tmp_path / "c.yaml", {"numCams": 2}, live={"model": "none", "args": args})
+		s = session.Session(session.Config(str(config), live={"animals": 3}), live_python="py")
+		s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
+		command = s.LiveCommand(1)
+		assert command[command.index("--animals") + 1] == "3" and command.count("--max-instances") == len(args) - 1
+		assert session.LiveMaxInstances(args) == 4
+	assert session.LiveMaxInstances(["--engine", "off"]) is None and session.LiveMaxInstances(["--max-instances"]) is None
+
+
 # ------------------------------------------------------------------ campy-live's environment
 
 def test_campy_lives_python_is_found_in_order(home, monkeypatch):
