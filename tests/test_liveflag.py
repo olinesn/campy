@@ -388,3 +388,29 @@ def test_an_events_pick_is_a_set_label_pack_keeps(log):
 		min_gap_s=0.05, guard_s=0))
 	assert missed["pick"] >= 25
 	assert not any(lg.guarded[p["row"]] for p in picked)
+
+
+def test_a_skipped_stretch_is_neither_flagged_nor_picked(log):
+	path, _, _ = log
+	lg, flags = flags_of(path, guard_s=0)
+	missed = flags[flags["reason"] == "missed"]
+	a, b = float(missed["time_s"].min()) - 0.01, float(missed["time_s"].max()) + 0.01
+	# The whole missed animal falls in the stretch: no missed flag, and no pick in it, at random or not
+	s = liveflag.Settings(logs=[path], guard_s=0, skip=["{}-{}".format(a, b)], budget=200, random=1.0,
+		min_gap_s=0.0)
+	lg = liveflag.Log(path, s)
+	kept = liveflag.FlagLog(lg, s)
+	assert len(kept) and not (kept["reason"] == "missed").any()
+	assert not ((kept["time_s"] >= a) & (kept["time_s"] <= b)).any()
+	picked = liveflag.Sample([lg], kept, liveflag.Events(kept, s), s)
+	t = lg.time_s[[p["row"] for p in picked]]
+	assert len(picked) and not ((t >= a) & (t <= b)).any()
+	assert lg.skipped.sum() == ((lg.time_s >= a) & (lg.time_s <= b)).sum() > 0
+
+
+def test_skip_takes_a_log_number_and_refuses_nonsense():
+	assert liveflag.Skips(["1:2-3", "5-6"], 0) == [(2.0, 3.0), (5.0, 6.0)]
+	assert liveflag.Skips(["1:2-3", "5-6"], 1) == [(5.0, 6.0)]
+	for bad in (["3"], ["4-2"], ["a:1-2"]):
+		with pytest.raises(liveflag.FlagError):
+			liveflag.Skips(bad, 0)

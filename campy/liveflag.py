@@ -69,6 +69,11 @@ in it. Then --budget sets are picked:
   clock. The recording is found from the log's campy-live-session.json, or
   the log's folder, or --recording. When it isn't on this computer, no set
   within 3 s of any minute line is picked (about 10% of them);
+- no set is picked, and nothing is flagged, in a stretch given with --skip
+  (seconds since the log's first set, as flags.csv's time_s): a hand in the
+  box, the cage moved or opened, animals still being put in. Those are no
+  mistakes of the model's, and while they last every camera disagrees, so
+  they would take most of the picks and swell the counts;
 - when the events run out, the rest of the budget is taken at random.
 
 A set is labelled whole (every camera's frame), so each pick also lists every
@@ -191,6 +196,30 @@ class Log:
 		else:
 			self.split_source, split_s = None, (frames - 1) / self.frame_rate
 		self.guarded = labelpack.GuardBand(self.split_source, split_s, guard_s=settings.guard_s)
+		# --skip: stretches of the recording that aren't the model's doing, neither flagged nor picked
+		self.skips = Skips(settings.skip, index)
+		self.skipped = np.zeros(self.n, bool)
+		for a, b in self.skips:
+			self.skipped |= (self.time_s >= a) & (self.time_s <= b)
+
+
+def Skips(texts, index):
+	"""The --skip stretches of log number index (0-based): (start_s, end_s)
+	pairs. "A-B" is every log's, "N:A-B" log N's (1-based, in the order given)."""
+	out = []
+	for text in texts or []:
+		log, _, span = text.rpartition(":")
+		try:
+			a, b = (float(v) for v in span.split("-"))
+			n = int(log) if log else None
+		except ValueError:
+			raise FlagError("--skip {}: give START-END in seconds since the log's first set, or N:START-END "
+				"for log N".format(text))
+		if b < a:
+			raise FlagError("--skip {}: it ends before it starts".format(text))
+		if n is None or n == index + 1:
+			out.append((a, b))
+	return out
 
 
 def FindRecording(path, summary, settings, index, cameras):
@@ -396,6 +425,7 @@ def FlagLog(log, s):
 	if log.has3d:
 		out += FlagMotion(log, s, centres3d)
 	flags = np.concatenate(out) if out else np.zeros(0, FLAG)
+	flags = flags[~log.skipped[flags["row"]]]
 	return flags[np.argsort(flags["row"], kind="stable")]
 
 
@@ -458,7 +488,7 @@ def Sample(logs, flags, events, s):
 	picked, described = [], []
 
 	def free(lg, row):
-		if logs[lg].guarded[row]:
+		if logs[lg].guarded[row] or logs[lg].skipped[row]:
 			return False
 		t = logs[lg].time_s[row]
 		return all(p["log"] != lg or abs(logs[lg].time_s[p["row"]] - t) >= s.min_gap_s for p in picked)
@@ -571,7 +601,8 @@ def SampleJson(logs, flags, events, picked, s):
 	return dict(kind="campy-live-flag sample", version=1,
 		logs=[dict(path=lg.path, sets=lg.n, cameras=lg.cameras, animals=lg.animals, has3d=lg.has3d,
 			calibration=bool(lg.calibration), recording=lg.recording, split_source=lg.split_source,
-			guarded=int(lg.guarded.sum())) for lg in logs],
+			guarded=int(lg.guarded.sum()), skipped=int(lg.skipped.sum()),
+			skips=[list(w) for w in lg.skips]) for lg in logs],
 		settings={k: v for k, v in vars(s).items() if k not in ("logs", "out")},
 		counts=Counts(logs, flags, events, picked), sets=sets)
 
@@ -612,6 +643,9 @@ def Report(logs, flags, events, picked, s):
 				os.path.basename(lg.path), int(lg.guarded.sum()), "training minutes within {:g} s of a test minute "
 				"of {}".format(s.guard_s, lg.split_source) if lg.split_source else "within {:g} s of a minute "
 				"line: the recording isn't on this computer (--recording)".format(s.guard_s)))
+		if lg.skips:
+			Say("{}: {} sets left out by --skip ({}): not flagged, not picked.".format(os.path.basename(lg.path),
+				int(lg.skipped.sum()), ", ".join("{:g}-{:g} s".format(a, b) for a, b in lg.skips)))
 
 
 def Run(s):
@@ -668,6 +702,9 @@ def Parser():
 	p.add_argument("--guard-s", type=float, default=labelpack.GUARD_S, help="Don't pick sets that "
 		"campy-label-pack would leave out: in a training minute this close to a test minute (its --guard-s). "
 		"Without the recording, this close to any minute line.")
+	p.add_argument("--skip", action="append", default=[], metavar="[N:]START-END", help="Leave out this "
+		"stretch, in seconds since the log's first set (flags.csv's time_s): no flags, no picks. For a hand in "
+		"the box, the cage moved, animals still going in. Again for more; N: for log N only (1-based).")
 	p.add_argument("--recording", action="append", default=[], help="The recording's folder, once per log in "
 		"order, for the minutes campy-label-pack splits on (default: the log's campy-live-session.json's folder, "
 		"or the log's own).")

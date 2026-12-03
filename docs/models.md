@@ -533,6 +533,8 @@ A mistake usually lasts many sets in a row: a mouse missed for a second is 60 se
 
 A set is labelled whole, every camera's frame of it. That gives three training images, and lets the 3D check the corrections.
 
+**Leave out what isn't the model's doing.** A hand in the box, a cage slid out of its calibrated place, or animals still being put in make every camera disagree with the 3D for as long as they last. They would take most of the picks and swell the counts. `--skip START-END` (seconds since the log's first set, as in `flags.csv`'s `time_s`; again for each stretch, `N:START-END` for log N only) leaves such a stretch out: nothing in it is flagged or picked. Find them in a first run's `flags.csv`: a burst of `missed`, `fewer` and `unmatched` in every camera at once, then check a frame of it.
+
 It writes `flags.csv` (every flag, with where in the picture it is: for `missed`, where the animal should have been), `events.csv` and `sample.json` (the picks and why each was picked) into `<log>_flags/`, and prints how often each kind of mistake happened in each camera, a quick health check of a model on a rig. Give several logs to pick one sample from several recordings. It needs only numpy and scipy, and takes about a second for a 2-minute log and about 20 s for an hour. Run `python -m pydoc campy.liveflag` for every option.
 
 If the calibration file named in the log's summary isn't on the computer, give it with `--calibration`. Without it, `missed` can't be worked out, and `disagree` uses the log's own reprojection errors, without saying which camera is wrong. A log made without `--calibration` gets only the `extra`, `fewer` and `low_score` flags.
@@ -550,6 +552,14 @@ If the calibration file named in the log's summary isn't on the computer, give i
 | Camera 2 | 4.8% | 6.0% | 10.0% | 6.0% | 2.5% |
 
 A budget of 40 sets (round one: enough that about a third can become the rig's test set) took 6 for each of the six kinds of flag found and 4 at random, spread over the whole recording.
+
+**On the Dell Pro Tower Plus, 3 mice (3 December 2026).** A 25-minute recording of 3 mice in the 8-camera box at 60 fps, tracked live with 3D by the pair trained for 2 mice (the centroid model fine-tuned on pseudo-labels, the 128 px centered-instance model with 24 filters), `--animals 3 --max-instances 3`. Two stretches weren't the model's doing: the first 115 s, with only 2 mice in the box while tracking expected 3, and 94 s with a hand in the box and then the box slid out of its calibrated place. Without `--skip`, 89% of the sets were flagged; with both stretches skipped (12,541 sets), 75%. In the rest:
+
+- No identity swaps and no unmatched detections; 18 sets (0.02%) had a 3D jump.
+- One camera's skeleton far from the 3D was the most common flag: the side camera on the right in 28.5% of sets, the top cameras in 4–16%. The calibration was 24 days old; how much of this is the calibration rather than the model wasn't checked.
+- The rear top camera missed a mouse the others saw in 8.2% of sets, a side camera found fewer than 3 in 13.5%.
+
+A budget of 40 took 8 missed, 8 disagree, 7 fewer, 7 low score, 6 jumps and 4 at random. With 8 cameras a set is 8 frames to correct, so a set takes about as long as two or three of the Pro Max Slim's 3-camera sets.
 
 ## Labelling them in LUC3D (`campy-label-pack`, `campy-label-merge`)
 
