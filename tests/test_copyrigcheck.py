@@ -108,6 +108,33 @@ def test_each_scenario_passes_or_says_why_it_was_skipped_and_leaves_nothing(tmp_
 	assert "{} {}".format(n, result["result"]) in out
 
 
+def test_a_copy_is_held_only_where_the_sessions_post_json_can_be_read(tmp_path, monkeypatch):
+	# Scenario 5 suspends the first copy: suspended part way through its post.json's replace, which on Windows leaves
+	# post.json refused to the copy started next until the first is resumed (as scenario 7's did, GitHub's Windows
+	# runner), it is resumed and suspended again until post.json can be read
+	class Proc:
+		def poll(self):
+			return None
+	class Held:
+		proc = Proc()
+		def __init__(self):
+			self.did = []
+		def Suspend(self):
+			self.did.append("suspend")
+		def Resume(self):
+			self.did.append("resume")
+	real, readable, looked = copyrigcheck.Readable, iter([False, False, True]), []
+	monkeypatch.setattr(copyrigcheck, "Readable", lambda path: looked.append(path) or next(readable))
+	held = Held()
+	copyrigcheck.Child.SuspendBetween(held, str(tmp_path), copyrigcheck.Deadline(10))
+	assert held.did == ["suspend", "resume", "suspend", "resume", "suspend"]
+	assert looked == [os.path.join(str(tmp_path), "logs", post.POST_JSON)] * 3
+	# Readable: False only while it is refused
+	(tmp_path / "logs").mkdir()
+	(tmp_path / "logs" / post.POST_JSON).write_text("{}")
+	assert real(looked[0]) and real(str(tmp_path / "none.json"))
+
+
 def test_the_cleanup_removes_only_folders_with_its_marker(tmp_path):
 	check = copyrigcheck.Check(str(tmp_path / "here"), str(tmp_path / "share"))
 	os.makedirs(check.here)
