@@ -14,9 +14,10 @@ The keypoints are those of the K_file run: in fp16, a different number of
 crops can move a few keypoints a little (docs/live-tracking.md), which this
 leaves out.
 
-Per K, and per way of starting new identities (the Tracker's own births, and
-"best-first": its pairs taken best first and none started within --near-mm of
-an existing identity, --birth-near-mm), it reports:
+Per K, and per way of starting new identities (the Tracker's own: its pairs
+taken best first and none started within --birth-near-mm of an identity there
+already, pose3d's birth_apart; and "luc3d": LUC3D's, the pairs in the
+detections' order, birth_apart 0), it reports:
 
   steady      one Tracker over the whole recording:
                 all found   sets with every animal in 3D
@@ -53,7 +54,6 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB
 import argparse, glob, json, sys, time
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from campy import pose3d
@@ -116,59 +116,9 @@ def Cut(xy, score, K):
 
 # ---------------------------------------------------------------- the Tracker, two ways of starting identities
 
-class BestFirst(pose3d.Tracker):
-	"""The Tracker with its births taken best pair first, and none started within near_mm of an
-	identity there already (or one just started): a mouse found twice in two cameras then can't
-	hold two identities."""
-
-	near_mm = 30.0
-
-	def _Births(self, leftovers, xy, w, f):
-		if self.n_targets >= self.n_animals:
-			return 0
-		views = [c for c in leftovers if leftovers[c]]
-		if len(views) < 2:
-			return 0
-		a, b = views[-2], views[-1]
-		La, Lb = leftovers[a], leftovers[b]
-		cost = self._Epipolar(a, b, xy[a, La], xy[b, Lb])
-		rows, cols = linear_sum_assignment(np.where(np.isfinite(cost), cost, 1e15))
-		born, usedA, usedB = 0, set(), set()
-		for k in np.argsort(cost[rows, cols], kind="stable"):
-			i, j = rows[k], cols[k]
-			if self.n_targets >= self.n_animals:
-				break
-			if not np.isfinite(cost[i, j]) or (self.birth_threshold > 0 and not cost[i, j] <= self.birth_threshold):
-				continue
-			t = self.n_targets
-			pair = np.full(self.det_xy.shape[1:], np.nan)
-			pair[a], pair[b] = xy[a, La[i]], xy[b, Lb[j]]
-			X = pose3d.TriangulateChecked(pair, self.cameras, None, self.match_reproj, self.frame_of_cameras)[0]
-			centre = pose3d.AnimalCentres(X)
-			if self.cage is not None and self.cage.Outside(centre):
-				continue
-			if t:
-				others = pose3d.AnimalCentres(self.X[:t])
-				with np.errstate(invalid="ignore"):
-					if (np.linalg.norm(others - centre, axis=-1) < self.near_mm).any():
-						continue
-			self._Take(t, a, La[i], xy[a, La[i]], w[a, La[i]], f)
-			self._Take(t, b, Lb[j], xy[b, Lb[j]], w[b, Lb[j]], f)
-			self.X[t] = X
-			self.n_targets += 1
-			born += 1
-			usedA.add(i)
-			usedB.add(j)
-		leftovers[a] = [d for i, d in enumerate(La) if i not in usedA]
-		leftovers[b] = [d for j, d in enumerate(Lb) if j not in usedB]
-		return born
-
-
 def Run(cams, kp, animals, births, start, stop, birth_near_mm):
 	"""One Tracker over sets start..stop-1: centres (S, A, 3), NaN where not in 3D; members (S, A, C)."""
-	cls = BestFirst if births == "best-first" else pose3d.Tracker
-	tracker = cls(cams, animals, fast=False)
-	tracker.near_mm = birth_near_mm
+	tracker = pose3d.Tracker(cams, animals, fast=False, birth_apart=0.0 if births == "luc3d" else birth_near_mm)
 	S = stop - start
 	centres = np.full((S, animals, 3), np.nan)
 	members = np.full((S, animals, len(cams)), -1)
@@ -275,8 +225,8 @@ def main():
 	p.add_argument("--every", type=float, default=10.0, help="s between restarts")
 	p.add_argument("--window", type=float, default=30.0, help="s each restart runs")
 	p.add_argument("--near-mm", type=float, default=20.0, help="two identities closer than this (centres) are one mouse twice")
-	p.add_argument("--birth-near-mm", type=float, default=30.0, help="best-first births: none this close to an identity there already")
-	p.add_argument("--births", default="tracker,best-first")
+	p.add_argument("--birth-near-mm", type=float, default=30.0, help="the Tracker's birth_apart: no new identity this close to one there already")
+	p.add_argument("--births", default="tracker,luc3d")
 	p.add_argument("--out", required=True, help="cache folder; results go to <out>/<session>.headroom.json")
 	p.add_argument("--workers", type=int, default=os.cpu_count())
 	p.add_argument("--sets", type=int, default=0, help="only the first this many sets (0: all)")

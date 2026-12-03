@@ -467,25 +467,64 @@ def doubled(cams, X, rng, twice, instances=4):
 	return kp, order
 
 
-def test_a_duplicate_before_the_other_mouse_holds_its_identity_only_while_it_lasts():
-	# --max-instances above the number of animals passes a mouse found twice on to the 3D step. If that happens
-	# before the other mouse has an identity, both identities start on the doubled mouse (births pair leftovers
-	# until there are n_animals). Identities never end, but every set matches every identity to a detection,
-	# so the first set without the duplicate gives the other mouse its identity.
+def test_a_duplicate_before_the_other_mouse_starts_no_second_identity():
+	# --max-instances above the number of animals passes a mouse found twice on to the 3D step. Found twice in
+	# every camera before any identity exists, it starts one identity, and the other mouse the other one, from
+	# the first set (birth_apart: the best pairs first, none on top of an identity there already)
+	cams = rig()
+	X = scene(60, n=2, seed=11)
+	rng = np.random.default_rng(1)
+	tracker = pose3d.Tracker(cams, n_animals=2)
+	first = None
+	for f in range(len(X)):
+		kp, order = doubled(cams, X[f], rng, twice=[0] if f < 30 else [])
+		poses = tracker.Update(kp, frame=f)
+		ids = identities(order, poses.members)
+		assert sorted(ids) == [0, 1] and (poses.n_views == 3).all(), (f, ids)
+		first = first or ids
+		assert ids == first, f
+
+
+def test_luc3ds_births_put_both_identities_on_the_duplicate_until_it_ends():
+	# LUC3D's way (birth_apart 0: the pairs in the detections' order, nothing checked): the doubled mouse takes
+	# both identities and the other mouse has none while it is found twice. Identities never end, but every set
+	# matches every identity to a detection, so the first set without the duplicate gives the other mouse one.
 	cams = rig()
 	X = scene(90, n=2, seed=11)
 	rng = np.random.default_rng(1)
-	tracker = pose3d.Tracker(cams, n_animals=2)
+	tracker = pose3d.Tracker(cams, n_animals=2, birth_apart=0)
 	later = None
 	for f in range(len(X)):
 		kp, order = doubled(cams, X[f], rng, twice=[0] if f < 30 else [])
 		poses = tracker.Update(kp, frame=f)
-		if f < 30:
-			continue
 		ids = identities(order, poses.members)
+		if f < 30:
+			assert list(ids) == [0], (f, ids) # one mouse, both identities on it
+			continue
 		assert sorted(ids) == [0, 1] and (poses.n_views == 3).all(), f
 		later = later or ids
 		assert ids == later, f
+
+
+def test_two_mice_together_at_the_start_get_their_identities_once_apart():
+	# Two mice whose middles are under birth_apart apart when tracking starts: the second identity waits until
+	# they part, then each keeps its own
+	cams = rig()
+	X = scene(80, n=2, seed=13)
+	X[:20, 1] = X[:20, 0] + [18.0, 0.0, 0.0] # side by side, 18 mm apart, for the first 20 sets
+	rng = np.random.default_rng(3)
+	tracker = pose3d.Tracker(cams, n_animals=2)
+	first = None
+	for f in range(len(X)):
+		kp, sc, order = observe(cams, X[f], rng, drop_node=0.0)
+		poses = tracker.Update(kp, sc, frame=f)
+		if f < 20:
+			assert tracker.n_targets <= 2
+			continue
+		ids = identities(order, poses.members)
+		assert sorted(ids) == [0, 1], (f, ids)
+		first = first or ids
+		assert ids == first, f
 
 
 def test_a_lasting_duplicate_never_takes_the_other_mouses_identity():
