@@ -1015,8 +1015,13 @@ def test_the_animal_count_is_a_whole_number_from_1_to_20():
 
 
 def test_campy_lives_own_animal_count_is_the_panels_fallback():
-	# A config with live.animals 0 runs campy-live with its own --animals and --max-instances: the page shows that
-	text = open(os.path.join(REPO, "campy", "live.py"), encoding="utf-8").read()
+	# A config with live.animals 0 runs campy-live with its own --animals and --max-instances: the page shows that.
+	# campy-live is LUC3D-LIVE's pose module (luc3d_live_pose.live), read here without importing it (it needs torch)
+	import importlib.util
+	spec = importlib.util.find_spec("luc3d_live_pose.live") if importlib.util.find_spec("luc3d_live_pose") else None
+	if spec is None:
+		pytest.skip("LUC3D-LIVE's pose module (campy-live) isn't installed")
+	text = open(spec.origin, encoding="utf-8").read()
 	for option in ("--max-instances", "--animals"):
 		assert re.search(r'add_argument\("{}", type=int, default={}\b'.format(option, session.LIVE_ANIMALS), text), option
 
