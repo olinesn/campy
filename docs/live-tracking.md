@@ -992,6 +992,31 @@ Notes on the measurements:
   On each machine, every module that imported before still imports, the new `campy.cameranames` included, and every config still loads. They were checked with the old code and then the new: the Pro Max Slim's sixteen configs, the Pro Tower Plus's six, the EVO-X2's five, and the Precision's and the Jetson's two each (the VM has none). The EVO-X2's, the Jetson's and the Precision's locks ended `RIG_CLEAN`, the Pro Max Slim's and the Pro Tower Plus's `RIG_CLEAN_BACKGROUND` (their security software), and the VM's `RIG_CONTAMINATED` for one look of 65 MB/s of disk outside the job, which doesn't matter for an update. None of these changes is in the path of a recording's frames or of live tracking (the camera names are chosen before the cameras open), but on request every machine ran its rig checks again, at 9:22–9:26 PM, the same scripts as at 2:40 AM. Every run was `RIG_CLEAN`, but the Pro Max Slim's one-camera check, `RIG_CLEAN_BACKGROUND` (its security software):
   - **The Pro Max Slim, the Precision 7875, the Pro Tower Plus, the EVO-X2 and the Jetson AGX Orin:** every frame recorded, none skipped or misaligned. Tracking started at frame 1 in every one- and three-camera run and in the EVO-X2's replay; the other replays started at frame 2 (the Pro Max Slim's started at frame 1 at `65dc474`). Their times are `65dc474`'s within 0.1 ms at p50, with one exception: the Precision 7875's replay was 0.1 ms slower at p50 and 0.3 ms at p99, from frame to keypoints and to 3D, with its inference the same and its 3D step alone 0.03 ms slower at p50.
   - **The Windows 11 VM:** every frame saved, none dropped.
+- At 1:39–1:41 AM on 3 December the Pro Max Slim, the Pro Tower Plus, the EVO-X2 and the Jetson AGX Orin moved on to campy 2.10.0rc1, the pre-release (the tag `v2.10.0rc1`, `50ec173`, pull request 647), each under its lock: the Pro Max Slim from dev `05d770a`, the others from `9dddb4b`. The Pro Tower Plus was inside its test hours, with nothing running and nobody signed in. The cluster's campy copy moved with them. The Windows 11 VM's update is waiting in line behind another job on its lock. The Precision 7875 wasn't updated: it is being reinstalled as a Proxmox host. campy was reinstalled (`--no-deps -e`) in each machine's environments, and every one now reports 2.10.0rc1 and has the new `campy-encode-check` command. Since `9dddb4b` the code that changed is:
+  - **recording:** every video is tagged with how its colours were made, BT.601's matrix with sRGB's primaries and transfer and its range, and a colour camera's Bayer frames go through RGB first (633). Mono video, which is all these machines record, decodes to the same pixels as before.
+  - **the launch check:** a camera recording full range (`colorRange: "full"`) WARNs until `campy-encode-check` has checked that computer's encoder and ffmpeg in full range, and FAILs if that check failed (639; [Installing](install.md)).
+  - **cameras of different sizes:** `campy-live` tracks them in one set, `campy-live-view` shows each whole, `campy-cage` checks pictures only against calibrations of their size, and `campy-encode-sweep` measures each frame shape (640, 641, 646). Every camera on these machines is one size, so nothing changes for them.
+  - **FLIR cameras through Aravis** instead of Spinnaker, when a profile asks for it (`flirBackend: "aravis"`; 643, 645), and `campy-flir-reset` without Spinnaker (644). No profile on these machines asks for it.
+
+  On each machine, every module that imported before still imports, the new `campy.encodecheck` included, and every config still loads. They were checked with the old code and then the new: the Pro Max Slim's sixteen configs, the Pro Tower Plus's six, the EVO-X2's five and the Jetson's two. Each lock ended `RIG_CLEAN`, or on the two Dells `RIG_CLEAN_BACKGROUND` (their security software). Then, under the same lock, `campy-encode-check --config` ran on every config of each machine, in the environment that records. Every check passed:
+
+  | Machine | Encoder (mono, `gray` to `yuv420p`) | Configs | Full range: largest error | Limited range: largest error |
+  |---|---|---|---|---|
+  | Pro Max Slim | Quick Sync H.265 (`hevc_qsv`), ffmpeg 8.1.3 | 16 | 0.0 levels | 1.0 |
+  | Pro Tower Plus | Quick Sync AV1 (`av1_qsv`), ffmpeg 8.1.3 | 6 | 0.0 | 2.0 |
+  | EVO-X2 | VA-API H.264 (`h264_vaapi`) | 5 | 0.5 | 1.0 |
+  | Jetson AGX Orin | its own H.265 encoder (`nvv4l2h265enc`) | 2 | 0.0 | (always full range) |
+
+  Each of these four had already been checked by hand on 1 December, so each launch check's range line read OK before and after (the date of its check moved to 3 December). These changes are in the recording and live-tracking paths, so every machine then ran its rig checks again, at 1:40–1:44 AM, the same scripts as on 30 November (dev `9dddb4b`). Every frame was recorded, and no set skipped or misaligned. Each run was `RIG_CLEAN`, but for the Pro Max Slim's one- and three-camera checks and the Pro Tower Plus's one-camera check, `RIG_CLEAN_BACKGROUND` (their security software, one to four looks). Latency p50 / inference p50 / to 3D p50 / to 3D p99, in ms:
+
+  | Machine | One camera | Three cameras | Three-camera replay | Against `9dddb4b` at p50 |
+  |---|---|---|---|---|
+  | Pro Max Slim | 3.3 / 2.3 | 6.8 / 5.6 / 7.6 / 8.5 | 7.8 / 5.6 / 8.7 / 9.7 | within 0.1 ms, but the replay's step to 3D: 0.14 ms slower (0.4 at p99) |
+  | Pro Tower Plus | 3.7 / 2.7 | 8.1 / 6.8 / 9.0 / 10.1 | 9.7 / 6.9 / 10.6 / 11.9 | within 0.1 ms, but the replay: 0.3–0.4 ms faster |
+  | EVO-X2 | 3.5 / 3.1 | 6.6 / 5.7 / 7.5 / 8.3 | 6.3 / 5.6 / 7.1 / 8.1 | within 0.1 ms |
+  | Jetson AGX Orin | 4.7 / 4.0 | 11.3 / 10.2 / 13.7 / 15.2 | 11.4 / 10.1 / 13.6 / 14.8 | within 0.1 ms |
+
+  Tracking started at frame 1 in every run but the Pro Max Slim's replay, which started at frame 2, as at `9dddb4b`. Each was one run; the two replay differences are within what these machines have shown between runs before.
 
 ## Four cameras on the Pro Max Slim (26 October 2026)
 
