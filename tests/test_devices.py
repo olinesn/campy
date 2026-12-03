@@ -683,7 +683,27 @@ def test_spikeglx_data_folder_kinds_of_entry(tmp_path):
 	# no ini, or no dataDir line: nothing to do
 	assert spikeglx.DataDirFixed(str(tmp_path / "none" / "SpikeGLX.exe"), str(folder)) is None
 	ini2.write_bytes(b"[Main]\r\n")
-	assert spikeglx.DataDirFixed(str(exe2), str(folder)) is None and ini2.read_bytes() == b"[Main]\r\n"
+	assert "no dataDir line" in spikeglx.DataDirFixed(str(exe2), str(folder)) and ini2.read_bytes() == b"[Main]\r\n"
+
+
+def test_spikeglx_opens_even_when_its_ini_cant_be_written(tmp_path, sglx_state, monkeypatch):
+	# the ini held open by another program (a security scan, say): said, and SpikeGLX opened all the same
+	exe, ini = a_spikeglx_folder(tmp_path, (tmp_path / "gone").as_posix().encode())
+	before = ini.read_bytes()
+	set_state(sglx_state, open=False)
+	monkeypatch.setattr(spikeglx, "ProgramRunning", lambda exe: False)
+	monkeypatch.setattr(spikeglx, "time", types.SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic,
+		strftime=time.strftime))
+	def refused(*a):
+		raise PermissionError(13, "Access is denied")
+	monkeypatch.setattr(spikeglx.os, "replace", refused)
+	launched = []
+	monkeypatch.setattr(spikeglx, "Launch", lambda exe: (launched.append(exe), set_state(sglx_state, open=True)))
+	said = []
+	s = spikeglx.SpikeGLX(section("spikeglx", {"sdk": FAKE_SDK, "exe": str(exe)}), say=said.append)
+	assert s.Open(str(tmp_path / "rec" / "spikeglx")) is True and launched == [str(exe)]
+	assert "couldn't check or fix" in said[0] and "Access is denied" in said[0] and ini.read_bytes() == before
+	assert not list(ini.parent.glob("*.campy-tmp"))
 
 
 def test_spikeglx_that_never_answers_names_the_dialog(tmp_path, sglx_state, monkeypatch):

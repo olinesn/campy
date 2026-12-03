@@ -350,7 +350,8 @@ class SpikeGLX:
 		exe = self.section["exe"]
 		if ProgramRunning(exe):
 			raise SpikeGLXError("SpikeGLX is open, but its command server doesn't answer: in SpikeGLX, Options > Command "
-				"Server Settings > Enable (127.0.0.1, port {}); or close SpikeGLX, and it is opened at Start.".format(
+				"Server Settings > Enable (127.0.0.1, port {}); or close SpikeGLX, and it is opened at Start. (Just opened? "
+				"Is a SpikeGLX dialog waiting for OK, such as \"Created Data Directory\"?)".format(
 				self.section["port"]))
 		if not exe:
 			raise SpikeGLXError("SpikeGLX doesn't answer: open it, with its command server on (or give spikeglx.exe, to "
@@ -358,7 +359,10 @@ class SpikeGLX:
 		if not os.path.isfile(exe):
 			raise SpikeGLXError("SpikeGLX doesn't answer, and {} isn't there to open it (spikeglx.exe).".format(exe))
 		if folder:
-			said = DataDirFixed(exe, folder)
+			try:
+				said = DataDirFixed(exe, folder)
+			except OSError as e: # never a new way for the start to fail: SpikeGLX is opened anyway
+				said = "SpikeGLX: couldn't check or fix the data folder in its mainapp.ini ({}); opening it anyway.".format(e)
 			if said:
 				self.say(said)
 		self.say("Opening SpikeGLX ({}).".format(exe))
@@ -440,8 +444,8 @@ def DataDirFixed(exe, folder):
 	first dataDir entry of mainapp.ini (in _Configs next to exe) names a folder
 	that isn't there, that entry becomes folder (made here), the ini first
 	copied to mainapp.ini.campy-<date_time>.bak beside it; every other byte of
-	the ini is kept. A line saying what was done, or None (nothing to do: no
-	ini, no dataDir line, or its folder there).
+	the ini is kept. A line saying what was done (or that the ini has no
+	dataDir line), or None (nothing to do: no ini, or its folder there).
 	"""
 	ini = os.path.join(os.path.dirname(os.path.abspath(exe)), "_Configs", "mainapp.ini")
 	try:
@@ -451,7 +455,8 @@ def DataDirFixed(exe, folder):
 		return None
 	m = DATADIR_KEY.search(data)
 	if not m:
-		return None
+		return ("SpikeGLX: its {} has no dataDir line, so its data folder wasn't checked (it may open on a dialog "
+			"saying it made one).".format(ini))
 	first, rest = FirstEntry(m.group(2))
 	if first is None:
 		return None
@@ -471,9 +476,13 @@ def DataDirFixed(exe, folder):
 	shutil.copy2(ini, backup)
 	fixed = data[:m.start(2)] + new.encode() + rest + data[m.end(2):]
 	tmp = ini + ".campy-tmp"
-	with open(tmp, "wb") as f:
-		f.write(fixed)
-	os.replace(tmp, ini)
+	try:
+		with open(tmp, "wb") as f:
+			f.write(fixed)
+		os.replace(tmp, ini)
+	finally:
+		if os.path.exists(tmp):
+			os.remove(tmp)
 	return ("SpikeGLX: its data folder {} was gone, so SpikeGLX would have opened on a dialog; its mainapp.ini now "
 		"names {} (the old one in {}).".format(old or "(none)", new, os.path.basename(backup)))
 
