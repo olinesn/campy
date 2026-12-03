@@ -299,6 +299,25 @@ campy-watch --cameras 3
 
 `campy-session` starts it for you beside `campy-live` (`live.watch`, on by default), and restarts a `campy-live` that `campy-watch` reports as making no results ([Live tracking](live-tracking.md#in-one-command-campy-session)). With `--stop-file` and `--launcher-pid`, as `campy-session` starts it, it also stops at its stop file, and stops waiting if `campy-session` ended before the recording began. A camera with no frames is left to `campy-acquire`, which says it already. So is a camera whose feed ends while the others record on (unplugged): `campy-watch` says it once on its console and watches the other cameras on, until every camera's feed has ended. Before November 2026 it took one camera's feed ending for the end of the recording, and stopped watching all of them. That camera also stops campy-live's results, as campy-live waits for a frame from each camera, so campy-live is not called hung then, and `campy-session` does not restart it for it. `campy-watch` waits for the feed, and ends when the recording does. `--name` is campy's `liveFeedName` (default `campy-live`), `--bad-px` the 3D error that counts as bad, as in campy-live-view. What it finds goes into `alerts-live.log` in the recording's folder, in `alerts.log`'s format (campy-acquire writes `alerts.log`; each file has one writer), whether or not the alerts file names a channel.
 
+### The Pico and SpikeGLX: `campy-session`'s devices' watch
+
+`campy-acquire`'s watch sees the cameras and the disk, not the devices around them. When the panel records with a Pico (`pico:`) or SpikeGLX (`spikeglx:`) in its config, `campy-session` checks those two itself, from its own loop, every 2 seconds, with what the page shows of them (the Pico's `status.json`, SpikeGLX's command server and its files, read no more often than the page reads them). Its alerts go to the same channels, with the same severities, reminders and resolved messages, into the same `alerts.log` in the recording's folder, and the page's summary of the recording lists them. This is new with pull request 660: before, a SpikeGLX run that stopped, or a Pico that failed, sent nothing.
+
+| What | When it is an alert | How bad | Over when |
+|---|---|---|---|
+| The Pico's session ended early (`pico/ended`) | its session ended with an error (a board that restarts mid-session says `ready`, and `chronic_control.py` ends the session: its outputs went low), its program (`chronic_control.py`) stopped while the session ran, or the session was stopped by its own stop command rather than the panel's **Stop**. The panel's **Stop**, and the session's planned end, are not alerts | critical, sent once | (it has ended) |
+| SpikeGLX's run stopped (`spikeglx/stopped`) | SpikeGLX answers, but its run isn't running, while the recording runs. When the recording ends, campy stops the run itself, which isn't an alert | critical | the run is running again |
+| SpikeGLX doesn't answer (`spikeglx/server`) | its command server hasn't answered for 30 s (while one of campy's steps talks to SpikeGLX, it isn't asked) | warning; critical after 2 minutes | it answers |
+| A bout's gate got no file (`spikeglx/gate`) | SpikeGLX opened fewer files than the gates that rose at least 10 s ago, by the Pico's plan (as the recording planned it) and how far its session is: each gate opening is one file (its `_g0_t<n>`), the gate check's own file aside. The pause between two bouts is not an alert: only gates that rose are counted | critical | a later gate opens its file (a gate missed again is a new alert) |
+
+With the panel's **Video** switch off, `campy-acquire` doesn't run, so neither does its watch. The devices' watch then also does what that watch does for the recording as a whole:
+
+- **The disk**, every 10 s, on the recording's disk (where SpikeGLX writes): a warning below `alertDiskFreeGB` (over above 1.1 times it); critical when the rest of the Pico's plan, at `spikeglx.write_mb_s` while the gate is open (the panel's own disk estimate), would take it below `stopAtFreeGB`; and below `stopAtFreeGB` it **stops the recording, cleanly**: the Pico at once, then SpikeGLX's run, so its last file closes whole, as the page's **Stop** (stop now) does. Such a recording didn't end cleanly, and the page and `session.json` say why.
+- **A message as it starts** (`info`: `Recording ... started, video off: the Pico's ... bouts over ..., and SpikeGLX's run; no cameras. The Pico starts when Start the Pico is pressed. ... free.`) and **one as it ends**: the Pico's bouts run of the plan's, the bouts' gates SpikeGLX opened a file for, the disk's free space and the problems still open; `critical` when the Pico's session failed, SpikeGLX's run stopped, a gate got no file or the disk stopped it, `warning` with problems still open, `info` otherwise.
+- **The [healthchecks.io heartbeat](#2-a-healthchecksio-check-optional)**, pinged every minute while it records and paused at its end.
+
+The devices' watch runs inside the panel's own program, so it stops if the panel's program is killed or the computer stops: only the heartbeat catches that. An error in one of its checks is said once on the console and sent as a warning (`watch/<check>`), as `campy-acquire`'s are; the other checks go on, and so does the recording. Tested end to end with campy's simulated Pico and SpikeGLX (a SpikeGLX run stopped mid-session, a board restarted mid-session), not yet on a rig.
+
 ### Settings
 
 | Setting | Default | |
@@ -306,8 +325,8 @@ campy-watch --cameras 3
 | `alerts` | `True` | send the watch's alerts to the alerts file's channels (`False`: the console only) |
 | `alertNoFramesSec` | `10` | seconds without a frame before a camera is an alert |
 | `alertExternalWaitSec` | `600` | with an external trigger, seconds of waiting for the first frame before "No frame yet" is a warning; `None` = never ([above](#a-trigger-started-well-after-campy-alertexternalwaitsec)) |
-| `alertDiskFreeGB` | `20` | free space below which a disk is an alert |
-| `stopAtFreeGB` | `2` | free space below which the recording stops, cleanly; `0` = never |
+| `alertDiskFreeGB` | `20` | free space below which a disk is an alert (with the Video switch off, the recording's disk: [above](#the-pico-and-spikeglx-campy-sessions-devices-watch)) |
+| `stopAtFreeGB` | `2` | free space below which the recording stops, cleanly; `0` = never (with the Video switch off too) |
 | `cameraReconnect` | `True` | wait for a FLIR camera unplugged mid-recording, and take it back when it is plugged in again ([above](#a-camera-unplugged-and-plugged-back-in-camerareconnect)) |
 | `restartFfmpeg` | `False` | restart a camera's ffmpeg that stops mid-recording, into a new file ([above](#restarting-a-stopped-ffmpeg-restartffmpeg)) |
 | `alertGpuLog` | `True` | Linux with an AMD GPU: read the kernel log for the GPU's firmware stalls, hung jobs and resets |
