@@ -1057,6 +1057,18 @@ COPY_LOCK_AT = 1 << 30 # the byte a copy's lock holds on Windows (msvcrt.locking
 # campy-session copycheck (campy/copyrigcheck.py) shortens it for the copies it starts on its own fake sessions
 # (CAMPY_TEST_COPY_WAIT_STALL_S, seconds), as tests shorten CopyLock.STALL_S; nothing else sets it
 COPY_WAIT_STALL_S = float(os.environ.get("CAMPY_TEST_COPY_WAIT_STALL_S") or 15 * 60.0)
+# campy-session copycheck's scenario 7 only (two paths to one session): its first copy, once it holds the lock, waits
+# while the file this names is there, with no file of the recording open, so that a copy through the other path
+# starts meanwhile and is seen to wait for it. Suspending that copy instead (as scenario 5 does) could stop it part
+# way through Save's rename, which on Windows left post.json refused to the other copy. Nothing else sets it
+COPY_HOLD_ENV = "CAMPY_TEST_COPY_HOLD"
+
+
+def HeldForCheck(stop=None):
+	"""Waits while the file COPY_HOLD_ENV names is there (stop: True to stop waiting); at once when it is unset."""
+	path = os.environ.get(COPY_HOLD_ENV)
+	while path and os.path.exists(path) and not (stop and stop()):
+		time.sleep(0.02)
 
 
 def CopyLockKey(folder):
@@ -1698,6 +1710,7 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 				results[step] = ("skipped", "stopped (Ctrl-C) while another copy of it ran")
 				log.Say(StepLine(step, *results[step]))
 				continue
+			HeldForCheck(stop) # the copy check's scenario 7 only
 			# How far it gets, into the lock's file: a copy of it waiting meanwhile says when this one seems stalled
 			dest, remote = CopyDest(folder, CopyTo(settings))
 			lock.Follow(lambda: CopyCount(folder, None if remote else dest, counts["copier"], counts["checked"]),

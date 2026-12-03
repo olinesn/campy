@@ -320,11 +320,12 @@ class Child:
 
 	def SuspendBetween(self, folder, deadline):
 		"""
-		Suspended (Suspend) at a moment when the session's logs/post.json can be read: never part way through post's
-		Save. On Windows a rename into post.json holds the file it renamed until it returns, so a copy suspended there
-		left post.json refused to every other process until it was resumed, and the copy started next couldn't read
-		it (scenario 7, about 1 run in 100 while other Pythons started, on GitHub's Windows runner and a Windows 11
-		VM, 30 November to 3 December 2026). Resumed and suspended again until then.
+		Suspended (Suspend), then resumed and suspended again while the session's logs/post.json can't be read: a copy
+		suspended part way through post's Save (a rename on Windows holds the file it renamed until it returns) leaves
+		post.json refused to every other process until it is resumed. This narrows that, not closes it: a rename
+		already under way when the copy is suspended still finishes after the look. Scenario 7 holds its copy by a
+		file instead (post.HeldForCheck); scenario 5's copy, suspended once its copy program runs, writes post.json
+		far less often.
 		"""
 		path = os.path.join(folder, "logs", post.POST_JSON)
 		while True:
@@ -526,6 +527,7 @@ class Check:
 		self.env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
 			PYTHONPATH=root + os.pathsep + os.environ.get("PYTHONPATH", ""))
 		self.env.pop(STALL_ENV, None) # the rig's own stall time, unless a scenario says otherwise
+		self.env.pop(post.COPY_HOLD_ENV, None) # held at the lock only where scenario 7 says so
 
 	# ---------------------------------------------------------- one scenario's
 
@@ -661,14 +663,17 @@ class Check:
 		self.Mark(folder)
 		return folder
 
-	def Hand(self, ctx, folder, to, delete=False, stall_s=None):
-		"""A copy by hand, as a person runs it: campy-session post <folder> --only copy --to <to>, in its own process."""
+	def Hand(self, ctx, folder, to, delete=False, stall_s=None, hold=None):
+		"""A copy by hand, as a person runs it: campy-session post <folder> --only copy --to <to>, in its own process.
+		hold: a file; while it is there, the copy, once it holds the session's lock, waits (post.HeldForCheck)."""
 		command = [sys.executable, "-m", "campy.session", "post", folder, "--only", "copy", "--to", to]
 		if delete:
 			command.append("--delete-after-verify")
 		env = dict(self.env)
 		if stall_s is not None:
 			env[STALL_ENV] = str(stall_s)
+		if hold is not None:
+			env[post.COPY_HOLD_ENV] = hold
 		child = Child(command, env, self.here)
 		ctx.children.append(child)
 		return child
@@ -917,20 +922,25 @@ class Check:
 		same = post.CopyLockPath(folder) == post.CopyLockPath(other)
 		ctx.Note("its lock's file through each path: {}".format("the same" if same else "two different ones"))
 		dest = ctx.Dest(self.to, folder)
-		holder = self.Hand(ctx, folder, self.to)
+		# The first copy held at the lock while the other starts, however fast this PC copies: by a file it waits on
+		# (post.HeldForCheck), not suspended, which could stop it part way through writing post.json (Windows then
+		# refused post.json to the other copy: about 1 run in 100 while other Pythons started)
+		hold = os.path.join(self.here, "{}-{}-hold".format(self.run, ctx.n))
+		open(hold, "w").close()
+		ctx.cleanups.append(lambda: os.path.exists(hold) and os.remove(hold))
+		holder = self.Hand(ctx, folder, self.to, hold=hold)
 		progress = Holding(folder, holder.pid, ctx.deadline)
 		if progress is None:
 			raise Failed("the first copy never took the session's lock: " + holder.Tail())
-		holder.SuspendBetween(folder, ctx.deadline) # held while the other starts, however fast this PC copies
-		ctx.Require(holder.proc.poll() is None and StillHeld(folder), "the first copy let go of the lock before it "
-			"could be held (it copied too fast here: give a larger --mb)")
+		ctx.Require(holder.proc.poll() is None and StillHeld(folder), "the first copy let go of the lock while it was "
+			"to wait: " + holder.Tail())
 		waiter = self.Hand(ctx, other, self.to)
 		ctx.Require(waiter.WaitText(WAITING, ctx.deadline), "the copy through {} didn't wait for the one through "
 			"--here's path: {}".format(other, waiter.Tail()))
 		line = [x for x in waiter.Text().splitlines() if WAITING in x][0]
 		ctx.Require("process {}".format(holder.pid) in line, "it waits, but not for the first copy: " + line)
 		ctx.Note("the copy through {} said: {}".format(other, line.replace("[post] ", "")))
-		holder.Resume()
+		os.remove(hold) # the first copy goes on
 		ctx.Require(holder.Wait(ctx.deadline) == 0, "the first copy failed: " + holder.Tail())
 		ctx.Require(waiter.Wait(ctx.deadline) == 0, "the second copy failed: " + waiter.Tail())
 		ctx.Require("copy: done already" in waiter.Text(), "the second copy didn't find the copy done: " +

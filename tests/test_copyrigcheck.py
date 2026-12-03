@@ -109,9 +109,9 @@ def test_each_scenario_passes_or_says_why_it_was_skipped_and_leaves_nothing(tmp_
 
 
 def test_a_copy_is_held_only_where_the_sessions_post_json_can_be_read(tmp_path, monkeypatch):
-	# Scenarios 5 and 7 suspend the first copy: never part way through its post.json's replace, which on Windows left
-	# post.json refused to the copy started next until the first was resumed (scenario 7, GitHub's Windows runner).
-	# Suspended there, it is resumed and suspended again until post.json can be read
+	# Scenario 5 suspends the first copy: suspended part way through its post.json's replace, which on Windows leaves
+	# post.json refused to the copy started next until the first is resumed (as scenario 7's did, GitHub's Windows
+	# runner), it is resumed and suspended again until post.json can be read
 	class Proc:
 		def poll(self):
 			return None

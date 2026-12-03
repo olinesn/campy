@@ -777,6 +777,23 @@ def test_a_copy_that_cant_take_its_lock_says_why(tmp_path, monkeypatch):
 	assert not (tmp_path / "nas").exists()
 
 
+def test_the_copy_check_holds_its_copy_at_the_lock_while_its_file_is_there(tmp_path, monkeypatch):
+	# campy-session copycheck's scenario 7: its first copy, holding the lock, waits while the check's file is there
+	import threading
+	monkeypatch.delenv(post.COPY_HOLD_ENV, raising=False)
+	t0 = time.monotonic()
+	post.HeldForCheck() # unset (every real copy): no wait
+	hold = tmp_path / "hold"
+	hold.write_text("")
+	monkeypatch.setenv(post.COPY_HOLD_ENV, str(hold))
+	threading.Timer(0.3, hold.unlink).start()
+	post.HeldForCheck()
+	assert 0.25 < time.monotonic() - t0 < 5
+	hold.write_text("")
+	post.HeldForCheck(stop=lambda: True) # Ctrl-C meanwhile: it stops waiting
+	assert hold.exists()
+
+
 def test_robocopy_copies_unbuffered_not_restartable():
 	# /Z (restartable) copied a 4 GB file to the lab's share at 25.6 MB/s on the Dell Pro Max Slim FCS1250, /J at 114.8 MB/s
 	# (30 November 2026); the copy tests on GitHub's Windows runner run this command end to end
