@@ -577,7 +577,7 @@ def test_photometry_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
 	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state), CAMPY_EMU_FAULTS="*:stall@2+6")
 	try:
 		status = call(url, "/status.json")[1]
-		assert status["switches"] == [{"name": "photometry", "label": "Photometry", "on": True}]
+		assert [(w["name"], w["on"]) for w in status["switches"]] == [("video", True), ("photometry", True)]
 		assert status["led_power"]["leds"] and call(url, "/start", {})[1]["error"].startswith("LED power:")
 		assert call(url, "/switch", {"name": "photometry", "on": False}) == (200, {"ok": True})
 		status = call(url, "/status.json")[1]
@@ -595,7 +595,7 @@ def test_photometry_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
 		assert rig.edges and {ch for _, ch, _ in rig.edges} == {0}
 		assert json.loads((tmp_path / "pico-state" / "session.json").read_text())["settings"]["LEDS"] == 0
 		manifest = json.loads((folder / "session.json").read_text())
-		assert manifest["experiment"]["fields"] == {"switches": {"photometry": False}}
+		assert manifest["experiment"]["fields"] == {"switches": {"video": True, "photometry": False}}
 		recorded = (folder / "logs" / "session-config.yaml").read_text()
 		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Photometry (the "
 			"Pico's bouts without the LEDs: pico.set LEDS=0 below).")
@@ -617,7 +617,8 @@ def test_the_probe_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
 	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state), CAMPY_EMU_FAULTS="*:stall@2+6")
 	try:
 		status = call(url, "/status.json")[1]
-		assert status["switches"] == [{"name": "probe", "label": "Probe", "on": True}] and status["ephys"] is not None
+		assert [(w["name"], w["on"]) for w in status["switches"]] == [("video", True), ("probe", True)]
+		assert status["ephys"] is not None
 		assert call(url, "/switch", {"name": "probe", "on": False}) == (200, {"ok": True})
 		status = call(url, "/status.json")[1]
 		assert status["ephys"] is None and call(url, "/ephys.json")[0] == 404
@@ -632,7 +633,7 @@ def test_the_probe_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
 			timeout=90)
 		assert steps(status)["Pico"] == "done" and len(list((folder / "spikeglx").glob("*.bin"))) == 3
 		manifest = json.loads((folder / "session.json").read_text())
-		assert manifest["experiment"]["fields"] == {"switches": {"probe": False}}
+		assert manifest["experiment"]["fields"] == {"switches": {"video": True, "probe": False}}
 		recorded = (folder / "logs" / "session-config.yaml").read_text()
 		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Probe (SpikeGLX "
 			"records the OneBox alone: spikeglx.devices below).")
@@ -641,6 +642,84 @@ def test_the_probe_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
 		# Back on: the probe and the OneBox again, and the card
 		assert call(url, "/switch", {"name": "probe", "on": True}) == (200, {"ok": True})
 		assert call(url, "/status.json")[1]["ephys"] is not None
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_video_switched_off_records_the_pico_and_spikeglx_alone(tmp_path, home, rig, sglx_state):
+	# Video off: no campy-acquire (no camera), the Pico's bouts without camera pulses, SpikeGLX's run; the Pico still
+	# waits for Start the Pico
+	config, clips = chronic_config(tmp_path, home, rig)
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		status = call(url, "/status.json")[1]
+		assert [w["name"] for w in status["switches"]] == ["video"] and status["video"] is True
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["video"] is False and status["lengths"][0]["text"] == \
+			"2 bouts over 12 s, no camera pulses (video is switched off)"
+		assert status["checks"][0]["text"].startswith("Video is off (Record, above): no cameras record")
+		assert not any(c["text"].endswith("(recTimeInSec)") for c in status["checks"])
+		assert "no camera pulses (video is switched off)" in status["bouts"]["bout"]["text"]
+		assert call(url, "/start", {"experiment": "Photometry, no video", "length": 12}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		folder = the_folder(clips)
+		assert steps(status) == {"SpikeGLX": "done", "Gate check": "done", "Pico": "waiting"}
+		assert status["launcher"]["parts"] == {} and status["launcher"]["video"] is False
+		assert status["devices"]["can_start_pico"] is None # no cameras to wait for
+		time.sleep(1.5)
+		assert steps(call(url, "/status.json")[1])["Pico"] == "waiting" # it waits for the page
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done",
+			timeout=90)
+		assert steps(status)["Pico"] == "done" and steps(status)["End"] == "done"
+		assert status["launcher"]["no_video_end"]["clean"] is True and status["launcher"]["clean"]["clean"] is True
+		assert status["summary"]["lines"][0] == {"level": "ok", "text": "Video off: 2 bouts of the Pico, SpikeGLX's run in "
+			"spikeglx" + os.sep}
+		# No camera train given to the Pico, the gate's edges as ever; SpikeGLX's blink and one file per bout
+		assert rig.trains == [] and {ch for _, ch, _ in rig.edges} == {0, 2, 3}
+		assert json.loads((tmp_path / "pico-state" / "session.json").read_text())["settings"]["CAMERA"] == 0
+		assert len(list((folder / "spikeglx").glob("*.bin"))) == 3 and not state(sglx_state)["running"]
+		assert not any(d.is_dir() and d.name.startswith("Camera") for d in folder.iterdir())
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["status"] == "complete" and manifest["cameras"] == [] and manifest["end"]["exitCode"] == 0
+		assert manifest["experiment"]["name"] == "Photometry, no video"
+		assert manifest["experiment"]["fields"] == {"switches": {"video": False}}
+		recorded = (folder / "logs" / "session-config.yaml").read_text()
+		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Video (no cameras")
+		assert re.search(r"set: .*CAMERA: 0.*# panel \(CAMERA=0: video switched off on campy-session panel's page\)",
+			recorded), recorded
+		assert not (folder / "logs" / "campy-acquire.yaml").exists()
+		post_state = json.loads((folder / "logs" / "post.json").read_text())
+		assert post_state["plan"] == ["copy", "run"]
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_video_off_stops_from_the_page(tmp_path, home, rig, sglx_state):
+	# Stop now, mid-bout: the Pico stopped, then SpikeGLX; the recording ended early, and cleanly (as a camera recording
+	# stopped from the page: everything closed as it should)
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}])
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		wait(url, lambda s: (s["devices"]["pico"] or {}).get("alive") and (s["devices"]["pico"] or {}).get("bout") == 1)
+		assert call(url, "/stop", {"mode": "now"}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] in ("done",
+			"failed"), timeout=90)
+		assert status["devices"]["stop_mode"] == "now" and not state(sglx_state)["running"]
+		folder = the_folder(clips)
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["status"] == "interrupted"
+		end = status["launcher"]["no_video_end"]
+		assert end["clean"] is True and end["text"].startswith("Video off: 1 bout of the Pico, stopped early"), end
 	finally:
 		close_panel(proc, url, lines)
 	assert proc.returncode == 0, "".join(lines)

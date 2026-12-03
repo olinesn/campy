@@ -549,7 +549,7 @@ def test_live_tracking_switched_off_on_the_page_records_without_campy_live(tmp_p
 	proc, lines, url = start_panel(tmp_path, home, config)
 	try:
 		status = call(url, "/status.json")[1]
-		assert status["switches"] == [{"name": "live", "label": "Live tracking", "on": True}]
+		assert status["switches"] == [{"name": "live", "label": "Live tracking", "on": True, "disabled": None}]
 		assert status["checks"][0]["level"] == "block"
 		assert call(url, "/switch", {"name": "photometry", "on": False})[1]["error"].startswith("This experiment has no "
 			"switch called 'photometry'")
@@ -690,7 +690,7 @@ def test_a_length_that_fits_on_the_disk(tmp_path, home, monkeypatch):
 		"open gate with its trigger margin, at 24 MB/s; videos about 11 GB, at 0.6 MB/s a camera; plus 2 GB kept free, " \
 		"stopAtFreeGB)", text
 	assert not any(c[1].endswith("GB free where it records") for c in p.checks) # the need, in its place
-	assert p.Start({"length": 28800}) is None and p.wanted == {"length": 28800}
+	assert p.Start({"length": 28800}) is None and p.wanted == {"length": 28800, "switches": {"video": True}}
 
 
 def test_a_length_that_does_not_fit_is_refused(tmp_path, home, monkeypatch):

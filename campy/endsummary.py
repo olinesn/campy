@@ -223,12 +223,29 @@ def AlertLines(folder):
 
 # ------------------------------------------------------------------ the whole
 
+def NoVideo(folder):
+	"""A recording with the panel's Video switch off: launcher.json's no_video_end ({clean, why, text}); else None."""
+	try:
+		with open(os.path.join(folder, "launcher.json"), encoding="utf-8") as f:
+			status = strictjson.load(f)
+	except (OSError, ValueError):
+		return None
+	return (status.get("no_video_end") or {"clean": False, "why": "it hadn't ended"}) if isinstance(status, dict) and \
+		status.get("video") is False else None
+
+
 def Summary(folder):
 	"""The recording's summary (the module's doc), or None without a folder."""
 	if not folder or not os.path.isdir(folder):
 		return None
 	cams = Cameras(folder)
-	lines = CameraLines(cams) if cams else [("bad", "No camera saved anything: no camera folder with a metadata.csv")]
+	end = NoVideo(folder)
+	if end is not None:
+		# The panel's Video switch off: the Pico and SpikeGLX, no cameras
+		lines = [("ok", end.get("text") or "Video off: no cameras")] if end.get("clean") else \
+			[("bad", "Video off: {}".format(end.get("why")))]
+	else:
+		lines = CameraLines(cams) if cams else [("bad", "No camera saved anything: no camera folder with a metadata.csv")]
 	lines += AlertLines(folder)
 	level = min((level for level, _ in lines), key=ORDER.get)
 	return {"level": level, "lines": [{"level": level_, "text": text} for level_, text in lines], "cameras": len(cams)}
@@ -236,7 +253,7 @@ def Summary(folder):
 
 def Signature(folder):
 	# What Summary reads, by size and time: a summary is made again only when one of them changed
-	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG,)]
+	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json")]
 	paths += list(post.Cameras(folder).values())
 	sig = [folder]
 	for path in paths:

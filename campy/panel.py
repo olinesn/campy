@@ -29,7 +29,9 @@ held when any config in the folder asks for it.
 What the page shows, once a second:
 
 - before the start: the switches, one for each part of the experiment the
-  page can turn off for a recording (Switches; Live tracking, with a live:
+  page can turn off for a recording (Switches; Video, with a Pico and
+  SpikeGLX and no box: no cameras, the Pico's bouts and SpikeGLX alone
+  (session.py's NoVideo); Live tracking, with a live:
   section; Photometry, with a Pico and panel.led_power: its bouts without
   the LEDs, and no LED power asked for; Probe, with SpikeGLX's devices a
   probe and a OneBox: the OneBox alone, and no Live ephys card), each remembered for the config's next panel and kept in the
@@ -261,12 +263,16 @@ def SwitchesRemember(path, config, switches):
 
 
 def Switches(config):
-	"""The switches this config offers, each on: {name: True}, in session.SWITCHES' order. Live tracking: a live: section;
-	Photometry: a Pico's bouts with panel.led_power (the LEDs whose power the page asks for)."""
+	"""The switches this config offers, each on: {name: True}, in session.SWITCHES' order. Video: a Pico's bouts and
+	SpikeGLX, which record without the cameras, and no operant box (its task starts on the camera pulses); Live tracking:
+	a live: section; Photometry: a Pico's bouts with panel.led_power (the LEDs whose power the page asks for); Probe:
+	SpikeGLX's devices a probe and a OneBox."""
 	from campy import spikeglx as sglxmod
 	pico_set = (config.pico or {}).get("set") or {}
 	sglx = getattr(config, "spikeglx", None)
-	offered = {"live": config.live is not None,
+	offered = {"video": config.pico is not None and sglx is not None and not pico_set.get("CAMERA_ONLY") and
+		getattr(config, "box", None) is None,
+		"live": config.live is not None,
 		"probe": sglx is not None and sglxmod.OneBoxOnly(str(sglx.get("devices") or "")) is not None,
 		"photometry": config.pico is not None and bool(config.panel.get("led_power")) and not pico_set.get("CAMERA_ONLY")}
 	return {name: True for name in session.SWITCHES if offered.get(name)}
@@ -1249,15 +1255,27 @@ class Panel:
 		# Whether a part of the experiment records: on unless the page switched it off (a part the config lacks: False)
 		return getattr(self, "switches", {}).get(name, False)
 
+	def Video(self):
+		# Whether the next recording has cameras: the page's Video switch (on unless the config offers it and it's off)
+		return getattr(self, "switches", {}).get("video") is not False
+
 	def Live(self):
-		# The config's live: section, unless the page's Live tracking switch is off
-		return self.config.live if self.On("live") else None
+		# The config's live: section, unless the page's Live tracking switch is off, or its Video switch
+		return self.config.live if self.On("live") and self.Video() else None
+
+	def Effective(self):
+		# The switches as the recording runs them: no live tracking without video
+		switches = dict(getattr(self, "switches", {}))
+		if not self.Video() and "live" in switches:
+			switches["live"] = False
+		return switches
 
 	def SwitchDevices(self):
 		# The switches the devices follow: Photometry off, the Pico's bouts without the LEDs (its plans, the page's
 		# drawing and the session it starts)
 		if self.devices is not None and self.devices.pico is not None:
-			self.devices.pico.Switch({"LEDS": 0} if self.switches.get("photometry") is False else {})
+			self.devices.pico.Switch(dict({"LEDS": 0} if self.switches.get("photometry") is False else {},
+				**({"CAMERA": 0} if self.switches.get("video") is False else {})))
 			self.lengths = self.devices.Lengths()
 		# Probe off: SpikeGLX's OneBoxes alone (its devices and the disk check's rate), and no Live ephys card
 		if self.devices is not None and self.devices.sglx is not None:
@@ -1273,6 +1291,8 @@ class Panel:
 		# The page's switch (/switch), for this panel's next recordings; an error text, or None
 		if name not in getattr(self, "switches", {}):
 			return "This experiment has no switch called {!r}.".format(name)
+		if name == "live" and not self.Video():
+			return "Video is off: there are no cameras to track. Switch video on first."
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: the switches change for the next one."
 		if not isinstance(on, bool):
@@ -1337,7 +1357,10 @@ class Panel:
 		checks = []
 		live = self.Live()
 		# A switch off is remembered for the next panel too: said where it can't be missed
-		if self.config.live is not None and live is None:
+		if not self.Video():
+			checks.append(("warn", "Video is off (Record, above): no cameras record, and no live tracking; the Pico's bouts "
+				"(no camera pulses) and SpikeGLX are the recording. No Slack alerts come from campy while it records."))
+		elif self.config.live is not None and live is None:
 			checks.append(("warn", "Live tracking is switched off (Record, above): this recording runs without campy-live."))
 		if getattr(self, "switches", {}).get("probe") is False:
 			checks.append(("warn", "The probe is switched off (Record, above): SpikeGLX records the OneBox alone ({}).".format(
@@ -1368,7 +1391,9 @@ class Panel:
 		if calibrate_check is not None:
 			checks.append(calibrate_check)
 		n, names = self.config.Cameras()
-		if self.devices is not None and self.devices.pico is not None:
+		if not self.Video():
+			pass # no cameras record: said above
+		elif self.devices is not None and self.devices.pico is not None:
 			checks.append(("ok", "{} cameras ({})".format(n, ", ".join(names))))
 		else:
 			planned = self.config.Value("recTimeInSec", 0)
@@ -1407,7 +1432,7 @@ class Panel:
 			return None
 		try:
 			_, folder, _ = self.devices.Length(self.length)
-			need = self.devices.Need(self.length, self.config.Cameras()[0])
+			need = self.devices.Need(self.length, self.config.Cameras()[0] if self.Video() else 0)
 		except (session.SessionError, pico.PicoError):
 			return None # the plan's own check says why
 		free = self.Free(folder)
@@ -1554,7 +1579,7 @@ class Panel:
 					l["led"], l["driver_mA"], l["fiber_tip_uW"]) for l in fields["led_power"]["leds"])))
 			if self.switches:
 				# The switches as they stand: into session.json, and for this config's next panel
-				fields = dict(fields, switches=dict(self.switches))
+				fields = dict(fields, switches=self.Effective())
 				SwitchesRemember(SwitchesFile(), self.config.path, self.switches)
 				off = [session.SWITCHES[k] for k, v in self.switches.items() if not v]
 				if off:
@@ -1673,7 +1698,7 @@ class Panel:
 		# The page's model pick ({set} or {centroid[, instance]}), or a look through panel.models again
 		if self.picker is None:
 			return "This config has no trained models to pick (live: model: sleap)."
-		if not self.On("live"):
+		if self.Live() is None:
 			return "Live tracking is switched off: switch it on to pick its models."
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: the models change for the next one."
@@ -1841,8 +1866,10 @@ class Panel:
 			"length": self.length,
 			"bouts": self.BoutStatus(),
 			"launcher": launcher, "health": self.health.snapshot, "recording": recording,
-			"models": self.picker.Status() if getattr(self, "picker", None) is not None and self.On("live") else None,
-			"switches": [{"name": k, "label": session.SWITCHES[k], "on": v} for k, v in getattr(self, "switches", {}).items()],
+			"models": self.picker.Status() if getattr(self, "picker", None) is not None and self.Live() is not None else None,
+			"switches": [{"name": k, "label": session.SWITCHES[k], "on": v, "disabled": "video is off" if k == "live" and
+				not self.Video() else None} for k, v in getattr(self, "switches", {}).items()],
+			"video": self.Video(),
 			"disk": self.Disk(free, rate, s, folder or self.RecordsInto()),
 			"alerts": {"open": open_, "resolved": resolved}, "problems": problems, "bookmarks": marks, "summary": summary,
 			"copies": dict(self.copies.Status(), close_when_copied=self.close_when_copied),
@@ -1877,7 +1904,7 @@ class Panel:
 		disk = {"free_gb": round(free / 1e9, 1) if free is not None else None, "hours_left": None, "plan_left_gb": None,
 			"drives": []}
 		try:
-			left = self.devices.NeedLeft(self.config.Cameras()[0]) if self.devices is not None and s is not None and \
+			left = self.devices.NeedLeft(self.config.Cameras()[0] if self.Video() else 0) if self.devices is not None and s is not None and \
 				s.folder else None
 		except (session.SessionError, pico.PicoError):
 			left = None
@@ -2220,7 +2247,7 @@ class Panel:
 		copy_to = str(fields.get("copy_to") or "").strip()
 		self.copy_to = copy_to
 		try:
-			pick = self.picker.Pick() if self.picker is not None and self.On("live") else None
+			pick = self.picker.Pick() if self.picker is not None and self.Live() is not None else None
 			page = dict(self.devices.pico.page) if self.devices is not None and self.devices.pico is not None else None
 			switches = fields.get("switches") or {}
 			config = session.Config(self.config_path, args, live=pick, pico_set=page, switches=switches)

@@ -133,6 +133,8 @@ from campy import align, copycheck, newfiles, segments, strictjson
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
 STEPS = ("remux", "join", "align", "calibrate", "cage", "export", "copy", "run")
+# A recording with the panel's Video switch off (no cameras: the Pico and SpikeGLX): the steps that don't need videos
+NO_VIDEO_STEPS = ("copy", "run")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov")
 SPARE_BYTES = 200 * 1024 ** 2 # left free on the disk besides the remuxed copy
 
@@ -186,6 +188,12 @@ def CleanStop(folder):
 				status = strictjson.load(f)
 		except (OSError, ValueError) as e:
 			return False, "its launcher.json cannot be read ({})".format(e)
+		if status.get("video") is False:
+			# The panel's Video switch off: no cameras; clean when the Pico finished its session and SpikeGLX stopped
+			end = status.get("no_video_end") or {}
+			if not end:
+				return False, "the Pico's session had not ended when campy-session last wrote launcher.json"
+			return bool(end.get("clean")), end.get("why")
 		acquire = (status.get("parts") or {}).get("acquire") or {}
 		code = acquire.get("exit_code")
 		if acquire.get("state") != "ended":

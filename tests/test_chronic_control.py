@@ -116,6 +116,24 @@ def test_leds_0_is_the_bouts_without_the_leds():
 		cc.Settings(["LEDS=2"])
 
 
+def test_camera_0_is_the_bouts_without_the_camera_pulses():
+	# campy's panel, video switched off: the gate and the LEDs at the times they have with the camera, no camera train
+	s = cc.Settings(["CAMERA=0"])
+	bouts, trains, edges = cc.Plan(s)
+	with_camera = cc.Plan(cc.Settings())
+	assert trains == [] and edges == with_camera[2]
+	assert [(b["blue"], b["gate_off"]) for b in bouts] == [(b["blue"], b["gate_off"]) for b in with_camera[0]]
+	assert all(b["camera"] is False for b in bouts) and all(b["camera"] for b in with_camera[0])
+	assert cc.Describe(s, bouts)[0].startswith("Bout 1 (extended): gate high 0.000000 s, no camera pulses (CAMERA=0; the "
+		"camera's time 5.000000 s for 14400 frames, to 244.986333 s), blue 9.999000-10.029000 s (frames 300-301)")
+	both = cc.Settings(["CAMERA=0", "LEDS=0"])
+	assert {ch for _, ch, _ in cc.Plan(both)[2]} == {cc.GATE} and not cc.Plan(both)[1]
+	with pytest.raises(SystemExit, match="CAMERA is 1"):
+		cc.Settings(["CAMERA=2"])
+	with pytest.raises(SystemExit, match="camera-only session without the camera"):
+		cc.Settings(["CAMERA=0", "CAMERA_ONLY=60"])
+
+
 def test_the_plan_warns_of_a_half_lit_frame():
 	# No lead: the LED switches as pulse 300's exposure starts
 	s = cc.Settings(["LED_LEAD_US=-100"])
