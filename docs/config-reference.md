@@ -27,6 +27,7 @@ Every key a campy config file can have, and its command-line option (`--key valu
 | Key | Default | Takes | Per camera | What it does |
 |---|---|---|---|---|
 | `cameraMake` | `"basler"` | "basler", "flir", "ratcam" or "emu" | one, or one per camera | Company that produced the camera. Currently supported: 'basler', 'flir', 'ratcam' (nir-eye-cam), 'emu' (plays a video file). |
+| `flirBackend` | `"spinnaker"` | "spinnaker" or "aravis" | one for the rig | The library that drives FLIR cameras: "spinnaker" (FLIR's Spinnaker and PySpin, the default) or "aravis" (Aravis, open source: no Spinnaker needed). Both make the same settings and record the same frames. On Windows a camera Aravis drives must be on Microsoft's WinUSB driver, and Spinnaker then no longer sees it. See docs/flir.md, "Aravis instead of Spinnaker". |
 | `cameraSettings` | `"None"` | text, as typed | one, or one per camera | Path to camera settings file. |
 | `frameWidth` | `1152` | a whole number, 1 or more | one, or one per camera | Frame width in pixels. |
 | `frameHeight` | `1024` | a whole number, 1 or more | one, or one per camera | Frame height in pixels. |
@@ -63,7 +64,7 @@ Every key a campy config file can have, and its command-line option (`--key valu
 | `ffmpegPath` | `"None"` | text, as typed | one for the rig | Location of ffmpeg binary for imageio. |
 | `pixelFormatInput` | `"rgb24"` | text | one, or one per camera | Pixel format input. Use 'gray' for mono, 'rgb24' for RGB, or the 8-bit Bayer pattern the camera has: 'bayer_rggb8', 'bayer_bggr8', 'bayer_gbrg8' or 'bayer_grbg8' (a FLIR camera is set to it). |
 | `pixelFormatOutput` | `"rgb0"` | text | one, or one per camera | Pixel format output. Use 'rgb0' for best results. |
-| `colorRange` | `"limited"` | "limited" or "full" | one, or one per camera | Video color range: 'limited' (16-235, the default) or 'full' (0-255: every gray level of the camera, and less CPU for ffmpeg; raise quality by about 2 for the same file size). |
+| `colorRange` | `"limited"` | "limited" or "full" | one, or one per camera | Video color range: 'limited' (16-235, the default) or 'full' (0-255: every gray level of the camera, and less CPU for ffmpeg; raise quality by about 2 for the same file size). Check a computer with campy-encode-check before recording full range on it. |
 | `gpuID` | `-1` | a whole number, -1 or more | one, or one per camera | List of integers assigning the gpu index to stream each camera. Set to -1 to stream with CPU. |
 | `gpuMake` | `"nvidia"` | "nvidia", "amd", "intel", "vaapi" or "jetson" | one, or one per camera | Company that produced the GPU. Currently supported: 'nvidia', 'amd', 'intel' (QuickSync), 'vaapi' (Linux VA-API: AMD through Mesa, or Intel), 'jetson' (an NVIDIA Jetson's video encoder, through GStreamer: gray frames, h264 or h265, always full range; docs/jetson.md). |
 | `codec` | `"h264"` | "h264", "h265" or "av1" | one, or one per camera | Video codec for compression. Currently supported: 'h264', 'h265' (hevc), and 'av1' with gpuMake 'vaapi', 'nvidia' or 'intel' (quality is then AV1's quantizer index, 0-255). |
@@ -103,8 +104,8 @@ Every key a campy config file can have, and its command-line option (`--key valu
 
 | Key | Default | Takes | Per camera | What it does |
 |---|---|---|---|---|
-| `preflight` | `"error"` | "error", "warn" or "off" | one for the rig | Launch check of USB bandwidth, encoder capacity and disk: 'error' (stop if the configuration does not fit), 'warn' (report only) or 'off'. |
-| `capacityFile` | `"None"` | text, as typed | one for the rig | Encoder capacity table written by campy-encode-sweep (default: ~/.campy/capacity.json). |
+| `preflight` | `"error"` | "error", "warn" or "off" | one for the rig | Launch check of USB bandwidth, encoder capacity, full-range video and disk: 'error' (stop if the configuration does not fit), 'warn' (report only) or 'off'. |
+| `capacityFile` | `"None"` | text, as typed | one for the rig | Encoder capacity table written by campy-encode-sweep (default: ~/.campy/capacity.json). campy-encode-check's results (encodecheck.json) go in the same folder. |
 | `usbBudgetMBps` | `"None"` | a number above 0, or "None" | one for the rig | Most camera data per USB bus, in MB/s, for the launch check. Default: by bus speed. |
 
 ## Display and progress

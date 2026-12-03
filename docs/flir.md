@@ -1,6 +1,32 @@
 # FLIR cameras
 
-What campy does with FLIR (Teledyne) cameras through Spinnaker and PySpin, beyond recording their frames: the two settings Linux needs for them, the USB 2 limit a restart can leave them at, Spinnaker's search for GigE cameras, gamma, and the frame rate, frame size and throughput settings campy sets at every open. Installing Spinnaker and PySpin is in [Installation](install.md#installation).
+What campy does with FLIR (Teledyne) cameras through Spinnaker and PySpin, or through the open-source Aravis library instead, beyond recording their frames: the two settings Linux needs for them, the USB 2 limit a restart can leave them at, Spinnaker's search for GigE cameras, gamma, and the frame rate, frame size and throughput settings campy sets at every open. Installing Spinnaker and PySpin is in [Installation](install.md#installation).
+
+## Aravis instead of Spinnaker (`flirBackend`)
+campy drives FLIR cameras through FLIR's Spinnaker and PySpin by default. With `flirBackend: "aravis"` in the config it drives them through [Aravis](https://github.com/AravisProject/aravis) instead, an open-source library (LGPL) for USB3 Vision and GigE Vision cameras (`campy/cameras/flir_aravis.py`). Nothing else in the config changes: campy makes the same settings (trigger, frame size, pixel format, exposure, gain, gamma, chunk data, the USB limit, the frame-rate cap), the launch check, the end summary and `cameraReconnect` work as with Spinnaker, and `session.json` says which library recorded (`host.sdk`: `aravis` and its version, in place of `spinnaker`). Aravis needs no FLIR account, no installer that security software may block, and runs on any Python its bindings are built for.
+
+Not there yet through Aravis: `bufferMode` `NewestOnly` and `NewestFirst` (it uses oldest first, and says so), white balance, GigE cameras, and the note `flir.RecoverFrameRate` keeps for a run that was killed. `campy-flir-reset` still needs Spinnaker. The launch check's `gige` line is Spinnaker's alone, so there is none.
+
+**Linux (Ubuntu 24.04).** Install Aravis and its Python bindings from Ubuntu, then let campy's environment see the bindings. They are built for Ubuntu's own Python, 3.12, so campy's environment must be Python 3.12 too:
+```
+sudo apt install gir1.2-aravis-0.8 python3-gi
+ln -s /usr/lib/python3/dist-packages/gi "$(python -c 'import site; print(site.getsitepackages()[0])')/gi"   # with campy's environment active
+python -c "import gi; gi.require_version('Aravis', '0.8'); from gi.repository import Aravis; Aravis.update_device_list(); print(Aravis.get_n_devices(), 'cameras')"
+```
+Then run `campy-linux-setup` once ([next section](#linux-camera-access-and-usb-memory-campy-linux-setup)): without Spinnaker's installer, nothing else gives the cameras to their users or raises USB buffer memory, and with more than one camera Aravis then loses nearly every frame.
+
+**Windows.** Aravis opens a camera only on Microsoft's WinUSB driver, and Spinnaker only on FLIR's own (`PGRUSBCam3`), which Spinnaker's installer puts on every FLIR camera. So on Windows each camera is either Aravis's or Spinnaker's, and SpinView can't see a camera on WinUSB. `tools\windows\flir_winusb.ps1` moves the cameras you name, and only them (every FLIR camera has the same hardware ID, so Zadig or `pnputil` would move them all), with Windows's own `winusb.inf`: nothing is added to Windows. Run it as administrator:
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\windows\flir_winusb.ps1 list
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\windows\flir_winusb.ps1 winusb 19490066 19060810
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\windows\flir_winusb.ps1 spinnaker all
+```
+`spinnaker` takes cameras off WinUSB, and Windows puts FLIR's driver back on them (it needs Spinnaker installed); one can take 10 s or more to show up again. The launch check's `driver` line says which cameras are on the wrong driver for `flirBackend`, and how to move them; so does campy when a camera `cameraSerials` names isn't found. conda-forge has no Aravis for any platform. The Windows build that was tested is MSYS2's (`mingw-w64-ucrt-x86_64-aravis` 0.8.36, `-python-gobject`, `-python-numpy` and campy's other dependencies from MSYS2's UCRT64 packages), with campy run in MSYS2's Python 3.14.
+
+**Tested** (Blackfly S BFS-U3-13Y3M on firmware 1608 and 1808, and a BFS-U3-28S5C), November and December 2026. Each run recorded every frame it should, with no frame dropped or incomplete, through Aravis and through Spinnaker alike:
+- Ubuntu 24.04 on a GMKtec EVO-X2 (x86-64) and a Jetson AGX Orin (Arm64), Aravis 0.8.30: one and three cameras free-running for 10 min at 60 fps and at the most the cameras can (170 fps, 667 MB/s from three), and campy triggered by an Arduino for 10 min at 60 Hz and 2 min at 150 Hz (AV1 on the GPU). A camera whose USB port was reset mid-recording was back in about 2 s (`cameraReconnect`). Three cameras at Linux's default 16 MB of USB buffer memory lost nearly every frame through Aravis; one camera did not.
+- Windows 11 on a Dell Pro Tower Plus, Aravis 0.8.36: one, three and eight cameras at once, free-running for 10 min (60 fps; one and three also at 170 fps) and campy triggered for 10 min at 60 Hz (one and three also at 150 Hz for 2 min), AV1 on Intel Quick Sync. After each test the cameras went back to FLIR's driver and recorded with Spinnaker.
+- Aravis took 18-45 % less CPU per frame than Spinnaker on every computer.
 
 ## Linux: camera access and USB memory (`campy-linux-setup`)
 A FLIR camera on Linux needs two settings that only an administrator can make. Spinnaker's installer makes both; without Spinnaker (the open-source Aravis library drives the same cameras), a new computer has neither:
@@ -150,3 +176,5 @@ Every FLIR camera's USB throughput limit (`DeviceLinkThroughputLimit`), triggere
 **A colour camera sending `"gray"`** makes its Mono8 frames in its own image processor, which can be slower than the sensor. A Blackfly S BFS-U3-28S5C (on the [Jetson AGX Orin](jetson.md#cameras), 11 November 2026) ran at up to 130 fps at full size in BayerRG8, but in Mono8 its processor handled about 117 million pixels a second of full-width rows, whatever width was asked for: 42.4 fps at 1,440 rows, 58.4 at 1,024, 62.0 at 960. campy's launch check reads the camera's own top frame rate with campy's settings, so it says this before a recording (`can run at only 58.4 fps with campy's settings`); fewer rows, or a Bayer format, gets the speed back.
 
 Before campy 2.5.2, both `"bayer_rggb8"` and `"bayer_bggr8"` set BayerRG8, so with `"bayer_bggr8"` ffmpeg read an RG camera's frames as BG, and the video came out with red and blue swapped. `"bayer_gbrg8"` and `"bayer_grbg8"` were not set at all. This was checked with campy's tests against a stand-in for PySpin only: every camera in campy's rigs is a mono Blackfly S.
+
+Bayer frames also came out in the wrong colours on every path where ffmpeg made them YUV (16 levels off on average, saturated red as 203 of 255): campy now makes them RGB first ([Colour tags](encoding.md#colour-tags-bt601)). Checked with test frames, not a colour camera.

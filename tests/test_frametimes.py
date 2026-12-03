@@ -526,7 +526,7 @@ def fake_camera_module(hold=None):
 
 
 def record(tmp_path, monkeypatch, hold=None):
-	monkeypatch.setattr(unicam, "ImportCam", lambda make: fake_camera_module(hold))
+	monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: fake_camera_module(hold))
 	p = configurator.DefaultParams()
 	p.update(cameraMake="fake", cameraName="Camera0", videoFolder=str(tmp_path), frameRate=100,
 		recTimeInSec=3, chunkLengthInSec=1, displayFrameRate=0, writeQueueMaxSec="None")
@@ -792,7 +792,7 @@ def test_a_camera_back_is_numbered_on_its_pulse_whatever_the_delays(tmp_path, mo
 	rows = [0] * (2 * status.WIDTH)
 	cams = {"Camera0": status.Camera(rows, 0), "Camera1": status.Camera(rows, 1)}
 	monkeypatch.setattr(status, "This", lambda: cams.get(threading.current_thread().name, status.Camera()))
-	monkeypatch.setattr(unicam, "ImportCam", lambda make: trigger.Module(int(make[-1])))
+	monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: trigger.Module(int(make[-1])))
 	monkeypatch.setattr(unicam, "RECONNECT_EVERY_S", 0.01)
 	threads = []
 	for c, name in enumerate(cams):

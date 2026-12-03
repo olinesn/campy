@@ -27,6 +27,9 @@ FAILs; "warn" reports and records anyway; "off" skips the check.
             camera's hub, campy/usbwin.py, where a bus over budget is only
             a WARN: Windows doesn't say how fast a controller is)
   disk      free space for the recording, when the sweep measured a bitrate
+  driver    (Windows, FLIR) each camera is on the driver its library opens:
+            WinUSB for Aravis (flirBackend "aravis"), FLIR's own for
+            Spinnaker; tools/windows/flir_winusb.ps1 moves one
   gige      (FLIR) Spinnaker searches for GigE cameras, about a second at
             each start, although every FLIR camera is USB3
   camera    each camera's cameraSelection picks a device that was found;
@@ -179,16 +182,17 @@ def CheckDevices(systems, cams, report):
 
 # ------------------------------------------------------------------ GigE search
 
-def FlirDiscovery(systems):
+def FlirDiscovery(systems, params=None):
 	"""
 	(whether Spinnaker searches for GigE cameras, how each FLIR camera found is
 	connected: "USB3Vision", "GigEVision" or None, by its index in the device
-	list), or None without a FLIR system
+	list), or None without a FLIR system. Through Aravis (flirBackend), the
+	first is None: there is no Spinnaker to search.
 	"""
 	flir = systems.get("flir", {})
 	if "system" not in flir or "deviceList" not in flir:
 		return None
-	module = unicam.ImportCam("flir")
+	module = unicam.ImportCam("flir", params)
 	devices = flir["deviceList"]
 	return module.GigeDiscovery(flir["system"]), [module.DeviceType(devices[i]) for i in range(len(devices))]
 
@@ -420,6 +424,45 @@ def CheckNvenc(cams, report, exe=None, encoders=None):
 				["{} could not encode test frames with campy's settings. ffmpeg said:".format(where)]
 				+ ["  " + line for line in quoted]
 				+ [NvencHint(said), "To run it by hand: " + CommandText(list(cmd))]))
+
+
+# ------------------------------------------------------------------ colour range
+
+def CheckColorRange(cams, report, table, exe=None, config=None):
+	"""
+	For cameras recording full range (colorRange "full", or a Jetson's
+	encoder): whether campy-encode-check found that this computer's encoder
+	and ffmpeg give every gray level back in it (campy/encodecheck.py). Full
+	range only works where the encoder, ffmpeg and the video's tags all get
+	it right, and a video whose levels come out wrong can't be put right
+	afterwards: a failed check FAILs, a missing one (never run, or run with
+	another ffmpeg) WARNs. Limited range, campy's default, needs no check.
+	"""
+	from campy import encodecheck
+	full = [cam for cam in cams if encodecheck.RangeApplies(cam, "full") and
+		(writer.FullRange(cam) or "gst" in writer.EncoderArgs(cam))]
+	if not full:
+		return
+	exe = exe or FfmpegExe()
+	version = encodecheck.FfmpegVersionLine(exe) or "?"
+	groups = OrderedDict()
+	for cam in full:
+		groups.setdefault(encodecheck.Identity(cam), []).append(cam)
+	run = "campy-encode-check{}".format(" --config " + str(config) if config else "")
+	for (key, pix_fmt_in, pix_fmt_out), group in groups.items():
+		entry = encodecheck.FindEntry(table, group[0], "full", exe)
+		what = "{} ({} -> {}) in full range ({})".format(key, pix_fmt_in, pix_fmt_out, Names(group))
+		if entry is None:
+			report.add(WARN, "range", "{}: not checked on this computer with this ffmpeg ({}). Run {} once: it "
+				"records a test ramp with each encoder and reads it back (under a minute). Or record with "
+				"colorRange: \"limited\", campy's default.".format(what, version, run))
+		elif entry.get("ok"):
+			report.add(OK, "range", "{}: every gray level came back in campy-encode-check ({})".format(
+				what, str(entry.get("date", "")).split("T")[0]))
+		else:
+			report.add(FAIL, "range", "{}: campy-encode-check found it wrong on this computer ({}): {}. Record with "
+				"colorRange: \"limited\", or update ffmpeg or the graphics driver and run {} again.".format(
+				what, str(entry.get("date", "")).split("T")[0], "; ".join(entry.get("problems") or ["?"]), run))
 
 
 # ------------------------------------------------------------------ Jetson
@@ -889,6 +932,33 @@ def CheckAccess(cams, report, sysfs_root="/sys", dev_root=None):
 		report.add({"block": FAIL, "warn": WARN, "ok": OK}[level], "access", text)
 
 
+def CheckDriver(cams, params, report, devices=None):
+	"""
+	(Windows) Each FLIR camera is on the driver its library opens: Microsoft's
+	WinUSB for Aravis (flirBackend "aravis"), FLIR's own (PGRUSBCam3) for
+	Spinnaker. A camera on the other isn't found at all, so this says why the
+	camera check's FAIL is there, and how to move it
+	(tools/windows/flir_winusb.ps1). The cameras cameraSerials names are a
+	FAIL; without cameraSerials, any FLIR camera plugged in is a WARN.
+	"""
+	if not WINDOWS or not any(cam["cameraMake"] == "flir" for cam in cams):
+		return
+	from campy import usbwin
+	try:
+		devices = usbwin.ListUsbDevices() if devices is None else devices
+	except OSError as e:
+		report.add(WARN, "driver", "could not read the FLIR cameras' drivers ({})".format(e))
+		return
+	aravis = unicam.FlirBackend(params) == "aravis"
+	named = params.get("cameraSerials")
+	named = None if named in (None, "None") else [str(s).strip() for s in named]
+	wrong = usbwin.FlirOnWrongDriver(named, aravis, devices)
+	if wrong:
+		report.add(FAIL if named is not None else WARN, "driver", usbwin.DriverAdvice(wrong, aravis))
+	elif aravis and usbwin.FlirOnWrongDriver(named, False, devices):
+		report.add(OK, "driver", "the FLIR cameras are on Microsoft's WinUSB driver, which Aravis opens")
+
+
 # ------------------------------------------------------------------ disk
 
 def CheckDisk(cams, params, table, report):
@@ -925,7 +995,7 @@ def CameraLimits(systems, cam):
 	make = cam["cameraMake"]
 	if "deviceList" not in systems.get(make, {}) or cam["cameraSerialNo"] is None:
 		return None
-	module = unicam.ImportCam(make)
+	module = unicam.ImportCam(make, cam)
 	if not hasattr(module, "FrameRateLimits"):
 		return None
 	return module.FrameRateLimits(systems[make]["deviceList"][cam["cameraSelection"]], cam)
@@ -1028,11 +1098,15 @@ def Run(systems, params, sysfs_root="/sys"):
 
 	report = Report()
 	CheckAccess(cams, report, sysfs_root)
+	CheckDriver(cams, params, report)
 	CheckDevices(systems, cams, report)
-	CheckGige(cams, report, lambda: FlirDiscovery(systems))
+	CheckGige(cams, report, lambda: FlirDiscovery(systems, params))
 	encodable = CheckJetson(cams, report) # the encoder checks skip cameras whose settings it FAILed
 	encoders = CheckEncoders(encodable, report)
 	CheckNvenc(encodable, report, encoders=encoders)
+	from campy import encodecheck
+	CheckColorRange(encodable, report, encodecheck.LoadTable(encodecheck.TablePath(params)),
+		config=configurator.ConfigPath())
 	CheckCapacity(encodable, table, report, path)
 	CheckUsb(cams, params, report, sysfs_root)
 	CheckFrameRate(cams, report, lambda cam: CameraLimits(systems, cam))

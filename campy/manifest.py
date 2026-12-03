@@ -82,7 +82,7 @@ STATUS_RECORDING, STATUS_COMPLETE, STATUS_INTERRUPTED, STATUS_FAILED = "recordin
 
 # The packages whose versions say how a recording was made, by program
 ACQUIRE_PACKAGES = ("numpy", "imageio", "imageio-ffmpeg", "PyYAML", "scipy", "pyserial", "psutil", "PyQt5",
-	"spinnaker-python", "pypylon", "nireyecam")
+	"spinnaker-python", "PyGObject", "pypylon", "nireyecam")
 LIVE_PACKAGES = ("numpy", "torch", "sleap-nn", "sleap-io", "tensorrt", "tensorrt-cu12", "tensorrt-cu13", "onnx",
 	"triton", "triton-windows", "pytorch-triton-rocm", "scipy", "PyYAML")
 
@@ -625,13 +625,15 @@ TOTAL_KEYS = (("framesGrabbed", "totalFrames"), ("seconds", "totalTime"), ("fram
 
 
 def SdkVersions(systems):
-	# The camera SDKs' own versions (Spinnaker's library, pylon), for the makes in use
+	# The camera SDKs' own versions (Spinnaker's library or Aravis, pylon), for the makes in use
 	out = {}
 	for make, system in (systems or {}).items():
 		if not isinstance(system, dict):
 			continue
 		try:
-			if make == "flir":
+			if make == "flir" and getattr(system["system"], "library", None) == "aravis":
+				out["aravis"] = system["system"].version # flirBackend "aravis" (cameras/flir_aravis.System)
+			elif make == "flir":
 				v = system["system"].GetLibraryVersion()
 				out["spinnaker"] = "{}.{}.{}.{}".format(v.major, v.minor, v.type, v.build)
 			elif make == "basler":

@@ -92,6 +92,25 @@ def test_a_missing_camera_is_named_with_the_serials_found():
 	assert "Nothing was recorded." in text
 
 
+def test_a_missing_camera_on_the_wrong_windows_driver_says_so(monkeypatch):
+	# flirBackend "aravis", and the camera still on FLIR's own driver: Aravis doesn't list it
+	from campy import usbwin
+	from test_usbwin import FakeWindows, ROOT, CONTROLLER, SS, camera
+	windows = FakeWindows({ROOT: (CONTROLLER, 0, None), camera("0122D84A"): (ROOT, 4, SS)}) # 19060810
+	monkeypatch.setattr(usbwin, "Api", lambda: windows)
+	monkeypatch.setattr(unicam.sys, "platform", "win32")
+	p = params(["19490066", "19060810"])
+	p["flirBackend"] = "aravis"
+	with pytest.raises(unicam.CameraMissing) as e:
+		unicam.SelectBySerial({"flir": {"serials": ["19490066"]}}, p)
+	assert "Camera 19060810 is on FLIR's own driver (PGRUSBCam3), which Aravis can't open" in str(e.value)
+	# Not on Windows: as before
+	monkeypatch.setattr(unicam.sys, "platform", "linux")
+	with pytest.raises(unicam.CameraMissing) as e:
+		unicam.SelectBySerial({"flir": {"serials": ["19490066"]}}, p)
+	assert "driver" not in str(e.value)
+
+
 def test_each_make_is_searched_on_its_own():
 	systems = {"flir": {"serials": ["111"]}, "basler": {"serials": ["222"]}}
 	p = unicam.SelectBySerial(systems, params(["222", "111"], makes=["basler", "flir"]))

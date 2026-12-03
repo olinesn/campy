@@ -390,6 +390,8 @@ def ParseArgs(argv=None):
 	parser.add_argument("--keyframeInterval", type=float)
 	parser.add_argument("--denoise", choices=configschema.BY_NAME["denoise"].choices,
 		help="filter before the encoder, as the config's denoise (default: the config's, else None)")
+	parser.add_argument("--colorRange", choices=configschema.BY_NAME["colorRange"].choices,
+		help="video range, as the config's colorRange (default: the config's, else limited)")
 	parser.add_argument("--ffmpegPath")
 	parser.add_argument("--vaapiDevice")
 	parser.add_argument("--encoder", action="append", dest="encoders",
@@ -423,8 +425,8 @@ def BaseParams(args):
 		params = configurator.FillCameraLists(params)
 		params = configurator.CameraParams(params, 0)
 	for key in ("frameWidth", "frameHeight", "frameRate", "pixelFormatInput", "pixelFormatOutput",
-			"codec", "quality", "keyframeInterval", "denoise", "ffmpegPath", "vaapiDevice"):
-		value = getattr(args, key)
+			"codec", "quality", "keyframeInterval", "denoise", "colorRange", "ffmpegPath", "vaapiDevice"):
+		value = getattr(args, key, None)
 		if value is not None:
 			params[key] = value
 	params["videoFilename"] = "sweep.mp4"
