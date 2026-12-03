@@ -4,7 +4,7 @@ A campy config is a YAML file of `key: value` lines, one per setting, and option
 
 ## Configuration
 - For Basler cameras, use the Pylon Viewer to configure and save your '.pfs' camera settings file. Examples are included in campy/configs.
-- A Basler camera's video has the frame size its '.pfs' file gives the camera, and an emulated camera's (`cameraMake: "emu"`) its clip's. campy says so when that is not `frameWidth` x `frameHeight` (`Camera0: frameWidth x frameHeight 1152x1024 changed to 1280x1024, the camera's frame size with its cameraSettings.`). Each video opens once its camera is open: it used to open first, at `frameWidth` x `frameHeight`, and frames of another size scrambled it. A camera that fails to open gets no video.
+- A Basler camera's video has the frame size its '.pfs' file gives the camera, and an emulated camera's (`cameraMake: "emu"`) its clip's. campy says so when that is not `frameWidth` x `frameHeight` (`Camera0: frameWidth x frameHeight 1152x1024 changed to 1280x1024, the camera's frame size with its cameraSettings.`). Each video opens once its camera is open: it used to open first, at `frameWidth` x `frameHeight`, and frames of another size scrambled it. A camera that fails to open gets no video. The launch check reads those sizes too, from the `.pfs` file's `Width` and `Height` and the clip's header, without opening a camera, and checks USB bandwidth and encoder capacity with them ([launch check](encoding.md#scaling-the-number-of-cameras)).
 - Edit the config.yaml file to fit your system and recording configuration.
 - Several example config files are located in campy/configs.
 - Every key, its default and what it takes: [docs/config-reference.md](config-reference.md), or `campy-acquire --help`.
@@ -191,7 +191,7 @@ campy-config check configs/campy_config_evox2.yaml my_rig.yaml
 
 This reads each config as `campy-acquire` would and prints `OK` or `FAIL` for each one, with every problem and every note, such as a renamed key or a shortened list. It opens no camera, encoder or trigger. Its exit status is 1 if any config has a problem, for scripts and release checks.
 
-`campy-encode-sweep --config` and `campy-encode-quality --config` check their config the same way.
+`campy-encode-sweep --config` and `campy-encode-quality --config` check their config the same way. When the config's cameras differ in frame size, `campy-encode-sweep` measures each size in turn, and `campy-encode-quality` measures the first camera's and says how to measure the others' (`--width`, `--height`).
 
 ## The settings reference is generated
 

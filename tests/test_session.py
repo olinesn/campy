@@ -212,11 +212,30 @@ def test_the_live_environment_reads_the_same_contract_version(monkeypatch):
 		session.CheckLiveEnv("py")
 
 
+def started(args):
+	# A child whose command line reads as its own. On Linux, Popen returns while exec is still setting the child up:
+	# a command line read then is empty (8% of reads on Linux, Python 3.12), so SessionProcess called it no
+	# campy-session and Take didn't raise (CI, 1 December 2026). A real campy-session writes its lock long after that
+	import psutil
+	p = subprocess.Popen(args)
+	end = time.monotonic() + 30
+	while args[-1] not in psutil.Process(p.pid).cmdline():
+		if time.monotonic() > end:
+			p.kill()
+			p.wait()
+			raise AssertionError("{}'s command line never read as {}".format(p.pid, args))
+		time.sleep(0.01)
+	return p
+
+
 def test_one_campy_session_at_a_time(home):
 	lock = session.Lock().Take()
-	other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "campy-session-standin"])
-	stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+	children = []
 	try:
+		other = started([sys.executable, "-c", "import time; time.sleep(120)", "campy-session-standin"])
+		children.append(other)
+		stranger = started([sys.executable, "-c", "import time; time.sleep(120)"])
+		children.append(stranger)
 		with open(lock.path, "w") as f:
 			f.write("{} x\n".format(other.pid)) # another live campy-session holds it
 		with pytest.raises(session.SessionError, match="Another campy-session is running"):
@@ -228,7 +247,7 @@ def test_one_campy_session_at_a_time(home):
 			f.write("{} x\n".format(stranger.pid)) # its pid another program's now (after a power cut): not campy
 		session.Lock().Take().Release()
 	finally:
-		for p in (other, stranger):
+		for p in children:
 			p.kill()
 			p.wait()
 		lock.Release()

@@ -1348,7 +1348,7 @@ def CopiedMeanwhile(folder, to, known):
 def Robocopy(folder, dest):
 	"""
 	The copy, on Windows: robocopy, every file of folder into dest. /J (unbuffered I/O, robocopy's for large files),
-	not /Z (restartable mode): on the ChronicRecord rig (Windows 11, a gigabit link to the lab's share, 30 November
+	not /Z (restartable mode): on the Dell Pro Max Slim FCS1250 (Windows 11, a gigabit link to the lab's share, 30 November
 	2026) one 4 GB file copied at 25.6 MB/s with /Z and at 114.8 MB/s with /J, the link's own speed. A file cut short
 	is copied again from its start (with /Z, from where it got to); unbuffered, the copy doesn't fill this computer's
 	memory with what it read either.

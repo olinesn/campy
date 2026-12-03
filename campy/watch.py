@@ -895,7 +895,7 @@ class Watch:
 			# With planned trigger pauses (bouts: alertTriggerPauseSec), over the whole recording, not the last
 			# DISK_WINDOW_S: other programs fill the disk between the cameras' frames (SpikeGLX while the gate is
 			# open, before and after them), and a few minutes' bytes over their frames swing with the kind of bout
-			# (on the ChronicRecord rig, 150 to 346 MB/s for about 60 on average: "fills" alerts all night, wrongly).
+			# (in ChronicRecord sessions on the Dell Pro Max Slim FCS1250, 150 to 346 MB/s for about 60 on average: "fills" alerts all night, wrongly).
 			# The bouts' plan repeats, so the whole recording's average counts them in the right proportion.
 			t0, f0, n0 = first if self.plannedPause is not None else history[0]
 			rate = (f0 - free) / (now - t0) if now - t0 >= DISK_RATE_MIN_S else None

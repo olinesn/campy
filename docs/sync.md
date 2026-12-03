@@ -99,7 +99,7 @@ box:
 - The period is at most 65,535 µs (16 fps or more), and at most 4 cameras' pins.
 - On a real board (14 November 2026, the EVO-X2's Nano ESP32 with three FLIR Blackfly S cameras): every frame at 60 and 100 fps, as steady as `trigger.ino` or steadier, and the camera pulses unchanged with the box busy ([results](operant-boxes.md#what-has-been-tested)).
 
-Why: on 10 November 2026 every calibration from the ChronicRecord rig's panel stopped 2 s in. The Pico had pulsed the rig's cameras since 5 November, and the bout sessions' configs said so. But the rig profile, which the calibration, look and live-tracking configs extend, still started the Arduino on COM9, which had not been plugged in since 2 November.
+Why: on 10 November 2026 every calibration from the ChronicRecord panel on the Dell Pro Max Slim FCS1250 stopped 2 s in. The Pico had pulsed the rig's cameras since 5 November, and the bout sessions' configs said so. But the rig profile, which the calibration, look and live-tracking configs extend, still started the Arduino on COM9, which had not been plugged in since 2 November.
 
 ## A sync output for other recorders
 
@@ -167,7 +167,7 @@ Tested on made-up pulses (`tests/test_syncmatch.py`): crystal-like (3 and 40 ppm
 
 ## The ChronicRecord Pico's sync line to the OneBox
 
-On the ChronicRecord rig the Pico can also send the OneBox a sync line that never repeats: 10 ms pulses, a random 200 to 1000 ms apart, from a seed saved with the session (`picoSync: True` in the rig profile; off by default). `chronicrecord/sync_match.py` finds those pulses in SpikeGLX's OneBox files and matches them to the Pico's plan. It reports the offset and drift between the two clocks, every sync pulse that is missing or extra, and, through the same fit, every camera, gate or LED edge on the OneBox that the Pico didn't plan, with its time on the Pico's clock. That is the way to find out where a stray camera pulse came from. `campy-syncmatch` (above) also reads the Pico's `sync_*.json`, for sync edges exported from another recorder. See [Sync pulses for the OneBox](../chronicrecord/README.md#sync-pulses-for-the-onebox). It is not the RatCam's random sync train (`ratcamSyncOut`, below), which `campy-align` can't use.
+In ChronicRecord sessions the Pico can also send the OneBox a sync line that never repeats: 10 ms pulses, a random 200 to 1000 ms apart, from a seed saved with the session (`picoSync: True` in the rig profile; off by default). `chronicrecord/sync_match.py` finds those pulses in SpikeGLX's OneBox files and matches them to the Pico's plan. It reports the offset and drift between the two clocks, every sync pulse that is missing or extra, and, through the same fit, every camera, gate or LED edge on the OneBox that the Pico didn't plan, with its time on the Pico's clock. That is the way to find out where a stray camera pulse came from. `campy-syncmatch` (above) also reads the Pico's `sync_*.json`, for sync edges exported from another recorder. See [Sync pulses for the OneBox](../chronicrecord/README.md#sync-pulses-for-the-onebox). It is not the RatCam's random sync train (`ratcamSyncOut`, below), which `campy-align` can't use.
 
 ## Aligning cameras after recording
 ```

@@ -431,7 +431,7 @@ function render(s){
   const R = s.recording || {}, counters = {}; (R.cameras||[]).forEach(c => counters[c.name] = c);
   const cams = H.cameras || [];
   if(cams.length != thumbs){ thumbs = cams.length; $("cams").innerHTML = cams.map((c,i) => '<div class="card cam"><div class="ph" id="ph'+i+'"></div><img id="th'+i+'" alt="'+esc(c.name)+'" hidden><div id="cm'+i+'"></div></div>').join(""); }
-  // No picture until a camera's first frame (on the ChronicRecord rig, the Pico's first pulse): a line, not a broken image
+  // No picture until a camera's first frame (in ChronicRecord sessions, the Pico's first pulse): a line, not a broken image
   const noPulses = !!(s.devices && s.devices.pico && !s.devices.pico_started);
   cams.forEach((c,i) => { const k = counters[c.name] || {}, first = (c.frame||0) > 0;
     $("th"+i).hidden = !first; $("ph"+i).hidden = first;

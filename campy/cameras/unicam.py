@@ -389,9 +389,25 @@ class FrameWatch:
 			self.name, now - self.last, self.frameNumber, ErrorText(error)))
 
 
-def ImportCam(make):
+FLIR_BACKENDS = ("spinnaker", "aravis")
+
+
+def FlirBackend(params):
+	"""
+	flirBackend from a config's params (or one camera's): "spinnaker"
+	(Spinnaker and PySpin, cameras/flir.py) unless it says "aravis" (the
+	open-source Aravis library, cameras/flir_aravis.py).
+	"""
+	value = str((params or {}).get("flirBackend", "spinnaker")).strip().lower()
+	return value if value in FLIR_BACKENDS else "spinnaker"
+
+
+def ImportCam(make, params=None):
+	# The camera module for a make; params (the config's, or a camera's) say which library drives FLIR cameras
 	if make == "basler":
 		from campy.cameras import basler as cam
+	elif make == "flir" and FlirBackend(params) == "aravis":
+		from campy.cameras import flir_aravis as cam
 	elif make == "flir":
 		from campy.cameras import flir as cam
 	elif make == "emu":
@@ -409,7 +425,7 @@ def LoadSystems(params):
 		makes = GetMakeList(params)
 		for m in range(len(makes)):
 			systems[makes[m]] = {}
-			cam = ImportCam(makes[m])
+			cam = ImportCam(makes[m], params)
 			systems[makes[m]]["system"] = cam.LoadSystem(params)
 	except Exception as e:
 		logging.error('Caught exception at camera/unicam.py LoadSystems. Check cameraMake: {}'.format(e))
@@ -419,7 +435,7 @@ def LoadSystems(params):
 
 def LoadDevice(systems, params, cam_params):
 	try:
-		cam = ImportCam(cam_params["cameraMake"])
+		cam = ImportCam(cam_params["cameraMake"], params)
 		cam_params = cam.LoadDevice(systems, params, cam_params)
 	except Exception as e:
 		logging.error('Caught exception at camera/unicam.py LoadSystems. Check cameraMake: {}'.format(e))
@@ -429,7 +445,7 @@ def LoadDevice(systems, params, cam_params):
 
 def OpenCamera(cam_params, stopWriteQueue, recording=None):
 	# Import the cam module
-	cam = ImportCam(cam_params["cameraMake"])
+	cam = ImportCam(cam_params["cameraMake"], cam_params)
 
 	# What it says as it opens is said as one line once it is ready (campy/startup.py)
 	startup.Begin(cam_params)
@@ -471,7 +487,7 @@ def SetFrameSize(cam_params, width, height, source):
 def GetDeviceList(systems, params):
 	makes = GetMakeList(params)
 	for m in range(len(makes)):
-		cam = ImportCam(makes[m])
+		cam = ImportCam(makes[m], params)
 		system = systems[makes[m]]["system"]
 		deviceList = cam.GetDeviceList(system)
 		serials = [cam.GetSerialNumber(deviceList[i]) for i in range(len(deviceList))]
@@ -516,11 +532,32 @@ def SelectBySerial(systems, params):
 			found = next(f for _, m, _, f in missing if m == make)
 			lines.append("{} {} camera{} found: {}.".format(len(found), make, "" if len(found) == 1 else "s",
 				", ".join(found) if found else "none"))
+		advice = DriverAdvice(params, [serial for _, make, serial, _ in missing if make == "flir"])
+		if advice:
+			lines.append(advice)
 		lines.append("Check the camera's cable and USB port. If a camera was swapped for another, put the new "
 			"one's serial in cameraSerials. Nothing was recorded.")
 		raise CameraMissing("\n".join(lines))
 	params["cameraSelection"] = selection
 	return params
+
+
+def DriverAdvice(params, serials):
+	"""
+	(Windows) Why FLIR cameras with these serials aren't found, when it is
+	their driver: on FLIR's own with flirBackend "aravis", on WinUSB with
+	Spinnaker (usbwin.FlirOnWrongDriver). None otherwise, or when Windows
+	can't say.
+	"""
+	if not serials or sys.platform != "win32":
+		return None
+	try:
+		from campy import usbwin
+		aravis = FlirBackend(params) == "aravis"
+		wrong = usbwin.FlirOnWrongDriver(serials, aravis)
+		return usbwin.DriverAdvice(wrong, aravis) if wrong else None
+	except Exception:
+		return None
 
 
 def GetMakeList(params):
@@ -1280,6 +1317,6 @@ def CloseSystems(systems, params):
 	Say('Closing systems...')
 	makes = GetMakeList(params)
 	for m in range(len(makes)):
-		cam = ImportCam(makes[m])
+		cam = ImportCam(makes[m], params)
 		cam.CloseSystem(systems[makes[m]]["system"], systems[makes[m]]["deviceList"])
 	Say('Exiting campy...')

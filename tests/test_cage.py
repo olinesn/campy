@@ -362,6 +362,3 @@ def test_a_cage_beside_the_calibration_is_a_changed_default_said_at_startup():
 	assert "--cage" in changed({"cage": True}) and "--cage" not in changed({"cage": False})
 	assert "--cage" not in [c.key for c in defaults.Relied({}, {"--cage": "command line"}, {"cage": True},
 		program="campy-live")]
-
-
-# ---------------------------------------------------------------- campy-live-view

@@ -26,6 +26,15 @@ Run it once after the computer starts, before anything opens the cameras: on
 Linux, from a systemd service (see docs/flir.md). Exits 1 if a camera did not
 come back on USB 3 after its reset.
 
+	campy-flir-reset --library aravis|spinnaker
+
+It talks to the cameras through Spinnaker (PySpin) where PySpin is installed,
+and otherwise through the open-source Aravis library (flirBackend "aravis"),
+so a computer without Spinnaker needs nothing else; --library picks one. On
+Windows each library sees only the cameras on its own driver (Aravis:
+WinUSB). Through Aravis the link is the camera's own DeviceLinkSpeed (500
+MB/s on USB 3's 5 Gbit/s), where Spinnaker names it (DeviceCurrentSpeed).
+
 	campy-flir-reset --gige off|on
 
 turns Spinnaker's search for GigE cameras off or on (for the user who runs
@@ -43,10 +52,13 @@ off, no program that user runs (on Windows, no program on the computer) finds
 a GigE camera, SpinView included.
 """
 
-import argparse, getpass, os, sys, time
-import PySpin
+import argparse, gc, getpass, os, sys, time
+try:
+	import PySpin
+except ImportError: # no Spinnaker here: Aravis, if it is installed (--library)
+	PySpin = None
 
-from campy.utils.utils import Say
+from campy.utils.utils import Say, ErrorText
 
 USB2_MAX = 60_000_000 # bytes/s: USB 2's 480 Mbit/s. No limit a camera sets for USB 2 is above it.
 WAIT_S = 30           # for cameras to show up after the computer starts, and after a reset
@@ -145,6 +157,37 @@ def MB(limit):
 	return "{:.0f} MB/s".format(limit / 1e6)
 
 
+def Check(serial, speed, limit):
+	# Says what a camera's link is; whether it needs a reset (a USB 3 link with USB 2's limit)
+	if limit is None:
+		Say("{}: {} link, left alone.".format(serial, speed))
+		return False
+	if limit > USB2_MAX:
+		Say("{}: {} link, throughput limit {}.".format(serial, speed, MB(limit)))
+		return False
+	Say("{}: {} link, but throughput limit {}, as on USB 2: resetting it.".format(serial, speed, MB(limit)))
+	return True
+
+
+def Afterwards(stuck, wait_back):
+	# Each reset camera once it is back (wait_back(serial): its link speed and limit, or None, None): exit code
+	time.sleep(SETTLE_S) # until the reset cameras have left the list
+	failed = 0
+	for serial, before in stuck.items():
+		speed, limit = wait_back(serial)
+		if speed is None:
+			Say("{}: not back {} s after its reset.".format(serial, WAIT_S))
+			failed += 1
+		elif limit is None:
+			Say("{}: back on a {} link.".format(serial, speed))
+			failed += 1
+		elif limit == before:
+			Say("{}: back on a {} link, throughput limit {}: the limit it saved.".format(serial, speed, MB(limit)))
+		else:
+			Say("{}: back on a {} link, throughput limit {}.".format(serial, speed, MB(limit)))
+	return 1 if failed else 0
+
+
 def Run(system):
 	connected = ConnectedFlirDevices()
 	cams = Cameras(system, connected)
@@ -161,12 +204,7 @@ def Run(system):
 		cam = cams[i]
 		try:
 			serial, speed, limit = Link(cam)
-			if limit is None:
-				Say("{}: {} link, left alone.".format(serial, speed))
-			elif limit > USB2_MAX:
-				Say("{}: {} link, throughput limit {}.".format(serial, speed, MB(limit)))
-			else:
-				Say("{}: {} link, but throughput limit {}, as on USB 2: resetting it.".format(serial, speed, MB(limit)))
+			if Check(serial, speed, limit):
 				Reset(cam)
 				stuck[serial] = limit
 		except PySpin.SpinnakerException as e:
@@ -175,22 +213,96 @@ def Run(system):
 	cams.Clear()
 	if not stuck:
 		return 0
+	return Afterwards(stuck, lambda serial: WaitBack(system, serial))
 
-	time.sleep(SETTLE_S) # until the reset cameras have left the list
-	failed = 0
-	for serial, before in stuck.items():
-		speed, limit = WaitBack(system, serial)
-		if speed is None:
-			Say("{}: not back {} s after its reset.".format(serial, WAIT_S))
-			failed += 1
-		elif limit is None:
-			Say("{}: back on a {} link.".format(serial, speed))
-			failed += 1
-		elif limit == before:
-			Say("{}: back on a {} link, throughput limit {}: the limit it saved.".format(serial, speed, MB(limit)))
-		else:
-			Say("{}: back on a {} link, throughput limit {}.".format(serial, speed, MB(limit)))
-	return 1 if failed else 0
+
+# ------------------------------------------------------------------ through Aravis (no Spinnaker)
+
+def FlirVendor(name):
+	# Aravis's vendor name for a FLIR camera: "FLIR", or "Point Grey Research" on older firmware (1608)
+	name = (name or "").lower()
+	return "flir" in name or "point grey" in name
+
+
+def AravisCameras(module, want):
+	# [(device ID, FLIR's serial number)] of the FLIR USB3 cameras Aravis lists, once there are at least
+	# `want` or WAIT_S has passed. module: campy.cameras.flir_aravis (its Aravis, and its serial numbers)
+	Aravis = module.Aravis
+	deadline = time.time() + WAIT_S
+	while True:
+		Aravis.update_device_list()
+		ids = [Aravis.get_device_id(i) for i in range(Aravis.get_n_devices())
+			if Aravis.get_device_protocol(i) == "USB3Vision" and FlirVendor(Aravis.get_device_vendor(i))]
+		if len(ids) >= want or time.time() > deadline:
+			return [(device_id, module.GetSerialNumber(device_id)) for device_id in ids]
+		time.sleep(1)
+
+
+def AravisLink(Aravis, device_id):
+	# (link speed, throughput limit) of a camera, opened briefly; the limit only on a USB 3 link, and None
+	# where the camera has none. Aravis reads the camera's DeviceLinkSpeed (bytes/s), named here as Spinnaker
+	# names its DeviceCurrentSpeed
+	cam = Aravis.Camera.new(device_id)
+	dev = cam.get_device()
+	try:
+		if dev.get_integer_feature_value("DeviceLinkSpeed") <= USB2_MAX:
+			return "HighSpeed", None
+		if dev.get_feature("DeviceLinkThroughputLimit") is None:
+			return "SuperSpeed", None
+		return "SuperSpeed", dev.get_integer_feature_value("DeviceLinkThroughputLimit")
+	finally:
+		del dev, cam
+		gc.collect() # let go of its USB interface now, before the reset or the next camera
+
+
+def AravisReset(Aravis, device_id):
+	cam = Aravis.Camera.new(device_id)
+	dev = cam.get_device()
+	try:
+		dev.execute_command("DeviceReset")
+	finally:
+		del dev, cam
+		gc.collect()
+
+
+def AravisWaitBack(module, serial):
+	# (link speed, throughput limit) of a camera once Aravis lists it again and it opens, or (None, None) if
+	# it isn't back within WAIT_S
+	deadline = time.time() + WAIT_S
+	while time.time() < deadline:
+		device_id = module.Find(serial) # lists the cameras again
+		if device_id is not None:
+			try:
+				return AravisLink(module.Aravis, device_id)
+			except Exception:
+				pass # still starting up
+		time.sleep(1)
+	return None, None
+
+
+def AravisRun(module=None):
+	if module is None:
+		from campy.cameras import flir_aravis as module # ImportError says how to install Aravis
+	connected = ConnectedFlirDevices()
+	devices = AravisCameras(module, connected)
+	if len(devices) < connected:
+		Say("{} FLIR USB device(s) connected, but Aravis sees {}: can you open them? campy-linux-setup gives "
+			"them to you.".format(connected, len(devices)))
+	if not devices:
+		Say("No FLIR cameras.")
+		return 0
+	stuck = {}
+	for device_id, serial in devices:
+		try:
+			speed, limit = AravisLink(module.Aravis, device_id)
+			if Check(serial, speed, limit):
+				AravisReset(module.Aravis, device_id)
+				stuck[serial] = limit
+		except Exception as e:
+			Say("Camera {}: {}".format(serial, ErrorText(e)))
+	if not stuck:
+		return 0
+	return Afterwards(stuck, lambda serial: AravisWaitBack(module, serial))
 
 
 def GigeScope(user):
@@ -239,7 +351,29 @@ def Main(argv=None):
 		help="instead, turn Spinnaker's search for GigE cameras off or on for this user, or on Windows for the "
 		"whole computer (it costs about 0.25 s per network interface each time a program starts Spinnaker), "
 		"and touch no camera")
+	parser.add_argument("--library", choices=("auto", "spinnaker", "aravis"), default="auto",
+		help="talk to the cameras through Spinnaker (PySpin) or the open-source Aravis library; auto (the "
+		"default): Spinnaker where PySpin is installed, otherwise Aravis")
 	args = parser.parse_args(argv)
+	library = args.library
+	if library == "auto":
+		library = "spinnaker" if PySpin is not None else "aravis"
+	if args.gige:
+		if PySpin is None:
+			Say("--gige is Spinnaker's own setting, and PySpin isn't installed here: there is nothing to turn "
+				"{}.".format(args.gige))
+			return 1
+		library = "spinnaker"
+	if library == "aravis":
+		try:
+			return AravisRun()
+		except ImportError as e:
+			Say(str(e))
+			return 1
+	if PySpin is None:
+		Say("PySpin isn't installed here. Install Spinnaker and PySpin, or use the open-source Aravis library: "
+			"campy-flir-reset --library aravis (docs/flir.md).")
+		return 1
 	system = PySpin.System.GetInstance()
 	try:
 		if args.gige:

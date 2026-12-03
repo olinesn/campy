@@ -194,6 +194,53 @@ def test_usb_on_windows_unreadable(tmp_path, monkeypatch):
 	assert lines(report, "usb") == [(WARN, "USB links not checked: Listing USB devices failed (CONFIGRET 0x3).")]
 
 
+def test_driver_check_with_aravis(monkeypatch):
+	# 22168577 is on FLIR's driver, 24243504 on WinUSB
+	from test_usbwin import slim, camera
+	windows = slim()
+	windows.services[camera("0171ED30")] = "WINUSB"
+	on_windows(monkeypatch, windows)
+	p, cams = cameras(["24243504"], flirBackend="aravis", cameraSerials=["24243504"])
+	report = preflight.Report()
+	preflight.CheckDriver(cams, p, report)
+	assert lines(report, "driver") == [(OK, "the FLIR cameras are on Microsoft's WinUSB driver, which Aravis opens")]
+	# A camera the config names, on FLIR's driver: a FAIL that says how to move it
+	p, cams = cameras(["22168577", "24243504"], flirBackend="aravis", cameraSerials=["22168577", "24243504"])
+	report = preflight.Report()
+	preflight.CheckDriver(cams, p, report)
+	(status, text), = lines(report, "driver")
+	assert status == FAIL and text.startswith("Camera 22168577 is on FLIR's own driver (PGRUSBCam3)")
+	assert "flir_winusb.ps1 winusb 22168577" in text
+	# Without cameraSerials, any FLIR camera plugged in: a WARN (it may not be one of this rig's)
+	p, cams = cameras(["24243504"], flirBackend="aravis")
+	report = preflight.Report()
+	preflight.CheckDriver(cams, p, report)
+	assert [s for s, _ in lines(report, "driver")] == [WARN]
+
+
+def test_driver_check_with_spinnaker(monkeypatch):
+	from test_usbwin import slim, camera
+	windows = slim()
+	on_windows(monkeypatch, windows)
+	p, cams = cameras(["22168577", "24243504"], cameraSerials=["22168577", "24243504"])
+	report = preflight.Report()
+	preflight.CheckDriver(cams, p, report)
+	assert lines(report, "driver") == [] # all on FLIR's driver: nothing to say, as before
+	windows.services[camera("0171ED30")] = "WINUSB"
+	report = preflight.Report()
+	preflight.CheckDriver(cams, p, report)
+	(status, text), = lines(report, "driver")
+	assert status == FAIL and text.startswith("Camera 24243504 is on Microsoft's WinUSB driver, so Spinnaker")
+
+
+def test_driver_check_only_on_windows(monkeypatch):
+	monkeypatch.setattr(preflight, "WINDOWS", False)
+	p, cams = cameras(["1"], flirBackend="aravis")
+	report = preflight.Report()
+	preflight.CheckDriver(cams, p, report, devices=[])
+	assert lines(report) == []
+
+
 TABLE = {
 	"host": {"hostname": socket.gethostname()},
 	"entries": [{
@@ -466,6 +513,8 @@ def test_nvenc_probe_command():
 		"-f", "lavfi", "-i", "testsrc2=size=1008x752:rate=60.00", "-frames:v", "10",
 		"-vcodec", "hevc_nvenc", "-pix_fmt", "rgb0",
 		"-preset", "fast", "-qp", "24", "-bf:v", "0", "-gpu", "0",
+		"-bsf:v", "hevc_metadata=colour_primaries=1:transfer_characteristics=13",
+		"-color_range", "tv", "-colorspace", "smpte170m", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1",
 		"-y", "nvenc_test.mkv"]
 	cmd = preflight.NvencProbeCommand("ffmpeg", dict(cam, keyframeInterval=0.5, gpuID=1, codec="h264"))
 	assert cmd[cmd.index("-vcodec") + 1] == "h264_nvenc"
@@ -518,7 +567,7 @@ def test_nvenc_probe_old_ffmpeg(monkeypatch):
 	assert rest[0] == "  [hevc_nvenc @ 000002b8e1f0c2c0] Cannot get the preset configuration: unsupported param (12)"
 	assert rest[1].startswith("  Error initializing output stream 0:0")
 	assert "ffmpeg 4.4 or newer" in rest[2] and "ffmpegPath" in rest[2] and "591.44" in rest[2]
-	assert rest[3].startswith("To run it by hand: ffmpeg -hide_banner") and rest[3].endswith("-gpu 0 -y nvenc_test.mp4")
+	assert rest[3].startswith("To run it by hand: ffmpeg -hide_banner") and rest[3].endswith("-color_trc iec61966-2-1 -y nvenc_test.mp4")
 	# In the printed check, ffmpeg's lines sit under the finding
 	printed = report.text("Launch check:").splitlines()
 	assert printed[1].startswith("  FAIL  encoders  hevc_nvenc on GPU 0")
@@ -724,7 +773,7 @@ def test_camera_limits_opens_the_selected_device(monkeypatch):
 			opened.append((device, cam["cameraName"]))
 			return FULL_LINK
 
-	monkeypatch.setattr(preflight.unicam, "ImportCam", lambda make: Make)
+	monkeypatch.setattr(preflight.unicam, "ImportCam", lambda make, params=None: Make)
 	_, cams = cameras(["a", "b"], cameraSelection=[1, 0])
 	systems = {"flir": {"serials": ["a", "b"], "deviceList": ["device a", "device b"]}}
 	assert [preflight.CameraLimits(systems, cam) for cam in cams] == [FULL_LINK, FULL_LINK]
@@ -894,7 +943,7 @@ def test_flir_discovery(monkeypatch):
 		def DeviceType(device):
 			return {"device a": "USB3Vision", "device b": "GigEVision"}[device]
 
-	monkeypatch.setattr(preflight.unicam, "ImportCam", lambda make: Make)
+	monkeypatch.setattr(preflight.unicam, "ImportCam", lambda make, params=None: Make)
 	systems = {"flir": {"system": "system with the search on", "serials": ["a", "b"],
 		"deviceList": ["device a", "device b"]}}
 	assert preflight.FlirDiscovery(systems) == (True, ["USB3Vision", "GigEVision"])
@@ -905,7 +954,7 @@ def test_flir_discovery(monkeypatch):
 
 def test_run_warns_of_the_gige_search(gige_on_linux, tmp_path, monkeypatch):
 	monkeypatch.setattr(preflight, "CheckEncoders", lambda cams, report: None)
-	monkeypatch.setattr(preflight, "FlirDiscovery", lambda systems: (True, ["USB3Vision"]))
+	monkeypatch.setattr(preflight, "FlirDiscovery", lambda systems, params=None: (True, ["USB3Vision"]))
 	p, _ = cameras(["24243505"], capacityFile=str(tmp_path / "none.json"), videoFolder=str(tmp_path))
 	systems = {"flir": {"serials": ["24243505"]}}
 	# A WARN: it does not stop campy

@@ -27,8 +27,15 @@ FAILs; "warn" reports and records anyway; "off" skips the check.
             camera's hub, campy/usbwin.py, where a bus over budget is only
             a WARN: Windows doesn't say how fast a controller is)
   disk      free space for the recording, when the sweep measured a bitrate
+  driver    (Windows, FLIR) each camera is on the driver its library opens:
+            WinUSB for Aravis (flirBackend "aravis"), FLIR's own for
+            Spinnaker; tools/windows/flir_winusb.ps1 moves one
   gige      (FLIR) Spinnaker searches for GigE cameras, about a second at
             each start, although every FLIR camera is USB3
+  size      a camera whose frame size is not the config's frameWidth x
+            frameHeight: a Basler camera's from its cameraSettings (.pfs),
+            an emulated camera's from its clip, read without opening it;
+            the other checks use that size
   camera    each camera's cameraSelection picks a device that was found;
             each camera can run at frameRate with campy's settings, and
             (FLIR) sends frames of frameWidth x frameHeight: each is opened,
@@ -133,18 +140,98 @@ class Report:
 
 # ------------------------------------------------------------------ cameras
 
-def CameraList(systems, params):
-	# Each camera's parameters, as its process will see them, plus the serial
-	# number of the device it will open (None when there is no such device)
+def CameraList(systems, params, read_sizes=True):
+	"""
+	Each camera's parameters, as its process will see them, plus the serial
+	number of the device it will open (None when there is no such device).
+	read_sizes: each camera's frame size as it will send frames, where that
+	is not the config's and can be read without opening it (FrameSize): the
+	checks of camera data, encoders and capacity then use it.
+	"""
 	cams = []
 	for n in range(params["numCams"]):
 		cam = configurator.CameraParams(params, n)
 		if cam["cameraMake"] == "ratcam":
 			cam = ratcam.FixedParams(cam)
+		if read_sizes:
+			cam = ReadFrameSize(cam)
 		serials = systems.get(cam["cameraMake"], {}).get("serials", [])
 		cam["cameraSerialNo"] = serials[cam["cameraSelection"]] if Selects(cam, serials) else None
 		cams.append(cam)
 	return cams
+
+
+def PfsFrameSize(path):
+	"""
+	(Width, Height) a Basler settings file (.pfs, pylon's FeaturePersistence:
+	a feature and its value on each line, # before comments) sets, which
+	basler.LoadSettings loads into the camera as it opens. The last of each,
+	as loading them in order leaves it. Raises OSError, or ValueError when it
+	does not set both.
+	"""
+	values = {}
+	with open(path, encoding="utf-8", errors="replace") as f:
+		for line in f:
+			parts = line.split(None, 1)
+			if len(parts) == 2 and parts[0] in ("Width", "Height"):
+				values[parts[0]] = int(parts[1].strip())
+	missing = [k for k in ("Width", "Height") if k not in values]
+	if missing:
+		raise ValueError("it sets no {}".format(" or ".join(missing)))
+	return values["Width"], values["Height"]
+
+
+def FrameSize(cam):
+	"""
+	(width, height, where it comes from) of the frames a camera will send,
+	where they do not come from frameWidth and frameHeight and can be read
+	without opening it: a Basler camera's from its cameraSettings file, an
+	emulated camera's from its clip (both then set it, unicam.SetFrameSize).
+	None for the other makes: they send frameWidth x frameHeight (FLIR's is
+	checked by opening it, FrameSizeFinding). Raises OSError or ValueError when
+	the file cannot be read.
+	"""
+	make = cam["cameraMake"]
+	if make == "basler" and str(cam.get("cameraSettings", "None")) != "None":
+		path = str(cam["cameraSettings"])
+		return PfsFrameSize(path) + ("its cameraSettings {}".format(os.path.basename(path)),)
+	if make == "emu":
+		from campy.cameras import emu
+		path = emu.ClipPath(cam)
+		return emu.ClipSize(path) + ("its clip {}".format(os.path.basename(path)),)
+	return None
+
+
+def ReadFrameSize(cam):
+	"""
+	The camera with frameWidth and frameHeight of the frames it will send
+	(FrameSize), and in sizeNote what the size finding says: where a size
+	other than the config's came from, or that the config's is used because
+	the size could not be read.
+	"""
+	asked = (cam["frameWidth"], cam["frameHeight"])
+	try:
+		found = FrameSize(cam)
+	except (OSError, ValueError, StopIteration, RuntimeError) as e:
+		cam["sizeNote"] = (WARN, "{}: could not read its frame size from {} ({}), so these checks use the "
+			"config's frameWidth x frameHeight, {}x{}, which it may not send.".format(cam["cameraName"],
+			"its cameraSettings" if cam["cameraMake"] == "basler" else "its clip", e, *asked))
+		return cam
+	if found is None:
+		return cam
+	width, height, source = found
+	if (width, height) != asked:
+		cam["sizeNote"] = (OK, "{}: sends {}x{} frames, from {}, not the config's frameWidth x frameHeight "
+			"{}x{}; these checks use {}x{}.".format(cam["cameraName"], width, height, source, *(asked + (width, height))))
+		cam["frameWidth"], cam["frameHeight"] = width, height
+	return cam
+
+
+def CheckFrameSizes(cams, report):
+	# What ReadFrameSize found: a size the checks use other than the config's, or one it could not read
+	for cam in cams:
+		if cam.get("sizeNote"):
+			report.add(cam["sizeNote"][0], "size", cam["sizeNote"][1])
 
 
 def Selects(cam, serials):
@@ -179,16 +266,17 @@ def CheckDevices(systems, cams, report):
 
 # ------------------------------------------------------------------ GigE search
 
-def FlirDiscovery(systems):
+def FlirDiscovery(systems, params=None):
 	"""
 	(whether Spinnaker searches for GigE cameras, how each FLIR camera found is
 	connected: "USB3Vision", "GigEVision" or None, by its index in the device
-	list), or None without a FLIR system
+	list), or None without a FLIR system. Through Aravis (flirBackend), the
+	first is None: there is no Spinnaker to search.
 	"""
 	flir = systems.get("flir", {})
 	if "system" not in flir or "deviceList" not in flir:
 		return None
-	module = unicam.ImportCam("flir")
+	module = unicam.ImportCam("flir", params)
 	devices = flir["deviceList"]
 	return module.GigeDiscovery(flir["system"]), [module.DeviceType(devices[i]) for i in range(len(devices))]
 
@@ -420,6 +508,45 @@ def CheckNvenc(cams, report, exe=None, encoders=None):
 				["{} could not encode test frames with campy's settings. ffmpeg said:".format(where)]
 				+ ["  " + line for line in quoted]
 				+ [NvencHint(said), "To run it by hand: " + CommandText(list(cmd))]))
+
+
+# ------------------------------------------------------------------ colour range
+
+def CheckColorRange(cams, report, table, exe=None, config=None):
+	"""
+	For cameras recording full range (colorRange "full", or a Jetson's
+	encoder): whether campy-encode-check found that this computer's encoder
+	and ffmpeg give every gray level back in it (campy/encodecheck.py). Full
+	range only works where the encoder, ffmpeg and the video's tags all get
+	it right, and a video whose levels come out wrong can't be put right
+	afterwards: a failed check FAILs, a missing one (never run, or run with
+	another ffmpeg) WARNs. Limited range, campy's default, needs no check.
+	"""
+	from campy import encodecheck
+	full = [cam for cam in cams if encodecheck.RangeApplies(cam, "full") and
+		(writer.FullRange(cam) or "gst" in writer.EncoderArgs(cam))]
+	if not full:
+		return
+	exe = exe or FfmpegExe()
+	version = encodecheck.FfmpegVersionLine(exe) or "?"
+	groups = OrderedDict()
+	for cam in full:
+		groups.setdefault(encodecheck.Identity(cam), []).append(cam)
+	run = "campy-encode-check{}".format(" --config " + str(config) if config else "")
+	for (key, pix_fmt_in, pix_fmt_out), group in groups.items():
+		entry = encodecheck.FindEntry(table, group[0], "full", exe)
+		what = "{} ({} -> {}) in full range ({})".format(key, pix_fmt_in, pix_fmt_out, Names(group))
+		if entry is None:
+			report.add(WARN, "range", "{}: not checked on this computer with this ffmpeg ({}). Run {} once: it "
+				"records a test ramp with each encoder and reads it back (under a minute). Or record with "
+				"colorRange: \"limited\", campy's default.".format(what, version, run))
+		elif entry.get("ok"):
+			report.add(OK, "range", "{}: every gray level came back in campy-encode-check ({})".format(
+				what, str(entry.get("date", "")).split("T")[0]))
+		else:
+			report.add(FAIL, "range", "{}: campy-encode-check found it wrong on this computer ({}): {}. Record with "
+				"colorRange: \"limited\", or update ffmpeg or the graphics driver and run {} again.".format(
+				what, str(entry.get("date", "")).split("T")[0], "; ".join(entry.get("problems") or ["?"]), run))
 
 
 # ------------------------------------------------------------------ Jetson
@@ -889,6 +1016,33 @@ def CheckAccess(cams, report, sysfs_root="/sys", dev_root=None):
 		report.add({"block": FAIL, "warn": WARN, "ok": OK}[level], "access", text)
 
 
+def CheckDriver(cams, params, report, devices=None):
+	"""
+	(Windows) Each FLIR camera is on the driver its library opens: Microsoft's
+	WinUSB for Aravis (flirBackend "aravis"), FLIR's own (PGRUSBCam3) for
+	Spinnaker. A camera on the other isn't found at all, so this says why the
+	camera check's FAIL is there, and how to move it
+	(tools/windows/flir_winusb.ps1). The cameras cameraSerials names are a
+	FAIL; without cameraSerials, any FLIR camera plugged in is a WARN.
+	"""
+	if not WINDOWS or not any(cam["cameraMake"] == "flir" for cam in cams):
+		return
+	from campy import usbwin
+	try:
+		devices = usbwin.ListUsbDevices() if devices is None else devices
+	except OSError as e:
+		report.add(WARN, "driver", "could not read the FLIR cameras' drivers ({})".format(e))
+		return
+	aravis = unicam.FlirBackend(params) == "aravis"
+	named = params.get("cameraSerials")
+	named = None if named in (None, "None") else [str(s).strip() for s in named]
+	wrong = usbwin.FlirOnWrongDriver(named, aravis, devices)
+	if wrong:
+		report.add(FAIL if named is not None else WARN, "driver", usbwin.DriverAdvice(wrong, aravis))
+	elif aravis and usbwin.FlirOnWrongDriver(named, False, devices):
+		report.add(OK, "driver", "the FLIR cameras are on Microsoft's WinUSB driver, which Aravis opens")
+
+
 # ------------------------------------------------------------------ disk
 
 def CheckDisk(cams, params, table, report):
@@ -925,7 +1079,7 @@ def CameraLimits(systems, cam):
 	make = cam["cameraMake"]
 	if "deviceList" not in systems.get(make, {}) or cam["cameraSerialNo"] is None:
 		return None
-	module = unicam.ImportCam(make)
+	module = unicam.ImportCam(make, cam)
 	if not hasattr(module, "FrameRateLimits"):
 		return None
 	return module.FrameRateLimits(systems[make]["deviceList"][cam["cameraSelection"]], cam)
@@ -1027,12 +1181,17 @@ def Run(systems, params, sysfs_root="/sys"):
 	table = LoadCapacity(path)
 
 	report = Report()
+	CheckFrameSizes(cams, report)
 	CheckAccess(cams, report, sysfs_root)
+	CheckDriver(cams, params, report)
 	CheckDevices(systems, cams, report)
-	CheckGige(cams, report, lambda: FlirDiscovery(systems))
+	CheckGige(cams, report, lambda: FlirDiscovery(systems, params))
 	encodable = CheckJetson(cams, report) # the encoder checks skip cameras whose settings it FAILed
 	encoders = CheckEncoders(encodable, report)
 	CheckNvenc(encodable, report, encoders=encoders)
+	from campy import encodecheck
+	CheckColorRange(encodable, report, encodecheck.LoadTable(encodecheck.TablePath(params)),
+		config=configurator.ConfigPath())
 	CheckCapacity(encodable, table, report, path)
 	CheckUsb(cams, params, report, sysfs_root)
 	CheckFrameRate(cams, report, lambda cam: CameraLimits(systems, cam))

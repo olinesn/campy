@@ -91,7 +91,7 @@ On the synthetic recordings of the tests (4 units on 96 sites, 8 µV noise, 180 
 
 A unit's trough here is the median of the live-filtered signal at its peak site around Kilosort's spike times. As expected of a threshold, recall falls for units near the threshold (−4.5 × the 13 µV noise, about −58 µV), where Kilosort's template matching still finds them. These are the numbers a live sorter has to improve on: matching templates finds spikes below the threshold, and tells apart the 30% of live spikes that Kilosort doesn't place on a unit near them (noise crossings, or units Kilosort didn't keep). The same comparison is the yardstick for accuracy before any speed work.
 
-**From a running SpikeGLX (on a test VM):** SpikeGLX v20260826 (API 4.1.3), the release on the ChronicRecord rig, with no probe attached. It ran a simulated probe (below) playing the same sample recording, labelled as a Neuropixels 2.0 four-shank probe (NP2013, the rig's). The computer was a Windows 11 virtual machine with 8 cores of an Intel Core i9-14900. Numbers on the VM vary with the other VMs on its server, so take them as a first look, not the rig's numbers. 40 s of reading, in a `rig.py` job that came out clean (`RIG_CLEAN`).
+**From a running SpikeGLX (on a test VM):** SpikeGLX v20260826 (API 4.1.3), the release on the Dell Pro Max Slim FCS1250, with no probe attached. It ran a simulated probe (below) playing the same sample recording, labelled as a Neuropixels 2.0 four-shank probe (NP2013, the rig's). The computer was a Windows 11 virtual machine with 8 cores of an Intel Core i9-14900. Numbers on the VM vary with the other VMs on its server, so take them as a first look, not the rig's numbers. 40 s of reading, in a `rig.py` job that came out clean (`RIG_CLEAN`).
 
 | | |
 |---|---|
@@ -111,7 +111,7 @@ Reading as soon as samples come (about 400 small reads a second) took SpikeGLX a
 
 SpikeGLX takes the probe's part number from the file's `.meta`, so the `.meta` of a real recording with its size, length and checksum changed is enough.
 
-**On the ChronicRecord rig** (Dell Pro Max Slim, Intel Core Ultra 9 285), 17 November 2026: SpikeGLX v20260826 running a run by hand with its real Neuropixels 2.0 probe (NP2013) and OneBox. Its trigger was on TTL with the gate low, so nothing was written. campy read it for 2 minutes, read-only, in a `rig.py` job that came out clean (`RIG_CLEAN`).
+**On the Dell Pro Max Slim FCS1250** (Intel Core Ultra 9 285), 17 November 2026: SpikeGLX v20260826 running a run by hand with its real Neuropixels 2.0 probe (NP2013) and OneBox. Its trigger was on TTL with the gate low, so nothing was written. campy read it for 2 minutes, read-only, in a `rig.py` job that came out clean (`RIG_CLEAN`).
 
 | | |
 |---|---|
@@ -121,7 +121,7 @@ SpikeGLX takes the probe's part number from the file's `.meta`, so the `.meta` o
 | campy's reader (reading, filtering, finding spikes) | 38% of one core |
 | Written to disk | nothing: SpikeGLX was not saving before or after, and its data folder stayed empty |
 
-**With everything running** (17 November 2026, the ChronicRecord rig): a 15-minute gate test (3 bouts, 4 cameras at 60 fps, the Pico, SpikeGLX recording its bouts) from the panel's *ChronicRecord session + live 3D (test)* experiment, which adds campy-live 3D tracking to the rig's session (3 animals, a 4-camera calibration) and draws the camera view with its 3D tile. The Live ephys card was open throughout.
+**With everything running** (17 November 2026, a ChronicRecord session on the Dell Pro Max Slim FCS1250): a 15-minute gate test (3 bouts, 4 cameras at 60 fps, the Pico, SpikeGLX recording its bouts) from the panel's *ChronicRecord session + live 3D (test)* experiment, which adds campy-live 3D tracking to the rig's session (3 animals, a 4-camera calibration) and draws the camera view with its 3D tile. The Live ephys card was open throughout.
 
 | | |
 |---|---|
@@ -134,7 +134,7 @@ Over Remote Desktop the view and the card show at most Remote Desktop's own fram
 
 ## In the panel: the Live ephys card
 
-With a `spikeglx:` section in its config (the ChronicRecord rig's), the campy-session panel's page has a **Live ephys** card. An experiment whose `spikeglx.devices` names only OneBoxes, such as the ChronicRecord rig's photometry-only one, has none: there is no probe for it to read. **Show the probe live** opens it:
+With a `spikeglx:` section in its config (as ChronicRecord's has), the campy-session panel's page has a **Live ephys** card. An experiment whose `spikeglx.devices` names only OneBoxes, such as ChronicRecord's photometry-only one, has none: there is no probe for it to read. **Show the probe live** opens it:
 
 - an oscilloscope of the picked site and its 3 nearest, the last 2 s (each millisecond's lowest and highest);
 - the last 10 s of spikes, by depth on the probe;
@@ -156,7 +156,7 @@ Checked in the tests (`tests/test_panel.py`) with a stand-in SpikeGLX: the card'
 
 ## Each spike's camera frame
 
-On the ChronicRecord rig the OneBox records the Pico's camera pulses (its XD0 word, bit 2), on the same clock as its other channels, and SpikeGLX keeps the probe and the OneBox in step with its own sync. So with each read of the probe, the reader also reads the OneBox's XD0 channel alone (read calls only) and:
+In ChronicRecord sessions the OneBox records the Pico's camera pulses (its XD0 word, bit 2), on the same clock as its other channels, and SpikeGLX keeps the probe and the OneBox in step with its own sync. So with each read of the probe, the reader also reads the OneBox's XD0 channel alone (read calls only) and:
 
 1. **Finds the camera pulses.** A pulse after more than 1 s with none is a bout's first.
 2. **Numbers them.** A bout's first pulse is frame *n*, where *n* is the Pico's count of camera pulses so far: `pulses` in `chronic_control.py`'s `status.json`, which counts every pulse of the bouts already ended. Each pulse after it in the bout is one more. That is campy's frame number, since each camera takes one frame a pulse from the recording's first.
@@ -215,7 +215,7 @@ LUC3D-LIVE's `luc3d_live_ephys/ephystemplates.py` does the whole of it from a se
 campy-ephys templates --session <recording folder> --out <folder> --kilosort-python <Kilosort 4's python>
 ```
 
-1. **The probe's bouts, joined.** A session on the ChronicRecord rig has one SpikeGLX file per bout (the Pico's gate: `<run>_g0_t0`, `_t1`, ...). They are joined one after the other, in SpikeGLX's order, into `<probe>.joined.ap.bin`, with its `.meta` (the first bout's, with the joined file's size and length) and `.bouts.csv` (where each bout starts in it). By default it takes the session's first 20 minutes (`--minutes`; 0: all of it). A bout SpikeGLX didn't finish is left out, and the joining stops at a bout whose probe settings (its sites, `imroTbl`) differ from the first's. Each join is a step in the signal, so a few spikes may be found at each one, by Kilosort and live alike.
+1. **The probe's bouts, joined.** A ChronicRecord session has one SpikeGLX file per bout (the Pico's gate: `<run>_g0_t0`, `_t1`, ...). They are joined one after the other, in SpikeGLX's order, into `<probe>.joined.ap.bin`, with its `.meta` (the first bout's, with the joined file's size and length) and `.bouts.csv` (where each bout starts in it). By default it takes the session's first 20 minutes (`--minutes`; 0: all of it). A bout SpikeGLX didn't finish is left out, and the joining stops at a bout whose probe settings (its sites, `imroTbl`) differ from the first's. Each join is a step in the signal, so a few spikes may be found at each one, by Kilosort and live alike.
 2. **Kilosort 4,** in an environment of its own (`--kilosort-python`), at low priority, with its defaults and the probe's layout from the `.meta` (its sites, across its shanks). Its output, phy's files, goes in `kilosort4/`.
 3. **Training** (`campy-ephys train`, [above](#a-live-sorter-from-a-kilosort-4-sort)) on the joined file's last 240 s (`--span`): the newest, nearest the sessions that follow. The span is held in memory, about 46 MB a second of a 384-channel probe.
 
