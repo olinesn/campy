@@ -630,7 +630,10 @@ def test_spikeglx_opens_on_a_data_folder_that_exists(tmp_path, sglx_state, monke
 	# SpikeGLX opened on its "Created Data Directory" dialog and its command server stayed closed until an OK
 	gone, other = tmp_path / "gatetest" / "s1" / "spikeglx", tmp_path / "other"
 	other.mkdir()
-	exe, ini = a_spikeglx_folder(tmp_path, "{},{}".format(gone.as_posix(), other.as_posix()).encode())
+	# the rig's own form (read on 3 Dec 2026): forward slashes, ", " between entries, older ones gone too, and a
+	# trailing ", " after the last
+	exe, ini = a_spikeglx_folder(tmp_path, "{}, {}, C:/data/gatetest/2026-11-10_11-39-31/spikeglx, ".format(
+		gone.as_posix(), other.as_posix()).encode())
 	before = ini.read_bytes()
 	set_state(sglx_state, open=False)
 	monkeypatch.setattr(spikeglx, "ProgramRunning", lambda exe: False)
