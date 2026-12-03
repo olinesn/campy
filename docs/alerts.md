@@ -301,7 +301,7 @@ campy-watch --cameras 3
 
 ### The Pico and SpikeGLX: `campy-session`'s devices' watch
 
-`campy-acquire`'s watch sees the cameras and the disk, not the devices around them. When the panel records with a Pico (`pico:`) or SpikeGLX (`spikeglx:`) in its config, `campy-session` checks those two itself, from its own loop, every 2 seconds, with what the page shows of them (the Pico's `status.json`, SpikeGLX's command server and its files, read no more often than the page reads them). Its alerts go to the same channels, with the same severities, reminders and resolved messages, into the same `alerts.log` in the recording's folder, and the page's summary of the recording lists them. This is new with pull request PRNUM: before, a SpikeGLX run that stopped, or a Pico that failed, sent nothing.
+`campy-acquire`'s watch sees the cameras and the disk, not the devices around them. When the panel records with a Pico (`pico:`) or SpikeGLX (`spikeglx:`) in its config, `campy-session` checks those two itself, from its own loop, every 2 seconds, with what the page shows of them (the Pico's `status.json`, SpikeGLX's command server and its files, read no more often than the page reads them). Its alerts go to the same channels, with the same severities, reminders and resolved messages, into the same `alerts.log` in the recording's folder, and the page's summary of the recording lists them. This is new with pull request 660: before, a SpikeGLX run that stopped, or a Pico that failed, sent nothing.
 
 | What | When it is an alert | How bad | Over when |
 |---|---|---|---|
