@@ -123,6 +123,8 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
       <h3 style="margin-top:4px">Saved with the recording</h3>
       <label for="experiment">Experiment name</label><input id="experiment" placeholder="Social hierarchy, week 3">
       <label for="ids">Animal IDs, comma-separated</label><input id="ids" placeholder="M12, M14, M15">
+      <div id="animalbox" hidden><label for="animals">Animals to track</label><input id="animals" type="number" min="1" max="20" step="1" inputmode="numeric" style="max-width:8rem;display:block">
+        <div class="muted note" id="animalnote"></div></div>
       <label for="notes">Notes</label><input id="notes" placeholder="Cage 2, new bedding">
       <label for="copyto">Copy each recording to (optional)</label><input id="copyto" placeholder="\\server\share\my folder">
       <div class="muted note">After each recording, its folder is copied into this one in the background, while the next records, and every file is read back and checked byte for byte. Empty: no copy.</div>
@@ -382,11 +384,12 @@ function render(s){
     " (its window was closed; the recording went on). Stop it, or wait for it to end, before starting another.";
   $("checks").innerHTML = s.checks.map(c => "<li>"+tag(c.level=="block"?"stops the start":c.level=="warn"?"warning":"ok",
     c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':c.action=="linux-setup"?' <button onclick="linuxSetup(this)">Fix</button>':"")+"</li>").join("");
-  renderSwitches(s.switches); renderModels(s.models);
+  renderSwitches(s.switches); renderModels(s.models); renderAnimals(s.animals);
   const LP = s.led_power; ledPower = LP; $("ledlast").hidden = !LP;
   if(LP) $("ledlast").innerHTML = "At Start, the page asks for each LED's power at the fiber tip"+(LP.last && LP.last.leds ? ". Last confirmed "+
     esc(confirmedWhen(LP.last.at))+": "+LP.last.leds.map(ledText).join("; ") : "")+".";
-  const LM = L.live_models; $("usedmodels").textContent = LM && LM.centroid ? base(LM.centroid)+" + "+base(LM.instance) : "";
+  const LM = L.live_models; $("usedmodels").textContent = (LM && LM.centroid ? base(LM.centroid)+" + "+base(LM.instance) : "") +
+    (LM && LM.animals ? (LM.centroid ? " · " : "")+LM.animals+" animal"+(LM.animals==1?"":"s") : "");
   const lengths = s.lengths || []; $("lengthbox").hidden = !lengths.length;
   if(lengths.length && $("length").options.length != lengths.length){ $("length").innerHTML = lengths.map(l => '<option value="'+l.seconds+'">'+esc(l.name)+'</option>').join(""); }
   if(lengths.length && document.activeElement != $("length")) $("length").value = String(s.length);
@@ -624,6 +627,23 @@ function renderSwitches(W){
   $("switches").querySelectorAll("input").forEach(b => b.onchange = async () => {
     b.disabled = true; const e = await post("/switch", {name: b.dataset.switch, on: b.checked});
     $("starterr").textContent = e || ""; switchSig = ""; tick(); }); }
+// The animal count (live tracking): the panel's, unless the box is being typed in; the note under it says what it sets and
+// whether the Animal IDs above count as many
+let animalTyped = false;
+function renderAnimals(A){
+  $("animalbox").hidden = !A; if(!A) return;
+  $("animals").max = A.most;
+  if(document.activeElement != $("animals") && !animalTyped) $("animals").value = A.value;
+  animalNote(); }
+function animalNote(){
+  const A = (last||{}).animals; if(!A) return;
+  const n = Number($("animals").value), ids = $("ids").value.split(/[,;]/).map(x => x.trim()).filter(Boolean);
+  let t = "Live tracking keeps this many identities in 3D (campy-live's --animals"+(A.max_instances!=null ? "; its --max-instances, "+
+    A.max_instances+", is the config's" : ", and its --max-instances")+"). Kept in the recording's session.json; this experiment's next panel starts from it.";
+  if(A.config != A.value) t += " The config's: "+A.config+".";
+  $("animalnote").innerHTML = esc(t) + (ids.length && Number.isInteger(n) && n > 0 && ids.length != n ?
+    ' <span style="color:var(--warn)">'+esc(ids.length+" animal ID"+(ids.length==1?"":"s")+" above, "+n+" animal"+(n==1?"":"s")+
+    " to track: is the count right?")+'</span>' : ""); }
 function renderModels(M){
   $("modelbox").hidden = !M; if(!M) return;
   // The lists only when they change, so a list being opened isn't redrawn under the pointer
@@ -827,6 +847,7 @@ $("start").onclick = async () => { $("starterr").textContent = "";
   if(override && !confirm("This session doesn't fit on the disk.\n\n" + disk.text + "\n\nStart anyway? Only if data will be moved off "+
     "this disk during the session. Otherwise the disk fills up: campy stops cleanly near the end of the space, but SpikeGLX doesn't.")) return;
   const start = {experiment:$("experiment").value, animal_ids:$("ids").value, notes:$("notes").value, copy_to:$("copyto").value.trim(),
+    animals: $("animalbox").hidden ? null : $("animals").value.trim(),
     copy_delete: !!$("copyto").value.trim() && $("copydelete").checked,
     length: $("length").value || null, pico_at: $("picoat").value.trim() || null, disk_override: override};
   // With panel.led_power: each LED's driver current and power at the fiber tip, entered or confirmed first
@@ -866,6 +887,10 @@ $("ledyes").onclick = () => {
     leds.push({led: P.leds[i], driver_mA: Number(ma), fiber_tip_uW: Number(uw)}); }
   $("leddlg").hidden = true; const start = Object.assign({}, ledStart, {led_power: leds}); ledStart = null; startWith(start); };
 $("copydelete").onchange = () => { $("copydeletenote").style.color = $("copydelete").checked ? "var(--bad)" : ""; };
+$("animals").oninput = () => { animalTyped = true; animalNote(); };
+$("animals").onchange = async () => { const e = await post("/animals", {animals: $("animals").value.trim()});
+  $("starterr").textContent = e || ""; animalTyped = !!e; tick(); };
+$("ids").addEventListener("input", animalNote);
 $("mset").onchange = () => { if($("mset").value) pickModels({set: $("mset").value}); };
 $("mcen").onchange = () => pickModels({centroid: $("mcen").value});
 $("mins").onchange = () => pickModels({centroid: $("mcen").value, instance: $("mins").value});
