@@ -30,7 +30,8 @@ What the page shows, once a second:
 
 - before the start: the switches, one for each part of the experiment the
   page can turn off for a recording (Switches; Live tracking, with a live:
-  section), each remembered for the config's next panel and kept in the
+  section; Photometry, with a Pico and panel.led_power: its bouts without
+  the LEDs, and no LED power asked for), each remembered for the config's next panel and kept in the
   recording's session.json (sessionFields.switches); the experiment's
   fields (experiment, animal IDs, notes, for session.json); with live
   tracking (a live: section, not switched off), the number of
@@ -300,8 +301,11 @@ def SwitchesRemember(path, config, switches):
 
 
 def Switches(config):
-	"""The switches this config offers, each on: {name: True}, in session.SWITCHES' order. Live tracking: a live: section."""
-	offered = {"live": config.live is not None}
+	"""The switches this config offers, each on: {name: True}, in session.SWITCHES' order. Live tracking: a live: section;
+	Photometry: a Pico's bouts with panel.led_power (the LEDs whose power the page asks for)."""
+	pico_set = (config.pico or {}).get("set") or {}
+	offered = {"live": config.live is not None,
+		"photometry": config.pico is not None and bool(config.panel.get("led_power")) and not pico_set.get("CAMERA_ONLY")}
 	return {name: True for name in session.SWITCHES if offered.get(name)}
 
 
@@ -1288,6 +1292,7 @@ class Panel:
 		self.switches = Switches(config)
 		self.switches.update({k: v for k, v in SwitchesRemembered(SwitchesFile(), config.path).items()
 			if k in self.switches})
+		self.SwitchDevices()
 		# The page's animal count: the last one started with this config, else the config's (live.animals), else
 		# campy-live's own; None without live tracking
 		self.animals = (AnimalsRemembered(AnimalsFile(), config.path) or self.ConfigAnimals()) if config.live is not None \
@@ -1354,6 +1359,13 @@ class Panel:
 		# The config's live: section, unless the page's Live tracking switch is off
 		return self.config.live if self.On("live") else None
 
+	def SwitchDevices(self):
+		# The switches the devices follow: Photometry off, the Pico's bouts without the LEDs (its plans, the page's
+		# drawing and the session it starts)
+		if self.devices is not None and self.devices.pico is not None:
+			self.devices.pico.Switch({"LEDS": 0} if self.switches.get("photometry") is False else {})
+			self.lengths = self.devices.Lengths()
+
 	def SetSwitch(self, name, on):
 		# The page's switch (/switch), for this panel's next recordings; an error text, or None
 		if name not in getattr(self, "switches", {}):
@@ -1363,6 +1375,7 @@ class Panel:
 		if not isinstance(on, bool):
 			return "A switch is on (true) or off (false)."
 		self.switches[name] = on
+		self.SwitchDevices()
 		Say("{}: {} for the next recording.".format(session.SWITCHES[name], "on" if on else "off"))
 		self.checks = self.Checks()
 		return None
@@ -1420,9 +1433,12 @@ class Panel:
 		"""[(level, text) or (level, text, action)]: "block" stops a start, "warn" only warns."""
 		checks = []
 		live = self.Live()
+		# A switch off is remembered for the next panel too: said where it can't be missed
 		if self.config.live is not None and live is None:
-			# Remembered for the next panel too: said where it can't be missed
 			checks.append(("warn", "Live tracking is switched off (Record, above): this recording runs without campy-live."))
+		if getattr(self, "switches", {}).get("photometry") is False:
+			checks.append(("warn", "Photometry is switched off (Record, above): the Pico's bouts run without the LEDs, and "
+				"no LED power is asked for."))
 		if live is not None:
 			try:
 				python, where = session.LivePython(live)
@@ -1692,6 +1708,8 @@ class Panel:
 
 	def LedNames(self):
 		# panel.led_power: the LEDs whose power the page asks for at Start
+		if getattr(self, "switches", {}).get("photometry") is False:
+			return [] # photometry switched off: no LED lights
 		names = self.config.panel.get("led_power") or []
 		return [str(n) for n in names] if isinstance(names, list) else []
 

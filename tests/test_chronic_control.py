@@ -99,6 +99,23 @@ def test_the_snapshot_photometry_pattern():
 		cc.Plan(cc.Settings(["STANDARD_STIM_DURATION=5.1", "LED_GAP=0.15"])) # the second LED past the camera's end
 
 
+def test_leds_0_is_the_bouts_without_the_leds():
+	# campy's panel, photometry switched off: the same gate and camera, no LED edge at all (outputs C and D stay low)
+	s = cc.Settings(["LEDS=0", "YELLOW_FIRST=1", "PULSE_WIDTH_C=0.05", "PULSE_WIDTH_D=0.05", "LED_GAP=0.15"])
+	bouts, trains, edges = cc.Plan(s)
+	with_leds = cc.Plan(cc.Settings(["YELLOW_FIRST=1", "PULSE_WIDTH_C=0.05", "PULSE_WIDTH_D=0.05", "LED_GAP=0.15"]))
+	assert trains == with_leds[1] and [b["gate_off"] for b in bouts] == [b["gate_off"] for b in with_leds[0]]
+	assert all(b["blue"] is None and b["yellow"] is None for b in bouts)
+	assert len(edges) == 12 * 2 and {ch for _, ch, _ in edges} == {cc.GATE}
+	lines = cc.Describe(s, bouts)
+	assert lines[0] == "Bout 1 (extended): gate high 0.000000 s, camera 5.000000 s for 14400 pulses (to 244.986333 s), " \
+		"no LEDs (LEDS=0), gate low 255.000000 s", lines[0]
+	# LEDs that wouldn't fit the camera time don't matter then
+	assert cc.Plan(cc.Settings(["LEDS=0", "STANDARD_STIM_DURATION=5.1", "LED_GAP=0.15"]))[0]
+	with pytest.raises(SystemExit, match="LEDS is 1"):
+		cc.Settings(["LEDS=2"])
+
+
 def test_the_plan_warns_of_a_half_lit_frame():
 	# No lead: the LED switches as pulse 300's exposure starts
 	s = cc.Settings(["LED_LEAD_US=-100"])
