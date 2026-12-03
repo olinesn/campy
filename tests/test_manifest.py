@@ -380,6 +380,25 @@ def test_campy_live_options_say_whether_they_were_given():
 
 # ------------------------------------------------------------------ campy-acquire, emulated cameras
 
+def EndTree(proc):
+	"""proc and every process it started, killed (those Windows can't end are left), and their output let go."""
+	import psutil
+	try:
+		tree = psutil.Process(proc.pid).children(recursive=True)
+	except psutil.Error:
+		tree = []
+	proc.kill()
+	for p in tree:
+		try:
+			p.kill()
+		except psutil.Error:
+			pass
+	try:
+		proc.communicate(timeout=10)
+	except subprocess.TimeoutExpired:
+		pass
+
+
 def record(tmp_path, cams=("Camera0", "Camera1"), seconds=2, extra=(), argv=(), clips=None, interrupt_after=None,
 		pythonpath=(), environ=None):
 	"""
@@ -411,7 +430,14 @@ def record(tmp_path, cams=("Camera0", "Camera1"), seconds=2, extra=(), argv=(), 
 			time.sleep(0.1)
 		time.sleep(interrupt_after)
 		os.killpg(proc.pid, signal.SIGINT) # Ctrl-C, to campy and its camera processes
-	out, _ = proc.communicate(timeout=120)
+	try:
+		out, _ = proc.communicate(timeout=120)
+	except subprocess.TimeoutExpired:
+		# Ended, with every process it started: a campy-acquire that hung (an emulated camera's ffmpeg stuck in
+		# Windows' file I/O) was left running with its camera process and ffmpegs, holding the computer's rig lock
+		# for hours (a Windows 11 VM, 2 December 2026)
+		EndTree(proc)
+		raise
 	sessions = [d for d in tmp_path.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", d.name)]
 	return proc, out, sessions[0] if sessions else None
 

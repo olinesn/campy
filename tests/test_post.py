@@ -717,6 +717,83 @@ def test_while_the_steps_run_post_json_says_which_and_how_far(tmp_path, monkeypa
 	assert "fraction" not in after["steps"]["align"]
 
 
+def opened_refused(monkeypatch, times):
+	# open as Windows does for a moment while another program (an antivirus scanner, an indexer) holds post.json:
+	# PermissionError for its first `times` opens
+	real, tries = open, {"n": 0}
+	def refusing(path, *args, **kwargs):
+		if os.path.basename(str(path)) == post.POST_JSON and tries["n"] < times:
+			tries["n"] += 1
+			raise PermissionError(13, "Permission denied", str(path))
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(post, "open", refusing, raising=False) # post's own open, ahead of the builtin
+	monkeypatch.setattr(post, "REPLACE_WAIT_S", 0)
+	return tries
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_post_json_refused_for_a_moment_keeps_the_recordings_id(tmp_path, monkeypatch, windows):
+	# Windows: a post.json that can't be opened for a moment is read again, not taken for none. Taken for none, Id
+	# gave the recording a new id and Save tried to write it over the post.json there, steps and all (copy check
+	# scenario 7, GitHub's Windows runner, 30 November to 2 December 2026). Elsewhere a refusal is a lasting one
+	folder = recording(tmp_path)
+	(folder / "logs").mkdir()
+	post.Save(str(folder), {"schema": 1, "steps": {"remux": {"state": "done"}}, "id": "the-recordings-own"})
+	before = (folder / "logs" / post.POST_JSON).read_bytes()
+	monkeypatch.setattr(post, "READ_RETRY", windows)
+	tries = opened_refused(monkeypatch, times=3)
+	if windows:
+		assert post.Id(str(folder)) == "the-recordings-own" and tries["n"] == 3
+		assert (folder / "logs" / post.POST_JSON).read_bytes() == before
+	else:
+		assert post.Load(str(folder)) == {"schema": 1, "steps": {}} and tries["n"] == 1
+	# None there: none, at once (no waiting for a file that isn't there)
+	tries = opened_refused(monkeypatch, times=0)
+	assert post.Load(str(tmp_path / "none")) == {"schema": 1, "steps": {}}
+
+
+def test_post_json_replaced_while_another_program_holds_it_for_a_moment(tmp_path, monkeypatch):
+	folder = recording(tmp_path)
+	(folder / "logs").mkdir()
+	tries = refused(monkeypatch, lambda src, dst: os.path.basename(dst) == post.POST_JSON, times=3)
+	post.Save(str(folder), {"schema": 1, "steps": {}, "id": "x"})
+	assert tries["n"] == 3 and post.Load(str(folder))["id"] == "x"
+	assert sorted(os.listdir(str(folder / "logs"))) == [post.POST_JSON]
+
+
+def test_a_copy_that_cant_take_its_lock_says_why(tmp_path, monkeypatch):
+	# Its failure said, as every step's is, never an exit code alone: campy-session post ended with exit code 1 and
+	# not a word (copy check scenario 7)
+	import io
+	folder = recording(tmp_path)
+	def take(self, *args, **kwargs):
+		raise PermissionError(13, "Access is denied", "post.json")
+	monkeypatch.setattr(post.CopyLock, "Take", take)
+	out = io.StringIO()
+	results = post.Run(str(folder), {"copy": {"to": str(tmp_path / "nas")}}, only=["copy"], out=out)
+	assert results["copy"][0] == "failed"
+	assert "[post] copy: failed, not copied: couldn't take the lock that keeps two copies of it apart" in \
+		out.getvalue(), out.getvalue()
+	assert not (tmp_path / "nas").exists()
+
+
+def test_the_copy_check_holds_its_copy_at_the_lock_while_its_file_is_there(tmp_path, monkeypatch):
+	# campy-session copycheck's scenario 7: its first copy, holding the lock, waits while the check's file is there
+	import threading
+	monkeypatch.delenv(post.COPY_HOLD_ENV, raising=False)
+	t0 = time.monotonic()
+	post.HeldForCheck() # unset (every real copy): no wait
+	hold = tmp_path / "hold"
+	hold.write_text("")
+	monkeypatch.setenv(post.COPY_HOLD_ENV, str(hold))
+	threading.Timer(0.3, hold.unlink).start()
+	post.HeldForCheck()
+	assert 0.25 < time.monotonic() - t0 < 5
+	hold.write_text("")
+	post.HeldForCheck(stop=lambda: True) # Ctrl-C meanwhile: it stops waiting
+	assert hold.exists()
+
+
 def test_robocopy_copies_unbuffered_not_restartable():
 	# /Z (restartable) copied a 4 GB file to the lab's share at 25.6 MB/s on the Dell Pro Max Slim FCS1250, /J at 114.8 MB/s
 	# (30 November 2026); the copy tests on GitHub's Windows runner run this command end to end
