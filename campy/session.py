@@ -86,7 +86,7 @@ from datetime import datetime
 
 import yaml
 
-from campy import children, newfiles, stopfile, strictjson
+from campy import children, defaults, newfiles, stopfile, strictjson
 from campy.utils.utils import ExitCodeText
 
 SCHEMA = 1 # launcher.json's: bumped when a field changes meaning
@@ -100,7 +100,8 @@ LIVE = {
 	"model": ((str,), "sleap", "campy-live --model: sleap (trained models), random or none"),
 	"centroid": ((str,), "", "the trained centroid model's folder (--centroid)"),
 	"instance": ((str,), "", "the trained centered-instance model's folder (--instance)"),
-	"animals": ((int,), 0, "how many animals (--animals, and --max-instances unless args give it); 0: campy-live's default (5); "
+	"animals": ((int,), 0, "how many animals (--animals, and --max-instances unless args give it: one more with "
+		"calibration); 0: campy-live's default (5); "
 		"campy-session panel's page can set it for each recording (Animals to track)"),
 	"calibration": ((str,), "", "calibration.toml, for 3D (--calibration); or a folder of calibration recordings: "
 		"the newest one's calibration.toml that campy-calibrate made whole (campy/calibrate.py's Newest)"),
@@ -124,7 +125,32 @@ SWITCH_TEXT = {"live": "Live tracking (the config's live: section, left out belo
 
 
 LIVE_ANIMALS = 5 # campy-live's own --animals and --max-instances, when live.animals is 0
+# With 3D (live.calibration), campy-live is given this many more detections per camera frame than animals
+# (--max-instances): --fixed-crops keeps a frame's most confident centroids, so with exactly as many as
+# animals a mouse found twice pushes out another mouse's weaker detection; the 3D step matches by where
+# the detections are and leaves a spare one over. Over four 10-minute recordings of 3 and 5 mice, one more
+# gave a sixth to a third fewer identity jumps and lost nothing (bench/max_instances_headroom.py, docs/live-tracking.md).
+MAX_INSTANCES_HEADROOM = 1
 MOST_ANIMALS = 20 # the panel's animal count goes up to this (a typo guard: --fixed-crops crops this many in every frame)
+
+
+def MaxInstancesFor(animals, calibration):
+	"""campy-live's --max-instances for this many animals: one more with 3D (a calibration), as many without."""
+	return int(animals) + (MAX_INSTANCES_HEADROOM if calibration else 0)
+
+
+def LiveDefaultWarnings(config):
+	"""The changed defaults (campy/defaults.py) campy-session's live command relies on, as lines; [] when
+	silenced (defaultWarnings: False) or the config's defaultsVersion knows them."""
+	live = config.live or {}
+	pinned = any(str(a) == "--max-instances" or str(a).startswith("--max-instances=") for a in live.get("args", []))
+	sources = {"--max-instances": "live.args" if pinned else "default"}
+	context = {"animals": live.get("animals"), "calibration": live.get("calibration")}
+	try:
+		return defaults.Warnings({}, sources, context, program="campy-session", known=config.Value("defaultsVersion"),
+			enabled=config.Value("defaultWarnings", True))
+	except ValueError: # a defaultsVersion that is not a version: campy-acquire says so
+		return []
 
 
 def LiveMaxInstances(args):
@@ -1050,7 +1076,7 @@ class Session:
 		if live["animals"]:
 			command += ["--animals", str(live["animals"])]
 			if not any(str(a) == "--max-instances" or str(a).startswith("--max-instances=") for a in live["args"]):
-				command += ["--max-instances", str(live["animals"])]
+				command += ["--max-instances", str(MaxInstancesFor(live["animals"], live["calibration"]))]
 		if live["calibration"]:
 			command += ["--calibration", LiveCalibration(live["calibration"])]
 		shape = live["frame_shape"] or self.FrameShape()
@@ -1259,6 +1285,10 @@ class Session:
 		return self.LiveEnv() if self.config.live is not None else dict(os.environ, PYTHONUNBUFFERED="1")
 
 	def StartLive(self, part, wait=False):
+		if part == 1:
+			lines = LiveDefaultWarnings(self.config)
+			if lines:
+				Say(defaults.Message(lines, "campy-session"))
 		live = Part("live" if part == 1 else "live.part{}".format(part), self.LiveCommand(part),
 			os.path.join(self.logs, "campy-live.log" if part == 1 else "campy-live.part{}.log".format(part)),
 			env=self.LiveEnv(), cwd=self.folder, apart="console" if self.detached else True)
