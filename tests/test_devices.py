@@ -328,6 +328,24 @@ def test_start_selects_the_configs_devices(tmp_path, sglx_state):
 	daily.Stop()
 
 
+def test_the_probe_switch_leaves_the_onebox_alone(tmp_path, sglx_state):
+	# The panel's Probe switch off: the config's OneBoxes as written, no probe, at onebox_mb_s
+	assert spikeglx.OneBoxOnly("(20,1,1)(20,obx)") == "(20,obx)"
+	assert spikeglx.OneBoxOnly("(20, 1, 1)(20,OBX)(21,obx)(21,2,1)") == "(20,OBX)(21,obx)"
+	for devices in ("(20,obx)", "(20,1,1)", "", "(20,1,1)(20,obx)(nidq)"):
+		assert spikeglx.OneBoxOnly(devices) is None, devices # no probe, no OneBox, or one campy leaves to SpikeGLX
+	s = a_sglx(devices="(20,1,1)(20,obx)", write_mb_s=24)
+	assert s.section["onebox_mb_s"] == 1
+	s.Switch(probe=False)
+	assert (s.section["devices"], s.section["write_mb_s"]) == ("(20,obx)", 1) and s.base["devices"] == "(20,1,1)(20,obx)"
+	assert "Start selects the config's, (20,obx)" in s.Check()
+	s.Start(str(tmp_path / "rec" / "spikeglx"), "chronic_probe_off")
+	assert state(sglx_state)["devices"] == "(20,obx)"
+	s.Stop()
+	s.Switch(probe=True)
+	assert s.section is s.base
+
+
 def test_devices_already_right_or_not_comparable_are_left_alone(tmp_path, sglx_state):
 	s = a_sglx(devices="(20, 1, 1)(20,OBX)") # the same devices, written another way
 	assert s.Check().endswith("; devices (20, 1, 1)(20,OBX)")
@@ -583,6 +601,46 @@ def test_photometry_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
 			"Pico's bouts without the LEDs: pico.set LEDS=0 below).")
 		assert re.search(r"set: .*LEDS: 0.*# panel \(LEDS=0: photometry switched off on campy-session panel's page\)",
 			recorded), recorded
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_the_probe_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
+	# The config's SpikeGLX records the probe and the OneBox; Probe off: the OneBox alone, at its own rate in the disk
+	# check, without the Live ephys card
+	config, clips = chronic_config(tmp_path, home, rig)
+	data = yaml.safe_load(config.read_text())
+	data["spikeglx"].update(devices="(20,1,1)(20,obx)", write_mb_s=24, onebox_mb_s=1)
+	config.write_text(yaml.safe_dump(data, sort_keys=False))
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state), CAMPY_EMU_FAULTS="*:stall@2+6")
+	try:
+		status = call(url, "/status.json")[1]
+		assert status["switches"] == [{"name": "probe", "label": "Probe", "on": True}] and status["ephys"] is not None
+		assert call(url, "/switch", {"name": "probe", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["ephys"] is None and call(url, "/ephys.json")[0] == 404
+		assert any(c["level"] == "warn" and c["text"] == "The probe is switched off (Record, above): SpikeGLX records the "
+			"OneBox alone ((20,obx))." for c in status["checks"])
+		assert call(url, "/start", {"experiment": "No probe", "length": 12}) == (200, {"ok": True})
+		recording_with_cameras_ready(url)
+		folder = the_folder(clips)
+		assert state(sglx_state)["devices"] == "(20,obx)"
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done",
+			timeout=90)
+		assert steps(status)["Pico"] == "done" and len(list((folder / "spikeglx").glob("*.bin"))) == 3
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["experiment"]["fields"] == {"switches": {"probe": False}}
+		recorded = (folder / "logs" / "session-config.yaml").read_text()
+		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Probe (SpikeGLX "
+			"records the OneBox alone: spikeglx.devices below).")
+		assert re.search(r"devices: .\(20,obx\).*# panel \(probe switched off on campy-session panel's page\)", recorded), \
+			recorded
+		# Back on: the probe and the OneBox again, and the card
+		assert call(url, "/switch", {"name": "probe", "on": True}) == (200, {"ok": True})
+		assert call(url, "/status.json")[1]["ephys"] is not None
 	finally:
 		close_panel(proc, url, lines)
 	assert proc.returncode == 0, "".join(lines)

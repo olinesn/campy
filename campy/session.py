@@ -116,11 +116,12 @@ LIVE = {
 	}
 # The panel's switches (campy/panel.py): parts of an experiment the page can turn off for a recording, each shown when
 # the config has it. {name: what the page calls it}
-SWITCHES = {"live": "Live tracking", "photometry": "Photometry"}
+SWITCHES = {"live": "Live tracking", "photometry": "Photometry", "probe": "Probe"}
 
 # What each switch, off, leaves out (session-config.yaml's first line)
 SWITCH_TEXT = {"live": "Live tracking (the config's live: section, left out below)",
-	"photometry": "Photometry (the Pico's bouts without the LEDs: pico.set LEDS=0 below)"}
+	"photometry": "Photometry (the Pico's bouts without the LEDs: pico.set LEDS=0 below)",
+	"probe": "Probe (SpikeGLX records the OneBox alone: spikeglx.devices below)"}
 
 
 LIVE_ANIMALS = 5 # campy-live's own --animals and --max-instances, when live.animals is 0
@@ -493,6 +494,19 @@ class Config:
 			resolved.sections["pico"]["set"] = dict(given if isinstance(given, dict) else {}, **self.pico_page)
 			resolved.section_sources.setdefault("pico", {})["set"] = configurator.Source("panel",
 				note="bout settings set on campy-session panel's page: {}".format(", ".join(sorted(self.pico_page))))
+		sglx = resolved.sections.get("spikeglx")
+		if self.switches.get("probe") is False and isinstance(sglx, dict):
+			# The panel's Probe switch off: SpikeGLX records the OneBoxes alone
+			from campy import spikeglx
+			alone = spikeglx.OneBoxOnly(str(sglx.get("devices") or ""))
+			if alone is not None:
+				sglx["devices"] = alone
+				sglx["write_mb_s"] = sglx.get("onebox_mb_s", spikeglx.KEYS["onebox_mb_s"][1])
+				for key in ("devices", "write_mb_s"):
+					resolved.section_sources.setdefault("spikeglx", {})[key] = configurator.Source("panel",
+						note="probe switched off on campy-session panel's page")
+				if "probe" not in self.switched_off:
+					self.switched_off.append("probe")
 		if self.switches.get("photometry") is False and isinstance(resolved.sections.get("pico"), dict):
 			# The panel's Photometry switch off: the Pico's bouts without the LEDs (chronic_control.py's LEDS=0)
 			given = resolved.sections["pico"].get("set")

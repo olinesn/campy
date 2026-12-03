@@ -31,7 +31,8 @@ What the page shows, once a second:
 - before the start: the switches, one for each part of the experiment the
   page can turn off for a recording (Switches; Live tracking, with a live:
   section; Photometry, with a Pico and panel.led_power: its bouts without
-  the LEDs, and no LED power asked for), each remembered for the config's next panel and kept in the
+  the LEDs, and no LED power asked for; Probe, with SpikeGLX's devices a
+  probe and a OneBox: the OneBox alone, and no Live ephys card), each remembered for the config's next panel and kept in the
   recording's session.json (sessionFields.switches); the experiment's
   fields (experiment, animal IDs, notes, for session.json); with live
   tracking (a live: section, not switched off), the number of
@@ -303,8 +304,11 @@ def SwitchesRemember(path, config, switches):
 def Switches(config):
 	"""The switches this config offers, each on: {name: True}, in session.SWITCHES' order. Live tracking: a live: section;
 	Photometry: a Pico's bouts with panel.led_power (the LEDs whose power the page asks for)."""
+	from campy import spikeglx as sglxmod
 	pico_set = (config.pico or {}).get("set") or {}
+	sglx = getattr(config, "spikeglx", None)
 	offered = {"live": config.live is not None,
+		"probe": sglx is not None and sglxmod.OneBoxOnly(str(sglx.get("devices") or "")) is not None,
 		"photometry": config.pico is not None and bool(config.panel.get("led_power")) and not pico_set.get("CAMERA_ONLY")}
 	return {name: True for name in session.SWITCHES if offered.get(name)}
 
@@ -1365,6 +1369,15 @@ class Panel:
 		if self.devices is not None and self.devices.pico is not None:
 			self.devices.pico.Switch({"LEDS": 0} if self.switches.get("photometry") is False else {})
 			self.lengths = self.devices.Lengths()
+		# Probe off: SpikeGLX's OneBoxes alone (its devices and the disk check's rate), and no Live ephys card
+		if self.devices is not None and self.devices.sglx is not None:
+			self.devices.sglx.Switch(self.switches.get("probe") is not False)
+		if self.switches.get("probe") is False and getattr(self, "ephys", None) is not None:
+			self.ephys.Close()
+
+	def Ephys(self):
+		# The page's Live ephys card, unless the Probe switch is off
+		return None if getattr(self, "switches", {}).get("probe") is False else getattr(self, "ephys", None)
 
 	def SetSwitch(self, name, on):
 		# The page's switch (/switch), for this panel's next recordings; an error text, or None
@@ -1436,6 +1449,9 @@ class Panel:
 		# A switch off is remembered for the next panel too: said where it can't be missed
 		if self.config.live is not None and live is None:
 			checks.append(("warn", "Live tracking is switched off (Record, above): this recording runs without campy-live."))
+		if getattr(self, "switches", {}).get("probe") is False:
+			checks.append(("warn", "The probe is switched off (Record, above): SpikeGLX records the OneBox alone ({}).".format(
+				self.devices.sglx.section["devices"] if self.devices is not None and self.devices.sglx is not None else "")))
 		if getattr(self, "switches", {}).get("photometry") is False:
 			checks.append(("warn", "Photometry is switched off (Record, above): the Pico's bouts run without the LEDs, and "
 				"no LED power is asked for."))
@@ -1970,7 +1986,7 @@ class Panel:
 				"copy_to": self.CopyTo(), "copy_delete": self.CopyDelete(), "copy_box": self.copy_box},
 			"led_power": {"leds": self.LedNames(), "last": LedRemembered(LedPowerFile(), self.config.path)}
 				if self.LedNames() else None,
-			"ephys": self.ephys.Status() if getattr(self, "ephys", None) is not None else None}
+			"ephys": self.Ephys().Status() if self.Ephys() is not None else None}
 
 	def BoutStatus(self):
 		# The page's bout settings box, with a Pico's bouts (none for a camera-only session)
@@ -2117,8 +2133,8 @@ class Panel:
 				if url.path == "/status.json":
 					return self.Send(200, panel.Status())
 				if url.path == "/ephys.json":
-					if panel.ephys is None:
-						return self.Send(404, {"error": "no SpikeGLX in this config"})
+					if panel.Ephys() is None:
+						return self.Send(404, {"error": "no SpikeGLX in this config, or its probe switched off"})
 					ask = "&".join("{}={}".format(k, v[0]) for k, v in query.items() if k != "t" and v and
 						re.fullmatch(r"[\w,-]*", v[0]))
 					code, body = panel.ephys.Ask("GET", "/snapshot?" + ask)
@@ -2181,8 +2197,8 @@ class Panel:
 				elif url.path == "/stop-orphan":
 					error = panel.StopOrphan(bool(body.get("now")))
 				elif url.path in ("/ephys", "/ephys-scope", "/ephys-threshold"):
-					if panel.ephys is None:
-						return self.Send(404, {"error": "no SpikeGLX in this config"})
+					if panel.Ephys() is None:
+						return self.Send(404, {"error": "no SpikeGLX in this config, or its probe switched off"})
 					if url.path == "/ephys":
 						panel.ephys.Open() if body.get("open") else panel.ephys.Close()
 						error = None

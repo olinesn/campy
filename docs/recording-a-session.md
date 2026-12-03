@@ -33,6 +33,7 @@ The first box on the page, **Experiment**, lists the rig's kinds of recording, f
 At the top of the page, under **Next recording**, **Record** has a switch for each part of the experiment that can be left out of a recording. Untick one, and the next recording runs without it. The switches so far:
 
 - **Photometry** (for experiments with `panel.led_power`, such as the ChronicRecord session): off, the Pico runs the same bouts, gate and camera pulses with the LEDs dark (`chronic_control.py`'s `LEDS=0`: no LED edge is sent to the Pico at all), the page doesn't ask for LED powers, the bout's drawing has no LED rows, and a yellow line in the checks says it's off.
+- **Probe** (for experiments whose SpikeGLX records a probe and a OneBox, `spikeglx.devices` such as `(20,1,1)(20,obx)`): off, SpikeGLX records the OneBox alone, the disk check counts the OneBox's rate (`spikeglx.onebox_mb_s`, 1 MB/s by default) instead of `write_mb_s`, the page has no **Live ephys** card, and a yellow line in the checks says it's off. It does what a separate photometry-only config did.
 - **Live tracking** (for experiments with live tracking): off, the recording runs without `campy-live`. The cameras are recorded and shown in the viewer as usual, but nothing is tracked, the live models can't be picked, and the checks don't look at `campy-live`'s environment. A yellow line in the checks says it's off.
 
 The switches are remembered for that experiment, so the next panel starts with them as you left them at the last Start. The recording's `session.json` says which were on (under `fields`, `switches`), and its `logs/session-config.yaml` begins with a line naming any that were off. The config file isn't changed.
@@ -174,7 +175,7 @@ You can also give a time for the Pico to start (`7:20 PM`); otherwise you start 
 
 While it records, the **Pico** card shows the bout (for example `bout 212 of 1728`, or `between bouts`), the camera pulses so far, and when the session ends. The **SpikeGLX** card shows its run, whether a file is open (the gate is high), and how many files this session has.
 
-**Live ephys.** Below the Pico and SpikeGLX cards, the **Live ephys** card shows the probe while SpikeGLX runs (before, during and after a recording; not while SpikeGLX runs no run). An experiment that records no probe (its `spikeglx.devices` naming only the OneBox, as ChronicRecord's photometry-only one) has no card. Press **Show the probe live**:
+**Live ephys.** Below the Pico and SpikeGLX cards, the **Live ephys** card shows the probe while SpikeGLX runs (before, during and after a recording; not while SpikeGLX runs no run). An experiment that records no probe (its `spikeglx.devices` naming only the OneBox, as ChronicRecord's photometry-only one), or one whose **Probe** switch is off, has no card. Press **Show the probe live**:
 
 - **Oscilloscope:** the last 2 seconds of the picked site and its 3 nearest, filtered as for spikes. **−** and **+** change the scale.
 - **Spikes, last 10 s:** every spike found, by its depth on the probe; darker is bigger.
