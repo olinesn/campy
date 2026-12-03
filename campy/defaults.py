@@ -128,6 +128,15 @@ CHANGES = [
 		"A cage drawn in campy-live-view (<calibration>.cage.json, beside the calibration) is used: an animal whose 3D "
 		"lands outside it is not found (no 3D, no detections grouped, outside_cage 1). --cage off keeps every 3D "
 		"position.", lambda context: bool(context.get("cage")), program="campy-live", pr=222),
+
+	# campy-session: the campy-live command it builds from the config's live: section
+	Change("--max-instances", NEXT, "live.animals", "live.animals + 1 with live.calibration",
+		"With 3D tracking, campy-live keeps one detection more per camera frame than there are animals, so a mouse "
+		"found twice no longer pushes another mouse's weaker detection out (the 3D step leaves the spare one over): "
+		"with 5 mice about a third fewer identity jumps. Each camera's frame runs one crop more, and the compiled "
+		"engines are built again once for the new size. live.args: [--max-instances, <animals>] keeps the old number.",
+		lambda context: bool(context.get("animals")) and bool(context.get("calibration")), program="campy-session",
+		pr=None),
 	]
 
 
@@ -185,7 +194,7 @@ def Message(lines, program="campy-acquire"):
 	if not lines:
 		return ""
 	how = 'set each in the config, or defaultsVersion: "<version>" for the defaults it was written for; ' \
-		"defaultWarnings: False silences these" if program == "campy-acquire" else \
+		"defaultWarnings: False silences these" if program in ("campy-acquire", "campy-session") else \
 		"pass each option, or --defaults-version <version>; --default-warnings off silences these"
 	return "This run relies on {} that changed ({}):\n{}".format(
 		"a default" if len(lines) == 1 else "{} defaults".format(len(lines)), how,

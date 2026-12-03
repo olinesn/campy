@@ -627,7 +627,7 @@ function animalNote(){
   const A = (last||{}).animals; if(!A) return;
   const n = Number($("animals").value), ids = $("ids").value.split(/[,;]/).map(x => x.trim()).filter(Boolean);
   let t = "Live tracking keeps this many identities in 3D (campy-live's --animals"+(A.max_instances!=null ? "; its --max-instances, "+
-    A.max_instances+", is the config's" : ", and its --max-instances")+"). Kept in the recording's session.json; this experiment's next panel starts from it.";
+    A.max_instances+", is the config's" : ", and its --max-instances, one more with 3D")+"). Kept in the recording's session.json; this experiment's next panel starts from it.";
   if(A.config != A.value) t += " The config's: "+A.config+".";
   $("animalnote").innerHTML = esc(t) + (ids.length && Number.isInteger(n) && n > 0 && ids.length != n ?
     ' <span style="color:var(--warn)">'+esc(ids.length+" animal ID"+(ids.length==1?"":"s")+" above, "+n+" animal"+(n==1?"":"s")+

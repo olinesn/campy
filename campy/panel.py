@@ -31,7 +31,8 @@ What the page shows, once a second:
 - before the start: the experiment's fields (experiment, animal IDs, notes,
   for session.json); with live tracking (a live: section), the number of
   animals to track (AnimalCount): campy-live's --animals, the 3D identities
-  0 ... n-1, and its --max-instances unless live.args gives one, for this
+  0 ... n-1, and its --max-instances unless live.args gives one (one more
+  with 3D: session.MaxInstancesFor), for this
   panel's recordings only, kept in each one's session.json
   (sessionFields.liveAnimals) and its live: section, and remembered for the
   config's next panel; with trained models (live: model: sleap), the model
@@ -1269,8 +1270,10 @@ class Panel:
 			return ("warn", "Animals to track: {}, but live.args gives --max-instances {}: campy-live finds at most {} "
 				"in each camera's frame, so it can't keep {} identities. Raise it in the config, or leave it out of "
 				"live.args (the count then sets it).".format(n, pinned, pinned, n))
+		most = session.MaxInstancesFor(n, live["calibration"])
 		text = "Animals to track: {} (campy-live --animals {}, --max-instances {})".format(n, n, "{} from live.args".format(
-			pinned if pinned is not None else "as live.args gives it") if pinned_text else n)
+			pinned if pinned is not None else "as live.args gives it") if pinned_text else
+			"{}: one spare detection per camera frame for the 3D step".format(most) if most > n else n)
 		config_n = self.ConfigAnimals()
 		if n != config_n and not pinned_text and live["model"] == "sleap":
 			# --fixed-crops crops --max-instances animals in every frame: another count is another input shape
