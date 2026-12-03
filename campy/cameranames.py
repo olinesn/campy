@@ -18,7 +18,7 @@ How campy-acquire names the cameras, first that applies:
      and computer). A camera not seen before takes a name that is free, in
      the driver's order. Said at startup, louder when the driver's order
      changed since the last recording (a cable moved to another USB port).
-  4. The driver's list order, as campy did before 2.9.1, said loudly.
+  4. The driver's list order, as campy did before 2.10.0, said loudly.
 In every case campy says the cameraSerials line that pins the names.
 
 After a recording starts (cameras found, preflight passed) the names it used
