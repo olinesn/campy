@@ -318,6 +318,22 @@ class Child:
 			except psutil.Error:
 				pass
 
+	def SuspendBetween(self, folder, deadline):
+		"""
+		Suspended (Suspend) at a moment when the session's logs/post.json can be read: never part way through post's
+		Save. On Windows a rename into post.json holds the file it renamed until it returns, so a copy suspended there
+		left post.json refused to every other process until it was resumed, and the copy started next couldn't read
+		it (scenario 7, about 1 run in 100 while other Pythons started, on GitHub's Windows runner and a Windows 11
+		VM, 30 November to 3 December 2026). Resumed and suspended again until then.
+		"""
+		path = os.path.join(folder, "logs", post.POST_JSON)
+		while True:
+			self.Suspend()
+			if Readable(path) or self.proc.poll() is not None or deadline.Left() <= 0:
+				return
+			self.Resume()
+			time.sleep(0.005)
+
 	def Resume(self):
 		import psutil
 		for p in self.suspended:
@@ -414,6 +430,18 @@ def Holding(folder, pid, deadline, poll=0.01):
 			return progress
 		time.sleep(poll)
 	return None
+
+
+def Readable(path):
+	"""Whether path can be opened and read now (False while Windows refuses it: PermissionError)."""
+	try:
+		with open(path, "rb") as f:
+			f.read(1)
+	except PermissionError:
+		return False
+	except OSError:
+		pass
+	return True
 
 
 def StillHeld(folder):
@@ -815,7 +843,7 @@ class Check:
 		claimed = os.path.join(dest, "logs", post.POST_JSON)
 		while not os.path.isfile(claimed) and holder.proc.poll() is None and ctx.deadline.Left() > 0:
 			time.sleep(0.005)
-		holder.Suspend()
+		holder.SuspendBetween(folder, ctx.deadline)
 		ctx.Require(holder.proc.poll() is None and StillHeld(folder), "the first copy let go of the lock before it "
 			"could be suspended (it copied too fast here: give a larger --mb)")
 		ctx.Note("the first copy (process {}) took the lock, began copying into --to, and was suspended there, with "
@@ -893,7 +921,7 @@ class Check:
 		progress = Holding(folder, holder.pid, ctx.deadline)
 		if progress is None:
 			raise Failed("the first copy never took the session's lock: " + holder.Tail())
-		holder.Suspend() # held while the other starts, however fast this PC copies
+		holder.SuspendBetween(folder, ctx.deadline) # held while the other starts, however fast this PC copies
 		ctx.Require(holder.proc.poll() is None and StillHeld(folder), "the first copy let go of the lock before it "
 			"could be held (it copied too fast here: give a larger --mb)")
 		waiter = self.Hand(ctx, other, self.to)
