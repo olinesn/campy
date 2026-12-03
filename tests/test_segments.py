@@ -2,6 +2,8 @@
 
 import io
 import os
+import subprocess
+import time
 
 import numpy as np
 import pytest
@@ -93,6 +95,42 @@ class Listing:
 
 	def poll(self):
 		return 0
+
+
+class Silent:
+	"""A stand-in for an ffmpeg that hangs without a line, and that a kill doesn't end (stuck in Windows' file I/O)."""
+
+	def __init__(self):
+		self.read_end, self.write_end = os.pipe()
+		self.stdout = os.fdopen(self.read_end, "rb")
+		self.killed = 0
+
+	def __call__(self, *args, **kwargs):
+		return self
+
+	def kill(self):
+		self.killed += 1
+
+	def poll(self):
+		return None
+
+	def wait(self, timeout=None):
+		raise subprocess.TimeoutExpired("ffmpeg", timeout)
+
+
+def test_count_frames_gives_up_on_an_ffmpeg_that_says_nothing(monkeypatch):
+	# Its timeout holds with no line from ffmpeg: read in place, an ffmpeg that hung silent kept CountFrames (an
+	# emulated camera opening) waiting for good, and a kill that doesn't end it isn't waited for either
+	silent = Silent()
+	monkeypatch.setattr(segments.subprocess, "Popen", silent)
+	t0 = time.monotonic()
+	try:
+		with pytest.raises(segments.Uncounted, match="took over 0.5 s"):
+			segments.CountFrames("0.mp4", 30, 4, ffmpeg="ffmpeg", timeout=0.5)
+		assert 0.4 < time.monotonic() - t0 < 5 and silent.killed >= 1
+	finally:
+		os.close(silent.write_end) # its reader thread sees the end
+		silent.stdout.close()
 
 
 def packets(*pts):
