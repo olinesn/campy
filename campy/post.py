@@ -286,6 +286,7 @@ def Packets(ffmpeg, path):
 
 REPLACE_TRIES = 50 # Windows: a rename an antivirus scanner or an indexer refuses is tried again, for ~5 s
 REPLACE_WAIT_S = 0.1
+READ_RETRY = sys.platform == "win32" # Load: a post.json Windows refuses to open for a moment is tried again
 
 
 def ReplaceRetry(src, dst):
@@ -1588,11 +1589,22 @@ def StepRun(folder, settings, log, stop=None):
 # ------------------------------------------------------------------ all of them
 
 def Load(folder):
-	try:
-		with open(os.path.join(folder, "logs", POST_JSON)) as f:
-			return strictjson.load(f)
-	except (OSError, ValueError):
-		return {"schema": 1, "steps": {}}
+	# Windows: a post.json there that can't be opened for a moment (an antivirus scanner or an indexer holding it, as
+	# ReplaceRetry's renames) is tried again for as long, not taken for none. Taken for none, Id gave the recording a
+	# new id and Save tried to write it over the post.json there, steps and all; that refused too, the copy failed
+	# without a word (copy check scenario 7, GitHub's Windows runner, 30 November to 2 December 2026)
+	path = os.path.join(folder, "logs", POST_JSON)
+	for attempt in range(REPLACE_TRIES):
+		try:
+			with open(path) as f:
+				return strictjson.load(f)
+		except PermissionError:
+			if not READ_RETRY or attempt == REPLACE_TRIES - 1 or not os.path.exists(path):
+				break
+			time.sleep(REPLACE_WAIT_S)
+		except (OSError, ValueError):
+			break
+	return {"schema": 1, "steps": {}}
 
 
 def Save(folder, state):
@@ -1602,7 +1614,7 @@ def Save(folder, state):
 	tmp = path + ".tmp"
 	with open(tmp, "w") as f:
 		strictjson.dump(state, f, indent=1)
-	os.replace(tmp, path)
+	ReplaceRetry(tmp, path) # Windows: refused while another program has post.json open
 
 
 def StepLine(step, state, message):
@@ -1680,9 +1692,11 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 			except OSError as e:
 				results[step] = ("failed", "not copied: couldn't take the lock that keeps two copies of it apart "
 					"({}); nothing was copied, and nothing deleted".format(e))
+				log.Say(StepLine(step, *results[step])) # said, as every step's result is: never an exit code alone
 				continue
 			if not held:
 				results[step] = ("skipped", "stopped (Ctrl-C) while another copy of it ran")
+				log.Say(StepLine(step, *results[step]))
 				continue
 			# How far it gets, into the lock's file: a copy of it waiting meanwhile says when this one seems stalled
 			dest, remote = CopyDest(folder, CopyTo(settings))
