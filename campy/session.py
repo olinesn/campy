@@ -100,7 +100,8 @@ LIVE = {
 	"model": ((str,), "sleap", "campy-live --model: sleap (trained models), random or none"),
 	"centroid": ((str,), "", "the trained centroid model's folder (--centroid)"),
 	"instance": ((str,), "", "the trained centered-instance model's folder (--instance)"),
-	"animals": ((int,), 0, "how many animals (--animals, and --max-instances unless args give it); 0: campy-live's default"),
+	"animals": ((int,), 0, "how many animals (--animals, and --max-instances unless args give it); 0: campy-live's default (5); "
+		"campy-session panel's page can set it for each recording (Animals to track)"),
 	"calibration": ((str,), "", "calibration.toml, for 3D (--calibration); or a folder of calibration recordings: "
 		"the newest one's calibration.toml that campy-calibrate made whole (campy/calibrate.py's Newest)"),
 	"frame_shape": ((str,), "", "--frame-shape, if not the cameras' frameHeight x frameWidth"),
@@ -115,6 +116,24 @@ LIVE = {
 # The panel's switches (campy/panel.py): parts of an experiment the page can turn off for a recording, each shown when
 # the config has it. {name: what the page calls it}
 SWITCHES = {"live": "Live tracking"}
+
+
+LIVE_ANIMALS = 5 # campy-live's own --animals and --max-instances, when live.animals is 0
+MOST_ANIMALS = 20 # the panel's animal count goes up to this (a typo guard: --fixed-crops crops this many in every frame)
+
+
+def LiveMaxInstances(args):
+	"""The --max-instances live.args gives (--max-instances 3 or --max-instances=3), or None."""
+	args = [str(a) for a in args]
+	for k, a in enumerate(args):
+		value = args[k + 1] if a == "--max-instances" and k + 1 < len(args) else \
+			a.split("=", 1)[1] if a.startswith("--max-instances=") else None
+		if value is not None:
+			try:
+				return int(value)
+			except ValueError:
+				return None
+	return None
 
 
 VIEW = {
@@ -316,7 +335,8 @@ class Config:
 		if unknown:
 			raise SessionError("No switch called {}.".format(", ".join(sorted(unknown))))
 		self.switched_off = []
-		# live: keys the panel's model picker set for this recording ({centroid, instance}), over the config's
+		# live: keys the panel set for this recording, over the config's: the model picker's {centroid, instance}, and
+		# the page's animal count {animals}
 		self.picked = dict(live or {})
 		# pico.set's settings the panel's page set for this recording ({setting: value}), over the config's
 		self.pico_page = dict(pico_set or {})
@@ -436,7 +456,7 @@ class Config:
 			for key, value in self.picked.items():
 				resolved.sections["live"][key] = value
 				resolved.section_sources.setdefault("live", {})[key] = configurator.Source("panel",
-					note="picked on campy-session panel's page")
+					note="entered on campy-session panel's page" if key == "animals" else "picked on campy-session panel's page")
 		if self.pico_page and isinstance(resolved.sections.get("pico"), dict):
 			# The page's bout settings, in pico.set over the config's, the line saying which came from the page
 			given = resolved.sections["pico"].get("set")
@@ -1001,7 +1021,7 @@ class Session:
 			command += ["--instance", live["instance"]]
 		if live["animals"]:
 			command += ["--animals", str(live["animals"])]
-			if "--max-instances" not in live["args"]:
+			if not any(str(a) == "--max-instances" or str(a).startswith("--max-instances=") for a in live["args"]):
 				command += ["--max-instances", str(live["animals"])]
 		if live["calibration"]:
 			command += ["--calibration", LiveCalibration(live["calibration"])]
@@ -1632,7 +1652,8 @@ class Session:
 			"live": [part.Status() for part in self.live_parts],
 			"live_restarts": len(self.live_parts) - 1 if self.live_parts else 0,
 			"live_models": {"centroid": self.config.live["centroid"], "instance": self.config.live["instance"],
-				"picked": bool(self.config.picked)} if self.config.live is not None else None,
+				"picked": bool({"centroid", "instance"} & set(self.config.picked)), "animals": self.config.live["animals"]}
+				if self.config.live is not None else None,
 			"problems": [{"time": t, "text": text} for t, text in self.problems],
 			"post": self.PostStatus(),
 			"post_plan": self.post_plan,
