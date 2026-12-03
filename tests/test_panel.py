@@ -1138,6 +1138,13 @@ def test_the_sleap_engine_note_and_a_max_instances_below_the_count(tmp_path, hom
 		"the config's is 3") # no engine note: --max-instances, the engines' shape, is the config's
 
 
+def test_with_3d_the_check_says_the_spare_detection(tmp_path, home):
+	# With a calibration campy-session gives campy-live one detection more per camera frame than animals
+	p = live_panel(tmp_path, {"animals": 3, "calibration": str(tmp_path / "cal.toml")})
+	assert p.AnimalsCheck() == ("ok", "Animals to track: 3 (campy-live --animals 3, --max-instances 4: one spare "
+		"detection per camera frame for the 3D step)")
+
+
 def test_without_live_tracking_there_is_no_animal_count(tmp_path, home):
 	p = live_panel(tmp_path)
 	assert p.Status()["animals"] is None and p.animals is None
