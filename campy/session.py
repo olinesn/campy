@@ -993,6 +993,7 @@ class Session:
 		self.post_plan = None # the steps after the recording, in order, once they have started
 		self.recording_span = [None, None] # video off: when the recording started and ended (NoVideo)
 		self.no_video_end = None # video off: {clean, why, text}, once it has ended (post.CleanStop)
+		self.device_watch = None # the Pico's and SpikeGLX's alerts while it records (campy/devicewatch.py)
 
 	# ---------------------------------------------------------- setup
 
@@ -1150,10 +1151,13 @@ class Session:
 			self.RequestStop(1)
 		self.state = "recording"
 		self.Status()
+		self.StartDeviceWatch(video=True)
 
 		while not acquire.Check():
 			self.Watch()
 			time.sleep(0.2)
+		if self.device_watch is not None:
+			self.device_watch.Halt() # before the devices stop: their end is no problem
 		self.state = "stopping"
 		code = acquire.code
 		if code == 0:
@@ -1166,6 +1170,7 @@ class Session:
 		if self.devices is not None:
 			self.devices.After(self, code)
 			self.Status()
+		self.EndDeviceWatch()
 		self.EndLive()
 		self.EndWatch()
 		view = self.parts.get("view")
@@ -1220,6 +1225,7 @@ class Session:
 		self.state = "recording"
 		self.recording_span = [time.time(), None]
 		self.Status()
+		watch = self.StartDeviceWatch(video=False)
 		while True:
 			self.Watch()
 			if devices.pico_started and not devices.pico.Running():
@@ -1228,6 +1234,11 @@ class Session:
 				break # Stop before the Pico started
 			time.sleep(0.2)
 		self.recording_span[1] = time.time()
+		if watch is not None:
+			# Once more, as the Pico's session has ended (how it ended: the status read now, not 2 s ago), then no more
+			devices.cached_at = 0.0
+			watch.Check(force=True)
+			watch.Halt()
 		self.state = "stopping"
 		self.Status()
 		devices.After(self, 0)
@@ -1242,19 +1253,47 @@ class Session:
 			why = "{} failed".format(", ".join(failed))
 		else:
 			why = None
+		stopped = watch.stopped if watch is not None else None
+		if stopped:
+			why = "campy stopped it: {}".format(stopped) # the disk was nearly full (devicewatch.CheckDisk)
 		# The bouts run: the plan's, for a session that ran to its end; else as far as the Pico got
 		bouts = (devices.plan or {}).get("bouts") if why is None and not devices.stop_mode else pico.get("bout") or 0
 		self.no_video_end = {"clean": why is None, "why": why, "text": "Video off: {} bout{} of the Pico{}, SpikeGLX's run "
 			"in spikeglx{}".format(bouts, "" if bouts == 1 else "s", ", stopped {}".format("after its bout" if
 			devices.stop_mode == "bout" else "early") if devices.stop_mode else "", os.sep)}
-		interrupted = bool(devices.stop_mode)
+		interrupted = bool(devices.stop_mode) and not stopped
 		record.End(interrupted=interrupted, error=why if why and not interrupted else None,
 			exit_code=0 if why is None or interrupted else 1)
 		self.Status()
+		self.EndDeviceWatch(why=None if interrupted else why, took=self.recording_span[1] - self.recording_span[0])
 		self.Post()
 		self.state = "done" if why is None else "failed"
 		self.Status()
 		return 0 if why is None else 1
+
+	def StartDeviceWatch(self, video):
+		# The Pico's and SpikeGLX's alerts (campy/devicewatch.py), once the recording runs; video off, the disk's too,
+		# and how it ended. Never stops a recording from starting
+		devices = self.devices
+		if devices is None or (devices.pico is None and devices.sglx is None):
+			return None
+		try:
+			from campy import devicewatch
+			self.device_watch = devicewatch.DeviceWatch(self, devices, video=video, say=Say).Start()
+		except Exception as e:
+			self.Problem("The devices' alerts didn't start ({}): the recording goes on without them.".format(e))
+			self.device_watch = None
+		return self.device_watch
+
+	def EndDeviceWatch(self, why=None, took=None):
+		watch, self.device_watch = self.device_watch, None
+		if watch is None:
+			return
+		watch.Halt()
+		try:
+			watch.Ended(why, took)
+		except Exception as e:
+			Say("The devices' alerts didn't end well: {}".format(e))
 
 	def AcquireEnded(self, acquire):
 		"""
@@ -1387,6 +1426,8 @@ class Session:
 		self.CheckHung()
 		if self.devices is not None:
 			self.devices.Watch(self)
+		if self.device_watch is not None:
+			self.device_watch.Check()
 		if self.view_wanted:
 			self.view_wanted = False
 			self.ReopenView()

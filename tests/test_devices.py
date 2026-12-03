@@ -725,6 +725,97 @@ def test_video_off_stops_from_the_page(tmp_path, home, rig, sglx_state):
 	assert proc.returncode == 0, "".join(lines)
 
 
+def alerts(folder):
+	path = folder / "alerts.log"
+	return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+@POSIX
+def test_video_off_alerts_when_spikeglx_stops(tmp_path, home, rig, sglx_state):
+	# Video off, so no campy-acquire and no recording watch: campy-session's devices' watch says that SpikeGLX's run
+	# stopped mid-session, and that the next bout's gate got no file, as alerts (alerts.log; Slack with an alerts file)
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}])
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		folder = the_folder(clips)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		wait(url, lambda s: (s["devices"]["pico"] or {}).get("alive") and (s["devices"]["pico"] or {}).get("bout") == 1)
+		time.sleep(2)
+		assert [e["key"] for e in alerts(folder) if e.get("state")] == [] # bout 1 as planned: nothing
+		set_state(sglx_state, running=False) # SpikeGLX's run stops (its window's Stop, or it crashed)
+		t0 = time.monotonic()
+		while time.monotonic() - t0 < 40 and not {"spikeglx/stopped", "spikeglx/gate"} <= {e["key"] for e in
+				alerts(folder)}:
+			time.sleep(0.5)
+		found = {e["key"]: e for e in alerts(folder) if e["event"] == "problem"}
+		assert found["spikeglx/stopped"]["severity"] == "critical", alerts(folder)
+		assert found["spikeglx/stopped"]["text"].startswith("SpikeGLX's run has stopped while the recording runs")
+		assert found["spikeglx/gate"]["severity"] == "critical"
+		assert re.match(r"SpikeGLX opened no file for bout 2's gate \(of 10\): 1 of 2 bouts' gates so far without one",
+			found["spikeglx/gate"]["text"]), found["spikeglx/gate"]["text"]
+		assert call(url, "/stop", {"mode": "now"}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] in ("done",
+			"failed"), timeout=90)
+		# A Stop from the page is no alert; the end is said, critical (what went wrong while it recorded)
+		events = alerts(folder)
+		assert "pico/ended" not in {e["key"] for e in events}
+		notes = [e for e in events if e["event"] == "note"]
+		assert notes[0]["text"].startswith("Recording {} started, video off: the Pico's 10 bouts over 1 min".format(
+			folder.name))
+		end = notes[-1]["text"].splitlines()
+		assert notes[-1]["severity"] == "critical" and end[0].startswith("Recording {} (video off) ended after ".format(
+			folder.name)) and end[0].endswith(", with problems:"), end
+		# Stopped after bout 2's gate or later (more gates rise while the alerts come and Stop is pressed): bout 1's file
+		# only, of the bouts the Pico ran
+		bouts = re.match(r"- The Pico: (\d+) of 10 bouts, stopped early$", end[1])
+		assert bouts and int(bouts.group(1)) >= 2 and end[2] == "- SpikeGLX: files for 1 of {} bouts' gates".format(
+			bouts.group(1)), end
+		# The page's summary of the recording has them too (from alerts.log)
+		texts = [l["text"] for l in status["summary"]["lines"]]
+		assert any("still open at the end: SpikeGLX's run has stopped" in t for t in texts), texts
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_video_off_alerts_when_the_board_restarts(tmp_path, home, rig, sglx_state):
+	# The Pico's board restarts mid-session (it says "ready", its outputs low): chronic_control.py ends the session
+	# failed, the recording ends, and the devices' watch says why, critical
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}])
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		folder = the_folder(clips)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		wait(url, lambda s: (s["devices"]["pico"] or {}).get("alive") and (s["devices"]["pico"] or {}).get("bout") == 1)
+		with rig.lock:
+			rig.t0 = None # the board restarted: no session, every output low
+			rig.gates = []
+		rig.Say("ready chronic_timer 3")
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "failed",
+			timeout=90)
+		assert status["launcher"]["no_video_end"]["why"].startswith("the Pico's session ended with an error: the board "
+			"restarted mid-session")
+		events = alerts(folder)
+		ended = [e for e in events if e["key"] == "pico/ended"]
+		assert len(ended) == 1 and ended[0]["severity"] == "critical", events
+		assert ended[0]["text"].startswith("The Pico's session ended with an error, after 1 of 10 bouts: the board "
+			"restarted mid-session")
+		end = [e for e in events if e["event"] == "note"][-1]
+		assert end["severity"] == "critical" and "ended after" in end["text"] and \
+			"the Pico's session ended with an error" in end["text"]
+		assert not state(sglx_state)["running"] # SpikeGLX's run stopped, as at any end
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
 @POSIX
 def test_stop_after_this_bout(tmp_path, home, rig, sglx_state):
 	# A long plan: campy would record for a minute; Stop after this bout lets the Pico finish bout 1, then stops campy

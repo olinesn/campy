@@ -1359,7 +1359,7 @@ class Panel:
 		# A switch off is remembered for the next panel too: said where it can't be missed
 		if not self.Video():
 			checks.append(("warn", "Video is off (Record, above): no cameras record, and no live tracking; the Pico's bouts "
-				"(no camera pulses) and SpikeGLX are the recording. No Slack alerts come from campy while it records."))
+				"(no camera pulses) and SpikeGLX are the recording. campy-session sends their alerts (the Pico, SpikeGLX, the disk)."))
 		elif self.config.live is not None and live is None:
 			checks.append(("warn", "Live tracking is switched off (Record, above): this recording runs without campy-live."))
 		if getattr(self, "switches", {}).get("probe") is False:
