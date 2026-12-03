@@ -1328,6 +1328,8 @@ The panel's checks say the same before a start, and `campy-live-session.json` ke
 
 What it costs: the centroid model runs on the shared frame for every camera. With a model of its own frame size (`--camera-fit model`) that is the model's frame, the same as before. At each camera's own pixels, the smaller cameras are padded up to the largest: one 1920 × 1200 camera beside three 1280 × 1024 ones is 1.76 times the centroid model's pixels of four 1280 × 1024 cameras (estimated from the pixel counts, not measured). The instance model's crops are the same size either way. The sets are still copied to the GPU in one copy, of the largest camera's size for every camera.
 
+`campy-live-view` shows each camera whole in its own shape ([Watching it live](live-view.md)), and `campy-cage` scores a picture only against calibrations of its own size.
+
 Not supported yet: grey cameras beside colour ones in one set (`campy-live` stops and says so).
 
 A model meant for such a rig is best trained with `max_height` and `max_width` set on purpose: left empty, sleap-nn takes them from the largest frame in the labels, and enlarges the smaller cameras' frames to it ([Models](models.md#check-two-settings-when-you-reuse-an-old-config)).

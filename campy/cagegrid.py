@@ -692,6 +692,15 @@ def Ratios(vw, grid):
 	return out
 
 
+def CalibrationShape(camera, default):
+	# The (height, width) a camera's calibration was made at (its size, [width, height]), else default
+	try:
+		w, h = (int(v) for v in camera.size)
+		return (h, w)
+	except (TypeError, ValueError, AttributeError):
+		return tuple(default)
+
+
 def Identity(cameras, images, grid, maps=None):
 	"""
 	Each picture against every camera's calibration: the floor grid projected with calibration j onto picture i,
@@ -709,7 +718,10 @@ def Identity(cameras, images, grid, maps=None):
 	for i in range(len(names)):
 		ridge = vw.maps["fine"][i]
 		for j in range(len(names)):
-			# Calibration j's projection read on picture i (its size: the calibrations' are all the same here)
+			# Calibration j's projection read on picture i. Cameras of different sizes: a picture can only come from
+			# a camera of its own size, so a calibration of another size is no match (0), not one read off its edge
+			if tuple(vw.shapes[i]) != CalibrationShape(cameras[j], vw.shapes[j]):
+				continue
 			on, off = MeanRidge(vw, j, ridge, lines), MeanRidge(vw, j, ridge, shifted)
 			M[i, j] = on / off if off > 0 and np.isfinite(on) else 0.0
 	ri, cj = linear_sum_assignment(-M)
@@ -835,9 +847,22 @@ def DrawCheck(image, cameras, c, grid, cage, ratio=None, misses=None, note=None)
 
 
 def Sheet(pictures, tile=(640, 512), per_row=4):
-	"""The pictures side by side, each scaled to tile (width, height)."""
+	"""The pictures side by side, each scaled to fit tile (width, height) in its own shape, black around it
+	(cameras of different shapes are not stretched)."""
 	import cv2
-	tiles = [cv2.resize(p, tile, interpolation=cv2.INTER_AREA) for p in pictures]
+
+	def Fit(p):
+		h, w = p.shape[:2]
+		f = min(tile[0] / w, tile[1] / h)
+		size = (max(1, int(round(w * f))), max(1, int(round(h * f))))
+		if size == tuple(tile):
+			return cv2.resize(p, tile, interpolation=cv2.INTER_AREA)
+		out = np.zeros((tile[1], tile[0]) + p.shape[2:], p.dtype)
+		x, y = (tile[0] - size[0]) // 2, (tile[1] - size[1]) // 2
+		out[y:y + size[1], x:x + size[0]] = cv2.resize(p, size, interpolation=cv2.INTER_AREA)
+		return out
+
+	tiles = [Fit(p) for p in pictures]
 	while len(tiles) % per_row:
 		tiles.append(np.zeros_like(tiles[0]))
 	return np.vstack([np.hstack(tiles[i:i + per_row]) for i in range(0, len(tiles), per_row)])
