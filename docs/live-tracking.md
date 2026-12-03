@@ -1017,7 +1017,7 @@ Notes on the measurements:
   | Jetson AGX Orin | 4.7 / 4.0 | 11.3 / 10.2 / 13.7 / 15.2 | 11.4 / 10.1 / 13.6 / 14.8 | within 0.1 ms |
 
   Tracking started at frame 1 in every run but the Pro Max Slim's replay, which started at frame 2, as at `9dddb4b`. Each was one run; the two replay differences are within what these machines have shown between runs before.
-  The Windows 11 VM's recording checks recorded nothing: Quick Sync couldn't open (`Error creating a MFX session: -9`), because the VM came back from its restart without its graphics cards. Windows lists only its basic display adapter, and the Arc Pro B50 as not present. The checks will run again once the card is back.
+  The Windows 11 VM's recording checks recorded nothing: Quick Sync couldn't open (`Error creating a MFX session: -9`), because the VM came back from its restart without a graphics card: its Arc Pro B50 is now used for other work. Windows lists only its basic display adapter. So the VM has no hardware encoder for now, and no recording checks on 2.10.0rc1.
 
 ## Four cameras on the Pro Max Slim (26 October 2026)
 
