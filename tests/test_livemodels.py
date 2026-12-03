@@ -216,7 +216,7 @@ def test_the_pick_goes_into_the_recordings_config_and_campy_live(tmp_path, home)
 	s.folder, s.logs = str(tmp_path / "rec"), str(tmp_path / "rec" / "logs")
 	command = s.LiveCommand(1)
 	assert command[command.index("--instance") + 1] == newi
-	assert s.StatusDict()["live_models"] == {"centroid": c, "instance": newi, "picked": True}
+	assert s.StatusDict()["live_models"] == {"centroid": c, "instance": newi, "picked": True, "animals": 0}
 	# The config itself is as it was
 	assert newi not in open(path).read()
 

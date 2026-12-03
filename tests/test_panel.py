@@ -421,11 +421,16 @@ def test_a_recording_from_the_page(tmp_path, home):
 		assert code == 200 and b"campy session" in page
 		status = call(url, "/status.json")[1]
 		assert status["state"] == "ready" and status["launcher"] is None
-		assert [c["level"] for c in status["checks"]] == ["ok", "ok", "ok"]
+		assert [c["level"] for c in status["checks"]] == ["ok", "ok", "ok", "ok"]
+		assert status["animals"]["value"] == 5 # the config has no live.animals: campy-live's own
 		assert call(url, "/stop", {})[0] == 409 # nothing to stop
+		assert call(url, "/animals", {"animals": "x"}) == (409, {"error": "Animals to track: 'x' is not a whole number."})
+		assert call(url, "/animals", {"animals": 3}) == (200, {"ok": True})
+		assert call(url, "/status.json")[1]["animals"]["value"] == 3
 
-		# Start, with the experiment's fields
-		assert call(url, "/start", {"experiment": "Panel test", "animal_ids": "M1, M2", "notes": ""}) == (200, {"ok": True})
+		# Start, with the experiment's fields and the animal count
+		assert call(url, "/start", {"experiment": "Panel test", "animal_ids": "M1, M2", "notes": "", "animals": "2"}) == \
+			(200, {"ok": True})
 		assert call(url, "/start", {})[0] == 409 # one at a time
 		status = wait(url, lambda s: s["state"] == "recording" and s["health"].get("feed") and
 			all(c["frame"] > 20 for c in s["health"]["cameras"]))
@@ -456,6 +461,14 @@ def test_a_recording_from_the_page(tmp_path, home):
 		assert min(counts) > 20 and max(counts) < 60 * 20, counts
 		manifest = json.load(open(os.path.join(folder, "session.json")))
 		assert manifest["experiment"]["name"] == "Panel test" and manifest["experiment"]["animalIds"] == ["M1", "M2"]
+		# The animal count: in session.json's fields, the recording's live: section and campy-live's command line
+		assert manifest["experiment"]["fields"] == {"liveAnimals": 2}
+		assert status["launcher"]["live_models"]["animals"] == 2
+		with open(os.path.join(folder, "logs", "session-config.yaml"), encoding="utf-8") as f:
+			assert re.search(r"^\s+animals: 2\b.*entered on campy-session panel's page", f.read(), re.M)
+		live = json.load(open(os.path.join(folder, "campy-live-session.json")))
+		line = " ".join(live["commandLine"])
+		assert "--animals 2 --max-instances 2" in line, line
 	finally:
 		if proc.poll() is None:
 			os.killpg(proc.pid, signal.SIGINT)
@@ -979,6 +992,96 @@ def test_ctrl_c_at_any_instruction_of_the_idle_panel_closes_it(tmp_path, home, m
 			pytest.fail("Ctrl-C to the idle panel ended it with a traceback (trial {})".format(trial))
 		assert code == 0 and said[-1] == "Closed.", said[-3:]
 		assert signal.getsignal(signal.SIGINT) is before
+
+
+# ------------------------------------------------------------------ the animal count, for live tracking
+
+def live_panel(tmp_path, live=None, **acquire):
+	from test_session import write_config
+	sections = {"live": dict({"model": "none", "python": sys.executable}, **live)} if live is not None else {}
+	config = write_config(tmp_path / "c.yaml", dict({"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60}, **acquire), **sections)
+	return panel.Panel(str(config), browser=False)
+
+
+def test_the_animal_count_is_a_whole_number_from_1_to_20():
+	for given, n in ((3, 3), ("3", 3), (" 2 ", 2), (1.0, 1), ("20", 20)):
+		assert panel.AnimalCount(given) == (n, None)
+	for given, why in ((0, "is not from 1 to 20"), ("21", "is not from 1 to 20"), (-1, "is not from 1 to 20"),
+			("2.5", "is not a whole number"), ("", "is not a whole number"), (None, "is not a whole number"),
+			(True, "is not a whole number"), ("two", "is not a whole number"), ("nan", "is not a whole number"),
+			("inf", "is not a whole number")):
+		assert panel.AnimalCount(given)[0] is None and why in panel.AnimalCount(given)[1], given
+
+
+def test_campy_lives_own_animal_count_is_the_panels_fallback():
+	# A config with live.animals 0 runs campy-live with its own --animals and --max-instances: the page shows that
+	text = open(os.path.join(REPO, "campy", "live.py"), encoding="utf-8").read()
+	for option in ("--max-instances", "--animals"):
+		assert re.search(r'add_argument\("{}", type=int, default={}\b'.format(option, session.LIVE_ANIMALS), text), option
+
+
+def checks_text(p):
+	return [c[1] for c in p.checks]
+
+
+def test_the_page_sets_the_animal_count_for_the_recording_and_the_next_panel(tmp_path, home):
+	p = live_panel(tmp_path, {"animals": 2})
+	assert p.Status()["animals"] == {"value": 2, "config": 2, "most": 20, "max_instances": None}
+	line = next(t for t in checks_text(p) if t.startswith("Animals to track"))
+	assert line == "Animals to track: 2 (campy-live --animals 2, --max-instances 2)"
+	# Changed on the page before the start: the checks say what it does
+	assert p.SetAnimals("3") is None and p.animals == 3
+	line = next(t for t in checks_text(p) if t.startswith("Animals to track"))
+	assert line == "Animals to track: 3 (campy-live --animals 3, --max-instances 3); the config's is 2"
+	assert "not a whole number" in p.SetAnimals("2.5") and p.animals == 3
+	# Start: the page's box (a bad one stops it), into session.json's fields and the recording's live: section
+	assert "is not from 1 to 20" in p.Start({"animals": "0"}) and p.wanted is None
+	assert p.Start({"animals": "4", "animal_ids": "M1, M2"}) is None
+	assert p.wanted["animals"] == 4 and p.animals == 4 and p.health.animals == 4
+	args = p.Args(p.wanted)
+	assert json.loads(args[args.index("--sessionFields") + 1]) == {"liveAnimals": 4}
+	# Remembered for this config's next panel
+	assert live_panel(tmp_path, {"animals": 2}).Status()["animals"]["value"] == 4
+	# A Start without the box (an older page): the panel's own count
+	q = live_panel(tmp_path, {"animals": 2})
+	assert q.Start({}) is None and q.wanted["animals"] == 4
+
+
+def test_the_sleap_engine_note_and_a_max_instances_below_the_count(tmp_path, home, monkeypatch):
+	# live.animals 0: campy-live's own 5
+	p = live_panel(tmp_path, {})
+	assert p.animals == 5 and p.Status()["animals"]["config"] == 5
+	# With trained models, another count is another input shape for --fixed-crops: the compiled engines are built again
+	p.config.live["model"] = "sleap"
+	p.animals = 2
+	level, text = p.AnimalsCheck()
+	assert level == "ok" and "the config's is 5: a pair's first start with 2 builds its compiled engines" in text
+	# --max-instances in live.args: kept; below the count, a warning (campy-live can't keep that many identities)
+	p = live_panel(tmp_path, {"animals": 3, "args": ["--max-instances", "2"]})
+	assert p.Status()["animals"]["max_instances"] == 2
+	level, text = p.AnimalsCheck()
+	assert level == "warn" and "live.args gives --max-instances 2: campy-live finds at most 2" in text
+	assert p.Start({"animals": 2}) is None # a warning only
+	assert p.AnimalsCheck() == ("ok", "Animals to track: 2 (campy-live --animals 2, --max-instances 2 from live.args); "
+		"the config's is 3") # no engine note: --max-instances, the engines' shape, is the config's
+
+
+def test_without_live_tracking_there_is_no_animal_count(tmp_path, home):
+	p = live_panel(tmp_path)
+	assert p.Status()["animals"] is None and p.animals is None
+	assert not any(t.startswith("Animals to track") for t in checks_text(p))
+	assert "no live tracking" in p.SetAnimals(3)
+	assert p.Start({"animals": "3"}) is None and "animals" not in p.wanted and "--sessionFields" not in p.Args(p.wanted)
+
+
+def test_the_page_has_the_animal_count_box():
+	from campy import panelpage
+	page = panelpage.PAGE
+	assert 'id="animalbox" hidden' in page and 'id="animals" type="number" min="1" max="20" step="1"' in page
+	assert 'animals: $("animalbox").hidden ? null : $("animals").value.trim()' in page
+	assert 'post("/animals", {animals: $("animals").value.trim()})' in page and "renderAnimals(s.animals)" in page
+	assert "to track: is the count right?" in page # Animal IDs that don't count as many
 
 
 # ------------------------------------------------------------------ the LEDs' power, asked for at Start
