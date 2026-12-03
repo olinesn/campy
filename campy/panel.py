@@ -29,7 +29,12 @@ held when any config in the folder asks for it.
 What the page shows, once a second:
 
 - before the start: the experiment's fields (experiment, animal IDs, notes,
-  for session.json); with trained models (live: model: sleap), the model
+  for session.json); with live tracking (a live: section), the number of
+  animals to track (AnimalCount): campy-live's --animals, the 3D identities
+  0 ... n-1, and its --max-instances unless live.args gives one, for this
+  panel's recordings only, kept in each one's session.json
+  (sessionFields.liveAnimals) and its live: section, and remembered for the
+  config's next panel; with trained models (live: model: sleap), the model
   picker: the centroid and instance models campy-live tracks with, from the
   config's pair, panel.model_sets and the folders in panel.models, each with its
   settings and score (campy/livemodels.py), for this panel's recordings only
@@ -219,6 +224,60 @@ def LedPower(names, given):
 		leds.append({"led": name, "driver_mA": values[0], "fiber_tip_uW": values[1]})
 	return {"leds": leds, "at": datetime.now().astimezone().isoformat(timespec="seconds"),
 		"measured": "at the fiber tip, before the animal was connected (confirmed on the panel's page at Start)"}, None
+
+
+ANIMALS_REMEMBER = "panel-animals.json" # the page's last animal count started, for each config
+
+
+def AnimalsFile():
+	return os.path.join(session.StatusDir(), ANIMALS_REMEMBER)
+
+
+def AnimalsRemembered(path, config):
+	"""The animal count last started with this config, or None."""
+	try:
+		with open(path) as f:
+			got = strictjson.load(f).get(pico.ConfigKey(config))
+		n = got.get("animals") if isinstance(got, dict) else None
+		return n if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= session.MOST_ANIMALS else None
+	except (OSError, ValueError, AttributeError):
+		return None
+
+
+def AnimalsRemember(path, config, n):
+	try:
+		with open(path) as f:
+			everything = strictjson.load(f)
+		if not isinstance(everything, dict):
+			everything = {}
+	except (OSError, ValueError):
+		everything = {}
+	everything[pico.ConfigKey(config)] = {"animals": n, "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+	try:
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		session.WriteJson(path, everything)
+	except OSError:
+		pass
+
+
+def AnimalCount(value):
+	"""
+	The page's number of animals to track: (n, None), n a whole number from 1
+	to session.MOST_ANIMALS, or (None, why not). "3" and 3.0 are 3; "2.5",
+	"", 0 and true are not.
+	"""
+	if isinstance(value, bool):
+		value = None
+	try:
+		f = float(str(value).strip())
+	except (TypeError, ValueError):
+		f = None
+	if f is None or f != f or f in (float("inf"), float("-inf")) or f != int(f):
+		return None, "Animals to track: {!r} is not a whole number.".format(value if value is not None else "")
+	n = int(f)
+	if not 1 <= n <= session.MOST_ANIMALS:
+		return None, "Animals to track: {} is not from 1 to {}.".format(n, session.MOST_ANIMALS)
+	return n, None
 
 
 def SameDrive(a, b):
@@ -1180,6 +1239,11 @@ class Panel:
 		self.ephys = EphysView(sglx, os.path.join(devs.pico.state_dir, "status.json") if devs is not None and
 			devs.pico is not None else None) if sglx is not None and sglxmod.RecordsProbe(sglx) else None
 		self.config_path, self.config, self.devices, self.lengths, self.picker = config.path, config, devs, lengths, picker
+		# The page's animal count: the last one started with this config, else the config's (live.animals), else
+		# campy-live's own; None without live tracking
+		self.animals = (AnimalsRemembered(AnimalsFile(), config.path) or self.ConfigAnimals()) if config.live is not None \
+			else None
+		health.animals = self.animals or health.animals
 		self.length = lengths[0]["seconds"] if lengths else None # the page's choice
 		self.health = health
 		self.disk.clear()
@@ -1188,6 +1252,46 @@ class Panel:
 		if old is not None and old.thread is not None: # the panel is open: this config's cameras from now on
 			old.Stop()
 			health.Start()
+
+	def ConfigAnimals(self):
+		# What the config alone would track: live.animals, or campy-live's own --animals when it is 0
+		return int((self.config.live or {}).get("animals") or 0) or session.LIVE_ANIMALS
+
+	def AnimalsCheck(self):
+		"""The checks' line on the animal count: campy-live's --animals and --max-instances with it, and what a count
+		other than the config's does to the compiled engines; None without live tracking."""
+		live, n = self.config.live, getattr(self, "animals", None)
+		if live is None or not n:
+			return None
+		pinned = session.LiveMaxInstances(live["args"])
+		pinned_text = any(str(a) == "--max-instances" or str(a).startswith("--max-instances=") for a in live["args"])
+		if pinned is not None and pinned < n:
+			return ("warn", "Animals to track: {}, but live.args gives --max-instances {}: campy-live finds at most {} "
+				"in each camera's frame, so it can't keep {} identities. Raise it in the config, or leave it out of "
+				"live.args (the count then sets it).".format(n, pinned, pinned, n))
+		text = "Animals to track: {} (campy-live --animals {}, --max-instances {})".format(n, n, "{} from live.args".format(
+			pinned if pinned is not None else "as live.args gives it") if pinned_text else n)
+		config_n = self.ConfigAnimals()
+		if n != config_n and not pinned_text and live["model"] == "sleap":
+			# --fixed-crops crops --max-instances animals in every frame: another count is another input shape
+			text += "; the config's is {}: a pair's first start with {} builds its compiled engines for that many " \
+				"(--engine; about 26-28 s on the Windows rigs' NVIDIA GPUs), then they load from the cache".format(config_n, n)
+		elif n != config_n:
+			text += "; the config's is {}".format(config_n)
+		return ("ok", text)
+
+	def SetAnimals(self, value):
+		# The page's animal count (/animals), for this panel's next recordings; an error text, or None
+		if self.config.live is None:
+			return "This config has no live tracking (no live: section): there is no animal count to set."
+		if self.session is not None or self.wanted is not None:
+			return "A recording is running: the animal count changes for the next one."
+		n, why = AnimalCount(value)
+		if why:
+			return why
+		self.animals = n
+		self.checks = self.Checks()
+		return None
 
 	def Busy(self):
 		# Why the experiment can't be changed now, or None
@@ -1255,6 +1359,9 @@ class Panel:
 				checks.append(("block", str(e)))
 		if getattr(self, "picker", None) is not None:
 			checks += self.picker.Checks()
+		animals = self.AnimalsCheck()
+		if animals is not None:
+			checks.append(animals)
 		if live is not None and live.get("calibration"):
 			checks.append(CalibrationCheck(live["calibration"], cage=(self.config.post or {}).get("cage")))
 		trigger = TriggerCheck(self.config.acquire, self.devices.pico if self.devices is not None else None,
@@ -1414,6 +1521,15 @@ class Panel:
 						devices.When(fields["pico_at"])
 				except session.SessionError as e:
 					return str(e)
+			if self.config.live is not None:
+				# The animal count the page shows (sent with Start; the panel's own when the page sends none)
+				n, why = AnimalCount(fields["animals"]) if fields.get("animals") not in (None, "") else (self.animals, None)
+				if why:
+					return why
+				self.animals = n
+				fields = dict(fields, animals=n)
+			else:
+				fields = {k: v for k, v in fields.items() if k != "animals"}
 			self.checks = self.Checks()
 			# The disk check alone can be passed over, from the page's confirm that names the shortfall (data moved off
 			# during the session, say); every other block can't
@@ -1445,6 +1561,13 @@ class Panel:
 					delete=bool(fields.get("copy_delete")), length=chosen["name"])
 			else:
 				copyqueue.Remember(copyqueue.RememberFile(), self.config.path, to, delete=bool(fields.get("copy_delete")))
+			if fields.get("animals"):
+				AnimalsRemember(AnimalsFile(), self.config.path, fields["animals"])
+				ids = [a for a in str(fields.get("animal_ids") or "").replace(";", ",").split(",") if a.strip()]
+				Say("Animals to track: {}{}".format(fields["animals"], " (the page has {} animal ID{})".format(len(ids),
+					"" if len(ids) == 1 else "s") if ids and len(ids) != fields["animals"] else ""))
+				if self.health is not None:
+					self.health.animals = fields["animals"]
 			if names:
 				LedRemember(LedPowerFile(), self.config.path, fields["led_power"])
 				Say("LED power, confirmed for this recording: {}".format("; ".join("{} {:g} mA, {:g} µW at the fiber tip".format(
@@ -1469,11 +1592,15 @@ class Panel:
 		notes = " ".join(str(fields.get("notes") or "").split())
 		if notes:
 			args += ["--notes", notes]
+		# Into session.json's fields, with the config's own (sessionFields): the LED powers, the animal count
+		more = {}
 		if isinstance(fields.get("led_power"), dict):
-			# Into session.json's fields, with the config's own (sessionFields)
+			more["ledPower"] = fields["led_power"]
+		if fields.get("animals"):
+			more["liveAnimals"] = fields["animals"]
+		if more:
 			own = self.config.Value("sessionFields", {})
-			args += ["--sessionFields", strictjson.dumps(dict(own if isinstance(own, dict) else {},
-				ledPower=fields["led_power"]))]
+			args += ["--sessionFields", strictjson.dumps(dict(own if isinstance(own, dict) else {}, **more))]
 		return args
 
 	def LedNames(self):
@@ -1724,6 +1851,9 @@ class Panel:
 			"bouts": self.BoutStatus(),
 			"launcher": launcher, "health": self.health.snapshot, "recording": recording,
 			"models": self.picker.Status() if getattr(self, "picker", None) is not None else None,
+			"animals": {"value": self.animals, "config": self.ConfigAnimals(), "most": session.MOST_ANIMALS,
+				"max_instances": session.LiveMaxInstances(self.config.live["args"])}
+				if self.config.live is not None and getattr(self, "animals", None) else None,
 			"disk": self.Disk(free, rate, s, folder or self.RecordsInto()),
 			"alerts": {"open": open_, "resolved": resolved}, "problems": problems, "bookmarks": marks, "summary": summary,
 			"copies": dict(self.copies.Status(), close_when_copied=self.close_when_copied),
@@ -1957,6 +2087,8 @@ class Panel:
 					error, mark = panel.Bookmark(body.get("note", ""))
 				elif url.path == "/bouts":
 					error = panel.Bouts(body)
+				elif url.path == "/animals":
+					error = panel.SetAnimals(body.get("animals"))
 				elif url.path == "/models":
 					error = panel.Models(body)
 				elif url.path == "/models-scan":
@@ -2101,7 +2233,9 @@ class Panel:
 		try:
 			pick = self.picker.Pick() if self.picker is not None else None
 			page = dict(self.devices.pico.page) if self.devices is not None and self.devices.pico is not None else None
-			config = session.Config(self.config_path, args, live=pick, pico_set=page)
+			# The page's animal count, as if the config's live.animals said it (session-config.yaml marks it)
+			live = dict(pick or {}, **({"animals": fields["animals"]} if fields.get("animals") else {}))
+			config = session.Config(self.config_path, args, live=live, pico_set=page)
 			# The page's box copies it, in the background, once it has ended: not the post copy step, which would keep
 			# the next recording waiting
 			config.post["copy"] = {}
