@@ -19,10 +19,17 @@ setup(
 					# draws with OpenCV, in Qt's window (PyQt5, above). Headless: no GUI of its own, whose Qt
 					# would clash with PyQt5's
 					'opencv-python-headless',
+					# LUC3D-LIVE's contract (github.com/olinesn/LUC3D-LIVE, packages/feeds): the cameras' live feed,
+					# the results ring, their health checks and the host clock, which campy.livefeed, campy.liveresults,
+					# campy.livehealth, campy.clock and campy.strictjson are. campy needs nothing else of LUC3D-LIVE.
+					# Not on PyPI: install it first (docs/install.md)
+					'luc3d-live-feeds',
 					],
+	# Live tracking and live ephys (campy-live, campy-live-view, campy-live-flag, campy-watch, campy-ephys) are
+	# LUC3D-LIVE's, installed in the environments that run them (docs/install.md)
 	extras_require={
-		# campy-live's 3D step (campy/pose3d.py) and campy-ephys's template matching
-		# (campy/ephyssort.py) in numba's compiled loops: the same numbers, faster; without it, numpy
+		# The 3D step (campy/pose3d.py, which campy-live runs) in numba's compiled loops: the same numbers, faster;
+		# without it, numpy
 		"fast3d": ["numba"],
 		# RatCam (cameraMake "ratcam"): the host package of nir-eye-cam
 		"ratcam": ["nireyecam @ git+https://github.com/olinesn/nir-eye-cam.git#subdirectory=host"],
@@ -41,22 +48,17 @@ setup(
 			"campy-syncmatch = campy.syncmatch:Main",
 			"campy-flir-reset = campy.flirreset:Main",
 			"campy-linux-setup = campy.linuxsetup:Main",
-			"campy-live = campy.live:Main",
-			"campy-live-view = campy.liveview:Main",
 			"campy-live-export = campy.liveexport:Main",
 			"campy-rules = campy.rules:Main",
 			"campy-box = campy.box:Main",
-			"campy-live-flag = campy.liveflag:Main",
 			"campy-label-pack = campy.labelpack:Main",
 			"campy-label-merge = campy.labelmerge:Main",
 			"campy-session = campy.session:Main",
 			"campy-model-eval = campy.modeleval:Main",
 			"campy-model-fit = campy.modelfit:Main",
 			"campy-notify = campy.notify:Main",
-			"campy-watch = campy.livewatch:Main",
 			"campy-infer = campy.infer:Main",
 			"campy-train-check = campy.traincheck:Main",
-			"campy-ephys = campy.ephyslive:Main",
 		]
 	}
 )

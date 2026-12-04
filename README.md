@@ -12,10 +12,12 @@ A conda environment with Python 3.12 and ffmpeg, then campy from this repository
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
 git clone -b master https://github.com/olinesn/campy.git
+git clone https://github.com/olinesn/LUC3D-LIVE.git
 cd campy
+pip install -e ../LUC3D-LIVE/packages/feeds
 pip install -e .
 ```
-Each camera maker's software (Spinnaker and PySpin for FLIR, Pylon and pypylon for Basler), GPU encoding and its drivers: [Installation](docs/install.md). Live tracking runs in a second environment, with PyTorch and sleap-nn: [Live tracking](docs/live-tracking.md#two-python-environments).
+Each camera maker's software (Spinnaker and PySpin for FLIR, Pylon and pypylon for Basler), GPU encoding and its drivers: [Installation](docs/install.md). Live tracking runs in a second environment, with PyTorch and sleap-nn: [Live tracking](docs/live-tracking.md#two-python-environments). The live programs (`campy-live`, `campy-live-view`, `campy-live-flag`, `campy-watch`, `campy-ephys`) are [LUC3D-LIVE](https://github.com/olinesn/LUC3D-LIVE)'s, the live companion to LUC3D: a platform of modules (pose, ephys) that runs beside campy. campy itself needs only LUC3D-LIVE's small contract package, the cameras' live feed ([Installation](docs/install.md)).
 
 ## Record
 
@@ -37,8 +39,8 @@ Each run records into a new folder inside the config's `videoFolder`, named by t
 | `campy-linux-setup` | Linux, once per computer: give the FLIR cameras to their users and raise USB buffer memory, without Spinnaker's installer | [FLIR cameras](docs/flir.md#linux-camera-access-and-usb-memory-campy-linux-setup) |
 | `campy-align`, `campy-synctest` | Put every camera on the trigger's timeline; check that cameras expose together | [Triggering and synchronization](docs/sync.md) |
 | `campy-session` | A tracked recording in one command (`run`), from a page in the browser (`panel`), and what to do after a clean stop (`post`: remux, export, copy) | [Live tracking](docs/live-tracking.md#in-one-command-campy-session) |
-| `campy-live` | Track animals live, in 2D and 3D, while campy records | [Live tracking](docs/live-tracking.md) |
-| `campy-live-view` | Watch the cameras and the tracking live | [Watching it live](docs/live-view.md) |
+| `campy-live` | Track animals live, in 2D and 3D, while campy records ([LUC3D-LIVE](https://github.com/olinesn/LUC3D-LIVE)) | [Live tracking](docs/live-tracking.md) |
+| `campy-live-view` | Watch the cameras and the tracking live (LUC3D-LIVE) | [Watching it live](docs/live-view.md) |
 | `campy-cage` | Make the cage that the 3D is kept inside from a box's own 1-inch grid, with no clicking, and check that each camera's picture matches its calibration | [3D poses](docs/pose3d.md#the-cage-from-the-enclosures-grid-campy-cage) |
 | `campy-live-export` | Open a tracked recording in LUC3D | [Live tracking](docs/live-tracking.md#opening-a-tracked-recording-in-luc3d) |
 | `campy-live-flag`, `campy-label-pack`, `campy-label-merge`, `campy-model-eval`, `campy-model-fit` | Find the frames a model gets wrong, label them for the next model, and compare models on a rig | [Models](docs/models.md) |

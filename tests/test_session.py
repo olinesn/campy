@@ -121,7 +121,7 @@ def test_the_view_without_tracking_runs_at_display_frame_rate(tmp_path, monkeypa
 	s = session.Session(session.Config(str(config)), live_python="py")
 	s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
 	s.StartView()
-	assert started == [["py", "-m", "campy.liveview", "--cameras", "2", "--name", "rig", "--fps", "7.5",
+	assert started == [["py", "-m", "luc3d_live.liveview", "--cameras", "2", "--name", "rig", "--fps", "7.5",
 		"--pause-sec", "60.0", "--stop-sec", "10.0"]] # alertNoFramesSec: campy's default
 	# With tracking, the view keeps up with campy-live's results: no --fps
 	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "displayFrameRate": 7.5}, live={"model": "none"})
@@ -148,7 +148,7 @@ def test_campy_lives_options_come_from_the_config(tmp_path):
 	s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
 	command = s.LiveCommand(1)
 	text = " ".join(command)
-	for part in ("py -m campy.live --cameras 3 --name rig --model sleap", "--centroid C --instance I",
+	for part in ("py -m luc3d_live_pose.live --cameras 3 --name rig --model sleap", "--centroid C --instance I",
 			"--animals 4 --max-instances 5", "--calibration cal.toml", "--frame-shape 1024x1280x1", "--engine off",
 			"--ready-file", "--stop-file", "--wait-sec 600"):
 		assert part in text, (part, text)
@@ -248,16 +248,6 @@ def test_register_live_writes_this_python(home, capsys):
 	assert "written to" in capsys.readouterr().out
 
 
-def test_the_live_environment_must_run_the_same_feed_code(tmp_path):
-	env = dict(os.environ, PYTHONPATH=REPO)
-	found = session.CheckLiveEnv(sys.executable, env)
-	assert found["feed"] == session.FeedCode()[1]
-	other = tmp_path / "other"
-	shutil.copytree(os.path.join(REPO, "campy"), str(other / "campy"))
-	with open(str(other / "campy" / "livefeed.py"), "a") as f:
-		f.write("\n# another campy\n")
-	with pytest.raises(session.SessionError, match="runs another campy than this one"):
-		session.CheckLiveEnv(sys.executable, dict(os.environ, PYTHONPATH=str(other)))
 
 
 def test_the_live_environment_needs_sleap_nn_0_3_5(tmp_path):
@@ -271,8 +261,26 @@ def test_the_live_environment_needs_sleap_nn_0_3_5(tmp_path):
 	assert "has sleap-nn 0.3.3" in old and "sleap-nn>=0.3.5" in old
 	assert "has no torch or sleap-nn" in session.LiveEnvProblem("py", dict(ok, torch=False), "sleap")
 	assert session.LiveEnvProblem("py", {"torch": False, "sleap_nn": False, "sleap_nn_version": None}, "none") is None
-	from campy import live
+	# campy-live is LUC3D-LIVE's: an environment without it can't run any model (an older campy's probe didn't say)
+	assert found["luc3d_live"] is True
+	assert "has no LUC3D-LIVE" in session.LiveEnvProblem("py", dict(ok, luc3d_live=False), "sleap")
+	assert "has no LUC3D-LIVE" in session.LiveEnvProblem("py", dict(ok, luc3d_live=False), "none")
+	assert session.LiveEnvProblem("py", dict(ok, luc3d_live=True), "sleap") is None
+	from luc3d_live_pose import live
 	assert session.LIVE_SLEAP_NN == live.SLEAP_NN
+
+
+def test_the_live_environment_reads_the_same_contract_version(monkeypatch):
+	# The two environments share the rings' layout: the contract package's major version (luc3d_feeds), no longer
+	# a hash of campy's two feed files
+	import luc3d_feeds
+	here, code = session.FeedCode()
+	assert code == "contract {}".format(luc3d_feeds.CONTRACT_VERSION[0])
+	monkeypatch.setattr(session, "Probe", lambda python, env=None: {"feed": code, "campy": here})
+	assert session.CheckLiveEnv("py")["feed"] == code
+	monkeypatch.setattr(session, "Probe", lambda python, env=None: {"feed": "contract 99", "campy": "/old"})
+	with pytest.raises(session.SessionError, match="another contract version than this one \\(contract 99 against"):
+		session.CheckLiveEnv("py")
 
 
 def started(args):
@@ -411,10 +419,12 @@ def test_a_tracked_recording_in_one_command(tmp_path, home):
 	# Everything in the recording's folder, each program's output marked here
 	logs = folder / "logs"
 	assert sorted(p.name for p in logs.iterdir()) == ["campy-acquire.log", "campy-acquire.yaml", "campy-live.log",
-		"campy-live.ready", "campy-watch.log", "post.json", "post.log", "session-config.original.yaml",
-		"session-config.yaml"]
+		"campy-live.ready", "campy-watch.log", "luc3d-live.log", "post.json", "post.log",
+		"session-config.original.yaml", "session-config.yaml"]
 	assert "campy-watch: watching Camera0, Camera1." in (logs / "campy-watch.log").read_text()
 	assert "campy-watch: the recording ended." in (logs / "campy-watch.log").read_text()
+	# campy-watch runs under LUC3D-LIVE's supervisor, which ends with it
+	assert "campy-watch ended with the recording: ending the others." in (logs / "luc3d-live.log").read_text()
 	assert "[acquire] Camera0 saved 60 frames" in out and "[live]" in out
 	assert "campy-live is ready" in out and "campy-live finished: the feed ended." in out
 	ran = yaml.safe_load((logs / "campy-acquire.yaml").read_text())
@@ -620,7 +630,7 @@ def test_campy_live_stops_waiting_when_campy_session_ended_first(tmp_path):
 	threading.Thread(target=stand_in.wait, daemon=True).start() # reaped as it ends, as a shell reaps campy-session
 	env = dict(os.environ, PYTHONPATH=REPO, PYTHONUNBUFFERED="1")
 	t0 = time.monotonic()
-	proc = subprocess.run([sys.executable, "-m", "campy.live", "--model", "none", "--cameras", "1", "--name",
+	proc = subprocess.run([sys.executable, "-m", "luc3d_live_pose.live", "--model", "none", "--cameras", "1", "--name",
 		"campy-test-orphan-{}".format(os.getpid()), "--wait-sec", "600", "--launcher-pid", str(stand_in.pid)],
 		cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60)
 	stand_in.wait()
@@ -865,6 +875,7 @@ def test_without_watch_no_campy_watch(tmp_path, home):
 	proc.wait(timeout=120)
 	assert proc.returncode == 0, "".join(lines)
 	assert not (the_folder(clips) / "logs" / "campy-watch.log").exists()
+	assert not (the_folder(clips) / "logs" / "luc3d-live.log").exists()
 
 
 @POSIX

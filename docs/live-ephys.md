@@ -1,6 +1,6 @@
 # Live electrophysiology from SpikeGLX
 
-*Being built. What exists so far: the engine (`campy/ephyslive.py`), `campy-ephys bench`, which measures what it costs, the campy-session panel's **Live ephys** card, which shows it ([below](#in-the-panel-the-live-ephys-card)), and a live sorter trained on a Kilosort 4 sort, which can also find spikes with the templates themselves, below the threshold, and move them with the probe's drift ([below](#a-live-sorter-from-a-kilosort-4-sort)).*
+*Being built. What exists so far: the engine (`luc3d_live_ephys/ephyslive.py`, in [LUC3D-LIVE](https://github.com/olinesn/LUC3D-LIVE)), `campy-ephys bench`, which measures what it costs, the campy-session panel's **Live ephys** card, which shows it ([below](#in-the-panel-the-live-ephys-card)), and a live sorter trained on a Kilosort 4 sort, which can also find spikes with the templates themselves, below the threshold, and move them with the probe's drift ([below](#a-live-sorter-from-a-kilosort-4-sort)).*
 
 A Neuropixels probe recorded by SpikeGLX can be watched live: a few channels scrolling like an oscilloscope, and its spikes, found by a threshold on every channel, as snippets, firing rates and a map of the probe. campy reads the probe's samples from SpikeGLX while SpikeGLX records them, and changes nothing in SpikeGLX.
 
@@ -19,7 +19,7 @@ SpikeGLX's own example measures 2 to 3 ms from a signal at the probe to a reacti
 
 ## What campy does with them
 
-Each piece of samples, as it arrives (`campy/ephyslive.py`):
+Each piece of samples, as it arrives (LUC3D-LIVE's `luc3d_live_ephys/ephyslive.py`):
 
 1. **Read** them from SpikeGLX with read-only calls only. The reader can't call anything that would start, stop or change SpikeGLX: it is given only the calls that read. If it falls more than 1 s behind (the computer busy), it skips to the newest samples and counts what it skipped, rather than fall further behind.
 2. **High-pass** each channel: a 3rd-order Butterworth at 300 Hz, Kilosort 4's. Kilosort runs its filter forwards and backwards, which a live filter can't, since it would need samples that haven't come yet. This one runs forwards only, so a spike's trough comes up to 3 samples (0.1 ms) earlier than Kilosort's, and its shape is a little different.
@@ -178,7 +178,7 @@ Not yet tried with the rig's own OneBox and Pico.
 
 ## A live sorter from a Kilosort 4 sort
 
-`campy/ephyssort.py`. Templates are trained on a recording of the same probe that Kilosort 4 sorted, then each live spike is matched to them.
+LUC3D-LIVE's `luc3d_live_ephys/ephyssort.py`. Templates are trained on a recording of the same probe that Kilosort 4 sorted, then each live spike is matched to them.
 
 ```bash
 campy-ephys train --replay <run>_g0_t0.imec0.ap.bin --phy <Kilosort's output folder> --out templates.npz [--span 0:600]
@@ -209,7 +209,7 @@ On a multi-shank probe the card matches each shank in a thread of its own, at th
 
 ### Templates from a recording session: `campy-ephys templates`
 
-`campy/ephystemplates.py` does the whole of it from a session's folder, on the PC that recorded it:
+LUC3D-LIVE's `luc3d_live_ephys/ephystemplates.py` does the whole of it from a session's folder, on the PC that recorded it:
 
 ```bash
 campy-ephys templates --session <recording folder> --out <folder> --kilosort-python <Kilosort 4's python>

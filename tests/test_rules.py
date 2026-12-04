@@ -1,6 +1,6 @@
 """campy-rules (campy/rules.py): rules on campy-live's results, and the outputs board they switch.
 
-The rules run on rows made here, as campy-live makes them (campy/live.py's
+The rules run on rows made here, as campy-live makes them (luc3d_live_pose/live.py's
 RowType): 3 cameras, 3 animals, nodes nose, head, tail. The live tests read a
 real results feed (campy/liveresults.py) and, for the board, the sketch
 itself in real time on a pseudo-terminal (tests/arduino_sim live), with a
@@ -12,7 +12,8 @@ import json, os, subprocess, sys, threading, time, types
 import numpy as np
 import pytest
 
-from campy import clock, live, livefeed, liveresults, rules
+from luc3d_live_pose import live
+from campy import clock, livefeed, liveresults, rules
 from campy.trigger import outputs
 
 from test_livefeed import name
