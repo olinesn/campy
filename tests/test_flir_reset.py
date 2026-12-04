@@ -372,130 +372,21 @@ def test_main_gige_releases_the_system(user, monkeypatch, capsys):
 
 # ------------------------------------------------------------------ through Aravis (no Spinnaker)
 
-USB3_LINK, USB2_LINK = 500_000_000, 40_000_000 # DeviceLinkSpeed, bytes/s
+def test_aravis_run_is_the_aravis_cameras_link_reset_with_campys_words(reset, monkeypatch):
+	# The check and reset themselves are tested in aravis-cameras (tests/test_linkreset.py), on the same lines
+	from aravis_cameras import linkreset
+	asked = {}
 
+	def run(say, expected=None, access_hint=None):
+		asked.update(say=say, expected=expected, access_hint=access_hint)
+		say("24243505: SuperSpeed link, throughput limit 380 MB/s.")
+		return 7
 
-class ArvCamera:
-	"""
-	A FLIR USB3 camera as Aravis sees it: as the BFS-U3-13Y3M on the EVO-X2 on 2026-11-24, DeviceReset makes it
-	leave the device list for `away` listings and come back with its saved limit. vendor: "Point Grey Research"
-	on firmware 1608.
-	"""
-	def __init__(self, serial="24243505", link=USB3_LINK, limit=USB2, saved=SAVED, has_limit=True, back=True,
-			back_link=USB3_LINK, away=3, vendor="FLIR"):
-		self.serial, self.link, self.limit, self.saved, self.has_limit = serial, link, limit, saved, has_limit
-		self.back, self.back_link, self.away, self.vendor = back, back_link, away, vendor
-		self.resets, self.opens, self.gone = 0, 0, 0
-
-	@property
-	def device_id(self):
-		return "{}-1E10{:08X}-{:08X}".format(self.vendor, int(self.serial), int(self.serial))
-
-	def listed(self):
-		return self.gone <= 0 and (self.back or not self.resets)
-
-	# Aravis's device, opened
-	def get_device(self):
-		return self
-
-	def get_integer_feature_value(self, name):
-		return {"DeviceLinkSpeed": self.link, "DeviceLinkThroughputLimit": self.limit}[name]
-
-	def get_feature(self, name):
-		return None if name == "DeviceLinkThroughputLimit" and not self.has_limit else name
-
-	def execute_command(self, name):
-		assert name == "DeviceReset"
-		self.resets += 1
-		self.gone = self.away
-		self.limit, self.link = self.saved, self.back_link
-
-
-class FakeFlirAravis(types.ModuleType):
-	"""campy.cameras.flir_aravis, and its Aravis: the cameras listed, their serial numbers, Find."""
-
-	def __init__(self, cams):
-		super().__init__("flir_aravis")
-		self.cams, self.updates = cams, 0
-		self.Aravis = self
-		outer = self
-		self.Camera = types.SimpleNamespace(new=lambda device_id: outer.open(device_id))
-
-	def open(self, device_id):
-		cam = next(c for c in self.listing if c.device_id == device_id)
-		cam.opens += 1
-		return cam
-
-	def update_device_list(self):
-		self.updates += 1
-		for cam in self.cams:
-			cam.gone -= 1
-		self.listing = [c for c in self.cams if c.listed()]
-
-	def get_n_devices(self):
-		return len(self.listing)
-
-	def get_device_id(self, i):
-		return self.listing[i].device_id
-
-	def get_device_vendor(self, i):
-		return self.listing[i].vendor
-
-	def get_device_protocol(self, i):
-		return "USB3Vision"
-
-	def GetSerialNumber(self, device_id):
-		return next(c.serial for c in self.cams if c.device_id == device_id)
-
-	def Find(self, serial):
-		self.update_device_list()
-		return next((c.device_id for c in self.listing if c.serial == serial), None)
-
-
-def test_aravis_stuck_camera_is_reset(reset, capsys):
-	cam = ArvCamera()
-	assert reset.AravisRun(FakeFlirAravis([cam])) == 0
-	out = capsys.readouterr().out
-	assert cam.resets == 1 and cam.limit == SAVED
-	# The same words as through Spinnaker
-	assert "24243505: SuperSpeed link, but throughput limit 43 MB/s, as on USB 2: resetting it." in out
-	assert "24243505: back on a SuperSpeed link, throughput limit 380 MB/s." in out
-
-
-def test_aravis_leaves_alone_a_camera_with_its_limit_a_usb2_one_and_one_without_the_setting(reset, capsys):
-	cams = [ArvCamera(serial="1", limit=SAVED), ArvCamera(serial="2", link=USB2_LINK),
-		ArvCamera(serial="3", has_limit=False)]
-	assert reset.AravisRun(FakeFlirAravis(cams)) == 0
-	assert [c.resets for c in cams] == [0, 0, 0]
-	out = capsys.readouterr().out
-	assert "1: SuperSpeed link, throughput limit 380 MB/s." in out
-	assert "2: HighSpeed link, left alone." in out
-	assert "3: SuperSpeed link, left alone." in out
-
-
-def test_aravis_finds_point_grey_cameras_and_resets_only_the_stuck_one(reset, capsys):
-	# Firmware 1608 says Point Grey Research to Aravis
-	old, fine = ArvCamera(serial="19060810", vendor="Point Grey Research"), ArvCamera(serial="2", limit=SAVED)
-	assert reset.AravisRun(FakeFlirAravis([old, fine])) == 0
-	assert (old.resets, fine.resets) == (1, 0)
-	assert "19060810: back on a SuperSpeed link, throughput limit 380 MB/s." in capsys.readouterr().out
-
-
-def test_aravis_camera_not_back_or_back_on_usb2(reset, capsys):
-	assert reset.AravisRun(FakeFlirAravis([ArvCamera(back=False)])) == 1
-	assert "24243505: not back 30 s after its reset." in capsys.readouterr().out
-	assert reset.AravisRun(FakeFlirAravis([ArvCamera(back_link=USB2_LINK)])) == 1
-	assert "24243505: back on a HighSpeed link." in capsys.readouterr().out
-
-
-def test_aravis_says_when_it_sees_fewer_and_when_there_are_none(reset, monkeypatch, capsys):
-	monkeypatch.setattr(reset, "ConnectedFlirDevices", lambda: 2)
-	assert reset.AravisRun(FakeFlirAravis([ArvCamera(limit=SAVED)])) == 0
-	assert "2 FLIR USB device(s) connected, but Aravis sees 1: can you open them? campy-linux-setup" in \
-		capsys.readouterr().out
-	monkeypatch.setattr(reset, "ConnectedFlirDevices", lambda: 0)
-	assert reset.AravisRun(FakeFlirAravis([])) == 0
-	assert "No FLIR cameras." in capsys.readouterr().out
+	monkeypatch.setattr(linkreset, "run", run)
+	monkeypatch.setattr(reset, "ConnectedFlirDevices", lambda: 3)
+	assert reset.AravisRun() == 7
+	assert asked["expected"] == 3 and "campy-linux-setup" in asked["access_hint"]
+	assert asked["say"] is reset.Say
 
 
 def test_library_choice(reset, monkeypatch, capsys):

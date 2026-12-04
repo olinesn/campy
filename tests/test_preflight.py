@@ -210,7 +210,7 @@ def test_driver_check_with_aravis(monkeypatch):
 	preflight.CheckDriver(cams, p, report)
 	(status, text), = lines(report, "driver")
 	assert status == FAIL and text.startswith("Camera 22168577 is on FLIR's own driver (PGRUSBCam3)")
-	assert "flir_winusb.ps1 winusb 22168577" in text
+	assert "aravis-cameras-winusb winusb 22168577" in text
 	# Without cameraSerials, any FLIR camera plugged in: a WARN (it may not be one of this rig's)
 	p, cams = cameras(["24243504"], flirBackend="aravis")
 	report = preflight.Report()
@@ -231,6 +231,18 @@ def test_driver_check_with_spinnaker(monkeypatch):
 	preflight.CheckDriver(cams, p, report)
 	(status, text), = lines(report, "driver")
 	assert status == FAIL and text.startswith("Camera 24243504 is on Microsoft's WinUSB driver, so Spinnaker")
+
+
+def test_driver_check_without_the_aravis_cameras_package_says_how_to_get_it(monkeypatch):
+	# A Windows rig that pulled campy without installing it again: the check says so, and nothing else breaks
+	from test_usbwin import slim
+	on_windows(monkeypatch, slim())
+	monkeypatch.setitem(sys.modules, "aravis_cameras", None)
+	p, cams = cameras(["22168577"], cameraSerials=["22168577"])
+	report = preflight.Report()
+	preflight.CheckDriver(cams, p, report)
+	(status, text), = lines(report, "driver")
+	assert status == WARN and "pip install -e ." in text
 
 
 def test_driver_check_only_on_windows(monkeypatch):

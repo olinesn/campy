@@ -82,7 +82,7 @@ STATUS_RECORDING, STATUS_COMPLETE, STATUS_INTERRUPTED, STATUS_FAILED = "recordin
 
 # The packages whose versions say how a recording was made, by program
 ACQUIRE_PACKAGES = ("numpy", "imageio", "imageio-ffmpeg", "PyYAML", "scipy", "pyserial", "psutil", "PyQt5",
-	"spinnaker-python", "PyGObject", "pypylon", "nireyecam")
+	"spinnaker-python", "aravis-cameras", "PyGObject", "pypylon", "nireyecam")
 LIVE_PACKAGES = ("numpy", "torch", "sleap-nn", "sleap-io", "tensorrt", "tensorrt-cu12", "tensorrt-cu13", "onnx",
 	"triton", "triton-windows", "pytorch-triton-rocm", "scipy", "PyYAML")
 

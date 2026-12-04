@@ -19,6 +19,9 @@ setup(
 					# draws with OpenCV, in Qt's window (PyQt5, above). Headless: no GUI of its own, whose Qt
 					# would clash with PyQt5's
 					'opencv-python-headless',
+					# FLIR cameras through open-source Aravis (flirBackend "aravis") and the Windows driver tool
+					# (aravis-cameras-winusb). Pure Python: Aravis itself is loaded only when it is used
+					'aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.1',
 					],
 	extras_require={
 		# campy-live's 3D step (campy/pose3d.py) and campy-ephys's template matching
