@@ -6,6 +6,7 @@ against its fake camera; the real cameras were tested by hand (docs/flir.md, "Ar
 """
 
 import importlib
+import os
 import sys
 import types
 
@@ -232,10 +233,12 @@ def aravis(monkeypatch):
 	arv_library.use(fake) # aravis-cameras uses the stand-in as Aravis
 	arv_devices.seen.clear()
 	monkeypatch.setattr(arv_devices, "LIST_GAP_S", 0.0)
+	monkeypatch.delenv("CAMPY_ARAVIS_DEVICES", raising=False)
 	from campy.cameras import flir_aravis as module
 	yield module, fake
 	arv_library.use(None)
 	arv_devices.seen.clear()
+	os.environ.pop("CAMPY_ARAVIS_DEVICES", None) # set by GetDeviceList in the main process
 
 
 def params(**values):
@@ -299,6 +302,25 @@ def test_a_camera_missing_from_one_listing_is_still_found(aravis):
 	assert module.GetDeviceList(module.LoadSystem({})) == [TOPB[0], TOPC[0]]
 	assert module.GetSerialNumber(TOPC[0]) == "19060810"
 	assert fake.updates >= 3 + arv_devices.LIST_QUIET - 1 # listed until nothing new came twice in a row
+
+
+def test_camera_processes_take_the_main_processs_list(aravis, monkeypatch):
+	# On Windows a camera another process has open is missing from every listing while it stays open: a camera
+	# process that listed after the others had opened theirs never found them (and stopped, "missing")
+	module, fake = aravis
+	monkeypatch.delenv(module.DEVICES_ENV, raising=False)
+	assert module.GetDeviceList(module.LoadSystem({})) == [TOPB[0], TOPC[0]] # the main process lists
+	listed = fake.updates
+	# A camera process, after the other cameras were opened: none would be listed now
+	monkeypatch.setattr(module.mp, "current_process", lambda: type("P", (), {"name": "Process-2"})())
+	arv_devices.seen.clear()
+	fake.hidden = {TOPB[0]: 99, TOPC[0]: 99}
+	assert module.GetDeviceList(module.LoadSystem({})) == [TOPB[0], TOPC[0]]
+	assert fake.updates == listed # it didn't list again
+	assert [module.GetSerialNumber(d) for d in (TOPB[0], TOPC[0])] == ["19490066", "19060810"]
+	fake.hidden = {}
+	camera, cam = open_camera(module) # and opens its own camera by its ID
+	assert cam["settingsConfig"] is True
 
 
 def test_opening_is_tried_again_while_another_process_has_it(aravis):
