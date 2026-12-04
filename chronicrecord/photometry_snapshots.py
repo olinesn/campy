@@ -25,6 +25,11 @@ For each bout it gives:
   values are blank, with a note;
 - how long each receiver took to reach half its step after its LED's edge;
 - clipping (a sample at the OneBox's range) and the dark level's noise;
+- a bout recorded with campy's panel's Video switch off (chronic_control.py's
+  CAMERA=0: the gate and the LEDs, no camera pulse) is read the same, its
+  flashes and receivers, with its frame columns blank (video "off"). A file
+  with neither camera pulses nor a flash is the gate check's blink (or a bout
+  with both Video and Photometry off): no readout;
 - with --campy, each camera's frames in the bout, against the OneBox's camera
   pulses, and the flashes' frames in campy's video, counted from 0 (the
   recording's first frame). They come from each camera's aligned.csv
@@ -124,11 +129,17 @@ def Bout(bin_path, args):
 	if len(gate_on):
 		row["gate_on_s"] = round((t0 + gate_on[0]) / rate, 6)
 	if not len(cam_on):
-		row["note"] = "no camera pulses (the gate check's blink?)"
-		return row
-	# The first camera pulse on the run's clock, and the pulses' rate on the OneBox's clock: --campy finds each
-	# bout's place among the Pico's triggers from them
-	row["camera_on_s"] = round((t0 + cam_on[0]) / rate, 6)
+		# The Video switch off (CAMERA=0): the LEDs flash with no camera pulse, and the bout is read all the same; with
+		# no flash either, the gate check's blink (or a bout with Video and Photometry both off)
+		if not any(len(Edges(bit(b))[0]) for b in (args.blue_bit, args.yellow_bit)):
+			row["note"] = "no camera pulses and no LED flash (the gate check's blink?)"
+			return row
+		row["video"] = "off"
+	else:
+		row["video"] = "on"
+		# The first camera pulse on the run's clock, and the pulses' rate on the OneBox's clock: --campy finds each
+		# bout's place among the Pico's triggers from them
+		row["camera_on_s"] = round((t0 + cam_on[0]) / rate, 6)
 	if len(cam_on) > 1:
 		row["camera_hz"] = round((len(cam_on) - 1) / ((cam_on[-1] - cam_on[0]) / rate), 6)
 	green =data[:, ch[args.green]].astype(np.float64) * volts
@@ -333,16 +344,18 @@ def Main(argv=None):
 	if not files:
 		raise SystemExit("No OneBox files (*.obx0.obx.bin) in {} or its spikeglx\\ folder.".format(args.folder))
 	rows = [Bout(f, args) for f in files]
-	bouts = [r for r in rows if r["camera_pulses"]]
+	bouts = [r for r in rows if "video" in r] # with camera pulses, or the LEDs' flashes with the Video switch off
 	for i, r in enumerate(bouts):
 		r["bout"] = i + 1
-	if args.campy:
+	if args.campy and not any(r["camera_pulses"] for r in bouts):
+		print("No camera pulses in any bout (the Video switch off): no frames of campy's to place.")
+	elif args.campy:
 		for line in AddCampyFrames(bouts, args.campy):
 			print(line)
 	keys = []
 	for r in rows:
 		keys += [k for k in r if k not in keys]
-	front = ["bout", "file", "gate_on_s", "camera_pulses", "order", "gap_ms", "green_V", "red_V", "note"]
+	front = ["bout", "file", "gate_on_s", "video", "camera_pulses", "order", "gap_ms", "green_V", "red_V", "note"]
 	keys = [k for k in front if k in keys] + [k for k in keys if k not in front]
 	out = args.csv or os.path.join(args.folder, "photometry_snapshots.csv")
 	with open(out, "w", newline="") as f:
@@ -350,7 +363,7 @@ def Main(argv=None):
 		w.writeheader()
 		w.writerows(rows)
 	for r in rows:
-		if not r["camera_pulses"]:
+		if "video" not in r:
 			print("{}: {}".format(r["file"], r.get("note", "")))
 			continue
 		if "green_V" not in r:
@@ -358,9 +371,9 @@ def Main(argv=None):
 			continue
 		volts = {k: "{:+.4f}".format(r[k]) if isinstance(r[k], float) else "blank"
 			for k in ("green_V", "red_V", "dark_green_V", "dark_red_V")}
-		print("bout {bout}: {camera_pulses} pulses, {order}, gap {gap_ms} ms; green {green_V} V, red {red_V} V "
+		print("bout {bout}: {pulses}, {order}, gap {gap_ms} ms; green {green_V} V, red {red_V} V "
 			"(dark {dark_green_V} / {dark_red_V} V){note}".format(**dict(r, **volts, note="; " + r["note"] if r.get("note")
-			else "")))
+			else "", pulses="{} pulses".format(r["camera_pulses"]) if r["camera_pulses"] else "no camera pulses (video off)")))
 	# Across the bouts: what should be the same in every one
 	read = [r for r in bouts if "green_V" in r]
 	for key in ("order", "blue_frames", "yellow_frames"):

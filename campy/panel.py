@@ -1095,6 +1095,7 @@ class EphysView:
 
 	def __init__(self, section, pico_status=None):
 		self.section, self.pico_status = section, pico_status
+		self.frames = True # each spike's camera frame (the camera pulses on the OneBox); off with the Video switch off
 		self.key = secrets.token_urlsafe(24)
 		self.child, self.port, self.error = None, None, None
 		# Its last lines, for the page when it fails: room for a crash's traceback of every thread (faulthandler)
@@ -1138,7 +1139,7 @@ class EphysView:
 		# Each spike's camera frame: the camera pulses on the OneBox that has the gate's TTL (spikeglx.stream: js 1),
 		# numbered from the Pico's count of pulses so far
 		js, ip = (list(self.section.get("stream") or []) + [None, None])[:2]
-		if js == 1 and isinstance(ip, int):
+		if js == 1 and isinstance(ip, int) and self.frames:
 			cmd += ["--obx-ip", str(ip)] + (["--pico-status", self.pico_status] if self.pico_status else [])
 		return cmd
 
@@ -1184,6 +1185,16 @@ class EphysView:
 
 	def Running(self):
 		return self.child is not None and self.child.poll() is None and self.port is not None
+
+	def Frames(self, on):
+		"""Camera frames for the spikes, or not (the panel's Video switch: no camera pulses to count). A card already
+		open starts again with it."""
+		if bool(on) == self.frames:
+			return
+		self.frames = bool(on)
+		if self.Running():
+			self.Close()
+			self.Open()
 
 	def Output(self, timeout=5):
 		"""The lines it said, once it has ended and they are all read (or after timeout s)."""
@@ -1392,6 +1403,9 @@ class Panel:
 			self.devices.sglx.Switch(self.switches.get("probe") is not False)
 		if self.switches.get("probe") is False and getattr(self, "ephys", None) is not None:
 			self.ephys.Close()
+		# Video off: no camera pulses, so the card counts no camera frames (they would all be -1)
+		if getattr(self, "ephys", None) is not None:
+			self.ephys.Frames(self.switches.get("video") is not False)
 
 	def Ephys(self):
 		# The page's Live ephys card, unless the Probe switch is off
