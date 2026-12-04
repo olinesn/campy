@@ -29,7 +29,7 @@ FAILs; "warn" reports and records anyway; "off" skips the check.
   disk      free space for the recording, when the sweep measured a bitrate
   driver    (Windows, FLIR) each camera is on the driver its library opens:
             WinUSB for Aravis (flirBackend "aravis"), FLIR's own for
-            Spinnaker; tools/windows/flir_winusb.ps1 moves one
+            Spinnaker; aravis-cameras-winusb moves one
   gige      (FLIR) Spinnaker searches for GigE cameras, about a second at
             each start, although every FLIR camera is USB3
   size      a camera whose frame size is not the config's frameWidth x
@@ -1022,7 +1022,7 @@ def CheckDriver(cams, params, report, devices=None):
 	WinUSB for Aravis (flirBackend "aravis"), FLIR's own (PGRUSBCam3) for
 	Spinnaker. A camera on the other isn't found at all, so this says why the
 	camera check's FAIL is there, and how to move it
-	(tools/windows/flir_winusb.ps1). The cameras cameraSerials names are a
+	(aravis-cameras-winusb, from the aravis-cameras package). The cameras cameraSerials names are a
 	FAIL; without cameraSerials, any FLIR camera plugged in is a WARN.
 	"""
 	if not WINDOWS or not any(cam["cameraMake"] == "flir" for cam in cams):

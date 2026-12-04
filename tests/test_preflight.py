@@ -210,7 +210,7 @@ def test_driver_check_with_aravis(monkeypatch):
 	preflight.CheckDriver(cams, p, report)
 	(status, text), = lines(report, "driver")
 	assert status == FAIL and text.startswith("Camera 22168577 is on FLIR's own driver (PGRUSBCam3)")
-	assert "flir_winusb.ps1 winusb 22168577" in text
+	assert "aravis-cameras-winusb winusb 22168577" in text
 	# Without cameraSerials, any FLIR camera plugged in: a WARN (it may not be one of this rig's)
 	p, cams = cameras(["24243504"], flirBackend="aravis")
 	report = preflight.Report()

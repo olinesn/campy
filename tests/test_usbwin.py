@@ -169,11 +169,11 @@ def test_the_cameras_on_the_driver_their_library_cant_open():
 def test_what_to_do_about_them():
 	text = usbwin.DriverAdvice([("22168577", "PGRUSBCam3")], aravis=True)
 	assert text == ("Camera 22168577 is on FLIR's own driver (PGRUSBCam3), which Aravis can't open (flirBackend: "
-		"\"aravis\"). Move it to Microsoft's WinUSB driver, as administrator: powershell -ExecutionPolicy Bypass "
-		"-File tools\\windows\\flir_winusb.ps1 winusb 22168577 (Spinnaker then no longer sees it).")
+		"\"aravis\"). Move it to Microsoft's WinUSB driver, as administrator: aravis-cameras-winusb winusb 22168577 "
+		"(Spinnaker then no longer sees it).")
 	text = usbwin.DriverAdvice([("1", "WINUSB"), ("2", "WINUSB")], aravis=False)
 	assert text.startswith("Cameras 1, 2 are on Microsoft's WinUSB driver, so Spinnaker doesn't find them.")
-	assert "flir_winusb.ps1 spinnaker 1 2;" in text
+	assert "aravis-cameras-winusb maker 1 2; or use Aravis (flirBackend" in text
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' Configuration Manager and USB hubs")

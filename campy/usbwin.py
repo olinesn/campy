@@ -230,9 +230,8 @@ def ListUsbDevices(api=None):
 
 # ------------------------------------------------------------------ FLIR cameras' drivers
 
-FLIR_VENDOR = "1e10"
 WINUSB = "winusb" # Microsoft's driver for USB devices that have none of their own: the one Aravis opens
-SWITCH_TOOL = r"tools\windows\flir_winusb.ps1" # moves one camera between the two (in the campy folder)
+WHY = " (flirBackend: \"aravis\")"
 
 
 def FlirOnWrongDriver(serials=None, aravis=False, devices=None):
@@ -243,36 +242,16 @@ def FlirOnWrongDriver(serials=None, aravis=False, devices=None):
 	on FLIR's own driver, PGRUSBCam3). serials: FLIR's serial numbers
 	(decimal) to look at, or None for every FLIR camera. A camera whose
 	driver Windows can't say is left out. devices: ListUsbDevices()'s.
+	The aravis-cameras library decides (aravis_cameras.windows.wrong_driver).
 	"""
+	from aravis_cameras import windows
 	if devices is None:
 		devices = ListUsbDevices()
-	wanted = None if serials is None else set(str(s).strip() for s in serials)
-	wrong = []
-	for device in devices:
-		if device["vendor"] != FLIR_VENDOR or not device.get("service") or not device.get("serial"):
-			continue
-		try:
-			serial = str(int(device["serial"], 16)) # FLIR's USB serial is its serial number in hex
-		except ValueError:
-			continue
-		if wanted is not None and serial not in wanted:
-			continue
-		if (device["service"].lower() == WINUSB) != bool(aravis):
-			wrong.append((serial, device["service"]))
-	return wrong
+	return [(serial, service) for serial, service, maker in windows.wrong_driver(devices, aravis, serials)
+		if maker.name == "flir"]
 
 
 def DriverAdvice(wrong, aravis):
-	"""What to do about FlirOnWrongDriver's cameras, in words."""
-	serials = " ".join(serial for serial, _ in wrong)
-	one = len(wrong) == 1
-	what = "Camera {} is".format(serials) if one else "Cameras {} are".format(", ".join(s for s, _ in wrong))
-	it = "it" if one else "them"
-	command = "powershell -ExecutionPolicy Bypass -File {} {} {}".format(SWITCH_TOOL, "{}", serials)
-	if aravis:
-		drivers = sorted(set(service for _, service in wrong))
-		return ("{} on FLIR's own driver ({}), which Aravis can't open (flirBackend: \"aravis\"). Move {} to "
-			"Microsoft's WinUSB driver, as administrator: {} (Spinnaker then no longer sees {}).".format(
-			what, ", ".join(drivers), it, command.format("winusb"), it))
-	return ("{} on Microsoft's WinUSB driver, so Spinnaker doesn't find {}. Put {} back on FLIR's driver, as "
-		"administrator: {}; or set flirBackend: \"aravis\".".format(what, it, it, command.format("spinnaker")))
+	"""What to do about FlirOnWrongDriver's cameras, in words (aravis_cameras.windows.driver_advice)."""
+	from aravis_cameras import makers, windows
+	return windows.driver_advice([(serial, service, makers.FLIR) for serial, service in wrong], aravis, WHY)
