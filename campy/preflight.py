@@ -1036,7 +1036,12 @@ def CheckDriver(cams, params, report, devices=None):
 	aravis = unicam.FlirBackend(params) == "aravis"
 	named = params.get("cameraSerials")
 	named = None if named in (None, "None") else [str(s).strip() for s in named]
-	wrong = usbwin.FlirOnWrongDriver(named, aravis, devices)
+	try:
+		wrong = usbwin.FlirOnWrongDriver(named, aravis, devices)
+	except ImportError as e: # campy updated (git pull) but not installed again: aravis-cameras is missing
+		report.add(WARN, "driver", "the FLIR cameras' drivers were not checked: the aravis-cameras package isn't "
+			"installed ({}). Install campy again: pip install -e . in its folder.".format(e))
+		return
 	if wrong:
 		report.add(FAIL if named is not None else WARN, "driver", usbwin.DriverAdvice(wrong, aravis))
 	elif aravis and usbwin.FlirOnWrongDriver(named, False, devices):

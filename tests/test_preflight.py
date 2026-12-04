@@ -233,6 +233,18 @@ def test_driver_check_with_spinnaker(monkeypatch):
 	assert status == FAIL and text.startswith("Camera 24243504 is on Microsoft's WinUSB driver, so Spinnaker")
 
 
+def test_driver_check_without_the_aravis_cameras_package_says_how_to_get_it(monkeypatch):
+	# A Windows rig that pulled campy without installing it again: the check says so, and nothing else breaks
+	from test_usbwin import slim
+	on_windows(monkeypatch, slim())
+	monkeypatch.setitem(sys.modules, "aravis_cameras", None)
+	p, cams = cameras(["22168577"], cameraSerials=["22168577"])
+	report = preflight.Report()
+	preflight.CheckDriver(cams, p, report)
+	(status, text), = lines(report, "driver")
+	assert status == WARN and "pip install -e ." in text
+
+
 def test_driver_check_only_on_windows(monkeypatch):
 	monkeypatch.setattr(preflight, "WINDOWS", False)
 	p, cams = cameras(["1"], flirBackend="aravis")
