@@ -2005,6 +2005,20 @@ def test_the_ephys_reader_runs_with_one_math_thread(monkeypatch):
 		view.Shutdown()
 
 
+def test_with_video_off_the_ephys_card_counts_no_camera_frames(tmp_path):
+	# The panel's Video switch off: no camera pulses on the OneBox, so the card is started without --obx-ip (no
+	# CameraFrames, whose frames would all be -1); back on, with it again
+	view = panel.EphysView({"sdk": FAKE_SDK, "host": "127.0.0.1", "port": 4142, "stream": [1, 0]}, str(tmp_path / "s.json"))
+	try:
+		assert "--obx-ip" in view.Command() and "--pico-status" in view.Command()
+		view.Frames(False)
+		assert view.frames is False and "--obx-ip" not in view.Command() and "--pico-status" not in view.Command()
+		view.Frames(True)
+		assert "--obx-ip" in view.Command()
+	finally:
+		view.Shutdown()
+
+
 def test_no_ephys_section_without_spikeglx():
 	p, calls = stub_panel(SERVE_PORT + 61)
 	p.ephys = None

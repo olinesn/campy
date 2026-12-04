@@ -24,12 +24,13 @@ typeThis=obx
 
 
 def write_obx(folder, t, seconds, first=0, bout=None, green=(0.02, 1.0, 0.03), red=(-0.01, 0.06, 0.5), hum=0.05,
-		width_us=50000, gap_us=150000, yellow_first=True):
+		width_us=50000, gap_us=150000, yellow_first=True, camera=True):
 	"""
 	One OneBox file. bout: the camera starting 1 s in at 60 Hz for 600 pulses,
 	yellow 50 ms from 1 ms before pulse 300, 150 ms dark, blue 50 ms (width_us,
 	gap_us and yellow_first change that). green and red: (dark, in blue, in
-	yellow) in volts, plus 60 Hz hum and a little noise.
+	yellow) in volts, plus 60 Hz hum and a little noise. camera=False: the
+	LEDs at the same times with no camera pulse (the panel's Video switch off).
 	"""
 	n = int(seconds * RATE)
 	rng = np.random.default_rng(t)
@@ -40,7 +41,7 @@ def write_obx(folder, t, seconds, first=0, bout=None, green=(0.02, 1.0, 0.03), r
 	analog = {}
 	if bout:
 		cam = 1e6
-		for k in range(600):
+		for k in range(600 if camera else 0):
 			r = cam + k * 10**6 // 60
 			xd[us(r):us(r + 3000)] |= 1 << 2
 		on = cam + 300 * 10**6 // 60 - 1000
@@ -75,7 +76,7 @@ def test_the_snapshot_readout(tmp_path, capsys):
 	b1, b2 = rows[1], rows[2]
 	assert (b1["bout"], b2["bout"]) == (1, 2)
 	for b in (b1, b2):
-		assert b["camera_pulses"] == 600 and b["order"] == "yellow first"
+		assert b["camera_pulses"] == 600 and b["video"] == "on" and b["order"] == "yellow first"
 		assert (b["yellow_frames"], b["blue_frames"]) == ("300-302", "312-314")
 		assert abs(b["yellow_ms"] - 50) <= 0.04 and abs(b["blue_ms"] - 50) <= 0.04 and abs(b["gap_ms"] - 150) <= 0.04
 		assert abs(b["yellow_lead_us"] - 1000) <= 34 and abs(b["blue_lead_us"] - 1000) <= 34
@@ -239,3 +240,26 @@ def test_without_aligned_csv_frametimes_as_before(tmp_path, capsys):
 	b = [r for r in rows if r.get("bout")]
 	assert [r["yellow_campy_frames"] for r in b] == ["300-302", "900-902", "1500-1502"]
 	assert "No aligned.csv" in capsys.readouterr().out
+
+
+def test_a_video_off_session_is_read_without_frames(tmp_path, capsys):
+	# The panel's Video switch off (chronic_control.py's CAMERA=0): the gate and the LEDs, no camera pulse. Each bout's
+	# flashes and receivers are read as with the camera, its frame columns blank; the gate check's blink stays a blink
+	run = tmp_path / "spikeglx" / "chronic_test_g0"
+	run.mkdir(parents=True)
+	write_obx(str(run), 0, 2.0)
+	write_obx(str(run), 1, 12.0, first=10 * 30303, bout=True, camera=False)
+	write_obx(str(run), 2, 12.0, first=400 * 30303, bout=True, camera=False, green=(0.02, 0.8, 0.03))
+	rows = ps.Main([str(tmp_path), "--campy", str(tmp_path)])
+	assert "video" not in rows[0] and "no LED flash (the gate check's blink?)" in rows[0]["note"]
+	b1, b2 = rows[1], rows[2]
+	assert (b1["bout"], b2["bout"]) == (1, 2)
+	for b in (b1, b2):
+		assert b["video"] == "off" and b["camera_pulses"] == 0 and "camera_on_s" not in b
+		assert b["order"] == "yellow first" and abs(b["gap_ms"] - 150) <= 0.04
+		assert (b["yellow_frames"], b["blue_frames"], b["yellow_lead_us"], b["blue_lead_us"]) == ("", "", "", "")
+		assert abs(b["red_V"] - 0.51) < 0.01 and abs(b["dark_green_V"] - 0.02) < 0.01
+	assert abs(b1["green_V"] - 0.98) < 0.01 and abs(b2["green_V"] - 0.78) < 0.01
+	said = capsys.readouterr().out
+	assert "No camera pulses in any bout (the Video switch off)" in said
+	assert "bout 1: no camera pulses (video off), yellow first" in said and "2 bouts; written to" in said

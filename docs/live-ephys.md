@@ -164,6 +164,7 @@ In ChronicRecord sessions the OneBox records the Pico's camera pulses (its XD0 w
 
 What this means:
 - **A bout already under way** when the card was opened has no frame numbers. They come from the next bout's first pulse.
+- **With the panel's Video switch off** there are no camera pulses, so the card counts no frames: its spikes have none (−1), and its status line no frame or bout. Switching Video on or off starts an open card again.
 - **The Live ephys card** shows the current frame and bout in its status line, and a tick for each frame along the top of its oscilloscope.
 - **The panel tells the reader where to look:** the OneBox is `spikeglx.stream`'s (the one with the gate's TTL), and the Pico's `status.json` is the `pico:` section's.
 - **It costs** one more read (one channel) and one `mapSample` call each read.
