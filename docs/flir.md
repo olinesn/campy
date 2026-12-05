@@ -31,7 +31,7 @@ Moving a camera changes a Windows device setting, so it needs an administrator, 
 - Aravis took 18-45 % less CPU per frame than Spinnaker on every computer.
 - On every pull request, CI's "Aravis fake camera" job runs campy through the real Aravis (Ubuntu 24.04's 0.8.30) against Aravis's own fake camera, which needs no hardware: listing, opening, every setting, frames, and a 3 s `campy-acquire` recording that must have every frame (`tests/test_flir_aravis_fake_camera.py`). The fake camera has no gain in dB and no chunk data, so campy leaves its gain as it is (and says so when `cameraGain` isn't 0), and takes frame numbers and times from Aravis's buffers, as it does on FLIR cameras.
 
-A camera that can't be set up through Aravis (a setting it refuses, such as a trigger line it doesn't have) stops the recording before it starts, saying which setting failed; nothing is recorded from it.
+A camera that can't be set up through Aravis (a setting it refuses, such as a trigger line it doesn't have) is treated as one that failed to open: campy says which setting failed, and records nothing from it.
 
 ## Linux: camera access and USB memory (`campy-linux-setup`)
 A FLIR camera on Linux needs two settings that only an administrator can make. Spinnaker's installer makes both; without Spinnaker (the open-source Aravis library drives the same cameras), a new computer has neither:
