@@ -253,7 +253,7 @@ def ConfigureFrameRate(camera, cam_params):
 	if rate > got["most"]:
 		Say("{}: frameRate {:g} is more than it can reach ({:.1f} fps).".format(cam_params["cameraName"], rate,
 			got["most"]))
-	startup.Setting("rate", "free-running at {:.3f} fps".format(got["rate"]))
+	startup.Setting("rate", "{:.3f} fps (free-running)".format(got["rate"])) # as flir.ConfigureFrameRate says it
 
 
 def ConfigureTrigger(camera, cam_params):
@@ -287,6 +287,23 @@ def FrameRateLimits(device_id, cam_params):
 		except Exception:
 			pass
 		camera.let_go()
+
+
+def GainNow(camera):
+	"""
+	campy-aim (campy/aim.py): (gain, lowest, highest) in dB, or None on a
+	camera without a gain in dB (Aravis's fake camera).
+	"""
+	name = camera.name("gain")
+	if name is None:
+		return None
+	low, high = camera.dev.get_float_feature_bounds(name)
+	return camera.dev.get_float_feature_value(name), low, high
+
+
+def SetGain(camera, db):
+	"""campy-aim: the gain changed while the camera runs, within its range: the gain set (dB), or None (no gain in dB)."""
+	return camera.set_gain(db)
 
 
 # ------------------------------------------------------------------ grabbing

@@ -15,7 +15,7 @@ python -c "import gi; gi.require_version('Aravis', '0.8'); from gi.repository im
 ```
 Then run `campy-linux-setup` once ([next section](#linux-camera-access-and-usb-memory-campy-linux-setup)): without Spinnaker's installer, nothing else gives the cameras to their users or raises USB buffer memory, and with more than one camera Aravis then loses nearly every frame.
 
-**Windows.** Aravis opens a camera only on Microsoft's WinUSB driver, and Spinnaker only on FLIR's own (`PGRUSBCam3`), which Spinnaker's installer puts on every FLIR camera. So on Windows each camera is either Aravis's or Spinnaker's, and SpinView can't see a camera on WinUSB. `aravis-cameras-winusb` moves the cameras you name, and only them (every FLIR camera has the same hardware ID, so Zadig or `pnputil` would move them all), with Windows's own `winusb.inf`: nothing is added to Windows. It comes with aravis-cameras, in campy's environment. Run it as administrator:
+**Windows.** Aravis opens a camera only on Microsoft's WinUSB driver, and Spinnaker only on FLIR's own (`PGRUSBCam3`), which Spinnaker's installer puts on every FLIR camera. So on Windows each camera is either Aravis's or Spinnaker's, and SpinView can't see a camera on WinUSB: `campy-aim` takes its place for aiming, focusing and setting gain, through either library ([Aiming and focusing the cameras](aim.md)). `aravis-cameras-winusb` moves the cameras you name, and only them (every FLIR camera has the same hardware ID, so Zadig or `pnputil` would move them all), with Windows's own `winusb.inf`: nothing is added to Windows. It comes with aravis-cameras, in campy's environment. Run it as administrator:
 ```
 aravis-cameras-winusb list
 aravis-cameras-winusb winusb 19490066 19060810

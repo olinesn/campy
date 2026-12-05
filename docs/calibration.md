@@ -11,8 +11,8 @@ Tested by running campy's 3D tracking on every possible 3 of the 8 cameras in tw
 
 Calibration holds only as long as focus and zoom stay put, so set the lenses first.
 
-1. **Point and focus** every camera on the arena.
-2. **Set the brightness to match the pose model's training images** ([Models](models.md#recording-for-a-model)). For the models here that is an image mean of about 15–35 out of 255, with almost no saturated pixels. Close the aperture, shorten the exposure or lower the gain on any camera that is brighter.
+1. **Point and focus** every camera on the arena. `campy-aim` shows every camera live without recording, with lines through each frame's centre, a focus score whose best is held, and a 1:1 view of a camera's centre ([Aiming and focusing the cameras](aim.md)).
+2. **Set the brightness to match the pose model's training images** ([Models](models.md#recording-for-a-model)). For the models here that is an image mean of about 15–35 out of 255, with almost no saturated pixels. Close the aperture, shorten the exposure or lower the gain on any camera that is brighter. `campy-aim` shows each camera's mean and the share of its pixels clipped, changes its gain, and saves the gains into the config ([Aperture and gain](aim.md#aperture-and-gain)).
 3. **Check with animals in view**: on every camera, the number of animals found should equal the number in the arena, and should be zero when the arena is empty. A camera that is far too bright finds fewer animals and many false ones at fixed spots. A camera that finds nothing at all, with nothing wrong in the software, usually has nothing the model recognises in view.
 
 ## Calibrating

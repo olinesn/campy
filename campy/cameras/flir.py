@@ -296,6 +296,27 @@ def StartGrabbing(camera):
 	return True
 
 
+def GainNow(camera):
+	"""
+	campy-aim (campy/aim.py): the camera's gain, and its lowest and highest,
+	in dB: (gain, lowest, highest).
+	"""
+	return camera.Gain.GetValue(), camera.Gain.GetMin(), camera.Gain.GetMax()
+
+
+def SetGain(camera, db):
+	"""
+	campy-aim: the gain changed while the camera runs (a Blackfly S takes a
+	new Gain while it acquires), within its range, auto gain off as
+	ConfigureGain leaves it. Returns the gain set, in dB.
+	"""
+	if camera.GainAuto.GetAccessMode() == PySpin.RW:
+		camera.GainAuto.SetValue(PySpin.GainAuto_Off)
+	db = min(max(float(db), camera.Gain.GetMin()), camera.Gain.GetMax())
+	camera.Gain.SetValue(db)
+	return camera.Gain.GetValue()
+
+
 def GrabFrame(camera, frameNumber):
 	try:
 		image_result = camera.GetNextImage(50) # timeout to wait for next frame, in ms

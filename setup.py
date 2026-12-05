@@ -59,6 +59,7 @@ setup(
 			"campy-watch = campy.livewatch:Main",
 			"campy-infer = campy.infer:Main",
 			"campy-train-check = campy.traincheck:Main",
+			"campy-aim = campy.aim:Main",
 			"campy-ephys = campy.ephyslive:Main",
 		]
 	}
