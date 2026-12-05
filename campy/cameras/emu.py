@@ -170,6 +170,7 @@ class EmulatedCamera:
 		self.due = None # when the frame get_data returned last was due (time.perf_counter): its timestamp
 		self.pulse = None # plugged back in: its next frame's pulse, its own count from then on
 		self.clockStart = 0.0 # its clock's 0 (time.perf_counter): when it was plugged back in (Reopen)
+		self.baseGain = self.gain = 0.0 # dB: the config's cameraGain, and the gain now (SetGain)
 
 	def Fault(self, frameNumber):
 		# Raises what this frame's fault makes the camera do, if it has one
@@ -353,6 +354,10 @@ def OpenCamera(cam_params):
 	# pixelFormatInput "gray": one channel, as a Mono8 camera's frames (imageio read them as RGB)
 	clip = Clip(full_file_name, gray=str(cam_params.get("pixelFormatInput")) == "gray")
 	camera = EmulatedCamera(clip, cam_params["frameRate"], _start, Faults(cam_params.get("n_cam", 0)))
+	try:
+		camera.baseGain = camera.gain = float(cam_params.get("cameraGain", 0) or 0)
+	except (TypeError, ValueError):
+		pass
 
 	# The clip's frame size, for the writer (which waits for it) and metadata
 	cam_params = unicam.SetFrameSize(cam_params, clip.width, clip.height, "the clip's frame size")
@@ -387,7 +392,29 @@ class Grab:
 def GrabFrame(camera, frameNumber):
 
 	image = camera.get_data(frameNumber)
+	if camera.gain != camera.baseGain:
+		image = Brighter(image, camera.gain - camera.baseGain)
 	return Grab(image, camera.Stamp())
+
+
+# campy-aim's gain (campy/aim.py), for tests: the clip is the picture at the config's cameraGain, and a gain changed
+# from there scales its brightness as a camera's gain would (dB of amplitude), clipped at 255
+GAIN_RANGE = (0.0, 48.0)
+
+
+def Brighter(image, db):
+	return np.clip(image.astype(np.float32) * 10 ** (db / 20.0), 0, 255).astype(np.uint8)
+
+
+def GainNow(camera):
+	# (gain, lowest, highest) in dB
+	return (camera.gain,) + GAIN_RANGE
+
+
+def SetGain(camera, db):
+	# The gain while it runs, within GAIN_RANGE; the gain set
+	camera.gain = min(max(float(db), GAIN_RANGE[0]), GAIN_RANGE[1])
+	return camera.gain
 
 
 def GetImageArray(grabResult):

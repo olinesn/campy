@@ -151,3 +151,31 @@ def test_a_camera_it_cant_set_up_stops_the_recording_and_says_why(fake, tmp_path
 	done, said = acquire(fake, tmp_path, 'cameraTrigger: "Line3"', timeout=90)
 	assert "Camera0: could not set it up through Aravis: " in said, said
 	assert "could not be set up through Aravis (above); nothing was recorded from it" in said, said
+
+
+def test_campy_aim_runs_it_free_though_the_config_triggers_it(fake, tmp_path):
+	# campy-aim (campy/aim.py) through Aravis: the config's Line3, which the fake camera can't take (the test above),
+	# is not used: the camera free-runs at --rate, and its numbers come once a second. The fake camera has no gain
+	# in dB, so its gain is "?", and can't be changed or saved.
+	flir_aravis, device_id = fake
+	serial = flir_aravis.GetSerialNumber(device_id)
+	(tmp_path / "site").mkdir()
+	(tmp_path / "site" / "sitecustomize.py").write_text(SITECUSTOMIZE)
+	config = tmp_path / "config.yaml"
+	config.write_text("\n".join([
+		"numCams: 1", 'cameraMake: "flir"', 'flirBackend: "aravis"', 'cameraSerials: ["{}"]'.format(serial),
+		'videoFolder: "{}"'.format(tmp_path.as_posix()), "frameRate: 25", "frameWidth: 320", "frameHeight: 240",
+		'pixelFormatInput: "gray"', 'cameraTrigger: "Line3"', ""]))
+	env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(tmp_path / "site"), REPO]), PYTHONUNBUFFERED="1")
+	env.pop("CAMPY_ARAVIS_DEVICES", None)
+	done = subprocess.run([sys.executable, "-m", "campy.aim", str(config), "--text", "--seconds", "3.5"],
+		cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=90)
+	said = done.stdout + done.stderr
+	assert done.returncode == 0, said
+	assert "Camera0 open for aiming: flir Fake serial 1, 320x240 at 10 fps" in said, said
+	lines = [l for l in said.splitlines() if l.strip().startswith("Camera0: focus")]
+	assert len(lines) >= 2, said
+	fps = float(re.search(r"([\d.]+) fps$", lines[-1]).group(1))
+	assert 7 <= fps <= 12, lines[-1]
+	assert "gain ?" in lines[-1]
+	assert sorted(p.name for p in tmp_path.iterdir()) == ["config.yaml", "site"] # nothing recorded

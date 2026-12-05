@@ -99,19 +99,20 @@ def Video(text, cam_params, first):
 _said = None # the camera whose ready line was said, in this process
 
 
-def Ready(cam_params):
+def Ready(cam_params, what="ready to trigger", video=True):
 	"""
 	The camera is ready to trigger: its one line. Without Begin, the line
-	campy always said.
+	campy always said. what: what the line says it is ready for, and video:
+	whether it names the video (campy-aim, campy/aim.py, records none).
 	"""
 	global _current, _said
 	with _lock:
 		startup, _current = _current, None
 		_said = startup
 	if startup is None:
-		Say("{} ready to trigger.".format(cam_params["cameraName"]))
+		Say("{} {}.".format(cam_params["cameraName"], what))
 		return
-	Say(Summary(startup, cam_params))
+	Say(Summary(startup, cam_params, what, video))
 
 
 def Failed(cam_params, why=""):
@@ -136,7 +137,7 @@ def End():
 		_current = _said = None
 
 
-def Summary(startup, cam_params):
+def Summary(startup, cam_params, what="ready to trigger", video=True):
 	# "<name> ready to trigger: <make model serial>, <size> at <rate>, <settings...>, <video>"
 	p = cam_params
 	s = dict(startup.settings)
@@ -159,10 +160,10 @@ def Summary(startup, cam_params):
 		s = dict([("trigger", "no trigger (free-running)" if trigger == "None" else "trigger {}".format(trigger))],
 			**s)
 	parts.extend(s.values())
-	video = VideoText(p)
+	video = VideoText(p) if video else None
 	if video:
 		parts.append(video)
-	return "{} ready to trigger: {}".format(startup.name, ", ".join(parts))
+	return "{} {}: {}".format(startup.name, what, ", ".join(parts))
 
 
 def VideoText(cam_params):
