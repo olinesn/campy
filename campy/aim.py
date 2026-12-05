@@ -171,7 +171,7 @@ class Camera:
 		self.wanted = None # a gain asked for (dB), made by the grab thread
 		self.gainSaid = None # what the last gain change said (a refused one: why)
 		self.lost = None # why the camera stopped sending frames, when it did
-		self.errors = 0 # grabs that failed (timeouts, incomplete frames)
+		self.errors = 0 # grabs with no frame: mostly timeouts, about one a frame at 10 fps (FLIR's waits 50 ms), and incomplete frames
 		self.stop = threading.Event()
 		self.thread = None
 		try:

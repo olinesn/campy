@@ -21,7 +21,7 @@ peak again, Shift+R every camera's; s saves every camera's gain as
 cameraGain into the config; q or Esc quits (Esc first leaves the 1:1 view).
 """
 
-import math, signal, sys, time
+import math, os, signal, sys, time
 
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -478,7 +478,17 @@ def Escape(text):
 	return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def OffscreenFonts(environ=None, windows=None):
+	"""On Windows, Qt's offscreen platform (a --png over SSH, with no screen) looks for fonts only in PyQt5's own
+	folder, which has none, and draws no text at all. Name Windows' fonts for it, unless a folder is named already."""
+	environ = os.environ if environ is None else environ
+	windows = sys.platform == "win32" if windows is None else windows
+	if windows and environ.get("QT_QPA_PLATFORM", "").startswith("offscreen") and not environ.get("QT_QPA_FONTDIR"):
+		environ["QT_QPA_FONTDIR"] = os.path.join(environ.get("WINDIR") or "C:\\Windows", "Fonts")
+
+
 def Run(rig, args):
+	OffscreenFonts()
 	app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([sys.argv[0]])
 	window = Window(rig, args.gain_step)
 	window.resize(1280, 800)
