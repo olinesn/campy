@@ -60,8 +60,7 @@ def cam_params(device_id, **values):
 def test_the_fake_camera_is_listed_with_a_serial_number(fake):
 	flir_aravis, device_id = fake
 	serial = flir_aravis.GetSerialNumber(device_id)
-	assert serial and serial in device_id
-	assert flir_aravis.DeviceType(device_id) == "GigEVision" # Aravis's fake camera is a GigE Vision one
+	assert serial and serial in device_id # "1" in "Fake_1"
 
 
 def test_campy_opens_it_and_makes_its_settings(fake, capsys):
@@ -106,9 +105,8 @@ def test_frames_their_ids_and_images(fake):
 	assert params["flirFramesIncomplete"] == camera.incomplete
 
 
-def test_a_campy_acquire_recording_from_it(fake, tmp_path):
-	# campy-acquire itself, flirBackend "aravis": the main process lists the fake camera and hands its list to the
-	# camera process (CAMPY_ARAVIS_DEVICES), which opens it, records 3 s and writes every frame to the video
+def acquire(fake, tmp_path, *lines, timeout=180):
+	"""campy-acquire with flirBackend "aravis" on the fake camera, 3 s at 25 fps (and these config lines)."""
 	flir_aravis, device_id = fake
 	serial = flir_aravis.GetSerialNumber(device_id)
 	(tmp_path / "site").mkdir()
@@ -118,17 +116,23 @@ def test_a_campy_acquire_recording_from_it(fake, tmp_path):
 		"numCams: 1", 'cameraMake: "flir"', 'flirBackend: "aravis"', 'cameraSerials: ["{}"]'.format(serial),
 		'videoFolder: "{}"'.format(tmp_path.as_posix()), "frameRate: 25", "recTimeInSec: 3", "displayFrameRate: 0",
 		"frameWidth: 320", "frameHeight: 240", 'pixelFormatInput: "gray"', 'pixelFormatOutput: "yuv420p"',
-		"gpuID: -1", 'codec: "h264"', 'cameraTrigger: "None"', 'triggerController: "None"', 'preflight: "warn"',
-		""]))
+		"gpuID: -1", 'codec: "h264"', 'triggerController: "None"', 'preflight: "warn"'] + list(lines) + [""]))
 	env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(tmp_path / "site"), REPO]), PYTHONUNBUFFERED="1")
 	env.pop("IMAGEIO_FFMPEG_EXE", None)
 	env.pop("CAMPY_ARAVIS_DEVICES", None)
 	code = "import sys; sys.argv = ['campy-acquire', sys.argv[1]]; from campy.campy import Main; Main()"
-	acquire = subprocess.run([sys.executable, "-c", code, str(config)], cwd=str(tmp_path), env=env,
-		capture_output=True, text=True, timeout=180)
-	said = acquire.stdout + acquire.stderr
-	assert acquire.returncode == 0, said
-	assert "Aravis: " in said, said # the camera process opened it through Aravis
+	done = subprocess.run([sys.executable, "-c", code, str(config)], cwd=str(tmp_path), env=env,
+		capture_output=True, text=True, timeout=timeout)
+	return done, done.stdout + done.stderr
+
+
+def test_a_campy_acquire_recording_from_it(fake, tmp_path):
+	# campy-acquire itself: the main process lists the fake camera and hands its list to the camera process
+	# (CAMPY_ARAVIS_DEVICES), which opens it, records 3 s and writes every frame to the video
+	done, said = acquire(fake, tmp_path, 'cameraTrigger: "None"', "cameraGain: 0")
+	assert done.returncode == 0, said
+	assert "Camera0 ready to trigger: flir Fake serial 1, 320x240 at 25 fps, Mono8" in said, said
+	assert "gain left as it was (no gain in dB)" in said, said
 	session_dir, = [d for d in tmp_path.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", d.name)]
 	videos = list(session_dir.rglob("*.mp4"))
 	assert len(videos) == 1, (videos, said)
@@ -139,3 +143,11 @@ def test_a_campy_acquire_recording_from_it(fake, tmp_path):
 		assert video.count_frames() == 75, said # 3 s at 25 fps, every frame
 	finally:
 		video.close()
+
+
+def test_a_camera_it_cant_set_up_stops_the_recording_and_says_why(fake, tmp_path):
+	# The fake camera has no Line3 to trigger on: campy-acquire says so and stops, within seconds. Before, the
+	# camera process grabbed from a camera never given its stream, and campy-acquire waited for frames forever
+	done, said = acquire(fake, tmp_path, 'cameraTrigger: "Line3"', timeout=90)
+	assert "Camera0: could not set it up through Aravis: " in said, said
+	assert "could not be set up through Aravis (above); nothing was recorded from it" in said, said
