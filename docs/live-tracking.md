@@ -1039,7 +1039,15 @@ Notes on the measurements:
   | EVO-X2 | VA-API H.264 (`h264_vaapi`), ffmpeg 6.1.1 | 5 | 0.5 | 1.0 | kernel 7.0.0-44, intel-media-va-driver 24.1.0, mesa-va-drivers 25.2.8 |
   | Jetson AGX Orin | its own H.265 encoder (`nvv4l2h265enc`), ffmpeg 6.1.1 | 2 | 0.0 | (always full range) | L4T R39, revision 2.1 |
 
-  The rig checks weren't run on `73e059b`. The changes to live tracking with 3D (656, 662) are in its path; they were measured on recorded sessions in their own pull requests, not on these machines' live feeds.
+  The changes to live tracking with 3D (656, 662) are in its path, so on request the machines ran their rig checks again at 3:23–3:30 PM, the same scripts as at the tag. Every frame was recorded, no set skipped or misaligned, and each run was `RIG_CLEAN`. Latency p50 / inference p50 / to 3D p50 / to 3D p99, in ms:
+
+  | Machine | One camera | Three cameras | Three-camera replay | Against `v2.10.0rc1` at p50 |
+  |---|---|---|---|---|
+  | Pro Max Slim | 3.3 / 2.3 | 6.8 / 5.6 / 7.6 / 8.4 | 7.8 / 5.6 / 8.6 / 9.8 | within 0.1 ms, but the replay's step to 3D: 0.11 ms faster |
+  | EVO-X2 | 3.5 / 3.1 | 6.6 / 5.7 / 7.5 / 8.3 | 6.3 / 5.6 / 7.0 / 7.8 | within 0.03 ms |
+  | Jetson AGX Orin | 4.7 / 4.0 | 11.3 / 10.2 / 13.8 / 15.2 | 11.4 / 10.1 / 13.6 / 14.8 | within 0.05 ms |
+
+  Tracking started at frame 1 in every run but the Pro Max Slim's replay, which started at frame 2, as at the tag (the Jetson's script doesn't look). Each was one run. The Pro Tower Plus's lock refuses tests before 6 PM, so its checks wait for its test hours that evening.
 
 ## Four cameras on the Pro Max Slim (26 October 2026)
 
