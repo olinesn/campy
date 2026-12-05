@@ -1,0 +1,67 @@
+# Aiming and focusing the cameras (`campy-aim`)
+
+`campy-aim` opens every camera of a config and shows them live, without recording, to point each one at the arena, focus its lens, and set its aperture and gain. It does what SpinView did for this, for FLIR cameras on Aravis too: on Windows a camera on Aravis is on the WinUSB driver, where SpinView can't see it ([FLIR cameras](flir.md#aravis-instead-of-spinnaker-flirbackend)). Do this before calibrating, as a calibration holds only while focus and zoom stay put ([Calibration](calibration.md#before-calibrating-lens-and-exposure)).
+
+```
+campy-aim <config>                                   # a window: every camera, live
+campy-aim <config> --text                            # no window: a line per camera each second (over SSH)
+campy-aim <config> --text --seconds 10
+campy-aim <config> --cameraExposureTimeInUs 1000     # any of campy-acquire's options, after the config
+```
+
+It reads the config as `campy-acquire` does: rig profiles, `extends:` and the options after it ([Configs](configs.md)). It names the cameras as `campy-acquire` does, by `cameraSerials` or by the serials they had at the last recording on this computer ([Configs](configs.md#names-that-follow-the-cameras-serial-numbers)), and it never changes what that remembers. Each camera opens through its make's own code, FLIR through Spinnaker or Aravis as `flirBackend` says, with the config's frame size, pixel format, exposure, gamma and gain. Every camera runs free at a low frame rate, 10 fps (`--rate`), whatever `cameraTrigger` says, so the trigger board needn't be connected or running. Nothing is recorded: no recording folder, video or metadata.
+
+It uses the cameras as a recording does, so it can't run beside one, and on a computer shared under a lock (rig-lock's `rig.py`, [Development](development.md#timing-tests-on-a-shared-machine)) it runs under the lock as well.
+
+## What it shows
+
+Each camera's tile has:
+
+- **Its newest frame**, a colour camera's demosaiced, with dashed lines through the frame's centre and a ring at it, for aiming (`l` hides them).
+- **Its focus score**: the variance of the image's Laplacian, higher when sharper. It is measured over the middle of the frame, half its width and half its height (the dashed box), or over the whole frame (`c`, or `--focus-region whole`). The number shown is the average of the last 3 frames, beside its highest since the last reset, the peak, which is held. A bar shows the score against the peak, green within 3 % of it. Turn the focus ring slowly one way until the score falls, then back until the bar is full again. `r` starts the peak again for the picked camera, `Shift+R` for every camera. A gain change starts it again too, since the score grows with the gain.
+- **Its brightness**: the mean gray level (0–255), a histogram, and the share of pixels clipped at 255 (any channel; a colour camera's raw Bayer pixels). Clipped pixels are drawn in red (`x` turns that off), and the share turns red from 0.1 %. `--text` also gives the share at 0.
+- Its gain and frame rate.
+
+The panel beside them lists every camera's gain, focus (as a share of its peak), mean, clipped share and frame rate, with buttons for what the keys do.
+
+**Keys.** Left and right, Tab or 1–9 pick a camera (or click its tile). Up and down change its gain by 1 dB (`--gain-step`), Shift with them by a tenth of that. `z`, Enter or a double click shows the picked camera's centre at 1:1, one frame pixel to one screen pixel, for fine focus; `z` or Esc goes back to every camera. `s` saves the gains. `q` or Esc quits.
+
+## Aperture and gain
+
+FLIR cameras on a rig share one exposure (`cameraExposureTimeInUs`), set for the fastest motion to be tracked, and are evened out with each camera's gain (`cameraGain`), since a camera's exposure also limits its frame rate. Brightness should match the pose model's training images: an image mean of about 15–35 out of 255 for the lab's models, with almost no clipped pixels ([Models](models.md#recording-for-a-model)).
+
+1. Start with every camera's gain at 0 dB (`--cameraGain 0`).
+2. Open each lens's aperture until the brightest part of the arena that matters is just below clipping on that camera, or the mean is at the target. A wider aperture gives less depth of field, so focus after it.
+3. Raise the gain of a camera still too dark, with Up and Down. Gain adds noise, so prefer the aperture.
+4. Press `s`. Each camera's gain is written as `cameraGain` into the config file that sets it: the config given, or the rig profile it extends (`campy-aim` then says that the profile's other configs get these gains too); if none does, into the config given. Only that line changes: the file's other lines, its comments (the one at the end of that line too) and its line endings stay as they were. A camera whose gain can't be read or changed keeps the config's value, and items of a `cameraGain` list beyond `numCams` are kept.
+
+The gains apply from the next recording: `campy-acquire` sets every camera's gain as it opens it. A FLIR camera keeps the gain `campy-aim` left it at until then, as it keeps any setting campy makes ([FLIR gamma](flir.md#flir-gamma-cameragamma)).
+
+Changing gain while the camera runs is supported for FLIR cameras (Spinnaker and Aravis) and emulated cameras. An emulated camera's frames are its clip at the config's `cameraGain`, made brighter or darker by a gain changed from there, so the tests can check it. A camera through Aravis without a gain in decibels (only `GainRaw`, like Aravis's fake camera) shows its gain as `?`, and keeps the config's. Basler and RatCam cameras are shown and measured, but their gain can't be changed here.
+
+## `--text`
+
+Without a window, about once a second (`--every`), one line per camera:
+
+```
+[3 s]
+  Camera0: focus 412.7 (98% of peak 421.0), mean 31, clipped 0.00%, dark 0.12%, gain 0.0 dB, 10.0 fps
+```
+
+`--seconds` ends it; otherwise Ctrl-C. Its exit status is 1 if a camera sent no frame. The gains can't be changed or saved in this mode, but `--cameraGain [3, 0, 4.5]` after the config tries gains without editing the file.
+
+## Options
+
+| Option | Default | What it does |
+|---|---|---|
+| `--text` | off | No window: the numbers as lines of text |
+| `--seconds` | until closed | End after this many seconds |
+| `--rate` | 10 | The frame rate every camera free-runs at (fps) |
+| `--focus-region` | `centre` | The focus score over the middle of the frame, or `whole` |
+| `--every` | 1 | `--text`: seconds between blocks of lines |
+| `--gain-step` | 1 | The window's gain step (dB); with Shift a tenth of it |
+| `--png` | none | Save the window as a PNG at the end (with `--seconds`, just before it ends) |
+
+Any other option is `campy-acquire`'s, read after the config as it reads them ([Settings reference](config-reference.md)): `--cameraExposureTimeInUs`, `--cameraGain`, `--flirBackend`, `--frameWidth`, and so on. `cameraTrigger` and `frameRate` are taken from `campy-aim`'s own rule above instead.
+
+## Tested

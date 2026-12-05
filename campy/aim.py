@@ -473,11 +473,13 @@ class Rig:
 	def Close(self):
 		for camera in self.cameras:
 			camera.Close()
-		# Spinnaker's system can be let go of only once nothing holds a camera of it
+		# Spinnaker's system can be let go of only once nothing holds a camera of it ("Can't clear a camera because
+		# something still holds a reference to the camera", and Spinnaker then aborts Python as it ends): not these,
+		# nor startup's ready line, which keeps the last camera's params (with its camera) until End
 		for camera in self.cameras:
-			camera.camera = None
-			camera.cam_params = None
+			camera.camera = camera.cam_params = camera.cam = None
 		self.cameras = []
+		startup.End()
 		gc.collect()
 		if self.systems is not None:
 			systems, self.systems = self.systems, None
