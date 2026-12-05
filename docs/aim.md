@@ -65,3 +65,12 @@ Without a window, about once a second (`--every`), one line per camera:
 Any other option is `campy-acquire`'s, read after the config as it reads them ([Settings reference](config-reference.md)): `--cameraExposureTimeInUs`, `--cameraGain`, `--flirBackend`, `--frameWidth`, and so on. `cameraTrigger` and `frameRate` are taken from `campy-aim`'s own rule above instead.
 
 ## Tested
+
+On a GMKtec EVO-X2 (Ubuntu 24.04) with three FLIR Blackfly S BFS-U3-13Y3M, 5 December 2026, with each `flirBackend` (Spinnaker 4 and PySpin; Aravis 0.8.30), from the rig's own profile, whose cameras are triggered on Line3, with no trigger running:
+
+- Every camera opened and free-ran at 10 fps: 50 frames each in 5 s, through both libraries.
+- Gains of +3, +4 and +5 dB raised each camera's mean brightness by ×1.41, ×1.59 and ×1.71–1.73 (×1.41, ×1.59 and ×1.77 expected; the last camera had 5–8 % of its pixels at 0 in a dark room, at a 40 ms exposure).
+- The cameras took 3, 4.03 and 4.98 dB (their gain steps), and "save gains" wrote `cameraGain: [3, 4.03, 4.98]` over the config's line, keeping its comment.
+- `--text` and the window (on Qt's offscreen platform) ran and closed the cameras, and Spinnaker's system, each time.
+
+Aravis's fake camera (`Aravis.enable_interface("Fake")`, in campy's CI) is opened by `campy-aim --text` with a `cameraTrigger: "Line3"` it can't take: `campy-acquire` stops on it, `campy-aim` free-runs it. It runs at its own 25 fps (it has no frame-rate setting) and has no gain in decibels.

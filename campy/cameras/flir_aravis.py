@@ -253,7 +253,7 @@ def ConfigureFrameRate(camera, cam_params):
 	if rate > got["most"]:
 		Say("{}: frameRate {:g} is more than it can reach ({:.1f} fps).".format(cam_params["cameraName"], rate,
 			got["most"]))
-	startup.Setting("rate", "free-running at {:.3f} fps".format(got["rate"]))
+	startup.Setting("rate", "{:.3f} fps (free-running)".format(got["rate"])) # as flir.ConfigureFrameRate says it
 
 
 def ConfigureTrigger(camera, cam_params):
