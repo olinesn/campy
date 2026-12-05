@@ -202,7 +202,8 @@ def test_driver_on_windows(driver):
 
 def test_driver_on_linux(driver):
 	driver({"nvidia-smi": "580.95.05\n",
-		"dpkg-query": "ii  mesa-va-drivers 25.0.7-0ubuntu0.24.04.2\nun  intel-media-va-driver <none>\n"})
+		"dpkg-query": "ii  mesa-va-drivers 25.0.7-0ubuntu0.24.04.2\nun  intel-media-va-driver <none>\n"
+			"ii  mesa-va-drivers 25.0.7-0ubuntu0.24.04.2\n"}) # once per architecture, as on the GMKtec EVO-X2
 	assert encodecheck.DriverVersion("nvidia", True, "linux") == "NVIDIA 580.95.05"
 	vaapi = encodecheck.DriverVersion("vaapi", True, "linux")
 	assert vaapi.startswith("kernel ") and vaapi.endswith("; mesa-va-drivers 25.0.7-0ubuntu0.24.04.2")

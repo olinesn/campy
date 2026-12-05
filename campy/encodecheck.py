@@ -272,7 +272,9 @@ def DriverVersion(gpu_make, gpu=True, platform=sys.platform):
 	if gpu_make == "vaapi" or (gpu_make in ("intel", "amd") and platform.startswith("linux")):
 		kernel = os.uname().release if hasattr(os, "uname") else "?"
 		packages = Run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev} ${Package} ${Version}\n"] + list(VA_PACKAGES))
-		installed = [" ".join(line.split()[1:]) for line in packages.splitlines() if line.startswith("ii")]
+		# once each: dpkg lists a package once per architecture installed (amd64, i386)
+		installed = list(dict.fromkeys(" ".join(line.split()[1:]) for line in packages.splitlines()
+			if line.startswith("ii")))
 		return "; ".join(["kernel " + kernel] + installed)
 	return None
 
