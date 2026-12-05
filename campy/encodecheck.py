@@ -222,6 +222,65 @@ def FfmpegExe():
 	return imageio_ffmpeg.get_ffmpeg_exe()
 
 
+def Run(cmd, timeout=15):
+	"""A command's output, or "" if it would not run"""
+	try:
+		return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+	except Exception:
+		return ""
+
+
+# The graphics driver a check was made with, by encoder make: a driver update
+# can change what the encoder writes as much as a new ffmpeg can, so a check
+# made with another driver no longer counts (the launch check WARNs until it
+# is run again). Windows (Quick Sync, AMF, NVENC): the GPU's driver version as
+# Windows lists it. NVIDIA elsewhere: nvidia-smi's. VA-API on Linux: the kernel
+# (amdgpu, i915 and xe are in it) and the VA driver package (Mesa's, Intel's).
+# A Jetson: its L4T release. The CPU's encoders have none.
+GPU_NAMES = {"nvidia": ("nvidia",), "intel": ("intel",), "amd": ("amd", "radeon"), "vaapi": ("amd", "radeon", "intel")}
+VA_PACKAGES = ("mesa-va-drivers", "intel-media-va-driver", "intel-media-va-driver-non-free")
+
+
+def WindowsDrivers(names):
+	"""Each display adapter Windows lists whose name has one of names (lower case): "<name> <driver version>" """
+	out = Run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+		"Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + ' | ' + $_.DriverVersion }"])
+	found = []
+	for line in out.splitlines():
+		name, _, version = line.strip().partition(" | ")
+		if version and any(n in name.lower() for n in names):
+			found.append("{} {}".format(name.strip(), version.strip()))
+	return "; ".join(found) or None
+
+
+@functools.lru_cache(maxsize=None)
+def DriverVersion(gpu_make, gpu=True, platform=sys.platform):
+	"""The graphics driver a camera's encoder runs on, as text, or None (the CPU, or one that can't be read)"""
+	if not gpu:
+		return None
+	if platform.startswith("win") and gpu_make in GPU_NAMES:
+		return WindowsDrivers(GPU_NAMES[gpu_make])
+	if gpu_make == "nvidia":
+		version = Run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"]).strip().splitlines()
+		return "NVIDIA {}".format(version[0].strip()) if version else None
+	if gpu_make == "jetson":
+		try:
+			with open("/etc/nv_tegra_release") as f:
+				return f.readline().strip().lstrip("# ") or None
+		except OSError:
+			return None
+	if gpu_make == "vaapi" or (gpu_make in ("intel", "amd") and platform.startswith("linux")):
+		kernel = os.uname().release if hasattr(os, "uname") else "?"
+		packages = Run(["dpkg-query", "-W", "-f", "${db:Status-Abbrev} ${Package} ${Version}\n"] + list(VA_PACKAGES))
+		installed = [" ".join(line.split()[1:]) for line in packages.splitlines() if line.startswith("ii")]
+		return "; ".join(["kernel " + kernel] + installed)
+	return None
+
+
+def CameraDriver(cam):
+	return DriverVersion(str(cam.get("gpuMake")), cam.get("gpuID", -1) != -1)
+
+
 def CheckParams(cam, color_range, path):
 	"""The camera's encoder settings for one check video: its encoder, codec, pixel formats and options; the
 	check's own size, quality, range and file"""
@@ -318,13 +377,15 @@ def Cameras(params):
 def Entry(cam, color_range, result, ffmpeg):
 	key, pix_fmt_in, pix_fmt_out = Identity(cam)
 	return dict({"key": key, "pix_fmt_in": pix_fmt_in, "pix_fmt_out": pix_fmt_out, "colorRange": color_range,
-		"ffmpeg": ffmpeg, "ffmpeg_version": FfmpegVersionLine(ffmpeg),
+		"ffmpeg": ffmpeg, "ffmpeg_version": FfmpegVersionLine(ffmpeg), "driver": CameraDriver(cam),
 		"date": datetime.datetime.now().isoformat(timespec="seconds")}, **result)
 
 
 def Same(a, b):
-	fields = ("key", "pix_fmt_in", "pix_fmt_out", "colorRange", "ffmpeg_version")
-	return all(a.get(f) == b.get(f) for f in fields)
+	# The same encoder, pixel formats, range, ffmpeg and graphics driver. A check saved before the driver was
+	# recorded (no "driver") is for an unknown driver: it counts for none, so it is run again once
+	fields = ("key", "pix_fmt_in", "pix_fmt_out", "colorRange", "ffmpeg_version", "driver")
+	return all(a.get(f) == b.get(f) for f in fields) and "driver" in a and "driver" in b
 
 
 def TablePath(params):
@@ -346,11 +407,14 @@ def LoadTable(path):
 
 
 def SaveEntries(path, entries):
-	"""Merges entries into the table: a new result replaces the one for the same encoder, pixel formats, range
-	and ffmpeg"""
+	"""Merges entries into the table: a new result replaces the one for the same encoder, pixel formats, range,
+	ffmpeg and graphics driver"""
 	table = LoadTable(path) or {"version": 1, "entries": []}
 	table["hostname"] = socket.gethostname()
-	table["entries"] = [e for e in table["entries"] if not any(Same(e, n) for n in entries)] + entries
+	# and one saved before the driver was recorded, for the same encoder, pixel formats, range and ffmpeg
+	legacy = lambda e, n: "driver" not in e and all(e.get(f) == n.get(f) for f in
+		("key", "pix_fmt_in", "pix_fmt_out", "colorRange", "ffmpeg_version"))
+	table["entries"] = [e for e in table["entries"] if not any(Same(e, n) or legacy(e, n) for n in entries)] + entries
 	os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
 	with open(path, "w") as f:
 		strictjson.dump(table, f, indent=1)
@@ -358,7 +422,8 @@ def SaveEntries(path, entries):
 
 
 def FindEntry(table, cam, color_range, ffmpeg):
-	"""The newest check of this camera's encoder and pixel formats in color_range with this ffmpeg, or None"""
+	"""The newest check of this camera's encoder and pixel formats in color_range with this ffmpeg and graphics
+	driver, or None"""
 	if not table:
 		return None
 	want = Entry(cam, color_range, {}, ffmpeg)

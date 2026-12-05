@@ -157,3 +157,55 @@ def test_the_table_sits_beside_the_capacity_table(tmp_path):
 	assert encodecheck.TablePath(params) == str(tmp_path / "encodecheck.json")
 	default = encodecheck.TablePath(configurator.DefaultParams())
 	assert default == os.path.join(os.path.expanduser("~"), ".campy", "encodecheck.json")
+
+
+# ------------------------------------------------------------------ the graphics driver
+
+def test_another_graphics_driver_needs_its_own_check(monkeypatch):
+	# A check made with another driver no longer counts: a driver update can change what the encoder writes
+	full = cam(colorRange="full", gpuID=0, gpuMake="nvidia")
+	monkeypatch.setattr(encodecheck, "CameraDriver", lambda camera: "NVIDIA 590.10")
+	table = table_for(full)
+	[(status, _, _)] = lines([full], table)
+	assert status == preflight.OK
+	monkeypatch.setattr(encodecheck, "CameraDriver", lambda camera: "NVIDIA 596.71")
+	[(status, _, text)] = lines([full], table)
+	assert status == preflight.WARN and "graphics driver (NVIDIA 596.71)" in text
+
+
+def test_a_check_saved_before_drivers_were_recorded_is_run_again(tmp_path, monkeypatch):
+	full = cam(colorRange="full")
+	table = table_for(full)
+	del table["entries"][0]["driver"] # as campy-encode-check wrote it before
+	[(status, _, _)] = lines([full], table)
+	assert status == preflight.WARN
+	# and a new check replaces it in the table
+	path = tmp_path / "encodecheck.json"
+	encodecheck.SaveEntries(str(path), table["entries"])
+	saved = encodecheck.SaveEntries(str(path), table_for(full)["entries"])
+	assert len(saved["entries"]) == 1 and "driver" in saved["entries"][0]
+
+
+@pytest.fixture
+def driver(monkeypatch):
+	encodecheck.DriverVersion.cache_clear()
+	yield lambda outputs: monkeypatch.setattr(encodecheck, "Run", lambda cmd, timeout=15: outputs.get(cmd[0], ""))
+	encodecheck.DriverVersion.cache_clear()
+
+
+def test_driver_on_windows(driver):
+	driver({"powershell": "Intel(R) Graphics | 32.0.101.8991\r\nNVIDIA RTX A2000 12GB | 32.0.15.9671\r\n"})
+	assert encodecheck.DriverVersion("intel", True, "win32") == "Intel(R) Graphics 32.0.101.8991"
+	assert encodecheck.DriverVersion("nvidia", True, "win32") == "NVIDIA RTX A2000 12GB 32.0.15.9671"
+	assert encodecheck.DriverVersion("amd", True, "win32") is None # no AMD GPU listed
+
+
+def test_driver_on_linux(driver):
+	driver({"nvidia-smi": "580.95.05\n",
+		"dpkg-query": "ii  mesa-va-drivers 25.0.7-0ubuntu0.24.04.2\nun  intel-media-va-driver <none>\n"})
+	assert encodecheck.DriverVersion("nvidia", True, "linux") == "NVIDIA 580.95.05"
+	vaapi = encodecheck.DriverVersion("vaapi", True, "linux")
+	assert vaapi.startswith("kernel ") and vaapi.endswith("; mesa-va-drivers 25.0.7-0ubuntu0.24.04.2")
+	# the CPU's encoders have no driver
+	assert encodecheck.DriverVersion("nvidia", False, "linux") is None
+	assert encodecheck.CameraDriver(cam()) is None

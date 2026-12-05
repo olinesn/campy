@@ -520,7 +520,8 @@ def CheckColorRange(cams, report, table, exe=None, config=None):
 	range only works where the encoder, ffmpeg and the video's tags all get
 	it right, and a video whose levels come out wrong can't be put right
 	afterwards: a failed check FAILs, a missing one (never run, or run with
-	another ffmpeg) WARNs. Limited range, campy's default, needs no check.
+	another ffmpeg or graphics driver) WARNs. Limited range, campy's default,
+	needs no check.
 	"""
 	from campy import encodecheck
 	full = [cam for cam in cams if encodecheck.RangeApplies(cam, "full") and
@@ -537,9 +538,11 @@ def CheckColorRange(cams, report, table, exe=None, config=None):
 		entry = encodecheck.FindEntry(table, group[0], "full", exe)
 		what = "{} ({} -> {}) in full range ({})".format(key, pix_fmt_in, pix_fmt_out, Names(group))
 		if entry is None:
-			report.add(WARN, "range", "{}: not checked on this computer with this ffmpeg ({}). Run {} once: it "
+			driver = encodecheck.CameraDriver(group[0])
+			report.add(WARN, "range", "{}: not checked on this computer with this ffmpeg ({}){}. Run {} once: it "
 				"records a test ramp with each encoder and reads it back (under a minute). Or record with "
-				"colorRange: \"limited\", campy's default.".format(what, version, run))
+				"colorRange: \"limited\", campy's default.".format(what, version,
+				"" if driver is None else " and graphics driver ({})".format(driver), run))
 		elif entry.get("ok"):
 			report.add(OK, "range", "{}: every gray level came back in campy-encode-check ({})".format(
 				what, str(entry.get("date", "")).split("T")[0]))
