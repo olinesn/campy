@@ -21,7 +21,7 @@ setup(
 					'opencv-python-headless',
 					# FLIR cameras through open-source Aravis (flirBackend "aravis") and the Windows driver tool
 					# (aravis-cameras-winusb). Pure Python: Aravis itself is loaded only when it is used
-					'aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.1',
+					'aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.3',
 					],
 	extras_require={
 		# campy-live's 3D step (campy/pose3d.py) and campy-ephys's template matching

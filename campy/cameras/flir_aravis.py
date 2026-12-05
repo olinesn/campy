@@ -19,8 +19,10 @@ for a run that was killed. The Aravis specifics found on FLIR cameras are in
 the library's README.
 """
 import logging
+import multiprocessing as mp
+import os
 
-PACKAGE = "aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.1"
+PACKAGE = "aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.3"
 try:
 	from aravis_cameras import camera as arvcam
 	from aravis_cameras import devices, library
@@ -36,6 +38,9 @@ FRAME_SIZE_STEP = 16
 BAYER = {"bayer_rggb8": "BayerRG8", "bayer_bggr8": "BayerBG8", "bayer_gbrg8": "BayerGB8", "bayer_grbg8": "BayerGR8"}
 WHY = " (flirBackend: \"aravis\")" # what campy setting asked for Aravis, in the Windows driver advice
 GRAB_TIMEOUT_US = 50000 # 50 ms, as flir.GrabFrame
+# The cameras the main process listed, handed to the camera processes it starts (they inherit its environment):
+# {device ID: [vendor, model, USB serial, protocol]}
+DEVICES_ENV = "CAMPY_ARAVIS_DEVICES"
 
 
 class ImageNotCompleteException(Exception):
@@ -64,7 +69,23 @@ def LoadSystem(params):
 
 
 def GetDeviceList(system):
-	return list(devices.list_devices())
+	"""
+	The cameras, listed by the main process before any camera is opened. A
+	camera process takes the main process's list (DEVICES_ENV) instead of
+	listing again: on Windows a camera another process has open is missing
+	from every listing while it stays open (WinUSB: one process at a time),
+	so a camera process that listed a moment after the others had opened
+	theirs never found them, and stopped as its cameras "missing" (1 of 8
+	cameras in 1 of 2 recordings on the Dell Pro Tower Plus, 4 December
+	2026). Each camera process then opens only its own camera (retried while
+	another process has it, devices.open_device).
+	"""
+	inherited = os.environ.get(DEVICES_ENV)
+	if inherited and mp.current_process().name != "MainProcess":
+		return list(devices.adopt(inherited))
+	found = devices.list_devices()
+	os.environ[DEVICES_ENV] = devices.as_text(found)
+	return list(found)
 
 
 def GetSerialNumber(device_id):
