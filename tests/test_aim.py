@@ -430,6 +430,20 @@ def test_clipped_pixels_are_red(qt, rig):
 
 
 @qt_only
+def test_on_windows_the_offscreen_window_is_given_windows_fonts():
+	# Without them Qt's offscreen platform on Windows draws no text (seen on the Dell Pro Tower Plus, 5 December 2026)
+	from campy import aimqt
+	env = {"QT_QPA_PLATFORM": "offscreen", "WINDIR": "D:\\Win"}
+	aimqt.OffscreenFonts(env, windows=True)
+	assert env["QT_QPA_FONTDIR"] == os.path.join("D:\\Win", "Fonts")
+	env = {"QT_QPA_PLATFORM": "offscreen", "QT_QPA_FONTDIR": "E:\\fonts"}
+	aimqt.OffscreenFonts(env, windows=True)
+	assert env["QT_QPA_FONTDIR"] == "E:\\fonts"  # a folder named already is kept
+	for env, windows in (({"QT_QPA_PLATFORM": "offscreen"}, False), ({}, True), ({"QT_QPA_PLATFORM": "windows"}, True)):
+		aimqt.OffscreenFonts(env, windows=windows)
+		assert "QT_QPA_FONTDIR" not in env  # another system, or a real screen
+
+
 def test_campy_aim_opens_its_window_and_saves_a_png(tmp_path):
 	config = rig_config(tmp_path, "cameraGain: 0")
 	png = tmp_path / "aim.png"
