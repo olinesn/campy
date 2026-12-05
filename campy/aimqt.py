@@ -214,8 +214,8 @@ class Picture(QtWidgets.QWidget):
 	def Histogram(self, painter, rect, numbers):
 		counts = np.asarray(numbers["histogram"], np.float64)
 		bins = counts.reshape(HIST_W, -1).sum(axis=1) if counts.size % HIST_W == 0 else counts
-		inner = bins[1:-1]
-		top = max(float(inner.max()) if inner.size else 0.0, 1.0)
+		# Heights by the square root of each bin's count, so a spike (black, or clipped) leaves the rest visible
+		top = max(float(bins.max()), 1.0)
 		painter.fillRect(rect, QtGui.QColor(0, 0, 0, 170))
 		painter.setPen(Qt.NoPen)
 		painter.setBrush(QtGui.QColor(220, 220, 220))
