@@ -170,3 +170,32 @@ jobs:
       - name: Test (the viewer's 100 fps test, alone)
         if: (success() || failure()) && needs.changes.outputs.code == 'true'
         run: python -m pytest -q -rs --durations=10 -m alone tests
+
+  aravis:
+    # flirBackend "aravis" through the real Aravis (Ubuntu 24.04's 0.8.30, the EVO-X2's and the Jetson's), against
+    # Aravis's own fake camera: tests/test_flir_aravis_fake_camera.py, up to a whole campy-acquire recording. The
+    # Python jobs above test the same module against a stand-in for Aravis, which can't catch a call the real
+    # bindings refuse. PyGObject and Aravis come from Ubuntu, for its own Python 3.12, in a venv that sees them (as
+    # on the rigs). CAMPY_TEST_ARAVIS=1: a missing Aravis fails the tests instead of skipping them
+    name: Aravis fake camera
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Aravis and PyGObject from Ubuntu
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gir1.2-aravis-0.8 python3-gi python3-venv
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Install campy
+        if: needs.changes.outputs.code == 'true'
+        # Hypothesis: tests/conftest.py imports it (pinned as in the Python jobs)
+        run: python -m pip install -e . pytest hypothesis==6.170.24
+      - name: Test
+        if: needs.changes.outputs.code == 'true'
+        env:
+          CAMPY_TEST_ARAVIS: "1"
+        run: python -m pytest -q -rs --durations=10 tests/test_flir_aravis_fake_camera.py tests/test_flir_aravis.py

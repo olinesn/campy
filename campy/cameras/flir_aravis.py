@@ -22,7 +22,7 @@ import logging
 import multiprocessing as mp
 import os
 
-PACKAGE = "aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.3"
+PACKAGE = "aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.4"
 try:
 	from aravis_cameras import camera as arvcam
 	from aravis_cameras import devices, library
@@ -128,9 +128,25 @@ def CloseSystem(system, device_list):
 
 # ------------------------------------------------------------------ open and settings
 
+class NotSetUp(Exception):
+	"""The camera opened, but campy's settings could not all be made on it (LoadSettings said which)."""
+
+
 def OpenCamera(cam_params):
+	"""
+	The camera, opened and set up; NotSetUp (it is closed again) when a
+	setting could not be made, so unicam.OpenCamera stops the recording and
+	says why. Recording on would have grabbed without a stream (made last,
+	ConfigureBuffer), so the camera process waited for frames forever: found
+	by Aravis's fake camera, which has no gain in dB, in CI (5 December 2026).
+	"""
 	camera = arvcam.Camera(cam_params["camera"])
-	return camera, Opened(camera, cam_params)
+	cam_params = Opened(camera, cam_params)
+	if not cam_params["settingsConfig"]:
+		camera.let_go()
+		raise NotSetUp("{}: could not be set up through Aravis (above); nothing was recorded from it".format(
+			cam_params["cameraName"]))
+	return camera, cam_params
 
 
 def Opened(camera, cam_params):
@@ -190,7 +206,14 @@ def ConfigureGain(camera, cam_params):
 	gain = cam_params["cameraGain"]
 	if isinstance(gain, (list, tuple)):
 		gain = gain[0]
-	startup.Setting("gain", "gain {:.1f} dB".format(camera.set_gain(gain)))
+	got = camera.set_gain(gain)
+	if got is None: # no gain in dB (GainRaw only, as Aravis's fake camera)
+		if float(gain):
+			Say("{}: cameraGain {:g} dB left out: this camera has no gain in dB.".format(cam_params["cameraName"],
+				float(gain)))
+		startup.Setting("gain", "gain left as it was (no gain in dB)")
+		return
+	startup.Setting("gain", "gain {:.1f} dB".format(got))
 
 
 def ConfigureGamma(camera, cam_params):

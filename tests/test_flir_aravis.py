@@ -155,7 +155,7 @@ def blackfly(**changes):
 		TriggerActivation="RisingEdge", TriggerOverlap="Off", AcquisitionMode="Continuous",
 		AcquisitionFrameRateEnable=False, AcquisitionFrameRate=60.0, AcquisitionResultingFrameRate=170.2,
 		DeviceLinkThroughputLimit=380_000_000, PayloadSize=1280 * 1024 + 52, DeviceUptime=100,
-		DeviceFirmwareVersion="1808.0.120.0")
+		DeviceFirmwareVersion="1808.0.120.0", ChunkModeActive=False)
 	features.update(changes)
 	return Device(**features)
 
@@ -389,11 +389,25 @@ def test_a_link_left_at_usb_2s_limit_is_raised(aravis):
 	assert camera.dev.features["DeviceLinkThroughputLimit"] == 43_000_000
 
 
-def test_a_setting_it_cant_make_is_said_not_raised(aravis):
+def test_a_camera_it_cant_set_up_is_not_recorded_from(aravis, capsys):
+	# A setting that fails is said, and the camera not opened (NotSetUp: unicam.OpenCamera then stops the recording
+	# and says why). Before, it was recorded from without a stream, and its process waited for frames forever
 	module, fake = aravis
 	del fake.devices[0][3].features["PayloadSize"] # read for cameraLinkLimitMBps "auto"
-	camera, cam = open_camera(module)
-	assert cam["settingsConfig"] is False
+	with pytest.raises(module.NotSetUp, match="Camera0: could not be set up through Aravis"):
+		open_camera(module)
+	assert "Camera0: could not set it up through Aravis: " in capsys.readouterr().out
+
+
+def test_a_camera_without_a_gain_in_db_keeps_its_own(aravis, capsys):
+	# As Aravis's fake camera (GainRaw only): its gain left as it is, and a cameraGain other than 0 said
+	module, fake = aravis
+	features = fake.devices[0][3].features
+	del features["Gain"]
+	features["GainRaw"] = 3
+	camera, cam = open_camera(module, cameraGain=6)
+	assert cam["settingsConfig"] is True and features["GainRaw"] == 3
+	assert "Camera0: cameraGain 6 dB left out: this camera has no gain in dB." in capsys.readouterr().out
 
 
 def test_frame_rate_limits_for_the_launch_check(aravis):
