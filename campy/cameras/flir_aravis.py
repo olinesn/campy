@@ -18,12 +18,11 @@ said), white balance, GigE cameras, and the note flir.RecoverFrameRate leaves
 for a run that was killed. The Aravis specifics found on FLIR cameras are in
 the library's README.
 """
-import json
 import logging
 import multiprocessing as mp
 import os
 
-PACKAGE = "aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.2"
+PACKAGE = "aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.3"
 try:
 	from aravis_cameras import camera as arvcam
 	from aravis_cameras import devices, library
@@ -83,18 +82,10 @@ def GetDeviceList(system):
 	"""
 	inherited = os.environ.get(DEVICES_ENV)
 	if inherited and mp.current_process().name != "MainProcess":
-		return Adopt(inherited)
+		return list(devices.adopt(inherited))
 	found = devices.list_devices()
-	os.environ[DEVICES_ENV] = json.dumps({d.id: [d.vendor, d.model, d.usb_serial, d.protocol] for d in found.values()})
+	os.environ[DEVICES_ENV] = devices.as_text(found)
 	return list(found)
-
-
-def Adopt(text):
-	# The main process's list (DEVICES_ENV), as this process's own: [device ID]
-	listed = json.loads(text)
-	for device_id, (vendor, model, usb_serial, protocol) in listed.items():
-		devices.seen[device_id] = devices.Device(device_id, vendor, model, usb_serial, protocol)
-	return list(listed)
 
 
 def GetSerialNumber(device_id):
