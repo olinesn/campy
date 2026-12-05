@@ -1045,9 +1045,10 @@ Notes on the measurements:
   |---|---|---|---|---|
   | Pro Max Slim | 3.3 / 2.3 | 6.8 / 5.6 / 7.6 / 8.4 | 7.8 / 5.6 / 8.6 / 9.8 | within 0.1 ms, but the replay's step to 3D: 0.11 ms faster |
   | EVO-X2 | 3.5 / 3.1 | 6.6 / 5.7 / 7.5 / 8.3 | 6.3 / 5.6 / 7.0 / 7.8 | within 0.03 ms |
+  | Pro Tower Plus | 3.7 / 2.7 | 8.1 / 6.8 / 9.0 / 10.1 | 10.1 / 6.9 / 10.9 / 12.1 | within 0.05 ms, but the replay: 0.4 ms slower (inference the same) |
   | Jetson AGX Orin | 4.7 / 4.0 | 11.3 / 10.2 / 13.8 / 15.2 | 11.4 / 10.1 / 13.6 / 14.8 | within 0.05 ms |
 
-  Tracking started at frame 1 in every run but the Pro Max Slim's replay, which started at frame 2, as at the tag (the Jetson's script doesn't look). Each was one run. The Pro Tower Plus's lock refuses tests before 6 PM, so its checks wait for its test hours that evening.
+  Tracking started at frame 1 in every run but the Pro Max Slim's replay, which started at frame 2, as at the tag (the Jetson's script doesn't look). Each was one run. The Pro Tower Plus's lock refuses tests outside its hours (6 PM to 9 AM), so on request its hours were widened to the whole day for these checks alone, which still went through its lock, at 3:52–3:55 PM, and then put back as they were. Its replay was 0.4 ms slower at p50 than at the tag, from frame to keypoints and to 3D, with its inference the same. At the tag the same replay had been 0.3–0.4 ms faster than at `9dddb4b`, so this one is back where it was then. Its desktop session, signed in but idle, had 19 programs on the graphics card this time against 2 at the tag, and the card's median clock was 1,665 MHz against 1,717.
 
 ## Four cameras on the Pro Max Slim (26 October 2026)
 
