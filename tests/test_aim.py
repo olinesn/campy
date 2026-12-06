@@ -207,6 +207,13 @@ def test_text_mode_prints_each_camera_free_running_and_records_nothing(tmp_path)
 	assert 7 <= top["fps"] <= 12 and 7 <= side["fps"] <= 12, said
 	assert top["focus"] > 3 * side["focus"] # the sharp clip scores higher, though dimmer
 	assert top["mean"] < side["mean"]
+	# Each camera's time to its first frame, said once
+	for name in ("Top", "Side"):
+		firsts = re.findall(r"{}: first frame ([\d.]+) s after it started, ([\d.]+) s after campy-aim did".format(name),
+			said)
+		assert len(firsts) == 1, said
+		own, aim_s = map(float, firsts[0])
+		assert own < 2 and own <= aim_s < 30, said
 	# Nothing recorded: no session folder, no video, no metadata; the clips' folders as they were
 	assert sorted(p.name for p in tmp_path.iterdir()) == before
 	assert not list(tmp_path.rglob("*.csv")) and len(list(tmp_path.rglob("*.mp4"))) == 2
@@ -266,6 +273,30 @@ def test_cameras_hold_few_frames_newest_first_so_the_picture_keeps_up():
 		assert (params["bufferSize"], params["bufferMode"]) == (aim.AIM_BUFFERS, "NewestOnly")
 	assert aim.AIM_BUFFERS <= 3
 	assert config["bufferSize"] == 100 # the config's own params are left as they were
+
+
+class FakeTextCamera:
+	def __init__(self, name, started, firstAt=None):
+		self.name, self.started, self.firstAt = name, started, firstAt
+		self.frames = 1 if firstAt is not None else 0
+
+	def Line(self):
+		return "{}: numbers".format(self.name)
+
+
+def test_text_says_each_cameras_first_frame_once_and_how_long_one_without_waits(monkeypatch):
+	# Through Aravis on Windows the first frame once came about 10 s late; --text now says how late
+	rig = types.SimpleNamespace(started=100.0, cameras=[FakeTextCamera("Top", 112.0, 112.4), FakeTextCamera("Side", 112.1)])
+	said = []
+	assert aim.RunText(rig, seconds=0.35, every=0.1, out=said.append) == 1 # Side sent nothing
+	assert said.count("  Top: first frame 0.4 s after it started, 12.4 s after campy-aim did") == 1, said
+	assert not any(l.startswith("  Side: first frame") for l in said), said
+	# A camera with no frame says how long it has waited
+	camera = aim.Camera.__new__(aim.Camera)
+	camera.name, camera.lost, camera.started = "Side", None, time.monotonic() - 7.2
+	monkeypatch.setattr(camera, "Snapshot", lambda: (None, None, None), raising=False)
+	monkeypatch.setattr(camera, "GainDb", lambda: 3.0, raising=False)
+	assert camera.Line() == "Side: no frame yet 7 s after it started, gain 3.0 dB"
 
 
 def test_a_slow_opencv_load_is_said():

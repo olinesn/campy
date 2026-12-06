@@ -188,6 +188,8 @@ class Camera:
 		self.gray = None
 		self.frames = 0
 		self.times = deque(maxlen=30) # when the last frames came (time.monotonic)
+		self.started = None # when its grab thread started (time.monotonic)
+		self.firstAt = None # when its first frame came (time.monotonic)
 		self.focus = FocusPeak()
 		self.wanted = None # a gain asked for (dB), made by the grab thread
 		self.gainSaid = None # what the last gain change said (a refused one: why)
@@ -206,6 +208,7 @@ class Camera:
 	# -- the grab thread
 
 	def Start(self):
+		self.started = time.monotonic()
 		self.thread = threading.Thread(target=self.Run, name="campy-aim " + self.name, daemon=True)
 		self.thread.start()
 		return self
@@ -247,7 +250,10 @@ class Camera:
 			numbers["share"] = self.focus.Share()
 			self.frame, self.gray, self.numbers = image, gray, numbers
 			self.frames += 1
-			self.times.append(time.monotonic())
+			now = time.monotonic()
+			if self.firstAt is None:
+				self.firstAt = now
+			self.times.append(now)
 
 	def MakeGain(self):
 		wanted, self.wanted = self.wanted, None
@@ -326,7 +332,8 @@ class Camera:
 		if self.lost:
 			return "{}: lost ({})".format(self.name, self.lost)
 		if m is None:
-			return "{}: no frame yet, {}".format(self.name, gainText)
+			waited = " {:.0f} s after it started".format(time.monotonic() - self.started) if self.started else ""
+			return "{}: no frame yet{}, {}".format(self.name, waited, gainText)
 		share = m.get("share")
 		return "{}: focus {:.1f} ({} of peak {:.1f}), mean {:.0f}, clipped {:.2f}%, dark {:.2f}%, {}, {:.1f} fps".format(
 			self.name, m["score"], "{:.0f}%".format(100 * share) if share is not None else "-", m["peak"] or 0.0,
@@ -385,6 +392,7 @@ class Rig:
 		self.region = region
 		self.systems = None
 		self.cameras = []
+		self.started = time.monotonic() # campy-aim's start, as near as it can tell: the config read
 
 	def Open(self):
 		LoadMeasuring()
@@ -525,10 +533,17 @@ def Yaml(value):
 
 # ------------------------------------------------------------------ --text
 
+def FirstFrameLine(rig, camera):
+	"""How long a camera took to send its first frame, from its start and from campy-aim's, said once by --text."""
+	return "{}: first frame {:.1f} s after it started, {:.1f} s after campy-aim did".format(camera.name,
+		camera.firstAt - camera.started, camera.firstAt - rig.started)
+
+
 def RunText(rig, seconds=None, every=1.0, out=Say):
 	"""Each camera's numbers, a line each, every `every` seconds, for `seconds` (None: until Ctrl-C)."""
 	start = time.monotonic()
 	next_at = start + every
+	told = set() # the cameras whose first frame has been said
 	try:
 		while seconds is None or time.monotonic() - start < seconds:
 			now = time.monotonic()
@@ -539,6 +554,10 @@ def RunText(rig, seconds=None, every=1.0, out=Say):
 			out("[{:.0f} s]".format(now - start))
 			for camera in rig.cameras:
 				out("  " + camera.Line())
+			for camera in rig.cameras:
+				if camera.firstAt is not None and camera not in told:
+					told.add(camera)
+					out("  " + FirstFrameLine(rig, camera))
 	except KeyboardInterrupt:
 		out("Stopped (Ctrl-C).")
 	return 0 if all(camera.frames for camera in rig.cameras) else 1

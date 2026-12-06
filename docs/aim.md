@@ -52,6 +52,14 @@ Without a window, about once a second (`--every`), one line per camera:
   Camera0: focus 412.7 (98% of peak 421.0), mean 31, clipped 0.00%, dark 0.12%, gain 0.0 dB, 10.0 fps
 ```
 
+Once per camera, under the block where its first frame shows, how long that frame took: from the camera starting to grab, and from `campy-aim` reading its config (so the time OpenCV took to load is in the second):
+
+```
+  Camera0: first frame 0.1 s after it started, 1.8 s after campy-aim did
+```
+
+Until then the camera's line says how long it has waited: `Camera0: no frame yet 4 s after it started, gain 0.0 dB`.
+
 `--seconds` ends it; otherwise Ctrl-C. Its exit status is 1 if a camera sent no frame. The gains can't be changed or saved in this mode, but `--cameraGain [3, 0, 4.5]` after the config tries gains without editing the file.
 
 ## Options
