@@ -89,6 +89,7 @@ On the same PC through Aravis (MSYS2's Aravis 0.8.36, Python 3.14), 6 December 2
 - It free-ran at 10 fps from its first second: 50 frames in 5 s.
 - Gains of +3, +4 and +5 dB raised the mean brightness by ×1.22, ×1.32 and ×1.40 (gamma 0.6, as above), and "save gains" wrote 8.99 dB.
 - `--text` and the window (offscreen) ran, the window drawing its picture, numbers and panel.
+- With measuring slowed to 0.3 s a frame, the frames taken were 6.5 s behind the camera through Spinnaker and 6.4 s through Aravis with a recording's buffers, and 0.1 s and 0 s with the newest frame only.
 - Through Aravis with the camera still on FLIR's driver, and through Spinnaker with it on WinUSB, `campy-aim` named the camera's driver and the command that moves it, and recorded nothing.
 - MSYS2's OpenCV (built with Qt 6, GStreamer and TBB) took about 10 s to load in three runs in a row, and 1.5 s ten minutes later. Before `campy-aim` loaded it ahead of the cameras, it loaded with the first frame, in each camera's thread, and every camera showed "no frame yet" for that long.
 
@@ -97,5 +98,6 @@ On a Jetson AGX Orin (Ubuntu 24.04, Arm64) with a colour Blackfly S BFS-U3-28S5C
 - It free-ran at 10 fps: 50 frames in 5 s, through both libraries.
 - The window showed it demosaiced, in colour; its raw red, green and blue sites averaged 27, 13 and 9.
 - Gains of +3, +4 and +5 dB raised the mean brightness by ×1.22, ×1.31 and ×1.40 (gamma 0.6), and "save gains" wrote 5 dB. Both libraries gave the same numbers.
+- With measuring slowed to 0.3 s a frame, the frames taken were 6.4 s behind the camera with a recording's buffers, through either library, and 0 s with the newest frame only.
 
 Aravis's fake camera (`Aravis.enable_interface("Fake")`, in campy's CI) is opened by `campy-aim --text` with a `cameraTrigger: "Line3"` it can't take: `campy-acquire` stops on it, `campy-aim` free-runs it. It runs at its own 25 fps (it has no frame-rate setting) and has no gain in decibels.
