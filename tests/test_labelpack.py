@@ -611,3 +611,118 @@ def test_logs_with_other_calibrations_or_nodes_are_packed_apart(made, tmp_path):
 	with pytest.raises(labelpack.PackError, match="nodes differ"):
 		labelpack.Pack(two_logs(made, tmp_path / "b", change=lambda s: s.update(nodes=NODE_NAMES[::-1])),
 			[made["rec"]] * 2, name="two")
+
+
+# ---------------------------------------------------------------- the cage
+
+CORNERS = [[-200.0, -150.0, 0.0], [200.0, -150.0, 0.0], [200.0, 150.0, 0.0], [-200.0, 150.0, 0.0]]
+
+
+def write_cage(made, shift_px=0.0):
+	# A cage drawn on the made calibration, as campy-cage saves it beside it: its corners clicked where they land in
+	# each camera (shift_px off: drawn on another calibration)
+	from campy import pose3d
+	cal = str(made["tmp"] / "calibration.toml")
+	cams = pose3d.LoadCalibration(cal)
+	clicks = {c.name: [(c.Project(np.array(p)) + shift_px).tolist() for p in CORNERS] for c in cams}
+	pose3d.Cage(CORNERS, [0, 0, 1], 180.0, clicks=clicks, reproj_px=0.0).Save(pose3d.CagePath(cal), made="grid")
+	return pose3d.CagePath(cal)
+
+
+def package_cameras(labels):
+	# The package's session cameras now, as a reader finds them: {name: (rotation, translation)}
+	return {c.name: (np.asarray(c.rvec, float), np.asarray(c.tvec, float))
+		for c in labels.sessions[0].camera_group.cameras}
+
+
+def test_the_package_carries_the_calibrations_cage_and_what_it_was_measured_against(made):
+	from campy import manifest, pose3d
+	cage_path = write_cage(made)
+	out = pack(made)
+	assert out["cage"]
+	labels = sio.load_slp(out["package"]) # Python sleap-io still reads the package
+	entry = labels.provenance[labelpack.CAGE_KEY]
+	assert entry["format"] == labelpack.CAGE_FORMAT
+	assert entry["cage"]["kind"] == "campy cage" and entry["cage"]["height"] == 180.0
+	assert np.allclose(entry["cage"]["corners"], CORNERS) and np.allclose(entry["cage"]["up"], [0, 0, 1])
+	# What it was measured against: the calibration's cameras, by campy's names and the calibration's
+	cal = str(made["tmp"] / "calibration.toml")
+	assert [c["name"] for c in entry["cameras"]] == CAMERAS
+	assert [c["calibrationName"] for c in entry["cameras"]] == CALIBRATION_NAMES
+	for c, cam in zip(entry["cameras"], pose3d.LoadCalibration(cal, CALIBRATION_NAMES)):
+		assert np.allclose(c["translation"], cam.t, atol=1e-9)
+		assert np.allclose(labelpack._Rotation(c["rotation"]), cam.R, atol=1e-9)
+	# ... and the package's own session cameras, as written
+	now = package_cameras(labels)
+	for c in entry["cameras"]:
+		assert np.allclose(c["rotation"], now[c["name"]][0]) and np.allclose(c["translation"], now[c["name"]][1])
+	assert entry["calibration"] == {"file": "calibration.toml", "sha256": manifest.Sha256(cal)}
+	assert entry["source"] == {"file": "calibration.cage.json", "sha256": manifest.Sha256(cage_path)}
+	# Unmoved cameras: the cage as stored
+	assert np.allclose(labelpack.CageNow(entry, now)["corners"], CORNERS)
+	# Beside the folder's calibration too, as campy-cage puts it beside a rig's
+	got = pose3d.Cage.Load(os.path.join(out["folder"], "calibration.cage.json"))
+	assert np.allclose(got.corners, CORNERS) and got.height == 180.0
+	# A labeller's save keeps the provenance, cage and all
+	saved = sio.load_slp(correct(out["package"], str(made["tmp"] / "round1.labels.slp")))
+	assert saved.provenance[labelpack.CAGE_KEY] == entry
+
+
+def test_without_a_cage_the_package_is_as_before(made, tmp_path):
+	out = pack(made)
+	assert not out["cage"]
+	assert set(sio.load_slp(out["package"]).provenance) - {"filename"} == {"campy-label-pack"} # sleap-io adds filename
+	assert not os.path.exists(os.path.join(out["folder"], "calibration.cage.json"))
+	# --cage off: none either, though the calibration has one; a package packed again loses the old one's file
+	write_cage(made)
+	assert pack(made, out=str(tmp_path / "a"))["cage"]
+	out = pack(made, out=str(tmp_path / "a"), cage="off", force=True)
+	assert not out["cage"] and labelpack.CAGE_KEY not in sio.load_slp(out["package"]).provenance
+	assert not os.path.exists(os.path.join(out["folder"], "calibration.cage.json"))
+	# A cage given that isn't there is refused
+	with pytest.raises(labelpack.PackError, match="no cage at"):
+		pack(made, out=str(tmp_path / "b"), cage=str(tmp_path / "none.cage.json"))
+
+
+def test_a_cage_drawn_on_another_calibration_is_left_out(made, capsys):
+	write_cage(made, shift_px=40.0)
+	out = pack(made)
+	assert not out["cage"] and labelpack.CAGE_KEY not in sio.load_slp(out["package"]).provenance
+	assert "left out of the package" in capsys.readouterr().out
+
+
+def test_the_cage_follows_the_cameras_moved_rigidly_and_is_dropped_otherwise(made):
+	from campy import pose3d
+	write_cage(made)
+	labels = sio.load_slp(pack(made)["package"])
+	entry = labels.provenance[labelpack.CAGE_KEY]
+	before = package_cameras(labels)
+	# LUC3D's Set as New Calibration: p' = R·p + t; each camera R_c' = R_c·Rᵀ, t_c' = t_c - R_c'·t
+	R = Rotation.from_euler("xyz", [170, -20, 35], degrees=True).as_matrix()
+	t = np.array([120.0, -40.0, 900.0])
+	moved = {}
+	for name, (rvec, tvec) in before.items():
+		Rc = Rotation.from_rotvec(rvec).as_matrix() @ R.T
+		moved[name] = (Rotation.from_matrix(Rc).as_rotvec(), tvec - Rc @ t)
+	cage = labelpack.CageNow(entry, moved)
+	assert np.allclose(cage["corners"], np.asarray(CORNERS) @ R.T + t, atol=1e-6)
+	assert np.allclose(cage["up"], R @ [0, 0, 1], atol=1e-9)
+	assert labelpack.CageNow(entry, moved) is not None and cage["height"] == 180.0
+	# Every corner still lands on the same pixel in every camera, as the 2D do after a re-base
+	cal = {c.name: c for c in pose3d.LoadCalibration(str(made["tmp"] / "calibration.toml"))}
+	for c in entry["cameras"]:
+		old, (rv, tv) = cal[c["calibrationName"]], moved[c["name"]]
+		new = pose3d.Camera(c["name"], old.K, old.dist, Rotation.from_rotvec(rv).as_matrix(), tv, old.size)
+		for p, q in zip(CORNERS, cage["corners"]):
+			assert np.allclose(old.Project(np.array(p)), new.Project(np.array(q)), atol=1e-6)
+	# Not a rigid move of the same cameras: one moved on its own, or one gone (a calibration loaded in its place)
+	off = dict(moved)
+	off["Camera2"] = (moved["Camera2"][0], moved["Camera2"][1] + [5.0, 0, 0])
+	assert labelpack.CageNow(entry, off) is None
+	turned = dict(moved)
+	R1 = Rotation.from_rotvec(moved["Camera1"][0]).as_matrix()
+	centre = -R1.T @ moved["Camera1"][1]
+	R1 = Rotation.from_euler("z", 1, degrees=True).as_matrix() @ R1 # turned 1° where it stands
+	turned["Camera1"] = (Rotation.from_matrix(R1).as_rotvec(), -R1 @ centre)
+	assert labelpack.CageNow(entry, turned) is None
+	assert labelpack.CageNow(entry, {k: v for k, v in moved.items() if k != "Camera0"}) is None
