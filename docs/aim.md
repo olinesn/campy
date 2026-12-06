@@ -11,6 +11,10 @@ campy-aim <config> --cameraExposureTimeInUs 1000     # any of campy-acquire's op
 
 It reads the config as `campy-acquire` does: rig profiles, `extends:` and the options after it ([Configs](configs.md)). It names the cameras as `campy-acquire` does, by `cameraSerials` or by the serials they had at the last recording on this computer ([Configs](configs.md#names-that-follow-the-cameras-serial-numbers)), and it never changes what that remembers. Each camera opens through its make's own code, FLIR through Spinnaker or Aravis as `flirBackend` says, with the config's frame size, pixel format, exposure, gamma and gain. Every camera runs free at a low frame rate, 10 fps (`--rate`), whatever `cameraTrigger` says, so the trigger board needn't be connected or running. Nothing is recorded: no recording folder, video or metadata.
 
+Each camera hands over only its newest frame (`bufferMode: "NewestOnly"`, 3 buffers, for `campy-aim` alone), so the picture and the focus score keep up with a turning lens even if measuring falls behind. A recording's 100 buffers, oldest first, let them trail it by 6.4 s at 10 fps when measuring took 0.3 s a frame.
+
+Before the cameras open it loads OpenCV, which measures the frames, and says so when that takes 2 s or more: MSYS2's OpenCV, which campy on Aravis runs with on Windows, can take 10 s.
+
 It uses the cameras as a recording does, so it can't run beside one, and on a computer shared under a lock (rig-lock's `rig.py`, [Development](development.md#timing-tests-on-a-shared-machine)) it runs under the lock as well.
 
 ## What it shows
@@ -48,6 +52,14 @@ Without a window, about once a second (`--every`), one line per camera:
   Camera0: focus 412.7 (98% of peak 421.0), mean 31, clipped 0.00%, dark 0.12%, gain 0.0 dB, 10.0 fps
 ```
 
+Once per camera, under the block where its first frame shows, how long that frame took: from the camera starting to grab, and from `campy-aim` reading its config (so the time OpenCV took to load is in the second):
+
+```
+  Camera0: first frame 0.1 s after it started, 1.8 s after campy-aim did
+```
+
+Until then the camera's line says how long it has waited: `Camera0: no frame yet 4 s after it started, gain 0.0 dB`.
+
 `--seconds` ends it; otherwise Ctrl-C. Its exit status is 1 if a camera sent no frame. The gains can't be changed or saved in this mode, but `--cameraGain [3, 0, 4.5]` after the config tries gains without editing the file.
 
 ## Options
@@ -79,5 +91,21 @@ On a Dell Pro Tower Plus (Windows 11) with eight FLIR Blackfly S BFS-U3-13Y3M on
 - Gains of +3, +4 and +5 dB raised the mean brightness by ×1.20–1.23, ×1.32–1.33 and ×1.37–1.43: the gains' ×1.41, ×1.59 and ×1.77 to the power 0.6 (×1.23, ×1.32, ×1.41).
 - The cameras took 7.98, 8.99 and 9.97 dB from 5 dB, and "save gains" wrote them into a config file in UTF-8 with a byte-order mark, which it kept.
 - `--text` and the window (offscreen, with Windows' fonts) ran and closed the cameras and Spinnaker each time: eight tiles in a grid of three by three, and the panel.
+
+On the same PC through Aravis (MSYS2's Aravis 0.8.36, Python 3.14), 6 December 2026: one camera moved to WinUSB with `aravis-cameras-winusb` for the test and back to FLIR's driver after it, the others left on FLIR's driver, from the rig's profile as above:
+
+- It free-ran at 10 fps from its first second: 50 frames in 5 s.
+- Gains of +3, +4 and +5 dB raised the mean brightness by ×1.22, ×1.32 and ×1.40 (gamma 0.6, as above), and "save gains" wrote 8.99 dB.
+- `--text` and the window (offscreen) ran, the window drawing its picture, numbers and panel.
+- With measuring slowed to 0.3 s a frame, the frames taken were 6.5 s behind the camera through Spinnaker and 6.4 s through Aravis with a recording's buffers, and 0.1 s and 0 s with the newest frame only.
+- Through Aravis with the camera still on FLIR's driver, and through Spinnaker with it on WinUSB, `campy-aim` named the camera's driver and the command that moves it, and recorded nothing.
+- MSYS2's OpenCV (built with Qt 6, GStreamer and TBB) took about 10 s to load in three runs in a row, and 1.5 s ten minutes later. Before `campy-aim` loaded it ahead of the cameras, it loaded with the first frame, in each camera's thread, and every camera showed "no frame yet" for that long.
+
+On a Jetson AGX Orin (Ubuntu 24.04, Arm64) with a colour Blackfly S BFS-U3-28S5C sending raw Bayer frames (`pixelFormatInput: "bayer_rggb8"`, BayerRG8), through Spinnaker 4 and through Aravis 0.8.30, 6 December 2026, in a dim room lit red:
+
+- It free-ran at 10 fps: 50 frames in 5 s, through both libraries.
+- The window showed it demosaiced, in colour; its raw red, green and blue sites averaged 27, 13 and 9.
+- Gains of +3, +4 and +5 dB raised the mean brightness by ×1.22, ×1.31 and ×1.40 (gamma 0.6), and "save gains" wrote 5 dB. Both libraries gave the same numbers.
+- With measuring slowed to 0.3 s a frame, the frames taken were 6.4 s behind the camera with a recording's buffers, through either library, and 0 s with the newest frame only.
 
 Aravis's fake camera (`Aravis.enable_interface("Fake")`, in campy's CI) is opened by `campy-aim --text` with a `cameraTrigger: "Line3"` it can't take: `campy-acquire` stops on it, `campy-aim` free-runs it. It runs at its own 25 fps (it has no frame-rate setting) and has no gain in decibels.
