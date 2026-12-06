@@ -103,17 +103,17 @@ def Measure(image, pixelFormat, region="centre"):
 def Brightness(image, pixelFormat):
 	"""
 	A frame as one channel of brightness (uint8): a raw Bayer mosaic
-	demosaiced by its pattern first (pixelFormatInput, as campy-live-view
-	does), RGB or BGR as gray, gray as it is.
+	demosaiced by its pattern first (pixelFormatInput, as campy-acquire's
+	camera window does), RGB or BGR as gray, gray as it is.
 	"""
 	import cv2
-	from campy import liveview
+	from campy import cameraview
 	image = np.asarray(image)
 	if image.ndim == 3 and image.shape[2] == 1:
 		image = image[:, :, 0]
-	code = liveview.BAYER.get(str(pixelFormat))
+	code = cameraview.BAYER_CODES.get(str(pixelFormat))
 	if code is not None and image.ndim == 2:
-		image = cv2.cvtColor(np.ascontiguousarray(image), code) # BGR
+		image = cv2.cvtColor(np.ascontiguousarray(image), getattr(cv2, code)) # BGR
 		return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
 	if image.ndim == 3:
 		return cv2.cvtColor(np.ascontiguousarray(image[:, :, :3]),
@@ -123,8 +123,8 @@ def Brightness(image, pixelFormat):
 
 def LoadMeasuring(say=Say, clock=time.monotonic):
 	"""
-	Load what measuring a frame needs (OpenCV, and campy-live-view's Bayer
-	table, which loads it too) here, before any camera opens, and say so if
+	Load what measuring a frame needs (OpenCV, and the camera window's Bayer
+	table, campy/cameraview.py) here, before any camera opens, and say so if
 	it is slow. Left to the first frame, it was loaded in a camera's thread,
 	and with an OpenCV that takes long to load every camera showed no frame
 	for that long: MSYS2's OpenCV (Qt 6, GStreamer, TBB), which campy on
@@ -133,7 +133,7 @@ def LoadMeasuring(say=Say, clock=time.monotonic):
 	"""
 	start = clock()
 	import cv2 # noqa: F401
-	from campy import liveview # noqa: F401
+	from campy import cameraview # noqa: F401
 	took = clock() - start
 	if took >= SLOW_LOAD_S:
 		say("Loading OpenCV took {:.0f} s.".format(took))
