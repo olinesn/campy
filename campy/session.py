@@ -114,6 +114,17 @@ LIVE = {
 	"restart": ((bool,), True, "start campy-live again if it dies, or hangs, while the cameras record"),
 	"watch": ((bool,), True, "start campy-watch beside campy-live: alerts about the live tracking (docs/alerts.md)"),
 	}
+# The panel's switches (campy/panel.py): parts of an experiment the page can turn off for a recording, each shown when
+# the config has it. {name: what the page calls it}
+SWITCHES = {"video": "Video", "live": "Live tracking", "photometry": "Photometry", "probe": "Probe"}
+
+# What each switch, off, leaves out (session-config.yaml's first line)
+SWITCH_TEXT = {"video": "Video (no cameras: campy-acquire, campy-live and the view didn't run; the Pico sent no "
+	"camera pulse: pico.set CAMERA=0 below)", "live": "Live tracking (the config's live: section, left out below)",
+	"photometry": "Photometry (the Pico's bouts without the LEDs: pico.set LEDS=0 below)",
+	"probe": "Probe (SpikeGLX records the OneBox alone: spikeglx.devices below)"}
+
+
 LIVE_ANIMALS = 5 # campy-live's own --animals and --max-instances, when live.animals is 0
 # With 3D (live.calibration), campy-live is given this many more detections per camera frame than animals
 # (--max-instances): --fixed-crops keeps a frame's most confident centroids, so with exactly as many as
@@ -347,9 +358,17 @@ class Config:
 	checked (live, view, post; live None when there is none).
 	"""
 
-	def __init__(self, path, overrides=(), live=None, pico_set=None):
+	def __init__(self, path, overrides=(), live=None, pico_set=None, switches=None):
 		from campy import configurator
 		self.path = os.path.abspath(path)
+		# The panel's switches for this recording ({name: False} turns that part off; SWITCHES), and what they took out
+		self.switches = {k: bool(v) for k, v in (switches or {}).items()}
+		unknown = set(self.switches) - set(SWITCHES)
+		if unknown:
+			raise SessionError("No switch called {}.".format(", ".join(sorted(unknown))))
+		self.switched_off = []
+		# Video switched off: no cameras, so no campy-acquire, campy-live or view (Session.Steps' NoVideo)
+		self.video = self.switches.get("video") is not False
 		# live: keys the panel set for this recording, over the config's: the model picker's {centroid, instance}, and
 		# the page's animal count {animals}
 		self.picked = dict(live or {})
@@ -381,8 +400,11 @@ class Config:
 		self.live = Section("live", sections["live"], LIVE) if "live" in sections else None
 		self.view = Section("view", sections.get("view"), VIEW)
 		if "view" not in sections:
-			# Without tracking, the view shows the cameras alone, as campy-acquire's own window does (displayFrameRate)
-			self.view["show"] = self.live is not None or self.DisplayRate() > 0
+			# Without tracking, the view shows the cameras alone, as campy-acquire's own window does (displayFrameRate);
+			# with tracking switched off on the panel's page, the view it would have had, showing the cameras
+			self.view["show"] = self.live is not None or "live" in self.switched_off or self.DisplayRate() > 0
+		if not self.video:
+			self.view["show"] = False
 		self.post = Section("post", sections.get("post"), POST)
 		self.panel = Section("panel", sections.get("panel"), PANEL)
 		self.box = Section("box", sections["box"], BOX) if "box" in sections else None
@@ -458,6 +480,16 @@ class Config:
 		except SystemExit:
 			# argparse refused an option, and said which
 			raise SessionError("campy-acquire does not take these options: {}".format(" ".join(self.args)))
+		if not self.video and "live" in resolved.sections:
+			# No cameras, nothing to track
+			resolved.sections.pop("live")
+			resolved.section_sources.pop("live", None)
+		if self.switches.get("live") is False and "live" in resolved.sections:
+			# The panel's Live tracking switch off: this recording runs as if the config had no live: section
+			resolved.sections.pop("live")
+			resolved.section_sources.pop("live", None)
+			if "live" not in self.switched_off:
+				self.switched_off.append("live")
 		if self.picked and isinstance(resolved.sections.get("live"), dict):
 			# The panel's pick, as if the config said it, each line saying where it came from (session-config.yaml,
 			# campy-acquire.yaml and so session.json)
@@ -471,6 +503,33 @@ class Config:
 			resolved.sections["pico"]["set"] = dict(given if isinstance(given, dict) else {}, **self.pico_page)
 			resolved.section_sources.setdefault("pico", {})["set"] = configurator.Source("panel",
 				note="bout settings set on campy-session panel's page: {}".format(", ".join(sorted(self.pico_page))))
+		sglx = resolved.sections.get("spikeglx")
+		if self.switches.get("probe") is False and isinstance(sglx, dict):
+			# The panel's Probe switch off: SpikeGLX records the OneBoxes alone
+			from campy import spikeglx
+			alone = spikeglx.OneBoxOnly(str(sglx.get("devices") or ""))
+			if alone is not None:
+				sglx["devices"] = alone
+				sglx["write_mb_s"] = sglx.get("onebox_mb_s", spikeglx.KEYS["onebox_mb_s"][1])
+				for key in ("devices", "write_mb_s"):
+					resolved.section_sources.setdefault("spikeglx", {})[key] = configurator.Source("panel",
+						note="probe switched off on campy-session panel's page")
+				if "probe" not in self.switched_off:
+					self.switched_off.append("probe")
+		# The panel's Photometry and Video switches off: the Pico's bouts without the LEDs (chronic_control.py's LEDS=0),
+		# without the camera pulses (CAMERA=0)
+		sets = [(name, key, what) for name, key, what in (("video", "CAMERA", "video"), ("photometry", "LEDS", "photometry"))
+			if self.switches.get(name) is False]
+		if sets and isinstance(resolved.sections.get("pico"), dict):
+			given = resolved.sections["pico"].get("set")
+			resolved.sections["pico"]["set"] = dict(given if isinstance(given, dict) else {}, **{key: 0 for _, key, _ in sets})
+			source = resolved.section_sources.setdefault("pico", {}).get("set")
+			resolved.section_sources["pico"]["set"] = configurator.Source("panel", note="{}{}".format(
+				source.note + "; " if getattr(source, "kind", None) == "panel" and source.note else "", "; ".join(
+				"{}=0: {} switched off on campy-session panel's page".format(key, what) for _, key, what in sets)))
+			for name, _, _ in sets:
+				if name not in self.switched_off:
+					self.switched_off.append(name)
 		return resolved
 
 	def Value(self, key, default=None):
@@ -982,6 +1041,9 @@ class Session:
 		self.stop_written = 0 # what campy-session asked of campy-acquire's stop file: 1 stop, 2 now
 		self.post_results = {}
 		self.post_plan = None # the steps after the recording, in order, once they have started
+		self.recording_span = [None, None] # video off: when the recording started and ended (NoVideo)
+		self.no_video_end = None # video off: {clean, why, text}, once it has ended (post.CleanStop)
+		self.device_watch = None # the Pico's and SpikeGLX's alerts while it records (campy/devicewatch.py)
 
 	# ---------------------------------------------------------- setup
 
@@ -1007,8 +1069,13 @@ class Session:
 				Stamp(time.time()), " ".join(self.config.args) or "none"))
 			f.write(self.config.text)
 		with open(os.path.join(self.logs, "session-config.yaml"), "w", encoding="utf-8") as f:
+			if self.config.switched_off:
+				f.write("# Switched off on campy-session panel's page, for this recording: {}.\n".format(", ".join(
+					SWITCH_TEXT[k] for k in self.config.switched_off)))
 			f.write(self.config.resolved.ToYaml())
 		self.acquireConfig = os.path.join(self.logs, "campy-acquire.yaml")
+		if not self.config.video:
+			return folder # no campy-acquire
 		with open(self.acquireConfig, "w", encoding="utf-8") as f:
 			f.write("# What campy-acquire ran{}.\n".format(" (liveFeed on: campy-session reads it)" if self.config.Feed()
 				and not self.config.Value("liveFeed") else ""))
@@ -1064,6 +1131,8 @@ class Session:
 
 	def Steps(self):
 		config = self.config
+		if not config.video:
+			return self.NoVideo()
 		if config.live is not None:
 			if config.live["model"] == "sleap" and not (config.live["centroid"] and config.live["instance"]):
 				raise SessionError("live: no centroid: and instance: in the config. panel.models and panel.model_sets are "
@@ -1132,10 +1201,13 @@ class Session:
 			self.RequestStop(1)
 		self.state = "recording"
 		self.Status()
+		self.StartDeviceWatch(video=True)
 
 		while not acquire.Check():
 			self.Watch()
 			time.sleep(0.2)
+		if self.device_watch is not None:
+			self.device_watch.Halt() # before the devices stop: their end is no problem
 		self.state = "stopping"
 		code = acquire.code
 		if code == 0:
@@ -1148,6 +1220,7 @@ class Session:
 		if self.devices is not None:
 			self.devices.After(self, code)
 			self.Status()
+		self.EndDeviceWatch()
 		self.EndLive()
 		self.EndWatch()
 		view = self.parts.get("view")
@@ -1160,6 +1233,117 @@ class Session:
 		self.state = "done" if code == 0 else "failed"
 		self.Status()
 		return code
+
+	def NoVideo(self):
+		"""
+		Video switched off on the panel's page: the Pico's bouts (no camera
+		pulse: CAMERA=0) and SpikeGLX's run, with no cameras, so no
+		campy-acquire, campy-live or view. As with cameras: SpikeGLX's run and
+		the gate check first (Devices.Before), then the Pico waits for the
+		page's Start the Pico (or its start time); Stop on the page works as
+		ever. The recording ends with the Pico's session: its last gate, then
+		SpikeGLX's run stopped (Devices.After). session.json is campy's own
+		(manifest.Session, as campy-acquire writes it), with no cameras.
+		"""
+		devices = self.devices
+		if devices is None or devices.pico is None or devices.sglx is None:
+			raise SessionError("Video off needs a Pico and SpikeGLX in the config: with no cameras, they are the recording.")
+		from campy import manifest
+		self.MakeFolder()
+		Say("Recording into {} (video off: the Pico's bouts and SpikeGLX, no cameras)".format(self.folder))
+		Say("Logs: {}".format(self.logs))
+		params = dict(self.config.acquire, numCams=0, videoFolder=self.folder)
+		record = manifest.Session(params, self.config.resolved.sources, self.config.path, probe=manifest.Probe(ffmpeg=False),
+			say=Say)
+		record.Start(params)
+		self.state = "preparing"
+		self.Status()
+		try:
+			devices.Before(self)
+		except SessionError as e:
+			self.state = "failed"
+			self.Problem(str(e))
+			self.no_video_end = {"clean": False, "why": str(e)}
+			record.End(error=str(e), exit_code=1)
+			self.Status()
+			return 1
+		if self.presses or self.stop_written:
+			self.no_video_end = {"clean": False, "why": "stopped before the Pico started"}
+			code = self.StoppedBeforeRecording()
+			record.End(interrupted=True, exit_code=code)
+			return code
+		self.state = "recording"
+		self.recording_span = [time.time(), None]
+		self.Status()
+		watch = self.StartDeviceWatch(video=False)
+		while True:
+			self.Watch()
+			if devices.pico_started and not devices.pico.Running():
+				break # the Pico's session has ended, by itself or stopped from the page
+			if not devices.pico_started and self.stop_written:
+				break # Stop before the Pico started
+			time.sleep(0.2)
+		self.recording_span[1] = time.time()
+		if watch is not None:
+			# Once more, as the Pico's session has ended (how it ended: the status read now, not 2 s ago), then no more
+			devices.cached_at = 0.0
+			watch.Check(force=True)
+			watch.Halt()
+		self.state = "stopping"
+		self.Status()
+		devices.After(self, 0)
+		pico = (devices.pico.Status() or {}) if devices.pico_started else {}
+		failed = [step["name"] for step in devices.steps if step["state"] == "failed"]
+		if not devices.pico_started:
+			why = "the Pico never started: no bout was recorded"
+		elif pico.get("error") or pico.get("state") != "done":
+			why = "the Pico's session ended {}".format("with an error: {}".format(pico["error"]) if pico.get("error")
+				else "as {}".format(pico.get("state")))
+		elif failed:
+			why = "{} failed".format(", ".join(failed))
+		else:
+			why = None
+		stopped = watch.stopped if watch is not None else None
+		if stopped:
+			why = "campy stopped it: {}".format(stopped) # the disk was nearly full (devicewatch.CheckDisk)
+		# The bouts run: the plan's, for a session that ran to its end; else as far as the Pico got
+		bouts = (devices.plan or {}).get("bouts") if why is None and not devices.stop_mode else pico.get("bout") or 0
+		self.no_video_end = {"clean": why is None, "why": why, "text": "Video off: {} bout{} of the Pico{}, SpikeGLX's run "
+			"in spikeglx{}".format(bouts, "" if bouts == 1 else "s", ", stopped {}".format("after its bout" if
+			devices.stop_mode == "bout" else "early") if devices.stop_mode else "", os.sep)}
+		interrupted = bool(devices.stop_mode) and not stopped
+		record.End(interrupted=interrupted, error=why if why and not interrupted else None,
+			exit_code=0 if why is None or interrupted else 1)
+		self.Status()
+		self.EndDeviceWatch(why=None if interrupted else why, took=self.recording_span[1] - self.recording_span[0])
+		self.Post()
+		self.state = "done" if why is None else "failed"
+		self.Status()
+		return 0 if why is None else 1
+
+	def StartDeviceWatch(self, video):
+		# The Pico's and SpikeGLX's alerts (campy/devicewatch.py), once the recording runs; video off, the disk's too,
+		# and how it ended. Never stops a recording from starting
+		devices = self.devices
+		if devices is None or (devices.pico is None and devices.sglx is None):
+			return None
+		try:
+			from campy import devicewatch
+			self.device_watch = devicewatch.DeviceWatch(self, devices, video=video, say=Say).Start()
+		except Exception as e:
+			self.Problem("The devices' alerts didn't start ({}): the recording goes on without them.".format(e))
+			self.device_watch = None
+		return self.device_watch
+
+	def EndDeviceWatch(self, why=None, took=None):
+		watch, self.device_watch = self.device_watch, None
+		if watch is None:
+			return
+		watch.Halt()
+		try:
+			watch.Ended(why, took)
+		except Exception as e:
+			Say("The devices' alerts didn't end well: {}".format(e))
 
 	def AcquireEnded(self, acquire):
 		"""
@@ -1190,7 +1374,7 @@ class Session:
 		self.Status()
 		pressed = self.presses
 		self.post_results = post.Run(self.folder, self.config.post, live_python=self.live_python,
-			stop=lambda: self.presses > pressed)
+			stop=lambda: self.presses > pressed, only=None if self.config.video else post.NO_VIDEO_STEPS)
 
 	def StartView(self):
 		view = Part("view", [self.ViewPython(), "-m", "luc3d_live.liveview", "--cameras", str(self.config.Cameras()[0]),
@@ -1296,6 +1480,8 @@ class Session:
 		self.CheckHung()
 		if self.devices is not None:
 			self.devices.Watch(self)
+		if self.device_watch is not None:
+			self.device_watch.Check()
 		if self.view_wanted:
 			self.view_wanted = False
 			self.ReopenView()
@@ -1605,14 +1791,14 @@ class Session:
 		self.last_press = now
 		self.presses += 1
 		acquire = self.parts.get("acquire")
-		if acquire is None:
+		if acquire is None and not (not self.config.video and self.state == "recording"):
 			Say("Ctrl-C: stopping before the recording starts.")
 			return
 		if self.state == "post":
 			Say("Ctrl-C: the steps after the recording stop after this one (campy-session post <folder> runs the rest).")
 			return
 		level = min(self.presses, 2)
-		if self.devices is not None and level == 1:
+		if self.devices is not None and (level == 1 or not self.config.video):
 			# The Pico first (its session stopped now), then campy: in the main thread, from Watch
 			self.devices.Ask("stop", "now")
 			Say("Ctrl-C: stopping the Pico, then campy-acquire.")
@@ -1628,6 +1814,12 @@ class Session:
 		here, and the panel's Stop. True when it was written.
 		"""
 		acquire = self.parts.get("acquire")
+		if not self.config.video:
+			# No campy-acquire: NoVideo's loop ends on it, once the Pico has stopped
+			if level <= self.stop_written:
+				return False
+			self.stop_written = level
+			return True
 		if acquire is None or not acquire.Running() or level <= self.stop_written:
 			return False
 		try:
@@ -1660,6 +1852,11 @@ class Session:
 			planned = float(self.config.Value("recTimeInSec", 0))
 		except (TypeError, ValueError):
 			planned = None
+		if not self.config.video:
+			# Video off: from the recording's start (SpikeGLX running, the Pico waiting) to the Pico's end
+			started, ended = self.recording_span
+			plan = self.devices.plan if self.devices is not None else None
+			planned = (plan or {}).get("ends_s")
 		return {"schema": SCHEMA, "launcher": VERSION, "updated_at": Stamp(time.time()), "state": self.state,
 			"folder": self.folder, "config": self.config.path, "pid": os.getpid(),
 			"manifests": ["session.json", "campy-live-session.json"],
@@ -1673,6 +1870,8 @@ class Session:
 			"post": self.PostStatus(),
 			"post_plan": self.post_plan,
 			"devices": self.devices.Status() if self.devices is not None else None,
+			"video": self.config.video,
+			"no_video_end": self.no_video_end,
 			"box": self.BoxStatus(),
 			"recording": {"started": Stamp(started), "elapsed_s": round((ended or time.time()) - started, 1) if started else
 				None, "planned_s": planned, "stop_asked": self.stop_written}}

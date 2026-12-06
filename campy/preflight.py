@@ -29,7 +29,7 @@ FAILs; "warn" reports and records anyway; "off" skips the check.
   disk      free space for the recording, when the sweep measured a bitrate
   driver    (Windows, FLIR) each camera is on the driver its library opens:
             WinUSB for Aravis (flirBackend "aravis"), FLIR's own for
-            Spinnaker; tools/windows/flir_winusb.ps1 moves one
+            Spinnaker; aravis-cameras-winusb moves one
   gige      (FLIR) Spinnaker searches for GigE cameras, about a second at
             each start, although every FLIR camera is USB3
   size      a camera whose frame size is not the config's frameWidth x
@@ -520,7 +520,8 @@ def CheckColorRange(cams, report, table, exe=None, config=None):
 	range only works where the encoder, ffmpeg and the video's tags all get
 	it right, and a video whose levels come out wrong can't be put right
 	afterwards: a failed check FAILs, a missing one (never run, or run with
-	another ffmpeg) WARNs. Limited range, campy's default, needs no check.
+	another ffmpeg or graphics driver) WARNs. Limited range, campy's default,
+	needs no check.
 	"""
 	from campy import encodecheck
 	full = [cam for cam in cams if encodecheck.RangeApplies(cam, "full") and
@@ -537,9 +538,11 @@ def CheckColorRange(cams, report, table, exe=None, config=None):
 		entry = encodecheck.FindEntry(table, group[0], "full", exe)
 		what = "{} ({} -> {}) in full range ({})".format(key, pix_fmt_in, pix_fmt_out, Names(group))
 		if entry is None:
-			report.add(WARN, "range", "{}: not checked on this computer with this ffmpeg ({}). Run {} once: it "
+			driver = encodecheck.CameraDriver(group[0])
+			report.add(WARN, "range", "{}: not checked on this computer with this ffmpeg ({}){}. Run {} once: it "
 				"records a test ramp with each encoder and reads it back (under a minute). Or record with "
-				"colorRange: \"limited\", campy's default.".format(what, version, run))
+				"colorRange: \"limited\", campy's default.".format(what, version,
+				"" if driver is None else " and graphics driver ({})".format(driver), run))
 		elif entry.get("ok"):
 			report.add(OK, "range", "{}: every gray level came back in campy-encode-check ({})".format(
 				what, str(entry.get("date", "")).split("T")[0]))
@@ -1022,7 +1025,7 @@ def CheckDriver(cams, params, report, devices=None):
 	WinUSB for Aravis (flirBackend "aravis"), FLIR's own (PGRUSBCam3) for
 	Spinnaker. A camera on the other isn't found at all, so this says why the
 	camera check's FAIL is there, and how to move it
-	(tools/windows/flir_winusb.ps1). The cameras cameraSerials names are a
+	(aravis-cameras-winusb, from the aravis-cameras package). The cameras cameraSerials names are a
 	FAIL; without cameraSerials, any FLIR camera plugged in is a WARN.
 	"""
 	if not WINDOWS or not any(cam["cameraMake"] == "flir" for cam in cams):
@@ -1036,7 +1039,12 @@ def CheckDriver(cams, params, report, devices=None):
 	aravis = unicam.FlirBackend(params) == "aravis"
 	named = params.get("cameraSerials")
 	named = None if named in (None, "None") else [str(s).strip() for s in named]
-	wrong = usbwin.FlirOnWrongDriver(named, aravis, devices)
+	try:
+		wrong = usbwin.FlirOnWrongDriver(named, aravis, devices)
+	except ImportError as e: # campy updated (git pull) but not installed again: aravis-cameras is missing
+		report.add(WARN, "driver", "the FLIR cameras' drivers were not checked: the aravis-cameras package isn't "
+			"installed ({}). Install campy again: pip install -e . in its folder.".format(e))
+		return
 	if wrong:
 		report.add(FAIL if named is not None else WARN, "driver", usbwin.DriverAdvice(wrong, aravis))
 	elif aravis and usbwin.FlirOnWrongDriver(named, False, devices):

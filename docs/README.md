@@ -8,6 +8,7 @@ Guides for recording with campy and tracking animals live while it records. The 
 | [Installation](install.md) | campy and the camera makers' software (Basler Pylon, FLIR Spinnaker and PySpin), updating Spinnaker on a Windows computer, and Spinnaker 4.4 on Windows when its installer fails |
 | [Configs](configs.md) | Rig profiles (`extends:`, kept outside campy), what campy checks before any camera opens, and `campy-config show`, `diff` and `check` |
 | [Settings reference](config-reference.md) | Every config key: its default, what it takes, and what it does (generated from `campy/configschema.py`) |
+| [Aiming and focusing the cameras](aim.md) | `campy-aim`: every camera live without recording, with a focus score whose peak is held, a brightness histogram with the share clipped, lines for aiming, a 1:1 view for fine focus, gain keys, and saving the gains into the config |
 | [Recording with campy-acquire](acquire.md) | Starting and stopping a recording, what happens when a camera or its encoder fails, video that survives a crash (`fragmentedVideo`), keeping the computer awake (`keepAwake`), and emulated cameras (`cameraMake: "emu"`) |
 | [Recording folders](recordings.md) | What a recording folder holds, `session.json` (how the recording was made), the experiment's details and notes, and the warnings for defaults that changed |
 | [Alerts](alerts.md) | Slack direct messages and a healthchecks.io heartbeat for unattended recordings: setting them up, and how the messages behave |

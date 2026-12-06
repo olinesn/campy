@@ -31,6 +31,7 @@ Each run records into a new folder inside the config's `videoFolder`, named by t
 | Command | What it does | Guide |
 |---|---|---|
 | `campy-acquire` | Record the cameras | [Recording](docs/acquire.md) |
+| `campy-aim` | Aim and focus the cameras, and set their aperture and gain, live and without recording; save the gains into the config | [Aiming and focusing](docs/aim.md) |
 | `campy-notify` | Send problems as Slack direct messages, and keep a healthchecks.io heartbeat for unattended recordings | [Alerts](docs/alerts.md) |
 | `campy-config` | Check, show and compare configs without recording (`check`, `show`, `diff`, `where`, `new`); rig profiles | [Configs](docs/configs.md) |
 | `campy-encode-sweep`, `campy-encode-quality` | Measure how many cameras each encoder keeps up with, and what each quality costs | [Video encoding](docs/encoding.md#scaling-the-number-of-cameras) |

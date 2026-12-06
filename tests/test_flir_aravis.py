@@ -1,15 +1,21 @@
 """
-FLIR cameras through Aravis (flirBackend "aravis", campy/cameras/flir_aravis.py), against a stand-in for Aravis's
-Python bindings (gi.repository.Aravis) and its cameras. The real library and cameras were tested by hand
-(docs/flir.md, "Aravis instead of Spinnaker"); CI has neither.
+FLIR cameras through Aravis (flirBackend "aravis"): campy's side, campy/cameras/flir_aravis.py, over the
+aravis-cameras library, against a stand-in for Aravis's Python bindings (gi.repository.Aravis) and its cameras.
+The library's own tests (github.com/olinesn/aravis-cameras) cover its parts in detail, and the real Aravis
+against its fake camera; the real cameras were tested by hand (docs/flir.md, "Aravis instead of Spinnaker").
 """
 
 import importlib
+import os
 import sys
 import types
 
 import numpy as np
 import pytest
+
+from aravis_cameras import camera as arv_camera
+from aravis_cameras import devices as arv_devices
+from aravis_cameras import library as arv_library
 
 from campy import manifest
 from campy.cameras import unicam
@@ -149,7 +155,7 @@ def blackfly(**changes):
 		TriggerActivation="RisingEdge", TriggerOverlap="Off", AcquisitionMode="Continuous",
 		AcquisitionFrameRateEnable=False, AcquisitionFrameRate=60.0, AcquisitionResultingFrameRate=170.2,
 		DeviceLinkThroughputLimit=380_000_000, PayloadSize=1280 * 1024 + 52, DeviceUptime=100,
-		DeviceFirmwareVersion="1808.0.120.0")
+		DeviceFirmwareVersion="1808.0.120.0", ChunkModeActive=False)
 	features.update(changes)
 	return Device(**features)
 
@@ -223,20 +229,16 @@ TOPC = ("Point Grey Research-1E100122D84A-0122D84A", "Point Grey Research", "012
 
 @pytest.fixture
 def aravis(monkeypatch):
-	devices = [TOPB + (blackfly(),), TOPC + (blackfly(DeviceFirmwareVersion="1608.0.47.0"),)]
-	fake = FakeAravis(devices)
-	gi = types.ModuleType("gi")
-	gi.require_version = lambda name, version: None
-	repository = types.ModuleType("gi.repository")
-	repository.Aravis = fake
-	gi.repository = repository
-	monkeypatch.setitem(sys.modules, "gi", gi)
-	monkeypatch.setitem(sys.modules, "gi.repository", repository)
-	monkeypatch.delitem(sys.modules, "campy.cameras.flir_aravis", raising=False)
-	module = importlib.import_module("campy.cameras.flir_aravis")
-	monkeypatch.setattr(module, "LIST_GAP_S", 0.0)
+	fake = FakeAravis([TOPB + (blackfly(),), TOPC + (blackfly(DeviceFirmwareVersion="1608.0.47.0"),)])
+	arv_library.use(fake) # aravis-cameras uses the stand-in as Aravis
+	arv_devices.seen.clear()
+	monkeypatch.setattr(arv_devices, "LIST_GAP_S", 0.0)
+	monkeypatch.delenv("CAMPY_ARAVIS_DEVICES", raising=False)
+	from campy.cameras import flir_aravis as module
 	yield module, fake
-	sys.modules.pop("campy.cameras.flir_aravis", None)
+	arv_library.use(None)
+	arv_devices.seen.clear()
+	os.environ.pop("CAMPY_ARAVIS_DEVICES", None) # set by GetDeviceList in the main process
 
 
 def params(**values):
@@ -265,9 +267,17 @@ def test_import_cam_gives_the_aravis_module_for_flir_with_flir_backend_aravis(ar
 
 
 def test_without_aravis_installed_the_error_says_how_to_install_it(monkeypatch):
+	from campy.cameras import flir_aravis
+	arv_library.use(None)
 	monkeypatch.setitem(sys.modules, "gi", None) # import gi fails
+	with pytest.raises(ImportError, match="flirBackend .aravis.: .*gir1.2-aravis-0.8"):
+		flir_aravis.LoadSystem({})
+
+
+def test_without_the_aravis_cameras_package_the_error_says_how_to_install_it(monkeypatch):
+	monkeypatch.setitem(sys.modules, "aravis_cameras", None) # not installed
 	monkeypatch.delitem(sys.modules, "campy.cameras.flir_aravis", raising=False)
-	with pytest.raises(ImportError, match="gir1.2-aravis-0.8"):
+	with pytest.raises(ImportError, match="needs the aravis-cameras package: pip install"):
 		importlib.import_module("campy.cameras.flir_aravis")
 	sys.modules.pop("campy.cameras.flir_aravis", None)
 
@@ -291,25 +301,33 @@ def test_a_camera_missing_from_one_listing_is_still_found(aravis):
 	fake.hidden[TOPC[0]] = 2 # missing from the first two listings
 	assert module.GetDeviceList(module.LoadSystem({})) == [TOPB[0], TOPC[0]]
 	assert module.GetSerialNumber(TOPC[0]) == "19060810"
-	assert fake.updates >= 3 + module.LIST_QUIET - 1 # listed until nothing new came twice in a row
+	assert fake.updates >= 3 + arv_devices.LIST_QUIET - 1 # listed until nothing new came twice in a row
 
 
-def test_listing_stops_once_nothing_new_comes(aravis):
+def test_camera_processes_take_the_main_processs_list(aravis, monkeypatch):
+	# On Windows a camera another process has open is missing from every listing while it stays open: a camera
+	# process that listed after the others had opened theirs never found them (and stopped, "missing")
 	module, fake = aravis
-	module.GetDeviceList(module.LoadSystem({}))
-	assert fake.updates == 1 + module.LIST_QUIET
+	monkeypatch.delenv(module.DEVICES_ENV, raising=False)
+	assert module.GetDeviceList(module.LoadSystem({})) == [TOPB[0], TOPC[0]] # the main process lists
+	listed = fake.updates
+	# A camera process, after the other cameras were opened: none would be listed now
+	monkeypatch.setattr(module.mp, "current_process", lambda: type("P", (), {"name": "Process-2"})())
+	arv_devices.seen.clear()
+	fake.hidden = {TOPB[0]: 99, TOPC[0]: 99}
+	assert module.GetDeviceList(module.LoadSystem({})) == [TOPB[0], TOPC[0]]
+	assert fake.updates == listed # it didn't list again
+	assert [module.GetSerialNumber(d) for d in (TOPB[0], TOPC[0])] == ["19490066", "19060810"]
+	fake.hidden = {}
+	camera, cam = open_camera(module) # and opens its own camera by its ID
+	assert cam["settingsConfig"] is True
 
 
-def test_opening_is_tried_again_while_another_process_has_it(aravis, monkeypatch):
+def test_opening_is_tried_again_while_another_process_has_it(aravis):
 	module, fake = aravis
 	fake.fail_opens = 3
 	camera, cam = open_camera(module)
 	assert cam["settingsConfig"] is True and fake.opens == 4
-	# Not for ever: after OPEN_RETRY_S it fails as before
-	monkeypatch.setattr(module, "OPEN_RETRY_S", 0.0)
-	fake.fail_opens = 10
-	with pytest.raises(RuntimeError, match="not found"):
-		module.OpenDevice(TOPB[0])
 
 
 def test_another_makers_serial_is_left_as_it_is(aravis):
@@ -367,15 +385,29 @@ def test_a_link_left_at_usb_2s_limit_is_raised(aravis):
 	fake.devices[0][3].features["DeviceLinkThroughputLimit"] = 43_000_000 # after a restart (docs/flir.md)
 	camera, _ = open_camera(module, frameRate=150)
 	assert camera.dev.features["DeviceLinkThroughputLimit"] == 500_000_000
-	module.RestoreLinkLimit(camera)
+	camera.restore_link_limit()
 	assert camera.dev.features["DeviceLinkThroughputLimit"] == 43_000_000
 
 
-def test_a_setting_it_cant_make_is_said_not_raised(aravis):
+def test_a_camera_it_cant_set_up_is_not_recorded_from(aravis, capsys):
+	# A setting that fails is said, and the camera not opened (NotSetUp: unicam.OpenCamera then stops the recording
+	# and says why). Before, it was recorded from without a stream, and its process waited for frames forever
 	module, fake = aravis
-	del fake.devices[0][3].features["WidthMax"]
-	camera, cam = open_camera(module)
-	assert cam["settingsConfig"] is False
+	del fake.devices[0][3].features["PayloadSize"] # read for cameraLinkLimitMBps "auto"
+	with pytest.raises(module.NotSetUp, match="Camera0: could not be set up through Aravis"):
+		open_camera(module)
+	assert "Camera0: could not set it up through Aravis: " in capsys.readouterr().out
+
+
+def test_a_camera_without_a_gain_in_db_keeps_its_own(aravis, capsys):
+	# As Aravis's fake camera (GainRaw only): its gain left as it is, and a cameraGain other than 0 said
+	module, fake = aravis
+	features = fake.devices[0][3].features
+	del features["Gain"]
+	features["GainRaw"] = 3
+	camera, cam = open_camera(module, cameraGain=6)
+	assert cam["settingsConfig"] is True and features["GainRaw"] == 3
+	assert "Camera0: cameraGain 6 dB left out: this camera has no gain in dB." in capsys.readouterr().out
 
 
 def test_frame_rate_limits_for_the_launch_check(aravis):
@@ -408,11 +440,42 @@ def test_frames_their_ids_times_and_images(aravis):
 	assert (cam["flirFramesLost"], cam["flirFramesIncomplete"]) == (2, 0)
 
 
+def test_newest_only_hands_over_the_newest_frame_waiting_and_gives_the_older_back(aravis, capsys):
+	# A camera holds the frames it can't send while every buffer is taken: they all wait at once
+	module, _ = aravis
+	camera, cam = open_camera(module, bufferMode="NewestOnly", bufferSize=3)
+	assert "not there through Aravis" not in capsys.readouterr().out
+	payload = bytes(1280 * 1024)
+	camera.stream.queue = [Buffer(n, data=payload) for n in range(4)]
+	pushed = len(camera.stream.pushed)
+	grab = module.GrabFrame(camera, 0)
+	assert module.GetFrameID(grab) == 4 # the newest of the four
+	assert [b.frame_id for b in camera.stream.pushed[pushed:]] == [0, 1, 2] # the older ones back to the stream
+	assert camera.lost == 0 # frames handed back aren't frames the camera lost
+	module.ReleaseFrame(grab)
+	# An incomplete frame among those waiting is passed over
+	camera.stream.queue = [Buffer(4, data=payload), Buffer(5, status=MISSING_PACKETS), Buffer(6, data=payload)]
+	grab = module.GrabFrame(camera, 0)
+	assert module.GetFrameID(grab) == 7 and camera.incomplete == 1
+	module.ReleaseFrame(grab)
+	with pytest.raises(TimeoutError): # nothing waiting: no frame yet, as before
+		module.GrabFrame(camera, 0)
+
+
+def test_oldest_first_hands_over_every_frame_in_turn(aravis, capsys):
+	module, _ = aravis
+	camera, _ = open_camera(module, bufferMode="OldestFirst")
+	camera.stream.queue = [Buffer(n, data=bytes(1280 * 1024)) for n in range(3)]
+	assert [module.GetFrameID(module.GrabFrame(camera, 0)) for _ in range(3)] == [1, 2, 3]
+	open_camera(module, bufferMode="NewestFirst")
+	assert "bufferMode NewestFirst is not there through Aravis yet; oldest first." in capsys.readouterr().out
+
+
 def test_no_frame_yet_is_a_timeout_and_a_camera_that_no_longer_answers_is_lost(aravis, monkeypatch):
 	module, _ = aravis
 	camera, _ = open_camera(module)
 	clock = [1000.0]
-	monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+	monkeypatch.setattr(arv_camera.time, "monotonic", lambda: clock[0])
 	camera.last_good = camera.last_probe = clock[0]
 	with pytest.raises(TimeoutError):
 		module.GrabFrame(camera, 0)
@@ -440,7 +503,7 @@ def test_only_incomplete_frames_for_two_seconds_is_a_broken_stream(aravis, monke
 	module, _ = aravis
 	camera, _ = open_camera(module)
 	clock = [50.0]
-	monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+	monkeypatch.setattr(arv_camera.time, "monotonic", lambda: clock[0])
 	camera.stream.queue = [Buffer(n, status=MISSING_PACKETS) for n in range(40)]
 	for _ in range(20):
 		with pytest.raises(module.ImageNotCompleteException):

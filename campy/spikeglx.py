@@ -49,6 +49,8 @@ KEYS = {
 	"run_prefix": ((str,), "", "the run's name before the recording's date_time: \"chronic_\""),
 	"write_mb_s": ((int, float), 24, "what SpikeGLX writes while the gate is open, in MB/s, for the panel's disk check "
 		"before the start (24: a Neuropixels 2.0 probe's 23.1 and a OneBox's 0.85, measured on the Dell Pro Max Slim FCS1250)"),
+	"onebox_mb_s": ((int, float), 1, "what SpikeGLX writes with the probe switched off on the panel's page (the OneBox "
+		"alone: 0.85 MB/s measured on the Dell Pro Max Slim FCS1250), for the disk check"),
 	"start_timeout_s": ((int, float), 120, "how long its run may take to start acquiring"),
 	"templates": ((str,), "", "the panel's Live ephys card sorts spikes into units with these templates (campy-ephys "
 		"train, from a Kilosort 4 sort of this probe; docs/live-ephys.md); default: none, threshold crossings only"),
@@ -89,6 +91,20 @@ def Wanted(devices):
 		else:
 			return None
 	return probes, boxes
+
+
+def OneBoxOnly(devices):
+	"""
+	The spikeglx.devices string without its probes, the OneBoxes alone, as
+	written ("(20,1,1)(20,obx)" -> "(20,obx)"): the panel's Probe switch off.
+	None when it names no probe and OneBox both, or anything campy leaves to
+	SpikeGLX (Wanted).
+	"""
+	wanted = Wanted(devices) if Entries(devices) else None
+	if wanted is None or not wanted[0] or not wanted[1]:
+		return None
+	return "".join(m.group(0) for m in re.finditer(r"\(([^()]*)\)", devices)
+		if [v.strip().lower() for v in m.group(1).split(",")][-1:] == ["obx"])
 
 
 def RecordsProbe(section):
@@ -299,7 +315,14 @@ class SpikeGLX:
 				.format(stream))
 		Match(section) # the card's, checked with the rest
 		Split(section)
+		self.base = section # the config's, which Switch goes back to
 		self.lock = threading.Lock() # one connection at a time: the panel's status, and the session's steps
+
+	def Switch(self, probe=True):
+		"""The panel's Probe switch: off, the OneBoxes alone (OneBoxOnly) at spikeglx.onebox_mb_s; on, the config's."""
+		alone = None if probe else OneBoxOnly(self.base["devices"])
+		self.section = self.base if alone is None else dict(self.base, devices=alone,
+			write_mb_s=self.base["onebox_mb_s"])
 
 	def Connect(self):
 		return Connection(Sdk(self.section["sdk"]), self.section["host"], self.section["port"])

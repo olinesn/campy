@@ -120,6 +120,21 @@ def test_the_pico_holds_2048_bouts():
 	assert time.monotonic() - t0 < 1
 
 
+def test_the_panels_photometry_switch_runs_the_bouts_without_the_leds():
+	p = a_pico(set={"PULSE_WIDTH_C": 0.05})
+	assert p.Diagram()["bouts"][0]["leds"] and "blue LED" in p.Bout()["text"]
+	plan = p.Plan(3600)
+	p.Switch({"LEDS": 0})
+	assert "LEDS=0" in p.Sets(3600) and p.Settings(3600)["LEDS"] == 0
+	assert p.Sets(3600).index("LEDS=0") > p.Sets(3600).index("PULSE_WIDTH_C=0.05") # over pico.set and the page's
+	assert p.Plan(3600) == plan # the same bouts and camera pulses
+	assert p.Diagram()["bouts"][0]["leds"] == []
+	assert p.Bout()["text"].startswith("From the gate's opening: camera on at 5 s; no LEDs (photometry is switched off); "
+		"camera off at 245 s and gate closed at 255 s in a long bout, at 15 s and 25 s in a normal one.")
+	p.Switch({})
+	assert "LEDS=0" not in p.Sets(3600)
+
+
 def test_the_last_bout_settings_are_remembered(tmp_path):
 	# For each config, the page's settings as the last panel left them; the next panel starts from them
 	where = str(tmp_path / "status" / pico.REMEMBER)
@@ -311,6 +326,24 @@ def test_start_selects_the_configs_devices(tmp_path, sglx_state):
 	daily.Start(str(tmp_path / "rec2" / "spikeglx"), "chronic_2026-11-18_15-00-00")
 	assert state(sglx_state)["devices"] == "(20,1,1)(20,obx)"
 	daily.Stop()
+
+
+def test_the_probe_switch_leaves_the_onebox_alone(tmp_path, sglx_state):
+	# The panel's Probe switch off: the config's OneBoxes as written, no probe, at onebox_mb_s
+	assert spikeglx.OneBoxOnly("(20,1,1)(20,obx)") == "(20,obx)"
+	assert spikeglx.OneBoxOnly("(20, 1, 1)(20,OBX)(21,obx)(21,2,1)") == "(20,OBX)(21,obx)"
+	for devices in ("(20,obx)", "(20,1,1)", "", "(20,1,1)(20,obx)(nidq)"):
+		assert spikeglx.OneBoxOnly(devices) is None, devices # no probe, no OneBox, or one campy leaves to SpikeGLX
+	s = a_sglx(devices="(20,1,1)(20,obx)", write_mb_s=24)
+	assert s.section["onebox_mb_s"] == 1
+	s.Switch(probe=False)
+	assert (s.section["devices"], s.section["write_mb_s"]) == ("(20,obx)", 1) and s.base["devices"] == "(20,1,1)(20,obx)"
+	assert "Start selects the config's, (20,obx)" in s.Check()
+	s.Start(str(tmp_path / "rec" / "spikeglx"), "chronic_probe_off")
+	assert state(sglx_state)["devices"] == "(20,obx)"
+	s.Stop()
+	s.Switch(probe=True)
+	assert s.section is s.base
 
 
 def test_devices_already_right_or_not_comparable_are_left_alone(tmp_path, sglx_state):
@@ -532,6 +565,255 @@ def test_a_bout_session_from_the_page(tmp_path, home, rig, sglx_state):
 	finally:
 		close_panel(proc, url, lines)
 	assert pico.ConfigKey(config) not in json.loads((home / "status" / pico.REMEMBER).read_text())
+
+
+@POSIX
+def test_photometry_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
+	# panel.led_power: the page asks for the LED powers at Start; Photometry off, the Pico's bouts run without the LEDs
+	# and nothing is asked
+	config, clips = chronic_config(tmp_path, home, rig)
+	config.write_text(config.read_text() + yaml.safe_dump({"panel": {"led_power": ["Blue LED (465 nm)",
+		"Yellow LED (560 nm)"]}}))
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state), CAMPY_EMU_FAULTS="*:stall@2+6")
+	try:
+		status = call(url, "/status.json")[1]
+		assert [(w["name"], w["on"]) for w in status["switches"]] == [("video", True), ("photometry", True)]
+		assert status["led_power"]["leds"] and call(url, "/start", {})[1]["error"].startswith("LED power:")
+		assert call(url, "/switch", {"name": "photometry", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["led_power"] is None and status["bouts"]["diagram"]["bouts"][0]["leds"] == []
+		assert "no LEDs (photometry is switched off)" in status["bouts"]["bout"]["text"]
+		assert any(c["level"] == "warn" and c["text"].startswith("Photometry is switched off") for c in status["checks"])
+		assert call(url, "/start", {"experiment": "No photometry", "length": 12}) == (200, {"ok": True})
+		recording_with_cameras_ready(url)
+		folder = the_folder(clips)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done",
+			timeout=90)
+		assert steps(status)["Pico"] == "done" and len(list((folder / "spikeglx").glob("*.bin"))) == 3
+		# The Pico was given no LED edge: the gate's alone (channel 0)
+		assert rig.edges and {ch for _, ch, _ in rig.edges} == {0}
+		assert json.loads((tmp_path / "pico-state" / "session.json").read_text())["settings"]["LEDS"] == 0
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["experiment"]["fields"] == {"switches": {"video": True, "photometry": False}}
+		recorded = (folder / "logs" / "session-config.yaml").read_text()
+		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Photometry (the "
+			"Pico's bouts without the LEDs: pico.set LEDS=0 below).")
+		assert re.search(r"set: .*LEDS: 0.*# panel \(LEDS=0: photometry switched off on campy-session panel's page\)",
+			recorded), recorded
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_the_probe_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
+	# The config's SpikeGLX records the probe and the OneBox; Probe off: the OneBox alone, at its own rate in the disk
+	# check, without the Live ephys card
+	config, clips = chronic_config(tmp_path, home, rig)
+	data = yaml.safe_load(config.read_text())
+	data["spikeglx"].update(devices="(20,1,1)(20,obx)", write_mb_s=24, onebox_mb_s=1)
+	config.write_text(yaml.safe_dump(data, sort_keys=False))
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state), CAMPY_EMU_FAULTS="*:stall@2+6")
+	try:
+		status = call(url, "/status.json")[1]
+		assert [(w["name"], w["on"]) for w in status["switches"]] == [("video", True), ("probe", True)]
+		assert status["ephys"] is not None
+		assert call(url, "/switch", {"name": "probe", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["ephys"] is None and call(url, "/ephys.json")[0] == 404
+		assert any(c["level"] == "warn" and c["text"] == "The probe is switched off (Record, above): SpikeGLX records the "
+			"OneBox alone ((20,obx))." for c in status["checks"])
+		assert call(url, "/start", {"experiment": "No probe", "length": 12}) == (200, {"ok": True})
+		recording_with_cameras_ready(url)
+		folder = the_folder(clips)
+		assert state(sglx_state)["devices"] == "(20,obx)"
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done",
+			timeout=90)
+		assert steps(status)["Pico"] == "done" and len(list((folder / "spikeglx").glob("*.bin"))) == 3
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["experiment"]["fields"] == {"switches": {"video": True, "probe": False}}
+		recorded = (folder / "logs" / "session-config.yaml").read_text()
+		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Probe (SpikeGLX "
+			"records the OneBox alone: spikeglx.devices below).")
+		assert re.search(r"devices: .\(20,obx\).*# panel \(probe switched off on campy-session panel's page\)", recorded), \
+			recorded
+		# Back on: the probe and the OneBox again, and the card
+		assert call(url, "/switch", {"name": "probe", "on": True}) == (200, {"ok": True})
+		assert call(url, "/status.json")[1]["ephys"] is not None
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_video_switched_off_records_the_pico_and_spikeglx_alone(tmp_path, home, rig, sglx_state):
+	# Video off: no campy-acquire (no camera), the Pico's bouts without camera pulses, SpikeGLX's run; the Pico still
+	# waits for Start the Pico
+	config, clips = chronic_config(tmp_path, home, rig)
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		status = call(url, "/status.json")[1]
+		assert [w["name"] for w in status["switches"]] == ["video"] and status["video"] is True
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["video"] is False and status["lengths"][0]["text"] == \
+			"2 bouts over 12 s, no camera pulses (video is switched off)"
+		assert status["checks"][0]["text"].startswith("Video is off (Record, above): no cameras record")
+		assert not any(c["text"].endswith("(recTimeInSec)") for c in status["checks"])
+		assert "no camera pulses (video is switched off)" in status["bouts"]["bout"]["text"]
+		assert call(url, "/start", {"experiment": "Photometry, no video", "length": 12}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		folder = the_folder(clips)
+		assert steps(status) == {"SpikeGLX": "done", "Gate check": "done", "Pico": "waiting"}
+		assert status["launcher"]["parts"] == {} and status["launcher"]["video"] is False
+		assert status["devices"]["can_start_pico"] is None # no cameras to wait for
+		time.sleep(1.5)
+		assert steps(call(url, "/status.json")[1])["Pico"] == "waiting" # it waits for the page
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done",
+			timeout=90)
+		assert steps(status)["Pico"] == "done" and steps(status)["End"] == "done"
+		assert status["launcher"]["no_video_end"]["clean"] is True and status["launcher"]["clean"]["clean"] is True
+		assert status["summary"]["lines"][0] == {"level": "ok", "text": "Video off: 2 bouts of the Pico, SpikeGLX's run in "
+			"spikeglx" + os.sep}
+		# No camera train given to the Pico, the gate's edges as ever; SpikeGLX's blink and one file per bout
+		assert rig.trains == [] and {ch for _, ch, _ in rig.edges} == {0, 2, 3}
+		assert json.loads((tmp_path / "pico-state" / "session.json").read_text())["settings"]["CAMERA"] == 0
+		assert len(list((folder / "spikeglx").glob("*.bin"))) == 3 and not state(sglx_state)["running"]
+		assert not any(d.is_dir() and d.name.startswith("Camera") for d in folder.iterdir())
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["status"] == "complete" and manifest["cameras"] == [] and manifest["end"]["exitCode"] == 0
+		assert manifest["experiment"]["name"] == "Photometry, no video"
+		assert manifest["experiment"]["fields"] == {"switches": {"video": False}}
+		recorded = (folder / "logs" / "session-config.yaml").read_text()
+		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Video (no cameras")
+		assert re.search(r"set: .*CAMERA: 0.*# panel \(CAMERA=0: video switched off on campy-session panel's page\)",
+			recorded), recorded
+		assert not (folder / "logs" / "campy-acquire.yaml").exists()
+		post_state = json.loads((folder / "logs" / "post.json").read_text())
+		assert post_state["plan"] == ["copy", "run"]
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_video_off_stops_from_the_page(tmp_path, home, rig, sglx_state):
+	# Stop now, mid-bout: the Pico stopped, then SpikeGLX; the recording ended early, and cleanly (as a camera recording
+	# stopped from the page: everything closed as it should)
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}])
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		wait(url, lambda s: (s["devices"]["pico"] or {}).get("alive") and (s["devices"]["pico"] or {}).get("bout") == 1)
+		assert call(url, "/stop", {"mode": "now"}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] in ("done",
+			"failed"), timeout=90)
+		assert status["devices"]["stop_mode"] == "now" and not state(sglx_state)["running"]
+		folder = the_folder(clips)
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["status"] == "interrupted"
+		end = status["launcher"]["no_video_end"]
+		assert end["clean"] is True and end["text"].startswith("Video off: 1 bout of the Pico, stopped early"), end
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+def alerts(folder):
+	path = folder / "alerts.log"
+	return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+@POSIX
+def test_video_off_alerts_when_spikeglx_stops(tmp_path, home, rig, sglx_state):
+	# Video off, so no campy-acquire and no recording watch: campy-session's devices' watch says that SpikeGLX's run
+	# stopped mid-session, and that the next bout's gate got no file, as alerts (alerts.log; Slack with an alerts file)
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}])
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		folder = the_folder(clips)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		wait(url, lambda s: (s["devices"]["pico"] or {}).get("alive") and (s["devices"]["pico"] or {}).get("bout") == 1)
+		time.sleep(2)
+		assert [e["key"] for e in alerts(folder) if e.get("state")] == [] # bout 1 as planned: nothing
+		set_state(sglx_state, running=False) # SpikeGLX's run stops (its window's Stop, or it crashed)
+		t0 = time.monotonic()
+		while time.monotonic() - t0 < 40 and not {"spikeglx/stopped", "spikeglx/gate"} <= {e["key"] for e in
+				alerts(folder)}:
+			time.sleep(0.5)
+		found = {e["key"]: e for e in alerts(folder) if e["event"] == "problem"}
+		assert found["spikeglx/stopped"]["severity"] == "critical", alerts(folder)
+		assert found["spikeglx/stopped"]["text"].startswith("SpikeGLX's run has stopped while the recording runs")
+		assert found["spikeglx/gate"]["severity"] == "critical"
+		assert re.match(r"SpikeGLX opened no file for bout 2's gate \(of 10\): 1 of 2 bouts' gates so far without one",
+			found["spikeglx/gate"]["text"]), found["spikeglx/gate"]["text"]
+		assert call(url, "/stop", {"mode": "now"}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] in ("done",
+			"failed"), timeout=90)
+		# A Stop from the page is no alert; the end is said, critical (what went wrong while it recorded)
+		events = alerts(folder)
+		assert "pico/ended" not in {e["key"] for e in events}
+		notes = [e for e in events if e["event"] == "note"]
+		assert notes[0]["text"].startswith("Recording {} started, video off: the Pico's 10 bouts over 1 min".format(
+			folder.name))
+		end = notes[-1]["text"].splitlines()
+		assert notes[-1]["severity"] == "critical" and end[0].startswith("Recording {} (video off) ended after ".format(
+			folder.name)) and end[0].endswith(", with problems:"), end
+		# Stopped after bout 2's gate or later (more gates rise while the alerts come and Stop is pressed): bout 1's file
+		# only, of the bouts the Pico ran
+		bouts = re.match(r"- The Pico: (\d+) of 10 bouts, stopped early$", end[1])
+		assert bouts and int(bouts.group(1)) >= 2 and end[2] == "- SpikeGLX: files for 1 of {} bouts' gates".format(
+			bouts.group(1)), end
+		# The page's summary of the recording has them too (from alerts.log)
+		texts = [l["text"] for l in status["summary"]["lines"]]
+		assert any("still open at the end: SpikeGLX's run has stopped" in t for t in texts), texts
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_video_off_alerts_when_the_board_restarts(tmp_path, home, rig, sglx_state):
+	# The Pico's board restarts mid-session (it says "ready", its outputs low): chronic_control.py ends the session
+	# failed, the recording ends, and the devices' watch says why, critical
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}])
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		folder = the_folder(clips)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		wait(url, lambda s: (s["devices"]["pico"] or {}).get("alive") and (s["devices"]["pico"] or {}).get("bout") == 1)
+		with rig.lock:
+			rig.t0 = None # the board restarted: no session, every output low
+			rig.gates = []
+		rig.Say("ready chronic_timer 3")
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "failed",
+			timeout=90)
+		assert status["launcher"]["no_video_end"]["why"].startswith("the Pico's session ended with an error: the board "
+			"restarted mid-session")
+		events = alerts(folder)
+		ended = [e for e in events if e["key"] == "pico/ended"]
+		assert len(ended) == 1 and ended[0]["severity"] == "critical", events
+		assert ended[0]["text"].startswith("The Pico's session ended with an error, after 1 of 10 bouts: the board "
+			"restarted mid-session")
+		end = [e for e in events if e["event"] == "note"][-1]
+		assert end["severity"] == "critical" and "ended after" in end["text"] and \
+			"the Pico's session ended with an error" in end["text"]
+		assert not state(sglx_state)["running"] # SpikeGLX's run stopped, as at any end
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
 
 
 @POSIX

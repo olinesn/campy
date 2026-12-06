@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
 	name='campy',
-	version='2.10.0rc1',
+	version='2.10.0rc2',
 	packages=find_packages(),
 	python_requires='>=3.12',
 	install_requires=[
@@ -24,6 +24,9 @@ setup(
 					# campy.livehealth, campy.clock and campy.strictjson are. campy needs nothing else of LUC3D-LIVE.
 					# Not on PyPI: install it first (docs/install.md)
 					'luc3d-live-feeds',
+					# FLIR cameras through open-source Aravis (flirBackend "aravis") and the Windows driver tool
+					# (aravis-cameras-winusb). Pure Python: Aravis itself is loaded only when it is used
+					'aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.4',
 					],
 	# Live tracking and live ephys (campy-live, campy-live-view, campy-live-flag, campy-watch, campy-ephys) are
 	# LUC3D-LIVE's, installed in the environments that run them (docs/install.md)
@@ -59,6 +62,7 @@ setup(
 			"campy-notify = campy.notify:Main",
 			"campy-infer = campy.infer:Main",
 			"campy-train-check = campy.traincheck:Main",
+			"campy-aim = campy.aim:Main",
 		]
 	}
 )

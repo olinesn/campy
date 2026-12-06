@@ -128,6 +128,29 @@ def DeviceType(device):
 	return None
 
 
+class NotSetUp(Exception):
+	"""The camera opened, but a setting a recording depends on could not be made (SetupFailed said which)."""
+
+
+def SetupFailed(cam_params, what, error=None):
+	"""
+	A setting a recording depends on was not made on the camera: its
+	trigger, pixel format, exposure, gain, buffers, or the FrameID and
+	Timestamp chunk data (frametimes.npy's timestamps come from it). Said,
+	and kept (setupFailures) for OpenCamera, which then records nothing from
+	the camera (NotSetUp), as flir_aravis does. Before, each was logged and
+	the camera recorded anyway: free-running when its trigger was not set,
+	with its own pixel format when the Bayer pattern asked for was not taken.
+	Best-effort settings only warn: white balance, gamma, the USB limit, the
+	frame-rate cap, a gain the camera has no node for, and the frame size
+	(CheckFrameSize takes the camera's).
+	"""
+	text = what if error is None else "{}: {}".format(what, ErrorText(error))
+	cam_params.setdefault("setupFailures", []).append(text)
+	Say("{}: {}".format(cam_params["cameraName"], text))
+	return cam_params
+
+
 def OpenCamera(cam_params):
 
 	# Load camera
@@ -153,11 +176,24 @@ def OpenCamera(cam_params):
 
 	# Load camera settings
 	cam_params = LoadSettings(camera, cam_params)
+	if cam_params.get("setupFailures"): # SetupFailed
+		# Nothing recorded from it (unicam.OpenCamera says so and stops its writer): its frame rate settings put back
+		# and the camera let go, as CloseCamera does
+		for close in (lambda: RestoreFrameRate(camera, cam_params), camera.DeInit):
+			try:
+				close()
+			except Exception:
+				pass
+		_frameCounts.pop(id(camera), None)
+		raise NotSetUp("{}: not set up ({}); nothing was recorded from it".format(cam_params["cameraName"],
+			"; ".join(cam_params["setupFailures"])))
 
 	return camera, cam_params
 
 
 def LoadSettings(camera, cam_params):
+
+	cam_params["setupFailures"] = [] # SetupFailed
 
 	# First, what an earlier run that did not close the camera left on it
 	RecoverAcquisition(camera, cam_params)
@@ -182,7 +218,9 @@ def LoadSettings(camera, cam_params):
 
 	except Exception as e:
 		logging.error("Caught error at cameras/flir.py LoadSettings: {}".format(e))
+		cam_params = SetupFailed(cam_params, "could not be set up", e)
 
+	cam_params["settingsConfig"] = not cam_params["setupFailures"]
 	return cam_params
 
 
@@ -256,6 +294,27 @@ def StartGrabbing(camera):
 	# a counter that cannot be read is left out, and stops nothing)
 	Counts(camera).Start(camera)
 	return True
+
+
+def GainNow(camera):
+	"""
+	campy-aim (campy/aim.py): the camera's gain, and its lowest and highest,
+	in dB: (gain, lowest, highest).
+	"""
+	return camera.Gain.GetValue(), camera.Gain.GetMin(), camera.Gain.GetMax()
+
+
+def SetGain(camera, db):
+	"""
+	campy-aim: the gain changed while the camera runs (a Blackfly S takes a
+	new Gain while it acquires), within its range, auto gain off as
+	ConfigureGain leaves it. Returns the gain set, in dB.
+	"""
+	if camera.GainAuto.GetAccessMode() == PySpin.RW:
+		camera.GainAuto.SetValue(PySpin.GainAuto_Off)
+	db = min(max(float(db), camera.Gain.GetMin()), camera.Gain.GetMax())
+	camera.Gain.SetValue(db)
+	return camera.Gain.GetValue()
 
 
 def GrabFrame(camera, frameNumber):
@@ -445,6 +504,7 @@ def ConfigureCustomImageSettings(camera, cam_params):
 
 	except Exception as e:
 		logging.error("Caught error at cameras/flir.py ConfigureCustomImageSettings: {}".format(e))
+		cam_params = SetupFailed(cam_params, "could not set its image settings", e)
 		settingsConfig = False
 
 	cam_params["settingsConfig"] = settingsConfig
@@ -480,33 +540,28 @@ def ConfigureBuffer(camera, cam_params):
 		# Retrieve Buffer Handling Mode Information
 		handling_mode = PySpin.CEnumerationPtr(s_node_map.GetNode("StreamBufferHandlingMode"))
 		if not PySpin.IsAvailable(handling_mode) or not PySpin.IsWritable(handling_mode):
-			startup.Warn("Unable to set Buffer Handling mode (node retrieval). Aborting...")
-			return cam_params
+			return SetupFailed(cam_params, "could not set its buffers: no buffer handling mode (node retrieval)")
 
 		handling_mode_entry = PySpin.CEnumEntryPtr(handling_mode.GetCurrentEntry())
 		if not PySpin.IsAvailable(handling_mode_entry) or not PySpin.IsReadable(handling_mode_entry):
-			startup.Warn("Unable to set Buffer Handling mode (Entry retrieval). Aborting...")
-			return cam_params
+			return SetupFailed(cam_params, "could not set its buffers: no buffer handling mode (Entry retrieval)")
 
 		# Set stream buffer Count Mode to manual
 		stream_buffer_count_mode = PySpin.CEnumerationPtr(s_node_map.GetNode("StreamBufferCountMode"))
 		if not PySpin.IsAvailable(stream_buffer_count_mode) or not PySpin.IsWritable(stream_buffer_count_mode):
-			startup.Warn("Unable to set Buffer Count Mode (node retrieval). Aborting...")
-			return cam_params
+			return SetupFailed(cam_params, "could not set its buffers: no buffer count mode (node retrieval)")
 
 		stream_buffer_count_mode_manual = PySpin.CEnumEntryPtr(stream_buffer_count_mode.GetEntryByName("Manual"))
 		if not PySpin.IsAvailable(stream_buffer_count_mode_manual) or not PySpin.IsReadable(
 				stream_buffer_count_mode_manual):
-			startup.Warn("Unable to set Buffer Count Mode entry (Entry retrieval). Aborting...")
-			return cam_params
+			return SetupFailed(cam_params, "could not set its buffers: no buffer count mode entry (Entry retrieval)")
 
 		stream_buffer_count_mode.SetIntValue(stream_buffer_count_mode_manual.GetValue())
 
 		# Retrieve and modify Stream Buffer Count
 		buffer_count = PySpin.CIntegerPtr(s_node_map.GetNode("StreamBufferCountManual"))
 		if not PySpin.IsAvailable(buffer_count) or not PySpin.IsWritable(buffer_count):
-			startup.Warn("Unable to set Buffer Count (Integer node retrieval). Aborting...")
-			return cam_params
+			return SetupFailed(cam_params, "could not set its buffers: no buffer count (Integer node retrieval)")
 
 		# Display Buffer Info
 		buffer_count.SetValue(cam_params["bufferSize"])
@@ -525,8 +580,8 @@ def ConfigureBuffer(camera, cam_params):
 		elif cam_params["bufferMode"] == "OldestFirstOverwrite":
 			handling_mode_entry = handling_mode.GetEntryByName("OldestFirstOverwrite")
 		else:
-			startup.Warn("BufferMode should be 'OldestFirst', 'NewestFirst', 'NewestOnly' or 'OldestFirstOverwrite'")
-			return cam_params
+			return SetupFailed(cam_params, "bufferMode \"{}\" is not one of 'OldestFirst', 'NewestFirst', 'NewestOnly' or "
+				"'OldestFirstOverwrite'".format(cam_params["bufferMode"]))
 
 		handling_mode.SetIntValue(handling_mode_entry.GetValue())
 		startup.Step("BufferMode has been set to {}".format(handling_mode_entry.GetDisplayName()))
@@ -537,95 +592,62 @@ def ConfigureBuffer(camera, cam_params):
 	
 	except Exception as e:
 		logging.error('Caught exeption at cameras/flir.py ConfigureBuffer: {}'.format(e))
+		cam_params = SetupFailed(cam_params, "could not set its buffers", e)
 
 	return cam_params
 
 
 def ConfigureChunkData(camera, cam_params):
 	"""
-	This function configures the camera to add chunk data to each image. It does
-	this by enabling each type of chunk data before enabling chunk data mode.
-	When chunk data is turned on, the data is made available in both the nodemap
-	and each image.
-	:param nodemap: Transport layer device nodemap.
-	:type nodemap: INodeMap
-	:return: True if successful, False otherwise
-	:rtype: bool
+	Chunk data on, with only the FrameID and Timestamp chunks: each frame's
+	number and the camera's time of it (GetFrameID, GetTimeStamp: frametimes.npy
+	and the frame-number gaps come from them). Without them the camera is not
+	set up (SetupFailed). Another chunk that can't be turned off is left as it
+	is.
 	"""
-
-	# ToDo: Only enable requested chunks (eg. Timestamp and FrameID) for faster execution and lower memory print
-	
 	try:
 		if cam_params["cameraDebug"]:
 			Say("\n*** CONFIGURING CHUNK DATA ***\n")
 
-		# Activate chunk mode
-		#
-		# *** NOTES ***
-		# Once enabled, chunk data will be available at the end of the payload
-		# of every image captured until it is disabled. Chunk data can also be
-		# retrieved from the nodemap.
-
 		nodemap = camera.GetNodeMap()
 		chunk_mode_active = PySpin.CBooleanPtr(nodemap.GetNode("ChunkModeActive"))
+		if not PySpin.IsAvailable(chunk_mode_active) or not PySpin.IsWritable(chunk_mode_active):
+			return SetupFailed(cam_params, "could not turn chunk data on (ChunkModeActive not writable): frames "
+				"would have no FrameID or Timestamp")
+		chunk_mode_active.SetValue(True)
 
-		if PySpin.IsAvailable(chunk_mode_active) and PySpin.IsWritable(chunk_mode_active):
-			chunk_mode_active.SetValue(True)
-
-		# Enable all types of chunk data
-		#
-		# *** NOTES ***
-		# Enabling chunk data requires working with nodes: "ChunkSelector"
-		# is an enumeration selector node and "ChunkEnable" is a boolean. It
-		# requires retrieving the selector node (which is of enumeration node
-		# type), selecting the entry of the chunk data to be enabled, retrieving
-		# the corresponding boolean, and setting it to be true.
-		#
-		# In this example, all chunk data is enabled, so these steps are
-		# performed in a loop. Once this is complete, chunk mode still needs to
-		# be activated.
+		# Each chunk is selected (ChunkSelector, an enumeration) and turned on or off (ChunkEnable)
 		chunk_selector = PySpin.CEnumerationPtr(nodemap.GetNode("ChunkSelector"))
-
 		if not PySpin.IsAvailable(chunk_selector) or not PySpin.IsReadable(chunk_selector):
-			startup.Warn("Unable to retrieve chunk selector. Aborting...")
-			return cam_params
-
-		# Retrieve entries
-		#
-		# *** NOTES ***
-		# PySpin handles mass entry retrieval in a different way than the C++
-		# API. Instead of taking in a NodeList_t reference, GetEntries() takes
-		# no parameters and gives us a list of INodes. Since we want these INodes
-		# to be of type CEnumEntryPtr, we can use a list comprehension to
-		# transform all of our collected INodes into CEnumEntryPtrs at once.
-		entries = [PySpin.CEnumEntryPtr(chunk_selector_entry) for chunk_selector_entry in chunk_selector.GetEntries()]
-
-		# Retrieve corresponding boolean
+			return SetupFailed(cam_params, "could not turn its FrameID and Timestamp chunks on (no ChunkSelector)")
+		entries = [PySpin.CEnumEntryPtr(entry) for entry in chunk_selector.GetEntries()]
 		chunk_enable = PySpin.CBooleanPtr(nodemap.GetNode("ChunkEnable"))
-
-		# Iterate through our list and select each entry node to enable
-		for chunk_selector_entry in entries:
-			if PySpin.IsAvailable(chunk_selector_entry) and PySpin.IsReadable(chunk_selector_entry):
-				chunk_selector.SetIntValue(chunk_selector_entry.GetValue())
-				chunk_name = chunk_selector_entry.GetSymbolic()
-				chunk_str = "{}:".format(chunk_name)
-
+		wanted = ("FrameID", "Timestamp")
+		on = set()
+		for entry in entries:
+			if not (PySpin.IsAvailable(entry) and PySpin.IsReadable(entry)):
+				continue
+			chunk_name = entry.GetSymbolic()
+			try:
+				chunk_selector.SetIntValue(entry.GetValue())
 				if PySpin.IsWritable(chunk_enable):
-					if chunk_name=="FrameID" or chunk_name=="Timestamp":
-						chunk_enable.SetValue(True)
-					else:
-						chunk_enable.SetValue(False)
-
-				if cam_params["cameraDebug"]:
-					if chunk_enable.GetValue() and PySpin.IsWritable(chunk_enable):
-						Say("{} enabled".format(chunk_str))
-					elif not chunk_enable.GetValue() and PySpin.IsWritable(chunk_enable):
-						Say("{} disabled".format(chunk_str))
-					else:
-						Say("{} not available".format(chunk_str))
+					chunk_enable.SetValue(chunk_name in wanted)
+				if chunk_enable.GetValue():
+					on.add(chunk_name)
+			except Exception as e:
+				if chunk_name in wanted:
+					raise
+				logging.error("cameras/flir.py ConfigureChunkData: chunk {} left as it is: {}".format(chunk_name, e))
+			if cam_params["cameraDebug"]:
+				Say("{}: {}".format(chunk_name, "enabled" if chunk_name in on else "disabled"))
+		missing = [name for name in wanted if name not in on]
+		if missing:
+			return SetupFailed(cam_params, "could not turn its {} chunk{} on".format(" and ".join(missing),
+				"s" if len(missing) > 1 else ""))
 
 	except Exception as e:
 		logging.error("Caught error at cameras/flir.py at ConfigureChunkData: {}".format(e))
+		cam_params = SetupFailed(cam_params, "could not turn its FrameID and Timestamp chunks on", e)
 
 	return cam_params
 
@@ -655,8 +677,7 @@ def ConfigureExposure(camera, cam_params):
 		# the symbolic of the entry node. Selecting "Off" on the "ExposureAuto" node is thus named "ExposureAuto_Off".
 
 		if camera.ExposureAuto.GetAccessMode() != PySpin.RW:
-			startup.Warn("Unable to disable automatic exposure. Aborting...")
-			return cam_params
+			return SetupFailed(cam_params, "could not turn automatic exposure off (ExposureAuto not writable)")
 
 		camera.ExposureAuto.SetValue(PySpin.ExposureAuto_Off)
 
@@ -670,8 +691,7 @@ def ConfigureExposure(camera, cam_params):
 		# checking SpinView.
 
 		if camera.ExposureTime.GetAccessMode() != PySpin.RW:
-			startup.Warn("Unable to set exposure time. Aborting...")
-			return cam_params
+			return SetupFailed(cam_params, "could not set its exposure (ExposureTime not writable)")
 
 		# Ensure desired exposure time does not exceed the maximum
 		exposure_time_to_set = cam_params["cameraExposureTimeInUs"]
@@ -683,6 +703,7 @@ def ConfigureExposure(camera, cam_params):
 
 	except Exception as e:
 		logging.error("Caught error at cameras/flir.py ConfigureExposure: {}".format(e))
+		cam_params = SetupFailed(cam_params, "could not set its exposure", e)
 
 	return cam_params
 
@@ -885,6 +906,7 @@ def ConfigureGain(camera, cam_params):
 
 	except Exception as e:
 		logging.error("Caught error at cameras/flir.py ConfigureGain: {}".format(e))
+		cam_params = SetupFailed(cam_params, "could not set its gain", e)
 
 	return cam_params
 
@@ -983,12 +1005,10 @@ def ConfigurePixelFormat(camera, cam_params):
 			except Exception as e:
 				# A color camera offers the pattern its sensor has, which ReverseX
 				# and ReverseY change. ffmpeg would demosaic another one wrongly.
-				Say("{}: the camera did not take pixel format {} (pixelFormatInput \"{}\"): {}. Its Bayer "
-					"pattern is its sensor's, changed by ReverseX and ReverseY: set pixelFormatInput to the "
-					"one SpinView shows (BayerRG8 is \"bayer_rggb8\", BayerGB8 \"bayer_gbrg8\", and so on). The "
-					"camera keeps its own pixel format.".format(
-					cam_params["cameraName"], BAYER[pixelFormat], pixelFormat, ErrorText(e)))
-				return cam_params
+				return SetupFailed(cam_params, "the camera did not take pixel format {} (pixelFormatInput \"{}\"): {}. "
+					"Its Bayer pattern is its sensor's, changed by ReverseX and ReverseY: set pixelFormatInput to the "
+					"one SpinView shows (BayerRG8 is \"bayer_rggb8\", BayerGB8 \"bayer_gbrg8\", and so on)".format(
+					BAYER[pixelFormat], pixelFormat, ErrorText(e)))
 			camera.IspEnable.SetValue(False)
 		elif pixelFormat == "rgb24":
 			camera.PixelFormat.SetValue(PySpin.PixelFormat_RGB8Packed)
@@ -999,12 +1019,12 @@ def ConfigurePixelFormat(camera, cam_params):
 			# so only the six above name a format that both ffmpeg and the
 			# camera have. (This branch looked up PySpin.PixelFormat_<name>, with
 			# a call never closed, so it always failed, and silently.)
-			Say("{}: campy does not set pixelFormatInput \"{}\" on a FLIR camera, only \"gray\", \"rgb24\", "
-				"\"bayer_rggb8\", \"bayer_bggr8\", \"bayer_gbrg8\" or \"bayer_grbg8\". The camera keeps its own "
-				"pixel format.".format(cam_params["cameraName"], pixelFormat))
+			return SetupFailed(cam_params, "campy does not set pixelFormatInput \"{}\" on a FLIR camera, only \"gray\", "
+				"\"rgb24\", \"bayer_rggb8\", \"bayer_bggr8\", \"bayer_gbrg8\" or \"bayer_grbg8\"".format(pixelFormat))
 
 	except Exception as e:
 		logging.error("Error setting pixel format to {}: {}".format(pixelFormat, e))
+		cam_params = SetupFailed(cam_params, "could not set pixel format {}".format(pixelFormat), e)
 
 	return cam_params
 
@@ -1031,8 +1051,7 @@ def ConfigureTrigger(camera, cam_params):
 		# The trigger must be disabled in order to configure whether the source
 		# is software or hardware.
 		if camera.TriggerMode.GetAccessMode() != PySpin.RW:
-			startup.Warn("Unable to disable trigger mode (node retrieval). Aborting...")
-			return cam_params
+			return SetupFailed(cam_params, "could not set its trigger (TriggerMode not writable)")
 		camera.TriggerMode.SetValue(PySpin.TriggerMode_Off)
 
 		# Switch on the TriggerOverlap (important for high frame rates/exposures)
@@ -1042,8 +1061,7 @@ def ConfigureTrigger(camera, cam_params):
 		# The trigger source must be set to hardware or software while trigger
 		# mode is off.
 		if camera.TriggerSource.GetAccessMode() != PySpin.RW:
-			startup.Warn("Unable to get trigger source (node retrieval). Aborting...")
-			return cam_params
+			return SetupFailed(cam_params, "could not set its trigger (TriggerSource not writable)")
 
 		# Configure trigger source
 		if cameraTrigger == 'software' or cameraTrigger == 'Software' or cameraTrigger == 'SOFTWARE':
@@ -1059,9 +1077,8 @@ def ConfigureTrigger(camera, cam_params):
 			# A line, e.g. "Line3": PySpin.TriggerSource_Line3
 			source = getattr(PySpin, "TriggerSource_{}".format(cameraTrigger), None)
 			if source is None:
-				Say("{}: cameraTrigger \"{}\" is not a FLIR trigger source (\"Line0\" to \"Line3\", \"Software\", "
-					"or \"None\" to free-run). Trigger mode is left off.".format(cam_params["cameraName"], cameraTrigger))
-				return cam_params
+				return SetupFailed(cam_params, "cameraTrigger \"{}\" is not a FLIR trigger source (\"Line0\" to \"Line3\", "
+					"\"Software\", or \"None\" to free-run)".format(cameraTrigger))
 			camera.TriggerSource.SetValue(source)
 			startup.Step("Trigger source set to {}...".format(cameraTrigger))
 			startup.Setting("trigger", "trigger {}".format(cameraTrigger))
@@ -1076,6 +1093,7 @@ def ConfigureTrigger(camera, cam_params):
 
 	except Exception as e:
 		logging.error("Caught error at cameras/flir.py ConfigureTrigger: {}".format(e))
+		cam_params = SetupFailed(cam_params, "could not set its trigger", e)
 
 	return cam_params
 

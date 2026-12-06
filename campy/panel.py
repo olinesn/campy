@@ -28,8 +28,16 @@ held when any config in the folder asks for it.
 
 What the page shows, once a second:
 
-- before the start: the experiment's fields (experiment, animal IDs, notes,
-  for session.json); with live tracking (a live: section), the number of
+- before the start: the switches, one for each part of the experiment the
+  page can turn off for a recording (Switches; Video, with a Pico and
+  SpikeGLX and no box: no cameras, the Pico's bouts and SpikeGLX alone
+  (session.py's NoVideo); Live tracking, with a live:
+  section; Photometry, with a Pico and panel.led_power: its bouts without
+  the LEDs, and no LED power asked for; Probe, with SpikeGLX's devices a
+  probe and a OneBox: the OneBox alone, and no Live ephys card), each remembered for the config's next panel and kept in the
+  recording's session.json (sessionFields.switches); the experiment's
+  fields (experiment, animal IDs, notes, for session.json); with live
+  tracking (a live: section, not switched off), the number of
   animals to track (AnimalCount): campy-live's --animals, the 3D identities
   0 ... n-1, and its --max-instances unless live.args gives one (one more
   with 3D: session.MaxInstancesFor), for this
@@ -259,6 +267,56 @@ def AnimalsRemember(path, config, n):
 		session.WriteJson(path, everything)
 	except OSError:
 		pass
+
+
+SWITCHES_REMEMBER = "panel-switches.json" # the page's switches at the last Start, for each config
+
+
+def SwitchesFile():
+	return os.path.join(session.StatusDir(), SWITCHES_REMEMBER)
+
+
+def SwitchesRemembered(path, config):
+	"""The switches at the last Start with this config: {name: on}, or {}."""
+	try:
+		with open(path) as f:
+			got = strictjson.load(f).get(pico.ConfigKey(config))
+		return {k: v for k, v in got.items() if k in session.SWITCHES and isinstance(v, bool)} \
+			if isinstance(got, dict) else {}
+	except (OSError, ValueError, AttributeError):
+		return {}
+
+
+def SwitchesRemember(path, config, switches):
+	try:
+		with open(path) as f:
+			everything = strictjson.load(f)
+		if not isinstance(everything, dict):
+			everything = {}
+	except (OSError, ValueError):
+		everything = {}
+	everything[pico.ConfigKey(config)] = dict(switches)
+	try:
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		session.WriteJson(path, everything)
+	except OSError:
+		pass
+
+
+def Switches(config):
+	"""The switches this config offers, each on: {name: True}, in session.SWITCHES' order. Video: a Pico's bouts and
+	SpikeGLX, which record without the cameras, and no operant box (its task starts on the camera pulses); Live tracking:
+	a live: section; Photometry: a Pico's bouts with panel.led_power (the LEDs whose power the page asks for); Probe:
+	SpikeGLX's devices a probe and a OneBox."""
+	from campy import spikeglx as sglxmod
+	pico_set = (config.pico or {}).get("set") or {}
+	sglx = getattr(config, "spikeglx", None)
+	offered = {"video": config.pico is not None and sglx is not None and not pico_set.get("CAMERA_ONLY") and
+		getattr(config, "box", None) is None,
+		"live": config.live is not None,
+		"probe": sglx is not None and sglxmod.OneBoxOnly(str(sglx.get("devices") or "")) is not None,
+		"photometry": config.pico is not None and bool(config.panel.get("led_power")) and not pico_set.get("CAMERA_ONLY")}
+	return {name: True for name in session.SWITCHES if offered.get(name)}
 
 
 def AnimalCount(value):
@@ -1037,6 +1095,7 @@ class EphysView:
 
 	def __init__(self, section, pico_status=None):
 		self.section, self.pico_status = section, pico_status
+		self.frames = True # each spike's camera frame (the camera pulses on the OneBox); off with the Video switch off
 		self.key = secrets.token_urlsafe(24)
 		self.child, self.port, self.error = None, None, None
 		# Its last lines, for the page when it fails: room for a crash's traceback of every thread (faulthandler)
@@ -1080,7 +1139,7 @@ class EphysView:
 		# Each spike's camera frame: the camera pulses on the OneBox that has the gate's TTL (spikeglx.stream: js 1),
 		# numbered from the Pico's count of pulses so far
 		js, ip = (list(self.section.get("stream") or []) + [None, None])[:2]
-		if js == 1 and isinstance(ip, int):
+		if js == 1 and isinstance(ip, int) and self.frames:
 			cmd += ["--obx-ip", str(ip)] + (["--pico-status", self.pico_status] if self.pico_status else [])
 		return cmd
 
@@ -1126,6 +1185,16 @@ class EphysView:
 
 	def Running(self):
 		return self.child is not None and self.child.poll() is None and self.port is not None
+
+	def Frames(self, on):
+		"""Camera frames for the spikes, or not (the panel's Video switch: no camera pulses to count). A card already
+		open starts again with it."""
+		if bool(on) == self.frames:
+			return
+		self.frames = bool(on)
+		if self.Running():
+			self.Close()
+			self.Open()
 
 	def Output(self, timeout=5):
 		"""The lines it said, once it has ended and they are all read (or after timeout s)."""
@@ -1240,6 +1309,11 @@ class Panel:
 		self.ephys = EphysView(sglx, os.path.join(devs.pico.state_dir, "status.json") if devs is not None and
 			devs.pico is not None else None) if sglx is not None and sglxmod.RecordsProbe(sglx) else None
 		self.config_path, self.config, self.devices, self.lengths, self.picker = config.path, config, devs, lengths, picker
+		# The page's switches: the config's parts, each as the last Start with this config left it (else on)
+		self.switches = Switches(config)
+		self.switches.update({k: v for k, v in SwitchesRemembered(SwitchesFile(), config.path).items()
+			if k in self.switches})
+		self.SwitchDevices()
 		# The page's animal count: the last one started with this config, else the config's (live.animals), else
 		# campy-live's own; None without live tracking
 		self.animals = (AnimalsRemembered(AnimalsFile(), config.path) or self.ConfigAnimals()) if config.live is not None \
@@ -1261,7 +1335,7 @@ class Panel:
 	def AnimalsCheck(self):
 		"""The checks' line on the animal count: campy-live's --animals and --max-instances with it, and what a count
 		other than the config's does to the compiled engines; None without live tracking."""
-		live, n = self.config.live, getattr(self, "animals", None)
+		live, n = self.Live(), getattr(self, "animals", None)
 		if live is None or not n:
 			return None
 		pinned = session.LiveMaxInstances(live["args"])
@@ -1287,12 +1361,69 @@ class Panel:
 		# The page's animal count (/animals), for this panel's next recordings; an error text, or None
 		if self.config.live is None:
 			return "This config has no live tracking (no live: section): there is no animal count to set."
+		if self.Live() is None:
+			return "Live tracking is switched off: switch it on to set its animal count."
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: the animal count changes for the next one."
 		n, why = AnimalCount(value)
 		if why:
 			return why
 		self.animals = n
+		self.checks = self.Checks()
+		return None
+
+	def On(self, name):
+		# Whether a part of the experiment records: on unless the page switched it off (a part the config lacks: False)
+		return getattr(self, "switches", {}).get(name, False)
+
+	def Video(self):
+		# Whether the next recording has cameras: the page's Video switch (on unless the config offers it and it's off)
+		return getattr(self, "switches", {}).get("video") is not False
+
+	def Live(self):
+		# The config's live: section, unless the page's Live tracking switch is off, or its Video switch
+		return self.config.live if self.On("live") and self.Video() else None
+
+	def Effective(self):
+		# The switches as the recording runs them: no live tracking without video
+		switches = dict(getattr(self, "switches", {}))
+		if not self.Video() and "live" in switches:
+			switches["live"] = False
+		return switches
+
+	def SwitchDevices(self):
+		# The switches the devices follow: Photometry off, the Pico's bouts without the LEDs (its plans, the page's
+		# drawing and the session it starts)
+		if self.devices is not None and self.devices.pico is not None:
+			self.devices.pico.Switch(dict({"LEDS": 0} if self.switches.get("photometry") is False else {},
+				**({"CAMERA": 0} if self.switches.get("video") is False else {})))
+			self.lengths = self.devices.Lengths()
+		# Probe off: SpikeGLX's OneBoxes alone (its devices and the disk check's rate), and no Live ephys card
+		if self.devices is not None and self.devices.sglx is not None:
+			self.devices.sglx.Switch(self.switches.get("probe") is not False)
+		if self.switches.get("probe") is False and getattr(self, "ephys", None) is not None:
+			self.ephys.Close()
+		# Video off: no camera pulses, so the card counts no camera frames (they would all be -1)
+		if getattr(self, "ephys", None) is not None:
+			self.ephys.Frames(self.switches.get("video") is not False)
+
+	def Ephys(self):
+		# The page's Live ephys card, unless the Probe switch is off
+		return None if getattr(self, "switches", {}).get("probe") is False else getattr(self, "ephys", None)
+
+	def SetSwitch(self, name, on):
+		# The page's switch (/switch), for this panel's next recordings; an error text, or None
+		if name not in getattr(self, "switches", {}):
+			return "This experiment has no switch called {!r}.".format(name)
+		if name == "live" and not self.Video():
+			return "Video is off: there are no cameras to track. Switch video on first."
+		if self.session is not None or self.wanted is not None:
+			return "A recording is running: the switches change for the next one."
+		if not isinstance(on, bool):
+			return "A switch is on (true) or off (false)."
+		self.switches[name] = on
+		self.SwitchDevices()
+		Say("{}: {} for the next recording.".format(session.SWITCHES[name], "on" if on else "off"))
 		self.checks = self.Checks()
 		return None
 
@@ -1348,7 +1479,19 @@ class Panel:
 	def Checks(self):
 		"""[(level, text) or (level, text, action)]: "block" stops a start, "warn" only warns."""
 		checks = []
-		live = self.config.live
+		live = self.Live()
+		# A switch off is remembered for the next panel too: said where it can't be missed
+		if not self.Video():
+			checks.append(("warn", "Video is off (Record, above): no cameras record, and no live tracking; the Pico's bouts "
+				"(no camera pulses) and SpikeGLX are the recording. campy-session sends their alerts (the Pico, SpikeGLX, the disk)."))
+		elif self.config.live is not None and live is None:
+			checks.append(("warn", "Live tracking is switched off (Record, above): this recording runs without campy-live."))
+		if getattr(self, "switches", {}).get("probe") is False:
+			checks.append(("warn", "The probe is switched off (Record, above): SpikeGLX records the OneBox alone ({}).".format(
+				self.devices.sglx.section["devices"] if self.devices is not None and self.devices.sglx is not None else "")))
+		if getattr(self, "switches", {}).get("photometry") is False:
+			checks.append(("warn", "Photometry is switched off (Record, above): the Pico's bouts run without the LEDs, and "
+				"no LED power is asked for."))
 		if live is not None:
 			try:
 				python, where = session.LivePython(live)
@@ -1360,7 +1503,7 @@ class Panel:
 					checks.append(("ok", "campy-live's environment: {} ({})".format(python, where)))
 			except session.SessionError as e:
 				checks.append(("block", str(e)))
-		if getattr(self, "picker", None) is not None:
+		if getattr(self, "picker", None) is not None and live is not None:
 			checks += self.picker.Checks()
 		animals = self.AnimalsCheck()
 		if animals is not None:
@@ -1375,7 +1518,9 @@ class Panel:
 		if calibrate_check is not None:
 			checks.append(calibrate_check)
 		n, names = self.config.Cameras()
-		if self.devices is not None and self.devices.pico is not None:
+		if not self.Video():
+			pass # no cameras record: said above
+		elif self.devices is not None and self.devices.pico is not None:
 			checks.append(("ok", "{} cameras ({})".format(n, ", ".join(names))))
 		else:
 			planned = self.config.Value("recTimeInSec", 0)
@@ -1414,7 +1559,7 @@ class Panel:
 			return None
 		try:
 			_, folder, _ = self.devices.Length(self.length)
-			need = self.devices.Need(self.length, self.config.Cameras()[0])
+			need = self.devices.Need(self.length, self.config.Cameras()[0] if self.Video() else 0)
 		except (session.SessionError, pico.PicoError):
 			return None # the plan's own check says why
 		free = self.Free(folder)
@@ -1524,8 +1669,9 @@ class Panel:
 						devices.When(fields["pico_at"])
 				except session.SessionError as e:
 					return str(e)
-			if self.config.live is not None:
-				# The animal count the page shows (sent with Start; the panel's own when the page sends none)
+			if self.Live() is not None:
+				# The animal count the page shows (sent with Start; the panel's own when the page sends none); none with
+				# live tracking switched off
 				n, why = AnimalCount(fields["animals"]) if fields.get("animals") not in (None, "") else (self.animals, None)
 				if why:
 					return why
@@ -1575,6 +1721,13 @@ class Panel:
 				LedRemember(LedPowerFile(), self.config.path, fields["led_power"])
 				Say("LED power, confirmed for this recording: {}".format("; ".join("{} {:g} mA, {:g} µW at the fiber tip".format(
 					l["led"], l["driver_mA"], l["fiber_tip_uW"]) for l in fields["led_power"]["leds"])))
+			if self.switches:
+				# The switches as they stand: into session.json, and for this config's next panel
+				fields = dict(fields, switches=self.Effective())
+				SwitchesRemember(SwitchesFile(), self.config.path, self.switches)
+				off = [session.SWITCHES[k] for k, v in self.switches.items() if not v]
+				if off:
+					Say("Switched off for this recording: {}.".format(", ".join(off)))
 			self.close_when_copied = False # recording again: the page's earlier Close no longer stands
 			self.wanted = fields
 			self.error = None
@@ -1595,12 +1748,14 @@ class Panel:
 		notes = " ".join(str(fields.get("notes") or "").split())
 		if notes:
 			args += ["--notes", notes]
-		# Into session.json's fields, with the config's own (sessionFields): the LED powers, the animal count
+		# Into session.json's fields, with the config's own (sessionFields): the LED powers, the animal count, the switches
 		more = {}
 		if isinstance(fields.get("led_power"), dict):
 			more["ledPower"] = fields["led_power"]
 		if fields.get("animals"):
 			more["liveAnimals"] = fields["animals"]
+		if isinstance(fields.get("switches"), dict) and fields["switches"]:
+			more["switches"] = fields["switches"]
 		if more:
 			own = self.config.Value("sessionFields", {})
 			args += ["--sessionFields", strictjson.dumps(dict(own if isinstance(own, dict) else {}, **more))]
@@ -1608,6 +1763,8 @@ class Panel:
 
 	def LedNames(self):
 		# panel.led_power: the LEDs whose power the page asks for at Start
+		if getattr(self, "switches", {}).get("photometry") is False:
+			return [] # photometry switched off: no LED lights
 		names = self.config.panel.get("led_power") or []
 		return [str(n) for n in names] if isinstance(names, list) else []
 
@@ -1687,6 +1844,8 @@ class Panel:
 		# The page's model pick ({set} or {centroid[, instance]}), or a look through panel.models again
 		if self.picker is None:
 			return "This config has no trained models to pick (live: model: sleap)."
+		if self.Live() is None:
+			return "Live tracking is switched off: switch it on to pick its models."
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: the models change for the next one."
 		if scan:
@@ -1853,10 +2012,13 @@ class Panel:
 			"length": self.length,
 			"bouts": self.BoutStatus(),
 			"launcher": launcher, "health": self.health.snapshot, "recording": recording,
-			"models": self.picker.Status() if getattr(self, "picker", None) is not None else None,
+			"models": self.picker.Status() if getattr(self, "picker", None) is not None and self.Live() is not None else None,
+			"switches": [{"name": k, "label": session.SWITCHES[k], "on": v, "disabled": "video is off" if k == "live" and
+				not self.Video() else None} for k, v in getattr(self, "switches", {}).items()],
+			"video": self.Video(),
 			"animals": {"value": self.animals, "config": self.ConfigAnimals(), "most": session.MOST_ANIMALS,
 				"max_instances": session.LiveMaxInstances(self.config.live["args"])}
-				if self.config.live is not None and getattr(self, "animals", None) else None,
+				if self.Live() is not None and getattr(self, "animals", None) else None,
 			"disk": self.Disk(free, rate, s, folder or self.RecordsInto()),
 			"alerts": {"open": open_, "resolved": resolved}, "problems": problems, "bookmarks": marks, "summary": summary,
 			"copies": dict(self.copies.Status(), close_when_copied=self.close_when_copied),
@@ -1865,7 +2027,7 @@ class Panel:
 				"copy_to": self.CopyTo(), "copy_delete": self.CopyDelete(), "copy_box": self.copy_box},
 			"led_power": {"leds": self.LedNames(), "last": LedRemembered(LedPowerFile(), self.config.path)}
 				if self.LedNames() else None,
-			"ephys": self.ephys.Status() if getattr(self, "ephys", None) is not None else None}
+			"ephys": self.Ephys().Status() if self.Ephys() is not None else None}
 
 	def BoutStatus(self):
 		# The page's bout settings box, with a Pico's bouts (none for a camera-only session)
@@ -1891,7 +2053,7 @@ class Panel:
 		disk = {"free_gb": round(free / 1e9, 1) if free is not None else None, "hours_left": None, "plan_left_gb": None,
 			"drives": []}
 		try:
-			left = self.devices.NeedLeft(self.config.Cameras()[0]) if self.devices is not None and s is not None and \
+			left = self.devices.NeedLeft(self.config.Cameras()[0] if self.Video() else 0) if self.devices is not None and s is not None and \
 				s.folder else None
 		except (session.SessionError, pico.PicoError):
 			left = None
@@ -2012,8 +2174,8 @@ class Panel:
 				if url.path == "/status.json":
 					return self.Send(200, panel.Status())
 				if url.path == "/ephys.json":
-					if panel.ephys is None:
-						return self.Send(404, {"error": "no SpikeGLX in this config"})
+					if panel.Ephys() is None:
+						return self.Send(404, {"error": "no SpikeGLX in this config, or its probe switched off"})
 					ask = "&".join("{}={}".format(k, v[0]) for k, v in query.items() if k != "t" and v and
 						re.fullmatch(r"[\w,-]*", v[0]))
 					code, body = panel.ephys.Ask("GET", "/snapshot?" + ask)
@@ -2076,8 +2238,8 @@ class Panel:
 				elif url.path == "/stop-orphan":
 					error = panel.StopOrphan(bool(body.get("now")))
 				elif url.path in ("/ephys", "/ephys-scope", "/ephys-threshold"):
-					if panel.ephys is None:
-						return self.Send(404, {"error": "no SpikeGLX in this config"})
+					if panel.Ephys() is None:
+						return self.Send(404, {"error": "no SpikeGLX in this config, or its probe switched off"})
 					if url.path == "/ephys":
 						panel.ephys.Open() if body.get("open") else panel.ephys.Close()
 						error = None
@@ -2090,6 +2252,8 @@ class Panel:
 					error, mark = panel.Bookmark(body.get("note", ""))
 				elif url.path == "/bouts":
 					error = panel.Bouts(body)
+				elif url.path == "/switch":
+					error = panel.SetSwitch(body.get("name"), body.get("on"))
 				elif url.path == "/animals":
 					error = panel.SetAnimals(body.get("animals"))
 				elif url.path == "/models":
@@ -2234,11 +2398,12 @@ class Panel:
 		copy_to = str(fields.get("copy_to") or "").strip()
 		self.copy_to = copy_to
 		try:
-			pick = self.picker.Pick() if self.picker is not None else None
+			pick = self.picker.Pick() if self.picker is not None and self.Live() is not None else None
 			page = dict(self.devices.pico.page) if self.devices is not None and self.devices.pico is not None else None
+			switches = fields.get("switches") or {}
 			# The page's animal count, as if the config's live.animals said it (session-config.yaml marks it)
 			live = dict(pick or {}, **({"animals": fields["animals"]} if fields.get("animals") else {}))
-			config = session.Config(self.config_path, args, live=live, pico_set=page)
+			config = session.Config(self.config_path, args, live=live, pico_set=page, switches=switches)
 			# The page's box copies it, in the background, once it has ended: not the post copy step, which would keep
 			# the next recording waiting
 			config.post["copy"] = {}
