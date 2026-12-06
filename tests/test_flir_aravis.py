@@ -440,6 +440,37 @@ def test_frames_their_ids_times_and_images(aravis):
 	assert (cam["flirFramesLost"], cam["flirFramesIncomplete"]) == (2, 0)
 
 
+def test_newest_only_hands_over_the_newest_frame_waiting_and_gives_the_older_back(aravis, capsys):
+	# A camera holds the frames it can't send while every buffer is taken: they all wait at once
+	module, _ = aravis
+	camera, cam = open_camera(module, bufferMode="NewestOnly", bufferSize=3)
+	assert "not there through Aravis" not in capsys.readouterr().out
+	payload = bytes(1280 * 1024)
+	camera.stream.queue = [Buffer(n, data=payload) for n in range(4)]
+	pushed = len(camera.stream.pushed)
+	grab = module.GrabFrame(camera, 0)
+	assert module.GetFrameID(grab) == 4 # the newest of the four
+	assert [b.frame_id for b in camera.stream.pushed[pushed:]] == [0, 1, 2] # the older ones back to the stream
+	assert camera.lost == 0 # frames handed back aren't frames the camera lost
+	module.ReleaseFrame(grab)
+	# An incomplete frame among those waiting is passed over
+	camera.stream.queue = [Buffer(4, data=payload), Buffer(5, status=MISSING_PACKETS), Buffer(6, data=payload)]
+	grab = module.GrabFrame(camera, 0)
+	assert module.GetFrameID(grab) == 7 and camera.incomplete == 1
+	module.ReleaseFrame(grab)
+	with pytest.raises(TimeoutError): # nothing waiting: no frame yet, as before
+		module.GrabFrame(camera, 0)
+
+
+def test_oldest_first_hands_over_every_frame_in_turn(aravis, capsys):
+	module, _ = aravis
+	camera, _ = open_camera(module, bufferMode="OldestFirst")
+	camera.stream.queue = [Buffer(n, data=bytes(1280 * 1024)) for n in range(3)]
+	assert [module.GetFrameID(module.GrabFrame(camera, 0)) for _ in range(3)] == [1, 2, 3]
+	open_camera(module, bufferMode="NewestFirst")
+	assert "bufferMode NewestFirst is not there through Aravis yet; oldest first." in capsys.readouterr().out
+
+
 def test_no_frame_yet_is_a_timeout_and_a_camera_that_no_longer_answers_is_lost(aravis, monkeypatch):
 	module, _ = aravis
 	camera, _ = open_camera(module)

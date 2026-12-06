@@ -11,6 +11,8 @@ campy-aim <config> --cameraExposureTimeInUs 1000     # any of campy-acquire's op
 
 It reads the config as `campy-acquire` does: rig profiles, `extends:` and the options after it ([Configs](configs.md)). It names the cameras as `campy-acquire` does, by `cameraSerials` or by the serials they had at the last recording on this computer ([Configs](configs.md#names-that-follow-the-cameras-serial-numbers)), and it never changes what that remembers. Each camera opens through its make's own code, FLIR through Spinnaker or Aravis as `flirBackend` says, with the config's frame size, pixel format, exposure, gamma and gain. Every camera runs free at a low frame rate, 10 fps (`--rate`), whatever `cameraTrigger` says, so the trigger board needn't be connected or running. Nothing is recorded: no recording folder, video or metadata.
 
+Each camera hands over only its newest frame (`bufferMode: "NewestOnly"`, 3 buffers, for `campy-aim` alone), so the picture and the focus score keep up with a turning lens even if measuring falls behind. A recording's 100 buffers, oldest first, let them trail it by 6.4 s at 10 fps when measuring took 0.3 s a frame.
+
 Before the cameras open it loads OpenCV, which measures the frames, and says so when that takes 2 s or more: MSYS2's OpenCV, which campy on Aravis runs with on Windows, can take 10 s.
 
 It uses the cameras as a recording does, so it can't run beside one, and on a computer shared under a lock (rig-lock's `rig.py`, [Development](development.md#timing-tests-on-a-shared-machine)) it runs under the lock as well.

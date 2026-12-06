@@ -57,6 +57,7 @@ DEFAULT_RATE = 10.0 # fps: enough to see the focus ring turn, little for the USB
 SMOOTH_FRAMES = 3 # the focus score: the average of this many frames, so a noisy frame doesn't set the peak
 REGIONS = ("centre", "whole")
 CLIPPED = 255
+AIM_BUFFERS = 3 # buffers per camera for campy-aim, newest frame only
 SLOW_LOAD_S = 2.0 # loading OpenCV took longer: say so, as the cameras open only after it
 
 
@@ -357,6 +358,11 @@ def AimParams(params, rate):
 	params["frameRate"] = float(rate)
 	params["liveFeed"] = False
 	params["displayFrameRate"] = 0
+	# Few buffers, the newest frame only: the picture and the focus score keep up with a turning ring even if measuring
+	# falls behind (a recording's 100 buffers, oldest first, let them trail it by 6.4 s at 10 fps, measured at 0.3 s
+	# a frame)
+	params["bufferSize"] = AIM_BUFFERS
+	params["bufferMode"] = "NewestOnly"
 	return params
 
 

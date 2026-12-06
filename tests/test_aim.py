@@ -258,6 +258,16 @@ def test_opencv_is_loaded_before_any_camera_opens(tmp_path, monkeypatch):
 		r.Close()
 
 
+def test_cameras_hold_few_frames_newest_first_so_the_picture_keeps_up():
+	# A recording's 100 buffers, oldest first, would let the picture trail a turning focus ring by up to 10 s at 10 fps
+	config = {"cameraTrigger": "Line3", "frameRate": 100, "bufferSize": 100, "bufferMode": "OldestFirst"}
+	for backend in ("spinnaker", "aravis"):
+		params = aim.AimParams(dict(config, flirBackend=backend), 10)
+		assert (params["bufferSize"], params["bufferMode"]) == (aim.AIM_BUFFERS, "NewestOnly")
+	assert aim.AIM_BUFFERS <= 3
+	assert config["bufferSize"] == 100 # the config's own params are left as they were
+
+
 def test_a_slow_opencv_load_is_said():
 	said = []
 	ticks = iter([0.0, 9.6])

@@ -13,14 +13,15 @@ config, says what it set as campy says it for Spinnaker, and turns the
 library's exceptions into campy's. Its functions are the ones campy calls on
 cameras/flir.py.
 
-Not here yet: bufferMode NewestOnly and NewestFirst (oldest first is used, and
-said), white balance, GigE cameras, and the note flir.RecoverFrameRate leaves
+Not here yet: bufferMode NewestFirst and OldestFirstOverwrite (oldest first is
+used, and said), white balance, GigE cameras, and the note flir.RecoverFrameRate leaves
 for a run that was killed. The Aravis specifics found on FLIR cameras are in
 the library's README.
 """
 import logging
 import multiprocessing as mp
 import os
+import time
 
 PACKAGE = "aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.4"
 try:
@@ -38,6 +39,8 @@ FRAME_SIZE_STEP = 16
 BAYER = {"bayer_rggb8": "BayerRG8", "bayer_bggr8": "BayerBG8", "bayer_gbrg8": "BayerGB8", "bayer_grbg8": "BayerGR8"}
 WHY = " (flirBackend: \"aravis\")" # what campy setting asked for Aravis, in the Windows driver advice
 GRAB_TIMEOUT_US = 50000 # 50 ms, as flir.GrabFrame
+DRAIN_WAIT_US = 10000 # bufferMode NewestOnly: a frame the camera held comes within this of the one before (1.3 MB at 380 MB/s: 3.5 ms)
+DRAIN_MOST_S = 0.1 # ... and the newest is looked for this long at most, so a fast camera can't keep it looking
 # The cameras the main process listed, handed to the camera processes it starts (they inherit its environment):
 # {device ID: [vendor, model, USB serial, protocol]}
 DEVICES_ENV = "CAMPY_ARAVIS_DEVICES"
@@ -263,11 +266,13 @@ def ConfigureTrigger(camera, cam_params):
 
 
 def ConfigureBuffer(camera, cam_params):
-	if cam_params.get("bufferMode", "OldestFirst") != "OldestFirst":
-		Say("{}: bufferMode {} is not there through Aravis yet; oldest first.".format(
-			cam_params["cameraName"], cam_params["bufferMode"]))
+	mode = cam_params.get("bufferMode", "OldestFirst")
+	camera.campy_newest_only = mode == "NewestOnly" # GrabFrame hands over the newest frame waiting (Newest)
+	if mode not in ("OldestFirst", "NewestOnly"):
+		Say("{}: bufferMode {} is not there through Aravis yet; oldest first.".format(cam_params["cameraName"], mode))
 	camera.allocate_buffers(int(cam_params.get("bufferSize", 100)))
-	startup.Setting("buffers", "{} buffers (oldest first)".format(cam_params.get("bufferSize", 100)))
+	startup.Setting("buffers", "{} buffers ({})".format(cam_params.get("bufferSize", 100),
+		"newest only" if camera.campy_newest_only else "oldest first"))
 
 
 def FrameRateLimits(device_id, cam_params):
@@ -320,11 +325,36 @@ def StartGrabbing(camera):
 def GrabFrame(camera, frameNumber):
 	# NoFrame (no frame in 50 ms) is a TimeoutError, as campy expects
 	try:
-		return camera.grab(GRAB_TIMEOUT_US)
+		frame = camera.grab(GRAB_TIMEOUT_US)
+		if getattr(camera, "campy_newest_only", False):
+			frame = Newest(camera, frame)
+		return frame
 	except arvcam.CameraLost as e:
 		raise unicam.CameraLost(str(e)) from e
 	except arvcam.FrameIncomplete as e:
 		raise ImageNotCompleteException("Image not complete", e.status) from e
+
+
+def Newest(camera, frame):
+	"""
+	bufferMode NewestOnly: the newest of the frames waiting, the older ones
+	given back. A camera holds the frames it can't send while every buffer
+	is taken, and sends them as soon as one is free, so few buffers alone
+	don't keep the frames taken up to date: on a Blackfly S at 10 fps, taken
+	at 3 fps through 3 buffers, they fell 6.4 s behind. Frames waiting come
+	within DRAIN_WAIT_US of each other; it looks for DRAIN_MOST_S at most.
+	"""
+	end = time.monotonic() + DRAIN_MOST_S
+	while time.monotonic() < end:
+		try:
+			newer = camera.grab(DRAIN_WAIT_US)
+		except arvcam.NoFrame: # none waiting: this is the newest
+			break
+		except arvcam.FrameIncomplete: # given back to the stream already; look on
+			continue
+		camera.release(frame)
+		frame = newer
+	return frame
 
 
 def GetImageArray(grab):
