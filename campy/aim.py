@@ -57,6 +57,7 @@ DEFAULT_RATE = 10.0 # fps: enough to see the focus ring turn, little for the USB
 SMOOTH_FRAMES = 3 # the focus score: the average of this many frames, so a noisy frame doesn't set the peak
 REGIONS = ("centre", "whole")
 CLIPPED = 255
+SLOW_LOAD_S = 2.0 # loading OpenCV took longer: say so, as the cameras open only after it
 
 
 # ------------------------------------------------------------------ measuring a frame
@@ -117,6 +118,25 @@ def Brightness(image, pixelFormat):
 		return cv2.cvtColor(np.ascontiguousarray(image[:, :, :3]),
 			cv2.COLOR_BGR2GRAY if str(pixelFormat) == "bgr24" else cv2.COLOR_RGB2GRAY)
 	return image
+
+
+def LoadMeasuring(say=Say, clock=time.monotonic):
+	"""
+	Load what measuring a frame needs (OpenCV, and campy-live-view's Bayer
+	table, which loads it too) here, before any camera opens, and say so if
+	it is slow. Left to the first frame, it was loaded in a camera's thread,
+	and with an OpenCV that takes long to load every camera showed no frame
+	for that long: MSYS2's OpenCV (Qt 6, GStreamer, TBB), which campy on
+	Aravis runs with on Windows, takes about 10 s, every time. Returns the
+	seconds it took.
+	"""
+	start = clock()
+	import cv2 # noqa: F401
+	from campy import liveview # noqa: F401
+	took = clock() - start
+	if took >= SLOW_LOAD_S:
+		say("Loading OpenCV took {:.0f} s.".format(took))
+	return took
 
 
 class FocusPeak:
@@ -361,6 +381,7 @@ class Rig:
 		self.cameras = []
 
 	def Open(self):
+		LoadMeasuring()
 		params = self.params
 		self.systems = unicam.LoadSystems(params)
 		self.systems = unicam.GetDeviceList(self.systems, params)

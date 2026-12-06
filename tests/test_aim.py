@@ -242,6 +242,33 @@ def rig(tmp_path):
 		r.Close()
 
 
+def test_opencv_is_loaded_before_any_camera_opens(tmp_path, monkeypatch):
+	# Left to the first frame, a slow OpenCV (about 10 s with MSYS2's, on Windows) held every camera at "no frame yet"
+	config = rig_config(tmp_path)
+	order = []
+	real = aim.LoadMeasuring
+	monkeypatch.setattr(aim, "LoadMeasuring", lambda: (order.append("OpenCV"), real())[1])
+	from campy.cameras import emu
+	opened = emu.OpenCamera
+	monkeypatch.setattr(emu, "OpenCamera", lambda *a, **k: (order.append("camera"), opened(*a, **k))[1])
+	r = aim.Rig(str(config), rate=20).Open()
+	try:
+		assert order == ["OpenCV", "camera", "camera"]
+	finally:
+		r.Close()
+
+
+def test_a_slow_opencv_load_is_said():
+	said = []
+	ticks = iter([0.0, 9.6])
+	assert aim.LoadMeasuring(said.append, lambda: next(ticks)) == pytest.approx(9.6)
+	assert said == ["Loading OpenCV took 10 s."]
+	said.clear()
+	ticks = iter([0.0, 0.3])
+	aim.LoadMeasuring(said.append, lambda: next(ticks))
+	assert said == []
+
+
 def wait_for(check, timeout=10):
 	deadline = time.monotonic() + timeout
 	while time.monotonic() < deadline:
