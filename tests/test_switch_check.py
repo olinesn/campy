@@ -1,0 +1,97 @@
+"""
+chronicrecord/switch_check.py: the four switch cases driven through a real panel, on the emulated rig of
+tests/test_devices.py (emulated cameras, the stand-in Pico, the fake SpikeGLX). The fake SpikeGLX's OneBox files are
+placeholders, so photometry_snapshots.py is stood in for by rows made from what each session ran (its own tests read
+real-format files); everything else, the panel and the recordings' files, is the real thing.
+"""
+
+import json, os, sys, types
+
+import pytest
+import yaml
+
+from test_devices import FAKE_SDK, GateBoard, chronic_config, sglx_state, state # noqa: F401 (sglx_state: a fixture)
+from test_session import home # noqa: F401 (a fixture)
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "chronicrecord"))
+import switch_check as sc # noqa: E402
+
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="the emulated rig's panel, as tests/test_devices.py's")
+
+
+class ProbeBoard(GateBoard):
+	"""The stand-in Pico, whose SpikeGLX also writes a probe file at each gate while its devices have a probe."""
+
+	def Gate(self):
+		super().Gate()
+		with open(self.sglx_path) as f:
+			s = json.load(f)
+		if s.get("running") and s.get("enabled") and "(20,1,1)" in str(s.get("devices")):
+			with open(os.path.join(s["dir"], "{}_g0_t{}.imec0.ap.bin".format(s["run"], self.opened - 1)), "wb") as f:
+				f.write(b"\0" * 16)
+
+
+def snapshot_rows(args):
+	# photometry_snapshots.Main's rows for the recording, as a real OneBox would give them for what the Pico ran
+	folder = args[0]
+	with open(os.path.join(folder, "launcher.json")) as f:
+		launcher = json.load(f)
+	settings = launcher["devices"]["settings"]["settings"]
+	bouts = launcher["devices"]["plan"]["bouts"]
+	video, leds = int(settings.get("CAMERA", 1)), int(settings.get("LEDS", 1))
+	pulses = 20 if video else 0
+	rows = [{"file": "blink", "camera_pulses": 0, "note": "no camera pulses and no LED flash (the gate check's blink?)"}]
+	for n in range(bouts):
+		r = {"bout": n + 1, "video": "on" if video else "off", "camera_pulses": pulses}
+		if leds:
+			r.update(green_V=0.5, red_V=0.4)
+		else:
+			r["note"] = "blue: 0 rises and 0 falls, not one flash"
+		if video:
+			r.update(Camera0_frames=pulses, Camera1_frames=pulses)
+		rows.append(r)
+	return rows
+
+
+@POSIX
+def test_the_four_cases_on_the_emulated_rig(tmp_path, home, sglx_state, monkeypatch): # noqa: F811 (fixtures)
+	board = ProbeBoard(sglx_state)
+	try:
+		config, clips = chronic_config(tmp_path, home, board)
+		data = yaml.safe_load(config.read_text())
+		data["spikeglx"]["devices"] = "(20,1,1)(20,obx)"
+		data["panel"] = {"led_power": ["Blue LED (465 nm)", "Yellow LED (560 nm)"]}
+		config.write_text(yaml.safe_dump(data, sort_keys=False))
+		for k, v in dict(PYTHONPATH=REPO, PYTHONUNBUFFERED="1", HOME=str(home), USERPROFILE=str(home),
+				CAMPY_STATUS_DIR=str(home / "status"), FAKE_SGLX_STATE=str(sglx_state),
+				CAMPY_EMU_FAULTS="*:stall@2+6").items():
+			monkeypatch.setenv(k, v)
+		for k in ("IMAGEIO_FFMPEG_EXE", "CAMPY_LIVE_PYTHON"):
+			monkeypatch.delenv(k, raising=False)
+		seen = []
+		monkeypatch.setattr(sc, "Snapshots", lambda: types.SimpleNamespace(Main=lambda args: seen.append(args) or
+			snapshot_rows(args)))
+		out = tmp_path / "out"
+		code = sc.Main([str(config), "--out", str(out), "--port", str(18950 + os.getpid() % 40)])
+	finally:
+		board.close()
+	result = json.loads((out / "switch_check.json").read_text())
+	failed = [r for r in result["results"] if not r["ok"]]
+	assert code == 0 and not failed, failed
+	cases = {r["case"] for r in result["results"]}
+	assert cases == {"all on", "photometry off", "probe off", "video off"}
+	checks = {(r["case"], r["check"]) for r in result["results"]}
+	assert ("probe off", "SpikeGLX: probe files none") in checks and ("all on", "SpikeGLX: probe files present") in checks
+	assert ("video off", "camera folders none") in checks and ("video off", "the Pico ran CAMERA=0 LEDS=1") in checks
+	assert ("photometry off", "bout 1: no LED flash") in checks
+	assert ("all on", "bout 2: each camera's frames = the Pico's pulses") in checks
+	# The readout was asked with --campy where there was video, into --out (never the recording's folder)
+	assert [("--campy" in a) for a in seen] == [True, True, True, False]
+	assert all(a[a.index("--csv") + 1].startswith(str(out)) for a in seen)
+	# Each case's own session, its switches in its session.json; the panel closed; the config unchanged
+	folders = [d for d in clips.iterdir() if d.is_dir() and (d / "session.json").is_file()]
+	assert len(folders) == 4
+	assert "switches" not in config.read_text()
+	log = (out / "switch_check.log").read_text()
+	assert "0 failed" in log and "panel open:" in log
