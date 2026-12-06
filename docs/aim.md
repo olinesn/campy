@@ -32,7 +32,7 @@ FLIR cameras on a rig share one exposure (`cameraExposureTimeInUs`), set for the
 
 1. Start with every camera's gain at 0 dB (`--cameraGain 0`).
 2. Open each lens's aperture until the brightest part of the arena that matters is just below clipping on that camera, or the mean is at the target. A wider aperture gives less depth of field, so focus after it.
-3. Raise the gain of a camera still too dark, with Up and Down. Gain adds noise, so prefer the aperture.
+3. Raise the gain of a camera still too dark, with Up and Down. Gain adds noise, so prefer the aperture. With the camera's gamma on (`cameraGamma`, [FLIR gamma](flir.md#flir-gamma-cameragamma)), the image brightens less than the decibels say: the mean goes up by the gain's factor to the power of the gamma (×1.41 for +3 dB is ×1.23 at gamma 0.6).
 4. Press `s`. Each camera's gain is written as `cameraGain` into the config file that sets it: the config given, or the rig profile it extends (`campy-aim` then says that the profile's other configs get these gains too); if none does, into the config given. Only that line changes: the file's other lines, its comments (the one at the end of that line too) and its line endings stay as they were. A camera whose gain can't be read or changed keeps the config's value, and items of a `cameraGain` list beyond `numCams` are kept.
 
 The gains apply from the next recording: `campy-acquire` sets every camera's gain as it opens it. A FLIR camera keeps the gain `campy-aim` left it at until then, as it keeps any setting campy makes ([FLIR gamma](flir.md#flir-gamma-cameragamma)).
@@ -60,7 +60,7 @@ Without a window, about once a second (`--every`), one line per camera:
 | `--focus-region` | `centre` | The focus score over the middle of the frame, or `whole` |
 | `--every` | 1 | `--text`: seconds between blocks of lines |
 | `--gain-step` | 1 | The window's gain step (dB); with Shift a tenth of it |
-| `--png` | none | Save the window as a PNG at the end (with `--seconds`, just before it ends) |
+| `--png` | none | Save the window as a PNG at the end (with `--seconds`, just before it ends). With no screen (over SSH), set `QT_QPA_PLATFORM=offscreen`; on Windows `campy-aim` then names Windows' fonts for Qt (`QT_QPA_FONTDIR`), without which it draws no text |
 
 Any other option is `campy-acquire`'s, read after the config as it reads them ([Settings reference](config-reference.md)): `--cameraExposureTimeInUs`, `--cameraGain`, `--flirBackend`, `--frameWidth`, and so on. `cameraTrigger` and `frameRate` are taken from `campy-aim`'s own rule above instead.
 
@@ -72,5 +72,12 @@ On a GMKtec EVO-X2 (Ubuntu 24.04) with three FLIR Blackfly S BFS-U3-13Y3M, 5 Dec
 - Gains of +3, +4 and +5 dB raised each camera's mean brightness by ×1.41, ×1.59 and ×1.71–1.73 (×1.41, ×1.59 and ×1.77 expected; the last camera had 5–8 % of its pixels at 0 in a dark room, at a 40 ms exposure).
 - The cameras took 3, 4.03 and 4.98 dB (their gain steps), and "save gains" wrote `cameraGain: [3, 4.03, 4.98]` over the config's line, keeping its comment.
 - `--text` and the window (on Qt's offscreen platform) ran and closed the cameras, and Spinnaker's system, each time.
+
+On a Dell Pro Tower Plus (Windows 11) with eight FLIR Blackfly S BFS-U3-13Y3M on FLIR's driver, through Spinnaker (PySpin 4), 5 December 2026, from the rig's profile with the camera trigger on Line3 and no trigger running (2 ms exposure, gamma 0.6):
+
+- Every camera opened, named by its serial number, and free-ran at 10 fps: 50 frames each in 5 s.
+- Gains of +3, +4 and +5 dB raised the mean brightness by ×1.20–1.23, ×1.32–1.33 and ×1.37–1.43: the gains' ×1.41, ×1.59 and ×1.77 to the power 0.6 (×1.23, ×1.32, ×1.41).
+- The cameras took 7.98, 8.99 and 9.97 dB from 5 dB, and "save gains" wrote them into a config file in UTF-8 with a byte-order mark, which it kept.
+- `--text` and the window (offscreen, with Windows' fonts) ran and closed the cameras and Spinnaker each time: eight tiles in a grid of three by three, and the panel.
 
 Aravis's fake camera (`Aravis.enable_interface("Fake")`, in campy's CI) is opened by `campy-aim --text` with a `cameraTrigger: "Line3"` it can't take: `campy-acquire` stops on it, `campy-aim` free-runs it. It runs at its own 25 fps (it has no frame-rate setting) and has no gain in decibels.
