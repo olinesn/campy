@@ -101,6 +101,11 @@ On the same PC through Aravis (MSYS2's Aravis 0.8.36, Python 3.14), 6 December 2
 - Through Aravis with the camera still on FLIR's driver, and through Spinnaker with it on WinUSB, `campy-aim` named the camera's driver and the command that moves it, and recorded nothing.
 - MSYS2's OpenCV (built with Qt 6, GStreamer and TBB) took about 10 s to load in three runs in a row, and 1.5 s ten minutes later. Before `campy-aim` loaded it ahead of the cameras, it loaded with the first frame, in each camera's thread, and every camera showed "no frame yet" for that long.
 
+The same PC with all eight cameras moved to WinUSB for the test, and back to FLIR's driver after it, 6 December 2026, `--text` for 8 s, twice:
+
+- Every camera free-ran at 10 fps, through Aravis as through Spinnaker, with the same focus scores and brightness to within a grey level.
+- Each camera's first frame came as it started (0.0 s), through both libraries. From `campy-aim`'s start the first camera's took 0.8–0.9 s through Spinnaker and 4.9–5.0 s through Aravis, and each next camera 0.2–0.3 s and 0.3–0.4 s more, as the cameras open one after another: the eighth at 2.4–2.6 s and 7.6 s. OpenCV loaded in under 2 s (nothing was said). One camera alone through Aravis: 5.5 s.
+
 On a Jetson AGX Orin (Ubuntu 24.04, Arm64) with a colour Blackfly S BFS-U3-28S5C sending raw Bayer frames (`pixelFormatInput: "bayer_rggb8"`, BayerRG8), through Spinnaker 4 and through Aravis 0.8.30, 6 December 2026, in a dim room lit red:
 
 - It free-ran at 10 fps: 50 frames in 5 s, through both libraries.
