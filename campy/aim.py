@@ -127,7 +127,7 @@ def LoadMeasuring(say=Say, clock=time.monotonic):
 	it is slow. Left to the first frame, it was loaded in a camera's thread,
 	and with an OpenCV that takes long to load every camera showed no frame
 	for that long: MSYS2's OpenCV (Qt 6, GStreamer, TBB), which campy on
-	Aravis runs with on Windows, takes about 10 s, every time. Returns the
+	Aravis runs with on Windows, has taken from 1.5 s to 10 s. Returns the
 	seconds it took.
 	"""
 	start = clock()
