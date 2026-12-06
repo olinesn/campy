@@ -12,10 +12,11 @@ import json, os, re, signal, subprocess, sys, threading, time, types
 import pytest
 import yaml
 
-from campy import devices, pico, session, spikeglx
+from campy import devicewatch, devices, notify, pico, session, spikeglx
 from test_chronic_control import FakeBoard
 from test_panel import call, wait
 from test_session import emu_session, home, the_folder, write_config # noqa: F401 (home: a fixture)
+from test_watch import Capture
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAKE_SDK = os.path.join(REPO, "tests", "fake_sglx")
@@ -303,6 +304,31 @@ def test_spikeglx_is_checked_started_and_stopped(tmp_path, sglx_state):
 	assert s.Status()["answers"] is False
 	with pytest.raises(spikeglx.SpikeGLXError, match="doesn't answer"):
 		s.Open() # and no spikeglx.exe to open it with
+
+
+def test_the_watch_reads_spikeglx_again_once_its_run_starts(tmp_path, sglx_state, monkeypatch):
+	# The page reads the devices before a recording, so the status kept then says SpikeGLX isn't running. The devices'
+	# watch begins right after SpikeGLX's run starts, and given that status it said "SpikeGLX's run has stopped" of a
+	# run that had just started. A rig's start takes 4 s or more, longer than a status is kept (2 s), so only a quicker
+	# start showed it; here a status is kept for a minute
+	monkeypatch.setattr(devices, "STATUS_EVERY_S", 60.0)
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 2, "videoFolder": str(tmp_path / "v"),
+		"frameRate": 60}, spikeglx={"sdk": FAKE_SDK, "run_prefix": "chronic_", "start_timeout_s": 20})))
+	d = devices.Devices(config)
+	assert d.Status()["spikeglx"]["running"] is False # the page, before the recording
+	folder = tmp_path / "2026-12-06_10-00-00"
+	folder.mkdir()
+	s = types.SimpleNamespace(folder=str(folder), config=config)
+	d.Before(s)
+	try:
+		channel = Capture()
+		notifier = notify.Notifier("Test rig", channels=[channel], background=False, say=lambda text: None)
+		watch = devicewatch.DeviceWatch(s, d, notifier=notifier, say=lambda text: None).Start()
+		watch.Check(force=True)
+		assert "spikeglx/stopped" not in watch.problems, channel.texts
+		assert d.Status()["spikeglx"]["running"] is True
+	finally:
+		d.StopSpikeGLX()
 
 
 
