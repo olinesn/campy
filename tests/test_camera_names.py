@@ -154,6 +154,22 @@ def test_remembering_off_is_the_list_order_said_loudly():
 	assert choice.how == "listing order" and choice.loud and "rememberCameraNames: False" in choice.Text()
 
 
+@pytest.mark.parametrize("value", [False, "False", "false", "off", "Off", "OFF", 0, "0", "no", "No"])
+def test_every_spelling_of_off_turns_off_the_names_and_their_memory_alike(value):
+	# Name names the cameras in the driver's order, and campy-acquire writes nothing (Remembering), for the same values
+	p, choice = name(AFTER, {"flir": dict(zip(NAMES, BEFORE))}, params(rememberCameraNames=value))
+	assert serials_of(AFTER, p) == AFTER and choice.how == "listing order"
+	assert not cameranames.Remembering(params(rememberCameraNames=value))
+
+
+@pytest.mark.parametrize("value", [None, True, "True", "on", 1, "yes"])
+def test_remembering_is_on_by_default_and_for_any_other_value(value):
+	p = params() if value is None else params(rememberCameraNames=value)
+	assert cameranames.Remembering(p)
+	_, choice = name(AFTER, {"flir": dict(zip(NAMES, BEFORE))}, p)
+	assert choice.how == "remembered"
+
+
 def test_makes_without_lasting_serials_are_left_alone():
 	p = params(n=2, make="ratcam")
 	p, choice = cameranames.Name({"ratcam": {"serials": ["COM5", "COM3"]}}, p, memory={})
@@ -261,6 +277,53 @@ def recorded(session):
 		with open(str(session / name / "metadata.csv")) as f:
 			out[name] = dict(row for row in csv.reader(f) if len(row) == 2)["cameraSerialNo"]
 	return out
+
+
+def acquire_with(tmp_path, order, *lines):
+	# acquire(), with more lines in the config
+	for name in ("Top", "Side"):
+		(tmp_path / name).mkdir(exist_ok=True)
+		if not (tmp_path / name / "clip.mp4").exists():
+			write_clip(str(tmp_path / name / "clip.mp4"))
+	config = tmp_path / "config.yaml"
+	config.write_text("\n".join([
+		"numCams: 2", 'cameraMake: "emu"', "cameraNames: [Top, Side]",
+		'videoFolder: "{}"'.format(tmp_path.as_posix()), "frameRate: 20", "recTimeInSec: 1", "displayFrameRate: 0",
+		'videoFilename: "emuclip.mp4"', 'pixelFormatInput: "gray"', 'pixelFormatOutput: "yuv420p"', "gpuID: -1",
+		'codec: "h264"', 'preflight: "off"', "alerts: False"] + list(lines) + [""]))
+	env = dict(os.environ, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", CAMPY_EMU_SERIALS=order)
+	env.pop("IMAGEIO_FFMPEG_EXE", None)
+	code = "import sys; sys.argv = ['campy-acquire', sys.argv[1]]; from campy.campy import Main; Main()"
+	return subprocess.run([sys.executable, "-c", code, str(config)], cwd=str(tmp_path), env=env,
+		capture_output=True, text=True, timeout=120)
+
+
+def test_remembering_off_names_by_the_drivers_order_and_writes_nothing(tmp_path):
+	# rememberCameraNames: False named the cameras in the driver's order, but campy 2.10.0 still wrote the names it
+	# used into the memory after every recording, and so moved the names another profile on that computer
+	# remembered (8 December 2026). Now the memory file is left as it was: not made, and not changed.
+	path = os.environ["CAMPY_CAMERA_NAMES_FILE"]
+	first = acquire_with(tmp_path, "emu1,emu0", "rememberCameraNames: False")
+	assert first.returncode == 0, first.stdout + first.stderr
+	assert "rememberCameraNames: False" in first.stdout
+	assert not os.path.exists(path) and not os.path.exists(path + ".new")
+	session = sessions(tmp_path)[0]
+	assert recorded(session) == {"Top": "emu1", "Side": "emu0"} # each camera process opened its name's camera
+	with open(str(session / "session.json")) as f:
+		cams = json.load(f)["cameras"]
+	assert [(c["name"], c["serial"], c["namedBy"]) for c in cams] == [("Top", "emu1", "listing order"),
+		("Side", "emu0", "listing order")]
+
+	# Another profile on this computer remembered the names the other way round: not read, and not moved
+	assert cameranames.Remember(params(2, ["Top", "Side"], "emu"), ["emu0", "emu1"], path=path,
+		systems=systems(["emu0", "emu1"], "emu")) is None
+	with open(path, "rb") as f:
+		before = f.read()
+	second = acquire_with(tmp_path, "emu1,emu0", "rememberCameraNames: off")
+	assert second.returncode == 0, second.stdout + second.stderr
+	assert recorded(sessions(tmp_path)[1]) == {"Top": "emu1", "Side": "emu0"}
+	with open(path, "rb") as f:
+		assert f.read() == before
 
 
 def test_a_second_recording_keeps_each_name_on_its_camera_when_the_order_changes(tmp_path):

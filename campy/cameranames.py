@@ -24,6 +24,9 @@ In every case campy says the cameraSerials line that pins the names.
 After a recording starts (cameras found, preflight passed) the names it used
 are remembered (Remember), unless cameraSerials or cameraSelection picked
 them: a profile that pins some cameras never moves another profile's names.
+With rememberCameraNames: False the memory is neither read nor written
+(Remembering): the names go in the driver's order (4), and what other
+profiles on this computer remembered stays as it was.
 
 Every camera process lists the cameras again (campy.OpenSystems): the main
 process hands it the serials it chose (ENV), so that each opens the same
@@ -305,6 +308,17 @@ def Assign(systems, params, cams, memory):
 			gone.append(n)
 		new.append(n)
 	return serials, moved, gone, new
+
+
+def Remembering(params):
+	"""
+	Whether this run uses the memory (rememberCameraNames, default True;
+	False, off, 0 or no, in any case, turn it off, as in Name). Off, a
+	recording writes nothing to Path(): in campy 2.10.0 it still wrote the
+	names it used there, after every recording, and so could move a name
+	another profile on this computer remembered (8 December 2026).
+	"""
+	return str(params.get("rememberCameraNames", True)).lower() not in ("false", "off", "0", "no")
 
 
 def Remember(params, serials, memory=None, path=None, systems=None):

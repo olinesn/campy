@@ -117,8 +117,9 @@ def OpenSystems():
 			unicam.CloseSystems(systems, params)
 			sys.exit(1)
 		# The names this recording goes by, for the next one: not when cameraSerials or cameraSelection picked them, so
-		# that a profile that pins some cameras (a one-camera config) never moves another profile's names
-		if naming.how in ("remembered", "listing order"):
+		# that a profile that pins some cameras (a one-camera config) never moves another profile's names; nor with
+		# rememberCameraNames: False, which leaves the memory as it was (cameranames.Remembering)
+		if naming.how in ("remembered", "listing order") and cameranames.Remembering(params):
 			problem = cameranames.Remember(params, naming.serials, systems=systems)
 			if problem:
 				print(problem, flush=True)
