@@ -26,7 +26,10 @@ command line leave out. They go into the recording's session.json too
 A change to a default that changes what a recording holds or how it is
 made goes into CHANGES, in the same pull request. An entry for a release not
 made yet gives the version it is planned for (NEXT); the release's version
-pull request checks it.
+pull request checks it. The example configs in configs/ rely on no changed
+default (their defaultsVersion, tests/test_first_run.py), so a new user's
+first run says none: the same pull request sets the key in them, or moves
+their defaultsVersion on.
 
 This module needs only Python's standard library: campy-live, in an
 environment of its own, uses it too.

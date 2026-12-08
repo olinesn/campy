@@ -27,3 +27,7 @@ pixelFormatOutput: "rgb0"
 
 # Display parameters
 displayFrameRate: 10
+
+# The campy version whose defaults this config was written for: at startup campy says only the defaults that
+# changed after it, not every one changed since campy 2.1.0 (docs/configs.md)
+defaultsVersion: "2.10.0"
