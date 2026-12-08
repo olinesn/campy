@@ -43,14 +43,23 @@ def import_fresh(monkeypatch, name):
 		sys.modules.pop(name, None) # a module loaded with a stand-in library stays out of the other tests' way
 
 
-def test_flir_without_pyspin_says_what_to_install(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_flir_without_pyspin_says_what_to_install(monkeypatch, platform):
 	monkeypatch.setitem(sys.modules, "PySpin", None) # not installed
+	monkeypatch.setattr(sys, "platform", platform)
 	with pytest.raises(unicam.LibraryMissing) as error:
 		import_fresh(monkeypatch, "campy.cameras.flir")
 	text = str(error.value)
 	assert text.startswith("campy can't open FLIR cameras: PySpin isn't installed in this Python environment ({})."
 		.format(sys.prefix)), text
-	assert "docs/install.md, step 3" in text and 'flirBackend: "aravis"' in text
+	if platform == "win32":
+		# Getting started tells Windows beginners to use Spinnaker: Aravis there needs MSYS2's Python, not conda's
+		assert 'docs/getting-started.md, "A FLIR camera on Windows"' in text, text
+		assert "aravis" not in text.lower(), text
+		with open(os.path.join(REPO, "docs", "getting-started.md"), encoding="utf-8") as f:
+			assert "\n#### A FLIR camera on Windows\n" in f.read() # the section the message names is still there
+	else:
+		assert "docs/install.md, step 3" in text and 'flirBackend: "aravis"' in text
 	assert "\n" not in text
 	assert isinstance(error.value, ImportError) # code that catches ImportError around a camera module still does
 
