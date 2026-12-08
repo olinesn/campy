@@ -254,7 +254,7 @@ def Name(systems, params, sources=None, memory=None, listed_before=None):
 			"To tie each name to its camera for good, put this in the rig profile instead of cameraSelection: "
 			"{}".format(pin) if pin else None] if line])
 	listed = Current(systems, params)
-	remember = str(params.get("rememberCameraNames", True)).lower() not in ("false", "off", "0", "no")
+	remember = Remembering(params)
 	problem = None
 	if memory is None and remember:
 		memory, problem = Load()
@@ -377,10 +377,11 @@ def Assign(systems, params, cams, memory):
 def Remembering(params):
 	"""
 	Whether this run uses the memory (rememberCameraNames, default True;
-	False, off, 0 or no, in any case, turn it off, as in Name). Off, a
-	recording writes nothing to Path(): in campy 2.10.0 it still wrote the
-	names it used there, after every recording, and so could move a name
-	another profile on this computer remembered (8 December 2026).
+	False, off, 0 or no, in any case, turn it off). Off, Name reads nothing
+	from Path() and a recording writes nothing to it (campy.OpenSystems):
+	in campy 2.10.0 it still wrote the names it used there, after every
+	recording, and so could move a name another profile on this computer
+	remembered (8 December 2026).
 	"""
 	return str(params.get("rememberCameraNames", True)).lower() not in ("false", "off", "0", "no")
 
