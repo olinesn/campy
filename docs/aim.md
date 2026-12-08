@@ -17,6 +17,8 @@ Before the cameras open it loads OpenCV, which measures the frames, and says so 
 
 It uses the cameras as a recording does, so it can't run beside one, and on a computer shared under a lock (rig-lock's `rig.py`, [Development](development.md#timing-tests-on-a-shared-machine)) it runs under the lock as well.
 
+A camera that doesn't open, or refuses a setting it needs, is named on one line, `Not opened: Camera0 (...)`, and the others open as usual. A pixel format is the usual one: a mono camera given `pixelFormatInput: "rgb24"`, or a colour camera given another Bayer pattern than its own ([A FLIR camera that can't be set up](flir.md#a-flir-camera-that-cant-be-set-up)). With no camera open, `campy-aim` says `No camera opened.` and ends with exit code 1. If a camera system still doesn't close, it says `Could not close the camera systems: ...` and ends at once, with exit code 1, since Spinnaker's own clean-up would then crash it. Until December 2026, a FLIR camera that failed its setup through Spinnaker, with no other camera open, ended `campy-aim` with Spinnaker's error `-1004`, a traceback and exit code 134.
+
 ## What it shows
 
 Each camera's tile has:
@@ -84,6 +86,12 @@ On a GMKtec EVO-X2 (Ubuntu 24.04) with three FLIR Blackfly S BFS-U3-13Y3M, 5 Dec
 - Gains of +3, +4 and +5 dB raised each camera's mean brightness by ×1.41, ×1.59 and ×1.71–1.73 (×1.41, ×1.59 and ×1.77 expected; the last camera had 5–8 % of its pixels at 0 in a dark room, at a 40 ms exposure).
 - The cameras took 3, 4.03 and 4.98 dB (their gain steps), and "save gains" wrote `cameraGain: [3, 4.03, 4.98]` over the config's line, keeping its comment.
 - `--text` and the window (on Qt's offscreen platform) ran and closed the cameras, and Spinnaker's system, each time.
+
+On the same EVO-X2 through Spinnaker, 8 December 2026, with configs whose `pixelFormatInput` its mono cameras refuse:
+
+- `"rgb24"` and `"bayer_rggb8"`: one `Not opened: Camera0 (...)` line, then `No camera opened.`, and exit code 1. campy 2.10.0 ended the first with `-1004`, a traceback and exit code 134.
+- Three cameras, only the first given `"rgb24"`: the other two free-ran at 10 fps for 6 s, and `campy-aim` closed them and Spinnaker's system, with exit code 0.
+- `campy-acquire` with the one-camera `"rgb24"` config said why the camera wasn't ready and ended with exit code 1, in 2.10.0 too: its camera processes end without Spinnaker's own clean-up.
 
 On a Dell Pro Tower Plus (Windows 11) with eight FLIR Blackfly S BFS-U3-13Y3M on FLIR's driver, through Spinnaker (PySpin 4), 5 December 2026, from the rig's profile with the camera trigger on Line3 and no trigger running (2 ms exposure, gamma 0.6):
 
