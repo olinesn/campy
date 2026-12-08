@@ -627,6 +627,7 @@ def Main(argv=None):
 		if isinstance(e, SystemsLeftOpen):
 			# Ends at once, as below: Spinnaker's own clean-up of a system that did not close aborts Python (134)
 			sys.stdout.flush()
+			sys.stderr.flush()
 			os._exit(1)
 		return 1
 	code = 1
