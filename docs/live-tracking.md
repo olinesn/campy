@@ -1086,9 +1086,20 @@ Notes on the measurements:
   - **New users' first runs** (2.10.1: 686, 688, 690–695): one plain line where a traceback was, camera names remembered by serial without the `!!` frame for one camera, and the launch check catching a remembered camera that isn't plugged in.
   - **The devices' watch** no longer calls a just-started SpikeGLX run stopped (680).
 
-  `campy-live`'s code is unchanged since 2.10.0, so there were no rig checks of live tracking. Recording with this code was checked on the EVO-X2's three Blackfly S on 8 December (2.10.1, then 701 with a camera reset over USB twice: [Alerts](alerts.md)); not yet on the other machines.
+  Recording with this code was checked on the EVO-X2's three Blackfly S on 8 December (2.10.1, then 701 with a camera reset over USB twice: [Alerts](alerts.md)); not on the other machines' cameras.
 
   On each machine every module that imported before still imports, and every config still loads, with the old code and the new: the Pro Max Slim's sixteen, the Pro Tower Plus's six, the EVO-X2's five and the Jetson's two. Each launch check's colour-range line still reads OK. Each lock ended `RIG_CLEAN`.
+
+  On request the four camera machines then ran their rig checks at 5:09–5:13 AM, the same scripts as at 2.10.0rc2, each under its lock. `campy-live`'s code is unchanged since 2.10.0, but the recording path changed (2.10.1's camera names and launch check, 701's buffer setup). Every frame was recorded, and no set skipped or misaligned. Latency p50 / inference p50 / to 3D p50 / to 3D p99, in ms:
+
+  | Machine | One camera | Three cameras | Three-camera replay | Against 2.10.0rc2 at p50 |
+  |---|---|---|---|---|
+  | Pro Max Slim | 3.3 / 2.3 | 6.8 / 5.6 / 7.6 / 8.4 | 7.8 / 5.6 / 8.5 / 9.3 | within 0.05 ms (the replay's p99 to 3D 0.5 ms lower) |
+  | EVO-X2 | 3.5 / 3.1 | 6.6 / 5.7 / 7.5 / 8.4 | 6.3 / 5.6 / 7.0 / 7.8 | within 0.02 ms |
+  | Pro Tower Plus | 3.7 / 2.7 | 8.2 / 6.9 / 9.1 / 10.2 | 9.3 / 6.9 / 10.2 / 11.8 | within 0.15 ms, but the replay 0.9 ms faster (inference the same) |
+  | Jetson AGX Orin | 4.7 / 4.0 | 11.3 / 10.2 / 13.7 / 15.0 | 11.4 / 10.1 / 13.6 / 14.8 | within 0.05 ms |
+
+  The Pro Tower Plus's replay was its fastest yet: its step to 3D had been 10.6 to 11.1 ms at p50 since 29 November. Its inference is the same, and `campy-live`'s code didn't change, so this is the machine, not campy, in one run. Its replay started tracking at frame 1 this time (1,800 sets), where at 2.10.0rc2 it started at frame 2; the Pro Max Slim's started at frame 2, as at 2.10.0rc2. Every other run started at frame 1. The locks ended `RIG_CLEAN` on the EVO-X2 and the Jetson, and on the two Dells `RIG_CLEAN` or `RIG_CLEAN_BACKGROUND` (their security agent above the limits in 1 to 6 looks of a run). Each check was one run.
 
 ## Four cameras on the Pro Max Slim (26 October 2026)
 
