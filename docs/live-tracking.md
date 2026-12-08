@@ -1080,6 +1080,16 @@ Notes on the measurements:
 
   On each machine every module that imported before still imports, and every config still loads, with the old code and the new: the Pro Max Slim's sixteen, the Pro Tower Plus's six, the EVO-X2's five and the Jetson's two. Each launch check's colour-range line still reads OK. Each lock ended `RIG_CLEAN`, or on the Pro Tower Plus `RIG_CLEAN_BACKGROUND` (its security software, in 1 look).
 
+- At 5:00–5:02 AM on 8 December the EVO-X2, the Jetson AGX Orin, the Pro Tower Plus (in its test hours) and the Pro Max Slim moved on to campy 2.10.2, the release (the tag `v2.10.2`, `5a551f4`, pull request 702), from the tag `v2.10.0`, each under its lock with nothing running. 2.10.1 was skipped on the rigs. The cluster's campy copy moved with them. The Windows 11 VM stays on `0c66d55`. campy was reinstalled (`--no-deps -e`) in each machine's environments, and every one now reports 2.10.2. What came in since 2.10.0:
+  - **A camera unplugged mid-recording rejoins it again** (701). In 2.10.0 and 2.10.1, `cameraReconnect` never took a FLIR camera on Spinnaker back ([Alerts](alerts.md)), so every rig had this fault until this update.
+  - **campy-rules' frame match** moves only when 3 sets in a row agree (700), so a computer hold-up no longer moves it.
+  - **New users' first runs** (2.10.1: 686, 688, 690–695): one plain line where a traceback was, camera names remembered by serial without the `!!` frame for one camera, and the launch check catching a remembered camera that isn't plugged in.
+  - **The devices' watch** no longer calls a just-started SpikeGLX run stopped (680).
+
+  `campy-live`'s code is unchanged since 2.10.0, so there were no rig checks of live tracking. Recording with this code was checked on the EVO-X2's three Blackfly S on 8 December (2.10.1, then 701 with a camera reset over USB twice: [Alerts](alerts.md)); not yet on the other machines.
+
+  On each machine every module that imported before still imports, and every config still loads, with the old code and the new: the Pro Max Slim's sixteen, the Pro Tower Plus's six, the EVO-X2's five and the Jetson's two. Each launch check's colour-range line still reads OK. Each lock ended `RIG_CLEAN`.
+
 ## Four cameras on the Pro Max Slim (26 October 2026)
 
 A fourth FLIR camera joined the Pro Max Slim's three, on the same trigger. `campy-session` recorded the four at 30 fps for 10 minutes, twice with 3 mice in the cage and four times with 5, while `campy-live` tracked them in 3D with a new 4-camera calibration and `campy-live-view` showed it. Defaults of 2.2.0rc1 (fixed crops, CUDA graphs, TensorRT); every camera kept all 18,000 of its frames each time. Times in ms, median / p99:
