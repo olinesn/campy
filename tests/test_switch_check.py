@@ -85,6 +85,8 @@ def test_the_four_cases_on_the_emulated_rig(tmp_path, home, sglx_state, monkeypa
 	assert ("probe off", "SpikeGLX: probe files none") in checks and ("all on", "SpikeGLX: probe files present") in checks
 	assert ("video off", "camera folders none") in checks and ("video off", "the Pico ran CAMERA=0 LEDS=1") in checks
 	assert ("photometry off", "bout 1: no LED flash") in checks
+	assert ("photometry off", "the Pico's log: no LED edge") in checks
+	assert ("video off", "the Pico's log: each LED on and off once a bout") in checks
 	assert ("all on", "bout 2: each camera's frames = the Pico's pulses") in checks
 	# The readout was asked with --campy where there was video, into --out (never the recording's folder)
 	assert [("--campy" in a) for a in seen] == [True, True, True, False]

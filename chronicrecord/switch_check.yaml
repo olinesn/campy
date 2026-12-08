@@ -4,6 +4,9 @@
 # photometry pattern as the session's. Its recordings go into their own folder; switch_check.py copies nothing.
 #   python switch_check.py switch_check.yaml --out <a folder for the results>
 extends: chronic_session.yaml
+# The camera's 20 s off between these short bouts is planned: chronic_pico.yaml's 30 would call each one a trigger
+# pause and send a warning (Slack) for it, as it did in the first run on the rig (7 December 2026)
+alertTriggerPauseSec: 15
 
 pico:
   lengths:

@@ -20,9 +20,9 @@ For each it sets the switches on the page (every one the config offers on,
 but the case's), starts the session with the last LED powers confirmed on the
 page (zeros if none: they are only recorded), presses Start the Pico once the
 page allows it, waits for the end, and reads the recording: its session.json
-(which switches were on), the Pico's settings, SpikeGLX's files, the camera
-folders and photometry_snapshots.py's readout. A switch the config doesn't
-offer skips its case. Nothing is copied (the copy box is left empty), and the
+(which switches were on), the Pico's settings, its log's edges of both LEDs,
+SpikeGLX's files, the camera folders and photometry_snapshots.py's readout. A
+switch the config doesn't offer skips its case. Nothing is copied (the copy box is left empty), and the
 panel is closed at the end; the config file is never changed.
 
 The panel takes the rig's lock itself (panel.rig_lock), as for any panel
@@ -141,6 +141,23 @@ def Readout(snapshots, folder, video, out, case):
 	return snapshots.Main(args)
 
 
+def PicoLeds(folder):
+	"""Each LED's ON and OFF edges in the Pico's own log (chronic_control.py's timestamps.txt in the recording's pico
+	folder), {"blue ON": n, "blue OFF": n, "yellow ON": n, "yellow OFF": n}; None without a log. Both LEDs: the OneBox
+	readout stops at the first LED line that has no flash, so with the LEDs off it sees only the blue one."""
+	logs = glob.glob(os.path.join(folder, "pico", "*", "timestamps.txt"))
+	if not logs:
+		return None
+	edges = {"{} {}".format(c, e): 0 for c in ("blue", "yellow") for e in ("ON", "OFF")}
+	for path in logs:
+		with open(path, encoding="utf-8", errors="replace") as f:
+			for line in f:
+				m = re.search(r"Output [CD] \((Blue|Yellow) LED\): (ON|OFF)\b", line)
+				if m:
+					edges["{} {}".format(m.group(1).lower(), m.group(2))] += 1
+	return edges
+
+
 def CheckRecording(check, case, wanted, status, out, snapshots):
 	"""The ended session's files against what the case should give."""
 	launcher = status.get("launcher") or {}
@@ -163,10 +180,16 @@ def CheckRecording(check, case, wanted, status, out, snapshots):
 	check.Result(case, "the Pico ran CAMERA={} LEDS={}".format(int(video), int(photometry)),
 		int(settings.get("CAMERA", 1)) == int(video) and int(settings.get("LEDS", 1)) == int(photometry),
 		"CAMERA={} LEDS={}".format(settings.get("CAMERA", 1), settings.get("LEDS", 1)))
+	bouts = ((launcher.get("devices") or {}).get("plan") or {}).get("bouts")
+	edges = PicoLeds(folder)
+	want = bouts if photometry else 0
+	check.Result(case, "the Pico's log: {}".format("each LED on and off once a bout" if photometry else
+		"no LED edge"), edges is not None and bouts is not None and all(edges[k] == want for k in edges),
+		"none read: no pico\\*\\timestamps.txt" if edges is None else ", ".join("{} {}".format(k, v) for k, v in
+		sorted(edges.items())) + " (wanted {} each)".format(want))
 	sglx = os.path.join(folder, "spikeglx")
 	obx = glob.glob(os.path.join(sglx, "**", "*.obx0.obx.bin"), recursive=True)
 	imec = glob.glob(os.path.join(sglx, "**", "*.imec*.bin"), recursive=True)
-	bouts = ((launcher.get("devices") or {}).get("plan") or {}).get("bouts")
 	check.Result(case, "SpikeGLX: a OneBox file for the gate check and each bout", bouts is not None and
 		len(obx) == bouts + 1, "{} OneBox files, {} bouts planned".format(len(obx), bouts))
 	check.Result(case, "SpikeGLX: probe files {}".format("present" if probe else "none"), bool(imec) == probe,
