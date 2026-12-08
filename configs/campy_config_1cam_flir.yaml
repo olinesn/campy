@@ -22,7 +22,7 @@ cameraGamma: 0.6 # brightens dark and middle grays; "Off" = linear
 
 # Compression parameters
 gpuID: -1
-pixelFormatInput: "rgb24"
+pixelFormatInput: "gray" # a mono camera; a colour camera: its Bayer pattern, e.g. "bayer_rggb8" (docs/flir.md)
 pixelFormatOutput: "rgb0"
 
 # Display parameters
