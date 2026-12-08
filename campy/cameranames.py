@@ -315,10 +315,9 @@ def Name(systems, params, sources=None, memory=None, listed_before=None):
 			"serial.".format(", ".join(names[n] for n in steady), "is" if len(steady) == 1 else "are"))
 	for n in gone:
 		# A camera swapped for another, said loudly; or none left to take the name, which the launch check FAILs by a
-		# place past the list (PastTheList), not the config's: the serial says which camera to plug back in
-		lines.append(Replaced(n) if n in replaced else "{}: its camera (serial {}) isn't connected: plug it back in "
-			"(the launch check's cameraSelection for it is campy's, not the config's).".format(names[n],
-			memory[makes[n]][names[n]]))
+		# place past the list (PastTheList): the serial says which camera to plug back in
+		lines.append(Replaced(n) if n in replaced else "{}: its camera (serial {}) isn't connected: plug it back "
+			"in.".format(names[n], memory[makes[n]][names[n]]))
 	unseen = [n for n in new if n not in gone and serials[n] is not None]
 	if unseen and known:
 		lines.append("Not seen before on this computer: {}.".format(Pairs(params, serials, unseen)))
