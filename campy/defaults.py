@@ -34,8 +34,8 @@ environment of its own, uses it too.
 
 import re
 
-# The version the next release is planned as, for changes made since 2.9.0
-NEXT = "2.10.0"
+# The version the next release is planned as, for changes made since 2.10.0
+NEXT = "2.10.1"
 
 
 class Change:
@@ -104,7 +104,7 @@ CHANGES = [
 		"again: its video and frametimes.npy go on from the trigger pulse it comes back on (the frames while it "
 		"was gone are a gap in its frame numbers). Before, its recording ended there.",
 		AnyCamera(lambda cam: Make(cam) in ("flir", "emu")), pr=423),
-	Change("rememberCameraNames", NEXT, False, True,
+	Change("rememberCameraNames", "2.10.0", False, True,
 		"Without cameraSerials, each camera name goes to the camera (serial number) it had at the last recording on "
 		"this computer, not to its place in the camera driver's list, which follows the USB ports: a cable moved to "
 		"another port no longer swaps two cameras' names. cameraSerials in the rig profile pins them for good.",
@@ -130,7 +130,7 @@ CHANGES = [
 		"position.", lambda context: bool(context.get("cage")), program="campy-live", pr=222),
 
 	# campy-session: the campy-live command it builds from the config's live: section
-	Change("--max-instances", NEXT, "live.animals", "live.animals + 1 with live.calibration",
+	Change("--max-instances", "2.10.0", "live.animals", "live.animals + 1 with live.calibration",
 		"With 3D tracking, campy-live keeps one detection more per camera frame than there are animals, so a mouse "
 		"found twice no longer pushes another mouse's weaker detection out (the 3D step leaves the spare one over): "
 		"with 5 mice about a third fewer identity jumps. Each camera's frame runs one crop more, and the compiled "
