@@ -1,6 +1,6 @@
 # Getting started: no command line or camera experience needed
 
-This page is for anyone who hasn't used a terminal or set up a machine-vision camera before. It goes from nothing installed to a video from one camera, in four parts, and each part ends with a check that it worked:
+This page is for anyone who hasn't used a terminal or set up a machine-vision camera before. It goes from nothing installed to a video from one camera, in four parts, and each thing you install is followed by a check that it worked:
 
 1. [The terminal](#1-the-terminal): what it is, and the few things you need to know.
 2. [Install campy](#2-install-campy): two free tools, then campy itself.
@@ -74,7 +74,7 @@ What each one does:
 
 1. `conda create ...` makes an environment named `campy`, with Python 3.12 and ffmpeg (the program that compresses the video). It lists what it will install and asks `Proceed ([y]/n)?`: press Enter. This takes a few minutes.
 2. `conda activate campy` switches the terminal to that environment: the prompt now starts with `(campy)`. **Do this in every new terminal** before running a campy command.
-3. `git clone -b master ...` downloads campy into a new folder named `campy`, inside the folder you are in. `master` is the released version.
+3. `git clone -b master ...` downloads campy into a new folder named `campy`, inside the folder you are in. `master` is the released version. If git says `destination path 'campy' already exists`, campy is already downloaded: go on with the next step (and the same for `LUC3D-LIVE`).
 4. `git clone ... LUC3D-LIVE.git` downloads LUC3D-LIVE, campy's live-tracking companion, into a folder named `LUC3D-LIVE` beside `campy`. campy itself uses only one small piece of it: the cameras' live feed.
 5. `cd campy` goes into the `campy` folder.
 6. `pip install -e ../LUC3D-LIVE/packages/feeds` installs that piece (`..` means "the folder above"). campy won't install without it.
@@ -133,15 +133,42 @@ With several cameras, each running at its own pace takes its pictures at slightl
 
 ## 4. Your first recording with one camera
 
+Coming back after a restart, or in a new terminal? First run `conda activate campy` and `cd campy` ([Coming back later](#campy)).
+
 ### Install the camera maker's software
 
-campy talks to the camera through its maker's software, which you install once per computer. [Installation](install.md), step 3, has the details for each:
+campy talks to the camera through its maker's software, which you install once per computer. For a FLIR camera on Windows, follow [the steps below](#a-flir-camera-on-windows). For the others, [Installation](install.md), step 3, has the details:
 
-- **FLIR**: the Spinnaker SDK from FLIR's website (it needs a free FLIR account), and its Python part, PySpin, installed into the `campy` environment. Or campy can drive FLIR cameras through the free, open-source Aravis library instead, with no Spinnaker ([Aravis instead of Spinnaker](flir.md#aravis-instead-of-spinnaker-flirbackend)).
+- **FLIR on a Mac or Linux**: the Spinnaker SDK and its Python part, PySpin, from Teledyne's website (Teledyne owns FLIR's camera business; it needs a free account), with PySpin installed into the `campy` environment. Or campy can drive FLIR cameras through the free, open-source Aravis library instead, with no Spinnaker ([Aravis instead of Spinnaker](flir.md#aravis-instead-of-spinnaker-flirbackend)). On Linux, also run `campy-linux-setup` once (it asks for your password), so that you can open the cameras without being an administrator ([FLIR cameras](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)).
 - **Basler**: pylon from Basler's website, and its Python part, pypylon, installed into the `campy` environment.
-- **FLIR cameras on Linux**: also run `campy-linux-setup` once (it asks for your password), so that you can open the cameras without being an administrator ([FLIR cameras](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)).
 
-Then plug the camera into a USB 3 port.
+Then plug the camera into a USB 3 port (on Windows with a FLIR camera, that is step 5 below).
+
+#### A FLIR camera on Windows
+
+Use Spinnaker, FLIR's own software. (campy can also drive FLIR cameras through Aravis, but on Windows that needs a different Python setup and an administrator tool for each camera: [FLIR cameras](flir.md#aravis-instead-of-spinnaker-flirbackend).)
+
+1. **Download two files** from Teledyne's Spinnaker page, [teledynevisionsolutions.com/products/spinnaker-sdk](https://www.teledynevisionsolutions.com/products/spinnaker-sdk/) (Teledyne owns FLIR's camera business). Click *Download* and make the free account it asks for. Then, for Windows, download:
+   - the SDK, with SpinView and the camera driver: `SpinnakerSDK_FULL_4.4.0.246_x64.exe` (269 MB);
+   - PySpin for Python 3.12: `spinnaker_python-4.4.0.246-cp312-cp312-win_amd64.zip` (360 MB).
+
+   4.4.0.246 is the version campy's own rigs run. If you take a newer one, take both files of that same version, and the PySpin file whose name has `cp312`.
+2. **Install the SDK.** Double-click the `.exe` in your Downloads folder, and when it asks:
+   - choose the **Application Development** profile: it installs the camera driver and what PySpin needs;
+   - keep the USB3 camera driver; the GigE parts are only for cameras on a network cable;
+   - skip any offer to set up network adapters;
+   - if it asks to restart the computer, restart.
+
+   If it stops partway, see [Spinnaker 4.4 on Windows: when the installer fails](install.md#spinnaker-44-on-windows-when-the-installer-fails). On a computer looked after by an IT department, ask them first: security software has blocked this installer.
+3. **Unzip PySpin.** In your Downloads folder, right-click the `spinnaker_python-...zip` file, choose **Extract All**, then **Extract**. This makes a folder of the same name, holding a file whose name ends in `.whl` (a *wheel*: a Python package ready to install).
+4. **Install PySpin into campy's environment.** In Miniforge Prompt, with `(campy)` at the start of the prompt:
+   ```
+   pip install "%USERPROFILE%\Downloads\spinnaker_python-4.4.0.246-cp312-cp312-win_amd64\spinnaker_python-4.4.0.246-cp312-cp312-win_amd64.whl"
+   ```
+   `%USERPROFILE%` is your home folder, so this is the wheel in the folder you just made. For another version, change both version numbers. Or type `pip install ` (with the space), drag the `.whl` file from File Explorer into Miniforge Prompt, which types its full path, and press Enter.
+
+   **Check:** `python -c "import PySpin"` prints nothing, and the prompt comes back. `No module named 'PySpin'` means it went into another environment: check that the prompt starts with `(campy)`, and run the `pip install` again.
+5. **Plug the camera into a USB 3 port, and look for it in SpinView** (in the Start menu): the camera should be listed, by its model and serial number. If it isn't, see [The camera isn't found](#when-something-goes-wrong). Then close SpinView, so that campy is the only program using the camera.
 
 ### Make a config file
 
@@ -155,7 +182,8 @@ A *config* is a text file of settings, one per line, that you give to every camp
 Open it in a text editor: `notepad my_camera.yaml` on Windows, `open -e my_camera.yaml` on a Mac, `gnome-text-editor my_camera.yaml` on Ubuntu. Check these lines, change what doesn't fit your camera, and save:
 
 - `frameWidth` and `frameHeight`: your camera's picture size (FLIR; a Basler camera takes its size from the `.pfs` file the config names).
-- `pixelFormatInput`: `"gray"` for a mono camera, or a colour camera's pattern (FLIR).
+- `pixelFormatInput`: `"gray"` for a mono camera, or a colour camera's pattern (FLIR). To find the pattern, select the camera in SpinView: its Pixel Format list (under Image Format Control) names it in formats such as `BayerRG8`. `BayerRG8` is `"bayer_rggb8"`, `BayerBG8` is `"bayer_bggr8"`, `BayerGB8` is `"bayer_gbrg8"` and `BayerGR8` is `"bayer_grbg8"`. A wrong pattern swaps the colours in the video.
+- `frameRate`: 80 suits a Blackfly S BFS-U3-13Y3M. If the launch check (below) says your camera `can run at only` a lower number of fps, set `frameRate` to that number or lower.
 - `recTimeInSec`: 10 is enough for a first try.
 
 A config's rules: each line is `name: value`, with a space after the colon; text goes in double quotes (`"flir"`); spaces, never tabs, at the start of a line; everything after a `#` is a note for people, which campy ignores.
@@ -181,7 +209,7 @@ The number after the file's name is the line to fix. The last message usually me
 ```
 campy-aim my_camera.yaml
 ```
-A window opens with the camera live, recording nothing ([Aiming and focusing](aim.md)). Point the camera at the arena, then:
+A window opens with the camera live, recording nothing ([Aiming and focusing](aim.md)). Take the cap off the lens, and point the camera at the arena, the area your animals will be in. For focusing, put something with fine detail, such as a page of printed text, where the animals will be. The window shows the camera's focus score and brightness as you go. Then:
 
 1. **Brightness**: open the lens's aperture until the brightest part of the arena that matters is just short of the red, which marks pixels too bright to show detail.
 2. **Focus**: turn the focus ring slowly one way until the focus score falls, then back until its bar is full again.
@@ -194,7 +222,7 @@ A window opens with the camera live, recording nothing ([Aiming and focusing](ai
 ```
 campy-acquire my_camera.yaml
 ```
-Before it opens the camera, campy checks the config and the computer (the encoder, the USB ports, the disk) and prints a line for each check: `OK`, `WARN` (worth knowing, campy goes on) or `FAIL` (campy stops, and says what to change). On a new computer a `WARN` that there is no encoder capacity table is expected: it matters only for rigs with many cameras ([Video encoding](encoding.md#scaling-the-number-of-cameras)). Then it prints the folder it records into, opens the camera and prints what it set (`Camera0 ready to trigger: flir Blackfly S ...`), and shows the camera in a window while it records. It stops after `recTimeInSec` seconds, or when you press Ctrl+C. Either way, **wait until the prompt comes back**: campy is closing the video. [Recording with campy-acquire](acquire.md) explains every message.
+Before it opens the camera, campy checks the config and the computer (the encoder, the USB ports, the disk) and prints a line for each check: `OK`, `WARN` (worth knowing, campy goes on) or `FAIL` (campy stops, and says what to change). On a new computer a `WARN` that there is no encoder capacity table is expected: it matters only for rigs with many cameras ([Video encoding](encoding.md#scaling-the-number-of-cameras)). Then it prints the folder it records into, opens the camera and prints what it set (`Camera0 ready to trigger: flir Blackfly S ...`: it says "ready to trigger" with `cameraTrigger: "None"` too, and then takes pictures at its own pace), and shows the camera in a window while it records. It stops after `recTimeInSec` seconds, or when you press Ctrl+C. Either way, **wait until the prompt comes back**: campy is closing the video. [Recording with campy-acquire](acquire.md) explains every message.
 
 ### Find the video
 
@@ -209,14 +237,15 @@ test/
       metadata.csv      the camera's settings, and how many frames it recorded
       frametimes.npy    when each frame was taken (for analysis in Python)
 ```
-Open `0.mp4` in any video player. On Windows, `explorer test` opens the folder; on a Mac, `open test`; on Ubuntu, `xdg-open test`. [Recording folders](recordings.md) explains every file.
+Open `0.mp4` in any video player. To check the number of pictures, open `metadata.csv` in a text editor: its `framesWritten` line, the frames in the video, should be about `frameRate` × `recTimeInSec` (800 for 80 fps and 10 s). On Windows, `explorer test` opens the folder; on a Mac, `open test`; on Ubuntu, `xdg-open test`. [Recording folders](recordings.md) explains every file.
 
 ## When something goes wrong
 
 - **`'campy-acquire' is not recognized`, or `command not found`**: the environment isn't active in this terminal. Run `conda activate campy`, and check that the prompt starts with `(campy)`.
 - **`'conda' is not recognized`** (Windows): you are in the ordinary Command Prompt or PowerShell. Open **Miniforge Prompt** instead.
 - **`my_camera.yaml: there is no such file in ..., the folder campy was started in`**: the terminal is in another folder than the config. `cd` into the folder that holds it (`cd campy`), or give the config's full path. (campy 2.10.0 and older printed a long error ending in `FileNotFoundError` instead.)
-- **The camera isn't found**: check that its cable is pushed in at both ends and plugged into a USB 3 port on the computer itself, that the maker's software is installed, and, on Linux, that `campy-linux-setup` has run.
+- **`campy can't open FLIR cameras: PySpin isn't installed in this Python environment (...)`** (or Basler cameras and pypylon): the camera maker's Python part isn't in the environment campy runs in. Install it with `(campy)` at the start of the prompt ([Install the camera maker's software](#install-the-camera-makers-software)).
+- **The camera isn't found** (`campy-aim` says `Not opened: Camera0 (no flir camera for cameraSelection 0; none were found. ...)`, and `campy-acquire`'s launch check says the same): check that its cable is pushed in at both ends and plugged into a USB 3 port on the computer itself, that the maker's software is installed, and, on Linux, that `campy-linux-setup` has run.
 - **Anything else**: [Troubleshooting](troubleshooting.md) lists the messages campy prints, with what to do. Search it for the words of yours.
 
 ## Next steps

@@ -67,7 +67,7 @@ jobs:
           fi
 
   pytest:
-    name: Python ${{ matrix.python }}${{ matrix.os == 'windows-latest' && ' on Windows' || '' }}${{ matrix.os == 'ubuntu-24.04-arm' && ' on ARM' || '' }}
+    name: Python ${{ matrix.python }}${{ matrix.os == 'windows-latest' && ' on Windows' || '' }}${{ matrix.os == 'ubuntu-24.04-arm' && ' on ARM' || '' }}${{ matrix.part == 'heavy' && ', CPU-heavy tests' || '' }}
     needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -79,14 +79,27 @@ jobs:
         # 3.12: the oldest campy supports (setup.py), docs/install.md's, PySpin's (Spinnaker 4.4)
         # and every rig's. 3.13: the inference copy on the computing cluster runs on it.
         python: ["3.12", "3.13"]
+        # Each platform's tests in two jobs side by side, on runners of their own: "main", every test but the
+        # CPU-heavy ones, and "heavy", the tests marked heavy (tests/conftest.py). They used to run one after the
+        # other in one job (about 290 s, then 140 s); beside each other on one runner, tests timed against the clock
+        # missed their deadlines (the Test steps' notes, below)
+        part: [main, heavy]
         include:
           # Windows rigs, at the Python docs/install.md installs
           - os: windows-latest
             python: "3.12"
+            part: main
+          - os: windows-latest
+            python: "3.12"
+            part: heavy
           # ARM64 (as on an NVIDIA Jetson), where the CPU may reorder memory: the live
           # feed's fences (campy/livefeed.py) are tested there
           - os: ubuntu-24.04-arm
             python: "3.12"
+            part: main
+          - os: ubuntu-24.04-arm
+            python: "3.12"
+            part: heavy
     defaults:
       run:
         # Git Bash on Windows too, so ${NIREYECAM_TOKEN} below expands the same way
@@ -151,16 +164,16 @@ jobs:
         # tests/test_colour_tags.py reads each test video's colour tags with ffprobe, a reader apart from the
         # ffmpeg that wrote it (imageio-ffmpeg's, which has no ffprobe): Ubuntu 24.04's, 6.1, the EVO-X2's.
         # CAMPY_TEST_FFPROBE makes the test fail, not skip, if it is missing
-        if: (matrix.os == 'ubuntu-24.04') && needs.changes.outputs.code == 'true'
+        if: (matrix.os == 'ubuntu-24.04') && matrix.part == 'main' && needs.changes.outputs.code == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
           echo "CAMPY_TEST_FFPROBE=1" >> "$GITHUB_ENV"
       - name: Install nireyecam (RatCam support)
-        if: (env.NIREYECAM_TOKEN != '') && needs.changes.outputs.code == 'true'
+        if: (env.NIREYECAM_TOKEN != '') && matrix.part == 'main' && needs.changes.outputs.code == 'true'
         run: python -m pip install "nireyecam @ git+https://x-access-token:${NIREYECAM_TOKEN}@github.com/olinesn/nir-eye-cam.git#subdirectory=host"
       - name: Test
-        if: needs.changes.outputs.code == 'true'
+        if: matrix.part == 'main' && needs.changes.outputs.code == 'true'
         # On 6 workers at once (pytest-xdist): most tests wait on real-time recordings, timers and child
         # processes rather than the CPU, so they overlap well, more workers than the runner's 4 threads. Pinned to
         # 4 cores, 6 workers ran the suite in 300 s, 4 in 423 s and 8 in 303 s (one load-timed test then failed).
@@ -173,16 +186,16 @@ jobs:
         # a long test while others idle. --durations lists the 25 slowest, to see where the time goes when the job
         # grows. The 'alone' marker (tests/conftest.py) is for a test that needs the machine to itself; campy has
         # none now (campy-live-view's 100 fps test went to LUC3D-LIVE, which runs it alone). The 'heavy' tests run
-        # in the next step: beside them, tests timed against the clock (emulated cameras' frames, the simulated
-        # boards, campy-acquire starting its ffmpegs) missed their deadlines now and then. With every test's CPU time
-        # measured (29 November 2026), the spike sorter's tests (now LUC3D-LIVE's) were 54% of the suite's, and
-        # with test_cagegrid.py 62%. The other tests mostly wait
+        # in a job of their own (part: heavy, above): beside them, tests timed against the clock (emulated cameras'
+        # frames, the simulated boards, campy-acquire starting its ffmpegs) missed their deadlines now and then. With
+        # every test's CPU time measured (29 November 2026), the spike sorter's tests (now LUC3D-LIVE's) were 54% of
+        # the suite's, and with test_cagegrid.py 62%. The other tests mostly wait
         run: |
           python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=25 -m "not alone and not heavy" tests
       - name: Test (CPU-heavy, apart)
-        # The tests marked heavy (tests/conftest.py), on 3 workers among themselves: they are bound by the CPU, so
-        # more workers than the runner's 4 threads would only take turns
-        if: (success() || failure()) && needs.changes.outputs.code == 'true'
+        # The tests marked heavy (tests/conftest.py), on 3 workers among themselves, in a job of their own: they are
+        # bound by the CPU, so more workers than the runner's 4 threads would only take turns
+        if: matrix.part == 'heavy' && needs.changes.outputs.code == 'true'
         run: python -m pytest -q -rs -n 3 --dist worksteal --durations=10 -m "heavy and not alone" tests
 
   aravis:

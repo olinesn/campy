@@ -150,7 +150,7 @@ cameraMake: "flir"
 cameraNames: ["Camera0"]
 cameraTrigger: "None"
 cameraExposureTimeInUs: 1500
-cameraGain: 1
+cameraGain: 0
 ```
 Delete `videoFilename`, or set it to the video's name (`0.mp4`). Set `videoFolder` to where recordings should go. For a Basler camera, `cameraMake: "basler"` with `cameraSettings` pointing to a `.pfs` file saved from Pylon Viewer (`configs/mono8.pfs` is an example). [Configuration](configs.md#configuration) and `campy-acquire --help` list every setting, and `configs/` has examples for more cameras, GPU encoders and triggers.
 

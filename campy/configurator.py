@@ -847,6 +847,21 @@ def Sources():
 	return {key: source.kind for key, source in _last.sources.items()} if _last else {}
 
 
+def DefaultWarnings(params, sources):
+	"""
+	The changed defaults a campy-acquire run of params relies on
+	(campy/defaults.py), as lines; sources: Sources(). Said at its start and
+	kept in session.json.
+	"""
+	from campy import cameranames, defaults
+	cams = [CameraParams(params, n) for n in range(params["numCams"])]
+	# cameraSerials, or a cameraSelection of the config's own, names the cameras: rememberCameraNames has no say
+	named = cameranames.Given(params.get("cameraSerials")) or cameranames.SelectionGiven(params, sources)
+	return defaults.Warnings(params, sources, {"cameras": cams, "camerasNamed": named},
+		known=params.get("defaultsVersion"),
+		enabled=params.get("defaultWarnings", True))
+
+
 def ConfigPath():
 	# The last config file read, as given (Resolved.chain has the files it extends)
 	return _last.config if _last else None

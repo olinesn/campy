@@ -397,7 +397,10 @@ class Rig:
 	def Open(self):
 		LoadMeasuring()
 		params = self.params
-		self.systems = unicam.LoadSystems(params)
+		try:
+			self.systems = unicam.LoadSystems(params)
+		except unicam.LibraryMissing as e: # PySpin or pypylon not installed: one line, not a traceback
+			raise AimError(str(e))
 		self.systems = unicam.GetDeviceList(self.systems, params)
 		try:
 			params = unicam.SelectBySerial(self.systems, params)
@@ -411,6 +414,13 @@ class Rig:
 		self.params = params
 		failed = []
 		for n in range(params["numCams"]):
+			# A camera not found (not plugged in, or cameraSelection past those found) is said as the launch check
+			# says it; it used to stop campy-aim with an IndexError
+			one = configurator.CameraParams(params, n)
+			missing = unicam.NotFound(one, self.systems)
+			if missing:
+				failed.append("{} ({})".format(one["cameraName"], missing))
+				continue
 			cam_params = configurator.ConfigureCamParams(self.systems, copy.copy(params), n)
 			name = cam_params["cameraName"]
 			cam = unicam.ImportCam(cam_params["cameraMake"], cam_params)

@@ -402,6 +402,51 @@ def FlirBackend(params):
 	return value if value in FLIR_BACKENDS else "spinnaker"
 
 
+class LibraryMissing(ImportError):
+	"""
+	A camera make's library isn't in this Python environment, or doesn't load:
+	FLIR's PySpin, Basler's pypylon, or Aravis (flirBackend "aravis"). Its text
+	says what to do, in one line, and campy-acquire and campy-aim say it
+	instead of a traceback: a new computer's first run can fail this way.
+	"""
+
+
+def MissingLibrary(make, module, error, absent, broken):
+	"""
+	The LibraryMissing for a camera module whose `import <module>` raised
+	error: absent says what to do when the module isn't installed, broken when
+	it is but doesn't load (a wheel for another Python or Spinnaker, a library
+	it needs missing). Each names this Python environment, since installing
+	into another one (conda's base) is an easy mistake.
+	"""
+	where = "this Python environment ({})".format(sys.prefix)
+	if isinstance(error, ModuleNotFoundError) and str(error.name or "").split(".")[0] == module:
+		return LibraryMissing("campy can't open {} cameras: {} isn't installed in {}. {}".format(make, module, where,
+			absent))
+	return LibraryMissing("campy can't open {} cameras: {} is installed in {}, but doesn't load ({}). {}".format(make,
+		module, where, ErrorText(error), broken))
+
+
+def NotFound(cam, systems):
+	"""
+	Why cam's cameraSelection picks no camera of its make among those found
+	(systems after GetDeviceList), or None when it picks one, or its make does
+	not list its cameras. cam: CameraParams'. Said by the launch check and by
+	campy-aim, where such a camera stopped with an IndexError as it opened.
+	"""
+	make, selection = cam["cameraMake"], cam["cameraSelection"]
+	serials = systems.get(make, {}).get("serials")
+	if serials is None or (isinstance(selection, int) and 0 <= selection < len(serials)):
+		return None
+	found = len(serials)
+	if found == 0:
+		text = "none were found. Check that it is connected."
+	else:
+		text = "{} {} found (cameraSelection {}). Check that it is connected, or change cameraSelection.".format(
+			found, "was" if found == 1 else "were", 0 if found == 1 else "0 to {}".format(found - 1))
+	return "no {} camera for cameraSelection {}; {}".format(make, selection, text)
+
+
 def ImportCam(make, params=None):
 	# The camera module for a make; params (the config's, or a camera's) say which library drives FLIR cameras
 	if make == "basler":
@@ -427,6 +472,8 @@ def LoadSystems(params):
 			systems[makes[m]] = {}
 			cam = ImportCam(makes[m], params)
 			systems[makes[m]]["system"] = cam.LoadSystem(params)
+	except LibraryMissing:
+		raise # its text says what to install; campy-acquire and campy-aim say it
 	except Exception as e:
 		logging.error('Caught exception at camera/unicam.py LoadSystems. Check cameraMake: {}'.format(e))
 		raise

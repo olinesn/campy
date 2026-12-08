@@ -263,6 +263,9 @@ class Devices:
 				self.Step("SpikeGLX", "failed", str(e))
 				raise sessionmod.SessionError("SpikeGLX's run did not start: {}".format(e))
 			self.sglx_started = True
+			# The next status reads SpikeGLX again, as after its run stops: what was read before the start says it
+			# isn't running, and the devices' watch, which starts right after, would take that for a run that stopped
+			self.cached_at = 0.0
 			self.Step("SpikeGLX", "done", said.replace("SpikeGLX: ", "", 1))
 		if self.pico is not None and self.pico.section["gate_check"]:
 			self.Step("Gate check", "running", "the gate blinks once; SpikeGLX must open a file for it")

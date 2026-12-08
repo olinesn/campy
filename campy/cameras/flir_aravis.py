@@ -23,15 +23,16 @@ import multiprocessing as mp
 import os
 import time
 
+from campy.cameras import unicam
+
 PACKAGE = "aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.4"
 try:
 	from aravis_cameras import camera as arvcam
 	from aravis_cameras import devices, library
 except ImportError as e: # an environment updated with git pull, not reinstalled
-	raise ImportError("flirBackend \"aravis\" needs the aravis-cameras package: pip install \"{}\" ({})".format(
-		PACKAGE, e)) from e
+	raise unicam.LibraryMissing("flirBackend \"aravis\" needs the aravis-cameras package: pip install \"{}\" ({})"
+		.format(PACKAGE, e)) from e
 
-from campy.cameras import unicam
 from campy.utils.utils import Say, ErrorText
 from campy import startup
 
@@ -66,8 +67,8 @@ def LoadSystem(params):
 	try:
 		library.aravis()
 	except library.AravisMissing as e:
-		raise ImportError("flirBackend \"aravis\": {} See docs/flir.md, \"Aravis instead of Spinnaker\".".format(e)) \
-			from e
+		raise unicam.LibraryMissing("flirBackend \"aravis\": {} See docs/flir.md, \"Aravis instead of Spinnaker\"."
+			.format(e)) from e
 	return System()
 
 

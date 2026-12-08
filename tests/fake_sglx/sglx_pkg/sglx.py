@@ -14,6 +14,10 @@ the tests read and change. Its SpikeGLX:
               without them); stuck: selectDevices leaves devices as they are
   running     a run started (startRun), its OneBox stream at 30,303 samples a
               second from then; dir, run: its data folder and run name
+  preroll_s   a run's samples counted from this many seconds before its
+              startRun (default 0): with 3.5, campy's Start finds the trigger's
+              margin plus 2 s of samples at once instead of waiting 3 s for them
+              (tests/test_devices.py, where only the start's own test waits)
   enabled     recording enabled; the tests' stand-in Pico writes a .bin file
               into dir at each rise of the gate while it is
   ap_npy      a probe's AP samples (.npy, int16 [samples, channels]), for
@@ -36,7 +40,7 @@ IMEC_RATE = 30000.0
 UV = 0.62 / 8192 / 80 # volts per count: a Neuropixels 2.0 probe's
 BUFFER_S = 4.0
 DEFAULT = {"open": True, "validated": True, "trigMode": "2", "running": False, "enabled": False, "dir": "", "run": "",
-	"t_run": None, "calls": [], "devices": "(20,1,1)(20,obx)", "no_addrs": False, "stuck": False}
+	"t_run": None, "calls": [], "devices": "(20,1,1)(20,obx)", "no_addrs": False, "stuck": False, "preroll_s": 0}
 
 
 def Path():
@@ -166,7 +170,7 @@ def c_sglx_setRunName(h, name):
 
 
 def c_sglx_startRun(h, name):
-	Call("startRun", running=True, t_run=time.time(), enabled=False)
+	Call("startRun", running=True, t_run=time.time() - Load()["preroll_s"], enabled=False)
 	return True
 
 
