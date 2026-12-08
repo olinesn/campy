@@ -210,7 +210,8 @@ Open `0.mp4` in any video player. On Windows, `explorer test` opens the folder; 
 - **`'campy-acquire' is not recognized`, or `command not found`**: the environment isn't active in this terminal. Run `conda activate campy`, and check that the prompt starts with `(campy)`.
 - **`'conda' is not recognized`** (Windows): you are in the ordinary Command Prompt or PowerShell. Open **Miniforge Prompt** instead.
 - **`my_camera.yaml: there is no such file in ..., the folder campy was started in`**: the terminal is in another folder than the config. `cd` into the folder that holds it (`cd campy`), or give the config's full path. (campy 2.10.0 and older printed a long error ending in `FileNotFoundError` instead.)
-- **The camera isn't found**: check that its cable is pushed in at both ends and plugged into a USB 3 port on the computer itself, that the maker's software is installed, and, on Linux, that `campy-linux-setup` has run.
+- **`campy can't open FLIR cameras: PySpin isn't installed in this Python environment (...)`** (or Basler cameras and pypylon): the camera maker's Python part isn't in the environment campy runs in. Install it with `(campy)` at the start of the prompt ([Install the camera maker's software](#install-the-camera-makers-software)).
+- **The camera isn't found** (`campy-aim` says `Not opened: Camera0 (no flir camera for cameraSelection 0; none were found. ...)`, and `campy-acquire`'s launch check says the same): check that its cable is pushed in at both ends and plugged into a USB 3 port on the computer itself, that the maker's software is installed, and, on Linux, that `campy-linux-setup` has run.
 - **Anything else**: [Troubleshooting](troubleshooting.md) lists the messages campy prints, with what to do. Search it for the words of yours.
 
 ## Next steps

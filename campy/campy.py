@@ -34,16 +34,6 @@ defaultWarnings = []
 probe = None
 
 
-def DefaultWarnings(params, sources):
-	# The changed defaults this run relies on (campy/defaults.py), as lines
-	cams = [configurator.CameraParams(params, n) for n in range(params["numCams"])]
-	# cameraSerials, or a cameraSelection of the config's own, names the cameras: rememberCameraNames has no say
-	named = cameranames.Given(params.get("cameraSerials")) or cameranames.SelectionGiven(params, sources)
-	return defaults.Warnings(params, sources, {"cameras": cams, "camerasNamed": named},
-		known=params.get("defaultsVersion"),
-		enabled=params.get("defaultWarnings", True))
-
-
 def OpenSystems():
 	global configured, sources, defaultWarnings, probe
 	# Configure parameters: a config campy can't use stops here, with every
@@ -58,7 +48,7 @@ def OpenSystems():
 		# where each value came from: "default", "file" (the config, or a file it extends) or
 		# "command line" (configurator.Resolved.sources has the file and line)
 		configured, sources = copy.deepcopy(params), configurator.Sources()
-		defaultWarnings = DefaultWarnings(params, sources)
+		defaultWarnings = configurator.DefaultWarnings(params, sources)
 		if defaultWarnings:
 			print(defaults.Message(defaultWarnings), flush=True)
 
@@ -86,8 +76,12 @@ def OpenSystems():
 	elif os.environ.get(newfiles.SESSION_ENV):
 		params = newfiles.UseSession(params, os.environ[newfiles.SESSION_ENV])
 
-	# Load Camera Systems and Devices
-	systems = unicam.LoadSystems(params)
+	# Load Camera Systems and Devices. A camera library not installed (PySpin, pypylon) stops here, in one line
+	try:
+		systems = unicam.LoadSystems(params)
+	except unicam.LibraryMissing as e:
+		print(e, flush=True)
+		sys.exit(1)
 	systems = unicam.GetDeviceList(systems, params)
 	try:
 		params = unicam.SelectBySerial(systems, params) # cameraSerials: each name to its own camera

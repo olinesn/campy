@@ -1,7 +1,14 @@
 """
 """
-import PySpin
 from campy.cameras import unicam
+try:
+	import PySpin
+except ImportError as e: # one line, not a traceback, from campy-acquire and campy-aim
+	raise unicam.MissingLibrary("FLIR", "PySpin", e,
+		absent="PySpin is the Python part of FLIR's Spinnaker SDK: install both (docs/install.md, step 3), or drive "
+			"FLIR cameras through Aravis instead (flirBackend: \"aravis\", docs/flir.md).",
+		broken="Its wheel must match this Python (cp312 for Python 3.12) and the Spinnaker SDK installed on this "
+			"computer (docs/troubleshooting.md, \"import PySpin fails\").") from e
 from campy.utils.utils import Say, ErrorText
 from campy import strictjson, startup
 import os, io, sys, json, time, logging, contextlib
