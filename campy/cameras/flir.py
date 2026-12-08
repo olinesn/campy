@@ -166,27 +166,32 @@ def OpenCamera(cam_params):
 	# camera.UserSetSelector.SetValue(PySpin.UserSetSelector_Default)
 	# camera.UserSetLoad()
 
-	# Retrieve TL device nodemap
-	nodemap_tldevice = camera.GetTLDeviceNodeMap()
+	try:
+		# Retrieve TL device nodemap
+		nodemap_tldevice = camera.GetTLDeviceNodeMap()
 
-	# Print device information
-	PrintDeviceInfo(nodemap_tldevice, cam_params)
-	cam_params['cameraModel'] = GetModelName(camera)
-	cam_params['cameraFirmware'] = GetFirmwareVersion(camera)
+		# Print device information
+		PrintDeviceInfo(nodemap_tldevice, cam_params)
+		cam_params['cameraModel'] = GetModelName(camera)
+		cam_params['cameraFirmware'] = GetFirmwareVersion(camera)
 
-	# Load camera settings
-	cam_params = LoadSettings(camera, cam_params)
-	if cam_params.get("setupFailures"): # SetupFailed
-		# Nothing recorded from it (unicam.OpenCamera says so and stops its writer): its frame rate settings put back
-		# and the camera let go, as CloseCamera does
+		# Load camera settings
+		cam_params = LoadSettings(camera, cam_params)
+		if cam_params.get("setupFailures"): # SetupFailed
+			raise NotSetUp("{}: not set up ({}); nothing was recorded from it".format(cam_params["cameraName"],
+				"; ".join(cam_params["setupFailures"])))
+	except BaseException:
+		# Not set up, or a step that raised: nothing recorded from it (unicam.OpenCamera says so and stops its
+		# writer). Its frame rate settings put back and the camera let go, as CloseCamera does, and _frameCounts'
+		# hold on it dropped: Spinnaker's system closes only once nothing holds a camera of it (a step that raised
+		# left both, and campy-aim's close then failed, -1004)
 		for close in (lambda: RestoreFrameRate(camera, cam_params), camera.DeInit):
 			try:
 				close()
 			except Exception:
 				pass
 		_frameCounts.pop(id(camera), None)
-		raise NotSetUp("{}: not set up ({}); nothing was recorded from it".format(cam_params["cameraName"],
-			"; ".join(cam_params["setupFailures"])))
+		raise
 
 	return camera, cam_params
 
