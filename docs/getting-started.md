@@ -209,7 +209,7 @@ Open `0.mp4` in any video player. On Windows, `explorer test` opens the folder; 
 
 - **`'campy-acquire' is not recognized`, or `command not found`**: the environment isn't active in this terminal. Run `conda activate campy`, and check that the prompt starts with `(campy)`.
 - **`'conda' is not recognized`** (Windows): you are in the ordinary Command Prompt or PowerShell. Open **Miniforge Prompt** instead.
-- **A long error that ends in `FileNotFoundError: [Errno 2] No such file or directory: 'my_camera.yaml'`**: the terminal is in another folder than the config. `cd` into the folder that holds it (`cd campy`), or give the config's full path.
+- **`my_camera.yaml: there is no such file in ..., the folder campy was started in`**: the terminal is in another folder than the config. `cd` into the folder that holds it (`cd campy`), or give the config's full path. (campy 2.10.0 and older printed a long error ending in `FileNotFoundError` instead.)
 - **The camera isn't found**: check that its cable is pushed in at both ends and plugged into a USB 3 port on the computer itself, that the maker's software is installed, and, on Linux, that `campy-linux-setup` has run.
 - **Anything else**: [Troubleshooting](troubleshooting.md) lists the messages campy prints, with what to do. Search it for the words of yours.
 
