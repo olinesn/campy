@@ -7,7 +7,7 @@ itself in real time on a pseudo-terminal (tests/arduino_sim live), with a
 simulated 60 Hz camera trigger.
 """
 
-import json, os, subprocess, sys, threading, time, types
+import json, os, signal, subprocess, sys, threading, time, types
 
 import numpy as np
 import pytest
@@ -431,6 +431,15 @@ def pty():
 	return master, slave
 
 
+def pause(process, seconds):
+	# The process held up, as a busy computer holds it up: stopped, then let go on
+	os.kill(process.pid, signal.SIGSTOP)
+	try:
+		time.sleep(seconds)
+	finally:
+		os.kill(process.pid, signal.SIGCONT)
+
+
 def live_sim(outputs_sim, master, sim_log, env):
 	"""
 	The board's sketch in real time on the pty, once it is up: it said "ready"
@@ -460,7 +469,12 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 	period_us = 16667
 	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
-	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us))
+	# SIM_CLOCK=host: the simulated board's clock is the computer's, as a real board's crystal. By default it stands
+	# still while the computer holds the simulator up, and on a busy CI runner it fell tens of ms behind between
+	# campy-rules' round trips (once a second): the frames, stamped by the clock map as it was, then seemed to come
+	# before their triggers once the map caught up (campy-rules matched frame 48 to trigger 47), or 60 ms old (refused
+	# as late). A real board's clock doesn't stop; the pauses below check the test with the simulator held up
+	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
 	board_sim = live_sim(outputs_sim, master, sim_log, env)
 	prefix = name()
 	feed = Feed(prefix)
@@ -499,6 +513,11 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 			# campy-rules rightly takes for another frame (frame_offset_changes)
 			rise = board.RiseHostNs(k)
 			feed.Write(make_row(k, t_ns=rise + 5_000_000 if rise is not None else clock.HostNs()))
+			if k % 6 == 2 and k < k0 + 2 + 18:
+				# The simulator held up for 30 ms, as a busy computer does, 3 times in 0.3 s (before
+				# campy-rules' next round trip), between pulses (every 6th frame): with the simulator's default clock,
+				# which leaves the 30 ms out, the clock map is 90 ms behind and every pulse after is refused as late
+				pause(board_sim, 0.03)
 		time.sleep(0.3)
 	finally:
 		runner.stop.set()
@@ -850,6 +869,10 @@ def test_after_the_watchdog_the_rules_start_over_and_the_session_trains_again(mo
 		for k in range(1, 6):
 			feed.Write(make_row(k, IN_NEST, t_ns=clock.HostNs()))
 			time.sleep(1 / 60)
+		# Sets 1-5 decided before the board says its watchdog fired. On a busy CI runner (Windows, 8 December) the
+		# decision loop hadn't read set 1 yet when it heard the wd: it rightly started the session's train again
+		# first ("run 1 -1" twice), then switched the laser on with set 1, and this test failed on the order
+		assert until(lambda: runner.counts["rows"] >= 5, 30)
 		port.Say("wd 123456") # the board's watchdog switched everything off
 		# Waited for, not slept on: the wd heard (the board's reading thread) and dealt with (the decision loop
 		# clears watchdog_fired as it sends the release and the session's train). After a fixed 50 ms, a busy runner
@@ -1383,6 +1406,11 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 				time.sleep(0.0005)
 			rise = board.RiseHostNs(k)
 			feed.Write(make_row(k, t_ns=rise + 5_000_000 if rise is not None else clock.HostNs()))
+			if k % 6 == 2 and k < k0 + 2 + 18:
+				# The simulator held up for 30 ms, as a busy computer does, 3 times in 0.3 s (before
+				# campy-rules' next round trip), between pulses (every 6th frame): with the simulator's default clock,
+				# which leaves the 30 ms out, the clock map is 90 ms behind and every pulse after is refused as late
+				pause(board_sim, 0.03)
 		time.sleep(0.3)
 	finally:
 		runner.stop.set()
