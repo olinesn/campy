@@ -46,7 +46,7 @@ Before recording, campy checks the config and the computer, and most problems sh
 
 ## Cameras
 
-**A FLIR camera unplugged mid-recording never comes back, and campy says `bufferMode "Oldest First" is not one of 'OldestFirst', 'NewestFirst', 'NewestOnly' or 'OldestFirstOverwrite'` about once a second.** campy 2.10.0 and 2.10.1 refused to set up again a camera plugged back in through Spinnaker, whatever the config's `bufferMode`, so its recording ended at the unplug ([A camera unplugged and plugged back in](alerts.md#a-camera-unplugged-and-plugged-back-in-camerareconnect)). The other cameras recorded on. Fixed after 2.10.1; with those versions, a camera unplugged mid-recording needs a new recording.
+**A FLIR camera unplugged mid-recording never comes back, and campy says `bufferMode "Oldest First" is not one of 'OldestFirst', 'NewestFirst', 'NewestOnly' or 'OldestFirstOverwrite'` about once a second.** campy 2.10.0 and 2.10.1 refused to set up again a camera plugged back in through Spinnaker, whatever the config's `bufferMode`, so its recording ended at the unplug ([A camera unplugged and plugged back in](alerts.md#a-camera-unplugged-and-plugged-back-in-camerareconnect)). The other cameras recorded on. Fixed in campy 2.10.2; with 2.10.0 or 2.10.1, a camera unplugged mid-recording needs a new recording.
 
 **A FLIR camera records at about 33 fps, or its throughput is 43 MB/s.** A camera that stays plugged in through a computer restart comes back with a USB 2 throughput limit. Shutting down and switching on clears it, and so does `campy-flir-reset` ([FLIR cameras](flir.md#flir-cameras-at-43-mbs-after-a-restart)).
 
