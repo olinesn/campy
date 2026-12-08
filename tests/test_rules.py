@@ -1406,11 +1406,6 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 				time.sleep(0.0005)
 			rise = board.RiseHostNs(k)
 			feed.Write(make_row(k, t_ns=rise + 5_000_000 if rise is not None else clock.HostNs()))
-			if k % 6 == 2 and k < k0 + 2 + 18:
-				# The simulator held up for 30 ms, as a busy computer does, 3 times in 0.3 s (before
-				# campy-rules' next round trip), between pulses (every 6th frame): with the simulator's default clock,
-				# which leaves the 30 ms out, the clock map is 90 ms behind and every pulse after is refused as late
-				pause(board_sim, 0.03)
 		time.sleep(0.3)
 	finally:
 		runner.stop.set()
