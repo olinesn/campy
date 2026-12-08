@@ -587,14 +587,12 @@ def ConfigureBuffer(camera, cam_params):
 		# entry's value, 0, so every recording said bufferSize 0.)
 		cam_params["bufferSize"] = buffer_count.GetValue()
 
-		if cam_params["bufferMode"] == "OldestFirst":
-			handling_mode_entry = handling_mode.GetEntryByName("OldestFirst")
-		elif cam_params["bufferMode"] == "NewestFirst":
-			handling_mode_entry = handling_mode.GetEntryByName("NewestFirst")
-		elif cam_params["bufferMode"] == "NewestOnly":
-			handling_mode_entry = handling_mode.GetEntryByName("NewestOnly")
-		elif cam_params["bufferMode"] == "OldestFirstOverwrite":
-			handling_mode_entry = handling_mode.GetEntryByName("OldestFirstOverwrite")
+		# The config's name ("OldestFirst"), or the display name this function leaves in cam_params at the end ("Oldest
+		# First", for metadata.csv), which cameraReconnect's Reopen sets the camera up with again. Without the second,
+		# a camera plugged back in was refused at every try, so it never came back (since #672, campy 2.10.0)
+		mode = str(cam_params["bufferMode"]).replace(" ", "")
+		if mode in ("OldestFirst", "NewestFirst", "NewestOnly", "OldestFirstOverwrite"):
+			handling_mode_entry = handling_mode.GetEntryByName(mode)
 		else:
 			return SetupFailed(cam_params, "bufferMode \"{}\" is not one of 'OldestFirst', 'NewestFirst', 'NewestOnly' or "
 				"'OldestFirstOverwrite'".format(cam_params["bufferMode"]))
