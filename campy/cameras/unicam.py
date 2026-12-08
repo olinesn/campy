@@ -433,12 +433,23 @@ def NotFound(cam, systems):
 	(systems after GetDeviceList), or None when it picks one, or its make does
 	not list its cameras. cam: CameraParams'. Said by the launch check and by
 	campy-aim, where such a camera stopped with an IndexError as it opened.
+	With names remembered by serial (cameraNamedBy "remembered",
+	campy/cameranames.py), campy set cameraSelection, not the config: a name
+	with no camera left is said without it, since the config never gave that
+	number and changing cameraSelection can't help.
 	"""
 	make, selection = cam["cameraMake"], cam["cameraSelection"]
 	serials = systems.get(make, {}).get("serials")
 	if serials is None or (isinstance(selection, int) and 0 <= selection < len(serials)):
 		return None
 	found = len(serials)
+	if cam.get("cameraNamedBy") == "remembered":
+		# Every camera found went to another name, by its remembered serial (cameranames.Assign)
+		if found == 0:
+			return "no {} camera for it; none were found. Check that it is connected.".format(make)
+		return "no {} camera for it; the {} found {}, by the serials remembered on this computer. Check that its "\
+			"camera is connected.".format(make, found, "is another name's camera" if found == 1 else
+			"are other names' cameras")
 	if found == 0:
 		text = "none were found. Check that it is connected."
 	else:
