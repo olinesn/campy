@@ -56,6 +56,8 @@ def test_flir_without_pyspin_says_what_to_install(monkeypatch, platform):
 		# Getting started tells Windows beginners to use Spinnaker: Aravis there needs MSYS2's Python, not conda's
 		assert 'docs/getting-started.md, "A FLIR camera on Windows"' in text, text
 		assert "aravis" not in text.lower(), text
+		with open(os.path.join(REPO, "docs", "getting-started.md"), encoding="utf-8") as f:
+			assert "\n#### A FLIR camera on Windows\n" in f.read() # the section the message names is still there
 	else:
 		assert "docs/install.md, step 3" in text and 'flirBackend: "aravis"' in text
 	assert "\n" not in text
