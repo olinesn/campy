@@ -274,7 +274,7 @@ def test_a_camera_not_found_among_several_has_no_pin_and_the_launch_check_fails_
 	assert choice.serials == [None] + BEFORE[1:]
 	assert p["cameraSelection"][1:] == [0, 1] and p["cameraSelection"][0] >= len(listed)
 	assert checked(p, listed) == ["Camera0"]
-	assert "Camera0: its camera (serial 23571687) isn't connected." in choice.Text()
+	assert "Camera0: its camera (serial 23571687) isn't connected: plug it back in" in choice.Text()
 	assert "?" not in choice.Text() and "none found" not in choice.Text() and "cameraSerials" not in choice.Text()
 	assert not choice.loud # no name moved to another camera
 
