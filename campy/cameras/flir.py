@@ -1,11 +1,15 @@
 """
 """
+import sys
 from campy.cameras import unicam
 try:
 	import PySpin
 except ImportError as e: # one line, not a traceback, from campy-acquire and campy-aim
+	# On Windows, Aravis needs MSYS2's Python, not this conda environment: point a beginner to Spinnaker's steps only
 	raise unicam.MissingLibrary("FLIR", "PySpin", e,
-		absent="PySpin is the Python part of FLIR's Spinnaker SDK: install both (docs/install.md, step 3), or drive "
+		absent="PySpin is the Python part of FLIR's Spinnaker SDK: install both, step by step in "
+			"docs/getting-started.md, \"A FLIR camera on Windows\"." if sys.platform == "win32" else
+			"PySpin is the Python part of FLIR's Spinnaker SDK: install both (docs/install.md, step 3), or drive "
 			"FLIR cameras through Aravis instead (flirBackend: \"aravis\", docs/flir.md).",
 		broken="Its wheel must match this Python (cp312 for Python 3.12) and the Spinnaker SDK installed on this "
 			"computer (docs/troubleshooting.md, \"import PySpin fails\").") from e
