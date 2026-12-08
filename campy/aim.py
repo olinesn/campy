@@ -426,6 +426,7 @@ class Rig:
 			params = unicam.SelectBySerial(self.systems, params)
 			# Each name to the camera it had at the last recording here; read, never written (Remember)
 			params, naming = cameranames.Name(self.systems, params, self.resolved.sources)
+			params["cameraNamedBy"] = naming.how # as campy-acquire's: a camera not found is said as its launch check says it
 			if naming.Text():
 				Say(naming.Text())
 		except unicam.CameraMissing as e:
