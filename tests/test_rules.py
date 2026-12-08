@@ -726,6 +726,83 @@ def test_frame_match_reads_only_the_last_rises_and_keeps_its_delays_bounded(monk
 	assert s["p50"] == pytest.approx(np.percentile(values, 50), rel=2e-3)
 
 
+def run_frame_match(sets=120, stamp=lambda f, rise: rise + 5_000_000, campy_frame=lambda f: f):
+	"""
+	FrameMatch on a board whose camera triggers rise every 16.667 ms (60 Hz),
+	its clock the host's, each trigger reported 1 ms after it rose. Board frame
+	f reaches the host at stamp(f, its trigger's host time) (5 ms after it, as a
+	camera's does), as campy's frame campy_frame(f), and its set is matched 8 ms
+	later. Returns the match, the board frame each set named (k) beside its own,
+	what it said and its events.
+	"""
+	import collections
+	period = 16_667_000
+	board = types.SimpleNamespace(rises=collections.OrderedDict(),
+		clock=types.SimpleNamespace(HostNs=lambda us: None if us is None else us * 1000, RoundTrip=lambda: 500_000))
+	board.RiseHostNs = lambda k: board.clock.HostNs(board.rises.get(k))
+	said, events = [], []
+	match = rules.FrameMatch(board, said.append, events.append)
+	named = []
+	for f in range(1, sets + 1):
+		first = stamp(f, f * period)
+		now = first + 8_000_000
+		k = next(reversed(board.rises), 0) + 1
+		while k * period + 1_000_000 <= now:
+			board.rises[k] = k * period // 1000
+			k += 1
+		named.append((match.K(campy_frame(f), first)[0], f))
+		match.Check()
+	return match, named, said, events
+
+
+@pytest.mark.parametrize("why, stamp", [
+	# One set stamped 4 frames late: the host held campy's grab loop up for that one frame. Before, the offset went
+	# to +4 for the next set (its command named a trigger 4 frames on, which the board couldn't check against its
+	# bound) and back, 2 changes
+	("one late", lambda f, rise: rise + (4 * 16_667_000 if f == 50 else 5_000_000)),
+	# One set stamped 4 ms before its trigger: the clock map off for a moment. Before, the offset went to -1 and
+	# stayed there (a frame late is still within 3 frames): every later command named the trigger before its own,
+	# its after_us a frame too long and the board's bound a frame shorter
+	("one early", lambda f, rise: rise + (-4_000_000 if f == 50 else 5_000_000)),
+	# The host held the grab loop up 120 ms at frame 50, then the frames waiting caught up, 2 ms apart: each set
+	# late by less than the one before. Before, 8 changes, 8 of the sets after it naming a later trigger than their
+	# own (a pose over 40 ms old, sent as a fresh one's)
+	("hold-up 120 ms", lambda f, rise: max(rise + 5_000_000, 50 * 16_667_000 + 120_000_000 + (f - 50) * 2_000_000)
+		if f >= 50 else rise + 5_000_000),
+	("hold-up 1 s", lambda f, rise: max(rise + 5_000_000, 50 * 16_667_000 + 1_000_000_000 + (f - 50) * 2_000_000)
+		if f >= 50 else rise + 5_000_000),
+])
+def test_frame_match_keeps_its_offset_through_one_set_out_of_line(why, stamp):
+	# Out of line on its own, a set doesn't move the offset: every set names its own trigger, so the board's late
+	# check and after_us are by the right trigger, and the summary's frame_offset_changes stays 0
+	match, named, said, events = run_frame_match(stamp=stamp)
+	assert [(k, f) for k, f in named if k != f] == [], why
+	assert (match.offset, match.changes, said, events) == (0, 0, [], []), why
+
+
+def test_frame_match_takes_another_offset_once_sets_in_a_row_agree():
+	# campy lost 3 frames at the board's frame 50: from there campy's frame f is the board's f + 3. Each set says so,
+	# and the third in a row moves the offset, once (2 sets later than before: those name a trigger 3 frames before
+	# their own, which the board refuses as late: no output, rather than a late one)
+	assert rules.REMATCH_SETS == 3
+	match, named, said, events = run_frame_match(campy_frame=lambda f: f if f < 50 else f - 3)
+	assert [f for k, f in named if k != f] == [50, 51, 52]
+	assert all(k == f - 3 for k, f in named if k != f)
+	assert (match.offset, match.changes) == (3, 1)
+	assert [(e["kind"], e["offset"], e["was"], e["sets"]) for e in events] == [("rebase", 3, 0, 3)]
+	assert len(said) == 1 and "offset 3" in said[0] and "3 sets in a row" in said[0], said
+	# The board started counting 100 frames after the recording: campy's frame f is the board's f - 100, from the
+	# first set on. The first set comes before the board has 2 triggers to measure the period by, so it can't say;
+	# the next 3 do (before: sets 1 and 2 named the wrong trigger)
+	match, named, said, events = run_frame_match(campy_frame=lambda f: f + 100)
+	assert [f for k, f in named if k != f] == [1, 2, 3, 4]
+	assert (match.offset, match.changes) == (-100, 1)
+	# A set that fits the offset in between starts the count again: 2 out of line, 1 in, 2 out is no change
+	odd = {50, 51, 53, 54}
+	match, named, said, events = run_frame_match(stamp=lambda f, rise: rise + (-4_000_000 if f in odd else 5_000_000))
+	assert (match.offset, match.changes, [f for k, f in named if k != f]) == (0, 0, [])
+
+
 class SketchPort:
 	"""
 	A serial port whose board answers every command as the sketch does, or as
