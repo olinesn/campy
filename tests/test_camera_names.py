@@ -335,7 +335,8 @@ def write_clip(path, frames=10, size=(64, 48)):
 	w.close()
 
 
-def acquire(tmp_path, order, names=("Top", "Side")):
+def acquire(tmp_path, order, names=("Top", "Side"), lines=()):
+	# campy-acquire on emulated cameras, the driver listing them in order; lines: more for its config
 	for name in names:
 		(tmp_path / name).mkdir(exist_ok=True)
 		if not (tmp_path / name / "clip.mp4").exists():
@@ -345,7 +346,7 @@ def acquire(tmp_path, order, names=("Top", "Side")):
 		"numCams: {}".format(len(names)), 'cameraMake: "emu"', "cameraNames: [{}]".format(", ".join(names)),
 		'videoFolder: "{}"'.format(tmp_path.as_posix()), "frameRate: 20", "recTimeInSec: 1", "displayFrameRate: 0",
 		'videoFilename: "emuclip.mp4"', 'pixelFormatInput: "gray"', 'pixelFormatOutput: "yuv420p"', "gpuID: -1",
-		'codec: "h264"', 'preflight: "off"', "alerts: False", ""]))
+		'codec: "h264"', 'preflight: "off"', "alerts: False"] + list(lines) + [""]))
 	env = dict(os.environ, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", CAMPY_EMU_SERIALS=order)
 	env.pop("IMAGEIO_FFMPEG_EXE", None)
 	code = "import sys; sys.argv = ['campy-acquire', sys.argv[1]]; from campy.campy import Main; Main()"
@@ -365,31 +366,12 @@ def recorded(session, names=("Top", "Side")):
 	return out
 
 
-def acquire_with(tmp_path, order, *lines):
-	# acquire(), with more lines in the config
-	for name in ("Top", "Side"):
-		(tmp_path / name).mkdir(exist_ok=True)
-		if not (tmp_path / name / "clip.mp4").exists():
-			write_clip(str(tmp_path / name / "clip.mp4"))
-	config = tmp_path / "config.yaml"
-	config.write_text("\n".join([
-		"numCams: 2", 'cameraMake: "emu"', "cameraNames: [Top, Side]",
-		'videoFolder: "{}"'.format(tmp_path.as_posix()), "frameRate: 20", "recTimeInSec: 1", "displayFrameRate: 0",
-		'videoFilename: "emuclip.mp4"', 'pixelFormatInput: "gray"', 'pixelFormatOutput: "yuv420p"', "gpuID: -1",
-		'codec: "h264"', 'preflight: "off"', "alerts: False"] + list(lines) + [""]))
-	env = dict(os.environ, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", CAMPY_EMU_SERIALS=order)
-	env.pop("IMAGEIO_FFMPEG_EXE", None)
-	code = "import sys; sys.argv = ['campy-acquire', sys.argv[1]]; from campy.campy import Main; Main()"
-	return subprocess.run([sys.executable, "-c", code, str(config)], cwd=str(tmp_path), env=env,
-		capture_output=True, text=True, timeout=120)
-
-
 def test_remembering_off_names_by_the_drivers_order_and_writes_nothing(tmp_path):
 	# rememberCameraNames: False named the cameras in the driver's order, but campy 2.10.0 still wrote the names it
 	# used into the memory after every recording, and so moved the names another profile on that computer
 	# remembered (8 December 2026). Now the memory file is left as it was: not made, and not changed.
 	path = os.environ["CAMPY_CAMERA_NAMES_FILE"]
-	first = acquire_with(tmp_path, "emu1,emu0", "rememberCameraNames: False")
+	first = acquire(tmp_path, "emu1,emu0", lines=["rememberCameraNames: False"])
 	assert first.returncode == 0, first.stdout + first.stderr
 	assert "rememberCameraNames: False" in first.stdout
 	assert not os.path.exists(path) and not os.path.exists(path + ".new")
@@ -405,7 +387,7 @@ def test_remembering_off_names_by_the_drivers_order_and_writes_nothing(tmp_path)
 		systems=systems(["emu0", "emu1"], "emu")) is None
 	with open(path, "rb") as f:
 		before = f.read()
-	second = acquire_with(tmp_path, "emu1,emu0", "rememberCameraNames: off")
+	second = acquire(tmp_path, "emu1,emu0", lines=["rememberCameraNames: off"])
 	assert second.returncode == 0, second.stdout + second.stderr
 	assert recorded(sessions(tmp_path)[1]) == {"Top": "emu1", "Side": "emu0"}
 	with open(path, "rb") as f:
