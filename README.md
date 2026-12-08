@@ -1,13 +1,42 @@
 # campy
-- Python package for acquiring synchronized video from multiple cameras with real-time compression
 
-campy records many machine-vision cameras at once (FLIR, Basler, nir-eye-cam's RatCams, or videos standing in for cameras), each into its own compressed video, encoded on the GPU (NVIDIA, Intel, AMD) or the CPU as it records. It triggers the cameras together from an Arduino or Teensy, or waits for an external trigger, and puts every camera's frames on the trigger's timeline afterwards. Since 2.1.0 it can also track animals while it records: `campy-live` runs a SLEAP model on every set of frames, matches the animals across cameras and triangulates them in 3D, and the result opens in LUC3D.
+**campy records video from several cameras at once, in step, straight into compressed video files.** It is free, open-source software for filming animal behaviour: it runs the cameras, saves one video per camera, notes when every frame was taken, and can track the animals in 3D while it records.
 
-**New to campy?** [The quickstart](docs/quickstart.md) gets you from nothing installed to a recording of five mice, tracked in 3D while it recorded and open in LUC3D, in about 15 minutes, with no camera. [docs/](docs/README.md) has the other guides.
+![A campy rig drawn as a cartoon: three cameras look at two mice in a clear box, one from above and one from each side, with an infrared light beside the top camera. Each camera has a USB 3 cable to the recording computer, whose screen shows the cameras live. A small trigger board on the desk sends a trigger line to every camera, so that they all take each picture at the same moment.](docs/images/hardware-rig.svg)
+
+*A campy rig: cameras around an arena, a small trigger board that makes them take each picture at the same moment, and one computer that records them all. [Hardware](docs/hardware.md#what-to-buy) lists every part, with prices.*
+
+## Start here
+
+| If you... | Read |
+|---|---|
+| record on a rig that someone has already set up | [Recording a session from the desktop](docs/recording-a-session.md): double-click the rig's icon, pick the experiment, press Start. No terminal. |
+| have never used a terminal, or never set up a machine-vision camera | [Getting started](docs/getting-started.md): the terminal, installing campy, camera basics, and a first recording with one camera, step by step. |
+| want to try campy before you have a camera | [Quickstart](docs/quickstart.md): 15 minutes, with three pretend cameras that play a video of five mice, tracked in 3D. |
+| are choosing cameras, lenses and a computer for a new rig | [Hardware](docs/hardware.md): a shopping list with prices, and drawings of how the parts connect. |
+| got an error message | [Troubleshooting](docs/troubleshooting.md): search it for the words of the message. |
+| already use campy | [Commands](#commands) and [Documentation](#documentation), below. |
+
+## What campy does
+
+- **Records many cameras at once**, each into its own video file: FLIR and Basler machine-vision cameras, and nir-eye-cam's RatCams. It doesn't record webcams.
+- **Compresses the video as it records**, on the computer's graphics card (NVIDIA, Intel or AMD) or on its processor, so that long recordings fit on a disk.
+- **Keeps the cameras in step.** With a trigger board (an Arduino or a Teensy), every camera takes each picture at the same moment, and campy lines up every camera's frames afterwards ([Triggering and synchronization](docs/sync.md)).
+- **Checks before it records.** Before any camera opens, campy checks the settings, the cameras, the USB connections, the disk and the video encoder, and says in plain words what is wrong. It never records over an earlier recording: each one goes into a new folder, named by the date and time it started.
+- **Tracks animals while it records** (optional). With a trained [SLEAP](https://sleap.ai) model, `campy-live` finds each animal's body parts in every camera, matches them across cameras and puts them together in 3D. The result opens in [LUC3D](https://luc3d.sleap.ai).
+
+campy's own rigs record on Windows 11 and Ubuntu 24.04; the quickstart also runs on a Mac.
+
+## What you need
+
+- **A computer** with a USB 3 port for each camera (or a USB 3 card), and a disk with room for the videos. A graphics card is optional for recording: without one, campy compresses on the processor. Live tracking at the cameras' pace needs one ([Hardware](docs/hardware.md)).
+- **Cameras**: FLIR or Basler USB 3 cameras, each with a lens and a USB 3 cable, and the maker's software for them (FLIR's Spinnaker, or the open-source Aravis; Basler's pylon).
+- **A trigger board**, only to keep several cameras in step (one camera needs none): an Arduino or a Teensy, and a trigger cable for each camera ([Hardware](docs/hardware.md#what-to-buy)).
+- **Two free tools**, to install campy: Miniforge (which gives you `conda`) and git.
 
 ## Install
 
-A conda environment with Python 3.12 and ffmpeg, then campy from this repository:
+In a terminal (Miniforge Prompt on Windows; [Getting started](docs/getting-started.md#2-install-campy) explains each step, and how to install Miniforge and git first):
 ```
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
@@ -17,14 +46,43 @@ cd campy
 pip install -e ../LUC3D-LIVE/packages/feeds
 pip install -e .
 ```
-Each camera maker's software (Spinnaker and PySpin for FLIR, Pylon and pypylon for Basler), GPU encoding and its drivers: [Installation](docs/install.md). Live tracking runs in a second environment, with PyTorch and sleap-nn: [Live tracking](docs/live-tracking.md#two-python-environments). The live programs (`campy-live`, `campy-live-view`, `campy-live-flag`, `campy-watch`, `campy-ephys`) are [LUC3D-LIVE](https://github.com/olinesn/LUC3D-LIVE)'s, the live companion to LUC3D: a platform of modules (pose, ephys) that runs beside campy. campy itself needs only LUC3D-LIVE's small contract package, the cameras' live feed ([Installation](docs/install.md)).
+This makes a separate copy of Python for campy (an *environment*, named `campy`), downloads campy and LUC3D-LIVE's small contract package (the cameras' live feed, which campy needs) and installs them. Run `conda activate campy` in every new terminal before using campy. `campy-acquire --help` checks that it worked.
+
+Then install your cameras' software: [Installation](docs/install.md), step 3. Live tracking runs in a second environment, with PyTorch and sleap-nn: [Live tracking](docs/live-tracking.md#two-python-environments). The live programs (`campy-live`, `campy-live-view`, `campy-live-flag`, `campy-watch`, `campy-ephys`) are [LUC3D-LIVE](https://github.com/olinesn/LUC3D-LIVE)'s, the live companion to LUC3D: a platform of modules (pose, ephys) that runs beside campy.
 
 ## Record
 
+A *config* is a text file of settings, one per line (`frameRate: 80`), that you give to every campy command. Copy one of the examples in `configs/` and change it for your cameras ([Getting started](docs/getting-started.md#make-a-config-file) shows how, and the [settings reference](docs/config-reference.md) lists every setting). Then:
 ```
-campy-acquire ./configs/campy_config.yaml
+campy-config check my_camera.yaml
+campy-aim my_camera.yaml
+campy-acquire my_camera.yaml
 ```
-Each run records into a new folder inside the config's `videoFolder`, named by the date and time it started, with one folder per camera. It stops after `recTimeInSec`, or at Ctrl-C (wait for campy to close every video). Before any camera opens, campy checks the config and the computer (encoders, USB, cameras, disk) and says what is wrong. `configs/` has example configs, `campy-acquire --help` lists every setting, and the [settings reference](docs/config-reference.md) says what each one does. [Recording with campy-acquire](docs/acquire.md) explains starting, stopping and what happens when something fails, and [Recording folders](docs/recordings.md) what a recording holds.
+- `campy-config check` reads the config without opening a camera, and names any line with a mistake.
+- `campy-aim` shows every camera live, without recording, to aim and focus them and set their brightness ([Aiming and focusing](docs/aim.md)).
+- `campy-acquire` records. Each recording goes into a new folder inside the config's `videoFolder`, named by the date and time it started, with a folder per camera. It stops after `recTimeInSec` seconds, or when you press Ctrl+C: then wait for campy to close every video. [Recording with campy-acquire](docs/acquire.md) explains starting, stopping and what happens when something fails, and [Recording folders](docs/recordings.md) what a recording holds.
+
+## Words you'll see
+
+| Word | What it means |
+|---|---|
+| terminal | The window where you type commands: Miniforge Prompt on Windows, Terminal on a Mac or Linux ([Getting started](docs/getting-started.md#1-the-terminal)). |
+| environment | A separate copy of Python with campy's packages, made by `conda`. `conda activate campy` switches a terminal to it, and its prompt then starts with `(campy)`. |
+| config | A text file (`.yaml`) of campy's settings, one `name: value` per line ([Configs](docs/configs.md)). |
+| frame, frame rate | A frame is one picture; the frame rate is how many a camera takes each second (fps). |
+| exposure | How long the camera collects light for each picture, in microseconds (`cameraExposureTimeInUs`). Longer is brighter, but moving animals blur. |
+| gain | Electronic brightening, in dB (`cameraGain`). It adds grain, so open the lens's aperture first. |
+| trigger | A pulse that tells a camera to take a picture. A trigger board sends one to every camera at once, to keep them in step ([Triggering and synchronization](docs/sync.md)). |
+| free-running | A camera with no trigger, taking pictures at its own pace (`cameraTrigger: "None"`). |
+| encoder | What compresses the frames into a video file, on the graphics card or the processor ([Video encoding](docs/encoding.md)). |
+| launch check | The checks campy runs before any camera opens. Each prints `OK`, `WARN` (worth knowing) or `FAIL` (campy stops, and says what to change). |
+| emulated camera | A video file that campy plays as if it were a camera (`cameraMake: "emu"`), to try campy or test a computer without cameras ([Recording with campy-acquire](docs/acquire.md#emulated-cameras-cameramake-emu)). |
+| calibration | A file that says where each camera is and how its lens bends the picture, needed to put what the cameras see together in 3D ([Calibration](docs/calibration.md)). |
+| SLEAP, LUC3D | [SLEAP](https://sleap.ai) trains models that find animals' body parts in video; [LUC3D](https://luc3d.sleap.ai) opens campy's tracked recordings in the browser, to check and correct them. |
+
+## When something goes wrong
+
+campy says what is wrong before it records: read the `FAIL` lines of its launch check, and any lines after a camera's name. [Troubleshooting](docs/troubleshooting.md) lists the messages seen so far, by their words, with what to do. The most common ones for a new user are in [Getting started](docs/getting-started.md#when-something-goes-wrong).
 
 ## Commands
 
@@ -54,6 +112,7 @@ Each run records into a new folder inside the config's `videoFolder`, named by t
 
 | Page | What it covers |
 |---|---|
+| [Getting started](docs/getting-started.md) | For new users: the terminal, installing campy, camera basics, and a first recording with one camera |
 | [Quickstart](docs/quickstart.md) | A tracked recording in 15 minutes, with no camera |
 | [Recording a session from the desktop](docs/recording-a-session.md) | For labmates who don't use a terminal: the desktop icon and the panel in the browser |
 | [Installation](docs/install.md) | campy, the camera makers' software, updating Spinnaker on Windows, and when its installer fails |

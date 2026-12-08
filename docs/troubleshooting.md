@@ -72,6 +72,8 @@ Before recording, campy checks the config and the computer, and most problems sh
 
 **The config is refused before any camera opens** (an unknown key, a value of the wrong kind or out of range, a key given twice, a per-camera list of the wrong length). campy lists every problem with its file and line, and suggests the key you probably meant. `campy-config check <config>` checks a config without recording ([Configs](configs.md#what-campy-checks-before-any-camera-opens)).
 
+**`my_camera.yaml: there is no such file in <folder>, the folder campy was started in`.** campy looks for a config named without its folder in the folder the terminal is in. `cd` into the config's folder, or give its full path. A folder given instead of the config is named as one (`this is a folder`). Every command that takes a config says it this way; campy 2.10.0 and older printed a Python traceback ending in `FileNotFoundError` instead.
+
 **`... not set: since 2.1.0 the default is ...` at startup.** The config leaves out a setting whose default changed, so it records differently than it did with an older campy. Set the setting to keep either behaviour ([Recording folders](recordings.md#defaults-that-changed-the-startup-warnings)).
 
 **`Stopped before recording: ... already holds a recording, and campy never replaces one.`** With `sessionFolder: False`, campy records into `videoFolder` itself, and a recording is already there. Record into a new folder, or move that one away first ([Stop Recording](acquire.md#stop-recording)).

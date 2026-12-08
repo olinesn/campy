@@ -212,7 +212,7 @@ def test_with_3d_campy_live_gets_one_spare_detection_per_camera_frame(tmp_path):
 	c, warned = command({"animals": 3, "calibration": "cal.toml"})
 	assert c[c.index("--max-instances") + 1] == "4" and c[c.index("--animals") + 1] == "3"
 	assert len(warned) == 1 and warned[0].startswith("--max-instances not set: since {} the default is live.animals + 1 "
-		"with live.calibration (was live.animals)".format(defaults.NEXT)), warned
+		"with live.calibration (was live.animals)".format("2.10.0")), warned
 	assert "defaultWarnings: False silences these" in defaults.Message(warned, "campy-session")
 	c, warned = command({"animals": 3})
 	assert c[c.index("--max-instances") + 1] == "3" and warned == []

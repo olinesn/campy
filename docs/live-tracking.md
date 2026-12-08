@@ -1066,6 +1066,20 @@ Notes on the measurements:
   | Jetson AGX Orin | 4.7 / 4.0 | 11.3 / 10.2 / 13.7 / 15.2 | 11.4 / 10.0 / 13.6 / 14.8 | within 0.05 ms |
 
   Each lock ended `RIG_CLEAN`, but the Pro Tower Plus's three-camera run, which ended `RIG_CLEAN_BACKGROUND`: its security agent went above the limits for one 2-second look of 31. The EVO-X2's first one-camera run skipped 2 of 1,800 sets partway through (its slowest set 5.7 ms, `RIG_CLEAN`); run again, it skipped none. Each check was one run.
+- At 5:29–5:31 PM on 7 December the Pro Max Slim, the EVO-X2 and the Jetson AGX Orin moved on to campy 2.10.0rc2, the pre-release (the tag `v2.10.0rc2`, `b14d6ff`, pull request 674), from dev `0c66d55`, each under its lock (the Jetson's after another job's turn); the Pro Tower Plus followed at 6:02 PM, when its test hours began, under its lock. The cluster's campy copy moved with them. The Windows 11 VM stays on `0c66d55`: it didn't answer on the network. campy was reinstalled (`--no-deps -e`) in each machine's environments, and every one now reports 2.10.0rc2 and has the new `campy-aim` command. Since `0c66d55` the one change to the code is `campy-aim` (675; [Aiming and focusing the cameras](aim.md)): it shows a rig's cameras live, without recording, to aim and focus them and set their gain, and can save the gains into the config. For it, each camera library can read and change a camera's gain while it runs, the emulated camera brightens its clip by a gain `campy-aim` changes (its frames are as before otherwise), and a FLIR camera on Aravis words its free-running rate as one on Spinnaker does.
+
+  On each machine every module that imported before still imports, and `campy.aim` and `campy.configedit` import in every environment (`campy.aimqt` too, checked on the Windows machines). Every config still loads, with the old code and the new: the Pro Max Slim's sixteen, the Pro Tower Plus's six, the EVO-X2's five and the Jetson's two. Each launch check's colour-range line still reads OK. Each lock ended `RIG_CLEAN`, or on the two Dells `RIG_CLEAN_BACKGROUND` (their security software).
+
+  On request the four camera machines then ran their rig checks again, the same scripts as at `0c66d55`: the Pro Max Slim, the EVO-X2 and the Jetson at 5:43–5:47 PM, the Pro Tower Plus at 6:03–6:06 PM, right after its update, and its one-camera check again at 6:08 and 6:11 PM. Every frame was recorded, and no set skipped or misaligned. Latency p50 / inference p50 / to 3D p50 / to 3D p99, in ms:
+
+  | Machine | One camera | Three cameras | Three-camera replay | Against `0c66d55` at p50 |
+  |---|---|---|---|---|
+  | Pro Max Slim | 3.3 / 2.3 | 6.7 / 5.6 / 7.5 / 8.6 | 7.8 / 5.6 / 8.5 / 9.8 | within 0.03 ms (the replay's p99 to 3D 0.3 ms lower) |
+  | EVO-X2 | 3.5 / 3.1 | 6.6 / 5.7 / 7.5 / 8.4 | 6.2 / 5.6 / 7.0 / 7.8 | within 0.07 ms |
+  | Pro Tower Plus | 3.7 / 2.8 | 8.1 / 6.8 / 9.0 / 10.0 | 10.2 / 6.9 / 11.1 / 12.5 | within 0.1 ms, but the replay's step to 3D: 0.13 ms slower (0.3 at p99) |
+  | Jetson AGX Orin | 4.7 / 4.0 | 11.3 / 10.2 / 13.7 / 15.1 | 11.4 / 10.1 / 13.6 / 14.9 | within 0.08 ms |
+
+  Tracking started at frame 1 in every run but the two Dells' replays, which started at frame 2 (1,799 sets): the Pro Max Slim's had at every version before `0c66d55`, the Pro Tower Plus's hadn't (the Jetson's script doesn't look). The replay feeds recorded clips straight to `campy-live`, whose code this release doesn't change, so where it starts is start-up timing. The locks ended `RIG_CLEAN` on the EVO-X2 and the Jetson, and `RIG_CLEAN_BACKGROUND` on the two Dells, whose security agent went above the limits in 1 to 4 looks of each run. The Pro Tower Plus's first two one-camera runs ended `RIG_CONTAMINATED`, its security agent above the limits for 5 looks in a row (4 are allowed), with the same times as the third, `RIG_CLEAN_BACKGROUND`, run in the table (within 0.03 ms at p50). Each other check was one run.
 
 ## Four cameras on the Pro Max Slim (26 October 2026)
 
