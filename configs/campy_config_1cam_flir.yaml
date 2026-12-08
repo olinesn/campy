@@ -17,7 +17,7 @@ frameHeight: 1024
 cameraTrigger: "None" # "Line3"
 bufferSize: 100
 cameraExposureTimeInUs: 1500
-cameraGain: 1
+cameraGain: 0
 cameraGamma: 0.6 # brightens dark and middle grays; "Off" = linear
 
 # Compression parameters
