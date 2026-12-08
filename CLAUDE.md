@@ -25,6 +25,19 @@ Both copies are public ("anyone with the link"), and readers see each republish 
 - **A daily check backs this up.** A scheduled task compares each published page with dev's file, stamped as in step 1, every morning and republishes when dev is ahead, so a change isn't stranded when its session is archived before the merge. It doesn't replace the steps above.
 - **Everything in `docs/`, in the published pages, and in pull request titles, descriptions, comments and commit messages is public** (the repo is public). No IP addresses, host names, user names or SSH routes. No lab, institution or backup-software names, and no internal nicknames for machines: name them by make and model, so the Windows Intel PC is the "Dell Pro Max Slim FCS1250". An experiment's name is fine, but not as a machine's: "a ChronicRecord session on the Dell Pro Max Slim FCS1250", never the experiment's name used for its PC. The pr-standards plugin holds a pull request, comment or commit message that has a name from the owner's private list. Describe trained models by their settings (crop size, filters, max stride), not by their internal names.
 
+## Naive-reader check for beginner pages
+
+A PR that changes what a beginner reads or does step by step gets this check before it is marked ready: `README.md`, `docs/getting-started.md`, `docs/install.md`, any page the guide sends a beginner to for a step, the example configs in `configs/` that the guide tells them to copy, and the messages campy prints on a first run. It is a cheap stand-in: it doesn't replace a real first run on a fresh computer.
+
+1. **A helper agent reads the pages as a named persona and edits nothing** (Sonnet 5.5 at High). Pick the persona the change is for, e.g. "a new lab member on Windows 11 who has never used a terminal, conda, git or Python, has never set up the hardware, does exactly what the text says and knows nothing it doesn't say." It walks the guide step by step to the end result, and follows any page the guide sends it to for a step it must do.
+2. **Each finding gives `file:line`, a quote under 15 words, a kind and a severity.**
+   - Kinds: TERM (used before it is explained), CANT-DO (can't be done as written), JUMP (assumes knowledge), DISAGREE (two pages differ). CANT-DO examples: Miniforge Prompt is cmd.exe, so `~` and `cp` fail there; a `/` path on Windows; a button the text names that doesn't exist.
+   - Severities: BLOCKS, CONFUSES, MINOR. The report ends with a "what works, don't change" list.
+3. **The session checks every finding** against the page, the code and the live links. Open links in a browser, not only with curl: a vendor page can answer curl and still be dead. Drop a wrong finding with its reason, and fix BLOCKS first.
+4. **The PR's "Checks run" says "read-checked, not run"**, never "works as written", and gives the branch and commit that the line numbers refer to.
+
+`README.md` and the guide live on `dev` but tell beginners to `git clone -b master`, so a beginner-facing fix reaches them only with a release: say so in the PR.
+
 ## Before a pull request
 
 Run `ruff check .` from the repository's folder: it must pass (bugs only, no style; `ruff.toml` lists the checks, and CI runs it too). A finding that is intended gets `# noqa: <code> (why)` on its line, never a blanket ignore.
