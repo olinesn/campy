@@ -23,6 +23,10 @@ It writes, into --out (default: next to sample.json), <name>/:
                    campy frame, the recording, each camera's video frame, why
                    it was picked, its flags, and whether it is a test set
   calibration.toml the cameras' calibration, under their camera names (3D)
+  calibration.cage.json
+                   the cage (3D, when the calibration has one): campy-cage's
+                   file, so LUC3D's folder load finds it beside the
+                   calibration, as it does in a recording's folder
 
 Correcting it in LUC3D
 ----------------------
@@ -67,6 +71,60 @@ The package's name is its round's name in the training and test packages
 (default: the recording's, and the start of a hash of sample.json, so
 packing one recording's flags twice makes two rounds).
 
+The cage
+--------
+With 3D, when the calibration has a cage beside it (<calibration>.cage.json,
+campy-cage's or campy-live-view's; --cage gives another, --cage off none),
+the package carries it, so LUC3D can stand its 3D view on the cage's floor
+when the package is opened on its own. A cage whose corners no longer land
+where they were clicked in this calibration (drawn on another one: campy-
+live's own check, pose3d.Cage.Check) is left out, and said.
+
+It goes in the .slp's file-level provenance, under "campy-cage" (CAGE_KEY),
+not in the session's metadata: LUC3D keeps a file's provenance as it is when
+it saves (so <name>.labels.slp keeps it too), and the provenance is where
+campy already puts how a file was made. The entry (CageEntry):
+
+  format       1 (CAGE_FORMAT)
+  cage         the cage, as campy-cage writes it (pose3d.Cage.ToJson):
+               kind "campy cage", version, units (the calibration's: mm),
+               corners (each [x, y, z], in order around the floor, flat on
+               it), up (unit vector, out of the floor, towards the
+               cameras), height (mm above the floor), margin, clicks,
+               reproj_px; in the calibration's world, the frame its
+               cameras' rotation and translation are in. LUC3D's
+               parseCampyCage reads it as it is.
+  cameras      what it was measured against: every camera of the package,
+               in its videos' order, each {name: campy's name (the
+               package's camera and video), calibrationName: its name in
+               the calibration, rotation: [3] Rodrigues vector, translation:
+               [3] mm}, anipose's world-to-camera convention: a world point
+               p is at R(rotation)·p + translation in the camera. They are
+               the package's session cameras as written.
+  calibration  {file: its name, sha256: of the calibration.toml read}
+  source       {file: the cage file's name, sha256: of it}
+
+The re-base rule (CageNow is the reference). Provenance is kept verbatim, so
+after LUC3D's Set as New Calibration (the whole project moved by p' = R·p + t,
+each camera's rotation R_c' = R_c·Rᵀ and translation t_c' = t_c - R_c'·t) the
+stored cage is still in the old world. A reader compares the stored cameras
+with the file's current ones, by name:
+  R = R_c'ᵀ·R_c and t = R_c'ᵀ·(t_c - t_c') from the first stored camera;
+  every stored camera must then agree: its centre C = -R_cᵀ·t_c moved, R·C + t,
+  within CAGE_REBASE_MM (1 mm) of its current centre, and its rotation R_c·Rᵀ
+  within CAGE_REBASE_DEG (0.1°) of its current one;
+  then the cage is corners' = R·corners + t, up' = R·up (height, margin and
+  the 2D clicks unchanged). Unmoved cameras give R = I, t = 0: the cage as
+  stored.
+If a stored camera is missing from the file, or any camera disagrees (the
+calibration was replaced, not moved rigidly), the cage no longer fits and is
+ignored. A move that also scales (a change of units) drops it too, by
+design. The calibration's sha256 says which calibration it was measured
+against, for a reader that has that file. When an .slp has this entry, it
+wins: a reader uses it (re-based as above) and ignores any
+calibration.cage.json beside the file, which has no cameras to check
+against and stays in the calibration's first world.
+
 It needs sleap-io (campy-live's environment has it, with sleap-nn), and
 reads the videos with it. A recording made with campy's fragmentedVideo (the
 default) is copied to plain MP4s in a temporary folder first, stream for
@@ -77,10 +135,13 @@ import argparse, contextlib, csv, hashlib, io, json, os, shutil, sys, tempfile
 
 import numpy as np
 
-from campy import liveexport, strictjson
+from campy import liveexport, manifest, pose3d, strictjson
 
 TEST_SHARE = 1 / 3
 GUARD_S = 3.0 # no training set this close to a test minute, or to a test frame
+CAGE_KEY = "campy-cage" # the package's provenance key of the cage (the module's doc)
+CAGE_FORMAT = 1
+CAGE_REBASE_MM, CAGE_REBASE_DEG = 1.0, 0.1 # how close the cameras must stay to move the cage with them
 
 
 class PackError(Exception):
@@ -350,9 +411,76 @@ def Int32Videos(f):
 					g["video"].attrs[name] = np.int32(value)
 
 
+def CageEntry(cage_path, calib, calibration_path):
+	"""
+	The package's provenance entry of the cage at cage_path (the module's doc,
+	"The cage"), measured against calib (the package's cameras, as
+	liveexport.ReadCalibration gives them: campy's names, each with its
+	calibrationName) read from calibration_path. None, and said, when the
+	cage can't be read or doesn't fit this calibration.
+	"""
+	try:
+		cage = pose3d.Cage.Load(cage_path)
+		refused = cage.Check(pose3d.LoadCalibration(calibration_path))
+	except (OSError, ValueError, KeyError, TypeError) as e:
+		refused = str(e)
+	if refused:
+		Say("The cage {} is left out of the package: {}.".format(cage_path, refused))
+		return None
+	return {"format": CAGE_FORMAT, "cage": cage.ToJson(),
+		"cameras": [{"name": c["name"], "calibrationName": c.get("calibrationName", c["name"]),
+			"rotation": [float(v) for v in np.ravel(c["rotation"])],
+			"translation": [float(v) for v in np.ravel(c["translation"])]} for c in calib],
+		"calibration": {"file": os.path.basename(calibration_path), "sha256": manifest.Sha256(calibration_path)},
+		"source": {"file": os.path.basename(cage_path), "sha256": manifest.Sha256(cage_path)}}
+
+
+def _Rotation(rvec):
+	# Rodrigues vector -> 3x3 matrix
+	r = np.asarray(rvec, float).reshape(3)
+	a = np.linalg.norm(r)
+	if a < 1e-12:
+		return np.eye(3)
+	k = r / a
+	K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+	return np.eye(3) + np.sin(a) * K + (1 - np.cos(a)) * K @ K
+
+
+def CageNow(entry, cameras):
+	"""
+	The re-base rule (the module's doc), for a reader: the cage of a package's
+	provenance entry, moved into the world of the file's cameras now, {name:
+	(rotation, translation)}; or None when they are not the stored cameras
+	moved rigidly (one missing, or one that disagrees). Returns the cage dict,
+	its corners and up moved.
+	"""
+	stored = entry.get("cameras") or []
+	if not stored or any(c["name"] not in cameras for c in stored):
+		return None
+	def pose(rvec, tvec):
+		return _Rotation(rvec), np.asarray(tvec, float).reshape(3)
+	was = [pose(c["rotation"], c["translation"]) for c in stored]
+	now = [pose(*cameras[c["name"]]) for c in stored]
+	(R0, t0), (R1, t1) = was[0], now[0]
+	R, t = R1.T @ R0, R1.T @ (t0 - t1)
+	for (Rc, tc), (Rn, tn) in zip(was, now):
+		moved = R @ (-Rc.T @ tc) + t
+		if np.linalg.norm(moved - (-Rn.T @ tn)) > CAGE_REBASE_MM:
+			return None
+		cos = np.clip((np.trace((Rc @ R.T).T @ Rn) - 1) / 2, -1, 1)
+		if np.degrees(np.arccos(cos)) > CAGE_REBASE_DEG:
+			return None
+	cage = dict(entry["cage"])
+	cage["corners"] = (np.asarray(cage["corners"], float) @ R.T + t).tolist()
+	cage["up"] = (R @ np.asarray(cage["up"], float)).tolist()
+	return cage
+
+
 def Pack(sample_path, recordings, out=None, name=None, skeleton=None, calibration=None, test_share=TEST_SHARE,
-		force=False, guard_s=GUARD_S, test_package=None, train_package=None, old_split=False):
+		force=False, guard_s=GUARD_S, test_package=None, train_package=None, old_split=False, cage="auto"):
 	"""Writes the package (the module's doc); returns a dict of what it wrote.
+	cage: "auto" (<calibration>.cage.json beside the calibration, if there
+	is one), a .cage.json, or "off".
 	test_package, train_package: the rig's (campy-label-merge's), whose
 	frames' neighbours are kept off the other side. old_split: the split of
 	campy before 2026-11, by seconds since the log's first set and no guard,
@@ -406,11 +534,13 @@ def Pack(sample_path, recordings, out=None, name=None, skeleton=None, calibratio
 			cal = calibration or cal
 			if cal and os.path.isfile(cal):
 				calib = liveexport.ReadCalibration(cal, cal_names or names, names)
+				for c, n in zip(calib, cal_names or names):
+					c["calibrationName"] = n
 			else:
 				Say("{}: no calibration on this computer ({}): the package has the 2D only, no 3D to correct "
 					"against. Give it with --calibration.".format(os.path.basename(lg_path), cal or "none"))
 		opened.append(dict(path=lg_path, rows=rows, summary=summary or {}, names=names, cams=cams, calib=calib,
-			recording=os.path.abspath(rec), clock=SplitClock(os.path.abspath(rec), names[0], summary)))
+			cal=cal if calib else None, recording=os.path.abspath(rec), clock=SplitClock(os.path.abspath(rec), names[0], summary)))
 	if len({os.path.realpath(o["path"]) for o in opened}) < len(opened):
 		raise PackError("two of the sample's logs are the same file here: {}".format(", ".join(o["path"]
 			for o in opened)))
@@ -461,6 +591,14 @@ def Pack(sample_path, recordings, out=None, name=None, skeleton=None, calibratio
 			", ".join(target)))
 	calib = next((o["calib"] for o in opened if o["calib"]), None)
 	with3d = calib is not None
+	cage_entry = None
+	if with3d and cage != "off":
+		cal_path = next(o["cal"] for o in opened if o["calib"])
+		cage_path = pose3d.CagePath(cal_path) if cage in (None, "auto") else cage
+		if os.path.isfile(cage_path):
+			cage_entry = CageEntry(cage_path, calib, cal_path)
+		elif cage not in (None, "auto"):
+			raise PackError("no cage at {}".format(cage_path))
 
 	tmp = tempfile.mkdtemp(prefix="campy-label-pack-")
 	try:
@@ -579,6 +717,8 @@ def Pack(sample_path, recordings, out=None, name=None, skeleton=None, calibratio
 			guard_s=None if old_split else guard_s, split="old" if old_split else "recording clock",
 			cameras=list(names), calibration=cal_text, sets=[{k: v for k, v in t.items() if k != "flags"}
 			for t in table])}
+		if cage_entry:
+			provenance[CAGE_KEY] = cage_entry
 		labels = sio.Labels(labeled_frames=lfs, videos=videos, skeletons=[skel], tracks=tracks, identities=identities,
 			sessions=[session] if session else [], provenance=provenance)
 		os.makedirs(folder, exist_ok=True)
@@ -606,10 +746,18 @@ def Pack(sample_path, recordings, out=None, name=None, skeleton=None, calibratio
 			w.writerows(table)
 		if with3d:
 			liveexport.WriteCalibration(os.path.join(folder, "calibration.toml"), calib)
+		# The cage beside the folder's calibration, as campy-cage puts it beside a rig's (and nothing left there
+		# by a package packed before with --force)
+		cage_file = pose3d.CagePath(os.path.join(folder, "calibration.toml"))
+		if cage_entry:
+			with open(cage_file, "w", encoding="utf-8") as f:
+				f.write(strictjson.dumps(cage_entry["cage"], indent=1) + "\n")
+		elif os.path.exists(cage_file):
+			os.remove(cage_file)
 	finally:
 		shutil.rmtree(tmp, ignore_errors=True)
 	return dict(package=pkg, folder=folder, name=name, sets=len(kept), test=sum(t for *_, t in kept),
-		skipped=skipped, left_out=left_out, cameras=len(names), with3d=with3d)
+		skipped=skipped, left_out=left_out, cameras=len(names), with3d=with3d, cage=cage_entry is not None)
 
 
 def Main(argv=None):
@@ -624,6 +772,8 @@ def Main(argv=None):
 	p.add_argument("--skeleton", default="", help="The skeleton to label in: the training package (.slp), a model "
 		"folder or a skeleton .json; the log's nodes go to the nodes of the same name (default: the log's).")
 	p.add_argument("--calibration", default="", help="The calibration.toml, when the log's isn't on this computer.")
+	p.add_argument("--cage", default="auto", help="The cage the package carries, so LUC3D stands its 3D view on its "
+		"floor: auto (<calibration>.cage.json beside the calibration, if there is one), a .cage.json, or off.")
 	p.add_argument("--test-share", type=float, default=TEST_SHARE, help="The share of a recording's minutes kept "
 		"as test sets.")
 	p.add_argument("--guard-s", type=float, default=GUARD_S, help="A set this close (seconds) to a test minute, or "
@@ -646,12 +796,13 @@ def Main(argv=None):
 		out = Pack(args.sample, args.recording, out=args.out or None, name=args.name or None,
 			skeleton=args.skeleton or None, calibration=args.calibration or None, test_share=args.test_share,
 			force=args.force, guard_s=args.guard_s, test_package=args.test_package or None,
-			train_package=args.train_package or None, old_split=args.old_split)
+			train_package=args.train_package or None, old_split=args.old_split, cage=args.cage)
 	except (PackError, liveexport.ExportError) as e:
 		print("campy-label-pack: {}".format(e), file=sys.stderr)
 		return 1
 	Say("Round {}: {} sets ({} of them test sets), {} cameras each{}: {}".format(out["name"], out["sets"],
-		out["test"], out["cameras"], ", with 3D" if out["with3d"] else "", out["package"]))
+		out["test"], out["cameras"], (", with 3D and the cage" if out["cage"] else ", with 3D") if out["with3d"]
+		else "", out["package"]))
 	Say("  LUC3D: File > Load SLP > {}; correct each set, then save as {}.labels.slp next to it.".format(
 		os.path.basename(out["package"]), os.path.basename(out["package"])[:-len(".pkg.slp")]))
 	return 0
