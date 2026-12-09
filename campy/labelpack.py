@@ -118,8 +118,12 @@ with the file's current ones, by name:
   stored.
 If a stored camera is missing from the file, or any camera disagrees (the
 calibration was replaced, not moved rigidly), the cage no longer fits and is
-ignored. The calibration's sha256 says which calibration it was measured
-against, for a reader that has that file.
+ignored. A move that also scales (a change of units) drops it too, by
+design. The calibration's sha256 says which calibration it was measured
+against, for a reader that has that file. When an .slp has this entry, it
+wins: a reader uses it (re-based as above) and ignores any
+calibration.cage.json beside the file, which has no cameras to check
+against and stays in the calibration's first world.
 
 It needs sleap-io (campy-live's environment has it, with sleap-nn), and
 reads the videos with it. A recording made with campy's fragmentedVideo (the
