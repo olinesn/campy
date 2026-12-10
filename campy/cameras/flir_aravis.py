@@ -54,11 +54,35 @@ class ImageNotCompleteException(Exception):
 
 
 class System:
-	"""What campy keeps as the FLIR system: Aravis has none, only its version."""
+	"""
+	What campy keeps as the FLIR system: Aravis has none, only its version,
+	and the serial numbers of the FLIR cameras the config asks for.
+	"""
 
-	def __init__(self):
+	def __init__(self, wanted=()):
 		self.library = "aravis"
 		self.version = library.version()
+		self.wanted = list(wanted)
+
+
+def WantedSerials(params):
+	"""The serial numbers cameraSerials gives the config's FLIR cameras, as text; [] when it gives none."""
+	serials = params.get("cameraSerials")
+	if serials is None:
+		return []
+	serials = serials if isinstance(serials, (list, tuple)) else [serials]
+	makes = params.get("cameraMake")
+	if isinstance(makes, (list, tuple)) and len(makes) == len(serials):
+		serials = [s for s, make in zip(serials, makes) if str(make).strip().lower() == "flir"]
+	return [str(s).strip() for s in serials if s is not None and str(s).strip()]
+
+
+def HasAll(found, wanted):
+	"""Whether a listing ({device ID: Device}) has every serial number in wanted (and wanted names any)."""
+	listed = set()
+	for d in found.values():
+		listed.update(str(n).strip() for n in (d.serial, d.usb_serial) if n is not None)
+	return bool(wanted) and all(s in listed for s in wanted)
 
 
 # ------------------------------------------------------------------ system
@@ -69,7 +93,7 @@ def LoadSystem(params):
 	except library.AravisMissing as e:
 		raise unicam.LibraryMissing("flirBackend \"aravis\": {} See docs/flir.md, \"Aravis instead of Spinnaker\"."
 			.format(e)) from e
-	return System()
+	return System(WantedSerials(params))
 
 
 def GetDeviceList(system):
@@ -83,11 +107,21 @@ def GetDeviceList(system):
 	cameras in 1 of 2 recordings on the Dell Pro Tower Plus, 4 December
 	2026). Each camera process then opens only its own camera (retried while
 	another process has it, devices.open_device).
+
+	One listing does when it has every camera cameraSerials asks for: the
+	main process lists before it opens any camera, and each listing through
+	WinUSB takes about 1 s, so listing until two in a row add nothing
+	(devices.list_devices, at least three) held campy-aim's and
+	campy-acquire's start by 3.7 s (Dell Pro Tower Plus, 6 December 2026).
+	A camera missing from it, or a config without cameraSerials, is listed
+	for that way still.
 	"""
 	inherited = os.environ.get(DEVICES_ENV)
 	if inherited and mp.current_process().name != "MainProcess":
 		return list(devices.adopt(inherited))
-	found = devices.list_devices()
+	found = devices.list_once()
+	if not HasAll(found, getattr(system, "wanted", [])):
+		found = devices.list_devices()
 	os.environ[DEVICES_ENV] = devices.as_text(found)
 	return list(found)
 
