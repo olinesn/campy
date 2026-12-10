@@ -5,7 +5,7 @@ cameras end to end (free-running whatever the trigger, nothing recorded), a
 gain change and "save gains", and the window on Qt's offscreen platform.
 """
 
-import os, re, subprocess, sys, threading, time, types
+import os, re, subprocess, sys, threading, time, traceback, types
 
 import numpy as np
 import pytest
@@ -545,15 +545,24 @@ def test_the_close_question_keeps_the_window_unless_close_is_pressed(qt, answer,
 		if box is None: # not shown yet
 			qt.QtCore.QTimer.singleShot(50, Answer)
 			return
-		seen["text"], seen["detail"] = box.text(), box.informativeText()
-		seen["focus"] = box.focusWidget().objectName() # the button a key goes to
-		# Never hang: a box still open after 5 s is closed, and the test fails
-		qt.QtCore.QTimer.singleShot(5000, lambda: box.isVisible() and (seen.update(stuck=True), box.done(0)))
-		if answer == "close":
-			box.findChild(QtWidgets.QPushButton, qtask.CLOSE).click()
-		else:
-			qt.QtTest.QTest.keyClick(box.focusWidget(), {"enter": qt.Qt.Key_Return, "esc": qt.Qt.Key_Escape,
-				"space": qt.Qt.Key_Space}[answer])
+		try: # an error in a Qt slot ends the process (PyQt5): say it, close the box, and let the test fail instead
+			# Never hang: a box still open after 5 s is closed, and the test fails (the timer goes with the box)
+			guard = qt.QtCore.QTimer(box)
+			guard.setSingleShot(True)
+			guard.timeout.connect(lambda: (seen.update(stuck=True), box.done(0)))
+			guard.start(5000)
+			seen["text"], seen["detail"] = box.text(), box.informativeText()
+			focused = box.focusWidget()
+			seen["focus"] = focused.objectName() if focused is not None else None # the button a key goes to
+			seen["default"] = box.defaultButton().objectName()
+			if answer == "close":
+				box.findChild(QtWidgets.QPushButton, qtask.CLOSE).click()
+			else:
+				qt.QtTest.QTest.keyClick(focused or box, {"enter": qt.Qt.Key_Return, "esc": qt.Qt.Key_Escape,
+					"space": qt.Qt.Key_Space}[answer])
+		except Exception:
+			seen["error"] = traceback.format_exc()
+			box.done(0)
 
 	# Asked inside the app's own loop, as campy-aim and campy-live-view ask it. Outside it, a window an earlier test
 	# closed (closeEvent: app.quit()) leaves Qt 5 quitting every loop at once, the question's too, until app.exec_()
@@ -566,8 +575,11 @@ def test_the_close_question_keeps_the_window_unless_close_is_pressed(qt, answer,
 
 	qt.QtCore.QTimer.singleShot(0, Ask)
 	qt.app.exec_()
+	assert "error" not in seen, seen.get("error")
 	assert got == [closes]
-	assert seen == {"text": "Close campy-aim?", "detail": "The cameras are let go of.", "focus": qtask.KEEP}
+	assert seen == {"text": "Close campy-aim?", "detail": "The cameras are let go of.", "focus": qtask.KEEP,
+		"default": qtask.KEEP}
+	parent.deleteLater()
 
 
 def test_text_mode_ends_when_the_stop_file_is_there(tmp_path):

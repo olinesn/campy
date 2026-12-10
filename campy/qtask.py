@@ -28,5 +28,6 @@ def CloseAsked(parent, what, detail=""):
 	keep.setObjectName(KEEP)
 	box.setDefaultButton(keep)
 	box.setEscapeButton(keep)
+	keep.setFocus() # Space presses the focused button: this one, whether or not the window is active yet
 	box.exec_()
 	return box.clickedButton() is close
