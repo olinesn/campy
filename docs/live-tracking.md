@@ -1470,6 +1470,32 @@ The panel's checks say the same before a start, and `campy-live-session.json` ke
 
 What it costs: the centroid model runs on the shared frame for every camera. With a model of its own frame size (`--camera-fit model`) that is the model's frame, the same as before. At each camera's own pixels, the smaller cameras are padded up to the largest: one 1920 × 1200 camera beside three 1280 × 1024 ones is 1.76 times the centroid model's pixels of four 1280 × 1024 cameras (estimated from the pixel counts, not measured). The instance model's crops are the same size either way. The sets are still copied to the GPU in one copy, of the largest camera's size for every camera.
 
+**How it was checked.** In each check, two emulated cameras played the same 5-mouse clip, one of them at another size, and ran the rigs' trained models in one set. The resized camera's keypoints, put back on the other camera's pixels, were then compared with the other camera's in the same set:
+
+| Rig, GPU | Second camera | `--camera-fit` | Keypoints: median, p90, p99 | Within 5 px | Same number of mice | Skipped |
+|---|---|---|---|---|---|---|
+| Dell Precision 7875, NVIDIA RTX 4000 Ada (1 December 2026) | enlarged to 1920 × 1536 | `model` | 0.055, 0.22, 3.8 px | 99.6% | 99.7% of sets | 0 |
+| | | `pixels` | 4.2, 11.4, 42 px | 59% | 95.2% | 0 |
+| GMKtec EVO-X2, Radeon 8060S (10 December 2026, campy 2.10.2) | shrunk to 960 × 768 | `model` | 0.15, 2.9, 5.0 px | 99.0% | 99.5% | 0 |
+| | | `pixels` | 4.0, 9.9, 66 px | 62% | 83.6% | 0 |
+
+With the model's own frame size, the resized camera tracks as the other does. Shrinking loses more detail than enlarging, so the EVO-X2's p90 is larger. Left at its own pixels, a camera whose animals are another size than the model learned loses keypoints and mice.
+
+Inference on the EVO-X2 took 4.6 ms (p50) with the 960 × 768 camera, against 4.4 ms with two cameras of one size.
+
+On the EVO-X2, the three real FLIR Blackfly S cameras also ran with the trigger Arduino, one of them cropped to a centred 960 × 768:
+- every camera saved 3,600 of 3,600 frames in each 60-second recording, its video at its own size;
+- `campy-live` (2D) tracked 3,600 sets, none skipped;
+- `campy-live-view` drew all 3,600 results.
+
+| Camera2's size | `--camera-fit` | Inference, p50 / p99 | Latency to keypoints, p50 / p99 |
+|---|---|---|---|
+| 1280 × 1024 | (all one size) | 5.6 / 5.7 ms | 6.3 / 6.7 ms |
+| 960 × 768 | `model` | 5.9 / 6.0 ms | 6.5 / 6.9 ms |
+| 960 × 768 | `pixels` | 5.8 / 5.9 ms | 6.4 / 6.8 ms |
+
+The `model` run was made twice, with the same results. A last recording at 1280 × 1024 confirmed that the camera went back to its whole frame. The cameras saw a test scene with no mice, so these runs check timing and frames, not tracking.
+
 `campy-live-view` shows each camera whole in its own shape ([Watching it live](live-view.md)), and `campy-cage` scores a picture only against calibrations of its own size.
 
 Not supported yet: grey cameras beside colour ones in one set (`campy-live` stops and says so).
