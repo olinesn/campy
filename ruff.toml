@@ -18,6 +18,7 @@ select = [
 [lint.per-file-ignores]
 # These import pytest fixtures from other test files (with "noqa: F401 (...: a fixture)") and take them as
 # arguments, which pyflakes calls a redefinition
+"tests/test_avisoft.py" = ["F811"]
 "tests/test_devices.py" = ["F811"]
 "tests/test_livemodels.py" = ["F811"]
 "tests/test_live_mixed_sizes.py" = ["F811"]

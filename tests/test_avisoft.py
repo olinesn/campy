@@ -183,7 +183,8 @@ def test_a_required_part_that_fails_ends_what_the_devices_started(tmp_path, home
 	# run, and now RECORDER): Devices.After is called, as for a Ctrl-C before the recording
 	config, clips = emu_session(tmp_path, home, 2, live={"model": "none", "required": True})
 	calls = []
-	fake = types.SimpleNamespace(Before=lambda s: calls.append("before"), After=lambda s, code: calls.append(("after", code)))
+	fake = types.SimpleNamespace(Before=lambda s: calls.append("before"), After=lambda s, code: calls.append(("after", code)),
+		Status=lambda: None)
 	monkeypatch.setattr(session, "CheckLiveEnv", lambda python, env=None: {})
 	monkeypatch.setattr(session, "LiveEnvProblem", lambda python, found, model: None)
 	monkeypatch.setattr(session.Session, "StartLive", lambda self, part, wait=False: False)
@@ -270,9 +271,11 @@ def test_the_audio_step_puts_every_frame_on_the_audios_clock(tmp_path):
 	log = Log()
 	state, text = post.StepAudio(str(folder), {}, log)
 	assert state == "done", text
-	assert text == ("{}: {} of {} pulses matched, +100.0 ppm, residuals {:.1f} us at most (100 frames on the audio's "
-		"clock in each _frames.csv)".format(os.path.join("audio", "ch1", "audio_00001.wav"), n, n,
-		json.loads(open(str(wav)[:-4] + "_syncmatch.json").read())["residual_us_max"]))
+	matched = json.loads(open(str(wav)[:-4] + "_syncmatch.json").read())
+	assert abs(matched["drift_ppm"] - 100) < 1 # the made-up recorder's clock runs 100 ppm fast
+	assert text == ("{}: {} of {} pulses matched, {:+.1f} ppm, residuals {:.1f} us at most (100 frames on the audio's "
+		"clock in each _frames.csv)".format(os.path.join("audio", "ch1", "audio_00001.wav"), n, n, matched["drift_ppm"],
+		matched["residual_us_max"]))
 	with open(str(wav)[:-4] + "_frames.csv") as f:
 		rows = list(csv.DictReader(f))
 	assert len(rows) == 100 # alignment.json's last trigger

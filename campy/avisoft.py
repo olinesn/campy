@@ -38,6 +38,8 @@ sync_channel, campy-syncmatch puts every camera frame on the audio's clock.
 
 import glob, json, os, re, shutil, subprocess, sys, time
 
+from campy import strictjson
+
 KEYS = {
 	"config": ((str,), "", "RECORDER's configuration: a name in Documents\\Avisoft Bioacoustics\\Configurations\\"
 		"RECORDER_USGH (with no underscore: RECORDER fails to record with one), or the path to an .ini (copied there as "
@@ -308,7 +310,7 @@ class Avisoft:
 			return
 		path = os.path.join(self.folder, RECORD)
 		with open(path + ".tmp", "w") as f:
-			json.dump(self.record, f, indent=1)
+			strictjson.dump(self.record, f, indent=1)
 		os.replace(path + ".tmp", path)
 
 
