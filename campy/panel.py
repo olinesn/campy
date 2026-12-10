@@ -74,7 +74,9 @@ What the page shows, once a second:
   on this computer's screen, to aim, focus and set the gains. It uses the
   cameras as a recording does, so Start (and picking another experiment,
   or closing the panel) waits until its window is closed, and a second
-  press never starts a second one. Under the rig's lock (panel.rig_lock)
+  press never starts a second one; the page's Close campy-aim closes it
+  as its window's close button does (its stop file: the cameras closed in
+  order). Under the rig's lock (panel.rig_lock)
   it runs inside the panel's lock job, as a recording does. Once it ends,
   the page shows its exit code and, when it failed, why (its "Not opened:
   ..." lines and its last line); its output is in
@@ -138,7 +140,8 @@ EPHYS_START_S = 60 # and has this long to say its port
 EPHYS_MATH_THREADS = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
 	"VECLIB_MAXIMUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"}
 DiskUsage = shutil.disk_usage # (tests replace it: drives of made-up sizes)
-AIM_OPEN = "campy-aim is open (Aim cameras): it uses the cameras, so close its window first."
+AIM_OPEN = "campy-aim is open (Aim cameras): it uses the cameras, so close it first (Close campy-aim, or its window)."
+AIM_CLOSE_S = 10 # the panel closing: campy-aim has this long to close its cameras before it is ended
 
 
 def Mount(path):
@@ -931,10 +934,11 @@ def Orphan():
 
 # ------------------------------------------------------------------ campy-aim, from the page's Aim cameras
 
-def AimCommand(config_path, args):
+def AimCommand(config_path, args, stop):
 	# campy-aim with the panel's config and its --key value options, as campy-session runs campy-acquire: this
-	# environment's python (tests replace it: a stand-in that prints and exits)
-	return [session.Python(), "-m", "campy.aim", config_path] + list(args)
+	# environment's python (tests replace it: a stand-in that prints and exits). stop: the file the page's Close
+	# campy-aim writes, which campy-aim looks for
+	return [session.Python(), "-m", "campy.aim", config_path, "--stop-file", stop] + list(args)
 
 
 def AimReason(lines):
@@ -1923,7 +1927,7 @@ class Panel:
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: the panel closes once it has ended and you close it."
 		if self.AimOpen():
-			return "campy-aim is open (Aim cameras): close its window first, then the panel."
+			return "campy-aim is open (Aim cameras): close it first (Close campy-aim, or its window), then the panel."
 		if self.copies.Pending() and not leave:
 			if not self.close_when_copied:
 				Say("Closing once the copies are done ({} left).".format(len(self.copies.Pending())))
@@ -2041,7 +2045,7 @@ class Panel:
 			if why:
 				return why
 			self.aim = {"state": "starting", "config": self.config.path, "started": None, "ended": None, "code": None,
-				"reason": "", "log": None, "process": None, "tail": None}
+				"reason": "", "log": None, "stop": None, "process": None, "tail": None, "closing": None}
 			self.aim_wanted = True
 		Say("Aim cameras, asked from the page: campy-aim with {}.".format(self.config.path))
 		return None
@@ -2057,9 +2061,10 @@ class Panel:
 		aim = self.aim
 		if aim is None or aim["state"] != "starting":
 			return
-		command = AimCommand(aim["config"], self.args)
 		logs = os.path.join(session.CampyFolder(), "logs")
-		log = os.path.join(logs, "campy-aim-{}.log".format(datetime.now().strftime("%Y%m%d-%H%M%S")))
+		name = "campy-aim-{}".format(datetime.now().strftime("%Y%m%d-%H%M%S"))
+		log, stop = os.path.join(logs, name + ".log"), os.path.join(logs, name + ".stop")
+		command = AimCommand(aim["config"], self.args, stop)
 		try:
 			os.makedirs(logs, exist_ok=True)
 			with open(log, "ab") as out:
@@ -2069,8 +2074,9 @@ class Panel:
 			aim.update(state="ended", ended=time.time(), reason="campy-aim could not start: {}".format(e), log=log)
 			Say(aim["reason"])
 			return
-		aim.update(state="open", started=time.time(), log=log, process=process, tail=session.Tail(log, "campy-aim"))
-		Say("campy-aim is open (pid {}), its output in {}: Start waits until its window is closed.".format(
+		aim.update(state="open", started=time.time(), log=log, stop=stop, process=process,
+			tail=session.Tail(log, "campy-aim"))
+		Say("campy-aim is open (pid {}), its output in {}: Start waits until it is closed (Close campy-aim on the page, or its window).".format(
 			process.pid, log))
 
 	def AimCheck(self):
@@ -2088,15 +2094,40 @@ class Panel:
 			aim["tail"].Read()
 			reason = AimReason(aim["tail"].lines) if code else ""
 			aim.update(state="ended", ended=time.time(), code=code, reason=reason)
+			try:
+				os.remove(aim["stop"]) # the page's Close campy-aim, once it has done its work
+			except OSError:
+				pass
 		Say("campy-aim ended (exit code {}){}".format(code, ": " + reason.replace("\n", "; ") if reason else "."))
 
-	def AimEnd(self):
-		# The panel closing (Ctrl-C): a campy-aim still open ends with it
+	def AimClose(self):
+		# The page's Close campy-aim: its stop file, which campy-aim looks for 5 times a second and closes its
+		# cameras on, as its window's close button does; an error text, or None
+		aim = getattr(self, "aim", None)
+		if aim is None or aim["state"] != "open":
+			return "campy-aim isn't open."
+		try:
+			stopfile.Write(aim["stop"])
+		except OSError as e:
+			return "Could not ask campy-aim to close ({}): close its window on this computer's screen.".format(e)
+		aim["closing"] = time.time()
+		Say("Close campy-aim, asked from the page.")
+		return None
+
+	def AimEnd(self, wait=AIM_CLOSE_S):
+		# The panel closing (Ctrl-C): a campy-aim still open closes with it, its cameras in order (its stop file),
+		# else, after wait seconds, ended
 		aim = getattr(self, "aim", None)
 		self.aim_wanted = False
-		if aim is not None and aim.get("process") is not None and aim["process"].poll() is None:
-			Say("Closing campy-aim with the panel.")
-			aim["process"].Close()
+		if aim is None or aim.get("process") is None or aim["process"].poll() is not None:
+			return
+		Say("Closing campy-aim with the panel.")
+		try:
+			stopfile.Write(aim["stop"])
+			aim["process"].wait(wait)
+		except Exception: # OSError, subprocess.TimeoutExpired
+			pass
+		aim["process"].Close()
 
 	def AimStatus(self):
 		# The page's Aim cameras: campy-aim's state, or why it can't start
@@ -2104,7 +2135,7 @@ class Panel:
 		aim = getattr(self, "aim", None)
 		out = {"state": None, "why": None}
 		if aim is not None:
-			out.update({k: aim[k] for k in ("state", "config", "code", "reason", "log")},
+			out.update({k: aim[k] for k in ("state", "config", "code", "reason", "log")}, closing=bool(aim.get("closing")),
 				pid=aim["process"].pid if aim.get("process") is not None else None,
 				started=session.Stamp(aim["started"]), ended=session.Stamp(aim["ended"]))
 		if not self.AimOpen():
@@ -2392,6 +2423,8 @@ class Panel:
 					error = panel.Viewer()
 				elif url.path == "/aim":
 					error = panel.Aim()
+				elif url.path == "/aim-close":
+					error = panel.AimClose()
 				elif url.path == "/bookmark":
 					error, mark = panel.Bookmark(body.get("note", ""))
 				elif url.path == "/bouts":

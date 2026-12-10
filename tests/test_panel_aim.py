@@ -24,12 +24,16 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STANDIN = r"""
 import json, os, sys, time
 here = os.environ["AIM_STANDIN"]
+stop = sys.argv[1] # the panel's stop file (Close campy-aim)
 with open(os.path.join(here, "starts"), "a") as f:
-	f.write(json.dumps(sys.argv[1:]) + "\n")
+	f.write(json.dumps(sys.argv[2:]) + "\n")
 print("Opening the cameras.", flush=True)
 end = os.path.join(here, "end")
-while not os.path.exists(end):
+while not os.path.exists(end) and not os.path.exists(stop):
 	time.sleep(0.05)
+if os.path.exists(stop):
+	print("Stopped (the stop file).")
+	sys.exit(0)
 code = int(open(end).read())
 if code:
 	print("Not opened: Camera0 (no flir camera for cameraSelection 0; none were found.)")
@@ -46,7 +50,8 @@ def standin(tmp_path, monkeypatch):
 	script = here / "aim.py"
 	script.write_text(STANDIN)
 	monkeypatch.setenv("AIM_STANDIN", str(here))
-	monkeypatch.setattr(panel, "AimCommand", lambda config, args: [sys.executable, str(script), config] + list(args))
+	monkeypatch.setattr(panel, "AimCommand", lambda config, args, stop: [sys.executable, str(script), stop, config] +
+		list(args))
 
 	class Standin:
 		folder = here
@@ -92,8 +97,8 @@ def test_the_reason_is_campy_aims_not_opened_lines_and_its_last():
 
 
 def test_campy_aim_runs_with_the_config_and_the_panels_options(tmp_path):
-	assert panel.AimCommand("/rig/c.yaml", ["--cameraGain", "3"]) == [session.Python(), "-m", "campy.aim", "/rig/c.yaml",
-		"--cameraGain", "3"]
+	assert panel.AimCommand("/rig/c.yaml", ["--cameraGain", "3"], "/h/a.stop") == [session.Python(), "-m", "campy.aim",
+		"/rig/c.yaml", "--stop-file", "/h/a.stop", "--cameraGain", "3"]
 
 
 def test_aim_while_nothing_records_locks_start_until_it_ends(tmp_path, home, standin):
@@ -110,7 +115,7 @@ def test_aim_while_nothing_records_locks_start_until_it_ends(tmp_path, home, sta
 	assert status["log"].startswith(os.path.join(str(home), ".campy", "logs", "campy-aim-"))
 	# Open: Start refused, the panel can't close, a second press starts no second campy-aim
 	assert p.Start({}) == panel.AIM_OPEN and p.wanted is None
-	assert "close its window first" in p.Close() and not p.closing
+	assert "close it first" in p.Close() and not p.closing
 	assert "already open" in p.Aim()
 	p.AimStart() # even if the main thread looked again
 	wait_for(lambda: standin.starts())
@@ -239,6 +244,7 @@ def test_the_aim_request_needs_the_pages_key(tmp_path, home, standin):
 		assert code == 409 and "already open" in said["error"]
 		code, said = call(p.url, "/start", {})
 		assert code == 409 and said["error"] == panel.AIM_OPEN
+		assert raw(p, "POST", "/aim-close?t=wrong", {"Content-Type": "application/json"}, "{}")[0] == 403
 		p.AimStart()
 		standin.end(1)
 		wait_for(lambda: call(p.url, "/status.json")[1]["aim"]["state"] == "ended")
@@ -250,12 +256,42 @@ def test_the_aim_request_needs_the_pages_key(tmp_path, home, standin):
 		p.server.server_close()
 
 
+def test_close_campy_aim_from_the_page(tmp_path, home, standin):
+	p = one_panel(tmp_path)
+	assert p.AimClose() == "campy-aim isn't open."
+	assert p.Aim() is None
+	assert p.AimClose() == "campy-aim isn't open." # asked for, not started yet
+	p.AimStart()
+	wait_for(lambda: standin.starts())
+	stop = p.aim["stop"]
+	assert stop.startswith(os.path.join(str(home), ".campy", "logs", "campy-aim-")) and stop.endswith(".stop")
+	assert p.AimClose() is None and os.path.exists(stop)
+	assert p.AimStatus()["closing"] is True
+	status = ended(p)
+	assert (status["code"], status["reason"]) == (0, "") # it closed itself, as from its window's close button
+	assert "Stopped (the stop file)." in open(status["log"]).read()
+	assert not os.path.exists(stop) # removed once it has done its work
+	assert p.Start({}) is None
+
+
+def test_the_panel_closing_closes_campy_aim_by_its_stop_file(tmp_path, home, standin):
+	p = one_panel(tmp_path)
+	assert p.Aim() is None
+	p.AimStart()
+	wait_for(lambda: standin.starts())
+	process = p.aim["process"]
+	t0 = time.monotonic()
+	p.AimEnd(wait=30)
+	assert process.returncode == 0 and time.monotonic() - t0 < 20 # closed itself, not ended by the panel
+
+
 def test_the_page_has_the_aim_button():
 	from campy import panelpage
 	page = panelpage.PAGE
 	assert '<button id="aim"' in page and ">Aim cameras</button>" in page
 	assert 'post("/aim")' in page and "renderAim(s.aim)" in page
 	assert '$("start").disabled = open' in page # Start off while campy-aim is open
+	assert '<button id="aimclose"' in page and 'post("/aim-close")' in page and 'confirm("Close campy-aim?' in page
 
 
 # ------------------------------------------------------------------ campy-aim itself, on emulated cameras
@@ -266,7 +302,10 @@ def real_aim(monkeypatch):
 	monkeypatch.setenv("PYTHONPATH", REPO)
 	monkeypatch.delenv("IMAGEIO_FFMPEG_EXE", raising=False)
 	command = panel.AimCommand
-	monkeypatch.setattr(panel, "AimCommand", lambda config, args: command(config, args) + ["--text", "--seconds", "2"])
+	seconds = {"s": "2"}
+	monkeypatch.setattr(panel, "AimCommand", lambda config, args, stop: command(config, args, stop) + ["--text",
+		"--seconds", seconds["s"]])
+	return seconds
 
 
 def test_campy_aim_from_the_panel_opens_the_emulated_cameras(tmp_path, home, real_aim):
@@ -292,3 +331,18 @@ def test_campy_aim_from_the_panel_says_which_cameras_did_not_open(tmp_path, home
 	status = ended(p, timeout=120)
 	assert status["code"] == 1, open(status["log"]).read()
 	assert status["reason"].startswith("Not opened: Top (") and status["reason"].endswith("No camera opened.")
+
+
+def test_close_campy_aim_from_the_page_closes_the_emulated_cameras(tmp_path, home, real_aim):
+	real_aim["s"] = "120" # it would run for 2 minutes
+	config = rig_config(tmp_path, "recTimeInSec: 60")
+	p = panel.Panel(str(config), browser=False)
+	assert p.Aim() is None
+	p.AimStart()
+	wait_for(lambda: all("{}: first frame".format(c) in open(p.aim["log"]).read() for c in ("Top", "Side")), timeout=60)
+	t0 = time.monotonic()
+	assert p.AimClose() is None
+	status = ended(p, timeout=60)
+	said = open(status["log"]).read()
+	assert status["code"] == 0, said # every camera sent frames, and closed
+	assert "Stopped (the stop file " in said and time.monotonic() - t0 < 30

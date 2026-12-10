@@ -415,7 +415,7 @@ def SaveFramesLost(cam_params, camera):
 	stats = camera.statistics()
 	if stats is not None:
 		cam_params["aravisCompleted"], cam_params["aravisFailures"], cam_params["aravisUnderruns"] = stats
-	if camera.lost or camera.incomplete:
+	if (camera.lost or camera.incomplete) and cam_params.get("framesLostSaid", True): # campy-aim: off (AimParams)
 		Say("{}: {} frames lost before they reached campy (FrameID gaps), {} incomplete.".format(
 			cam_params["cameraName"], camera.lost, camera.incomplete))
 
