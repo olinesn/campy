@@ -196,6 +196,8 @@ avisoft:
 3. **After the last frame**, campy waits 1 s, then asks RECORDER to close, as its close button does, so it finishes its files. If it hasn't closed within `stop_timeout_s` (30 s), it is killed, and campy says the last file may lack its end. A RECORDER that ended during the recording is said too.
 4. **The post step `audio`** reads each `.wav` file of the sync channel (`sync_channel`, 1 by default: `audio\ch1\`) with campy-syncmatch, against the recording's `sync.json`. It writes `<wav>_frames.csv`, every frame's trigger on the audio's clock: frame *k* (from 0) is `aligned.csv`'s trigger *k* + 1. It also writes `<wav>_syncmatch.csv` and `.json`. RECORDER may split a long recording into several files, and each one is matched on its own. The step is skipped without audio, or without `sync.json` (no `syncPin`), and fails when a file holds no whole sync pulse, for example when the DIN isn't wired.
 
+**Watching it as it records:** `campy-live-view`'s audio section (`u`, or its **Audio** box) shows each channel's level and a spectrogram of 20 to 125 kHz from these files while RECORDER writes them ([Watching it live](live-view.md)).
+
 `audio\avisoft.json` keeps what ran: RECORDER's arguments, the configuration, the sync channel, when it started and stopped, and each `.wav` file's size.
 
 **More than one channel** (two microphones, say): make the configuration in RECORDER itself, not by editing an `.ini`.
