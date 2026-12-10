@@ -136,6 +136,9 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
       <h3 style="margin-top:4px">Checks</h3>
       <div class="muted note">Green: fine. Yellow: you can record, but read it. Red: it stops the start until it is fixed.</div>
       <ul id="checks"></ul><button id="start" class="go">Start recording</button>
+      <div id="aimbox" class="row" style="margin-top:.5rem"><button id="aim" title="Open campy-aim's window on this computer's screen: every camera live, without recording, to aim, focus and set the gains">Aim cameras</button>
+        <span id="aimtext" class="muted note grow"></span></div>
+      <div id="aimerr" class="err" style="white-space:pre-line"></div>
       <div id="ledlast" class="muted note" style="margin-top:.375rem" hidden></div>
       <div id="starterr" class="err"></div>
       <div id="boutpicbox" hidden><h3 style="margin-top:1rem">One bout, as the Pico runs it</h3>
@@ -363,6 +366,7 @@ function render(s){
   $("close").hidden = !(st=="ready" || st=="done" || st=="failed");
   renderDevices(s, st);
   renderEphys(s.ephys);
+  renderAim(s.aim);
   renderTypes(TY, st, s);
   $("stop").textContent = stopArmed ? "Stop now, without closing" : (rec.stop_asked ? "Stopping…" : "Stop");
   const DP = s.devices && s.devices.plan ? s.devices.pico : null;
@@ -519,8 +523,8 @@ function when(iso){ // an ISO time as 2:40 PM (with the day, when not today)
 }
 function renderTypes(T, st, s){
   $("typebox").hidden = !T; if(!T) return;
-  // Changed only while nothing records: no recording, no earlier panel's, no Pico or SpikeGLX left running
-  const idle = ["ready","done","failed"].includes(st) && !s.orphan && $("left").hidden;
+  // Changed only while nothing records: no recording, no earlier panel's, no Pico or SpikeGLX left running, no campy-aim open
+  const idle = ["ready","done","failed"].includes(st) && !s.orphan && $("left").hidden && !(s.aim && ["starting","open"].includes(s.aim.state));
   const list = T.favorites.slice(); if(!list.some(x => x.path == T.chosen)){ const c = T.all.find(x => x.path == T.chosen); if(c) list.push(c); }
   const sig = JSON.stringify([list.map(x => [x.path, x.title]), T.chosen]);
   if(sig != typeSig && document.activeElement != $("type")){ typeSig = sig;
@@ -843,6 +847,27 @@ async function tick(){
     gone("The panel is closed", "Open it from the campy recording icon. This page reconnects by itself as soon as the panel is open again."); }
 }
 function images(){ for(let i=0;i<thumbs;i++){ const im = $("th"+i); if(im && !im.hidden) im.src = q("/thumb/"+i+".png?k="+Date.now()); } }
+// Aim cameras: campy-aim's own window on this computer's screen (campy/aim.py), while nothing records. It uses the
+// cameras, so Start is off while it is open; the panel never starts a second one
+let aimAsked = false;
+function renderAim(A){
+  A = A || {}; const open = A.state=="starting" || A.state=="open";
+  $("aim").disabled = open || !!A.why || aimAsked;
+  $("aim").title = A.why || "Open campy-aim's window on this computer's screen: every camera live, without recording, to aim, focus and set the gains";
+  $("start").disabled = open;
+  $("start").title = open ? "campy-aim is open: close its window first (it uses the cameras)" : "";
+  $("aimtext").textContent = A.state=="starting" ? "Starting campy-aim\u2026" :
+    A.state=="open" ? "campy-aim is open on this computer's screen (in the taskbar if the browser covers it). Start recording waits until its window is closed: it uses the cameras." :
+    A.why ? A.why : "";
+  // Once it has ended: its exit code, and why it failed (campy-aim's own words); a refused press, until the next one
+  const aimClosed = A.state=="ended" && A.code===0;
+  $("aimerr").className = aimClosed ? "muted note" : "err";
+  $("aimerr").textContent = aimRefused || (aimClosed ? "campy-aim closed (exit code 0)." : A.state=="ended" ? "campy-aim ended"+
+    (A.code!=null ? " with exit code "+A.code : "")+(A.reason ? ":\n"+A.reason : ".")+(A.log ? "\nIts output: "+A.log : "") : "");
+}
+let aimRefused = "";
+$("aim").onclick = async () => { aimAsked = true; aimRefused = ""; $("aim").disabled = true; $("aimerr").textContent = "";
+  aimRefused = await post("/aim") || ""; aimAsked = false; tick(); };
 $("start").onclick = async () => { $("starterr").textContent = "";
   // A length that doesn't fit on the disk (and nothing else stopping the start): only on purpose, from a confirm naming
   // the shortfall

@@ -67,6 +67,18 @@ What the page shows, once a second:
   recording's bookmarks.csv as campy-live-view writes them; each program's
   state, and a button to open the view again.
 - after it: each post-step's progress (campy/post.py).
+- Aim cameras: while nothing records (nor an earlier panel's recording,
+  nor a Pico or SpikeGLX left running), with video on and cameras in the
+  config, the page's button starts campy-aim (campy/aim.py) with the
+  config in use and the panel's own --key value options: its window opens
+  on this computer's screen, to aim, focus and set the gains. It uses the
+  cameras as a recording does, so Start (and picking another experiment,
+  or closing the panel) waits until its window is closed, and a second
+  press never starts a second one. Under the rig's lock (panel.rig_lock)
+  it runs inside the panel's lock job, as a recording does. Once it ends,
+  the page shows its exit code and, when it failed, why (its "Not opened:
+  ..." lines and its last line); its output is in
+  ~/.campy/logs/campy-aim-<time>.log, and in the panel's console.
 - with SpikeGLX in the config: the Live ephys card, shown on request, the
   probe read live from SpikeGLX, read-only (EphysView, campy/ephyslive.py,
   in a process of its own).
@@ -98,8 +110,8 @@ Only the standard library and numpy (campy's recording environment): the
 page is one file of HTML and JavaScript (campy/panelpage.py), no build step.
 """
 
-import argparse, collections, http.server, json, os, platform, re, secrets, shutil, signal, socket, struct, sys, \
-	threading, time, webbrowser, zlib
+import argparse, collections, http.server, json, os, platform, re, secrets, shutil, signal, socket, struct, subprocess, \
+	sys, threading, time, webbrowser, zlib
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
@@ -126,6 +138,7 @@ EPHYS_START_S = 60 # and has this long to say its port
 EPHYS_MATH_THREADS = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
 	"VECLIB_MAXIMUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"}
 DiskUsage = shutil.disk_usage # (tests replace it: drives of made-up sizes)
+AIM_OPEN = "campy-aim is open (Aim cameras): it uses the cameras, so close its window first."
 
 
 def Mount(path):
@@ -916,6 +929,27 @@ def Orphan():
 		"started": acquire.get("started")}
 
 
+# ------------------------------------------------------------------ campy-aim, from the page's Aim cameras
+
+def AimCommand(config_path, args):
+	# campy-aim with the panel's config and its --key value options, as campy-session runs campy-acquire: this
+	# environment's python (tests replace it: a stand-in that prints and exits)
+	return [session.Python(), "-m", "campy.aim", config_path] + list(args)
+
+
+def AimReason(lines):
+	"""
+	Why campy-aim ended, from its output: its "Not opened: ..." lines (the
+	cameras that didn't open, and why) and its last line ("No camera
+	opened.", or a traceback's error), one per line; "" when it said nothing.
+	"""
+	said = [str(line).strip() for line in lines if str(line).strip()]
+	picked = [line for line in said if line.startswith("Not opened:")]
+	if said and said[-1] not in picked:
+		picked.append(said[-1])
+	return "\n".join(picked)
+
+
 # ------------------------------------------------------------------ one panel for a folder of configs
 
 CONFIG_TYPES = (".yaml", ".yml")
@@ -1267,6 +1301,8 @@ class Panel:
 		self.copy_box = None # what the page's "Copy each recording to" box holds now (None: not told yet), CopyBox
 		self.closing = False
 		self.health = None
+		self.aim = None # campy-aim from the page's Aim cameras: {state: starting/open/ended, ...}, AimStatus
+		self.aim_wanted = False # its start, for the main thread (a child tied to this process must start from it)
 		# Opened with a folder: its configs, one of them in use at a time (the page's Experiment list)
 		self.types = Types(config_path, self.args) if os.path.isdir(config_path) else None
 		# A config campy-session can't use stops here
@@ -1431,6 +1467,8 @@ class Panel:
 		# Why the experiment can't be changed now, or None
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: pick another experiment once it has ended."
+		if self.AimOpen():
+			return AIM_OPEN
 		orphan = Orphan()
 		if orphan:
 			return "A recording an earlier panel started is still running ({}): stop it first.".format(orphan["folder"])
@@ -1659,6 +1697,8 @@ class Panel:
 		with self.lock:
 			if self.session is not None or self.wanted is not None:
 				return "A recording is already running."
+			if self.AimOpen():
+				return AIM_OPEN
 			orphan = Orphan()
 			if orphan:
 				return "A recording an earlier panel started is still running ({}): stop it first.".format(orphan["folder"])
@@ -1882,6 +1922,8 @@ class Panel:
 		(close_when_copied); leave closes it now, and each folder not copied says how to copy it by hand."""
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: the panel closes once it has ended and you close it."
+		if self.AimOpen():
+			return "campy-aim is open (Aim cameras): close its window first, then the panel."
 		if self.copies.Pending() and not leave:
 			if not self.close_when_copied:
 				Say("Closing once the copies are done ({} left).".format(len(self.copies.Pending())))
@@ -1970,6 +2012,105 @@ class Panel:
 		Say("Bookmark {}, in {}.".format(bookmarks.MarkText(mark), mark["path"]))
 		return None, mark
 
+	# ---------------------------------------------------------- campy-aim (Aim cameras)
+
+	def AimOpen(self):
+		# campy-aim asked for from the page, or still running
+		aim = getattr(self, "aim", None)
+		return aim is not None and aim["state"] in ("starting", "open")
+
+	def AimWhy(self):
+		"""Why the page's Aim cameras can't start campy-aim now, or None."""
+		if not self.Video():
+			return "Video is off (Record, above): there are no cameras to aim. Switch video on first."
+		if not self.config.Cameras()[0]:
+			return "This experiment's config has no cameras (numCams) to aim."
+		if self.config.panel.get("rig_lock") and not os.environ.get("RIG_JOB"):
+			# The panel itself runs in the rig's lock job when a config asks for it (UnderRig), and campy-aim with it
+			return "This experiment asks for the rig's lock (panel.rig_lock), and this panel doesn't hold it: open the " \
+				"panel from its desktop icon, which takes it."
+		return self.Busy()
+
+	def Aim(self):
+		# From the page (any thread): campy-aim with the config in use, started by the main thread; an error text, or None
+		with self.lock:
+			if self.AimOpen():
+				return "campy-aim is already open: its window is on this computer's screen (in the taskbar if the " \
+					"browser covers it)."
+			why = self.AimWhy()
+			if why:
+				return why
+			self.aim = {"state": "starting", "config": self.config.path, "started": None, "ended": None, "code": None,
+				"reason": "", "log": None, "process": None, "tail": None}
+			self.aim_wanted = True
+		Say("Aim cameras, asked from the page: campy-aim with {}.".format(self.config.path))
+		return None
+
+	def AimStart(self):
+		"""
+		Starts the campy-aim the page asked for: from the main thread (Idle),
+		tied to the panel (children.Child: it ends with the panel, so it never
+		holds the cameras after it), its output into a log file of its own,
+		shown in the panel's console as it comes.
+		"""
+		self.aim_wanted = False
+		aim = self.aim
+		if aim is None or aim["state"] != "starting":
+			return
+		command = AimCommand(aim["config"], self.args)
+		logs = os.path.join(session.CampyFolder(), "logs")
+		log = os.path.join(logs, "campy-aim-{}.log".format(datetime.now().strftime("%Y%m%d-%H%M%S")))
+		try:
+			os.makedirs(logs, exist_ok=True)
+			with open(log, "ab") as out:
+				process = children.Child(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+					env=dict(os.environ, PYTHONUNBUFFERED="1"))
+		except OSError as e:
+			aim.update(state="ended", ended=time.time(), reason="campy-aim could not start: {}".format(e), log=log)
+			Say(aim["reason"])
+			return
+		aim.update(state="open", started=time.time(), log=log, process=process, tail=session.Tail(log, "campy-aim"))
+		Say("campy-aim is open (pid {}), its output in {}: Start waits until its window is closed.".format(
+			process.pid, log))
+
+	def AimCheck(self):
+		# Whether campy-aim has ended: its exit code and, when it failed, why (AimReason). Any thread
+		aim = getattr(self, "aim", None)
+		if aim is None or aim["state"] != "open":
+			return
+		with self.lock: # the page's status and the main thread both look
+			if aim["state"] != "open":
+				return
+			aim["tail"].Read()
+			code = aim["process"].poll()
+			if code is None:
+				return
+			aim["tail"].Read()
+			reason = AimReason(aim["tail"].lines) if code else ""
+			aim.update(state="ended", ended=time.time(), code=code, reason=reason)
+		Say("campy-aim ended (exit code {}){}".format(code, ": " + reason.replace("\n", "; ") if reason else "."))
+
+	def AimEnd(self):
+		# The panel closing (Ctrl-C): a campy-aim still open ends with it
+		aim = getattr(self, "aim", None)
+		self.aim_wanted = False
+		if aim is not None and aim.get("process") is not None and aim["process"].poll() is None:
+			Say("Closing campy-aim with the panel.")
+			aim["process"].Close()
+
+	def AimStatus(self):
+		# The page's Aim cameras: campy-aim's state, or why it can't start
+		self.AimCheck()
+		aim = getattr(self, "aim", None)
+		out = {"state": None, "why": None}
+		if aim is not None:
+			out.update({k: aim[k] for k in ("state", "config", "code", "reason", "log")},
+				pid=aim["process"].pid if aim.get("process") is not None else None,
+				started=session.Stamp(aim["started"]), ended=session.Stamp(aim["ended"]))
+		if not self.AimOpen():
+			out["why"] = self.AimWhy()
+		return out
+
 	# ---------------------------------------------------------- what the page shows
 
 	def Status(self):
@@ -2027,7 +2168,8 @@ class Panel:
 				"copy_to": self.CopyTo(), "copy_delete": self.CopyDelete(), "copy_box": self.copy_box},
 			"led_power": {"leds": self.LedNames(), "last": LedRemembered(LedPowerFile(), self.config.path)}
 				if self.LedNames() else None,
-			"ephys": self.Ephys().Status() if self.Ephys() is not None else None}
+			"ephys": self.Ephys().Status() if self.Ephys() is not None else None,
+			"aim": self.AimStatus()}
 
 	def BoutStatus(self):
 		# The page's bout settings box, with a Pico's bouts (none for a camera-only session)
@@ -2248,6 +2390,8 @@ class Panel:
 						return self.Send(code, answer)
 				elif url.path == "/viewer":
 					error = panel.Viewer()
+				elif url.path == "/aim":
+					error = panel.Aim()
 				elif url.path == "/bookmark":
 					error, mark = panel.Bookmark(body.get("note", ""))
 				elif url.path == "/bouts":
@@ -2335,6 +2479,7 @@ class Panel:
 				finally:
 					self.recording = False
 		finally:
+			self.AimEnd()
 			self.health.Stop()
 			if getattr(self, "ephys", None) is not None:
 				self.ephys.Shutdown()
@@ -2373,6 +2518,9 @@ class Panel:
 			if self.close_when_copied and not self.copies.Pending():
 				self.closing = True
 				break
+			if getattr(self, "aim_wanted", False):
+				self.AimStart() # the page's Aim cameras
+			self.AimCheck()
 			time.sleep(0.2)
 		return self.pressed
 
