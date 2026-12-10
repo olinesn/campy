@@ -45,3 +45,10 @@ Everything lands on `dev` first. `master` is the released campy, and changes onl
   gh workflow run promote.yml -f tag=v2.1.0
   ```
   It moves `master` forward to `dev` and publishes release `v2.1.0` on that commit, with notes listing the pull requests merged since the last release. With no tag it only promotes. It changes nothing if `setup.py`'s version is not the tag's, or if `master` has a commit that `dev` lacks: promotion only ever fast-forwards, because merging or squashing `dev` into `master` would leave the two histories apart, and every later promotion would conflict.
+
+  It releases whatever `dev` holds at the moment it runs, and doesn't look at CI. So just before running it, check that `dev`'s newest commit is the one you mean to release (the version pull request's merge commit, unless you merged more after it on purpose), and that its Tests run passed:
+  ```
+  git ls-remote origin refs/heads/dev
+  gh run list --branch dev --workflow Tests --limit 1
+  ```
+  A pull request merged into `dev` between the version pull request and the run ships in the release too, without its own CI result on `dev`. If the run failed only in a timing test that passes on a rerun, rerun the failed jobs before promoting.

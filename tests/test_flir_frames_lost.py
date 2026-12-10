@@ -2,6 +2,7 @@
 
 import csv
 import importlib
+import re
 import sys
 import types
 from collections import deque
@@ -320,6 +321,18 @@ def test_frames_spinnaker_dropped(flir, capsys):
 		"Only).\n"
 
 
+def test_campy_aim_keeps_the_frames_lost_without_saying_them(flir, capsys):
+	# campy-aim (framesLostSaid False): newest only skips frames by design; the line read as a fault as it closed
+	camera = FakeCamera(frames(1, 2, 6), counters(StreamDroppedFrameCount=(0, 3), StreamLostFrameCount=(0, 0)))
+	camera, cam = flir.OpenCamera(params(camera, bufferMode="Newest Only", framesLostSaid=False))
+	flir.StartGrabbing(camera)
+	for frameNumber in range(3):
+		flir.GrabFrame(camera, frameNumber)
+	flir.CloseCamera(cam, camera)
+	assert capsys.readouterr().out == CLOSING
+	assert (cam["flirFramesLost"], cam["flirStreamDroppedFrameCount"]) == (3, 3)
+
+
 def test_the_camera_s_own_counters(flir, capsys):
 	# As the EVO-X2's Blackfly S, its camera thread held for 3 s at 80 fps:
 	# 99 frames dropped on the camera, none in Spinnaker. They count from the
@@ -472,7 +485,8 @@ class Entry:
 		return self.value
 
 	def GetDisplayName(self):
-		return self.symbolic
+		# As Spinnaker gives it: words apart ("Oldest First" for OldestFirst)
+		return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", self.symbolic)
 
 	def GetSymbolic(self):
 		return self.symbolic
@@ -519,8 +533,41 @@ def test_buffer_size_is_the_count_set(flir, buffers):
 	camera = types.SimpleNamespace(GetTLStreamNodeMap=lambda: stream)
 	cam = flir.ConfigureBuffer(camera, {"bufferSize": buffers, "bufferMode": "OldestFirst"})
 	assert cam["bufferSize"] == buffers == stream.nodes["StreamBufferCountManual"].value
-	assert cam["bufferMode"] == "OldestFirst" and stream.nodes["StreamBufferHandlingMode"].value == 0
+	assert cam["bufferMode"] == "Oldest First" and stream.nodes["StreamBufferHandlingMode"].value == 0
 	assert stream.nodes["StreamBufferCountMode"].value == 0 # Manual
+
+
+def buffer_stream():
+	return NodeMap({
+		"StreamBufferHandlingMode": Enumeration(
+			{"OldestFirst": 0, "OldestFirstOverwrite": 1, "NewestOnly": 2, "NewestFirst": 3}, "NewestFirst"),
+		"StreamBufferCountMode": Enumeration({"Manual": 0, "Auto": 1}, "Auto"),
+		"StreamBufferCountManual": Integer(10),
+		})
+
+
+@pytest.mark.parametrize("mode, value", [("OldestFirst", 0), ("OldestFirstOverwrite", 1), ("NewestOnly", 2),
+	("NewestFirst", 3)])
+def test_buffers_set_up_again_on_the_same_settings(flir, mode, value):
+	# cameraReconnect: Reopen sets a camera plugged back in up again with the settings its first setup left, and the
+	# first setup wrote Spinnaker's display name into bufferMode ("Oldest First", kept for metadata.csv). Since the
+	# setup stops at a refused setting (#672), the second setup refused that name, every time: on the EVO-X2's Blackfly
+	# S (8 December 2026) the camera never came back into the recording
+	cam = {"cameraName": "Camera0", "bufferSize": 100, "bufferMode": mode, "setupFailures": []}
+	for attempt in range(2): # the first setup, then the one after a replug, on a new camera's nodes
+		stream = buffer_stream()
+		cam = flir.ConfigureBuffer(types.SimpleNamespace(GetTLStreamNodeMap=lambda: stream), cam)
+		assert cam["setupFailures"] == [], attempt
+		assert stream.nodes["StreamBufferHandlingMode"].value == value
+	assert cam["bufferMode"] == re.sub(r"(?<=[a-z])(?=[A-Z])", " ", mode) # what metadata.csv says, as before
+
+
+def test_an_unknown_buffer_mode_is_still_refused(flir):
+	stream = buffer_stream()
+	cam = flir.ConfigureBuffer(types.SimpleNamespace(GetTLStreamNodeMap=lambda: stream),
+		{"cameraName": "Camera0", "bufferSize": 100, "bufferMode": "Newest", "setupFailures": []})
+	assert cam["setupFailures"] == ["bufferMode \"Newest\" is not one of 'OldestFirst', 'NewestFirst', 'NewestOnly' or "
+		"'OldestFirstOverwrite'"]
 
 
 # ------------------------------------------------------------------ an unplugged camera

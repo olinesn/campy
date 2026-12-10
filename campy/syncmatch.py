@@ -3,7 +3,7 @@ The trigger board's random sync pulses, as another recorder saw them, matched
 to the pulses the board planned: how the board's clock and the recorder's line
 up, and where the recorder missed a pulse or has one the board never made.
 
-  campy-syncmatch <edges.csv | edges.npy> --sync <recording>/sync.json [--sample-rate HZ]
+  campy-syncmatch <edges.csv | edges.npy | audio.wav> --sync <recording>/sync.json [--sample-rate HZ]
 
 The sync output (syncPin, campy/trigger/trigger.ino; or the ChronicRecord
 Pico's, chronicrecord/chronic_timer) makes pulses with random gaps, 200 to 1000
@@ -12,10 +12,15 @@ saves in sync.json. Wire it to an input of any recorder with its own clock (an
 ephys or photometry system, a DAQ), then give this the recorder's rise times:
 
 - a .npy file: one row per pulse, its rise time; or two columns, rise and fall;
-- a .csv/.txt file: the same, one pulse per line (a header line is skipped).
+- a .csv/.txt file: the same, one pulse per line (a header line is skipped);
+- a .wav file whose samples carry the sync line in one bit (--wav-bit, 0 by
+  default, of --wav-channel, 1 by default): an Avisoft UltraSoundGate keeps
+  its digital inputs (DIN) in bit 0 of each 16-bit sample, so the sync line
+  wired to DIN 1 is read from the audio file itself, to the sample.
 
-Times are seconds, or samples with --sample-rate. Only the sync line's edges:
-pulses of the wrong width (with falls given) are set aside as extra.
+Times are seconds, or samples with --sample-rate (a WAV's own rate is used).
+Only the sync line's edges: pulses of the wrong width (with falls given) are
+set aside as extra.
 
 What it does:
 - works out every planned rise from the seed: board microseconds from the
@@ -37,7 +42,7 @@ Writes <edges>_syncmatch.csv (one row per pulse seen, missing or extra) and
 <edges>_frames.csv: each camera frame's trigger on the recorder's clock.
 """
 
-import argparse, csv, json, os, sys
+import argparse, csv, json, os, sys, wave
 
 import numpy as np
 
@@ -52,6 +57,7 @@ SEGMENT_S = 30.0 # a line per this many board seconds, when one line does not fi
 # trigger.ino's hold: a sync edge due within GUARD us before a camera edge, or on it, waits until AFTER us after it
 HOLD_GUARD_US = 50
 HOLD_AFTER_US = 10
+WAV_CHUNK_FRAMES = 1 << 22 # a WAV is read this many samples (per channel) at a time
 
 
 def SplitMix64(seed, j):
@@ -120,8 +126,61 @@ def TriggerPeriodUs(frame_rate):
 
 # ------------------------------------------------------------------ reading the recorder's edges
 
-def ReadEdges(path, sample_rate=None):
-	"""(rises, falls or None), in seconds, sorted: from a .npy array or a csv/txt file (see the top of this file)."""
+def ReadWavBit(path, channel=1, bit=0):
+	"""
+	(rises, falls, sample_rate): the sample numbers where one bit of one channel of a PCM .wav file goes from 0 to 1
+	and back, read a piece at a time. Each fall belongs to the rise before it: a fall before the first rise (the
+	file started in a pulse) and a rise with no fall (it ended in one) are left out.
+	"""
+	try:
+		f = wave.open(path, "rb")
+	except (wave.Error, EOFError) as e:
+		raise SystemExit("{}: not a WAV file this can read ({})".format(path, e))
+	with f:
+		channels, width, rate, total = f.getnchannels(), f.getsampwidth(), f.getframerate(), f.getnframes()
+		if not 1 <= channel <= channels:
+			raise SystemExit("{}: no channel {}: it has {}".format(path, channel, channels))
+		if width < 2:
+			raise SystemExit("{}: 8-bit samples: an UltraSoundGate keeps its digital inputs only in 16-bit "
+				"recordings".format(path))
+		if not 0 <= bit < 8 * width:
+			raise SystemExit("{}: no bit {} in its {}-bit samples".format(path, bit, 8 * width))
+		rises, falls, prev, at, changes = [], [], None, 0, 0
+		while at < total:
+			raw = np.frombuffer(f.readframes(WAV_CHUNK_FRAMES), np.uint8)
+			n = len(raw) // (channels * width)
+			if n == 0:
+				break
+			# PCM is little-endian: bit b of a sample is bit b % 8 of its byte b // 8
+			level = (raw[:n * channels * width].reshape(n, channels, width)[:, channel - 1, bit // 8] >> (bit % 8)) & 1
+			level = level.astype(np.int8)
+			step = np.diff(level) if prev is None else np.diff(np.concatenate(([prev], level)))
+			base = at + (1 if prev is None else 0)
+			rises.append(np.flatnonzero(step == 1) + base)
+			falls.append(np.flatnonzero(step == -1) + base)
+			changes += len(rises[-1]) + len(falls[-1])
+			prev, at = level[-1], at + n
+	rises = np.concatenate(rises) if rises else np.zeros(0, np.int64)
+	falls = np.concatenate(falls) if falls else np.zeros(0, np.int64)
+	if len(falls) and (not len(rises) or falls[0] < rises[0]):
+		falls = falls[1:]
+	rises = rises[:len(falls)] if len(rises) > len(falls) else rises
+	if not len(rises):
+		said = "the file is empty" if prev is None else ("it is {} throughout".format(int(prev)) if not changes else
+			"only a pulse cut by the file's start or end")
+		raise SystemExit("{}: bit {} of channel {} has no whole pulse ({}). Is the sync line wired to that channel's "
+			"digital input? An unwired UltraSoundGate DIN reads 1 throughout.".format(path, bit, channel, said))
+	return rises, falls, rate
+
+
+def ReadEdges(path, sample_rate=None, wav_channel=1, wav_bit=0):
+	"""(rises, falls or None), in seconds, sorted: from a .npy array, a csv/txt file or a .wav file's bit (see the top
+	of this file)."""
+	if path.lower().endswith(".wav"):
+		rises, falls, rate = ReadWavBit(path, wav_channel, wav_bit)
+		if sample_rate and float(sample_rate) != rate:
+			raise SystemExit("{}: its samples are {:g} a second, not --sample-rate {:g}".format(path, rate, sample_rate))
+		return rises / float(rate), falls / float(rate)
 	if path.lower().endswith(".npy"):
 		data = np.asarray(np.load(path), np.float64)
 	else:
@@ -408,10 +467,12 @@ def Rows(rises, falls, result):
 	return rows
 
 
-def Main(argv=None):
+def Run(argv=None):
+	"""The command's work: (summary, rows). Main is the console script."""
 	parser = argparse.ArgumentParser(prog="campy-syncmatch", description=__doc__.split("\n\n")[0].strip(),
 		epilog=__doc__.split("\n\n", 1)[1], formatter_class=argparse.RawDescriptionHelpFormatter)
-	parser.add_argument("edges", help="the recorder's sync rises: .npy, or .csv/.txt (rise[, fall] per line)")
+	parser.add_argument("edges", help="the recorder's sync rises: .npy, or .csv/.txt (rise[, fall] per line), or a .wav "
+		"file with the sync line in one bit of its samples")
 	parser.add_argument("--sync", required=True, help="the recording's sync.json (or the ChronicRecord Pico's sync_*.json)")
 	parser.add_argument("--sample-rate", type=float, help="the edges are sample numbers at this many per second")
 	parser.add_argument("--max-rate-error", type=float, default=0.03,
@@ -424,12 +485,15 @@ def Main(argv=None):
 		"plus 6 hours, for a recorder started after the trigger)")
 	parser.add_argument("--frames", type=int, help="also write the first N camera frames' trigger times on the recorder's clock")
 	parser.add_argument("--out", help="where the files go, and their name's start (default: next to the edges file)")
+	parser.add_argument("--wav-channel", type=int, default=1, help="a .wav file's channel with the sync line (default 1)")
+	parser.add_argument("--wav-bit", type=int, default=0, help="the bit of its samples with the sync line (default 0, "
+		"where an Avisoft UltraSoundGate keeps the channel's digital input)")
 	args = parser.parse_args(argv)
 	with open(args.sync) as f:
 		sync = json.load(f)
 	if "sync" in sync and isinstance(sync["sync"], dict): # a trigger.json-style record holding it
 		sync = sync["sync"]
-	rises, falls = ReadEdges(args.edges, args.sample_rate)
+	rises, falls = ReadEdges(args.edges, args.sample_rate, args.wav_channel, args.wav_bit)
 	result = Match(rises, sync, falls, args.max_rate_error, args.segment_s, args.line_us, args.until_s)
 	rows = Rows(rises, falls, result)
 	res = result["residual_us"][result["pulse"] >= 0]
@@ -475,5 +539,12 @@ def Main(argv=None):
 	return summary, rows
 
 
+def Main(argv=None):
+	"""campy-syncmatch: exit status 0 once matched (a failed match exits with its reason). The console script exits
+	with what this returns, so it must be a status: Run's results there printed as an error, with status 1."""
+	Run(argv)
+	return 0
+
+
 if __name__ == "__main__":
-	Main()
+	sys.exit(Main())

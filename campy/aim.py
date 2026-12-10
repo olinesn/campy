@@ -59,6 +59,7 @@ REGIONS = ("centre", "whole")
 CLIPPED = 255
 AIM_BUFFERS = 3 # buffers per camera for campy-aim, newest frame only
 SLOW_LOAD_S = 2.0 # loading OpenCV took longer: say so, as the cameras open only after it
+STOP_EVERY_MS = 200 # --stop-file is looked for this often
 
 
 # ------------------------------------------------------------------ measuring a frame
@@ -355,6 +356,10 @@ class AimError(Exception):
 	"""campy-aim can't start: the config, or a camera, says why."""
 
 
+class SystemsLeftOpen(AimError):
+	"""campy-aim can't start, and a camera system did not close as it stopped: it ends at once (Main)."""
+
+
 def AimParams(params, rate):
 	"""
 	The config's params for campy-aim: every camera free-running at rate,
@@ -370,6 +375,9 @@ def AimParams(params, rate):
 	# a frame)
 	params["bufferSize"] = AIM_BUFFERS
 	params["bufferMode"] = "NewestOnly"
+	# Frames skipped are by design here (the newest only, nothing recorded): no "frame ID skipped" line per camera
+	# as it closes, which read as a fault (the counts are still kept in cam_params)
+	params["framesLostSaid"] = False
 	return params
 
 
@@ -395,6 +403,22 @@ class Rig:
 		self.started = time.monotonic() # campy-aim's start, as near as it can tell: the config read
 
 	def Open(self):
+		# When campy-aim can't start, the cameras close here, once OpenCameras has returned: Spinnaker's system is let
+		# go of only once nothing holds a camera of it, and OpenCameras' variables held the last camera's, one that
+		# had failed its setup (a mono camera asked for rgb24: "Can't clear a camera because something still holds a
+		# reference to the camera", a traceback, and exit code 134 as Spinnaker then aborted Python, EVO-X2, 8 December
+		# 2026)
+		why = self.OpenCameras()
+		if why is not None:
+			try:
+				self.Close()
+			except Exception as e:
+				raise SystemsLeftOpen("{}\nCould not close the camera systems: {}".format(why, ErrorText(e)))
+			raise AimError(why)
+		return self
+
+	def OpenCameras(self):
+		"""Opens every camera that will and starts it grabbing: None, or why campy-aim can't start."""
 		LoadMeasuring()
 		params = self.params
 		try:
@@ -406,11 +430,11 @@ class Rig:
 			params = unicam.SelectBySerial(self.systems, params)
 			# Each name to the camera it had at the last recording here; read, never written (Remember)
 			params, naming = cameranames.Name(self.systems, params, self.resolved.sources)
+			params["cameraNamedBy"] = naming.how # as campy-acquire's: a camera not found is said as its launch check says it
 			if naming.Text():
 				Say(naming.Text())
 		except unicam.CameraMissing as e:
-			self.Close()
-			raise AimError(str(e))
+			return str(e)
 		self.params = params
 		failed = []
 		for n in range(params["numCams"]):
@@ -444,11 +468,10 @@ class Rig:
 		if failed:
 			Say("Not opened: {}.".format("; ".join(failed)))
 		if not self.cameras:
-			self.Close()
-			raise AimError("No camera opened.")
+			return "No camera opened."
 		Say("{} camera{} free-running at {:g} fps (campy-aim records nothing).".format(len(self.cameras),
 			"" if len(self.cameras) == 1 else "s", self.rate))
-		return self
+		return None
 
 	def SetRegion(self, region):
 		self.region = region
@@ -549,13 +572,17 @@ def FirstFrameLine(rig, camera):
 		camera.firstAt - camera.started, camera.firstAt - rig.started)
 
 
-def RunText(rig, seconds=None, every=1.0, out=Say):
-	"""Each camera's numbers, a line each, every `every` seconds, for `seconds` (None: until Ctrl-C)."""
+def RunText(rig, seconds=None, every=1.0, out=Say, stop=None):
+	"""Each camera's numbers, a line each, every `every` seconds, for `seconds` (None: until Ctrl-C, or until the
+	file stop is there)."""
 	start = time.monotonic()
 	next_at = start + every
 	told = set() # the cameras whose first frame has been said
 	try:
 		while seconds is None or time.monotonic() - start < seconds:
+			if stop and os.path.exists(stop):
+				out("Stopped (the stop file {}).".format(stop))
+				break
 			now = time.monotonic()
 			if now < next_at:
 				time.sleep(min(0.05, next_at - now))
@@ -592,6 +619,8 @@ def Parser():
 	p.add_argument("--gain-step", type=float, default=1.0, help="The window's gain keys change the gain by this "
 		"(dB); with Shift by a tenth of it")
 	p.add_argument("--png", default=None, help="The window: save it as a PNG at the end (for checks)")
+	p.add_argument("--stop-file", default=None, help="End, closing the cameras, once this file is there (the "
+		"panel's Close campy-aim writes it)")
 	return p
 
 
@@ -616,13 +645,18 @@ def Main(argv=None):
 		rig.Open()
 	except AimError as e:
 		Say(str(e))
+		if isinstance(e, SystemsLeftOpen):
+			# Ends at once, as below: Spinnaker's own clean-up of a system that did not close aborts Python (134)
+			sys.stdout.flush()
+			sys.stderr.flush()
+			os._exit(1)
 		return 1
 	code = 1
 	try:
 		if window:
 			code = aimqt.Run(rig, args)
 		else:
-			code = RunText(rig, args.seconds, args.every)
+			code = RunText(rig, args.seconds, args.every, stop=args.stop_file)
 	finally:
 		try:
 			rig.Close()

@@ -18,3 +18,4 @@ select = [
 "tests/test_devices.py" = ["F811"]
 "tests/test_livemodels.py" = ["F811"]
 "tests/test_panel.py" = ["F811"]
+"tests/test_panel_aim.py" = ["F811"]

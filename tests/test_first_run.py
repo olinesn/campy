@@ -5,7 +5,7 @@ notices of an example config. Each was a Python traceback, or a screen of
 notices meant for configs written for an older campy, before 2.10.1.
 """
 
-import glob, importlib, os, subprocess, sys
+import glob, importlib, json, os, subprocess, sys
 
 import pytest
 
@@ -43,14 +43,23 @@ def import_fresh(monkeypatch, name):
 		sys.modules.pop(name, None) # a module loaded with a stand-in library stays out of the other tests' way
 
 
-def test_flir_without_pyspin_says_what_to_install(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_flir_without_pyspin_says_what_to_install(monkeypatch, platform):
 	monkeypatch.setitem(sys.modules, "PySpin", None) # not installed
+	monkeypatch.setattr(sys, "platform", platform)
 	with pytest.raises(unicam.LibraryMissing) as error:
 		import_fresh(monkeypatch, "campy.cameras.flir")
 	text = str(error.value)
 	assert text.startswith("campy can't open FLIR cameras: PySpin isn't installed in this Python environment ({})."
 		.format(sys.prefix)), text
-	assert "docs/install.md, step 3" in text and 'flirBackend: "aravis"' in text
+	if platform == "win32":
+		# Getting started tells Windows beginners to use Spinnaker: Aravis there needs MSYS2's Python, not conda's
+		assert 'docs/getting-started.md, "A FLIR camera on Windows"' in text, text
+		assert "aravis" not in text.lower(), text
+		with open(os.path.join(REPO, "docs", "getting-started.md"), encoding="utf-8") as f:
+			assert "\n#### A FLIR camera on Windows\n" in f.read() # the section the message names is still there
+	else:
+		assert "docs/install.md, step 3" in text and 'flirBackend: "aravis"' in text
 	assert "\n" not in text
 	assert isinstance(error.value, ImportError) # code that catches ImportError around a camera module still does
 
@@ -159,3 +168,42 @@ def test_the_launch_check_says_a_camera_not_found_as_before():
 		"to 2). Check that it is connected, or change cameraSelection.")
 	assert unicam.NotFound(dict(cam, cameraSelection=2), systems) is None
 	assert unicam.NotFound(dict(cam, cameraMake="ratcam"), systems) is None # a make that doesn't list its cameras
+
+
+# ------------------------------------------------------------------ a camera not found, its name remembered by serial
+
+REMEMBERED = "by the serials remembered on this computer. Check that its camera is connected."
+
+
+def test_a_name_remembered_by_serial_is_not_told_to_change_cameraselection():
+	# With names remembered by serial (campy/cameranames.py), campy sets cameraSelection, not the config: a name with no
+	# camera left had "no flir camera for cameraSelection 2; ... or change cameraSelection", a number the config never
+	# gave and advice that can't help (found in the review of #690, 8 December 2026)
+	systems = {"flir": {"serials": ["1", "2"]}}
+	cam = {"cameraMake": "flir", "cameraSelection": 2, "cameraName": "Top", "cameraNamedBy": "remembered"}
+	assert unicam.NotFound(cam, systems) == "no flir camera for it; the 2 found are other names' cameras, " + REMEMBERED
+	assert unicam.NotFound(cam, {"flir": {"serials": ["1"]}}) == "no flir camera for it; the 1 found is another " \
+		"name's camera, " + REMEMBERED
+	assert unicam.NotFound(cam, {"flir": {"serials": []}}) == "no flir camera for it; none were found. Check that " \
+		"it is connected."
+	assert unicam.NotFound(dict(cam, cameraSelection=1), systems) is None
+	# Named any other way, as before
+	for how in ("listing order", "cameraSelection", "cameraSerials", ""):
+		assert "or change cameraSelection" in unicam.NotFound(dict(cam, cameraNamedBy=how), systems)
+	assert "or change cameraSelection" in unicam.NotFound({k: v for k, v in cam.items() if k != "cameraNamedBy"},
+		systems)
+
+
+def test_campy_aim_says_a_remembered_name_with_no_camera_left_without_cameraselection(tmp_path):
+	# Top and Side remembered on this computer; only Top's camera is connected
+	pytest.importorskip("cv2")
+	from test_aim import rig_config, run_aim
+	config = rig_config(tmp_path, "rememberCameraNames: True", profile_lines=[])
+	with open(os.environ["CAMPY_CAMERA_NAMES_FILE"], "w") as f:
+		json.dump({"cameras": {"emu": {"Top": "emu0", "Side": "emu1"}}, "listed": {"emu": ["emu0", "emu1"]}}, f)
+	done, said = run_aim(tmp_path, config, "--text", "--seconds", "1.5", "--rate", "10",
+		env=dict(os.environ, CAMPY_EMU_SERIALS="emu0"))
+	assert done.returncode == 0, said
+	assert "Not opened: Side (no emu camera for it; the 1 found is another name's camera, " + REMEMBERED + ")." in said, \
+		said
+	assert "change cameraSelection" not in said and "1 camera free-running at 10 fps" in said, said

@@ -19,11 +19,17 @@ How campy-acquire names the cameras, first that applies:
      the driver's order. Said at startup, louder when the driver's order
      changed since the last recording (a cable moved to another USB port).
   4. The driver's list order, as campy did before 2.10.0, said loudly.
-In every case campy says the cameraSerials line that pins the names.
+In every case campy says the cameraSerials line that pins the names, once
+every camera is found. Nothing is said when no name can go to another
+camera (Alone: one camera of its make), and a camera not found is left for
+the launch check to say.
 
 After a recording starts (cameras found, preflight passed) the names it used
 are remembered (Remember), unless cameraSerials or cameraSelection picked
 them: a profile that pins some cameras never moves another profile's names.
+With rememberCameraNames: False the memory is neither read nor written
+(Remembering): the names go in the driver's order (4), and what other
+profiles on this computer remembered stays as it was.
 
 Every camera process lists the cameras again (campy.OpenSystems): the main
 process hands it the serials it chose (ENV), so that each opens the same
@@ -148,12 +154,47 @@ def Current(systems, params):
 
 
 def PinLine(params, serials):
-	return "cameraSerials: [{}]".format(", ".join(str(s) if s is not None else "?" for s in serials))
+	"""
+	The cameraSerials line that pins each name to its camera; None while a
+	camera isn't found, since a "?" in it can't go into a rig profile (the
+	launch check says which camera that is).
+	"""
+	if any(s is None for s in serials):
+		return None
+	return "cameraSerials: [{}]".format(", ".join(str(s) for s in serials))
 
 
 def Pairs(params, serials, cams):
+	# Each name and its serial; a camera not found is left out, for the launch check to say
 	names = params["cameraNames"]
-	return ", ".join("{} {}".format(names[n], serials[n] if serials[n] is not None else "(none found)") for n in cams)
+	return ", ".join("{} {}".format(names[n], serials[n]) for n in cams if serials[n] is not None)
+
+
+def Alone(systems, params, cams, memory=None):
+	"""
+	Whether no name can go to another camera: of each make, the config gives
+	one name, the camera driver lists at most one camera, and that camera is
+	not remembered under another name (naming it would move that name,
+	Remember). Then the names need no word: no USB port can swap them, and
+	each camera's serial is in its ready line, session.json and
+	metadata.csv. A new user's first recording, with one camera, said a frame
+	of !! lines asking to check each name and pin it (8 December 2026).
+	"""
+	makes, names = Makes(params), params["cameraNames"]
+	for n in cams:
+		listed = Listed(systems, makes[n])
+		others = set(s for name, s in (memory or {}).get(makes[n], {}).items() if name != names[n])
+		if sum(1 for m in cams if makes[m] == makes[n]) > 1 or len(listed) > 1 or others.intersection(listed):
+			return False
+	return True
+
+
+def PastTheList(systems, params, n):
+	# A place past the camera driver's list, for a name with no camera: the launch check (preflight.CheckDevices) FAILs
+	# it as not found, and campy-aim doesn't open it, where its own place could be another name's camera
+	selection = params["cameraSelection"][n]
+	listed = len(Listed(systems, Makes(params)[n]))
+	return max(selection, listed) if isinstance(selection, int) else listed
 
 
 class Choice:
@@ -204,41 +245,64 @@ def Name(systems, params, sources=None, memory=None, listed_before=None):
 			Pairs(params, serials, cams))])
 	if SelectionGiven(params, sources):
 		serials = Current(systems, params)
-		return params, Choice("cameraSelection", serials, [
+		if not any(serials[n] is not None for n in cams):
+			return params, Choice("cameraSelection", serials, [])
+		pin = PinLine(params, serials)
+		return params, Choice("cameraSelection", serials, [line for line in [
 			"Camera names by cameraSelection, the place of each camera in the camera driver's list, which can "
 			"change when a cable moves to another USB port: {}.".format(Pairs(params, serials, cams)),
 			"To tie each name to its camera for good, put this in the rig profile instead of cameraSelection: "
-			"{}".format(PinLine(params, serials))])
+			"{}".format(pin) if pin else None] if line])
 	listed = Current(systems, params)
-	remember = str(params.get("rememberCameraNames", True)).lower() not in ("false", "off", "0", "no")
+	remember = Remembering(params)
 	problem = None
 	if memory is None and remember:
 		memory, problem = Load()
 		if listed_before is None:
 			listed_before = LastListed()
 	if not remember:
-		return params, Choice("listing order", listed, [
+		if Alone(systems, params, cams, memory) or not any(listed[n] is not None for n in cams):
+			return params, Choice("listing order", listed, [])
+		pin = PinLine(params, listed)
+		return params, Choice("listing order", listed, [line for line in [
 			"Camera names in the order the camera driver lists the cameras (rememberCameraNames: False, and no "
 			"cameraSerials): {}.".format(Pairs(params, listed, cams)),
 			"That order follows the USB ports: a cable moved to another port swaps the names, and a calibration "
 			"or a cage made with the old names then goes with the wrong camera.",
-			"To tie each name to its camera, put this in the rig profile: {}".format(PinLine(params, listed))],
+			"To tie each name to its camera, put this in the rig profile: {}".format(pin) if pin else None] if line],
 			loud=True)
 	serials, moved, gone, new = Assign(systems, params, cams, memory or {})
 	selection = list(params["cameraSelection"])
 	for n in cams:
 		if serials[n] is not None:
 			selection[n] = Listed(systems, makes[n]).index(serials[n])
+		else:
+			# Its own place could be another name's camera, when a camera before it in the list was unplugged: the
+			# launch check passed it, and two names went to one camera
+			selection[n] = PastTheList(systems, params, n)
 	params["cameraSelection"] = selection
 	names = params["cameraNames"]
 	lines = [problem + "." if problem else None]
 	known = [n for n in cams if names[n] in (memory or {}).get(makes[n], {})]
-	if not known:
+	how = "remembered" if known else "listing order"
+	replaced = [n for n in gone if serials[n] is not None]
+
+	def Replaced(n):
+		return "{}: its camera (serial {}) isn't connected; {} takes the name, a camera not seen with it before.".format(
+			names[n], memory[makes[n]][names[n]], serials[n])
+
+	if Alone(systems, params, cams, memory):
+		# Nothing to tell apart: only a camera swapped for another is said, in a plain line, and one not found is the
+		# launch check's to say. Remembered as ever (campy.py)
+		lines += [Replaced(n) for n in replaced]
+		return params, Choice(how, serials, [line for line in lines if line], loud=bool(problem))
+	found = [n for n in cams if serials[n] is not None]
+	if found and not known:
 		lines += ["No camera names are remembered on this computer yet ({}): named in the order the camera driver "
 			"lists the cameras, which follows the USB ports: {}.".format(Path(), Pairs(params, serials, cams)),
 			"Check that each name is on the camera you expect. From now on campy keeps each name with that "
 			"camera's serial number, wherever it is plugged in."]
-	else:
+	elif found:
 		lines += ["Camera names by the serial numbers remembered on this computer ({}): {}.".format(Path(),
 			Pairs(params, serials, cams))]
 	# Names not in the driver's order: loud only when that order changed since the last recording (or isn't known),
@@ -253,16 +317,19 @@ def Name(systems, params, sources=None, memory=None, listed_before=None):
 		lines.append("{} {} not in the camera driver's order, as at the last recording: each keeps its name by its "
 			"serial.".format(", ".join(names[n] for n in steady), "is" if len(steady) == 1 else "are"))
 	for n in gone:
-		lines.append("{}: its camera (serial {}) isn't connected; {} takes the name, a camera not seen with it "
-			"before.".format(names[n], memory[makes[n]][names[n]], serials[n] if serials[n] else "no camera"))
-	unseen = [n for n in new if n not in gone]
+		# A camera swapped for another, said loudly; or none left to take the name, which the launch check FAILs by a
+		# place past the list (PastTheList): the serial says which camera to plug back in
+		lines.append(Replaced(n) if n in replaced else "{}: its camera (serial {}) isn't connected: plug it back "
+			"in.".format(names[n], memory[makes[n]][names[n]]))
+	unseen = [n for n in new if n not in gone and serials[n] is not None]
 	if unseen and known:
-		lines.append("Not seen before on this computer: {}.".format(", ".join("{} {}".format(names[n],
-			serials[n] if serials[n] is not None else "(none found)") for n in unseen)))
-	lines.append("To pin each name to its camera in the rig profile itself: {}".format(PinLine(params, serials)))
+		lines.append("Not seen before on this computer: {}.".format(Pairs(params, serials, unseen)))
+	pin = PinLine(params, serials)
+	if pin:
+		lines.append("To pin each name to its camera in the rig profile itself: {}".format(pin))
 	lines = [line for line in lines if line]
-	return params, Choice("remembered" if known else "listing order", serials, lines,
-		loud=bool(not known or changed or gone or problem))
+	# Loud where a name could be on another camera than the user expects; a camera not found stops at the launch check
+	return params, Choice(how, serials, lines, loud=bool((found and not known) or changed or replaced or problem))
 
 
 def Assign(systems, params, cams, memory):
@@ -307,6 +374,18 @@ def Assign(systems, params, cams, memory):
 	return serials, moved, gone, new
 
 
+def Remembering(params):
+	"""
+	Whether this run uses the memory (rememberCameraNames, default True;
+	False, off, 0 or no, in any case, turn it off). Off, Name reads nothing
+	from Path() and a recording writes nothing to it (campy.OpenSystems):
+	in campy 2.10.0 it still wrote the names it used there, after every
+	recording, and so could move a name another profile on this computer
+	remembered (8 December 2026).
+	"""
+	return str(params.get("rememberCameraNames", True)).lower() not in ("false", "off", "0", "no")
+
+
 def Remember(params, serials, memory=None, path=None, systems=None):
 	"""
 	Remembers each camera's name by its serial (cameras of MAKES with one):
@@ -348,9 +427,10 @@ def Hand(choice):
 def Follow(systems, params):
 	"""
 	In a camera process: each camera to the serial the main process chose
-	(ENV), whatever order this process's list is in. A serial no longer
-	there raises unicam.CameraMissing. Without ENV, or with cameraSerials,
-	nothing changes.
+	(ENV), whatever order this process's list is in, and one it found none
+	for past the list (PastTheList), as there. A serial no longer there
+	raises unicam.CameraMissing. Without ENV, or with cameraSerials, nothing
+	changes.
 	"""
 	text = os.environ.get(ENV)
 	if not text or Given(params.get("cameraSerials")):
@@ -360,6 +440,8 @@ def Follow(systems, params):
 	selection = list(params["cameraSelection"])
 	for n in range(min(len(serials), params["numCams"])):
 		if serials[n] is None:
+			# The main process found no camera for it: not the camera at its place in this list, another name's
+			selection[n] = PastTheList(systems, params, n)
 			continue
 		found = Listed(systems, makes[n])
 		if str(serials[n]) not in found:
