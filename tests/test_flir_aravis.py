@@ -456,7 +456,7 @@ def test_frame_rate_limits_for_the_launch_check(aravis):
 
 # ------------------------------------------------------------------ frames
 
-def test_frames_their_ids_times_and_images(aravis):
+def test_frames_their_ids_times_and_images(aravis, capsys):
 	module, _ = aravis
 	camera, _ = open_camera(module)
 	payload = bytes(range(256)) * (1280 * 1024 // 256) + b"chunk data at the end"
@@ -474,6 +474,11 @@ def test_frames_their_ids_times_and_images(aravis):
 	cam = params()
 	module.SaveFramesLost(cam, camera)
 	assert (cam["flirFramesLost"], cam["flirFramesIncomplete"]) == (2, 0)
+	assert "2 frames lost before they reached campy" in capsys.readouterr().out
+	# campy-aim (framesLostSaid False): counted, not said, as it skips frames by design
+	cam = params(framesLostSaid=False)
+	module.SaveFramesLost(cam, camera)
+	assert cam["flirFramesLost"] == 2 and "lost" not in capsys.readouterr().out
 
 
 def test_newest_only_hands_over_the_newest_frame_waiting_and_gives_the_older_back(aravis, capsys):

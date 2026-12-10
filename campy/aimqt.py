@@ -18,7 +18,10 @@ it); up and down its gain by --gain-step dB (1), with Shift by a tenth of
 that; z (or Enter, or a double click) its centre at 1:1, one frame pixel to
 one screen pixel, for fine focus, and z again every camera; r its focus
 peak again, Shift+R every camera's; s saves every camera's gain as
-cameraGain into the config; q or Esc quits (Esc first leaves the 1:1 view).
+cameraGain into the config; q or Esc quits (Esc first leaves the 1:1 view),
+once its question is answered "Close campy-aim": a key is too easily pressed
+by mistake (the window's close button and the panel's Close campy-aim close
+it at once).
 """
 
 import math, os, signal, sys, time
@@ -26,7 +29,7 @@ import math, os, signal, sys, time
 import numpy as np
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from campy import aim
+from campy import aim, qtask
 from campy.utils.utils import Say
 
 Qt = QtCore.Qt
@@ -299,6 +302,8 @@ class Window(QtWidgets.QWidget):
 		self.showClipped = True
 		self.failed = None
 		self.message = "" # what the last action did (a save, a gain change refused)
+		self.unsaved = False # a gain changed since the last save
+		self.Confirm = self.ConfirmClose # q and Esc ask this first (tests answer it)
 		self.saidAt = 0.0
 		self.start = time.monotonic()
 		self.setWindowTitle("campy-aim: {}".format(rig.config))
@@ -333,7 +338,7 @@ class Window(QtWidgets.QWidget):
 		column.addWidget(self.status)
 		help = QtWidgets.QLabel("Left/right, Tab or 1-9: a camera. Up/down: its gain ({:g} dB; Shift {:g}). r: its "
 			"focus peak again (Shift+R: all). z: its centre at 1:1. s: save every camera's gain as cameraGain. q: "
-			"quit.".format(self.gainStep, self.gainStep / 10))
+			"quit (it asks first).".format(self.gainStep, self.gainStep / 10))
 		help.setWordWrap(True)
 		help.setStyleSheet("color: #9a9a9a;")
 		column.addWidget(help)
@@ -402,10 +407,13 @@ class Window(QtWidgets.QWidget):
 		got = camera.Step(step)
 		self.message = "{}: gain to {:.1f} dB.".format(camera.name, got) if got is not None else \
 			"{}: {}.".format(camera.name, camera.gainSaid)
+		if got is not None:
+			self.unsaved = True
 
 	def Save(self):
 		try:
 			self.message = self.rig.SaveGains()
+			self.unsaved = False
 		except aim.AimError as e:
 			self.message = str(e)
 		Say(self.message)
@@ -447,12 +455,25 @@ class Window(QtWidgets.QWidget):
 			if self.zoom:
 				self.Zoom()
 			else:
-				self.close()
+				self.Quit()
 		elif key == "q":
-			self.close()
+			self.Quit()
 		self.Sync()
 		self.Say()
 		self.picture.update()
+
+	def Quit(self):
+		# q, or Esc outside the 1:1 view: closes once its question is answered yes
+		if self.Confirm():
+			self.close()
+		else:
+			self.message = "Still open."
+
+	def ConfirmClose(self):
+		# q and Esc: "Close campy-aim?", "Keep it open" by default (campy/qtask.py)
+		return qtask.CloseAsked(self, "campy-aim", "The gains changed here and not saved (s) are lost: the next "
+			"recording opens the cameras with the config's." if self.unsaved else "The cameras are let go of for the next "
+			"recording.")
 
 	def keyPressEvent(self, event):
 		keys = {Qt.Key_Up: "up", Qt.Key_Down: "down", Qt.Key_Left: "left", Qt.Key_Right: "right", Qt.Key_Tab: "tab",
@@ -495,6 +516,16 @@ def Run(rig, args):
 	window.show()
 	if args.seconds:
 		QtCore.QTimer.singleShot(int(args.seconds * 1000), window.close)
+	stop = getattr(args, "stop_file", None)
+	if stop:
+		# The panel's Close campy-aim: closes at once, as the window's close button does (no question)
+		def Look():
+			if os.path.exists(stop) and window.isVisible():
+				Say("Closed from the panel's page (its stop file).")
+				window.close()
+		watch = QtCore.QTimer(window)
+		watch.timeout.connect(Look)
+		watch.start(aim.STOP_EVERY_MS)
 	if args.png and args.seconds:
 		# The window as it is just before it closes
 		QtCore.QTimer.singleShot(int(max(args.seconds - 0.3, 0.2) * 1000), lambda: window.grab().save(args.png))

@@ -5,7 +5,7 @@ cameras end to end (free-running whatever the trigger, nothing recorded), a
 gain change and "save gains", and the window on Qt's offscreen platform.
 """
 
-import os, re, subprocess, sys, time, types
+import os, re, subprocess, sys, threading, time, traceback, types
 
 import numpy as np
 import pytest
@@ -271,6 +271,7 @@ def test_cameras_hold_few_frames_newest_first_so_the_picture_keeps_up():
 	for backend in ("spinnaker", "aravis"):
 		params = aim.AimParams(dict(config, flirBackend=backend), 10)
 		assert (params["bufferSize"], params["bufferMode"]) == (aim.AIM_BUFFERS, "NewestOnly")
+		assert params["framesLostSaid"] is False # the frames it skips by design aren't said as lost when it closes
 	assert aim.AIM_BUFFERS <= 3
 	assert config["bufferSize"] == 100 # the config's own params are left as they were
 
@@ -471,8 +472,17 @@ def test_the_window_shows_every_camera_and_its_keys_work(qt, rig, tmp_path):
 	k, rect = window.picture.tiles[0]
 	qt.QtTest.QTest.mouseClick(window.picture, qt.Qt.LeftButton, pos=rect.center())
 	assert window.selected == 0
+	# q, or Esc out of 1:1, asks first ("Keep it open": still open); then closes once answered "Close campy-aim"
+	asked = []
+	window.Confirm = lambda: asked.append(window.unsaved) or False
 	qt.QtTest.QTest.keyClick(window, qt.Qt.Key_Q)
-	assert not window.isVisible()
+	qt.QtTest.QTest.keyClick(window, qt.Qt.Key_Escape)
+	assert asked == [False, False] and window.isVisible() # the gains were saved (s) above
+	qt.QtTest.QTest.keyClick(window, qt.Qt.Key_Up)
+	assert wait_for(lambda: r.cameras[0].GainDb() == 2)
+	window.Confirm = lambda: asked.append(window.unsaved) or True
+	qt.QtTest.QTest.keyClick(window, qt.Qt.Key_Q)
+	assert asked[-1] is True and not window.isVisible() # a gain changed since the save: the question says so
 
 
 @qt_only
@@ -518,3 +528,92 @@ def test_campy_aim_opens_its_window_and_saves_a_png(tmp_path):
 	done, said = run_aim(tmp_path, config, "--seconds", "3", "--png", str(png), env=OFFSCREEN)
 	assert done.returncode == 0, said
 	assert png.stat().st_size > 1000, said
+
+
+@qt_only
+@pytest.mark.parametrize("answer, closes", [("enter", False), ("esc", False), ("space", False), ("close", True)])
+def test_the_close_question_keeps_the_window_unless_close_is_pressed(qt, answer, closes):
+	# campy/qtask.py, for campy-aim's window and campy-live-view's: "Keep it open" is the default, so Enter, Space or
+	# Esc (a key pressed twice by mistake) keeps it
+	from PyQt5 import QtWidgets
+	from campy import qtask
+	parent = QtWidgets.QWidget()
+	seen = {}
+
+	def Answer():
+		box = qt.app.activeModalWidget()
+		if box is None: # not shown yet
+			qt.QtCore.QTimer.singleShot(50, Answer)
+			return
+		try: # an error in a Qt slot ends the process (PyQt5): say it, close the box, and let the test fail instead
+			# Never hang: a box still open after 5 s is closed, and the test fails (the timer goes with the box)
+			guard = qt.QtCore.QTimer(box)
+			guard.setSingleShot(True)
+			guard.timeout.connect(lambda: (seen.update(stuck=True), box.done(0)))
+			guard.start(5000)
+			seen["text"], seen["detail"] = [box.findChild(QtWidgets.QLabel, name).text() for name in (qtask.TEXT,
+				qtask.DETAIL)]
+			focused = box.focusWidget()
+			seen["focus"] = focused.objectName() if focused is not None else None # the button a key goes to
+			seen["default"] = [b.objectName() for b in box.findChildren(QtWidgets.QPushButton) if b.isDefault()]
+			if answer == "close":
+				box.findChild(QtWidgets.QPushButton, qtask.CLOSE).click()
+			else:
+				qt.QtTest.QTest.keyClick(focused or box, {"enter": qt.Qt.Key_Return, "esc": qt.Qt.Key_Escape,
+					"space": qt.Qt.Key_Space}[answer])
+		except Exception:
+			seen["error"] = traceback.format_exc()
+			box.done(0)
+
+	# Asked inside the app's own loop, as campy-aim and campy-live-view ask it. Outside it, a window an earlier test
+	# closed (closeEvent: app.quit()) leaves Qt 5 quitting every loop at once, the question's too, until app.exec_()
+	got = []
+
+	def Ask():
+		qt.QtCore.QTimer.singleShot(50, Answer)
+		got.append(qtask.CloseAsked(parent, "campy-aim", "The cameras are let go of."))
+		qt.app.quit()
+
+	qt.QtCore.QTimer.singleShot(0, Ask)
+	qt.app.exec_()
+	assert "error" not in seen, seen.get("error")
+	assert got == [closes]
+	assert seen == {"text": "Close campy-aim?", "detail": "The cameras are let go of.", "focus": qtask.KEEP,
+		"default": [qtask.KEEP]}
+	parent.deleteLater()
+
+
+def test_text_mode_ends_when_the_stop_file_is_there(tmp_path):
+	# --stop-file (the panel's Close campy-aim): --text ends at its next look, and says so
+	stop = tmp_path / "aim.stop"
+	rig = types.SimpleNamespace(cameras=[], started=time.monotonic())
+	said = []
+	threading.Timer(0.3, lambda: stop.write_text("stop\n")).start()
+	t0 = time.monotonic()
+	assert aim.RunText(rig, seconds=30, every=0.1, out=said.append, stop=str(stop)) == 0
+	assert time.monotonic() - t0 < 5 and said[-1] == "Stopped (the stop file {}).".format(stop)
+
+
+@qt_only
+def test_the_window_closes_without_asking_when_the_stop_file_is_there(tmp_path):
+	# The panel's Close campy-aim: the window closes as from its close button, its cameras closed, exit code 0
+	config = rig_config(tmp_path, "cameraGain: 0")
+	stop = tmp_path / "aim.stop"
+	env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=REPO, PYTHONUNBUFFERED="1")
+	env.pop("IMAGEIO_FFMPEG_EXE", None)
+	process = subprocess.Popen([sys.executable, "-m", "campy.aim", str(config), "--seconds", "120", "--stop-file",
+		str(stop)], cwd=str(tmp_path), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+	lines = []
+	reader = threading.Thread(target=lambda: lines.extend(process.stdout), daemon=True)
+	reader.start()
+	try:
+		assert wait_for(lambda: any("free-running at 10 fps" in line for line in lines), timeout=60), "".join(lines)
+		stop.write_text("stop\n")
+		t0 = time.monotonic()
+		assert process.wait(timeout=60) == 0, "".join(lines)
+		assert time.monotonic() - t0 < 30
+	finally:
+		if process.poll() is None:
+			process.kill()
+	reader.join(5)
+	assert "Closed from the panel's page (its stop file)." in "".join(lines)

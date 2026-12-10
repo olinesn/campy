@@ -209,7 +209,7 @@ A window opens with the camera live, recording nothing ([Aiming and focusing](ai
 2. **Focus**: turn the focus ring slowly one way until the focus score falls, then back until its bar is full again.
 3. **Gain**, if the picture is still too dark: the Up and Down arrow keys, then `s` saves the gain into your config.
 
-`q` or Esc closes the window.
+`q` or Esc closes the window, once you answer **Close campy-aim** to its question (**Keep it open** is the default, so a key pressed by mistake never closes it).
 
 ### Record
 

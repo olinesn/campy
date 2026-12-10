@@ -59,6 +59,7 @@ REGIONS = ("centre", "whole")
 CLIPPED = 255
 AIM_BUFFERS = 3 # buffers per camera for campy-aim, newest frame only
 SLOW_LOAD_S = 2.0 # loading OpenCV took longer: say so, as the cameras open only after it
+STOP_EVERY_MS = 200 # --stop-file is looked for this often
 
 
 # ------------------------------------------------------------------ measuring a frame
@@ -374,6 +375,9 @@ def AimParams(params, rate):
 	# a frame)
 	params["bufferSize"] = AIM_BUFFERS
 	params["bufferMode"] = "NewestOnly"
+	# Frames skipped are by design here (the newest only, nothing recorded): no "frame ID skipped" line per camera
+	# as it closes, which read as a fault (the counts are still kept in cam_params)
+	params["framesLostSaid"] = False
 	return params
 
 
@@ -568,13 +572,17 @@ def FirstFrameLine(rig, camera):
 		camera.firstAt - camera.started, camera.firstAt - rig.started)
 
 
-def RunText(rig, seconds=None, every=1.0, out=Say):
-	"""Each camera's numbers, a line each, every `every` seconds, for `seconds` (None: until Ctrl-C)."""
+def RunText(rig, seconds=None, every=1.0, out=Say, stop=None):
+	"""Each camera's numbers, a line each, every `every` seconds, for `seconds` (None: until Ctrl-C, or until the
+	file stop is there)."""
 	start = time.monotonic()
 	next_at = start + every
 	told = set() # the cameras whose first frame has been said
 	try:
 		while seconds is None or time.monotonic() - start < seconds:
+			if stop and os.path.exists(stop):
+				out("Stopped (the stop file {}).".format(stop))
+				break
 			now = time.monotonic()
 			if now < next_at:
 				time.sleep(min(0.05, next_at - now))
@@ -611,6 +619,8 @@ def Parser():
 	p.add_argument("--gain-step", type=float, default=1.0, help="The window's gain keys change the gain by this "
 		"(dB); with Shift by a tenth of it")
 	p.add_argument("--png", default=None, help="The window: save it as a PNG at the end (for checks)")
+	p.add_argument("--stop-file", default=None, help="End, closing the cameras, once this file is there (the "
+		"panel's Close campy-aim writes it)")
 	return p
 
 
@@ -646,7 +656,7 @@ def Main(argv=None):
 		if window:
 			code = aimqt.Run(rig, args)
 		else:
-			code = RunText(rig, args.seconds, args.every)
+			code = RunText(rig, args.seconds, args.every, stop=args.stop_file)
 	finally:
 		try:
 			rig.Close()
