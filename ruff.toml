@@ -25,3 +25,4 @@ select = [
 "tests/test_liveview_color.py" = ["F811"]
 "tests/test_liveviewqt.py" = ["F811"]
 "tests/test_panel.py" = ["F811"]
+"tests/test_panel_aim.py" = ["F811"]

@@ -1797,7 +1797,7 @@ def SaveFramesLost(cam_params, camera):
 		before = counts.started.get(name, 0)
 		cam_params["flir" + name] = value - before if value >= before else value
 	text = FramesLostText(cam_params)
-	if text:
+	if text and cam_params.get("framesLostSaid", True): # campy-aim: off (aim.AimParams), it skips frames by design
 		Say(text)
 
 

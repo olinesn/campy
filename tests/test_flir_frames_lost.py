@@ -321,6 +321,18 @@ def test_frames_spinnaker_dropped(flir, capsys):
 		"Only).\n"
 
 
+def test_campy_aim_keeps_the_frames_lost_without_saying_them(flir, capsys):
+	# campy-aim (framesLostSaid False): newest only skips frames by design; the line read as a fault as it closed
+	camera = FakeCamera(frames(1, 2, 6), counters(StreamDroppedFrameCount=(0, 3), StreamLostFrameCount=(0, 0)))
+	camera, cam = flir.OpenCamera(params(camera, bufferMode="Newest Only", framesLostSaid=False))
+	flir.StartGrabbing(camera)
+	for frameNumber in range(3):
+		flir.GrabFrame(camera, frameNumber)
+	flir.CloseCamera(cam, camera)
+	assert capsys.readouterr().out == CLOSING
+	assert (cam["flirFramesLost"], cam["flirStreamDroppedFrameCount"]) == (3, 3)
+
+
 def test_the_camera_s_own_counters(flir, capsys):
 	# As the EVO-X2's Blackfly S, its camera thread held for 3 s at 80 fps:
 	# 99 frames dropped on the camera, none in Spinnaker. They count from the
