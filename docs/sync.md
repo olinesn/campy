@@ -198,6 +198,32 @@ avisoft:
 
 `audio\avisoft.json` keeps what ran: RECORDER's arguments, the configuration, the sync channel, when it started and stopped, and each `.wav` file's size.
 
+**More than one channel** (two microphones, say): make the configuration in RECORDER itself, not by editing an `.ini`.
+1. Open **Options → Configuration…**.
+2. For each channel's row in the list, pick the UltraSoundGate under **Device** and its input under **Channel**, tick **Active**, and set **Trigger** to "permanent (unlimited)".
+3. Save it with **Save As…** (under Config. File), in RECORDER's own folder, with a name without an underscore.
+4. Give that name as `config:` (for example `config: twomics.ini`).
+
+An `.ini` edited by hand easily goes wrong: its `id<n>` is the UltraSoundGate's number (0 for every input of a single 416H), not the input's. Channels written with `id1=1` and up made RECORDER USGH 4.4.2.36 stop with "USB Interface Error … IOCTL_USBIO_SET_CONFIGURATION failed" at every start (2 and 4 channels, at 250 and 125 kHz), while the same two channels saved from RECORDER recorded every time.
+
+RECORDER writes each channel into a folder of its own, named after the channel (`audio\ch1\`, `audio\ch2\`). Each channel keeps its own DIN in bit 0, so the sync line is only in the file of the channel whose DIN is wired (`sync_channel`), and only that file gets a `_frames.csv`. The channels of one UltraSoundGate share its sample clock and their files have the same number of samples, so the times in channel 1's `_frames.csv` hold for the other channels' files too.
+
+**On real hardware with two microphones** (10 December 2026, the same Dell Pro Tower Plus and 416H): two microphones were on inputs 1 and 2, the sync line on DIN 1, and the configuration was saved from RECORDER. One `campy-session run` of 60 s at 60 fps:
+- every camera saved 3,600 frames;
+- RECORDER wrote 69.4 s into `ch1\` and into `ch2\`, 34,702,314 bytes each;
+- the audio step matched 104 of 104 pulses in channel 1's bit 0, on one line, with residuals of 2.9 µs at most and 1.3 µs rms, and the 416H's clock ran 85.8 ppm fast;
+- channel 2's bit 0 never changed (its DIN isn't wired).
+
+Each microphone hears the room, not just its own noise. In a 30 s recording with input 3 empty (from 10 s in, after the empty input settled):
+
+| Input | RMS | Energy | 20.1 kHz tone above its surroundings |
+|---|---|---|---|
+| 1, microphone | −32.6 dBFS | 90% between 2.1 and 20.3 kHz | 48.5 dB |
+| 2, microphone | −29.1 dBFS | 90% between 1.8 and 20.2 kHz | 40.7 dB |
+| 3, nothing plugged in | −64.4 dBFS | spread up to 125 kHz | 2.6 dB |
+
+The steady 20.1 kHz tone is a sound in that room: both microphones hear it and the empty input doesn't. Finger snaps near the microphones took both to full scale (0 dBFS). The empty input takes about 6 s after RECORDER starts to settle from a DC offset.
+
 The other keys: `exe` (RECORDER's program, by default where its installer puts it). The start and stop are tested with a stand-in RECORDER (`tests/test_avisoft.py`), including whole `campy-session run` recordings with emulated cameras.
 
 ## The ChronicRecord Pico's sync line to the OneBox
