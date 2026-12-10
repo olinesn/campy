@@ -153,7 +153,15 @@ Export the sync line's rises from the recorder (and its falls, if you can), then
 campy-syncmatch edges.csv --sync <recording>/sync.json [--sample-rate 30000] [--frames 72000]
 ```
 
-The edges file is a `.npy` array or a `.csv`/`.txt` file: one pulse per row, its rise time and optionally its fall time, with an optional header line. The times are in seconds, or sample numbers with `--sample-rate`. The ChronicRecord Pico's `sync_*.json` works as `--sync` too (it has no frame period, so no edge is held back).
+The edges file is a `.npy` array or a `.csv`/`.txt` file: one pulse per row, its rise time and optionally its fall time, with an optional header line. The times are in seconds, or sample numbers with `--sample-rate`.
+
+It can also be a `.wav` file that carries the sync line in one bit of its samples. An Avisoft UltraSoundGate (such as the 416H) keeps each channel's digital input (DIN) in bit 0 of its 16-bit samples, to the sample. So wire the sync pin to DIN 1, and campy-syncmatch reads the rises and falls from the audio file itself, at the file's own sample rate:
+
+```bash
+campy-syncmatch <recording>/audio/ch1/<file>.wav --sync <recording>/sync.json --frames 3600
+```
+
+`--wav-channel` (1 by default) picks the channel and `--wav-bit` (0 by default) the bit. An unwired DIN reads 1 throughout, and campy-syncmatch says so. A pulse cut by the file's start or end is left out. The audio itself loses only that one bit. RECORDER USGH keeps the digital inputs in 16-bit recordings only, not in 8-bit ones. The ChronicRecord Pico's `sync_*.json` works as `--sync` too (it has no frame period, so no edge is held back).
 
 What it does:
 - works out every planned edge from the seed, with the held ones where the sketch put them;
@@ -163,7 +171,15 @@ What it does:
 
 It writes `<edges>_syncmatch.csv` (one row per pulse: recorder time, pulse number, board time, residual, or why it is missing or extra) and `<edges>_syncmatch.json` (the fit and the counts). With `--frames N`, it also writes `<edges>_frames.csv`: frame *k*'s trigger on the recorder's clock, for the first *N* frames. A camera that missed triggers, or a trigger that paused, still needs `campy-align`'s trigger numbers to say which trigger each saved frame came from.
 
-Tested on made-up pulses (`tests/test_syncmatch.py`): crystal-like (3 and 40 ppm), resonator-like (0.5%) and internal-oscillator-like (1% and 2.5%) clocks, sampled at 25 or 30 kHz, with 1 to 2% of pulses lost, stray pulses added, and the recorder starting late. Every pulse was matched, with residuals within about half a sample (under 20 µs at 30 kHz). The test also runs the simulated sketch's own sync edges through a recorder clock running 0.4% fast, and checks every frame's trigger time to within 30 µs. Not yet checked: a real board's sync line recorded by a real recorder (the test above had nothing on the sync pin).
+Tested on made-up pulses (`tests/test_syncmatch.py`): crystal-like (3 and 40 ppm), resonator-like (0.5%) and internal-oscillator-like (1% and 2.5%) clocks, sampled at 25 or 30 kHz, with 1 to 2% of pulses lost, stray pulses added, and the recorder starting late. Every pulse was matched, with residuals within about half a sample (under 20 µs at 30 kHz). The test also runs the simulated sketch's own sync edges through a recorder clock running 0.4% fast, and checks every frame's trigger time to within 30 µs. The `.wav` input is tested on made-up 16-bit files with the sync line in one channel's bit 0, read whole and in small pieces.
+
+**On real hardware** (10 December 2026, a Dell Pro Tower Plus with Windows 11): the trigger Arduino (a Nano ESP32) drove 8 FLIR Blackfly S cameras at 60 fps for 60 s, with `syncPin: 7` wired to DIN 1 of an Avisoft UltraSoundGate 416H recording one channel at 250 kHz through RECORDER USGH 4.4.2.36. Results:
+- every camera saved 3,600 frames;
+- the WAV's bit 0 held 101 pulses, 9.972 to 10.012 ms wide (one sample is 4 µs);
+- all 101 matched the board's plan, none missing or extra, on one line, with residuals of 2.5 µs at most and 1.3 µs rms;
+- the 416H's clock ran 85.9 ppm fast against the board's, 0.31 s an hour, so a long recording needs the fit, not the nominal sample rate.
+
+Not yet checked on real hardware: other recorders, hour-long sessions, and a recorder whose file is split into several.
 
 ## The ChronicRecord Pico's sync line to the OneBox
 
