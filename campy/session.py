@@ -181,6 +181,8 @@ POST = {
 		"without re-encoding, checked packet by packet"),
 	"align": ((bool,), True, "campy-align: every camera on the trigger's timeline (aligned.csv, alignment.json), and "
 		"where the trigger paused"),
+	"audio": ((bool,), True, "with RECORDER's audio (avisoft:) and the trigger's sync line (syncPin): campy-syncmatch "
+		"puts every camera frame on the audio's clock (audio/ch1/<wav>_frames.csv)"),
 	"export": ((bool,), True, "campy-live-export, when campy-live ran"),
 	"calibrate": ((dict,), {}, "for a calibration recording: calibrat3 (headless, in this computer's Chrome) makes its "
 		"calibration.toml: {calibrat3: <its checkout>, board: {board_x: 14, board_y: 9, square_length: 20, "
@@ -237,8 +239,8 @@ POST_DEFAULTS = {key: default for key, (kinds, default, _) in POST.items()}
 
 def DeviceSections():
 	# The devices around a recording (campy/devices.py): the Pico, SpikeGLX, Windows' settings
-	from campy import pico, spikeglx, winsetup
-	return {"pico": pico.KEYS, "spikeglx": spikeglx.KEYS, "windows": winsetup.KEYS}
+	from campy import avisoft, pico, spikeglx, winsetup
+	return {"pico": pico.KEYS, "spikeglx": spikeglx.KEYS, "avisoft": avisoft.KEYS, "windows": winsetup.KEYS}
 
 
 SECTIONS = dict({"live": LIVE, "view": VIEW, "post": POST, "panel": PANEL}, **DeviceSections())
@@ -1161,6 +1163,8 @@ class Session:
 			if config.live["required"]:
 				self.state = "failed"
 				self.Problem("No recording: campy-live did not start, and live.required is true.")
+				if self.devices is not None:
+					self.devices.After(self, 1) # what Devices.Before started: SpikeGLX's run, RECORDER
 				self.Status()
 				return 1
 		if config.live is not None and config.live["watch"] and not self.presses:
@@ -1173,6 +1177,8 @@ class Session:
 				self.Problem("No recording: campy-box did not set the board up, and box.required is true.")
 				self.EndLive()
 				self.EndWatch()
+				if self.devices is not None:
+					self.devices.After(self, 1) # what Devices.Before started: SpikeGLX's run, RECORDER
 				self.Status()
 				return 1
 		if self.presses:
@@ -1896,7 +1902,12 @@ def RunMain(argv):
 		if config.pico is not None:
 			raise SessionError("This config drives a Pico (pico:): record it from the panel, campy-session panel {}, "
 				"which asks before starting and stopping the Pico.".format(args.config))
-		session = Session(config)
+		devices = None
+		if config.avisoft is not None:
+			# RECORDER's audio (campy/avisoft.py), started and stopped with the cameras as from the panel
+			from campy import devices as devicesmod
+			devices = devicesmod.Devices(config)
+		session = Session(config, devices=devices)
 		return session.Run()
 	except SessionError as e:
 		print("campy-session: {}".format(e), file=sys.stderr)
@@ -1924,4 +1935,7 @@ def Main(argv=None):
 
 
 if __name__ == "__main__":
-	Main()
+	# As campy.session, not __main__: campy/devices.py imports campy.session, and a second copy of this module would have
+	# a SessionError of its own, which Steps' except clauses don't catch (a device's refusal then crashed with a traceback)
+	from campy import session as _session
+	_session.Main()
