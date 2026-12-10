@@ -2,9 +2,10 @@
 The devices around a recording, for campy-session and its panel: a Pico that
 makes the trigger and the experiment's TTLs (the config's pico: section,
 campy/pico.py), SpikeGLX recording what the gate opens (spikeglx:,
-campy/spikeglx.py), and the Windows settings that can end a long recording
-(windows:, campy/winsetup.py). Each section is optional; a config with none
-records as before.
+campy/spikeglx.py), Avisoft's RECORDER recording an UltraSoundGate's audio
+(avisoft:, campy/avisoft.py), and the Windows settings that can end a long
+recording (windows:, campy/winsetup.py). Each section is optional; a config
+with none records as before.
 
 A recording with them, in order (campy/session.py calls each step):
 
@@ -16,6 +17,8 @@ A recording with them, in order (campy/session.py calls each step):
 2. Before campy starts, in the recording's folder: SpikeGLX's run into
    spikeglx/ with recording enabled, then the gate blinked once: SpikeGLX
    must open a file for it, or nothing starts (and SpikeGLX's run stops).
+   Then RECORDER, recording into audio/: the cameras start only once its
+   .wav file grows (or, with avisoft.required false, without audio).
 3. campy starts (and campy-live, the view, as always). Once every camera is
    ready, the Pico's session starts when the page's "Start the Pico" is
    pressed, or at the time set on the page; its log goes to pico/.
@@ -25,7 +28,8 @@ A recording with them, in order (campy/session.py calls each step):
    last file. Stop on the page asks first, then either lets the Pico finish
    its bout (stop after this bout: the bout's SpikeGLX file closes on time),
    then stops campy and SpikeGLX; or stops the Pico at once, then campy,
-   then SpikeGLX. If campy fails on its own, the Pico and SpikeGLX are left
+   then SpikeGLX. RECORDER is closed last, a second after the last frame,
+   so the audio holds the trigger's last sync pulse. If campy fails on its own, the Pico and SpikeGLX are left
    running (an animal's LED schedule goes on, and SpikeGLX records it), and
    the page says so, with a button to stop each.
 """
@@ -33,7 +37,7 @@ A recording with them, in order (campy/session.py calls each step):
 import os, threading, time
 from datetime import datetime
 
-from campy import pico as picomod, session as sessionmod, spikeglx as sglxmod, strictjson, winsetup
+from campy import avisoft as avmod, pico as picomod, session as sessionmod, spikeglx as sglxmod, strictjson, winsetup
 
 STATUS_EVERY_S = 2.0
 GATE_FILE_S = 10.0 # how long SpikeGLX has to open a file for the gate's blink
@@ -59,6 +63,10 @@ class Devices:
 			self.sglx = sglxmod.SpikeGLX(config.spikeglx, say) if config.spikeglx is not None else None
 		except sglxmod.SpikeGLXError as e:
 			raise sessionmod.SessionError(str(e))
+		try:
+			self.avisoft = avmod.Avisoft(config.avisoft, say) if getattr(config, "avisoft", None) is not None else None
+		except avmod.AvisoftError as e:
+			raise sessionmod.SessionError(str(e))
 		if self.pico is not None and self.pico.section["gate_check"] and self.sglx is None:
 			raise sessionmod.SessionError("pico.gate_check needs SpikeGLX to check the gate with: give a spikeglx: "
 				"section, or gate_check: false.")
@@ -80,6 +88,7 @@ class Devices:
 		self.pico_started = None # when it started
 		self.pico_said = None
 		self.sglx_started = False
+		self.audio = None # RECORDER's state: None (not started), "recording", "none" (required: false, didn't start)
 		self.stop_mode = None
 		self.stop_campy_after_pico = False
 		self.left_running = None # what was left running after campy failed on its own
@@ -90,7 +99,7 @@ class Devices:
 		return getattr(self.config, "video", True)
 
 	def Enabled(self):
-		return self.pico is not None or self.sglx is not None or self.windows is not None
+		return self.pico is not None or self.sglx is not None or self.avisoft is not None or self.windows is not None
 
 	# ---------------------------------------------------------- before Start
 
@@ -172,6 +181,13 @@ class Devices:
 						"Command Server Settings > Enable; or close SpikeGLX, and it is opened at Start.", None))
 				else:
 					checks.append(("block", str(e), None))
+		if self.avisoft is not None:
+			try:
+				self.avisoft.Check()
+				checks.append(("ok", "RECORDER USGH is there and not open: it records into the recording's audio folder "
+					"({})".format(self.avisoft.section["config"]), None))
+			except avmod.AvisoftError as e:
+				checks.append(("block" if self.avisoft.section["required"] else "warn", str(e), None))
 		if self.windows is not None:
 			if planned is None:
 				try:
@@ -283,15 +299,49 @@ class Devices:
 				self.StopSpikeGLX()
 				raise sessionmod.SessionError("The gate check failed: " + text)
 			self.Step("Gate check", "done", "SpikeGLX opened a file for the blink (its run's first file)")
+		if self.avisoft is not None:
+			self.StartAudio(s)
 		if not self.Video():
 			# No cameras to wait for: the Pico waits for the page alone
 			self.Step("Pico", "waiting", "video is off: no cameras; starts {}".format("at " + Clock(self.start_at)
 				if self.start_at else "when you press Start the Pico"))
 			return
-		self.Step("Cameras", "running", "campy is starting them: each one waits for the Pico's pulses once it's ready")
+		self.Step("Cameras", "running", "campy is starting them: each one waits for the {}'s pulses once it's ready".format(
+			"Pico" if self.pico is not None else "trigger"))
 		if self.pico is not None:
 			self.Step("Pico", "waiting", "starts once every camera is ready{}".format(", at " + Clock(self.start_at)
 				if self.start_at else ", when you press Start the Pico"))
+
+	def StartAudio(self, s):
+		# RECORDER, last before the cameras: a failure stops what started before it (SpikeGLX's run), unless
+		# avisoft.required is false: then the recording goes on without audio, said
+		self.Step("Audio", "running", "starting RECORDER USGH ({})".format(self.avisoft.section["config"]))
+		try:
+			said = self.avisoft.Start(s.folder)
+		except avmod.AvisoftError as e:
+			if not self.avisoft.section["required"]:
+				self.audio = "none"
+				self.Step("Audio", "failed", "{} The recording goes on without audio (avisoft.required is false).".format(e))
+				s.Problem("No audio: {}".format(e))
+				return
+			self.Step("Audio", "failed", str(e))
+			if self.sglx_started:
+				self.StopSpikeGLX()
+			raise sessionmod.SessionError("RECORDER USGH didn't start: {}".format(e))
+		self.audio = "recording"
+		self.Step("Audio", "done", said)
+
+	def StopAudio(self, s):
+		if self.audio != "recording":
+			return
+		running = self.avisoft.Running()
+		said = self.avisoft.Stop()
+		self.audio = "stopped"
+		if running:
+			self.Step("Audio", "done", "RECORDER USGH {}".format(said))
+		else:
+			self.Step("Audio", "failed", "RECORDER USGH {}: the audio ends before the cameras".format(said))
+			s.Problem("RECORDER USGH {}: the audio ends before the cameras.".format(said))
 
 	def PicoFolder(self):
 		return os.path.join(self.folder, "pico")
@@ -417,6 +467,7 @@ class Devices:
 				self.Step("End", "failed", self.left_running)
 				s.Problem(self.left_running)
 				self.pico.CopyLog(self.PicoFolder())
+				self.StopAudio(s) # the cameras have ended: the audio's sync pulses can't be matched to frames after it
 				return
 			if status:
 				self.Step("End", "running", "waiting for the Pico's last gate (at most {:g} s)".format(
@@ -434,6 +485,9 @@ class Devices:
 		if self.sglx_started:
 			time.sleep(3.0) # SpikeGLX closes a file its margin (1 s) after the gate falls
 			self.StopSpikeGLX()
+		elif self.audio == "recording":
+			time.sleep(1.0) # the trigger's last sync pulse (10 ms) into the audio
+		self.StopAudio(s)
 		if self.stop_mode:
 			self.Step("Stop", "done", "stopped {}".format("after the Pico's bout" if self.stop_mode == "bout" else "now"))
 		self.cached_at = 0.0

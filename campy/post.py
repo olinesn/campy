@@ -51,6 +51,15 @@ align    campy-align (campy/align.py): every camera on the trigger's
          to). Done is done even when the trigger paused: it is said, here
          and in alignment.json, and the recording watch said it as it
          happened.
+audio    with RECORDER's audio (an avisoft: section, campy/avisoft.py: audio/)
+         and the trigger's sync line (syncPin: sync.json): campy-syncmatch
+         reads the sync pulses from bit 0 of each .wav file of the sync
+         channel's folder (avisoft.sync_channel: audio/ch1/), the
+         UltraSoundGate's digital input, and puts every camera frame on the
+         audio's clock: <wav>_frames.csv (frame k, from 0, is aligned.csv's
+         trigger k + 1), with <wav>_syncmatch.csv and .json (each pulse, the
+         fit, the clock's drift). Each .wav file is matched on its own (RECORDER
+         may split a long recording). Skipped without audio or sync.json.
 calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
@@ -125,14 +134,14 @@ at. A crashed recording keeps its fragmented videos, which are readable up to
 their last second.
 """
 
-import argparse, csv, glob, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, uuid
+import argparse, contextlib, csv, glob, hashlib, io, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, uuid
 from datetime import datetime
 
-from campy import align, copycheck, newfiles, segments, strictjson
+from campy import align, avisoft, copycheck, newfiles, segments, strictjson
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
-STEPS = ("remux", "join", "align", "calibrate", "cage", "export", "copy", "run")
+STEPS = ("remux", "join", "align", "calibrate", "cage", "audio", "export", "copy", "run")
 # A recording with the panel's Video switch off (no cameras: the Pico and SpikeGLX): the steps that don't need videos
 NO_VIDEO_STEPS = ("copy", "run")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov")
@@ -625,6 +634,72 @@ def StepAlign(folder, settings, log, stop=None):
 	if not pauses and not missed:
 		text += "; no trigger pulse without a frame"
 	return "done", text
+
+
+def Triggers(folder):
+	"""How many trigger pulses the cameras' frames reach: alignment.json's last trigger, else the most frames."""
+	try:
+		with open(os.path.join(folder, "alignment.json")) as f:
+			cams = json.load(f).get("cameras") or {}
+		last = [c["last_trigger"] for c in cams.values() if c.get("last_trigger") is not None]
+		if last:
+			return int(round(max(last)))
+	except (OSError, ValueError, AttributeError):
+		pass
+	import numpy as np
+	counts = []
+	for meta in Cameras(folder).values():
+		try:
+			counts.append(np.load(os.path.join(os.path.dirname(meta), "frametimes.npy"), mmap_mode="r").shape[-1])
+		except (OSError, ValueError):
+			pass
+	return max(counts) if counts else 0
+
+
+def StepAudio(folder, settings, log, stop=None):
+	if settings.get("audio", True) is False:
+		return "skipped", "audio is off"
+	from campy import syncmatch
+	audio = os.path.join(folder, avisoft.FOLDER)
+	if not avisoft.Wavs(audio):
+		return "skipped", "no audio in this recording"
+	sync = os.path.join(folder, newfiles.SYNC_FILE)
+	if not os.path.isfile(sync):
+		return "skipped", "no {}: the trigger had no sync line (syncPin), so the audio can't be put on the frames' " \
+			"clock".format(newfiles.SYNC_FILE)
+	channel = int((avisoft.Recorded(folder) or {}).get("sync_channel") or 1)
+	# RECORDER writes each channel into a folder of its own (ch1, ch2, ...), mono; else one file with every channel
+	own = os.path.join(audio, "ch{}".format(channel))
+	wavs = sorted(avisoft.Wavs(own) if os.path.isdir(own) else (p for p in avisoft.Wavs(audio)
+		if os.path.dirname(p) == audio))
+	if not wavs:
+		return "failed", "no .wav file of channel {} (avisoft.sync_channel) in {}".format(channel, audio)
+	triggers = Triggers(folder)
+	done, failed = [], []
+	for wav in wavs:
+		if stop and stop():
+			return "failed", "stopped (Ctrl-C)"
+		name = os.path.relpath(wav, folder)
+		args = [wav, "--sync", sync, "--wav-channel", "1" if os.path.isdir(own) else str(channel)]
+		if triggers:
+			args += ["--frames", str(triggers)]
+		out = io.StringIO()
+		try:
+			with contextlib.redirect_stdout(out):
+				summary, _ = syncmatch.Run(args)
+		except SystemExit as e: # campy-syncmatch's refusals: no pulse in bit 0, no match...
+			for text in out.getvalue().splitlines():
+				log.Say("  " + text)
+			failed.append("{}: {}".format(name, e))
+			continue
+		for text in out.getvalue().splitlines():
+			log.Say("  " + text)
+		done.append("{}: {} of {} pulses matched, {:+.1f} ppm, residuals {:.1f} us at most".format(name,
+			summary["matched"], summary["rises"], summary["drift_ppm"], summary["residual_us_max"]))
+	text = "; ".join(done + failed)
+	if triggers and done:
+		text += " ({} frames on the audio's clock in each _frames.csv)".format(triggers)
+	return ("failed" if failed else "done"), text
 
 
 def StepCalibrate(folder, settings, log, stop=None):
@@ -1757,6 +1832,8 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 				result = StepJoin(folder, settings, log, ffmpeg=ffmpeg, stop=stop)
 			elif step == "align":
 				result = StepAlign(folder, settings, log, stop=stop)
+			elif step == "audio":
+				result = StepAudio(folder, settings, log, stop=stop)
 			elif step == "calibrate":
 				result = StepCalibrate(folder, settings, log, stop=stop)
 			elif step == "cage":

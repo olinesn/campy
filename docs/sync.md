@@ -181,6 +181,25 @@ Tested on made-up pulses (`tests/test_syncmatch.py`): crystal-like (3 and 40 ppm
 
 Not yet checked on real hardware: other recorders, hour-long sessions, and a recorder whose file is split into several.
 
+### Audio with every recording: Avisoft RECORDER from campy-session
+
+With an `avisoft:` section in the config, campy-session (the panel, or `campy-session run`) records an UltraSoundGate's audio with the cameras, into the recording's own `audio` folder, and afterwards puts every frame on the audio's clock:
+
+```yaml
+syncPin: 7                # the trigger board's sync line, wired to the UltraSoundGate's DIN 1
+avisoft:
+  config: C:\campy_data\configs\lab416.ini   # RECORDER's configuration, or the name of one in its own folder
+```
+
+1. **Before the cameras start** (after SpikeGLX, if there is one): RECORDER USGH must not be open already, since an open RECORDER holds the UltraSoundGate. campy copies the configuration into RECORDER's configurations folder (as `campy<name>.ini`, letters and digits only) and into `audio\`. Then it starts `rec_usgh.exe /CFG=campy<name>.ini /DIR=<recording>\audio /AUT`, which records at once, into `audio\ch1\`, `audio\ch2\`, and so on. A configuration whose name has an underscore is refused: RECORDER USGH 4.4.2.36 can't record with one. On a Dell Pro Tower Plus with a 416H (10 December 2026), every such start failed, with a "USB Interface Error" dialog, a hang or a crash, while the same file under a name without an underscore recorded every time.
+2. **The cameras wait** until a `.wav` file there grows (`start_timeout_s`, 20 s), so the audio holds the trigger's first sync pulses. If RECORDER shows a dialog instead (no UltraSoundGate, say), campy reads the dialog out and closes RECORDER. If it writes nothing or closes, the recording doesn't start. With `required: false`, the cameras record without audio, and the page says so.
+3. **After the last frame**, campy waits 1 s, then asks RECORDER to close, as its close button does, so it finishes its files. If it hasn't closed within `stop_timeout_s` (30 s), it is killed, and campy says the last file may lack its end. A RECORDER that ended during the recording is said too.
+4. **The post step `audio`** reads each `.wav` file of the sync channel (`sync_channel`, 1 by default: `audio\ch1\`) with campy-syncmatch, against the recording's `sync.json`. It writes `<wav>_frames.csv`, every frame's trigger on the audio's clock: frame *k* (from 0) is `aligned.csv`'s trigger *k* + 1. It also writes `<wav>_syncmatch.csv` and `.json`. RECORDER may split a long recording into several files, and each one is matched on its own. The step is skipped without audio, or without `sync.json` (no `syncPin`), and fails when a file holds no whole sync pulse, for example when the DIN isn't wired.
+
+`audio\avisoft.json` keeps what ran: RECORDER's arguments, the configuration, the sync channel, when it started and stopped, and each `.wav` file's size.
+
+The other keys: `exe` (RECORDER's program, by default where its installer puts it). The start and stop are tested with a stand-in RECORDER (`tests/test_avisoft.py`), including whole `campy-session run` recordings with emulated cameras.
+
 ## The ChronicRecord Pico's sync line to the OneBox
 
 In ChronicRecord sessions the Pico can also send the OneBox a sync line that never repeats: 10 ms pulses, a random 200 to 1000 ms apart, from a seed saved with the session (`picoSync: True` in the rig profile; off by default). `chronicrecord/sync_match.py` finds those pulses in SpikeGLX's OneBox files and matches them to the Pico's plan. It reports the offset and drift between the two clocks, every sync pulse that is missing or extra, and, through the same fit, every camera, gate or LED edge on the OneBox that the Pico didn't plan, with its time on the Pico's clock. That is the way to find out where a stray camera pulse came from. `campy-syncmatch` (above) also reads the Pico's `sync_*.json`, for sync edges exported from another recorder. See [Sync pulses for the OneBox](../chronicrecord/README.md#sync-pulses-for-the-onebox). It is not the RatCam's random sync train (`ratcamSyncOut`, below), which `campy-align` can't use.
