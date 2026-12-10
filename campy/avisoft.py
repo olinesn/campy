@@ -12,11 +12,15 @@ recording's audio folder:
 
   rec_usgh.exe /CFG=<config> /DIR=<recording>\\audio /AUT
 
-A configuration whose name has an underscore is refused: RECORDER USGH
-4.4.2.36 then fails as it starts recording (on a Dell Pro Tower Plus with a
-416H, 10 December 2026: a "USB Interface Error" dialog, a hang, or an access
-violation, every time, while the same file under a name without one
-recorded every time). campy's own copy is named with letters and digits only.
+A configuration whose name has an underscore is refused. On a Dell Pro
+Tower Plus with a 416H and RECORDER USGH 4.4.2.36 (10 December 2026),
+campy_cam416.ini failed 3 of 3 starts (a "USB Interface Error" dialog, a
+hang, an access violation) and cam_416.ini 1 of 1 (an access violation).
+The same file named cam416.ini, campy416.ini or campycam416.ini recorded
+at every start, in between those failures, with no replug. campy's own
+copy is named with letters and digits only. A stuck 416H gives the same
+"USB Interface Error" (e0000b00) whatever the name: pnputil
+/restart-device on the 416H (USB\\VID_0547&PID_0712), or a replug, clears it.
 
 The cameras start only once RECORDER writes a .wav file there that grows
 (avisoft.start_timeout_s): so the audio holds the trigger's first pulses. A
