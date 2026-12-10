@@ -3,31 +3,48 @@ The question campy's Qt windows ask before a key closes them (campy-aim's
 window, campy/aimqt.py; campy-live-view's, campy/liveviewqt.py): q or Esc is
 too easily pressed by mistake. The window's own close button, the panel's
 Close campy-aim, --seconds and Ctrl-C close them without asking.
+
+A QDialog of its own, not a QMessageBox: a QMessageBox's exec_() crashed
+Windows' screenless (offscreen) Qt in CI (an access violation in Qt).
 """
 
-from PyQt5 import QtWidgets
+from PyQt5 import QtGui, QtWidgets
 
-CLOSE, KEEP = "close", "keep"
+CLOSE, KEEP, TEXT, DETAIL = "close", "keep", "text", "detail"
 
 
 def CloseAsked(parent, what, detail=""):
 	"""
 	Asks "Close <what>?": True for its "Close <what>" button. "Keep it open"
-	is the default, for Enter, Space and Esc, so a key pressed by mistake,
-	or twice, never closes the window.
+	is the default and has the focus, and Esc is it too, so Enter, Space or
+	Esc (a key pressed by mistake, or twice) never closes the window.
 	"""
-	box = QtWidgets.QMessageBox(parent)
-	box.setIcon(QtWidgets.QMessageBox.Question)
-	box.setWindowTitle(what)
-	box.setText("Close {}?".format(what))
+	dialog = QtWidgets.QDialog(parent)
+	dialog.setWindowTitle(what)
+	column = QtWidgets.QVBoxLayout(dialog)
+	text = QtWidgets.QLabel("Close {}?".format(what))
+	text.setObjectName(TEXT)
+	font = QtGui.QFont(text.font())
+	font.setBold(True)
+	text.setFont(font)
+	column.addWidget(text)
 	if detail:
-		box.setInformativeText(detail)
-	close = box.addButton("Close {}".format(what), QtWidgets.QMessageBox.AcceptRole)
+		said = QtWidgets.QLabel(detail)
+		said.setObjectName(DETAIL)
+		said.setWordWrap(True)
+		column.addWidget(said)
+	row = QtWidgets.QHBoxLayout()
+	row.addStretch(1)
+	close = QtWidgets.QPushButton("Close {}".format(what))
 	close.setObjectName(CLOSE)
-	keep = box.addButton("Keep it open", QtWidgets.QMessageBox.RejectRole)
+	close.setAutoDefault(False) # Enter goes to the default button, never to this one
+	close.clicked.connect(dialog.accept)
+	keep = QtWidgets.QPushButton("Keep it open")
 	keep.setObjectName(KEEP)
-	box.setDefaultButton(keep)
-	box.setEscapeButton(keep)
+	keep.setDefault(True) # Enter
+	keep.clicked.connect(dialog.reject) # Esc rejects the dialog too
+	row.addWidget(close)
+	row.addWidget(keep)
+	column.addLayout(row)
 	keep.setFocus() # Space presses the focused button: this one, whether or not the window is active yet
-	box.exec_()
-	return box.clickedButton() is close
+	return dialog.exec_() == QtWidgets.QDialog.Accepted

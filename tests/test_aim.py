@@ -551,10 +551,11 @@ def test_the_close_question_keeps_the_window_unless_close_is_pressed(qt, answer,
 			guard.setSingleShot(True)
 			guard.timeout.connect(lambda: (seen.update(stuck=True), box.done(0)))
 			guard.start(5000)
-			seen["text"], seen["detail"] = box.text(), box.informativeText()
+			seen["text"], seen["detail"] = [box.findChild(QtWidgets.QLabel, name).text() for name in (qtask.TEXT,
+				qtask.DETAIL)]
 			focused = box.focusWidget()
 			seen["focus"] = focused.objectName() if focused is not None else None # the button a key goes to
-			seen["default"] = box.defaultButton().objectName()
+			seen["default"] = [b.objectName() for b in box.findChildren(QtWidgets.QPushButton) if b.isDefault()]
 			if answer == "close":
 				box.findChild(QtWidgets.QPushButton, qtask.CLOSE).click()
 			else:
@@ -578,7 +579,7 @@ def test_the_close_question_keeps_the_window_unless_close_is_pressed(qt, answer,
 	assert "error" not in seen, seen.get("error")
 	assert got == [closes]
 	assert seen == {"text": "Close campy-aim?", "detail": "The cameras are let go of.", "focus": qtask.KEEP,
-		"default": qtask.KEEP}
+		"default": [qtask.KEEP]}
 	parent.deleteLater()
 
 
