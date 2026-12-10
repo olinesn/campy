@@ -281,10 +281,11 @@ def test_the_section_reads_recorders_files_as_they_grow_in_its_own_thread(tmp_pa
 		assert "250 kHz" in section.said and str(audio) in section.said
 		picture = section.Picture()
 		assert picture.shape == (section.Height(2), 900, 3)
-		# The spectrogram's right end (the newest) is lit, its left (5 s ago: no sound yet) black
-		rows = [liveaudio.TITLE_H + 10, liveaudio.TITLE_H + liveaudio.ROW_H + 10]
+		# The spectrogram's right end (the newest) is lit, its left (5 s ago: no sound yet) black: below its "125 kHz"
+		# label and right of it (the label's width is OpenCV's font's, which differs between versions)
+		rows = [liveaudio.TITLE_H + 18, liveaudio.TITLE_H + liveaudio.ROW_H + 18]
 		for y in rows:
-			assert picture[y:y + 60, 880:895].max() > 100 and picture[y:y + 60, liveaudio.LEFT + 40:300].max() < 30
+			assert picture[y:y + 50, 880:895].max() > 100 and picture[y:y + 50, liveaudio.LEFT + 80:300].max() < 30
 		# RECORDER's next file for ch1: read from its start, the spectrogram going on
 		time.sleep(0.02) # a later modification time
 		three = Recorder(str(audio / "ch1" / "audio_3.wav"))
