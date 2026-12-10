@@ -1,8 +1,14 @@
 """
 """
-import pypylon.pylon as pylon
-import pypylon.genicam as geni
 from campy.cameras import unicam
+try:
+	import pypylon.pylon as pylon
+	import pypylon.genicam as geni
+except ImportError as e: # one line, not a traceback, from campy-acquire and campy-aim
+	raise unicam.MissingLibrary("Basler", "pypylon", e,
+		absent="pypylon is the Python part of Basler's pylon: install it with pip install pypylon "
+			"(docs/install.md, step 3).",
+		broken="Install it again into this environment (docs/install.md, step 3).") from e
 from campy.utils.utils import Say
 from campy import startup
 import os, sys, time, logging

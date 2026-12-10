@@ -355,6 +355,10 @@ class AimError(Exception):
 	"""campy-aim can't start: the config, or a camera, says why."""
 
 
+class SystemsLeftOpen(AimError):
+	"""campy-aim can't start, and a camera system did not close as it stopped: it ends at once (Main)."""
+
+
 def AimParams(params, rate):
 	"""
 	The config's params for campy-aim: every camera free-running at rate,
@@ -395,22 +399,48 @@ class Rig:
 		self.started = time.monotonic() # campy-aim's start, as near as it can tell: the config read
 
 	def Open(self):
+		# When campy-aim can't start, the cameras close here, once OpenCameras has returned: Spinnaker's system is let
+		# go of only once nothing holds a camera of it, and OpenCameras' variables held the last camera's, one that
+		# had failed its setup (a mono camera asked for rgb24: "Can't clear a camera because something still holds a
+		# reference to the camera", a traceback, and exit code 134 as Spinnaker then aborted Python, EVO-X2, 8 December
+		# 2026)
+		why = self.OpenCameras()
+		if why is not None:
+			try:
+				self.Close()
+			except Exception as e:
+				raise SystemsLeftOpen("{}\nCould not close the camera systems: {}".format(why, ErrorText(e)))
+			raise AimError(why)
+		return self
+
+	def OpenCameras(self):
+		"""Opens every camera that will and starts it grabbing: None, or why campy-aim can't start."""
 		LoadMeasuring()
 		params = self.params
-		self.systems = unicam.LoadSystems(params)
+		try:
+			self.systems = unicam.LoadSystems(params)
+		except unicam.LibraryMissing as e: # PySpin or pypylon not installed: one line, not a traceback
+			raise AimError(str(e))
 		self.systems = unicam.GetDeviceList(self.systems, params)
 		try:
 			params = unicam.SelectBySerial(self.systems, params)
 			# Each name to the camera it had at the last recording here; read, never written (Remember)
 			params, naming = cameranames.Name(self.systems, params, self.resolved.sources)
+			params["cameraNamedBy"] = naming.how # as campy-acquire's: a camera not found is said as its launch check says it
 			if naming.Text():
 				Say(naming.Text())
 		except unicam.CameraMissing as e:
-			self.Close()
-			raise AimError(str(e))
+			return str(e)
 		self.params = params
 		failed = []
 		for n in range(params["numCams"]):
+			# A camera not found (not plugged in, or cameraSelection past those found) is said as the launch check
+			# says it; it used to stop campy-aim with an IndexError
+			one = configurator.CameraParams(params, n)
+			missing = unicam.NotFound(one, self.systems)
+			if missing:
+				failed.append("{} ({})".format(one["cameraName"], missing))
+				continue
 			cam_params = configurator.ConfigureCamParams(self.systems, copy.copy(params), n)
 			name = cam_params["cameraName"]
 			cam = unicam.ImportCam(cam_params["cameraMake"], cam_params)
@@ -434,11 +464,10 @@ class Rig:
 		if failed:
 			Say("Not opened: {}.".format("; ".join(failed)))
 		if not self.cameras:
-			self.Close()
-			raise AimError("No camera opened.")
+			return "No camera opened."
 		Say("{} camera{} free-running at {:g} fps (campy-aim records nothing).".format(len(self.cameras),
 			"" if len(self.cameras) == 1 else "s", self.rate))
-		return self
+		return None
 
 	def SetRegion(self, region):
 		self.region = region
@@ -606,6 +635,11 @@ def Main(argv=None):
 		rig.Open()
 	except AimError as e:
 		Say(str(e))
+		if isinstance(e, SystemsLeftOpen):
+			# Ends at once, as below: Spinnaker's own clean-up of a system that did not close aborts Python (134)
+			sys.stdout.flush()
+			sys.stderr.flush()
+			os._exit(1)
 		return 1
 	code = 1
 	try:

@@ -249,19 +249,9 @@ def CheckDevices(systems, cams, report):
 	for the USB and frame rate checks to find it by.
 	"""
 	for cam in cams:
-		make = cam["cameraMake"]
-		serials = systems.get(make, {}).get("serials")
-		if serials is None or Selects(cam, serials):
-			continue # found, or a make that does not list its devices
-		found = len(serials)
-		if found == 0:
-			text = "none were found. Check that it is connected."
-		else:
-			text = "{} {} found (cameraSelection {}). Check that it is connected, or change "\
-				"cameraSelection.".format(found, "was" if found == 1 else "were",
-				0 if found == 1 else "0 to {}".format(found - 1))
-		report.add(FAIL, "camera", "{}: no {} camera for cameraSelection {}; {}".format(
-			cam["cameraName"], make, cam["cameraSelection"], text))
+		missing = unicam.NotFound(cam, systems) # None: found, or a make that does not list its devices
+		if missing:
+			report.add(FAIL, "camera", "{}: {}".format(cam["cameraName"], missing))
 
 
 # ------------------------------------------------------------------ GigE search

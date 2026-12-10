@@ -304,6 +304,42 @@ def test_a_camera_missing_from_one_listing_is_still_found(aravis):
 	assert fake.updates >= 3 + arv_devices.LIST_QUIET - 1 # listed until nothing new came twice in a row
 
 
+def test_one_listing_does_when_it_has_every_camera_the_config_asks_for(aravis):
+	# Each listing through WinUSB takes about 1 s; listing until two in a row added nothing held the start by 3.7 s
+	module, fake = aravis
+	system = module.LoadSystem({"cameraSerials": [19490066, "19060810"], "cameraMake": "flir"})
+	assert module.GetDeviceList(system) == [TOPB[0], TOPC[0]]
+	assert fake.updates == 1
+	# A FLIR camera named by the USB serial Aravis gives (hex) is found as well
+	fake.updates = 0
+	assert module.GetDeviceList(module.LoadSystem({"cameraSerials": "0122D84A"})) == [TOPB[0], TOPC[0]]
+	assert fake.updates == 1
+
+
+def test_a_camera_the_config_asks_for_missing_from_the_first_listing_is_listed_for_again(aravis):
+	module, fake = aravis
+	fake.hidden[TOPC[0]] = 2 # another process had it open at the first listing (each listing counts it down first)
+	system = module.LoadSystem({"cameraSerials": [19490066, 19060810]})
+	assert module.GetDeviceList(system) == [TOPB[0], TOPC[0]]
+	assert fake.updates >= 1 + arv_devices.LIST_QUIET
+	# A camera that isn't there at all: listed for as before, and the cameras that are there are given
+	fake.updates = 0
+	assert module.GetDeviceList(module.LoadSystem({"cameraSerials": [19490066, 12345]})) == [TOPB[0], TOPC[0]]
+	assert fake.updates >= 1 + arv_devices.LIST_QUIET
+
+
+def test_only_the_flir_cameras_serials_count_and_without_any_it_lists_as_before(aravis):
+	module, fake = aravis
+	system = module.LoadSystem({"cameraSerials": [19490066, "emu1"], "cameraMake": ["flir", "emu"]})
+	assert system.wanted == ["19490066"]
+	assert module.GetDeviceList(system) == [TOPB[0], TOPC[0]]
+	assert fake.updates == 1
+	fake.updates = 0
+	assert module.WantedSerials({"cameraSerials": None}) == []
+	assert module.GetDeviceList(module.LoadSystem({"numCams": 2})) == [TOPB[0], TOPC[0]]
+	assert fake.updates >= 1 + arv_devices.LIST_QUIET
+
+
 def test_camera_processes_take_the_main_processs_list(aravis, monkeypatch):
 	# On Windows a camera another process has open is missing from every listing while it stays open: a camera
 	# process that listed after the others had opened theirs never found them (and stopped, "missing")

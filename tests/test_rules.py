@@ -7,7 +7,7 @@ itself in real time on a pseudo-terminal (tests/arduino_sim live), with a
 simulated 60 Hz camera trigger.
 """
 
-import json, os, subprocess, sys, threading, time, types
+import json, os, signal, subprocess, sys, threading, time, types
 
 import numpy as np
 import pytest
@@ -431,6 +431,15 @@ def pty():
 	return master, slave
 
 
+def pause(process, seconds):
+	# The process held up, as a busy computer holds it up: stopped, then let go on
+	os.kill(process.pid, signal.SIGSTOP)
+	try:
+		time.sleep(seconds)
+	finally:
+		os.kill(process.pid, signal.SIGCONT)
+
+
 def live_sim(outputs_sim, master, sim_log, env):
 	"""
 	The board's sketch in real time on the pty, once it is up: it said "ready"
@@ -460,7 +469,12 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 	period_us = 16667
 	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
-	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us))
+	# SIM_CLOCK=host: the simulated board's clock is the computer's, as a real board's crystal. By default it stands
+	# still while the computer holds the simulator up, and on a busy CI runner it fell tens of ms behind between
+	# campy-rules' round trips (once a second): the frames, stamped by the clock map as it was, then seemed to come
+	# before their triggers once the map caught up (campy-rules matched frame 48 to trigger 47), or 60 ms old (refused
+	# as late). A real board's clock doesn't stop; the pauses below check the test with the simulator held up
+	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
 	board_sim = live_sim(outputs_sim, master, sim_log, env)
 	prefix = name()
 	feed = Feed(prefix)
@@ -499,6 +513,11 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 			# campy-rules rightly takes for another frame (frame_offset_changes)
 			rise = board.RiseHostNs(k)
 			feed.Write(make_row(k, t_ns=rise + 5_000_000 if rise is not None else clock.HostNs()))
+			if k % 6 == 2 and k < k0 + 2 + 18:
+				# The simulator held up for 30 ms, as a busy computer does, 3 times in 0.3 s (before
+				# campy-rules' next round trip), between pulses (every 6th frame): with the simulator's default clock,
+				# which leaves the 30 ms out, the clock map is 90 ms behind and every pulse after is refused as late
+				pause(board_sim, 0.03)
 		time.sleep(0.3)
 	finally:
 		runner.stop.set()
@@ -707,6 +726,83 @@ def test_frame_match_reads_only_the_last_rises_and_keeps_its_delays_bounded(monk
 	assert s["p50"] == pytest.approx(np.percentile(values, 50), rel=2e-3)
 
 
+def run_frame_match(sets=120, stamp=lambda f, rise: rise + 5_000_000, campy_frame=lambda f: f):
+	"""
+	FrameMatch on a board whose camera triggers rise every 16.667 ms (60 Hz),
+	its clock the host's, each trigger reported 1 ms after it rose. Board frame
+	f reaches the host at stamp(f, its trigger's host time) (5 ms after it, as a
+	camera's does), as campy's frame campy_frame(f), and its set is matched 8 ms
+	later. Returns the match, the board frame each set named (k) beside its own,
+	what it said and its events.
+	"""
+	import collections
+	period = 16_667_000
+	board = types.SimpleNamespace(rises=collections.OrderedDict(),
+		clock=types.SimpleNamespace(HostNs=lambda us: None if us is None else us * 1000, RoundTrip=lambda: 500_000))
+	board.RiseHostNs = lambda k: board.clock.HostNs(board.rises.get(k))
+	said, events = [], []
+	match = rules.FrameMatch(board, said.append, events.append)
+	named = []
+	for f in range(1, sets + 1):
+		first = stamp(f, f * period)
+		now = first + 8_000_000
+		k = next(reversed(board.rises), 0) + 1
+		while k * period + 1_000_000 <= now:
+			board.rises[k] = k * period // 1000
+			k += 1
+		named.append((match.K(campy_frame(f), first)[0], f))
+		match.Check()
+	return match, named, said, events
+
+
+@pytest.mark.parametrize("why, stamp", [
+	# One set stamped 4 frames late: the host held campy's grab loop up for that one frame. Before, the offset went
+	# to +4 for the next set (its command named a trigger 4 frames on, which the board couldn't check against its
+	# bound) and back, 2 changes
+	("one late", lambda f, rise: rise + (4 * 16_667_000 if f == 50 else 5_000_000)),
+	# One set stamped 4 ms before its trigger: the clock map off for a moment. Before, the offset went to -1 and
+	# stayed there (a frame late is still within 3 frames): every later command named the trigger before its own,
+	# its after_us a frame too long and the board's bound a frame shorter
+	("one early", lambda f, rise: rise + (-4_000_000 if f == 50 else 5_000_000)),
+	# The host held the grab loop up 120 ms at frame 50, then the frames waiting caught up, 2 ms apart: each set
+	# late by less than the one before. Before, 8 changes, 8 of the sets after it naming a later trigger than their
+	# own (a pose over 40 ms old, sent as a fresh one's)
+	("hold-up 120 ms", lambda f, rise: max(rise + 5_000_000, 50 * 16_667_000 + 120_000_000 + (f - 50) * 2_000_000)
+		if f >= 50 else rise + 5_000_000),
+	("hold-up 1 s", lambda f, rise: max(rise + 5_000_000, 50 * 16_667_000 + 1_000_000_000 + (f - 50) * 2_000_000)
+		if f >= 50 else rise + 5_000_000),
+])
+def test_frame_match_keeps_its_offset_through_one_set_out_of_line(why, stamp):
+	# Out of line on its own, a set doesn't move the offset: every set names its own trigger, so the board's late
+	# check and after_us are by the right trigger, and the summary's frame_offset_changes stays 0
+	match, named, said, events = run_frame_match(stamp=stamp)
+	assert [(k, f) for k, f in named if k != f] == [], why
+	assert (match.offset, match.changes, said, events) == (0, 0, [], []), why
+
+
+def test_frame_match_takes_another_offset_once_sets_in_a_row_agree():
+	# campy lost 3 frames at the board's frame 50: from there campy's frame f is the board's f + 3. Each set says so,
+	# and the third in a row moves the offset, once (2 sets later than before: those name a trigger 3 frames before
+	# their own, which the board refuses as late: no output, rather than a late one)
+	assert rules.REMATCH_SETS == 3
+	match, named, said, events = run_frame_match(campy_frame=lambda f: f if f < 50 else f - 3)
+	assert [f for k, f in named if k != f] == [50, 51, 52]
+	assert all(k == f - 3 for k, f in named if k != f)
+	assert (match.offset, match.changes) == (3, 1)
+	assert [(e["kind"], e["offset"], e["was"], e["sets"]) for e in events] == [("rebase", 3, 0, 3)]
+	assert len(said) == 1 and "offset 3" in said[0] and "3 sets in a row" in said[0], said
+	# The board started counting 100 frames after the recording: campy's frame f is the board's f - 100, from the
+	# first set on. The first set comes before the board has 2 triggers to measure the period by, so it can't say;
+	# the next 3 do (before: sets 1 and 2 named the wrong trigger)
+	match, named, said, events = run_frame_match(campy_frame=lambda f: f + 100)
+	assert [f for k, f in named if k != f] == [1, 2, 3, 4]
+	assert (match.offset, match.changes) == (-100, 1)
+	# A set that fits the offset in between starts the count again: 2 out of line, 1 in, 2 out is no change
+	odd = {50, 51, 53, 54}
+	match, named, said, events = run_frame_match(stamp=lambda f, rise: rise + (-4_000_000 if f in odd else 5_000_000))
+	assert (match.offset, match.changes, [f for k, f in named if k != f]) == (0, 0, [])
+
+
 class SketchPort:
 	"""
 	A serial port whose board answers every command as the sketch does, or as
@@ -850,6 +946,10 @@ def test_after_the_watchdog_the_rules_start_over_and_the_session_trains_again(mo
 		for k in range(1, 6):
 			feed.Write(make_row(k, IN_NEST, t_ns=clock.HostNs()))
 			time.sleep(1 / 60)
+		# Sets 1-5 decided before the board says its watchdog fired. On a busy CI runner (Windows, 8 December) the
+		# decision loop hadn't read set 1 yet when it heard the wd: it rightly started the session's train again
+		# first ("run 1 -1" twice), then switched the laser on with set 1, and this test failed on the order
+		assert until(lambda: runner.counts["rows"] >= 5, 30)
 		port.Say("wd 123456") # the board's watchdog switched everything off
 		# Waited for, not slept on: the wd heard (the board's reading thread) and dealt with (the decision loop
 		# clears watchdog_fired as it sends the release and the session's train). After a fixed 50 ms, a busy runner

@@ -1,7 +1,18 @@
 """
 """
-import PySpin
+import sys
 from campy.cameras import unicam
+try:
+	import PySpin
+except ImportError as e: # one line, not a traceback, from campy-acquire and campy-aim
+	# On Windows, Aravis needs MSYS2's Python, not this conda environment: point a beginner to Spinnaker's steps only
+	raise unicam.MissingLibrary("FLIR", "PySpin", e,
+		absent="PySpin is the Python part of FLIR's Spinnaker SDK: install both, step by step in "
+			"docs/getting-started.md, \"A FLIR camera on Windows\"." if sys.platform == "win32" else
+			"PySpin is the Python part of FLIR's Spinnaker SDK: install both (docs/install.md, step 3), or drive "
+			"FLIR cameras through Aravis instead (flirBackend: \"aravis\", docs/flir.md).",
+		broken="Its wheel must match this Python (cp312 for Python 3.12) and the Spinnaker SDK installed on this "
+			"computer (docs/troubleshooting.md, \"import PySpin fails\").") from e
 from campy.utils.utils import Say, ErrorText
 from campy import strictjson, startup
 import os, io, sys, json, time, logging, contextlib
@@ -166,27 +177,32 @@ def OpenCamera(cam_params):
 	# camera.UserSetSelector.SetValue(PySpin.UserSetSelector_Default)
 	# camera.UserSetLoad()
 
-	# Retrieve TL device nodemap
-	nodemap_tldevice = camera.GetTLDeviceNodeMap()
+	try:
+		# Retrieve TL device nodemap
+		nodemap_tldevice = camera.GetTLDeviceNodeMap()
 
-	# Print device information
-	PrintDeviceInfo(nodemap_tldevice, cam_params)
-	cam_params['cameraModel'] = GetModelName(camera)
-	cam_params['cameraFirmware'] = GetFirmwareVersion(camera)
+		# Print device information
+		PrintDeviceInfo(nodemap_tldevice, cam_params)
+		cam_params['cameraModel'] = GetModelName(camera)
+		cam_params['cameraFirmware'] = GetFirmwareVersion(camera)
 
-	# Load camera settings
-	cam_params = LoadSettings(camera, cam_params)
-	if cam_params.get("setupFailures"): # SetupFailed
-		# Nothing recorded from it (unicam.OpenCamera says so and stops its writer): its frame rate settings put back
-		# and the camera let go, as CloseCamera does
+		# Load camera settings
+		cam_params = LoadSettings(camera, cam_params)
+		if cam_params.get("setupFailures"): # SetupFailed
+			raise NotSetUp("{}: not set up ({}); nothing was recorded from it".format(cam_params["cameraName"],
+				"; ".join(cam_params["setupFailures"])))
+	except BaseException:
+		# Not set up, or a step that raised: nothing recorded from it (unicam.OpenCamera says so and stops its
+		# writer). Its frame rate settings put back and the camera let go, as CloseCamera does, and _frameCounts'
+		# hold on it dropped: Spinnaker's system closes only once nothing holds a camera of it (a step that raised
+		# left both, and campy-aim's close then failed, -1004)
 		for close in (lambda: RestoreFrameRate(camera, cam_params), camera.DeInit):
 			try:
 				close()
 			except Exception:
 				pass
 		_frameCounts.pop(id(camera), None)
-		raise NotSetUp("{}: not set up ({}); nothing was recorded from it".format(cam_params["cameraName"],
-			"; ".join(cam_params["setupFailures"])))
+		raise
 
 	return camera, cam_params
 
@@ -571,14 +587,12 @@ def ConfigureBuffer(camera, cam_params):
 		# entry's value, 0, so every recording said bufferSize 0.)
 		cam_params["bufferSize"] = buffer_count.GetValue()
 
-		if cam_params["bufferMode"] == "OldestFirst":
-			handling_mode_entry = handling_mode.GetEntryByName("OldestFirst")
-		elif cam_params["bufferMode"] == "NewestFirst":
-			handling_mode_entry = handling_mode.GetEntryByName("NewestFirst")
-		elif cam_params["bufferMode"] == "NewestOnly":
-			handling_mode_entry = handling_mode.GetEntryByName("NewestOnly")
-		elif cam_params["bufferMode"] == "OldestFirstOverwrite":
-			handling_mode_entry = handling_mode.GetEntryByName("OldestFirstOverwrite")
+		# The config's name ("OldestFirst"), or the display name this function leaves in cam_params at the end ("Oldest
+		# First", for metadata.csv), which cameraReconnect's Reopen sets the camera up with again. Without the second,
+		# a camera plugged back in was refused at every try, so it never came back (since #672, campy 2.10.0)
+		mode = str(cam_params["bufferMode"]).replace(" ", "")
+		if mode in ("OldestFirst", "NewestFirst", "NewestOnly", "OldestFirstOverwrite"):
+			handling_mode_entry = handling_mode.GetEntryByName(mode)
 		else:
 			return SetupFailed(cam_params, "bufferMode \"{}\" is not one of 'OldestFirst', 'NewestFirst', 'NewestOnly' or "
 				"'OldestFirstOverwrite'".format(cam_params["bufferMode"]))

@@ -157,6 +157,7 @@ LOOP_ALIVE_S = 0.1 # the board's heartbeat goes only while the decision loop has
 RECORDING_CHECK_S = 0.5 # without campy-live's sets: how often to look whether the recording goes on (Recording)
 REJOIN_ATTACH_S = 0.05 # waiting for campy-live to come back: how often to look for its new results feed
 REJOIN_POLL_S = 0.01 # and how long each round of that wait sleeps (well within LOOP_ALIVE_S)
+REMATCH_SETS = 3 # FrameMatch: sets in a row whose times must agree on another offset before it is taken
 
 
 class RulesError(Exception):
@@ -832,7 +833,12 @@ class FrameMatch:
 	about the same every frame. A delay below zero, of more than 3 frames, or
 	a frame 3 or more ahead of the board's count means another offset: then
 	the one that puts the frame after its trigger by less than a frame, said
-	each time it changes.
+	each time it changes. Only once REMATCH_SETS sets in a row agree on it: a
+	single set stamped late (the host held up campy's grab loop, and the frames
+	after it catch up) or early (a moment's error in the clock map) leaves the
+	offset as it was, so the sets around it name their own triggers, and the
+	late check refuses them by those. A set that fits the offset starts the
+	count again.
 	"""
 
 	def __init__(self, board, say, event=None):
@@ -840,6 +846,7 @@ class FrameMatch:
 		self.offset, self.changes = 0, 0
 		self.delays = runstats.Values(np.float64, floor=0.001) # ms, frame's trigger to the host: bounded memory
 		self.waiting = [] # (frame, row_first_ns) whose trigger the board hasn't reported yet
+		self.pending = None # (offset, sets): another offset the last sets in a row agree on, not taken yet
 		self.rows = 0
 		self.said_no_trigger = False
 
@@ -881,6 +888,7 @@ class FrameMatch:
 				self.Rematch(frame, first, period, slack)
 			else:
 				self.delays.Add(delay / 1e6)
+				self.pending = None
 		self.waiting = keep[-64:]
 
 	def Rematch(self, frame, first, period, slack):
@@ -891,16 +899,25 @@ class FrameMatch:
 			r = self.board.clock.HostNs(us)
 			if r is not None and -slack <= first - r < period - slack and (best is None or r > best[1]):
 				best = (k, r)
-		if best is None or best[0] - frame == self.offset:
+		if best is None:
 			return
+		offset = best[0] - frame
+		if offset == self.offset:
+			self.pending = None
+			return
+		sets = self.pending[1] + 1 if self.pending and self.pending[0] == offset else 1
+		self.pending = (offset, sets)
+		if sets < REMATCH_SETS:
+			return # one set out of line: a host hold-up or the clock map's error, not another offset yet
+		self.pending = None
 		if self.event is not None:
-			self.event(dict(kind="rebase", frame=frame, board_frame=best[0], offset=best[0] - frame,
-				was=self.offset))
-		self.offset = best[0] - frame
+			self.event(dict(kind="rebase", frame=frame, board_frame=best[0], offset=offset, was=self.offset,
+				sets=sets))
+		self.offset = offset
 		self.changes += 1
 		self.say("campy-rules: campy's frame {} is the board's trigger {} (offset {}): the board's count and "
 			"campy's differ (the board started counting after the recording, or campy missed a frame). Matched "
-			"by time, to a frame.".format(frame, best[0], self.offset))
+			"by time, to a frame, on {} sets in a row.".format(frame, best[0], self.offset, sets))
 
 	def Period(self):
 		# The last 8 rises only: copying all of them (outputs.RISES, 4096) cost ~60 us a row, between deciding and

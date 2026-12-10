@@ -29,6 +29,11 @@
 // Its clock is the computer's, but for the time the computer keeps it waiting on
 // its own input and output (its log, the pseudo-terminal) or oversleeping (Waited):
 // a real board has no log and no other programs, and neither holds it up.
+// SIM_CLOCK=host keeps the computer's clock instead, through those waits too, as a real board's crystal goes on
+// whatever holds the sketch up. For a test that maps the board's clock to the computer's from round trips once a
+// second (campy-rules' ClockMap, as for a real board): the default clock fell behind the computer's under load (53 ms
+// in half a second beside other tests), so board times put on the host clock were tens of ms early until the next
+// round trip. The cost: a sketch held up longer than an input pulse misses it, as a real board's polled pin would.
 #include "Arduino.h"
 #include <cctype>
 #include <cstdarg>
@@ -77,6 +82,7 @@ static void OnHold(int) {
 #endif
 
 static unsigned long long shown = 0; // live: the clock's last reading
+static bool host_clock = false; // live: SIM_CLOCK=host, the computer's clock through every wait
 
 static unsigned long long Now() {
 	if (live) {
@@ -124,7 +130,7 @@ static void Waited(std::chrono::steady_clock::time_point since, long long asked_
 	long long took = (long long) std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now() - since).count();
 	long long lost = took - asked_us - HOST_SLACK_US;
-	if (live && lost > 0) started += std::chrono::microseconds(lost); // held: Release sets started again
+	if (live && !host_clock && lost > 0) started += std::chrono::microseconds(lost); // held: Release sets started again
 }
 
 static int Log(const char* format, ...) {
@@ -525,6 +531,7 @@ int main(int argc, char** argv) {
 	ReadUsbTx();
 	if (argc == 2 && std::strcmp(argv[1], "live") == 0) {
 		live = true;
+		host_clock = std::getenv("SIM_CLOCK") && std::strcmp(std::getenv("SIM_CLOCK"), "host") == 0;
 		started = std::chrono::steady_clock::now();
 #ifndef _WIN32
 		signal(SIGUSR1, OnHold);

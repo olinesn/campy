@@ -4,6 +4,7 @@ Guides for recording with campy and tracking animals live while it records. The 
 
 | Page | What it covers |
 |---|---|
+| [Getting started](getting-started.md) | For anyone new to the terminal or to machine-vision cameras: opening a terminal, installing Miniforge, git and campy, the parts of a camera and the settings that decide the picture, and a first recording with one camera, from the config to the video, with what to do about the most common mistakes |
 | [Quickstart](quickstart.md) | A tracked recording in 15 minutes, with no camera: install, record three emulated cameras, track five mice in 3D with campy-live, open the result in LUC3D |
 | [Installation](install.md) | campy and the camera makers' software (Basler Pylon, FLIR Spinnaker and PySpin), updating Spinnaker on a Windows computer, and Spinnaker 4.4 on Windows when its installer fails |
 | [Configs](configs.md) | Rig profiles (`extends:`, kept outside campy), what campy checks before any camera opens, and `campy-config show`, `diff` and `check` |
