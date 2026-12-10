@@ -126,14 +126,31 @@ jobs:
           sudo apt-get install -y python3-pyqt5 python3-venv
           python3 -m venv --system-site-packages "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Check out LUC3D-LIVE (${{ vars.LUC3D_LIVE_REF || 'main' }})
+        if: needs.changes.outputs.code == 'true'
+        # Its contract package (packages/feeds), which campy needs and which isn't on PyPI; and its core and modules,
+        # whose campy-live, campy-live-view, campy-watch and campy-ephys campy's tests of the feed, the results, the
+        # panel, the session and the 3D step run. Its main branch, unless the LUC3D_LIVE_REF repository variable names
+        # another
+        uses: actions/checkout@v4
+        with:
+          repository: olinesn/LUC3D-LIVE
+          ref: ${{ vars.LUC3D_LIVE_REF || 'main' }}
+          path: luc3d-live-src
       - name: Install campy
         if: needs.changes.outputs.code == 'true'
-        # OpenCV (opencv-python-headless) comes with campy (setup.py): campy-acquire shows its
-        # cameras in campy-live-view, which draws with it in Qt's window
+        # The contract package first: campy needs it. OpenCV (opencv-python-headless) comes with campy (setup.py):
+        # campy-acquire's camera window (campy/cameraview.py) draws with it in Qt's window.
         # pytest-xdist: the tests run on 6 workers at once (4 on Windows; -n, below)
         # Hypothesis (the property tests, tests/test_*_properties.py) pinned: a new one can generate other inputs,
         # and the newest for Python 3.9 is older
-        run: python -m pip install -e . pytest pytest-xdist hypothesis==6.170.24
+        run: |
+          python -m pip install -e ./luc3d-live-src/packages/feeds
+          python -m pip install -e . pytest pytest-xdist hypothesis==6.170.24
+      - name: Install LUC3D-LIVE's core, pose and ephys modules
+        if: needs.changes.outputs.code == 'true'
+        # --no-deps: campy and the contract are the ones installed above
+        run: python -m pip install --no-deps -e ./luc3d-live-src -e ./luc3d-live-src/modules/pose -e ./luc3d-live-src/modules/ephys
       - name: Install sleap-io (campy-live-export's tests)
         if: needs.changes.outputs.code == 'true'
         # Also campy-live's environment's, with sleap-nn
@@ -167,13 +184,12 @@ jobs:
         # 36 at 6. At 4 its suite takes about as long as the others' at 6.
         # --dist worksteal: a worker that has run out of tests takes some queued on another, so none waits behind
         # a long test while others idle. --durations lists the 25 slowest, to see where the time goes when the job
-        # grows. The 'alone' test (campy-live-view's 100 fps frame-writer test, which the other workers' load holds
-        # up) is skipped there, and runs on its own in the last step. The 'heavy' tests run in a job of their own
-        # (part: heavy, above): beside them, tests timed against the clock (emulated cameras' frames, the simulated
-        # boards, campy-acquire starting its ffmpegs) missed their deadlines now and then. With every test's CPU time
-        # measured (29 November 2026), tests/test_ephyssort.py alone was 54% of the suite's, and several of its tests
-        # keep more than one core busy (numba's threads); with test_ephystemplates.py and test_cagegrid.py, 62%. The
-        # other tests mostly wait
+        # grows. The 'alone' marker (tests/conftest.py) is for a test that needs the machine to itself; campy has
+        # none now (campy-live-view's 100 fps test went to LUC3D-LIVE, which runs it alone). The 'heavy' tests run
+        # in a job of their own (part: heavy, above): beside them, tests timed against the clock (emulated cameras'
+        # frames, the simulated boards, campy-acquire starting its ffmpegs) missed their deadlines now and then. With
+        # every test's CPU time measured (29 November 2026), the spike sorter's tests (now LUC3D-LIVE's) were 54% of
+        # the suite's, and with test_cagegrid.py 62%. The other tests mostly wait
         run: |
           python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=25 -m "not alone and not heavy" tests
       - name: Test (CPU-heavy, apart)
@@ -181,9 +197,6 @@ jobs:
         # bound by the CPU, so more workers than the runner's 4 threads would only take turns
         if: matrix.part == 'heavy' && needs.changes.outputs.code == 'true'
         run: python -m pytest -q -rs -n 3 --dist worksteal --durations=10 -m "heavy and not alone" tests
-      - name: Test (the viewer's 100 fps test, alone)
-        if: matrix.part == 'main' && (success() || failure()) && needs.changes.outputs.code == 'true'
-        run: python -m pytest -q -rs --durations=10 -m alone tests
 
   aravis:
     # flirBackend "aravis" through the real Aravis (Ubuntu 24.04's 0.8.30, the EVO-X2's and the Jetson's), against
@@ -197,6 +210,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Check out LUC3D-LIVE (${{ vars.LUC3D_LIVE_REF || 'main' }})
+        if: needs.changes.outputs.code == 'true'
+        # Its contract package (packages/feeds), which campy needs and which isn't on PyPI
+        uses: actions/checkout@v4
+        with:
+          repository: olinesn/LUC3D-LIVE
+          ref: ${{ vars.LUC3D_LIVE_REF || 'main' }}
+          path: luc3d-live-src
       - name: Aravis and PyGObject from Ubuntu
         if: needs.changes.outputs.code == 'true'
         run: |
@@ -207,7 +228,10 @@ jobs:
       - name: Install campy
         if: needs.changes.outputs.code == 'true'
         # Hypothesis: tests/conftest.py imports it (pinned as in the Python jobs)
-        run: python -m pip install -e . pytest hypothesis==6.170.24
+        # The contract package first: campy needs it
+        run: |
+          python -m pip install -e ./luc3d-live-src/packages/feeds
+          python -m pip install -e . pytest hypothesis==6.170.24
       - name: Test
         if: needs.changes.outputs.code == 'true'
         env:

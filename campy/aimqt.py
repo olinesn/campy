@@ -1,6 +1,6 @@
 """
 campy-aim's window (campy/aim.py), in Qt (PyQt5) as campy-live-view's is
-(campy/liveviewqt.py): the cameras beside a panel of their numbers and
+(LUC3D-LIVE's luc3d_live/liveviewqt.py): the cameras beside a panel of their numbers and
 buttons.
 
 Each camera's tile shows its newest frame (a colour camera's demosaiced),
@@ -50,8 +50,12 @@ AMBER = QtGui.QColor(255, 170, 0)
 def Shown(frame, pixelFormat):
 	"""A frame as BGR for the view: a Bayer one demosaiced, gray made three channels."""
 	import cv2
-	from campy import liveview
-	image, bgr = liveview.Colours(np.asarray(frame), pixelFormat)
+	from campy import cameraview
+	image = np.asarray(frame)
+	code = cameraview.BAYER_CODES.get(pixelFormat) # the camera window's Bayer table (campy/cameraview.py)
+	if code is not None and (image.ndim == 2 or image.shape[2] == 1):
+		return cv2.cvtColor(np.ascontiguousarray(image.reshape(image.shape[:2])), getattr(cv2, code))
+	bgr = pixelFormat == "bgr24" and image.ndim == 3 and image.shape[2] == 3
 	if image.ndim == 3 and image.shape[2] == 1:
 		image = image[:, :, 0]
 	if image.ndim == 2:

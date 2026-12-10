@@ -1,9 +1,6 @@
 # ruff (https://docs.astral.sh/ruff/): only the checks that find bugs, no style. Run `ruff check .` from here;
 # CI runs it too (.github/workflows/tests.yml).
 target-version = "py312"
-# These run in Kilosort 4's own environment too (python -m campy.ephystemplates, from campy-ephys templates), whose
-# Python is 3.11 on the Dell Pro Max Slim FCS1250: so ruff checks their syntax for 3.11
-per-file-target-version = { "campy/__init__.py" = "py311", "campy/ephystemplates.py" = "py311", "campy/ephyslive.py" = "py311" }
 
 [lint]
 select = [
@@ -21,9 +18,5 @@ select = [
 "tests/test_avisoft.py" = ["F811"]
 "tests/test_devices.py" = ["F811"]
 "tests/test_livemodels.py" = ["F811"]
-"tests/test_live_mixed_sizes.py" = ["F811"]
-"tests/test_liveview.py" = ["F811"]
-"tests/test_liveview_color.py" = ["F811"]
-"tests/test_liveviewqt.py" = ["F811"]
 "tests/test_panel.py" = ["F811"]
 "tests/test_panel_aim.py" = ["F811"]

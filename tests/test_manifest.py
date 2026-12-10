@@ -84,7 +84,7 @@ def test_campy_live_changes_apply_with_a_gpu_and_rocm():
 def test_every_change_names_a_real_default():
 	# A key in the table that campy does not have would never be warned about
 	params = configurator.DefaultParams()
-	from campy import live
+	from luc3d_live_pose import live
 	options = {s for a in live.Parser()._actions for s in a.option_strings}
 	for change in defaults.CHANGES:
 		if change.program == "campy-acquire":
@@ -272,7 +272,7 @@ def test_a_manifest_from_before_reads_as_a_new_one(tmp_path):
 def test_wait_sec_still_means_wait_for_ever(tmp_path):
 	# --wait-sec's default is infinity: written "Infinity", read back it is
 	# the same number campy-live waits for
-	from campy import live
+	from luc3d_live_pose import live
 	parser = live.Parser()
 	for n, (argv, value) in enumerate((([], "Infinity"), (["--wait-sec", "30"], 30),
 			(["--wait-sec", "inf"], "Infinity"))):
@@ -372,7 +372,7 @@ def test_a_model_is_named_by_its_weights(tmp_path):
 
 
 def test_campy_live_options_say_whether_they_were_given():
-	from campy import live
+	from luc3d_live_pose import live
 	sources, names = manifest.OptionSources(live.Parser(), ["--model", "sleap", "--fixed-crops", "--fast-up", "off"])
 	assert sources["--model"] == sources["--fixed-crops"] == sources["--fast-upsample"] == "command line" # abbreviated
 	assert sources["--cuda-graphs"] == "default" and names["fast_upsample"] == "--fast-upsample"
@@ -588,7 +588,7 @@ def test_campy_live_writes_its_summary_as_strict_json(tmp_path, monkeypatch):
 	# campy-live's summary (<log>.json) as its session file: a NaN or an
 	# infinity in it (a timing, the feed's frame rate) is written as text
 	import test_livefeed
-	from campy import live
+	from luc3d_live_pose import live
 	summary = live.Log.Summary
 	monkeypatch.setattr(live.Log, "Summary", lambda self, since=0: dict(summary(self, since),
 		inference_ms={"p50": float("nan"), "max": np.float32("inf")}))

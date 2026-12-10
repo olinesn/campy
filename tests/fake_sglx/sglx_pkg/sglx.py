@@ -21,7 +21,7 @@ the tests read and change. Its SpikeGLX:
   enabled     recording enabled; the tests' stand-in Pico writes a .bin file
               into dir at each rise of the gate while it is
   ap_npy      a probe's AP samples (.npy, int16 [samples, channels]), for
-              campy/ephyslive.py: its stream (js 2, ip 0) at 30,000 samples
+              luc3d_live_ephys/ephyslive.py: its stream (js 2, ip 0) at 30,000 samples
               a second from the run's start, the file over and over; fetch
               gives the last BUFFER_S seconds of it
   camera      the OneBox's camera pulses (js 1: XA0-11, XD0, SY0, at 30,303 a

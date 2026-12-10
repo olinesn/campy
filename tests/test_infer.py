@@ -109,7 +109,7 @@ def random_model(monkeypatch):
 	torch = pytest.importorskip("torch")
 	pytest.importorskip("sleap_nn")
 	sio = pytest.importorskip("sleap_io")
-	from campy import live
+	from luc3d_live_pose import live
 	from sleap_nn.inference.predictor import Predictor
 	largs = live.ParseArgs(["--model", "random", "--device", "cpu", "--frame-shape", "{}x{}x1".format(H, W),
 		"--max-instances", str(ANIMALS), "--animals", str(ANIMALS), "--nodes", str(NODES), "--crop", "64",

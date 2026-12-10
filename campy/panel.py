@@ -82,7 +82,7 @@ What the page shows, once a second:
   ..." lines and its last line); its output is in
   ~/.campy/logs/campy-aim-<time>.log, and in the panel's console.
 - with SpikeGLX in the config: the Live ephys card, shown on request, the
-  probe read live from SpikeGLX, read-only (EphysView, campy/ephyslive.py,
+  probe read live from SpikeGLX, read-only (EphysView, luc3d_live_ephys/ephyslive.py,
   in a process of its own).
 - copies: with a folder in the page's "Copy each recording to" box, each
   recording is copied into it once it and its post-steps have ended, in the
@@ -1122,7 +1122,7 @@ class PanelServer(http.server.ThreadingHTTPServer):
 class EphysView:
 	"""
 	The page's Ephys section, with a spikeglx: section: the probe read live
-	from SpikeGLX, read-only (campy/ephyslive.py), by campy-ephys serve, a
+	from SpikeGLX, read-only (luc3d_live_ephys/ephyslive.py), by campy-ephys serve, a
 	process of its own at below-normal priority, started when the page opens
 	the section and ended when it closes it, when the page stops asking for
 	EPHYS_IDLE_S (its tab closed), or with the panel. The panel passes the
@@ -1152,7 +1152,7 @@ class EphysView:
 	def Command(self):
 		"""campy-ephys serve's command line, from the spikeglx: section."""
 		from campy import spikeglx as sglxmod
-		cmd = [sys.executable, "-m", "campy.ephyslive", "serve", "--sdk", str(self.section["sdk"]), "--host",
+		cmd = [sys.executable, "-m", "luc3d_live_ephys.ephyslive", "serve", "--sdk", str(self.section["sdk"]), "--host",
 			str(self.section["host"]), "--port", str(self.section["port"]), "--parent", str(os.getpid()),
 			"--idle-s", str(EPHYS_IDLE_S)]
 		# The live sorter: templates from a Kilosort 4 sort (spikeglx.templates, campy-ephys train), and with

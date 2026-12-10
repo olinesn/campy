@@ -1,6 +1,6 @@
 # Installation
 
-How to install campy for recording, with each camera maker's software. New to the command line, or setting up one camera? [Getting started](getting-started.md) goes through the same steps one at a time, with a check after each. Tracking animals live needs a second Python environment, with PyTorch and sleap-nn: [Live tracking](live-tracking.md#two-python-environments) says how, and the [quickstart](quickstart.md) does both in a few minutes.
+How to install campy for recording, with each camera maker's software. New to the command line, or setting up one camera? [Getting started](getting-started.md) goes through the same steps one at a time, with a check after each. campy needs [LUC3D-LIVE](https://github.com/olinesn/LUC3D-LIVE)'s small contract package (`luc3d-live-feeds`: the cameras' live feed and the host clock), which step 7 installs first. The live programs (`campy-live`, `campy-live-view`, `campy-ephys`) are LUC3D-LIVE's own, installed where they run. Tracking animals live needs a second Python environment, with PyTorch and sleap-nn: [Live tracking](live-tracking.md#two-python-environments) says how, and the [quickstart](quickstart.md) does both in a few minutes.
 
 1. Update graphics drivers
 2. Create and activate a new conda environment with Python 3.12. campy needs Python 3.12 or newer, and 3.12 is the version it is set up for: FLIR's PySpin (Spinnaker 4.4) is built for Python 3.12 on Windows, macOS and Ubuntu 24.04. On Ubuntu 22.04, PySpin is built for Python 3.10 only, which campy no longer supports, so use Ubuntu 24.04 for FLIR cameras.
@@ -55,10 +55,13 @@ git clone -b master https://github.com/olinesn/campy.git
 ```
 cd campy
 ```
-7. Finally, install campy and its dependencies (see setup.py):
+7. Finally, install LUC3D-LIVE's contract package, then campy and its dependencies (see setup.py):
 ```
+git clone https://github.com/olinesn/LUC3D-LIVE.git ../LUC3D-LIVE
+pip install -e ../LUC3D-LIVE/packages/feeds
 pip install -e .
 ```
+That is all campy-acquire needs, its camera window included. The contract package is numpy only; it isn't on PyPI, so `pip install -e .` stops with "No matching distribution found for luc3d-live-feeds" until it is installed. Where this environment also runs `campy-ephys serve` (the panel's Live ephys card), add `pip install -e ../LUC3D-LIVE/modules/ephys`.
 On Linux with FLIR cameras, then run `campy-linux-setup` once (above, in step 3): it asks for your password, says what it did, and `campy-linux-setup --check` says what is missing without changing anything. If it added you to a group, log out and back in.
 They include OpenCV (`opencv-python-headless`), which draws the one window that shows the cameras while campy records ([Seeing the cameras](acquire.md#seeing-the-cameras-displayframerate)); the window itself is Qt's (PyQt5). An environment set up before campy 2.5.2 doesn't have it yet: after updating campy, run `pip install opencv-python-headless`, or `pip install -e .` again. An environment that already has `opencv-python` (with OpenCV's own windows) works as it is: both are the same `cv2`, so don't add the headless one beside it.
 8. On Windows, keep Windows Search out of the conda environments and the recording folder. It indexes the user folder, where conda keeps its environments, and installing or updating one keeps its indexer busy for hours, during recordings too ([Troubleshooting](troubleshooting.md#timing-tests)). In a PowerShell window opened with "Run as administrator", from the campy folder:
