@@ -601,3 +601,228 @@ def test_while_drawing_the_view_says_what_is_missing_and_marks_the_camera_that_i
 	viewer.Draft()
 	assert status() == ("Ready: Enter saves the cage (4 corners, 200 mm high); stopping (k, Esc), the recording's end "
 		"or closing the view saves it too", liveview.FINE)
+
+
+# ---------------------------------------------------------------- the cage file, version 2 (docs/cage-file.md)
+
+def moved_rig(cams, R, t):
+	# The same cameras with the world moved, X' = R X + t, as LUC3D's Set as New Calibration moves them:
+	# R_c' = R_c Rᵀ, t_c' = t_c - R_c' t
+	return [pose3d.Camera(c.name, c.K, c.dist, c.R @ R.T, c.t - (c.R @ R.T) @ t, c.size) for c in cams]
+
+
+TURN = Rotation.from_euler("xyz", [170, -20, 35], degrees=True).as_matrix()
+SHIFT = np.array([120.0, -40.0, 900.0])
+
+
+def test_the_cage_file_keeps_the_box_its_points_and_planes_and_its_cameras(tmp_path):
+	cams = scene3d.rig()
+	cage = pose3d.Cage.FromClicks(clicks_of(cams, BOX, skip={(2, 2)}), cams, 150.0)[0] # right doesn't see corner 3
+	path = str(tmp_path / "calibration.cage.json")
+	cage.Save(path, made="test")
+	d = json.load(open(path))
+	# The box, as version 1 had it (what campy-live and LUC3D's parseCampyCage read), and what the writer adds
+	assert d["kind"] == "campy cage" and d["version"] == 2 and d["made"] == "test"
+	assert np.allclose(d["corners"], BOX, atol=1e-3) and d["height"] == 150.0 and np.allclose(d["up"], [0, 0, 1])
+	# The same cage as named points and planes: each corner with its clicks, the top above it, the floor and walls
+	points = {p["name"]: p for p in d["points"]}
+	assert [p["name"] for p in d["points"]] == ["floor 1", "floor 2", "floor 3", "floor 4", "top 1", "top 2", "top 3",
+		"top 4"]
+	assert np.allclose(points["top 3"]["xyz"], np.array(BOX[2]) + [0, 0, 150], atol=1e-2)
+	assert set(points["floor 1"]["clicks"]) == {"top", "left", "right"} and set(points["floor 3"]["clicks"]) == {"top", "left"}
+	assert np.allclose(points["floor 2"]["clicks"]["left"], cams[1].Project(np.array(BOX[1], float)))
+	assert "clicks" not in points["top 1"]
+	assert [(p["name"], p["role"], p["points"]) for p in d["planes"]] == [("floor", "floor", [1, 2, 3, 4]),
+		("wall 1", "wall", [1, 2, 6, 5]), ("wall 2", "wall", [2, 3, 7, 6]), ("wall 3", "wall", [3, 4, 8, 7]),
+		("wall 4", "wall", [4, 1, 5, 8])]
+	# The cameras it was measured against: the calibration's, world to camera, as anipose keeps them
+	assert [c["name"] for c in d["cameras"]] == [c.name for c in cams]
+	for c, cam in zip(d["cameras"], cams):
+		assert np.allclose(pose3d.Rodrigues(c["rotation"]), cam.R, atol=1e-8)
+		assert np.allclose(c["translation"], cam.t, atol=1e-5)
+	got = pose3d.Cage.Load(path)
+	assert np.allclose(got.corners, cage.corners, atol=1e-3) and got.points == d["points"] and got.planes == d["planes"]
+	assert got.cameras == d["cameras"] and got.For(cams) == (got, None, False)
+
+
+def test_rotation_vectors_are_rodrigues_inverse():
+	rng = np.random.default_rng(1)
+	for r in list(rng.normal(size=(50, 3))) + [np.zeros(3), [np.pi, 0, 0], [0, np.pi - 1e-6, 0], [1e-9, 0, 0],
+			[0, 0, -np.pi + 1e-3]]:
+		R = pose3d.Rodrigues(np.asarray(r, float))
+		assert np.allclose(pose3d.Rodrigues(pose3d.RotationVector(R)), R, atol=1e-9)
+
+
+def test_a_version_1_cage_file_reads_as_it_did(tmp_path):
+	cams = scene3d.rig()
+	clicks = {c.name: [c.Project(np.array(X, float)).tolist() for X in BOX] for c in cams}
+	path = tmp_path / "old.cage.json"
+	path.write_text(json.dumps(dict(kind="campy cage", version=1, units="the calibration's (mm)", corners=BOX,
+		up=[0, 0, 1], height=120.0, margin=30.0, clicks=clicks, reproj_px=0.0)))
+	cage, refused, moved = pose3d.Cage.LoadFor(str(path), cams)
+	assert refused is None and not moved and cage.cameras is None and cage.height == 120.0
+	points, planes = cage.Arena() # made from the box
+	assert len(points) == 8 and [p["role"] for p in planes] == ["floor"] + ["wall"] * 4
+	again = cage.ToJson()
+	assert again["version"] == 2 and np.allclose(again["corners"], BOX) and "cameras" not in again
+	# One drawn on another calibration is still refused by its clicks
+	other = [scene3d.look_at(c.name, eye) for c, eye in zip(cams, [(40, 30, 700), (-560, -280, 450), (530, -300, 470)])]
+	assert pose3d.Cage.LoadFor(str(path), other)[0] is None
+	assert "can't be read" not in pose3d.Cage.LoadFor(str(tmp_path / "none.cage.json"), cams)[1]
+
+
+def luc3d_points_and_planes(cams, tops=(180.0, 200.0, 220.0, 210.0), world=lambda X: np.asarray(X, float)):
+	# A cage as LUC3D's Define Planes draws it: nodes A-D on the floor's corners, clicked in the first two cameras,
+	# an "origin" node inside the floor, wall tops E-H at uneven heights; the floor plane named Ground, its nodes in
+	# the other order with origin among them; world: where LUC3D's world is (the calibration's, or moved)
+	points = [{"id": k + 1, "name": "ABCD"[k], "xyz": world(BOX[k]).tolist(),
+		"clicks": {c.name: c.Project(np.array(BOX[k], float)).tolist() for c in cams[:2]}} for k in range(4)]
+	points.append({"id": 5, "name": "origin", "xyz": world([0.0, 0.0, 0.0]).tolist()})
+	points += [{"id": 6 + k, "name": "EFGH"[k], "xyz": world(np.array(BOX[k]) + [0, 0, tops[k]]).tolist()}
+		for k in range(4)]
+	planes = [{"id": 1, "name": "Ground", "points": [4, 3, 2, 1, 5]}] + [{"id": 2 + k, "name": "wall " + "ABCD"[k],
+		"role": "wall", "points": [1 + k, 1 + (k + 1) % 4, 6 + (k + 1) % 4, 6 + k]} for k in range(4)]
+	return points, planes
+
+
+def test_the_box_from_points_and_planes_as_luc3d_draws_them(tmp_path):
+	cams = scene3d.rig()
+	points, planes = luc3d_points_and_planes(cams)
+	for cameras in (pose3d.CameraPoses(cams), None): # up from the cameras' side, or from the walls'
+		cage = pose3d.Cage.FromArena(points, planes, cameras)
+		assert len(cage.corners) == 4 and cage.convex # origin, inside the floor, is not a corner
+		assert sorted(map(tuple, np.round(cage.corners).tolist())) == sorted(map(tuple, np.array(BOX, float).tolist()))
+		assert np.allclose(cage.up, [0, 0, 1]) and cage.height == 205.0 # the median of the walls' tops
+		assert set(cage.clicks) == {"top", "left"} and cage.Check(cams) is None
+		assert cage.points == points and cage.planes == planes # kept as drawn: LUC3D edits them
+		assert not cage.Outside([0, 0, 100]) and cage.Outside([0, 0, 260])
+	# A file with points and planes but no box: the box made from them, as campy-live reads it
+	path = tmp_path / "planes.cage.json"
+	path.write_text(json.dumps({"kind": "campy cage", "version": 2, "points": points, "planes": planes,
+		"cameras": pose3d.CameraPoses(cams)}))
+	cage, refused, _ = pose3d.Cage.LoadFor(str(path), cams)
+	assert refused is None and cage.height == 205.0 and cage.margin == pose3d.CAGE_MARGIN
+	# No floor, or no way to tell up
+	with pytest.raises(ValueError, match="no floor"):
+		pose3d.Cage.FromArena(points, planes[1:])
+	with pytest.raises(ValueError, match="which way is up"):
+		pose3d.Cage.FromArena(points, planes[:1])
+
+
+def test_a_cage_moves_with_its_cameras_moved_rigidly_and_is_refused_on_others(tmp_path):
+	cams = scene3d.rig()
+	path = str(tmp_path / "calibration.cage.json")
+	pose3d.Cage.FromClicks(clicks_of(cams, BOX), cams)[0].Save(path)
+	was = pose3d.Cage.Load(path)
+	moved = moved_rig(cams, TURN, SHIFT) # LUC3D's Set as New Calibration
+	cage, refused, is_moved = pose3d.Cage.LoadFor(path, moved)
+	assert refused is None and is_moved
+	assert np.allclose(cage.corners, was.corners @ TURN.T + SHIFT, atol=1e-6) and np.allclose(cage.up, TURN @ was.up)
+	assert np.allclose(cage.points[2]["xyz"], TURN @ was.points[2]["xyz"] + SHIFT, atol=1e-2)
+	for c, cam in zip(cage.cameras, moved): # now measured against the cameras as they are
+		assert np.allclose(pose3d.Rodrigues(c["rotation"]), cam.R, atol=1e-6) and np.allclose(c["translation"], cam.t, atol=1e-4)
+	assert not cage.Outside(TURN @ [0, 0, 50] + SHIFT) and cage.Outside(TURN @ [0, 0, 500] + SHIFT)
+	assert cage.clicks == was.clicks and cage.ClickError(moved) < 1e-3 # the pixels don't move
+	# Without its cameras (version 1) it can't be moved: refused by its clicks, as before
+	d = json.load(open(path))
+	del d["cameras"]
+	old = str(tmp_path / "old.cage.json")
+	json.dump(d, open(old, "w"))
+	assert "another calibration" in pose3d.Cage.LoadFor(old, moved)[1]
+	# One camera moved on its own, or another calibration: not moved, and its clicks refuse it
+	off = moved_rig(cams, TURN, SHIFT)
+	off[1] = pose3d.Camera(off[1].name, off[1].K, off[1].dist, off[1].R, off[1].t + [5.0, 0, 0], off[1].size)
+	assert pose3d.RigidMove(was.cameras, {c.name: (c.R, c.t) for c in off}) == "left is 5.0 mm from where its cameras put it"
+	cage, refused, is_moved = pose3d.Cage.LoadFor(path, off)
+	assert cage is None and "another calibration" in refused and not is_moved
+	assert isinstance(pose3d.RigidMove(was.cameras[:1], {c.name: (c.R, c.t) for c in moved}), str) # 1 camera: not judged
+
+
+def test_renamed_cameras_rename_its_clicks_points_and_cameras():
+	cams = scene3d.rig()
+	d = pose3d.Cage.FromClicks(clicks_of(cams, BOX), cams)[0].Renamed({"top": "Camera0", "left": "Camera1"}).ToJson()
+	assert set(d["clicks"]) == {"Camera0", "Camera1", "right"}
+	assert set(d["points"][0]["clicks"]) == {"Camera0", "Camera1", "right"}
+	assert [c["name"] for c in d["cameras"]] == ["Camera0", "Camera1", "right"]
+
+
+def test_campy_live_uses_a_cage_measured_in_a_moved_world(tmp_path, monkeypatch):
+	# Drawn in LUC3D after its Set as New Calibration: the same cameras, the world moved; campy-live moves it back
+	monkeypatch.setattr(live, "CAGE_EVERY_S", 0.0)
+	said = []
+	monkeypatch.setattr(live, "Say", said.append)
+	cams = scene3d.rig()
+	calibration = str(tmp_path / "calibration.toml")
+	write_calibration(calibration, cams)
+	moved = moved_rig(cams, TURN, SHIFT)
+	pose3d.Cage.FromClicks(clicks_of(cams, BOX), moved)[0].Save(pose3d.CagePath(calibration))
+	tracker = live.Pose3D(live_args(calibration), [c.name for c in cams])
+	assert tracker.tracker.cage is not None and np.allclose(tracker.tracker.cage.corners, BOX, atol=1e-3)
+	assert "moved with its cameras" in Last(said) and tracker.cages[-1]["moved"]
+	mouse = scene3d.animal(np.array([20.0, 10, 0]), 0.3)
+	ghost = ghost_of(cams, mouse)
+	for f in range(3):
+		tracker.Update(*views(cams, [[mouse]] * 3), f)
+	assert tracker.Update(*views(cams, [[mouse], [ghost], [None]]), 3).outside.tolist() == [True]
+
+
+def write_luc3d_project(path, cams, world_cams, points, planes, derived=("right",)):
+	# A LUC3D project .slp as far as campy-cage --from-luc3d reads it: its session's calibration (world_cams: the
+	# cameras in the world LUC3D drew in) and its Define Planes in sessions_json[0].metadata.lucid: nodes, planes and
+	# where each was placed in each view (derived: views LUC3D only reprojected into, never clicked)
+	h5py = pytest.importorskip("h5py")
+	placements = {}
+	for p in points:
+		for view, xy in (p.get("clicks") or {}).items():
+			placements.setdefault(view, []).append({"n": p["id"], "xy": xy})
+	for view in derived:
+		cam = [c for c in cams if c.name == view][0]
+		placements[view] = [{"n": p["id"], "xy": cam.Project(np.array(BOX[0], float) + 40).tolist(), "derived": True}
+			for p in points[:4]]
+	session = {"calibration": {"cam_{}".format(k): {"name": c.name, "rotation": pose3d.RotationVector(c.R).tolist(),
+		"translation": c.t.tolist(), "matrix": c.K.tolist(), "distortions": c.dist.tolist(), "size": [1280, 1024]}
+		for k, c in enumerate(world_cams)}, "metadata": {"lucid": {"sessionName": "test",
+		"planeNodes": [{"id": p["id"], "name": p["name"], "color": "#ff5252", "xyz": p["xyz"], "error": 0} for p in points],
+		"planes": [{"id": q["id"], "name": q["name"], "color": "#4dd0e1", "nodeIds": q["points"], "filled": True}
+			for q in planes],
+		"planePlacements": [{"view": v, "planes": [q["id"] for q in planes], "points": pts}
+			for v, pts in placements.items()]}}}
+	with h5py.File(path, "w") as f:
+		f.create_dataset("sessions_json", data=[json.dumps(session)], dtype=h5py.string_dtype())
+	return path
+
+
+def test_campy_cage_takes_the_cage_drawn_in_a_luc3d_project(tmp_path, capsys):
+	pytest.importorskip("cv2")
+	from campy import cagegrid
+	cams = scene3d.rig()
+	calibration = str(tmp_path / "calibration.toml")
+	write_calibration(calibration, cams)
+	# The project was re-based in LUC3D (Set as New Calibration): its cameras and nodes are in a moved world
+	moved = moved_rig(cams, TURN, SHIFT)
+	points, planes = luc3d_points_and_planes(cams, world=lambda X: TURN @ np.asarray(X, float) + SHIFT)
+	slp = write_luc3d_project(str(tmp_path / "project.slp"), cams, moved, points, planes)
+	assert cagegrid.Main([calibration, "--from-luc3d", slp]) == 0
+	assert "moved with its cameras" in capsys.readouterr().out
+	path = pose3d.CagePath(calibration)
+	d = json.load(open(path))
+	assert d["made"] == "luc3d" and d["source"]["file"] == "project.slp"
+	cage, refused, is_moved = pose3d.Cage.LoadFor(path, cams) # as campy-live takes it: in the calibration's world now
+	assert refused is None and not is_moved
+	assert sorted(map(tuple, np.round(cage.corners).tolist())) == sorted(map(tuple, np.array(BOX, float).tolist()))
+	assert np.allclose(cage.up, [0, 0, 1]) and abs(cage.height - 205.0) < 1e-6
+	assert set(cage.clicks) == {"top", "left"} # not right's: LUC3D only reprojected into it
+	names = {p["name"]: p for p in d["points"]} # LUC3D's nodes and planes, kept to be edited again
+	assert set(names) == set("ABCDEFGH") | {"origin"} and np.allclose(names["A"]["xyz"], BOX[0], atol=1e-2)
+	assert names["A"]["color"] == "#ff5252"
+	assert [(q["name"], q["role"]) for q in d["planes"]] == [("Ground", "floor")] + [("wall " + k, "wall") for k in "ABCD"]
+	# Again: the one before kept as .old. A project on other cameras: not saved
+	other = [scene3d.look_at(c.name, eye) for c, eye in zip(cams, [(40, 30, 700), (-560, -280, 450), (530, -300, 470)])]
+	slp2 = write_luc3d_project(str(tmp_path / "other.slp"), other, other,
+		*luc3d_points_and_planes(other))
+	out = str(tmp_path / "other.cage.json")
+	assert cagegrid.Main([calibration, "--from-luc3d", slp2, "--out", out]) == 2 and not os.path.exists(out)
+	assert "Not saved" in capsys.readouterr().out
+	assert cagegrid.Main([calibration, "--from-luc3d", slp]) == 0 and os.path.exists(path + ".old")
+	with pytest.raises(SystemExit):
+		cagegrid.Main([calibration, str(tmp_path), "--from-luc3d", slp])

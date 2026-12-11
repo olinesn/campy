@@ -734,7 +734,7 @@ def CageNote(calibration, option=None):
 	try:
 		with open(pose3d.CagePath(calibration), encoding="utf-8") as f:
 			made = json.load(f).get("made")
-		return "Its cage: made from the box's grid" if made == "grid" else "Its cage: drawn by hand"
+		return "Its cage: " + pose3d.CageMade(made)
 	except FileNotFoundError:
 		pass
 	except (OSError, ValueError, AttributeError) as e:

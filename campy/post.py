@@ -818,10 +818,10 @@ def HasCage(cage, calibration):
 	try:
 		with open(cage, encoding="utf-8") as f:
 			made = json.load(f).get("made")
-		refused = pose3d.Cage.Load(cage).Check(pose3d.LoadCalibration(calibration))
+		_, refused, _ = pose3d.Cage.LoadFor(cage, pose3d.LoadCalibration(calibration))
 	except Exception as e: # a cage campy-live can't read either
 		made, refused = None, "it can't be read ({})".format(e)
-	how = "made from the grid" if made == "grid" else "drawn by hand"
+	how = pose3d.CageMade(made, grid="made from the grid")
 	if refused:
 		return False, "the calibration's cage {} ({}) isn't used: {}. Not replaced: make a new one by hand " \
 			"(campy-cage, or k in campy-live-view)".format(cage, how, refused)

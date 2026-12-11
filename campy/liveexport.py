@@ -19,6 +19,11 @@ folder, next to the camera folders:
   <camera>/campy-live.slp   that camera's 2D predictions alone
   calibration.toml     the recorded cameras' calibration, under campy's
                        camera names (with --calibration)
+  calibration.cage.json  the calibration's cage, when it has one that fits
+                       it (<calibration>.cage.json beside it, as campy-live
+                       uses it), under campy's camera names too: the cage
+                       file both campy and LUC3D read (docs/cage-file.md),
+                       which LUC3D finds beside calibration.toml
   skeleton.json        the model's skeleton
                        These three are LUC3D's session folder: File > Load
                        Session Folder, the recording's folder. 2D only (LUC3D
@@ -114,6 +119,7 @@ from campy import manifest, segments, strictjson
 
 SLP = "campy-live.slp"
 CALIBRATION = "calibration.toml"
+CAGE = "calibration.cage.json" # the calibration's cage, beside it (pose3d.CagePath)
 SKELETON = "skeleton.json"
 POINTS3D = "points3d.h5"
 VIDEO_EXTENSIONS = (".mp4", ".avi", ".mkv", ".mov", ".webm")
@@ -606,10 +612,16 @@ def Export(recording, log, calibration=None, skeleton=None, cameras=None, frames
 	out = {"slp": os.path.join(recording, SLP),
 		"camera_slps": [os.path.join(c.folder, SLP) for c in cams],
 		"skeleton": os.path.join(recording, SKELETON)}
+	cage = None
 	if with3d:
 		out["calibration"] = os.path.join(recording, CALIBRATION)
 		out["points3d"] = os.path.join(recording, POINTS3D)
-	paths = [out["slp"], out["skeleton"]] + out["camera_slps"] + [out.get("calibration"), out.get("points3d")]
+		cage = CalibrationCage(cal_path, dict(zip(cal_names or names, names)))
+		if cage is not None:
+			out["cage"] = os.path.join(recording, CAGE)
+	# A cage an earlier export left beside its calibration.toml is the export's too: replaced, or removed now there's none
+	paths = [out["slp"], out["skeleton"]] + out["camera_slps"] + [out.get("calibration"), out.get("points3d"),
+		os.path.join(recording, CAGE) if with3d else None]
 	there = [p for p in paths if p and os.path.exists(p)]
 	if there and not force:
 		raise ExportError("already there: {}. --force replaces them.".format(", ".join(there)))
@@ -660,6 +672,8 @@ def Export(recording, log, calibration=None, skeleton=None, cameras=None, frames
 		if with3d:
 			WriteCalibration(out["calibration"], calib)
 			WritePoints3D(out["points3d"], rows, place, layout, nodes, [AnimalName(k) for k in range(animals)])
+		if cage is not None:
+			cage[0].Save(out["cage"], **cage[1])
 	except BaseException:
 		# Half-written files would only mislead (and need --force): none are left
 		for f in files:
@@ -709,6 +723,31 @@ def Provenance(recording, log, calibration=None):
 	if session is None:
 		Say("The recording has no session.json (from campy before 2.1.1): the .slp says less of how it was made.")
 	return provenance
+
+
+def CalibrationCage(calibration, names):
+	"""
+	The cage beside the calibration campy-live tracked with
+	(<calibration>.cage.json), as the export writes it beside its own
+	calibration.toml: taken as campy-live takes it (pose3d.Cage.For: moved
+	with its cameras, checked by its clicks), under campy's camera names
+	(names: {calibration name: campy's}, as ReadCalibration renames them).
+	Returns (cage, the file's keys to keep: made, by, source, calibration), or
+	None: no cage, or one that doesn't fit (said).
+	"""
+	from campy import pose3d
+	path = pose3d.CagePath(calibration)
+	if not os.path.isfile(path):
+		return None
+	cage, refused, _ = pose3d.Cage.LoadFor(path, pose3d.LoadCalibration(calibration))
+	if refused:
+		Say("The cage {} is not exported: {}.".format(path, refused))
+		return None
+	with open(path, encoding="utf-8") as f:
+		d = json.load(f)
+	keep = {k: d[k] for k in ("made", "by", "source") if k in d} # not its grid: in the world it was fitted in
+	keep["calibration"] = os.path.abspath(calibration)
+	return cage.Renamed(names), keep
 
 
 def WriteCalibration(path, cameras):

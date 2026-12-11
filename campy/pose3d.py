@@ -492,15 +492,103 @@ def TriangulateChecked(xy, cameras, weights=None, reproj_threshold=None, frame=N
 
 # ---------------------------------------------------------------- the cage
 
-CAGE_KIND, CAGE_VERSION = "campy cage", 1
+CAGE_KIND, CAGE_VERSION = "campy cage", 2   # version 2: points, planes and cameras (docs/cage-file.md)
 CAGE_HEIGHT = 200.0     # mm above the floor, unless said
 CAGE_MARGIN = 30.0      # mm: how far past the walls, floor and top a point still counts as in
 CAGE_CHECK_PX = 10.0    # a cage whose corners land this much further from its clicks than when it was drawn is refused
+CAGE_REBASE_MM, CAGE_REBASE_DEG = 1.0, 0.1   # how close cameras must stay to the cage's to move it with them
+CAGE_ROLES = ("floor", "wall", "lid", "other")   # a plane's role in the cage file
 
 
 def CagePath(calibration):
 	"""Where a calibration's cage is kept: beside it, calibration4.toml -> calibration4.cage.json."""
 	return os.path.splitext(calibration)[0] + ".cage.json"
+
+
+def CageMade(made, grid="made from the box's grid"):
+	"""How a cage file was made, in words, from its "made": campy-cage's "grid", LUC3D's "luc3d", else by hand."""
+	return grid if made == "grid" else "made in LUC3D" if made == "luc3d" else "drawn by hand"
+
+
+def RotationVector(R):
+	"""A rotation matrix's rotation vector (Rodrigues), as anipose stores a camera's: Rodrigues' inverse."""
+	R = np.asarray(R, float)
+	theta = math.acos(min(1.0, max(-1.0, (np.trace(R) - 1) / 2)))
+	if theta < 1e-12:
+		return np.zeros(3)
+	if math.pi - theta < 1e-4:
+		# Near half a turn the antisymmetric part vanishes: the axis from (R + I) / 2 = k kᵀ
+		M = (R + np.eye(3)) / 2
+		i = int(np.argmax(np.diag(M)))
+		k = M[:, i] / math.sqrt(max(M[i, i], 1e-300))
+		return k / np.linalg.norm(k) * theta
+	w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2 * math.sin(theta))
+	return w * theta
+
+
+def CameraPoses(cameras):
+	"""Cameras' poses as the cage file keeps them: [{name, rotation (Rodrigues), translation}], world -> camera."""
+	return [{"name": cam.name, "rotation": [round(float(v), 9) for v in RotationVector(cam.R)],
+		"translation": [round(float(v), 6) for v in cam.t]} for cam in cameras]
+
+
+def RigidMove(stored, now):
+	"""
+	How the world moved between the cameras a cage was measured against and
+	the same cameras now (LUC3D's Set as New Calibration moves them all
+	together): stored [{name, rotation, translation}] (world -> camera), now
+	{name: (R, t)}. Returns (R, t), with X_now = R X_then + t, from the first
+	camera both have, once every camera both have agrees: its centre within
+	CAGE_REBASE_MM of where the move puts it and its rotation within
+	CAGE_REBASE_DEG. Otherwise the reason (a str): fewer than 2 cameras in
+	both, or one that doesn't agree (a calibration made again, a camera
+	moved, a change of units). campy-label-pack's CageNow and LUC3D's
+	cageFromProvenance follow the same rule.
+	"""
+	both = [c for c in stored if c.get("name") in now]
+	if len(both) < 2:
+		return "fewer than 2 of its cameras are in this calibration"
+	was = [(Rodrigues(c["rotation"]), np.asarray(c["translation"], float).reshape(3)) for c in both]
+	are = [(Rodrigues(now[c["name"]][0]), np.asarray(now[c["name"]][1], float).reshape(3)) for c in both]
+	(R0, t0), (R1, t1) = was[0], are[0]
+	R, t = R1.T @ R0, R1.T @ (t0 - t1)
+	for c, (Rc, tc), (Rn, tn) in zip(both, was, are):
+		off = float(np.linalg.norm(R @ (-Rc.T @ tc) + t - (-Rn.T @ tn)))
+		if off > CAGE_REBASE_MM:
+			return "{} is {:.1f} mm from where its cameras put it".format(c["name"], off)
+		turn = math.degrees(math.acos(min(1.0, max(-1.0, (np.trace((Rc @ R.T).T @ Rn) - 1) / 2))))
+		if turn > CAGE_REBASE_DEG:
+			return "{} is turned {:.2f}° from where its cameras put it".format(c["name"], turn)
+	return R, t
+
+
+def _Hull(uv):
+	# The convex hull's vertices of 2D points (n, 2), in order around it (counter-clockwise): Andrew's monotone chain
+	order = sorted(range(len(uv)), key=lambda k: (uv[k][0], uv[k][1]))
+	def half(seq):
+		h = []
+		for k in seq:
+			while len(h) >= 2:
+				a, b = uv[h[-1]] - uv[h[-2]], uv[k] - uv[h[-2]]
+				if a[0] * b[1] - a[1] * b[0] > 1e-9:
+					break
+				h.pop()
+			h.append(k)
+		return h
+	return half(order)[:-1] + half(order[::-1])[:-1]
+
+
+def _FloorPlane(planes):
+	# The cage's floor among planes: the one whose role is "floor", else the one named floor or ground
+	for test in (lambda p: p.get("role") == "floor", lambda p: str(p.get("name", "")).strip().lower() in ("floor", "ground")):
+		found = [p for p in planes if test(p)]
+		if found:
+			return found[0]
+	raise ValueError("no floor: no plane has the role \"floor\" or is named floor or ground")
+
+
+def _Xyz(X):
+	return [round(float(v), 3) for v in X]
 
 
 class Cage:
@@ -511,10 +599,17 @@ class Cage:
 	widened by margin (mm). Outside(X) says which points are not.
 
 	Made in campy-live-view from the floor's corners clicked in 2 or more
-	cameras (FromClicks), kept as JSON beside the calibration (Save, Load).
+	cameras (FromClicks), by campy-cage from the box's grid, or from named
+	points and planes (FromArena: LUC3D's Define Planes); kept as JSON beside
+	the calibration (Save, Load), the file campy and LUC3D both read and write
+	(docs/cage-file.md). Beside the box it keeps the same cage as named points
+	and planes (points, planes: Arena), and the cameras it was measured
+	against (cameras), so a reader whose cameras were moved rigidly moves the
+	cage with them (Rebased).
 	"""
 
-	def __init__(self, corners, up, height=CAGE_HEIGHT, margin=CAGE_MARGIN, clicks=None, reproj_px=None):
+	def __init__(self, corners, up, height=CAGE_HEIGHT, margin=CAGE_MARGIN, clicks=None, reproj_px=None,
+			points=None, planes=None, cameras=None):
 		corners = np.asarray(corners, float)
 		if corners.ndim != 2 or corners.shape[1] != 3 or len(corners) < 3 or not np.isfinite(corners).all():
 			raise ValueError("a cage needs 3 or more corners, each x, y, z")
@@ -522,6 +617,9 @@ class Cage:
 		self.height, self.margin = float(height), float(margin)
 		self.clicks = clicks or {}  # {camera name: [[x, y] or None per corner]}, pixels as clicked
 		self.reproj_px = reproj_px  # the corners' worst reprojection error when they were clicked
+		self.points = points or None   # [{id, name, xyz, clicks}]: the cage as named points (None: made from the corners)
+		self.planes = planes or None   # [{id, name, role, points: [ids]}]: its floor and walls by those points
+		self.cameras = cameras or None # [{name, rotation, translation}]: the cameras it was measured against
 		self.origin = corners.mean(0)
 		self.origin = self.origin - ((corners - self.origin) @ self.up).mean() * self.up   # on the floor's plane
 		# The floor's own directions, e1 along its first side
@@ -573,7 +671,147 @@ class Cage:
 		up = vt[2] * (1 if (centres.mean(0) - X.mean(0)) @ vt[2] >= 0 else -1)
 		named = {cameras[c].name: [None if p is None else [float(p[0]), float(p[1])] for p in points]
 			for c, points in clicks.items() if any(p is not None for p in points)}
-		return cls(X, up, height, margin, named, float(err.max())), err
+		return cls(X, up, height, margin, named, float(err.max()), cameras=CameraPoses(cameras)), err
+
+	@classmethod
+	def FromArena(cls, points, planes, cameras=None, height=None, margin=CAGE_MARGIN):
+		"""
+		The cage from named points and planes (a cage file's "points" and
+		"planes", or LUC3D's Define Planes nodes and planes): points [{id,
+		name, xyz, clicks: {camera: [x, y]}}], planes [{id, name, role,
+		points: [ids]}], cameras [{name, rotation, translation}] (the world
+		the points are in). docs/cage-file.md, "From points and planes":
+		- the floor: the plane whose role is "floor", else the one named
+		  floor or ground;
+		- the corners: its points on its outline, in order around it (a
+		  point inside it, such as LUC3D's "origin", is left out);
+		- up: the side of the floor the cameras are on, else the side the
+		  walls' other points are on;
+		- the height: the median of how far above the floor the other
+		  points of the walls (the planes with 2 or more of its corners)
+		  are, else height, else CAGE_HEIGHT;
+		- the clicks: the corners'.
+		The points and planes are kept as they are.
+		"""
+		byid = {p["id"]: p for p in points if p.get("xyz") is not None}
+		floor = _FloorPlane(planes)
+		ids = [i for i in floor["points"] if i in byid]
+		if len(ids) < 3:
+			raise ValueError("the floor ({}) needs 3 or more points with a 3D position".format(floor.get("name")))
+		P = np.array([byid[i]["xyz"] for i in ids], float)
+		c = P.mean(0)
+		_, _, vt = np.linalg.svd(P - c)
+		normal = vt[2]
+		ring = _Hull(np.stack([(P - c) @ vt[0], (P - c) @ vt[1]], 1))
+		if len(ring) < 3:
+			raise ValueError("the floor ({})'s points are in a line".format(floor.get("name")))
+		corners = [ids[k] for k in ring]
+		walls = [p for p in planes if p is not floor and len(set(p.get("points") or ()) & set(corners)) >= 2]
+		others = np.array([byid[i]["xyz"] for p in walls for i in p["points"] if i in byid and i not in floor["points"]],
+			float).reshape(-1, 3)
+		if cameras:
+			side = (np.mean([-Rodrigues(cam["rotation"]).T @ np.asarray(cam["translation"], float) for cam in cameras],
+				0) - c) @ normal
+		elif len(others):
+			side = float(np.median((others - c) @ normal))
+		else:
+			raise ValueError("which way is up: the cage has neither cameras nor walls")
+		up = normal if side >= 0 else -normal
+		above = (others - c) @ up
+		above = above[above > 1.0]
+		h = float(np.median(above)) if len(above) else float(height or CAGE_HEIGHT)
+		cams = sorted({cam for i in corners for cam in (byid[i].get("clicks") or {})})
+		clicks = {cam: [[float(v) for v in byid[i]["clicks"][cam][:2]] if cam in (byid[i].get("clicks") or {}) else None
+			for i in corners] for cam in cams}
+		return cls(P[ring], up, h, margin, clicks, None, list(points), list(planes), cameras)
+
+	def Arena(self):
+		"""
+		The cage as named points and planes (the cage file's "points" and
+		"planes"): as kept, or made from the box: "floor k" at corner k (with
+		its clicks) and "top k" above it, the floor and a wall per floor edge.
+		"""
+		if self.points and self.planes:
+			return self.points, self.planes
+		k = len(self.corners)
+		top = self.corners + self.height * self.up
+		points = []
+		for i in range(k):
+			p = {"id": i + 1, "name": "floor {}".format(i + 1), "xyz": _Xyz(self.corners[i])}
+			seen = {cam: [float(v) for v in xy[i]] for cam, xy in self.clicks.items() if i < len(xy) and xy[i] is not None}
+			if seen:
+				p["clicks"] = seen
+			points.append(p)
+		points += [{"id": k + i + 1, "name": "top {}".format(i + 1), "xyz": _Xyz(top[i])} for i in range(k)]
+		planes = [{"id": 1, "name": "floor", "role": "floor", "points": list(range(1, k + 1))}]
+		planes += [{"id": i + 2, "name": "wall {}".format(i + 1), "role": "wall",
+			"points": [i + 1, (i + 1) % k + 1, k + (i + 1) % k + 1, k + i + 1]} for i in range(k)]
+		return points, planes
+
+	def Moved(self, R, t):
+		"""The same cage with the world moved, X -> R X + t (its clicks, pixels, unchanged)."""
+		R, t = np.asarray(R, float), np.asarray(t, float)
+		move = lambda X: np.asarray(X, float) @ R.T + t
+		points = [dict(p, xyz=_Xyz(move(p["xyz"]))) if p.get("xyz") is not None else dict(p) for p in self.points] \
+			if self.points else None
+		cameras = None
+		if self.cameras:
+			cameras = []
+			for c in self.cameras:
+				Rc, tc = Rodrigues(c["rotation"]), np.asarray(c["translation"], float)
+				# The camera unmoved in the moved world: R_c' = R_c Rᵀ, t_c' = t_c - R_c' t
+				Rn = Rc @ R.T
+				cameras.append(dict(c, rotation=[round(float(v), 9) for v in RotationVector(Rn)],
+					translation=[round(float(v), 6) for v in tc - Rn @ t]))
+		return Cage(move(self.corners), R @ self.up, self.height, self.margin, self.clicks, self.reproj_px, points,
+			self.planes, cameras)
+
+	def Rebased(self, cameras):
+		"""
+		The cage in the world of these cameras (Camera objects): when it was
+		measured against cameras (self.cameras) and these are the same ones
+		moved rigidly (RigidMove), the cage moved with them; else itself, as
+		it is (its clicks say whether it fits: Check). Returns (cage, moved:
+		True when it was moved).
+		"""
+		if not self.cameras:
+			return self, False
+		move = RigidMove(self.cameras, {cam.name: (cam.R, cam.t) for cam in cameras})
+		if isinstance(move, str):
+			return self, False
+		R, t = move
+		# Not moved, to within the poses' rounding in the file (rotations to 1e-9, translations to 1e-6 mm)
+		if np.linalg.norm(RotationVector(R)) < 1e-6 and np.linalg.norm(t) < 1e-3:
+			return self, False
+		return self.Moved(R, t), True
+
+	def For(self, cameras):
+		"""
+		This cage for these cameras, as campy-live, campy-live-view,
+		campy-label-pack and campy-session use it: moved with them when they
+		are its own cameras moved rigidly (Rebased), then checked by its
+		clicks (Check). Returns (cage, None, moved) or (None, why not, False).
+		"""
+		cage, moved = self.Rebased(cameras)
+		refused = cage.Check(cameras)
+		return (None, refused, False) if refused else (cage, None, moved)
+
+	@classmethod
+	def LoadFor(cls, path, cameras):
+		"""Load(path).For(cameras), with a file that can't be read refused (its reason) as one drawn elsewhere is."""
+		try:
+			return cls.Load(path).For(cameras)
+		except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+			return None, str(e), False
+
+	def Renamed(self, names):
+		"""The same cage with its cameras renamed, names {old: new} (others kept): its clicks, points' and cameras'."""
+		re = lambda d: {names.get(k, k): v for k, v in d.items()}
+		points = [dict(p, clicks=re(p["clicks"])) if p.get("clicks") else dict(p) for p in self.points] \
+			if self.points else None
+		cameras = [dict(c, name=names.get(c["name"], c["name"])) for c in self.cameras] if self.cameras else None
+		return Cage(self.corners, self.up, self.height, self.margin, re(self.clicks), self.reproj_px, points,
+			self.planes, cameras)
 
 	def Outside(self, X):
 		"""Which of the points X (..., 3) are outside (False where a point is NaN: not judged)."""
@@ -606,13 +844,8 @@ class Cage:
 		return np.array([(self.corners[i], self.corners[j]) for i, j in ring] +
 			[(top[i], top[j]) for i, j in ring] + [(self.corners[i], top[i]) for i in range(k)])
 
-	def Check(self, cameras):
-		"""
-		None if the cage fits these cameras, else why not: its corners,
-		projected into each camera it was clicked in, land where they were
-		clicked (within CAGE_CHECK_PX of how well they did then). A cage
-		drawn on another calibration does not.
-		"""
+	def ClickError(self, cameras):
+		"""How far (px) its corners, projected into these cameras, land from their clicks there, at worst (0: none)."""
 		worst = 0.0
 		for cam in cameras:
 			points = self.clicks.get(cam.name)
@@ -621,14 +854,30 @@ class Cage:
 			for k, p in enumerate(points[:len(self.corners)]):
 				if p is not None:
 					worst = max(worst, float(np.linalg.norm(cam.Project(self.corners[k]) - p)))
+		return worst
+
+	def Check(self, cameras):
+		"""
+		None if the cage fits these cameras, else why not: its corners,
+		projected into each camera it was clicked in, land where they were
+		clicked (within CAGE_CHECK_PX of how well they did then). A cage
+		drawn on another calibration does not.
+		"""
+		worst = self.ClickError(cameras)
 		if worst > (self.reproj_px or 0.0) + CAGE_CHECK_PX:
 			return "its corners land {:.0f} px from where they were clicked: drawn on another calibration".format(worst)
 		return None
 
 	def ToJson(self, **more):
-		return dict(kind=CAGE_KIND, version=CAGE_VERSION, units="the calibration's (mm)",
+		"""The cage file's content (docs/cage-file.md): the box, the same cage as points and planes, its cameras."""
+		points, planes = self.Arena()
+		d = dict(kind=CAGE_KIND, version=CAGE_VERSION, units="the calibration's (mm)",
 			corners=np.round(self.corners, 3).tolist(), up=np.round(self.up, 6).tolist(), height=self.height,
-			margin=self.margin, clicks=self.clicks, reproj_px=self.reproj_px, **more)
+			margin=self.margin, clicks=self.clicks, reproj_px=self.reproj_px, points=points, planes=planes)
+		if self.cameras:
+			d["cameras"] = self.cameras
+		d.update(more)
+		return d
 
 	def Save(self, path, **more):
 		# Written whole, then put in place: campy-live never reads half of it
@@ -644,10 +893,24 @@ class Cage:
 	def Load(cls, path):
 		with open(path, encoding="utf-8") as f:
 			d = json.load(f)
-		if d.get("kind") != CAGE_KIND:
-			raise ValueError("{} is not a campy cage".format(path))
+		return cls.FromJson(d, path)
+
+	@classmethod
+	def FromJson(cls, d, where="it"):
+		"""
+		The cage of a cage file's content, version 1 or 2 (docs/cage-file.md):
+		its box (corners, up, height) when it has one, else made from its
+		points and planes (FromArena). Keys it doesn't know are left alone.
+		"""
+		if not isinstance(d, dict) or d.get("kind") != CAGE_KIND:
+			raise ValueError("{} is not a campy cage".format(where))
+		points, planes, cameras = d.get("points") or None, d.get("planes") or None, d.get("cameras") or None
+		if d.get("corners") is None:
+			if not (points and planes):
+				raise ValueError("{} has neither corners nor points and planes".format(where))
+			return cls.FromArena(points, planes, cameras, d.get("height"), d.get("margin", CAGE_MARGIN))
 		return cls(d["corners"], d["up"], d.get("height", CAGE_HEIGHT), d.get("margin", CAGE_MARGIN),
-			d.get("clicks"), d.get("reproj_px"))
+			d.get("clicks"), d.get("reproj_px"), points, planes, cameras)
 
 	def __repr__(self):
 		return "Cage({} corners, {:g} mm high, margin {:g} mm)".format(len(self.corners), self.height, self.margin)

@@ -1883,11 +1883,8 @@ class Viewer:
 		from campy import pose3d
 		self.cage, self.cageRefused = None, None
 		if seen is not None:
-			try:
-				self.cage = pose3d.Cage.Load(self.cagePath)
-				self.cageRefused = self.cage.Check(self.calibration)
-			except (OSError, ValueError, KeyError, TypeError) as e:
-				self.cage, self.cageRefused = None, str(e)
+			# As campy-live takes it: moved with its cameras when they are its own moved rigidly, checked by its clicks
+			self.cage, self.cageRefused, _ = pose3d.Cage.LoadFor(self.cagePath, self.calibration)
 			if self.cageRefused:
 				Say("The cage {} is not used: {}.".format(self.cagePath, self.cageRefused))
 				self.cage = None
