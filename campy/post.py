@@ -63,8 +63,9 @@ audio    with RECORDER's audio (an avisoft: section, campy/avisoft.py: audio/)
          (avisoft.split_s) has its pieces joined back into one file per
          channel first (avisoft.Join: checked, then the pieces deleted),
          even when nothing is matched (audio off, no sync.json); a piece
-         RECORDER never finished is kept and not matched. Skipped without
-         audio or sync.json.
+         RECORDER never finished is kept and not matched. It says each
+         dropout RECORDER logged (its ch<n>.log): the audio's clock jumps
+         there. Skipped without audio or sync.json.
 calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
@@ -722,6 +723,15 @@ def StepAudio(folder, settings, log, stop=None):
 		text += " ({} frames on the audio's clock in each _frames.csv)".format(triggers)
 	if joined is not None:
 		text = "{}; {}".format(joined, text)
+	dropouts = avisoft.Dropouts(audio)
+	if dropouts:
+		# The UltraSoundGate's stream broke there, and the audio's clock jumps (94 samples more, on the Dell Pro Tower Plus
+		# on 10 December): the match goes on past each, but near it a frame's time on the audio's clock is off by up to
+		# the residuals said
+		text += "; RECORDER logged {} dropout{}, where the audio's clock jumps, so the frames' times near {} are off: {}".format(
+			len(dropouts), "s" if len(dropouts) > 1 else "", "them" if len(dropouts) > 1 else "it",
+			", ".join("{} ({})".format(when, ", ".join(labels)) for when, labels in dropouts))
+		log.Say("  RECORDER logged {} dropout{} (its ch<n>.log)".format(len(dropouts), "s" if len(dropouts) > 1 else ""))
 	return ("failed" if failed else "done"), text
 
 

@@ -101,6 +101,35 @@ def Wavs(folder):
 	return found
 
 
+def Dropouts(folder):
+	"""
+	[(when, [channels])]: the dropouts RECORDER logged in folder's ch<n>.log
+	files (its own log, beside each channel's .wav files: a line "<date>
+	<time> dropout" each time the UltraSoundGate's stream broke, and the
+	audio's clock jumps there). Once for the channels that logged it at the
+	same time, in time order. [] when none, or no log.
+	"""
+	found = {}
+	for path in sorted(glob.glob(os.path.join(glob.escape(folder), "**", "*.log"), recursive=True)):
+		try:
+			with open(path, encoding="utf-8", errors="replace") as f:
+				lines = f.read().splitlines()
+		except OSError:
+			continue
+		label = os.path.splitext(os.path.basename(path))[0]
+		for line in lines:
+			fields = line.split("\t")
+			if len(fields) >= 3 and fields[2].strip().lower() == "dropout":
+				found.setdefault("{} {}".format(fields[0].strip(), fields[1].strip()), []).append(label)
+	return sorted(found.items(), key=lambda item: Sortable(item[0]))
+
+
+def Sortable(when):
+	# RECORDER's "mm/dd/yy HH:MM:SS.fff", sortable (the year first); else as it is
+	day = re.match(r"(\d+)/(\d+)/(\d+) (.*)$", when)
+	return "{}/{:0>2}/{:0>2} {}".format(day.group(3), day.group(1), day.group(2), day.group(4)) if day else when
+
+
 def ProgramRunning(exe):
 	"""True when RECORDER (exe's name) is running on this computer; False elsewhere than Windows or when unknown."""
 	if sys.platform != "win32":

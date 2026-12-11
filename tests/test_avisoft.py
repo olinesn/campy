@@ -378,6 +378,29 @@ def test_the_audio_step_joins_a_split_recordings_pieces_then_matches_them(tmp_pa
 	assert "joined" not in text and all(p.exists() for p in kept)
 
 
+def test_the_audio_step_says_the_dropouts_recorder_logged(tmp_path):
+	# RECORDER writes each dropout (the UltraSoundGate's stream broken, the audio's clock jumping there) in its ch<n>.log; the
+	# step says each, once for the channels that logged it at the same time, so frame times near it aren't trusted.
+	# Found on the Dell Pro Tower Plus (10 December): 94 samples at 20:04:40.893, residuals up to 185 us near it
+	folder, wav, n = a_recording(tmp_path)
+	audio = folder / "audio"
+	(audio / "ch1" / "ch1.log").write_text("\n{}\\\n12/10/26\t20:02:31.253\tMonitoring_started\n12/10/26\t20:02:31.845\t"
+		"audio_00001.wav\t0.7 s\n12/10/26\t20:04:40.893\tdropout\n12/10/26\t20:04:48.588\tMonitoring_stopped\n".format(audio))
+	(audio / "ch2").mkdir()
+	(audio / "ch2" / "ch2.log").write_text("12/10/26\t20:04:40.893\tdropout\n12/10/26\t20:05:01.002\tdropout\n")
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert state == "done", text
+	assert text.endswith("; RECORDER logged 2 dropouts, where the audio's clock jumps, so the frames' times near them are off: "
+		"12/10/26 20:04:40.893 (ch1, ch2), 12/10/26 20:05:01.002 (ch2)"), text
+	assert avisoft.Dropouts(str(audio)) == [("12/10/26 20:04:40.893", ["ch1", "ch2"]), ("12/10/26 20:05:01.002", ["ch2"])]
+	# None logged: nothing said
+	for log in (audio / "ch1" / "ch1.log", audio / "ch2" / "ch2.log"):
+		log.write_text("12/10/26\t20:02:31.253\tMonitoring_started\n")
+	os.remove(str(wav)[:-4] + "_frames.csv")
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert state == "done" and "dropout" not in text
+
+
 @pytest.mark.parametrize("why", ["no sync line", "audio off"])
 def test_a_split_recording_is_joined_even_when_its_audio_isnt_matched(tmp_path, why):
 	# Without the sync line (no sync.json), or with post's audio step off, nothing is matched, but RECORDER's pieces are
