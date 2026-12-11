@@ -378,6 +378,20 @@ def test_the_audio_step_joins_a_split_recordings_pieces_then_matches_them(tmp_pa
 	assert "joined" not in text and all(p.exists() for p in kept)
 
 
+def test_one_dropout_in_two_channels_is_said_once_and_two_in_one_channel_twice(tmp_path):
+	# RECORDER's channels stamp one dropout up to a few milliseconds apart (Dell Pro Tower Plus, 11 December: ch1 at
+	# 00:25:48.965, ch2 at .966, said as two dropouts before this); two in one channel, however close, stay two
+	for c, lines in (("ch1", ["00:25:48.965", "00:33:03.749", "00:33:03.799"]), ("ch2", ["00:25:48.966", "00:33:03.749",
+			"00:33:05.394"])):
+		(tmp_path / c).mkdir()
+		(tmp_path / c / (c + ".log")).write_text("12/11/26\t00:18:52.000\tMonitoring_started\n" + "".join(
+			"12/11/26\t{}\tdropout\n".format(x) for x in lines))
+	found = avisoft.Dropouts(str(tmp_path))
+	assert [(when, labels) for when, labels, _ in found] == [("12/11/26 00:25:48.965", ["ch1", "ch2"]),
+		("12/11/26 00:33:03.749", ["ch1", "ch2"]), ("12/11/26 00:33:03.799", ["ch1"]), ("12/11/26 00:33:05.394", ["ch2"])]
+	assert found[0][2] == pytest.approx(416.965)
+
+
 def test_the_audio_step_says_the_dropouts_recorder_logged(tmp_path):
 	# RECORDER writes each dropout (the UltraSoundGate's stream broken, the audio's clock jumping there) in its ch<n>.log;
 	# the step says each, once for the channels that logged it at the same time, and where it falls: during the frames
@@ -401,7 +415,7 @@ def test_the_audio_step_says_the_dropouts_recorder_logged(tmp_path):
 		"{}\tdropout\n{}\tMonitoring_stopped\n".format(audio, at(0.6), at((first + last) / 2), at(last + 5)))
 	(audio / "ch2").mkdir()
 	(audio / "ch2" / "ch2.log").write_text("12/10/26\t20:02:31.254\tMonitoring_started\n{}\tdropout\n{}\tdropout\n"
-		"".format(at((first + last) / 2), at(first - 1.5)))
+		"".format(at((first + last) / 2 + 0.001), at(first - 1.5))) # ch2 stamps the same dropout 1 ms later, as on the rig
 	state, text = post.StepAudio(str(folder), {}, Log())
 	assert state == "done", text
 	early, middle = at(first - 1.5).replace("\t", " "), at((first + last) / 2).replace("\t", " ")

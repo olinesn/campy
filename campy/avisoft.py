@@ -108,9 +108,11 @@ def Dropouts(folder):
 	"<date> <time> dropout" each time the UltraSoundGate's stream broke, and
 	the audio's clock jumps there), with how long after its Monitoring_started
 	(the audio's start, within a second: None when not logged). Once for the
-	channels that logged it at the same time, in time order. [] when none.
+	channels that logged it together: within SAME_DROPOUT_S of each other
+	(RECORDER's channels can stamp one dropout a millisecond apart), each
+	channel once. In time order. [] when none.
 	"""
-	found = {}
+	logged = []
 	for path in sorted(glob.glob(os.path.join(glob.escape(folder), "**", "*.log"), recursive=True)):
 		try:
 			with open(path, encoding="utf-8", errors="replace") as f:
@@ -126,14 +128,21 @@ def Dropouts(folder):
 			if fields[2] == "Monitoring_started" and started is None:
 				started = When(fields[0], fields[1])
 			elif fields[2].lower() == "dropout":
-				when = "{} {}".format(fields[0], fields[1])
-				at, then = When(fields[0], fields[1]), found.get(when)
+				at = When(fields[0], fields[1])
 				seconds = (at - started).total_seconds() if at is not None and started is not None else None
-				if then is None:
-					found[when] = ([label], seconds)
-				else:
-					then[0].append(label)
-	return sorted(((when, labels, seconds) for when, (labels, seconds) in found.items()), key=lambda d: Sortable(d[0]))
+				logged.append(("{} {}".format(fields[0], fields[1]), at, label, seconds))
+	found = [] # [when, at, [labels], seconds]
+	for when, at, label, seconds in sorted(logged, key=lambda d: Sortable(d[0])):
+		same = next((d for d in found if label not in d[2] and (d[0] == when or (at is not None and d[1] is not None
+			and abs((at - d[1]).total_seconds()) <= SAME_DROPOUT_S))), None)
+		if same is None:
+			found.append([when, at, [label], seconds])
+		else:
+			same[2].append(label)
+	return [(when, labels, seconds) for when, _, labels, seconds in found]
+
+
+SAME_DROPOUT_S = 0.1
 
 
 def When(day, clock):
