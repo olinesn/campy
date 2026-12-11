@@ -66,6 +66,10 @@ The camera names in `clicks`, `points` and `cameras` are the names of the calibr
 - **A cage that doesn't fit is refused.** After that, campy checks the cage by its clicks. Its corners, projected into each camera they were clicked in, must land within `reproj_px` + 10 px of their clicks. A cage made on another calibration doesn't, and `campy-live` refuses it ("drawn on another calibration"). So does `campy-live-view`, and `campy-label-pack` leaves it out. After calibrating again, make the cage again.
 - **LUC3D's reader takes 4 corners.** Its cage-mirror and view code expects a floor of 4 corners. campy takes 3 or more. `campy-cage --from-luc3d` says so when a floor has more.
 
+## Shared test files
+
+`tests/cage_files/` holds cage files that campy and LUC3D both test against, with what a reader should find in each (`expected.json`). The files cover version 1, a clicked cage, LUC3D-style points and planes, a re-based cage, and one drawn on another calibration ([README](../tests/cage_files/README.md)). campy's `test_cage_files_read_as_expected` checks campy against them, and LUC3D's tests load the same files.
+
 ## In LUC3D's Define Planes
 
 LUC3D keeps its Define Planes state in each session's `metadata.lucid` in the project `.slp`. The cage file's version 2 is the same shape:

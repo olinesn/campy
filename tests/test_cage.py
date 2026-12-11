@@ -826,3 +826,34 @@ def test_campy_cage_takes_the_cage_drawn_in_a_luc3d_project(tmp_path, capsys):
 	assert cagegrid.Main([calibration, "--from-luc3d", slp]) == 0 and os.path.exists(path + ".old")
 	with pytest.raises(SystemExit):
 		cagegrid.Main([calibration, str(tmp_path), "--from-luc3d", slp])
+
+
+CAGE_FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cage_files")
+
+
+def same_ring(a, b, atol=1e-2):
+	# Two floors' corners in order around them, from any corner, either way
+	a, b = np.asarray(a, float), np.asarray(b, float)
+	if a.shape != b.shape:
+		return False
+	return any(np.allclose(np.roll(r, k, 0), b, atol=atol) for r in (a, a[::-1]) for k in range(len(a)))
+
+
+def test_cage_files_read_as_expected():
+	# The files campy and LUC3D both test against (tests/cage_files/README.md): campy finds what expected.json says
+	expected = json.load(open(os.path.join(CAGE_FILES, "expected.json")))
+	cams = pose3d.LoadCalibration(os.path.join(CAGE_FILES, expected["calibration"]))
+	assert len(expected["files"]) == 5
+	for name, e in expected["files"].items():
+		cage = pose3d.Cage.Load(os.path.join(CAGE_FILES, name))
+		assert same_ring(cage.corners, e["box"]["corners"]), name
+		assert np.allclose(cage.up, e["box"]["up"], atol=1e-5) and abs(cage.height - e["box"]["height"]) < 1e-3, name
+		assert cage.margin == e["box"]["margin"] and sorted(cage.clicks) == e["clicked_in"], name
+		points, planes = cage.Arena()
+		assert [p["name"] for p in points] == e["points"], name
+		assert [[q["name"], q["role"], q["points"]] for q in planes] == e["planes"], name
+		fitted, refused, moved = cage.For(cams)
+		assert (refused is not None, moved) == (e["refused"], e["moved"]), name
+		if fitted is not None:
+			assert same_ring(fitted.corners, e["in_calibration"]["corners"]), name
+			assert np.allclose(fitted.up, e["in_calibration"]["up"], atol=1e-5), name
