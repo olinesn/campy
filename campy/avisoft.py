@@ -103,11 +103,12 @@ def Wavs(folder):
 
 def Dropouts(folder):
 	"""
-	[(when, [channels])]: the dropouts RECORDER logged in folder's ch<n>.log
-	files (its own log, beside each channel's .wav files: a line "<date>
-	<time> dropout" each time the UltraSoundGate's stream broke, and the
-	audio's clock jumps there). Once for the channels that logged it at the
-	same time, in time order. [] when none, or no log.
+	[(when, [channels], seconds)]: the dropouts RECORDER logged in folder's
+	ch<n>.log files (its own log, beside each channel's .wav files: a line
+	"<date> <time> dropout" each time the UltraSoundGate's stream broke, and
+	the audio's clock jumps there), with how long after its Monitoring_started
+	(the audio's start, within a second: None when not logged). Once for the
+	channels that logged it at the same time, in time order. [] when none.
 	"""
 	found = {}
 	for path in sorted(glob.glob(os.path.join(glob.escape(folder), "**", "*.log"), recursive=True)):
@@ -117,11 +118,31 @@ def Dropouts(folder):
 		except OSError:
 			continue
 		label = os.path.splitext(os.path.basename(path))[0]
+		started = None
 		for line in lines:
-			fields = line.split("\t")
-			if len(fields) >= 3 and fields[2].strip().lower() == "dropout":
-				found.setdefault("{} {}".format(fields[0].strip(), fields[1].strip()), []).append(label)
-	return sorted(found.items(), key=lambda item: Sortable(item[0]))
+			fields = [x.strip() for x in line.split("\t")]
+			if len(fields) < 3:
+				continue
+			if fields[2] == "Monitoring_started" and started is None:
+				started = When(fields[0], fields[1])
+			elif fields[2].lower() == "dropout":
+				when = "{} {}".format(fields[0], fields[1])
+				at, then = When(fields[0], fields[1]), found.get(when)
+				seconds = (at - started).total_seconds() if at is not None and started is not None else None
+				if then is None:
+					found[when] = ([label], seconds)
+				else:
+					then[0].append(label)
+	return sorted(((when, labels, seconds) for when, (labels, seconds) in found.items()), key=lambda d: Sortable(d[0]))
+
+
+def When(day, clock):
+	# RECORDER's log's "mm/dd/yy" and "HH:MM:SS.fff": a datetime, or None
+	import datetime
+	try:
+		return datetime.datetime.strptime("{} {}".format(day, clock), "%m/%d/%y %H:%M:%S.%f")
+	except ValueError:
+		return None
 
 
 def Sortable(when):

@@ -5,7 +5,7 @@ file to grow, closed after them; what happens when it doesn't start, shows a dia
 campy-session post's audio step (campy/post.py), which puts every frame on the audio's clock with campy-syncmatch.
 """
 
-import csv, json, os, signal, stat, struct, subprocess, sys, time, types, wave
+import csv, datetime, json, os, signal, stat, struct, subprocess, sys, time, types, wave
 
 import numpy as np
 
@@ -379,26 +379,50 @@ def test_the_audio_step_joins_a_split_recordings_pieces_then_matches_them(tmp_pa
 
 
 def test_the_audio_step_says_the_dropouts_recorder_logged(tmp_path):
-	# RECORDER writes each dropout (the UltraSoundGate's stream broken, the audio's clock jumping there) in its ch<n>.log; the
-	# step says each, once for the channels that logged it at the same time, so frame times near it aren't trusted.
-	# Found on the Dell Pro Tower Plus (10 December): 94 samples at 20:04:40.893, residuals up to 185 us near it
+	# RECORDER writes each dropout (the UltraSoundGate's stream broken, the audio's clock jumping there) in its ch<n>.log;
+	# the step says each, once for the channels that logged it at the same time, and where it falls: during the frames
+	# (their times near it are off), or before the first or after the last, touching none. Found on the Dell Pro Tower
+	# Plus (10 December): one at 129.6 s, 94 samples, residuals up to 185 us near it; two others 3 and 6 s after
+	# RECORDER started, before the trigger's first pulse
 	folder, wav, n = a_recording(tmp_path)
 	audio = folder / "audio"
-	(audio / "ch1" / "ch1.log").write_text("\n{}\\\n12/10/26\t20:02:31.253\tMonitoring_started\n12/10/26\t20:02:31.845\t"
-		"audio_00001.wav\t0.7 s\n12/10/26\t20:04:40.893\tdropout\n12/10/26\t20:04:48.588\tMonitoring_stopped\n".format(audio))
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert state == "done" and "dropout" not in text # none logged
+	with open(str(wav)[:-4] + "_syncmatch.csv") as f:
+		matched = [float(r["recorder_s"]) for r in csv.DictReader(f) if r["pulse"] not in ("", "-1")]
+	first, last = min(matched), max(matched)
+	assert first > 2 # the recording's pulses start a while after the audio's start, as on a rig
+
+	def at(seconds): # RECORDER's log's time, seconds after its Monitoring_started (12/10/26 20:02:31.253)
+		t = datetime.datetime(2026, 12, 10, 20, 2, 31, 253000) + datetime.timedelta(seconds=seconds)
+		return "12/10/26\t{}".format(t.strftime("%H:%M:%S.%f")[:-3])
+
+	(audio / "ch1" / "ch1.log").write_text("\n{}\\\n12/10/26\t20:02:31.253\tMonitoring_started\n{}\taudio_00001.wav\t0.7 s\n"
+		"{}\tdropout\n{}\tMonitoring_stopped\n".format(audio, at(0.6), at((first + last) / 2), at(last + 5)))
 	(audio / "ch2").mkdir()
-	(audio / "ch2" / "ch2.log").write_text("12/10/26\t20:04:40.893\tdropout\n12/10/26\t20:05:01.002\tdropout\n")
+	(audio / "ch2" / "ch2.log").write_text("12/10/26\t20:02:31.254\tMonitoring_started\n{}\tdropout\n{}\tdropout\n"
+		"".format(at((first + last) / 2), at(first - 1.5)))
 	state, text = post.StepAudio(str(folder), {}, Log())
 	assert state == "done", text
-	assert text.endswith("; RECORDER logged 2 dropouts, where the audio's clock jumps, so the frames' times near them are off: "
-		"12/10/26 20:04:40.893 (ch1, ch2), 12/10/26 20:05:01.002 (ch2)"), text
-	assert avisoft.Dropouts(str(audio)) == [("12/10/26 20:04:40.893", ["ch1", "ch2"]), ("12/10/26 20:05:01.002", ["ch2"])]
-	# None logged: nothing said
-	for log in (audio / "ch1" / "ch1.log", audio / "ch2" / "ch2.log"):
-		log.write_text("12/10/26\t20:02:31.253\tMonitoring_started\n")
-	os.remove(str(wav)[:-4] + "_frames.csv")
+	early, middle = at(first - 1.5).replace("\t", " "), at((first + last) / 2).replace("\t", " ")
+	assert text.endswith("; RECORDER logged 2 dropouts, where the audio's clock jumps, so the frames' times near them are "
+		"off: {} (ch2; before the first frame), {} (ch1, ch2; during the frames)".format(early, middle)), text
+	found = avisoft.Dropouts(str(audio))
+	assert [(when, labels) for when, labels, _ in found] == [(early, ["ch2"]), (middle, ["ch1", "ch2"])]
+	assert found[1][2] == pytest.approx((first + last) / 2, abs=0.002)
+	# Only before the first frame or after the last: no frame's time is affected
+	(audio / "ch1" / "ch1.log").write_text("12/10/26\t20:02:31.253\tMonitoring_started\n{}\tdropout\n{}\tdropout\n"
+		"".format(at(first - 1.5), at(last + 5)))
+	os.remove(audio / "ch2" / "ch2.log")
 	state, text = post.StepAudio(str(folder), {}, Log())
-	assert state == "done" and "dropout" not in text
+	assert text.endswith("; RECORDER logged 2 dropouts, outside the frames, so no frame's time is affected: {} (ch1; "
+		"before the first frame), {} (ch1; after the last frame)".format(at(first - 1.5).replace("\t", " "),
+		at(last + 5).replace("\t", " "))), text
+	# Not placed (no Monitoring_started): said as touching the frames, without a place
+	(audio / "ch1" / "ch1.log").write_text("{}\tdropout\n".format(at(first - 1.5)))
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert text.endswith("RECORDER logged 1 dropout, where the audio's clock jumps, so the frames' times near it are off: "
+		"{} (ch1)".format(at(first - 1.5).replace("\t", " "))), text
 
 
 @pytest.mark.parametrize("why", ["no sync line", "audio off"])

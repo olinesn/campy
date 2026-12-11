@@ -697,7 +697,7 @@ def StepAudio(folder, settings, log, stop=None):
 	if not wavs:
 		return "failed", "no .wav file of channel {} (avisoft.sync_channel) in {}".format(channel, audio)
 	triggers = Triggers(folder)
-	done, failed = [], []
+	done, failed, pulses = [], [], None # pulses: the sync pulses' span on the audio's clock (s), of the last file matched
 	for wav in wavs:
 		if stop and stop():
 			return "failed", "stopped (Ctrl-C)"
@@ -708,7 +708,7 @@ def StepAudio(folder, settings, log, stop=None):
 		out = io.StringIO()
 		try:
 			with contextlib.redirect_stdout(out):
-				summary, _ = syncmatch.Run(args)
+				summary, rows = syncmatch.Run(args)
 		except SystemExit as e: # campy-syncmatch's refusals: no pulse in bit 0, no match...
 			for text in out.getvalue().splitlines():
 				log.Say("  " + text)
@@ -716,6 +716,8 @@ def StepAudio(folder, settings, log, stop=None):
 			continue
 		for text in out.getvalue().splitlines():
 			log.Say("  " + text)
+		matched = [r["recorder_s"] for r in rows if r.get("pulse") is not None and r["pulse"] >= 0]
+		pulses = (min(matched), max(matched)) if matched else None
 		done.append("{}: {} of {} pulses matched, {:+.1f} ppm, residuals {:.1f} us at most".format(name,
 			summary["matched"], summary["rises"], summary["drift_ppm"], summary["residual_us_max"]))
 	text = "; ".join(done + failed)
@@ -725,14 +727,36 @@ def StepAudio(folder, settings, log, stop=None):
 		text = "{}; {}".format(joined, text)
 	dropouts = avisoft.Dropouts(audio)
 	if dropouts:
-		# The UltraSoundGate's stream broke there, and the audio's clock jumps (94 samples more, on the Dell Pro Tower Plus
-		# on 10 December): the match goes on past each, but near it a frame's time on the audio's clock is off by up to
-		# the residuals said
-		text += "; RECORDER logged {} dropout{}, where the audio's clock jumps, so the frames' times near {} are off: {}".format(
-			len(dropouts), "s" if len(dropouts) > 1 else "", "them" if len(dropouts) > 1 else "it",
-			", ".join("{} ({})".format(when, ", ".join(labels)) for when, labels in dropouts))
+		text += "; " + DropoutsSaid(dropouts, pulses if len(done) == 1 else None)
 		log.Say("  RECORDER logged {} dropout{} (its ch<n>.log)".format(len(dropouts), "s" if len(dropouts) > 1 else ""))
 	return ("failed" if failed else "done"), text
+
+
+def DropoutsSaid(dropouts, pulses=None):
+	"""
+	What the audio step says of RECORDER's dropouts (avisoft.Dropouts): where
+	its clock jumps, so frames' times near one are off. With the sync pulses'
+	span on the audio's clock (the first and last matched, s; one file matched),
+	each before the first or after the last pulse, by more than a second (the
+	log's clock against the audio's), is said to touch no frame.
+	"""
+	def Where(seconds):
+		if pulses is None or seconds is None:
+			return None
+		if seconds < pulses[0] - 1:
+			return "before the first frame"
+		if seconds > pulses[1] + 1:
+			return "after the last frame"
+		return "during the frames"
+	places = [Where(seconds) for _, _, seconds in dropouts]
+	items = ", ".join("{} ({}{})".format(when, ", ".join(labels), "; " + where if where else "")
+		for (when, labels, _), where in zip(dropouts, places))
+	n = len(dropouts)
+	if all(where in ("before the first frame", "after the last frame") for where in places):
+		return "RECORDER logged {} dropout{}, outside the frames, so no frame's time is affected: {}".format(n,
+			"s" if n > 1 else "", items)
+	return "RECORDER logged {} dropout{}, where the audio's clock jumps, so the frames' times near {} are off: {}".format(
+		n, "s" if n > 1 else "", "them" if n > 1 else "it", items)
 
 
 def StepCalibrate(folder, settings, log, stop=None):
