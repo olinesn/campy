@@ -181,6 +181,27 @@ margins); space pause (the keys, buttons and the 3D view's mouse still work
 on the paused view); s save the view as a PNG (into --png, or the current
 folder); q or Esc quit (Qt's window asks first: "Close the viewer?").
 
+Audio (u)
+---------
+u (or the panel's Audio checkbox, or --audio at first; off by default)
+shows the recording's audio as it is written, in a section of its own: in
+Qt's window a strip under the cameras, as wide as they are, in OpenCV's at
+the foot of the panel. When the config has an avisoft: section, campy-session
+starts Avisoft RECORDER USGH with the cameras, which writes each
+microphone's samples into <recording>/audio/ch1, ch2, ... (campy/avisoft.py).
+For each channel the section shows its level (RMS over the last 0.1 s in
+dBFS, the peak of the last 2 s, CLIP in red after a sample at full scale)
+and a spectrogram of the last --audio-seconds (5) from 20 to 125 kHz
+(--audio-khz), where mice's ultrasonic calls are. The recording's folder is
+the one the cameras' feeds say (as for the bookmarks), or --audio-folder. A
+thread of its own reads the files and draws the section (campy/liveaudio.py
+says how), so the cameras' view does not wait for it; the section says why
+when there is nothing to show (no recording yet, no audio in it, no .wav
+file yet, a file that cannot be read or has stopped growing). Its time is
+in the summary (audio_look_ms; with avisoft.split_s, audio_behind_ms: from
+RECORDER closing each piece to its first read, and audio_list_ms: each
+listing of the folder; in Qt's window audio_show_ms).
+
 Bookmarks
 ---------
 m (or the Qt panel's Bookmark button) marks the moment, for finding it later
@@ -218,7 +239,7 @@ from datetime import datetime
 import numpy as np
 import cv2
 
-from campy import clock, cpus, livefeed, livehealth, liveresults, strictjson
+from campy import clock, cpus, liveaudio, livefeed, livehealth, liveresults, strictjson
 from campy.bookmarks import BOOKMARKS, RECENT, Bookmarks, Existing, MarkText # moved there: campy-session's panel writes them too
 
 TITLE = "campy-live view"
@@ -246,7 +267,7 @@ CAGE_PAN_PX = 4 # while drawing, a press that moves this far (screen px) before 
 CAGE_EVERY_S = 1.0 # the cage file is looked at again this often
 KEYS = ("Keys: v one camera, g all (grid), arrows the previous or next camera, 1-{} that camera; wheel or + and - "
 	"zoom a camera (drag: move it), 0 the whole frame, shift 0 one pixel for one; p (or d) predictions, r reprojections (as LUC3D), "
-	"l lines{}; k draw the cage; c campy-live on the fast CPUs or not; z window to the view; m bookmark (Shift+1-9: event 1-9); space pause, s save, q quit (asks first)")
+	"l lines{}; u audio; k draw the cage; c campy-live on the fast CPUs or not; z window to the view; m bookmark (Shift+1-9: event 1-9); space pause, s save, q quit (asks first)")
 SHIFT = 4 # cv2's subpixel bits
 RADIUS_2D, RADIUS_3D = 4, 2 # px: a detection's open circles, a 3D node's dot
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -1712,6 +1733,12 @@ class Viewer:
 		self.names = None # the check's result (cagegrid.Identity), once done
 		self.namesFor = None # the readers it was started for: once per recording
 		self.namesTried = 0.0 # when it last looked for every camera's first frame
+		# The audio section (u): its thread runs only while it is shown
+		self.audio = None # liveaudio.Section, once shown
+		self.showAudio = False
+		self.audioShowMs = deque(maxlen=KEPT) # the window's showing of its picture (Qt's), not in drawMs
+		if args.audio:
+			self.ToggleAudio()
 
 	# -- the shared memory
 
@@ -2216,6 +2243,8 @@ class Viewer:
 
 	def Close(self):
 		self.FinishCage("the view closed")
+		if self.audio is not None:
+			self.audio.Stop()
 		for r in self.readers or ():
 			r.Close()
 		if self.results is not None:
@@ -2782,6 +2811,7 @@ class Viewer:
 			buttons.append(("3D view (\\)", ord("\\"), self.showScene))
 			buttons += [("Trails (t)", ord("t"), self.trails), ("Occupancy (o)", ord("o"), self.occupancy),
 				("Draw the cage (k)", ord("k"), self.drawing is not None)]
+		buttons.append(("Audio (u)", ord("u"), self.showAudio))
 		fast = self.CpusOn()
 		if fast is not None:
 			buttons.append(("Fast CPUs (c)", ord("c"), fast))
@@ -2821,6 +2851,15 @@ class Viewer:
 			panel[y - 14:y - 14 + strips.shape[0], PAD:PAD + strips.shape[1]] = strips
 			y += strips.shape[0] + 4
 		took = time.perf_counter() - start
+		if self.showAudio and self.audio is not None:
+			# The audio section at the panel's foot, as its thread last drew it (asked at the panel's width)
+			self.audio.Want(w, self.audio.Height())
+			picture = self.audio.Picture()
+			if picture is not None:
+				ph, pw = min(picture.shape[0], h), min(picture.shape[1], w)
+				panel[h - ph:h, :pw] = picture[:ph, :pw]
+				h -= ph
+				panel = panel[:h]
 		self.Lines(panel, self.PanelText(row), y)
 		return took
 
@@ -3043,6 +3082,26 @@ class Viewer:
 			DIM))
 		return lines
 
+	# -- the audio section (the u key)
+
+	def AudioFolder(self):
+		# The recording's audio folder: --audio-folder, or <recording>/audio as the cameras' feeds say it; None
+		if self.args.audio_folder:
+			return self.args.audio_folder
+		return os.path.join(self.recording, liveaudio.FOLDER) if self.recording else None
+
+	def ToggleAudio(self):
+		self.showAudio = not self.showAudio
+		if self.showAudio:
+			if self.audio is None:
+				low, high = self.args.audio_khz
+				self.audio = liveaudio.Section(self.AudioFolder, self.args.audio_seconds, (low, high),
+					self.args.audio_range_db)
+			self.audio.Start()
+		elif self.audio is not None:
+			self.audio.Stop()
+		self.panned = True # drawn again (paused)
+
 	# -- campy-live's and campy-acquire's CPUs (the c key)
 
 	def Placement(self):
@@ -3137,6 +3196,8 @@ class Viewer:
 			self.moved = True
 		elif key == ord("c"):
 			self.ToggleCpus()
+		elif key == ord("u"):
+			self.ToggleAudio()
 		elif key == ord("k"):
 			self.StartCage()
 		return True
@@ -3224,6 +3285,15 @@ class Viewer:
 			"draw_health_ms": {"p50": P(self.healthMs, 50), "p99": P(self.healthMs, 99)},
 			"camera_trails_ms": {"p50": P(self.cameraTrailMs, 50), "p99": P(self.cameraTrailMs, 99)},
 			"rig_read_ms": {"p50": P(self.rigMs, 50), "p99": P(self.rigMs, 99)},
+			**({"audio_look_ms": {"p50": P(self.audio.lookMs, 50), "p99": P(self.audio.lookMs, 99),
+				"looks": len(self.audio.lookMs)}} if self.audio is not None else {}),
+			**({"audio_list_ms": {"p50": P(self.audio.listMs, 50), "p99": P(self.audio.listMs, 99),
+				"max": max(self.audio.listMs)}} if self.audio is not None and self.audio.listMs else {}),
+			**({"audio_behind_ms": {"p50": P(self.audio.behindMs, 50), "p99": P(self.audio.behindMs, 99),
+				"max": max(self.audio.behindMs), "pieces": len(self.audio.behindMs)}}
+				if self.audio is not None and self.audio.behindMs else {}),
+			**({"audio_show_ms": {"p50": P(self.audioShowMs, 50), "p99": P(self.audioShowMs, 99)}}
+				if self.audioShowMs else {}),
 			**({"qt_panel_ms": {"p50": P(self.panelMs, 50), "p99": P(self.panelMs, 99)}} if self.panelMs else {}),
 			**self.HealthSummary(),
 			"text_over_ms": {"p50": P(self.wordsMs, 50), "p99": P(self.wordsMs, 99)},
@@ -3442,6 +3512,16 @@ def Direction(text):
 	return v
 
 
+def Band(text):
+	try:
+		low, high = (float(x) for x in text.split(","))
+	except ValueError:
+		low = high = -1.0
+	if not 0 <= low < high:
+		raise argparse.ArgumentTypeError("give it as low,high in kHz, e.g. 20,125")
+	return low, high
+
+
 def ParseArgs(argv=None):
 	p = argparse.ArgumentParser(prog="campy-live-view", description="The cameras' live frames with campy-live's "
 		"results drawn on them (python -m pydoc campy.liveview says what it draws).",
@@ -3487,6 +3567,16 @@ def ParseArgs(argv=None):
 	p.add_argument("--priority", default="low", choices=["low", "normal"], help="low: below campy-acquire and "
 		"campy-live.")
 	p.add_argument("--poll-ms", type=float, default=2, help="How often to look for a result.")
+	p.add_argument("--audio", action="store_true", help="Start with the audio section shown (u): each microphone's "
+		"level and spectrogram, from the .wav files Avisoft RECORDER USGH writes into the recording's audio folder.")
+	p.add_argument("--audio-folder", default="", help="The audio section's folder of .wav files (default: "
+		"<recording>/audio, the recording's folder as the cameras' feeds say it).")
+	p.add_argument("--audio-seconds", type=float, default=liveaudio.SECONDS, help="The audio section's spectrogram: "
+		"the last this many seconds.")
+	p.add_argument("--audio-khz", type=Band, default=liveaudio.BAND_KHZ, help="The spectrogram's band, low,high in "
+		"kHz (mice's ultrasonic calls: 30-110 kHz; the high end at most the file's Nyquist, 125 kHz at 250 kHz).")
+	p.add_argument("--audio-range-db", type=float, default=liveaudio.RANGE_DB, help="The spectrogram's colours: black "
+		"at each channel's floor, white this many dB above it.")
 	p.add_argument("--bookmarks", default="campy-live-view_bookmarks.csv", help="The bookmarks' file (m) when the "
 		"cameras' feeds do not say the recording's folder (campy-acquire from before this campy); else bookmarks.csv "
 		"there.")
