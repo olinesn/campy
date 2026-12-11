@@ -70,9 +70,10 @@ KEYS = {
 	"split_s": ((int, float), 0, "every this many seconds, RECORDER closes its .wav files and starts the next (its DDE "
 		"command split), so that campy-live-view's audio section (u) reads the audio as it is recorded, about this far "
 		"behind (RECORDER lets no other program read a file it is writing); campy-session post's audio step joins the "
-		"pieces back into one file per channel. 0.25 on the Dell Pro Tower Plus; 0: off"),
+		"pieces back into one file per channel. 0.25 or more (more often, RECORDER drops out far more); 0: off"),
 	}
-SPLIT_MIN_S = 0.1 # RECORDER splits on its blocks (8192 samples: 33 ms at 250 kHz)
+SPLIT_MIN_S = 0.25 # RECORDER splits on its blocks (8192 samples: 33 ms at 250 kHz), but split every 0.1 s it dropped out
+# about four times as often a minute as every 0.25 s, in bursts that broke the sync (Dell Pro Tower Plus, 11 December)
 
 FOLDER = "audio" # in the recording's folder
 RECORD = "avisoft.json" # in it
@@ -339,8 +340,8 @@ class Avisoft:
 			raise AvisoftError("avisoft.sync_channel: {!r} is not a channel (1, 2, ...).".format(section.get("sync_channel")))
 		split = section.get("split_s") or 0
 		if split < 0 or 0 < split < SPLIT_MIN_S:
-			raise AvisoftError("avisoft.split_s: {!r} is not 0 (off) or {:g} s or more (RECORDER splits on its blocks of "
-				"33 ms).".format(split, SPLIT_MIN_S))
+			raise AvisoftError("avisoft.split_s: {!r} is not 0 (off) or {:g} s or more: split more often, RECORDER drops "
+				"out far more, in bursts that break the audio's sync (docs/sync.md, Dropouts).".format(split, SPLIT_MIN_S))
 
 	@staticmethod
 	def Close(proc):

@@ -155,30 +155,30 @@ def test_recorders_files_are_split_every_split_s_until_it_is_asked_to_close(tmp_
 	# avisoft.split_s: RECORDER's DDE "split" that often, from a thread of its own, from the start of the recording
 	# to just before RECORDER is asked to close (never to a RECORDER finishing its files); counted in avisoft.json
 	dde = FakeDde()
-	a = recorder(tmp_path, split_s=0.1, dde=lambda: dde)
+	a = recorder(tmp_path, split_s=0.25, dde=lambda: dde)
 	dde.avisoft = a
 	rec = tmp_path / "rec"
 	said = a.Start(str(rec))
-	assert "its files closed every 0.1 s (avisoft.split_s)" in said
-	time.sleep(0.75)
+	assert "its files closed every 0.25 s (avisoft.split_s)" in said
+	time.sleep(1.9)
 	text = a.Stop()
 	n = len(dde.commands)
 	assert 5 <= n <= 9 and {c for _, c, _ in dde.commands} == {"split"} and dde.closed
 	assert all(running for _, _, running in dde.commands) # every split while RECORDER ran
 	gaps = [b[0] - a_[0] for a_, b in zip(dde.commands, dde.commands[1:])]
-	assert min(gaps) > 0.05 and max(gaps) < 0.5 # on time, give or take a loaded computer
+	assert min(gaps) > 0.15 and max(gaps) < 0.75 # on time, give or take a loaded computer
 	assert text.endswith("; {} splits".format(n))
 	record = json.loads((rec / "audio" / "avisoft.json").read_text())
-	assert record["split_s"] == 0.1 and record["splits"] == {"sent": n, "failed": 0, "why": None}
+	assert record["split_s"] == 0.25 and record["splits"] == {"sent": n, "failed": 0, "why": None}
 	time.sleep(0.3)
 	assert len(dde.commands) == n # none after the stop
 
 
 def test_splits_recorder_refuses_are_counted_and_the_recording_goes_on(tmp_path):
 	dde = FakeDde(answer="RECORDER answers no DDE conversation (error 0x400a)")
-	a = recorder(tmp_path, split_s=0.1, dde=lambda: dde)
+	a = recorder(tmp_path, split_s=0.25, dde=lambda: dde)
 	a.Start(str(tmp_path / "rec"))
-	time.sleep(0.35)
+	time.sleep(0.6)
 	assert a.Running()
 	text = a.Stop()
 	assert text.startswith("closed ") and ", {} failed (RECORDER answers no DDE conversation".format(len(dde.commands)) in text
@@ -186,17 +186,21 @@ def test_splits_recorder_refuses_are_counted_and_the_recording_goes_on(tmp_path)
 	def no_dde():
 		raise OSError("DdeInitialize failed: 0x4009")
 	(tmp_path / "b").mkdir()
-	b = recorder(tmp_path / "b", split_s=0.1, dde=no_dde)
+	b = recorder(tmp_path / "b", split_s=0.25, dde=no_dde)
 	b.Start(str(tmp_path / "rec2"))
-	time.sleep(0.2)
+	time.sleep(0.45)
 	assert b.Running() # the recording goes on, unsplit
 	assert "1 failed (no DDE: DdeInitialize failed: 0x4009)" in b.Stop()
 
 
 def test_split_s_is_checked(tmp_path):
-	for bad in (-1, 0.05):
-		with pytest.raises(avisoft.AvisoftError, match=r"avisoft\.split_s: .* is not 0 \(off\) or 0\.1 s or more"):
+	# 0.25 s or more: split every 0.1 s, RECORDER dropped out about four times as often a minute, in bursts that broke the
+	# audio's sync (Dell Pro Tower Plus, 11 December: 29 dropouts in 61 minutes, 32 of 1,987 pulses lost in one recording)
+	for bad in (-1, 0.05, 0.1, 0.24):
+		with pytest.raises(avisoft.AvisoftError, match=r"avisoft\.split_s: .* is not 0 \(off\) or 0\.25 s or more: split "
+				r"more often, RECORDER drops out far more"):
 			recorder(tmp_path, split_s=bad)
+	assert recorder(tmp_path, split_s=0.25).section["split_s"] == 0.25
 	assert recorder(tmp_path).section["split_s"] == 0 # off unless asked for
 	a = recorder(tmp_path) # off: no thread, nothing said
 	a.Start(str(tmp_path / "rec"))
