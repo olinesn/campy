@@ -33,14 +33,25 @@ its window, as its close button), so it finishes its files; killed only if
 it hasn't closed within avisoft.stop_timeout_s. A RECORDER that ended during
 the recording is said.
 
+With avisoft.split_s (0.25, say), campy sends RECORDER its DDE command
+"split" that often while it records (Split): RECORDER closes each channel's
+.wav file and starts the next at once, with no sample lost or added (Dell
+Pro Tower Plus, 416H, 10 December 2026: 425 splits every 0.25 s, every sync
+pulse in place within 2.5 us). RECORDER lets no other program read a file
+while it writes it, so this is how campy-live-view's audio section (u) sees
+the audio as it is recorded: each piece as it closes, 30-75 ms after the
+split. Pieces end on RECORDER's blocks (8192 samples, 33 ms at 250 kHz).
+campy-session post's audio step joins them back into one file per channel
+(Join) before it matches the sync pulses.
+
 <recording>/audio/avisoft.json keeps what ran: the program, its arguments,
-the configuration (and a copy of it), sync_channel, and when it started and
-stopped. campy-session post's audio step (campy/post.py) reads it: with the
+the configuration (and a copy of it), sync_channel, split_s and how many
+splits were sent, and when it started and stopped. campy-session post's audio step (campy/post.py) reads it: with the
 trigger's sync line (syncPin) wired to the UltraSoundGate's DIN of
 sync_channel, campy-syncmatch puts every camera frame on the audio's clock.
 """
 
-import glob, json, os, re, shutil, subprocess, sys, time
+import glob, hashlib, json, os, re, shutil, struct, subprocess, sys, threading, time
 
 from campy import strictjson
 
@@ -56,10 +67,17 @@ KEYS = {
 		"(syncPin): campy-session post's audio step matches it (campy-syncmatch)"),
 	"start_timeout_s": ((int, float), 20, "how long RECORDER may take to write a growing .wav file"),
 	"stop_timeout_s": ((int, float), 30, "how long RECORDER may take to close, finishing its files"),
+	"split_s": ((int, float), 0, "every this many seconds, RECORDER closes its .wav files and starts the next (its DDE "
+		"command split), so that campy-live-view's audio section (u) reads the audio as it is recorded, about this far "
+		"behind (RECORDER lets no other program read a file it is writing); campy-session post's audio step joins the "
+		"pieces back into one file per channel. 0.25 on the Dell Pro Tower Plus; 0: off"),
 	}
+SPLIT_MIN_S = 0.1 # RECORDER splits on its blocks (8192 samples: 33 ms at 250 kHz)
 
 FOLDER = "audio" # in the recording's folder
 RECORD = "avisoft.json" # in it
+JOINED = "joined.json" # in it: the pieces Join joined, so that an interrupted join is finished, never done twice
+MAX_JOINED = 2**31 - 2**20 # bytes of samples in one joined file: under 2 GB, as RECORDER's own files are
 WM_CLOSE = 0x0010
 
 
@@ -167,6 +185,74 @@ def AskToClose(pid):
 	return len(windows)
 
 
+class Dde:
+	"""
+	RECORDER's DDE commands (application RECORDER, topic main): Execute("split") closes its .wav files and starts the
+	next. Windows only; made, used and closed in one thread (a DDE instance is the thread's that made it).
+	"""
+
+	XTYP_EXECUTE, APPCMD_CLIENTONLY, CP_WINUNICODE = 0x4050, 0x10, 1200
+
+	def __init__(self, app="RECORDER", topic="main", timeout_ms=2000):
+		import ctypes
+		from ctypes import wintypes as W
+		self.ctypes, self.timeout = ctypes, timeout_ms
+		u = self.user32 = ctypes.WinDLL("user32")
+		self.callback = ctypes.WINFUNCTYPE(ctypes.c_void_p, W.UINT, W.UINT, ctypes.c_void_p, ctypes.c_void_p,
+			ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t)(lambda *a: None)
+		u.DdeInitializeW.argtypes = [ctypes.POINTER(W.DWORD), type(self.callback), W.DWORD, W.DWORD]
+		u.DdeCreateStringHandleW.restype = ctypes.c_void_p
+		u.DdeCreateStringHandleW.argtypes = [W.DWORD, W.LPCWSTR, ctypes.c_int]
+		u.DdeConnect.restype = ctypes.c_void_p
+		u.DdeConnect.argtypes = [W.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+		u.DdeClientTransaction.restype = ctypes.c_void_p
+		u.DdeClientTransaction.argtypes = [ctypes.c_void_p, W.DWORD, ctypes.c_void_p, ctypes.c_void_p, W.UINT, W.UINT,
+			W.DWORD, ctypes.POINTER(W.DWORD)]
+		u.DdeGetLastError.argtypes = [W.DWORD]
+		u.DdeDisconnect.argtypes = [ctypes.c_void_p]
+		u.DdeFreeStringHandle.argtypes = [W.DWORD, ctypes.c_void_p]
+		u.DdeUninitialize.argtypes = [W.DWORD]
+		self.inst = W.DWORD(0)
+		code = u.DdeInitializeW(ctypes.byref(self.inst), self.callback, self.APPCMD_CLIENTONLY, 0)
+		if code:
+			raise OSError("DdeInitialize failed: {:#x}".format(code))
+		self.app = u.DdeCreateStringHandleW(self.inst, app, self.CP_WINUNICODE)
+		self.topic = u.DdeCreateStringHandleW(self.inst, topic, self.CP_WINUNICODE)
+
+	def Execute(self, command):
+		"""None when RECORDER took the command; else why not."""
+		ctypes, u = self.ctypes, self.user32
+		conv = u.DdeConnect(self.inst, self.app, self.topic, None)
+		if not conv:
+			return "RECORDER answers no DDE conversation (error {:#x})".format(u.DdeGetLastError(self.inst))
+		try:
+			data = ctypes.create_unicode_buffer(command)
+			result = ctypes.c_ulong(0)
+			done = u.DdeClientTransaction(ctypes.cast(data, ctypes.c_void_p), ctypes.sizeof(data), conv, None, 0,
+				self.XTYP_EXECUTE, self.timeout, ctypes.byref(result))
+			return None if done else "RECORDER didn't take {!r} (DDE error {:#x})".format(command,
+				u.DdeGetLastError(self.inst))
+		finally:
+			u.DdeDisconnect(conv)
+
+	def Close(self):
+		u = self.user32
+		for h in (self.app, self.topic):
+			if h:
+				u.DdeFreeStringHandle(self.inst, h)
+		u.DdeUninitialize(self.inst)
+
+
+class NoDde:
+	"""Elsewhere than Windows: there is no RECORDER to split."""
+
+	def Execute(self, command):
+		return "DDE is Windows only"
+
+	def Close(self):
+		pass
+
+
 # ------------------------------------------------------------------ RECORDER around a recording
 
 class Avisoft:
@@ -177,8 +263,10 @@ class Avisoft:
 	"""
 
 	def __init__(self, section, say=print, popen=subprocess.Popen, dialogs=None, close=None, running=None,
-			config_folder=None):
+			config_folder=None, dde=None):
 		self.section, self.say = section, say
+		self.dde = dde or (Dde if sys.platform == "win32" else NoDde) # made in the thread that splits
+		self.splitter, self.splitStop, self.splits = None, threading.Event(), None
 		self.popen = popen
 		self.dialogs = dialogs or Dialogs
 		self.close = close or self.Close
@@ -190,6 +278,10 @@ class Avisoft:
 				".ini.".format(self.config_folder))
 		if not section.get("sync_channel") or section["sync_channel"] < 1:
 			raise AvisoftError("avisoft.sync_channel: {!r} is not a channel (1, 2, ...).".format(section.get("sync_channel")))
+		split = section.get("split_s") or 0
+		if split < 0 or 0 < split < SPLIT_MIN_S:
+			raise AvisoftError("avisoft.split_s: {!r} is not 0 (off) or {:g} s or more (RECORDER splits on its blocks of "
+				"33 ms).".format(split, SPLIT_MIN_S))
 
 	@staticmethod
 	def Close(proc):
@@ -239,8 +331,9 @@ class Avisoft:
 		exe = self.section["exe"]
 		args = [exe, "/CFG={}".format(name), "/DIR={}".format(folder), "/AUT"]
 		self.folder = folder
+		split = self.section.get("split_s") or 0
 		self.record = {"program": exe, "args": args[1:], "config": name, "sync_channel": self.section["sync_channel"],
-			"started": None, "stopped": None, "files": {}}
+			"split_s": split, "started": None, "stopped": None, "files": {}}
 		self.Write()
 		t0 = time.monotonic()
 		try:
@@ -270,18 +363,65 @@ class Avisoft:
 					" Is the UltraSoundGate plugged in, and does {} record (it is started with /AUT)?".format(folder,
 					self.section["start_timeout_s"], name))
 		self.record["started"] = time.time()
+		said = "recording into {} ({}), {:.1f} s after it started".format(folder, name, time.monotonic() - t0)
+		if split:
+			self.splits = self.record["splits"] = {"sent": 0, "failed": 0, "why": None}
+			self.splitStop.clear()
+			self.splitter = threading.Thread(target=self.Split, args=(split,), name="campy avisoft split", daemon=True)
+			self.splitter.start()
+			said += "; its files closed every {:g} s (avisoft.split_s), so campy-live-view can read them".format(split)
 		self.Write()
-		return "recording into {} ({}), {:.1f} s after it started".format(folder, name, time.monotonic() - t0)
+		return said
+
+	def Split(self, every):
+		"""The splitting thread: RECORDER's DDE split every `every` s, until StopSplitting; counted in avisoft.json."""
+		splits = self.splits
+		try:
+			dde = self.dde()
+		except Exception as e: # no DDE at all: said once, and the recording goes on unsplit
+			splits["failed"] += 1
+			splits["why"] = "no DDE: {}".format(e)
+			return
+		try:
+			due = time.monotonic() + every
+			while not self.splitStop.wait(max(0.0, due - time.monotonic())):
+				why = dde.Execute("split")
+				if why is None:
+					splits["sent"] += 1
+				else:
+					splits["failed"] += 1
+					splits["why"] = splits["why"] or why
+				due += every
+				if due < time.monotonic(): # held up (a slow answer): the next one on time, not a burst to catch up
+					due = time.monotonic() + every
+		finally:
+			dde.Close()
+
+	def StopSplitting(self):
+		if self.splitter is not None:
+			self.splitStop.set()
+			self.splitter.join(10)
+			self.splitter = None
+
+	def SplitText(self):
+		s = self.splits
+		if not s:
+			return ""
+		text = "; {} splits".format(s["sent"])
+		if s["failed"]:
+			text += ", {} failed ({})".format(s["failed"], s["why"])
+		return text
 
 	def Stop(self, why=None):
 		"""RECORDER asked to close, so it finishes its files (killed only after stop_timeout_s): the text to say."""
+		self.StopSplitting() # before RECORDER closes: never a split to a RECORDER that is finishing its files
 		proc, self.proc = self.proc, None
 		if proc is None:
 			return "not running"
 		if proc.poll() is not None:
 			text = "it had closed by itself during the recording (exit code {})".format(proc.returncode)
 			self.Ended(text)
-			return text
+			return text + self.SplitText()
 		t0 = time.monotonic()
 		asked = False
 		try:
@@ -298,7 +438,7 @@ class Avisoft:
 			text = ("killed: it {} within {:g} s (avisoft.stop_timeout_s), so its last .wav file may lack its end"
 				.format("didn't close" if asked else "had no window to close", self.section["stop_timeout_s"]))
 		self.Ended(text)
-		return text
+		return text + self.SplitText()
 
 	def Ended(self, text):
 		if self.record is not None:
@@ -325,3 +465,193 @@ def Recorded(folder):
 			return json.load(f)
 	except (OSError, ValueError):
 		return None
+
+
+# ------------------------------------------------------------------ a split recording's pieces, joined (post's audio step)
+
+def Piece(path):
+	"""
+	(format, data offset, data bytes, file bytes) of a closed .wav file, or (None, why): closed when its header's RIFF
+	size says its whole length, as RECORDER writes it on closing the file. A piece still being written (a RECORDER
+	killed: its header all zeros) is not one.
+	"""
+	from campy.liveaudio import HEADER_BYTES, Header, WavError
+	try:
+		with open(path, "rb") as f:
+			head = f.read(HEADER_BYTES)
+			length = os.fstat(f.fileno()).st_size
+	except OSError as e:
+		return None, "cannot read it: {}".format(e.strerror or e)
+	try:
+		fmt = Header(head)
+	except WavError as e:
+		return None, str(e)
+	if fmt is None:
+		return None, "its header isn't all there"
+	if struct.unpack("<I", head[4:8])[0] != length - 8 or fmt["offset"] + fmt["size"] > length:
+		return None, "not closed: its header doesn't say its length (RECORDER didn't finish it)"
+	return (fmt, fmt["offset"], fmt["size"], length), None
+
+
+def Join(folder, say=print, max_bytes=MAX_JOINED):
+	"""
+	A split recording's audio (avisoft.split_s; folder: <recording>/audio) joined back into one .wav file per channel,
+	as RECORDER writes one unsplit: each channel's pieces, in RECORDER's order (their names' file numbers), into the
+	first one's name, with its header and its closing chunk (RECORDER's own) and every piece's samples, up to
+	max_bytes of samples a file (then another file). Each joined file is read back and checked against the pieces'
+	samples (SHA-256) before the pieces are deleted; one that doesn't match, or can't be written, leaves its pieces as
+	they were. A piece that isn't a closed .wav file ends what is joined before it and is kept. joined.json says what
+	was joined, so that a join cut short (a power cut) is finished when the step runs again, and never done twice.
+	Returns what it did, in words.
+	"""
+	record_path = os.path.join(folder, JOINED)
+	try:
+		with open(record_path) as f:
+			record = json.load(f)
+	except (OSError, ValueError):
+		record = {"files": []}
+	done = [Finish(folder, entry, say) for entry in record["files"] if entry.get("state") != "done"]
+	if done:
+		WriteJoined(record_path, record)
+	outputs = {os.path.normcase(os.path.join(folder, e["folder"], e["file"])) for e in record["files"]}
+	joined, kept, failed = [], [], []
+	for where in sorted(set(os.path.dirname(p) for p in Wavs(folder))):
+		names = sorted(n for n in os.listdir(where) if n.lower().endswith(".wav"))
+		group, total, key = [], 0, None
+
+		def flush():
+			if len(group) > 1:
+				entry = JoinGroup(folder, where, group, total, say)
+				if entry is None:
+					failed.append(os.path.relpath(os.path.join(where, group[0][0]), folder))
+				else:
+					record["files"].append(entry)
+					WriteJoined(record_path, record)
+					Finish(folder, entry, say)
+					WriteJoined(record_path, record)
+					joined.append((os.path.relpath(os.path.join(where, entry["file"]), folder), len(entry["pieces"])))
+			group.clear()
+		for name in names:
+			path = os.path.join(where, name)
+			if os.path.normcase(path) in outputs:
+				flush()
+				total, key = 0, None
+				continue
+			piece, why = Piece(path)
+			if piece is None:
+				flush()
+				total, key = 0, None
+				kept.append("{}: {}".format(os.path.relpath(path, folder), why))
+				continue
+			fmt = piece[0]
+			k = (fmt["rate"], fmt["channels"], fmt["bits"], fmt["kind"], fmt["block"])
+			if group and (k != key or total + piece[2] > max_bytes):
+				flush()
+				total = 0
+			group.append((name, piece))
+			total, key = total + piece[2], k
+		flush()
+	parts = []
+	if joined:
+		parts.append("joined {} pieces into {} file{} ({})".format(sum(n for _, n in joined), len(joined),
+			"" if len(joined) == 1 else "s", ", ".join("{}: {}".format(f, n) for f, n in joined)))
+	if failed:
+		parts.append("not joined, pieces kept: {}".format(", ".join(failed)))
+	if kept:
+		parts.append("kept as it is: {}".format("; ".join(kept)))
+	return "; ".join(parts) or "nothing to join"
+
+
+def WriteJoined(path, record):
+	with open(path + ".tmp", "w") as f:
+		strictjson.dump(record, f, indent=1)
+		f.flush()
+		os.fsync(f.fileno())
+	os.replace(path + ".tmp", path)
+
+
+def JoinGroup(folder, where, group, total, say):
+	"""One joined file from group's pieces, written beside them as <first>.joining and checked: its entry for
+	joined.json (state "checked"), or None when it can't be (said; the pieces untouched)."""
+	first, (fmt, offset, size, length) = group[0]
+	out = os.path.join(where, first + ".joining")
+	pad = total & 1
+	try:
+		free = shutil.disk_usage(where).free
+		if free < total + (64 << 20):
+			say("not joining {} ({} pieces): {:.1f} GB free, {:.1f} GB needed".format(first, len(group), free / 1e9,
+				total / 1e9))
+			return None
+		with open(os.path.join(where, first), "rb") as f:
+			header = bytearray(f.read(offset))
+			f.seek(offset + size + (size & 1))
+			closing = f.read() # RECORDER's own chunk after the samples, the first piece's
+		struct.pack_into("<I", header, 4, offset - 8 + total + pad + len(closing))
+		struct.pack_into("<I", header, fmt["size_at"], total)
+		digest = hashlib.sha256()
+		with open(out, "wb") as o:
+			o.write(header)
+			for name, (_, off, n, _) in group:
+				with open(os.path.join(where, name), "rb") as f:
+					f.seek(off)
+					left = n
+					while left:
+						chunk = f.read(min(left, 8 << 20))
+						if not chunk:
+							raise OSError("{} ended early".format(name))
+						digest.update(chunk)
+						o.write(chunk)
+						left -= len(chunk)
+			o.write(b"\0" * pad + closing)
+			o.flush()
+			os.fsync(o.fileno())
+		# Read back: its header's sizes, and its samples, as the pieces' were
+		piece, why = Piece(out)
+		if piece is None or piece[1] != offset or piece[2] != total:
+			raise OSError("its header reads wrong ({})".format(why or "sizes"))
+		check = hashlib.sha256()
+		with open(out, "rb") as f:
+			f.seek(offset)
+			left = total
+			while left:
+				chunk = f.read(min(left, 8 << 20))
+				if not chunk:
+					raise OSError("it ended early")
+				check.update(chunk)
+				left -= len(chunk)
+		if check.hexdigest() != digest.hexdigest():
+			raise OSError("its samples read back differ from the pieces'")
+	except OSError as e:
+		say("not joining {} ({} pieces): {}".format(first, len(group), e))
+		try:
+			os.remove(out)
+		except OSError:
+			pass
+		return None
+	return {"folder": os.path.relpath(where, folder), "file": first, "pieces": [name for name, _ in group],
+		"bytes": total, "sha256": digest.hexdigest(), "state": "checked"}
+
+
+def Finish(folder, entry, say):
+	"""A checked join made final: the joined file takes the first piece's name, and the other pieces are deleted.
+	Done again from joined.json after a join cut short, from wherever it stopped."""
+	where = os.path.join(folder, entry["folder"])
+	first = os.path.join(where, entry["file"])
+	out = first + ".joining"
+	try:
+		if os.path.exists(out):
+			os.replace(out, first)
+		piece, why = Piece(first)
+		if piece is None or piece[2] != entry["bytes"]:
+			say("{}: not the joined file joined.json says ({}); its pieces are kept".format(entry["file"],
+				why or "{} bytes of samples, not {}".format(piece[2], entry["bytes"])))
+			return False
+		for name in entry["pieces"][1:]:
+			path = os.path.join(where, name)
+			if os.path.exists(path):
+				os.remove(path)
+	except OSError as e:
+		say("{}: the join isn't finished: {}".format(entry["file"], e))
+		return False
+	entry["state"] = "done"
+	return True

@@ -198,7 +198,9 @@ thread of its own reads the files and draws the section (campy/liveaudio.py
 says how), so the cameras' view does not wait for it; the section says why
 when there is nothing to show (no recording yet, no audio in it, no .wav
 file yet, a file that cannot be read or has stopped growing). Its time is
-in the summary (audio_look_ms, and in Qt's window audio_show_ms).
+in the summary (audio_look_ms; with avisoft.split_s, audio_behind_ms: from
+RECORDER closing each piece to its first read, and audio_list_ms: each
+listing of the folder; in Qt's window audio_show_ms).
 
 Bookmarks
 ---------
@@ -3285,6 +3287,11 @@ class Viewer:
 			"rig_read_ms": {"p50": P(self.rigMs, 50), "p99": P(self.rigMs, 99)},
 			**({"audio_look_ms": {"p50": P(self.audio.lookMs, 50), "p99": P(self.audio.lookMs, 99),
 				"looks": len(self.audio.lookMs)}} if self.audio is not None else {}),
+			**({"audio_list_ms": {"p50": P(self.audio.listMs, 50), "p99": P(self.audio.listMs, 99),
+				"max": max(self.audio.listMs)}} if self.audio is not None and self.audio.listMs else {}),
+			**({"audio_behind_ms": {"p50": P(self.audio.behindMs, 50), "p99": P(self.audio.behindMs, 99),
+				"max": max(self.audio.behindMs), "pieces": len(self.audio.behindMs)}}
+				if self.audio is not None and self.audio.behindMs else {}),
 			**({"audio_show_ms": {"p50": P(self.audioShowMs, 50), "p99": P(self.audioShowMs, 99)}}
 				if self.audioShowMs else {}),
 			**({"qt_panel_ms": {"p50": P(self.panelMs, 50), "p99": P(self.panelMs, 99)}} if self.panelMs else {}),

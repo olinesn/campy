@@ -5,8 +5,16 @@ spectrogram of the ultrasonic band, while the recording's audio is written.
 The audio is Avisoft RECORDER USGH's (campy/avisoft.py), which campy-session
 starts with the cameras when the config has an avisoft: section: it writes
 <recording>/audio/ch1/*.wav, ch2/*.wav, ... (one folder per channel, 16-bit at
-250 kHz on the 416H) as it records. This reads what each channel's newest
-.wav file has gained since it last looked, in a thread of its own (Section),
+250 kHz on the 416H) as it records. RECORDER lets no other program read a
+file while it writes it (a sharing violation, whatever the way of opening it:
+Dell Pro Tower Plus, 10 December 2026), so the audio is seen as RECORDER
+closes its files: with avisoft.split_s (0.25 s, say) campy has it close them
+that often, and this reads each channel's pieces in order, each as soon as it
+can be opened (30-75 ms after the split there). Each next piece is found by
+RECORDER's name for it (NextPiece: its number one up), not by the folder's
+listing, which comes once a second (LOOK_EVERY_S). A file another program lets
+be read as it is written is read as it grows. This reads what each channel's
+files have gained since it last looked, in a thread of its own (Section),
 and draws the section's picture there too: the window's drawing thread only
 shows it, so the cameras' view and its timing are not held up by it.
 
@@ -41,11 +49,13 @@ first sight of a file, its last --audio-seconds.
 When there is nothing to show, the section says why, and never stops the
 view: no recording's folder yet (the cameras' feeds say it once campy
 records; --audio-folder names one), a recording with no audio folder (its
-config has no avisoft: section), no .wav file in it yet, a file that cannot
-be read (said with the error), and a file that has stopped growing.
+config has no avisoft: section), no .wav file in it yet, a file RECORDER
+won't let be read and no closed piece before it (avisoft.split_s is off), a
+file that cannot be read (said with the error), and no new samples for a
+while (2 s, or twice split_s and 1 s).
 """
 
-import os, struct, threading, time
+import datetime, json, os, re, struct, threading, time
 from collections import deque
 
 import numpy as np
@@ -62,8 +72,10 @@ PEAK_HOLD_S = 2.0
 CLIP_HOLD_S = 3.0
 CLIP = 0.999 # of full scale
 METER_DB = (-90.0, 0.0)
-STALLED_S = 2.0 # said when the newest file has not grown for this long
-LOOK_EVERY_S = 1.0 # the folder is listed again this often (for a new file, or channel)
+STALLED_S = 2.0 # said when no new samples came for this long (or twice avisoft.split_s and 1 s)
+BEHIND_FILES = 40 # more closed pieces than this not read yet (the view held up): on from the newest closed one
+LOOK_EVERY_S = 1.0 # the folder is listed again this often (for a new file, or channel; each next piece: NextPiece)
+RECORDER_NAME = re.compile(r"^(.*?)(\d{12})_(\d+)(\.wav)$", re.IGNORECASE) # <prefix><yymmddHHMMSS>_<number>.wav
 EVERY_S = 0.05 # the thread reads and draws this often
 HEADER_BYTES = 1 << 16 # a .wav file's chunks before its samples are within this
 FLOOR_FOLLOW = 0.2 # how fast the colours' floor follows the picture's median, a look
@@ -142,12 +154,18 @@ class WavTail:
 	has gained since the last Read (on the first, its last back_s).
 	"""
 
-	def __init__(self, path):
+	def __init__(self, path, start=False):
 		self.path = path
 		self.fmt = None
-		self.pos = None # bytes of samples read
+		self.pos = 0 if start else None # bytes of samples read; None: on first sight, only its last back_s
 		self.length = None # the file's, at the last look
 		self.grewAt = None # when its length last changed (monotonic); None: not seen to yet
+		self.closed = False # its header's sizes say its whole length: RECORDER has closed it
+		self.end = None # bytes of samples in it, at the last look
+
+	def Done(self):
+		"""Closed, and every sample read."""
+		return self.closed and self.end is not None and self.pos is not None and self.pos >= self.end
 
 	def Read(self, back_s=SECONDS, now=None):
 		now = time.monotonic() if now is None else now
@@ -168,13 +186,15 @@ class WavTail:
 			end = length - fmt["offset"]
 			f.seek(4)
 			riff = struct.unpack("<I", f.read(4))[0]
-			if riff == length - 8:
+			self.closed = riff == length - 8
+			if self.closed:
 				# The header's sizes say the whole file (closed): its samples end where its data size says, and
 				# what follows them (RECORDER's own chunk) is not sound
 				f.seek(fmt["size_at"])
 				size = struct.unpack("<I", f.read(4))[0]
 				end = min(end, size)
 			end -= end % fmt["block"]
+			self.end = end
 			if self.pos is None or end - self.pos > 2 * back_s * fmt["rate"] * fmt["block"]:
 				# The first look, or far behind: only the last back_s
 				back = int(back_s * fmt["rate"]) * fmt["block"]
@@ -268,32 +288,24 @@ class Channel:
 		return float(self.bins[int(np.nanargmax(newest))] * self.rate / self.nfft)
 
 
-def Newest(folder):
+def Files(folder):
 	"""
-	{label: path}: the newest .wav file of each channel in folder: of each
-	folder in it (RECORDER's ch1, ch2...), labelled by its name, and of the
-	folder itself ("audio"). {} when none; None when folder is not there.
+	{label: [paths]}: each channel's .wav files in folder, in RECORDER's
+	order (their names: its file numbers count up): of each folder in it
+	(RECORDER's ch1, ch2...), labelled by its name, and of the folder itself
+	("audio"). {} when none; None when folder is not there.
 	"""
 	if not os.path.isdir(folder):
 		return None
 	found = {}
 
 	def Look(where, label):
-		best = None
 		try:
-			entries = list(os.scandir(where))
+			names = sorted(e.name for e in os.scandir(where) if e.name.lower().endswith(".wav") and e.is_file())
 		except OSError:
 			return
-		for e in entries:
-			if e.name.lower().endswith(".wav") and e.is_file():
-				try:
-					key = (e.stat().st_mtime, e.name)
-				except OSError:
-					continue
-				if best is None or key > best[0]:
-					best = (key, e.path)
-		if best is not None:
-			found[label] = best[1]
+		if names:
+			found[label] = [os.path.join(where, n) for n in names]
 	Look(folder, os.path.basename(os.path.normpath(folder)))
 	try:
 		subs = sorted((e for e in os.scandir(folder) if e.is_dir()), key=lambda e: e.name)
@@ -328,24 +340,29 @@ def Shrink(db, h, w):
 class Section:
 	"""
 	The audio section: a thread (Start, Stop) that reads the audio folder's
-	newest .wav files (folder(): the folder, or None) and draws the section's
+	channels' .wav files (folder(): the folder, or None) and draws the section's
 	picture at the size asked (Want), which Picture gives. Look does one
 	round, in the caller's thread (as tests do).
 	"""
 
 	def __init__(self, folder, seconds=SECONDS, band_khz=BAND_KHZ, range_db=RANGE_DB, every_s=EVERY_S):
 		self.folder = folder
+		self.split = 0 # avisoft.json's split_s: RECORDER closes its files this often
+		self.dataAt = {} # label: when its samples last came (monotonic)
+		self.waiting = {} # label: the piece RECORDER is writing, after every closed one is read
 		self.seconds, self.band, self.rangeDb, self.every = seconds, tuple(band_khz), range_db, every_s
 		self.size = (900, TITLE_H + 2 * ROW_H) # width, height
 		self.where = None # the audio folder looked at
 		self.tails = {} # label: WavTail
 		self.channels = {} # label (with :k for a file of several channels): Channel
 		self.errors = {} # label: why its file cannot be read
-		self.found = None # Newest's, at the last listing
+		self.found = None # Files', at the last listing
 		self.listedAt = -np.inf
 		self.said = "" # what the section says above its rows
 		self.picture = None # the last one drawn (BGR), with the size it was asked at
 		self.lookMs = deque(maxlen=36000) # each Look's time (reading, the FFTs, the drawing)
+		self.listMs = deque(maxlen=3600) # each listing's time (Files)
+		self.behindMs = deque(maxlen=36000) # each piece: from RECORDER closing it (its time) to its first read
 		self.thread, self.stop = None, threading.Event()
 		self.lock = threading.Lock()
 
@@ -399,13 +416,17 @@ class Section:
 		folder = self.folder()
 		if folder != self.where:
 			self.where, self.tails, self.channels, self.errors, self.found = folder, {}, {}, {}, None
+			self.dataAt, self.waiting, self.split = {}, {}, 0
 			self.listedAt = -np.inf
 		if folder is None:
 			self.said = "Audio: no recording yet (the cameras' live feeds say its folder once campy records)."
 		else:
 			if now - self.listedAt >= LOOK_EVERY_S:
 				self.listedAt = now
-				self.found = Newest(folder)
+				listed = time.perf_counter()
+				self.found = Files(folder)
+				self.listMs.append((time.perf_counter() - listed) * 1e3)
+				self.split = Split(folder)
 			if self.found is None:
 				self.said = "Audio: none in this recording: no {} (its config has no avisoft: section).".format(folder)
 			elif not self.found:
@@ -416,27 +437,73 @@ class Section:
 		self.lookMs.append((time.perf_counter() - start) * 1e3)
 
 	def Read(self, now):
-		for label, path in sorted(self.found.items()):
-			tail = self.tails.get(label)
-			if tail is None or tail.path != path:
-				tail = self.tails[label] = WavTail(path) # a channel's next file: its spectrogram goes on
+		for label, files in sorted(self.found.items()):
+			self.ReadChannel(label, files, now)
+		rates = sorted({c.rate for c in self.channels.values()})
+		self.said = "Audio (u): {}{}; the last {:g} s{}".format(self.where, ", " + ", ".join("{:g} kHz".format(r / 1e3)
+			for r in rates) if rates else "", self.seconds, ", each {:g} s piece as RECORDER closes it".format(self.split)
+			if self.split else "")
+
+	def ReadChannel(self, label, files, now):
+		"""A channel's samples since the last look: on from its piece being read, through each later one that can be
+		opened, in order; on first sight (or far behind), from the newest one that can be."""
+		tail = self.tails.get(label)
+		at = files.index(tail.path) if tail is not None and tail.path in files else None
+		if at is None or len(files) - 1 - at > BEHIND_FILES:
+			at, tail = len(files) - 1, WavTail(files[-1])
+			self.tails[label] = tail
+		while True:
 			try:
 				x = tail.Read(self.seconds, now)
+			except PermissionError as e:
+				# RECORDER writing it, and letting no other program read it: the piece before (closed), on first sight
+				if tail.pos is None and at > 0:
+					at -= 1
+					tail = self.tails[label] = WavTail(files[at])
+					continue
+				self.waiting.pop(label, None)
+				self.errors[label] = "{}: {} (RECORDER lets no program read the file it writes: avisoft.split_s, 0.25, " \
+					"has it closed that often)".format(os.path.basename(tail.path), e.strerror or e)
+				return
 			except (OSError, WavError) as e:
-				self.errors[label] = "{}: {}".format(os.path.basename(path), getattr(e, "strerror", None) or e)
-				continue
+				self.errors[label] = "{}: {}".format(os.path.basename(tail.path), getattr(e, "strerror", None) or e)
+				return
 			self.errors.pop(label, None)
-			if x is None:
-				continue
-			for k in range(x.shape[1]):
-				name = label if x.shape[1] == 1 else "{}:{}".format(label, k + 1)
-				channel = self.channels.get(name)
-				if channel is None or channel.rate != tail.fmt["rate"]:
-					channel = self.channels[name] = Channel(name, tail.fmt["rate"], self.seconds, self.band)
-				channel.Add(x[:, k], now)
-		rates = sorted({c.rate for c in self.channels.values()})
-		self.said = "Audio (u): {}{}; the last {:g} s".format(self.where, ", " + ", ".join("{:g} kHz".format(r / 1e3)
-			for r in rates) if rates else "", self.seconds)
+			if x is not None and len(x):
+				self.Add(label, x, tail.fmt["rate"], now)
+			if not (tail.Done() or x is None or not len(x)):
+				self.waiting.pop(label, None)
+				return
+			if at + 1 >= len(files):
+				# The piece RECORDER started since the listing (4 a second, listed once): found by its name, so a
+				# piece is read once it is closed, not at the next listing
+				following = NextPiece(tail.path, self.split) if self.split else None
+				if following is None:
+					self.waiting.pop(label, None)
+					return
+				files.append(following)
+			# A later piece: on to it from its start, once it can be opened (RECORDER has closed it)
+			try:
+				with open(files[at + 1], "rb"):
+					pass
+				closed = os.stat(files[at + 1]).st_mtime
+			except PermissionError:
+				self.waiting[label] = files[at + 1]
+				return
+			except OSError:
+				return
+			self.behindMs.append((time.time() - closed) * 1e3)
+			at, tail = at + 1, WavTail(files[at + 1], start=True)
+			self.tails[label] = tail
+
+	def Add(self, label, x, rate, now):
+		self.dataAt[label] = now
+		for k in range(x.shape[1]):
+			name = label if x.shape[1] == 1 else "{}:{}".format(label, k + 1)
+			channel = self.channels.get(name)
+			if channel is None or channel.rate != rate:
+				channel = self.channels[name] = Channel(name, rate, self.seconds, self.band)
+			channel.Add(x[:, k], now)
 
 	# -- the picture
 
@@ -452,13 +519,12 @@ class Section:
 			if y + rowH > h:
 				break
 			channel = self.channels.get(label)
-			tail = self.tails.get(label.split(":")[0])
-			self.Row(img[y:y + rowH], label, channel, self.errors.get(label), tail, now)
+			self.Row(img[y:y + rowH], label, channel, self.errors.get(label), self.dataAt.get(label.split(":")[0]), now)
 			y += rowH
 		with self.lock:
 			self.picture = img
 
-	def Row(self, img, label, channel, error, tail, now):
+	def Row(self, img, label, channel, error, dataAt, now):
 		h, w = img.shape[:2]
 		Put(img, label, (6, 14), TEXT, 0.45)
 		if error is not None:
@@ -483,8 +549,9 @@ class Section:
 		if channel.Clipped(now):
 			Bar(img, LEFT - 54, 38, LEFT - 10, 54, WARN)
 			Put(img, "CLIP", (LEFT - 50, 51), TEXT, 0.4)
-		if tail is not None and tail.grewAt is not None and now - tail.grewAt > STALLED_S:
-			Put(img, "not growing: {:.0f} s".format(now - tail.grewAt), (6, 68), WARN, 0.4)
+		stalled = max(STALLED_S, 2 * self.split + 1) if self.split else STALLED_S
+		if dataAt is not None and now - dataAt > stalled:
+			Put(img, "no new sound: {:.0f} s".format(now - dataAt), (6, 68), WARN, 0.4)
 		else:
 			Put(img, "{:g}-{:g} kHz".format(round(channel.band[0] / 1e3), round(channel.band[1] / 1e3)), (6, 68), DIM,
 				0.4)
@@ -507,6 +574,41 @@ class Section:
 		top, bottom = channel.band[1] / 1e3, channel.band[0] / 1e3
 		Put(img, "{:g} kHz".format(round(top)), (LEFT + 3, 13), TEXT, 0.38)
 		Put(img, "{:g}".format(round(bottom)), (LEFT + 3, h - 6), TEXT, 0.38)
+
+
+def NextPiece(path, split_s):
+	"""
+	The piece RECORDER started after path, when it is there: RECORDER names
+	each <prefix><its start, yymmddHHMMSS>_<number>.wav, so the number one
+	up, started within the seconds a piece (split_s) and 2 s more make. None
+	when path is named otherwise, or no such piece is there yet: the next
+	listing (LOOK_EVERY_S) finds it then.
+	"""
+	named = RECORDER_NAME.match(os.path.basename(path))
+	if named is None:
+		return None
+	prefix, stamp, number, ext = named.groups()
+	try:
+		start = datetime.datetime.strptime(stamp, "%y%m%d%H%M%S")
+	except ValueError:
+		return None
+	following = str(int(number) + 1).zfill(len(number))
+	folder = os.path.dirname(path)
+	for k in range(int(split_s) + 3):
+		name = "{}{}_{}{}".format(prefix, (start + datetime.timedelta(seconds=k)).strftime("%y%m%d%H%M%S"), following,
+			ext)
+		if os.path.exists(os.path.join(folder, name)):
+			return os.path.join(folder, name)
+	return None
+
+
+def Split(folder):
+	"""avisoft.json's split_s (campy/avisoft.py): how often RECORDER closes its files; 0 when not split or unknown."""
+	try:
+		with open(os.path.join(folder, "avisoft.json")) as f:
+			return float(json.load(f).get("split_s") or 0)
+	except (OSError, ValueError, TypeError, AttributeError):
+		return 0.0
 
 
 def Fit(text, width, size=0.42):

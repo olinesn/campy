@@ -7,7 +7,7 @@ header whose sizes are 0 until the file is closed, then a chunk of its own
 after the samples (as RECORDER's on 2026-12-10).
 """
 
-import os, struct, threading, time
+import datetime, os, struct, threading, time
 
 import numpy as np
 import pytest
@@ -316,6 +316,132 @@ def test_a_file_that_stops_growing_is_said(tmp_path):
 	picture = section.Picture()
 	row = picture[liveaudio.TITLE_H:liveaudio.TITLE_H + liveaudio.ROW_H, :liveaudio.LEFT]
 	assert (np.abs(row.astype(int) - liveaudio.WARN).sum(-1) < 60).any() # "not growing", in red
+
+
+# -------------------------------------------------------------- RECORDER's pieces (avisoft.split_s)
+
+class Locks:
+	"""RECORDER's hold on the file it writes: no other program can open it (a sharing violation on Windows, which
+	Python gives as PermissionError), whatever the way of opening it (Dell Pro Tower Plus, 10 December 2026)."""
+
+	def __init__(self, monkeypatch):
+		import builtins
+		self.held, self.real = set(), builtins.open
+		monkeypatch.setattr(liveaudio, "open", self.Open, raising=False)
+
+	def Open(self, path, *args, **kwargs):
+		if os.path.normcase(str(path)) in self.held:
+			raise PermissionError(13, "Permission denied", str(path))
+		return self.real(path, *args, **kwargs)
+
+	def Hold(self, rec):
+		self.held = {os.path.normcase(rec.path)}
+
+
+def test_recorders_pieces_are_read_in_order_as_it_closes_each(tmp_path, monkeypatch):
+	# With avisoft.split_s, RECORDER closes each channel's file every 0.25 s and starts the next, holding the one it
+	# writes: the section reads each piece once it is closed, all of it, in order, so the sound goes on unbroken
+	locks = Locks(monkeypatch)
+	audio = tmp_path / "audio"
+	audio.mkdir()
+	(audio / "avisoft.json").write_text('{"split_s": 0.25, "sync_channel": 1}')
+	n = RATE // 4
+	recs, written = [], 0
+
+	def piece(k):
+		nonlocal written
+		rec = Recorder(str(audio / "ch1" / "audio_261210183651_{:05d}.wav".format(5 + k)))
+		rec.Write(tone(0.25, 40, 0.2, start=written))
+		written += n
+		recs.append(rec)
+		locks.Hold(rec) # being written
+		return rec
+
+	first = piece(0)
+	section = section_at(str(audio))
+	section.Look(now=0.0)
+	assert "Permission denied" in section.errors["ch1"] and "avisoft.split_s" in section.errors["ch1"] # none closed yet
+	first.Close()
+	piece(1)
+	section.Look(now=liveaudio.LOOK_EVERY_S)
+	ch1 = section.channels["ch1"]
+	assert ch1.samples == n and "ch1" not in section.errors # the closed piece, all of it (under 5 s)
+	assert section.waiting["ch1"] == recs[1].path
+	assert "each 0.25 s piece as RECORDER closes it" in section.said
+	# Three more closed between two looks: each read, in order, from its start
+	for k in range(1, 4):
+		recs[k].Close()
+		piece(k + 1)
+	section.Look(now=2 * liveaudio.LOOK_EVERY_S)
+	assert ch1.samples == 4 * n and section.tails["ch1"].path == recs[3].path
+	assert abs(ch1.Strongest() - 40e3) < 500
+	# One tone across the pieces, at its level
+	assert ch1.Level() == pytest.approx(20 * np.log10(0.2 / np.sqrt(2)), abs=0.1)
+	# A long while with nothing closed: said, after twice split_s and 1 s (here: STALLED_S, 2 s)
+	section.Look(now=2 * liveaudio.LOOK_EVERY_S + 2.5)
+	row = section.Picture()[liveaudio.TITLE_H:liveaudio.TITLE_H + liveaudio.ROW_H, :liveaudio.LEFT]
+	assert (np.abs(row.astype(int) - liveaudio.WARN).sum(-1) < 60).any()
+
+
+def test_a_piece_closed_between_two_listings_is_read_at_the_next_look(tmp_path, monkeypatch):
+	# The folder is listed only every LOOK_EVERY_S (1 s), and RECORDER starts 4 pieces a second: each next piece is
+	# found by its name (the number one up, started within the seconds after the last), so a closed piece is read at
+	# the next look (EVERY_S, 0.05 s), not at the next listing, up to 1 s later
+	locks = Locks(monkeypatch)
+	audio = tmp_path / "audio"
+	audio.mkdir()
+	(audio / "avisoft.json").write_text('{"split_s": 0.25, "sync_channel": 1}')
+	start = datetime.datetime(2026, 12, 10, 23, 59, 58) # across midnight, the month's and the year's end too
+	n = RATE // 4
+	recs = []
+
+	def piece(k):
+		at = start + datetime.timedelta(seconds=0.26 * k) # pieces 0.26 s apart, as RECORDER's 33 ms blocks make them
+		rec = Recorder(str(audio / "ch1" / "audio_{}_{:05d}.wav".format(at.strftime("%y%m%d%H%M%S"), 5 + k)))
+		rec.Write(tone(0.25, 40, 0.2))
+		recs.append(rec)
+		locks.Hold(rec)
+		return rec
+
+	piece(0).Close()
+	piece(1)
+	section = section_at(str(audio))
+	section.Look(now=0.0) # the listing: pieces 0 and 1
+	ch1 = section.channels["ch1"]
+	assert ch1.samples == n and section.waiting["ch1"] == recs[1].path
+	for k in range(1, 12): # 3 s of pieces, none listed: each read at the look after it closed
+		recs[k].Close()
+		piece(k + 1)
+		section.Look(now=0.05 * k)
+		assert ch1.samples == (k + 1) * n, k
+		assert section.tails["ch1"].path == recs[k].path and section.waiting.get("ch1") == recs[k + 1].path, k
+	assert "ch1" not in section.errors
+	# How long after RECORDER closed it each piece was read: one each, in the summary (audio_behind_ms)
+	assert len(section.behindMs) == 11 and all(-50 < ms < 5000 for ms in section.behindMs)
+	# Named otherwise (not RECORDER's <time>_<number>): found by the listing, as before
+	assert liveaudio.NextPiece(str(audio / "ch1" / "other.wav"), 0.25) is None
+
+
+def test_far_behind_the_section_goes_on_from_the_newest_closed_piece(tmp_path, monkeypatch):
+	locks = Locks(monkeypatch)
+	audio = tmp_path / "audio"
+	recs = []
+	for k in range(liveaudio.BEHIND_FILES + 10):
+		rec = Recorder(str(audio / "ch1" / "audio_{:05d}.wav".format(k)))
+		rec.Write(tone(0.01, 30, 0.1))
+		recs.append(rec)
+	for rec in recs[:-1]:
+		rec.Close()
+	locks.Hold(recs[-1])
+	section = section_at(str(audio))
+	section.Look(now=0.0)
+	assert section.tails["ch1"].path == recs[-2].path # first sight: the newest it can read (RECORDER holds the last)
+	section.tails["ch1"] = liveaudio.WavTail(recs[0].path) # held up at the first, with all the others closed since
+	section.tails["ch1"].Read(now=0.0)
+	before = section.channels["ch1"].samples
+	section.Look(now=liveaudio.LOOK_EVERY_S)
+	assert section.tails["ch1"].path == recs[-2].path # on from the newest it can read, not through 49 pieces
+	assert section.channels["ch1"].samples - before <= 2 * RATE // 100
 
 
 def test_a_band_above_the_files_nyquist():

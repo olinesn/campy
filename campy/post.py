@@ -59,7 +59,12 @@ audio    with RECORDER's audio (an avisoft: section, campy/avisoft.py: audio/)
          audio's clock: <wav>_frames.csv (frame k, from 0, is aligned.csv's
          trigger k + 1), with <wav>_syncmatch.csv and .json (each pulse, the
          fit, the clock's drift). Each .wav file is matched on its own (RECORDER
-         may split a long recording). Skipped without audio or sync.json.
+         may split a long recording). A recording split for campy-live-view
+         (avisoft.split_s) has its pieces joined back into one file per
+         channel first (avisoft.Join: checked, then the pieces deleted),
+         even when nothing is matched (audio off, no sync.json); a piece
+         RECORDER never finished is kept and not matched. Skipped without
+         audio or sync.json.
 calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
@@ -657,21 +662,37 @@ def Triggers(folder):
 
 
 def StepAudio(folder, settings, log, stop=None):
-	if settings.get("audio", True) is False:
-		return "skipped", "audio is off"
-	from campy import syncmatch
 	audio = os.path.join(folder, avisoft.FOLDER)
 	if not avisoft.Wavs(audio):
 		return "skipped", "no audio in this recording"
+	recorded = avisoft.Recorded(folder) or {}
+	joined = None
+	if recorded.get("split_s"):
+		# RECORDER closed its files every split_s for campy-live-view (avisoft.split_s): its pieces, a few sync pulses
+		# each, joined back into one file per channel first, as it writes them unsplit. Whatever follows (audio off,
+		# no sync line), so no recording is left, or copied, as thousands of quarter-second files
+		if stop and stop():
+			return "failed", "stopped (Ctrl-C)"
+		joined = avisoft.Join(audio, say=lambda text: log.Say("  " + text))
+		log.Say("  " + joined)
+	def Skipped(why):
+		return "skipped", why if joined is None else "{}; {}".format(joined, why)
+	if settings.get("audio", True) is False:
+		return Skipped("audio is off")
+	from campy import syncmatch
 	sync = os.path.join(folder, newfiles.SYNC_FILE)
 	if not os.path.isfile(sync):
-		return "skipped", "no {}: the trigger had no sync line (syncPin), so the audio can't be put on the frames' " \
-			"clock".format(newfiles.SYNC_FILE)
-	channel = int((avisoft.Recorded(folder) or {}).get("sync_channel") or 1)
+		return Skipped("no {}: the trigger had no sync line (syncPin), so the audio can't be put on the frames' "
+			"clock".format(newfiles.SYNC_FILE))
+	channel = int(recorded.get("sync_channel") or 1)
 	# RECORDER writes each channel into a folder of its own (ch1, ch2, ...), mono; else one file with every channel
 	own = os.path.join(audio, "ch{}".format(channel))
 	wavs = sorted(avisoft.Wavs(own) if os.path.isdir(own) else (p for p in avisoft.Wavs(audio)
 		if os.path.dirname(p) == audio))
+	if joined is not None:
+		# A piece RECORDER never finished (killed: its header all zeros) is kept as it is, and the join said so: its
+		# quarter second, alone, is no file to match
+		wavs = [p for p in wavs if avisoft.Piece(p)[0] is not None] or wavs
 	if not wavs:
 		return "failed", "no .wav file of channel {} (avisoft.sync_channel) in {}".format(channel, audio)
 	triggers = Triggers(folder)
@@ -699,6 +720,8 @@ def StepAudio(folder, settings, log, stop=None):
 	text = "; ".join(done + failed)
 	if triggers and done:
 		text += " ({} frames on the audio's clock in each _frames.csv)".format(triggers)
+	if joined is not None:
+		text = "{}; {}".format(joined, text)
 	return ("failed" if failed else "done"), text
 
 

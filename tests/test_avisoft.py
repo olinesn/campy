@@ -5,7 +5,9 @@ file to grow, closed after them; what happens when it doesn't start, shows a dia
 campy-session post's audio step (campy/post.py), which puts every frame on the audio's clock with campy-syncmatch.
 """
 
-import csv, json, os, signal, stat, subprocess, sys, time, types, wave
+import csv, json, os, signal, stat, struct, subprocess, sys, time, types, wave
+
+import numpy as np
 
 import pytest
 
@@ -32,13 +34,13 @@ def close_fake(proc):
 	return True
 
 
-def recorder(tmp_path, name="lab416.ini", dialogs=None, **given):
+def recorder(tmp_path, name="lab416.ini", dialogs=None, dde=None, **given):
 	ini = tmp_path / name
 	ini.write_text("[Configuration]\ntypech0=11\n")
 	section = session.Section("avisoft", dict({"config": str(ini), "exe": FAKE, "start_timeout_s": 10}, **given),
 		avisoft.KEYS)
 	return avisoft.Avisoft(section, say=lambda text: None, popen=popen_fake, dialogs=dialogs or (lambda pid: []),
-		close=close_fake, running=lambda exe: False, config_folder=str(tmp_path / "configurations"))
+		close=close_fake, running=lambda exe: False, config_folder=str(tmp_path / "configurations"), dde=dde)
 
 
 def frames_in(path):
@@ -130,6 +132,274 @@ def test_the_section_is_checked(tmp_path):
 	a.section = dict(a.section, exe=str(tmp_path / "rec_usgh.exe"))
 	with pytest.raises(avisoft.AvisoftError, match=r"isn't at .*rec_usgh\.exe \(avisoft\.exe\)"):
 		a.Check()
+
+
+# ------------------------------------------------------------------ splitting RECORDER's files (avisoft.split_s)
+
+class FakeDde:
+	"""RECORDER's DDE, as campy sees it: each command, when, and whether RECORDER was still running then."""
+
+	def __init__(self, avisoft_=None, answer=None):
+		self.avisoft, self.answer = avisoft_, answer
+		self.commands, self.closed = [], False
+
+	def Execute(self, command):
+		self.commands.append((time.monotonic(), command, self.avisoft is not None and self.avisoft.Running()))
+		return self.answer
+
+	def Close(self):
+		self.closed = True
+
+
+def test_recorders_files_are_split_every_split_s_until_it_is_asked_to_close(tmp_path):
+	# avisoft.split_s: RECORDER's DDE "split" that often, from a thread of its own, from the start of the recording
+	# to just before RECORDER is asked to close (never to a RECORDER finishing its files); counted in avisoft.json
+	dde = FakeDde()
+	a = recorder(tmp_path, split_s=0.1, dde=lambda: dde)
+	dde.avisoft = a
+	rec = tmp_path / "rec"
+	said = a.Start(str(rec))
+	assert "its files closed every 0.1 s (avisoft.split_s)" in said
+	time.sleep(0.75)
+	text = a.Stop()
+	n = len(dde.commands)
+	assert 5 <= n <= 9 and {c for _, c, _ in dde.commands} == {"split"} and dde.closed
+	assert all(running for _, _, running in dde.commands) # every split while RECORDER ran
+	gaps = [b[0] - a_[0] for a_, b in zip(dde.commands, dde.commands[1:])]
+	assert min(gaps) > 0.05 and max(gaps) < 0.5 # on time, give or take a loaded computer
+	assert text.endswith("; {} splits".format(n))
+	record = json.loads((rec / "audio" / "avisoft.json").read_text())
+	assert record["split_s"] == 0.1 and record["splits"] == {"sent": n, "failed": 0, "why": None}
+	time.sleep(0.3)
+	assert len(dde.commands) == n # none after the stop
+
+
+def test_splits_recorder_refuses_are_counted_and_the_recording_goes_on(tmp_path):
+	dde = FakeDde(answer="RECORDER answers no DDE conversation (error 0x400a)")
+	a = recorder(tmp_path, split_s=0.1, dde=lambda: dde)
+	a.Start(str(tmp_path / "rec"))
+	time.sleep(0.35)
+	assert a.Running()
+	text = a.Stop()
+	assert text.startswith("closed ") and ", {} failed (RECORDER answers no DDE conversation".format(len(dde.commands)) in text
+
+	def no_dde():
+		raise OSError("DdeInitialize failed: 0x4009")
+	(tmp_path / "b").mkdir()
+	b = recorder(tmp_path / "b", split_s=0.1, dde=no_dde)
+	b.Start(str(tmp_path / "rec2"))
+	time.sleep(0.2)
+	assert b.Running() # the recording goes on, unsplit
+	assert "1 failed (no DDE: DdeInitialize failed: 0x4009)" in b.Stop()
+
+
+def test_split_s_is_checked(tmp_path):
+	for bad in (-1, 0.05):
+		with pytest.raises(avisoft.AvisoftError, match=r"avisoft\.split_s: .* is not 0 \(off\) or 0\.1 s or more"):
+			recorder(tmp_path, split_s=bad)
+	assert recorder(tmp_path).section["split_s"] == 0 # off unless asked for
+	a = recorder(tmp_path) # off: no thread, nothing said
+	a.Start(str(tmp_path / "rec"))
+	assert a.splitter is None
+	assert "split" not in a.Stop()
+	assert json.loads((tmp_path / "rec" / "audio" / "avisoft.json").read_text())["split_s"] == 0
+
+
+@pytest.mark.skipif(not WINDOWS, reason="DDE is Windows only")
+def test_dde_with_no_recorder_answering_says_so():
+	dde = avisoft.Dde()
+	try:
+		why = dde.Execute("split")
+	finally:
+		dde.Close()
+	assert why.startswith("RECORDER answers no DDE conversation")
+
+
+# ------------------------------------------------------------------ a split recording's pieces, joined
+
+TRAILER = b"avsf" + struct.pack("<I", 950) + bytes(range(256)) * 3 + bytes(182) # RECORDER's own closing chunk, 958 bytes
+
+
+def wav_bytes(samples, rate=25000, channels=1, trailer=TRAILER):
+	"""A closed .wav file as RECORDER writes one: 44-byte header with final sizes, the samples, its own chunk."""
+	data = np.asarray(samples, "<i2").tobytes()
+	return (b"RIFF" + struct.pack("<I", 36 + len(data) + len(trailer)) + b"WAVE" + b"fmt " +
+		struct.pack("<IHHIIHH", 16, 1, channels, rate, rate * 2 * channels, 2 * channels, 16) + b"data" +
+		struct.pack("<I", len(data)) + data + trailer)
+
+
+def pieces(folder, samples, sizes, rate=25000, channel="ch1", first=5, trailers=None):
+	"""samples cut into pieces of sizes, as RECORDER's split files: audio_<time>_<number>.wav. Their paths."""
+	where = folder / channel
+	where.mkdir(parents=True, exist_ok=True)
+	paths, at = [], 0
+	for k, n in enumerate(sizes):
+		path = where / "audio_261210183651_{:05d}.wav".format(first + k)
+		trailer = TRAILER if trailers is None else trailers[k]
+		path.write_bytes(wav_bytes(samples[at:at + n], rate, trailer=trailer))
+		paths.append(path)
+		at += n
+	return paths
+
+
+def samples_of(path):
+	with wave.open(str(path)) as w:
+		return np.frombuffer(w.readframes(w.getnframes()), "<i2"), w.getframerate()
+
+
+def test_a_split_recordings_pieces_are_joined_into_one_file_per_channel(tmp_path):
+	audio = tmp_path / "audio"
+	rng = np.random.default_rng(1)
+	x = rng.integers(-30000, 30000, 25000 * 3).astype(np.int16)
+	sizes = [8000, 6144, 6144, 8192, 8192, 6144, 32284]
+	one = pieces(audio, x, sizes, trailers=[TRAILER[:-2] + bytes([k, k]) for k in range(len(sizes))])
+	two = pieces(audio, -x, sizes, channel="ch2")
+	said = []
+	text = avisoft.Join(str(audio), say=said.append)
+	assert text == "joined 14 pieces into 2 files ({}: 7, {}: 7)".format(os.path.join("ch1", one[0].name),
+		os.path.join("ch2", two[0].name)), said
+	assert sorted(os.listdir(audio / "ch1")) == [one[0].name] and sorted(os.listdir(audio / "ch2")) == [two[0].name]
+	got, rate = samples_of(one[0])
+	assert rate == 25000 and np.array_equal(got, x) # every sample, in order
+	assert np.array_equal(samples_of(two[0])[0], -x)
+	raw = one[0].read_bytes()
+	assert struct.unpack("<I", raw[4:8])[0] == len(raw) - 8 and struct.unpack("<I", raw[40:44])[0] == 2 * len(x)
+	assert raw.endswith(TRAILER[:-2] + bytes([0, 0])) # the first piece's closing chunk, after the samples
+	record = json.loads((audio / avisoft.JOINED).read_text())
+	assert [e["state"] for e in record["files"]] == ["done", "done"]
+	assert record["files"][0]["pieces"] == [p.name for p in one] and record["files"][0]["bytes"] == 2 * len(x)
+	# Again (the step run twice): a joined file is never joined into anything
+	assert avisoft.Join(str(audio), say=said.append) == "nothing to join"
+	assert np.array_equal(samples_of(one[0])[0], x)
+
+
+def test_a_piece_recorder_didnt_finish_ends_what_is_joined_and_is_kept(tmp_path):
+	# A RECORDER killed mid-file leaves a piece whose header is all zeros; a size limit starts another file; a piece of
+	# another rate is never joined to these
+	audio = tmp_path / "audio"
+	x = np.arange(-20000, 20000, dtype=np.int16)
+	paths = pieces(audio, x, [5000] * 8)
+	paths[4].write_bytes(bytes(44) + x[20000:25000].tobytes()) # the 5th: never finished
+	text = avisoft.Join(str(audio), say=print, max_bytes=2 * 10000)
+	names = sorted(os.listdir(audio / "ch1"))
+	assert names == [paths[0].name, paths[2].name, paths[4].name, paths[5].name, paths[7].name], text
+	assert np.array_equal(samples_of(paths[0])[0], x[:10000]) and np.array_equal(samples_of(paths[2])[0], x[10000:20000])
+	assert np.array_equal(samples_of(paths[5])[0], x[25000:35000])
+	assert np.array_equal(samples_of(paths[7])[0], x[35000:40000]) # alone: nothing to join it to
+	assert "kept as it is: {}: not a .wav file".format(os.path.join("ch1", paths[4].name)) in text
+	other = tmp_path / "other"
+	a, b = pieces(other, x, [5000, 5000], first=1)[0], pieces(other, x, [5000], first=3, rate=50000)[0]
+	assert avisoft.Join(str(other), say=print) == "joined 2 pieces into 1 file ({}: 2)".format(os.path.join("ch1", a.name))
+	assert samples_of(b)[1] == 50000 and len(samples_of(b)[0]) == 5000
+
+
+def test_a_join_cut_short_is_finished_never_done_twice(tmp_path):
+	# A power cut after the joined file was written and checked: before it took the first piece's name, and after
+	# (with some pieces deleted). Run again, the step finishes it from joined.json
+	x = np.arange(30000, dtype=np.int16)
+	for cut in ("written", "renamed"):
+		audio = tmp_path / cut / "audio"
+		paths = pieces(audio, x, [10000, 10000, 10000])
+		names = [p.name for p in paths]
+		group = [(n, avisoft.Piece(str(p))[0]) for n, p in zip(names, paths)]
+		entry = avisoft.JoinGroup(str(audio), str(audio / "ch1"), group, 60000, print)
+		assert entry["state"] == "checked" and (audio / "ch1" / (names[0] + ".joining")).exists()
+		avisoft.WriteJoined(str(audio / avisoft.JOINED), {"files": [entry]})
+		if cut == "renamed":
+			os.replace(audio / "ch1" / (names[0] + ".joining"), paths[0])
+			os.remove(paths[1])
+		text = avisoft.Join(str(audio), say=print)
+		assert text == "nothing to join" and sorted(os.listdir(audio / "ch1")) == [names[0]], cut
+		assert np.array_equal(samples_of(paths[0])[0], x), cut
+		assert json.loads((audio / avisoft.JOINED).read_text())["files"][0]["state"] == "done"
+
+
+def test_pieces_are_kept_when_the_join_cant_be_made(tmp_path, monkeypatch):
+	x = np.arange(20000, dtype=np.int16)
+	audio = tmp_path / "audio"
+	paths = pieces(audio, x, [10000, 10000])
+	monkeypatch.setattr(avisoft.shutil, "disk_usage", lambda where: types.SimpleNamespace(free=1000))
+	said = []
+	text = avisoft.Join(str(audio), say=said.append)
+	assert text == "not joined, pieces kept: {}".format(os.path.join("ch1", paths[0].name))
+	assert "GB free" in said[0] and all(p.exists() for p in paths)
+	monkeypatch.undo()
+	# Its samples read back unlike the pieces' (a disk that wrote wrong): no join, no .joining left
+	real = avisoft.hashlib.sha256
+	calls = []
+
+	def wrong():
+		calls.append(1)
+		h = real()
+		if len(calls) == 2: # the read back's
+			h.update(b"x")
+		return h
+	monkeypatch.setattr(avisoft.hashlib, "sha256", wrong)
+	text = avisoft.Join(str(audio), say=said.append)
+	assert text.startswith("not joined") and "read back differ" in said[-1]
+	assert sorted(os.listdir(audio / "ch1")) == [p.name for p in paths]
+
+
+def test_the_audio_step_joins_a_split_recordings_pieces_then_matches_them(tmp_path):
+	# Split every 0.25 s for campy-live-view: each piece holds 1 or 2 of the sync line's pulses (200-1000 ms apart), too
+	# few for campy-syncmatch to place, so each piece matched on its own fails (as it did before this change); joined
+	# first, every pulse is matched
+	folder, wav, n = a_recording(tmp_path)
+	x, rate = samples_of(wav)
+	os.remove(wav)
+	audio = folder / "audio"
+	sizes = [6250] * (len(x) // 6250) + ([len(x) % 6250] if len(x) % 6250 else [])
+	paths = pieces(audio, x, sizes, rate=rate, first=1)
+	(audio / "avisoft.json").write_text(json.dumps({"sync_channel": 1, "split_s": 0.25}))
+	log = Log()
+	state, text = post.StepAudio(str(folder), {}, log)
+	assert state == "done", text
+	assert text.startswith("joined {} pieces into 1 file ({}: {}); {}: {} of {} pulses matched".format(len(paths),
+		os.path.join("ch1", paths[0].name), len(paths), os.path.join("audio", "ch1", paths[0].name), n, n)), text
+	assert sorted(p for p in os.listdir(audio / "ch1") if p.endswith(".wav")) == [paths[0].name]
+	with open(str(paths[0])[:-4] + "_frames.csv") as f:
+		assert len(list(csv.DictReader(f))) == 100
+	# RECORDER killed (the recording stopped short): its last piece's header all zeros. Kept, said, and not matched
+	# alone (it would fail the step over its quarter second), as on the Dell Pro Tower Plus on 10 December
+	killed = audio / "ch1" / "audio_99999.wav"
+	killed.write_bytes(bytes(44) + x[:6250].tobytes())
+	os.remove(str(paths[0])[:-4] + "_frames.csv")
+	state, text = post.StepAudio(str(folder), {}, log)
+	assert state == "done", text
+	assert "kept as it is: {}: not a .wav file".format(os.path.join("ch1", killed.name)) in text
+	assert "{} of {} pulses matched".format(n, n) in text and "audio_99999" not in text.split("kept as it is")[0]
+	assert killed.exists() and os.path.exists(str(paths[0])[:-4] + "_frames.csv")
+	# Not split (no split_s): pieces are left as they are, each matched on its own
+	folder2, wav2, _ = a_recording(tmp_path / "unsplit")
+	x2, _ = samples_of(wav2)
+	os.remove(wav2)
+	kept = pieces(folder2 / "audio", x2, [len(x2) // 2, len(x2) - len(x2) // 2], first=1)
+	state, text = post.StepAudio(str(folder2), {}, Log())
+	assert "joined" not in text and all(p.exists() for p in kept)
+
+
+@pytest.mark.parametrize("why", ["no sync line", "audio off"])
+def test_a_split_recording_is_joined_even_when_its_audio_isnt_matched(tmp_path, why):
+	# Without the sync line (no sync.json), or with post's audio step off, nothing is matched, but RECORDER's pieces are
+	# still joined: never left, or copied, as thousands of quarter-second files
+	folder, wav, n = a_recording(tmp_path)
+	x, rate = samples_of(wav)
+	os.remove(wav)
+	audio = folder / "audio"
+	paths = pieces(audio, x, [len(x) // 3, len(x) // 3, len(x) - 2 * (len(x) // 3)], rate=rate, first=1)
+	(audio / "avisoft.json").write_text(json.dumps({"sync_channel": 1, "split_s": 0.25}))
+	settings = {}
+	if why == "no sync line":
+		os.remove(folder / "sync.json")
+	else:
+		settings = {"audio": False}
+	state, text = post.StepAudio(str(folder), settings, Log())
+	assert state == "skipped"
+	assert text.startswith("joined 3 pieces into 1 file ({}: 3); ".format(os.path.join("ch1", paths[0].name))), text
+	assert ("audio is off" if why == "audio off" else "no sync.json") in text
+	assert sorted(p for p in os.listdir(audio / "ch1") if p.endswith(".wav")) == [paths[0].name]
+	assert np.array_equal(samples_of(paths[0])[0], x)
+	assert not any(p.endswith("_frames.csv") for p in os.listdir(audio / "ch1"))
 
 
 # ------------------------------------------------------------------ with the other devices (campy/devices.py)
