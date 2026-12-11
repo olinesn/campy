@@ -223,6 +223,13 @@ def test_the_calibrations_cage_comes_beside_its_calibration_under_campys_names(r
 	cage, refused, moved = pose3d.Cage.LoadFor(out["cage"], exported)
 	assert refused is None and not moved and np.allclose(cage.corners, corners, atol=1e-3)
 	assert cage.ClickError(exported) < 1e-3 and set(cage.clicks) == {c.name for c in exported}
+	# ... and in campy-live.slp's provenance, as campy-label-pack writes it: what LUC3D's Load SLP reads
+	from campy import labelpack
+	entry = sio.load_slp(out["slp"]).provenance[labelpack.CAGE_KEY]
+	assert entry["format"] == labelpack.CAGE_FORMAT and entry["cage"]["version"] == 2
+	assert np.allclose(entry["cage"]["corners"], corners, atol=1e-3) and set(entry["cage"]["clicks"]) == set(CAMERAS)
+	assert [c["name"] for c in entry["cameras"]] == CAMERAS and [c["calibrationName"] for c in entry["cameras"]] \
+		== CALIBRATION_NAMES
 	# One drawn on another calibration is not exported, and said
 	other = [scene3d.look_at(n, eye) for n, eye in zip(CALIBRATION_NAMES, [(40, 30, 700), (-560, -280, 450),
 		(530, -300, 470)])]
@@ -230,6 +237,7 @@ def test_the_calibrations_cage_comes_beside_its_calibration_under_campys_names(r
 		.Save(pose3d.CagePath(cal))
 	out = liveexport.Export(rec, log, force=True)
 	assert "cage" not in out and not os.path.exists(os.path.join(rec, "calibration.cage.json"))
+	assert labelpack.CAGE_KEY not in sio.load_slp(out["slp"]).provenance
 	assert "is not exported" in capsys.readouterr().out
 
 

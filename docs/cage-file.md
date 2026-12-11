@@ -10,7 +10,7 @@ One file holds a cage for both campy and LUC3D: `<calibration>.cage.json`, kept 
 | `campy-cage` | from a box's printed 1-inch grid, with no clicking ([3D poses](pose3d.md#the-cage-from-the-enclosures-grid-campy-cage)); or with `--from-luc3d`, from a LUC3D project ([below](#from-a-luc3d-project-campy-cage---from-luc3d)) | |
 | `campy-live` | | sets aside any 3D outside it ([Live tracking](live-tracking.md#the-cage-3d-outside-it-is-not-found---cage)) |
 | `campy-session` | runs `campy-cage` after a recording (`post: cage:`) | says on the panel how the cage was made |
-| `campy-live-export` | copies it beside the `calibration.toml` it writes in the recording's folder | |
+| `campy-live-export` | copies it beside the `calibration.toml` it writes in the recording's folder, and into `campy-live.slp`'s provenance (`campy-cage`, as `campy-label-pack` writes it), which LUC3D's File ▸ Load SLP reads | |
 | `campy-label-pack` | copies it beside the package's `calibration.toml` and into the package's provenance ([Models](models.md)) | |
 | LUC3D | Define Planes, as nodes and planes ([below](#in-luc3d-define-planes)) | stands its 3D view on the floor, uses the walls as mirrors for the animal outlines |
 

@@ -23,7 +23,10 @@ folder, next to the camera folders:
                        it (<calibration>.cage.json beside it, as campy-live
                        uses it), under campy's camera names too: the cage
                        file both campy and LUC3D read (docs/cage-file.md),
-                       which LUC3D finds beside calibration.toml
+                       which LUC3D finds beside calibration.toml. The same
+                       cage goes in campy-live.slp's provenance ("campy-cage",
+                       as campy-label-pack writes it), which LUC3D's File >
+                       Load SLP reads.
   skeleton.json        the model's skeleton
                        These three are LUC3D's session folder: File > Load
                        Session Folder, the recording's folder. 2D only (LUC3D
@@ -619,6 +622,13 @@ def Export(recording, log, calibration=None, skeleton=None, cameras=None, frames
 		cage = CalibrationCage(cal_path, dict(zip(cal_names or names, names)))
 		if cage is not None:
 			out["cage"] = os.path.join(recording, CAGE)
+			# In the .slp too, as campy-label-pack puts it (its provenance's "campy-cage", with the cameras it was
+			# measured against), so LUC3D's File > Load SLP finds it without the folder
+			from campy import labelpack, pose3d
+			entry = labelpack.CageEntry(pose3d.CagePath(cal_path), [dict(c, calibrationName=n)
+				for c, n in zip(calib, cal_names or names)], cal_path)
+			if entry is not None:
+				provenance[labelpack.CAGE_KEY] = entry
 	# A cage an earlier export left beside its calibration.toml is the export's too: replaced, or removed now there's none
 	paths = [out["slp"], out["skeleton"]] + out["camera_slps"] + [out.get("calibration"), out.get("points3d"),
 		os.path.join(recording, CAGE) if with3d else None]
