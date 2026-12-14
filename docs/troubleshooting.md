@@ -90,7 +90,7 @@ Before recording, campy checks the config and the computer, and most problems sh
 
 **A Windows recording slows to a crawl after about 10 minutes.** Windows went into Modern Standby when the screen timed out. campy's `keepAwake` (on by default) asks Windows to stay awake, but if campy was started over SSH with nobody signed in, Windows refuses the screen part. Set the screen timeout to Never.
 
-**The steps after a recording took hours, or finished the next day.** The PC slept or went into standby under them: `logs/post.log` has a gap of hours between two lines. Before pull request PRNUM, campy's `keepAwake` request ended with the recording, so a PC whose sleep timeout wasn't Never could sleep through the steps after it (on a Dell Pro Tower Plus, they finished 21 hours later). Now `campy-session` holds the request until the steps end ([Keeping the computer awake](acquire.md#keeping-the-computer-awake-keepawake)). The panel's background copies don't hold it yet, so on a PC that copies there, set the sleep timeout to Never.
+**The steps after a recording took hours, or finished the next day.** The PC slept or went into standby under them: `logs/post.log` has a gap of hours between two lines. Before pull request 718, campy's `keepAwake` request ended with the recording, so a PC whose sleep timeout wasn't Never could sleep through the steps after it (on a Dell Pro Tower Plus, they finished 21 hours later). Now `campy-session` holds the request until the steps end ([Keeping the computer awake](acquire.md#keeping-the-computer-awake-keepawake)). The panel's background copies don't hold it yet, so on a PC that copies there, set the sleep timeout to Never.
 
 ## What a recording holds
 
