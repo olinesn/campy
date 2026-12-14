@@ -655,6 +655,11 @@ def test_a_copys_request_is_let_go_however_it_ends(tmp_path, monkeypatch, awake_
 	state = finished(queue)["jobs"][0]["state"]
 	assert state == {"fails": "failed", "the panel closes": "left", "off": "done", "moved away": "failed"}[how]
 	(awake,) = awake_requests
+	# A copy the panel left counts as ended at once (Pending() empties), while its thread still finishes it: the request
+	# is let go once the copy has ended, moments later
+	t0 = time.monotonic()
+	while awake.stops == 0 and time.monotonic() - t0 < 10:
+		time.sleep(0.02)
 	assert not awake.held and awake.stops == 1
 	if how in ("fails", "the panel closes"):
 		assert during == [[True]] and awake.enabled
