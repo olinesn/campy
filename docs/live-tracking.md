@@ -1188,7 +1188,7 @@ Every run tracked all 7,200 sets, skipped none and misaligned none. Times are in
 | **320 → 128 px, 24 filters, fine-tuned with pseudo-labels (9 Nov; now on the Tower Plus)** | 8.5 / 8.9 | **11.1 / 12.3** / 16.8 | 13.4 / 16.6 / 23.2 | 1,605 MHz |
 | 320 → 128 px, 16 filters, fine-tuned with pseudo-labels (9 Nov; the faster spare) | 6.9 / 7.4 | 9.5 / 10.7 / 13.7 | 12.2 / 16.1 / 20.0 | 1,687 MHz |
 
-- **The 128 px pairs fit; 160 px doesn't.** The aim was 2D poses within 13.3 ms at p99 (80% of the 16.7 ms between sets). The 160 px model never skipped a set, but at 14.7–14.8 ms it leaves too little margin. The 128 px models have 1.0 ms (24 filters) and 2.6 ms (16 filters) to spare.
+- **The 128 px pairs fit; 160 px doesn't.** The aim was 2D poses within 13.3 ms at p99 (80% of the 16.7 ms between sets). The 160 px model never skipped a set, but at 14.7–14.8 ms it leaves too little margin. The 128 px models have 1.0 ms (24 filters) and 2.6 ms (16 filters) to spare. These were 2D times with 2 crops a camera. With the third crop campy has given since 2.10.0, and with the aim moved to the 3D poses, none of the pairs fits: [Re-timed with 3 crops](#re-timed-with-3-crops-against-the-3d-poses-14-december-2026).
 - **Speed depends on the model's size, not its training.** Fine-tuned and round-1 models of the same size ran within 0.4 ms of each other, at the median and at p99.
 - **Each 9 November run ran twice; neither was `RIG_CLEAN`.** Each run was marked `RIG_CONTAMINATED` both times, by the endpoint security software using 1.3–1.8 CPU cores, and only that. The two runs of each pair agreed within 0.05 ms at p99, so the table gives the second. The 7 November runs were `RIG_CLEAN`.
 - **The A2000's power limit sets its clock.** Its median clock was 1,550–1,700 MHz, lower for the heavier models, and in the 7 November runs it was at its 70 W limit about 87% of the time. `campy-live` ran on the performance cores except CPU 1, which handles the card's interrupts.
@@ -1211,9 +1211,36 @@ The runs above replayed recorded video. On 9 November the same computer recorded
 | Frames recorded | 18,000 of 18,000 per camera, none dropped; all 8 on the trigger's timeline, no pulse without a frame |
 | Both mice with a 3D pose | every set, with all 12 points |
 
-- **Every set, but little margin.** Frame to 2D poses reached 16.7 ms at p99, against 14.8 ms for the same pair in the replays above and the 13.3 ms aimed for: with real cameras the sets came about 2 ms later. So it fits, as the replays said, but too closely for comfort; the 128 px pair above, about 2 ms faster in the replays, is the one to use. The A2000's clock started at 1,882 MHz and settled at 1,440–1,575 MHz within the first minute, at its 70 W power limit (64 °C). Inference went from 10.5 to 11.6 ms at the median as it did, still inside the 16.7 ms between frames (13.4 ms at p99).
+- **Every set, but little margin.** Frame to 2D poses reached 16.7 ms at p99, against 14.8 ms for the same pair in the replays above and the 13.3 ms aimed for: with real cameras the sets came about 2 ms later. So it fits, as the replays said, but too closely for comfort; the 128 px pair above, about 2 ms faster in the replays, is the one to use. (Later recordings with that 128 px pair, and what the box uses now: [Re-timed with 3 crops](#re-timed-with-3-crops-against-the-3d-poses-14-december-2026).) The A2000's clock started at 1,882 MHz and settled at 1,440–1,575 MHz within the first minute, at its 70 W power limit (64 °C). Inference went from 10.5 to 11.6 ms at the median as it did, still inside the 16.7 ms between frames (13.4 ms at p99).
 - **Task Manager shows the GPU about 97% busy.** That is not the models alone: `campy-live`'s clock hold keeps one small block running on the GPU at all times ("1 block spinning" in its log; [On Windows](#on-windows-nvidia-cuda), "The GPU's clock"), and Task Manager counts it as busy. The models took about two thirds of each frame's time.
 - **Not checked:** whether each mouse kept its identity through the 5 minutes, and how close the points are to where a person would put them. Both need the recording looked at in LUC3D. This was one run, a real recording, not under the rig lock.
+
+
+### Re-timed with 3 crops, against the 3D poses (14 December 2026)
+
+Two things changed after the November runs above:
+- **3 crops a camera, not 2.** Since campy 2.10.0 (pull request 656), `campy-session` gives `campy-live` one crop more than the animals when the config has a calibration (`--max-instances` = animals + 1). The box's tracked configs have a calibration, so they now cut 3 crops from each of the 8 frames.
+- **The aim is now the 3D poses.** A closed-loop rule acts on the 3D poses, so the 13.3 ms aimed for (80% of the 16.7 ms between sets) now counts from the frame to the 3D poses, not to the 2D ones.
+
+So the four 128 px pairs on the Tower Plus were replayed again on campy 2.10.2, as above: 8 emulated cameras played the same held-out 2-mouse session at 60 fps for 120 s, recording AV1 on Quick Sync, with the temporal denoiser on (`denoise: "atadenoise"`, as the box's daily recordings use). The four pairs are the 24- and 16-filter models of round 4 and their distilled versions, which a larger model taught (pull request 400). The centroid model is the same in every row. Each run was its own job under the rig lock, in the computer's test hours. Every run was clean, apart from the endpoint security software within its known limits, and every run tracked all 7,200 sets, skipped none and misaligned none. Times are in ms, median / p99 / max (the 3D step: median / p99).
+
+| Centered-instance model, 320 → 128 px | Crops a camera | Inference | Frame to 2D | Frame to 3D | 3D step | GPU clock (median) |
+|---|---|---|---|---|---|---|
+| 24 filters, round 4 | 3 | 10.5 / 11.5 | 13.2 / 14.5 / 18.9 | 14.8 / 17.8 / 25.0 | 1.3 / 4.1 | 1,582 MHz |
+| 24 filters, distilled | 3 | 10.6 / 11.6 | 13.3 / 14.8 / 20.0 | 14.7 / 17.4 / 23.9 | 1.1 / 3.6 | 1,530 MHz |
+| 16 filters, round 4 | 3 | 7.7 / 8.5 | 10.4 / 11.8 / 15.5 | 12.2 / 15.2 / 20.8 | 1.4 / 4.2 | 1,702 MHz |
+| **16 filters, distilled (the box's tracked configs since 14 December)** | 3 | 7.7 / 8.4 | **10.4 / 11.7** / 18.1 | **11.9 / 14.6** / 21.9 | 1.2 / 3.7 | 1,695 MHz |
+| 24 filters, round 4 | 2 | 8.4 / 9.1 | 11.0 / 12.4 / 14.9 | 12.6 / 15.7 / 18.8 | 1.3 / 4.1 | 1,672 MHz |
+| 24 filters, round 4, denoiser off | 2 | 8.4 / 9.1 | 10.9 / 12.4 / 15.1 | 12.6 / 15.4 / 18.6 | 1.3 / 4.0 | 1,657 MHz |
+| 16 filters, distilled | 2 | 6.9 / 7.6 | 9.6 / 10.9 / 13.2 | 11.2 / 13.8 / 15.7 | 1.2 / 3.8 | 1,755 MHz |
+
+- **No pair gets its 3D poses within 13.3 ms at p99, even with 2 crops.** The fastest, the distilled 16-filter pair, took 14.6 ms with 3 crops and 13.8 ms with 2. Every pair still tracked every set: each set's models only have to finish before the next set comes, and the 3D runs on its own thread beside the next set's models.
+- **The third crop costs 2.4 ms at p99 with 24 filters and 0.8 ms with the distilled 16-filter model**, from frame to 3D (15.7 → 17.8 ms and 13.8 → 14.6 ms).
+- **The denoiser costs about 0.3 ms** (15.4 against 15.7 ms at p99, with 2 crops). That is one run each, within run-to-run noise.
+- **Distilling changed the weights, not the speed.** Each distilled model ran within 0.6 ms of the round-4 model of its size at p99.
+- **Real cameras add about 1 ms to 2D and 2–3 ms to 3D.** On 9 November the box's 8 real cameras recorded 2 mice for 5 minutes, with and without the denoiser, while the 24-filter round-4 pair tracked them with 2 crops ([Encoding](encoding.md#denoising-before-encoding-denoise)): frame to 2D 13.6 ms at p99 without the denoiser and 13.7 with it, frame to 3D 17.6 and 19.0 ms. The replays of that pair with 2 crops took 12.4 ms to 2D and 15.4–15.7 ms to 3D. The distilled 16-filter pair with 3 crops hasn't been timed with real cameras yet; going by this, expect about 13 ms to 2D and 17–18 ms to 3D.
+- **What the box uses now.** Since 14 December both of its tracked configs (the 5-minute live test and the daily recording with tracking) use the distilled 16-filter pair with 3 crops: the fastest of the four, and more accurate on the held-out session than the 24-filter round-4 pair they used before (17 against 23 skeletons on the wrong mouse of 400, 5.34 against 5.97 px at the median; pull request 400). The other three pairs stay in the panel's Live models box, each named with its frame-to-3D p99 from this table.
+- **Where the rest of the time is.** The 3D step takes 1.2 ms at the median but 3.7 ms at p99 in these replays, and it took 10.1 ms at p99 with real cameras on 9 November. Lighter models alone won't bring the 3D poses under 13.3 ms; the 3D step's slow sets are the next thing to look at.
 
 
 ## Fixed crops (`--fixed-crops`, on by default with a GPU)
