@@ -715,6 +715,78 @@ def test_a_camera_back_is_numbered_as_the_others_whose_frames_are_backed_up():
 	assert unicam.FrameNumberBack(pulse(301) + 2_000_000, period, found, 100, pulse(99)) == (302, True)
 
 
+def test_a_camera_back_is_numbered_as_the_others_when_its_process_is_held_up(monkeypatch):
+	# A loaded computer holds the camera process up whenever it gives up the CPU, for longer than a frame period: the
+	# other camera's next frame comes in meanwhile, every time. status.Camera.Others read each camera twice, 1 ms
+	# apart, and left it out where the reads differed: here every time, so for all of MATCH_WAIT_S, and the camera
+	# back was numbered by its own last frame's time, off by the trigger's pause before it was unplugged (GitHub's
+	# Windows runner, 14 December 2026, by its time: right there, as the trigger had not paused). Its frameSeq now
+	# says whether a read is of one frame, whatever the process does between reads
+	from campy import status
+	period = 1 / 30
+	t0 = 10**15
+	pulse = lambda k: t0 + int(round(k * period * 1e9))
+	rows = [0] * (2 * status.WIDTH)
+	other, back = status.Camera(rows, 0), status.Camera(rows, 1)
+	other.State(status.GRABBING)
+	clock = unicam.PulseClock()
+	k = 0
+	def Frame():
+		nonlocal k
+		other.Frame(k + 1, 0, clock.Add(pulse(k) + 2_000_000, 5000.0 + k * period))
+		k += 1
+	for _ in range(300):
+		Frame()
+	sleep = time.sleep
+	def HeldUp(seconds):
+		Frame() # a frame comes while this process waits for the CPU
+		sleep(seconds)
+	monkeypatch.setattr(time, "sleep", HeldUp)
+	monkeypatch.setattr(unicam, "MATCH_WAIT_S", 0.05)
+	# Its last frame before the unplug was frame 100, but the trigger then paused for 50 pulses: by its own time, 352
+	resume = unicam.Resume(100, pulse(49), 3.0, period, 0.0)
+	assert resume.Number(pulse(301) + 2_000_000, back.Others) == (302, True)
+
+
+def test_the_other_cameras_counters_are_read_as_one_frames():
+	# status.Camera.Others pairs a camera's frame number with that frame's own pulse time: never one frame's number
+	# with the next one's time, while the camera thread is storing it, or when the next frame is stored as they are read
+	from campy import status
+	period = 1 / 30
+	t0 = 10**15
+	pulse = lambda k: t0 + int(round(k * period * 1e9))
+
+	class Rows(list):
+		# During: called once as the pulse time of camera 0 is next read (its next frame stored as it is read)
+		during = None
+		def __getitem__(self, i):
+			if i == status.PULSE_NS and self.during is not None:
+				during, self.during = self.during, None
+				during()
+			return list.__getitem__(self, i)
+
+	rows = Rows([0] * (2 * status.WIDTH))
+	other, back = status.Camera(rows, 0), status.Camera(rows, 1)
+	other.State(status.GRABBING)
+	for k in range(10):
+		other.Frame(k + 1, 0, pulse(k))
+	assert back.Others() == [(10, pulse(9))]
+	# Mid-store (its thread held up after the pulse time, before the number): left out, not frame 10 at pulse 10's
+	rows[status.FRAME_SEQ] += 1
+	rows[status.PULSE_NS] = pulse(10)
+	assert back.Others() == []
+	rows[status.GRABBED] = 11
+	rows[status.FRAME_SEQ] += 1
+	assert back.Others() == [(11, pulse(10))]
+	# Frame 12 stored between the reads of frame 11's number and its pulse time: read again, frame 12's both
+	rows.during = lambda: other.Frame(12, 0, pulse(11))
+	assert back.Others() == [(12, pulse(11))]
+	# Outside campy-acquire, or with no other camera grabbing: none
+	assert status.Camera().Others() == []
+	other.State(status.LOST)
+	assert back.Others() == []
+
+
 class Trigger:
 	"""
 	Two fake cameras on one trigger, for GrabFrames (one thread each): pulse k at
