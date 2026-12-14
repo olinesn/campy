@@ -833,6 +833,16 @@ def FrameNumberBack(hostNs, period, others, lastFrame, lastHostNs):
 	return max(number, lastFrame + 1), matched
 
 
+def Unmatched(hostNs, found):
+	# Why a camera back was numbered by its own last frame's time, for its message: no other camera could be read, or
+	# their newest frames were more than MATCH_S from its first one's pulse. (Both were "as no other camera had a frame
+	# then", and a CI failure's log could not say which, 14 December 2026)
+	if not found:
+		return "as no other camera's newest frame could be read then (none grabbing, or each storing a frame every time)"
+	apart = min(abs(hostNs - h) for _, h in found) / 1e9
+	return "as the other cameras' newest frames were {:.1f} s from its own (more than {:g} s)".format(apart, MATCH_S)
+
+
 class Resume:
 	"""
 	A camera plugged back in, until its first frame (GrabFrames): that
@@ -849,6 +859,7 @@ class Resume:
 		# lastHostNs: its last frame's pulse time (PulseClock)
 		self.lastFrame, self.lastHostNs, self.lastStamp = lastFrame, lastHostNs, lastStamp
 		self.period, self.lostAt = period, lostAt
+		self.why = None # Number: why it was numbered by its own last frame's time (Unmatched), or None
 
 	def Hold(self, cam, camera, frameNumber, first, hostNs):
 		"""
@@ -902,6 +913,7 @@ class Resume:
 			found = others() if others is not None else []
 			number, matched = FrameNumberBack(hostNs, self.period, found, self.lastFrame, self.lastHostNs)
 			if matched or others is None or time.monotonic() >= deadline:
+				self.why = None if matched else Unmatched(hostNs, found)
 				return number, matched
 			time.sleep(0.002)
 
@@ -1076,8 +1088,7 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 				mine.Reconnected(len(grabdata["reconnects"]), grabdata["framesWhileGone"])
 				Say("{}: back, plugged in again after {:.1f} s: its frames go on from frame {} ({} frames while it was "
 					"gone){}.".format(cam_params["cameraName"], seconds, number, missed, "" if matched else
-					", numbered by its own last frame's time, as no other camera had a frame then: off if the trigger "
-					"paused meanwhile"))
+					", numbered by its own last frame's time, {}: off if the trigger paused meanwhile".format(resume.why)))
 				frameNumber = number - 1
 				resume = None
 				mine.State(status.GRABBING)

@@ -670,6 +670,21 @@ def test_a_camera_back_asks_the_others_again_when_their_counters_were_changing(m
 	assert resume.Number(int(10.0 * 1e9), lambda: []) == (300, False)
 
 
+def test_a_camera_back_numbered_by_its_own_time_says_why(monkeypatch):
+	# Numbered by its own last frame's time for one of two reasons, and its message says which: no other camera could
+	# be read, or their newest frames were too far from its own. (Both said "as no other camera had a frame then", so
+	# a CI failure's log could not tell which, 14 December 2026)
+	monkeypatch.setattr(unicam, "MATCH_WAIT_S", 0.02)
+	resume = unicam.Resume(60, int(2.0 * 1e9), 2.0, 1 / 30, 0.0)
+	assert resume.Number(int(10.001 * 1e9), lambda: [(300, int(10.0 * 1e9))]) == (300, True)
+	assert resume.why is None
+	assert resume.Number(int(10.0 * 1e9), lambda: []) == (300, False)
+	assert resume.why == ("as no other camera's newest frame could be read then (none grabbing, or each storing a "
+		"frame every time)")
+	assert resume.Number(int(10.0 * 1e9), lambda: [(300, int(7.5 * 1e9)), (290, int(12.6 * 1e9))]) == (300, False)
+	assert resume.why == "as the other cameras' newest frames were 2.5 s from its own (more than 1 s)"
+
+
 def test_a_frames_pulse_time_leaves_out_the_delays_that_come_and_go():
 	# unicam.PulseClock: a frame's host time less the delay it had over the earliest arrival of the last window or
 	# two, by the camera's timestamps. Frames 2 ms after their pulse, then a stretch backed up by 1.5 periods (a busy
