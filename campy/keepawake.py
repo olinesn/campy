@@ -1,5 +1,6 @@
 """
-Keep the computer awake while campy records (keepAwake, on by default).
+Keep the computer awake while campy records (keepAwake, on by default), and
+while campy-session's steps after a recording run (campy/post.py).
 
 A Windows PC that uses Modern Standby goes into standby once its screen times
 out, even in the middle of a recording, when nobody is signed in or nobody
@@ -22,6 +23,11 @@ Windows refuses the display request from a process with no screen session:
 one started over SSH while nobody is signed in. The system and execution
 requests still hold, and campy says the screen one was refused; set the
 screen timeout to Never on such a PC.
+
+campy-session's steps after the recording (remux, join, align, ..., copy)
+hold a request of their own, the same, from their start to their end: the
+recording's ends with campy-acquire, and a PC whose sleep timeout isn't Never
+would otherwise sleep through them.
 
 The request ends with the recording, or with the process, however campy ends
 (killed, crashed, its console closed): caffeinate and the tail under

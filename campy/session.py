@@ -1370,13 +1370,15 @@ class Session:
 
 	def Post(self):
 		# After a clean stop (post.CleanStop reads launcher.json, just written): post.py; a Ctrl-C from here on stops
-		# them between steps (ffmpeg, stopped mid-remux, leaves the original as it was)
+		# them between steps (ffmpeg, stopped mid-remux, leaves the original as it was). The computer is kept awake
+		# while they run, as campy-acquire kept it while it recorded (keepAwake)
 		from campy import post
 		self.state = "post"
 		self.Status()
 		pressed = self.presses
 		self.post_results = post.Run(self.folder, self.config.post, live_python=self.live_python,
-			stop=lambda: self.presses > pressed, only=None if self.config.video else post.NO_VIDEO_STEPS)
+			stop=lambda: self.presses > pressed, only=None if self.config.video else post.NO_VIDEO_STEPS,
+			keep_awake=bool(self.config.Value("keepAwake", True)))
 
 	def StartView(self):
 		view = Part("view", [self.ViewPython(), "-m", "campy.liveview", "--cameras", str(self.config.Cameras()[0]),

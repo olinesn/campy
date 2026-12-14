@@ -109,13 +109,15 @@ After a clean stop, `campy-session` turns the fragmented videos into plain MP4s 
 
 ## Keeping the computer awake (keepAwake)
 
-While it records, campy keeps the computer out of sleep and standby (`keepAwake: True`, the default). A Windows PC that uses Modern Standby otherwise goes into standby when its screen times out, recording or not, if nobody touches it. On a Core Ultra 9 285 PC with nobody signed in, the screen turned off after 10 minutes and campy fell from 80 to 25 frames a second.
+While it records, and while `campy-session`'s steps after the recording run, campy keeps the computer out of sleep and standby (`keepAwake: True`, the default). A Windows PC that uses Modern Standby otherwise goes into standby when its screen times out, recording or not, if nobody touches it. On a Core Ultra 9 285 PC with nobody signed in, the screen turned off after 10 minutes and campy fell from 80 to 25 frames a second.
 
 - Windows: a power request that keeps the screen, the system and campy's processes running. As administrator, `powercfg /requests` lists it as "campy is recording". Windows refuses the screen part to a campy started over SSH while nobody is signed in, and campy says so: on such a PC, also set the screen timeout to Never (Settings > System > Power).
 - Linux: `systemd-inhibit` blocks idle and sleep. Over SSH, polkit allows blocking idle only, and campy says so.
 - macOS: `caffeinate` keeps the display and the system awake.
 
 campy says how as it starts (`Keeping this computer awake while recording (keepAwake): a Windows power request.`). The request ends with the recording, once its end message has gone to the [alerts](alerts.md) (at most 30 s later, on a slow network), and with campy if it is killed. Where it cannot be made, campy says why and records anyway. `keepAwake: False` (or `--keepAwake False`) turns it off.
+
+**The steps after the recording** (`campy-session`'s `post:` section: remux, join, align, audio, export, copy, run; and `campy-session post <folder>` by hand) hold a request of their own, the same as the recording's, screen included, from the first step to the last. It is let go when they end, fail or are stopped (Ctrl-C). They say how in `logs/post.log` as they start (`Keeping this computer awake for the steps after the recording (keepAwake): a Windows power request.`), and Windows lists it as "campy is running the steps after a recording". They follow the recording's `keepAwake`, which `campy-session post` reads again from `logs/session-config.yaml`. Before pull request PRNUM, the request ended with the recording, so a PC whose sleep timeout wasn't Never could sleep through the steps: on the Dell Pro Tower Plus under a power plan that slept after 10 minutes, with nobody touching it (12 December 2026), they went into Modern Standby 5 s into the audio step and finished 21 hours later, when the PC next woke for long enough. The screen part is held too because nobody has tested whether the rest of the request alone keeps a Modern Standby PC out of standby once its screen is off, and Microsoft's documents don't say. The panel's background copies (**Copy each recording to**) don't hold a request yet: on a PC that copies there, set the sleep timeout to Never.
 
 ## Alerts on your phone (campy-notify)
 

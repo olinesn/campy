@@ -20,7 +20,7 @@ Every key a campy config file can have, and its command-line option (`--key valu
 | `videoFilename` | `"0.mp4"` | text, as typed | one, or one per camera | Name for video output file. A name with "calibration" in it (0-calibration.mp4) is a calibration video: it goes into &lt;camera&gt;/calibration_images/. |
 | `frameRate` | `100` | a number above 0 | one, or one per camera | Frame rate equal to trigger frequency. |
 | `recTimeInSec` | `10` | a number above 0 | one for the rig | Recording time in seconds. |
-| `keepAwake` | `True` | True or False | one for the rig | Keep the computer out of sleep and standby while recording, screen included (default: True). A Windows PC with Modern Standby otherwise goes into standby when its screen times out, and the recording slows to a crawl. |
+| `keepAwake` | `True` | True or False | one for the rig | Keep the computer out of sleep and standby while recording, and while campy-session's steps after the recording run, screen included (default: True). A Windows PC with Modern Standby otherwise goes into standby when its screen times out, and the recording slows to a crawl. |
 
 ## Cameras
 
