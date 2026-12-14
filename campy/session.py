@@ -86,7 +86,7 @@ from datetime import datetime
 
 import yaml
 
-from campy import children, defaults, newfiles, stopfile, strictjson
+from campy import children, defaults, keepawake, newfiles, stopfile, strictjson
 from campy.utils.utils import ExitCodeText
 
 SCHEMA = 1 # launcher.json's: bumped when a field changes meaning
@@ -258,6 +258,7 @@ RESTART_AFTER_S = TestSeconds("CAMPY_TEST_LIVE_RESTART_S", (10, 60, 300)) # camp
 RESTARTS_PER_HOUR = 5
 BOX_END_S = TestSeconds("CAMPY_TEST_BOX_END_S", 15) # once campy-box's stop file is written, it has this long to end
 LIVE_END_S = 60 # once the recording has ended, campy-live has this long to finish, then its stop file
+AWAKE_REASON = "campy is running a recording session" # campy-session's own keepAwake request, as Windows lists it
 WATCH_END_S = 5 # and campy-watch this long (it sees the feed end within a second), then its stop file
 LIVE_STOP_S = TestSeconds("CAMPY_TEST_LIVE_STOP_S", 30) # ... and this long after it, then it is ended
 LIVE_STALL_S = TestSeconds("CAMPY_TEST_LIVE_STALL_S", 30) # campy-watch's (livewatch.STALL_S): no result this long
@@ -1120,12 +1121,27 @@ class Session:
 	def Run(self):
 		self.lock = Lock().Take() if self.take_lock else None
 		previous = signal.signal(signal.SIGINT, self.Press)
+		# The computer kept awake (keepAwake) from before the recording to the end of the steps after it. campy-acquire's
+		# own request ends with its cameras and post's starts with its steps: between them this waits for the Pico's last
+		# gate, SpikeGLX's last file and campy-live's end (up to LIVE_END_S + LIVE_STOP_S), with nothing else held. With
+		# video off there is no campy-acquire at all: this is the only request while the Pico records
+		awake = keepawake.KeepAwake(bool(self.config.Value("keepAwake", True)), reason=AWAKE_REASON)
 		try:
+			awake.Start()
+			if awake.how:
+				Say("Keeping this computer awake until the steps after the recording end (keepAwake): {}.".format(
+					awake.how))
+			elif awake.problem:
+				Say("Could not keep this computer awake for this session: {}. Set its sleep timeout to Never.".format(
+					awake.problem))
 			return self.Steps()
 		finally:
-			signal.signal(signal.SIGINT, previous)
-			if self.lock is not None:
-				self.lock.Release()
+			try:
+				signal.signal(signal.SIGINT, previous)
+				if self.lock is not None:
+					self.lock.Release()
+			finally:
+				awake.Stop()
 
 	def Steps(self):
 		config = self.config

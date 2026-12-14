@@ -1,7 +1,10 @@
 """
 Keep the computer awake while campy records (keepAwake, on by default),
 while campy-session's steps after a recording run (campy/post.py), and while
-the panel copies a recording (campy/copyqueue.py).
+the panel copies a recording (campy/copyqueue.py). campy-session itself
+(campy/session.py) holds one too, from before the recording to the end of
+those steps: the wait between them, and a recording with video off (no
+campy-acquire), are covered by it alone.
 
 A Windows PC that uses Modern Standby goes into standby once its screen times
 out, even in the middle of a recording, when nobody is signed in or nobody

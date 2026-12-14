@@ -252,10 +252,10 @@ SETTINGS = [
 			far behind, new frames are dropped and counted (frametimes.npy shows the gaps, metadata.csv \
 			the count) instead of filling memory. 'None' = unbounded."),
 	Setting("keepAwake", True, bool, section=REC, per_camera=ONE,
-		help="Keep the computer out of sleep and standby while recording, while campy-session's steps \
-			after the recording run and while the panel copies it, screen included (default: True). A \
-			Windows PC with Modern Standby otherwise goes into standby when its screen times out, and the \
-			recording slows to a crawl."),
+		help="Keep the computer out of sleep and standby while recording, from campy-session's start to \
+			the end of its steps after the recording, and while the panel copies it, screen included \
+			(default: True). A Windows PC with Modern Standby otherwise goes into standby when its screen \
+			times out, and the recording slows to a crawl."),
 
 	# Recording watch and alerts (campy/watch.py, campy/notify.py, docs/alerts.md)
 	Setting("alerts", True, bool, section=ALERTS, per_camera=ONE,

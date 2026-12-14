@@ -21,8 +21,9 @@ import numpy as np
 import pytest
 import yaml
 
-from campy import defaults, session
+from campy import defaults, keepawake, session
 from test_emu import write_clip
+from test_post import FakeAwake, held_in
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="signals and process groups as on Linux and macOS")
@@ -772,6 +773,48 @@ def test_any_frames_reads_the_cameras_hosttimes_without_numpy(tmp_path):
 	assert session.AnyFrames(str(tmp_path))
 	(tmp_path / "Camera1" / "hosttimes.npy").write_bytes(b"not npy")
 	assert session.AnyFrames(str(tmp_path)) # can't tell: as if it had
+
+
+@pytest.mark.parametrize("how", ["ends", "video off", "fails", "off"])
+def test_the_session_keeps_the_computer_awake_from_before_the_recording_to_the_end_of_its_steps(tmp_path, home,
+		monkeypatch, how):
+	# campy-acquire's request ends with its cameras, and post's starts with its steps: in between, campy-session waits
+	# for the Pico's last gate, SpikeGLX's last file and campy-live's end (up to 90 s), with nothing held. With video off
+	# there is no campy-acquire at all. Before, nothing held the computer awake there
+	made = []
+	monkeypatch.setattr(keepawake, "KeepAwake", lambda *a, **k: FakeAwake(made, *a, **k))
+	s = stand_in_session(tmp_path, monkeypatch, STANDIN.format(state="ended", code=0))
+	if how == "off":
+		s.config.acquire["keepAwake"] = False
+	seen = {}
+
+	def at(name, result=None):
+		def Look(*args, **kwargs):
+			seen[name] = held_in(made)
+			if how == "fails" and name == "live":
+				raise RuntimeError("campy-live would not end")
+			return result
+		return Look
+	monkeypatch.setattr(s, "EndBox", at("box"))
+	monkeypatch.setattr(s, "EndLive", at("live"))
+	monkeypatch.setattr(s, "Post", at("post"))
+	s.devices = types.SimpleNamespace(Before=at("before"), After=at("after"), Status=lambda: None, Watch=lambda s: None,
+		pico=None, sglx=None, plan=None)
+	if how == "video off": # the Pico and SpikeGLX record, with no campy-acquire: one look while they do
+		s.config.video = False
+		monkeypatch.setattr(s, "NoVideo", at("recording", 0))
+	if how == "fails":
+		with pytest.raises(RuntimeError, match="would not end"):
+			s.Run()
+	else:
+		assert s.Run() == 0
+	(awake,) = made # the session's own (campy-acquire's is in its process, post's in post.Run: both stood in for here)
+	assert awake.reason == session.AWAKE_REASON and awake.whole and awake.enabled == (how != "off")
+	expected = {"ends": ["before", "box", "after", "live", "post"], "video off": ["recording"],
+		"fails": ["before", "box", "after", "live"], "off": ["before", "box", "after", "live", "post"]}[how]
+	assert sorted(seen) == sorted(expected)
+	assert all(held == [how != "off"] for held in seen.values()), seen # held at each step after the cameras end
+	assert not awake.held and awake.stops == 1 # let go once the steps after the recording have ended, however
 
 
 def test_ctrl_c_while_the_view_starts_records_nothing(tmp_path, home, monkeypatch):
