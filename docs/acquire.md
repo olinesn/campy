@@ -115,7 +115,7 @@ While it records, campy keeps the computer out of sleep and standby (`keepAwake:
 - Linux: `systemd-inhibit` blocks idle and sleep. Over SSH, polkit allows blocking idle only, and campy says so.
 - macOS: `caffeinate` keeps the display and the system awake.
 
-campy says how as it starts (`Keeping this computer awake while recording (keepAwake): a Windows power request.`). The request ends with the recording, once its end message has gone to the [alerts](alerts.md) (at most 30 s later, on a slow network), and with campy if it is killed. So it doesn't cover `campy-session`'s post step after the recording: on a PC whose sleep timeout isn't Never, Windows can put that step into standby. On the Dell Pro Tower Plus under a power plan that sleeps after 10 minutes, with nobody touching the PC (12 December), the post step went into Modern Standby 5 s into joining the audio and finished 21 hours later, when the PC next woke for long enough. Set a recording PC's sleep timeout to Never. Where the request cannot be made, campy says why and records anyway. `keepAwake: False` (or `--keepAwake False`) turns it off.
+campy says how as it starts (`Keeping this computer awake while recording (keepAwake): a Windows power request.`). The request ends with the recording, once its end message has gone to the [alerts](alerts.md) (at most 30 s later, on a slow network), and with campy if it is killed. Where it cannot be made, campy says why and records anyway. `keepAwake: False` (or `--keepAwake False`) turns it off.
 
 ## Alerts on your phone (campy-notify)
 
