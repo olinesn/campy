@@ -30,6 +30,16 @@ that waits behind a copy that seems stalled says so, and sends it as an alert.
 A copy that fails, or a folder kept though it was to be deleted (one
 that didn't stop cleanly too), is also sent as an alert (session.Alert: ~/.campy/alerts.yaml's channels).
 
+While a recording is copied, checked and deleted, the computer is kept out of
+sleep and standby (its recording's keepAwake, campy/keepawake.py), as through
+campy-session's steps after a recording (post.Run), and let go once that
+copy has ended, however it ended. A copy of a multi-day session takes hours
+(2.9 TB: about 7 to copy and 8 to check), and a PC whose sleep timeout isn't
+Never would otherwise sleep through it. The request is the recording's,
+screen included; Windows lists it as "campy is copying a recording"
+(powercfg /requests, as administrator). How it is held is said on the
+panel's console and in the recording's logs/post.log.
+
 Measured on the Dell Pro Tower Plus (8 cameras, 60 fps, AV1 on Quick Sync),
 2026-11-09: a copy to a network share at 21 MB/s during a recording changed
 none of its frames' arrival times (p99 0.24 ms either way), and nothing was
@@ -49,7 +59,7 @@ The folder a page last copied into is remembered for each config, as the
 bout settings are (campy/pico.py): RememberFile(), keyed by the config's path.
 """
 
-import collections, itertools, os, sys, threading, time
+import collections, io, itertools, os, sys, threading, time
 from datetime import datetime
 
 import psutil
@@ -64,6 +74,7 @@ RATE_MIN_S = 6.0 # ... once its counts span this long (two looks): before, the t
 PLOT_POINTS = 120 # the page's speed plot: at most this many points for a phase, evenly spread over all of it
 STALL_S = 15.0 # nothing copied (or read back) for this long: the page says so instead of a speed and a time left
 SAME_TIME_S = 2.0 # a copied file's modification time is its original's to within this (FAT keeps it to 2 s)
+AWAKE_REASON = "campy is copying a recording" # the keepAwake request while a copy runs, as Windows lists it
 
 
 def RememberFile():
@@ -270,9 +281,10 @@ _ORDER = itertools.count() # the order recordings were queued in: two queued wit
 
 
 class Job:
-	def __init__(self, folder, to, delete=False):
+	def __init__(self, folder, to, delete=False, keep_awake=True):
 		self.order = next(_ORDER)
 		self.folder, self.to, self.delete = os.path.abspath(folder), str(to), bool(delete)
+		self.keep_awake = bool(keep_awake) # its recording's keepAwake: the computer kept awake while it copies
 		self.name = os.path.basename(os.path.normpath(self.folder))
 		self.state, self.message = "waiting", ""
 		self.added, self.started, self.ended = time.time(), None, None
@@ -441,8 +453,8 @@ class CopyQueue:
 		self.wake = threading.Event()
 		self.thread = None
 
-	def Add(self, folder, to, delete=False):
-		job = Job(folder, to, delete)
+	def Add(self, folder, to, delete=False, keep_awake=True):
+		job = Job(folder, to, delete, keep_awake)
 		with self.lock:
 			self.jobs.append(job)
 			if self.thread is None or not self.thread.is_alive():
@@ -476,13 +488,39 @@ class CopyQueue:
 
 	def Copy(self, job):
 		# Its whole copy, check and delete under the recording's lock (post.CopyLock): a copy of it by hand
-		# (campy-session post --only copy) waits for this one, or this one for it
-		from campy import post
+		# (campy-session post --only copy) waits for this one, or this one for it. And with the computer kept awake
+		# (keepAwake), as through campy-session's steps after a recording: a multi-day session's copy takes hours.
+		# Started here, in the copies' thread, which lasts as long as the panel: on Linux the request's helper is tied
+		# to the thread that starts it (children.Child). Not for a folder no longer there: nothing to copy
+		from campy import keepawake, post
 		lock = post.CopyLock(job.folder)
+		awake = keepawake.KeepAwake(job.keep_awake and os.path.isdir(job.folder), reason=AWAKE_REASON)
 		try:
+			awake.Start()
+			self.SayAwake(job, awake)
 			self.CopyHeld(job, lock)
 		finally:
-			lock.Release()
+			try:
+				lock.Release()
+			finally:
+				awake.Stop()
+
+	def SayAwake(self, job, awake):
+		# How the computer is kept awake while it copies, as post says it for its steps: on the panel's console, and
+		# in the recording's post.log (that file only: the console has it, with the recording's name)
+		from campy import post
+		if awake.how:
+			text = "Keeping this computer awake while the panel copies it (keepAwake): {}.".format(awake.how)
+		elif awake.problem:
+			text = "Could not keep this computer awake while the panel copies it: {}. Set its sleep timeout to Never, " \
+				"or the copy may stop until it next wakes.".format(awake.problem)
+		else:
+			return
+		self.say("{}: {}".format(job.name, text))
+		try:
+			post.Log(job.folder, io.StringIO()).Say(text)
+		except OSError:
+			pass
 
 	def CopyHeld(self, job, lock):
 		from campy import post
