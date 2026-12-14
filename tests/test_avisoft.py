@@ -80,7 +80,9 @@ def test_recorder_that_writes_nothing_is_closed_and_the_reason_said(tmp_path):
 
 
 def test_recorder_that_closes_at_once_says_its_exit_code(tmp_path):
-	with pytest.raises(avisoft.AvisoftError, match=r"closed 0 s after it started \(exit code 3\), writing no audio"):
+	# Seen soon, not at once: the fake RECORDER is a Python process, looked at every 0.25 s, and on a busy Windows
+	# runner it took over half a second to start and end ("closed 1 s after it started", 14 December 2026)
+	with pytest.raises(avisoft.AvisoftError, match=r"closed [0-2] s after it started \(exit code 3\), writing no audio"):
 		recorder(tmp_path, name="quits.ini").Start(str(tmp_path / "rec"))
 
 
