@@ -14,16 +14,17 @@ Outside campy-acquire (tests, campy-encode-sweep) there is no array, and
 This() is a Camera whose stores do nothing.
 """
 
-import time
-
 from campy import clock
 
 # A camera's row: its fields, in this order
 FIELDS = ("grabbed", "queued", "sent", "dropped", "frameNs", "sentNs", "state", "restarts", "counted", "lost",
-	"missed", "missedNs", "missedFrame", "pulseNs", "reconnects", "goneFrames")
+	"missed", "missedNs", "missedFrame", "pulseNs", "reconnects", "goneFrames", "frameSeq")
 GRABBED, QUEUED, SENT, DROPPED, FRAME_NS, SENT_NS, STATE, RESTARTS, COUNTED, LOST_FRAMES, MISSED, MISSED_NS, \
-	MISSED_FRAME, PULSE_NS, RECONNECTS, GONE_FRAMES = range(len(FIELDS))
-WIDTH = 16 # words per camera: room for more fields
+	MISSED_FRAME, PULSE_NS, RECONNECTS, GONE_FRAMES, FRAME_SEQ = range(len(FIELDS))
+WIDTH = 24 # words per camera: room for more fields
+
+# Others: how many times one camera's row is read again while its camera thread is storing a frame
+OTHERS_TRIES = 3
 
 # Cameras whose last frames are this close stopped together: the trigger, not a camera
 # (campy/watch.py, and each camera's own FrameWatch, cameras/unicam.py)
@@ -66,11 +67,16 @@ class Camera:
 	def Frame(self, grabbed, queued, pulseNs=0):
 		# A frame grabbed (its number), the frames waiting for ffmpeg as it came, and its trigger pulse's time on
 		# hosttimes.npy's clock, without the delays that come and go (unicam.PulseClock)
+		# frameSeq: odd while the number and pulse time are being stored, so that Others never pairs one frame's
+		# number with another's pulse time (only this camera's thread stores its row)
 		a = self.a
 		if a is not None:
 			o = self.o
+			seq = a[o + FRAME_SEQ]
+			a[o + FRAME_SEQ] = seq + 1
 			a[o + PULSE_NS] = pulseNs
 			a[o + GRABBED] = grabbed
+			a[o + FRAME_SEQ] = seq + 2
 			a[o + QUEUED] = queued
 			a[o + FRAME_NS] = Now()
 
@@ -95,15 +101,25 @@ class Camera:
 		a = self.a
 		if a is None:
 			return []
-		def Read():
-			return {o: (int(a[o + GRABBED]), int(a[o + PULSE_NS])) for o in range(0, len(a) - WIDTH + 1, WIDTH)
-				if o != self.o and a[o + STATE] == GRABBING}
-		# A camera's number and pulse time are two stores: read twice, 1 ms apart, and kept where both reads agree
-		# (one taken as its next frame came in between could pair a number with the next frame's time)
-		first = Read()
-		time.sleep(0.001)
-		second = Read()
-		return [first[o] for o in first if first[o] == second.get(o) and first[o][0] > 0 and first[o][1] > 0]
+		out = []
+		for o in range(0, len(a) - WIDTH + 1, WIDTH):
+			if o == self.o or a[o + STATE] != GRABBING:
+				continue
+			# A camera's number and pulse time are two stores (Frame): kept when its frameSeq was even and the same
+			# before and after they were read, so both are of one frame. Read back to back, a few microseconds,
+			# however long this process is held up between cameras or between calls. (They were read twice 1 ms
+			# apart, and the camera left out where the two reads differed: a process held up for more than a frame
+			# period between them, on a loaded computer, found every camera changed at every try, and the camera
+			# plugged back in was numbered by its own last frame's time, on GitHub's Windows runner, 14 December
+			# 2026)
+			for _ in range(OTHERS_TRIES):
+				seq = a[o + FRAME_SEQ]
+				grabbed, pulseNs = int(a[o + GRABBED]), int(a[o + PULSE_NS])
+				if seq % 2 == 0 and a[o + FRAME_SEQ] == seq:
+					if grabbed > 0 and pulseNs > 0:
+						out.append((grabbed, pulseNs))
+					break
+		return out
 
 	def OthersGoOn(self):
 		"""
