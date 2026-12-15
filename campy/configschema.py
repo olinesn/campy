@@ -252,9 +252,10 @@ SETTINGS = [
 			far behind, new frames are dropped and counted (frametimes.npy shows the gaps, metadata.csv \
 			the count) instead of filling memory. 'None' = unbounded."),
 	Setting("keepAwake", True, bool, section=REC, per_camera=ONE,
-		help="Keep the computer out of sleep and standby while recording, screen included (default: \
-			True). A Windows PC with Modern Standby otherwise goes into standby when its screen times \
-			out, and the recording slows to a crawl."),
+		help="Keep the computer out of sleep and standby while recording, from campy-session's start to \
+			the end of its steps after the recording, and while the panel copies it, screen included \
+			(default: True). A Windows PC with Modern Standby otherwise goes into standby when its screen \
+			times out, and the recording slows to a crawl."),
 
 	# Recording watch and alerts (campy/watch.py, campy/notify.py, docs/alerts.md)
 	Setting("alerts", True, bool, section=ALERTS, per_camera=ONE,
@@ -426,8 +427,8 @@ SETTINGS = [
 		help="campy-session: the live view (campy-live-view); view: true or false is short for view: {show: \
 			true}. campy-acquire passes it by."),
 	Setting("post", None, SECTION, section=PROGRAMS, per_camera=ONE,
-		help="campy-session: what to do after the recording (remux, join, align, calibrate, cage, export, copy, \
-			run). campy-acquire passes it by."),
+		help="campy-session: what to do after the recording (remux, join, align, calibrate, cage, audio, export, \
+			copy, run). campy-acquire passes it by."),
 	Setting("panel", None, SECTION, section=PROGRAMS, per_camera=ONE,
 		help="campy-session: its control panel. campy-acquire passes it by."),
 	Setting("pico", None, SECTION, section=PROGRAMS, per_camera=ONE,
@@ -441,6 +442,10 @@ SETTINGS = [
 	Setting("spikeglx", None, SECTION, section=PROGRAMS, per_camera=ONE,
 		help="campy-session: SpikeGLX's run, started into the recording's folder before the cameras and stopped \
 			after them, through its command server and SDK. campy-acquire passes it by."),
+	Setting("avisoft", None, SECTION, section=PROGRAMS, per_camera=ONE,
+		help="campy-session: Avisoft RECORDER USGH recording an UltraSoundGate's audio into the recording's audio \
+			folder, started before the cameras and closed after them (campy/avisoft.py); with syncPin wired to its \
+			digital input, post's audio step puts every frame on the audio's clock. campy-acquire passes it by."),
 	Setting("windows", None, SECTION, section=PROGRAMS, per_camera=ONE,
 		help="campy-session: warn before a recording that Windows Update could restart the PC during it, or that \
 			USB selective suspend is on. campy-acquire passes it by."),

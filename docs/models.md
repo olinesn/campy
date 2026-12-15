@@ -268,7 +268,7 @@ With compiled models, as `campy-live` runs them by default, the trained 5-mouse 
 
 ## Lighter models for 8 cameras on an RTX A2000 (2 mice, 7–9 November 2026)
 
-**In short:** the Dell Pro Tower Plus films one box with 8 cameras at 60 fps, 2 mice at a time. With the pair it had (160 px centered-instance model), its RTX A2000 took 14.7 ms at p99 from a frame to its 2D poses: too slow to track every set. Keeping that pair's settings, the centroid model was fine-tuned on pseudo-labels from a larger teacher model, and the centered-instance model was shrunk to a 128 px input and fine-tuned the same way. That pair takes 12.3 ms at p99 on the A2000 and tracks every set. On a session none of the models trained on, it misses one mouse fewer, puts fewer skeletons on the wrong mouse, and places body parts a little closer than the round-1 pair of the same size. Making a model smaller costs less accuracy than training it on a session it hasn't seen.
+**In short:** the Dell Pro Tower Plus films one box with 8 cameras at 60 fps, 2 mice at a time. With the pair it had (160 px centered-instance model), its RTX A2000 took 14.7 ms at p99 from a frame to its 2D poses: over the 13.3 ms aimed for, though it skipped no set. Keeping that pair's settings, the centroid model was fine-tuned on pseudo-labels from a larger teacher model, and the centered-instance model was shrunk to a 128 px input and fine-tuned the same way. That pair takes 12.3 ms at p99 on the A2000 and tracks every set. (That is with 2 crops a camera and counted to the 2D poses. Re-timed on 14 December with the third crop campy gives since 2.10.0, and counted to the 3D poses, no pair met 13.3 ms: [Live tracking](live-tracking.md#re-timed-with-3-crops-against-the-3d-poses-14-december-2026).) On a session none of the models trained on, it misses one mouse fewer, puts fewer skeletons on the wrong mouse, and places body parts a little closer than the round-1 pair of the same size. Making a model smaller costs less accuracy than training it on a session it hasn't seen.
 
 **The budget.** At 60 fps a set of 8 frames comes every 16.7 ms. The aim was 2D poses within 13.3 ms (80% of that) at p99, measured live with `campy-live`'s defaults (fixed crops, CUDA graphs, TensorRT fp16, the GPU clock held).
 
@@ -336,11 +336,12 @@ That gave 3,100 pseudo-labelled frames. Two ways of using them were tried:
 | Round 1, 320 → 128 px, 16 filters (for the 16-filter row) | 7 / 2 / 29 | 6.95 / 32.0 / 84.2 px | 37.2% |
 
 - **Pseudo-labels help where more of the same labels didn't.** The fine-tuned pairs place body parts closer and put fewer skeletons on the wrong mouse. Most of the wrong-mouse gain comes from the centroid model: a better centre gives a better crop.
-- **Leave out the 4-mouse session when the box holds 2.** With it, the fine-tuned centroid model missed 9 mice and added 6 extra skeletons. Without it, it missed 6 and added 2 (round 1: 7 and 2). The centered-instance models above were fine-tuned with all 4 sessions; only the centroid model leaves it out.
+- **Leaving out the 4-mouse session helped the fine-tuned centroid model.** With it, the fine-tuned centroid model missed 9 mice and added 6 extra skeletons. Without it, it missed 6 and added 2 (round 1: 7 and 2). Each was trained once, and retrained from scratch, leaving the session out didn't help: it missed 12 mice instead of 8 and added 5 instead of 6. The centered-instance models above were fine-tuned with all 4 sessions; only the centroid model leaves it out.
 - **Fine-tune; don't retrain from scratch.** Retrained from scratch with the pseudo-labels, the centroid model missed 8–12 mice.
 - **What runs on the Tower Plus now:**
   - The centroid fine-tuned without the 4-mouse session, with the fine-tuned 320 → 128 px, 24-filter model.
-  - The 16-filter model as the faster spare. It is about as accurate as round 1's 160 px pair and leaves 2.6 ms of headroom.
+  - The 16-filter model as the faster spare. It is about as accurate as round 1's 160 px pair and leaves 2.6 ms of headroom (2D poses, 2 crops a camera).
+  - Since 14 December the box's tracked configs use a distilled version of the 16-filter model (pull request 400) with the same centroid: re-timed with 3 crops, it was the fastest pair ([Live tracking](live-tracking.md#re-timed-with-3-crops-against-the-3d-poses-14-december-2026)).
 
   Live timings for both are in [Live tracking](live-tracking.md#lighter-models-for-2-mice-november-2026).
 

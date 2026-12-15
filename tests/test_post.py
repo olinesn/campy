@@ -4,6 +4,7 @@ a clean stop only, and again by hand (campy-session post).
 """
 
 import csv
+import io
 import json
 import os
 import shutil
@@ -14,7 +15,9 @@ import time
 import numpy as np
 import pytest
 
-from campy import post
+import yaml
+
+from campy import keepawake, post, session
 from test_emu import write_clip
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -669,6 +672,156 @@ def test_run_replaces_folder_and_goes_on_after_a_failure(tmp_path):
 	assert "third" in (folder / "logs" / "post.log").read_text()
 
 
+# ------------------------------------------------------------------ keepAwake while the steps run
+
+class FakeAwake:
+	# Stands in for keepawake.KeepAwake: how post made it, and whether it is held now
+	def __init__(self, made, enabled=True, whole=True, reason=keepawake.REASON):
+		self.enabled, self.whole, self.reason = enabled, whole, reason
+		self.held, self.starts, self.stops = False, 0, 0
+		self.how = self.problem = None
+		made.append(self)
+
+	def Start(self):
+		self.starts += 1
+		if self.enabled:
+			self.held, self.how = True, "a stand-in request"
+		return self
+
+	def Stop(self):
+		self.stops += 1
+		self.held = False
+
+
+@pytest.fixture
+def awakes(monkeypatch):
+	# Every keepAwake request made, in order (none held for real)
+	made = []
+	monkeypatch.setattr(keepawake, "KeepAwake", lambda *a, **k: FakeAwake(made, *a, **k))
+	return made
+
+
+def held_in(awakes):
+	return [a.held for a in awakes]
+
+
+def test_the_computer_is_kept_awake_while_the_steps_run(tmp_path, monkeypatch, awakes):
+	# campy-acquire's request ends with the recording: a PC whose sleep timeout isn't Never slept through the steps
+	# after it (a Dell Pro Tower Plus with Modern Standby, 12 December 2026: they finished 21 hours later)
+	folder = recording(tmp_path)
+	during = {}
+
+	def step(name):
+		def run(folder_, settings, log, stop=None):
+			during[name] = held_in(awakes)
+			return "done", name
+		return run
+	monkeypatch.setattr(post, "StepAlign", step("align"))
+	monkeypatch.setattr(post, "StepRun", step("run"))
+	out = io.StringIO()
+	results = post.Run(str(folder), {}, only=["align", "run"], out=out)
+	assert results == {"align": ("done", "align"), "run": ("done", "run")}
+	assert during == {"align": [True], "run": [True]} # one request, held from the first step to the last
+	(awake,) = awakes
+	assert not awake.held and awake.starts == 1 and awake.stops == 1 # let go once they have ended
+	# The recording's request, screen included, under a name of its own
+	assert awake.enabled and awake.whole and awake.reason == post.AWAKE_REASON
+	said = "Keeping this computer awake for the steps after the recording (keepAwake): a stand-in request."
+	assert "[post] " + said in out.getvalue()
+	assert said in (folder / "logs" / "post.log").read_text()
+
+
+def ctrl_c(folder, settings, log, stop=None):
+	raise KeyboardInterrupt
+
+
+def broken(folder, settings, log, stop=None):
+	raise RuntimeError("the step broke")
+
+
+@pytest.mark.parametrize("align, save, raised", [
+	(broken, None, None), # a step that fails: the next one runs, and post returns
+	(ctrl_c, None, KeyboardInterrupt), # Ctrl-C in a step: said, then raised
+	(None, OSError("post.json can't be written"), OSError), # an error of post's own, between the steps
+], ids=["a step fails", "ctrl-c", "post's own error"])
+def test_the_request_is_let_go_however_the_steps_end(tmp_path, monkeypatch, awakes, align, save, raised):
+	folder = recording(tmp_path)
+	during = []
+
+	def held_then(step):
+		def run(*args, **kwargs):
+			during.append(held_in(awakes))
+			return step(*args, **kwargs)
+		return run
+	monkeypatch.setattr(post, "StepAlign", held_then(align or (lambda *a, **k: ("done", "aligned"))))
+	if save is not None:
+		saves = []
+		real = post.Save
+
+		def save_then_fail(folder_, state):
+			saves.append(held_in(awakes))
+			if state.get("running"):
+				raise save
+			real(folder_, state)
+		monkeypatch.setattr(post, "Save", save_then_fail)
+	run = lambda: post.Run(str(folder), {}, only=["align", "run"], out=io.StringIO())
+	if raised is None:
+		results = run()
+		assert results == {"align": ("failed", "RuntimeError: the step broke"), "run": ("skipped", "no commands")}
+	else:
+		with pytest.raises(raised):
+			run()
+	if save is None:
+		assert during == [[True]] # held while the step ran
+	else:
+		assert during == [] and saves[-1] == [True] # held when post's own error came
+	assert held_in(awakes) == [False] and awakes[0].stops == 1
+
+
+def test_off_or_after_an_unclean_stop_nothing_is_held(tmp_path, awakes):
+	out = io.StringIO()
+	post.Run(str(recording(tmp_path / "off")), {}, only=["run"], out=out, keep_awake=False)
+	assert [a.enabled for a in awakes] == [False] and held_in(awakes) == [False]
+	assert "keepAwake" not in out.getvalue()
+	# Not a clean stop: no step runs, and no request is started for them
+	out = io.StringIO()
+	post.Run(str(recording(tmp_path / "crashed", launcher_code=1)), {}, out=out)
+	assert awakes[1].enabled and awakes[1].starts == 0 and "keepAwake" not in out.getvalue()
+
+
+@pytest.mark.parametrize("config, keep", [
+	(None, True), # a recording by campy-acquire alone: keepAwake's default
+	({"numCams": 2}, True),
+	({"numCams": 2, "keepAwake": False}, False),
+], ids=["no config", "default", "off"])
+def test_campy_session_post_by_hand_follows_the_recordings_keep_awake(tmp_path, monkeypatch, awakes, config, keep):
+	folder = recording(tmp_path)
+	if config is not None:
+		# What campy-session ran, profiles and command line combined, which campy-session post reads again
+		(folder / "logs").mkdir()
+		(folder / "logs" / "session-config.yaml").write_text(yaml.safe_dump(config))
+	monkeypatch.setattr(post, "StepAlign", lambda *a, **k: ("done", "aligned"))
+	assert post.Main([str(folder), "--only", "align"]) == 0
+	assert [a.enabled for a in awakes] == [keep] and held_in(awakes) == [False]
+
+
+@pytest.mark.parametrize("config, args, keep", [
+	({"numCams": 1}, [], True),
+	({"numCams": 1, "keepAwake": False}, [], False),
+	({"numCams": 1}, ["--keepAwake", "False"], False), # campy-session run c.yaml --keepAwake False
+], ids=["default", "off in the config", "off on the command line"])
+def test_campy_sessions_steps_follow_its_keep_awake(tmp_path, monkeypatch, config, args, keep):
+	path = tmp_path / "c.yaml"
+	path.write_text(yaml.safe_dump(config))
+	s = session.Session(session.Config(str(path), args))
+	s.folder = str(tmp_path)
+	monkeypatch.setattr(s, "Status", lambda: None)
+	seen = {}
+	monkeypatch.setattr(post, "Run", lambda *a, **k: seen.update(k) or {})
+	s.Post()
+	assert seen["keep_awake"] is keep
+
+
 # ------------------------------------------------------------------ campy-session post, by hand
 
 def test_campy_session_post_by_hand(tmp_path):
@@ -681,11 +834,14 @@ def test_campy_session_post_by_hand(tmp_path):
 	out = campy_session("--only", "remux")
 	assert out.returncode == 0, out.stdout + out.stderr
 	assert "remux: done, 2 videos remuxed to plain MP4" in out.stdout
+	# The computer kept awake while it ran, for real: or where it can't be (no logind on a CI runner), said why
+	assert "[post] Keeping this computer awake for the steps after the recording (keepAwake): " in out.stdout or \
+		"[post] Could not keep this computer awake for the steps after the recording: " in out.stdout, out.stdout
 	assert not any(post.Fragmented(v) for v in post.Videos(str(folder)))
 	out = campy_session("--only", "remux")
 	assert "remux: done already" in out.stdout
 	out = campy_session("--only", "rmux")
-	assert out.returncode == 1 and "--only takes remux, join, align, calibrate, cage, export, copy, run" in out.stderr
+	assert out.returncode == 1 and "--only takes remux, join, align, calibrate, cage, audio, export, copy, run" in out.stderr
 
 	crashed = recording(tmp_path / "crashed", clean=False, launcher_code=None)
 	out = subprocess.run([sys.executable, "-m", "campy.session", "post", str(crashed)], capture_output=True, text=True,

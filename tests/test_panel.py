@@ -991,6 +991,25 @@ def test_ctrl_c_as_the_checks_run_after_a_recording_closes_the_panel(tmp_path, h
 	assert code == 0 and said[-1] == "Closed."
 
 
+@pytest.mark.parametrize("keep", [True, False])
+def test_the_panels_copy_keeps_the_computer_awake_as_its_recording_did(tmp_path, home, monkeypatch, keep):
+	# The page's Copy each recording to: the copy gets the recording's keepAwake (campy/copyqueue.py holds it)
+	from test_session import write_config
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60, "keepAwake": keep})
+	p = panel.Panel(str(config), browser=False)
+	monkeypatch.setattr(panel, "Say", lambda text: None)
+	folder = tmp_path / "data" / "2026-12-14_13-00-00"
+	folder.mkdir(parents=True)
+	monkeypatch.setattr(session.Session, "Run", lambda self: (setattr(self, "folder", str(folder)), 0)[1]) # recorded
+	monkeypatch.setattr(p, "Checks", lambda: {})
+	added = []
+	monkeypatch.setattr(p.copies, "Add", lambda *args, **kwargs: added.append((args, kwargs)))
+	p.wanted = {"experiment": "x", "copy_to": str(tmp_path / "share")}
+	p.Record()
+	assert added == [((str(folder), str(tmp_path / "share")), {"delete": False, "keep_awake": keep})]
+
+
 def idle_panel(tmp_path):
 	from test_session import write_config
 	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),

@@ -10,7 +10,8 @@ import types
 
 import pytest
 
-from campy import copyqueue, panel, post
+from campy import copyqueue, keepawake, panel, post
+from test_post import FakeAwake, held_in
 
 
 @pytest.fixture(autouse=True)
@@ -579,3 +580,88 @@ def test_the_status_measures_the_copy_and_gives_its_time_left(tmp_path, monkeypa
 	assert status["speed"] == pytest.approx(90_000 / span, rel=0.01) and status["stalled_s"] is None
 	release.set()
 	assert finished(queue)["jobs"][0]["eta_s"] is None
+
+
+# ------------------------------------------------------------------ keepAwake while a copy runs
+
+@pytest.fixture
+def awake_requests(monkeypatch):
+	# Every keepAwake request the copies make, in order, none held for real (test_post's stand-in)
+	made = []
+	monkeypatch.setattr(keepawake, "KeepAwake", lambda *a, **k: FakeAwake(made, *a, **k))
+	return made
+
+
+def test_the_computer_is_kept_awake_while_each_copy_runs(tmp_path, monkeypatch, awake_requests):
+	# A multi-day session's copy takes hours: a PC whose sleep timeout isn't Never slept through campy-session's steps
+	# after a recording (pull request 718), and would through the panel's copy of it too
+	during, real = [], post.StepCopy
+
+	def copy(folder, *args, **kwargs):
+		during.append(held_in(awake_requests))
+		return real(folder, *args, **kwargs)
+	monkeypatch.setattr(post, "StepCopy", copy)
+	said = []
+	queue = copyqueue.CopyQueue(say=said.append, out=open(os.devnull, "w"))
+	to = tmp_path / "share"
+	to.mkdir()
+	names = ["2026-12-14_10-00-00", "2026-12-14_11-00-00"]
+	folders = [recording(tmp_path, name) for name in names]
+	for folder in folders:
+		queue.Add(folder, str(to))
+	assert [j["state"] for j in finished(queue)["jobs"]] == ["done", "done"]
+	# Each copy's own request, held while it copies; the first's let go before the second's
+	assert during == [[True], [False, True]]
+	assert held_in(awake_requests) == [False, False] and [a.stops for a in awake_requests] == [1, 1]
+	# The recording's request, screen included, under a name of its own
+	assert all(a.enabled and a.whole and a.reason == copyqueue.AWAKE_REASON for a in awake_requests)
+	text = "Keeping this computer awake while the panel copies it (keepAwake): a stand-in request."
+	for name, folder in zip(names, folders):
+		assert said.count("{}: {}".format(name, text)) == 1
+		assert text in open(os.path.join(folder, "logs", post.POST_LOG), encoding="utf-8").read()
+
+
+def broken_copy(folder, settings, log, stop=None, **kwargs):
+	raise RuntimeError("the share went away")
+
+
+@pytest.mark.parametrize("how", ["fails", "the panel closes", "off", "moved away"])
+def test_a_copys_request_is_let_go_however_it_ends(tmp_path, monkeypatch, awake_requests, how):
+	release, during = threading.Event(), []
+
+	def copy(folder, settings, log, stop=None, **kwargs):
+		during.append(held_in(awake_requests))
+		if how == "fails":
+			return broken_copy(folder, settings, log)
+		release.wait(10)
+		return "done", "copied"
+	monkeypatch.setattr(post, "StepCopy", copy)
+	said = []
+	queue = copyqueue.CopyQueue(say=said.append, out=open(os.devnull, "w"))
+	to = tmp_path / "share"
+	to.mkdir()
+	folder = recording(tmp_path, "2026-12-14_12-00-00")
+	if how == "moved away": # by hand, before its copy began: nothing to copy, nor to keep awake for
+		shutil.move(folder, str(tmp_path / "usb"))
+	queue.Add(folder, str(to), keep_awake=how != "off")
+	if how == "the panel closes":
+		t0 = time.monotonic()
+		while not during:
+			assert time.monotonic() - t0 < 10, queue.Status()
+			time.sleep(0.02)
+		assert [j.name for j in queue.Leave()] == ["2026-12-14_12-00-00"]
+		assert held_in(awake_requests) == [True] # the copy program may still be copying: held until it has ended
+	release.set()
+	state = finished(queue)["jobs"][0]["state"]
+	assert state == {"fails": "failed", "the panel closes": "left", "off": "done", "moved away": "failed"}[how]
+	(awake,) = awake_requests
+	# A copy the panel left counts as ended at once (Pending() empties), while its thread still finishes it: the request
+	# is let go once the copy has ended, moments later
+	t0 = time.monotonic()
+	while awake.stops == 0 and time.monotonic() - t0 < 10:
+		time.sleep(0.02)
+	assert not awake.held and awake.stops == 1
+	if how in ("fails", "the panel closes"):
+		assert during == [[True]] and awake.enabled
+	else: # off, or nothing there to copy: nothing held, nothing said
+		assert not awake.enabled and not any("keepAwake" in text for text in said)

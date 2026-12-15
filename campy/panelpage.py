@@ -499,8 +499,8 @@ const PROGRAMS = {acquire: "Cameras and video files (campy-acquire)", view: "Vie
   box: "Operant box (campy-box)",
   "campy-live": "Live tracking (campy-live)"};
 const STEPS = {remux: "Video files", join: "Joined video files", align: "Cameras on the trigger's timeline", calibrate: "Calibration (calibrat3)",
-  cage: "Cage from the box's grid", export: "Tracking files for LUC3D", copy: "Copy", run: "Extra commands"};
-const STEP_ORDER = ["remux","join","align","calibrate","cage","export","copy","run"];
+  cage: "Cage from the box's grid", audio: "Audio on the frames' clock", export: "Tracking files for LUC3D", copy: "Copy", run: "Extra commands"};
+const STEP_ORDER = ["remux","join","align","calibrate","cage","audio","export","copy","run"];
 const FINISHED = ["done","skipped","failed"];
 function since(iso){ const t = Date.parse(iso); return isNaN(t) ? null : Math.max(0, (Date.now() - t) / 1000); }
 // Steps with nothing to do: shown greyed, with why

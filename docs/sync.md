@@ -181,6 +181,75 @@ Tested on made-up pulses (`tests/test_syncmatch.py`): crystal-like (3 and 40 ppm
 
 Not yet checked on real hardware: other recorders, hour-long sessions, and a recorder whose file is split into several.
 
+### Audio with every recording: Avisoft RECORDER from campy-session
+
+With an `avisoft:` section in the config, campy-session (the panel, or `campy-session run`) records an UltraSoundGate's audio with the cameras, into the recording's own `audio` folder, and afterwards puts every frame on the audio's clock:
+
+```yaml
+syncPin: 7                # the trigger board's sync line, wired to the UltraSoundGate's DIN 1
+avisoft:
+  config: C:\campy_data\configs\lab416.ini   # RECORDER's configuration, or the name of one in its own folder
+  ring: true              # its ring buffer on, so campy-live-view can show the audio as it records (below)
+```
+
+1. **Before the cameras start** (after SpikeGLX, if there is one): RECORDER USGH must not be open already, since an open RECORDER holds the UltraSoundGate. campy copies the configuration into RECORDER's configurations folder (as `campy<name>.ini`, letters and digits only) and into `audio\`. Then it starts `rec_usgh.exe /CFG=campy<name>.ini /DIR=<recording>\audio /AUT`, which records at once, into `audio\ch1\`, `audio\ch2\`, and so on. A configuration whose name has an underscore is refused. On a Dell Pro Tower Plus with a 416H and RECORDER USGH 4.4.2.36 (10 December 2026), `campy_cam416.ini` failed 3 of 3 starts (a "USB Interface Error" dialog, a hang, a crash) and `cam_416.ini` 1 of 1 (a crash). The same file named `cam416.ini`, `campy416.ini` or `campycam416.ini` recorded at every start, in between those failures, with no replug. A stuck 416H gives the same "USB Interface Error" (e0000b00) whatever the name; `pnputil /restart-device` on the 416H (`USB\VID_0547&PID_0712`), or a replug, clears it.
+2. **The cameras wait** until a `.wav` file there grows (`start_timeout_s`, 20 s), so the audio holds the trigger's first sync pulses. If RECORDER shows a dialog instead (no UltraSoundGate, say), campy reads the dialog out and closes RECORDER. If it writes nothing or closes, the recording doesn't start. With `required: false`, the cameras record without audio, and the page says so.
+3. **After the last frame**, campy waits 1 s, then asks RECORDER to close, as its close button does, so it finishes its files. If it hasn't closed within `stop_timeout_s` (30 s), it is killed, and campy says the last file may lack its end. A RECORDER that ended during the recording is said too.
+4. **The post step `audio`** reads each `.wav` file of the sync channel (`sync_channel`, 1 by default: `audio\ch1\`) with campy-syncmatch, against the recording's `sync.json`. It writes `<wav>_frames.csv`, every frame's trigger on the audio's clock: frame *k* (from 0) is `aligned.csv`'s trigger *k* + 1. It also writes `<wav>_syncmatch.csv` and `.json`. RECORDER may split a long recording into several files, and each one is matched on its own. The step is skipped without audio, or without `sync.json` (no `syncPin`), and fails when a file holds no whole sync pulse, for example when the DIN isn't wired. It also says each **dropout** RECORDER wrote in its own log (`ch1.log` beside the channel's files): the UltraSoundGate's stream broke there and the audio's clock jumps. One during the frames puts the frames' times near it off: campy-syncmatch then fits the pulses in 30 s pieces instead of one line, and its residuals show by how much. In one recording on the Dell Pro Tower Plus (10 December), RECORDER logged one dropout 129.6 s in: the audio's clock jumped 94 samples (0.38 ms), and residuals reached 185 µs near it. Before and after it, the pulses lay on one line each, within 3 µs. A dropout before the trigger's first pulse or after its last touches no frame, and the step says so. In another recording, two came 3 and 6 s after RECORDER started, while the cameras were starting.
+
+**Watching it as it records** (`ring: true`): RECORDER lets no other program read a `.wav` file while it writes it. Every way of opening one fails with a sharing violation. RECORDER's ring buffer can be read, though. With `ring: true` in the `avisoft:` section, campy turns it on in its copy of the configuration (`[Ring] flags=1`; RECORDER USGH 4.4.2 saves it as `flags=2`, which writes no ring). RECORDER then also writes the audio as it comes into `audio\ring.wav`: one `.wav` file holding every channel, about 4 s long (its `[Ring] buffersize`, 1,048,576 samples), written round and round, with its write pointer in a chunk after the samples. `campy-live-view`'s audio section (`u`, or its **Audio** box) reads it as RECORDER writes it, and shows each channel's level and a spectrogram of 20 to 125 kHz ([Watching it live](live-view.md)). Once RECORDER has closed, campy removes `ring.wav` and `ring.ini`: the channels' own files hold all of it. On the Dell Pro Tower Plus with a 416H and two microphones (14 December 2026), in three 20-minute recordings with 8 cameras and live 3D of 3 mice, a test reader polled `ring.wav`: the first two with a test copy of the configuration and the viewer off, the third with campy's own `ring: true` and the viewer's audio section reading the ring too:
+- **How far behind:** RECORDER moved its pointer every 8,192 samples (33 ms at 250 kHz). Polling every 5 ms, the reader had each sync pulse 42 ms after it happened (median; 72 ms for 99 of 100, 90 ms at most). Polling every 10 ms gave 43 ms (73, 78), so the delay is RECORDER's more than the polling's; with the viewer reading it too, 40 ms (72, 87). A pulse's time on the computer's clock came from the camera frames it triggered: when they reached campy, less the cameras' fastest delivery (`tools/ring_delay.py`, below, measures any recording this way). The audio section looks every 0.05 s and Qt's window shows the strip every 0.05 s, which can add up to 0.1 s more. The full path from sound to screen hasn't been timed.
+- **Never refused:** none of 240,426 polls failed to open the file while RECORDER recorded, and RECORDER refused none of the viewer's 17,771 reads. (In the third recording, 1,472 more polls found no file: they came after campy had removed it, while the post step ran.)
+- **No dropouts, and the sync as before:** none of the three recordings had a dropout. 2,032 of 2,032, 2,006 of 2,007 and 1,997 of 1,997 sync pulses matched, on one straight line each, within 66, 26 and 73 µs; the one left out was cut short when the recording stopped. In the third, RECORDER closed 0.3 s after campy asked it to, and campy removed `ring.wav` and `ring.ini`.
+
+`ring` is off by default: RECORDER writes only its channels' files, and the audio section says it can't read them.
+
+**Splitting, tried first, isn't used.** Before the ring buffer, campy had RECORDER close its files every 0.25 s (its DDE command `split`) so the section could read each piece once closed, 32 ms after the split (median). No sample was lost or added at a split, but splitting made RECORDER drop out: its stream from the UltraSoundGate broke (a "dropout" in its log), and the audio's clock jumped there, by 0.35–0.43 ms. On the Dell Pro Tower Plus (10–12 December), with 8 cameras and live 3D: split every 0.1 s, 29 dropouts in 61 minutes; every 0.25 s, 4 in 37 minutes; not split, none in 61 minutes. They came in bursts at times (5 within 5 s), and campy-syncmatch then missed 32 of 1,987 pulses and was off by up to 39 ms near them. Nearly every one came as RECORDER was late to switch files. RECORDER at High priority, its display off, four times as many buffers and Windows' High Performance power plan didn't stop them, and why it happens isn't known. The ring buffer needs no splitting.
+
+`audio\avisoft.json` keeps what ran: RECORDER's arguments, the configuration, the sync channel, whether the ring buffer was on (and its `flags` before campy turned it on), when it started and stopped, whether `ring.wav` and `ring.ini` were removed, and each `.wav` file's size.
+
+**More than one channel** (two microphones, say): make the configuration in RECORDER itself, not by editing an `.ini`.
+1. Open **Options → Configuration…**.
+2. For each channel's row in the list, pick the UltraSoundGate under **Device** and its input under **Channel**, tick **Active**, and set **Trigger** to "permanent (unlimited)".
+3. Save it with **Save As…** (under Config. File), in RECORDER's own folder, with a name without an underscore.
+4. Give that name as `config:` (for example `config: twomics.ini`).
+
+An `.ini` edited by hand easily goes wrong: its `id<n>` is the UltraSoundGate's number (0 for every input of a single 416H), not the input's. Channels written with `id1=1` and up made RECORDER USGH 4.4.2.36 stop with "USB Interface Error … IOCTL_USBIO_SET_CONFIGURATION failed" at every start (2 and 4 channels, at 250 and 125 kHz), while the same two channels saved from RECORDER recorded every time.
+
+RECORDER writes each channel into a folder of its own, named after the channel (`audio\ch1\`, `audio\ch2\`). Each channel keeps its own DIN in bit 0, so the sync line is only in the file of the channel whose DIN is wired (`sync_channel`), and only that file gets a `_frames.csv`. The channels of one UltraSoundGate share its sample clock and their files have the same number of samples, so the times in channel 1's `_frames.csv` hold for the other channels' files too.
+
+**On real hardware with two microphones** (10 December 2026, the same Dell Pro Tower Plus and 416H): two microphones were on inputs 1 and 2, the sync line on DIN 1, and the configuration was saved from RECORDER. One `campy-session run` of 60 s at 60 fps:
+- every camera saved 3,600 frames;
+- RECORDER wrote 69.4 s into `ch1\` and into `ch2\`, 34,702,314 bytes each;
+- the audio step matched 104 of 104 pulses in channel 1's bit 0, on one line, with residuals of 2.9 µs at most and 1.3 µs rms, and the 416H's clock ran 85.8 ppm fast;
+- channel 2's bit 0 never changed (its DIN isn't wired).
+
+Each microphone hears the room, not just its own noise. In a 30 s recording with input 3 empty (from 10 s in, after the empty input settled):
+
+| Input | RMS | Energy | 20.1 kHz tone above its surroundings |
+|---|---|---|---|
+| 1, microphone | −32.6 dBFS | 90% between 2.1 and 20.3 kHz | 48.5 dB |
+| 2, microphone | −29.1 dBFS | 90% between 1.8 and 20.2 kHz | 40.7 dB |
+| 3, nothing plugged in | −64.4 dBFS | spread up to 125 kHz | 2.6 dB |
+
+The steady 20.1 kHz tone is a sound in that room: both microphones hear it and the empty input doesn't. Finger snaps near the microphones took both to full scale (0 dBFS). The empty input takes about 6 s after RECORDER starts to settle from a DC offset.
+
+The other keys: `exe` (RECORDER's program, by default where its installer puts it). The start and stop are tested with a stand-in RECORDER (`tests/test_avisoft.py`), including whole `campy-session run` recordings with emulated cameras.
+
+**How far behind a live reader of RECORDER is** (`tools/ring_delay.py`): with `ring: true` (above), to measure how long after a sound a program reading `audio\ring.wav` has it, start this on the computer that records, with the recording:
+
+```
+python tools/ring_delay.py read "<videoFolder>\20*\audio\ring.wav" --out <a folder>
+```
+
+It waits up to 2 minutes for the file, reads every new sample every 10 ms (`--poll-ms`), logs each rise of the sync line (the trigger's sync output on the UltraSoundGate's DIN, as above) with when its poll began on campy's own clock, and stops after `--seconds`, on Ctrl+C, or once the file has been gone for 5 s. After the post step's `audio` step:
+
+```
+python tools/ring_delay.py delay <a folder> <the recording's folder>
+```
+
+It times each sync pulse by the camera frames it triggered: when they reached campy (`hosttimes.npy`), less the camera's fastest delivery, so the camera's own few milliseconds are left out. It prints how long after each pulse the poll that had it began, and the poll before, which hadn't it, and writes them to `delay.json` and `ring-delays.csv`. On the Dell Pro Tower Plus (14 December 2026, 20 minutes, 8 cameras and live 3D, polling every 10 ms): 39.7 ms (median; 72.4 ms for 99 of 100, 86.6 at most), all 1,997 pulses matched. Tested on made-up rings, pulses and camera frames (`tests/test_ring_delay.py`).
+
 ## The ChronicRecord Pico's sync line to the OneBox
 
 In ChronicRecord sessions the Pico can also send the OneBox a sync line that never repeats: 10 ms pulses, a random 200 to 1000 ms apart, from a seed saved with the session (`picoSync: True` in the rig profile; off by default). `chronicrecord/sync_match.py` finds those pulses in SpikeGLX's OneBox files and matches them to the Pico's plan. It reports the offset and drift between the two clocks, every sync pulse that is missing or extra, and, through the same fit, every camera, gate or LED edge on the OneBox that the Pico didn't plan, with its time on the Pico's clock. That is the way to find out where a stray camera pulse came from. `campy-syncmatch` (above) also reads the Pico's `sync_*.json`, for sync edges exported from another recorder. See [Sync pulses for the OneBox](../chronicrecord/README.md#sync-pulses-for-the-onebox). It is not the RatCam's random sync train (`ratcamSyncOut`, below), which `campy-align` can't use.

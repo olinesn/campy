@@ -2608,7 +2608,9 @@ class Panel:
 			if self.session is not None and self.session.folder:
 				self.last = Ended(self.session.StatusDict())
 				if copy_to:
-					self.copies.Add(self.session.folder, copy_to, delete=bool(fields.get("copy_delete")))
+					# The computer kept awake while it copies as while it recorded: the recording's keepAwake
+					self.copies.Add(self.session.folder, copy_to, delete=bool(fields.get("copy_delete")),
+						keep_awake=bool(self.session.config.Value("keepAwake", True)))
 			self.session = None
 			self.copy_to = None
 			self.checks = self.Checks()

@@ -20,7 +20,7 @@ Every key a campy config file can have, and its command-line option (`--key valu
 | `videoFilename` | `"0.mp4"` | text, as typed | one, or one per camera | Name for video output file. A name with "calibration" in it (0-calibration.mp4) is a calibration video: it goes into &lt;camera&gt;/calibration_images/. |
 | `frameRate` | `100` | a number above 0 | one, or one per camera | Frame rate equal to trigger frequency. |
 | `recTimeInSec` | `10` | a number above 0 | one for the rig | Recording time in seconds. |
-| `keepAwake` | `True` | True or False | one for the rig | Keep the computer out of sleep and standby while recording, screen included (default: True). A Windows PC with Modern Standby otherwise goes into standby when its screen times out, and the recording slows to a crawl. |
+| `keepAwake` | `True` | True or False | one for the rig | Keep the computer out of sleep and standby while recording, from campy-session's start to the end of its steps after the recording, and while the panel copies it, screen included (default: True). A Windows PC with Modern Standby otherwise goes into standby when its screen times out, and the recording slows to a crawl. |
 
 ## Cameras
 
@@ -151,10 +151,11 @@ Every key a campy config file can have, and its command-line option (`--key valu
 |---|---|---|---|---|
 | `live` | none | key: value lines of its own | - | campy-session: live tracking while recording (models, calibration, animals, the live environment's python). campy-acquire passes it by; campy-session checks it. |
 | `view` | none | key: value lines of its own | - | campy-session: the live view (campy-live-view); view: true or false is short for view: {show: true}. campy-acquire passes it by. |
-| `post` | none | key: value lines of its own | - | campy-session: what to do after the recording (remux, join, align, calibrate, cage, export, copy, run). campy-acquire passes it by. |
+| `post` | none | key: value lines of its own | - | campy-session: what to do after the recording (remux, join, align, calibrate, cage, audio, export, copy, run). campy-acquire passes it by. |
 | `panel` | none | key: value lines of its own | - | campy-session: its control panel. campy-acquire passes it by. |
 | `pico` | none | key: value lines of its own | - | campy-session: a Raspberry Pi Pico that makes the trigger and the experiment's TTLs (chronicrecord/chronic_control.py): its session's lengths, port, settings. The panel starts it once every camera is ready. campy-acquire passes it by. |
 | `box` | none | key: value lines of its own | - | campy-session: an operant box's task (campy-box, campy/box.py) on the outputs board, started before the cameras so that it begins with the first frame, and ended with the recording: its task file, port, whether the recording needs it. campy-acquire passes it by. |
 | `spikeglx` | none | key: value lines of its own | - | campy-session: SpikeGLX's run, started into the recording's folder before the cameras and stopped after them, through its command server and SDK. campy-acquire passes it by. |
+| `avisoft` | none | key: value lines of its own | - | campy-session: Avisoft RECORDER USGH recording an UltraSoundGate's audio into the recording's audio folder, started before the cameras and closed after them (campy/avisoft.py); with syncPin wired to its digital input, post's audio step puts every frame on the audio's clock. campy-acquire passes it by. |
 | `windows` | none | key: value lines of its own | - | campy-session: warn before a recording that Windows Update could restart the PC during it, or that USB selective suspend is on. campy-acquire passes it by. |
 

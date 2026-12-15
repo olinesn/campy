@@ -86,7 +86,7 @@ from datetime import datetime
 
 import yaml
 
-from campy import children, defaults, newfiles, stopfile, strictjson
+from campy import children, defaults, keepawake, newfiles, stopfile, strictjson
 from campy.utils.utils import ExitCodeText
 
 SCHEMA = 1 # launcher.json's: bumped when a field changes meaning
@@ -181,6 +181,8 @@ POST = {
 		"without re-encoding, checked packet by packet"),
 	"align": ((bool,), True, "campy-align: every camera on the trigger's timeline (aligned.csv, alignment.json), and "
 		"where the trigger paused"),
+	"audio": ((bool,), True, "with RECORDER's audio (avisoft:) and the trigger's sync line (syncPin): campy-syncmatch "
+		"puts every camera frame on the audio's clock (audio/ch1/<wav>_frames.csv)"),
 	"export": ((bool,), True, "campy-live-export, when campy-live ran"),
 	"calibrate": ((dict,), {}, "for a calibration recording: calibrat3 (headless, in this computer's Chrome) makes its "
 		"calibration.toml: {calibrat3: <its checkout>, board: {board_x: 14, board_y: 9, square_length: 20, "
@@ -237,8 +239,8 @@ POST_DEFAULTS = {key: default for key, (kinds, default, _) in POST.items()}
 
 def DeviceSections():
 	# The devices around a recording (campy/devices.py): the Pico, SpikeGLX, Windows' settings
-	from campy import pico, spikeglx, winsetup
-	return {"pico": pico.KEYS, "spikeglx": spikeglx.KEYS, "windows": winsetup.KEYS}
+	from campy import avisoft, pico, spikeglx, winsetup
+	return {"pico": pico.KEYS, "spikeglx": spikeglx.KEYS, "avisoft": avisoft.KEYS, "windows": winsetup.KEYS}
 
 
 SECTIONS = dict({"live": LIVE, "view": VIEW, "post": POST, "panel": PANEL}, **DeviceSections())
@@ -256,6 +258,7 @@ RESTART_AFTER_S = TestSeconds("CAMPY_TEST_LIVE_RESTART_S", (10, 60, 300)) # camp
 RESTARTS_PER_HOUR = 5
 BOX_END_S = TestSeconds("CAMPY_TEST_BOX_END_S", 15) # once campy-box's stop file is written, it has this long to end
 LIVE_END_S = 60 # once the recording has ended, campy-live has this long to finish, then its stop file
+AWAKE_REASON = "campy is running a recording session" # campy-session's own keepAwake request, as Windows lists it
 WATCH_END_S = 5 # and campy-watch this long (it sees the feed end within a second), then its stop file
 LIVE_STOP_S = TestSeconds("CAMPY_TEST_LIVE_STOP_S", 30) # ... and this long after it, then it is ended
 LIVE_STALL_S = TestSeconds("CAMPY_TEST_LIVE_STALL_S", 30) # campy-watch's (livewatch.STALL_S): no result this long
@@ -1122,12 +1125,27 @@ class Session:
 	def Run(self):
 		self.lock = Lock().Take() if self.take_lock else None
 		previous = signal.signal(signal.SIGINT, self.Press)
+		# The computer kept awake (keepAwake) from before the recording to the end of the steps after it. campy-acquire's
+		# own request ends with its cameras and post's starts with its steps: between them this waits for the Pico's last
+		# gate, SpikeGLX's last file and campy-live's end (up to LIVE_END_S + LIVE_STOP_S), with nothing else held. With
+		# video off there is no campy-acquire at all: this is the only request while the Pico records
+		awake = keepawake.KeepAwake(bool(self.config.Value("keepAwake", True)), reason=AWAKE_REASON)
 		try:
+			awake.Start()
+			if awake.how:
+				Say("Keeping this computer awake until the steps after the recording end (keepAwake): {}.".format(
+					awake.how))
+			elif awake.problem:
+				Say("Could not keep this computer awake for this session: {}. Set its sleep timeout to Never.".format(
+					awake.problem))
 			return self.Steps()
 		finally:
-			signal.signal(signal.SIGINT, previous)
-			if self.lock is not None:
-				self.lock.Release()
+			try:
+				signal.signal(signal.SIGINT, previous)
+				if self.lock is not None:
+					self.lock.Release()
+			finally:
+				awake.Stop()
 
 	def Steps(self):
 		config = self.config
@@ -1165,6 +1183,8 @@ class Session:
 			if config.live["required"]:
 				self.state = "failed"
 				self.Problem("No recording: campy-live did not start, and live.required is true.")
+				if self.devices is not None:
+					self.devices.After(self, 1) # what Devices.Before started: SpikeGLX's run, RECORDER
 				self.Status()
 				return 1
 		if config.live is not None and config.live["watch"] and not self.presses:
@@ -1177,6 +1197,8 @@ class Session:
 				self.Problem("No recording: campy-box did not set the board up, and box.required is true.")
 				self.EndLive()
 				self.EndWatch()
+				if self.devices is not None:
+					self.devices.After(self, 1) # what Devices.Before started: SpikeGLX's run, RECORDER
 				self.Status()
 				return 1
 		if self.presses:
@@ -1368,13 +1390,15 @@ class Session:
 
 	def Post(self):
 		# After a clean stop (post.CleanStop reads launcher.json, just written): post.py; a Ctrl-C from here on stops
-		# them between steps (ffmpeg, stopped mid-remux, leaves the original as it was)
+		# them between steps (ffmpeg, stopped mid-remux, leaves the original as it was). The computer is kept awake
+		# while they run, as campy-acquire kept it while it recorded (keepAwake)
 		from campy import post
 		self.state = "post"
 		self.Status()
 		pressed = self.presses
 		self.post_results = post.Run(self.folder, self.config.post, live_python=self.live_python,
-			stop=lambda: self.presses > pressed, only=None if self.config.video else post.NO_VIDEO_STEPS)
+			stop=lambda: self.presses > pressed, only=None if self.config.video else post.NO_VIDEO_STEPS,
+			keep_awake=bool(self.config.Value("keepAwake", True)))
 
 	def StartView(self):
 		view = Part("view", [self.ViewPython(), "-m", "luc3d_live.liveview", "--cameras", str(self.config.Cameras()[0]),
@@ -1902,7 +1926,12 @@ def RunMain(argv):
 		if config.pico is not None:
 			raise SessionError("This config drives a Pico (pico:): record it from the panel, campy-session panel {}, "
 				"which asks before starting and stopping the Pico.".format(args.config))
-		session = Session(config)
+		devices = None
+		if config.avisoft is not None:
+			# RECORDER's audio (campy/avisoft.py), started and stopped with the cameras as from the panel
+			from campy import devices as devicesmod
+			devices = devicesmod.Devices(config)
+		session = Session(config, devices=devices)
 		return session.Run()
 	except SessionError as e:
 		print("campy-session: {}".format(e), file=sys.stderr)
@@ -1930,4 +1959,7 @@ def Main(argv=None):
 
 
 if __name__ == "__main__":
-	Main()
+	# As campy.session, not __main__: campy/devices.py imports campy.session, and a second copy of this module would have
+	# a SessionError of its own, which Steps' except clauses don't catch (a device's refusal then crashed with a traceback)
+	from campy import session as _session
+	_session.Main()
