@@ -1,13 +1,14 @@
 """
-campy-live-view's audio section (campy/liveaudio.py): the .wav files Avisoft
-RECORDER USGH writes as it records, read as they grow, each channel's level
-and spectrogram, and what the section says when there is nothing to show.
+campy-live-view's audio section (campy/liveaudio.py): Avisoft RECORDER
+USGH's ring buffer (ring.wav), read as RECORDER writes it round and round,
+and .wav files read as they grow; each channel's level and spectrogram, and
+what the section says when there is nothing to show.
 The files are made here, written in chunks as RECORDER writes them: a 44-byte
 header whose sizes are 0 until the file is closed, then a chunk of its own
 after the samples (as RECORDER's on 2026-12-10).
 """
 
-import datetime, os, struct, threading, time
+import json, os, struct, threading, time
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 
 from campy import liveaudio, liveview
+from fake_recorder.ringwav import RingWriter
 
 RATE = 250000
 
@@ -318,7 +320,7 @@ def test_a_file_that_stops_growing_is_said(tmp_path):
 	assert (np.abs(row.astype(int) - liveaudio.WARN).sum(-1) < 60).any() # "not growing", in red
 
 
-# -------------------------------------------------------------- RECORDER's pieces (avisoft.split_s)
+# -------------------------------------------------------------- RECORDER's ring buffer (avisoft.ring)
 
 class Locks:
 	"""RECORDER's hold on the file it writes: no other program can open it (a sharing violation on Windows, which
@@ -334,114 +336,165 @@ class Locks:
 			raise PermissionError(13, "Permission denied", str(path))
 		return self.real(path, *args, **kwargs)
 
-	def Hold(self, rec):
-		self.held = {os.path.normcase(rec.path)}
+	def Hold(self, path):
+		self.held = {os.path.normcase(str(path))}
 
 
-def test_recorders_pieces_are_read_in_order_as_it_closes_each(tmp_path, monkeypatch):
-	# With avisoft.split_s, RECORDER closes each channel's file every 0.25 s and starts the next, holding the one it
-	# writes: the section reads each piece once it is closed, all of it, in order, so the sound goes on unbroken
+def frames(n, start=0, channels=2):
+	"""n frames of channels' 16-bit samples, each its own (its frame number and channel), bit 0 high on the first
+	channel (the 416H's DIN): (the bytes, the samples as the section reads them)."""
+	k = np.arange(start, start + n)[:, None] * channels + np.arange(channels)
+	x = ((k * 7919) % 60000 - 30000).astype("<i2")
+	x[:, 0] |= 1
+	return x.tobytes(), (x & ~1).astype(np.float32) / 32768
+
+
+def test_the_ring_buffer_is_read_as_recorder_writes_it_round_and_round(tmp_path):
+	# Every sample once, in order, across three laps, whatever the steps: the pointer's wrap, a step that wraps, the
+	# first lap's data chunk growing (its size the bytes so far, the TIME and RING chunks moving along after it)
+	ring = RingWriter(str(tmp_path / "ring.wav"), RATE, 2, 8192 * 4) # a ring of 4 of RECORDER's blocks
+	tail = liveaudio.RingTail(ring.path)
+	got, want, at = [], [], 0
+	assert tail.Read().shape == (0, 2) # nothing written yet
+	for n in [8192] * 3 + [5000, 11384, 8192, 3, 8189] + [8192] * 6 + [20000, 7]:
+		raw, x = frames(n, at)
+		ring.Write(raw)
+		want.append(x)
+		at += n
+		got.append(tail.Read())
+	assert ring.written // ring.size >= 3
+	assert np.array_equal(np.concatenate(got), np.concatenate(want))
+	assert tail.skipped == 0 and tail.fmt["rate"] == RATE and tail.fmt["channels"] == 2
+	assert tail.Read().shape == (0, 2) # nothing new
+
+
+def test_on_first_sight_the_ring_is_read_from_its_last_seconds(tmp_path):
+	ring = RingWriter(str(tmp_path / "ring.wav"), 25000, 1, 25000) # a 1 s ring
+	raw, x = frames(10000, channels=1)
+	ring.Write(raw) # 0.4 s, in the first lap
+	assert np.array_equal(liveaudio.RingTail(ring.path).Read(back_s=5), x) # all there is
+	assert np.array_equal(liveaudio.RingTail(ring.path).Read(back_s=0.1), x[-2500:])
+	raw, x = frames(25000, 10000, channels=1)
+	ring.Write(raw) # a full lap more: at most three quarters of the ring (RECORDER may be writing over the oldest)
+	assert np.array_equal(liveaudio.RingTail(ring.path).Read(back_s=5), x[-int(25000 * liveaudio.RING_MOST):])
+
+
+def test_far_behind_the_ring_reader_goes_on_from_its_newest_three_quarters(tmp_path):
+	# The view held up for more than three quarters of the ring: the oldest of it may be being written over, so the
+	# reader goes on from the newest three quarters, and counts it (the summary's audio_ring skipped)
+	ring = RingWriter(str(tmp_path / "ring.wav"), 25000, 1, 25000)
+	tail = liveaudio.RingTail(ring.path)
+	tail.Read()
+	raw, x = frames(15000, channels=1)
+	ring.Write(raw)
+	assert np.array_equal(tail.Read(), x) and tail.skipped == 0 # 0.6 of the ring, read as one
+	ring.Write(frames(25000, 15000, channels=1)[0])
+	raw, x = frames(15000, 40000, channels=1)
+	ring.Write(raw)
+	got = tail.Read()
+	assert tail.skipped == 1 and len(got) == int(25000 * liveaudio.RING_MOST) and np.array_equal(got[-15000:], x)
+
+
+def test_a_ring_begun_again_or_not_a_ring(tmp_path):
+	path = str(tmp_path / "ring.wav")
+	ring = RingWriter(path, 25000, 1, 25000)
+	ring.Write(frames(20000, channels=1)[0])
+	tail = liveaudio.RingTail(path)
+	assert len(tail.Read(back_s=5)) == int(25000 * liveaudio.RING_MOST)
+	# RECORDER started again into the folder: a new ring, its pointer behind the one read: read from its start
+	ring = RingWriter(path, 25000, 1, 25000)
+	raw, x = frames(3000, channels=1)
+	ring.Write(raw)
+	assert np.array_equal(tail.Read(back_s=5), x)
+	# No RING chunk yet (RECORDER writing its header): nothing yet, said by the section as waiting
+	with open(path, "r+b") as f:
+		f.truncate(44 + 3000 * 2 + 84)
+	assert liveaudio.RingTail(path).Read() is None
+	# A RING chunk that isn't RECORDER's ring as this reads it: said, never misread as sound
+	with open(path, "r+b") as f:
+		f.seek(0, os.SEEK_END)
+		f.write(b"RING" + struct.pack("<I", 8) + b"last" + struct.pack("<I", 7))
+	with pytest.raises(liveaudio.WavError, match="not a ring buffer"):
+		liveaudio.RingTail(path).Read()
+
+
+def test_the_section_reads_recorders_ring_buffer_in_its_own_thread(tmp_path):
+	# With avisoft.ring, RECORDER writes ring.wav beside its channels' folders, and holds the channels' own files: the
+	# section reads the ring, every channel from it (named as RECORDER's folders are), the 416H's sync bit not sound.
+	# RECORDER's blocks (8,192 samples) come every 33 ms, between the section's looks as well as on them
+	audio = tmp_path / "audio"
+	(audio / "ch1").mkdir(parents=True)
+	(audio / "ch2").mkdir()
+	(audio / "avisoft.json").write_text(json.dumps({"ring": True, "started": 1.0, "stopped": None}))
+	ring = RingWriter(str(audio / "ring.wav"), RATE, 2, 1 << 20)
+	section = section_at(str(audio), every_s=0.02)
+	section.Want(900, section.Height(2))
+	section.Start()
+	try:
+		written = 0
+		for k in range(16): # 0.5 s, a block every 33 ms
+			t = (written + np.arange(8192)) / RATE
+			x = np.stack([0.2 * np.sin(2 * np.pi * 45e3 * t), 0.02 * np.sin(2 * np.pi * 80e3 * t)], 1)
+			raw = pcm(x)
+			raw[:, 0] |= 1 # the sync line high: not sound
+			ring.Write(raw.tobytes())
+			written += 8192
+			time.sleep(0.033)
+		deadline = time.monotonic() + 10
+		while time.monotonic() < deadline and min((c.samples for c in section.channels.values()), default=0) < written:
+			time.sleep(0.02)
+		assert sorted(section.channels) == ["ch1", "ch2"]
+		ch1, ch2 = section.channels["ch1"], section.channels["ch2"]
+		assert ch1.samples == ch2.samples == written
+		assert ch1.Level() == pytest.approx(20 * np.log10(0.2 / np.sqrt(2)), abs=0.1)
+		assert ch2.Level() == pytest.approx(20 * np.log10(0.02 / np.sqrt(2)), abs=0.2)
+		assert abs(ch1.Strongest() - 45e3) < 500 and abs(ch2.Strongest() - 80e3) < 500
+		assert "RECORDER's ring buffer" in section.said and "250 kHz" in section.said and not section.errors
+		assert section.ring.moves >= 2 and section.ring.skipped == 0
+	finally:
+		section.Stop()
+
+
+def test_the_section_waits_for_the_ring_then_goes_on_to_the_channels_files_once_it_is_removed(tmp_path, monkeypatch):
 	locks = Locks(monkeypatch)
 	audio = tmp_path / "audio"
-	audio.mkdir()
-	(audio / "avisoft.json").write_text('{"split_s": 0.25, "sync_channel": 1}')
-	n = RATE // 4
-	recs, written = [], 0
-
-	def piece(k):
-		nonlocal written
-		rec = Recorder(str(audio / "ch1" / "audio_261210183651_{:05d}.wav".format(5 + k)))
-		rec.Write(tone(0.25, 40, 0.2, start=written))
-		written += n
-		recs.append(rec)
-		locks.Hold(rec) # being written
-		return rec
-
-	first = piece(0)
+	(audio / "ch1").mkdir(parents=True)
+	(audio / "avisoft.json").write_text(json.dumps({"ring": True, "started": 1.0, "stopped": None}))
+	rec = Recorder(str(audio / "ch1" / "audio_1.wav"))
+	rec.Write(tone(0.2, 40, 0.1))
+	locks.Hold(rec.path) # RECORDER writing it
 	section = section_at(str(audio))
 	section.Look(now=0.0)
-	assert "Permission denied" in section.errors["ch1"] and "avisoft.split_s" in section.errors["ch1"] # none closed yet
-	first.Close()
-	piece(1)
-	section.Look(now=liveaudio.LOOK_EVERY_S)
-	ch1 = section.channels["ch1"]
-	assert ch1.samples == n and "ch1" not in section.errors # the closed piece, all of it (under 5 s)
-	assert section.waiting["ch1"] == recs[1].path
-	assert "each 0.25 s piece as RECORDER closes it" in section.said
-	# Three more closed between two looks: each read, in order, from its start
-	for k in range(1, 4):
-		recs[k].Close()
-		piece(k + 1)
-	section.Look(now=2 * liveaudio.LOOK_EVERY_S)
-	assert ch1.samples == 4 * n and section.tails["ch1"].path == recs[3].path
-	assert abs(ch1.Strongest() - 40e3) < 500
-	# One tone across the pieces, at its level
-	assert ch1.Level() == pytest.approx(20 * np.log10(0.2 / np.sqrt(2)), abs=0.1)
-	# A long while with nothing closed: said, after twice split_s and 1 s (here: STALLED_S, 2 s)
-	section.Look(now=2 * liveaudio.LOOK_EVERY_S + 2.5)
-	row = section.Picture()[liveaudio.TITLE_H:liveaudio.TITLE_H + liveaudio.ROW_H, :liveaudio.LEFT]
-	assert (np.abs(row.astype(int) - liveaudio.WARN).sum(-1) < 60).any()
+	assert "waiting for RECORDER's ring buffer (ring.wav)" in section.said and not section.errors
+	ring = RingWriter(str(audio / "ring.wav"), RATE, 1, 1 << 16)
+	section.Look(now=0.05)
+	assert "RECORDER's ring buffer" in section.said and not section.channels # begun, nothing written yet
+	ring.Write(pcm(tone(0.1, 40, 0.1)).tobytes())
+	section.Look(now=0.1)
+	assert section.channels["ch1"].samples == RATE // 10
+	# A moment RECORDER won't let the ring be read: counted, the picture kept, said only if it lasts (no new sound)
+	locks.Hold(ring.path)
+	section.Look(now=0.15)
+	assert section.refused == 1 and not section.errors and section.channels["ch1"].samples == RATE // 10
+	locks.Hold(rec.path)
+	# RECORDER closed: campy removes the ring, and the section goes on with the channel's own file, closed now
+	rec.Close()
+	locks.held = set()
+	os.remove(ring.path)
+	(audio / "avisoft.json").write_text(json.dumps({"ring": True, "started": 1.0, "stopped": 2.0}))
+	section.Look(now=1.2)
+	assert section.ring is None and section.channels["ch1"].samples == RATE // 5 and "ring buffer" not in section.said
+	assert section.lastRing.moves == 1 # kept for the summary's audio_ring
 
 
-def test_a_piece_closed_between_two_listings_is_read_at_the_next_look(tmp_path, monkeypatch):
-	# The folder is listed only every LOOK_EVERY_S (1 s), and RECORDER starts 4 pieces a second: each next piece is
-	# found by its name (the number one up, started within the seconds after the last), so a closed piece is read at
-	# the next look (EVERY_S, 0.05 s), not at the next listing, up to 1 s later
+def test_a_file_recorder_holds_says_to_turn_its_ring_buffer_on(tmp_path, monkeypatch):
 	locks = Locks(monkeypatch)
-	audio = tmp_path / "audio"
-	audio.mkdir()
-	(audio / "avisoft.json").write_text('{"split_s": 0.25, "sync_channel": 1}')
-	start = datetime.datetime(2026, 12, 10, 23, 59, 58) # across midnight, the month's and the year's end too
-	n = RATE // 4
-	recs = []
-
-	def piece(k):
-		at = start + datetime.timedelta(seconds=0.26 * k) # pieces 0.26 s apart, as RECORDER's 33 ms blocks make them
-		rec = Recorder(str(audio / "ch1" / "audio_{}_{:05d}.wav".format(at.strftime("%y%m%d%H%M%S"), 5 + k)))
-		rec.Write(tone(0.25, 40, 0.2))
-		recs.append(rec)
-		locks.Hold(rec)
-		return rec
-
-	piece(0).Close()
-	piece(1)
-	section = section_at(str(audio))
-	section.Look(now=0.0) # the listing: pieces 0 and 1
-	ch1 = section.channels["ch1"]
-	assert ch1.samples == n and section.waiting["ch1"] == recs[1].path
-	for k in range(1, 12): # 3 s of pieces, none listed: each read at the look after it closed
-		recs[k].Close()
-		piece(k + 1)
-		section.Look(now=0.05 * k)
-		assert ch1.samples == (k + 1) * n, k
-		assert section.tails["ch1"].path == recs[k].path and section.waiting.get("ch1") == recs[k + 1].path, k
-	assert "ch1" not in section.errors
-	# How long after RECORDER closed it each piece was read: one each, in the summary (audio_behind_ms)
-	assert len(section.behindMs) == 11 and all(-50 < ms < 5000 for ms in section.behindMs)
-	# Named otherwise (not RECORDER's <time>_<number>): found by the listing, as before
-	assert liveaudio.NextPiece(str(audio / "ch1" / "other.wav"), 0.25) is None
-
-
-def test_far_behind_the_section_goes_on_from_the_newest_closed_piece(tmp_path, monkeypatch):
-	locks = Locks(monkeypatch)
-	audio = tmp_path / "audio"
-	recs = []
-	for k in range(liveaudio.BEHIND_FILES + 10):
-		rec = Recorder(str(audio / "ch1" / "audio_{:05d}.wav".format(k)))
-		rec.Write(tone(0.01, 30, 0.1))
-		recs.append(rec)
-	for rec in recs[:-1]:
-		rec.Close()
-	locks.Hold(recs[-1])
-	section = section_at(str(audio))
+	rec = Recorder(str(tmp_path / "audio" / "ch1" / "audio_1.wav"))
+	rec.Write(tone(0.1, 40, 0.1))
+	locks.Hold(rec.path)
+	section = section_at(str(tmp_path / "audio"))
 	section.Look(now=0.0)
-	assert section.tails["ch1"].path == recs[-2].path # first sight: the newest it can read (RECORDER holds the last)
-	section.tails["ch1"] = liveaudio.WavTail(recs[0].path) # held up at the first, with all the others closed since
-	section.tails["ch1"].Read(now=0.0)
-	before = section.channels["ch1"].samples
-	section.Look(now=liveaudio.LOOK_EVERY_S)
-	assert section.tails["ch1"].path == recs[-2].path # on from the newest it can read, not through 49 pieces
-	assert section.channels["ch1"].samples - before <= 2 * RATE // 100
+	assert "Permission denied" in section.errors["ch1"] and "avisoft.ring" in section.errors["ch1"]
 
 
 def test_a_band_above_the_files_nyquist():

@@ -7,16 +7,22 @@ starts with the cameras when the config has an avisoft: section: it writes
 <recording>/audio/ch1/*.wav, ch2/*.wav, ... (one folder per channel, 16-bit at
 250 kHz on the 416H) as it records. RECORDER lets no other program read a
 file while it writes it (a sharing violation, whatever the way of opening it:
-Dell Pro Tower Plus, 10 December 2026), so the audio is seen as RECORDER
-closes its files: with avisoft.split_s (0.25 s, say) campy has it close them
-that often, and this reads each channel's pieces in order, each as soon as it
-can be opened (30-75 ms after the split there). Each next piece is found by
-RECORDER's name for it (NextPiece: its number one up), not by the folder's
-listing, which comes once a second (LOOK_EVERY_S). A file another program lets
-be read as it is written is read as it grows. This reads what each channel's
-files have gained since it last looked, in a thread of its own (Section),
-and draws the section's picture there too: the window's drawing thread only
-shows it, so the cameras' view and its timing are not held up by it.
+Dell Pro Tower Plus, 10 December 2026). With avisoft.ring, it also writes
+the audio as it comes into its ring buffer, <recording>/audio/ring.wav, which
+it does let be read: one fixed-size .wav file of every channel (about 4 s),
+written round and round, with its write pointer in a chunk after the samples
+(RingTail). While that file is there, this reads it: every channel's samples
+since the last look, from the one file. RECORDER moves the pointer every
+8,192 samples (33 ms at 250 kHz). On a Dell Pro Tower Plus with a 416H (14
+December 2026, 8 cameras and live 3D, two 20-minute recordings), a reader
+polling it every 5 or 10 ms had each sync pulse 42 ms after it happened
+(median; 72 ms for 99 in 100, 90 ms at most) and was never refused the file.
+Without a ring buffer, each channel's newest .wav file is read as it grows,
+when it can be (another program's, or one RECORDER has closed). This reads in
+a thread of its own (Section), every 50 ms (EVERY_S: up to that much more
+delay), and draws the section's picture there too: the window's drawing
+thread only shows it, so the cameras' view and its timing are not held up by
+it.
 
 For each channel, a row:
 - its level: a bar from -90 to 0 dBFS, the RMS over the last 0.1 s (a full
@@ -46,16 +52,28 @@ order (2 ms of a 5 s picture, once a file). Each look opens the file for reading
 shares reading and writing on Windows), and reads only what it gained: on
 first sight of a file, its last --audio-seconds.
 
+RECORDER USGH 4.4.2.36's ring.wav: a 44-byte header; the data chunk, whose
+size is the bytes written so far in the first lap and the ring's size after
+(4,194,304: 1,048,576 frames of two 16-bit channels); then RECORDER's TIME
+chunk and a RING chunk of four sub-chunks, each a tag, its size (4) and its
+value: last (the write pointer, bytes from the first sample), loop (how many
+times round), offs (where the samples start: the data chunk's) and size (the
+ring's bytes). Each look reads from where the last one stopped to loop x size
++ last, wrapping round at the ring's end; at most three quarters of the ring
+at once (RING_MOST: RECORDER may be writing over the oldest), so a view held
+up longer goes on from there (counted: skipped). The channels are named as
+RECORDER's folders are (ch1, ch2...).
+
 When there is nothing to show, the section says why, and never stops the
 view: no recording's folder yet (the cameras' feeds say it once campy
 records; --audio-folder names one), a recording with no audio folder (its
-config has no avisoft: section), no .wav file in it yet, a file RECORDER
-won't let be read and no closed piece before it (avisoft.split_s is off), a
-file that cannot be read (said with the error), and no new samples for a
-while (2 s, or twice split_s and 1 s).
+config has no avisoft: section), no .wav file in it yet, a ring buffer
+RECORDER hasn't written yet (avisoft.ring), a file RECORDER won't let be
+read (its ring buffer off), a file that cannot be read (said with the
+error), and no new samples for 2 s.
 """
 
-import datetime, json, os, re, struct, threading, time
+import json, os, struct, threading, time
 from collections import deque
 
 import numpy as np
@@ -72,10 +90,12 @@ PEAK_HOLD_S = 2.0
 CLIP_HOLD_S = 3.0
 CLIP = 0.999 # of full scale
 METER_DB = (-90.0, 0.0)
-STALLED_S = 2.0 # said when no new samples came for this long (or twice avisoft.split_s and 1 s)
-BEHIND_FILES = 40 # more closed pieces than this not read yet (the view held up): on from the newest closed one
-LOOK_EVERY_S = 1.0 # the folder is listed again this often (for a new file, or channel; each next piece: NextPiece)
-RECORDER_NAME = re.compile(r"^(.*?)(\d{12})_(\d+)(\.wav)$", re.IGNORECASE) # <prefix><yymmddHHMMSS>_<number>.wav
+STALLED_S = 2.0 # said when no new samples came for this long
+LOOK_EVERY_S = 1.0 # the folder is listed again this often (for a new file, or channel), and avisoft.json read
+RING_WAV = "ring.wav" # RECORDER's ring buffer, in the audio folder (avisoft.RING_WAV)
+RING_TAGS = (b"last", b"loop", b"offs", b"size") # its RING chunk's sub-chunks
+RING_MOST = 0.75 # of the ring: read at most this much at once (older, RECORDER may be writing over)
+RECORD = "avisoft.json" # in the audio folder (avisoft.RECORD)
 EVERY_S = 0.05 # the thread reads and draws this often
 HEADER_BYTES = 1 << 16 # a .wav file's chunks before its samples are within this
 FLOOR_FOLLOW = 0.2 # how fast the colours' floor follows the picture's median, a look
@@ -208,6 +228,89 @@ class WavTail:
 		return Decode(raw, fmt)
 
 
+def Chunks(f, length):
+	"""{id: (offset of its data, its size)} of a RIFF file's chunks (the first of each id), from their headers only."""
+	out, at = {}, 12
+	while at + 8 <= length:
+		f.seek(at)
+		head = f.read(8)
+		if len(head) < 8:
+			break
+		cid, size = head[:4], struct.unpack("<I", head[4:])[0]
+		out.setdefault(cid, (at + 8, size))
+		at += 8 + size + (size & 1)
+	return out
+
+
+def RingFields(raw):
+	"""A RING chunk's {last, loop, offs, size}: four sub-chunks, each its tag, its size (4) and its value. None when
+	it isn't that."""
+	found = {}
+	for tag in RING_TAGS:
+		i = raw.find(tag)
+		if i < 0 or i + 12 > len(raw) or struct.unpack("<I", raw[i + 4:i + 8])[0] != 4:
+			return None
+		found[tag.decode()] = struct.unpack("<I", raw[i + 8:i + 12])[0]
+	return found
+
+
+class RingTail:
+	"""
+	RECORDER's ring buffer (ring.wav), as it writes it: Read gives every
+	channel's samples written since the last Read (frames, channels), on the
+	first its last back_s (as far as the ring and RING_MOST go); None while
+	RECORDER hasn't written its RING chunk yet. WavError when the file isn't
+	a ring buffer as RECORDER USGH 4.4.2.36 writes it.
+	"""
+
+	def __init__(self, path):
+		self.path = path
+		self.fmt = None
+		self.at = None # bytes written (loop x size + last) up to which read; None: nothing read yet
+		self.moves = 0 # reads that found new samples
+		self.skipped = 0 # reads that found more than RING_MOST of the ring new, and went on from there
+
+	def Read(self, back_s=SECONDS, now=None):
+		with open(self.path, "rb") as f:
+			f.seek(0, os.SEEK_END)
+			length = f.tell()
+			f.seek(0)
+			fmt = Header(f.read(4096))
+			if fmt is None:
+				return None
+			chunks = Chunks(f, length)
+			if b"RING" not in chunks:
+				return None
+			f.seek(chunks[b"RING"][0])
+			ring = RingFields(f.read(min(chunks[b"RING"][1], 256)))
+			block = fmt["block"]
+			if ring is None or ring["offs"] != fmt["offset"] or ring["size"] < 2 * block or ring["size"] % block or \
+					not 0 <= ring["last"] < ring["size"]:
+				raise WavError("not a ring buffer as RECORDER USGH writes it (its RING chunk: {})".format(ring))
+			self.fmt, size = fmt, ring["size"]
+			written = ring["loop"] * size + ring["last"]
+			most = int(size * RING_MOST) // block * block
+			if self.at is None or written < self.at:
+				# The first look, or the ring begun again (RECORDER started again into this folder): its last back_s
+				self.at = max(0, written - min(int(back_s * fmt["rate"]) * block, most))
+			elif written - self.at > most:
+				self.skipped += 1
+				self.at = written - most
+			new = written - self.at
+			if new <= 0:
+				return np.zeros((0, fmt["channels"]), np.float32)
+			start = self.at % size
+			f.seek(fmt["offset"] + start)
+			raw = f.read(min(new, size - start))
+			if start + new > size:
+				f.seek(fmt["offset"])
+				raw += f.read(start + new - size)
+		raw = raw[:len(raw) - len(raw) % block]
+		self.at += len(raw)
+		self.moves += 1
+		return Decode(raw, fmt)
+
+
 class Channel:
 	"""One channel's level and spectrogram, from its samples as they come (Add)."""
 
@@ -293,7 +396,8 @@ def Files(folder):
 	{label: [paths]}: each channel's .wav files in folder, in RECORDER's
 	order (their names: its file numbers count up): of each folder in it
 	(RECORDER's ch1, ch2...), labelled by its name, and of the folder itself
-	("audio"). {} when none; None when folder is not there.
+	("audio"), RECORDER's ring buffer (ring.wav) left out. {} when none; None
+	when folder is not there.
 	"""
 	if not os.path.isdir(folder):
 		return None
@@ -301,7 +405,8 @@ def Files(folder):
 
 	def Look(where, label):
 		try:
-			names = sorted(e.name for e in os.scandir(where) if e.name.lower().endswith(".wav") and e.is_file())
+			names = sorted(e.name for e in os.scandir(where) if e.name.lower().endswith(".wav") and
+				e.name.lower() != RING_WAV and e.is_file())
 		except OSError:
 			return
 		if names:
@@ -340,16 +445,19 @@ def Shrink(db, h, w):
 class Section:
 	"""
 	The audio section: a thread (Start, Stop) that reads the audio folder's
-	channels' .wav files (folder(): the folder, or None) and draws the section's
+	ring buffer (ring.wav), or else its channels' .wav files (folder(): the
+	folder, or None), and draws the section's
 	picture at the size asked (Want), which Picture gives. Look does one
 	round, in the caller's thread (as tests do).
 	"""
 
 	def __init__(self, folder, seconds=SECONDS, band_khz=BAND_KHZ, range_db=RANGE_DB, every_s=EVERY_S):
 		self.folder = folder
-		self.split = 0 # avisoft.json's split_s: RECORDER closes its files this often
-		self.dataAt = {} # label: when its samples last came (monotonic)
-		self.waiting = {} # label: the piece RECORDER is writing, after every closed one is read
+		self.recorded = {} # avisoft.json (campy/avisoft.py), at the last listing
+		self.ring = None # RingTail, while the folder has RECORDER's ring buffer
+		self.lastRing = None # the last RingTail, kept after the ring is removed (its counts, for the summary)
+		self.refused = 0 # looks at the ring buffer that couldn't open it (RECORDER may lock it for a moment)
+		self.dataAt = {} # channel: when its samples last came (monotonic)
 		self.seconds, self.band, self.rangeDb, self.every = seconds, tuple(band_khz), range_db, every_s
 		self.size = (900, TITLE_H + 2 * ROW_H) # width, height
 		self.where = None # the audio folder looked at
@@ -362,7 +470,6 @@ class Section:
 		self.picture = None # the last one drawn (BGR), with the size it was asked at
 		self.lookMs = deque(maxlen=36000) # each Look's time (reading, the FFTs, the drawing)
 		self.listMs = deque(maxlen=3600) # each listing's time (Files)
-		self.behindMs = deque(maxlen=36000) # each piece: from RECORDER closing it (its time) to its first read
 		self.thread, self.stop = None, threading.Event()
 		self.lock = threading.Lock()
 
@@ -416,19 +523,25 @@ class Section:
 		folder = self.folder()
 		if folder != self.where:
 			self.where, self.tails, self.channels, self.errors, self.found = folder, {}, {}, {}, None
-			self.dataAt, self.waiting, self.split = {}, {}, 0
+			self.dataAt, self.ring, self.recorded = {}, None, {}
 			self.listedAt = -np.inf
 		if folder is None:
 			self.said = "Audio: no recording yet (the cameras' live feeds say its folder once campy records)."
+		elif os.path.isfile(os.path.join(folder, RING_WAV)):
+			self.ReadRing(os.path.join(folder, RING_WAV), now)
 		else:
+			if self.ring is not None: # removed once RECORDER closed: on with the channels' own files
+				self.ring, self.channels, self.errors, self.dataAt = None, {}, {}, {}
 			if now - self.listedAt >= LOOK_EVERY_S:
 				self.listedAt = now
 				listed = time.perf_counter()
 				self.found = Files(folder)
 				self.listMs.append((time.perf_counter() - listed) * 1e3)
-				self.split = Split(folder)
+				self.recorded = Recorded(folder)
 			if self.found is None:
 				self.said = "Audio: none in this recording: no {} (its config has no avisoft: section).".format(folder)
+			elif self.recorded.get("ring") and not self.recorded.get("stopped"):
+				self.said = "Audio: waiting for RECORDER's ring buffer ({}) in {} (avisoft.ring).".format(RING_WAV, folder)
 			elif not self.found:
 				self.said = "Audio: waiting for RECORDER's .wav files in {}.".format(folder)
 			else:
@@ -436,70 +549,61 @@ class Section:
 		self.Draw(now)
 		self.lookMs.append((time.perf_counter() - start) * 1e3)
 
+	def ReadRing(self, path, now):
+		"""Every channel's samples since the last look, from RECORDER's ring buffer."""
+		if self.ring is None or self.ring.path != path:
+			self.ring, self.channels, self.errors, self.dataAt, self.tails = RingTail(path), {}, {}, {}, {}
+			self.lastRing = self.ring
+		try:
+			x = self.ring.Read(self.seconds, now)
+		except PermissionError:
+			self.refused += 1 # for a moment, as RECORDER writes it: a longer while shows as no new sound
+			x = None
+		except (OSError, WavError) as e:
+			self.errors[RING_WAV] = "{}: {}".format(RING_WAV, getattr(e, "strerror", None) or e)
+			return
+		self.errors.pop(RING_WAV, None)
+		if self.ring.fmt is None:
+			self.said = "Audio: waiting for RECORDER's ring buffer to begin ({}).".format(os.path.join(self.where,
+				RING_WAV))
+			return
+		if x is not None and len(x):
+			self.Add(RING_WAV, x, self.ring.fmt["rate"], now, ["ch{}".format(k + 1) for k in range(x.shape[1])])
+		self.said = "Audio (u): {}, {:g} kHz, RECORDER's ring buffer; the last {:g} s".format(self.where,
+			self.ring.fmt["rate"] / 1e3, self.seconds)
+
 	def Read(self, now):
 		for label, files in sorted(self.found.items()):
 			self.ReadChannel(label, files, now)
 		rates = sorted({c.rate for c in self.channels.values()})
-		self.said = "Audio (u): {}{}; the last {:g} s{}".format(self.where, ", " + ", ".join("{:g} kHz".format(r / 1e3)
-			for r in rates) if rates else "", self.seconds, ", each {:g} s piece as RECORDER closes it".format(self.split)
-			if self.split else "")
+		self.said = "Audio (u): {}{}; the last {:g} s".format(self.where, ", " + ", ".join("{:g} kHz".format(r / 1e3)
+			for r in rates) if rates else "", self.seconds)
 
 	def ReadChannel(self, label, files, now):
-		"""A channel's samples since the last look: on from its piece being read, through each later one that can be
-		opened, in order; on first sight (or far behind), from the newest one that can be."""
+		"""A channel's samples since the last look, from its newest .wav file as it grows: on from the start of a newer
+		one when the one before was read to its end, else from its last seconds."""
 		tail = self.tails.get(label)
-		at = files.index(tail.path) if tail is not None and tail.path in files else None
-		if at is None or len(files) - 1 - at > BEHIND_FILES:
-			at, tail = len(files) - 1, WavTail(files[-1])
-			self.tails[label] = tail
-		while True:
-			try:
-				x = tail.Read(self.seconds, now)
-			except PermissionError as e:
-				# RECORDER writing it, and letting no other program read it: the piece before (closed), on first sight
-				if tail.pos is None and at > 0:
-					at -= 1
-					tail = self.tails[label] = WavTail(files[at])
-					continue
-				self.waiting.pop(label, None)
-				self.errors[label] = "{}: {} (RECORDER lets no program read the file it writes: avisoft.split_s, 0.25, " \
-					"has it closed that often)".format(os.path.basename(tail.path), e.strerror or e)
-				return
-			except (OSError, WavError) as e:
-				self.errors[label] = "{}: {}".format(os.path.basename(tail.path), getattr(e, "strerror", None) or e)
-				return
-			self.errors.pop(label, None)
-			if x is not None and len(x):
-				self.Add(label, x, tail.fmt["rate"], now)
-			if not (tail.Done() or x is None or not len(x)):
-				self.waiting.pop(label, None)
-				return
-			if at + 1 >= len(files):
-				# The piece RECORDER started since the listing (4 a second, listed once): found by its name, so a
-				# piece is read once it is closed, not at the next listing
-				following = NextPiece(tail.path, self.split) if self.split else None
-				if following is None:
-					self.waiting.pop(label, None)
-					return
-				files.append(following)
-			# A later piece: on to it from its start, once it can be opened (RECORDER has closed it)
-			try:
-				with open(files[at + 1], "rb"):
-					pass
-				closed = os.stat(files[at + 1]).st_mtime
-			except PermissionError:
-				self.waiting[label] = files[at + 1]
-				return
-			except OSError:
-				return
-			self.behindMs.append((time.time() - closed) * 1e3)
-			at, tail = at + 1, WavTail(files[at + 1], start=True)
-			self.tails[label] = tail
+		if tail is None or tail.path != files[-1]:
+			tail = self.tails[label] = WavTail(files[-1], start=tail is not None and tail.Done())
+		try:
+			x = tail.Read(self.seconds, now)
+		except PermissionError as e:
+			self.errors[label] = "{}: {} (RECORDER lets no program read the file it writes: with avisoft.ring, " \
+				"campy-live-view reads its ring buffer instead)".format(os.path.basename(tail.path), e.strerror or e)
+			return
+		except (OSError, WavError) as e:
+			self.errors[label] = "{}: {}".format(os.path.basename(tail.path), getattr(e, "strerror", None) or e)
+			return
+		self.errors.pop(label, None)
+		if x is not None and len(x):
+			self.Add(label, x, tail.fmt["rate"], now)
 
-	def Add(self, label, x, rate, now):
-		self.dataAt[label] = now
+	def Add(self, label, x, rate, now, names=None):
+		"""A file's samples (frames, channels): each channel's named from names, else label (with :k for each of
+		several)."""
 		for k in range(x.shape[1]):
-			name = label if x.shape[1] == 1 else "{}:{}".format(label, k + 1)
+			name = names[k] if names else label if x.shape[1] == 1 else "{}:{}".format(label, k + 1)
+			self.dataAt[name] = now
 			channel = self.channels.get(name)
 			if channel is None or channel.rate != rate:
 				channel = self.channels[name] = Channel(name, rate, self.seconds, self.band)
@@ -519,7 +623,7 @@ class Section:
 			if y + rowH > h:
 				break
 			channel = self.channels.get(label)
-			self.Row(img[y:y + rowH], label, channel, self.errors.get(label), self.dataAt.get(label.split(":")[0]), now)
+			self.Row(img[y:y + rowH], label, channel, self.errors.get(label), self.dataAt.get(label), now)
 			y += rowH
 		with self.lock:
 			self.picture = img
@@ -549,8 +653,7 @@ class Section:
 		if channel.Clipped(now):
 			Bar(img, LEFT - 54, 38, LEFT - 10, 54, WARN)
 			Put(img, "CLIP", (LEFT - 50, 51), TEXT, 0.4)
-		stalled = max(STALLED_S, 2 * self.split + 1) if self.split else STALLED_S
-		if dataAt is not None and now - dataAt > stalled:
+		if dataAt is not None and now - dataAt > STALLED_S:
 			Put(img, "no new sound: {:.0f} s".format(now - dataAt), (6, 68), WARN, 0.4)
 		else:
 			Put(img, "{:g}-{:g} kHz".format(round(channel.band[0] / 1e3), round(channel.band[1] / 1e3)), (6, 68), DIM,
@@ -576,39 +679,14 @@ class Section:
 		Put(img, "{:g}".format(round(bottom)), (LEFT + 3, h - 6), TEXT, 0.38)
 
 
-def NextPiece(path, split_s):
-	"""
-	The piece RECORDER started after path, when it is there: RECORDER names
-	each <prefix><its start, yymmddHHMMSS>_<number>.wav, so the number one
-	up, started within the seconds a piece (split_s) and 2 s more make. None
-	when path is named otherwise, or no such piece is there yet: the next
-	listing (LOOK_EVERY_S) finds it then.
-	"""
-	named = RECORDER_NAME.match(os.path.basename(path))
-	if named is None:
-		return None
-	prefix, stamp, number, ext = named.groups()
+def Recorded(folder):
+	"""The audio folder's avisoft.json (campy/avisoft.py: ring, started, stopped...), or {}."""
 	try:
-		start = datetime.datetime.strptime(stamp, "%y%m%d%H%M%S")
-	except ValueError:
-		return None
-	following = str(int(number) + 1).zfill(len(number))
-	folder = os.path.dirname(path)
-	for k in range(int(split_s) + 3):
-		name = "{}{}_{}{}".format(prefix, (start + datetime.timedelta(seconds=k)).strftime("%y%m%d%H%M%S"), following,
-			ext)
-		if os.path.exists(os.path.join(folder, name)):
-			return os.path.join(folder, name)
-	return None
-
-
-def Split(folder):
-	"""avisoft.json's split_s (campy/avisoft.py): how often RECORDER closes its files; 0 when not split or unknown."""
-	try:
-		with open(os.path.join(folder, "avisoft.json")) as f:
-			return float(json.load(f).get("split_s") or 0)
-	except (OSError, ValueError, TypeError, AttributeError):
-		return 0.0
+		with open(os.path.join(folder, RECORD)) as f:
+			found = json.load(f)
+		return found if isinstance(found, dict) else {}
+	except (OSError, ValueError):
+		return {}
 
 
 def Fit(text, width, size=0.42):

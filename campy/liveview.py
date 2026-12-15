@@ -194,13 +194,17 @@ dBFS, the peak of the last 2 s, CLIP in red after a sample at full scale)
 and a spectrogram of the last --audio-seconds (5) from 20 to 125 kHz
 (--audio-khz), where mice's ultrasonic calls are. The recording's folder is
 the one the cameras' feeds say (as for the bookmarks), or --audio-folder. A
-thread of its own reads the files and draws the section (campy/liveaudio.py
-says how), so the cameras' view does not wait for it; the section says why
-when there is nothing to show (no recording yet, no audio in it, no .wav
-file yet, a file that cannot be read or has stopped growing). Its time is
-in the summary (audio_look_ms; with avisoft.split_s, audio_behind_ms: from
-RECORDER closing each piece to its first read, and audio_list_ms: each
-listing of the folder; in Qt's window audio_show_ms).
+thread of its own reads the audio as it is recorded and draws the section
+(campy/liveaudio.py says how), so the cameras' view does not wait for it.
+RECORDER lets no program read its .wav files while it writes them, so this
+needs its ring buffer on (avisoft.ring: true): the section then reads
+<recording>/audio/ring.wav, about 40-90 ms behind the sound (Dell Pro Tower
+Plus, 14 December 2026). The section says why when there is nothing to show
+(no recording yet, no audio in it, no ring buffer or .wav file yet, a file
+that cannot be read or has stopped growing). Its time is in the summary
+(audio_look_ms; audio_ring: the looks that found new samples, skipped any,
+or were refused the file; audio_list_ms: each listing of the folder; in
+Qt's window audio_show_ms).
 
 Bookmarks
 ---------
@@ -3289,9 +3293,8 @@ class Viewer:
 				"looks": len(self.audio.lookMs)}} if self.audio is not None else {}),
 			**({"audio_list_ms": {"p50": P(self.audio.listMs, 50), "p99": P(self.audio.listMs, 99),
 				"max": max(self.audio.listMs)}} if self.audio is not None and self.audio.listMs else {}),
-			**({"audio_behind_ms": {"p50": P(self.audio.behindMs, 50), "p99": P(self.audio.behindMs, 99),
-				"max": max(self.audio.behindMs), "pieces": len(self.audio.behindMs)}}
-				if self.audio is not None and self.audio.behindMs else {}),
+			**({"audio_ring": {"moves": self.audio.lastRing.moves, "skipped": self.audio.lastRing.skipped,
+				"refused": self.audio.refused}} if self.audio is not None and self.audio.lastRing is not None else {}),
 			**({"audio_show_ms": {"p50": P(self.audioShowMs, 50), "p99": P(self.audioShowMs, 99)}}
 				if self.audioShowMs else {}),
 			**({"qt_panel_ms": {"p50": P(self.panelMs, 50), "p99": P(self.panelMs, 99)}} if self.panelMs else {}),
