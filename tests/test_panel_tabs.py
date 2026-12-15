@@ -199,7 +199,8 @@ function Tab(o, script){ // o: {port, key, visible, closable (default true), fet
   t.origin = "http://127.0.0.1:" + t.port;
   const ctx = {console, Math, JSON, Object, Number, String, Promise, encodeURIComponent, URLSearchParams, Infinity,
     BroadcastChannel: Channel,
-    Date: {now: () => clock}, setTimeout: f => { t.timers.push(f); }, setInterval: () => 0,
+    Date: {now: () => clock}, setTimeout: f => { t.timers.push(f); }, clearTimeout: () => {}, setInterval: () => 0,
+    AbortController,
     fetch: o.fetch || (async () => { throw new Error("refused"); }),
     window: {close(){ t.closes++; if(t.closable) t.gone = true; }},
     location: {protocol: "http:", hostname: "127.0.0.1", port: String(t.port), pathname: "/", search: "?t=" + t.key,
@@ -354,6 +355,40 @@ console.log(JSON.stringify([first, whileWaiting, tooSoon, second, quick, slowed,
 	assert got == [n, n, n, 2 * n, 20 * n, 20 * n, 21 * n, 22 * n]
 
 
+def test_a_look_that_a_port_never_answers_is_given_up_and_the_tab_looks_again():
+	# Found in Chrome on the Mac: a port held by a program that takes a request and never answers kept one image of
+	# the look waiting for good, so the tab never looked again, and stayed beside its moved panel, broken
+	got = tabs_node(r"""
+const t = Tab({visible: true}); t.status(false); const first = t.asked; // none of the ports answers
+clock += 3000; t.status(false); const waiting = t.asked;                // its answers still awaited: no new look
+t.later();                                                              // 5 s on: given up
+clock += 2000; t.status(false); const again = t.asked;                  // so it looks again
+ports["8767"] = {size: [7, 3], key: "K"}; t.answer();
+console.log(JSON.stringify([first, waiting, again, t.replaced]));
+""")
+	n = 2 * (panel.PORTS - 1)
+	assert got == [n, n, 2 * n, "http://127.0.0.1:8767/?t=K"]
+
+
+def test_a_status_that_never_comes_is_given_up_and_the_tab_looks_for_its_panel():
+	# The same port, held, never answering the tab's status: the status was awaited for good, so the tab never
+	# found its panel gone and never looked for it; and a status was asked again every 2 s on top. Now one at a time,
+	# given up after a while
+	script = panelpage.OLD_KEY.split("<script>")[1].split("</script>")[0]
+	got = tabs_node(r"""
+let asked = 0;
+const never = (u, o) => { asked++; return new Promise((_, no) => o.signal.addEventListener("abort", () => no(new Error("aborted")))); };
+(async () => {
+  const t = Tab({visible: true, fetch: never}, """ + json.dumps(script) + r""");
+  await t.run("tick()"); await new Promise(r => setImmediate(r));
+  const once = [asked, t.asked];                     // one status asked for, none again while it is awaited; no look yet
+  t.later(); await new Promise(r => setImmediate(r)); // given up: the panel isn't here, so it looks for it
+  console.log(JSON.stringify([once, t.asked]));
+})();
+""")
+	assert got == [[1, 0], 2 * (panel.PORTS - 1)]
+
+
 def test_the_old_tabs_page_looks_for_its_panel_and_comes_back_when_its_key_works_again():
 	# OLD_KEY, served for an address with a key the panel here doesn't know, was a page without a script: it stayed
 	# as it was. Now it looks for its own panel on the other ports, gives way to a tab of the panel open now (TABS,
@@ -393,8 +428,9 @@ def page_tick(code):
 	fns = page_function("tick") + "\n" + page_function("closedPage")
 	return run_node(r"""
 let closes = 0, reloads = 0, rendered = 0, looked = 0, main = "", answer = null;
-const TAB = {out: false}, els = {};
+const TAB = {out: false, asking: false}, els = {};
 function tabAlive(alive){ if(!alive) looked++; } function tabAsk(){ return "&tab=x&on=1"; }
+function tabFetch(u){ return fetch(u); }
 function q(p){ return p + "?t=K"; }
 async function fetch(u){ if(answer === "down") throw new Error("refused"); if(answer === 403) return {ok: false, status: 403};
   return {ok: true, status: 200, json: async () => answer}; }

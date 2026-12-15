@@ -26,10 +26,17 @@ TABS = r"""
 // taken, and moves there with the same key: the panel's sign, /tab.png, is an image of a size of its own, which a page
 // can load from another port and measure (unlike a JSON answer, which the browser hides from it)
 const TAB = {id: Date.now().toString(36) + Math.random().toString(36).slice(2, 10), born: Date.now(), alive: false,
-  told: false, out: false, looked: -Infinity, looks: 0, looking: 0, moving: false};
+  told: false, out: false, asking: false, looked: -Infinity, looks: 0, looking: 0, look: 0, moving: false};
 // It looks every 3 s for a minute, then every 30 s: a tab on screen isn't slowed by the browser, and one left all night
 // beside a closed panel would otherwise knock on 38 closed ports every 3 s
 const TAB_SIGN = [@TAB_W@, @TAB_H@], TAB_PORTS = @PORTS@, TAB_LOOK_MS = [3000, 30000], TAB_QUICK_LOOKS = 20;
+// An answer not back after this long is taken as none: a port held by a program that takes a request and never
+// answers would otherwise keep a status, or a look, waiting for good, and the tab would never look for its panel again
+const TAB_STATUS_WAIT_MS = 10000, TAB_LOOK_WAIT_MS = 5000;
+function tabFetch(u){ // fetch, given up on after TAB_STATUS_WAIT_MS
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), TAB_STATUS_WAIT_MS);
+  return fetch(u, {signal: stop.signal}).finally(() => clearTimeout(timer));
+}
 let tabChannel = null; try { tabChannel = new BroadcastChannel("campy-panel"); } catch(e) {}
 function tabNow(){ return {id: TAB.id, born: TAB.born, alive: TAB.alive, visible: document.visibilityState == "visible"}; }
 function tabGivesWay(me, other){ // whether tab me gives way to tab other ({id, born, alive, visible} each): of two tabs, one does
@@ -58,10 +65,12 @@ function tabLook(){ // the panel with this tab's key on another port: this tab m
   // Never while the last look's answers are still coming (on Windows a closed port takes about 2 s to refuse)
   if(TAB.out || TAB.moving || TAB.looking || Date.now() - TAB.looked < TAB_LOOK_MS[TAB.looks < TAB_QUICK_LOOKS ? 0 : 1]) return;
   TAB.looked = Date.now(); TAB.looks++;
-  const here = Number(location.port) || (location.protocol == "https:" ? 443 : 80);
+  const here = Number(location.port) || (location.protocol == "https:" ? 443 : 80), look = ++TAB.look;
+  const done = () => { if(look == TAB.look && TAB.looking > 0) TAB.looking--; }; // answers to an earlier look don't count
+  setTimeout(() => { if(look == TAB.look) TAB.looking = 0; }, TAB_LOOK_WAIT_MS); // the ports not answered by then: none
   tabPorts(here).forEach(p => { const im = new Image(); TAB.looking++;
-    im.onerror = () => { TAB.looking--; };
-    im.onload = () => { TAB.looking--;
+    im.onerror = done;
+    im.onload = () => { done();
       if(TAB.out || TAB.moving || im.naturalWidth != TAB_SIGN[0] || im.naturalHeight != TAB_SIGN[1]) return;
       TAB.moving = true; location.replace(tabAt(p) + location.pathname + location.search); };
     im.src = tabAt(p) + "/tab.png?t=" + encodeURIComponent(key) + "&k=" + Date.now(); });
@@ -908,8 +917,9 @@ function gone(title, text){ // the page can't reach its panel: say so plainly, a
 }
 let pageVersion = null; // the campy whose status this page showed first
 async function tick(){
-  if(TAB.out) return;
-  let r = null; try { r = await fetch(q("/status.json") + tabAsk()); } catch(e) {}
+  if(TAB.out || TAB.asking) return; // one status asked for at a time
+  let r = null; TAB.asking = true;
+  try { r = await tabFetch(q("/status.json") + tabAsk()); } catch(e) {} finally { TAB.asking = false; }
   if(TAB.out) return;
   if(r && r.ok){
     const s = await r.json().catch(() => null);
@@ -1307,8 +1317,10 @@ open the panel, double-click the <b>campy recording</b> icon.</p></main><script>
 const key = new URLSearchParams(location.search).get("t") || "";
 @TABS@
 async function tick(){
-  if(TAB.out) return;
-  try { const r = await fetch("/status.json?t=" + encodeURIComponent(key) + tabAsk()); if(r.ok){ location.reload(); return; } } catch(e) {}
+  if(TAB.out || TAB.asking) return;
+  let r = null; TAB.asking = true;
+  try { r = await tabFetch("/status.json?t=" + encodeURIComponent(key) + tabAsk()); } catch(e) {} finally { TAB.asking = false; }
+  if(r && r.ok){ location.reload(); return; }
   tabAlive(false);
 }
 tick(); setInterval(tick, 2000);
