@@ -375,7 +375,8 @@ def test_recorder_closing_by_itself_is_said_at_once_not_at_the_end(tmp_path, hom
 def test_a_recorder_that_writes_nothing_while_it_runs_is_said(tmp_path, home, ring):
 	# Running, but writing nothing for avisoft.still_s: with the ring buffer on, its pointer stands still; without
 	# it, the .wav files don't grow. Said until it writes again (ring on, here), or to the end (ring off)
-	d, s, problems = the_devices(tmp_path, name="hangs.ini", ring=ring, still_s=2)
+	# still_s 3 s: the stand-in writes every 0.1 s, so only the hang file holds it up that long, even on a busy CI runner
+	d, s, problems = the_devices(tmp_path, name="hangs.ini", ring=ring, still_s=3)
 	d.Before(s)
 	assert watch_until(d, s, 5, lambda: d.audio_written is not None), d.steps
 	assert d.audio_written[0][0] == ("ring" if ring else "wav")
