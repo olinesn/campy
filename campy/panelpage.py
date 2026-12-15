@@ -58,6 +58,10 @@ function tabAlive(alive){ // after each status asked for: whether the panel answ
   if(first || was != alive) tabSay("hello");
   if(alive) TAB.looks = 0; else tabLook();
 }
+function tabWaiting(){ // a status still awaited: a tab whose panel had gone keeps looking for it meanwhile (its port may be
+  // held by a program that doesn't answer, while the panel is open on another)
+  if(TAB.told && !TAB.alive) tabLook();
+}
 function tabAsk(){ return "&tab=" + TAB.id + "&on=" + (document.visibilityState == "visible" ? 1 : 0); }
 function tabPorts(port){ const out = []; for(let p = Math.max(1, port - TAB_PORTS + 1); p <= Math.min(65535, port + TAB_PORTS - 1); p++) if(p != port) out.push(p); return out; }
 function tabAt(port){ return location.protocol + "//" + location.hostname + ":" + port; }
@@ -917,7 +921,8 @@ function gone(title, text){ // the page can't reach its panel: say so plainly, a
 }
 let pageVersion = null; // the campy whose status this page showed first
 async function tick(){
-  if(TAB.out || TAB.asking) return; // one status asked for at a time
+  if(TAB.out) return;
+  if(TAB.asking){ tabWaiting(); return; } // one status asked for at a time
   let r = null; TAB.asking = true;
   try { r = await tabFetch(q("/status.json") + tabAsk()); } catch(e) {} finally { TAB.asking = false; }
   if(TAB.out) return;
@@ -1317,7 +1322,8 @@ open the panel, double-click the <b>campy recording</b> icon.</p></main><script>
 const key = new URLSearchParams(location.search).get("t") || "";
 @TABS@
 async function tick(){
-  if(TAB.out || TAB.asking) return;
+  if(TAB.out) return;
+  if(TAB.asking){ tabWaiting(); return; }
   let r = null; TAB.asking = true;
   try { r = await tabFetch("/status.json?t=" + encodeURIComponent(key) + tabAsk()); } catch(e) {} finally { TAB.asking = false; }
   if(r && r.ok){ location.reload(); return; }

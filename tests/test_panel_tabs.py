@@ -429,10 +429,10 @@ def page_tick(code):
 	return run_node(r"""
 let closes = 0, reloads = 0, rendered = 0, looked = 0, main = "", answer = null;
 const TAB = {out: false, asking: false}, els = {};
-function tabAlive(alive){ if(!alive) looked++; } function tabAsk(){ return "&tab=x&on=1"; }
-function tabFetch(u){ return fetch(u); }
+function tabAlive(alive){ TAB.told = true; TAB.alive = alive; if(!alive) looked++; } function tabAsk(){ return "&tab=x&on=1"; }
+function tabFetch(u){ return fetch(u); } function tabWaiting(){ if(TAB.told && !TAB.alive) looked++; }
 function q(p){ return p + "?t=K"; }
-async function fetch(u){ if(answer === "down") throw new Error("refused"); if(answer === 403) return {ok: false, status: 403};
+async function fetch(u){ if(answer === "hang") return new Promise(() => {}); if(answer === "down") throw new Error("refused"); if(answer === 403) return {ok: false, status: 403};
   return {ok: true, status: 200, json: async () => answer}; }
 const window = {close(){ closes++; }}, location = {reload(){ reloads++; }};
 const $ = id => els[id] || (els[id] = {});
@@ -484,6 +484,20 @@ answer = {version: {text: "v2.12.0"}}; await tick(); // updated meanwhile: the p
 console.log(JSON.stringify([inPlace, reloads, looked]));
 """)
 	assert got == [[2, 0], 1, 2]
+
+
+def test_a_tab_whose_panel_had_gone_keeps_looking_while_a_status_is_awaited():
+	# Found in Chrome and Edge on the Mac: the panel closed, then its port taken by a program that never answers. The
+	# tab's status waited there 10 s, and the tab didn't look for the panel, open on the next port, meanwhile
+	got = page_tick(r"""
+answer = {version: {text: "v2.11.0"}}; await tick();
+answer = "hang"; tick(); tick();  // the panel there, its answer slow: no look
+const whileAlive = looked;
+TAB.asking = false; answer = "down"; await tick(); // gone
+answer = "hang"; tick(); tick(); tick(); // its port held, never answering: it looks, while the status is awaited
+console.log(JSON.stringify([whileAlive, looked]));
+""")
+	assert got == [0, 3]
 
 
 def test_both_pages_have_the_tabs_script():
