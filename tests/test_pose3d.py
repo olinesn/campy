@@ -219,6 +219,157 @@ def test_reprojection_check_drops_the_bad_view():
 	assert np.isnan(fixed[7]).all() and used[7] == 0
 
 
+# Dropping views at two thresholds (the 3D step's 50 px for its poses, 20 px for what the next set is
+# matched against): once, from the higher down, and the lower part after the poses are out
+
+def rig8():
+	# 8 cameras as on an 8-camera box: 4 looking down at an angle, 4 from the sides
+	return [look_at("top{}".format(i), (420 * np.cos(a), 420 * np.sin(a), 650)) for i, a in
+		enumerate(np.linspace(0, 2 * np.pi, 4, endpoint=False) + 0.3)] + \
+		[look_at("side{}".format(i), (650 * np.cos(a), 650 * np.sin(a), 220)) for i, a in
+		enumerate(np.linspace(0, 2 * np.pi, 4, endpoint=False) + 1.1)]
+
+
+def checked_one_threshold_at_a_time(xy, cameras, weights=None, reproj_threshold=None, frame=None, X=None):
+	# TriangulateChecked as it was before it dropped views once for both thresholds (campy 2.11.0)
+	xy = np.asarray(xy, float)
+	w = np.ones(xy.shape[:-1]) if weights is None else np.array(weights, float)
+	w[~np.isfinite(xy).all(-1)] = 0.0
+	frame = frame if frame is not None else pose3d._Frame(cameras)
+	X = pose3d.Triangulate(xy, cameras, w, frame) if X is None else np.array(X, float)
+	err = pose3d.ReprojectionErrors(X, xy, cameras, frame)
+	err[w <= 0] = np.nan
+	if reproj_threshold:
+		V = len(cameras)
+		for _ in range(V - 2):
+			e = np.where(np.isfinite(err), err, -1.0)
+			over = (e.max(0) > reproj_threshold) & ((w > 0).sum(0) > 2)
+			if not over.any():
+				break
+			idx = np.nonzero(over)
+			sub = (slice(None),) + idx
+			wx, xx = w[sub], xy[sub]
+			trial = np.repeat(wx[None], V, 0)
+			trial[np.arange(V), np.arange(V)] = 0.0
+			Xt = pose3d.Triangulate(np.broadcast_to(xx, (V,) + xx.shape).transpose(1, 0, 2, 3), cameras,
+				trial.transpose(1, 0, 2), frame)
+			et = pose3d.ReprojectionErrors(Xt, np.broadcast_to(xx[:, None], (V, V) + xx.shape[1:]), cameras, frame)
+			et = np.where(trial.transpose(1, 0, 2) > 0, et, -1.0).max(0)
+			et[wx <= 0] = np.inf
+			best = et.argmin(0)
+			k = np.arange(len(best))
+			w[(best,) + idx] = 0.0
+			X[idx] = Xt[best, k]
+			e = pose3d.ReprojectionErrors(X[idx], xx, cameras, frame)
+			e[w[sub] <= 0] = np.nan
+			err[sub] = e
+		bad = np.where(np.isfinite(err), err, -1.0).max(0) > reproj_threshold
+		X[bad] = np.nan
+		err[:, bad] = np.nan
+		w[:, bad] = 0.0
+	return X, err, (w > 0).sum(0)
+
+
+def disagreeing_views(cams, n_sets=40, seed=11):
+	# Normalized views (C, animals, nodes, 2) of 2 animals, with nodes misplaced in some cameras and, in about a
+	# third of the sets, one node of each animal that no two cameras put in the same place
+	rng = np.random.default_rng(seed)
+	X = scene(n_sets, n=2, seed=seed)
+	for f in range(n_sets):
+		px = np.stack([cam.Project(X[f]) for cam in cams]) + rng.normal(0, 0.7, (len(cams),) + X.shape[1:3] + (2,))
+		bad = rng.random(px.shape[:-1]) < 0.08
+		px[bad] += rng.uniform(-90, 90, (bad.sum(), 2))
+		if f % 3 == 0:
+			px[:, :, 4] += rng.uniform(-80, 80, (len(cams), 2, 2))
+		px[rng.random(px.shape[:-1]) < 0.05] = np.nan
+		yield np.stack([cam.Normalize(p) for cam, p in zip(cams, px)])
+
+
+def same_result(a, b):
+	# The same views kept and the same nodes dropped; the numbers as close as a matrix product's last bit
+	for u, v in zip(a, b):
+		assert u.shape == v.shape and np.array_equal(np.isnan(u), np.isnan(v))
+		assert np.allclose(u, v, rtol=0, atol=1e-9, equal_nan=True)
+
+
+def test_dropping_views_once_for_both_thresholds_is_the_same_as_each_on_its_own():
+	cams = rig8()
+	frame = pose3d._Frame(cams)
+	walked = 0
+	for xy in disagreeing_views(cams):
+		X = pose3d.Triangulate(xy, cams, None, frame)
+		at20, at50 = pose3d.TriangulateCheckedAt(xy, cams, [20, 50], None, frame, X, columns=[None, 1])
+		same_result(at20, checked_one_threshold_at_a_time(xy, cams, None, 20, frame, X))
+		same_result(at50, checked_one_threshold_at_a_time(xy[:, :1], cams, None, 50, frame, X[:1]))
+		# The lower first, and either alone, and off (0): the same
+		at50b, at20b, off = pose3d.TriangulateCheckedAt(xy, cams, [50, 20, 0], None, frame, X)
+		same_result(at20b, at20)
+		same_result(at50b, checked_one_threshold_at_a_time(xy, cams, None, 50, frame, X))
+		same_result(off, checked_one_threshold_at_a_time(xy, cams, None, 0, frame, X))
+		same_result(pose3d.TriangulateChecked(xy, cams, None, 20, frame), at20)
+		walked += int((at20[2] < np.isfinite(xy).all(-1).sum(0)).sum())
+	assert walked > 100 # views were dropped, many times
+
+
+def test_a_node_whose_views_never_agree_is_solved_again_once_per_view_it_loses(monkeypatch):
+	# 8 cameras, one node that every camera puts somewhere else: it loses views one at a time down to 2, each time
+	# trying without each view it still has (with 8 views 8 + 7 + ... + 3 = 33 solves). Before, each round tried
+	# without all 8 views, and it was all done twice, for 20 px and for 50 px (96)
+	cams = rig8()
+	X = scene(2, n=1, seed=3)
+	rng = np.random.default_rng(4)
+	solves = []
+	triangulate = pose3d.Triangulate
+	def Counted(xy, cameras, weights=None, frame=None):
+		solves.append(np.asarray(xy).reshape(len(cameras), -1, 2).shape[1])
+		return triangulate(xy, cameras, weights, frame)
+	monkeypatch.setattr(pose3d, "Triangulate", Counted)
+	tracker = pose3d.Tracker(cams, n_animals=1)
+	def Set(f, spread):
+		kp = np.stack([cam.Project(X[f]) for cam in cams]) + rng.normal(0, 0.3, (8, 1, 15, 2))
+		kp[:, 0, 6] += spread * np.stack([np.cos(np.arange(8) * 2.4), np.sin(np.arange(8) * 2.4)], -1)
+		return kp
+	tracker.Update(Set(0, 0), frame=0)
+	del solves[:]
+	poses = tracker.Update(Set(1, 500), frame=1)
+	assert np.isnan(poses.points3d[0, 6]).all() and np.isfinite(np.delete(poses.points3d[0], 6, 0)).all()
+	# One solve of every node from its views, then the bad node's trials: as many as the views it still has, each
+	# round, down to 3, and once (those of its views that are off every lens are not views)
+	n = solves[1]
+	assert solves[0] == 15 and n >= 5 and solves[1:] == list(range(n, 2, -1))
+
+
+def test_the_poses_come_before_what_only_the_next_set_needs():
+	# A node 20-50 px out in its views: this set's 3D keeps it (50 px), the 3D the next set is matched against
+	# drops views of it (20 px). Update(later=True) leaves that to Finish; the poses and what comes after are the
+	# same as without later
+	cams = rig8()
+	X = scene(6, n=2, seed=5)
+	rng = np.random.default_rng(6)
+	sets = []
+	for f in range(len(X)):
+		kp, sc, _ = observe(cams, X[f], rng, drop_node=0.05, instances=3)
+		kp[:, :2, 3] += rng.uniform(-30, 30, (8, 2, 2))
+		sets.append((kp, sc))
+	now = pose3d.Tracker(cams, n_animals=2)
+	later = pose3d.Tracker(cams, n_animals=2)
+	for f, (kp, sc) in enumerate(sets):
+		a = now.Update(kp, sc, frame=f)
+		before = later.X.copy() if later.X is not None else None
+		b = later.Update(kp, sc, frame=f, later=True)
+		for name in ("points3d", "reproj_px", "members", "n_views", "outside"):
+			assert np.array_equal(getattr(a, name), getattr(b, name), equal_nan=True), (f, name)
+		if f >= 1:
+			assert later.rest is not None and np.array_equal(later.X, before, equal_nan=True) # not yet
+		if f % 2:
+			later.Finish() # or left to the next Update
+			assert later.rest is None and np.array_equal(later.X, now.X, equal_nan=True)
+		later.Finish()
+		later.Finish() # once is enough
+		assert np.array_equal(later.X, now.X, equal_nan=True)
+	assert np.isfinite(a.points3d[:, 3]).any()
+
+
 # The 3D step works on whole sets at once (fewer, larger numpy operations); these hold it
 # to what one camera or one view at a time gives, to the last bit.
 
