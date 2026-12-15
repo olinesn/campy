@@ -278,7 +278,7 @@ KEYS = ("Keys: v one camera, g all (grid), arrows the previous or next camera, 1
 	"zoom a camera (drag: move it), 0 the whole frame, shift 0 one pixel for one; p (or d) predictions, r reprojections (as LUC3D), "
 	"l lines{}; u audio; k draw the cage; c campy-live on the fast CPUs or not; z window to the view; m bookmark (Shift+1-9: event 1-9); space pause, s save, q quit (asks first)")
 SHIFT = 4 # cv2's subpixel bits
-RADIUS_2D, RADIUS_3D = 5, 2 # px: half a detection's cross, a 3D node's dot
+RADIUS_2D, RADIUS_3D = 4, 2 # px: half a detection's cross, a 3D node's dot
 PALE = 0.55 # the predictions' colours: their identity's, this far toward white (Pale)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 LINE = 20 # px between the panel's lines
