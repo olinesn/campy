@@ -1,9 +1,10 @@
 """
 The devices' watch: campy-session's checks of the Pico, SpikeGLX and Avisoft
 RECORDER (the config's pico:, spikeglx: and avisoft: sections,
-campy/devices.py) while a panel recording runs, sent as alerts (campy/notify.py: Slack direct messages) and
-written to the recording's alerts.log, as campy-acquire's recording watch
-(campy/watch.py) does for the cameras.
+campy/devices.py) while a panel recording runs, sent as alerts
+(campy/notify.py: Slack direct messages) and written to the recording's
+alerts.log, as campy-acquire's recording watch (campy/watch.py) does for the
+cameras.
 
 It runs in campy-session's own loop (Session.Watch, every 0.2 s; checks every
 EVERY_S), and reads what the panel's page shows (Devices.Status: the Pico's
