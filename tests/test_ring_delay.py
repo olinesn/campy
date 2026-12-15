@@ -11,56 +11,30 @@ import time
 import numpy as np
 import pytest
 
+from fake_recorder.ringwav import RingWriter
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location("ring_delay", os.path.join(REPO, "tools", "ring_delay.py"))
 ring_delay = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ring_delay)
 
 RATE = 250000
-OFFSET = 44
-TIME = b"TIME" + struct.pack("<I", 76) + bytes(76)
 
 
-class Ring:
-	"""ring.wav as RECORDER USGH 4.4.2.36 writes it: a 44-byte header; the data chunk, whose size is the bytes written
-	so far in the first lap and the ring's after; then a TIME chunk and a RING chunk of four sub-chunks (a tag, 4, its
-	value) right after the samples. Write puts the samples in at the pointer, wrapping round, then moves the pointer.
-	(tests/fake_recorder/ringwav.py has the same writer once pull request 714 is in dev.)"""
+class Ring(RingWriter):
+	"""ring.wav as RECORDER USGH writes it (tests/fake_recorder/ringwav.py), two channels at RATE, written from numpy
+	arrays; offs puts that value in its RING chunk instead of where the samples start (44), as no RECORDER would."""
 
-	def __init__(self, path, frames, channels=2, offs=OFFSET):
-		self.path, self.block, self.offs = path, 2 * channels, offs
-		self.size = frames * self.block
-		self.written = 0
-		fmt = struct.pack("<HHIIHH", 1, channels, RATE, RATE * self.block, self.block, 16)
-		with open(path, "wb") as f:
-			f.write(b"RIFF" + struct.pack("<I", 0) + b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt + b"data" +
-				struct.pack("<I", 0))
-			self.Point(f)
+	def __init__(self, path, frames, offs=None):
+		super().__init__(path, RATE, 2, frames)
+		if offs is not None:
+			with open(path, "r+b") as f:
+				raw = f.read()
+				f.seek(raw.index(b"offs") + 8)
+				f.write(struct.pack("<I", offs))
 
 	def Write(self, samples):
-		raw = np.ascontiguousarray(samples, "<i2").tobytes()
-		assert len(raw) <= self.size
-		at = self.written % self.size
-		first = min(len(raw), self.size - at)
-		with open(self.path, "r+b") as f:
-			f.seek(OFFSET + at)
-			f.write(raw[:first])
-			if first < len(raw):
-				f.seek(OFFSET)
-				f.write(raw[first:])
-			self.written += len(raw)
-			self.Point(f)
-
-	def Point(self, f):
-		have = min(self.written, self.size)
-		body = b"".join(tag + struct.pack("<II", 4, value) for tag, value in ((b"last", self.written % self.size),
-			(b"loop", self.written // self.size), (b"offs", self.offs), (b"size", self.size)))
-		f.seek(4)
-		f.write(struct.pack("<I", 4 + 24 + 8 + have + len(TIME) + 8 + len(body)))
-		f.seek(OFFSET - 4)
-		f.write(struct.pack("<I", have))
-		f.seek(OFFSET + have)
-		f.write(TIME + b"RING" + struct.pack("<I", len(body)) + body)
+		super().Write(np.ascontiguousarray(samples, "<i2").tobytes())
 
 
 def Audio(n, rises, high=37, seed=0):
