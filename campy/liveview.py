@@ -57,7 +57,9 @@ back (as LUC3D, r is the reprojections).
 The calibration's world is often its first camera's, and knows nothing of the
 floor: up is at first away from where the cameras look, then the plane the
 animals' middles move in (--up x,y,z sets it), and the floor is under their
-lowest well triangulated nodes. It draws in about 1 ms (the grid and cameras
+lowest well triangulated nodes. With a cage (k, or campy-cage's from the box's
+grid), its floor is the floor instead: up is its normal (unless --up), and the
+grid is on it, along its sides. It draws in about 1 ms (the grid and cameras
 are drawn again only when the view of them moves).
 
 On its floor, each identity's trail: where its middle went over the last
@@ -1169,6 +1171,9 @@ class Scene:
 	plane their middles move in (unless --up), the floor is under their
 	lowest nodes, and the cage is where their middles went; only well
 	triangulated ones count (2 cameras or more, reprojected within GOOD_PX).
+	A cage (SetCage: drawn with k, or campy-cage's from the box's grid) comes
+	ahead of the animals: up is its floor's normal (unless --up), the floor
+	and the cage's middle are its floor's, and the grid runs along its sides.
 
 	Learn also keeps each identity's trail (its middle over the last
 	trail_seconds) and the occupancy (Occupancy: where the middles have been
@@ -1202,6 +1207,8 @@ class Scene:
 		self.middles = deque(maxlen=1000) # well triangulated animals' middles
 		self.taken = 0
 		self.cache = (None, None, None)
+		self.cageFloor = None # the pose3d.Cage the floor stands on (SetCage), ahead of the animals
+		self.along = None # with it, its floor's first side: the grid runs along its sides
 		self.Level(self.camerasUp)
 		self.Reset()
 		self.trailSeconds = float(trail_seconds)
@@ -1220,16 +1227,64 @@ class Scene:
 
 	def Basis(self, up):
 		# The floor's directions under up: e1 toward the cameras' side, e2 = up x e1 (e1, e2, up:
-		# right-handed, as the calibration's world)
+		# right-handed, as the calibration's world). With a cage, along its sides: e1 the one nearest the
+		# cameras' side
 		side = self.side - (self.side @ up) * up
 		if np.linalg.norm(side) < 1e-6 * self.reach:
 			side = np.cross(up, [1.0, 0, 0]) if abs(up[0]) < 0.9 else np.cross(up, [0, 1.0, 0])
+		if self.along is not None:
+			a = self.along - (self.along @ up) * up
+			if np.linalg.norm(a) > 1e-6:
+				a = Unit(a)
+				b = np.cross(up, a)
+				side = max((a, b, -a, -b), key=lambda d: float(d @ side))
 		e1 = Unit(side)
 		return e1, np.cross(up, e1)
 
 	def Level(self, up):
 		self.up = Unit(up)
 		self.e1, self.e2 = self.Basis(self.up)
+
+	def Place(self, up, floor, home, extent):
+		# The floor levelled again: up, its height above the target along up, the cage's middle and how far it
+		# goes; the view on it again (or moved with the floor, once the mouse has moved it), the occupancy's cells
+		# moved to the new floor
+		before = self.Ground()
+		self.floor, self.home, self.extent = floor, home, extent
+		self.Level(up)
+		if not self.touched:
+			self.Reset()
+		else:
+			self.centre = self.centre + self.Ground() - before # the view moves with the floor
+		self.occupancy.Rebase(self.FloorBasis())
+		self.heatStamp += 1
+		self.cache = (None, None, None) # the grid drawn again: it may have turned about up alone
+
+	def SetCage(self, cage):
+		"""
+		The cage (a pose3d.Cage, or None): drawn, and its floor the floor,
+		ahead of the animals (the owner's ask, 10 December 2026: the grid
+		was level with the animals, the cage tilted across it). Up is its
+		floor's normal, towards its top, unless --up said it; the floor is
+		its floor (with --up, at its corners' middle); the grid's middle is
+		its floor's middle, the grid runs along its sides, and the view
+		shows it. Learn then levels nothing (it keeps the trails and the
+		occupancy); without a cage, it levels with the animals again.
+		"""
+		self.cage = cage.Edges() if cage is not None else None
+		self.cageFloor = cage
+		if cage is None:
+			if self.along is not None:
+				self.along = None
+				self.Place(self.up, self.floor, self.home, self.extent) # the grid as the cameras' side has it
+			return
+		up = self.camerasUp if self.fixedUp else Unit(cage.up)
+		self.along = cage.corners[1] - cage.corners[0]
+		e = np.stack(self.Basis(up))
+		home = cage.origin
+		floor = float((home - self.target) @ up)
+		extent = float(np.abs((cage.corners - home) @ e.T).max())
+		self.Place(up, floor, home, extent)
 
 	def Reset(self):
 		# From the cameras' side, 50 degrees up, everything in view: the cage (extent around its middle, 0.15
@@ -1342,7 +1397,7 @@ class Scene:
 		if self.heatAt is None or t - self.heatAt >= HEAT_EVERY_S:
 			self.heatStamp, self.heatAt = self.heatStamp + 1, t
 		self.taken += 1
-		if self.taken % 15 != 1 or len(self.nodes) < 100:
+		if self.cageFloor is not None or self.taken % 15 != 1 or len(self.nodes) < 100: # a cage: its floor is the floor
 			return
 		def Near(P): # without what is far from the rest (detections outside the cage)
 			P = np.array(P)
@@ -1368,16 +1423,7 @@ class Scene:
 			extent = float(np.round(max(0.15 * self.reach, (hi - lo).max() / 2 + 0.1 * self.reach) / step) * step)
 		if floor == self.floor and up is self.up and home is self.home and extent == self.extent:
 			return
-		before = self.Ground()
-		self.floor, self.home, self.extent = floor, home, extent
-		if up is not self.up:
-			self.Level(up)
-		if not self.touched:
-			self.Reset()
-		else:
-			self.centre = self.centre + self.Ground() - before # the view moves with the floor
-		self.occupancy.Rebase(self.FloorBasis())
-		self.heatStamp += 1
+		self.Place(up, floor, home, extent)
 
 	def Lines(self, img, view, segments, color, thickness=1):
 		# World segments (N, 2, 3) on img: cut where they go behind the virtual camera, then at its edges
@@ -1926,7 +1972,7 @@ class Viewer:
 		if grid != self.cageGrid:
 			self.cageGrid, self.names, self.namesFor = grid, None, None # checked again with this grid
 		if self.scene is not None:
-			self.scene.cage = self.cage.Edges() if self.cage is not None else None
+			self.scene.SetCage(self.cage) # drawn in 3D, and its floor the 3D view's
 			self.moved = True
 		self.panned = True # drawn again, paused too
 
@@ -3549,7 +3595,8 @@ def ParseArgs(argv=None):
 	p.add_argument("--heat-minutes", type=float, default=0, help="The occupancy: where the animals went over the last "
 		"this many minutes (0: since campy-live's results began).")
 	p.add_argument("--up", type=Direction, default=None, help="The world's up in the calibration, as x,y,z "
-		"(default: away from where the cameras look, when they look down).")
+		"(default: the cage floor's normal, with a cage; else away from where the cameras look, when they look down, "
+		"then the plane the animals move on).")
 	p.add_argument("--bad-px", type=float, default=livehealth.BAD_PX, help="An identity whose reprojection error "
 		"(campy-live's, mean over the nodes; its median over the last 0.5 s, not to flicker) is above this is drawn "
 		"dimmed and dashed, its label red (0: never).")
