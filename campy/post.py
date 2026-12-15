@@ -59,7 +59,9 @@ audio    with RECORDER's audio (an avisoft: section, campy/avisoft.py: audio/)
          audio's clock: <wav>_frames.csv (frame k, from 0, is aligned.csv's
          trigger k + 1), with <wav>_syncmatch.csv and .json (each pulse, the
          fit, the clock's drift). Each .wav file is matched on its own (RECORDER
-         may split a long recording). Skipped without audio or sync.json.
+         may split a long recording). It says each dropout RECORDER logged
+         (its ch<n>.log): the audio's clock jumps there. Skipped without
+         audio or sync.json.
 calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
@@ -132,12 +134,23 @@ cameraError, videoError or frameTimesError. Otherwise each is skipped, with why 
 command that runs them anyway (--force) once the recording has been looked
 at. A crashed recording keeps its fragmented videos, which are readable up to
 their last second.
+
+While they run, the computer is kept out of sleep and standby (keepAwake, as
+campy-acquire keeps it while it records: campy/keepawake.py), and it is let
+go when they end, however they end. campy-acquire's request ends with the
+recording, so a PC whose sleep timeout isn't Never, with nobody touching it,
+would otherwise sleep through them: on a Dell Pro Tower Plus with Modern
+Standby (12 December 2026), the steps after a 20-minute recording went into
+standby 5 s into their audio step and finished 21 hours later, when the PC
+next woke for long enough. The request is the recording's, screen included: Windows
+lists it as "campy is running the steps after a recording" (powercfg
+/requests, as administrator).
 """
 
 import argparse, contextlib, csv, glob, hashlib, io, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, uuid
 from datetime import datetime
 
-from campy import align, avisoft, copycheck, newfiles, segments, strictjson
+from campy import align, avisoft, copycheck, keepawake, newfiles, segments, strictjson
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
@@ -146,6 +159,7 @@ STEPS = ("remux", "join", "align", "calibrate", "cage", "audio", "export", "copy
 NO_VIDEO_STEPS = ("copy", "run")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov")
 SPARE_BYTES = 200 * 1024 ** 2 # left free on the disk besides the remuxed copy
+AWAKE_REASON = "campy is running the steps after a recording" # their keepAwake request, as Windows lists it
 
 
 class PostError(Exception):
@@ -657,12 +671,12 @@ def Triggers(folder):
 
 
 def StepAudio(folder, settings, log, stop=None):
-	if settings.get("audio", True) is False:
-		return "skipped", "audio is off"
-	from campy import syncmatch
 	audio = os.path.join(folder, avisoft.FOLDER)
 	if not avisoft.Wavs(audio):
 		return "skipped", "no audio in this recording"
+	if settings.get("audio", True) is False:
+		return "skipped", "audio is off"
+	from campy import syncmatch
 	sync = os.path.join(folder, newfiles.SYNC_FILE)
 	if not os.path.isfile(sync):
 		return "skipped", "no {}: the trigger had no sync line (syncPin), so the audio can't be put on the frames' " \
@@ -675,7 +689,7 @@ def StepAudio(folder, settings, log, stop=None):
 	if not wavs:
 		return "failed", "no .wav file of channel {} (avisoft.sync_channel) in {}".format(channel, audio)
 	triggers = Triggers(folder)
-	done, failed = [], []
+	done, failed, pulses = [], [], None # pulses: the sync pulses' span on the audio's clock (s), of the last file matched
 	for wav in wavs:
 		if stop and stop():
 			return "failed", "stopped (Ctrl-C)"
@@ -686,7 +700,7 @@ def StepAudio(folder, settings, log, stop=None):
 		out = io.StringIO()
 		try:
 			with contextlib.redirect_stdout(out):
-				summary, _ = syncmatch.Run(args)
+				summary, rows = syncmatch.Run(args)
 		except SystemExit as e: # campy-syncmatch's refusals: no pulse in bit 0, no match...
 			for text in out.getvalue().splitlines():
 				log.Say("  " + text)
@@ -694,12 +708,45 @@ def StepAudio(folder, settings, log, stop=None):
 			continue
 		for text in out.getvalue().splitlines():
 			log.Say("  " + text)
+		matched = [r["recorder_s"] for r in rows if r.get("pulse") is not None and r["pulse"] >= 0]
+		pulses = (min(matched), max(matched)) if matched else None
 		done.append("{}: {} of {} pulses matched, {:+.1f} ppm, residuals {:.1f} us at most".format(name,
 			summary["matched"], summary["rises"], summary["drift_ppm"], summary["residual_us_max"]))
 	text = "; ".join(done + failed)
 	if triggers and done:
 		text += " ({} frames on the audio's clock in each _frames.csv)".format(triggers)
+	dropouts = avisoft.Dropouts(audio)
+	if dropouts:
+		text += "; " + DropoutsSaid(dropouts, pulses if len(done) == 1 else None)
+		log.Say("  RECORDER logged {} dropout{} (its ch<n>.log)".format(len(dropouts), "s" if len(dropouts) > 1 else ""))
 	return ("failed" if failed else "done"), text
+
+
+def DropoutsSaid(dropouts, pulses=None):
+	"""
+	What the audio step says of RECORDER's dropouts (avisoft.Dropouts): where
+	its clock jumps, so frames' times near one are off. With the sync pulses'
+	span on the audio's clock (the first and last matched, s; one file matched),
+	each before the first or after the last pulse, by more than a second (the
+	log's clock against the audio's), is said to touch no frame.
+	"""
+	def Where(seconds):
+		if pulses is None or seconds is None:
+			return None
+		if seconds < pulses[0] - 1:
+			return "before the first frame"
+		if seconds > pulses[1] + 1:
+			return "after the last frame"
+		return "during the frames"
+	places = [Where(seconds) for _, _, seconds in dropouts]
+	items = ", ".join("{} ({}{})".format(when, ", ".join(labels), "; " + where if where else "")
+		for (when, labels, _), where in zip(dropouts, places))
+	n = len(dropouts)
+	if all(where in ("before the first frame", "after the last frame") for where in places):
+		return "RECORDER logged {} dropout{}, outside the frames, so no frame's time is affected: {}".format(n,
+			"s" if n > 1 else "", items)
+	return "RECORDER logged {} dropout{}, where the audio's clock jumps, so the frames' times near {} are off: {}".format(
+		n, "s" if n > 1 else "", "them" if n > 1 else "it", items)
 
 
 def StepCalibrate(folder, settings, log, stop=None):
@@ -1718,7 +1765,8 @@ def StepLine(step, state, message):
 	return "{}: {}, {}.".format(step, state, message)
 
 
-def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None, stop=None, out=None, delete=False):
+def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None, stop=None, out=None, delete=False,
+		keep_awake=True):
 	"""
 	Runs the post-steps on folder: those of only (all by default), each
 	unless done already (force: again, and after an unclean stop too).
@@ -1729,17 +1777,25 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 	The copy step, to its delete, holds the recording's CopyLock: another
 	copy of it (the panel's, or one by hand) is waited for first, and found
 	done, or the recording deleted by it (CopiedMeanwhile).
+	keep_awake: the config's keepAwake. While the steps run, the computer is
+	kept out of sleep and standby, as campy-acquire keeps it while it
+	records; the request is let go when they end, fail or are stopped.
 	"""
 	folder = os.path.abspath(folder)
 	lock = CopyLock(folder)
+	awake = keepawake.KeepAwake(keep_awake, reason=AWAKE_REASON) # started by Steps, after a clean stop only
 	try:
-		return Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock)
+		return Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake)
 	finally:
-		lock.Release()
+		try:
+			lock.Release()
+		finally:
+			awake.Stop()
 
 
-def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock):
-	# Run's, the copy step's lock (CopyLock) taken here and let go by Run
+def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake):
+	# Run's, the copy step's lock (CopyLock) taken here and let go by Run, and the keepAwake request started here and
+	# let go by Run
 	log = Log(folder, out)
 	state = Load(folder)
 	results = {}
@@ -1775,6 +1831,16 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 			state["steps"][step] = {"state": "skipped", "message": results[step][1], "time": Stamp()}
 		Save(folder, state)
 		return results
+	# The computer stays awake until the steps have ended (Run lets it go): campy-acquire's request ended with the
+	# recording, and a PC whose sleep timeout isn't Never would otherwise sleep through them (12 December 2026: 21
+	# hours, on a Dell Pro Tower Plus with Modern Standby). The screen too, as while recording: Windows' documents
+	# don't say that the system's request alone keeps a Modern Standby PC out of standby once its screen is off
+	awake.Start()
+	if awake.how:
+		log.Say("Keeping this computer awake for the steps after the recording (keepAwake): {}.".format(awake.how))
+	elif awake.problem:
+		log.Say("Could not keep this computer awake for the steps after the recording: {}. Set its sleep timeout to "
+			"Never, or they may stop until it next wakes.".format(awake.problem))
 	for step in steps:
 		if step == "copy" and CopyTo(settings) and lock.fd is None:
 			# One copy of a recording at a time (CopyLock): the panel's, or another by hand, may be copying it,
@@ -1901,7 +1967,7 @@ def Main(argv=None):
 		print("campy-session post: --only takes {}".format(", ".join(STEPS)), file=sys.stderr)
 		return 1
 	config_path = args.config or os.path.join(folder, "logs", "session-config.yaml")
-	settings, live = dict(session.POST_DEFAULTS), {}
+	settings, live, keep_awake = dict(session.POST_DEFAULTS), {}, True
 	if os.path.isfile(config_path):
 		try:
 			config = session.Config(config_path)
@@ -1909,6 +1975,7 @@ def Main(argv=None):
 			print("campy-session post: {}".format(e), file=sys.stderr)
 			return 1
 		settings, live = config.post, config.live or {}
+		keep_awake = bool(config.Value("keepAwake", True)) # the recording's, its command line's included
 	copy = settings.get("copy") if isinstance(settings.get("copy"), dict) else {}
 	delete = args.delete_after_verify or bool(copy.get("delete_after_verify"))
 	if args.to:
@@ -1918,7 +1985,7 @@ def Main(argv=None):
 	except session.SessionError:
 		live_python = None
 	results = Run(folder, settings, live_python=live_python, only=only, force=args.force, ffmpeg=args.ffmpeg or None,
-		delete=delete)
+		delete=delete, keep_awake=keep_awake)
 	local = results.pop("local", None)
 	if delete and local is None and results.get("copy", ("",))[0] == "done":
 		to = settings["copy"].get("to") if isinstance(settings.get("copy"), dict) else settings.get("copy")

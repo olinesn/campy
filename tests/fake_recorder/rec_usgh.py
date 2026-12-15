@@ -3,10 +3,15 @@ A stand-in for Avisoft's RECORDER USGH (tests/test_avisoft.py): rec_usgh.py /CFG
 <folder>/ch1/<name>_<n>.wav, 16-bit mono at 25 kHz, a piece every 0.1 s, until it is asked to close (SIGTERM, or
 SIGBREAK/Ctrl-Break on Windows), then finishes the file and exits 0. What it does is chosen by the configuration's
 name: "silent" writes nothing; "quits" exits 3 at once; "dies" exits 4 after 1 s of audio; "stubborn" ignores the
-request to close.
+request to close. With its ring buffer on (the configuration's [Ring] flags=1, read from the copy campy puts in
+<folder>), it also writes <folder>/ring.wav as RECORDER does (tests/fake_recorder/ringwav.py), a 1 s ring, and
+leaves it there.
 """
 
-import os, signal, sys, time, wave
+import os, re, signal, sys, time, wave
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) # run as a program of its own (runpy) too
+from ringwav import RingWriter # noqa: E402 (after its folder is on the path)
 
 args = dict(a[1:].split("=", 1) if "=" in a else (a[1:], "") for a in sys.argv[1:])
 name, folder = args.get("CFG", ""), args.get("DIR", ".")
@@ -24,11 +29,20 @@ if "silent" not in name and "AUT" in args:
 	out.setnchannels(1)
 	out.setsampwidth(2)
 	out.setframerate(25000)
+ring = None
+try:
+	with open(os.path.join(folder, name), errors="replace") as f:
+		if out is not None and re.search(r"(?ms)^\[Ring\][^\[]*^flags=1\s*$", f.read()):
+			ring = RingWriter(os.path.join(folder, "ring.wav"), 25000, 1, 25000)
+except OSError:
+	pass
 t0 = time.monotonic()
 while not asked:
 	if out is not None:
 		out.writeframes(b"\x01\x00" * 2500) # 0.1 s; bit 0 high, as an unwired digital input reads
 		raw.flush()
+		if ring is not None:
+			ring.Write(b"\x01\x00" * 2500)
 	if "dies" in name and time.monotonic() - t0 > 1:
 		out.close()
 		raw.close()

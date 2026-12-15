@@ -5,7 +5,9 @@ file to grow, closed after them; what happens when it doesn't start, shows a dia
 campy-session post's audio step (campy/post.py), which puts every frame on the audio's clock with campy-syncmatch.
 """
 
-import csv, json, os, signal, stat, subprocess, sys, time, types, wave
+import csv, datetime, json, os, signal, stat, subprocess, sys, time, types, wave
+
+import numpy as np
 
 import pytest
 
@@ -32,9 +34,13 @@ def close_fake(proc):
 	return True
 
 
+# A configuration as RECORDER USGH 4.4.2 saves one: its ring buffer off (flags=2), Windows' line endings
+INI = "[Configuration]\r\ntypech0=11\r\n[Ring]\r\nflags=2\r\nbuffersize=1048576\r\n[Trigger]\r\nflags=1\r\n"
+
+
 def recorder(tmp_path, name="lab416.ini", dialogs=None, **given):
 	ini = tmp_path / name
-	ini.write_text("[Configuration]\ntypech0=11\n")
+	ini.write_bytes(INI.encode())
 	section = session.Section("avisoft", dict({"config": str(ini), "exe": FAKE, "start_timeout_s": 10}, **given),
 		avisoft.KEYS)
 	return avisoft.Avisoft(section, say=lambda text: None, popen=popen_fake, dialogs=dialogs or (lambda pid: []),
@@ -78,7 +84,9 @@ def test_recorder_that_writes_nothing_is_closed_and_the_reason_said(tmp_path):
 
 
 def test_recorder_that_closes_at_once_says_its_exit_code(tmp_path):
-	with pytest.raises(avisoft.AvisoftError, match=r"closed 0 s after it started \(exit code 3\), writing no audio"):
+	# Seen soon, not at once: the fake RECORDER is a Python process, looked at every 0.25 s, and on a busy Windows
+	# runner it took over half a second to start and end ("closed 1 s after it started", 14 December 2026)
+	with pytest.raises(avisoft.AvisoftError, match=r"closed [0-2] s after it started \(exit code 3\), writing no audio"):
 		recorder(tmp_path, name="quits.ini").Start(str(tmp_path / "rec"))
 
 
@@ -130,6 +138,160 @@ def test_the_section_is_checked(tmp_path):
 	a.section = dict(a.section, exe=str(tmp_path / "rec_usgh.exe"))
 	with pytest.raises(avisoft.AvisoftError, match=r"isn't at .*rec_usgh\.exe \(avisoft\.exe\)"):
 		a.Check()
+
+
+# ------------------------------------------------------------------ RECORDER's ring buffer (avisoft.ring)
+
+def test_the_ring_buffer_is_turned_on_in_campys_copy_of_the_configuration(tmp_path):
+	# RECORDER lets no program read the .wav files it writes, but does its ring buffer (ring.wav), which campy-live-view
+	# reads: on in campy's copy ([Ring] flags=1, which made ring.wav on the Dell Pro Tower Plus, 14 December 2026;
+	# RECORDER saved it as flags=2, which didn't), nothing else changed, the given file untouched
+	a = recorder(tmp_path, ring=True)
+	rec = tmp_path / "2026-12-14_18-57-29"
+	said = a.Start(str(rec))
+	audio = rec / "audio"
+	try:
+		assert "its ring buffer on (avisoft.ring)" in said
+		copy = (tmp_path / "configurations" / "campylab416.ini").read_bytes()
+		assert copy == INI.replace("[Ring]\r\nflags=2", "[Ring]\r\nflags=1").encode()
+		assert (audio / "campylab416.ini").read_bytes() == copy and (tmp_path / "lab416.ini").read_bytes() == INI.encode()
+		record = json.loads((audio / "avisoft.json").read_text())
+		assert record["ring"] is True and record["ring_flags_before"] == "2"
+		# The stand-in RECORDER, as RECORDER, writes its ring as it records
+		deadline = time.monotonic() + 5
+		while time.monotonic() < deadline and not (audio / "ring.wav").exists():
+			time.sleep(0.05)
+		assert (audio / "ring.wav").exists()
+	finally:
+		said = a.Stop()
+	# Once RECORDER has closed: removed (the channels' files hold all of it), and never listed with them
+	assert said.endswith("; its ring buffer's ring.wav removed") and not (audio / "ring.wav").exists()
+	record = json.loads((audio / "avisoft.json").read_text())
+	assert record["ring_removed"] == ["ring.wav"] and list(record["files"]) == [os.path.join("ch1", "campylab416_00001.wav")]
+	# Off (the default): RECORDER's configuration as it is, and no ring
+	(tmp_path / "off").mkdir()
+	b = recorder(tmp_path / "off")
+	assert b.section["ring"] is False and b.ConfigName()[0] == "campylab416.ini"
+	assert (tmp_path / "off" / "configurations" / "campylab416.ini").read_bytes() == INI.encode()
+
+
+def test_a_configuration_named_in_recorders_folder_is_copied_with_the_ring_on(tmp_path):
+	# A name, not a path: used as it is with the ring off; copied as campy<name>.ini with it on, so that RECORDER's own
+	# configuration is never changed (and a name with an underscore is fine then: the copy has none)
+	folder = tmp_path / "configurations"
+	folder.mkdir()
+	(folder / "two_mics.ini").write_bytes(INI.encode())
+	section = session.Section("avisoft", {"config": "two_mics.ini", "exe": FAKE, "ring": True}, avisoft.KEYS)
+	a = avisoft.Avisoft(section, config_folder=str(folder), running=lambda exe: False)
+	a.Check()
+	assert a.ConfigName() == ("campytwomics.ini", str(folder / "campytwomics.ini"))
+	assert b"[Ring]\r\nflags=1\r\n" in (folder / "campytwomics.ini").read_bytes()
+	assert (folder / "two_mics.ini").read_bytes() == INI.encode()
+
+
+def test_a_configuration_with_no_ring_section_is_refused_with_the_ring_on():
+	text, was = avisoft.RingConfig("[Ring]\nFlags = 0\nbuffersize=5\n[Other]\nflags=2\n") # another section's flags left
+	assert text == "[Ring]\nFlags =1\nbuffersize=5\n[Other]\nflags=2\n" and was == "0"
+	for bad in ("[Configuration]\ntypech0=11\n", "[Other]\nflags=2\n", "[Ring]\nflags=1\nflags=2\n"):
+		with pytest.raises(avisoft.AvisoftError, match=r"avisoft\.ring: the configuration has [02] \[Ring\] flags lines"):
+			avisoft.RingConfig(bad)
+
+
+def test_a_ring_buffer_a_reader_holds_is_tried_again_then_kept_and_said(tmp_path, monkeypatch):
+	# campy-live-view may have ring.wav open for a moment as RECORDER closes: removing it is tried again for up to 2 s;
+	# still held, it is kept and said (it is the same audio again, its last seconds)
+	a = recorder(tmp_path, ring=True)
+	a.folder = str(tmp_path / "audio")
+	os.makedirs(a.folder)
+	for name in ("ring.wav", "ring.ini"):
+		(tmp_path / "audio" / name).write_bytes(b"x")
+	tries = []
+	real = os.remove
+
+	def held(path):
+		if os.path.basename(path) == "ring.wav" and len(tries) < 3:
+			tries.append(path)
+			raise PermissionError(13, "The process cannot access the file")
+		real(path)
+	monkeypatch.setattr(avisoft.os, "remove", held)
+	assert a.RemoveRing(pause_s=0) == "; its ring buffer's ring.wav and ring.ini removed" and len(tries) == 3
+	for name in ("ring.wav", "ring.ini"):
+		(tmp_path / "audio" / name).write_bytes(b"x")
+	tries.clear()
+	assert a.RemoveRing(tries=3, pause_s=0) == "; its ring buffer's ring.wav (The process cannot access the file) " \
+		"not removed"
+	assert (tmp_path / "audio" / "ring.wav").exists() and not (tmp_path / "audio" / "ring.ini").exists()
+
+
+def test_the_audio_step_never_matches_the_ring_buffer(tmp_path):
+	# A ring.wav left in the audio folder (not removed: held, or RECORDER killed) is not a channel's file: campy-syncmatch
+	# would find the sync line's last seconds in it, out of place
+	folder, wav, n = a_recording(tmp_path, own_folder=False)
+	(folder / "audio" / "ring.wav").write_bytes(wav.read_bytes())
+	assert list(avisoft.Wavs(str(folder / "audio"))) == [str(wav)]
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert state == "done" and "ring.wav" not in text and text.count("pulses matched") == 1, text
+
+
+def test_one_dropout_in_two_channels_is_said_once_and_two_in_one_channel_twice(tmp_path):
+	# RECORDER's channels stamp one dropout up to a few milliseconds apart (Dell Pro Tower Plus, 11 December: ch1 at
+	# 00:25:48.965, ch2 at .966, said as two dropouts before this); two in one channel, however close, stay two
+	for c, lines in (("ch1", ["00:25:48.965", "00:33:03.749", "00:33:03.799"]), ("ch2", ["00:25:48.966", "00:33:03.749",
+			"00:33:05.394"])):
+		(tmp_path / c).mkdir()
+		(tmp_path / c / (c + ".log")).write_text("12/11/26\t00:18:52.000\tMonitoring_started\n" + "".join(
+			"12/11/26\t{}\tdropout\n".format(x) for x in lines))
+	found = avisoft.Dropouts(str(tmp_path))
+	assert [(when, labels) for when, labels, _ in found] == [("12/11/26 00:25:48.965", ["ch1", "ch2"]),
+		("12/11/26 00:33:03.749", ["ch1", "ch2"]), ("12/11/26 00:33:03.799", ["ch1"]), ("12/11/26 00:33:05.394", ["ch2"])]
+	assert found[0][2] == pytest.approx(416.965)
+
+
+def test_the_audio_step_says_the_dropouts_recorder_logged(tmp_path):
+	# RECORDER writes each dropout (the UltraSoundGate's stream broken, the audio's clock jumping there) in its ch<n>.log;
+	# the step says each, once for the channels that logged it at the same time, and where it falls: during the frames
+	# (their times near it are off), or before the first or after the last, touching none. Found on the Dell Pro Tower
+	# Plus (10 December): one at 129.6 s, 94 samples, residuals up to 185 us near it; two others 3 and 6 s after
+	# RECORDER started, before the trigger's first pulse
+	folder, wav, n = a_recording(tmp_path)
+	audio = folder / "audio"
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert state == "done" and "dropout" not in text # none logged
+	with open(str(wav)[:-4] + "_syncmatch.csv") as f:
+		matched = [float(r["recorder_s"]) for r in csv.DictReader(f) if r["pulse"] not in ("", "-1")]
+	first, last = min(matched), max(matched)
+	assert first > 2 # the recording's pulses start a while after the audio's start, as on a rig
+
+	def at(seconds): # RECORDER's log's time, seconds after its Monitoring_started (12/10/26 20:02:31.253)
+		t = datetime.datetime(2026, 12, 10, 20, 2, 31, 253000) + datetime.timedelta(seconds=seconds)
+		return "12/10/26\t{}".format(t.strftime("%H:%M:%S.%f")[:-3])
+
+	(audio / "ch1" / "ch1.log").write_text("\n{}\\\n12/10/26\t20:02:31.253\tMonitoring_started\n{}\taudio_00001.wav\t0.7 s\n"
+		"{}\tdropout\n{}\tMonitoring_stopped\n".format(audio, at(0.6), at((first + last) / 2), at(last + 5)))
+	(audio / "ch2").mkdir()
+	(audio / "ch2" / "ch2.log").write_text("12/10/26\t20:02:31.254\tMonitoring_started\n{}\tdropout\n{}\tdropout\n"
+		"".format(at((first + last) / 2 + 0.001), at(first - 1.5))) # ch2 stamps the same dropout 1 ms later, as on the rig
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert state == "done", text
+	early, middle = at(first - 1.5).replace("\t", " "), at((first + last) / 2).replace("\t", " ")
+	assert text.endswith("; RECORDER logged 2 dropouts, where the audio's clock jumps, so the frames' times near them are "
+		"off: {} (ch2; before the first frame), {} (ch1, ch2; during the frames)".format(early, middle)), text
+	found = avisoft.Dropouts(str(audio))
+	assert [(when, labels) for when, labels, _ in found] == [(early, ["ch2"]), (middle, ["ch1", "ch2"])]
+	assert found[1][2] == pytest.approx((first + last) / 2, abs=0.002)
+	# Only before the first frame or after the last: no frame's time is affected
+	(audio / "ch1" / "ch1.log").write_text("12/10/26\t20:02:31.253\tMonitoring_started\n{}\tdropout\n{}\tdropout\n"
+		"".format(at(first - 1.5), at(last + 5)))
+	os.remove(audio / "ch2" / "ch2.log")
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert text.endswith("; RECORDER logged 2 dropouts, outside the frames, so no frame's time is affected: {} (ch1; "
+		"before the first frame), {} (ch1; after the last frame)".format(at(first - 1.5).replace("\t", " "),
+		at(last + 5).replace("\t", " "))), text
+	# Not placed (no Monitoring_started): said as touching the frames, without a place
+	(audio / "ch1" / "ch1.log").write_text("{}\tdropout\n".format(at(first - 1.5)))
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert text.endswith("RECORDER logged 1 dropout, where the audio's clock jumps, so the frames' times near it are off: "
+		"{} (ch1)".format(at(first - 1.5).replace("\t", " "))), text
 
 
 # ------------------------------------------------------------------ with the other devices (campy/devices.py)
