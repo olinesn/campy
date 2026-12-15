@@ -159,7 +159,8 @@ def test_a_panel_started_again_shows_itself_in_the_tab_left_open(tmp_path, home)
 	asker = threading.Thread(target=tab, daemon=True)
 	asker.start()
 	try:
-		time.sleep(panel.TAB_WAIT_S + 2)
+		# getattr: on code from before this test, the panel opened a tab at once; the check below is what fails there
+		time.sleep(getattr(panel, "TAB_WAIT_S", 3.0) + 2)
 		assert opened_urls() == [], "".join(lines)
 		assert any("already open in the browser, on screen, so no new tab" in line for line in lines), "".join(lines)
 	finally:
@@ -169,7 +170,7 @@ def test_a_panel_started_again_shows_itself_in_the_tab_left_open(tmp_path, home)
 	proc, lines, url = start()
 	try:
 		t0 = time.monotonic()
-		while not opened_urls() and time.monotonic() - t0 < panel.TAB_WAIT_S + 10:
+		while not opened_urls() and time.monotonic() - t0 < getattr(panel, "TAB_WAIT_S", 3.0) + 10:
 			time.sleep(0.1)
 		assert opened_urls() == [url], "".join(lines)
 	finally:
