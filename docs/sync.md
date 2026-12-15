@@ -226,6 +226,20 @@ The steady 20.1 kHz tone is a sound in that room: both microphones hear it and t
 
 The other keys: `exe` (RECORDER's program, by default where its installer puts it). The start and stop are tested with a stand-in RECORDER (`tests/test_avisoft.py`), including whole `campy-session run` recordings with emulated cameras.
 
+**How far behind a live reader of RECORDER is** (`tools/ring_delay.py`): with its ring buffer on (`[Ring] flags=1` in its configuration), RECORDER also writes the audio as it comes into `audio\ring.wav`, which other programs may read while it records. To measure how long after a sound a program reading that file has it, start this on the computer that records, with the recording:
+
+```
+python tools/ring_delay.py read "<videoFolder>\20*\audio\ring.wav" --out <a folder>
+```
+
+It waits up to 2 minutes for the file, reads every new sample every 10 ms (`--poll-ms`), logs each rise of the sync line (the trigger's sync output on the UltraSoundGate's DIN, as above) with when its poll began on campy's own clock, and stops after `--seconds`, on Ctrl+C, or once the file has been gone for 5 s. After the post step's `audio` step:
+
+```
+python tools/ring_delay.py delay <a folder> <the recording's folder>
+```
+
+It times each sync pulse by the camera frames it triggered: when they reached campy (`hosttimes.npy`), less the camera's fastest delivery, so the camera's own few milliseconds are left out. It prints how long after each pulse the poll that had it began, and the poll before, which hadn't it, and writes them to `delay.json` and `ring-delays.csv`. On the Dell Pro Tower Plus (14 December 2026, 20 minutes, 8 cameras and live 3D, polling every 10 ms): 39.7 ms (median; 72.4 ms for 99 of 100, 86.6 at most), all 1,997 pulses matched. Tested on made-up rings, pulses and camera frames (`tests/test_ring_delay.py`).
+
 ## The ChronicRecord Pico's sync line to the OneBox
 
 In ChronicRecord sessions the Pico can also send the OneBox a sync line that never repeats: 10 ms pulses, a random 200 to 1000 ms apart, from a seed saved with the session (`picoSync: True` in the rig profile; off by default). `chronicrecord/sync_match.py` finds those pulses in SpikeGLX's OneBox files and matches them to the Pico's plan. It reports the offset and drift between the two clocks, every sync pulse that is missing or extra, and, through the same fit, every camera, gate or LED edge on the OneBox that the Pico didn't plan, with its time on the Pico's clock. That is the way to find out where a stray camera pulse came from. `campy-syncmatch` (above) also reads the Pico's `sync_*.json`, for sync edges exported from another recorder. See [Sync pulses for the OneBox](../chronicrecord/README.md#sync-pulses-for-the-onebox). It is not the RatCam's random sync train (`ratcamSyncOut`, below), which `campy-align` can't use.

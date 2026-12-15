@@ -1,0 +1,260 @@
+"""tools/ring_delay.py: reading RECORDER USGH's ring buffer (ring.wav) as RECORDER writes it, finding every rise of
+the sync line once, and working out how far behind the reader was, from made-up rings, pulses and camera frames."""
+import csv
+import importlib.util
+import json
+import os
+import struct
+import threading
+import time
+
+import numpy as np
+import pytest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_spec = importlib.util.spec_from_file_location("ring_delay", os.path.join(REPO, "tools", "ring_delay.py"))
+ring_delay = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ring_delay)
+
+RATE = 250000
+OFFSET = 44
+TIME = b"TIME" + struct.pack("<I", 76) + bytes(76)
+
+
+class Ring:
+	"""ring.wav as RECORDER USGH 4.4.2.36 writes it: a 44-byte header; the data chunk, whose size is the bytes written
+	so far in the first lap and the ring's after; then a TIME chunk and a RING chunk of four sub-chunks (a tag, 4, its
+	value) right after the samples. Write puts the samples in at the pointer, wrapping round, then moves the pointer.
+	(tests/fake_recorder/ringwav.py has the same writer once pull request 714 is in dev.)"""
+
+	def __init__(self, path, frames, channels=2, offs=OFFSET):
+		self.path, self.block, self.offs = path, 2 * channels, offs
+		self.size = frames * self.block
+		self.written = 0
+		fmt = struct.pack("<HHIIHH", 1, channels, RATE, RATE * self.block, self.block, 16)
+		with open(path, "wb") as f:
+			f.write(b"RIFF" + struct.pack("<I", 0) + b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt + b"data" +
+				struct.pack("<I", 0))
+			self.Point(f)
+
+	def Write(self, samples):
+		raw = np.ascontiguousarray(samples, "<i2").tobytes()
+		assert len(raw) <= self.size
+		at = self.written % self.size
+		first = min(len(raw), self.size - at)
+		with open(self.path, "r+b") as f:
+			f.seek(OFFSET + at)
+			f.write(raw[:first])
+			if first < len(raw):
+				f.seek(OFFSET)
+				f.write(raw[first:])
+			self.written += len(raw)
+			self.Point(f)
+
+	def Point(self, f):
+		have = min(self.written, self.size)
+		body = b"".join(tag + struct.pack("<II", 4, value) for tag, value in ((b"last", self.written % self.size),
+			(b"loop", self.written // self.size), (b"offs", self.offs), (b"size", self.size)))
+		f.seek(4)
+		f.write(struct.pack("<I", 4 + 24 + 8 + have + len(TIME) + 8 + len(body)))
+		f.seek(OFFSET - 4)
+		f.write(struct.pack("<I", have))
+		f.seek(OFFSET + have)
+		f.write(TIME + b"RING" + struct.pack("<I", len(body)) + body)
+
+
+def Audio(n, rises, high=37, seed=0):
+	"""n frames of two channels of noise, with the sync line (bit 0 of channel 1) high for high samples from each of
+	rises; channel 2's bit 0 is noise, and isn't the sync line."""
+	rng = np.random.default_rng(seed)
+	a = rng.integers(-3000, 3000, (n, 2)).astype(np.int16)
+	line = np.zeros(n, np.int16)
+	for r in rises:
+		line[r:r + high] = 1
+	a[:, 0] = (a[:, 0] & ~1) | line
+	return a
+
+
+def test_every_rise_is_read_once_in_order_round_and_round(tmp_path):
+	# A 1,000-frame ring, written 6 times round in uneven blocks with a poll after each, so rises land on a block's
+	# first sample, its last, across the wrap, and with one poll finding no new samples
+	path = str(tmp_path / "ring.wav")
+	sizes = [128, 300, 37, 450, 0, 1, 256, 99]
+	cuts = np.cumsum([sizes[i % len(sizes)] for i in range(40)])
+	cuts = cuts[cuts <= 6000]
+	rises = sorted({5, 128, 427, 999, 1000, 1500, 2000, 2913} | {int(c) for c in cuts[3:12]} |
+		{int(c) - 1 for c in cuts[14:20]})
+	rises = [r for r, prev in zip(rises, [-100] + rises) if r - prev > 40] # each pulse 37 samples high, then low
+	audio = Audio(int(cuts[-1]), rises)
+	ring = Ring(path, 1000)
+	reader = ring_delay.Reader(path)
+	assert reader.Poll(10) == [] # first sight, at the pointer (0)
+	got, start = [], 0
+	for i, end in enumerate(cuts):
+		ring.Write(audio[start:end])
+		start = end
+		got += [(frame, seen, before) for frame, seen, before in reader.Poll(20 + 10 * i)]
+	assert [g[0] for g in got] == [r for r in rises if r >= 1]
+	for frame, seen, before in got:
+		i = int(np.searchsorted(cuts, frame, side="right")) # the block it was written in
+		assert seen == 20 + 10 * i and before == seen - 10
+	s = reader.stats
+	assert (s["lapped"], s["changed_after_read"], s["not_ring"], s["went_back"], s["first_frame"]) == (0, 0, 0, 0, 0)
+	assert s["read_bytes"] == int(cuts[-1]) * 4 and s["rises"] == len(got)
+	assert reader.fmt == {"channels": 2, "rate": RATE, "block": 4, "bits": 16}
+
+
+def test_on_first_sight_it_starts_at_the_pointer_and_a_ring_begun_again_from_its_own(tmp_path):
+	path = str(tmp_path / "ring.wav")
+	ring = Ring(path, 1000)
+	ring.Write(Audio(700, [100, 600]))
+	reader = ring_delay.Reader(path)
+	assert reader.Poll(1) == [] and reader.stats["first_frame"] == 700
+	ring.Write(Audio(200, [50], seed=1))
+	assert [r[0] for r in reader.Poll(2)] == [750]
+	# RECORDER started again into the folder: a new ring, behind the old pointer
+	ring = Ring(path, 1000)
+	ring.Write(Audio(300, [10], seed=2))
+	assert reader.Poll(3) == [] and reader.stats["went_back"] == 1 and reader.stats["first_frame"] == 300
+	ring.Write(Audio(100, [40], seed=3))
+	assert [r[0] for r in reader.Poll(4)] == [340]
+
+
+def test_far_behind_it_reads_only_the_newest_half_of_the_ring(tmp_path):
+	path = str(tmp_path / "ring.wav")
+	ring = Ring(path, 1000)
+	reader = ring_delay.Reader(path)
+	reader.Poll(1)
+	ring.Write(Audio(400, [50, 250], seed=4))
+	ring.Write(Audio(400, [100, 300], seed=5)) # 800 frames since the last poll: more than half
+	assert [r[0] for r in reader.Poll(2)] == [500, 700] # frames 300-799 read: the rises at 50 and 250 left out
+	assert reader.stats["lapped"] == 1 and reader.stats["changed_after_read"] == 0
+
+
+def test_a_file_that_is_no_ring_or_is_gone(tmp_path):
+	plain = tmp_path / "plain.wav"
+	plain.write_bytes(b"RIFF" + struct.pack("<I", 36) + b"WAVE" + b"fmt " + struct.pack("<I", 16) +
+		struct.pack("<HHIIHH", 1, 2, RATE, RATE * 4, 4, 16) + b"data" + struct.pack("<I", 0))
+	reader = ring_delay.Reader(str(plain))
+	assert reader.Poll(1) == [] and reader.stats["not_ring"] == 1 and "RING" in reader.stats["not_ring_why"]
+	moved = str(tmp_path / "moved.wav") # its RING chunk says the samples are elsewhere
+	Ring(moved, 1000, offs=48)
+	reader = ring_delay.Reader(moved)
+	assert reader.Poll(1) == [] and "isn't RECORDER's" in reader.stats["not_ring_why"]
+	reader = ring_delay.Reader(moved, sync_channel=3)
+	assert reader.Poll(1) == [] and "no channel 3" in reader.stats["not_ring_why"]
+	reader = ring_delay.Reader(str(tmp_path / "none.wav"))
+	with pytest.raises(FileNotFoundError):
+		reader.Poll(1)
+	assert reader.stats["open_failed"] == 1
+
+
+def test_read_logs_the_rises_and_stops_once_the_ring_is_removed(tmp_path):
+	path = str(tmp_path / "rec" / "audio" / "ring.wav")
+	os.makedirs(os.path.dirname(path))
+	out = str(tmp_path / "reader")
+	rises = list(range(300, 24000, 700))
+	audio = Audio(24000, rises)
+	ring = Ring(path, 65536) # more than twice what is written: however late a poll on a busy computer, no lap
+	done = {}
+	t = threading.Thread(target=lambda: done.update(code=ring_delay.Main(["read", str(tmp_path / "rec" / "*" /
+		"ring.wav"), "--out", out, "--poll-ms", "7", "--gone-s", "0.2", "--find-s", "5"])))
+	t.start()
+	for start in range(0, 24000, 1000): # a block every 13 ms, so blocks land between polls
+		ring.Write(audio[start:start + 1000])
+		time.sleep(0.013)
+	time.sleep(0.1)
+	for _ in range(50): # Windows won't remove a file another thread has open: again
+		try:
+			os.remove(path)
+			break
+		except PermissionError:
+			time.sleep(0.01)
+	t.join(10)
+	assert not t.is_alive() and done["code"] == 0
+	stats = json.load(open(os.path.join(out, "ring-stats.json")))
+	with open(os.path.join(out, "ring-rises.csv")) as f:
+		rows = list(csv.DictReader(f))
+	assert [int(r["frame"]) for r in rows] == [r for r in rises if r > stats["first_frame"]]
+	assert [int(r["rise"]) for r in rows] == list(range(1, len(rows) + 1)) and stats["rises"] == len(rows)
+	assert all(int(r["seen_ns"]) > int(r["prev_poll_ns"]) for r in rows if r["prev_poll_ns"])
+	assert stats["format"]["rate"] == RATE and stats["lapped"] == 0 and stats["changed_after_read"] == 0
+	assert stats["poll_ms"]["median"] >= 0 and stats["open_errors"].get("FileNotFoundError: 2", 0) >= 1
+
+
+def test_delay_finds_how_long_after_each_pulse_the_reader_had_it(tmp_path):
+	# Made-up: pulses 0.2-1 s apart on the audio's clock; the host's clock 50 ppm fast; a camera at 60 fps whose frames
+	# reach campy 3 ms (plus up to 1 ms) after their trigger, one frame dropped; the ring 122,880 frames ahead of the
+	# .wav, its reader started after the first 5 pulses, with a stray rise; each pulse had 30 to 49 ms after it
+	rng = np.random.default_rng(7)
+	pulse_s = 0.15 + np.cumsum(rng.uniform(0.2, 1.0, 200))
+	wav_frames = np.round(pulse_s * RATE).astype(np.int64)
+	h0 = 5_000_000_000_000
+
+	def Host(audio_s):
+		return h0 + (1 + 50e-6) * 1e9 * np.asarray(audio_s)
+	rec = tmp_path / "rec"
+	(rec / "audio" / "ch1").mkdir(parents=True)
+	with open(rec / "audio" / "ch1" / "a_syncmatch.csv", "w", newline="") as f:
+		w = csv.writer(f)
+		w.writerow(["recorder_s", "width_ms", "pulse", "board_s", "residual_us", "note"])
+		for k, s in enumerate(pulse_s):
+			w.writerow([round(s, 7), 10, k, "", "", ""])
+		w.writerow(["", "", 200, "", "", "missing"])
+	trig_s = 0.1 + np.arange(9000) / 60 # trigger j + 1's time on the audio's clock
+	with open(rec / "audio" / "ch1" / "a_frames.csv", "w", newline="") as f:
+		w = csv.writer(f)
+		w.writerow(["frame", "board_s", "recorder_s"])
+		for k, s in enumerate(trig_s):
+			w.writerow([k, "", round(s, 7)])
+	cam = rec / "Camera0"
+	cam.mkdir()
+	frames = np.array([k for k in range(9000) if k != 500])
+	np.save(cam / "frametimes.npy", np.vstack([frames, frames / 60.0]))
+	np.save(cam / "hosttimes.npy", (Host(trig_s[frames]) + 3e6 + rng.uniform(0, 1e6, len(frames))).astype(np.int64))
+	with open(cam / "aligned.csv", "w", newline="") as f:
+		w = csv.writer(f)
+		w.writerow(["frame", "trigger", "t_s"])
+		for k in frames:
+			w.writerow([k, k + 1, round(trig_s[k], 6)])
+	late = np.array(30 + (np.arange(195) % 20), float) # ms after the pulse
+	seen = Host(pulse_s[5:]) + late * 1e6
+	ring_frames = list(wav_frames[5:] + 122880)
+	seen_ns = list(seen.astype(np.int64))
+	ring_frames.insert(50, ring_frames[49] + 1234) # a stray rise
+	seen_ns.insert(50, seen_ns[49] + 1_000_000)
+	folder = tmp_path / "reader"
+	folder.mkdir()
+	json.dump({"format": {"rate": RATE}}, open(folder / "ring-stats.json", "w"))
+	with open(folder / "ring-rises.csv", "w", newline="") as f:
+		w = csv.writer(f)
+		w.writerow(["rise", "frame", "seen_ns", "prev_poll_ns"])
+		for i, (fr, s) in enumerate(zip(ring_frames, seen_ns)):
+			w.writerow([i + 1, fr, s, s - 10_000_000 if i else ""])
+	assert ring_delay.Main(["delay", str(folder), str(rec)]) == 0
+	d = json.load(open(folder / "delay.json"))
+	assert (d["offset_frames"], d["matched"], d["ring_rises"], d["wav_pulses"]) == (122880, 195, 196, 200)
+	assert d["camera"] == "Camera0" and d["camera_frames"] == 8999
+	assert d["host_vs_audio_ppm"] == pytest.approx(50, abs=0.5)
+	# From about the camera's fastest delivery (3 ms and the fastest 1 in 100 of its up to 1 ms more)
+	fastest = 3.01
+	assert d["seen_ms"]["median"] == pytest.approx(np.median(late) - fastest, abs=0.05)
+	assert d["seen_ms"]["max"] == pytest.approx(late.max() - fastest, abs=0.05)
+	assert d["before_ms"]["median"] == pytest.approx(np.median(late) - 10 - fastest, abs=0.05)
+	assert d["seen_ms"]["n"] == 195 and d["before_ms"]["n"] == 194 # the first rise had no poll before it
+	with open(folder / "ring-delays.csv") as f:
+		rows = list(csv.DictReader(f))
+	assert len(rows) == 196 and rows[50]["pulse"] == "0" and sum(r["pulse"] == "1" for r in rows) == 195
+	assert float(rows[0]["wav_s"]) == pytest.approx(wav_frames[5] / RATE, abs=1e-6)
+
+
+def test_delay_asks_which_wav_when_there_are_several(tmp_path, capsys):
+	folder, rec = tmp_path / "reader", tmp_path / "rec"
+	folder.mkdir()
+	json.dump({"format": {"rate": RATE}}, open(folder / "ring-stats.json", "w"))
+	(folder / "ring-rises.csv").write_text("rise,frame,seen_ns,prev_poll_ns\n")
+	for ch in ("ch1", "ch2"):
+		(rec / "audio" / ch).mkdir(parents=True)
+		(rec / "audio" / ch / "a_syncmatch.csv").write_text("recorder_s\n")
+	assert ring_delay.Main(["delay", str(folder), str(rec)]) == 2
+	assert "give one as --syncmatch" in capsys.readouterr().err
