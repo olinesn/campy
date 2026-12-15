@@ -1027,14 +1027,14 @@ def test_campy_live_makes_the_3d_while_the_model_runs_on_the_next_set(tmp_path, 
 	monkeypatch.setattr(live.MODELS["seeing"], "Predict", Predict)
 	update = pose3d.Tracker.Update
 	seen = []
-	def Update(tracker, keypoints, scores=None, frame=None):
+	def Update(tracker, keypoints, scores=None, frame=None, later=False):
 		if not seen:
 			deadline = time.monotonic() + 10
 			while len(predicted) < 2:
 				assert time.monotonic() < deadline, "the model did not go on to the next set"
 				time.sleep(0.001)
 		seen.append(frame)
-		return update(tracker, keypoints, scores, frame)
+		return update(tracker, keypoints, scores, frame, later)
 	monkeypatch.setattr(pose3d.Tracker, "Update", Update)
 	out = str(tmp_path / "live3d")
 	assert run_live(name(), out, args, frames=600) == 0
@@ -1046,7 +1046,7 @@ def test_campy_live_makes_the_3d_while_the_model_runs_on_the_next_set(tmp_path, 
 def test_campy_live_stops_at_a_3d_error(tmp_path, monkeypatch):
 	from campy import pose3d
 	args, truth, order = seeing(tmp_path, monkeypatch)
-	def Update(tracker, keypoints, scores=None, frame=None):
+	def Update(tracker, keypoints, scores=None, frame=None, later=False):
 		raise ValueError("the 3D failed")
 	monkeypatch.setattr(pose3d.Tracker, "Update", Update)
 	with pytest.raises(ValueError, match="the 3D failed"):
