@@ -336,16 +336,21 @@ console.log(JSON.stringify({looked, moved: t.replaced, stayed: other.replaced}))
 
 
 def test_a_tab_looks_again_only_once_the_last_look_is_answered_and_a_while_has_passed():
-	# On Windows a closed port takes about 2 s to refuse: the looks mustn't pile up
+	# On Windows a closed port takes about 2 s to refuse: the looks mustn't pile up. Every 3 s for a minute, then
+	# every 30 s, and every 3 s again once its panel has answered and gone again
 	got = tabs_node(r"""
 const t = Tab({visible: true}); t.status(false); const first = t.asked;
 t.status(false); const whileWaiting = t.asked;
 t.answer(); t.status(false); const tooSoon = t.asked;
-clock += 3000; t.status(false);
-console.log(JSON.stringify([first, whileWaiting, tooSoon, t.asked]));
+clock += 3000; t.status(false); t.answer(); const second = t.asked;
+for(let i = 0; i < 18; i++){ clock += 3000; t.status(false); t.answer(); } const quick = t.asked; // 20 looks in all
+clock += 3000; t.status(false); const slowed = t.asked;
+clock += 27000; t.status(false); t.answer(); const after30 = t.asked;
+t.status(true); clock += 3000; t.status(false); t.answer(); const again = t.asked; // its panel back, then gone: 3 s later
+console.log(JSON.stringify([first, whileWaiting, tooSoon, second, quick, slowed, after30, again]));
 """)
 	n = 2 * (panel.PORTS - 1)
-	assert got == [n, n, n, 2 * n]
+	assert got == [n, n, n, 2 * n, 20 * n, 20 * n, 21 * n, 22 * n]
 
 
 def test_the_old_tabs_page_looks_for_its_panel_and_comes_back_when_its_key_works_again():

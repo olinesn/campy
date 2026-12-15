@@ -26,8 +26,10 @@ TABS = r"""
 // taken, and moves there with the same key: the panel's sign, /tab.png, is an image of a size of its own, which a page
 // can load from another port and measure (unlike a JSON answer, which the browser hides from it)
 const TAB = {id: Date.now().toString(36) + Math.random().toString(36).slice(2, 10), born: Date.now(), alive: false,
-  told: false, out: false, looked: -Infinity, looking: 0, moving: false};
-const TAB_SIGN = [@TAB_W@, @TAB_H@], TAB_PORTS = @PORTS@, TAB_LOOK_MS = 3000;
+  told: false, out: false, looked: -Infinity, looks: 0, looking: 0, moving: false};
+// It looks every 3 s for a minute, then every 30 s: a tab on screen isn't slowed by the browser, and one left all night
+// beside a closed panel would otherwise knock on 38 closed ports every 3 s
+const TAB_SIGN = [@TAB_W@, @TAB_H@], TAB_PORTS = @PORTS@, TAB_LOOK_MS = [3000, 30000], TAB_QUICK_LOOKS = 20;
 let tabChannel = null; try { tabChannel = new BroadcastChannel("campy-panel"); } catch(e) {}
 function tabNow(){ return {id: TAB.id, born: TAB.born, alive: TAB.alive, visible: document.visibilityState == "visible"}; }
 function tabGivesWay(me, other){ // whether tab me gives way to tab other ({id, born, alive, visible} each): of two tabs, one does
@@ -47,16 +49,15 @@ document.addEventListener("visibilitychange", () => tabSay("hello"));
 function tabAlive(alive){ // after each status asked for: whether the panel answered, with this tab's key
   const was = TAB.alive, first = !TAB.told; TAB.alive = alive; TAB.told = true;
   if(first || was != alive) tabSay("hello");
-  if(!alive) tabLook();
+  if(alive) TAB.looks = 0; else tabLook();
 }
 function tabAsk(){ return "&tab=" + TAB.id + "&on=" + (document.visibilityState == "visible" ? 1 : 0); }
 function tabPorts(port){ const out = []; for(let p = Math.max(1, port - TAB_PORTS + 1); p <= Math.min(65535, port + TAB_PORTS - 1); p++) if(p != port) out.push(p); return out; }
 function tabAt(port){ return location.protocol + "//" + location.hostname + ":" + port; }
 function tabLook(){ // the panel with this tab's key on another port: this tab moves there (location.replace: no history)
-  // Every TAB_LOOK_MS at most, and never while the last look's answers are still coming (on Windows a closed port
-  // takes about 2 s to refuse)
-  if(TAB.out || TAB.moving || TAB.looking || Date.now() - TAB.looked < TAB_LOOK_MS) return;
-  TAB.looked = Date.now();
+  // Never while the last look's answers are still coming (on Windows a closed port takes about 2 s to refuse)
+  if(TAB.out || TAB.moving || TAB.looking || Date.now() - TAB.looked < TAB_LOOK_MS[TAB.looks < TAB_QUICK_LOOKS ? 0 : 1]) return;
+  TAB.looked = Date.now(); TAB.looks++;
   const here = Number(location.port) || (location.protocol == "https:" ? 443 : 80);
   tabPorts(here).forEach(p => { const im = new Image(); TAB.looking++;
     im.onerror = () => { TAB.looking--; };
