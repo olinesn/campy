@@ -5,7 +5,7 @@ file to grow, closed after them; what happens when it doesn't start, shows a dia
 campy-session post's audio step (campy/post.py), which puts every frame on the audio's clock with campy-syncmatch.
 """
 
-import csv, datetime, json, os, signal, stat, subprocess, sys, time, types, wave
+import csv, datetime, json, os, re, signal, stat, subprocess, sys, time, types, wave
 
 import numpy as np
 
@@ -298,7 +298,7 @@ def test_the_audio_step_says_the_dropouts_recorder_logged(tmp_path):
 
 def the_devices(tmp_path, name="lab416.ini", **given):
 	ini = tmp_path / name
-	ini.write_text("")
+	ini.write_bytes(INI.encode())
 	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1, "videoFolder": str(tmp_path)},
 		avisoft=dict({"config": str(ini), "exe": FAKE, "start_timeout_s": 1.5}, **given))), [])
 	d = devices.Devices(config, say=lambda text: None)
@@ -331,6 +331,100 @@ def test_no_recording_without_audio_unless_it_isnt_required(tmp_path, home):
 	assert d.audio == "none" and problems and problems[0].startswith("No audio: RECORDER USGH wrote no growing")
 	assert {step["name"]: step["state"] for step in d.steps}["Audio"] == "failed"
 	d.After(s, 0)
+
+
+def watch_until(d, s, seconds, done):
+	# campy-session's loop while the cameras record: Devices.Watch every 0.2 s, until done() or seconds
+	t0 = time.monotonic()
+	while not done() and time.monotonic() - t0 < seconds:
+		d.Watch(s)
+		time.sleep(0.2)
+	return done()
+
+
+def audio_step(d):
+	return {step["name"]: step for step in d.steps}["Audio"]
+
+
+CLOCK = r"\w{3} \d{1,2}:\d\d [AP]M" # devices.Clock: "Tue 8:01 AM"
+
+
+def test_recorder_closing_by_itself_is_said_at_once_not_at_the_end(tmp_path, home):
+	# Before, a RECORDER that closed during the recording was said only once the cameras had stopped (Devices.After):
+	# a 2-hour session that lost RECORDER 10 minutes in lost the rest of its audio, and nobody heard of it until the end
+	shown = []
+	d, s, problems = the_devices(tmp_path, name="dies.ini")
+	d.avisoft.dialogs = lambda pid: list(shown)
+	d.Before(s)
+	shown.append("RECORDER USGH USB Interface Error")
+	assert watch_until(d, s, 10, lambda: audio_step(d)["state"] == "failed"), d.steps
+	text = audio_step(d)["text"]
+	assert re.fullmatch(r"RECORDER USGH closed by itself 0:0\d into the recording, at {} \(exit code 4\); it had shown a "
+		r"dialog: RECORDER USGH USB Interface Error: no audio from then on\. The cameras record on\.".format(CLOCK),
+		text), text
+	assert d.audio == "ended" and problems == [text]
+	# Its end written down at once, for the audio step after the recording
+	record = avisoft.Recorded(s.folder)
+	assert record["stopped"] and record["end"] == "it had closed by itself during the recording (exit code 4)"
+	assert d.Status()["audio"] == {"state": "ended", "ended": text, "still": None, "still_over": None}
+	d.After(s, 0) # and not said again
+	assert audio_step(d)["text"] == text and problems == [text]
+
+
+@pytest.mark.parametrize("ring", [True, False])
+def test_a_recorder_that_writes_nothing_while_it_runs_is_said(tmp_path, home, ring):
+	# Running, but writing nothing for avisoft.still_s: with the ring buffer on, its pointer stands still; without
+	# it, the .wav files don't grow. Said until it writes again (ring on, here), or to the end (ring off)
+	d, s, problems = the_devices(tmp_path, name="hangs.ini", ring=ring, still_s=2)
+	d.Before(s)
+	assert watch_until(d, s, 5, lambda: d.audio_written is not None), d.steps
+	assert d.audio_written[0][0] == ("ring" if ring else "wav")
+	hang = tmp_path / "rec" / "audio" / "hang"
+	hang.write_text("") # the stand-in writes nothing while it is there
+	assert watch_until(d, s, 10, lambda: audio_step(d)["state"] == "failed"), d.steps
+	text = audio_step(d)["text"]
+	assert re.fullmatch(r"RECORDER USGH has written no audio since {} \({}\), though it still runs: it may hang\. The "
+		r"cameras record on\.".format(CLOCK, "its ring buffer's pointer stands still" if ring else
+		r"its \.wav files don't grow"), text), text
+	assert d.avisoft.Running() and problems == [text] and d.Status()["audio"]["still"] == text
+	if ring:
+		hang.unlink()
+		assert watch_until(d, s, 10, lambda: audio_step(d)["state"] == "done"), d.steps
+		again = audio_step(d)["text"]
+		assert re.fullmatch(r"RECORDER USGH writes audio again, after \d+ s with none \(from {}\)".format(CLOCK), again), \
+			again
+		assert d.Status()["audio"]["still"] is None and d.Status()["audio"]["still_over"] == again
+	d.After(s, 0)
+	step = audio_step(d)
+	# Closed by campy as ever; the step keeps what happened: done once it wrote again, red when it never did
+	assert step["state"] == ("done" if ring else "failed")
+	assert re.fullmatch(r"RECORDER USGH closed [0-9.]+ s after it was asked to{}; it wrote no audio for \d+ s during the "
+		r"recording, from {}".format("; its ring buffer's ring.wav removed" if ring else "", CLOCK),
+		step["text"]), step["text"]
+	assert problems == [text]
+
+
+def test_the_still_watch_can_be_turned_off(tmp_path, home):
+	d, s, problems = the_devices(tmp_path, name="hangs.ini", still_s=0)
+	d.Before(s)
+	(tmp_path / "rec" / "audio" / "hang").write_text("")
+	watch_until(d, s, 3, lambda: False)
+	assert audio_step(d)["state"] == "done" and d.audio_written is None and problems == []
+	d.After(s, 0)
+
+
+def test_the_ring_buffers_pointer_is_read_without_numpy(tmp_path):
+	from fake_recorder.ringwav import RingWriter
+	path = tmp_path / "ring.wav"
+	assert avisoft.RingWritten(str(path)) is None # not there
+	ring = RingWriter(str(path), 25000, 2, 100) # 400 bytes round
+	assert avisoft.RingWritten(str(path)) == 0
+	ring.Write(b"\x01\x00" * 2 * 60)
+	assert avisoft.RingWritten(str(path)) == 240
+	ring.Write(b"\x01\x00" * 2 * 60) # round once: every lap counted
+	assert avisoft.RingWritten(str(path)) == 480
+	path.write_bytes(path.read_bytes().replace(b"RING", b"JUNK"))
+	assert avisoft.RingWritten(str(path)) is None
 
 
 def test_the_panels_checks_block_or_warn(tmp_path, home):
@@ -388,6 +482,31 @@ def test_a_recording_with_audio(tmp_path, home):
 	# No trigger with a sync line here (emulated cameras): the audio step says so
 	steps = json.loads((folder / "logs" / "post.json").read_text())["steps"]
 	assert steps["audio"]["state"] == "skipped" and "no sync.json" in steps["audio"]["message"]
+
+
+@POSIX
+def test_a_recording_whose_recorder_closes_says_it_at_once_and_records_on(tmp_path, home):
+	# RECORDER closing 1 s in: said while the cameras record (before, only after their last frame), and sent as an
+	# alert by the devices' watch (alerts.log in the recording); the cameras record to the end
+	config, clips = emu_session(tmp_path, home, 4)
+	(tmp_path / "dies.ini").write_text("")
+	with open(config, "a") as f:
+		f.write("avisoft: {{config: {}, exe: {}}}\n".format(json.dumps(str(tmp_path / "dies.ini")),
+			json.dumps(a_program(tmp_path))))
+	proc, lines = start(tmp_path, home, config)
+	proc.wait(timeout=120)
+	out = "".join(lines)
+	assert proc.returncode == 0, out
+	said = out.index("Audio: RECORDER USGH closed by itself")
+	assert said < out.index("campy-acquire ended: every camera recorded to the end."), out
+	assert "(exit code 4): no audio from then on. The cameras record on." in out[said:]
+	folder = the_folder(clips)
+	alerts = [json.loads(line) for line in (folder / "alerts.log").read_text().splitlines()]
+	ended = [a for a in alerts if a.get("key") == "avisoft/ended" and a.get("text")]
+	assert [a["severity"] for a in ended] == ["critical"], alerts
+	assert ended[0]["text"].startswith("RECORDER USGH closed by itself")
+	record = json.loads((folder / "audio" / "avisoft.json").read_text())
+	assert record["end"] == "it had closed by itself during the recording (exit code 4)"
 
 
 @POSIX
