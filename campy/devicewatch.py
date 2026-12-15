@@ -1,15 +1,17 @@
 """
-The devices' watch: campy-session's checks of the Pico and SpikeGLX (the
-config's pico: and spikeglx: sections, campy/devices.py) while a panel
-recording runs, sent as alerts (campy/notify.py: Slack direct messages) and
-written to the recording's alerts.log, as campy-acquire's recording watch
-(campy/watch.py) does for the cameras.
+The devices' watch: campy-session's checks of the Pico, SpikeGLX and Avisoft
+RECORDER (the config's pico:, spikeglx: and avisoft: sections,
+campy/devices.py) while a panel recording runs, sent as alerts
+(campy/notify.py: Slack direct messages) and written to the recording's
+alerts.log, as campy-acquire's recording watch (campy/watch.py) does for the
+cameras.
 
 It runs in campy-session's own loop (Session.Watch, every 0.2 s; checks every
 EVERY_S), and reads what the panel's page shows (Devices.Status: the Pico's
 status.json and SpikeGLX's command server, read at most every 2 s, and
-SpikeGLX's file count), so SpikeGLX is asked nothing more than before. In
-every recording with a Pico or SpikeGLX:
+SpikeGLX's file count, and what Devices.WatchAudio found of RECORDER), so
+SpikeGLX is asked nothing more than before. In every recording with a Pico,
+SpikeGLX or RECORDER:
 
   pico/ended       the Pico's session ended with an error (a board that
                    restarted mid-session says "ready": chronic_control.py
@@ -33,6 +35,13 @@ every recording with a Pico or SpikeGLX:
                    reminders; resolved when a later gate opens a file.
                    The pause between two bouts is no alert: only gates
                    that rose are counted
+  avisoft/ended    RECORDER closed by itself while the recording ran (its
+                   exit code, and any dialog it had shown): critical, once.
+                   campy closing it at the end is no alert
+  avisoft/still    RECORDER still runs but has written nothing for
+                   avisoft.still_s (its ring buffer's pointer, with
+                   avisoft.ring; else its .wav files): it may hang.
+                   Critical; resolved once it writes again
 
 With the Video switch off (no campy-acquire, so no recording watch), it also
 does what that watch does for the recording as a whole:
@@ -128,6 +137,7 @@ class DeviceWatch:
 		self.halted = False
 		self.stopped = None # why the watch stopped the recording (the disk), if it did
 		self.picoSaid = False # pico/ended raised
+		self.audioSaid = False # avisoft/ended raised
 		self.serverSince = None # since when SpikeGLX's command server hasn't answered
 		self.gates = self.Gates()
 		self.baseline = None # SpikeGLX's openings as the watch began (the gate check's file)
@@ -176,7 +186,7 @@ class DeviceWatch:
 			return
 		now = self.clock() if now is None else now
 		checks = [("pico", self.CheckPico, EVERY_S), ("spikeglx", self.CheckSpikeGLX, EVERY_S),
-			("gate", self.CheckGates, EVERY_S)]
+			("gate", self.CheckGates, EVERY_S), ("audio", self.CheckAudio, EVERY_S)]
 		if not self.video:
 			checks.append(("disk", self.CheckDisk, DISK_EVERY_S))
 		status = None
@@ -353,6 +363,21 @@ class DeviceWatch:
 		t = (pico.get("session_s") or 0) - grace
 		end = pico.get("ends_s")
 		return sum(1 for up in self.gates if up <= t and (end is None or up < end))
+
+	# ------------------------------------------------------------------ RECORDER
+
+	def CheckAudio(self, status, now):
+		# What Devices.WatchAudio found (Status' audio): RECORDER closed by itself, or writing nothing (a hang)
+		audio = (status or {}).get("audio")
+		if not audio:
+			return
+		if audio.get("still"):
+			self.Raise("avisoft/still", notify.CRITICAL, audio["still"])
+		elif "avisoft/still" in self.problems:
+			self.Clear("avisoft/still", audio.get("still_over"))
+		if audio.get("ended") and not self.audioSaid:
+			self.audioSaid = True
+			self.Raise("avisoft/ended", notify.CRITICAL, audio["ended"], remind=False)
 
 	# ------------------------------------------------------------------ the disk (video off)
 

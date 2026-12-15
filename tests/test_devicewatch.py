@@ -43,6 +43,7 @@ class Devices:
 		self.cached_at = 0.0
 		self.pico_status = None
 		self.sglx_status = {"answers": True, "running": True, "saving": True, "openings": 1}
+		self.audio_status = None # RECORDER's, as Devices.WatchAudio leaves it (Status' audio)
 
 	def Start(self, at=STARTED):
 		self.pico_started = at + 0.5
@@ -58,7 +59,12 @@ class Devices:
 		self.sglx_status = dict(self.sglx_status, **changes)
 
 	def Status(self):
-		return {"pico": dict(self.pico_status) if self.pico_status else None, "spikeglx": dict(self.sglx_status)}
+		return {"pico": dict(self.pico_status) if self.pico_status else None, "spikeglx": dict(self.sglx_status),
+			"audio": dict(self.audio_status) if self.audio_status else None}
+
+	def Audio(self, **changes):
+		self.audio_status = dict(self.audio_status or {"state": "recording", "ended": None, "still": None,
+			"still_over": None}, **changes)
 
 	def Stop(self, s, mode):
 		self.stops.append(mode)
@@ -302,3 +308,40 @@ def test_a_check_that_fails_is_said_once_and_the_others_go_on(tmp_path):
 	rig.devices.NeedLeft = lambda cameras: None
 	rig.Run(10)
 	assert rig.Keys("resolved") == ["watch/disk"]
+
+
+def test_recorder_writing_nothing_then_closed_by_itself(tmp_path):
+	# Devices.WatchAudio's findings (tests/test_avisoft.py has them with the stand-in RECORDER) as alerts: a hang,
+	# critical until it writes again; its end, critical, once
+	rig = Rig(tmp_path, video=True)
+	rig.watch.Start()
+	rig.devices.Audio()
+	rig.Run(4)
+	assert rig.Keys() == []
+	still = "RECORDER USGH has written no audio since Tue 8:01 AM (its ring buffer's pointer stands still), though it " \
+		"still runs: it may hang. The cameras record on."
+	rig.devices.Audio(still=still)
+	rig.Run(2)
+	assert rig.Keys() == ["avisoft/still"] and rig.Log()[-1]["severity"] == "critical" and rig.Log()[-1]["text"] == still
+	again = "RECORDER USGH writes audio again, after 14 s with none (from Tue 8:01 AM)"
+	rig.devices.Audio(still=None, still_over=again)
+	rig.Run(2)
+	assert rig.Keys("resolved") == ["avisoft/still"]
+	assert [e["text"] for e in rig.Log() if e["event"] == "resolved"] == ["resolved, after 2 s: " + again]
+	ended = "RECORDER USGH closed by itself 10:42 into the recording, at Tue 8:12 AM (exit code 3221225477 " \
+		"(0xC0000005)): no audio from then on. The cameras record on."
+	rig.devices.Audio(state="ended", ended=ended)
+	rig.Run(3600) # once: no reminders
+	assert rig.Keys() == ["avisoft/still", "avisoft/ended"]
+	assert [e["severity"] for e in rig.Log() if e["key"] == "avisoft/ended"] == ["critical"]
+
+
+def test_recorder_closed_by_campy_at_the_end_is_no_alert(tmp_path):
+	rig = Rig(tmp_path, video=True)
+	rig.watch.Start()
+	rig.devices.Audio()
+	rig.Run(2)
+	rig.watch.Halt() # the recording ends: Devices.After closes RECORDER
+	rig.devices.Audio(state="stopped")
+	rig.Run(5)
+	assert rig.Keys() == []

@@ -28,10 +28,17 @@ dialog RECORDER shows meanwhile (no UltraSoundGate, say) is read out and
 RECORDER closed; the recording then doesn't start (avisoft.required, the
 default), or starts without audio (required: false), said either way.
 
+While the recording runs (Devices.WatchAudio, from campy-session's loop):
+RECORDER closing by itself is said at once, its end written down and its
+exit code and any dialog it had shown with it; and a RECORDER that still
+runs but has written nothing for avisoft.still_s (Written: its ring
+buffer's write pointer with avisoft.ring, else its .wav files' sizes) is
+said as hung, until it writes again. The panel's Audio step turns red, and
+the devices' watch sends an alert (campy/devicewatch.py).
+
 After campy ends (Devices.After): RECORDER is asked to close (WM_CLOSE to
 its window, as its close button), so it finishes its files; killed only if
-it hasn't closed within avisoft.stop_timeout_s. A RECORDER that ended during
-the recording is said.
+it hasn't closed within avisoft.stop_timeout_s.
 
 RECORDER lets no other program read a .wav file while it writes it. With
 avisoft.ring, campy turns on RECORDER's ring buffer in its copy of the
@@ -55,7 +62,7 @@ trigger's sync line (syncPin) wired to the UltraSoundGate's DIN of
 sync_channel, campy-syncmatch puts every camera frame on the audio's clock.
 """
 
-import glob, json, os, re, shutil, subprocess, sys, time
+import glob, json, os, re, shutil, struct, subprocess, sys, time
 
 from campy import strictjson
 
@@ -75,6 +82,9 @@ KEYS = {
 		"also writes the audio as it comes into <recording>/audio/ring.wav, which campy-live-view's audio section (u) "
 		"reads as it records, about 30-80 ms behind (RECORDER lets no program read its .wav files while it writes them); "
 		"removed once RECORDER closes"),
+	"still_s": ((int, float), 10, "while the recording runs, how long RECORDER may write nothing (its ring buffer's "
+		"pointer with ring: true, else its .wav files) before it counts as hung: the panel's Audio step turns red and "
+		"an alert goes out, until it writes again. 0: not watched"),
 	}
 
 FOLDER = "audio" # in the recording's folder
@@ -164,6 +174,41 @@ def Sortable(when):
 	# RECORDER's "mm/dd/yy HH:MM:SS.fff", sortable (the year first); else as it is
 	day = re.match(r"(\d+)/(\d+)/(\d+) (.*)$", when)
 	return "{}/{:0>2}/{:0>2} {}".format(day.group(3), day.group(1), day.group(2), day.group(4)) if day else when
+
+
+def RingWritten(path):
+	"""
+	How far RECORDER has written its ring buffer (ring.wav at path): the
+	bytes of samples written, every lap (its RING chunk's loop x size +
+	last: campy/liveaudio.py's RingTail reads the samples). From the chunks'
+	headers alone, without numpy (campy-session doesn't load it). None when
+	the file isn't there, can't be read, or has no RING chunk yet.
+	"""
+	try:
+		with open(path, "rb") as f:
+			head = f.read(12)
+			if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+				return None
+			length = f.seek(0, os.SEEK_END)
+			at = 12
+			while at + 8 <= length:
+				f.seek(at)
+				chunk = f.read(8)
+				if len(chunk) < 8:
+					return None
+				size = struct.unpack("<I", chunk[4:])[0]
+				if chunk[:4] == b"RING":
+					raw, fields = f.read(min(size, 256)), {}
+					for tag in (b"last", b"loop", b"size"):
+						i = raw.find(tag)
+						if i < 0 or i + 12 > len(raw) or struct.unpack("<I", raw[i + 4:i + 8])[0] != 4:
+							return None
+						fields[tag] = struct.unpack("<I", raw[i + 8:i + 12])[0]
+					return fields[b"loop"] * fields[b"size"] + fields[b"last"]
+				at += 8 + size + (size & 1)
+	except OSError:
+		return None
+	return None
 
 
 def ProgramRunning(exe):
@@ -467,6 +512,28 @@ class Avisoft:
 
 	def Running(self):
 		return self.proc is not None and self.proc.poll() is None
+
+	def ExitCode(self):
+		"""RECORDER's exit code once it has ended by itself; None while it runs, or when it isn't started."""
+		return None if self.proc is None else self.proc.poll()
+
+	def Written(self):
+		"""
+		How far RECORDER has written, to tell whether it still writes:
+		("ring", bytes) with avisoft.ring, its ring buffer's write pointer
+		(RingWritten: it moved every 33 ms on a Dell Pro Tower Plus); else, or
+		while ring.wav has no pointer, ("wav", bytes) of its channels' .wav
+		files (Wavs: the sizes Start waits on to grow). None when there is
+		nothing to tell by yet.
+		"""
+		if self.folder is None:
+			return None
+		if self.section.get("ring"):
+			written = RingWritten(os.path.join(self.folder, RING_WAV))
+			if written is not None:
+				return "ring", written
+		files = Wavs(self.folder)
+		return ("wav", sum(files.values())) if files else None
 
 	def Write(self):
 		if self.folder is None:

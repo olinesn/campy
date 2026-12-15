@@ -1046,7 +1046,7 @@ class Session:
 		self.post_plan = None # the steps after the recording, in order, once they have started
 		self.recording_span = [None, None] # video off: when the recording started and ended (NoVideo)
 		self.no_video_end = None # video off: {clean, why, text}, once it has ended (post.CleanStop)
-		self.device_watch = None # the Pico's and SpikeGLX's alerts while it records (campy/devicewatch.py)
+		self.device_watch = None # the Pico's, SpikeGLX's and RECORDER's alerts while it records (campy/devicewatch.py)
 
 	# ---------------------------------------------------------- setup
 
@@ -1344,10 +1344,10 @@ class Session:
 		return 0 if why is None else 1
 
 	def StartDeviceWatch(self, video):
-		# The Pico's and SpikeGLX's alerts (campy/devicewatch.py), once the recording runs; video off, the disk's too,
-		# and how it ended. Never stops a recording from starting
+		# The Pico's, SpikeGLX's and RECORDER's alerts (campy/devicewatch.py), once the recording runs; video off, the
+		# disk's too, and how it ended. Never stops a recording from starting
 		devices = self.devices
-		if devices is None or (devices.pico is None and devices.sglx is None):
+		if devices is None or (devices.pico is None and devices.sglx is None and getattr(devices, "avisoft", None) is None):
 			return None
 		try:
 			from campy import devicewatch

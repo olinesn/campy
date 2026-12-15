@@ -3,7 +3,8 @@ A stand-in for Avisoft's RECORDER USGH (tests/test_avisoft.py): rec_usgh.py /CFG
 <folder>/ch1/<name>_<n>.wav, 16-bit mono at 25 kHz, a piece every 0.1 s, until it is asked to close (SIGTERM, or
 SIGBREAK/Ctrl-Break on Windows), then finishes the file and exits 0. What it does is chosen by the configuration's
 name: "silent" writes nothing; "quits" exits 3 at once; "dies" exits 4 after 1 s of audio; "stubborn" ignores the
-request to close. With its ring buffer on (the configuration's [Ring] flags=1, read from the copy campy puts in
+request to close; "hangs" writes nothing (neither its .wav file nor its ring buffer) while <folder>/hang is there, and
+runs on. With its ring buffer on (the configuration's [Ring] flags=1, read from the copy campy puts in
 <folder>), it also writes <folder>/ring.wav as RECORDER does (tests/fake_recorder/ringwav.py), a 1 s ring, and
 leaves it there.
 """
@@ -38,7 +39,7 @@ except OSError:
 	pass
 t0 = time.monotonic()
 while not asked:
-	if out is not None:
+	if out is not None and not ("hangs" in name and os.path.exists(os.path.join(folder, "hang"))):
 		out.writeframes(b"\x01\x00" * 2500) # 0.1 s; bit 0 high, as an unwired digital input reads
 		raw.flush()
 		if ring is not None:
