@@ -422,12 +422,24 @@ def test_keys_pick_the_cameras_and_what_is_drawn():
 	assert viewer.Key(ord("0")) and viewer.Shown() == [1] # 0 is LUC3D's: the whole frame again, not the grid
 	assert viewer.Key(ord("a")) and viewer.Shown() == [0, 1, 2]
 	assert viewer.Key(ord("2")) and viewer.Key(ord("g")) and viewer.Shown() == [0, 1, 2]
-	assert viewer.Key(ord("d")) and not viewer.show2d
-	assert viewer.Key(ord("p")) and viewer.show2d # LUC3D's p, as d
-	viewer.Key(ord("d"))
+	assert not viewer.show2d # the predictions: off at first
+	assert viewer.Key(ord("d")) and viewer.show2d
+	assert viewer.Key(ord("p")) and not viewer.show2d # LUC3D's p, as d
 	assert viewer.Key(ord("r")) and not viewer.show3d # LUC3D's r
 	assert viewer.Key(ord("l")) and not viewer.lines
 	assert not viewer.Key(ord("q")) and not viewer.Key(27)
+
+
+def test_the_predictions_start_off():
+	# Each camera's 2D starts hidden, so the 3D is what is seen (the owner's wish, 10 December 2026); the
+	# reprojections and the lines start on; p or d shows the 2D, and --predictions starts with it shown
+	viewer = liveview.Viewer(view_args(name()))
+	assert not viewer.show2d and viewer.show3d and viewer.lines
+	assert viewer.Key(ord("p")) and viewer.show2d
+	assert viewer.Key(ord("d")) and not viewer.show2d
+	shown = liveview.Viewer(view_args(name(), "--predictions"))
+	assert shown.show2d and shown.show3d and shown.lines
+	assert shown.Key(ord("p")) and not shown.show2d
 
 
 # -------------------------------------------------------------- bookmarks
@@ -572,7 +584,7 @@ def test_without_the_recordings_folder_bookmarks_go_to_the_bookmarks_file(rings,
 
 
 def test_buttons_turn_the_predictions_and_reprojections_on_and_off():
-	# Clicked in the panel, the buttons do what d, p and l do, and show it
+	# Clicked in the panel, the buttons do what d, p and l do, and show it; the predictions' starts off
 	cams, truth, keypoints, scores, order = mice()
 	viewer = liveview.Viewer(view_args(name()))
 	viewer.description = {"cameras": ["Camera0", "Camera1", "Camera2"], "edges": EDGES, "animals": 3}
@@ -587,7 +599,10 @@ def test_buttons_turn_the_predictions_and_reprojections_on_and_off():
 	def Centre(key):
 		x0, y0, x1, y1, _ = next(b for b in viewer.buttons if b[4] == key)
 		return (x0 + x1) // 2, (y0 + y1) // 2
-	on = image[Centre(ord("p"))[1], Centre(ord("p"))[0] + 60].copy()
+	def Shade(image, key): # a pixel of the button's box, beside its label
+		return tuple(image[Centre(key)[1], Centre(key)[0] + 60])
+	pOff, rOn = Shade(image, ord("p")), Shade(image, ord("r"))
+	assert not viewer.show2d and viewer.show3d and viewer.lines # the predictions off at first, the rest on
 	assert viewer.Click(*Centre(ord("p"))) == ord("p") and viewer.Click(*Centre(ord("r"))) == ord("r")
 	assert viewer.Click(5, 5) is None # a camera's tile
 	def tiles(image): # the identities' colours on the cameras' frames, not in the panel
@@ -595,18 +610,22 @@ def test_buttons_turn_the_predictions_and_reprojections_on_and_off():
 		image = image.copy()
 		image[y:y + h, x:x + w] = 0
 		return sum(like(image, liveview.Color(a)).sum() for a in range(3))
+	reprojections = tiles(image) # at first: the reprojections alone
+	viewer.Key(viewer.Click(*Centre(ord("p"))))
+	assert viewer.show2d and viewer.show3d
+	image = viewer.Compose(frames, row)
+	assert Shade(image, ord("p")) != pOff # drawn as on
 	both = tiles(image)
 	viewer.Key(viewer.Click(*Centre(ord("r"))))
 	assert not viewer.show3d and viewer.show2d
 	image = viewer.Compose(frames, row)
-	off = image[Centre(ord("r"))[1], Centre(ord("r"))[0] + 60]
-	assert tuple(on) != tuple(off) # drawn as off
+	assert Shade(image, ord("r")) != rOn # drawn as off
 	predictions = tiles(image)
 	viewer.Key(viewer.Click(*Centre(ord("p"))))
 	image = viewer.Compose(frames, row)
 	assert 0 < predictions < both and tiles(image) == 0 # neither: nothing of the animals drawn
 	viewer.Key(viewer.Click(*Centre(ord("r"))))
-	assert 0 < tiles(viewer.Compose(frames, row)) < both # the reprojections alone
+	assert 0 < reprojections < both and tiles(viewer.Compose(frames, row)) == reprojections # as at first
 
 
 # -------------------------------------------------------------- the 3D view
@@ -964,7 +983,7 @@ def test_a_zoomed_camera_shows_its_frame_and_drawing_where_the_zoom_puts_them():
 	cams, truth, keypoints, scores, order = mice()
 	row = row_for(5, cams, truth, keypoints, scores, order)
 	viewer, frames = three_cameras(cams, row)
-	viewer.show3d = False
+	viewer.show2d, viewer.show3d = True, False # the 2D alone (the predictions start off)
 	F = keypoints[0, 0] # camera 0's first detection, frame px
 	mouse = order[0][0]
 	at = np.round(F[0]).astype(int) + [60, 40] # a white square near it

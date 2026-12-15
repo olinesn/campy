@@ -156,9 +156,11 @@ told):
   the strip, the rest the dashes (2 of the 3 mice above 20 px most of the
   time); reading the rings' slots 0.4 ms, 20 times a second.
 
-Buttons in the panel turn the predictions (the 2D), the reprojections (the
-3D) and the lines on or off, as do the keys p (or d), r (LUC3D's) and l, the 3D view, as
-does \\ (--no-3d: off at first), and its trails and occupancy, as do t and o.
+Buttons in the panel turn the predictions (the 2D; off at first,
+--predictions: on), the reprojections (the 3D) and the lines on or off, as do
+the keys p (or d), r (LUC3D's) and l, the 3D view, as does \\ (--no-3d: off at
+first), and its trails and occupancy, as do t and o. The lines join each
+prediction to its reprojection, so they show only with both on.
 
 Every camera (the grid) or one alone (single view), with LUC3D's keys: v one
 camera alone, the one last picked (clicked, or the last shown alone; an
@@ -1673,7 +1675,8 @@ class Viewer:
 		self.cells = [] # where each camera's tile is: (camera, y, x, height, width)
 		self.origin = (0, 0) # where the view is in its window's image (centred), y, x
 		self.count = 0 # results shown
-		self.show2d = self.show3d = self.lines = True
+		self.show2d = args.predictions # each camera's 2D: off at first (--predictions: on), the reprojections on
+		self.show3d = self.lines = True
 		self.zooms = {} # each camera's Zoom, by feed index
 		self.frameShapes = {} # each camera's frames' (height, width), as last drawn
 		self.panned = False # a camera's zoom changed since it was drawn
@@ -3539,6 +3542,8 @@ def ParseArgs(argv=None):
 	p.add_argument("--size", type=Size, default=(1800, 960), help="The view's largest width x height, px.")
 	p.add_argument("--scale", type=float, default=0, help="Each frame's scale in the view (0: to fit --size).")
 	p.add_argument("--no-3d", action="store_true", help="Start without the 3D view (\\ shows it).")
+	p.add_argument("--predictions", action="store_true", help="Start with each camera's predictions drawn (p or d): "
+		"its 2D points, open circles under the reprojections.")
 	p.add_argument("--gui", default="auto", choices=["auto", "qt", "opencv"], help="The window: Qt's (PyQt5), or "
 		"OpenCV's; auto: Qt's when PyQt5 is there.")
 	p.add_argument("--trail-seconds", type=float, default=60, help="The 3D view's trails: each identity's path over "
