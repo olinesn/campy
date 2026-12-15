@@ -2604,8 +2604,8 @@ class Panel:
 		newest of which worked. True when it opened one.
 		"""
 		if self.tabs.WaitOnScreen(wait):
-			Say("A tab on screen shows the panel already: no new tab. (The campy recording icon, while the panel is "
-				"open, opens one.)")
+			Say("The panel's page is already open in the browser, on screen, so no new tab was opened. To open one "
+				"anyway, double-click the campy recording icon again.")
 			return False
 		try:
 			webbrowser.open(url)

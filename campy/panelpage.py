@@ -69,8 +69,9 @@ function tabLook(){ // the panel with this tab's key on another port: this tab m
 function tabOut(){ // give way to another tab: close this one, or, where the browser won't, say where the panel is
   TAB.out = true; try { window.close(); } catch(e) {}
   setTimeout(() => { const m = document.querySelector("main"); if(!m) return;
-    m.innerHTML = '<div class="card"><h2>The panel is open in another tab</h2><p class="muted">This tab has given way to it, '+
-      'and does nothing more. You can close it.</p><button id="tabhere">Use this tab instead</button></div>';
+    m.innerHTML = '<div class="card"><h2>The panel is open in another tab</h2><p class="muted">This tab no longer shows it: '+
+      'close it (its &times; at the top of the browser), or show the panel here instead (the other tab then closes).</p>'+
+      '<button id="tabhere">Show the panel here</button></div>';
     document.getElementById("tabhere").onclick = () => location.reload(); }, 300);
 }
 """
@@ -926,8 +927,8 @@ async function tick(){
   if(closeAsked && !closed) closedPage(); // closed once its copies were done, as this page's Close asked
   if(closed){ closedGone = true; return; }
   if(r && r.status==403){ $("state").textContent = "Old tab"; $("state").className = "tag bad";
-    gone("This tab belongs to a panel that was closed", "The panel open now has another address. This tab closes itself "+
-      "once that panel's own tab is open (the campy recording icon opens it); if it doesn't, close it."); return; }
+    gone("This tab belongs to a panel that was closed", "It can't show the panel open now. It closes itself once that panel's "+
+      "tab is open; if it doesn't, close it. To open the panel, double-click the campy recording icon."); return; }
   $("state").textContent = "Panel not running"; $("state").className = "tag bad";
   gone("The panel is closed", "Open it from the campy recording icon. This page reconnects by itself as soon as the panel is open again.");
 }
@@ -1023,7 +1024,7 @@ let closed = false, closedGone = false, closeAsked = false; // the page's Close 
 function closedPage(){ // the tab closes itself; where the browser won't, it says so, and comes back once the panel is open again
   closed = true; try { window.close(); } catch(e) {}
   document.querySelector("main").innerHTML = '<div class="card"><h2>The panel is closed</h2><p class="muted">You can close this tab. '+
-    'To record again, open the panel from its desktop icon: this tab then shows it again by itself.</p></div>'; }
+    'To record again, double-click the campy recording icon: this tab then shows the panel again by itself.</p></div>'; }
 $("close").onclick = async () => {
   const C = (last||{}).copies || {};
   if(!confirm(C.pending ? "Close the panel? Nothing is recording, but "+C.pending+" recording"+(C.pending==1?" is":"s are")+" still being copied: the panel closes by itself once the copies are done." : "Close the panel? Nothing is recording.")) return;
@@ -1301,8 +1302,8 @@ OLD_KEY = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta na
 background:#f7f6f2;color:#1f1e1c}@media (prefers-color-scheme:dark){body{background:#1b1b1a;color:#ecebe6}}
 main{max-width:640px;margin:15vh auto;padding:0 16px}h1,h2{font-size:1.5rem;font-weight:600}</style></head><body><main>
 <h1>This tab belongs to a panel that was closed</h1>
-<p>The panel open now has another address. This tab closes itself once that panel's own tab is open (the
-<b>campy recording</b> icon opens it). If it doesn't, close it.</p></main><script>
+<p>It can't show the panel open now. It closes itself once that panel's tab is open; if it doesn't, close it. To
+open the panel, double-click the <b>campy recording</b> icon.</p></main><script>
 const key = new URLSearchParams(location.search).get("t") || "";
 @TABS@
 async function tick(){

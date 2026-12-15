@@ -161,7 +161,7 @@ def test_a_panel_started_again_shows_itself_in_the_tab_left_open(tmp_path, home)
 	try:
 		time.sleep(panel.TAB_WAIT_S + 2)
 		assert opened_urls() == [], "".join(lines)
-		assert any("A tab on screen shows the panel already" in line for line in lines), "".join(lines)
+		assert any("already open in the browser, on screen, so no new tab" in line for line in lines), "".join(lines)
 	finally:
 		asking.set()
 		asker.join(10)
@@ -311,7 +311,7 @@ old.later();
 const said = old.html;
 clock += 1000;
 const third = Tab({visible: true}); third.status(true); deliver();
-console.log(JSON.stringify([old.closes, said.includes("The panel is open in another tab"), said.includes("Use this tab instead"),
+console.log(JSON.stringify([old.closes, said.includes("The panel is open in another tab"), said.includes("Show the panel here"),
   old.run("TAB.out"), fresh.closes]));
 """)
 	# fresh gave way to the newer third; old, already out, said nothing more and wasn't asked to close again
