@@ -108,6 +108,26 @@ desktop icon): a panel already open writes its address into
 ~/.campy/status/panel.json (readable by its user only), and a second one
 that finds it answering opens that page in the browser and ends.
 
+One tab of the page, however often the panel is closed and opened again
+(the page's Close, Ctrl-C, rig_desktop.ps1 closing it for a rig job, a
+crash, a restart with the browser bringing its tabs back):
+- a panel that starts opens a tab only when no tab on screen has asked for
+  its page within TAB_WAIT_S (OpenTab): a tab left open asks again once a
+  second while its panel is gone, and comes back as this panel's page. A
+  second launch always opens one (the page may be behind other windows);
+- the page's tabs in the browser find each other, and all but one give way:
+  each closes itself (a script may close a tab whose history holds one page,
+  as the ones the panel opens do) or says the panel is open in another tab
+  (campy/panelpage.py's TABS). The one kept: the one whose panel answers,
+  then the one on screen, then the newest;
+- a tab whose panel is gone, or doesn't know its key, looks for it on the
+  ports either side of its own, since the panel takes the next free port when
+  its own is taken, and moves there (its sign: /tab.png, an image TAB_SIGN in
+  size). A tab of a panel with another key (--new-key) gives way to that
+  panel's tab;
+- the page's Close closes its tab too; where the browser won't let it, the
+  tab says the panel is closed and shows the next panel once it is open.
+
 Only the standard library and numpy (campy's recording environment): the
 page is one file of HTML and JavaScript (campy/panelpage.py), no build step.
 """
@@ -121,8 +141,11 @@ import numpy as np
 
 from campy import bookmarks, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
 	liveresults, pico, session, stopfile, strictjson
+from campy.panelpage import PORTS, TAB_SIGN # the ports the panel may take, and the size of its sign (/tab.png)
 
 PORT = 8765
+TAB_WAIT_S = 3.0 # a panel that starts opens a tab unless one on screen asks for its page within this long (Tabs)
+TAB_ON_SCREEN_S = 2.5 # a tab on screen asks once a second: one that asked this recently still shows the panel
 THUMB_WIDTH = 192 # px, each camera's thumbnail
 SAMPLE_S = 0.25 # how often the rings' slots are read (campy-live-view: about 20 times a second)
 THUMB_S = 1.0 # and a frame of each camera, for its thumbnail
@@ -449,6 +472,40 @@ def Running():
 	return info
 
 
+class Tabs:
+	"""
+	The page's tabs, as they ask for its status (status.json?tab=<id>&on=<1 or 0>): each tab's id, and whether it was
+	on screen when it asked (document.visibilityState). A tab on screen asks once a second; one out of sight as little
+	as once a minute (Chrome slows a hidden tab's timers after 5 minutes). A request with a wrong key is refused
+	before it gets here: a tab of another panel doesn't count.
+	"""
+
+	def __init__(self):
+		self.changed = threading.Condition()
+		self.seen = {} # tab id: (time.monotonic() it asked, on screen)
+
+	def Seen(self, tab, on_screen, now=None):
+		if not tab or len(tab) > 64:
+			return
+		with self.changed:
+			self.seen[tab] = (time.monotonic() if now is None else now, bool(on_screen))
+			if len(self.seen) > 100: # a tab that reloads is a new one: keep the last ones
+				for old in sorted(self.seen, key=lambda t: self.seen[t][0])[:-100]:
+					del self.seen[old]
+			self.changed.notify_all()
+
+	def OnScreen(self, now=None, within=TAB_ON_SCREEN_S):
+		# A tab shows the panel on screen now: it asked, on screen, within the last TAB_ON_SCREEN_S
+		now = time.monotonic() if now is None else now
+		with self.changed:
+			return any(on and now - at <= within for at, on in self.seen.values())
+
+	def WaitOnScreen(self, timeout):
+		"""True as soon as a tab on screen asks, False once timeout has passed without one."""
+		with self.changed:
+			return self.changed.wait_for(self.OnScreen, timeout)
+
+
 def Say(text):
 	sys.stdout.write("[panel] {}\n".format(text))
 	sys.stdout.flush()
@@ -466,6 +523,9 @@ def Png(gray):
 		return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 	return b"\x89PNG\r\n\x1a\n" + Chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0)) + \
 		Chunk(b"IDAT", zlib.compress(raw.tobytes(), 6)) + Chunk(b"IEND", b"")
+
+
+TAB_PNG = Png(np.full(TAB_SIGN[::-1], 128, np.uint8)) # /tab.png: TAB_SIGN wide and high
 
 
 def Thumb(image, width=THUMB_WIDTH):
@@ -2290,6 +2350,7 @@ class Panel:
 	def Serve(self):
 		panel = self
 		from campy import panelpage
+		self.tabs = Tabs()
 
 		class Handler(http.server.BaseHTTPRequestHandler):
 			def log_message(self, *args):
@@ -2345,7 +2406,13 @@ class Panel:
 				if url.path == "/":
 					return self.Send(200, panelpage.PAGE.encode(), "text/html; charset=utf-8")
 				if url.path == "/status.json":
+					# A tab's own polls say which tab asked, and whether it was on screen (Tabs)
+					panel.tabs.Seen(query.get("tab", [""])[0], query.get("on", [""])[0] == "1")
 					return self.Send(200, panel.Status())
+				if url.path == "/tab.png":
+					# The panel's sign, for a tab of it looking for it on another port (an image: the one thing a page
+					# can tell apart from another port's answer without CORS)
+					return self.Send(200, TAB_PNG, "image/png")
 				if url.path == "/ephys.json":
 					if panel.Ephys() is None:
 						return self.Send(404, {"error": "no SpikeGLX in this config, or its probe switched off"})
@@ -2456,14 +2523,15 @@ class Panel:
 					return self.Send(409, {"error": error, "create": str(body.get("copy_to")).strip()})
 				return self.Send(409 if error else 200, {"error": error} if error else {"ok": True})
 
-		for port in range(self.port, self.port + 20):
+		for port in range(self.port, self.port + PORTS):
 			try:
 				server = PanelServer(("127.0.0.1", port), Handler)
 				break
 			except OSError:
 				continue
 		else:
-			raise session.SessionError("No free port from {} to {} for the panel.".format(self.port, self.port + 19))
+			raise session.SessionError("No free port from {} to {} for the panel.".format(self.port,
+				self.port + PORTS - 1))
 		server.daemon_threads = True
 		self.server, self.port = server, port
 		threading.Thread(target=server.serve_forever, name="campy panel server", daemon=True).start()
@@ -2485,10 +2553,8 @@ class Panel:
 				"tunnel: ssh -L {0}:127.0.0.1:{0} <this computer>. Ctrl-C here closes the panel when nothing records."
 				.format(self.port))
 			if self.browser:
-				try:
-					webbrowser.open(url)
-				except Exception:
-					pass
+				# Not in this thread: it waits a few seconds for a tab left open to come back (OpenTab)
+				threading.Thread(target=self.OpenTab, args=(url,), name="campy panel tab", daemon=True).start()
 			while True:
 				try:
 					pressed = self.Idle()
@@ -2526,6 +2592,26 @@ class Panel:
 				pass
 			lock.Release()
 			release_ctrl_c()
+
+	def OpenTab(self, url, wait=TAB_WAIT_S):
+		"""
+		The page in the browser, unless a tab already shows it. A tab of the last panel (its page closed by Ctrl-C,
+		rig_desktop.ps1's close for a rig job, a crash, or Chrome bringing its tabs back after a restart) asks for the
+		status again once a second, with the same key, and on another port too (the page looks for its panel on the
+		ports either side of its own). If one on screen asks within wait seconds, it shows this panel already and no tab
+		is opened; otherwise one is, and the page's tabs out of sight give way to it (they close themselves). Opening
+		one each time left a tab behind at each start: about two dozen of them on a rig on 15 December 2026, only the
+		newest of which worked. True when it opened one.
+		"""
+		if self.tabs.WaitOnScreen(wait):
+			Say("A tab on screen shows the panel already: no new tab. (The campy recording icon, while the panel is "
+				"open, opens one.)")
+			return False
+		try:
+			webbrowser.open(url)
+		except Exception:
+			pass
+		return True
 
 	def CatchCtrlC(self):
 		"""
@@ -2735,6 +2821,8 @@ def Main(argv=None):
 			Say("It was opened with {}, not {}: close it (Close the panel, on its page) to open the panel with "
 				"this one.".format(running["config"], os.path.abspath(args.config)))
 		if not args.no_browser:
+			# Always a tab, even if one shows the panel (it may be behind other windows): the page's other tabs
+			# give way to the new one, so one is left
 			try:
 				webbrowser.open(running["url"])
 			except Exception:
