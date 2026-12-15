@@ -182,20 +182,25 @@ def test_the_cameras_2d_is_drawn_in_the_colour_it_was_matched_to():
 	liveview.DrawCamera(img, 1.0, row, c, cams[c], EDGES, show3d=False)
 	r = liveview.RADIUS_2D
 	for slot, mouse in enumerate(order[c]):
-		color = liveview.UNMATCHED if mouse == 2 else liveview.Color(mouse)
-		# Open circles around each node: their colour r px to the side
-		assert share(near(img, p + [r, 0], color, 1) for p in keypoints[c, slot]) > 0.8
-	# Open, not filled: a detection of one node alone
+		color = liveview.UNMATCHED if mouse == 2 else liveview.Pale(liveview.Color(mouse))
+		# A cross on each node, in a paler shade of its identity's colour (the 3D's dots are its full colour): its
+		# arms r px each way, diagonally
+		assert share(near(img, p + [r - 1, r - 1], color, 1) for p in keypoints[c, slot]) > 0.8
+		if mouse != 2:
+			assert not like(img, liveview.Color(mouse)).any() # none of it in the 3D's colour
+	# A cross, not a circle: a detection of one node alone has its colour on the diagonals, none straight aside
 	row["keypoints"][c, 0, 1:] = np.nan
 	img[:] = 0
 	liveview.DrawCamera(img, 1.0, row, c, cams[c], EDGES, show3d=False)
 	p = row["keypoints"][c, 0, 0]
-	assert near(img, p + [r, 0], liveview.Color(order[c][0]), 1) and not near(img, p, liveview.Color(order[c][0]), 1)
+	pale = liveview.Pale(liveview.Color(order[c][0]))
+	assert all(near(img, p + [dx, dy], pale, 1) for dx in (r - 1, 1 - r) for dy in (r - 1, 1 - r))
+	assert not any(near(img, p + d, pale, 1) for d in ([r, 0], [-r, 0], [0, r], [0, -r]))
 
 
 def test_a_wrong_match_shows_its_2d_away_from_its_3d():
-	# Identities 0 and 1 swapped in camera 2: there, each one's 2D (open
-	# circles) is on the other's mouse, far from its own 3D (dots), and its
+	# Identities 0 and 1 swapped in camera 2: there, each one's 2D (pale
+	# crosses) is on the other's mouse, far from its own 3D (dots), and its
 	# label says how far; the cameras that matched them right say ~0
 	cams, truth, keypoints, scores, order = mice()
 	row = row_for(1, cams, truth, keypoints, scores, order, wrong=(2, 0, 1))
@@ -204,11 +209,12 @@ def test_a_wrong_match_shows_its_2d_away_from_its_3d():
 	apart = np.linalg.norm(cams[2].Project(truth[0]) - cams[2].Project(truth[1]), axis=-1).mean()
 	assert offsets[0] == pytest.approx(apart, rel=1e-6) and offsets[1] == pytest.approx(apart, rel=1e-6)
 	assert offsets[2] < 0.01
-	# Identity 0's open circles on mouse 1, and 1's on mouse 0 (the 3D, drawn over them, left out)
+	# Identity 0's crosses on mouse 1, and 1's on mouse 0 (the 3D, drawn over them, left out)
 	img[:] = 0
 	liveview.DrawCamera(img, 1.0, row, 2, cams[2], EDGES, show3d=False)
+	r = liveview.RADIUS_2D
 	for a, mouse in ((0, 1), (1, 0)):
-		assert share(near(img, p + [liveview.RADIUS_2D, 0], liveview.Color(a), 1)
+		assert share(near(img, p + [r - 1, r - 1], liveview.Pale(liveview.Color(a)), 1)
 			for p in keypoints[2, order[2].index(mouse)]) > 0.8
 	ok = np.zeros((1024, 1280, 3), np.uint8)
 	assert all(v < 0.01 for v in liveview.DrawCamera(ok, 1.0, row, 0, cams[0], EDGES).values())
@@ -234,7 +240,37 @@ def test_2d_only_results_are_drawn_unmatched():
 	row["keypoints"] = keypoints
 	img = np.zeros((1024, 1280, 3), np.uint8)
 	assert liveview.DrawCamera(img, 1.0, row, 0, None, EDGES) == {}
-	assert near(img, keypoints[0, 0, 0] + [liveview.RADIUS_2D, 0], liveview.UNMATCHED, 1)
+	r = liveview.RADIUS_2D
+	assert near(img, keypoints[0, 0, 0] + [r - 1, r - 1], liveview.UNMATCHED, 1)
+
+
+def test_while_the_2d_is_shown_a_key_says_which_marks_are_which():
+	# At the right of the tile's foot: a cross for the 2D (p), a dot for the 3D (r); none with the 2D hidden, and
+	# no 3D part without a calibration
+	cams, truth, keypoints, scores, order = mice()
+	row = row_for(1, cams, truth, keypoints, scores, order)
+	x0, y0, x1, y1 = liveview.Legend(np.zeros((512, 640, 3), np.uint8), True)
+	assert 640 - liveview.PAD <= x1 < 640 and 512 - liveview.PAD < y1 < 512 and x0 > 320 # the foot's right, inside
+	def Drawn(show2d, camera, words=None):
+		img = np.zeros((512, 640, 3), np.uint8)
+		liveview.DrawCamera(img, 0.5, row, 0, camera, EDGES, show2d=show2d, words=words)
+		return img
+	img = Drawn(True, cams[0])
+	key = img[y0:y1, x0:x1]
+	assert (key[1, 1] == liveview.BOX).all() and like(key, liveview.TEXT).sum() > 50 # its texts
+	assert like(key, liveview.Pale(liveview.TEXT)).sum() > 5 # its cross
+	assert not (Drawn(False, cams[0])[y0:y1, x0:x1] == liveview.BOX).all(-1).any() # 2D hidden: no key
+	short = liveview.Legend(np.zeros((512, 640, 3), np.uint8), False)
+	assert short[2] == x1 and short[0] > x0 + 50 # without the 3D: the cross alone, narrower
+	assert (Drawn(True, None)[short[1] + 1, short[0] + 1] == liveview.BOX).all()
+	# In the Qt window, its texts go to the window's fonts, in the same place
+	words = liveview.Words()
+	Drawn(True, cams[0], words.Tile("camera", 0, 0, 512, 640))
+	said = {item[0]: item for item in words.Items()}
+	assert {"2D (p)", "3D reprojected (r)"} <= set(said) and said["2D (p)"][1] > x0 and said["2D (p)"][2] == 512 - liveview.PAD
+	words = liveview.Words()
+	Drawn(False, cams[0], words.Tile("camera", 0, 0, 512, 640))
+	assert not {"2D (p)", "3D reprojected (r)"} & {item[0] for item in words.Items()}
 
 
 def test_a_label_goes_a_line_up_or_down_where_another_is():
@@ -442,6 +478,38 @@ def test_the_predictions_start_off():
 	assert shown.Key(ord("p")) and not shown.show2d
 
 
+def test_without_3d_the_predictions_start_on(tmp_path):
+	# The 2D starts hidden under the 3D; when campy-live's results have no 3D (no calibration, or one the view can't
+	# read) it is all there is, so it is shown, unless p, d or --predictions chose
+	cams = scene3d.rig()
+	calibration = tmp_path / "calibration.toml"
+	with open(calibration, "w") as f:
+		for i, cam in enumerate(cams):
+			f.write('[cam_{}]\nname = "Camera{}"\nmatrix = {}\ndistortions = {}\nrotation = {}\ntranslation = {}\n\n'
+				.format(i, i, cam.K.tolist(), cam.dist.tolist(), cam.R.tolist(), cam.t.tolist()))
+	cameras = ["Camera0", "Camera1", "Camera2"]
+	two = {"cameras": cameras, "edges": EDGES} # 2D only
+	three = dict(two, calibration=str(calibration), animals=3)
+	unread = dict(two, calibration=str(tmp_path / "gone.toml"))
+	viewer = liveview.Viewer(view_args(name()))
+	assert not viewer.show2d # nothing said yet
+	viewer.Describe(two)
+	assert viewer.calibration is None and viewer.show2d
+	viewer.Describe(three)
+	assert viewer.calibration is not None and not viewer.show2d # hidden under the 3D
+	viewer.Describe(unread)
+	assert viewer.calibration is None and viewer.show2d # could not read it: 2D only
+	assert viewer.Key(ord("p")) and not viewer.show2d # chosen: kept, whatever campy-live says next
+	viewer.Describe(two)
+	assert not viewer.show2d
+	assert viewer.Key(ord("d")) and viewer.show2d
+	viewer.Describe(three)
+	assert viewer.show2d
+	shown = liveview.Viewer(view_args(name(), "--predictions"))
+	shown.Describe(three)
+	assert shown.calibration is not None and shown.show2d
+
+
 # -------------------------------------------------------------- bookmarks
 
 def bookmarks(path):
@@ -609,7 +677,8 @@ def test_buttons_turn_the_predictions_and_reprojections_on_and_off():
 		y, x, h, w = viewer.layout.panel
 		image = image.copy()
 		image[y:y + h, x:x + w] = 0
-		return sum(like(image, liveview.Color(a)).sum() for a in range(3))
+		return sum(like(image, color).sum() for a in range(3)
+			for color in (liveview.Color(a), liveview.Pale(liveview.Color(a))))
 	reprojections = tiles(image) # at first: the reprojections alone
 	viewer.Key(viewer.Click(*Centre(ord("p"))))
 	assert viewer.show2d and viewer.show3d
@@ -978,7 +1047,7 @@ def centroid(tile, about=None, r=30):
 
 def test_a_zoomed_camera_shows_its_frame_and_drawing_where_the_zoom_puts_them():
 	# As LUC3D: the wheel zooms a camera's tile about the mouse; the frame and
-	# what is drawn on it (here the 2D: open circles) go where the zoom puts
+	# what is drawn on it (here the 2D: pale crosses) go where the zoom puts
 	# them, together
 	cams, truth, keypoints, scores, order = mice()
 	row = row_for(5, cams, truth, keypoints, scores, order)
@@ -1008,7 +1077,8 @@ def test_a_zoomed_camera_shows_its_frame_and_drawing_where_the_zoom_puts_them():
 		return liveview.Place(p, scale, origin)
 	assert centroid(tile, where(at)) == pytest.approx(where(at), abs=0.1)
 	nodes = [p for p in F if (0 <= where(p)).all() and (where(p) < [w - r - 2, h]).all()]
-	assert len(nodes) > 5 and share(near(tile, where(p) + [r, 0], liveview.Color(mouse), 1) for p in nodes) > 0.8
+	assert len(nodes) > 5 and share(near(tile, where(p) + [r - 1, r - 1], liveview.Pale(liveview.Color(mouse)), 1)
+		for p in nodes) > 0.8
 	# The other cameras: as they were
 	scale, origin = viewer.ZoomOf(1).Window((1024, 1280), viewer.layout.tile, viewer.layout.scale)
 	assert tuple(origin) == (0, 0) and scale == pytest.approx(fit)
