@@ -1133,7 +1133,8 @@ function ephysFrame(now){ // the playhead, and the traces at it
   ephysDrawFast();
 }
 async function ephysTick(){
-  if(EPH.busy || !EPH.open || TAB.out || closed) return; // a tab that gave way or was closed asks for nothing EPH.busy = true;
+  if(EPH.busy || !EPH.open || TAB.out || closed) return; // a tab that gave way or was closed asks for nothing
+  EPH.busy = true;
   try {
     const wantStream = !EPH.stream || Date.now() - EPH.streamAt > 2000;
     const qs = new URLSearchParams(); if(EPH.sinceSample!=null) qs.set("since_sample", EPH.sinceSample);

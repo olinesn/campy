@@ -500,6 +500,22 @@ console.log(JSON.stringify([whileAlive, looked]));
 	assert got == [0, 3]
 
 
+def test_the_ephys_card_asks_once_at_a_time():
+	# A scripted edit put "EPH.busy = true;" inside the comment of ephysTick's first line (found by a review of this
+	# change): the card, polled every 100 ms, sent a new request while the last was unanswered, and two answers from
+	# the same since_sample would both add their spikes to the raster
+	got = run_node(r"""
+let asked = 0;
+const EPH = {busy: false, open: true}, TAB = {out: false}; let closed = false;
+function q(p){ return p; } const $ = () => ({});
+function fetch(){ asked++; return new Promise(() => {}); } // a slow answer
+""" + page_function("ephysTick") + r"""
+ephysTick(); ephysTick(); ephysTick();
+console.log(JSON.stringify(asked));
+""")
+	assert got == 1
+
+
 def test_both_pages_have_the_tabs_script():
 	assert "@" not in panelpage.TABS # every placeholder filled in
 	for page in (panelpage.PAGE, panelpage.OLD_KEY):
