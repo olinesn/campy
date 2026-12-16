@@ -303,6 +303,9 @@ try:
 	check(alive(d), "one live tab")
 
 	log("7. the page's Close: the tab closes itself; the next start opens one")
+	# A blank tab kept, so Chrome doesn't quit with its last tab (as Windows' Chrome does: then the next start starts
+	# it again, which is the browser's own doing)
+	dt("/json/new?about:blank", "PUT")
 	front()
 	ws_call(tabs()[0]["webSocketDebuggerUrl"], "Runtime.evaluate", {"expression":
 		'window.confirm = () => true; setTimeout(() => document.getElementById("close").click(), 0); 1'})
