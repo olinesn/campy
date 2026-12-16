@@ -222,6 +222,23 @@ def test_delay_finds_how_long_after_each_pulse_the_reader_had_it(tmp_path):
 	assert float(rows[0]["wav_s"]) == pytest.approx(wav_frames[5] / RATE, abs=1e-6)
 
 
+def test_offset_finds_each_file_of_a_split_recording():
+	# RECORDER starts a new file at about 2 GB (71 minutes at 250 kHz), and each file counts its samples from its own
+	# start, while the ring counts on from its own: the second file's pulses are thousands of rises into the ring (the
+	# Dell Pro Tower Plus's 2-hour check, 15 December 2026). Before, only shifts from the ring's first 10 rises were
+	# tried, all of them the first file's: the second file got a wrong shift, and 3 of its 4,948 pulses matched.
+	rng = np.random.default_rng(11)
+	pulse = np.round((0.15 + np.cumsum(rng.uniform(0.2, 1.0, 600))) * RATE).astype(np.int64)
+	split = int(pulse[350]) + 1000 # the first file ends after 351 pulses, and the second goes on from there
+	first, second = pulse[:351], pulse[351:] - split
+	ring = list(pulse + 122880)
+	ring.insert(400, ring[399] + 1234) # a stray rise, in the second file's stretch
+	assert ring_delay.Offset(ring, first) == (122880, 351)
+	assert ring_delay.Offset(ring, second) == (122880 + split, 249)
+	# The reader started late, after the first 20 of the first file's pulses: still found
+	assert ring_delay.Offset(ring[20:], first) == (122880, 331)
+
+
 def test_delay_asks_which_wav_when_there_are_several(tmp_path, capsys):
 	folder, rec = tmp_path / "reader", tmp_path / "rec"
 	folder.mkdir()
