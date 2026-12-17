@@ -23,7 +23,7 @@ setup(
 					# the results ring, their health checks and the host clock, which campy.livefeed, campy.liveresults,
 					# campy.livehealth, campy.clock and campy.strictjson are. campy needs nothing else of LUC3D-LIVE.
 					# Not on PyPI: install it first (docs/install.md)
-					'luc3d-live-feeds',
+					'luc3d-live-feeds>=1.1', # 1.1: livefeed's RingReader.Region (campy-rules' light conditions)
 					# FLIR cameras through open-source Aravis (flirBackend "aravis") and the Windows driver tool
 					# (aravis-cameras-winusb). Pure Python: Aravis itself is loaded only when it is used
 					'aravis-cameras @ git+https://github.com/olinesn/aravis-cameras@v0.1.4',
