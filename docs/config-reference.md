@@ -83,7 +83,7 @@ Every key a campy config file can have, and its command-line option (`--key valu
 |---|---|---|---|---|
 | `liveFeed` | `False` | True or False | one, or one per camera | Also copy every frame each camera grabs into shared memory, for a program that reads them live, such as campy-live (default: False). One copy per frame: campy never waits for the reader. campy-acquire turns it on by itself for its campy-live-view window (displayFrameRate above 0), and campy-session when something reads it. |
 | `liveFeedName` | `"campy-live"` | text, as typed | one, or one per camera | Name of the live feed's shared memory: camera n's is &lt;liveFeedName&gt;-&lt;n&gt; (default: campy-live). Two campys running at once each need their own. |
-| `liveFeedSlots` | `8` | a whole number, 1 or more | one for the rig | Frames each camera's live feed holds (default: 8): how far behind a reader can be and still read a frame. |
+| `liveFeedSlots` | `8` | a whole number, 1 or more | one for the rig | Frames each camera's live feed holds (default: 8): how far behind a reader can be and still read a frame. campy-rules' light conditions read each set's frame when its results come: at least bound_ms x frameRate / 1000 + 1 holds them for the whole bound (13 at 60 fps, 31 at 150 fps for 200 ms). |
 
 ## Recording watch and alerts
 

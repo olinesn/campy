@@ -84,7 +84,7 @@ task:
 
 ## Poses in a task
 
-With `campy-live` tracking the animals, a task can use their live poses: the same conditions as `campy-rules`' ([Closed-loop outputs](closed-loop.md#conditions)), named under `poses:`, with their own `regions:`:
+With `campy-live` tracking the animals, a task can use their live poses: the same conditions as `campy-rules`' ([Closed-loop outputs](closed-loop.md#conditions)), but for `light`, which reads the cameras' frames and works in `campy-rules` only. They are named under `poses:`, with their own `regions:`:
 
 ```yaml
 live: {stale_ms: 200}       # no set from campy-live this long: no pose holds

@@ -1512,3 +1512,363 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 	summary = json.load(open(out + ".json"))
 	assert summary["inputs"]["poke"]["went_active"] == len(pokes) and summary["counts"]["inputs"] >= 2 * len(pokes) - 1
 	assert any(l.startswith("> in 0 100 1 0 1000") for l in [x.split(" ", 1)[1] for x in open(out + ".board.txt")])
+
+
+# ---------------------------------------------------------------- light: an LED in a camera's view
+
+LIT = [20, 10, 8, 6] # the LED's region in cam1's frames: x, y, w, h
+
+
+class LightCams:
+	"""A recording's camera rings (campy's camera processes make them), cam1 seeing an LED at LIT, dark or lit."""
+
+	def __init__(self, prefix, shape=(48, 64, 1), slots=8, frame_rate=60.0):
+		self.names = ["{}-{}".format(prefix, i) for i in range(len(CAMERAS))]
+		self.shape = shape
+		description = json.dumps({"kind": livefeed.CAMERA_KIND, "pid": os.getpid()})
+		self.writers = [livefeed.RingWriter(n, shape, np.uint8, slots, frameRate=frame_rate, camera=i,
+			cameraName=CAMERAS[i], description=description) for i, n in enumerate(self.names)]
+
+	def Write(self, k, gray=10, host_ns=None):
+		# Frame k of every camera, all dark (10) but cam1's LED region, at gray
+		dark = np.full(self.shape, 10, np.uint8)
+		lit = dark.copy()
+		x, y, w, h = LIT
+		lit[y:y + h, x:x + w] = gray
+		for i, writer in enumerate(self.writers):
+			writer.Write(lit if i == 1 else dark, k, host_ns or clock.HostNs())
+
+	def Close(self):
+		for writer in self.writers:
+			writer.Close()
+
+
+@pytest.fixture
+def light_cams():
+	made = []
+
+	def Make(prefix=None, **kwargs):
+		cams = LightCams(prefix or name(), **kwargs)
+		made.append(cams)
+		return cams
+	yield Make
+	for cams in made:
+		cams.Close()
+
+
+def light_rules(above=150, leave=None, roi=LIT, output="laser"):
+	light = {"camera": "cam1", "roi": roi, "above": above}
+	if leave is not None:
+		light["leave"] = leave
+	return {"outputs": {"laser": {"channel": 2, "pin": 4}, "mark": {"channel": 3, "pin": 5, "pulse_ms": 2}},
+		"rules": [{"name": "led", "when": {"light": light}, "do": {"output": output}}]}
+
+
+def light_of(r):
+	(light,) = r.frames.lights
+	return light
+
+
+@pytest.mark.parametrize("light, words", [
+	(5, r"light is \{camera, roi"),
+	({"roi": LIT, "above": 100}, "needs camera"),
+	({"camera": "cam9", "roi": LIT, "above": 100}, "no camera 'cam9'"),
+	({"camera": "cam1", "above": 100}, "needs roi"),
+	({"camera": "cam1", "roi": [1, 2, 3], "above": 100}, r"roi is \[x, y, w, h\]"),
+	({"camera": "cam1", "roi": [0, 0, 0, 4], "above": 100}, r"roi is \[x, y, w, h\]"),
+	({"camera": "cam1", "roi": [-1, 0, 4, 4], "above": 100}, r"roi is \[x, y, w, h\]"),
+	({"camera": "cam1", "roi": [0.5, 0, 4, 4], "above": 100}, r"roi is \[x, y, w, h\]"),
+	({"camera": "cam1", "roi": [True, 0, 4, 4], "above": 100}, r"roi is \[x, y, w, h\]"),
+	({"camera": "cam1", "roi": LIT}, "needs above"),
+	({"camera": "cam1", "roi": LIT, "above": "bright"}, "is not a number"),
+	({"camera": "cam1", "roi": LIT, "above": 100, "leave": 120}, "leave must be at most above"),
+	({"camera": "cam1", "roi": LIT, "above": 100, "threshold": 50}, "light has no threshold"),
+])
+def test_a_bad_light_condition_says_why(light, words):
+	with pytest.raises(rules.RulesError, match=words):
+		build({"outputs": OUT, "rules": [{"name": "led", "when": {"light": light}, "do": {"output": "laser"}}]})
+
+
+def test_a_light_region_outside_the_cameras_frames_is_refused_at_start(light_cams):
+	cams = light_cams() # 64 x 48 frames
+	r = rules.Rules(light_rules(roi=[60, 40, 8, 6]), desc(), rules.Frames(cams.names))
+	with pytest.raises(rules.RulesError, match=r"rule led: the region \[60, 40, 8, 6\] is outside camera cam1's "
+			r"frames \(64 x 48 pixels\)"):
+		r.frames.Start(40, 60)
+	r.Close()
+
+
+def test_light_is_the_regions_mean_above_below_and_with_hysteresis(light_cams):
+	# above 150, leave 100: on above 150; while on, off only at 100 or below; while off, 140 stays off
+	cams = light_cams()
+	said = []
+	r = rules.Rules(light_rules(above=150, leave=100), desc(), rules.Frames(cams.names, said.append))
+	r.frames.Start(40, 60) # 8 frames at 60 fps (133 ms) hold a 40 ms bound: nothing said
+	light = light_of(r)
+	grays = [10, 200, 120, 160, 100, 140, 151]
+	for k, gray in enumerate(grays, 1):
+		cams.Write(k, gray)
+	got = []
+	for k in range(1, len(grays) + 1):
+		values, commands = r.Step(make_row(k), k * 16_666_667)
+		got.append((values[0], light.value, [c[3] for c in commands]))
+	assert got == [(0, 10.0, []), (1, 200.0, ["on 2"]), (1, 120.0, []), (1, 160.0, []), (0, 100.0, ["off 2"]),
+		(0, 140.0, []), (1, 151.0, ["on 2"])]
+	assert said == [] and light.read == 7 and not any(light.missing.values())
+	assert (light.low, light.high) == (10.0, 200.0)
+	r.Close()
+
+
+def test_light_takes_the_mean_over_the_region_and_its_channels(light_cams):
+	cams = light_cams(shape=(48, 64, 3))
+	frame = np.zeros((48, 64, 3), np.uint8)
+	frame[10:16, 20:28] = [30, 60, 90] # the region: its channels' mean is 60
+	frame[16:22, 20:28] = 180 # below it, half of a region twice as tall
+	cams.writers[1].Write(frame, 1, clock.HostNs())
+	r = rules.Rules(light_rules(above=59.5), desc(), rules.Frames(cams.names))
+	assert light_of(r)(make_row(1), False) is True and light_of(r).value == 60.0
+	tall = rules.Rules(light_rules(roi=[20, 10, 8, 12]), desc(), rules.Frames(cams.names))
+	assert light_of(tall)(make_row(1), False) is False and light_of(tall).value == 120.0 # (60 + 180) / 2
+	r.Close()
+	tall.Close()
+
+
+def test_light_reads_the_cameras_own_frame_and_is_unknown_for_a_camera_left_out(light_cams):
+	cams = light_cams()
+	for k, gray in [(12, 10), (13, 200)]:
+		cams.Write(k, gray)
+	said = []
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names, said.append))
+	light = light_of(r)
+	row = make_row(13)
+	assert light(row, False) is True
+	# cam1 lost a frame before: its own frame of set 14 is numbered 13 (cam_frame), the others' 14
+	row = make_row(14)
+	row["cam_frame"] = [14, 13, 14]
+	assert light(row, False) is True and light.read == 2
+	row = make_row(15)
+	row["cam_frame"] = [15, 12, 15]
+	assert light(row, False) is False
+	# campy-live left cam1 out of the set (its feed stalled): cam_frame -1 and host_ns 0, so unknown, never a guess
+	row = make_row(16)
+	row["cam_frame"] = [16, -1, 16]
+	assert light(row, False) is None and np.isnan(light.value)
+	row = make_row(17)
+	row["host_ns"][1] = 0
+	assert light(row, False) is None
+	assert light.missing["not_in_set"] == 2 and len(said) == 1 and "left camera cam1 out of set 16" in said[0]
+	r.Close()
+
+
+def test_light_is_unknown_when_its_frame_was_replaced_is_not_there_yet_or_is_being_written(light_cams):
+	cams = light_cams() # 8 slots
+	said = []
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names, said.append))
+	light = light_of(r)
+	for k in range(1, 21):
+		cams.Write(k, 200)
+	assert light(make_row(5), False) is None    # its slot holds frame 13 now: replaced
+	assert light(make_row(13), False) is True   # still there
+	assert light(make_row(25), False) is None   # not written yet: its slot holds frame 17
+	# Frame 20, as the camera begins writing frame 28 into its slot (begin first, then the frame, then end): left alone
+	cams.writers[1].ring.slotFields[20 % 8, livefeed.BEGIN] = 28
+	assert light(make_row(20), False) is None
+	assert light.missing == dict(not_in_set=0, replaced=1, replaced_while_read=1, not_yet=1, no_feed=0, outside=0)
+	assert light.read == 1 and len(said) == 3, said
+	assert "camera cam1's frame 5 was replaced in its live feed (by frame 13) before its set's results came" in said[0], said
+	assert "The feed holds 8 frames, 133 ms at 60 fps; liveFeedSlots sets how many." in said[0], said
+	assert "hasn't got frame 25 (that slot holds frame 17)" in said[1], said
+	assert "frame 20 was being replaced in its live feed as campy-rules read it" in said[2], said
+	# A rule on it: unknown keeps the rule as it was for missing_ms, then false; never switches on from it
+	r2 = rules.Rules(light_rules(), desc(), rules.Frames(cams.names))
+	assert all(c == [] for c in steps(r2, [make_row(k) for k in range(1, 13)]))
+	r.Close()
+	r2.Close()
+
+
+def test_light_waits_for_a_feed_that_cant_be_opened_and_opens_a_new_recordings_again(light_cams, monkeypatch):
+	monkeypatch.setattr(rules, "LIGHT_RETRY_S", 0.0)
+	prefix = name()
+	names = ["{}-{}".format(prefix, i) for i in range(len(CAMERAS))]
+	said = []
+	r = rules.Rules(light_rules(), desc(), rules.Frames(names, said.append))
+	r.frames.Start(40, 60) # no feed yet: said, and tried again later
+	light = light_of(r)
+	assert light(make_row(1), False) is None and light.missing["no_feed"] == 1
+	assert len(said) == 1 and "camera cam1's live feed {}-1 can't be opened".format(prefix) in said[0], said
+	cams = light_cams(prefix)
+	cams.Write(2, 200)
+	assert light(make_row(2), False) is True
+	# The recording ends, and the next one makes its rings again, frames from 1: campy-rules lets go of the ended
+	# feed and opens the new one (POSIX: a new ring of that name; Windows: the same memory, made again)
+	cams.Close()
+	again = light_cams(prefix)
+	for k in (1, 2, 3):
+		again.Write(k, 200)
+	got = [light(make_row(k), False) for k in (1, 2, 3)]
+	assert got[-1] is True and set(got) <= {None, True}, got
+	r.Close()
+	assert r.frames.readers == {} and light.views is None
+
+
+def test_light_in_a_replay_is_unknown_even_if_the_log_names_the_feeds(tmp_path, capsys, light_cams):
+	cams = light_cams()
+	for k in range(1, 9):
+		cams.Write(k, 200) # lit, in feeds the log's summary names: a replay still never reads them
+	log = str(tmp_path / "campy-live_x")
+	np.save(log + ".npy", np.array([make_row(k) for k in range(1, 61)]))
+	with open(log + ".json", "w") as f:
+		json.dump(dict(cameras=CAMERAS, nodes=NODES, calibration="/x/calibration.toml", animals=3, rings=cams.names), f)
+	path = write_rules(str(tmp_path / "rules.yaml"), light_rules())
+	assert rules.Main([path, "--replay", log + ".npy"]) == 0
+	said = capsys.readouterr().out
+	assert "1 light condition: a replay has no camera frames" in said and "it is unknown on every set" in said, said
+	assert "led" in said and "started     0 times" in said
+	assert open(log + ".rules.events.jsonl").read() == ""
+
+
+@pytest.mark.parametrize("feeds", [True, False])
+def test_light_in_a_dry_run_reads_the_cameras_feeds_or_is_unknown_without_them(tmp_path, light_cams, feeds):
+	prefix = name()
+	cams = light_cams(prefix)
+	feed = Feed(prefix, rings=cams.names if feeds else None) # without: a campy-live that doesn't name its feeds
+	out = str(tmp_path / "dry")
+	args = args_for(prefix, out)
+	args.dry_run = True
+	runner = rules.Runner(args, light_rules())
+	said = []
+	runner.say = said.append
+	thread, result = start(runner)
+	grays = [200 if 6 <= k < 12 else 10 for k in range(1, 21)]
+	try:
+		assert until(lambda: "code" in result or runner.rules is not None), said
+		time.sleep(0.1)
+		for k, gray in enumerate(grays, 1):
+			cams.Write(k, gray)
+			feed.Write(make_row(k, t_ns=clock.HostNs()))
+			time.sleep(1 / 60)
+		time.sleep(0.1)
+	finally:
+		runner.stop.set()
+		thread.join(5)
+		feed.Close()
+	assert result.get("code") == 0, said
+	events = [json.loads(l) for l in open(out + ".events.jsonl")]
+	commands = [(e["command"], e["frame"], e["answer"]) for e in events if e["kind"] == "command"]
+	rows = np.load(out + ".npy")
+	(light,) = json.load(open(out + ".json"))["light"]
+	assert list(rows["frame"]) == list(range(1, 21))
+	if feeds:
+		assert commands == [("on 2", 6, "dry run"), ("off 2", 12, "dry run")]
+		assert list(rows["light"][:, 0]) == grays
+		assert light["read"] == 20 and not any(light["unknown"].values()), light
+		assert (light["gray_min"], light["gray_max"]) == (10.0, 200.0)
+	else:
+		assert commands == []
+		assert np.isnan(rows["light"]).all() and (rows["values"][:, 0] == -1).all()
+		assert light["read"] == 0 and light["unknown"]["no_feed"] == 20, light
+		assert any("campy-live's results don't name its cameras' live feeds, so it is unknown on every set" in l
+			for l in said), said
+	assert light["camera"] == "cam1" and light["roi"] == LIT and light["ring"] == (cams.names[1] if feeds else None)
+
+
+def test_reading_a_light_region_takes_microseconds(light_cams):
+	# On the decision path, once per set: a 1280 x 1024 frame's 8 x 6 region, its feed checked, copied and averaged.
+	# A few microseconds on a Mac (see the pull request); the bound is far above it, for a busy CI runner
+	cams = light_cams(shape=(1024, 1280, 1))
+	for k in range(1, 9):
+		cams.Write(k, 200)
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names))
+	light = light_of(r)
+	rows = [make_row(k) for k in range(1, 9)]
+	times = []
+	for i in range(2000):
+		light.last = (None, None) # read again, not the same set's mean
+		t0 = time.perf_counter_ns()
+		light(rows[i % 8], False)
+		times.append(time.perf_counter_ns() - t0)
+	assert light.read == 2000
+	assert np.median(times) < 200_000, np.percentile(times, [50, 99])
+	r.Close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
+def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_3d(tmp_path, outputs_sim, light_cams):
+	"""
+	The whole path with an LED in cam1's view: the sketch in real time with a
+	60 Hz trigger; at each trigger the cameras' frames into their live feeds,
+	cam1's lit for 1 frame, then for 6; each set's row 2 triggers later, as
+	campy-live's inference and 3D take, its pose3d_ns stamped as it goes in.
+	A light rule pulses once per lit stretch, on its first lit frame, and
+	decides only once that set's row came: decided_ns >= pose3d_ns, though the
+	pixels were in the feed 2 frames before.
+	"""
+	period_us = 16667
+	master, slave = pty()
+	sim_log = tmp_path / "sim.log"
+	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
+	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	prefix = name()
+	cams = light_cams(prefix)
+	feed = Feed(prefix, rings=cams.names)
+	out = str(tmp_path / "live")
+	config = light_rules(above=105, output="mark") # halfway between the LED off (10) and on (200)
+	config["rules"][0]["do"]["action"] = "pulse"
+	config["board"] = {"trigger_pin": 10, "bound_ms": 200, "watchdog_ms": 250}
+	args = args_for(prefix, out)
+	args.port = os.ttyname(slave)
+	runner = rules.Runner(args, config)
+	said = []
+	runner.say = said.append
+	thread, result = start(runner)
+	in_feed = {} # frame: when its pixels were in the camera's feed
+	try:
+		assert until(lambda: "code" in result or (runner.board is not None and len(runner.board.rises) >= 5 and
+			runner.board.clock.Ready()), 60), said
+		assert "code" not in result, (result, said)
+		board = runner.board
+		k0 = next(reversed(board.rises))
+		first, last = k0 + 2, k0 + 62
+		lit = {k0 + 10} | set(range(k0 + 30, k0 + 36))
+		host = {}
+		for k in range(first, last):
+			deadline = time.monotonic() + 10
+			while k not in board.rises and time.monotonic() < deadline:
+				time.sleep(0.0005)
+			assert k in board.rises, (k, said)
+			rise = board.RiseHostNs(k)
+			host[k] = rise + 5_000_000 if rise is not None else clock.HostNs() # reached the host 5 ms after its trigger
+			cams.Write(k, 200 if k in lit else 10, host_ns=host[k])
+			in_feed[k] = clock.HostNs()
+			j = k - 2
+			if j >= first:
+				row = make_row(j, t_ns=host[j])
+				row["pose3d_ns"] = clock.HostNs() # its 3D done now, 2 frames after its pixels were in the feed
+				feed.Write(row)
+		time.sleep(0.3)
+	finally:
+		runner.stop.set()
+		thread.join(10)
+		feed.Close()
+		board_sim.terminate()
+		board_sim.wait()
+		os.close(slave)
+		os.close(master)
+	assert result.get("code") == 0, said
+	events = [json.loads(l) for l in open(out + ".events.jsonl")]
+	commands = [e for e in events if e["kind"] == "command"]
+	assert [e["frame"] for e in commands] == [k0 + 10, k0 + 30], commands
+	for e in commands:
+		assert e["command"] == "pulse 3 2000 {}".format(e["frame"]) and e["answer"].startswith("ok pulse 3"), e
+		assert e["decided_ns"] >= e["pose_ns"] > in_feed[e["frame"]], e # the row, not the pixels, let it decide
+		assert 0 < e["after_us"] / 1e3 <= 200, e
+	pulses = [e for e in events if e["kind"] == "pulse"]
+	assert len(pulses) == 2, pulses
+	rows = np.load(out + ".npy")
+	assert list(rows["frame"]) == list(range(first, last - 2))
+	assert [int(v) for v in rows["light"][:, 0]] == [200 if k in lit else 10 for k in range(first, last - 2)]
+	(light,) = json.load(open(out + ".json"))["light"]
+	assert light["read"] == len(rows) and not any(light["unknown"].values()), light
+	# 8 frames at 60 fps (133 ms) don't hold a 200 ms bound: said at the start, with the slots that would
+	assert any("camera cam1's live feed holds 8 frames, 133 ms at 60 fps: less than bound_ms (200 ms)" in l and
+		"liveFeedSlots: 13 or more" in l for l in said), said
