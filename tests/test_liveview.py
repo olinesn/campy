@@ -704,7 +704,7 @@ def levelled(truth, up=None, seed=1):
 
 def test_mice_going_about_a_narrow_box_level_the_floor_a_pile_or_a_line_does_not():
 	# Dell Pro Tower Plus, 16 December 2026: in its box (about 25 x 46 cm, its cameras up to 80 cm away) the view
-	# kept the cameras' up, 38 degrees off the floor, through recordings of 10 and 20 minutes: its last 1,000 middles
+	# kept the cameras' up, 38 degrees off the floor, through recordings of 5 and 11 minutes: its last 1,000 middles
 	# had to spread 80 mm (a tenth of the farthest camera's distance) the narrower way, and mice going about 25 cm
 	# spread about 70 mm even over a whole recording. Now where they went, since it began, levels it
 	scene, looks = levelled(wandering(1800)) # a minute at 30 a second
