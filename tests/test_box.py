@@ -709,6 +709,12 @@ def test_poses_in_the_file_are_checked():
 	bad["poses"]["m2_at_port"]["when"]["inside"]["node"] = "tail_tip"
 	with pytest.raises(box.RulesError, match=r"tail_tip"):
 		box.Box(bad).Poses(desc())
+	# campy-rules' light condition reads the cameras' live feeds, which a task doesn't open: refused, not always unknown
+	bad = pose_task()
+	bad["poses"]["m2_at_port"]["when"] = {"light": {"camera": "cam1", "roi": [0, 0, 4, 4], "above": 100}}
+	with pytest.raises(box.RulesError, match=r"poses: m2_at_port: light reads the cameras' live feeds, which only "
+			r"campy-rules opens"):
+		box.Box(bad).Poses(desc())
 
 
 def test_a_poke_rewarded_only_while_mouse_2_is_at_the_port(tmp_path):

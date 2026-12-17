@@ -68,6 +68,17 @@ Rules: when is one condition, or all: [...], any: [...], not: {...}:
            further than leave (hysteresis; default within)
   test     {every: N}: true on the sets whose frame is a multiple of N (for
            measuring the latency with no animal at all)
+  light    {camera, roi: [x, y, w, h], above[, leave]}: the mean pixel value
+           of that region (pixels: columns x to x + w, rows y to y + h) of
+           the camera's frame of the set is above `above`, or above `leave`
+           (default above) while the rule holds (hysteresis). For measuring
+           the whole chain with an LED in a camera's view. Read from the
+           camera's live feed (the ring campy-live read it from) only when
+           the set's results row comes, so it decides no earlier than a pose
+           rule would. Unknown when the feed no longer holds that frame (it
+           holds liveFeedSlots frames), the camera isn't in the set, or the
+           feed can't be opened: always in a replay, and in a dry run without
+           the cameras' feeds (Frames)
   animal:  an identity (0 .. animals - 1, campy-live's --calibration), a
            list of them, or any; b's animal may also be other (not a's) or
            same (a's). Without a calibration, rules work per camera
@@ -127,7 +138,8 @@ restart it: start it by hand, before the recording.
 
 Output (--out, default campy-rules_<date_time>):
   <out>.npy          per set: frame, its times, each rule's value (-1 unknown)
-                     and whether it held
+                     and whether it held, and each light condition's mean
+                     (NaN unknown)
   <out>.events.jsonl per switch: the rule, output, command, frame, and its
                      times: the set's host times, when campy-rules read it,
                      decided, wrote the command, heard the answer, and the
@@ -158,6 +170,7 @@ RECORDING_CHECK_S = 0.5 # without campy-live's sets: how often to look whether t
 REJOIN_ATTACH_S = 0.05 # waiting for campy-live to come back: how often to look for its new results feed
 REJOIN_POLL_S = 0.01 # and how long each round of that wait sleeps (well within LOOP_ALIVE_S)
 REMATCH_SETS = 3 # FrameMatch: sets in a row whose times must agree on another offset before it is taken
+LIGHT_RETRY_S = 1.0 # a camera's live feed that couldn't be opened, or ended: tried again this often, never every set
 
 
 class RulesError(Exception):
@@ -231,16 +244,17 @@ class Description:
 	the results feed's description, or a log's summary.
 	"""
 
-	def __init__(self, cameras, nodes, animals, fields, frame_rate=0.0):
+	def __init__(self, cameras, nodes, animals, fields, frame_rate=0.0, rings=None):
 		self.cameras, self.nodes, self.animals = list(cameras or []), list(nodes or []), int(animals or 0)
 		self.fields, self.frame_rate = set(fields), float(frame_rate or 0.0)
+		self.rings = list(rings or []) # the cameras' live feeds campy-live reads, in feed order ([]: not said)
 
 	@classmethod
 	def From(cls, description, rows_type):
 		names = description.get("calibration_names") or description.get("cameras") or []
 		return cls(description.get("cameras") or names, description.get("nodes"),
 			description.get("animals") if description.get("calibration") else 0, rows_type.names,
-			description.get("frame_rate"))
+			description.get("frame_rate"), description.get("rings"))
 
 
 # ---------------------------------------------------------------- conditions
@@ -447,15 +461,303 @@ class InputState:
 		self.seen = self.taken
 
 
-def Condition(spec, d, regions, where, inputs=None):
+class Light:
+	"""
+	A light condition: the mean pixel value of a region of one camera's frame
+	of the set, read from that camera's live feed (the ring campy-live read the
+	frame from, campy/livefeed.py) while campy-rules handles the set's results
+	row, as every condition is: so it decides no earlier than a pose rule
+	would, though the pixels were in the ring before the row existed. Called
+	as a condition, (row, holding) -> True, False or None (unknown); value is
+	this set's mean (NaN: unknown), for the rows' log.
+
+	Read as the ring's own readers read (RingReader.Read): the slot's end
+	must be the frame's number, then the region is copied, then its begin
+	must still be: a slot the camera began writing again as it was copied is
+	left alone (unknown), never read half old and half new.
+	"""
+
+	REASONS = ("not_in_set", "replaced", "replaced_while_read", "not_yet", "no_feed", "outside")
+
+	def __init__(self, frames, camera, name, roi, above, leave, where, own_frames=True):
+		self.frames, self.camera, self.name, self.where = frames, camera, name, where
+		self.roi, self.above, self.leave = tuple(roi), above, leave
+		self.own_frames = own_frames # the rows say each camera's own frame number (cam_frame)
+		self.value = math.nan
+		self.last = (None, None) # (the set's frame, its mean or None): two rules on one light read its frame once
+		self.reader = None       # the feed the views below are of (Bind)
+		self.views = None        # each slot's region: views into the ring
+		self.buffer = None
+		self.read = 0
+		self.missing = {why: 0 for why in self.REASONS}
+		self.low = self.high = None
+		self.said = set()
+
+	def __call__(self, row, holding):
+		mean = self.Mean(row)
+		self.value = math.nan if mean is None else mean
+		if mean is None:
+			return None
+		return mean > (self.leave if holding else self.above)
+
+	def FrameOf(self, row):
+		# The camera's own frame number in the set (cam_frame: it differs from the set's after the camera lost a
+		# frame; 0, not filled: the set's), or None when campy-live left the camera out of the set (its feed ended or
+		# stalled: cam_frame -1, host_ns 0)
+		c = self.camera
+		if int(row["host_ns"][c]) <= 0:
+			return None
+		if self.own_frames:
+			own = int(row["cam_frame"][c])
+			if own < 0:
+				return None
+			if own > 0:
+				return own
+		return int(row["frame"])
+
+	def Mean(self, row):
+		key = int(row["frame"])
+		if key == self.last[0]:
+			return self.last[1]
+		m = self.FrameOf(row)
+		mean = self.Miss("not_in_set", key) if m is None else self.Read(m, row)
+		self.last = (key, mean)
+		return mean
+
+	def Bind(self, reader):
+		# The region's views in each slot of this feed; False when the region is outside its frames
+		self.Unbind()
+		x, y, w, h = self.roi
+		height, width, channels = reader.shape
+		self.reader = reader
+		if x + w > width or y + h > height:
+			return False
+		frames = reader.ring.frames
+		self.views = [frames[s, y:y + h, x:x + w] for s in range(reader.slots)]
+		self.buffer = np.empty((h, w, channels), reader.dtype)
+		return True
+
+	def Unbind(self):
+		# Before its feed closes: shared memory with views open can't
+		self.reader = self.views = None
+
+	def Read(self, m, row):
+		reader = self.frames.Reader(self.camera)
+		if reader is None:
+			return self.Miss("no_feed", m)
+		if reader is not self.reader:
+			self.Bind(reader)
+		if self.views is None:
+			return self.Miss("outside", m)
+		slots = reader.ring.slotFields
+		s = m % reader.slots
+		end = int(slots[s, livefeed.END])
+		if end != m:
+			self.frames.Missed(self.camera)
+			return self.Miss("replaced" if end > m else "not_yet", m, end, row)
+		livefeed._Acquire() # end read before the region
+		np.copyto(self.buffer, self.views[s])
+		livefeed._Acquire() # and the region before begin
+		if int(slots[s, livefeed.BEGIN]) != m:
+			return self.Miss("replaced_while_read", m, None, row)
+		mean = float(self.buffer.mean())
+		self.read += 1
+		if self.low is None or mean < self.low:
+			self.low = mean
+		if self.high is None or mean > self.high:
+			self.high = mean
+		return mean
+
+	def Miss(self, why, m, end=None, row=None):
+		self.missing[why] += 1
+		if why not in self.said and why != "no_feed": # no feed: Frames says why
+			self.said.add(why)
+			self.frames.say("campy-rules: {}: {} This set and others like it: unknown (missing data), counted in "
+				"the summary; said once.".format(self.where, self.Why(why, m, end, row)))
+		return None
+
+	def Why(self, why, m, end, row):
+		camera = "camera {}".format(self.name)
+		if why == "not_in_set":
+			return "campy-live left {} out of set {} (its feed ended or stalled).".format(camera, m)
+		if why == "outside":
+			height, width = self.reader.shape[:2]
+			return "the region {} is outside {}'s frames ({} x {} pixels).".format(list(self.roi), camera, width, height)
+		if why == "not_yet":
+			return "{}'s live feed hasn't got frame {} (that slot holds frame {}): another recording's feed?".format(
+				camera, m, end)
+		late = ""
+		if row is not None:
+			got = int(row["host_ns"][self.camera])
+			late = " ({:.1f} ms after the frame reached the computer)".format((clock.HostNs() - got) / 1e6)
+		if why == "replaced":
+			what = "was replaced in its live feed (by frame {}) before its set's results came".format(end)
+		else:
+			what = "was being replaced in its live feed as campy-rules read it"
+		return "{}'s frame {} {}{}. The feed holds {}; liveFeedSlots sets how many.".format(camera, m, what, late,
+			self.frames.Holds(self.camera))
+
+	def Summary(self):
+		return dict(camera=self.name, ring=self.frames.RingOf(self.camera), roi=list(self.roi), above=self.above,
+			leave=self.leave, read=self.read, unknown=dict(self.missing), gray_min=self.low, gray_max=self.high)
+
+
+class Frames:
+	"""
+	The cameras' live feeds, as light conditions read them: the rings
+	campy-live reads, which its results' description names in feed order
+	(rings), opened by campy-rules too, only to read. Each is opened when
+	Start or a set first needs it, and again (at most every LIGHT_RETRY_S)
+	when it couldn't be, or when it ended or was made again (a new recording).
+	No rings (a replay, a campy-live that doesn't name them, a dry run with
+	no camera feeds): every light condition is unknown on every set, said
+	once (why).
+	"""
+
+	def __init__(self, rings=None, say=None, why=None):
+		self.rings = list(rings or [])
+		self.why = why or "campy-live's results don't name its cameras' live feeds"
+		self.say = say or (lambda text: None)
+		self.lights = []
+		self.names = {}   # camera index: name
+		self.readers = {} # camera index: livefeed.RingReader
+		self.tried = {}   # camera index: when its feed was last opened or tried (time.monotonic)
+		self.said = set()
+
+	def Use(self, light):
+		self.lights.append(light)
+		self.names[light.camera] = light.name
+
+	def RingOf(self, c):
+		return self.rings[c] if c < len(self.rings) else None
+
+	def Start(self, bound_ms=0.0, frame_rate=0.0):
+		"""
+		Before the first set: each camera's feed that a light condition reads,
+		opened, and each region checked against its frames (a RulesError if it
+		doesn't fit); said when a feed holds fewer frames than bound_ms lasts,
+		as a set's frame may then be replaced before its results come.
+		"""
+		if not self.lights:
+			return
+		if not self.rings:
+			self.say("campy-rules: {} light condition{}: {}, so {} unknown on every set (missing data): a rule that needs "
+				"{} never switches on from {}.".format(len(self.lights), "s" if len(self.lights) > 1 else "", self.why,
+				*(("they are", "them", "them") if len(self.lights) > 1 else ("it is", "it", "it"))))
+			return
+		for c in sorted(self.names):
+			reader = self.Open(c)
+			if reader is None:
+				continue
+			for light in self.lights:
+				if light.camera == c and not light.Bind(reader):
+					height, width = reader.shape[:2]
+					raise RulesError("{}: the region {} is outside camera {}'s frames ({} x {} pixels)".format(
+						light.where, list(light.roi), light.name, width, height))
+			fps = float(reader.Info("frameRate") or frame_rate or 0)
+			if fps > 0 and bound_ms and reader.slots / fps * 1e3 < bound_ms:
+				self.say("campy-rules: camera {}'s live feed holds {}: less than bound_ms ({:g} ms). A set whose "
+					"results come later than that after its frame finds the frame replaced, and its light conditions "
+					"unknown. liveFeedSlots: {} or more holds the frames for the whole bound.".format(
+					self.names[c], self.Holds(c), bound_ms, int(math.ceil(bound_ms * fps / 1e3)) + 1))
+
+	def Holds(self, c):
+		# "8 frames, 133 ms at 60 fps"
+		reader = self.readers.get(c)
+		if reader is None:
+			return "its frames"
+		fps = float(reader.Info("frameRate") or 0)
+		return "{} frames{}".format(reader.slots, ", {:.0f} ms at {:g} fps".format(reader.slots / fps * 1e3, fps)
+			if fps > 0 else "")
+
+	def Open(self, c):
+		now = time.monotonic()
+		if now - self.tried.get(c, -math.inf) < LIGHT_RETRY_S:
+			return None
+		self.tried[c] = now
+		name = self.RingOf(c)
+		if name is None:
+			if self.rings and ("open", c) not in self.said: # no rings at all: Start said so
+				self.said.add(("open", c))
+				self.say("campy-rules: light: camera {} has no live feed in campy-live's results (they name {}): its "
+					"light conditions are unknown on every set.".format(self.names.get(c, c), len(self.rings)))
+			return None
+		try:
+			reader = livefeed.RingReader(name)
+		except (OSError, ValueError) as e:
+			if ("open", c) not in self.said:
+				self.said.add(("open", c))
+				self.say("campy-rules: light: camera {}'s live feed {} can't be opened ({}): its light conditions are "
+					"unknown until it can (tried again every {:g} s).".format(self.names.get(c, c), name, e,
+					LIGHT_RETRY_S))
+			return None
+		self.readers[c] = reader
+		return reader
+
+	def Reader(self, c):
+		# Camera c's feed, None while it can't be opened. One made again (Windows reuses the memory for the next
+		# recording's ring, with its own layout): let go of, and opened again
+		reader = self.readers.get(c)
+		if reader is not None and reader.Replaced():
+			self.Drop(c)
+			reader = None
+		if reader is None:
+			reader = self.Open(c)
+		return reader
+
+	def Missed(self, c):
+		# A read found another frame in its slot: if the feed ended (its camera stopped, or the next recording made a
+		# new ring of that name), it is opened again for the next sets. Else it is still the feed campy-live reads
+		reader = self.readers.get(c)
+		if reader is not None and (reader.Ended() or reader.Replaced()):
+			self.Drop(c)
+
+	def Drop(self, c):
+		for light in self.lights:
+			if light.camera == c:
+				light.Unbind()
+		reader = self.readers.pop(c, None)
+		if reader is not None:
+			reader.Close()
+
+	def Close(self):
+		for c in list(self.readers):
+			self.Drop(c)
+
+
+def Condition(spec, d, regions, where, inputs=None, frames=None):
 	"""
 	The condition spec as a function (row, holding) -> True, False or None
 	(unknown); holding: whether its rule holds now (hysteresis). inputs: the
-	board's inputs by name (InputState), for input conditions.
+	board's inputs by name (InputState), for input conditions; frames: the
+	cameras' live feeds (Frames), for light conditions.
 	"""
 	if not isinstance(spec, dict) or len(spec) != 1:
-		raise RulesError("{}: one of inside, near, test, input, all, any, not".format(where))
+		raise RulesError("{}: one of inside, near, test, light, input, all, any, not".format(where))
 	(kind, args), = spec.items()
+	if kind == "light":
+		form = "light is {camera, roi: [x, y, w, h], above[, leave]}"
+		if not isinstance(args, dict):
+			raise RulesError("{}: {}".format(where, form))
+		other = sorted(set(args) - {"camera", "roi", "above", "leave"})
+		if other:
+			raise RulesError("{}: light has no {} ({})".format(where, ", ".join(map(str, other)), form))
+		camera = CameraIndex(Need(args, "camera", where), d, where)
+		roi = Need(args, "roi", where, list)
+		if len(roi) != 4 or any(isinstance(v, bool) or not isinstance(v, int) for v in roi) or min(roi[:2]) < 0 \
+				or min(roi[2:]) < 1:
+			raise RulesError("{}: light's roi is [x, y, w, h] in whole pixels: x and y 0 or more, w and h 1 or "
+				"more, not {!r}".format(where, roi))
+		above = Number(Need(args, "above", where), where)
+		leave = Number(args.get("leave", above), where)
+		if leave > above:
+			raise RulesError("{}: light's leave must be at most above".format(where))
+		if frames is None:
+			# A condition made outside Rules: campy-box's poses, which open no camera feeds
+			raise RulesError("{}: light reads the cameras' live feeds, which only campy-rules opens".format(where))
+		light = Light(frames, camera, d.cameras[camera], roi, above, leave, where, "cam_frame" in d.fields)
+		frames.Use(light)
+		return light
 	if kind == "input":
 		name = args.get("name") if isinstance(args, dict) else args
 		if not inputs or name not in inputs:
@@ -465,7 +767,7 @@ def Condition(spec, d, regions, where, inputs=None):
 	if kind in ("all", "any"):
 		if not isinstance(args, list) or not args:
 			raise RulesError("{}: {} takes a list of conditions".format(where, kind))
-		parts = [Condition(a, d, regions, "{} {}[{}]".format(where, kind, i), inputs) for i, a in enumerate(args)]
+		parts = [Condition(a, d, regions, "{} {}[{}]".format(where, kind, i), inputs, frames) for i, a in enumerate(args)]
 		if kind == "any":
 			return lambda row, holding: Any3(p(row, holding) for p in parts)
 
@@ -478,7 +780,7 @@ def Condition(spec, d, regions, where, inputs=None):
 			return True
 		return All
 	if kind == "not":
-		part = Condition(args, d, regions, where + " not", inputs)
+		part = Condition(args, d, regions, where + " not", inputs, frames)
 
 		def Not(row, holding):
 			r = part(row, not holding)
@@ -533,19 +835,19 @@ def Condition(spec, d, regions, where, inputs=None):
 					results.append(None if pa is None or pb is None else float(np.linalg.norm(pa - pb)) <= limit)
 			return Any3(results)
 		return Near
-	raise RulesError("{}: unknown condition {!r} (inside, near, test, input, all, any, not)".format(where, kind))
+	raise RulesError("{}: unknown condition {!r} (inside, near, test, light, input, all, any, not)".format(where, kind))
 
 
 # ---------------------------------------------------------------- rules
 
 class Rule:
-	def __init__(self, spec, d, regions, outputs, index, inputs=None):
+	def __init__(self, spec, d, regions, outputs, index, inputs=None, frames=None):
 		where = "rules[{}]".format(index)
 		if not isinstance(spec, dict):
 			raise RulesError("{}: must be a mapping".format(where))
 		self.name = str(spec.get("name", "rule{}".format(index)))
 		where = "rule {}".format(self.name)
-		self.condition = Condition(Need(spec, "when", where), d, regions, where, inputs)
+		self.condition = Condition(Need(spec, "when", where), d, regions, where, inputs, frames)
 		self.enter_ns = int(Number(spec.get("enter_ms", 0), where) * 1e6)
 		self.exit_ns = int(Number(spec.get("exit_ms", 0), where) * 1e6)
 		self.missing_ns = int(Number(spec.get("missing_ms", 100), where) * 1e6)
@@ -614,10 +916,13 @@ class Rules:
 	"""
 	The whole file, bound to campy-live's results: Step(row) gives the
 	commands for the board, as (rule, output, action, command text, needs frame).
+	frames: the cameras' live feeds for light conditions (Frames; default
+	none: every light condition unknown). Close lets go of them.
 	"""
 
-	def __init__(self, config, d):
+	def __init__(self, config, d, frames=None):
 		self.d = d
+		self.frames = frames if frames is not None else Frames(why="no camera feeds were given")
 		self.board = dict(config.get("board") or {})
 		outputs = config.get("outputs") or {}
 		if not isinstance(outputs, dict) or not outputs:
@@ -633,7 +938,8 @@ class Rules:
 		rules = config.get("rules") or []
 		if not isinstance(rules, list):
 			raise RulesError("rules: must be a list")
-		self.rules = [Rule(spec, d, self.regions, self.outputs, i, self.inputs) for i, spec in enumerate(rules)]
+		self.rules = [Rule(spec, d, self.regions, self.outputs, i, self.inputs, self.frames)
+			for i, spec in enumerate(rules)]
 		names = [r.name for r in self.rules]
 		if len(set(names)) != len(names):
 			raise RulesError("rules: two rules of the same name")
@@ -788,6 +1094,10 @@ class Rules:
 		for rule in self.rules:
 			rule.Reset()
 		return commands
+
+	def Close(self):
+		# The cameras' live feeds the light conditions read, let go of
+		self.frames.Close()
 
 
 # ---------------------------------------------------------------- live
@@ -1165,18 +1475,24 @@ class Runner:
 		if results is None:
 			return 1
 		d = Description.From(results.description, results.rows_type)
+		rules = None
 		try:
-			rules = Rules(self.config, d)
+			rules = Rules(self.config, d, Frames(d.rings, self.say))
+			board_cfg = rules.board
+			self.bound_ms = args.bound_ms if args.bound_ms is not None else float(board_cfg.get("bound_ms", 40))
+			# The cameras' feeds the light conditions read, opened before the first set: a region outside its
+			# camera's frames is said now, and a feed too short for bound_ms
+			rules.frames.Start(self.bound_ms, d.frame_rate)
 		except RulesError as e:
+			if rules is not None:
+				rules.Close()
 			results.Close()
 			self.results = None
 			self.say("campy-rules: {}".format(e))
 			return 2
-		board_cfg = rules.board
-		self.bound_ms = args.bound_ms if args.bound_ms is not None else float(board_cfg.get("bound_ms", 40))
 		rows_type = np.dtype([("frame", "<i8"), ("row_ns", "<i8"), ("pose_ns", "<i8"), ("read_ns", "<i8"),
 			("decided_ns", "<i8"), ("board_frame", "<i8"), ("values", "<i1", (max(1, len(rules.rules)),)),
-			("holding", "?", (max(1, len(rules.rules)),))])
+			("holding", "?", (max(1, len(rules.rules)),)), ("light", "<f4", (max(1, len(rules.frames.lights)),))])
 		self.rules = rules
 		log = GrowingNpy(out + ".npy", rows_type, header_bytes=1024)
 		self.events = open(out + ".events.jsonl", "x")
@@ -1228,6 +1544,7 @@ class Runner:
 			self.writer = None
 			log.Close()
 			summary = self.Summary(self.rules, out, match)
+			self.rules.Close()
 			with self.lock:
 				self.events.close()
 				self.events = None
@@ -1404,18 +1721,24 @@ class Runner:
 		old = self.rules
 		d = Description.From(results.description, results.rows_type)
 		was = old.d
-		if (d.cameras, d.nodes, d.animals, d.fields) == (was.cameras, was.nodes, was.animals, was.fields):
+		if (d.cameras, d.nodes, d.animals, d.fields, d.rings) == (was.cameras, was.nodes, was.animals, was.fields,
+				was.rings):
 			return
+		rules = None
 		try:
-			rules = Rules(self.config, d)
+			rules = Rules(self.config, d, Frames(d.rings, self.say))
+			rules.frames.Start(self.bound_ms, d.frame_rate)
 		except RulesError as e:
+			if rules is not None:
+				rules.Close()
 			raise RulesError("campy-live came back with other results ({}), which the rules don't fit: {}".format(
 				results.name, e))
 		for rule in rules.rules:
 			if rule.name in old.by_name:
 				rule.started_ns = old.by_name[rule.name].started_ns
-		self.say("campy-rules: campy-live came back with other cameras, nodes or animals: the rules are made "
-			"again for it.")
+		self.say("campy-rules: campy-live came back with other cameras, nodes, animals or camera feeds: the rules are "
+			"made again for it.")
+		old.Close()
 		self.rules = rules
 
 	def Row(self, row, read_ns, rules, log, match):
@@ -1434,7 +1757,8 @@ class Runner:
 		for c in commands:
 			self.Send(*c, row_info=dict(info, retry=True) if isinstance(c, Retry) else info)
 		row = np.array([(frame, row_ns, pose_ns, read_ns, decided_ns, k if match else -1,
-			values or [0], [r.holding for r in rules.rules] or [False])], log.dtype)
+			values or [0], [r.holding for r in rules.rules] or [False],
+			[light.value for light in rules.frames.lights] or [math.nan])], log.dtype)
 		if self.writer is None:
 			log.Append(row)
 		else:
@@ -1452,6 +1776,7 @@ class Runner:
 			frame_offset=match.offset if match else None, frame_offset_changes=match.changes if match else None,
 			trigger_to_host_all_ms=Stats(match.delays) if match else None,
 			live_gaps=self.live_gaps, # campy-live gone while the recording went on: pose rules off (Rejoin)
+			light=[light.Summary() for light in rules.frames.lights], # each light condition's reads, and why unknown
 			files=dict(rows=out + ".npy", events=out + ".events.jsonl", board=None if self.board is None else
 				out + ".board.txt"))
 		if self.board is not None and self.board.clock.Ready():
@@ -1470,6 +1795,11 @@ class Runner:
 		if gaps:
 			self.say("campy-rules: campy-live was gone {} times while the recording went on: pose rules off for {:.1f} s "
 				"in all (events log: live_gone, live_back).".format(len(gaps), sum(g["gap_s"] or 0 for g in gaps)))
+		for light in summary.get("light") or []:
+			self.say("campy-rules: light on camera {} {}: read on {} sets, unknown on {}{}{}.".format(light["camera"],
+				light["roi"], light["read"], sum(light["unknown"].values()), " ({})".format(", ".join("{} {}".format(
+				k, v) for k, v in light["unknown"].items() if v)) if any(light["unknown"].values()) else "",
+				", gray {:.1f} to {:.1f}".format(light["gray_min"], light["gray_max"]) if light["read"] else ""))
 		for key, s in summary["latency_ms"].items():
 			if s:
 				self.say("  {:<20} p50 {:7.2f}  p99 {:7.2f}  worst {:7.2f} ms  ({} commands)".format(key, s["p50"],
@@ -1497,7 +1827,10 @@ def Replay(args, config, say=print):
 		description["calibration"] = "(in the log)"
 		description["animals"] = rows.dtype["points3d"].shape[0]
 	d = Description.From(description, rows.dtype)
-	rules = Rules(config, d)
+	# No camera frames, even if the log's summary names the feeds' rings: they are gone, or another recording's now
+	rules = Rules(config, d, Frames(None, say, why="a replay has no camera frames (campy-live's log holds poses, "
+		"not images)"))
+	rules.frames.Start()
 	out = args.out or os.path.splitext(args.replay)[0] + ".rules"
 	counts = {r.name: 0 for r in rules.rules}
 	held_ns = {r.name: 0 for r in rules.rules}

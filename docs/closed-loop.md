@@ -103,6 +103,9 @@ To light only part of the exposure, use `offset_us` to place the pulse within th
 - **`near`**: two body parts within `within` mm (pixels with `camera:`), until they are more than `leave` apart.
   - `a` and `b` each name an animal and a node. `b`'s animal can be `other` (any but a's), `same` (a's own, for example nose to tail) or an identity.
 - **`test: {every: N}`**: true on every Nth frame, for measuring latency without any animal.
+- **`light: {camera: <name>, roi: [x, y, w, h], above: <gray level>, leave: <gray level>}`**: the mean pixel value of a region of one camera's frame is above `above`. For measuring the whole chain with an LED in a camera's view ([Latency](#latency-what-is-exact-and-what-is-bounded)). `roi` is in that camera's pixels: columns `x` to `x + w`, rows `y` to `y + h`; on a colour camera the mean is over all channels. `leave` (default `above`, at most `above`) makes it sticky: once the rule holds, the region must fall to `leave` or below before it lets go. A threshold halfway between the LED off and on is a good start; `campy-rules`' log has each set's mean.
+  - It reads the frame of the set from the camera's live feed, the ring `campy-live` read it from, and only when that set's results reach `campy-rules`. So it decides exactly when a pose rule on the same set would, after inference and 3D, although the pixels were in the feed earlier.
+  - It is missing data when the feed no longer holds that frame (each holds `liveFeedSlots` frames, 8 by default: [What the feed holds](#what-the-cameras-live-feeds-hold-for-light)), when `campy-live` left the camera out of the set, or when the feed can't be opened. In `--replay` it is always missing data: the log holds poses, not images. In `--dry-run` it reads the feeds as a live run does, and is missing data when `campy-live` doesn't name them (a campy-live from before it did). `campy-rules` says each of these once, and its summary counts them.
 - **`input: <name>`**: an [operant box](operant-boxes.md)'s sensor on the same board, named in an `inputs:` section (as in a `campy-box` task: `poke: {input: 0, pin: A0, pull: up}`). True for a set while the input is active, or if it went active since the set before, so a lick shorter than a frame still counts once. With a pose under `all:`, for example a reward only when mouse 2 is the one at the port:
 
   ```yaml
@@ -209,6 +212,34 @@ To check the whole chain with your own eyes:
 1. Put a test rule (`test: {every: 30}`, `action: pulse`) on an output that drives an LED all the cameras see.
 2. The first frame showing the LED lit must match the board's pin time, as `campy-synctest` checks the trigger with its LED.
 
+### Measuring the whole chain with an LED
+
+The board's `after_us` starts at the frame's trigger. It leaves out the wait from an event to the next exposure (up to a frame), and it relies on the rig's own clocks. To measure from what a camera sees to the output pin, with a clock none of the rig's programs keep, use an outside reference: a small board that flashes an LED in one camera's view at random times and timestamps, on its own crystal, the LED, that camera's trigger and the output pin. A `light` rule on that camera switches the output:
+
+```yaml
+board: {trigger_pin: 10, bound_ms: 200}   # slow events measured, not refused
+outputs:
+  mark: {channel: 3, pin: 5, pulse_ms: 2}  # the pin the reference watches
+rules:
+  - name: led
+    when: {light: {camera: cam1, roi: [600, 20, 12, 12], above: 105}}
+    do: {output: mark, action: pulse}
+```
+
+Each time the LED comes on, the rule pulses once, decided on the first frame that shows it lit, once that set's poses and 3D are done: when a pose rule would decide. The events log shows it for every pulse: its `decided_ns` is at or after its set's `pose_ns` (`campy-live`'s `pose3d_ns`). From the reference's timestamps, the total is the pin's edge minus the LED's onset. That splits into the wait (the decided frame's trigger minus the onset) and the pipeline (the pin minus that trigger), and the pipeline should match the board's `after_us` event by event. An onset with no pulse, or a pulse with no onset, counts against the loop too. Drive the LED with a steady current, not PWM, which would beat against the exposures, and keep it out of the animals' way.
+
+#### What the cameras' live feeds hold, for light
+
+Each camera's live feed holds its newest `liveFeedSlots` frames (8 by default). Frame k is replaced when frame k + 8 is written, 8 frame periods after frame k reached the computer. A `light` condition reads frame k when its set's results come, so the whole pipeline from the frame reaching the computer to `campy-rules` reading the set's results must fit in that time:
+
+| Frame rate | 8 frames last | Enough for `bound_ms` up to | For `bound_ms: 200` |
+|---|---|---|---|
+| 30 fps | 267 ms | 267 ms | 8 frames |
+| 60 fps | 133 ms | 133 ms | `liveFeedSlots: 13` or more |
+| 150 fps | 53 ms | 53 ms | `liveFeedSlots: 31` or more |
+
+At the default `bound_ms` of 40 ms, 8 frames are enough at all three rates: a set decided later than the bound is refused anyway. For a measuring run with `bound_ms: 200`, raise `liveFeedSlots` (one value for the rig, in the recording's config). Each frame more costs one frame's size of shared memory per camera (1.3 MB at 1280 × 1024 gray). `campy-rules` says at the start when a feed holds fewer frames than `bound_ms` lasts, with the number that would hold them. A frame replaced before its set came is missing data for that set, never a frame of another set: `campy-rules` reads a frame's region the way the feed's own readers read a frame (the slot's frame number before and after the copy), and counts each such set in its summary (`light`, `unknown`).
+
 ## What it logs
 
 All host times are on campy's host clock (`hosttimes.npy`'s), so everything lines up with the frames.
@@ -220,8 +251,8 @@ All host times are on campy's host clock (`hosttimes.npy`'s), so everything line
 
   Also one line per pulse the board made, with both edges; one per input edge (`kind: input`, with its board time, host time and the board's frame); and `live_gone` / `live_back` when `campy-live` was gone during the recording (pose rules off between them).
 - **`<out>.board.txt`**: every line to and from the board. That includes every camera trigger's rise, `t <frame> <board µs>`.
-- **`<out>.npy`**: per set, its frame, times, each rule's value (−1 unknown) and whether it held.
-- **`<out>.json`**: the summary. Counts, the latency of each step, and the map from the board's clock to the host clock. That map is good to half its quickest round trip: about 0.2 ms on a Windows PC with a Nano ESP32 (up to about 7 ms before pull request 417).
+- **`<out>.npy`**: per set, its frame, times, each rule's value (−1 unknown) and whether it held, and each `light` condition's mean gray level (`light`, NaN when unknown).
+- **`<out>.json`**: the summary. Counts, the latency of each step, and the map from the board's clock to the host clock. With `light` conditions, each one's camera, feed and region, the sets it read, the sets it was unknown on and why (`not_in_set`, `replaced`, `replaced_while_read`, `not_yet`, `no_feed`, `outside`), and the darkest and brightest mean it saw. That map is good to half its quickest round trip: about 0.2 ms on a Windows PC with a Nano ESP32 (up to about 7 ms before pull request 417).
 
 ## Tests
 
@@ -244,6 +275,8 @@ All host times are on campy's host clock (`hosttimes.npy`'s), so everything line
   For inputs, it checks a poke rewarded only with mouse 2 at the port, an input shorter than a frame counted once, an input that is unknown without a board, the board's setup, and the whole path in real time: pokes on the simulated board's A0, each rewarded once. Each poke's stamp must be within 50 ms after its rise or 10 ms before it: the sketch reads its clock just before its pins, on a real board too, so a rise between the two reads gets the earlier time (1 µs early, now and then, on the test computers), and a busy test computer can pause the simulated board between the two reads for a few milliseconds.
 
   One of these runs the sketch in real time with a 60 Hz trigger: `campy-live` gone for 2 s, the session train's pin kept pulsing (20 pulses or more during the gap) and the board's watchdog never fired. That test sets the watchdog to 500 ms, not 250, because a 250 ms hold-up of the simulated board or of `campy-rules` on a busy test computer could fire it. It also checks the heartbeat's pace from what `campy-rules` sent. Slowing the waiting loop to 300 ms makes that test and the heartbeat check fail. And it runs the whole path in real time: a results feed, `campy-rules`, and the sketch on a simulated serial port with a 60 Hz trigger. In that test the simulated board keeps the computer's clock, as a real board's crystal does, and the test stops the simulator for 30 ms three times; every pulse must still name the frame it was decided on, with at most 2 of the 10 refused as late. By default the live simulator's clock stands still while the computer holds it up (so that a held-up simulator doesn't miss a trigger pulse). On a busy test computer that clock fell tens of milliseconds behind the computer's between `campy-rules`' round trips, which come once a second. Frames stamped by the clock map then seemed to come before their own trigger, so `campy-rules` matched frame 48 to trigger 47, or seemed 60 ms old and were refused as late. A real board's clock doesn't stop, so this was the test, not `campy-rules`.
+
+  For `light`, it checks each wrong condition's message, a region outside the camera's frames refused at the start, the mean over the region and its channels, above, below and the hysteresis, the camera's own frame number (`cam_frame`), and missing data for a camera left out of the set, a frame already replaced in its feed, one not there yet and one being written as it is read. It checks a feed that can't be opened at first and is read once it can, and a new recording's feed opened again. In `--replay` a `light` condition is unknown even when the log's summary names the feeds, and in `--dry-run` it reads the feeds, or is unknown when `campy-live` doesn't name them. A read takes under 0.2 ms at the median (about 4 µs on a Mac). And the whole path in real time, with the sketch and a 60 Hz trigger: the cameras' frames go into their feeds at each trigger and each set's results 2 triggers later, so one lit frame and then six lit frames give exactly one pulse each, on the first lit frame, each decided at or after its set's `pose3d_ns`.
 
 ### On a real board
 
