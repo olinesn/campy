@@ -4,10 +4,90 @@ CSS and JavaScript, no build step and nothing fetched from elsewhere, so it
 works on a rig without internet. It asks the panel for /status.json once a
 second, and each camera's thumbnail (/thumb/<n>.png) once a second, with the
 key from its own address on every request; while its Live ephys card is
-shown, /ephys.json five times a second.
+shown, /ephys.json five times a second. Its tabs keep to one (TABS): the
+others close themselves, and one whose panel is gone finds it again, on
+another port too.
 """
 
 from campy import panellogo
+
+PORTS = 20 # the panel takes the first free port of its own and the 19 above it; a tab looks for it as far either side
+TAB_SIGN = (7, 3) # the size (px) of the panel's /tab.png, its sign to a tab looking for it on another port
+
+# One tab for the panel, in both pages (PAGE, OLD_KEY): the tabs of a panel find each other and all but one give way,
+# and a tab whose panel is gone looks for it on the ports either side and moves there. Each page defines key (its
+# address's ?t=) and calls tabAlive after each status it asked for; tabAsk goes on each status request
+TABS = r"""
+// The page's tabs in this browser find each other (a BroadcastChannel reaches the tabs of this address, port included),
+// and all but one give way: each closes itself (a script may close a tab whose history holds one page, as one opened by
+// the panel or the desktop icon does) or, where the browser says no, says the panel is open in another tab. The one
+// kept: the one whose panel answers, then the one on screen, then the newest. A tab whose panel doesn't answer (or
+// doesn't know its key) looks for it on the ports either side of its own, since the panel moves up when its port is
+// taken, and moves there with the same key: the panel's sign, /tab.png, is an image of a size of its own, which a page
+// can load from another port and measure (unlike a JSON answer, which the browser hides from it)
+const TAB = {id: Date.now().toString(36) + Math.random().toString(36).slice(2, 10), born: Date.now(), alive: false,
+  told: false, out: false, asking: false, looked: -Infinity, looks: 0, looking: 0, look: 0, moving: false};
+// It looks every 3 s for a minute, then every 30 s: a tab on screen isn't slowed by the browser, and one left all night
+// beside a closed panel would otherwise knock on 38 closed ports every 3 s
+const TAB_SIGN = [@TAB_W@, @TAB_H@], TAB_PORTS = @PORTS@, TAB_LOOK_MS = [3000, 30000], TAB_QUICK_LOOKS = 20;
+// An answer not back after this long is taken as none: a port held by a program that takes a request and never
+// answers would otherwise keep a status, or a look, waiting for good, and the tab would never look for its panel again
+const TAB_STATUS_WAIT_MS = 10000, TAB_LOOK_WAIT_MS = 5000;
+function tabFetch(u){ // fetch, given up on after TAB_STATUS_WAIT_MS
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), TAB_STATUS_WAIT_MS);
+  return fetch(u, {signal: stop.signal}).finally(() => clearTimeout(timer));
+}
+let tabChannel = null; try { tabChannel = new BroadcastChannel("campy-panel"); } catch(e) {}
+function tabNow(){ return {id: TAB.id, born: TAB.born, alive: TAB.alive, visible: document.visibilityState == "visible"}; }
+function tabGivesWay(me, other){ // whether tab me gives way to tab other ({id, born, alive, visible} each): of two tabs, one does
+  const a = [me.alive ? 1 : 0, me.visible ? 1 : 0, me.born, me.id], b = [other.alive ? 1 : 0, other.visible ? 1 : 0, other.born, other.id];
+  for(let i = 0; i < a.length; i++) if(a[i] != b[i]) return a[i] < b[i];
+  return false;
+}
+function tabSay(kind){ if(tabChannel && TAB.told && !TAB.out) tabChannel.postMessage(Object.assign({kind}, tabNow())); }
+function tabHeard(m){ // another tab said hello (it opened, its panel came or went, it came on screen) or answered one
+  // A tab without its first status yet doesn't judge (it would give way as one whose panel doesn't answer): it says
+  // hello once it has it
+  if(TAB.out || !TAB.told || !m || m.id == TAB.id) return;
+  if(tabGivesWay(tabNow(), m)) tabOut(); else if(m.kind == "hello") tabSay("here");
+}
+if(tabChannel) tabChannel.onmessage = e => tabHeard(e.data);
+document.addEventListener("visibilitychange", () => tabSay("hello"));
+function tabAlive(alive){ // after each status asked for: whether the panel answered, with this tab's key
+  const was = TAB.alive, first = !TAB.told; TAB.alive = alive; TAB.told = true;
+  if(first || was != alive) tabSay("hello");
+  if(alive) TAB.looks = 0; else tabLook();
+}
+function tabWaiting(){ // a status still awaited: a tab whose panel had gone keeps looking for it meanwhile (its port may be
+  // held by a program that doesn't answer, while the panel is open on another)
+  if(TAB.told && !TAB.alive) tabLook();
+}
+function tabAsk(){ return "&tab=" + TAB.id + "&on=" + (document.visibilityState == "visible" ? 1 : 0); }
+function tabPorts(port){ const out = []; for(let p = Math.max(1, port - TAB_PORTS + 1); p <= Math.min(65535, port + TAB_PORTS - 1); p++) if(p != port) out.push(p); return out; }
+function tabAt(port){ return location.protocol + "//" + location.hostname + ":" + port; }
+function tabLook(){ // the panel with this tab's key on another port: this tab moves there (location.replace: no history)
+  // Never while the last look's answers are still coming (on Windows a closed port takes about 2 s to refuse)
+  if(TAB.out || TAB.moving || TAB.looking || Date.now() - TAB.looked < TAB_LOOK_MS[TAB.looks < TAB_QUICK_LOOKS ? 0 : 1]) return;
+  TAB.looked = Date.now(); TAB.looks++;
+  const here = Number(location.port) || (location.protocol == "https:" ? 443 : 80), look = ++TAB.look;
+  const done = () => { if(look == TAB.look && TAB.looking > 0) TAB.looking--; }; // answers to an earlier look don't count
+  setTimeout(() => { if(look == TAB.look) TAB.looking = 0; }, TAB_LOOK_WAIT_MS); // the ports not answered by then: none
+  tabPorts(here).forEach(p => { const im = new Image(); TAB.looking++;
+    im.onerror = done;
+    im.onload = () => { done();
+      if(TAB.out || TAB.moving || im.naturalWidth != TAB_SIGN[0] || im.naturalHeight != TAB_SIGN[1]) return;
+      TAB.moving = true; location.replace(tabAt(p) + location.pathname + location.search); };
+    im.src = tabAt(p) + "/tab.png?t=" + encodeURIComponent(key) + "&k=" + Date.now(); });
+}
+function tabOut(){ // give way to another tab: close this one, or, where the browser won't, say where the panel is
+  TAB.out = true; try { window.close(); } catch(e) {}
+  setTimeout(() => { const m = document.querySelector("main"); if(!m) return;
+    m.innerHTML = '<div class="card"><h2>The panel is open in another tab</h2><p class="muted">This tab no longer shows it: '+
+      'close it (its &times; at the top of the browser), or show the panel here instead (the other tab then closes).</p>'+
+      '<button id="tabhere">Show the panel here</button></div>';
+    document.getElementById("tabhere").onclick = () => location.reload(); }, 300);
+}
+"""
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -228,6 +308,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 
 </main><script>
 const key = new URLSearchParams(location.search).get("t") || "";
+@TABS@
 const $ = id => document.getElementById(id);
 let thumbs = 0, last = null, stopArmed = 0;
 function q(path){ return path + (path.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(key); }
@@ -838,17 +919,35 @@ function gone(title, text){ // the page can't reach its panel: say so plainly, a
   $("gone").hidden = !title; if(!title) return;
   $("gonetitle").textContent = title; $("gonetext").textContent = text;
 }
+let pageVersion = null; // the campy whose status this page showed first
 async function tick(){
-  if(closed) return;
-  try { const r = await fetch(q("/status.json"));
-    if(r.status==403){ $("state").textContent = "Old tab"; $("state").className = "tag bad";
-      gone("This tab belongs to a panel that was closed", "Close this tab: the panel that is open now has its own page, in another tab. "+
-        "To open it again, use the campy recording icon."); return; }
-    gone(null); render(await r.json());
-  } catch(e){ $("state").textContent = "Panel not running"; $("state").className = "tag bad";
-    gone("The panel is closed", "Open it from the campy recording icon. This page reconnects by itself as soon as the panel is open again."); }
+  if(TAB.out) return;
+  if(TAB.asking){ tabWaiting(); return; } // one status asked for at a time
+  let r = null; TAB.asking = true;
+  try { r = await tabFetch(q("/status.json") + tabAsk()); } catch(e) {} finally { TAB.asking = false; }
+  if(TAB.out) return;
+  if(r && r.ok){
+    const s = await r.json().catch(() => null);
+    if(s){
+      // The panel open again after this page's Close (its page was cleared), or as another campy (its page may differ):
+      // the page afresh
+      const v = JSON.stringify(s.version || null);
+      if(closed ? closedGone : pageVersion != null && v != pageVersion){ location.reload(); return; }
+      if(pageVersion == null) pageVersion = v;
+      tabAlive(true); if(closed) return;
+      gone(null); render(s); return;
+    }
+  }
+  tabAlive(false); // and it looks for its panel on the other ports
+  if(closeAsked && !closed) closedPage(); // closed once its copies were done, as this page's Close asked
+  if(closed){ closedGone = true; return; }
+  if(r && r.status==403){ $("state").textContent = "Old tab"; $("state").className = "tag bad";
+    gone("This tab belongs to a panel that was closed", "It can't show the panel open now. It closes itself once that panel's "+
+      "tab is open; if it doesn't, close it. To open the panel, double-click the campy recording icon."); return; }
+  $("state").textContent = "Panel not running"; $("state").className = "tag bad";
+  gone("The panel is closed", "Open it from the campy recording icon. This page reconnects by itself as soon as the panel is open again.");
 }
-function images(){ for(let i=0;i<thumbs;i++){ const im = $("th"+i); if(im && !im.hidden) im.src = q("/thumb/"+i+".png?k="+Date.now()); } }
+function images(){ if(TAB.out || closed) return; for(let i=0;i<thumbs;i++){ const im = $("th"+i); if(im && !im.hidden) im.src = q("/thumb/"+i+".png?k="+Date.now()); } }
 // Aim cameras: campy-aim's own window on this computer's screen (campy/aim.py), while nothing records. It uses the
 // cameras, so Start is off while it is open; the panel never starts a second one
 let aimAsked = false;
@@ -935,14 +1034,17 @@ $("type").onchange = () => chooseType($("type").value);
 $("typeall").onclick = () => { const open = $("typelist").hidden; $("typelist").hidden = !open; $("typeall").textContent = open ? "Hide the list" : "Show all configs"; listSig = ""; tick(); };
 $("typescan").onclick = async () => { $("typescan").disabled = true; const e = await post("/types-scan"); $("typescan").disabled = false; $("typeerr").textContent = e || ""; listSig = ""; typeSig = ""; tick(); };
 $("length").onchange = async () => { const e = await post("/length", {seconds: $("length").value}); $("starterr").textContent = e || ""; tick(); };
-let closed = false;
-function closedPage(){ closed = true; document.querySelector("main").innerHTML = '<div class="card"><h2>The panel is closed</h2><p class="muted">You can close this tab. '+
-    'To record again, open the panel from its desktop icon.</p></div>'; }
+let closed = false, closedGone = false, closeAsked = false; // the page's Close done; the panel seen gone since; Close
+// asked while copies ran (the panel closes once they are done)
+function closedPage(){ // the tab closes itself; where the browser won't, it says so, and comes back once the panel is open again
+  closed = true; try { window.close(); } catch(e) {}
+  document.querySelector("main").innerHTML = '<div class="card"><h2>The panel is closed</h2><p class="muted">You can close this tab. '+
+    'To record again, double-click the campy recording icon: this tab then shows the panel again by itself.</p></div>'; }
 $("close").onclick = async () => {
   const C = (last||{}).copies || {};
   if(!confirm(C.pending ? "Close the panel? Nothing is recording, but "+C.pending+" recording"+(C.pending==1?" is":"s are")+" still being copied: the panel closes by itself once the copies are done." : "Close the panel? Nothing is recording.")) return;
   const r = await fetch(q("/close"), {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"}); const j = await r.json().catch(() => ({}));
-  if(j.error){ alert(j.error); return; } if(j.waiting){ tick(); return; } closedPage(); };
+  if(j.error){ alert(j.error); return; } if(j.waiting){ closeAsked = true; tick(); return; } closedPage(); };
 $("closenow").onclick = async () => {
   if(!confirm("Close the panel now? The recordings not copied yet stay on this computer; each one's post.log says how to copy it by hand.")) return;
   const e = await post("/close", {leave: true}); if(e){ alert(e); return; } closedPage(); };
@@ -1031,7 +1133,8 @@ function ephysFrame(now){ // the playhead, and the traces at it
   ephysDrawFast();
 }
 async function ephysTick(){
-  if(EPH.busy || !EPH.open) return; EPH.busy = true;
+  if(EPH.busy || !EPH.open || TAB.out || closed) return; // a tab that gave way or was closed asks for nothing
+  EPH.busy = true;
   try {
     const wantStream = !EPH.stream || Date.now() - EPH.streamAt > 2000;
     const qs = new URLSearchParams(); if(EPH.sinceSample!=null) qs.set("since_sample", EPH.sinceSample);
@@ -1204,13 +1307,28 @@ tick(); setInterval(tick, 1000); setInterval(images, 1000); setInterval(paint, 2
 """
 
 # The LUC3D logo in the header, and as the tab's icon (campy/panellogo.py: inline, nothing fetched)
-PAGE = PAGE.replace("@LOGO@", panellogo.LOGO).replace("@ICON@", panellogo.ICON)
+TABS = TABS.replace("@TAB_W@", str(TAB_SIGN[0])).replace("@TAB_H@", str(TAB_SIGN[1])).replace("@PORTS@", str(PORTS))
+PAGE = PAGE.replace("@LOGO@", panellogo.LOGO).replace("@ICON@", panellogo.ICON).replace("@TABS@", TABS)
 
-# Served at / for an address with a key the panel doesn't know: a tab of an earlier panel, which the browser restored
+# Served at / for an address with a key the panel doesn't know: a tab of an earlier panel, which the browser restored.
+# It closes itself once a tab of the panel open now is there (TABS), moves to its own panel if that is open on another
+# port, and comes back as the panel's page if the panel here takes its key again
 OLD_KEY = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>campy session: an old tab</title><style>body{margin:0;font:1.0625rem/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;
 background:#f7f6f2;color:#1f1e1c}@media (prefers-color-scheme:dark){body{background:#1b1b1a;color:#ecebe6}}
-main{max-width:640px;margin:15vh auto;padding:0 16px}h1{font-size:1.5rem;font-weight:600}</style></head><body><main>
+main{max-width:640px;margin:15vh auto;padding:0 16px}h1,h2{font-size:1.5rem;font-weight:600}</style></head><body><main>
 <h1>This tab belongs to a panel that was closed</h1>
-<p>Close this tab. The panel that is open now has its own page, in another tab. To open it again, use the
-<b>campy recording</b> icon.</p></main></body></html>"""
+<p>It can't show the panel open now. It closes itself once that panel's tab is open; if it doesn't, close it. To
+open the panel, double-click the <b>campy recording</b> icon.</p></main><script>
+const key = new URLSearchParams(location.search).get("t") || "";
+@TABS@
+async function tick(){
+  if(TAB.out) return;
+  if(TAB.asking){ tabWaiting(); return; }
+  let r = null; TAB.asking = true;
+  try { r = await tabFetch("/status.json?t=" + encodeURIComponent(key) + tabAsk()); } catch(e) {} finally { TAB.asking = false; }
+  if(r && r.ok){ location.reload(); return; }
+  tabAlive(false);
+}
+tick(); setInterval(tick, 2000);
+</script></body></html>""".replace("@TABS@", TABS)

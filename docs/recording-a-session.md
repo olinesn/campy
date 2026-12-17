@@ -99,7 +99,10 @@ Press **Start recording**. Within about a minute, depending on the rig, the page
 | `1 FRAME AHEAD` or `BEHIND` | That camera is out of step with the others | Stop, and start a new recording |
 | `40.0 FPS` (lower than the others) | The camera is falling behind | Tell the person in charge of the rig |
 
-**You can close the page** at any time: the recording goes on. Open it again from the black window's address, or by double-clicking the icon, which opens the same page again. A tab left open, or one the browser brings back when it starts again, keeps working with the next panel too: the page's address stays the same from one panel to the next. While the panel is closed, the page says so at the top (**The panel is closed**) and comes back by itself once the panel is open again. A tab from before this (its address has an older key) says **This tab belongs to a panel that was closed**: close it, and use the other tab. **Don't close the black window** while recording if you can help it. If you do by mistake, the recording still goes on to its end. When you open the panel again, it shows that recording as still running, with a button to stop it.
+**You can close the page** at any time: the recording goes on. Open it again from the black window's address, or by double-clicking the icon, which opens the same page again. A tab left open, or one the browser brings back when it starts again, keeps working with the next panel too: the page's address stays the same from one panel to the next. While the panel is closed, the page says so at the top (**The panel is closed**) and comes back by itself once the panel is open again. You should only ever have one tab of the panel: when the panel opens a new one, the older tabs close themselves. A tab that couldn't close itself says so:
+
+- **The panel is open in another tab**: close this tab (the × on the tab, at the top of the browser), or press **Show the panel here**, which closes the other one.
+- **This tab belongs to a panel that was closed**: close this tab. If you don't have another tab of the panel, double-click the **campy recording** icon to open it. **Don't close the black window** while recording if you can help it. If you do by mistake, the recording still goes on to its end. When you open the panel again, it shows that recording as still running, with a button to stop it.
 
 ## 5. Stop
 
@@ -127,7 +130,7 @@ Each step turns green when done (grey **skipped** when it has nothing to do). Th
 
 ![The top of the page during a recording, with fake data: the recording's time and percent beside Recording, and the background copy's time left in big numbers at the top right](images/panel-copy-time-left.png)
 
-When you are done for the day, press **Close the panel** at the top of the page (or, on a rig that doesn't hold the rig's lock, Ctrl-C in the black window), then close the browser tab. If recordings are still being copied, the panel stays open until the copies are done, then closes by itself; leave the computer on until then. **Close now, without the copies** closes it at once: the recordings not copied stay on this computer, and each one's `logs/post.log` gives the command that copies it by hand.
+When you are done for the day, press **Close the panel** at the top of the page (or, on a rig that doesn't hold the rig's lock, Ctrl-C in the black window). After **Close the panel** the browser tab closes by itself; after Ctrl-C, or if it stays, close it. If recordings are still being copied, the panel stays open until the copies are done, then closes by itself; leave the computer on until then. **Close now, without the copies** closes it at once: the recordings not copied stay on this computer, and each one's `logs/post.log` gives the command that copies it by hand.
 
 ## ChronicRecord sessions: the Pico and SpikeGLX
 

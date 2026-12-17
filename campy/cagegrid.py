@@ -761,7 +761,7 @@ def MakeCage(fit, cameras, height=None, margin=pose3d.CAGE_MARGIN):
 		uv, ok = vw.Project(c, corners)
 		if ok.any():
 			clicks[cam.name] = [[round(float(u[0]), 2), round(float(u[1]), 2)] if k else None for u, k in zip(uv, ok)]
-	return pose3d.Cage(corners, fit["up"], height, margin, clicks, 0.0)
+	return pose3d.Cage(corners, fit["up"], height, margin, clicks, 0.0, cameras=pose3d.CameraPoses(cameras))
 
 
 class _Bare(Views):
@@ -961,11 +961,17 @@ def CheckFolder(calibration):
 def Main(argv=None):
 	import cv2
 	p = argparse.ArgumentParser(prog="campy-cage", description="The cage (<calibration>.cage.json, which campy-live "
-		"uses) from the enclosure's own 1-inch grid, with no clicking; or, with --check, whether each camera's "
-		"picture matches its own calibration.")
+		"uses) from the enclosure's own 1-inch grid, with no clicking; with --check, whether each camera's "
+		"picture matches its own calibration; or, with --from-luc3d, the cage drawn in a LUC3D project's Define "
+		"Planes (docs/cage-file.md).")
 	p.add_argument("calibration", help="calibration.toml")
-	p.add_argument("where", help="a recording's folder (each camera's video, or a calibration recording's), or a "
-		"folder of pictures of the empty arena named after the cameras (mid.png or Camera0_mid.png)")
+	p.add_argument("where", nargs="?", default=None, help="a recording's folder (each camera's video, or a calibration "
+		"recording's), or a folder of pictures of the empty arena named after the cameras (mid.png or Camera0_mid.png); "
+		"not with --from-luc3d")
+	p.add_argument("--from-luc3d", default="", metavar="PROJECT.slp", help="the cage from a LUC3D project's Define "
+		"Planes (a plane named floor or ground, and its walls), moved into this calibration's world when the project's "
+		"cameras are this calibration's moved (Set as New Calibration)")
+	p.add_argument("--session", type=int, default=0, help="with --from-luc3d: the project's session (default 0)")
 	p.add_argument("--size", default="", help="the floor's size in inches, W,D (18,10): places a wall that has no grid "
 		"(a clear pane) from the opposite one")
 	p.add_argument("--height", type=float, default=None, help="the cage's height, mm (default: as high as the walls' "
@@ -984,6 +990,16 @@ def Main(argv=None):
 		"calibration better than its own")
 	a = p.parse_args(argv)
 	say = lambda text: print(text, flush=True)
+	if a.from_luc3d:
+		if a.where:
+			p.error("--from-luc3d takes no recording or pictures")
+		from campy import cagefile
+		try:
+			return cagefile.Import(a.calibration, a.from_luc3d, a.out or None, a.session, a.margin, say)
+		except (OSError, ValueError, KeyError) as e:
+			raise SystemExit("No cage from {}: {}".format(a.from_luc3d, e))
+	if not a.where:
+		p.error("give a recording's folder or a folder of pictures (or --from-luc3d)")
 	t0 = time.monotonic()
 	cameras = pose3d.LoadCalibration(a.calibration)
 	cagePath = a.out or pose3d.CagePath(a.calibration)
