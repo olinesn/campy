@@ -471,10 +471,10 @@ class Light:
 	as a condition, (row, holding) -> True, False or None (unknown); value is
 	this set's mean (NaN: unknown), for the rows' log.
 
-	Read as the ring's own readers read (RingReader.Read): the slot's end
-	must be the frame's number, then the region is copied, then its begin
-	must still be: a slot the camera began writing again as it was copied is
-	left alone (unknown), never read half old and half new.
+	Read by livefeed.Region, as the ring's own readers read (RingReader.Read):
+	the slot's end must be the frame's number, then the region is copied,
+	then its begin must still be: a slot the camera began writing again as it
+	was copied is left alone (unknown), never read half old and half new.
 	"""
 
 	REASONS = ("not_in_set", "replaced", "replaced_while_read", "not_yet", "no_feed", "outside")
@@ -484,10 +484,8 @@ class Light:
 		self.roi, self.above, self.leave = tuple(roi), above, leave
 		self.own_frames = own_frames # the rows say each camera's own frame number (cam_frame)
 		self.value = math.nan
-		self.last = (None, None) # (the set's frame, its mean or None): two rules on one light read its frame once
-		self.reader = None       # the feed the views below are of (Bind)
-		self.views = None        # each slot's region: views into the ring
-		self.buffer = None
+		self.reader = None # the feed region is of (Bind)
+		self.region = None # livefeed.Region: None while unbound, or when the region is outside the feed's frames
 		self.read = 0
 		self.missing = {why: 0 for why in self.REASONS}
 		self.low = self.high = None
@@ -516,30 +514,25 @@ class Light:
 		return int(row["frame"])
 
 	def Mean(self, row):
-		key = int(row["frame"])
-		if key == self.last[0]:
-			return self.last[1]
+		# Read once per set: every rule's condition is evaluated on every row, all of an all or any too
 		m = self.FrameOf(row)
-		mean = self.Miss("not_in_set", key) if m is None else self.Read(m, row)
-		self.last = (key, mean)
-		return mean
+		return self.Miss("not_in_set", int(row["frame"])) if m is None else self.Read(m, row)
 
 	def Bind(self, reader):
-		# The region's views in each slot of this feed; False when the region is outside its frames
+		# The region in this feed's frames; False when it is outside them
 		self.Unbind()
-		x, y, w, h = self.roi
-		height, width, channels = reader.shape
 		self.reader = reader
-		if x + w > width or y + h > height:
+		try:
+			self.region = reader.Region(*self.roi)
+		except ValueError:
 			return False
-		frames = reader.ring.frames
-		self.views = [frames[s, y:y + h, x:x + w] for s in range(reader.slots)]
-		self.buffer = np.empty((h, w, channels), reader.dtype)
 		return True
 
 	def Unbind(self):
-		# Before its feed closes: shared memory with views open can't
-		self.reader = self.views = None
+		# Before its feed closes: shared memory with views into it open can't
+		if self.region is not None:
+			self.region.Close()
+		self.reader = self.region = None
 
 	def Read(self, m, row):
 		reader = self.frames.Reader(self.camera)
@@ -547,20 +540,15 @@ class Light:
 			return self.Miss("no_feed", m)
 		if reader is not self.reader:
 			self.Bind(reader)
-		if self.views is None:
+		if self.region is None:
 			return self.Miss("outside", m)
-		slots = reader.ring.slotFields
-		s = m % reader.slots
-		end = int(slots[s, livefeed.END])
-		if end != m:
-			self.frames.Missed(self.camera)
-			return self.Miss("replaced" if end > m else "not_yet", m, end, row)
-		livefeed._Acquire() # end read before the region
-		np.copyto(self.buffer, self.views[s])
-		livefeed._Acquire() # and the region before begin
-		if int(slots[s, livefeed.BEGIN]) != m:
-			return self.Miss("replaced_while_read", m, None, row)
-		mean = float(self.buffer.mean())
+		pixels = self.region.Read(m)
+		if pixels is None:
+			why, held = self.region.why, self.region.held
+			if why != "replaced_while_read":
+				self.frames.Missed(self.camera)
+			return self.Miss(why, m, held, row)
+		mean = float(pixels.mean())
 		self.read += 1
 		if self.low is None or mean < self.low:
 			self.low = mean
@@ -623,6 +611,8 @@ class Frames:
 		self.readers = {} # camera index: livefeed.RingReader
 		self.tried = {}   # camera index: when its feed was last opened or tried (time.monotonic)
 		self.said = set()
+		self.bound_ms = self.frame_rate = 0.0
+		self.started = False
 
 	def Use(self, light):
 		self.lights.append(light)
@@ -634,10 +624,19 @@ class Frames:
 	def Start(self, bound_ms=0.0, frame_rate=0.0):
 		"""
 		Before the first set: each camera's feed that a light condition reads,
-		opened, and each region checked against its frames (a RulesError if it
-		doesn't fit); said when a feed holds fewer frames than bound_ms lasts,
-		as a set's frame may then be replaced before its results come.
+		opened, and each region checked against its frames. A RulesError if a
+		region doesn't fit, or if a feed holds fewer frames than bound_ms lasts
+		(Short): a set whose results came late would find its frame replaced,
+		and a light rule, which is for measuring latency, would then switch on
+		at a later lit frame, the slow set counted as wait.
 		"""
+		self.bound_ms, self.frame_rate = bound_ms or 0.0, frame_rate or 0.0
+		try:
+			self.Check()
+		finally:
+			self.started = True # feeds opened later are checked as they open (Open)
+
+	def Check(self):
 		if not self.lights:
 			return
 		if not self.rings:
@@ -654,19 +653,33 @@ class Frames:
 					height, width = reader.shape[:2]
 					raise RulesError("{}: the region {} is outside camera {}'s frames ({} x {} pixels)".format(
 						light.where, list(light.roi), light.name, width, height))
-			fps = float(reader.Info("frameRate") or frame_rate or 0)
-			if fps > 0 and bound_ms and reader.slots / fps * 1e3 < bound_ms:
-				self.say("campy-rules: camera {}'s live feed holds {}: less than bound_ms ({:g} ms). A set whose "
-					"results come later than that after its frame finds the frame replaced, and its light conditions "
-					"unknown. liveFeedSlots: {} or more holds the frames for the whole bound.".format(
-					self.names[c], self.Holds(c), bound_ms, int(math.ceil(bound_ms * fps / 1e3)) + 1))
+			short = self.Short(c, reader)
+			if short:
+				raise RulesError(short)
 
-	def Holds(self, c):
+	def Need(self, fps):
+		# The frames a feed must hold for a light condition to read a set's frame up to bound_ms after it came, with
+		# one to spare for frames that come bunched: 13 at 60 fps for 200 ms, 31 at 150 fps; 0: no bound
+		return int(math.ceil(self.bound_ms * fps / 1e3 - 1e-9)) + 1 if self.bound_ms > 0 and fps > 0 else 0
+
+	def Short(self, c, reader):
+		# Why camera c's feed is too short for bound_ms, or "" when it isn't (or its frame rate is unknown)
+		fps = float(reader.Info("frameRate") or self.frame_rate or 0)
+		need = self.Need(fps)
+		if reader.slots >= need:
+			return ""
+		return ("camera {}'s live feed holds {}, and bound_ms ({:g} ms) needs {}. A set whose results came later "
+			"than the feed holds would find its frame replaced and its light unknown, so a light rule would switch "
+			"on at a later lit frame and count the slow set as wait, not as latency. Record with liveFeedSlots: {} "
+			"or more, or lower bound_ms.".format(self.names.get(c, c), self.Holds(c, reader), self.bound_ms, need,
+			need))
+
+	def Holds(self, c, reader=None):
 		# "8 frames, 133 ms at 60 fps"
-		reader = self.readers.get(c)
+		reader = reader or self.readers.get(c)
 		if reader is None:
 			return "its frames"
-		fps = float(reader.Info("frameRate") or 0)
+		fps = float(reader.Info("frameRate") or self.frame_rate or 0)
 		return "{} frames{}".format(reader.slots, ", {:.0f} ms at {:g} fps".format(reader.slots / fps * 1e3, fps)
 			if fps > 0 else "")
 
@@ -692,6 +705,11 @@ class Frames:
 					LIGHT_RETRY_S))
 			return None
 		self.readers[c] = reader
+		short = self.Short(c, reader) if self.started else ""
+		if short and ("short", c, reader.slots) not in self.said:
+			# A feed made again (the next recording) after Start checked the first: said once, its sets read on
+			self.said.add(("short", c, reader.slots))
+			self.say("campy-rules: light: {}".format(short))
 		return reader
 
 	def Reader(self, c):

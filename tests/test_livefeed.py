@@ -137,6 +137,34 @@ def test_a_frame_replaced_while_copied_is_refused(rings):
 		r.Close()
 
 
+def test_a_region_of_a_frame_is_read_as_the_whole_frame_is(rings):
+	# RingReader.Region: a part of each frame, copied as Read copies a whole
+	# one (end, copy, begin), saying why when the ring doesn't hold the frame
+	ring = name()
+	w = rings(ring, (16, 20, 3), np.uint8, slots=4)
+	r = livefeed.RingReader(ring)
+	part = r.Region(4, 2, 5, 3)
+	try:
+		image = (np.arange(16 * 20 * 3) % 251).astype(np.uint8).reshape(16, 20, 3)
+		w.Write(image, 1, 1)
+		pixels = part.Read(1)
+		assert pixels.shape == (3, 5, 3) and np.array_equal(pixels, image[2:5, 4:9]) and part.held == 1
+		for n in range(2, 7):
+			w.Write(frame(n, (16, 20, 3)), n, n)
+		assert part.Read(1) is None and (part.why, part.held) == ("replaced", 5)
+		assert part.Read(8) is None and (part.why, part.held) == ("not_yet", 4)
+		w.ring.slotFields[6 % 4, livefeed.BEGIN] = 10 # frame 10 started into the slot as it was copied
+		assert part.Read(6) is None and (part.why, part.held) == ("replaced_while_read", 10)
+		w.ring.slotFields[6 % 4, livefeed.BEGIN] = 6
+		assert np.all(part.Read(6) == 6) and part.why is None and part.held == 6
+		for roi in ([16, 0, 5, 3], [0, 14, 5, 3], [-1, 0, 5, 3], [0, 0, 0, 3]):
+			with pytest.raises(ValueError, match=r"the region \[.*\] is outside the frames \(20 x 16 pixels\)"):
+				r.Region(*roi)
+	finally:
+		part.Close()
+		r.Close()
+
+
 def test_a_frame_of_another_size_is_counted_not_written(rings):
 	ring = name()
 	w = rings(ring, (16, 20), np.uint8, slots=4)
@@ -221,11 +249,12 @@ def _write_fast(ring, frames, ready, shape=(128, 160)):
 		w.Close()
 
 
-def _read_against_a_fast_writer(frames, shape=(128, 160)):
+def _read_against_a_fast_writer(frames, shape=(128, 160), region=None):
 	# A writer in its own process (so on another core), as fast as it can,
-	# into 3 slots, and a reader here taking its newest frames. Returns the
-	# frames read whole, the ones refused, and the torn ones: read whole but
-	# not all one value, or with another frame's fields
+	# into 3 slots, and a reader here taking its newest frames (or, with
+	# region, that region of them: RingReader.Region). Returns the frames read
+	# whole, the ones refused, and the torn ones: read whole but not all one
+	# value, or with another frame's fields
 	ring = name()
 	ctx = mp.get_context("spawn")
 	ready = ctx.Event()
@@ -244,12 +273,22 @@ def _read_against_a_fast_writer(frames, shape=(128, 160)):
 		assert r is not None
 		read = refused = 0
 		out = np.empty(r.shape, r.dtype)
+		part = r.Region(*region) if region else None
 		try:
 			while not r.Ended():
 				n = r.Latest()
 				if n == 0:
 					continue
 				for k in (n, n - 1, n - 2):
+					if part is not None:
+						pixels = part.Read(k) if k > 0 else None
+						if pixels is None:
+							refused += 1
+							continue
+						read += 1
+						if not (part.held == k and pixels.min() == pixels.max() == k % 251):
+							torn.append(k)
+						continue
 					f = r.Read(k, out) if k > 0 else None
 					if f is None:
 						refused += 1
@@ -258,6 +297,8 @@ def _read_against_a_fast_writer(frames, shape=(128, 160)):
 					if not (f.frameNumber == f.hostTime == k and out.min() == out.max() == k % 251):
 						torn.append(k)
 		finally:
+			if part is not None:
+				part.Close()
 			r.Close()
 	finally:
 		p.join(600)
@@ -268,6 +309,14 @@ def _read_against_a_fast_writer(frames, shape=(128, 160)):
 def test_another_process_never_reads_a_torn_frame():
 	read, refused, torn = _read_against_a_fast_writer(20000)
 	assert not torn, "frames read torn: {}".format(torn[:10])
+	assert read > 100
+
+
+def test_another_process_never_gives_a_torn_region():
+	# A region (campy-rules' light conditions) is read as a whole frame is:
+	# against the same fast writer, all of one frame, or refused
+	read, refused, torn = _read_against_a_fast_writer(20000, region=(30, 40, 16, 12))
+	assert not torn, "regions read torn: {}".format(torn[:10])
 	assert read > 100
 
 

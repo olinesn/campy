@@ -1686,6 +1686,72 @@ def test_light_is_unknown_when_its_frame_was_replaced_is_not_there_yet_or_is_bei
 	r2.Close()
 
 
+def test_a_lit_frame_replaced_before_its_results_came_makes_the_rule_switch_on_at_the_next_lit_frame(light_cams):
+	# The LED lit for frames 10 to 15. Sets 1 to 9 come in time; then the camera writes frames 10 to 18 before set
+	# 10's results come (a slow set): frame 10's slot (8 slots) holds frame 18 by then. Its light is unknown, which
+	# keeps the rule off, and the rule switches on at frame 11, the first lit frame still in the feed: a latency
+	# measurement would see the slow set as one frame more of wait, not as a miss
+	cams = light_cams() # 8 slots
+	said = []
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names, said.append))
+	light = light_of(r)
+	got = {}
+	for k in range(1, 10):
+		cams.Write(k, 10)
+		got[k] = r.Step(make_row(k), k * 16_666_667)
+	for k in range(10, 19):
+		cams.Write(k, 200 if k <= 15 else 10)
+	for k in range(10, 19):
+		got[k] = r.Step(make_row(k), k * 16_666_667)
+	commands = {k: [c[3] for c in got[k][1]] for k in got if got[k][1]}
+	assert commands == {11: ["on 2"], 16: ["off 2"]}, commands
+	assert [got[k][0][0] for k in range(9, 17)] == [0, -1, 1, 1, 1, 1, 1, 0]
+	assert light.missing["replaced"] == 1 and light.read == 17
+	assert "camera cam1's frame 10 was replaced in its live feed (by frame 18)" in said[0], said
+	r.Close()
+
+
+@pytest.mark.parametrize("slots, fps, bound_ms, need", [(8, 60, 200, 13), (12, 60, 200, 13), (30, 150, 200, 31),
+	(13, 60, 200, 0), (31, 150, 200, 0), (8, 60, 40, 0), (8, 150, 40, 0), (8, 30, 40, 0), (8, 60, 0, 0)])
+def test_light_refuses_to_start_on_a_feed_shorter_than_bound_ms_needs(light_cams, slots, fps, bound_ms, need):
+	# A light rule measures latency: a feed that doesn't hold a set's frame for the whole bound would count a slow
+	# set as wait. 8 frames (the default) hold the default 40 ms bound at 30, 60 and 150 fps; 200 ms needs 13 at
+	# 60 fps and 31 at 150 (bound_ms x fps / 1000, and one to spare); bound_ms 0: no bound, nothing to hold
+	cams = light_cams(slots=slots, frame_rate=float(fps))
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names))
+	if need:
+		with pytest.raises(rules.RulesError, match=r"camera cam1's live feed holds {} frames, \d+ ms at {} fps, and "
+				r"bound_ms \({} ms\) needs {}\..* liveFeedSlots: {} or more, or lower bound_ms".format(
+				slots, fps, bound_ms, need, need)):
+			r.frames.Start(bound_ms, fps)
+	else:
+		r.frames.Start(bound_ms, fps)
+	r.Close()
+
+
+def test_light_says_once_when_the_next_recordings_feed_is_too_short_and_reads_on(light_cams, monkeypatch):
+	# Start checked the first recording's feeds; the next recording's, made again shorter, can't stop campy-rules
+	# then: said once, and its sets read as they come
+	monkeypatch.setattr(rules, "LIGHT_RETRY_S", 0.0)
+	prefix = name()
+	cams = light_cams(prefix, slots=16)
+	said = []
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names, said.append))
+	r.frames.Start(200, 60)
+	light = light_of(r)
+	cams.Write(1, 200)
+	assert light(make_row(1), False) is True and said == []
+	cams.Close()
+	again = light_cams(prefix, slots=8)
+	for k in (1, 2, 3):
+		again.Write(k, 200)
+	got = [light(make_row(k), False) for k in (1, 2, 3)]
+	assert got[-1] is True and set(got) <= {None, True}, got
+	short = [l for l in said if "liveFeedSlots: 13 or more" in l]
+	assert len(short) == 1 and "camera cam1's live feed holds 8 frames, 133 ms at 60 fps" in short[0], said
+	r.Close()
+
+
 def test_light_waits_for_a_feed_that_cant_be_opened_and_opens_a_new_recordings_again(light_cams, monkeypatch):
 	monkeypatch.setattr(rules, "LIGHT_RETRY_S", 0.0)
 	prefix = name()
@@ -1708,7 +1774,7 @@ def test_light_waits_for_a_feed_that_cant_be_opened_and_opens_a_new_recordings_a
 	got = [light(make_row(k), False) for k in (1, 2, 3)]
 	assert got[-1] is True and set(got) <= {None, True}, got
 	r.Close()
-	assert r.frames.readers == {} and light.views is None
+	assert r.frames.readers == {} and light.region is None
 
 
 def test_light_in_a_replay_is_unknown_even_if_the_log_names_the_feeds(tmp_path, capsys, light_cams):
@@ -1783,7 +1849,6 @@ def test_reading_a_light_region_takes_microseconds(light_cams):
 	rows = [make_row(k) for k in range(1, 9)]
 	times = []
 	for i in range(2000):
-		light.last = (None, None) # read again, not the same set's mean
 		t0 = time.perf_counter_ns()
 		light(rows[i % 8], False)
 		times.append(time.perf_counter_ns() - t0)
@@ -1801,7 +1866,10 @@ def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_
 	campy-live's inference and 3D take, its pose3d_ns stamped as it goes in.
 	A light rule pulses once per lit stretch, on its first lit frame, and
 	decides only once that set's row came: decided_ns >= pose3d_ns, though the
-	pixels were in the feed 2 frames before.
+	pixels were in the feed 2 frames before. The feeds hold 16 frames (267 ms),
+	more than the 200 ms bound needs (13), as campy-rules requires: a hold-up
+	of this test's loop on a busy machine then delays the rows without the
+	frames being replaced before them.
 	"""
 	period_us = 16667
 	master, slave = pty()
@@ -1809,7 +1877,7 @@ def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
 	board_sim = live_sim(outputs_sim, master, sim_log, env)
 	prefix = name()
-	cams = light_cams(prefix)
+	cams = light_cams(prefix, slots=16)
 	feed = Feed(prefix, rings=cams.names)
 	out = str(tmp_path / "live")
 	config = light_rules(above=105, output="mark") # halfway between the LED off (10) and on (200)
@@ -1869,6 +1937,4 @@ def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_
 	assert [int(v) for v in rows["light"][:, 0]] == [200 if k in lit else 10 for k in range(first, last - 2)]
 	(light,) = json.load(open(out + ".json"))["light"]
 	assert light["read"] == len(rows) and not any(light["unknown"].values()), light
-	# 8 frames at 60 fps (133 ms) don't hold a 200 ms bound: said at the start, with the slots that would
-	assert any("camera cam1's live feed holds 8 frames, 133 ms at 60 fps: less than bound_ms (200 ms)" in l and
-		"liveFeedSlots: 13 or more" in l for l in said), said
+	assert not any("liveFeedSlots" in l for l in said), said
