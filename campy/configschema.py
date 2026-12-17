@@ -320,9 +320,9 @@ SETTINGS = [
 			campy-live). Two campys running at once each need their own."),
 	Setting("liveFeedSlots", 8, int, section=LIVE, per_camera=ONE, low=1,
 		help="Frames each camera's live feed holds (default: 8): how far behind a reader can be and \
-			still read a frame. campy-rules' light conditions read each set's frame when its results come: \
-			at least bound_ms x frameRate / 1000 + 1 holds them for the whole bound (13 at 60 fps, 31 at \
-			150 fps for 200 ms)."),
+			still read a frame. campy-rules' light conditions read each set's frame when its results come, \
+			and campy-rules refuses to start with them on a feed holding fewer than bound_ms x frameRate / \
+			1000 + 1 (13 at 60 fps, 31 at 150 fps for a 200 ms bound; 8 is enough for the default 40 ms)."),
 
 	# Launch check
 	Setting("preflight", "error", TEXT, section=CHECK, per_camera=ONE, choices=("error", "warn", "off"),
