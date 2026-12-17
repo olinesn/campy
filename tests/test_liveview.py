@@ -690,36 +690,33 @@ def wandering(frames, n=2, seed=0, box=(250, 460), speed=4.0):
 	return out
 
 
+def levelled(truth, up=None, seed=1):
+	# The narrow box's scene (narrow_box_cameras) after each row of truth (frames, animals, nodes, 3; NaN: not seen),
+	# every node 2 mm off at random: the scene, and how far its up was from the floor's (degrees) after each row
+	scene = liveview.Scene(narrow_box_cameras(), up=up)
+	rng = np.random.default_rng(seed)
+	looks = []
+	for points in truth:
+		scene.Learn(posed(points + rng.normal(0, 2, points.shape)))
+		looks.append(np.degrees(np.arccos(np.clip(scene.up @ [0, 0, 1], -1, 1))))
+	return scene, np.array(looks)
+
+
 def test_mice_going_about_a_narrow_box_level_the_floor_a_pile_or_a_line_does_not():
 	# Dell Pro Tower Plus, 16 December 2026: in its box (about 25 x 46 cm, its cameras up to 80 cm away) the view
 	# kept the cameras' up, 38 degrees off the floor, through recordings of 10 and 20 minutes: its last 1,000 middles
 	# had to spread 80 mm (a tenth of the farthest camera's distance) the narrower way, and mice going about 25 cm
 	# spread about 70 mm even over a whole recording. Now where they went, since it began, levels it
-	cams = narrow_box_cameras()
-	z = np.array([0.0, 0, 1])
-	rng = np.random.default_rng(1)
-	def learned(truth, up=None):
-		scene = liveview.Scene(cams, up=up)
-		looks = []
-		for points in truth:
-			scene.Learn(posed(points + rng.normal(0, 2, points.shape))) # 2 mm off, each node
-			looks.append(np.degrees(np.arccos(np.clip(scene.up @ z, -1, 1))))
-		return scene, np.array(looks)
-	scene, looks = learned(wandering(1800)) # a minute at 30 a second
+	scene, looks = levelled(wandering(1800)) # a minute at 30 a second
 	assert looks[0] > 30 # at first, the cameras' up
 	assert looks[-1] < 1 and 0 <= scene.Ground()[2] <= 10 # then the floor, under the lowest nodes (5 mm up)
 	assert (looks[np.argmax(looks < 30):] < 1).all() # once levelled, it stays
-	# A mouse carried in for the first 10 s, 150 mm above the floor at one end, as well triangulated as the rest: the
-	# mice and it may tilt the floor at first; from 30 s on, it is the floor again
-	carried = np.concatenate([wandering(1800), np.full((1800, 1, len(scene3d.SKELETON), 3), np.nan)], 1)
-	carried[:300, 2] = wandering(300, n=1, seed=5, box=(250, 200))[:, 0] + [0, 130, 150]
-	scene, looks = learned(carried)
-	assert (looks[900:] < 1).all()
 	# Told up: it stays
-	told, _ = learned(wandering(600), up=(0, 0.2, 1))
+	told, _ = levelled(wandering(600), up=(0, 0.2, 1))
 	assert told.up == pytest.approx(liveview.Unit((0, 0.2, 1)))
 	# Not by mice in a pile (3 shuffling within 60 mm of a corner, one on another's back) or along a wall (one
 	# going back and forth by the long one), however long
+	rng = np.random.default_rng(2)
 	pile = np.empty((1800, 3, len(scene3d.SKELETON), 3))
 	where = np.array([-80.0, 170]) + rng.uniform(-30, 30, (3, 2))
 	for f in range(len(pile)):
@@ -729,8 +726,33 @@ def test_mice_going_about_a_narrow_box_level_the_floor_a_pile_or_a_line_does_not
 	line = np.array([[scene3d.animal(np.array([-105 + rng.normal(0, 3), 200 - abs(4 * f % 800 - 400), 0]), 0.0)]
 		for f in range(1800)])
 	for truth in (pile, line):
-		scene, _ = learned(truth)
+		scene, _ = levelled(truth)
 		assert scene.up == pytest.approx(scene.camerasUp)
+
+
+def test_mice_put_into_a_narrow_box_dont_stand_its_floor_on_end():
+	# Dell Pro Tower Plus, 16 December 2026 (this change's first version, run over its recordings): in the first
+	# 10 s one mouse sat on a patch of the floor and the other was carried in from 300 mm up, a fifth of the cubes
+	# they had been in; the plane through both stood on end, 77 degrees off the floor, until 83 s. Their cubes' SD
+	# along it was wide enough, from the thin line the carried mouse left; the middle half of them, by how long the
+	# mice were in each, is not
+	for drop in (45, 90): # lowered in 1.5 or 3 s, onto the other end; then both go about the box
+		rng = np.random.default_rng(0)
+		start = np.empty((600, 2, len(scene3d.SKELETON), 3))
+		a, b = np.array([-50.0, -150]), np.array([60.0, 170])
+		for f in range(len(start)):
+			a = np.clip(a + rng.normal(0, 1, 2), [-70, -170], [-30, -130])
+			b = np.clip(b + rng.normal(0, 1, 2), [40, 150], [80, 190])
+			start[f, 0] = scene3d.animal(np.append(a, 0.0), 0.2)
+			start[f, 1] = scene3d.animal(np.append(b, max(0.0, 300 * (1 - f / drop))), 1.0)
+		scene, looks = levelled(np.concatenate([start, wandering(1200)]))
+		assert ((looks == looks[0]) | (looks < 1)).all() and looks[-1] < 1 # the cameras' up until the floor
+	# A mouse held 150 mm above one end for the first 10 s, going about it there: the mice and it may tilt the floor
+	# at first; from 30 s on, it is the floor again
+	carried = np.concatenate([wandering(1800), np.full((1800, 1, len(scene3d.SKELETON), 3), np.nan)], 1)
+	carried[:300, 2] = wandering(300, n=1, seed=5, box=(250, 200))[:, 0] + [0, 130, 150]
+	scene, looks = levelled(carried)
+	assert (looks[900:] < 1).all()
 
 
 def test_a_3d_point_lands_where_the_virtual_camera_puts_it():
