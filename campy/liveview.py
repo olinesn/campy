@@ -859,9 +859,9 @@ TRAIL_GAP_S = 1.0 # an animal not well triangulated for this long: its trail bre
 HEAT = (225, 225, 225) # the occupancy's most visited cells (BGR); the least, near BACKDROP
 HEAT_EVERY_S = 1.0 # the occupancy drawn again this often (in the background, drawn once for each)
 PLACE_MM = 10.0 # Places: the animals' middles, by the cube this wide (mm) each is in
-PLACES = 20000 # Places: cubes kept at most (a 25 x 46 cm box has about 2,000 where mice go)
+PLACES = 20000 # Places: cubes kept at most (mice in a 25 x 46 cm box went through 2,000-2,900 in 5-11 minutes)
 PLACE_MOST = 30 # Places.Floor: a cube counts as at most this many middles (1 s of one mouse at 30 a second)
-FLOOR_SPREAD_MM = 40.0 # Places.Floor: the floor is levelled once the places spread this much (SD, mm) its narrower way
+FLOOR_SPREAD_MM = 70.0 # Places.Floor: levelled once the middle half of the places spans this much (mm) its narrower way
 
 
 class Trail:
@@ -881,6 +881,13 @@ class Trail:
 	def Since(self, t):
 		i = int(np.searchsorted(self.T[:self.n], t))
 		return self.T[i:self.n], self.X[i:self.n]
+
+
+def Quantile(x, w, q):
+	# The q-th quantile (0 to 1) of the values x, each counting as its weight w
+	order = np.argsort(x)
+	c = np.cumsum(w[order])
+	return float(np.interp(q * c[-1], c, x[order]))
 
 
 class Places:
@@ -929,9 +936,14 @@ class Places:
 		third last visited: the one with more cubes within 1.5 cubes of it is
 		the floor, so cubes from early on that weren't the floor (a mouse
 		carried in, held above it) stop tilting it once the mice have gone
-		about without them. Its cubes must spread (an SD) at least
-		FLOOR_SPREAD_MM its narrower way along it, and less than half that
-		way's off it.
+		about without them. The middle half of its cubes (each counting as
+		in the fit) must span at least FLOOR_SPREAD_MM its narrower way along
+		it (a patch about twice that wide, covered evenly), and its cubes
+		spread less than half as much off it as that way (SDs). Not their SD
+		along it: a mouse carried in leaves a thin line of cubes, each passed
+		quickly, far from the rest, which gives that alone, and the plane
+		through it and a mouse sitting on the floor stands on end (77
+		degrees off, on the Dell Pro Tower Plus).
 		"""
 		n = len(self.index)
 		if n < 100:
@@ -961,11 +973,13 @@ class Places:
 				keep = off < max(3 * 1.4826 * np.median(off[keep]), self.cube)
 			if keep.sum() >= 100:
 				e, v, off = Fit(keep)
-				fits.append((w[off < 1.5 * self.cube].sum(), e, v))
+				fits.append((w[off < 1.5 * self.cube].sum(), e, v, keep))
 		if not fits:
 			return None
-		_, e, v = max(fits, key=lambda fit: fit[0])
-		if not (e[0] < 0.25 * e[1] and np.sqrt(e[1]) > FLOOR_SPREAD_MM):
+		_, e, v, keep = max(fits, key=lambda fit: fit[0])
+		along = P[keep] @ v[:, 1:] # along the plane, its narrower way and its wider
+		middle = min(Quantile(a, w[keep], 0.75) - Quantile(a, w[keep], 0.25) for a in along.T)
+		if not (e[0] < 0.25 * e[1] and middle >= FLOOR_SPREAD_MM):
 			return None
 		return v[:, 0] * (1 if v[:, 0] @ up >= 0 else -1)
 
