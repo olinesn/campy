@@ -1395,8 +1395,17 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 	assert runner.counts["watchdog"] == 0, (pace, said)
 	assert not [w for w in board_log if w[1:2] == ["wd"]], pace # the board never said wd
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
-	laser = [e["command"].split()[0] for e in events if e["kind"] == "command" and e["output"] == "laser"]
-	assert laser[:3] == ["on", "off", "on"], laser # (then off once the test's sets stop: stale)
+	laser = [e for e in events if e["kind"] == "command" and e["output"] == "laser"]
+	answers = [(e["command"], e.get("answer")) for e in laser]
+	# What the board did: on, off, on (then off once the test's sets stop: stale). A switch-on refused as late
+	# (campy-rules' bound_ms, or the board's "err late": a set held up on a busy runner) is no switch: it is logged,
+	# and sent again with the next set while the rule holds (test_refused_switch_ons_are_sent_again_with_the_next_sets)
+	ok = [(e.get("answer") or "").startswith("ok ") for e in laser]
+	done = [e["command"].split()[0] for e, made in zip(laser, ok) if made]
+	assert done[:3] == ["on", "off", "on"], answers
+	upto = [i for i, made in enumerate(ok) if made][2] # (an answer to the last stale "off" may not come before the stop)
+	refused = [e for e, made in zip(laser[:upto], ok) if not made]
+	assert all(e["action"] == "on" and e["answer"].startswith(("late ", "err late ")) for e in refused), answers
 	# The laser's own pin on the board (pin 4): high with the first sets, low within campy-live's gap, high again
 	pin4 = [(int(w[0]), int(w[2])) for w in (line.split() for line in sim_log.read_text().splitlines())
 		if len(w) == 3 and w[0].isdigit() and w[1] == "4"]
