@@ -21,7 +21,10 @@ A recording with them, in order (campy/session.py calls each step):
    .wav file grows (or, with avisoft.required false, without audio).
 3. campy starts (and campy-live, the view, as always). Once every camera is
    ready, the Pico's session starts when the page's "Start the Pico" is
-   pressed, or at the time set on the page; its log goes to pico/.
+   pressed, or at the time set on the page; its log goes to pico/. While it
+   records, RECORDER is watched (WatchAudio): closing by itself, or writing
+   nothing for avisoft.still_s, turns the Audio step red at once, and the
+   devices' watch sends an alert (campy/devicewatch.py).
 4. The end. campy stops by itself after the plan's last frame; the Pico's
    last gate falls a little later (10 s in the default plan), so it is
    waited for (pico.last_gate_s), then SpikeGLX's run stops, closing its
@@ -37,10 +40,14 @@ A recording with them, in order (campy/session.py calls each step):
 import os, threading, time
 from datetime import datetime
 
-from campy import avisoft as avmod, pico as picomod, session as sessionmod, spikeglx as sglxmod, strictjson, winsetup
+from campy import avisoft as avmod, notify, pico as picomod, session as sessionmod, spikeglx as sglxmod, strictjson, \
+	winsetup
+from campy.utils.utils import ExitCodeText
 
 STATUS_EVERY_S = 2.0
 GATE_FILE_S = 10.0 # how long SpikeGLX has to open a file for the gate's blink
+AUDIO_LOOK_S = 1.0 # while it records, how often RECORDER's writing is looked at (avisoft.still_s)
+AUDIO_DIALOGS_S = 2.0 # and its dialogs read (Windows), to say with its end
 
 
 def Say(text):
@@ -88,7 +95,17 @@ class Devices:
 		self.pico_started = None # when it started
 		self.pico_said = None
 		self.sglx_started = False
-		self.audio = None # RECORDER's state: None (not started), "recording", "none" (required: false, didn't start)
+		# RECORDER's state: None (not started), "recording", "none" (required: false, didn't start), "ended" (closed by
+		# itself while the recording ran: said at once), "stopped" (by campy, at the end)
+		self.audio = None
+		self.audio_end = None # how RECORDER ended by itself during the recording, as said
+		self.audio_written = None # (how far RECORDER had written: avisoft.Written, when that last changed: monotonic)
+		self.audio_still = None # while RECORDER writes nothing for longer than still_s: (since: monotonic, time.time())
+		self.audio_still_text = None # what was said of it then
+		self.audio_still_over = None # and once it wrote again (or ended)
+		self.audio_stills = [] # [(since: time.time(), seconds)]: each time it wrote nothing for longer than still_s
+		self.audio_dialog = None # the last dialog RECORDER showed while it recorded (its text)
+		self.audio_looked = self.audio_dialogs_looked = float("-inf")
 		self.stop_mode = None
 		self.stop_campy_after_pico = False
 		self.left_running = None # what was left running after campy failed on its own
@@ -333,15 +350,103 @@ class Devices:
 
 	def StopAudio(self, s):
 		if self.audio != "recording":
-			return
+			return # not started, or closed by itself during the recording: said then (WatchAudio)
 		running = self.avisoft.Running()
+		hung = self.audio_still is not None
+		self.StillOver(time.monotonic(), "ended")
 		said = self.avisoft.Stop()
 		self.audio = "stopped"
 		if running:
-			self.Step("Audio", "done", "RECORDER USGH {}".format(said))
+			self.Step("Audio", "failed" if hung else "done", "RECORDER USGH {}{}".format(said, self.StillsText()))
 		else:
-			self.Step("Audio", "failed", "RECORDER USGH {}: the audio ends before the cameras".format(said))
+			self.Step("Audio", "failed", "RECORDER USGH {}: the audio ends before the cameras{}".format(said,
+				self.StillsText()))
 			s.Problem("RECORDER USGH {}: the audio ends before the cameras.".format(said))
+
+	def WatchAudio(self, s, now=None):
+		"""
+		Each moment while the recording runs: RECORDER closed by itself is said
+		at once (the Audio step red, its exit code and any dialog it had shown,
+		a problem; its end written into avisoft.json), as is a RECORDER that
+		still runs but has written nothing for avisoft.still_s (it may hang),
+		until it writes again. The devices' watch sends both as alerts
+		(Status' audio). The recording goes on.
+		"""
+		if self.audio != "recording":
+			return
+		now = time.monotonic() if now is None else now
+		a = self.avisoft
+		if not a.Running():
+			code = a.ExitCode()
+			started = (a.record or {}).get("started")
+			self.StillOver(now, "ended")
+			a.Stop() # its end written into avisoft.json, its ring buffer's files removed
+			self.audio = "ended"
+			self.audio_end = "RECORDER USGH closed by itself {}at {} ({}){}{}: no audio from then on. {}".format(
+				"{} into the recording, ".format(Took(time.time() - started)) if started else "", Clock(time.time()),
+				ExitCodeText(code), "; it had shown a dialog: {}".format(self.audio_dialog) if self.audio_dialog else "",
+				self.StillsText(), self.GoesOn())
+			self.Step("Audio", "failed", self.audio_end)
+			s.Problem(self.audio_end)
+			return
+		if now - self.audio_dialogs_looked >= AUDIO_DIALOGS_S:
+			self.audio_dialogs_looked = now
+			try:
+				shown = a.dialogs(a.proc.pid)
+			except Exception:
+				shown = None # read again next time
+			if shown:
+				self.audio_dialog = " / ".join(shown)
+		still_s = a.section.get("still_s") or 0
+		if still_s <= 0 or now - self.audio_looked < AUDIO_LOOK_S:
+			return
+		self.audio_looked = now
+		written = a.Written()
+		if written is None:
+			return # nothing to tell by yet
+		if self.audio_written is None or written != self.audio_written[0]:
+			self.audio_written = (written, now)
+			if self.audio_still is not None:
+				self.StillOver(now, "again")
+				self.Step("Audio", "done", self.audio_still_over)
+			return
+		if self.audio_still is None and now - self.audio_written[1] >= still_s:
+			since = self.audio_written[1]
+			self.audio_still = (since, time.time() - (now - since))
+			self.audio_still_text = "RECORDER USGH has written no audio since {} ({}), though it still runs{}: it may " \
+				"hang. {}".format(Clock(self.audio_still[1]), "its ring buffer's pointer stands still" if written[0] ==
+				"ring" else "its .wav files don't grow", "; it shows a dialog: {}".format(self.audio_dialog) if
+				self.audio_dialog else "", self.GoesOn())
+			self.Step("Audio", "failed", self.audio_still_text)
+			s.Problem(self.audio_still_text)
+
+	def StillOver(self, now, how):
+		# A time RECORDER wrote nothing is over: it writes again ("again"), or it has ended ("ended")
+		if self.audio_still is None:
+			return
+		since, at = self.audio_still
+		self.audio_stills.append((at, now - since))
+		self.audio_still = None
+		self.audio_still_over = "RECORDER USGH writes audio again, after {} with none (from {})".format(
+			notify.Duration(now - since), Clock(at)) if how == "again" else "RECORDER USGH has ended, {} after it " \
+			"last wrote audio".format(notify.Duration(now - since))
+
+	def StillsText(self):
+		# The times RECORDER wrote nothing for longer than still_s, for the Audio step's last text: "" when none
+		if not self.audio_stills:
+			return ""
+		if len(self.audio_stills) == 1:
+			at, seconds = self.audio_stills[0]
+			return "; it wrote no audio for {} during the recording, from {}".format(notify.Duration(seconds), Clock(at))
+		return "; it wrote no audio {} times during the recording, for {} at most (the first from {})".format(
+			len(self.audio_stills), notify.Duration(max(seconds for _, seconds in self.audio_stills)),
+			Clock(self.audio_stills[0][0]))
+
+	def GoesOn(self):
+		# What goes on without the audio
+		if not self.Video():
+			return "The Pico's session and SpikeGLX record on."
+		return "The cameras record on."
 
 	def PicoFolder(self):
 		return os.path.join(self.folder, "pico")
@@ -383,6 +488,8 @@ class Devices:
 					self.StartPico(s)
 			elif ask[0] == "stop":
 				self.Stop(s, ask[1])
+		if self.avisoft is not None:
+			self.WatchAudio(s)
 		if self.pico is None:
 			return
 		if self.start_at and not self.pico_started and time.time() >= self.start_at and not self.stop_mode:
@@ -562,7 +669,12 @@ class Devices:
 			pico["port"] = self.pico.section["port"] or "the one Pico"
 		with self.lock:
 			steps = [dict(step) for step in self.steps]
-		return {"pico": pico, "spikeglx": self.cached.get("spikeglx") if self.sglx is not None else None,
+		audio = None
+		if self.avisoft is not None:
+			# For the devices' watch's alerts: RECORDER's end during the recording, a time it writes nothing
+			audio = {"state": self.audio, "ended": self.audio_end, "still": self.audio_still_text if self.audio_still
+				is not None else None, "still_over": self.audio_still_over}
+		return {"pico": pico, "audio": audio, "spikeglx": self.cached.get("spikeglx") if self.sglx is not None else None,
 			"steps": steps, "length": self.length, "plan": self.plan, "settings": self.settings,
 			"start_at": Clock(self.start_at) if self.start_at else None,
 			"pico_started": sessionmod.Stamp(self.pico_started) if self.pico_started else None,
@@ -595,3 +707,10 @@ def When(text):
 def Clock(t):
 	"""time.time() as the page shows it: "Thu 7:20 PM"."""
 	return datetime.fromtimestamp(t).strftime("%a %I:%M %p").replace(" 0", " ")
+
+
+def Took(seconds):
+	"""Seconds into the recording: "1:02:03" (or "2:03")."""
+	seconds = int(max(0, seconds))
+	h, m, s = seconds // 3600, seconds // 60 % 60, seconds % 60
+	return "{}:{:02d}:{:02d}".format(h, m, s) if h else "{}:{:02d}".format(m, s)

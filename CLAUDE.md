@@ -41,3 +41,5 @@ A PR that changes what a beginner reads or does step by step gets this check bef
 ## Before a pull request
 
 Run `ruff check .` from the repository's folder: it must pass (bugs only, no style; `ruff.toml` lists the checks, and CI runs it too). A finding that is intended gets `# noqa: <code> (why)` on its line, never a blanket ignore.
+
+A change to the panel page's tab script (`TABS` in `campy/panelpage.py`) is checked in real browsers with `tools/panel_tabs_check/` before its PR is marked ready, since CI has no browsers: `tabcheck.mjs` on the Mac (Chrome, Edge, Firefox), under the rig lock with the browser lock inside, and `tabcheck_win.py` for Chrome on Windows, on a machine that isn't a rig PC (the Windows 11 VM) unless the owner OKs a rig. The PR gives each browser's result.
