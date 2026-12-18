@@ -208,7 +208,8 @@ def test_the_page_lists_the_newest_first_even_within_one_clock_tick(tmp_path, mo
 	release.set()
 	# All four copied before the test ends: the three still waiting were copied during the next tests of the worker,
 	# through their stand-ins (tests/conftest.py, copies_end_with_their_test)
-	assert [j["state"] for j in finished(queue)["jobs"]] == ["done"] * 4
+	jobs = finished(queue)["jobs"]
+	assert [j["state"] for j in jobs] == ["done"] * 4, [(j["name"], j["state"], j.get("message")) for j in jobs]
 
 
 def test_close_waits_for_the_copies_or_leaves_them(tmp_path, monkeypatch):
