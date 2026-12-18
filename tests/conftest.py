@@ -1,4 +1,4 @@
-import os, shutil, subprocess, sys, warnings
+import os, shutil, subprocess, sys, time, warnings
 
 import pytest
 from hypothesis import HealthCheck, settings
@@ -97,6 +97,31 @@ def std_streams_kept(request):
 	if changed:
 		sys.stdout, sys.stderr = streams
 		warnings.warn("{} left sys.{} replaced: put back".format(request.node.nodeid, " and sys.".join(changed)))
+
+
+@pytest.fixture(autouse=True)
+def copies_end_with_their_test(monkeypatch):
+	# Every panel copy queue a test makes (campy/copyqueue.py) has copied all it was given by the time the test ends.
+	# Its thread lasts as long as the test process: a recording still waiting in it was copied during the next tests of
+	# the same worker, through their stand-ins for keepAwake and post.StepCopy. test_the_computer_is_kept_awake_while_
+	# each_copy_runs then counted a third copy and a third keepAwake request, an earlier test's (GitHub's Windows
+	# runner, 15 and 18 December 2026). Waited for here, under the test's own stand-ins, so the next test starts without
+	# them, and the test that left them fails, saying which
+	from campy import copyqueue
+	made, real = [], copyqueue.CopyQueue.__init__
+
+	def init(self, *args, **kwargs):
+		real(self, *args, **kwargs)
+		made.append(self)
+	monkeypatch.setattr(copyqueue.CopyQueue, "__init__", init)
+	yield
+	left = [job.folder for queue in made for job in queue.Pending()]
+	t0 = time.monotonic()
+	while any(queue.Pending() for queue in made) and time.monotonic() - t0 < 30:
+		time.sleep(0.05)
+	assert not left, "this test ended with copies still waiting or copying in a copy queue it made ({}): they would " \
+		"run during later tests, through those tests' stand-ins. Wait for them before the test ends (Pending() " \
+		"empty)".format(", ".join(left))
 
 
 def pytest_configure(config):
