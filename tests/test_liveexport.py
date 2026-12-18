@@ -15,7 +15,8 @@ sio = pytest.importorskip("sleap_io")
 h5py = pytest.importorskip("h5py")
 from scipy.spatial.transform import Rotation
 
-from campy import live, liveexport, pose3d
+from luc3d_live_pose import live
+from campy import liveexport, pose3d
 import test_pose3d as scene3d
 
 CAMERAS = ["Camera0", "Camera1", "Camera2"]

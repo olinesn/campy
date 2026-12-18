@@ -22,7 +22,8 @@ Run it on the rig through its lock.
 """
 import argparse, json, subprocess, sys, time
 import numpy as np
-from campy import live, strictjson
+from luc3d_live_pose import live
+from campy import strictjson
 
 
 def Frames(videos, shape):

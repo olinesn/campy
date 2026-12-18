@@ -1,6 +1,6 @@
 """
 The question campy's Qt windows ask before a key closes them (campy-aim's
-window, campy/aimqt.py; campy-live-view's, campy/liveviewqt.py): q or Esc is
+window, campy/aimqt.py; campy-live-view's, LUC3D-LIVE's luc3d_live/liveviewqt.py): q or Esc is
 too easily pressed by mistake. The window's own close button, the panel's
 Close campy-aim, --seconds and Ctrl-C close them without asking.
 
