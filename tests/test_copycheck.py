@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from campy import copycheck, copyqueue, panel, post, session
-from test_session import home # noqa: F401 (a fixture: ~/.campy of the test's own)
 
 REAL_SAME_DISK = copycheck.SameDisk
 
@@ -748,7 +747,7 @@ def test_the_panels_copy_on_the_recordings_own_disk_keeps_it_and_says_why(tmp_pa
 	assert len(sent) == 1 and "not deleted from this computer" in sent[0][1] and "own disk" in sent[0][1], sent
 
 
-def test_a_start_while_a_copy_waits_never_touches_that_recording(tmp_path, home, monkeypatch):
+def test_a_start_while_a_copy_waits_never_touches_that_recording(tmp_path, monkeypatch):
 	# Reported from the Dell Pro Tower Plus on 2026-12-17: "if I start a session before the old one has been
 	# transferred, it deletes the old videos". A new start through the panel (its real Record and Session.MakeFolder),
 	# in the same second as the recording still being copied, so its folder's name is taken: it records into a folder of
@@ -756,6 +755,10 @@ def test_a_start_while_a_copy_waits_never_touches_that_recording(tmp_path, home,
 	# delete then happens as the ticked box asks, and its copy holds every byte of it
 	import functools
 	from campy import newfiles
+	for name in ("HOME", "USERPROFILE"): # ~/.campy of the test's own (the panel's lock, its status)
+		monkeypatch.setenv(name, str(tmp_path / "home"))
+	(tmp_path / "home").mkdir()
+	monkeypatch.delenv("CAMPY_LIVE_PYTHON", raising=False)
 	from test_session import write_config
 	share = tmp_path / "share"
 	share.mkdir()
