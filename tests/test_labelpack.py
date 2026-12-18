@@ -660,9 +660,13 @@ def test_the_package_carries_the_calibrations_cage_and_what_it_was_measured_agai
 	assert entry["source"] == {"file": "calibration.cage.json", "sha256": manifest.Sha256(cage_path)}
 	# Unmoved cameras: the cage as stored
 	assert np.allclose(labelpack.CageNow(entry, now)["corners"], CORNERS)
-	# Beside the folder's calibration too, as campy-cage puts it beside a rig's
+	# Under the package's camera names (campy's), as its calibration.toml and session cameras are
+	assert set(entry["cage"]["clicks"]) == set(CAMERAS) and set(entry["cage"]["points"][0]["clicks"]) == set(CAMERAS)
+	# Beside the folder's calibration too, as campy-cage puts it beside a rig's, and fitting it by its clicks
 	got = pose3d.Cage.Load(os.path.join(out["folder"], "calibration.cage.json"))
 	assert np.allclose(got.corners, CORNERS) and got.height == 180.0
+	folder_cal = pose3d.LoadCalibration(os.path.join(out["folder"], "calibration.toml"))
+	assert set(got.clicks) == {c.name for c in folder_cal} and got.ClickError(folder_cal) < 1e-3
 	# A labeller's save keeps the provenance, cage and all
 	saved = sio.load_slp(correct(out["package"], str(made["tmp"] / "round1.labels.slp")))
 	assert saved.provenance[labelpack.CAGE_KEY] == entry
@@ -708,6 +712,8 @@ def test_the_cage_follows_the_cameras_moved_rigidly_and_is_dropped_otherwise(mad
 	assert np.allclose(cage["corners"], np.asarray(CORNERS) @ R.T + t, atol=1e-6)
 	assert np.allclose(cage["up"], R @ [0, 0, 1], atol=1e-9)
 	assert labelpack.CageNow(entry, moved) is not None and cage["height"] == 180.0
+	floor = [p for p in cage["points"] if p["name"].startswith("floor")] # version 2's points move with it
+	assert np.allclose([p["xyz"] for p in floor], np.asarray(CORNERS) @ R.T + t, atol=1e-2)
 	# Every corner still lands on the same pixel in every camera, as the 2D do after a re-base
 	cal = {c.name: c for c in pose3d.LoadCalibration(str(made["tmp"] / "calibration.toml"))}
 	for c in entry["cameras"]:

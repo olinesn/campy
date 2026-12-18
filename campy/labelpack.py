@@ -78,7 +78,9 @@ campy-cage's or campy-live-view's; --cage gives another, --cage off none),
 the package carries it, so LUC3D can stand its 3D view on the cage's floor
 when the package is opened on its own. A cage whose corners no longer land
 where they were clicked in this calibration (drawn on another one: campy-
-live's own check, pose3d.Cage.Check) is left out, and said.
+live's own check, pose3d.Cage.For) is left out, and said. The cage goes in
+under the package's camera names (campy's), as its calibration.toml and its
+session's cameras are: its clicks, points and cameras renamed.
 
 It goes in the .slp's file-level provenance, under "campy-cage" (CAGE_KEY),
 not in the session's metadata: LUC3D keeps a file's provenance as it is when
@@ -86,14 +88,15 @@ it saves (so <name>.labels.slp keeps it too), and the provenance is where
 campy already puts how a file was made. The entry (CageEntry):
 
   format       1 (CAGE_FORMAT)
-  cage         the cage, as campy-cage writes it (pose3d.Cage.ToJson):
+  cage         the cage file's content (docs/cage-file.md, pose3d.Cage.ToJson):
                kind "campy cage", version, units (the calibration's: mm),
                corners (each [x, y, z], in order around the floor, flat on
                it), up (unit vector, out of the floor, towards the
                cameras), height (mm above the floor), margin, clicks,
-               reproj_px; in the calibration's world, the frame its
-               cameras' rotation and translation are in. LUC3D's
-               parseCampyCage reads it as it is.
+               reproj_px, and since version 2 points, planes and cameras;
+               in the calibration's world, the frame its cameras' rotation
+               and translation are in. LUC3D's parseCampyCage reads it as
+               it is.
   cameras      what it was measured against: every camera of the package,
                in its videos' order, each {name: campy's name (the
                package's camera and video), calibrationName: its name in
@@ -122,8 +125,9 @@ ignored. A move that also scales (a change of units) drops it too, by
 design. The calibration's sha256 says which calibration it was measured
 against, for a reader that has that file. When an .slp has this entry, it
 wins: a reader uses it (re-based as above) and ignores any
-calibration.cage.json beside the file, which has no cameras to check
-against and stays in the calibration's first world.
+calibration.cage.json beside the file. That file is the same cage, and
+since version 2 it carries its cameras too, so the same rule moves it
+(pose3d.RigidMove, docs/cage-file.md).
 
 It needs sleap-io (campy-live's environment has it, with sleap-nn), and
 reads the videos with it. A recording made with campy's fragmentedVideo (the
@@ -141,7 +145,7 @@ TEST_SHARE = 1 / 3
 GUARD_S = 3.0 # no training set this close to a test minute, or to a test frame
 CAGE_KEY = "campy-cage" # the package's provenance key of the cage (the module's doc)
 CAGE_FORMAT = 1
-CAGE_REBASE_MM, CAGE_REBASE_DEG = 1.0, 0.1 # how close the cameras must stay to move the cage with them
+CAGE_REBASE_MM, CAGE_REBASE_DEG = pose3d.CAGE_REBASE_MM, pose3d.CAGE_REBASE_DEG # how close the cameras must stay
 
 
 class PackError(Exception):
@@ -420,13 +424,16 @@ def CageEntry(cage_path, calib, calibration_path):
 	cage can't be read or doesn't fit this calibration.
 	"""
 	try:
-		cage = pose3d.Cage.Load(cage_path)
-		refused = cage.Check(pose3d.LoadCalibration(calibration_path))
+		cameras = pose3d.LoadCalibration(calibration_path)
 	except (OSError, ValueError, KeyError, TypeError) as e:
-		refused = str(e)
+		cage, refused = None, str(e)
+	else:
+		cage, refused, _ = pose3d.Cage.LoadFor(cage_path, cameras)
 	if refused:
 		Say("The cage {} is left out of the package: {}.".format(cage_path, refused))
 		return None
+	# Under the package's camera names, as its calibration.toml and its session's cameras are
+	cage = cage.Renamed({c.get("calibrationName", c["name"]): c["name"] for c in calib})
 	return {"format": CAGE_FORMAT, "cage": cage.ToJson(),
 		"cameras": [{"name": c["name"], "calibrationName": c.get("calibrationName", c["name"]),
 			"rotation": [float(v) for v in np.ravel(c["rotation"])],
@@ -457,22 +464,26 @@ def CageNow(entry, cameras):
 	stored = entry.get("cameras") or []
 	if not stored or any(c["name"] not in cameras for c in stored):
 		return None
-	def pose(rvec, tvec):
-		return _Rotation(rvec), np.asarray(tvec, float).reshape(3)
-	was = [pose(c["rotation"], c["translation"]) for c in stored]
-	now = [pose(*cameras[c["name"]]) for c in stored]
-	(R0, t0), (R1, t1) = was[0], now[0]
-	R, t = R1.T @ R0, R1.T @ (t0 - t1)
-	for (Rc, tc), (Rn, tn) in zip(was, now):
-		moved = R @ (-Rc.T @ tc) + t
-		if np.linalg.norm(moved - (-Rn.T @ tn)) > CAGE_REBASE_MM:
-			return None
-		cos = np.clip((np.trace((Rc @ R.T).T @ Rn) - 1) / 2, -1, 1)
-		if np.degrees(np.arccos(cos)) > CAGE_REBASE_DEG:
-			return None
+	if len(stored) == 1: # one camera: nothing to check it against, but it says the move
+		R0, t0 = _Rotation(stored[0]["rotation"]), np.asarray(stored[0]["translation"], float).reshape(3)
+		R1, t1 = _Rotation(cameras[stored[0]["name"]][0]), np.asarray(cameras[stored[0]["name"]][1], float).reshape(3)
+		move = (R1.T @ R0, R1.T @ (t0 - t1))
+	else:
+		move = pose3d.RigidMove(stored, {c["name"]: cameras[c["name"]] for c in stored})
+	if isinstance(move, str):
+		return None
+	R, t = move
 	cage = dict(entry["cage"])
 	cage["corners"] = (np.asarray(cage["corners"], float) @ R.T + t).tolist()
 	cage["up"] = (R @ np.asarray(cage["up"], float)).tolist()
+	if cage.get("points"): # version 2: its points move with it (pose3d.Cage.Moved)
+		cage["points"] = [dict(p, xyz=(np.asarray(p["xyz"], float) @ R.T + t).tolist()) if p.get("xyz") is not None
+			else p for p in cage["points"]]
+	if cage.get("cameras"): # and it was measured against the cameras as they are now
+		cage["cameras"] = [{"name": c["name"],
+			"rotation": pose3d.RotationVector(pose3d.Rodrigues(cameras[c["name"]][0])).tolist(),
+			"translation": np.asarray(cameras[c["name"]][1], float).reshape(3).tolist()}
+			for c in cage["cameras"] if c.get("name") in cameras]
 	return cage
 
 

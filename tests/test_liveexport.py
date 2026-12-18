@@ -204,6 +204,43 @@ def test_calibration_toml_has_the_recorded_cameras_under_campys_names(recording,
 		assert np.allclose(a.dist, b.dist) and list(a.size) == [1280, 1024]
 
 
+def test_the_calibrations_cage_comes_beside_its_calibration_under_campys_names(recording, tmp_path, capsys):
+	# LUC3D finds a cage beside the folder's calibration.toml; campy-live took it beside the calibration it used
+	rec, log, _ = recording
+	cal = str(tmp_path / "calibration.toml")
+	cams = pose3d.LoadCalibration(cal, names=CALIBRATION_NAMES)
+	corners = [[-200.0, -150.0, 0.0], [200.0, -150.0, 0.0], [200.0, 150.0, 0.0], [-200.0, 150.0, 0.0]]
+	clicks = {i: [c.Project(np.array(p)).tolist() for p in corners] for i, c in enumerate(cams)}
+	pose3d.Cage.FromClicks(clicks, cams, 180.0)[0].Save(pose3d.CagePath(cal), made="2026-12-10 10:00:00",
+		by="campy-live-view")
+	out = liveexport.Export(rec, log)
+	assert out["cage"] == os.path.join(rec, "calibration.cage.json")
+	d = json.load(open(out["cage"]))
+	assert d["version"] == 2 and d["by"] == "campy-live-view" and d["calibration"] == cal
+	assert set(d["clicks"]) == set(CAMERAS) and [c["name"] for c in d["cameras"]] == CAMERAS
+	# It fits the folder's own calibration (campy's names), clicks and cameras, as LUC3D and campy read the folder
+	exported = pose3d.LoadCalibration(os.path.join(rec, "calibration.toml"))
+	cage, refused, moved = pose3d.Cage.LoadFor(out["cage"], exported)
+	assert refused is None and not moved and np.allclose(cage.corners, corners, atol=1e-3)
+	assert cage.ClickError(exported) < 1e-3 and set(cage.clicks) == {c.name for c in exported}
+	# ... and in campy-live.slp's provenance, as campy-label-pack writes it: what LUC3D's Load SLP reads
+	from campy import labelpack
+	entry = sio.load_slp(out["slp"]).provenance[labelpack.CAGE_KEY]
+	assert entry["format"] == labelpack.CAGE_FORMAT and entry["cage"]["version"] == 2
+	assert np.allclose(entry["cage"]["corners"], corners, atol=1e-3) and set(entry["cage"]["clicks"]) == set(CAMERAS)
+	assert [c["name"] for c in entry["cameras"]] == CAMERAS and [c["calibrationName"] for c in entry["cameras"]] \
+		== CALIBRATION_NAMES
+	# One drawn on another calibration is not exported, and said
+	other = [scene3d.look_at(n, eye) for n, eye in zip(CALIBRATION_NAMES, [(40, 30, 700), (-560, -280, 450),
+		(530, -300, 470)])]
+	pose3d.Cage.FromClicks({i: [c.Project(np.array(p)).tolist() for p in corners] for i, c in enumerate(other)}, other)[0] \
+		.Save(pose3d.CagePath(cal))
+	out = liveexport.Export(rec, log, force=True)
+	assert "cage" not in out and not os.path.exists(os.path.join(rec, "calibration.cage.json"))
+	assert labelpack.CAGE_KEY not in sio.load_slp(out["slp"]).provenance
+	assert "is not exported" in capsys.readouterr().out
+
+
 def test_skeleton_json_has_the_nodes_and_edges(recording):
 	# SLEAP's jsonpickle node-link format: the links name the nodes, which are
 	# numbered 1, 2, ... in the order they first appear there (py/id), and the
