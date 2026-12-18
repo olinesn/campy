@@ -23,7 +23,8 @@ camera alone, g every camera, the arrows the previous or next camera, \\ the
 again, shift 0 one frame pixel for one screen pixel; p (or d) and r
 (LUC3D's: the predictions and the reprojections) and l what is drawn, t the trails, o the occupancy; u
 the audio section (campy/liveaudio.py: each microphone's level and
-spectrogram, in a strip under the view, as wide as it; off at first); z the
+spectrogram, in a strip under the view, as wide as it, shown with each
+result so it moves in step with the cameras; off at first); z the
 window to the view; space pause; s save the view as a PNG (with its text);
 q or Esc quit, once "Close the viewer?" is answered yes ("Keep it open" is
 the default: a key pressed by mistake never closes it; campy/qtask.py).

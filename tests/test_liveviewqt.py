@@ -562,6 +562,8 @@ def test_the_audio_section_under_the_view(qt, window, tmp_path):
 	win.audioAt -= qt.liveviewqt.AUDIO_ALONE_S
 	win.AudioAlone()
 	assert len(viewer.audioShowMs) == shows + 2
+	strip = viewer.Summary(1.0)["audio_strip"] # how it moved, as shown
+	assert strip["shown"] >= 2 and strip["step_ms"]["p50"] >= 0 and strip["behind_ms"]["p50"] >= 0
 	box.click() # off: hidden, its thread stopped, the view as tall as before
 	qt.app.processEvents()
 	assert not viewer.showAudio and win.audioView.isHidden() and not viewer.audio.Running()

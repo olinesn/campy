@@ -18,11 +18,28 @@ December 2026, 8 cameras and live 3D, two 20-minute recordings), a reader
 polling it every 5 or 10 ms had each sync pulse 42 ms after it happened
 (median; 72 ms for 99 in 100, 90 ms at most) and was never refused the file.
 Without a ring buffer, each channel's newest .wav file is read as it grows,
-when it can be (another program's, or one RECORDER has closed). This reads in
-a thread of its own (Section), every 50 ms (EVERY_S: up to that much more
-delay), and draws the section's picture there too: the window's drawing
-thread only shows it, so the cameras' view and its timing are not held up by
-it.
+when it can be (another program's, or one RECORDER has closed). This looks
+in a thread of its own (Section), every 10 ms (EVERY_S, on a fixed beat),
+and draws the section's picture there when new sound comes: the window's
+drawing thread only puts each channel's strip in it where the strip is at
+that moment (a copy of the picture and a slice or two of the strip's
+pixels), so the cameras' view and its timing are not held up by it.
+
+The strip moves on evenly, as the cameras do (Pace, Tape). Drawn up to the
+newest sound read, as it was until December 2026, it jumped a step at a
+time: a look brought 0, 33 or 66 ms of new sound (RECORDER's steps), a look
+came every 63-65 ms (50 ms, and the look's 13-15 ms), and Qt showed the
+newest picture on a 50 ms timer of its own, so the owner saw it "quite
+choppy, compared to the cameras and tracking" (Dell Pro Tower Plus, 18
+December 2026). Now each pixel of a channel's strip is a fixed stretch of its
+sound, drawn once, and the strip's right edge is at the clock less a lag: the
+longest the section waited for new sound over the last 3 s, so the sound
+there has almost always come. Qt shows the strip with each of the cameras'
+results (campy/liveviewqt.py), so it moves as far as the time between them,
+a whole pixel at a time. It never goes past the newest sound drawn (late
+sound: it waits there) nor back. The lag holds the strip a steady distance
+behind the newest sound read (about one of RECORDER's steps, and how late
+they come), rather than between 0 and 0.1 s and more behind it.
 
 For each channel, a row:
 - its level: a bar from -90 to 0 dBFS, the RMS over the last 0.1 s (a full
@@ -32,8 +49,8 @@ For each channel, a row:
   10 ms (the mean power of 512-point Hann windows, half overlapped: 488 Hz
   bins at 250 kHz), from --audio-khz's low (20 kHz) at the bottom to its high
   (125 kHz, or the file's Nyquist) at the top; the colour is the dB above
-  the channel's floor (its median over the picture, followed slowly),
-  black at the floor, white --audio-range-db (30) above it.
+  the channel's floor (its median over the picture, followed over about
+  0.25 s), black at the floor, white --audio-range-db (30) above it.
 
 Bit 0 of each 16-bit sample is set to 0 before any of this: on the 416H the
 sync channel's bit 0 is its digital input (DIN), the trigger's pulses, not
