@@ -61,8 +61,15 @@ times round), offs (where the samples start: the data chunk's) and size (the
 ring's bytes). Each look reads from where the last one stopped to loop x size
 + last, wrapping round at the ring's end; at most three quarters of the ring
 at once (RING_MOST: RECORDER may be writing over the oldest), so a view held
-up longer goes on from there (counted: skipped). The channels are named as
-RECORDER's folders are (ch1, ch2...).
+up longer goes on from there (counted: skipped). RECORDER moves the pointer's
+two values one after the other, and a test reader once found the new last
+with the old loop, a whole ring back, as the pointer passed the ring's end
+(Dell Pro Tower Plus, 15 December 2026). So a pointer that seems to have gone
+back, or on by more than half the ring, and the first look's, is read again
+1 ms later, up to 5 times, until two reads agree, the second the same or a
+little on (counted: torn, when the first read wasn't one of them); when none
+agree, that look reads nothing (counted: unsure) and the next tries again.
+The channels are named as RECORDER's folders are (ch1, ch2...).
 
 When there is nothing to show, the section says why, and never stops the
 view: no recording's folder yet (the cameras' feeds say it once campy
@@ -95,6 +102,8 @@ LOOK_EVERY_S = 1.0 # the folder is listed again this often (for a new file, or c
 RING_WAV = "ring.wav" # RECORDER's ring buffer, in the audio folder (avisoft.RING_WAV)
 RING_TAGS = (b"last", b"loop", b"offs", b"size") # its RING chunk's sub-chunks
 RING_MOST = 0.75 # of the ring: read at most this much at once (older, RECORDER may be writing over)
+RING_AGAIN_S = 0.001 # a pointer that seems to have gone back, or on by over half the ring, is read again after this
+RING_TRIES = 5 # this many times at most, until two reads agree
 RECORD = "avisoft.json" # in the audio folder (avisoft.RECORD)
 EVERY_S = 0.05 # the thread reads and draws this often
 HEADER_BYTES = 1 << 16 # a .wav file's chunks before its samples are within this
@@ -269,26 +278,61 @@ class RingTail:
 		self.at = None # bytes written (loop x size + last) up to which read; None: nothing read yet
 		self.moves = 0 # reads that found new samples
 		self.skipped = 0 # reads that found more than RING_MOST of the ring new, and went on from there
+		self.torn = 0 # reads whose pointer, read again, wasn't what it first was (read as RECORDER moved it)
+		self.unsure = 0 # reads whose pointer read differently every time: nothing read, the next tries again
+		self.wait = time.sleep # between reads of a pointer read again
+
+	def Pointer(self, f):
+		"""(the format, the RING chunk's {last, loop, offs, size}) as the open file has them now; None while RECORDER
+		hasn't written its RING chunk yet. WavError when the file isn't a ring buffer as RECORDER USGH writes it."""
+		f.seek(0, os.SEEK_END)
+		length = f.tell()
+		f.seek(0)
+		fmt = Header(f.read(4096))
+		if fmt is None:
+			return None
+		chunks = Chunks(f, length)
+		if b"RING" not in chunks:
+			return None
+		f.seek(chunks[b"RING"][0])
+		ring = RingFields(f.read(min(chunks[b"RING"][1], 256)))
+		block = fmt["block"]
+		if ring is None or ring["offs"] != fmt["offset"] or ring["size"] < 2 * block or ring["size"] % block or \
+				not 0 <= ring["last"] < ring["size"]:
+			raise WavError("not a ring buffer as RECORDER USGH writes it (its RING chunk: {})".format(ring))
+		return fmt, ring
+
+	def Again(self, f, written, size):
+		"""The pointer (bytes written, every lap) once two reads of it agree, the second the same or a little on (it
+		moves as RECORDER writes), from written, the one read first; None when none do. RECORDER moves the pointer's
+		two values, last and loop, one after the other: a read between the two, as the pointer passes the ring's end,
+		finds it a whole ring back or on."""
+		for k in range(RING_TRIES):
+			self.wait(RING_AGAIN_S)
+			try:
+				got = self.Pointer(f)
+			except WavError:
+				got = None # read as RECORDER moved its chunks along (in the ring's first turn)
+			now = got[1]["loop"] * size + got[1]["last"] if got is not None and got[1]["size"] == size else None
+			if now is not None and written is not None and 0 <= now - written < size // 4:
+				self.torn += k > 0
+				return now
+			written = now
+		return None
 
 	def Read(self, back_s=SECONDS, now=None):
 		with open(self.path, "rb") as f:
-			f.seek(0, os.SEEK_END)
-			length = f.tell()
-			f.seek(0)
-			fmt = Header(f.read(4096))
-			if fmt is None:
+			got = self.Pointer(f)
+			if got is None:
 				return None
-			chunks = Chunks(f, length)
-			if b"RING" not in chunks:
-				return None
-			f.seek(chunks[b"RING"][0])
-			ring = RingFields(f.read(min(chunks[b"RING"][1], 256)))
-			block = fmt["block"]
-			if ring is None or ring["offs"] != fmt["offset"] or ring["size"] < 2 * block or ring["size"] % block or \
-					not 0 <= ring["last"] < ring["size"]:
-				raise WavError("not a ring buffer as RECORDER USGH writes it (its RING chunk: {})".format(ring))
-			self.fmt, size = fmt, ring["size"]
+			fmt, ring = got
+			self.fmt, size, block = fmt, ring["size"], fmt["block"]
 			written = ring["loop"] * size + ring["last"]
+			if self.at is None or not 0 <= written - self.at <= size // 2:
+				written = self.Again(f, written, size)
+				if written is None:
+					self.unsure += 1
+					return np.zeros((0, fmt["channels"]), np.float32)
 			most = int(size * RING_MOST) // block * block
 			if self.at is None or written < self.at:
 				# The first look, or the ring begun again (RECORDER started again into this folder): its last back_s

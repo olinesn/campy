@@ -278,6 +278,20 @@ def test_release_switches_off_what_rules_switched_on():
 	assert not any(rule.holding for rule in r.rules)
 
 
+def test_release_switches_off_an_output_whose_switch_on_was_refused():
+	# campy-live gone (or its feed stale) while every "on" so far was refused as late: the board may still have the
+	# laser on from a switch-on it made that campy-rules heard no answer to, so the release sends "off" all the same,
+	# and the refused switch-on isn't sent again with the next set (laser: closed-loop light must never stick on)
+	r = build({"outputs": OUT, "regions": {"nest": NEST}, "rules": [
+		{"name": "m", "when": {"inside": {"region": "nest", "animal": 0, "node": "nose"}}, "do": {"output": "laser"}}]})
+	i = {0: {"nose": [50, 50, 10]}}
+	assert steps(r, [make_row(1, i)]) == [["on 2"]]
+	r.Refused("laser", "level")
+	assert [c[3] for c in r.Release()] == ["off 2"]
+	r.Refused("laser", "level") # a refusal heard after the release: nothing to send again
+	assert [c[3] for c in r.Step(make_row(2), 2 * 16_666_667)[1]] == []
+
+
 @pytest.mark.parametrize("config, words", [
 	({"outputs": {}}, "outputs: none"),
 	({"outputs": {"a": {"channel": 9}}}, "channel must be 0-7"),
@@ -1319,10 +1333,15 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 	# watchdog_ms 500 here, not the usual 250: the simulated board and campy-rules are two processes on a CI runner
 	# that runs 4 tests at once, and a 250 ms stall of either one (the simulator checks its watchdog before reading
 	# what came while it was held up) now and then fired it (ARM runner, November 2026). How campy-rules itself keeps
-	# the heartbeat's pace through the gap is checked from its own log of what it sent, below
+	# the heartbeat's pace through the gap is checked from its own log of what it sent, below.
+	# SIM_CLOCK=host, as in test_live_rules_switch_the_board_with_the_frame_and_its_latency (#699): a real board's clock
+	# goes on whatever holds its sketch up, and the simulator's default clock doesn't. On a busy CI runner it fell 70 to
+	# 600 ms behind the computer's, campy-rules' clock map put each trigger that much too early, and every "on" was
+	# rightly refused as late (bound_ms 60) and sent again with the next set: ['on', 'on', 'on', ...] (CI, 5, 10 and
+	# 17 December 2026). The simulator is held up below before each run of sets, so every run checks that case
 	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
-	env = dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000")
+	env = dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000", SIM_CLOCK="host")
 	board_sim = live_sim(outputs_sim, master, sim_log, env)
 	prefix = name()
 	cams = CameraRings(prefix)
@@ -1344,9 +1363,18 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 			assert until(lambda: k in board.rises, 10)
 			rise = board.RiseHostNs(k)
 			feed.Write(make_row(k, IN_NEST, t_ns=rise + 5_000_000 if rise is not None else clock.HostNs()))
+
+	def held_up():
+		# The simulator held up for 30 ms, as a busy computer does, 3 times in 0.3 s: on its default clock, which leaves
+		# the 90 ms out, every set after is refused as late
+		for _ in range(3):
+			time.sleep(0.07)
+			pause(board_sim, 0.03)
 	try:
 		assert until(lambda: runner.board is not None and len(runner.board.rises) >= 5 and
 			runner.board.clock.Ready(), 30)
+		board = runner.board
+		held_up()
 		rows(10)
 		time.sleep(0.05)
 		marks["gone"] = clock.HostNs()
@@ -1356,6 +1384,7 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 		marks["back"] = clock.HostNs()
 		feed.publisher = feed.Publisher()
 		assert until(lambda: runner.results is not None, 30)
+		held_up()
 		rows(10)
 		time.sleep(0.2)
 	finally:
@@ -1381,8 +1410,24 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 	assert runner.counts["watchdog"] == 0, (pace, said)
 	assert not [w for w in board_log if w[1:2] == ["wd"]], pace # the board never said wd
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
-	laser = [e["command"].split()[0] for e in events if e["kind"] == "command" and e["output"] == "laser"]
-	assert laser[:3] == ["on", "off", "on"], laser # (then off once the test's sets stop: stale)
+	laser = [e for e in events if e["kind"] == "command" and e["output"] == "laser"]
+	answers = [(e["command"], e.get("answer")) for e in laser]
+	# What the board did: on, off, on (then off once the test's sets stop: stale). A switch-on refused as late
+	# (campy-rules' bound_ms, or the board's "err late": a set held up on a busy runner) is no switch: it is logged,
+	# and sent again with the next set while the rule holds (test_refused_switch_ons_are_sent_again_with_the_next_sets)
+	ok = [(e.get("answer") or "").startswith("ok ") for e in laser]
+	done = [e["command"].split()[0] for e, made in zip(laser, ok) if made]
+	assert done[:3] == ["on", "off", "on"], answers
+	upto = [i for i, made in enumerate(ok) if made][2] # (an answer to the last stale "off" may not come before the stop)
+	refused = [e for e, made in zip(laser[:upto], ok) if not made]
+	assert all(e["action"] == "on" and e["answer"].startswith(("late ", "err late ")) for e in refused), answers
+	# The laser's own pin on the board (pin 4): high with the first sets, low within campy-live's gap, high again
+	pin4 = [(int(w[0]), int(w[2])) for w in (line.split() for line in sim_log.read_text().splitlines())
+		if len(w) == 3 and w[0].isdigit() and w[1] == "4"]
+	assert any(level for _, level in pin4), pin4
+	changes = pin4[[level for _, level in pin4].index(1):] # from its first rise (setup's alloff set it low before)
+	assert [level for _, level in changes][:3] == [1, 0, 1], changes
+	assert marks["gone"] < board.clock.HostNs(changes[1][0]) < marks["back"], (changes, marks)
 	# The session's train (violet, pin 3, every 2nd frame) pulsed all through the gap: ~30 pulses a second
 	pin3 = [line.split() for line in sim_log.read_text().splitlines() if line.split()[1:3] == ["3", "1"]]
 	assert len(pin3) >= 40
