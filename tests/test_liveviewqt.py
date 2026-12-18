@@ -515,7 +515,7 @@ def test_the_cameras_trails_length_and_shade_from_the_panel(qt, window):
 	assert length.currentText() == "0.3 s"
 
 
-def test_the_audio_section_under_the_view(qt, window, tmp_path):
+def test_the_audio_section_under_the_view(qt, window, tmp_path, capsys):
 	# u (or its box, off at first) shows the audio section under the view, as wide as it, from the recording's
 	# audio folder (the one the cameras' feeds say); the view gives it the room. Its picture is drawn by its own
 	# thread and only shown here
@@ -562,8 +562,10 @@ def test_the_audio_section_under_the_view(qt, window, tmp_path):
 	win.audioAt -= qt.liveviewqt.AUDIO_ALONE_S
 	win.AudioAlone()
 	assert len(viewer.audioShowMs) == shows + 2
-	strip = viewer.Summary(1.0)["audio_strip"] # how it moved, as shown
+	strip = viewer.Summary(1.0)["audio_strip"] # how it moved, as shown, and said at the end (campy-live-view.log)
 	assert strip["shown"] >= 2 and strip["step_ms"]["p50"] >= 0 and strip["behind_ms"]["p50"] >= 0
+	liveview.Finish(viewer, 1.0, types.SimpleNamespace(summary=""))
+	assert "Audio strip: " in capsys.readouterr().out
 	box.click() # off: hidden, its thread stopped, the view as tall as before
 	qt.app.processEvents()
 	assert not viewer.showAudio and win.audioView.isHidden() and not viewer.audio.Running()

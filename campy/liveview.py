@@ -3698,6 +3698,11 @@ def Finish(viewer, seconds, args):
 		s=summary["shown_after_frame_ms"], r=summary["results_here_after_frame_ms"], **summary))
 	if summary["bookmarks"]:
 		Say("{} bookmarks, in {}.".format(summary["bookmarks"], ", ".join(summary["bookmark_files"])))
+	if "audio_strip" in summary:
+		a = summary["audio_strip"]
+		Say("Audio strip: {per_s:g} pictures a second, each {s[p50]:g} ms of sound on (p1 {s[p1]:g}, p99 {s[p99]:g}; "
+			"{still} not moved), {b[p50]:g} ms behind the newest sound read (p99 {b[p99]:g}).".format(s=a["step_ms"],
+			b=a["behind_ms"], **a))
 	if args.summary:
 		with open(args.summary, "w") as f:
 			strictjson.dump(summary, f, indent=2)
