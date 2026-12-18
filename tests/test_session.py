@@ -687,9 +687,9 @@ def test_a_calibration_recordings_folder_says_so_and_keeps_it_in_its_copy(tmp_pa
 	folder, = [d for d in clips.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_calibration", d.name)]
 	assert sorted(calibrate.CalibrationVideos(str(folder))) == sorted(NAMES)
 	assert all((folder / name / "calibration_images" / "emucalibration.mp4").stat().st_size > 0 for name in NAMES)
-	assert json.loads((folder / "session.json").read_text())["calibration"] is True
+	assert json.loads((folder / "session.json").read_text())["calibrationRecording"] is True
 	status = json.loads((folder / "launcher.json").read_text())
-	assert status["calibration"] is True and status["post"]["copy"]["state"] == "done"
+	assert status["calibrationRecording"] is True and status["post"]["copy"]["state"] == "done"
 	assert status["post"]["calibrate"]["state"] == "skipped" # post: calibrate: off here
 	assert (dest / folder.name / NAMES[0] / "calibration_images" / "emucalibration.mp4").is_file()
 	# Once calibrat3 has made its calibration there, a live: calibration: folder finds it as the newest
@@ -705,8 +705,8 @@ def test_a_calibration_recordings_folder_says_so_and_keeps_it_in_its_copy(tmp_pa
 	assert proc.returncode == 0, "".join(lines)
 	plain = [d for d in clips.iterdir() if d not in (folder, old) and
 		re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(_\d+)?", d.name)]
-	assert len(plain) == 1 and json.loads((plain[0] / "launcher.json").read_text())["calibration"] is False
-	assert json.loads((plain[0] / "session.json").read_text())["calibration"] is False
+	assert len(plain) == 1 and json.loads((plain[0] / "launcher.json").read_text())["calibrationRecording"] is False
+	assert json.loads((plain[0] / "session.json").read_text())["calibrationRecording"] is False
 
 
 def test_the_post_section_is_checked(tmp_path):

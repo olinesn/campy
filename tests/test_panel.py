@@ -531,6 +531,58 @@ def test_each_recording_is_copied_into_the_pages_folder(tmp_path, home):
 
 
 @POSIX
+def test_a_calibration_recording_is_shown_as_one_while_it_records_and_after(tmp_path, home):
+	# A real panel recording a calibration (two emulated cameras; emucalibration.mp4 plays calibration.mp4,
+	# campy/cameras/emu.py): its status says so from Start to after the end, for the page's label, and its folder ends in
+	# _calibration. Then a recording that isn't one
+	config, clips = emu_session(tmp_path, home, 3)
+	for name in NAMES:
+		shutil.copy(str(clips / name / "clip.mp4"), str(clips / name / "calibration.mp4"))
+	config.write_text(config.read_text().replace("videoFilename: emuclip.mp4", "videoFilename: emucalibration.mp4"))
+	proc, lines, url = start_panel(tmp_path, home, config)
+	try:
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		during = wait(url, lambda s: s["state"] == "recording" and s["launcher"] and s["launcher"]["folder"])
+		assert during["launcher"]["calibrationRecording"] is True
+		assert re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_calibration", os.path.basename(during["launcher"]["folder"]))
+		after = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done", timeout=120)
+		assert after["launcher"]["calibrationRecording"] is True and after["launcher"]["clean"]["clean"], after["launcher"]
+		config.write_text(config.read_text().replace("videoFilename: emucalibration.mp4", "videoFilename: emuclip.mp4"))
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		plain = wait(url, lambda s: s["launcher"] and s["launcher"]["folder"] != after["launcher"]["folder"] and
+			s["launcher"]["state"] == "done" and s["state"] == "ready", timeout=120)
+		assert plain["launcher"]["calibrationRecording"] is False and not plain["launcher"]["folder"].endswith("_calibration")
+	finally:
+		os.killpg(proc.pid, signal.SIGINT)
+		proc.wait(timeout=30)
+	assert proc.returncode == 0, "".join(lines)
+
+
+def test_the_pages_calibration_label_and_folder_line():
+	# The page's label (id calibtag) and the line under its title, for a calibration recording and any other
+	from campy import panelpage
+	assert 'id="calibtag"' in panelpage.PAGE and ">Calibration recording</span>" in panelpage.PAGE
+	assert '$("calibtag").hidden = !CAL;' in panelpage.PAGE and "whereLine(L, st, running, s.config)" in panelpage.PAGE
+	_, fns = page_functions("calibrationShown", "whereLine")
+	out = run_node(fns + """
+const cal = {folder: "D:/data/calibration/2026-12-18_14-30-05_calibration", calibrationRecording: true};
+const rec = {folder: "D:/data/2026-12-18_15-00-00", calibrationRecording: false};
+const old = {folder: "D:/data/2026-12-18_15-00-00"}; // launcher.json from before the field: not a calibration
+console.log(JSON.stringify({
+  shown: [calibrationShown(cal), calibrationShown(rec), calibrationShown(old), calibrationShown({calibrationRecording: true})],
+  cal: [whereLine(cal, "recording", true, "c.yaml"), whereLine(cal, "post", false, "c.yaml"), whereLine(cal, "ready", false, "c.yaml")],
+  rec: [whereLine(rec, "recording", true, "c.yaml"), whereLine(rec, "ready", false, "c.yaml")],
+  none: whereLine({}, "ready", false, "c.yaml")}));
+""")
+	assert out["shown"] == [True, False, False, False]
+	assert out["cal"] == ["Recording a calibration into D:/data/calibration/2026-12-18_14-30-05_calibration",
+		"This calibration recording's folder: D:/data/calibration/2026-12-18_14-30-05_calibration",
+		"Previous calibration recording's folder: D:/data/calibration/2026-12-18_14-30-05_calibration"]
+	assert out["rec"] == ["Recording into D:/data/2026-12-18_15-00-00", "Previous recording's folder: D:/data/2026-12-18_15-00-00"]
+	assert out["none"] == "Settings file: c.yaml"
+
+
+@POSIX
 def test_a_start_that_a_check_stops(tmp_path, home):
 	config, clips = emu_session(tmp_path, home, 5, live={"model": "none", "python": str(tmp_path / "no-python")})
 	proc, lines, url = start_panel(tmp_path, home, config)

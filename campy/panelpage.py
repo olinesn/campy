@@ -429,6 +429,16 @@ function paintEta(){
   $("bgetanum").textContent = num; $("bgetanum").className = "big"+(pct ? " gap" : "")+(wait ? " wait" : "")+(stall ? " stall" : ""); $("bgetalab").textContent = lab; $("bgetaend").textContent = end;
 }
 function paint(){ paintClock(); paintEta(); }
+// Whether the page shows the recording as a calibration (its videoFilename has "calibration" in it: launcher.json's
+// calibrationRecording), and the line under the title: the folder being recorded into, the previous recording's, or
+// the config
+function calibrationShown(L){ return !!(L.folder && L.calibrationRecording); }
+function whereLine(L, st, running, config){
+  if(!L.folder) return "Settings file: " + config;
+  const what = calibrationShown(L) ? "calibration recording" : "recording";
+  return (running ? (calibrationShown(L) ? "Recording a calibration into " : "Recording into ") : st=="post" ?
+    "This "+what+"'s folder: " : "Previous "+what+"'s folder: ") + L.folder;
+}
 function render(s){
   last = s;
   // The server's clock against this page's: the largest offset of the last few statuses (a slow answer only makes it
@@ -443,10 +453,9 @@ function render(s){
   const running = ["checking","starting","preparing","starting live","recording","stopping"].includes(st);
   // The line under the title says what the path is: the folder being recorded into, the previous recording's, or the config
   // A calibration recording says so beside its folder, while it records and after (its folder ends in _calibration)
-  const CAL = !!(L.folder && L.calibration), what = CAL ? "calibration recording" : "recording";
+  const CAL = calibrationShown(L), what = CAL ? "calibration recording" : "recording";
   $("calibtag").hidden = !CAL;
-  $("where").textContent = L.folder ? (running ? (CAL ? "Recording a calibration into " : "Recording into ") : st=="post" ? "This "+what+"'s folder: " : "Previous "+what+"'s folder: ") + L.folder :
-    "Settings file: " + s.config;
+  $("where").textContent = whereLine(L, st, running, s.config);
   $("state").className = "tag " + (st=="recording" ? "ok" : st=="failed" ? "bad" : live ? "warn" : "");
   $("state").textContent = {ready:"Ready to record", starting:"Starting", checking:"Checking", preparing:"Starting SpikeGLX, gate check", finishing:"Finishing", "starting live":"Starting campy-live",
     recording:"Recording", stopping:"Stopping", post:"Finishing the recording's files", done:"Done", failed:"Failed"}[st] || st;

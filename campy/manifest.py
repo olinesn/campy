@@ -746,7 +746,7 @@ class Session:
 				"folder": os.path.abspath(self.folder),
 				# A calibration recording (a videoFilename with "calibration" in it: newfiles.CalibrationRecording), its
 				# videos in <camera>/calibration_images/, whatever its folder is named
-				"calibration": self.newfiles.CalibrationRecording(p),
+				"calibrationRecording": self.newfiles.CalibrationRecording(p),
 				"campy": None,
 				"host": None,
 				"config": {

@@ -196,7 +196,7 @@ def test_calibration_videos_are_recorded_as_luc3d_and_sleap_anipose_expect(tmp_p
 		assert os.listdir(run / name / "calibration_images") == ["0-calibration.mp4"]
 		assert not (run / name / "0-calibration.mp4").exists()
 	import json
-	assert json.loads((run / "session.json").read_text())["calibration"] is True
+	assert json.loads((run / "session.json").read_text())["calibrationRecording"] is True
 	assert "labelCalibrationFolder not set: since " in out # a changed default (campy/defaults.py)
 	# What reads it next finds it as campy-acquire left it: calibrat3's step (campy-calibrate) its videos, and the copy
 	# step keeps its name
@@ -218,18 +218,17 @@ def test_a_calibration_recordings_folder_is_marked_as_one(tmp_path):
 	now = time.mktime((2026, 12, 18, 14, 30, 5, 0, 0, -1))
 	made = [newfiles.MakeSessionFolder(p, now) for _ in range(2)]
 	assert [os.path.basename(m) for m in made] == ["2026-12-18_14-30-05_calibration", "2026-12-18_14-30-05_calibration_2"]
-	assert all(newfiles.CalibrationFolder(m) for m in made)
 	one = dict(p, videoFolder=str(tmp_path / "one"), videoFilename=["0.mp4", "1-Calibration.mp4"])
 	assert os.path.basename(newfiles.MakeSessionFolder(one, now)) == "2026-12-18_14-30-05_calibration"
 	# A recording's is as before, and labelCalibrationFolder False leaves the mark off
 	for other in (dict(p, videoFilename="0.mp4"), dict(p, labelCalibrationFolder=False)):
 		other["videoFolder"] = str(tmp_path / "other{}".format(len(os.listdir(tmp_path))))
 		name = os.path.basename(newfiles.MakeSessionFolder(other, now))
-		assert name == "2026-12-18_14-30-05" and not newfiles.CalibrationFolder(name)
+		assert name == "2026-12-18_14-30-05"
 	assert configurator.DefaultParams()["labelCalibrationFolder"] is True
-	# A folder named calibration (videoFolder) is not one; its recordings are named by their own videos
-	assert not newfiles.CalibrationFolder(os.path.join("data", "calibration"))
-	assert newfiles.CalibrationFolder(os.path.join("data", "calibrations", "2026-12-18_14-30-05_calibration") + os.sep)
+	# A videoFolder named calibration doesn't make its recordings calibrations: their own videos do
+	assert not newfiles.CalibrationRecording({"videoFolder": os.path.join("data", "calibration"), "videoFilename": "0.mp4"})
+	assert newfiles.CalibrationNames(["0.mp4", "1-Calibration.mp4"]) and not newfiles.CalibrationNames("0.mp4")
 
 
 def test_the_changed_default_is_said_only_for_a_calibration_recording():

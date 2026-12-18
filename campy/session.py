@@ -1886,7 +1886,7 @@ class Session:
 		return {"schema": SCHEMA, "launcher": VERSION, "updated_at": Stamp(time.time()), "state": self.state,
 			"folder": self.folder, "config": self.config.path, "pid": os.getpid(),
 			# A calibration recording (videoFilename with "calibration" in it): the panel says so beside its folder
-			"calibration": self.Calibration(),
+			"calibrationRecording": self.Calibration(),
 			"manifests": ["session.json", "campy-live-session.json"],
 			"parts": {name: part.Status() for name, part in self.parts.items() if not name.startswith("live")},
 			"live": [part.Status() for part in self.live_parts],

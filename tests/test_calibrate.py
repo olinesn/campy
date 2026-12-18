@@ -61,7 +61,7 @@ def test_the_newest_whole_calibration_of_a_folder(tmp_path):
 
 
 def test_marked_and_older_unmarked_calibrations_are_found_by_their_date(tmp_path):
-	# Calibration folders are <date_time>_calibration since 2.12.1 (newfiles.MakeSessionFolder); the older ones,
+	# Calibration folders are <date_time>_calibration after 2.12.0 (newfiles.MakeSessionFolder); the older ones,
 	# <date_time> only, in the same folder are still found, the newest by date whichever its name
 	root = tmp_path / "calibrations"
 	calibration_recording(str(root / "2026-11-09_09-00-00"), made="2026-11-09T09:01:00-05:00")
@@ -146,7 +146,7 @@ def test_the_config_takes_the_calibrate_step():
 	reason="needs CAMPY_CALIBRAT3 (a calibrat3 checkout), CAMPY_CALIBRATION_SESSION (a calibration recording), Chrome "
 	"and Playwright")
 def test_calibrat3_headless_on_a_real_calibration_recording(tmp_path):
-	folder = tmp_path / "rec"
+	folder = tmp_path / "2026-12-18_14-30-05_calibration" # a marked folder's name, as campy names one
 	shutil.copytree(os.environ["CAMPY_CALIBRATION_SESSION"], str(folder),
 		ignore=shutil.ignore_patterns("calibration*.toml", calibrate.SUMMARY, "calibrat3_*"))
 	summary = calibrate.Calibrate(str(folder), os.environ["CAMPY_CALIBRAT3"], say=lambda text: None)

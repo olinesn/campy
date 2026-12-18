@@ -42,7 +42,7 @@ A camera whose ffmpeg was restarted during the recording (`restartFfmpeg`, see [
 A calibration recording (a `videoFilename` with "calibration" in it, so each camera's video goes into `<camera>/calibration_images/`) is marked as one, so it isn't taken for an ordinary recording beside them, on a share or in LUC3D:
 
 - **Its folder's name** ends in `_calibration`, after the date and time: `2026-12-18_14-30-05_calibration` (two in the same second: `..._calibration_2`). The date stays first, so folders still sort by when they were made. Its copies (the panel's copy, or the `copy` step) keep the name. `labelCalibrationFolder: False` names it by the date and time only, as before.
-- **`session.json`** has `"calibration": true` (`false` for any other recording), whatever the folder is called.
+- **`session.json`** has `"calibrationRecording": true` (`false` for any other recording), whatever the folder is called. It is not `campy-live-session.json`'s `calibration`, which names the calibration a recording was tracked with.
 - **The recording panel** shows a **Calibration recording** label beside the folder while it records and after, and its card says **Previous calibration recording**.
 
 Calibration folders made before this (2.12.0 and older) are named by the date and time only. They still work as before: a `live: calibration:` folder finds the newest calibration by date among old and new names alike, and calibrat3, `campy-cage` and LUC3D find a calibration's videos by `calibration_images/`, not by the folder's name.

@@ -136,12 +136,6 @@ def LabelCalibration(params):
 	return str(value).lower() not in ("false", "off", "0", "no", "none")
 
 
-def CalibrationFolder(path):
-	"""Whether a folder's name marks it as a calibration recording's: <date_time>_calibration, or _calibration_2 ..."""
-	name = os.path.basename(os.path.normpath(str(path))).lower()
-	return re.search(re.escape(CALIBRATION_SUFFIX) + r"(_\d+)?$", name) is not None
-
-
 def VideoFolder(cam_params):
 	# Where the camera's video goes: its folder, or for a calibration video
 	# the calibration_images folder in it

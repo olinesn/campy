@@ -128,7 +128,7 @@ SETTINGS = [
 		help="A calibration recording's folder (videoFilename with \"calibration\" in it) ends in _calibration, \
 			after the date and time it started: 2026-12-18_14-30-05_calibration, so it is told from a \
 			recording beside it, on a share and in LUC3D (default: True). False names it by the date and time \
-			only, as before 2.12.1. A live: calibration: folder finds the newest calibration either way."),
+			only, as campy 2.12.0 and older did. A live: calibration: folder finds the newest calibration either way."),
 	Setting("sessionPath", "None", TEXT, section=REC, per_camera=ONE,
 		help="Record into this folder instead of a new one inside videoFolder (default: None). It is made if \
 			it is not there, and campy stops if a recording is already in it. For a program that starts \
