@@ -248,17 +248,25 @@ def Near(x, sorted_y, within=NEAR):
 
 def Offset(ring_frames, wav_frames, within=NEAR, tries=10):
 	"""(the frames to take from the ring's frame numbers to give the .wav's, how many ring rises it puts on a .wav
-	rise): the shift that puts the most there, tried from each of the first rises to every .wav rise."""
+	rise): the shift that puts the most there, tried from each of tries .wav rises, spread over the file, to every ring
+	rise. Spread over the .wav, not taken from the ring's first rises: when RECORDER splits a recording into several
+	files, each counts from its own start while the ring counts on from its own, so a later file's pulses can be
+	anywhere in the ring; and the reader may have started after a file's first pulses."""
 	wav = np.sort(np.asarray(wav_frames, np.int64))
 	ring = np.asarray(ring_frames, np.int64)
 	best, best_n = None, -1
-	for a in ring[:tries]:
-		for off in np.unique(a - wav):
+	if not len(wav) or not len(ring):
+		return best, 0
+	for j in np.unique(np.linspace(0, len(wav) - 1, tries).round().astype(int)):
+		for off in np.unique(ring - wav[j]):
 			n = int(Near(ring - off, wav, within).sum())
 			if n > best_n:
 				best, best_n = int(off), n
-				if n == len(ring):
+				if n >= min(len(wav), len(ring)):
 					return best, best_n
+		if 2 * best_n > min(len(wav), len(ring)):
+			# More than half of them on one shift: the pulses' spacing is random, so no other shift does that
+			break
 	return best, best_n
 
 
