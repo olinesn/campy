@@ -140,6 +140,74 @@ def test_the_section_is_checked(tmp_path):
 		a.Check()
 
 
+# ------------------------------------------------------------------ RECORDER's window (avisoft.window)
+
+def started_as_on_windows(tmp_path, minimize, **given):
+	# RECORDER started as on Windows, with a stand-in STARTUPINFO: what popen was given is kept (and not passed on: Linux
+	# and macOS refuse a startupinfo), and minimize(pid) is the test's
+	seen = {}
+
+	def popen(args, **kwargs):
+		seen["startupinfo"] = kwargs.pop("startupinfo", None)
+		return popen_fake(args, **kwargs)
+	a = recorder(tmp_path, **given)
+	a.popen, a.startupinfo, a.minimize = popen, types.SimpleNamespace, minimize
+	return a, seen
+
+
+def window_record(rec):
+	return json.loads((rec / "audio" / "avisoft.json").read_text())["window"]
+
+
+def test_recorder_opens_minimized_and_a_window_it_opens_anyway_is_minimized(tmp_path):
+	asked = []
+	a, seen = started_as_on_windows(tmp_path, lambda pid: asked.append(pid) or 1)
+	rec = tmp_path / "rec"
+	said = a.Start(str(rec))
+	try:
+		# Started minimized, the window in front keeping the keyboard (SW_SHOWMINNOACTIVE), as its first ShowWindow
+		info = seen["startupinfo"]
+		assert info.dwFlags == avisoft.STARTF_USESHOWWINDOW == 1 and info.wShowWindow == avisoft.SW_SHOWMINNOACTIVE == 7
+		# Once it records, any window it opened its own way is minimized too; how many, written down
+		assert asked == [a.proc.pid] and said.endswith("; its window minimized (avisoft.window), in the taskbar: "
+			"leave it open")
+		assert window_record(rec) == {"asked": "minimized", "minimized_after_start": 1}
+	finally:
+		a.Stop()
+
+
+def test_recorder_records_on_when_its_window_cant_be_minimized(tmp_path):
+	def refused(pid):
+		raise OSError("access denied")
+	a, seen = started_as_on_windows(tmp_path, refused)
+	rec = tmp_path / "rec"
+	a.Start(str(rec))
+	try:
+		assert a.Running() and window_record(rec) == {"asked": "minimized", "minimize_failed": "access denied"}
+	finally:
+		a.Stop()
+
+
+def test_recorder_with_window_normal_opens_as_it_will(tmp_path):
+	asked = []
+	a, seen = started_as_on_windows(tmp_path, asked.append, window="normal")
+	rec = tmp_path / "rec"
+	said = a.Start(str(rec))
+	a.Stop()
+	assert seen["startupinfo"] is None and asked == [] and "minimized" not in said
+	assert window_record(rec) == {"asked": "normal"}
+
+
+def test_the_window_setting_is_checked_and_minimizes_only_on_windows(tmp_path):
+	with pytest.raises(avisoft.AvisoftError, match=r"avisoft\.window: 'hidden' is not one of minimized, normal\."):
+		recorder(tmp_path, window="hidden")
+	a = recorder(tmp_path)
+	assert a.Window() == "minimized" # the default
+	assert a.startupinfo is (subprocess.STARTUPINFO if WINDOWS else None)
+	if not WINDOWS:
+		assert avisoft.Minimize(os.getpid()) == 0
+
+
 # ------------------------------------------------------------------ RECORDER's ring buffer (avisoft.ring)
 
 def test_the_ring_buffer_is_turned_on_in_campys_copy_of_the_configuration(tmp_path):
