@@ -3502,6 +3502,7 @@ class Viewer:
 				"refused": self.audio.refused, "torn": self.audio.lastRing.torn, "unsure": self.audio.lastRing.unsure}} if self.audio is not None and self.audio.lastRing is not None else {}),
 			**({"audio_show_ms": {"p50": P(self.audioShowMs, 50), "p99": P(self.audioShowMs, 99)}}
 				if self.audioShowMs else {}),
+			**({"audio_strip": self.audio.Strip()} if self.audio is not None and self.audio.Strip() else {}),
 			**({"qt_panel_ms": {"p50": P(self.panelMs, 50), "p99": P(self.panelMs, 99)}} if self.panelMs else {}),
 			**self.HealthSummary(),
 			"text_over_ms": {"p50": P(self.wordsMs, 50), "p99": P(self.wordsMs, 99)},
