@@ -551,9 +551,7 @@ function render(s){
   const AQ = (L.parts||{}).acquire || {};
   $("afterwhen").textContent = AQ.ended ? "Ended at "+when(AQ.ended)+(rec.elapsed_s!=null ? ", after "+mins(rec.elapsed_s) : "") : "";
   $("summaryhead").hidden = !SM;
-  const C = L.clean; $("aftertitle").textContent = st=="post" ? "After the recording" : "Previous recording: " +
-    (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") : "it didn't end cleanly: " + (C.why||"").split(";")[0] + (String(C.why||"").includes(";") ? "; ..." : "")) :
-    L.state=="done" ? "campy-acquire ended" : L.state || "");
+  $("aftertitle").textContent = afterTitle(st, L, hurt);
   $("summary").innerHTML = SM ? SM.lines.map(x => "<li>"+tag(x.level=="ok"?"ok":x.level=="bad"?"problem":"warning", x.level)+" "+esc(x.text)+"</li>").join("") : "";
   $("summarynote").hidden = !hurt;
   const CJ = ((s.copies||{}).jobs||[]).find(j => L.folder && j.folder == L.folder);
@@ -641,6 +639,16 @@ function copyRate(j, what){
   // been done; nothing while it can't say (just begun, or done and ending)
   if(j.stalled_s!=null) return ", nothing "+what+" for the last "+dur(j.stalled_s);
   return j.speed!=null ? " at "+speedText(j.speed) : "";
+}
+function afterTitle(st, L, hurt){
+  // The after-recording card's title. A start that failed before the cameras opened (L.clean.nothing, post.NothingRecorded)
+  // says so: no recording to look for, here or in the copy folder (two were taken for lost videos, 2026-12-17)
+  const C = L.clean;
+  if(st=="post") return "After the recording";
+  if(C && C.nothing) return "Previous start: " + C.nothing + ". Not copied; its logs stay on this computer.";
+  return "Previous recording: " + (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") :
+    "it didn't end cleanly: " + (C.why||"").split(";")[0] + (String(C.why||"").includes(";") ? "; ..." : "")) :
+    L.state=="done" ? "campy-acquire ended" : L.state || "");
 }
 function copyText(j){
   if(j.state=="copying" && j.phase=="checking") return "checking the copy byte for byte: "+gb(j.checked_bytes)+" of "+gb(j.check_bytes)+" GB read back"+copyRate(j, "read back")+", "+dur(j.seconds||0)+copyEta(j);

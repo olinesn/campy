@@ -940,6 +940,12 @@ def Ended(status):
 	except Exception as e:
 		clean, why = False, "could not be told ({})".format(e)
 	status["clean"] = {"clean": bool(clean), "why": why}
+	try:
+		nothing = post.NothingRecorded(status["folder"])
+	except Exception:
+		nothing = ""
+	if nothing:
+		status["clean"]["nothing"] = nothing # the page: "Previous start: nothing was recorded", not "didn't end cleanly"
 	return status
 
 
@@ -2693,7 +2699,14 @@ class Panel:
 			self.wanted = None
 			if self.session is not None and self.session.folder:
 				self.last = Ended(self.session.StatusDict())
-				if copy_to:
+				from campy import post
+				nothing = post.NothingRecorded(self.session.folder)
+				if copy_to and nothing:
+					# A start that failed before the cameras opened: its folder holds only logs, and copied to the share
+					# it was taken for a recording whose videos had been deleted (2026-12-17). Kept here, with its logs
+					Say("Not copied into {}: {}. Its logs stay on this computer, in {}.".format(copy_to, nothing,
+						self.session.folder))
+				elif copy_to:
 					# The computer kept awake while it copies as while it recorded: the recording's keepAwake
 					self.copies.Add(self.session.folder, copy_to, delete=bool(fields.get("copy_delete")),
 						keep_awake=bool(self.session.config.Value("keepAwake", True)))

@@ -11,10 +11,12 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from campy import copycheck, copyqueue, panel, post, session
+from test_session import home # noqa: F401 (a fixture: ~/.campy of the test's own)
 
 REAL_SAME_DISK = copycheck.SameDisk
 
@@ -744,6 +746,68 @@ def test_the_panels_copy_on_the_recordings_own_disk_keeps_it_and_says_why(tmp_pa
 	assert "on this computer's own disk" in job["local"] and "deleted from this computer" not in job["message"], job
 	assert contents(folder) == before
 	assert len(sent) == 1 and "not deleted from this computer" in sent[0][1] and "own disk" in sent[0][1], sent
+
+
+def test_a_start_while_a_copy_waits_never_touches_that_recording(tmp_path, home, monkeypatch):
+	# Reported from the Dell Pro Tower Plus on 2026-12-17: "if I start a session before the old one has been
+	# transferred, it deletes the old videos". A new start through the panel (its real Record and Session.MakeFolder),
+	# in the same second as the recording still being copied, so its folder's name is taken: it records into a folder of
+	# its own (_2), and the earlier recording is neither written to nor deleted until its own copy is checked. Its
+	# delete then happens as the ticked box asks, and its copy holds every byte of it
+	import functools
+	from campy import newfiles
+	from test_session import write_config
+	share = tmp_path / "share"
+	share.mkdir()
+	data = tmp_path / "rec"
+	first = recording(tmp_path, "2026-12-17_16-16-19")
+	before = contents(first)
+	release, real = threading.Event(), post.StepCopy
+
+	def held(folder, *args, **kwargs): # the earlier recording's copy waits until the new one has started
+		if folder == first:
+			release.wait(30)
+		return real(folder, *args, **kwargs)
+	monkeypatch.setattr(post, "StepCopy", held)
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(data),
+		"recTimeInSec": 60})
+	p = panel.Panel(str(config), browser=False)
+	monkeypatch.setattr(panel, "Say", lambda text: None)
+	monkeypatch.setattr(p, "Checks", lambda: {})
+	sent = []
+	p.copies = queue_with(sent, busy=p.CopyBusy)
+	p.copies.Add(first, str(share), delete=True) # as Record queues a recording that has ended
+	t0 = time.monotonic()
+	while p.copies.Status()["jobs"][0]["state"] != "copying":
+		assert time.monotonic() - t0 < 10, p.copies.Status()
+		time.sleep(0.02)
+	stamp = time.mktime(time.strptime("2026-12-17_16-16-19", "%Y-%m-%d_%H-%M-%S"))
+	monkeypatch.setattr(newfiles, "MakeSessionFolder", functools.partial(newfiles.MakeSessionFolder, now=stamp))
+	made = {}
+
+	def run(self):
+		self.MakeFolder() # campy-session's own: the date and time's folder, made only if it isn't there
+		(Path(self.folder) / "Camera0").mkdir()
+		(Path(self.folder) / "Camera0" / "0.mp4").write_bytes(b"the new recording")
+		made["folder"] = self.folder
+		return 0
+	monkeypatch.setattr(session.Session, "Run", run)
+	p.wanted = {"experiment": "x", "copy_to": str(share), "copy_delete": True}
+	p.Record()
+	second = made["folder"]
+	assert os.path.basename(second) == "2026-12-17_16-16-19_2", second
+	assert contents(first) == before # still waiting for its copy: every file as it was
+	release.set()
+	t0 = time.monotonic()
+	while p.copies.Pending():
+		assert time.monotonic() - t0 < 60, p.copies.Status()
+		time.sleep(0.05)
+	jobs = {j["name"]: j for j in p.copies.Status()["jobs"]}
+	assert jobs["2026-12-17_16-16-19"]["state"] == "done" and jobs["2026-12-17_16-16-19"]["mismatched"] == 0, jobs
+	assert not os.path.exists(first) # deleted only now, its copy checked
+	copied = str(share / "2026-12-17_16-16-19")
+	assert {rel: data_ for rel, data_ in contents(copied).items() if rel in before} == before
+	assert (Path(second) / "Camera0" / "0.mp4").read_bytes() == b"the new recording" # the new one: its own, untouched
 
 
 def test_a_copy_on_another_disk_of_this_computer_still_deletes(tmp_path, monkeypatch):

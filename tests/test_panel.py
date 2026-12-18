@@ -1010,6 +1010,61 @@ def test_the_panels_copy_keeps_the_computer_awake_as_its_recording_did(tmp_path,
 	assert added == [((str(folder), str(tmp_path / "share")), {"delete": False, "keep_awake": keep})]
 
 
+def test_a_start_that_recorded_nothing_is_not_copied_and_says_so(tmp_path, home, monkeypatch):
+	# RECORDER refused at the start (2026-12-17, the Dell Pro Tower Plus): campy-session stopped before campy-acquire ran,
+	# leaving a folder of logs. Copied to the share, two such folders were taken for recordings whose videos had been
+	# deleted. Kept here with its logs, said on the console and as the page's Previous start
+	from test_post import failed_start
+	from test_session import write_config
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60})
+	p = panel.Panel(str(config), browser=False)
+	said = []
+	monkeypatch.setattr(panel, "Say", said.append)
+	folder = tmp_path / "data" / "2026-12-17_16-16-19"
+	folder.mkdir(parents=True)
+	failed_start(folder)
+	monkeypatch.setattr(session.Session, "Run", lambda self: (setattr(self, "folder", str(folder)), 1)[1])
+	monkeypatch.setattr(p, "Checks", lambda: {})
+	added = []
+	monkeypatch.setattr(p.copies, "Add", lambda *args, **kwargs: added.append((args, kwargs)))
+	p.wanted = {"experiment": "x", "copy_to": str(tmp_path / "share"), "copy_delete": True}
+	p.Record()
+	assert added == []
+	why = "nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: RECORDER USGH closed 5 s " \
+		"after it started (exit code 3221225477), writing no audio.)"
+	assert "Not copied into {}: {}. Its logs stay on this computer, in {}.".format(tmp_path / "share", why, folder) in said
+	assert p.last["clean"] == {"clean": False, "why": why, "nothing": why}
+	assert sorted(os.listdir(folder)) == ["audio", "launcher.json", "logs"] # nothing deleted
+	# A start that recorded: copied as before, and no "nothing"
+	recorded = tmp_path / "data" / "2026-12-17_16-16-51"
+	(recorded / "Camera0").mkdir(parents=True)
+	(recorded / "Camera0" / "0.mp4").write_bytes(b"frames")
+	monkeypatch.setattr(session.Session, "Run", lambda self: (setattr(self, "folder", str(recorded)), 0)[1])
+	p.wanted = {"experiment": "x", "copy_to": str(tmp_path / "share"), "copy_delete": True}
+	p.Record()
+	assert [args for args, _ in added] == [(str(recorded), str(tmp_path / "share"))]
+	assert "nothing" not in p.last["clean"]
+
+
+def test_the_pages_previous_start_says_nothing_was_recorded():
+	# The after-recording card's title: a start that recorded nothing says so, not "it didn't end cleanly"
+	_, fns = page_functions("afterTitle")
+	out = run_node(fns + """
+const why = "nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: it closed)";
+console.log(JSON.stringify({
+  nothing: afterTitle("failed", {state: "failed", clean: {clean: false, why: why, nothing: why}}, false),
+  unclean: afterTitle("done", {state: "done", clean: {clean: false, why: "campy-acquire ended with exit code 1; more"}}, false),
+  clean: afterTitle("done", {state: "done", clean: {clean: true, why: ""}}, true),
+  post: afterTitle("post", {state: "post", clean: {clean: false, why: why, nothing: why}}, false)}));
+""")
+	assert out["nothing"] == "Previous start: nothing was recorded: campy-acquire never started (RECORDER USGH didn't " \
+		"start: it closed). Not copied; its logs stay on this computer."
+	assert out["unclean"] == "Previous recording: it didn't end cleanly: campy-acquire ended with exit code 1; ..."
+	assert out["clean"] == "Previous recording: every camera recorded to the end, with problems"
+	assert out["post"] == "After the recording"
+
+
 def idle_panel(tmp_path):
 	from test_session import write_config
 	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
