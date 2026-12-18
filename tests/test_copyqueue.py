@@ -199,7 +199,9 @@ def test_the_page_lists_the_newest_first_even_within_one_clock_tick(tmp_path, mo
 	# Windows' time.time() moves in steps of about 16 ms: recordings queued within one step keep their order
 	release = threading.Event()
 	monkeypatch.setattr(post, "StepCopy", lambda folder, settings, log, stop=None, **kwargs: (release.wait(10), ("done", "ok"))[1])
-	monkeypatch.setattr(copyqueue.time, "time", lambda: 1000.0)
+	# One clock tick for all four: a time of today's, not one near 1970, which Windows' time functions refuse (post.Stamp's
+	# astimezone: "OSError: [Errno 22] Invalid argument", every copy failed on GitHub's Windows runner)
+	monkeypatch.setattr(copyqueue.time, "time", lambda: 1_797_600_000.0) # 18 December 2026
 	queue = quiet()
 	names = ["2026-11-09_15-00-0{}".format(n) for n in range(4)]
 	for name in names:
