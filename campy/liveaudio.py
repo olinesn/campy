@@ -115,7 +115,7 @@ LAG_ABOVE_S = 0.1 # but at most this much more than the median wait (a hiccup do
 LAG_MARGIN_S = 0.004 # and this much more
 LAG_START_S = 0.07 # the lag before any wait is measured: two of RECORDER's 33 ms steps
 LAG_SLEW = 0.05 # the lag changes by at most this many seconds a second (the strip 5% slower or faster)
-LAG_JUMP_S = 0.25 # a lag this much longer than it should be goes to it at once (forwards: sound skipped)
+LAG_JUMP_S = 0.25 # a lag this far from what it should be goes to it at once (sound skipped, or a long hiccup)
 TAPE_EXTRA_S = 1.0 # the strip's pixels kept beyond the seconds it shows (its lag)
 DRAW_EVERY_S = 0.1 # the levels' part is drawn again at least this often (with no new sound: its count)
 ROW_H = 84 # px: each channel's row, in a window
@@ -493,9 +493,11 @@ class Pace:
 	waits, so that one hiccup doesn't hold the strip back for long), and
 	LAG_MARGIN_S more. Got measures the waits. The lag follows them by at
 	most LAG_SLEW seconds a second, so the strip goes at most that much slower
-	or faster and never back; a lag more than LAG_JUMP_S too long goes to the
-	right one at once, the strip jumping forwards (after sound was skipped).
-	The clock is the one the looks are timed by (time.monotonic, or a test's).
+	or faster; a lag more than LAG_JUMP_S off goes to the right one at once
+	(after sound was skipped or lost, the waits all longer). The strip never
+	goes past the newest sound drawn, nor back from where it was shown
+	(Shown.Into). The clock is the one the looks are timed by (time.monotonic,
+	or a test's).
 	"""
 
 	def __init__(self):
@@ -522,10 +524,9 @@ class Pace:
 
 
 def Lag(anchor, now):
-	# The strip's lag at now: from the anchor's, towards its target by at most LAG_SLEW a second (at once when much
-	# shorter: never back)
+	# The strip's lag at now: from the anchor's, towards its target by at most LAG_SLEW a second (at once when far off)
 	at, lag, target = anchor
-	if target < lag - LAG_JUMP_S:
+	if abs(target - lag) > LAG_JUMP_S:
 		return target
 	most = LAG_SLEW * max(0.0, now - at)
 	return lag + min(max(target - lag, -most), most)

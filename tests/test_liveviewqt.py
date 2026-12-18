@@ -551,6 +551,17 @@ def test_the_audio_section_under_the_view(qt, window, tmp_path):
 	window.Result(10) # the view, at its new size
 	w, h = win.picture.Pixels()
 	assert win.picture.image.shape == (h, w, 3)
+	# Shown with each result, in step with the cameras (its strip where its pace says at that moment); on its own
+	# timer only while no result has come for AUDIO_ALONE_S
+	win.audioTimer.stop()
+	shows, before, at = len(viewer.audioShowMs), win.audioShown, time.monotonic()
+	window.Result(11)
+	assert len(viewer.audioShowMs) == shows + 1 and win.audioShown is not before and win.audioAt >= at
+	win.AudioAlone() # a result has just come: not again
+	assert len(viewer.audioShowMs) == shows + 1
+	win.audioAt -= qt.liveviewqt.AUDIO_ALONE_S
+	win.AudioAlone()
+	assert len(viewer.audioShowMs) == shows + 2
 	box.click() # off: hidden, its thread stopped, the view as tall as before
 	qt.app.processEvents()
 	assert not viewer.showAudio and win.audioView.isHidden() and not viewer.audio.Running()
