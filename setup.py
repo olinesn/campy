@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
 	name='campy',
-	version='2.11.0',
+	version='2.12.0',
 	packages=find_packages(),
 	python_requires='>=3.12',
 	install_requires=[
