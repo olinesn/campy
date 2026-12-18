@@ -109,6 +109,7 @@ main{max-width:76rem;margin:0 auto;padding:1rem;display:flex;flex-direction:colu
 .note,.hint{font-size:.9375rem}.hint{min-height:1.4em}
 .tag{display:inline-block;padding:1px .5em;border-radius:6px;font-size:.9375rem}.ok{background:var(--okbg);color:var(--ok)}
 .warn{background:var(--warnbg);color:var(--warn)}.bad{background:var(--badbg);color:var(--bad)}
+.calib{background:var(--soft);color:var(--text);border:1px solid var(--line);font-weight:500}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.625rem}
 .tile{background:var(--soft);border-radius:8px;padding:.625rem .75rem}.big{font-size:1.75rem;font-weight:500;line-height:1.25}
 .cams{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.625rem}
@@ -159,7 +160,9 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 
 <div class="card row">
   <img class="logo" src="@LOGO@" alt="LUC3D" width="48" height="48">
-  <div class="grow"><div id="rig" style="font-weight:500">campy session</div><div id="where" class="mono muted"></div></div>
+  <div class="grow"><div id="rig" style="font-weight:500">campy session</div><div><span id="calibtag" class="tag calib" hidden
+    title="Its videos are calibration videos (videoFilename with &quot;calibration&quot; in it), in each camera's calibration_images folder; its folder's name ends in _calibration">Calibration recording</span>
+    <span id="where" class="mono muted"></span></div></div>
   <span id="state" class="tag">connecting</span>
   <div id="clockbox" style="min-width:12rem"><div id="clock"></div><div class="bar"><div id="progress" style="width:0"></div></div></div>
   <button id="stop" class="stop" hidden>Stop</button>
@@ -439,7 +442,10 @@ function render(s){
   const st = s.state, live = ["checking","starting","preparing","starting live","recording","stopping","post","finishing"].includes(st);
   const running = ["checking","starting","preparing","starting live","recording","stopping"].includes(st);
   // The line under the title says what the path is: the folder being recorded into, the previous recording's, or the config
-  $("where").textContent = L.folder ? (running ? "Recording into " : st=="post" ? "This recording's folder: " : "Previous recording's folder: ") + L.folder :
+  // A calibration recording says so beside its folder, while it records and after (its folder ends in _calibration)
+  const CAL = !!(L.folder && L.calibration), what = CAL ? "calibration recording" : "recording";
+  $("calibtag").hidden = !CAL;
+  $("where").textContent = L.folder ? (running ? (CAL ? "Recording a calibration into " : "Recording into ") : st=="post" ? "This "+what+"'s folder: " : "Previous "+what+"'s folder: ") + L.folder :
     "Settings file: " + s.config;
   $("state").className = "tag " + (st=="recording" ? "ok" : st=="failed" ? "bad" : live ? "warn" : "");
   $("state").textContent = {ready:"Ready to record", starting:"Starting", checking:"Checking", preparing:"Starting SpikeGLX, gate check", finishing:"Finishing", "starting live":"Starting campy-live",
@@ -551,7 +557,7 @@ function render(s){
   const AQ = (L.parts||{}).acquire || {};
   $("afterwhen").textContent = AQ.ended ? "Ended at "+when(AQ.ended)+(rec.elapsed_s!=null ? ", after "+mins(rec.elapsed_s) : "") : "";
   $("summaryhead").hidden = !SM;
-  const C = L.clean; $("aftertitle").textContent = st=="post" ? "After the recording" : "Previous recording: " +
+  const C = L.clean; $("aftertitle").textContent = st=="post" ? "After the "+what : "Previous "+what+": " +
     (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") : "it didn't end cleanly: " + (C.why||"").split(";")[0] + (String(C.why||"").includes(";") ? "; ..." : "")) :
     L.state=="done" ? "campy-acquire ended" : L.state || "");
   $("summary").innerHTML = SM ? SM.lines.map(x => "<li>"+tag(x.level=="ok"?"ok":x.level=="bad"?"problem":"warning", x.level)+" "+esc(x.text)+"</li>").join("") : "";

@@ -663,6 +663,48 @@ def test_after_a_clean_stop_the_post_steps_run(tmp_path, home):
 		"calibrate": "skipped", "cage": "skipped", "audio": "skipped", "export": "skipped", "copy": "done", "run": "done"}
 
 
+def test_a_calibration_recordings_folder_says_so_and_keeps_it_in_its_copy(tmp_path, home):
+	# videoFilename with "calibration" in it: campy-session names the folder <date_time>_calibration (campy-acquire
+	# records into it), and its status (launcher.json, which the panel shows) and session.json say it is one. calibrat3
+	# finds its videos as campy-acquire wrote them, and the copy step's copy has the same name
+	from campy import calibrate
+	dest = tmp_path / "nas"
+	config, clips = emu_session(tmp_path, home, 2, post={"remux": False, "export": False, "copy": str(dest)})
+	config.write_text(config.read_text().replace("videoFilename: emuclip.mp4", "videoFilename: calibration.mp4"))
+	# An older calibration beside it, from before the folders were marked
+	old = clips / "2026-11-09_09-00-00"
+	for name in NAMES:
+		(old / name / "calibration_images").mkdir(parents=True)
+		(old / name / "calibration_images" / "calibration.mp4").write_bytes(b"")
+	proc, lines = start(tmp_path, home, config)
+	proc.wait(timeout=180)
+	out = "".join(lines)
+	assert proc.returncode == 0, out
+	folder, = [d for d in clips.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_calibration", d.name)]
+	assert sorted(calibrate.CalibrationVideos(str(folder))) == sorted(NAMES)
+	assert all((folder / name / "calibration_images" / "calibration.mp4").stat().st_size > 0 for name in NAMES)
+	assert json.loads((folder / "session.json").read_text())["calibration"] is True
+	status = json.loads((folder / "launcher.json").read_text())
+	assert status["calibration"] is True and status["post"]["copy"]["state"] == "done"
+	assert status["post"]["calibrate"]["state"] == "skipped" # post: calibrate: off here
+	assert (dest / folder.name / NAMES[0] / "calibration_images" / "calibration.mp4").is_file()
+	# Once calibrat3 has made its calibration there, a live: calibration: folder finds it as the newest
+	(folder / calibrate.CALIBRATION).write_text('[cam_0]\nname = "Camera0"\n')
+	(folder / calibrate.SUMMARY).write_text(json.dumps({"made": "2026-12-18T14:31:00-05:00", "ok": True}))
+	(old / calibrate.CALIBRATION).write_text('[cam_0]\nname = "Camera0"\n')
+	(old / calibrate.SUMMARY).write_text(json.dumps({"made": "2026-11-09T09:01:00-05:00", "ok": True}))
+	assert session.LiveCalibration(str(clips)) == str(folder / calibrate.CALIBRATION)
+	# A recording's folder is named as before, and says it is not one
+	config.write_text(config.read_text().replace("videoFilename: calibration.mp4", "videoFilename: emuclip.mp4"))
+	proc, lines = start(tmp_path, home, config)
+	proc.wait(timeout=180)
+	assert proc.returncode == 0, "".join(lines)
+	plain = [d for d in clips.iterdir() if d not in (folder, old) and
+		re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(_\d+)?", d.name)]
+	assert len(plain) == 1 and json.loads((plain[0] / "launcher.json").read_text())["calibration"] is False
+	assert json.loads((plain[0] / "session.json").read_text())["calibration"] is False
+
+
 def test_the_post_section_is_checked(tmp_path):
 	config = write_config(tmp_path / "c.yaml", {"numCams": 1}, post={"remux": "yes please"})
 	with pytest.raises(session.SessionError, match="post.remux: 'yes please' is not true, false or keep"):

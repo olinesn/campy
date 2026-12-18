@@ -60,6 +60,21 @@ def test_the_newest_whole_calibration_of_a_folder(tmp_path):
 	assert calibrate.AgeHours(summary, now) == 24.0
 
 
+def test_marked_and_older_unmarked_calibrations_are_found_by_their_date(tmp_path):
+	# Calibration folders are <date_time>_calibration since 2.12.1 (newfiles.MakeSessionFolder); the older ones,
+	# <date_time> only, in the same folder are still found, the newest by date whichever its name
+	root = tmp_path / "calibrations"
+	calibration_recording(str(root / "2026-11-09_09-00-00"), made="2026-11-09T09:01:00-05:00")
+	assert calibrate.Newest(str(root))[0] == str(root / "2026-11-09_09-00-00" / "calibration.toml") # old only
+	calibration_recording(str(root / "2026-12-18_14-30-05_calibration"), made="2026-12-18T14:31:00-05:00")
+	assert calibrate.Newest(str(root))[0] == str(root / "2026-12-18_14-30-05_calibration" / "calibration.toml")
+	calibration_recording(str(root / "2026-12-18_14-30-05_calibration_2"), made="2026-12-18T14:32:00-05:00")
+	assert calibrate.Newest(str(root))[0] == str(root / "2026-12-18_14-30-05_calibration_2" / "calibration.toml")
+	calibration_recording(str(root / "2026-12-19_08-00-00"), made="2026-12-19T08:01:00-05:00") # labelCalibrationFolder off
+	path = str(root / "2026-12-19_08-00-00" / "calibration.toml")
+	assert calibrate.Newest(str(root))[0] == path and session.LiveCalibration(str(root)) == path
+
+
 def test_the_panels_check_says_which_calibration_and_wants_one_a_day(tmp_path):
 	root = tmp_path / "calibrations"
 	calibration_recording(str(root / "2026-11-09_09-00-00"), made="2026-11-09T09:01:00-05:00")

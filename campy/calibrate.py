@@ -121,7 +121,8 @@ def BoardToml(board):
 def Newest(where):
 	"""
 	The calibration.toml to use for where: where itself when it is a file; for a folder, the newest of its
-	recordings (by folder name, which starts with the date and time) whose calibration_summary.json says ok, with
+	recordings (by folder name, which starts with the date and time: <date_time>_calibration since 2.12.1, <date_time>
+	before, so both sort together) whose calibration_summary.json says ok, with
 	that summary. (path, summary or None), or (None, None) when there is none.
 	"""
 	where = str(where or "")
