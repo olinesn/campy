@@ -16,11 +16,16 @@ read: polls the ring every --poll-ms and logs each rise of the sync line (bit 0 
 UltraSoundGate puts its digital input, wired to the trigger board's sync output) with when the poll that had it began,
 on campy's host clock (campy.clock.HostNs). Run it on the computer that records, with campy-session: the cameras'
 arrival times are on that clock too. From the pointer at first sight on, every new sample is read once. Two polls
-more than half the ring apart leave out what is older ("lapped"), since RECORDER may be overwriting it. It writes
-ring-rises.csv (rise, frame: counted from the ring's first sample, seen_ns, prev_poll_ns: the poll before, which
-hadn't it) and ring-stats.json (the format; polls; opens that failed, and why; lapped; samples found changed after
-they were read, which should never happen), and stops after --seconds, on Ctrl+C, or once the file has been gone
-for --gone-s (campy removes it after RECORDER closes).
+more than half the ring apart leave out what is older ("lapped"), since RECORDER may be overwriting it. RECORDER
+moves the pointer's two values one after the other, and once in 2 hours this reader found the new "last" with the old
+"loop", a whole ring back, as the pointer passed the ring's end (Dell Pro Tower Plus, 15 December 2026); so a pointer
+that seems to have gone back, or on by more than half the ring, and the first poll's, is read again 1 ms later, up to
+5 times, until two reads agree, the second the same or a little on. It writes ring-rises.csv (rise, frame: counted
+from the ring's first sample, seen_ns, prev_poll_ns: the poll before, which hadn't it) and ring-stats.json (the
+format; polls; opens that failed, and why; lapped; went_back: a ring begun again; pointer_torn: polls whose pointer,
+read again, wasn't what it first was; pointer_unsure: polls whose pointer read differently every time, which found
+nothing and left it to the next; samples found changed after they were read, which should never happen), and stops
+after --seconds, on Ctrl+C, or once the file has been gone for --gone-s (campy removes it after RECORDER closes).
 
 delay: once the recording's post step has matched the sync pulses (campy-syncmatch: <wav>_syncmatch.csv, and
 <wav>_frames.csv with every frame's trigger on the audio's clock), works out when each pulse happened on the host
@@ -47,6 +52,8 @@ import numpy as np
 
 TAGS = (b"last", b"loop", b"offs", b"size")
 TAIL = 256 # bytes of the last samples read, checked unchanged at the next poll
+AGAIN_S = 0.001 # a pointer that seems to have gone back, or on by over half the ring, is read again after this
+TRIES = 5 # this many times at most, until two reads agree
 NEAR = 2 # samples: a ring rise and a .wav rise this close are the same pulse
 FASTEST = 1 # percent: the camera frames the host line is set at
 
@@ -97,7 +104,9 @@ class Reader:
 		self.tail = None # (offset in the file, bytes) of the last samples read
 		self.prev = None # when the last poll began
 		self.stats = {"polls": 0, "open_failed": 0, "open_errors": {}, "not_ring": 0, "not_ring_why": None,
-			"lapped": 0, "went_back": 0, "changed_after_read": 0, "read_bytes": 0, "rises": 0, "first_frame": None}
+			"lapped": 0, "went_back": 0, "pointer_torn": 0, "pointer_unsure": 0, "changed_after_read": 0,
+			"read_bytes": 0, "rises": 0, "first_frame": None}
+		self.wait = time.sleep # between reads of a pointer read again
 
 	def Poll(self, now_ns):
 		"""One look at the file, begun at now_ns: [(frame, now_ns, the poll before's)] for each rise found."""
@@ -119,6 +128,37 @@ class Reader:
 		self.stats["rises"] += len(rises)
 		return rises
 
+	def Pointer(self, f, ch=None):
+		"""(where the samples start, the RING chunk's {last, loop, offs, size}) as the open file has them now."""
+		ch = ch or Chunks(f)
+		if b"RING" not in ch or b"data" not in ch:
+			raise RingError("no RING chunk yet")
+		f.seek(ch[b"RING"][0])
+		ring = Fields(f.read(ch[b"RING"][1]))
+		data_at = ch[b"data"][0]
+		if ring is None or ring["offs"] != data_at or not ring["size"] or ring["size"] % self.fmt["block"] or \
+				not 0 <= ring["last"] < ring["size"]:
+			raise RingError("its RING chunk isn't RECORDER's: {}".format(ring))
+		return data_at, ring
+
+	def Again(self, f, written, size):
+		"""The pointer (bytes written, every lap) once two reads of it agree, the second the same or a little on (it
+		moves as RECORDER writes), from written, the one read first; None when none do. RECORDER moves the pointer's
+		two values, last and loop, one after the other: a read between the two, as the pointer passes the ring's end,
+		finds it a whole ring back or on."""
+		for k in range(TRIES):
+			self.wait(AGAIN_S)
+			try:
+				ring = self.Pointer(f)[1]
+				now = ring["loop"] * size + ring["last"] if ring["size"] == size else None
+			except RingError:
+				now = None # read as RECORDER moved its chunks along (in the ring's first turn)
+			if now is not None and written is not None and 0 <= now - written < size // 4:
+				self.stats["pointer_torn"] += k > 0
+				return now
+			written = now
+		return None
+
 	def Look(self, f, now_ns):
 		ch = Chunks(f)
 		for need in (b"fmt ", b"data", b"RING"):
@@ -133,14 +173,14 @@ class Reader:
 				raise RingError("no channel {}: the ring has {}".format(self.sync, channels))
 			self.fmt = {"channels": channels, "rate": rate, "block": block, "bits": bits}
 		block = self.fmt["block"]
-		f.seek(ch[b"RING"][0])
-		ring = Fields(f.read(ch[b"RING"][1]))
-		data_at = ch[b"data"][0]
-		if ring is None or ring["offs"] != data_at or not ring["size"] or ring["size"] % block or \
-				not 0 <= ring["last"] < ring["size"]:
-			raise RingError("its RING chunk isn't RECORDER's: {}".format(ring))
+		data_at, ring = self.Pointer(f, ch)
 		size = ring["size"]
 		written = ring["loop"] * size + ring["last"]
+		if self.at is None or not 0 <= written - self.at <= size // 2:
+			written = self.Again(f, written, size)
+			if written is None:
+				self.stats["pointer_unsure"] += 1
+				return []
 		if self.tail is not None and self.at is not None and 0 <= written - self.at <= size - TAIL:
 			# Not yet written over: RECORDER writes the samples before it moves the pointer
 			f.seek(self.tail[0])
@@ -232,8 +272,9 @@ def Read(args):
 		stats["poll_ms"] = {"median": float(np.median(a)), "p99": float(np.percentile(a, 99)), "max": float(a.max())}
 	with open(os.path.join(args.out, "ring-stats.json"), "w") as f:
 		json.dump(stats, f, indent=1)
-	print("ring_delay read: {} polls, {} rises, {} opens failed {}, {} lapped, {} changed after read".format(
-		stats["polls"], stats["rises"], stats["open_failed"], stats["open_errors"] or "", stats["lapped"],
+	print("ring_delay read: {} polls, {} rises, {} opens failed {}, {} lapped, {} pointers read wrong at first and put "
+		"right, {} never read alike, {} changed after read".format(stats["polls"], stats["rises"], stats["open_failed"],
+		stats["open_errors"] or "", stats["lapped"], stats["pointer_torn"], stats["pointer_unsure"],
 		stats["changed_after_read"]))
 	return 0
 

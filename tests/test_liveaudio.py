@@ -418,6 +418,35 @@ def test_a_ring_begun_again_or_not_a_ring(tmp_path):
 		liveaudio.RingTail(path).Read()
 
 
+def test_a_pointer_read_half_moved_is_read_again(tmp_path):
+	# RECORDER moves its pointer's two values, its place in the ring (last) and its turns (loop), one after the other.
+	# A test reader once found the new place with the old turns as the pointer passed the ring's end, a whole ring
+	# back (Dell Pro Tower Plus, 15 December 2026), and the viewer once skipped ahead. A pointer that seems to have gone
+	# back, or on by more than half the ring, is read again (here RECORDER finishes moving it meanwhile) until two
+	# reads agree; every sample is still read once, in order
+	import itertools
+	ring = RingWriter(str(tmp_path / "ring.wav"), 25000, 1, 25000)
+	tail = liveaudio.RingTail(ring.path)
+	tail.wait = lambda s: ring.Point()
+	ring.Write(frames(20000, channels=1)[0])
+	assert len(tail.Read(back_s=5)) == int(25000 * liveaudio.RING_MOST)
+	at = 20000
+	for n, torn in ((10000, "last"), (15000, None), (10000, "loop"), (5000, None), (10000, None)):
+		raw, x = frames(n, at, channels=1)
+		ring.Write(raw, torn) # "last": 5,000 frames into the ring's second turn read as its first's
+		at += n
+		assert np.array_equal(tail.Read(), x), torn
+	assert (tail.torn, tail.skipped, tail.unsure) == (2, 0, 0)
+	# A pointer read differently every time (a whole ring back, then on): nothing read this look, all of it at the next
+	raw, x = frames(10000, at, channels=1) # across the ring's end again
+	ring.Write(raw, "last")
+	flips = itertools.cycle(["loop", "last"])
+	tail.wait = lambda s: ring.Point(torn=next(flips))
+	assert tail.Read().shape == (0, 1) and tail.unsure == 1
+	ring.Point()
+	assert np.array_equal(tail.Read(), x) and (tail.torn, tail.skipped, tail.unsure) == (2, 0, 1)
+
+
 def test_the_section_reads_recorders_ring_buffer_in_its_own_thread(tmp_path):
 	# With avisoft.ring, RECORDER writes ring.wav beside its channels' folders, and holds the channels' own files: the
 	# section reads the ring, every channel from it (named as RECORDER's folders are), the 416H's sync bit not sound.
@@ -528,6 +557,9 @@ def test_the_viewer_s_audio_key_is_off_at_first(tmp_path):
 		viewer.Key(ord("u"))
 		assert not viewer.showAudio and not viewer.audio.Running()
 		assert "audio_look_ms" in viewer.Summary(1.0)
+		viewer.audio.lastRing = liveaudio.RingTail(str(tmp_path / "ring.wav")) # as once it has read a ring
+		viewer.audio.lastRing.torn = 1
+		assert viewer.Summary(1.0)["audio_ring"] == {"moves": 0, "skipped": 0, "refused": 0, "torn": 1, "unsure": 0}
 	finally:
 		viewer.Close()
 	on = liveview.Viewer(liveview.ParseArgs(["--no-window", "--cameras", "1", "--name", "audiotest", "--audio",

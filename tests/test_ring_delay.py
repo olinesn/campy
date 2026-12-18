@@ -33,8 +33,8 @@ class Ring(RingWriter):
 				f.seek(raw.index(b"offs") + 8)
 				f.write(struct.pack("<I", offs))
 
-	def Write(self, samples):
-		super().Write(np.ascontiguousarray(samples, "<i2").tobytes())
+	def Write(self, samples, torn=None):
+		super().Write(np.ascontiguousarray(samples, "<i2").tobytes(), torn)
 
 
 def Audio(n, rises, high=37, seed=0):
@@ -103,6 +103,42 @@ def test_far_behind_it_reads_only_the_newest_half_of_the_ring(tmp_path):
 	ring.Write(Audio(400, [100, 300], seed=5)) # 800 frames since the last poll: more than half
 	assert [r[0] for r in reader.Poll(2)] == [500, 700] # frames 300-799 read: the rises at 50 and 250 left out
 	assert reader.stats["lapped"] == 1 and reader.stats["changed_after_read"] == 0
+
+
+def test_a_pointer_read_half_moved_is_read_again(tmp_path):
+	# RECORDER moves its pointer's two values, its place in the ring (last) and its turns (loop), one after the other.
+	# Once in 2 hours (Dell Pro Tower Plus, 15 December 2026) this reader found the new place with the old turns, a
+	# whole ring back, as the pointer passed the ring's end: it started again from there, then read half a ring over
+	# again, and had 3 pulses twice. A pointer that seems to have gone back, or on by more than half the ring, is
+	# read again (here RECORDER finishes moving it meanwhile) until two reads agree: every rise once, when it came
+	import itertools
+	path = str(tmp_path / "ring.wav")
+	rises = [150, 950, 1050, 1300, 1700, 1950, 2100, 2500, 2950, 3100, 3300, 3500, 3700, 4000, 4200]
+	audio = Audio(4300, rises, seed=6)
+	ring = Ring(path, 1000)
+	ring.Write(audio[:900])
+	ring.Write(audio[900:1100], torn="last") # its first sight: frame 100 of the ring's first turn, not its second
+	reader = ring_delay.Reader(path)
+	reader.wait = lambda s: ring.Point()
+	assert reader.Poll(1) == [] and reader.stats["first_frame"] == 1100
+	got = []
+	for poll, (start, end, torn) in enumerate(((1100, 1500, None), (1500, 1900, None), (1900, 2150, "last"),
+			(2150, 2500, None), (2500, 2900, None), (2900, 3200, "loop"), (3200, 3600, None), (3600, 3900, None)), 2):
+		ring.Write(audio[start:end], torn=torn)
+		got += [(frame, seen) for frame, seen, _ in reader.Poll(poll)]
+	# A pointer read differently every time: nothing found this poll, and all of it at the next
+	ring.Write(audio[3900:4300], torn="last")
+	flips = itertools.cycle(["loop", "last"])
+	reader.wait = lambda s: ring.Point(torn=next(flips))
+	assert reader.Poll(10) == [] and reader.stats["pointer_unsure"] == 1
+	reader.wait = lambda s: ring.Point()
+	ring.Point()
+	got += [(frame, seen) for frame, seen, _ in reader.Poll(11)]
+	assert got == [(1300, 2), (1700, 3), (1950, 4), (2100, 4), (2500, 6), (2950, 7), (3100, 7), (3300, 8), (3500, 8),
+		(3700, 9), (4000, 11), (4200, 11)]
+	s = reader.stats
+	assert (s["went_back"], s["lapped"], s["changed_after_read"], s["pointer_torn"], s["pointer_unsure"]) == \
+		(0, 0, 0, 3, 1)
 
 
 def test_a_file_that_is_no_ring_or_is_gone(tmp_path):
