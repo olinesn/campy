@@ -206,6 +206,9 @@ def test_the_page_lists_the_newest_first_even_within_one_clock_tick(tmp_path, mo
 		queue.Add(recording(tmp_path, name), str(tmp_path))
 	assert [j["name"] for j in queue.Status()["jobs"]] == names[::-1]
 	release.set()
+	# All four copied before the test ends: the three still waiting were copied during the next tests of the worker,
+	# through their stand-ins (tests/conftest.py, copies_end_with_their_test)
+	assert [j["state"] for j in finished(queue)["jobs"]] == ["done"] * 4
 
 
 def test_close_waits_for_the_copies_or_leaves_them(tmp_path, monkeypatch):
@@ -612,6 +615,11 @@ def test_the_computer_is_kept_awake_while_each_copy_runs(tmp_path, monkeypatch, 
 	assert [j["state"] for j in finished(queue)["jobs"]] == ["done", "done"]
 	# Each copy's own request, held while it copies; the first's let go before the second's
 	assert during == [[True], [False, True]]
+	# Pending() empties once the second copy's result is in; its thread lets its request go moments later (Copy, after
+	# the recording's lock), as test_a_copys_request_is_let_go_however_it_ends waits for too
+	t0 = time.monotonic()
+	while awake_requests[-1].stops == 0 and time.monotonic() - t0 < 10:
+		time.sleep(0.02)
 	assert held_in(awake_requests) == [False, False] and [a.stops for a in awake_requests] == [1, 1]
 	# The recording's request, screen included, under a name of its own
 	assert all(a.enabled and a.whole and a.reason == copyqueue.AWAKE_REASON for a in awake_requests)
