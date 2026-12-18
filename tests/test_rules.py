@@ -277,6 +277,20 @@ def test_release_switches_off_what_rules_switched_on():
 	assert not any(rule.holding for rule in r.rules)
 
 
+def test_release_switches_off_an_output_whose_switch_on_was_refused():
+	# campy-live gone (or its feed stale) while every "on" so far was refused as late: the board may still have the
+	# laser on from a switch-on it made that campy-rules heard no answer to, so the release sends "off" all the same,
+	# and the refused switch-on isn't sent again with the next set (laser: closed-loop light must never stick on)
+	r = build({"outputs": OUT, "regions": {"nest": NEST}, "rules": [
+		{"name": "m", "when": {"inside": {"region": "nest", "animal": 0, "node": "nose"}}, "do": {"output": "laser"}}]})
+	i = {0: {"nose": [50, 50, 10]}}
+	assert steps(r, [make_row(1, i)]) == [["on 2"]]
+	r.Refused("laser", "level")
+	assert [c[3] for c in r.Release()] == ["off 2"]
+	r.Refused("laser", "level") # a refusal heard after the release: nothing to send again
+	assert [c[3] for c in r.Step(make_row(2), 2 * 16_666_667)[1]] == []
+
+
 @pytest.mark.parametrize("config, words", [
 	({"outputs": {}}, "outputs: none"),
 	({"outputs": {"a": {"channel": 9}}}, "channel must be 0-7"),
