@@ -1300,7 +1300,37 @@ So the four 128 px pairs on the Tower Plus were replayed again on campy 2.10.2, 
 - **Distilling changed the weights, not the speed.** Each distilled model ran within 0.6 ms of the round-4 model of its size at p99.
 - **Real cameras add about 1 ms to 2D and 2–3 ms to 3D.** On 9 November the box's 8 real cameras recorded 2 mice for 5 minutes, with and without the denoiser, while the 24-filter round-4 pair tracked them with 2 crops ([Encoding](encoding.md#denoising-before-encoding-denoise)): frame to 2D 13.6 ms at p99 without the denoiser and 13.7 with it, frame to 3D 17.6 and 19.0 ms. The replays of that pair with 2 crops took 12.4 ms to 2D and 15.4–15.7 ms to 3D. The distilled 16-filter pair with 3 crops hasn't been timed with real cameras yet; going by this, expect about 13 ms to 2D and 17–18 ms to 3D.
 - **What the box uses now.** Since 14 December both of its tracked configs (the 5-minute live test and the daily recording with tracking) use the distilled 16-filter pair with 3 crops: the fastest of the four, and more accurate on the held-out session than the 24-filter round-4 pair they used before (17 against 23 skeletons on the wrong mouse of 400, 5.34 against 5.97 px at the median; pull request 400). The other three pairs stay in the panel's Live models box, each named with its frame-to-3D p99 from this table.
-- **Where the rest of the time is.** The 3D step takes 1.2 ms at the median but 3.7 ms at p99 in these replays, and it took 10.1 ms at p99 with real cameras on 9 November. Lighter models alone won't bring the 3D poses under 13.3 ms; the 3D step's slow sets are the next thing to look at.
+- **Where the rest of the time is.** The 3D step takes 1.2 ms at the median but 3.7 ms at p99 in these replays, and it took 10.1 ms at p99 with real cameras on 9 November. Lighter models alone won't bring the 3D poses under 13.3 ms; the 3D step's slow sets are the next thing to look at. They were: [The 3D step's slow sets](#the-3d-steps-slow-sets-18-december-2026).
+
+### The 3D step's slow sets (18 December 2026)
+
+The 3D step's slow sets were the ones where cameras disagreed. A node whose cameras disagree loses, one at a time, the camera that fits the others worst, and each try solves that node's 3D again. The tracker did this twice for every set: once at 50 px (`reproj_threshold`) for the poses, then again from the start at 20 px (`match_reproj`) for the 3D the next set is matched against. Both runs take the same views away in the same order, and the 20 px run only goes on further, so the second repeated all of the first's work. On a recorded 8-camera, 2-mouse session (36,000 sets, on a Mac), the slowest 5% of sets made 5.6 such passes at 20 px and 2.6 at 50 px, against 1.3 and 0.1 for the others; they took most of those sets' time. Python's garbage collector, new animals and the matching itself didn't stand out.
+
+Since pull request PRNUM the tracker takes the views away once: down to 50 px for the poses, then on from there to 20 px. It also gives the poses first and does the 20 px part afterwards, before the next set: `campy-live` stamps the 3D pose as soon as the poses are ready, and the log's summary gives the rest as `pose3d_after_ms`. The poses are the same as before. On the two recordings and the replay below, every 3D point was the same to the last bit, with dev's code and with the new, in every set (43,199 sets). The reprojection errors can differ in the last bit (up to 1.5 × 10⁻¹³ px on the Mac's 36,000 sets), since numpy's matrix products round a little differently on arrays of another shape.
+
+**Replays on the Pro Tower Plus**, as in the section above: 8 emulated cameras played the held-out 2-mouse session at 60 fps for 120 s, recording AV1 on Quick Sync with the denoiser on, with the distilled 16-filter pair and 3 crops a camera. dev and this change took turns, 2 runs each, each its own job under the rig lock, from 10:04 to 10:20 PM. The environment was campy 2.12.0, with dev's code (`d8fff3a0`) or this change's in front of it. Every run was clean apart from the security software within its known limits. All 7,200 sets were tracked in each, none skipped; one dev run had 1 set misaligned. The replay's calibration folder now has a cage file, so these runs checked the cage, which the 14 December runs didn't. Times are in ms, median / p99 / max.
+
+| | Frame to 2D | Frame to 3D | 3D step | 3D after the 2D, per set (p99) | After the poses (`pose3d_after_ms`) |
+|---|---|---|---|---|---|
+| dev, run 1 | 10.1 / 11.9 / 14.7 | 11.7 / **14.2** / 17.3 | 1.17 / **3.43** / 5.86 | 3.6 | |
+| dev, run 2 | 10.1 / 12.3 / 14.8 | 11.6 / **14.7** / 18.1 | 1.14 / **3.45** / 6.03 | 3.7 | |
+| this change, run 1 | 10.1 / 12.2 / 13.4 | 11.2 / **13.5** / 15.3 | 0.78 / **1.63** / 3.52 | 1.8 | 0.28 / 1.41 |
+| this change, run 2 | 10.3 / 12.5 / 15.9 | 11.4 / **14.0** / 17.0 | 0.81 / **1.68** / 2.52 | 1.9 | 0.29 / 1.51 |
+
+- **The 3D step is half as long at p99** (3.4 → 1.65 ms) and a third shorter at the median (1.15 → 0.8 ms). From frame to 3D, p99 went from 14.2–14.7 to 13.5–14.0 ms.
+- **Still not within 13.3 ms. What's left is the 2D.** The 3D now comes 1.8–1.9 ms after a set's 2D at p99, against 3.6–3.7 ms before. On dev, most of the slowest 1% of sets to 3D were slow 3D steps; now three quarters of them are sets whose 2D was already among the slowest 1%. Even if every set's 3D came the median time after its 2D, frame to 3D would be 13.1–13.5 ms at p99.
+
+**The real cameras' slower 3D step.** On 9 November, with real cameras, the 3D step took 4.5 ms at the median and 10.1 ms at p99, against 1.2 / 3.7 ms in the replays. That run isn't comparable: it ran on dev `2b72a38`, before the 3D step's faster numpy code (pull request 420) and numba (421), with the box's July calibration. The box's newer real recordings with tracking are two 5-minute ones from 10 December: 3 mice, 8 cameras at 60 fps, the 24-filter round-4 pair with 4 crops a camera, the 3 December calibration and its cage. Their 3D step took 1.6–1.8 ms at the median and 5.2–5.4 ms at p99. Each log's own keypoints were run through the 3D step again offline on the same computer, one set at a time and nothing else running, with dev's code and with this change's:
+
+| 3D step (to the poses), ms, p50 / p99 | Live (dev) | Offline, dev | Offline, this change | Offline, this change, after the poses |
+|---|---|---|---|---|
+| Real cameras, 10 December, 6:23 PM | 2.02 / 5.54 | 1.27 / 4.05 | 0.71 / 1.59 | 0.46 / 2.13 |
+| Real cameras, 10 December, 6:50 PM | 1.80 / 5.36 | 1.14 / 4.01 | 0.64 / 1.39 | 0.39 / 1.94 |
+| Replay, dev run 1 above | 1.36 / 3.59 | 0.85 / 3.06 | 0.47 / 1.12 | 0.24 / 1.41 |
+
+- **Most of the difference is in the sets themselves.** Offline, with nothing else running, the real recordings' sets took 4.0 ms at p99, against 3.1 ms for the replay's: 3 mice, not 2, and more disagreeing cameras to settle. This change brings them to 1.4–1.6 ms.
+- **Live adds about twice as much with the real cameras.** The live step took 0.6 ms more than offline at the median and 2.7 ms more at p99, against 0.4 and 1.5 ms in the replay. Where that comes from wasn't measured. The 3D thread shares Python's lock with the main thread, which had more to do in those runs (14 ms of inference a set, against 7.7 ms in the replay).
+- **Not checked:** the distilled 16-filter pair with 3 crops, the box's tracked configs since 14 December, with real cameras. The box has no real recording with tracking since 10 December.
 
 
 ## Fixed crops (`--fixed-crops`, on by default with a GPU)
