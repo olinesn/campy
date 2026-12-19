@@ -578,6 +578,7 @@ class Tape:
 		self.db = np.full((h, self.n), np.nan, np.float32)
 		self.colors = np.zeros((h, self.n, 3), np.uint8)
 		self.floor = None # the floor its pixels were coloured from (all of them, but its newest)
+		self.coloured = 0 # how many times all of them were coloured again (a new floor)
 		self.end = None # the first pixel not drawn yet (all its columns not made)
 		self.made = None # the channel's columns when last drawn
 		self.edge = None # the sound (s) at the right edge of what was last shown (the window's thread's)
@@ -615,6 +616,7 @@ class Tape:
 		floor = floor if floor is not None else -120.0
 		if self.floor is None or abs(floor - self.floor) >= FLOOR_STEP_DB:
 			self.floor, self.colors = floor, self.Colour(self.db, floor) # all of it (a new one: the one shown is kept)
+			self.coloured += 1
 		elif end > start:
 			colors = self.colors.copy()
 			colors[:, p % self.n] = self.Colour(self.db[:, p % self.n], self.floor) # its new pixels
@@ -653,20 +655,21 @@ class Tape:
 
 	def View(self, y, x):
 		"""What the window's thread shows of it, at (x, y) in the section's picture (Shown), as it is now."""
-		return Shown(self, self.colors, self.end, self.channel.pace.anchor, y, x)
+		return Shown(self, self.colors, self.end, self.coloured, self.channel.pace.anchor, y, x)
 
 
 class Shown:
 	"""A channel's strip as the section's thread last drew it, for the window's thread to show (Into)."""
 
-	def __init__(self, tape, colors, end, anchor, y, x):
-		self.tape, self.colors, self.end, self.anchor, self.y, self.x = tape, colors, end, anchor, y, x
+	def __init__(self, tape, colors, end, coloured, anchor, y, x):
+		self.tape, self.colors, self.end, self.coloured = tape, colors, end, coloured
+		self.anchor, self.y, self.x = anchor, y, x
 		self.top = "{:g} kHz".format(round(tape.channel.band[1] / 1e3))
 		self.bottom = "{:g}".format(round(tape.channel.band[0] / 1e3))
 
-	def Into(self, img, now):
-		"""Into img, the strip at now: its right edge at the channel's pace, never past the newest pixel drawn nor
-		back from where it was last shown; the edge (s of the channel's sound)."""
+	def Place(self, now):
+		"""Where the strip is at now: its right edge at the channel's pace, never past the newest pixel drawn nor
+		back from where it was last placed: (the pixel right of it, the edge in s of the channel's sound)."""
 		tape = self.tape
 		ps, newest = tape.ps, self.end * tape.ps
 		at = tape.channel.pace.At(now, self.anchor)
@@ -674,19 +677,42 @@ class Shown:
 		if tape.edge is not None:
 			edge = min(max(edge, tape.edge), newest)
 		tape.edge = edge
-		right = min(self.end, int(np.floor(edge / ps + 1e-6)))
-		# Pixels right - w to right: those kept, at p % n, in one piece or two (round the end); older ones black
-		out = img[self.y:self.y + tape.h, self.x:self.x + tape.w]
+		return min(self.end, int(np.floor(edge / ps + 1e-6))), edge
+
+	def Pieces(self, right):
+		"""The strip with right at its right edge, left to right: (x in the strip, the first pixel's place in the
+		tape (p % n), how many), in one piece or two (round the tape's end); the strip's first x not black (the
+		pixels older than those kept)."""
+		tape = self.tape
 		left = max(right - tape.w, self.end - tape.n)
-		out[:, :left - (right - tape.w)] = 0
-		at = left - (right - tape.w)
+		x = black = left - (right - tape.w)
+		pieces = []
 		while left < right:
 			a = left % tape.n
 			k = min(right - left, tape.n - a)
-			out[:, at:at + k] = self.colors[:, a:a + k]
-			left, at = left + k, at + k
-		Put(img, self.top, (self.x + 3, self.y + 11), TEXT, 0.38)
-		Put(img, self.bottom, (self.x + 3, self.y + tape.h - 4), TEXT, 0.38)
+			pieces.append((x, a, k))
+			left, x = left + k, x + k
+		return pieces, black
+
+	def Paint(self, img, right):
+		"""Into img (the section's picture), the strip with right at its right edge, and its labels."""
+		tape = self.tape
+		out = img[self.y:self.y + tape.h, self.x:self.x + tape.w]
+		pieces, black = self.Pieces(right)
+		out[:, :black] = 0
+		for x, a, k in pieces:
+			out[:, x:x + k] = self.colors[:, a:a + k]
+		for text, at in self.Labels():
+			Put(img, text, at, TEXT, LABEL_SIZE)
+
+	def Labels(self):
+		"""Its labels over it: (text, where in the section's picture, as Put takes it)."""
+		return [(self.top, (self.x + 3, self.y + 11)), (self.bottom, (self.x + 3, self.y + self.tape.h - 4))]
+
+	def Into(self, img, now):
+		"""Into img, the strip at now (Place, Paint); the edge (s of the channel's sound)."""
+		right, edge = self.Place(now)
+		self.Paint(img, right)
 		return edge
 
 
@@ -722,6 +748,9 @@ def Files(folder):
 
 def Bar(img, x0, y0, x1, y1, color, filled=True):
 	cv2.rectangle(img, (int(x0), int(y0)), (int(x1), int(y1)), color, -1 if filled else 1)
+
+
+LABEL_SIZE = 0.38 # a strip's labels' text (Put's size)
 
 
 def Put(img, text, at, color=TEXT, size=0.42):
@@ -810,11 +839,26 @@ class Section:
 			image, shown = self.picture, self.shown
 		if image is None or not shown:
 			return image
-		now = Now() if now is None else now
 		image = image.copy()
-		edges = [s.Into(image, now) for s in shown]
-		self.edges.append((now, edges[0], shown[0].end * shown[0].tape.ps, shown[0].tape))
+		for s, (right, edge) in zip(shown, self.Place(shown, now)):
+			s.Paint(image, right)
 		return image
+
+	def Drawn(self):
+		"""The section's picture as last drawn, without its strips, and its strips (Shown) to place on it; (None,
+		[]) before the first look. For a window that paints the strips itself (as liveviewqt's AudioView does)."""
+		with self.lock:
+			return self.picture, self.shown
+
+	def Place(self, shown, now=None):
+		"""Where each of the strips shown (from Drawn) is at now (Now's): [(the pixel right of its right edge, the
+		edge in s)], each never back from where it was last placed; the first one's kept for Edge and Strip. For one
+		thread (the window's)."""
+		now = Now() if now is None else now
+		placed = [s.Place(now) for s in shown]
+		if placed:
+			self.edges.append((now, placed[0][1], shown[0].end * shown[0].tape.ps, shown[0].tape))
+		return placed
 
 	def Edge(self):
 		"""The sound (s of its channel's) at the right edge of the first strip in the last Picture; None."""
