@@ -522,7 +522,13 @@ def test_no_recording_when_recorder_doesnt_start(tmp_path, home):
 	out = "".join(lines)
 	assert proc.returncode == 1, out
 	assert "RECORDER USGH didn't start: RECORDER USGH wrote no growing .wav file" in out
-	assert not (the_folder(clips) / "Camera0").exists()
+	folder = the_folder(clips)
+	assert not (folder / "Camera0").exists()
+	# The folder as campy-session left it (its launcher.json, logs and RECORDER's settings): said to hold nothing
+	# recorded, why included, so the panel neither copies it nor says it "didn't end cleanly" (2026-12-17)
+	why = post.NothingRecorded(str(folder))
+	assert why.startswith("nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: "), why
+	assert post.CleanStop(str(folder)) == (False, why)
 
 
 # ------------------------------------------------------------------ campy-session post's audio step
