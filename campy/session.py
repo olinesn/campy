@@ -1403,7 +1403,7 @@ class Session:
 	def StartView(self):
 		view = Part("view", [self.ViewPython(), "-m", "campy.liveview", "--cameras", str(self.config.Cameras()[0]),
 			"--name", str(self.config.Value("liveFeedName", "campy-live"))] + self.RateArgs() + self.PauseArgs() +
-			[str(a) for a in self.config.view["args"]],
+			self.AudioArgs() + [str(a) for a in self.config.view["args"]],
 			os.path.join(self.logs, "campy-live-view.log"), env=self.ViewEnv(), tied=True)
 		self.parts["view"] = view.Start()
 		return view
@@ -1412,6 +1412,11 @@ class Session:
 		# Without tracking, the cameras alone at displayFrameRate (with it, the view keeps up with campy-live's results)
 		rate = self.config.DisplayRate()
 		return ["--fps", "{:g}".format(rate)] if self.config.live is None and rate > 0 else []
+
+	def AudioArgs(self):
+		# With RECORDER's audio (avisoft:), the view opens with its audio section shown (the owner's wish, 18 December
+		# 2026): before the config's view: args, so that a --no-audio there starts it hidden
+		return ["--audio"] if getattr(self.config, "avisoft", None) is not None else []
 
 	def PauseArgs(self):
 		# The viewer tells planned trigger pauses (all cameras at once) from a camera stopping, as the watch does
