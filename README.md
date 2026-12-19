@@ -6,7 +6,7 @@
 
 | If you... | Read |
 |---|---|
-| record on a rig that someone has already set up | [Recording a session from the desktop](docs/recording-a-session.md): double-click the rig's icon, pick the experiment, press Start. No terminal. |
+| record on a rig that someone has already set up (its desktop has a campy icon) | [Recording a session from the desktop](docs/recording-a-session.md): double-click the rig's icon, pick the experiment, press Start. No terminal. |
 | have never used a terminal, or never set up a machine-vision camera | [Getting started](docs/getting-started.md): the terminal, installing campy, camera basics, and a first recording with one camera, step by step. |
 | want to try campy before you have a camera | [Quickstart](docs/quickstart.md): 15 minutes, with three pretend cameras that play a video of five mice, tracked in 3D. |
 | are choosing cameras, lenses and a computer for a new rig | [Hardware](docs/hardware.md): a shopping list with prices, and drawings of how the parts connect. |
@@ -29,7 +29,7 @@ campy's own rigs record on Windows 11 and Ubuntu 24.04; the quickstart also runs
 
 ## Install
 
-You need two free tools first: Miniforge (which gives you `conda`) and git. [Getting started](docs/getting-started.md#2-install-campy) shows how to install them, and explains each step below. Then, in a terminal (Miniforge Prompt on Windows):
+You need two free tools first: Miniforge (which gives you `conda`) and git. [Getting started](docs/getting-started.md#2-install-campy) shows how to install them, and explains each step below. Then, in a terminal (on Windows, **Miniforge Prompt** in the Start menu, there once Miniforge is installed):
 ```
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
@@ -37,11 +37,13 @@ git clone -b master https://github.com/olinesn/campy.git
 cd campy
 pip install -e .
 ```
-This makes a separate copy of Python for campy (an *environment*, named `campy`), downloads campy and installs it. Run `conda activate campy` in every new terminal before using campy. `campy-acquire --help` checks that it worked.
+This makes a separate copy of Python for campy (an *environment*, named `campy`), downloads campy and installs it. `campy-acquire --help` checks that it worked: it prints a long list of campy's settings, starting with `usage: campy-acquire`. In every new terminal, run `conda activate campy` and `cd campy` before using campy.
 
-Then install your cameras' software: [Installation](docs/install.md), step 3. Live tracking runs in a second environment, with PyTorch and sleap-nn: [Live tracking](docs/live-tracking.md#two-python-environments).
+Then install your cameras' software: for one camera, [Getting started](docs/getting-started.md#install-the-camera-makers-software); for a rig, [Installation](docs/install.md), step 3. Live tracking runs in a second environment, with PyTorch and sleap-nn: [Live tracking](docs/live-tracking.md#two-python-environments).
 
 ## Record
+
+This needs a camera, plugged in, with its maker's software installed. No camera yet? The [Quickstart](docs/quickstart.md) records pretend ones.
 
 A *config* is a text file of settings, one per line (`frameRate: 80`), that you give to every campy command. Copy one of the examples in `configs/` and change it for your cameras ([Getting started](docs/getting-started.md#make-a-config-file) shows how, and the [settings reference](docs/config-reference.md) lists every setting). Then:
 ```
@@ -57,7 +59,7 @@ campy-acquire my_camera.yaml
 
 The three above are the ones to start with. Two more come next in most labs:
 
-- `campy-session panel my_camera.yaml` opens the page in the picture above: Start and Stop buttons, every camera's picture, and checks before it records, so that labmates can record without a terminal ([Recording a session from the desktop](docs/recording-a-session.md)).
+- `campy-session panel my_camera.yaml` opens the panel, the page in the browser that the picture above comes from: checks before it records, a **Start recording** button (then **Stop**), and every camera's picture while it records. `campy-session shortcut my_camera.yaml` puts it on the desktop as an icon, so that labmates can record without typing commands ([Recording a session from the desktop](docs/recording-a-session.md)).
 - `campy-live` tracks the animals in 3D while campy records ([Live tracking](docs/live-tracking.md); the [Quickstart](docs/quickstart.md) tries it without a camera).
 
 [Every command](docs/README.md#commands), about 30, is listed in the docs' index with what it does and its guide.
@@ -74,6 +76,7 @@ The three above are the ones to start with. Two more come next in most labs:
 
 ## Words you'll see
 
+- **rig**: the cameras, lights, trigger board and computer set up together around an arena to film animals.
 - **terminal**: the window where you type commands: Miniforge Prompt on Windows, Terminal on a Mac or Linux ([Getting started](docs/getting-started.md#1-the-terminal)).
 - **environment**: a separate copy of Python with campy's packages, made by `conda`. `conda activate campy` switches a terminal to it, and its prompt then starts with `(campy)`.
 - **config**: a text file (`.yaml`) of campy's settings, one `name: value` per line ([Configs](docs/configs.md)).

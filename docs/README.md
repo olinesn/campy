@@ -40,13 +40,13 @@ Guides for recording with campy and tracking animals live while it records. The 
 
 ## Commands
 
-campy installs them all. The ones for live tracking run in its second environment, with PyTorch and sleap-nn ([Live tracking](live-tracking.md#two-python-environments)). The page after each says how to use it.
+campy installs them all. The ones for live tracking run in its second environment, with PyTorch and sleap-nn ([Live tracking](live-tracking.md#two-python-environments)). The link at the end of each line goes to the page that explains it.
 
 - `campy-acquire`: record the cameras ([Recording](acquire.md)).
 - `campy-aim`: aim and focus the cameras, and set their aperture and gain, live and without recording; save the gains into the config ([Aiming and focusing](aim.md)).
+- `campy-config`: check, show and compare configs without recording (`check`, `show`, `diff`, `where`, `new`); rig profiles ([Configs](configs.md)).
 - `campy-notify`: send problems as Slack direct messages, and keep a healthchecks.io heartbeat for unattended recordings ([Alerts](alerts.md)).
 - `campy-watch`: beside `campy-live`, send alerts for what only the live view shows: cameras out of step, frames lost before campy got them, and how the tracking is doing ([Alerts](alerts.md#beside-campy-live-campy-watch)).
-- `campy-config`: check, show and compare configs without recording (`check`, `show`, `diff`, `where`, `new`); rig profiles ([Configs](configs.md)).
 - `campy-encode-sweep`, `campy-encode-quality`: measure how many cameras each encoder keeps up with, and what each quality costs ([Video encoding](encoding.md#scaling-the-number-of-cameras)).
 - `campy-encode-check`: check, once per computer, that each encoder records every gray level and colour right, in full and limited range, as `colorRange: "full"` needs ([Installation](install.md), [Full-range video](encoding.md#full-range-video-colorrange)).
 - `campy-flir-reset`: reset FLIR cameras a restart left at USB 2 speed (through Spinnaker or Aravis); turn Spinnaker's GigE search off ([FLIR cameras](flir.md)).
