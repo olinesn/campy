@@ -6,7 +6,7 @@
 
 | If you... | Read |
 |---|---|
-| record on a rig that someone has already set up (its desktop has a campy icon) | [Recording a session from the desktop](docs/recording-a-session.md): double-click the rig's icon, pick the experiment, press Start. No terminal. |
+| record on a rig that someone has already set up (its desktop has a campy icon) | [Recording a session from the desktop](docs/recording-a-session.md): double-click the rig's icon, pick the experiment, press **Start recording**. No terminal. |
 | have never used a terminal, or never set up a machine-vision camera | [Getting started](docs/getting-started.md): the terminal, installing campy, camera basics, and a first recording with one camera, step by step. |
 | want to try campy before you have a camera | [Quickstart](docs/quickstart.md): 15 minutes, with three pretend cameras that play a video of five mice, tracked in 3D. |
 | are choosing cameras, lenses and a computer for a new rig | [Hardware](docs/hardware.md): a shopping list with prices, and drawings of how the parts connect. |
