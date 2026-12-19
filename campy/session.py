@@ -1053,7 +1053,11 @@ class Session:
 	def MakeFolder(self):
 		base = os.path.abspath(str(self.config.Value("videoFolder", "./test")))
 		if self.config.Value("sessionFolder", True):
-			folder = newfiles.MakeSessionFolder({"videoFolder": base})
+			# A calibration recording's folder ends in _calibration (newfiles.MakeSessionFolder): campy-acquire records
+			# into this one (sessionPath), so it is named here
+			folder = newfiles.MakeSessionFolder({"videoFolder": base, "videoFilename": self.config.Value("videoFilename",
+				"") if self.config.video else "", "labelCalibrationFolder": self.config.Value("labelCalibrationFolder",
+				True)})
 		else:
 			folder = base
 			os.makedirs(folder, exist_ok=True)
@@ -1862,6 +1866,10 @@ class Session:
 				for step, entry in steps.items()}
 		return {step: {"state": state, "message": message} for step, (state, message) in self.post_results.items()}
 
+	def Calibration(self):
+		# Whether this is a calibration recording (newfiles.CalibrationRecording): its videos are calibration videos
+		return bool(self.config.video) and newfiles.CalibrationNames(self.config.Value("videoFilename", ""))
+
 	def StatusDict(self):
 		acquire = self.parts.get("acquire")
 		started = acquire.started if acquire is not None else None
@@ -1877,6 +1885,8 @@ class Session:
 			planned = (plan or {}).get("ends_s")
 		return {"schema": SCHEMA, "launcher": VERSION, "updated_at": Stamp(time.time()), "state": self.state,
 			"folder": self.folder, "config": self.config.path, "pid": os.getpid(),
+			# A calibration recording (videoFilename with "calibration" in it): the panel says so beside its folder
+			"calibrationRecording": self.Calibration(),
 			"manifests": ["session.json", "campy-live-session.json"],
 			"parts": {name: part.Status() for name, part in self.parts.items() if not name.startswith("live")},
 			"live": [part.Status() for part in self.live_parts],
