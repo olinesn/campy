@@ -14,11 +14,15 @@ recording's audio folder:
 
 Once it records, its window is minimized (avisoft.window: minimized, the
 default), to the taskbar, out of the way of the panel and the view; its
-dialogs are left as they are. It is started shown as usual, never minimized:
-started minimized (STARTUPINFO's SW_SHOWMINNOACTIVE), RECORDER USGH 4.4.2.36
-never began recording (/AUT), 2 of 2 starts on a Dell Pro Tower Plus with a
-416H (18 December 2026), while a start shown as usual recorded 1.3-1.4 s in,
-and once minimized went on recording and closed when asked, as before.
+dialogs are left as they are. It is started shown as usual, never minimized.
+On a Dell Pro Tower Plus with a 416H and RECORDER USGH 4.4.2.36 (18 December
+2026, campytwomics.ini): started minimized (STARTUPINFO's SW_SHOWMINNOACTIVE),
+it never began monitoring (no channel folders, no log) in 2 of 2 starts, and
+closed when asked. Started as usual, it began monitoring in 9 of 9 and
+recorded in 7, 1.3-1.4 s in; the other two had the 416H's trouble below (a
+"USB Interface Error" dialog then an access violation, and a hang after it
+began monitoring). Minimized once recording, it recorded on in 4 of 4, with
+no dropouts, and closed when asked.
 avisoft.window: normal leaves its window as RECORDER opens it.
 
 A configuration whose name has an underscore is refused. On a Dell Pro
@@ -27,7 +31,8 @@ campy_cam416.ini failed 3 of 3 starts (a "USB Interface Error" dialog, a
 hang, an access violation) and cam_416.ini 1 of 1 (an access violation).
 The same file named cam416.ini, campy416.ini or campycam416.ini recorded
 at every start, in between those failures, with no replug. campy's own
-copy is named with letters and digits only. A stuck 416H gives the same
+copy is named with letters and digits only. A good name makes these rare,
+not gone: campytwomics.ini had them in 2 of 9 starts on 18 December 2026. A stuck 416H gives the same
 "USB Interface Error" (e0000b00) whatever the name: pnputil
 /restart-device on the 416H (USB\\VID_0547&PID_0712), or a replug, clears it.
 

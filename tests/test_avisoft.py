@@ -166,8 +166,8 @@ def test_recorder_is_minimized_once_it_records_and_never_started_minimized(tmp_p
 	said = a.Start(str(rec))
 	try:
 		assert [pid for pid, _ in asked] == [a.proc.pid] and asked[0][1] > 0
-		# Started shown as usual: started minimized (STARTUPINFO), RECORDER USGH 4.4.2.36 never began recording, 2 of 2
-		# starts on the Dell Pro Tower Plus (18 December 2026)
+		# Started shown as usual: started minimized (STARTUPINFO), RECORDER USGH 4.4.2.36 never began monitoring, 2 of 2
+		# starts on the Dell Pro Tower Plus (18 December 2026); started as usual, 9 of 9 did
 		assert set(seen) == {"cwd", "stdin"} # no startupinfo, nothing that sets how its window opens
 		assert said.endswith("; its window minimized (avisoft.window), in the taskbar: leave it open")
 		assert window_record(rec) == {"asked": "minimized", "windows_minimized": 1}
