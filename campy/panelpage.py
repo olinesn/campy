@@ -121,6 +121,7 @@ button:hover{background:var(--soft)}button:disabled{opacity:.45;cursor:default;b
 input{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);width:100%}
 label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500;margin:0 0 .375rem}h3{font-size:1.0625rem;font-weight:600;margin:0 0 .25rem}
 .logo{width:3rem;height:3rem;flex:none;display:block}.okmsg{color:var(--ok);margin-left:.5rem}.gone{border-left:4px solid var(--bad)}
+.failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
 .topline{display:flex;gap:.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:-.5rem 2px -.375rem}
 .version{text-align:right;font-size:.9375rem}.textsize{display:flex;gap:.375rem;align-items:center;color:var(--muted);font-size:.9375rem}
 .textsize button{padding:.125em .625em;min-width:2.75em}
@@ -165,6 +166,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   <button id="stop" class="stop" hidden>Stop</button>
   <button id="close" hidden title="Close the panel (nothing is recording)">Close the panel</button>
 </div>
+<div id="failstart" class="card failstart" role="alert" hidden><h2 id="failtitle"></h2><p id="failtext"></p><button id="failok">Stop the alarm</button></div>
 <div id="error" class="err" hidden></div>
 <div id="gone" class="card gone" hidden><h2 id="gonetitle"></h2><p id="gonetext" class="muted"></p></div>
 <div id="bgcopy" class="card bgcopy" hidden><div class="row" style="align-items:flex-start"><div class="grow"><b id="bgcopytitle">Copying in the background</b>
@@ -447,6 +449,7 @@ function render(s){
   $("stop").hidden = !(st=="recording" || st=="stopping");
   $("close").hidden = !(st=="ready" || st=="done" || st=="failed");
   renderDevices(s, st);
+  renderFailedStart(st, L); // after renderDevices: its tab title wins over "Cameras ready"
   renderEphys(s.ephys);
   renderAim(s.aim);
   renderTypes(TY, st, s);
@@ -551,9 +554,7 @@ function render(s){
   const AQ = (L.parts||{}).acquire || {};
   $("afterwhen").textContent = AQ.ended ? "Ended at "+when(AQ.ended)+(rec.elapsed_s!=null ? ", after "+mins(rec.elapsed_s) : "") : "";
   $("summaryhead").hidden = !SM;
-  const C = L.clean; $("aftertitle").textContent = st=="post" ? "After the recording" : "Previous recording: " +
-    (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") : "it didn't end cleanly: " + (C.why||"").split(";")[0] + (String(C.why||"").includes(";") ? "; ..." : "")) :
-    L.state=="done" ? "campy-acquire ended" : L.state || "");
+  $("aftertitle").textContent = afterTitle(st, L, hurt);
   $("summary").innerHTML = SM ? SM.lines.map(x => "<li>"+tag(x.level=="ok"?"ok":x.level=="bad"?"problem":"warning", x.level)+" "+esc(x.text)+"</li>").join("") : "";
   $("summarynote").hidden = !hurt;
   const CJ = ((s.copies||{}).jobs||[]).find(j => L.folder && j.folder == L.folder);
@@ -641,6 +642,52 @@ function copyRate(j, what){
   // been done; nothing while it can't say (just begun, or done and ending)
   if(j.stalled_s!=null) return ", nothing "+what+" for the last "+dur(j.stalled_s);
   return j.speed!=null ? " at "+speedText(j.speed) : "";
+}
+function afterTitle(st, L, hurt){
+  // The after-recording card's title. A start that failed before the cameras opened (L.clean.nothing, post.NothingRecorded)
+  // says so: no recording to look for, here or in the copy folder (two were taken for lost videos, 2026-12-17)
+  const C = L.clean;
+  if(st=="post") return "After the recording";
+  if(C && C.nothing) return "Previous start: " + C.nothing + ". Not copied; its logs stay on this computer.";
+  return "Previous recording: " + (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") :
+    "it didn't end cleanly: " + (C.why||"").split(";")[0] + (String(C.why||"").includes(";") ? "; ..." : "")) :
+    L.state=="done" ? "campy-acquire ended" : L.state || "");
+}
+const ALARM_EVERY_MS = 10000, ALARM_OFF_KEY = "campy-panel-alarm-off";
+let failAlarm = {key: null, at: null}, alarmAudio = null;
+function failedStart(st, L){
+  // The red banner over the page after a start that recorded nothing (L.clean.nothing, post.NothingRecorded), until the
+  // next Start. The after-recording card alone was easy to miss: on 2026-12-17 a trial was run after a start that had
+  // failed 1 s in, with nothing recording it. null when there is none
+  const C = L.clean;
+  if(st != "ready" || !C || !C.nothing || !L.folder) return null;
+  const P = (L.problems||[])[0], t = P && P.time ? when(P.time) : "";
+  return {key: L.folder, title: "NOT RECORDING: the last start failed",
+    text: "The start"+(t ? " at "+t : "")+" "+String(C.nothing).replace(/^nothing was recorded/, "recorded nothing")+
+      ". No camera recorded and live tracking never ran. Press Start to try again."};
+}
+function alarmDue(key, off, at, now){
+  // Whether a failed start's alarm sounds now: at once, then every ALARM_EVERY_MS, until "Stop the alarm" is pressed for
+  // it (off: the key it was pressed for) or the banner goes (the next Start)
+  return !!key && key !== off && (at == null || now - at >= ALARM_EVERY_MS);
+}
+function alarmOff(){ try { return localStorage.getItem(ALARM_OFF_KEY); } catch(e) { return null; } }
+function renderFailedStart(st, L){
+  // The banner, the tab's title and the alarm. "Stop the alarm" is kept in the browser, so a reload doesn't sound it again
+  const F = failedStart(st, L);
+  $("failstart").hidden = !F; if(!F) return;
+  $("failtitle").textContent = F.title; $("failtext").textContent = F.text;
+  if(F.key !== failAlarm.key) failAlarm = {key: F.key, at: null};
+  const off = alarmOff(), now = Date.now();
+  if(alarmDue(F.key, off, failAlarm.at, now)){ failAlarm.at = now; alarmSound(); }
+  $("failok").hidden = F.key === off;
+  document.title = "NOT RECORDING · campy panel";
+}
+function alarmSound(){ // three falling tones, louder and harsher than chime's. Browsers play it once the page has had a click (Start)
+  try { alarmAudio = alarmAudio || new (window.AudioContext||window.webkitAudioContext)(); if(alarmAudio.state == "suspended") alarmAudio.resume();
+    [880, 660, 440].forEach((f, i) => { const t = alarmAudio.currentTime + 0.25*i, o = alarmAudio.createOscillator(), g = alarmAudio.createGain();
+      o.type = "square"; o.frequency.value = f; g.gain.setValueAtTime(0.3, t); g.gain.exponentialRampToValueAtTime(0.001, t+0.22);
+      o.connect(g); g.connect(alarmAudio.destination); o.start(t); o.stop(t+0.23); }); } catch(e) {}
 }
 function copyText(j){
   if(j.state=="copying" && j.phase=="checking") return "checking the copy byte for byte: "+gb(j.checked_bytes)+" of "+gb(j.check_bytes)+" GB read back"+copyRate(j, "read back")+", "+dur(j.seconds||0)+copyEta(j);
@@ -1020,6 +1067,7 @@ $("ledyes").onclick = () => {
       $("lederr").textContent = "Enter both numbers for "+P.leds[i]+" (0 or more; 0 for an LED that is off)."; return; }
     leds.push({led: P.leds[i], driver_mA: Number(ma), fiber_tip_uW: Number(uw)}); }
   $("leddlg").hidden = true; const start = Object.assign({}, ledStart, {led_power: leds}); ledStart = null; startWith(start); };
+$("failok").onclick = () => { try { localStorage.setItem(ALARM_OFF_KEY, failAlarm.key); } catch(e) {} $("failok").hidden = true; };
 $("copydelete").onchange = () => { $("copydeletenote").style.color = $("copydelete").checked ? "var(--bad)" : ""; };
 $("animals").oninput = () => { animalTyped = true; animalNote(); };
 $("animals").onchange = async () => { const e = await post("/animals", {animals: $("animals").value.trim()});

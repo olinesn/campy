@@ -1010,6 +1010,107 @@ def test_the_panels_copy_keeps_the_computer_awake_as_its_recording_did(tmp_path,
 	assert added == [((str(folder), str(tmp_path / "share")), {"delete": False, "keep_awake": keep})]
 
 
+def test_a_start_that_recorded_nothing_is_not_copied_and_says_so(tmp_path, home, monkeypatch):
+	# RECORDER refused at the start (2026-12-17, the Dell Pro Tower Plus): campy-session stopped before campy-acquire ran,
+	# leaving a folder of logs. Copied to the share, two such folders were taken for recordings whose videos had been
+	# deleted. Kept here with its logs, said on the console and as the page's Previous start
+	from test_post import failed_start
+	from test_session import write_config
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60})
+	p = panel.Panel(str(config), browser=False)
+	said = []
+	monkeypatch.setattr(panel, "Say", said.append)
+	folder = tmp_path / "data" / "2026-12-17_16-16-19"
+	folder.mkdir(parents=True)
+	failed_start(folder)
+	monkeypatch.setattr(session.Session, "Run", lambda self: (setattr(self, "folder", str(folder)), 1)[1])
+	monkeypatch.setattr(p, "Checks", lambda: {})
+	added = []
+	monkeypatch.setattr(p.copies, "Add", lambda *args, **kwargs: added.append((args, kwargs)))
+	p.wanted = {"experiment": "x", "copy_to": str(tmp_path / "share"), "copy_delete": True}
+	p.Record()
+	assert added == []
+	why = "nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: RECORDER USGH closed 5 s " \
+		"after it started (exit code 3221225477), writing no audio.)"
+	assert "Not copied into {}: {}. Its logs stay on this computer, in {}.".format(tmp_path / "share", why, folder) in said
+	assert p.last["clean"] == {"clean": False, "why": why, "nothing": why}
+	assert sorted(os.listdir(folder)) == ["audio", "launcher.json", "logs"] # nothing deleted
+	# A start that recorded: copied as before, and no "nothing"
+	recorded = tmp_path / "data" / "2026-12-17_16-16-51"
+	(recorded / "Camera0").mkdir(parents=True)
+	(recorded / "Camera0" / "0.mp4").write_bytes(b"frames")
+	monkeypatch.setattr(session.Session, "Run", lambda self: (setattr(self, "folder", str(recorded)), 0)[1])
+	p.wanted = {"experiment": "x", "copy_to": str(tmp_path / "share"), "copy_delete": True}
+	p.Record()
+	assert [args for args, _ in added] == [(str(recorded), str(tmp_path / "share"))]
+	assert "nothing" not in p.last["clean"]
+
+
+def test_the_pages_previous_start_says_nothing_was_recorded():
+	# The after-recording card's title: a start that recorded nothing says so, not "it didn't end cleanly"
+	_, fns = page_functions("afterTitle")
+	out = run_node(fns + """
+const why = "nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: it closed)";
+console.log(JSON.stringify({
+  nothing: afterTitle("failed", {state: "failed", clean: {clean: false, why: why, nothing: why}}, false),
+  unclean: afterTitle("done", {state: "done", clean: {clean: false, why: "campy-acquire ended with exit code 1; more"}}, false),
+  clean: afterTitle("done", {state: "done", clean: {clean: true, why: ""}}, true),
+  post: afterTitle("post", {state: "post", clean: {clean: false, why: why, nothing: why}}, false)}));
+""")
+	assert out["nothing"] == "Previous start: nothing was recorded: campy-acquire never started (RECORDER USGH didn't " \
+		"start: it closed). Not copied; its logs stay on this computer."
+	assert out["unclean"] == "Previous recording: it didn't end cleanly: campy-acquire ended with exit code 1; ..."
+	assert out["clean"] == "Previous recording: every camera recorded to the end, with problems"
+	assert out["post"] == "After the recording"
+
+
+def test_a_failed_start_shows_a_red_banner_and_sounds_an_alarm_until_stopped():
+	# After a start that recorded nothing, a red banner over the page, the tab's title and an alarm: at once, then every
+	# 10 s, until "Stop the alarm", kept over a reload; gone at the next Start. A trial was run on 2026-12-17 after a
+	# start that had failed 1 s in, with only the after-recording card saying so. Time is the test's own (Date.now)
+	from campy import panelpage
+	assert 'id="failstart" class="card failstart" role="alert"' in panelpage.PAGE and 'id="failok"' in panelpage.PAGE
+	script, fns = page_functions("failedStart", "alarmDue", "alarmOff", "renderFailedStart", "when")
+	consts = "\n".join(m.group(0) for m in re.finditer(r"^(?:const ALARM_EVERY_MS|let failAlarm) .*$", script, re.M))
+	assert "ALARM_EVERY_MS = 10000" in consts and "let failAlarm" in consts
+	out = run_node("""
+let T = Date.parse("2026-12-17T17:57:30"); Date.now = () => T; const el = {}, store = {}; let sounds = 0;
+function $(id){ return el[id] = el[id] || {}; }
+const document = {title: "campy session"}, localStorage = {getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; }};
+function alarmSound(){ sounds++; }
+""" + consts + "\n" + fns + """
+const why = "nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: USB Interface Error)";
+const L = {folder: "D:/data/2026-12-17_17-57-26", state: "failed",
+  problems: [{time: "2026-12-17T17:57:27", text: "RECORDER USGH didn't start: USB Interface Error"}],
+  clean: {clean: false, why: why, nothing: why}};
+const seen = [];
+function look(st, l){ renderFailedStart(st, l || L); seen.push({hidden: $("failstart").hidden, sounds, ok: $("failok").hidden,
+  title: document.title}); }
+look("ready");                       // at once
+T += 5000; look("ready");            // 5 s on: not again yet
+T += 5000; look("ready");            // 10 s on: again
+const text = $("failtext").textContent, head = $("failtitle").textContent;
+store["campy-panel-alarm-off"] = failAlarm.key; T += 20000; look("ready");  // "Stop the alarm": no more sounds, banner stays
+failAlarm = {key: null, at: null}; T += 20000; look("ready");               // a reload: still stopped
+look("starting");                    // the next Start: the banner goes
+const other = Object.assign({}, L, {folder: "D:/data/2026-12-17_18-01-00"}); look("ready", other); // a new failed start
+const recorded = {folder: "f", state: "done", clean: {clean: true, why: ""}}; document.title = "campy session";
+look("ready", recorded); look("ready", {folder: "g", state: "done", clean: {clean: false, why: "campy-acquire ended with exit code 1"}});
+console.log(JSON.stringify({seen, text, head}));
+""")
+	seen = out["seen"]
+	assert [x["sounds"] for x in seen[:3]] == [1, 1, 2]
+	assert all(not x["hidden"] for x in seen[:5]) and seen[0]["title"] == "NOT RECORDING · campy panel"
+	assert out["head"] == "NOT RECORDING: the last start failed"
+	assert re.match(r"The start at (Dec 17, )?5:57\sPM recorded nothing: campy-acquire never started \(RECORDER USGH ", out["text"])
+	assert out["text"].endswith("No camera recorded and live tracking never ran. Press Start to try again.")
+	assert seen[3]["sounds"] == 2 and seen[3]["ok"] and seen[4]["sounds"] == 2 and seen[4]["ok"] # stopped, over a reload
+	assert seen[5]["hidden"] # starting again
+	assert not seen[6]["hidden"] and seen[6]["sounds"] == 3 and not seen[6]["ok"] # another failed start sounds again
+	assert seen[7]["hidden"] and seen[8]["hidden"] and seen[8]["sounds"] == 3 # recordings, clean or not: no banner
+	assert seen[8]["title"] == "campy session"
+
 def idle_panel(tmp_path):
 	from test_session import write_config
 	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),

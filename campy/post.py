@@ -201,6 +201,35 @@ class Log:
 # ------------------------------------------------------------------ clean stop
 
 UNCLEAN_KEPT = "kept here: the recording didn't stop cleanly:" # FinishCopy's why, for a recording never deleted
+# The only files a start that failed before campy-acquire ran leaves (launcher.json, logs/, RECORDER's settings and
+# logs in audio/): a file of any other kind is something recorded (a video, a .wav, SpikeGLX's .bin, campy-live's .npy)
+SETUP_ONLY = (".json", ".yaml", ".yml", ".log", ".ini", ".txt")
+
+
+def NothingRecorded(folder):
+	"""
+	Why nothing was recorded in folder, or "": a start that failed before
+	campy-acquire ran (RECORDER didn't start, campy-live didn't when it was
+	required), its launcher.json naming no campy-acquire and the folder holding
+	only what campy-session writes before it (SETUP_ONLY). Seen on the Dell Pro
+	Tower Plus on 2026-12-17: two such folders, copied to the share by the
+	panel, were taken for recordings whose videos had been deleted. Never ""
+	for a folder holding anything else, nor with the Video switch off (the
+	Pico and SpikeGLX record then), nor when launcher.json can't be read.
+	"""
+	try:
+		with open(os.path.join(folder, "launcher.json")) as f:
+			status = strictjson.load(f)
+	except (OSError, ValueError):
+		return ""
+	if not isinstance(status, dict) or status.get("video") is False or (status.get("parts") or {}).get("acquire"):
+		return ""
+	for root, _, files in os.walk(folder):
+		if any(os.path.splitext(name)[1].lower() not in SETUP_ONLY for name in files):
+			return ""
+	problems = [p.get("text") for p in status.get("problems") or [] if isinstance(p, dict) and p.get("text")]
+	return "nothing was recorded: campy-acquire never started" + (" ({})".format(problems[0]) if problems else "")
+
 
 def CleanStop(folder):
 	"""(clean, why not): whether the recording in folder stopped cleanly."""
@@ -219,6 +248,10 @@ def CleanStop(folder):
 			return bool(end.get("clean")), end.get("why")
 		acquire = (status.get("parts") or {}).get("acquire") or {}
 		code = acquire.get("exit_code")
+		if not acquire:
+			# Never started: not a recording stopped part way (the text said "campy-session stopped while it
+			# recorded?" for a start RECORDER refused, 2026-12-17)
+			return False, NothingRecorded(folder) or "campy-acquire never started"
 		if acquire.get("state") != "ended":
 			return False, "campy-acquire had not ended when campy-session last wrote launcher.json (campy-session " \
 				"stopped while it recorded?)"
