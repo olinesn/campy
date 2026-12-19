@@ -32,6 +32,8 @@ import numpy as np
 
 CAMS, FPS, H, W, MICE, NODES, RATE, STEP = 8, 60, 540, 720, 3, 15, 250000, 8192
 SETTLE_S = 3.0 # the first seconds are left out of the strip's numbers (the viewer starting)
+# Times are time.perf_counter's, in both processes (one clock on Windows, macOS and Linux): time.monotonic moves on
+# only every 15.6 ms on Windows before Python 3.13
 
 
 def Paths(root):
@@ -70,12 +72,12 @@ def Feed(root, prefix, recording, stop, ready, t0, delay_s, jitter_s):
 	rng = np.random.default_rng(0)
 	images = [rng.integers(0, 255, (H, W), np.uint8) for _ in range(4)]
 	base = np.arange(NODES, dtype=np.float32)
-	start = time.monotonic()
+	start = time.perf_counter()
 	t0.value = start # the first sample's moment
 	ready.set()
 	n, steps, due = 0, 0, start + STEP / RATE + delay_s + rng.uniform(0, jitter_s)
 	while not stop.is_set():
-		now = time.monotonic()
+		now = time.perf_counter()
 		if now >= due:
 			x = np.stack([Sound(steps * STEP, STEP, c, rng) for c in range(2)], 1)
 			ring.Write(np.round(np.clip(x, -1, 0.9999) * 32767).astype("<i2").tobytes())
@@ -174,7 +176,7 @@ def main(argv=None):
 		show(self)
 		if self.audioShown is not None and self.audioShown is not before:
 			edge = sections[-1].Edge() if smooth else drawn.get(id(self.audioShown), (None, None))[1]
-			shows.append((time.monotonic(), edge))
+			shows.append((time.perf_counter(), edge))
 	liveviewqt.Window.ShowAudio = ShowAudio
 
 	summaryPath = a.out + ".summary.json"
@@ -182,11 +184,11 @@ def main(argv=None):
 		"--seconds", str(a.seconds), "--summary", summaryPath, "--size", "1800x960", "--bookmarks",
 		os.path.join(recording, "b.csv")] + ([] if a.off else ["--audio", "--audio-folder",
 		os.path.join(recording, "audio")]))
-	began = time.monotonic()
+	began = time.perf_counter()
 	try:
 		code = liveview.Run(args)
 	finally:
-		ended = time.monotonic()
+		ended = time.perf_counter()
 		stop.set()
 		feed.join(10)
 	summary = json.load(open(summaryPath))

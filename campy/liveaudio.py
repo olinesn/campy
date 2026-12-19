@@ -147,6 +147,13 @@ FAIR = (0, 200, 230)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
+def Now():
+	"""The section's clock: time.perf_counter. Not time.monotonic, which on Windows before Python 3.13 moves on
+	only every 15.6 ms (GetTickCount64, as on the Dell Pro Tower Plus's Python 3.12, 18 December 2026): a strip
+	placed by it would move 15.6 or 31.2 ms of sound at a time, not as far as the time between pictures."""
+	return time.perf_counter()
+
+
 class WavError(Exception):
 	pass
 
@@ -215,7 +222,7 @@ class WavTail:
 		self.fmt = None
 		self.pos = 0 if start else None # bytes of samples read; None: on first sight, only its last back_s
 		self.length = None # the file's, at the last look
-		self.grewAt = None # when its length last changed (monotonic); None: not seen to yet
+		self.grewAt = None # when its length last changed (Now); None: not seen to yet
 		self.closed = False # its header's sizes say its whole length: RECORDER has closed it
 		self.end = None # bytes of samples in it, at the last look
 
@@ -224,7 +231,7 @@ class WavTail:
 		return self.closed and self.end is not None and self.pos is not None and self.pos >= self.end
 
 	def Read(self, back_s=SECONDS, now=None):
-		now = time.monotonic() if now is None else now
+		now = Now() if now is None else now
 		with open(self.path, "rb") as f:
 			f.seek(0, os.SEEK_END)
 			length = f.tell() # the open file's: a folder's listing may lag behind a file being written (NTFS)
@@ -420,7 +427,7 @@ class Channel:
 		self.samples = 0
 
 	def Add(self, x, now=None):
-		now = time.monotonic() if now is None else now
+		now = Now() if now is None else now
 		x = np.asarray(x, np.float32)
 		if not len(x):
 			return
@@ -513,8 +520,8 @@ class Pace:
 	or faster; a lag more than LAG_JUMP_S off goes to the right one at once
 	(after sound was skipped or lost, the waits all longer). The strip never
 	goes past the newest sound drawn, nor back from where it was shown
-	(Shown.Into). The clock is the one the looks are timed by (time.monotonic,
-	or a test's).
+	(Shown.Into). The clock is the one the looks are timed by (Now, or a
+	test's).
 	"""
 
 	def __init__(self):
@@ -738,7 +745,7 @@ class Section:
 		self.ring = None # RingTail, while the folder has RECORDER's ring buffer
 		self.lastRing = None # the last RingTail, kept after the ring is removed (its counts, for the summary)
 		self.refused = 0 # looks at the ring buffer that couldn't open it (RECORDER may lock it for a moment)
-		self.dataAt = {} # channel: when its samples last came (monotonic)
+		self.dataAt = {} # channel: when its samples last came (Now)
 		self.seconds, self.band, self.rangeDb, self.every = seconds, tuple(band_khz), range_db, every_s
 		self.size = (900, TITLE_H + 2 * ROW_H) # width, height
 		self.where = None # the audio folder looked at
@@ -777,18 +784,18 @@ class Section:
 		return self.thread is not None and self.thread.is_alive()
 
 	def Run(self):
-		beat = time.monotonic()
+		beat = Now()
 		while not self.stop.is_set():
 			try:
 				self.Look()
 			except Exception as e: # never the view's end: said in the section
 				self.said = "Audio: could not read or draw it: {}: {}".format(type(e).__name__, e)
 				try:
-					self.Draw(time.monotonic())
+					self.Draw(Now())
 				except Exception:
 					pass
 			# The next look on the beat (a long one: the beat after it, not looks one after another to catch up)
-			now = time.monotonic()
+			now = Now()
 			beat += self.every * max(1, int(np.ceil((now - beat) / self.every)))
 			self.stop.wait(max(0.0, beat - now))
 
@@ -796,14 +803,14 @@ class Section:
 		self.size = (max(LEFT + 40, int(width)), max(TITLE_H, int(height)))
 
 	def Picture(self, now=None):
-		"""The section's picture as last drawn, each channel's strip in it where its Pace says at now (time.monotonic's):
+		"""The section's picture as last drawn, each channel's strip in it where its Pace says at now (Now's):
 		a new one each time while there are strips; None before the first look. For one thread (the window's): it
 		keeps where each strip was last shown, never to go back from there."""
 		with self.lock:
 			image, shown = self.picture, self.shown
 		if image is None or not shown:
 			return image
-		now = time.monotonic() if now is None else now
+		now = Now() if now is None else now
 		image = image.copy()
 		edges = [s.Into(image, now) for s in shown]
 		self.edges.append((now, edges[0], shown[0].end * shown[0].tape.ps, shown[0].tape))
@@ -836,7 +843,7 @@ class Section:
 
 	def Look(self, now=None):
 		start = time.perf_counter()
-		now = time.monotonic() if now is None else now
+		now = Now() if now is None else now
 		folder = self.folder()
 		if folder != self.where:
 			self.where, self.tails, self.channels, self.errors, self.found = folder, {}, {}, {}, None

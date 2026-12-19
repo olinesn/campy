@@ -536,13 +536,15 @@ def test_a_band_above_the_files_nyquist():
 # -------------------------------------------------------------- the strip's pace (smooth, as the cameras)
 
 class Clock:
-	"""The section's clock, the test's own: liveaudio's time.monotonic, and its sleep (between reads of a ring's
-	pointer) moving it on. perf_counter stays the real one: it only times the looks."""
+	"""The section's clock, the test's own: liveaudio's time.perf_counter (Now, which also times the looks: 0 ms
+	here), and its sleep (between reads of a ring's pointer) moving it on. Its time.monotonic moves on only every
+	tick, as on Windows before Python 3.13 (1/64 s: GetTickCount64), to show the section doesn't place the strip by
+	it."""
 
-	def __init__(self, monkeypatch):
+	def __init__(self, monkeypatch, tick=1 / 64):
 		self.now = 0.0
-		monkeypatch.setattr(liveaudio, "time", types.SimpleNamespace(monotonic=lambda: self.now,
-			perf_counter=time.perf_counter, sleep=self.Sleep))
+		monkeypatch.setattr(liveaudio, "time", types.SimpleNamespace(perf_counter=lambda: self.now,
+			monotonic=lambda: self.now // tick * tick, sleep=self.Sleep))
 
 	def Sleep(self, seconds):
 		self.now += seconds
@@ -582,14 +584,17 @@ def CallX(picture, row=0):
 	return liveaudio.LEFT + 80 + int(np.argmax(lit)) if lit.any() else None
 
 
-def test_the_strip_moves_evenly_whenever_recorders_steps_come(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tick", [1e-9, 1 / 64], ids=["fine-monotonic", "windows-py312-monotonic"])
+def test_the_strip_moves_evenly_whenever_recorders_steps_come(tmp_path, monkeypatch, tick):
 	# The owner saw the strip "quite choppy, compared to the cameras and tracking" (Dell Pro Tower Plus, 18 December
 	# 2026): drawn up to the newest sound, it jumped a step (33 or 66 ms) at a time, when the section next looked.
 	# Here RECORDER writes each step 15-35 ms after it was recorded, at random; the section looks every 10 ms and the
 	# window shows it 60 times a second, on the test's own clock. A call in the sound moves left, from one shown
 	# picture to the next, as far as the time between them (4 or 5 pixels at 3.8 ms a pixel): never not at all,
-	# never back, never a step at once, whether its step came just before a look or between two
-	clock = Clock(monkeypatch)
+	# never back, never a step at once, whether its step came just before a look or between two. Also where
+	# time.monotonic moves on only every 1/64 s, as on that PC's Python 3.12: placed by it, the strip moved 15.6 or
+	# 31.2 ms at a time (4 or 8 pixels)
+	clock = Clock(monkeypatch, tick)
 	audio = tmp_path / "audio"
 	audio.mkdir()
 	rng = np.random.default_rng(1)
