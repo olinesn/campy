@@ -142,16 +142,15 @@ def test_the_section_is_checked(tmp_path):
 
 # ------------------------------------------------------------------ RECORDER's window (avisoft.window)
 
-def started_as_on_windows(tmp_path, minimize, **given):
-	# RECORDER started as on Windows, with a stand-in STARTUPINFO: what popen was given is kept (and not passed on: Linux
-	# and macOS refuse a startupinfo), and minimize(pid) is the test's
+def started_with(tmp_path, minimize, **given):
+	# RECORDER started with what popen was given kept, and minimize(pid) the test's
 	seen = {}
 
 	def popen(args, **kwargs):
-		seen["startupinfo"] = kwargs.pop("startupinfo", None)
+		seen.update(kwargs)
 		return popen_fake(args, **kwargs)
 	a = recorder(tmp_path, **given)
-	a.popen, a.startupinfo, a.minimize = popen, types.SimpleNamespace, minimize
+	a.popen, a.minimize = popen, minimize
 	return a, seen
 
 
@@ -159,19 +158,19 @@ def window_record(rec):
 	return json.loads((rec / "audio" / "avisoft.json").read_text())["window"]
 
 
-def test_recorder_opens_minimized_and_a_window_it_opens_anyway_is_minimized(tmp_path):
-	asked = []
-	a, seen = started_as_on_windows(tmp_path, lambda pid: asked.append(pid) or 1)
+def test_recorder_is_minimized_once_it_records_and_never_started_minimized(tmp_path):
 	rec = tmp_path / "rec"
+	asked = []
+	# minimize(pid) is asked once, with RECORDER's .wav files already growing
+	a, seen = started_with(tmp_path, lambda pid: asked.append((pid, sum(avisoft.Wavs(str(rec / "audio")).values()))) or 1)
 	said = a.Start(str(rec))
 	try:
-		# Started minimized, the window in front keeping the keyboard (SW_SHOWMINNOACTIVE), as its first ShowWindow
-		info = seen["startupinfo"]
-		assert info.dwFlags == avisoft.STARTF_USESHOWWINDOW == 1 and info.wShowWindow == avisoft.SW_SHOWMINNOACTIVE == 7
-		# Once it records, any window it opened its own way is minimized too; how many, written down
-		assert asked == [a.proc.pid] and said.endswith("; its window minimized (avisoft.window), in the taskbar: "
-			"leave it open")
-		assert window_record(rec) == {"asked": "minimized", "minimized_after_start": 1}
+		assert [pid for pid, _ in asked] == [a.proc.pid] and asked[0][1] > 0
+		# Started shown as usual: started minimized (STARTUPINFO), RECORDER USGH 4.4.2.36 never began recording, 2 of 2
+		# starts on the Dell Pro Tower Plus (18 December 2026)
+		assert set(seen) == {"cwd", "stdin"} # no startupinfo, nothing that sets how its window opens
+		assert said.endswith("; its window minimized (avisoft.window), in the taskbar: leave it open")
+		assert window_record(rec) == {"asked": "minimized", "windows_minimized": 1}
 	finally:
 		a.Stop()
 
@@ -179,7 +178,7 @@ def test_recorder_opens_minimized_and_a_window_it_opens_anyway_is_minimized(tmp_
 def test_recorder_records_on_when_its_window_cant_be_minimized(tmp_path):
 	def refused(pid):
 		raise OSError("access denied")
-	a, seen = started_as_on_windows(tmp_path, refused)
+	a, seen = started_with(tmp_path, refused)
 	rec = tmp_path / "rec"
 	a.Start(str(rec))
 	try:
@@ -190,20 +189,18 @@ def test_recorder_records_on_when_its_window_cant_be_minimized(tmp_path):
 
 def test_recorder_with_window_normal_opens_as_it_will(tmp_path):
 	asked = []
-	a, seen = started_as_on_windows(tmp_path, asked.append, window="normal")
+	a, seen = started_with(tmp_path, asked.append, window="normal")
 	rec = tmp_path / "rec"
 	said = a.Start(str(rec))
 	a.Stop()
-	assert seen["startupinfo"] is None and asked == [] and "minimized" not in said
+	assert "startupinfo" not in seen and asked == [] and "minimized" not in said
 	assert window_record(rec) == {"asked": "normal"}
 
 
-def test_the_window_setting_is_checked_and_minimizes_only_on_windows(tmp_path):
+def test_the_window_setting_is_checked(tmp_path):
 	with pytest.raises(avisoft.AvisoftError, match=r"avisoft\.window: 'hidden' is not one of minimized, normal\."):
 		recorder(tmp_path, window="hidden")
-	a = recorder(tmp_path)
-	assert a.Window() == "minimized" # the default
-	assert a.startupinfo is (subprocess.STARTUPINFO if WINDOWS else None)
+	assert recorder(tmp_path).Window() == "minimized" # the default
 	if not WINDOWS:
 		assert avisoft.Minimize(os.getpid()) == 0
 

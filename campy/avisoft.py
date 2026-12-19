@@ -12,10 +12,14 @@ recording's audio folder:
 
   rec_usgh.exe /CFG=<config> /DIR=<recording>\\audio /AUT
 
-Its window opens minimized (avisoft.window: minimized, the default), in the
-taskbar, so it is out of the way of the panel and the view; any window it
-opens its own way is minimized once it records. Its dialogs are left as they
-are. avisoft.window: normal leaves its window as RECORDER opens it.
+Once it records, its window is minimized (avisoft.window: minimized, the
+default), to the taskbar, out of the way of the panel and the view; its
+dialogs are left as they are. It is started shown as usual, never minimized:
+started minimized (STARTUPINFO's SW_SHOWMINNOACTIVE), RECORDER USGH 4.4.2.36
+never began recording (/AUT), 2 of 2 starts on a Dell Pro Tower Plus with a
+416H (18 December 2026), while a start shown as usual recorded 1.3-1.4 s in,
+and once minimized went on recording and closed when asked, as before.
+avisoft.window: normal leaves its window as RECORDER opens it.
 
 A configuration whose name has an underscore is refused. On a Dell Pro
 Tower Plus with a 416H and RECORDER USGH 4.4.2.36 (10 December 2026),
@@ -90,9 +94,9 @@ KEYS = {
 	"still_s": ((int, float), 10, "while the recording runs, how long RECORDER may write nothing (its ring buffer's "
 		"pointer with ring: true, else its .wav files) before it counts as hung: the panel's Audio step turns red and "
 		"an alert goes out, until it writes again. 0: not watched"),
-	"window": ((str,), "minimized", "RECORDER's window: minimized (in the taskbar, out of the way of the panel and "
-		"the view; the window in front keeps the keyboard) or normal (as RECORDER opens it). Either way campy starts and "
-		"closes RECORDER: leave it open while the recording runs"),
+	"window": ((str,), "minimized", "RECORDER's window: minimized (once RECORDER records, to the taskbar, out of the "
+		"way of the panel and the view; the window in front keeps the keyboard) or normal (as RECORDER opens it). Either "
+		"way campy starts and closes RECORDER: leave it open while the recording runs"),
 	}
 
 WINDOW = ("minimized", "normal") # avisoft.window's choices
@@ -103,7 +107,6 @@ RING_WAV, RING_INI = "ring.wav", "ring.ini" # RECORDER's ring buffer, in its bas
 RING_FLAGS = 1 # [Ring] flags: the ring buffer on (RECORDER USGH 4.4.2.36: 1 made ring.wav; 2, as saved, didn't)
 WM_CLOSE = 0x0010
 SW_SHOWMINNOACTIVE = 7 # ShowWindow: minimized, and the window in front stays in front, with the keyboard
-STARTF_USESHOWWINDOW = 0x1 # STARTUPINFO: its wShowWindow is the new program's first ShowWindow
 
 
 class AvisoftError(Exception):
@@ -355,19 +358,17 @@ class Avisoft:
 	"""
 	RECORDER USGH for one recording at a time: Check, Start(folder), Stop(). The parts that touch Windows are
 	arguments, so that tests run a stand-in RECORDER anywhere: popen starts it, dialogs(pid) reads its dialogs, close(proc)
-	asks it to close (on Windows, WM_CLOSE to its windows; elsewhere, SIGTERM). With avisoft.window: minimized, popen is
-	given startupinfo(dwFlags=, wShowWindow=) (on Windows, subprocess.STARTUPINFO; elsewhere none), so RECORDER opens
-	minimized, and once it records, minimize(pid) minimizes any of its windows still open (Minimize), in case it opened
-	them its own way.
+	asks it to close (on Windows, WM_CLOSE to its windows; elsewhere, SIGTERM). With avisoft.window: minimized,
+	minimize(pid) minimizes its windows once it records (Minimize); it is never started minimized, since RECORDER then
+	doesn't record (the module's notes).
 	"""
 
 	def __init__(self, section, say=print, popen=subprocess.Popen, dialogs=None, close=None, running=None,
-			config_folder=None, startupinfo=None, minimize=None):
+			config_folder=None, minimize=None):
 		self.section, self.say = section, say
 		self.popen = popen
 		self.dialogs = dialogs or Dialogs
 		self.close = close or self.Close
-		self.startupinfo = startupinfo or (subprocess.STARTUPINFO if sys.platform == "win32" else None)
 		self.minimize = minimize or Minimize
 		self.running = running or ProgramRunning
 		self.config_folder = config_folder or ConfigFolder()
@@ -455,12 +456,9 @@ class Avisoft:
 		minimized = self.Window() == "minimized"
 		self.record["window"] = {"asked": self.Window()}
 		self.Write()
-		shown = {}
-		if minimized and self.startupinfo is not None:
-			shown["startupinfo"] = self.startupinfo(dwFlags=STARTF_USESHOWWINDOW, wShowWindow=SW_SHOWMINNOACTIVE)
 		t0 = time.monotonic()
 		try:
-			self.proc = self.popen(args, cwd=os.path.dirname(exe) or None, stdin=subprocess.DEVNULL, **shown)
+			self.proc = self.popen(args, cwd=os.path.dirname(exe) or None, stdin=subprocess.DEVNULL)
 		except OSError as e:
 			raise AvisoftError("RECORDER USGH didn't start: {}".format(e))
 		self.record["pid"] = self.proc.pid
@@ -490,9 +488,9 @@ class Avisoft:
 		if ring:
 			said += "; its ring buffer on (avisoft.ring), so campy-live-view can read the audio as it records"
 		if minimized:
-			# Windows it opened in spite of the start's minimized (0 when it heeded it); never a reason to stop recording
+			# Only now: started minimized, RECORDER doesn't record. A failure is written down, never a reason to stop
 			try:
-				self.record["window"]["minimized_after_start"] = self.minimize(self.proc.pid)
+				self.record["window"]["windows_minimized"] = self.minimize(self.proc.pid)
 			except OSError as e:
 				self.record["window"]["minimize_failed"] = str(e)
 			said += "; its window minimized (avisoft.window), in the taskbar: leave it open"
