@@ -15,32 +15,21 @@
 
 ![campy's panel while it records three cameras. Each camera has a card: its newest picture, of five white mice in a dark box seen from a different side, and under it the camera's name (Camera0, Camera1, Camera2), a green OK, 30 frames a second, frame 306, 0 dropped and a queue of 0.0 s.](docs/images/panel-recording.png)
 
-*campy recording three cameras, as its panel (a page in the browser) shows them: each camera's newest picture, its frame rate, the frames it dropped, and how much video waits to be written. These are the [Quickstart](docs/quickstart.md)'s three emulated cameras, which play a video of five mice.*
+*campy's panel, a page in the browser, recording three cameras: each one's newest picture, frame rate and dropped frames. These are the [Quickstart](docs/quickstart.md)'s emulated cameras, which play a video of five mice.*
 
 ## What campy does
 
-- **Records many cameras at once**, each into its own video file: FLIR and Basler machine-vision cameras, and nir-eye-cam's RatCams. It doesn't record webcams.
-- **Compresses the video as it records**, on the computer's graphics card (NVIDIA, Intel or AMD) or on its processor, so that long recordings fit on a disk.
-- **Keeps the cameras in step.** With a trigger board (an Arduino or a Teensy), every camera takes each picture at the same moment, and campy lines up every camera's frames afterwards ([Triggering and synchronization](docs/sync.md)).
-- **Checks before it records**: the settings, the cameras, the USB connections, the disk and the video encoder, and says in plain words what is wrong. It never records over an earlier recording.
-- **Tracks animals while it records** (optional). With a trained [SLEAP](https://sleap.ai) model, `campy-live` finds each animal's body parts in every camera and puts them together in 3D. The result opens in [LUC3D](https://luc3d.sleap.ai).
+- **Records many cameras at once**, one video file each: FLIR and Basler machine-vision cameras, and nir-eye-cam's RatCams (not webcams).
+- **Compresses as it records**, on the graphics card (NVIDIA, Intel or AMD) or the processor, so long recordings fit on a disk.
+- **Keeps the cameras in step**: with a trigger board (an Arduino or a Teensy), every camera takes each picture at the same moment, and campy lines up their frames afterwards ([Triggering and synchronization](docs/sync.md)).
+- **Checks before it records**: the settings, cameras, USB, disk and encoder, and says in plain words what is wrong. It never records over an earlier recording.
+- **Tracks animals live** (optional): with a trained [SLEAP](https://sleap.ai) model, `campy-live` puts each animal's body parts together in 3D while it records. [LUC3D](https://luc3d.sleap.ai) opens the result.
 
 campy's own rigs record on Windows 11 and Ubuntu 24.04; the quickstart also runs on a Mac.
 
-## What you need
-
-- **A computer** with a USB 3 port for each camera (or a USB 3 card), and a disk with room for the videos. A graphics card is optional for recording: without one, campy compresses on the processor. Live tracking at the cameras' pace needs one ([Hardware](docs/hardware.md)).
-- **Cameras**: FLIR or Basler USB 3 cameras, each with a lens and a USB 3 cable, and the maker's software for them (FLIR's Spinnaker, or the open-source Aravis; Basler's pylon).
-- **A trigger board**, only to keep several cameras in step (one camera needs none): an Arduino or a Teensy, and a trigger cable for each camera ([Hardware](docs/hardware.md#what-to-buy)).
-- **Two free tools**, to install campy: Miniforge (which gives you `conda`) and git.
-
-![A campy rig drawn as a cartoon: three cameras look at two mice in a clear box, one from above and one from each side, with an infrared light beside the top camera. Each camera has a USB 3 cable to the recording computer, whose screen shows the cameras live. A small trigger board on the desk sends a trigger line to every camera, so that they all take each picture at the same moment.](docs/images/hardware-rig.svg)
-
-*A campy rig: cameras around an arena, a small trigger board that makes them take each picture at the same moment, and one computer that records them all. [Hardware](docs/hardware.md#what-to-buy) lists every part, with prices.*
-
 ## Install
 
-In a terminal (Miniforge Prompt on Windows; [Getting started](docs/getting-started.md#2-install-campy) explains each step, and how to install Miniforge and git first):
+You need two free tools first: Miniforge (which gives you `conda`) and git. [Getting started](docs/getting-started.md#2-install-campy) shows how to install them, and explains each step below. Then, in a terminal (Miniforge Prompt on Windows):
 ```
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
@@ -72,6 +61,16 @@ The three above are the ones to start with. Two more come next in most labs:
 - `campy-live` tracks the animals in 3D while campy records ([Live tracking](docs/live-tracking.md); the [Quickstart](docs/quickstart.md) tries it without a camera).
 
 [Every command](docs/README.md#commands), about 30, is listed in the docs' index with what it does and its guide.
+
+## What you need
+
+- **A computer** with a USB 3 port for each camera (or a USB 3 card), and a disk with room for the videos. A graphics card is optional for recording: without one, campy compresses on the processor. Live tracking at the cameras' pace needs one ([Hardware](docs/hardware.md)).
+- **Cameras**: FLIR or Basler USB 3 cameras, each with a lens and a USB 3 cable, and the maker's software for them (FLIR's Spinnaker, or the open-source Aravis; Basler's pylon).
+- **A trigger board**, only to keep several cameras in step (one camera needs none): an Arduino or a Teensy, and a trigger cable for each camera ([Hardware](docs/hardware.md#what-to-buy)).
+
+![A campy rig drawn as a cartoon: three cameras look at two mice in a clear box, one from above and one from each side, with an infrared light beside the top camera. Each camera has a USB 3 cable to the recording computer, whose screen shows the cameras live. A small trigger board on the desk sends a trigger line to every camera, so that they all take each picture at the same moment.](docs/images/hardware-rig.svg)
+
+*A campy rig: cameras around an arena, a small trigger board that makes them take each picture at the same moment, and one computer that records them all. [Hardware](docs/hardware.md#what-to-buy) lists every part, with prices.*
 
 ## Words you'll see
 
