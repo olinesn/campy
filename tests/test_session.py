@@ -130,6 +130,33 @@ def test_the_view_without_tracking_runs_at_display_frame_rate(tmp_path, monkeypa
 	assert s.RateArgs() == []
 
 
+def test_with_recorder_s_audio_the_view_opens_with_its_audio_section_shown(tmp_path, monkeypatch):
+	# The owner's wish (18 December 2026): when the config records audio (avisoft:), the viewer starts with its audio
+	# section shown; view: args can still start it hidden. The command campy-session builds is read by campy-live-view's
+	# own argument parser
+	from campy import liveview
+	started = []
+	monkeypatch.setattr(session.Part, "Start", lambda part: started.append(part.command) or part)
+
+	def Shown(**sections):
+		config = write_config(tmp_path / "c.yaml", {"numCams": 2, "displayFrameRate": 10}, **sections)
+		s = session.Session(session.Config(str(config)), live_python="py")
+		s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
+		started.clear()
+		s.StartView()
+		[command] = started
+		assert command[:3] == ["py", "-m", "campy.liveview"]
+		return liveview.ParseArgs(command[3:]).audio
+
+	audio = {"config": "lab416", "ring": True}
+	assert Shown(avisoft=audio) is True
+	assert Shown(avisoft=audio, view={"args": ["--no-audio"]}) is False
+	assert Shown(avisoft=audio, view={"show": True, "args": ["--audio-seconds", "3"]}) is True
+	# Without audio, hidden at first, as before; view: args can show it
+	assert Shown() is False
+	assert Shown(view={"args": ["--audio"]}) is True
+
+
 def test_campy_acquire_under_campy_session_opens_no_view_of_its_own(monkeypatch):
 	# campy-session starts campy-acquire with CAMPY_LAUNCHER in its environment (manifest.LAUNCHER_ENV)
 	from campy import acquireview, configurator, manifest
