@@ -1414,9 +1414,12 @@ class Session:
 		return ["--fps", "{:g}".format(rate)] if self.config.live is None and rate > 0 else []
 
 	def AudioArgs(self):
-		# With RECORDER's audio (avisoft:), the view opens with its audio section shown (the owner's wish, 18 December
-		# 2026): before the config's view: args, so that a --no-audio there starts it hidden
-		return ["--audio"] if getattr(self.config, "avisoft", None) is not None else []
+		# With RECORDER's audio and its ring buffer (avisoft: with ring: true), the view opens with its audio section
+		# shown (the owner's wish, 18 December 2026). Only with the ring: without it RECORDER lets no program read what
+		# it writes, and the section could only say so all recording (the owner chose this, 19 December). Before the
+		# config's view: args, so that a --no-audio there starts it hidden
+		avisoft = getattr(self.config, "avisoft", None)
+		return ["--audio"] if avisoft is not None and avisoft.get("ring") else []
 
 	def PauseArgs(self):
 		# The viewer tells planned trigger pauses (all cameras at once) from a camera stopping, as the watch does

@@ -427,11 +427,12 @@ class Channel:
 		self.samples = 0
 
 	def Add(self, x, now=None):
+		# Counted (samples) last: another thread that sees the count sees the level, peak and columns of every sample
+		# it counts
 		now = Now() if now is None else now
 		x = np.asarray(x, np.float32)
 		if not len(x):
 			return
-		self.samples += len(x)
 		peak = float(np.max(np.abs(x)))
 		if peak >= CLIP:
 			self.clipAt = now
@@ -443,17 +444,17 @@ class Channel:
 		buf = np.concatenate([self.carry, x])
 		made = len(buf) // self.column
 		self.carry = buf[made * self.column:]
-		if not made:
-			return
-		n = min(made, len(self.columns)) # more than it keeps: its newest
-		blocks = buf[len(buf) - len(self.carry) - n * self.column:len(buf) - len(self.carry)].reshape(n, self.column)
-		frames = np.lib.stride_tricks.sliding_window_view(blocks, self.nfft, axis=1)[:, ::self.hop]
-		power = np.abs(np.fft.rfft(frames * self.window, axis=-1)[..., self.bins]) ** 2
-		db = 10 * np.log10(power.mean(axis=1) / self.norm + 1e-20)
-		self.columns[(self.made + made - n + np.arange(n)) % len(self.columns)] = db
-		before, self.made = self.made, self.made + made
-		self.head = self.made % len(self.columns)
-		self.pace.Got(now, before * self.Seconds(), self.made * self.Seconds())
+		if made:
+			n = min(made, len(self.columns)) # more than it keeps: its newest
+			blocks = buf[len(buf) - len(self.carry) - n * self.column:len(buf) - len(self.carry)].reshape(n, self.column)
+			frames = np.lib.stride_tricks.sliding_window_view(blocks, self.nfft, axis=1)[:, ::self.hop]
+			power = np.abs(np.fft.rfft(frames * self.window, axis=-1)[..., self.bins]) ** 2
+			db = 10 * np.log10(power.mean(axis=1) / self.norm + 1e-20)
+			self.columns[(self.made + made - n + np.arange(n)) % len(self.columns)] = db
+			before, self.made = self.made, self.made + made
+			self.head = self.made % len(self.columns)
+			self.pace.Got(now, before * self.Seconds(), self.made * self.Seconds())
+		self.samples += len(x)
 
 	def Seconds(self):
 		"""A column's length (s): COLUMN_S, as near as whole samples make it."""
