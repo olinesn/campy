@@ -17,7 +17,7 @@ Calibration holds only as long as focus and zoom stay put, so set the lenses fir
 
 ## Calibrating
 
-1. **Record a calibration video** with the calibration board moving through the arena. Any `videoFilename` containing "calibration" is treated as one, and goes into each camera's `calibration_images/` folder, where calibration tools look for it ([Recording with campy-acquire](acquire.md#stop-recording)). Its folder is named `<date_time>_calibration` (for example `2026-12-18_14-30-05_calibration`), so it isn't taken for a recording ([Calibration recordings are marked](recordings.md#calibration-recordings-are-marked)). A slower, shorter run is enough:
+1. **Record a calibration video** with the calibration board moving through the arena. Any `videoFilename` containing "calibration" is treated as one, and goes into each camera's `calibration_images/` folder, where calibration tools look for it ([Recording with campy-acquire](acquire.md#stop-recording)). It goes into a new folder inside the config's `videoFolder`, named by the date and time it started, then `_calibration` (for example `2026-12-18_14-30-05_calibration`), so on a share or in LUC3D it isn't taken for an ordinary recording ([Calibration recordings are marked](recordings.md#calibration-recordings-are-marked)). A slower, shorter run is enough:
    ```
    campy-acquire <config>.yaml --frameRate 10 --recTimeInSec 90 --videoFilename calibration.mp4
    ```
