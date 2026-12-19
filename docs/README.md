@@ -1,6 +1,8 @@
 # campy docs
 
-Guides for recording with campy and tracking animals live while it records. The [main README](../README.md) is the short version, with every command and the page that explains it; the [settings reference](config-reference.md) lists every config key.
+Guides for recording with campy and tracking animals live while it records. The [main README](../README.md) is the front page, for new users. Below are [every guide](#guides) and [every command](#commands), with the page that explains it; the [settings reference](config-reference.md) lists every config key.
+
+## Guides
 
 | Page | What it covers |
 |---|---|
@@ -35,6 +37,34 @@ Guides for recording with campy and tracking animals live while it records. The 
 | [Development](development.md) | Running the tests, timing tests on a shared machine (under a lock such as rig-lock's `rig.py`), branches and releases |
 | [One board for the cameras and the box](design/single-board-box.md) | A design, being built: one Arduino Nano ESP32 that makes the camera pulses in hardware and runs an operant box, owned by `campy-box`, beside today's two-board setup |
 | [Rig fleet design](https://github.com/olinesn/rig-lock/blob/main/docs/rig-fleet.md) | A proposal, on hold and not built: rig checks for pull requests run from a Mac instead of self-hosted GitHub runners (the repository is public), one-command release updates on every rig, a rig dashboard and nightly checks against each rig's baseline, with diagrams. It moved to rig-lock with the lock |
+
+## Commands
+
+campy installs them all. The ones for live tracking run in its second environment, with PyTorch and sleap-nn ([Live tracking](live-tracking.md#two-python-environments)). The page after each says how to use it.
+
+- `campy-acquire`: record the cameras ([Recording](acquire.md)).
+- `campy-aim`: aim and focus the cameras, and set their aperture and gain, live and without recording; save the gains into the config ([Aiming and focusing](aim.md)).
+- `campy-notify`: send problems as Slack direct messages, and keep a healthchecks.io heartbeat for unattended recordings ([Alerts](alerts.md)).
+- `campy-watch`: beside `campy-live`, send alerts for what only the live view shows: cameras out of step, frames lost before campy got them, and how the tracking is doing ([Alerts](alerts.md#beside-campy-live-campy-watch)).
+- `campy-config`: check, show and compare configs without recording (`check`, `show`, `diff`, `where`, `new`); rig profiles ([Configs](configs.md)).
+- `campy-encode-sweep`, `campy-encode-quality`: measure how many cameras each encoder keeps up with, and what each quality costs ([Video encoding](encoding.md#scaling-the-number-of-cameras)).
+- `campy-encode-check`: check, once per computer, that each encoder records every gray level and colour right, in full and limited range, as `colorRange: "full"` needs ([Installation](install.md), [Full-range video](encoding.md#full-range-video-colorrange)).
+- `campy-flir-reset`: reset FLIR cameras a restart left at USB 2 speed (through Spinnaker or Aravis); turn Spinnaker's GigE search off ([FLIR cameras](flir.md)).
+- `campy-linux-setup`: on Linux, once per computer: give the FLIR cameras to their users and raise USB buffer memory, without Spinnaker's installer ([FLIR cameras](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)).
+- `campy-align`, `campy-synctest`: put every camera on the trigger's timeline; check that cameras expose together ([Triggering and synchronization](sync.md)).
+- `campy-syncmatch`: match the sync line's pulses that another recorder (ephys, photometry, audio) saw to the trigger board's plan, and give each camera frame's time on that recorder's clock ([Triggering and synchronization](sync.md#matching-the-recorders-pulses-campy-syncmatch)).
+- `campy-session`: a tracked recording in one command (`run`), from a page in the browser (`panel`), and what to do after a clean stop (`post`: remux, export, copy) ([Live tracking](live-tracking.md#in-one-command-campy-session)).
+- `campy-live`: track animals live, in 2D and 3D, while campy records ([Live tracking](live-tracking.md)).
+- `campy-live-view`: watch the cameras and the tracking live ([Watching it live](live-view.md)).
+- `campy-cage`: make the cage that the 3D is kept inside from a box's own 1-inch grid, with no clicking, and check that each camera's picture matches its calibration ([3D poses](pose3d.md#the-cage-from-the-enclosures-grid-campy-cage)).
+- `campy-calibrate`: make a calibration from a recording of the calibration board, through calibrat3, with no clicking; the panel's `calibrate` step runs it after each calibration recording ([Calibration](calibration.md#a-calibration-every-day-made-by-itself-calibrat3)).
+- `campy-live-export`: open a tracked recording in LUC3D ([Live tracking](live-tracking.md#opening-a-tracked-recording-in-luc3d)).
+- `campy-live-flag`, `campy-label-pack`, `campy-label-merge`, `campy-model-eval`, `campy-model-fit`: find the frames a model gets wrong, label them for the next model, and compare models on a rig ([Models](models.md)).
+- `campy-train-check`: read a sleap-nn training config and say which settings will cost hours or change what the model sees, before training starts ([Models](models.md#checking-a-config-before-a-long-run)).
+- `campy-infer`: SLEAP predictions on recorded videos, about 10 times faster than `sleap-nn track`, as ordinary `.slp` files ([Offline inference](offline-inference.md#poses-from-recorded-videos-campy-infer)).
+- `campy-rules`: switch TTL outputs from the live poses (an animal in a region, two animals close), for closed-loop experiments ([Closed-loop outputs](closed-loop.md)).
+- `campy-box`: run an operant box's task (states, timers, trials) on the outputs board: sensors in, servos and valves out, every event stamped with the camera frame ([Operant boxes](operant-boxes.md)).
+- `campy-ephys`: read a Neuropixels probe live from SpikeGLX (read-only), filter it and find its spikes; `bench` measures what that costs; `train` and `evaluate` make and check a live sorter from a Kilosort 4 sort, which can also find spikes with its templates ([Live electrophysiology](live-ephys.md)).
 
 ## Keeping these pages current
 
