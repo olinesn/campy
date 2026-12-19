@@ -2,7 +2,7 @@
 How smoothly campy-live-view's audio strip (u) moves, beside the cameras' view (campy/liveaudio.py,
 campy/liveviewqt.py), on any computer, without cameras or RECORDER.
 
-A feeding process writes 8 synthetic cameras at 60 fps (720x540 mono) and campy-live's rows for every frame (2D,
+A feeding process writes 8 synthetic cameras at --fps (60; 720x540 mono) and campy-live's rows for every frame (2D,
 3 mice), as pull request 714's frame-time bench did, and a stand-in for RECORDER's ring buffer
 (tests/fake_recorder/ringwav.py, as the tests write it): two 250 kHz channels of noise and call-like sweeps, 8,192
 samples a step, as RECORDER moves its pointer. Each step is written --delay-ms (16) plus up to --jitter-ms (20, at
@@ -20,17 +20,22 @@ Out (a .json, and printed):
 - delay_ms: from a sound to its reaching the strip's right edge on the screen, sampled every millisecond (the screen
   shows the last picture shown): p50, p99, max
 
-    python bench/live_audio_strip.py out.json [--seconds 40] [--off] [--campy <folder>]
+    python bench/live_audio_strip.py out.json [--seconds 40] [--off] [--campy <folder>] [--fps 60] [--size 1800x960]
 
 --off leaves the strip off (the cameras' view alone); --campy imports campy (and the tests' stand-in) from another
-copy of the repository, to measure it the same way.
+copy of the repository, to measure it the same way; --size is the viewer's window.
+
+results_per_s shows what the strip costs the cameras' view only when the view can't keep up with the feed: at 60 fps
+a Mac's or the Dell Pro Tower Plus's view draws every result with the strip or without (59 a second), the strip's
+work fitting in the time between, while in real use on that PC it drew 54-57. A faster feed (--fps 120 or more) has
+the view draw as many as it can, so that the strip's cost shows in how many fewer it draws.
 """
 
 import argparse, json, multiprocessing as mp, os, sys, tempfile, time
 
 import numpy as np
 
-CAMS, FPS, H, W, MICE, NODES, RATE, STEP = 8, 60, 540, 720, 3, 15, 250000, 8192
+CAMS, H, W, MICE, NODES, RATE, STEP = 8, 540, 720, 3, 15, 250000, 8192
 SETTLE_S = 3.0 # the first seconds are left out of the strip's numbers (the viewer starting)
 # Times are time.perf_counter's, in both processes (one clock on Windows, macOS and Linux): time.monotonic moves on
 # only every 15.6 ms on Windows before Python 3.13
@@ -53,17 +58,17 @@ def Sound(start, n, channel, rng):
 	return x
 
 
-def Feed(root, prefix, recording, stop, ready, t0, delay_s, jitter_s):
+def Feed(root, prefix, recording, stop, ready, t0, delay_s, jitter_s, fps):
 	Paths(root)
 	from campy import live, livefeed, liveresults
 	from fake_recorder.ringwav import RingWriter
-	writers = [livefeed.RingWriter(livefeed.RingName(prefix, c), (H, W), np.uint8, slots=8, frameRate=FPS,
+	writers = [livefeed.RingWriter(livefeed.RingName(prefix, c), (H, W), np.uint8, slots=8, frameRate=fps,
 		cameraName="Camera{}".format(c), description=json.dumps({"kind": livefeed.CAMERA_KIND,
 		"folder": os.path.join(recording, "Camera{}".format(c))})) for c in range(CAMS)]
 	rows = live.RowType(CAMS, MICE, NODES, 0)
 	pub = liveresults.Publisher(liveresults.RingName(prefix), rows, cameras=["Camera{}".format(c) for c in range(CAMS)],
 		rings=[livefeed.RingName(prefix, c) for c in range(CAMS)], edges=[[k, k + 1] for k in range(NODES - 1)],
-		animals=MICE, frame_rate=FPS)
+		animals=MICE, frame_rate=fps)
 	audio = os.path.join(recording, "audio")
 	os.makedirs(audio, exist_ok=True)
 	with open(os.path.join(audio, "avisoft.json"), "w") as f:
@@ -83,7 +88,7 @@ def Feed(root, prefix, recording, stop, ready, t0, delay_s, jitter_s):
 			ring.Write(np.round(np.clip(x, -1, 0.9999) * 32767).astype("<i2").tobytes())
 			steps += 1
 			due = max(due, start + (steps + 1) * STEP / RATE + delay_s + rng.uniform(0, jitter_s))
-		if now >= start + n / FPS:
+		if now >= start + n / fps:
 			n += 1
 			host = time.perf_counter_ns()
 			for c, w in enumerate(writers):
@@ -136,6 +141,8 @@ def main(argv=None):
 		help="The repository whose campy to measure (default: this one).")
 	p.add_argument("--delay-ms", type=float, default=16)
 	p.add_argument("--jitter-ms", type=float, default=20)
+	p.add_argument("--fps", type=float, default=60, help="The cameras' frame rate (60).")
+	p.add_argument("--size", default="1800x960", help="The viewer's window, WxH (1800x960).")
 	a = p.parse_args(argv)
 	root = os.path.abspath(a.campy)
 	Paths(root)
@@ -145,7 +152,7 @@ def main(argv=None):
 	prefix = "astrip{}".format(os.getpid())
 	stop, ready, t0 = mp.Event(), mp.Event(), mp.Value("d", 0.0)
 	feed = mp.Process(target=Feed, args=(root, prefix, recording, stop, ready, t0, a.delay_ms / 1e3,
-		a.jitter_ms / 1e3))
+		a.jitter_ms / 1e3, a.fps))
 	feed.start()
 	ready.wait(30)
 
@@ -181,7 +188,7 @@ def main(argv=None):
 
 	summaryPath = a.out + ".summary.json"
 	args = liveview.ParseArgs(["--name", prefix, "--cameras", str(CAMS), "--gui", "qt", "--priority", "normal",
-		"--seconds", str(a.seconds), "--summary", summaryPath, "--size", "1800x960", "--bookmarks",
+		"--seconds", str(a.seconds), "--summary", summaryPath, "--size", a.size, "--bookmarks",
 		os.path.join(recording, "b.csv")] + ([] if a.off else ["--audio", "--audio-folder",
 		os.path.join(recording, "audio")]))
 	began = time.perf_counter()
@@ -192,8 +199,10 @@ def main(argv=None):
 		stop.set()
 		feed.join(10)
 	summary = json.load(open(summaryPath))
-	out = {"strip": "off" if a.off else "smooth" if smooth else "as drawn", "campy": root,
-		"seconds": a.seconds, "results_per_s": round(summary["results_drawn"] / a.seconds, 1)}
+	painted = hasattr(liveviewqt, "AudioView") # its own widget paints the strips (no picture made each show)
+	out = {"strip": "off" if a.off else "painted" if painted else "smooth" if smooth else "as drawn", "campy": root,
+		"seconds": a.seconds, "fps": a.fps, "size": a.size,
+		"results_per_s": round(summary["results_drawn"] / a.seconds, 1)}
 	if not a.off and sections:
 		s = sections[-1]
 		ring = s.lastRing
@@ -205,7 +214,7 @@ def main(argv=None):
 	with open(a.out, "w") as f:
 		json.dump(out, f, indent=1)
 	print(json.dumps({k: v for k, v in out.items() if k != "summary"}, indent=1))
-	for k in ("draw_ms", "audio_look_ms", "audio_show_ms", "audio_shown", "shown_after_frame_ms"):
+	for k in ("draw_ms", "audio_look_ms", "audio_show_ms", "audio_paint_ms", "shown_after_frame_ms"):
 		if k in summary:
 			print(k, summary[k])
 	return code

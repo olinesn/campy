@@ -605,7 +605,10 @@ def test_the_audio_view_paints_the_sections_picture_adding_only_the_new_pixels(q
 	section.Want(w, h)
 	view = qt.liveviewqt.AudioView(types.SimpleNamespace(audioPaintMs=[]))
 	view.resize(w, h)
-	shows, frame, moved, two, black = 0, 0, False, 0, 0
+	updates = [] # what each show asked Qt to paint again: all of it, or only the strips
+	update = view.update
+	view.update = lambda *region: (updates.append(region), update(*region))[1]
+	shows, frame, moved, two, black, strips = 0, 0, False, 0, 0, 0
 	for ms in range(2500):
 		clock.now = ms / 1000
 		recorder.Write(clock.now)
@@ -623,7 +626,7 @@ def test_the_audio_view_paints_the_sections_picture_adding_only_the_new_pixels(q
 			continue
 		had = {s.tape: (view.tapes[s.tape].end, view.tapes[s.tape].coloured) if s.tape in view.tapes else None
 			for s in shown}
-		added = view.added
+		added, same = view.added, image is view.drawn
 		assert view.Show(section, now=clock.now) is not None
 		shows += 1
 		new = 0
@@ -634,6 +637,9 @@ def test_the_audio_view_paints_the_sections_picture_adding_only_the_new_pixels(q
 				assert s.end - had[s.tape][0] <= 2 * 0.05 / s.tape.ps + 1 # a step's pixels or two, no more
 				new += s.end - had[s.tape][0]
 		assert view.added - added == new
+		# The levels' part painted again only when the section drew it again; else only the strips
+		assert updates.pop() == ((view.Strips(),) if same else ())
+		strips += same
 		for s, right in view.strips:
 			pieces, dark = s.Pieces(right)
 			two, black = two + (len(pieces) == 2), black + (dark > 0)
@@ -644,7 +650,7 @@ def test_the_audio_view_paints_the_sections_picture_adding_only_the_new_pixels(q
 				labels[y - 14:y + 6, x - 3:x + 60] = True
 		assert np.array_equal(got[~labels], want[~labels])
 		assert np.abs(got[labels].astype(int) - want[labels]).mean() < 4 and got[labels].max() >= 200
-	assert moved and shows >= 100
+	assert moved and shows >= 100 and not updates and 0.2 * shows < strips < 0.8 * shows # some of each
 	assert two > 0 # round the tape's end (as-shown: the strip's part before the first sound, at p < 0)
 	assert black > 0 if seconds == 1.0 else black == 0
 	assert any(s.coloured >= 2 for s in section.Drawn()[1]) # the new floor's colouring was shown

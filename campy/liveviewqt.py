@@ -248,13 +248,15 @@ class TapeView:
 class AudioView(QtWidgets.QWidget):
 	"""
 	The audio section (u), under the view and as wide as it. Its thread draws
-	the levels' part (liveaudio.Section.Drawn), a few times a second at most:
-	that is converted for Qt only when it is new. Each channel's strip is
-	placed at the moment it is shown (Show: liveaudio.Section.Place) and
+	the levels' part (liveaudio.Section.Drawn) as new sound comes (30 times a
+	second, with RECORDER's steps): that is painted again only then, and only
+	outside the strips, from the section's own picture. Each channel's strip
+	is placed at the moment it is shown (Show: liveaudio.Section.Place) and
 	painted from its tape's pixels (TapeView), which get only the pixels new
-	since: nothing as large as the section is copied or converted with each
-	result, as was before (Section.Picture: a copy of the whole picture, each
-	strip put in, and a new QPixmap of it).
+	since; only the strips are painted again when only they moved. Nothing
+	as large as the section is copied or converted with each result, as was
+	before (Section.Picture: a copy of the whole picture, each strip put in,
+	a new QPixmap of it, and a QLabel painting all of it).
 	"""
 
 	def __init__(self, viewer):
@@ -263,7 +265,7 @@ class AudioView(QtWidgets.QWidget):
 		self.setAttribute(Qt.WA_OpaquePaintEvent) # paintEvent covers every pixel
 		self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
 		self.drawn = None # the section's picture (numpy) the back is of
-		self.back = None # it, for Qt
+		self.back = None # it, for Qt (sharing its memory)
 		self.tapes = {} # Tape: its TapeView
 		self.strips = [] # (liveaudio.Shown, the pixel right of its right edge): as last placed
 		self.added = 0 # pixels put into tapes' views, all told
@@ -274,9 +276,10 @@ class AudioView(QtWidgets.QWidget):
 		image, shown = section.Drawn()
 		if image is None or (not shown and image is self.drawn):
 			return None
-		if image is not self.drawn:
-			self.drawn = image
-			self.back = Wrapped(np.ascontiguousarray(image)).convertToFormat(QtGui.QImage.Format_RGB32)
+		whole = image is not self.drawn
+		if whole: # painted from as it is, outside the strips: the section never changes a picture it gave
+			self.drawn = np.ascontiguousarray(image)
+			self.back = Wrapped(self.drawn)
 		placed = section.Place(shown, now)
 		tapes = {}
 		for s in shown:
@@ -284,17 +287,31 @@ class AudioView(QtWidgets.QWidget):
 			self.added += view.Add(s)
 		self.tapes = tapes
 		self.strips = [(s, right) for s, (right, edge) in zip(shown, placed)]
-		self.update()
+		if whole:
+			self.update()
+		else: # only the strips moved: only they are painted again
+			self.update(self.Strips())
 		return placed
+
+	def Strips(self):
+		# Where the strips are, as a QRegion
+		region = QtGui.QRegion()
+		for s, right in self.strips:
+			region += QtCore.QRect(s.x, s.y, s.tape.w, s.tape.h)
+		return region
 
 	def paintEvent(self, event):
 		start = time.perf_counter()
 		painter = QtGui.QPainter(self)
 		back = self.back
-		if back is None or back.width() < self.width() or back.height() < self.height():
-			painter.fillRect(self.rect(), QtGui.QColor(*liveaudio.BACK[::-1]))
-		if back is not None:
-			painter.drawImage(0, 0, back)
+		outside = event.region() - self.Strips() # the levels' part, not under a strip
+		if not outside.isEmpty():
+			painter.setClipRegion(outside)
+			if back is None or back.width() < self.width() or back.height() < self.height():
+				painter.fillRect(self.rect(), QtGui.QColor(*liveaudio.BACK[::-1]))
+			if back is not None:
+				painter.drawImage(0, 0, back)
+			painter.setClipping(False)
 		for s, right in self.strips:
 			view, h = self.tapes.get(s.tape), s.tape.h
 			if view is None:
