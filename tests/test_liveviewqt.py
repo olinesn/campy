@@ -559,7 +559,9 @@ def test_the_audio_section_under_the_view(qt, window, tmp_path, capsys):
 	assert len(viewer.audioShowMs) == shows + 1 and win.audioShown is not before and win.audioAt >= at
 	win.AudioAlone() # a result has just come: not again
 	assert len(viewer.audioShowMs) == shows + 1
-	win.audioAt -= qt.liveviewqt.AUDIO_ALONE_S
+	# Past AUDIO_ALONE_S, not on it: on Windows before Python 3.13, time.monotonic moves on every 15.6 ms, and two
+	# reads in one tick give now - audioAt a rounding under it (0.04999...) about 4 times in 10
+	win.audioAt -= qt.liveviewqt.AUDIO_ALONE_S + 0.02
 	win.AudioAlone()
 	assert len(viewer.audioShowMs) == shows + 2
 	strip = viewer.Summary(1.0)["audio_strip"] # how it moved, as shown, and said at the end (campy-live-view.log)
