@@ -18,11 +18,28 @@ December 2026, 8 cameras and live 3D, two 20-minute recordings), a reader
 polling it every 5 or 10 ms had each sync pulse 42 ms after it happened
 (median; 72 ms for 99 in 100, 90 ms at most) and was never refused the file.
 Without a ring buffer, each channel's newest .wav file is read as it grows,
-when it can be (another program's, or one RECORDER has closed). This reads in
-a thread of its own (Section), every 50 ms (EVERY_S: up to that much more
-delay), and draws the section's picture there too: the window's drawing
-thread only shows it, so the cameras' view and its timing are not held up by
-it.
+when it can be (another program's, or one RECORDER has closed). This looks
+in a thread of its own (Section), every 10 ms (EVERY_S, on a fixed beat),
+and draws the section's picture there when new sound comes: the window's
+drawing thread only puts each channel's strip in it where the strip is at
+that moment (a copy of the picture and a slice or two of the strip's
+pixels), so the cameras' view and its timing are not held up by it.
+
+The strip moves on evenly, as the cameras do (Pace, Tape). Drawn up to the
+newest sound read, as it was until December 2026, it jumped a step at a
+time: a look brought 0, 33 or 66 ms of new sound (RECORDER's steps), a look
+came every 63-65 ms (50 ms, and the look's 13-15 ms), and Qt showed the
+newest picture on a 50 ms timer of its own, so the owner saw it "quite
+choppy, compared to the cameras and tracking" (Dell Pro Tower Plus, 18
+December 2026). Now each pixel of a channel's strip is a fixed stretch of its
+sound, drawn once, and the strip's right edge is at the clock less a lag: the
+longest the section waited for new sound over the last 3 s, so the sound
+there has almost always come. Qt shows the strip with each of the cameras'
+results (campy/liveviewqt.py), so it moves as far as the time between them,
+a whole pixel at a time. It never goes past the newest sound drawn (late
+sound: it waits there) nor back. The lag holds the strip a steady distance
+behind the newest sound read (about one of RECORDER's steps, and how late
+they come), rather than between 0 and 0.1 s and more behind it.
 
 For each channel, a row:
 - its level: a bar from -90 to 0 dBFS, the RMS over the last 0.1 s (a full
@@ -32,8 +49,8 @@ For each channel, a row:
   10 ms (the mean power of 512-point Hann windows, half overlapped: 488 Hz
   bins at 250 kHz), from --audio-khz's low (20 kHz) at the bottom to its high
   (125 kHz, or the file's Nyquist) at the top; the colour is the dB above
-  the channel's floor (its median over the picture, followed slowly),
-  black at the floor, white --audio-range-db (30) above it.
+  the channel's floor (its median over the picture, followed over about
+  0.25 s), black at the floor, white --audio-range-db (30) above it.
 
 Bit 0 of each 16-bit sample is set to 0 before any of this: on the 416H the
 sync channel's bit 0 is its digital input (DIN), the trigger's pulses, not
@@ -105,9 +122,19 @@ RING_MOST = 0.75 # of the ring: read at most this much at once (older, RECORDER 
 RING_AGAIN_S = 0.001 # a pointer that seems to have gone back, or on by over half the ring, is read again after this
 RING_TRIES = 5 # this many times at most, until two reads agree
 RECORD = "avisoft.json" # in the audio folder (avisoft.RECORD)
-EVERY_S = 0.05 # the thread reads and draws this often
+EVERY_S = 0.01 # the thread looks for new sound this often (on a fixed beat)
 HEADER_BYTES = 1 << 16 # a .wav file's chunks before its samples are within this
-FLOOR_FOLLOW = 0.2 # how fast the colours' floor follows the picture's median, a look
+FLOOR_S = 0.25 # the colours' floor follows the picture's median over about this long
+FLOOR_EVERY_S = 0.1 # the median, taken again this often
+FLOOR_STEP_DB = 0.5 # a strip's pixels coloured again when the floor has moved this far (else only its new ones)
+LAG_WINDOW_S = 3.0 # the strip's lag: the longest the section waited for new sound over this long (Pace)
+LAG_ABOVE_S = 0.1 # but at most this much more than the median wait (a hiccup doesn't hold the strip back long)
+LAG_MARGIN_S = 0.004 # and this much more
+LAG_START_S = 0.07 # the lag before any wait is measured: two of RECORDER's 33 ms steps
+LAG_SLEW = 0.05 # the lag changes by at most this many seconds a second (the strip 5% slower or faster)
+LAG_JUMP_S = 0.25 # a lag this far from what it should be goes to it at once (sound skipped, or a long hiccup)
+TAPE_EXTRA_S = 1.0 # the strip's pixels kept beyond the seconds it shows (its lag)
+DRAW_EVERY_S = 0.1 # the levels' part is drawn again at least this often (with no new sound: its count)
 ROW_H = 84 # px: each channel's row, in a window
 TITLE_H = 22 # px: the line above the rows
 LEFT = 178 # px: the level's part of a row, left of the spectrogram
@@ -118,6 +145,13 @@ WARN = (40, 40, 255)
 FINE = (90, 200, 90)
 FAIR = (0, 200, 230)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
+
+
+def Now():
+	"""The section's clock: time.perf_counter. Not time.monotonic, which on Windows before Python 3.13 moves on
+	only every 15.6 ms (GetTickCount64, as on the Dell Pro Tower Plus's Python 3.12, 18 December 2026): a strip
+	placed by it would move 15.6 or 31.2 ms of sound at a time, not as far as the time between pictures."""
+	return time.perf_counter()
 
 
 class WavError(Exception):
@@ -188,7 +222,7 @@ class WavTail:
 		self.fmt = None
 		self.pos = 0 if start else None # bytes of samples read; None: on first sight, only its last back_s
 		self.length = None # the file's, at the last look
-		self.grewAt = None # when its length last changed (monotonic); None: not seen to yet
+		self.grewAt = None # when its length last changed (Now); None: not seen to yet
 		self.closed = False # its header's sizes say its whole length: RECORDER has closed it
 		self.end = None # bytes of samples in it, at the last look
 
@@ -197,7 +231,7 @@ class WavTail:
 		return self.closed and self.end is not None and self.pos is not None and self.pos >= self.end
 
 	def Read(self, back_s=SECONDS, now=None):
-		now = time.monotonic() if now is None else now
+		now = Now() if now is None else now
 		with open(self.path, "rb") as f:
 			f.seek(0, os.SEEK_END)
 			length = f.tell() # the open file's: a folder's listing may lag behind a file being written (NTFS)
@@ -356,7 +390,11 @@ class RingTail:
 
 
 class Channel:
-	"""One channel's level and spectrogram, from its samples as they come (Add)."""
+	"""
+	One channel's level and spectrogram, from its samples as they come (Add):
+	its columns (dB), the last seconds and TAPE_EXTRA_S more, column c (made
+	counts them) the channel's sound from c x COLUMN_S on, and its Pace.
+	"""
 
 	def __init__(self, name, rate, seconds=SECONDS, band_khz=BAND_KHZ):
 		self.name, self.rate = name, rate
@@ -373,17 +411,23 @@ class Channel:
 			keep = freqs > 0
 		self.bins = np.flatnonzero(keep)
 		self.band = (float(freqs[self.bins[0]]), float(freqs[self.bins[-1]]))
-		self.columns = np.full((max(1, int(round(seconds / COLUMN_S))), len(self.bins)), np.nan, np.float32) # dB
-		self.head = 0 # where the next column goes
+		self.shown = max(1, int(round(seconds / COLUMN_S))) # columns in the picture (Picture)
+		self.columns = np.full((self.shown + int(round(TAPE_EXTRA_S / COLUMN_S)), len(self.bins)), np.nan,
+			np.float32) # dB, column c at c % len
+		self.made = 0 # columns made: the newest is made - 1
+		self.head = 0 # where the next column goes (made % len)
+		self.pace = Pace() # where the strip shows the channel's sound, at a moment
 		self.carry = np.zeros(0, np.float32) # samples not yet a column's
 		self.recent = np.zeros(0, np.float32) # the last LEVEL_S's samples
 		self.peak = (-np.inf, -np.inf) # the highest peak (dBFS) and when
 		self.clipAt = -np.inf
 		self.floor = None # the colours' (dB)
+		self.flooredAt = None # when it last followed the picture
+		self.middle = (None, -np.inf) # the median it follows, and when taken
 		self.samples = 0
 
 	def Add(self, x, now=None):
-		now = time.monotonic() if now is None else now
+		now = Now() if now is None else now
 		x = np.asarray(x, np.float32)
 		if not len(x):
 			return
@@ -397,18 +441,41 @@ class Channel:
 		keep = max(1, int(LEVEL_S * self.rate))
 		self.recent = np.concatenate([self.recent, x[-keep:]])[-keep:]
 		buf = np.concatenate([self.carry, x])
-		n = len(buf) // self.column
-		self.carry = buf[n * self.column:]
-		if not n:
+		made = len(buf) // self.column
+		self.carry = buf[made * self.column:]
+		if not made:
 			return
-		n = min(n, len(self.columns)) # more than the picture holds: its newest
+		n = min(made, len(self.columns)) # more than it keeps: its newest
 		blocks = buf[len(buf) - len(self.carry) - n * self.column:len(buf) - len(self.carry)].reshape(n, self.column)
 		frames = np.lib.stride_tricks.sliding_window_view(blocks, self.nfft, axis=1)[:, ::self.hop]
 		power = np.abs(np.fft.rfft(frames * self.window, axis=-1)[..., self.bins]) ** 2
 		db = 10 * np.log10(power.mean(axis=1) / self.norm + 1e-20)
-		rows = (self.head + np.arange(n)) % len(self.columns)
-		self.columns[rows] = db
-		self.head = (self.head + n) % len(self.columns)
+		self.columns[(self.made + made - n + np.arange(n)) % len(self.columns)] = db
+		before, self.made = self.made, self.made + made
+		self.head = self.made % len(self.columns)
+		self.pace.Got(now, before * self.Seconds(), self.made * self.Seconds())
+
+	def Seconds(self):
+		"""A column's length (s): COLUMN_S, as near as whole samples make it."""
+		return self.column / self.rate
+
+	def Floor(self, now):
+		"""The colours' floor (dB): the median of the columns it keeps (taken every FLOOR_EVERY_S), followed over about
+		FLOOR_S; None before any sound."""
+		middle, at = self.middle
+		if middle is None or not 0 <= now - at < FLOOR_EVERY_S:
+			kept = self.columns[::3]
+			filled = kept[np.isfinite(kept)]
+			if len(filled):
+				middle = float(np.median(filled))
+				self.middle = (middle, now)
+		if middle is not None:
+			if self.floor is None:
+				self.floor = middle
+			else:
+				self.floor += (1 - np.exp(-max(0.0, now - self.flooredAt) / FLOOR_S)) * (middle - self.floor)
+			self.flooredAt = now
+		return self.floor
 
 	def Level(self):
 		"""The RMS of the last LEVEL_S, dBFS (a full scale sine: -3), or None before any sample."""
@@ -424,8 +491,9 @@ class Channel:
 		return now - self.clipAt <= CLIP_HOLD_S
 
 	def Picture(self):
-		"""The spectrogram, oldest column first: (bins, columns) dB, the highest frequency at the top; NaN: no sound yet."""
-		return np.roll(self.columns, -self.head, axis=0).T[::-1]
+		"""The spectrogram of the last seconds, oldest column first: (bins, columns) dB, the highest frequency at the
+		top; NaN: no sound yet."""
+		return np.roll(self.columns, -self.head, axis=0)[-self.shown:].T[::-1]
 
 	def Strongest(self):
 		"""The frequency (Hz) of the newest column's strongest bin, or None."""
@@ -433,6 +501,193 @@ class Channel:
 		if not np.isfinite(newest).any():
 			return None
 		return float(self.bins[int(np.nanargmax(newest))] * self.rate / self.nfft)
+
+
+class Pace:
+	"""
+	Where a channel's strip shows its sound at a moment (At: seconds of the
+	channel's sound, from its first sample read), so that it moves on evenly.
+	New sound comes in steps: RECORDER moves its ring's pointer every 8,192
+	samples (33 ms at 250 kHz), and the section looks every EVERY_S. Drawn up
+	to the newest sound, the strip would jump a step at a time, unevenly. So
+	it is drawn up to the clock less a lag, a moment the sound has almost
+	always reached by then: the longest the section waited for new sound over
+	the last LAG_WINDOW_S (from a look that found some back to the end of the
+	sound it had before; at most LAG_ABOVE_S more than the median of those
+	waits, so that one hiccup doesn't hold the strip back for long), and
+	LAG_MARGIN_S more. Got measures the waits. The lag follows them by at
+	most LAG_SLEW seconds a second, so the strip goes at most that much slower
+	or faster; a lag more than LAG_JUMP_S off goes to the right one at once
+	(after sound was skipped or lost, the waits all longer). The strip never
+	goes past the newest sound drawn, nor back from where it was shown
+	(Shown.Into). The clock is the one the looks are timed by (Now, or a
+	test's).
+	"""
+
+	def __init__(self):
+		self.waits = deque() # (a look that found new sound, how long since the end of the sound before it)
+		self.anchor = None # (a moment, the lag then, the lag it goes to)
+
+	def Got(self, now, before, after):
+		"""A look at now found the channel's sound from before to after (seconds)."""
+		if self.anchor is None: # the first sound: its end LAG_START_S from now
+			lag = now - after + LAG_START_S
+			self.anchor = (now, lag, lag)
+			return
+		self.waits.append((now, now - before))
+		while self.waits[0][0] < now - LAG_WINDOW_S:
+			self.waits.popleft()
+		waits = [w for _, w in self.waits]
+		target = min(max(waits), float(np.median(waits)) + LAG_ABOVE_S) + LAG_MARGIN_S
+		self.anchor = (now, Lag(self.anchor, now), target)
+
+	def At(self, now, anchor=None):
+		"""The channel's sound (s) at the strip's right edge at now (of anchor, as Got last left it); None before any."""
+		anchor = self.anchor if anchor is None else anchor
+		return None if anchor is None else now - Lag(anchor, now)
+
+
+def Lag(anchor, now):
+	# The strip's lag at now: from the anchor's, towards its target by at most LAG_SLEW a second (at once when far off)
+	at, lag, target = anchor
+	if abs(target - lag) > LAG_JUMP_S:
+		return target
+	most = LAG_SLEW * max(0.0, now - at)
+	return lag + min(max(target - lag, -most), most)
+
+
+class Tape:
+	"""
+	A channel's spectrogram in the strip's pixels, w x h: each pixel column a
+	fixed stretch of the channel's sound (pixel p from p x ps, ps = seconds /
+	w), so that the strip moves a whole pixel at a time and a pixel never
+	changes as it moves. Narrower than a column, a pixel shows the column its
+	middle is in; wider, the mean of the columns whose middles are in it (in
+	dB); each row the loudest of its frequency bins (a narrow call is not
+	averaged away). Update draws the pixels the channel's new columns complete
+	(each once), the last seconds and TAPE_EXTRA_S more (for the lag), and
+	colours them from the channel's floor; View is what the window's thread
+	shows, the thread drawing on.
+	"""
+
+	def __init__(self, channel, w, h, seconds, range_db):
+		self.channel, self.w, self.h, self.rangeDb = channel, w, h, range_db
+		self.ps = seconds / w # the sound (s) a pixel shows
+		self.cs = channel.Seconds()
+		self.n = w + int(np.ceil(TAPE_EXTRA_S / self.ps)) # pixels kept: pixel p at p % n
+		self.db = np.full((h, self.n), np.nan, np.float32)
+		self.colors = np.zeros((h, self.n, 3), np.uint8)
+		self.floor = None # the floor its pixels were coloured from (all of them, but its newest)
+		self.end = None # the first pixel not drawn yet (all its columns not made)
+		self.made = None # the channel's columns when last drawn
+		self.edge = None # the sound (s) at the right edge of what was last shown (the window's thread's)
+
+	def Columns(self, p):
+		# Pixels p's columns: (the first, the last)
+		if self.ps <= self.cs:
+			c = np.floor((p + 0.5) * self.ps / self.cs).astype(np.int64)
+			return c, c
+		return np.ceil(p * self.ps / self.cs - 0.5).astype(np.int64), \
+			np.ceil((p + 1) * self.ps / self.cs - 0.5).astype(np.int64) - 1
+
+	def End(self, made):
+		# The first pixel not all of whose columns are made
+		p = int(np.floor(made * self.cs / self.ps))
+		while self.Columns(np.array([p - 1]))[1][0] >= made:
+			p -= 1
+		while self.Columns(np.array([p]))[1][0] < made:
+			p += 1
+		return p
+
+	def Update(self, now):
+		"""The pixels the channel's new columns complete, drawn, and all of them coloured; whether any were."""
+		channel = self.channel
+		if channel.made == self.made:
+			return False
+		self.made = channel.made
+		end = self.End(channel.made)
+		start = end - self.n if self.end is None else max(self.end, end - self.n)
+		if end > start:
+			p = np.arange(start, end)
+			self.db[:, p % self.n] = self.Draw(p)
+		self.end = end
+		floor = channel.Floor(now)
+		floor = floor if floor is not None else -120.0
+		if self.floor is None or abs(floor - self.floor) >= FLOOR_STEP_DB:
+			self.floor, self.colors = floor, self.Colour(self.db, floor) # all of it (a new one: the one shown is kept)
+		elif end > start:
+			colors = self.colors.copy()
+			colors[:, p % self.n] = self.Colour(self.db[:, p % self.n], self.floor) # its new pixels
+			self.colors = colors
+		return True
+
+	def Colour(self, db, floor):
+		# dB as colours: black at floor (and with no sound yet), white rangeDb above it
+		blank = np.isnan(db)
+		u8 = (np.clip((np.where(blank, -np.inf, db) - floor) / self.rangeDb, 0, 1) * 255).astype(np.uint8)
+		colors = cv2.applyColorMap(u8, cv2.COLORMAP_INFERNO)
+		colors[blank] = 0
+		return colors
+
+	def Draw(self, p):
+		# Pixels p's dB (h, len(p)), the top row the highest frequency; NaN where a column isn't kept
+		channel = self.channel
+		first, last = self.Columns(p)
+		c = np.arange(first[0], last[-1] + 1)
+		kept = len(channel.columns)
+		have = (c >= max(0, channel.made - kept)) & (c < channel.made)
+		db = np.full((len(c), len(channel.bins)), np.nan, np.float32)
+		db[have] = channel.columns[c[have] % kept]
+		db = db[:, ::-1]
+		bins = db.shape[1]
+		if self.h < bins:
+			db = np.maximum.reduceat(db, (np.arange(self.h) * bins) // self.h, axis=1)
+		else:
+			db = db[:, (np.arange(self.h) * bins) // self.h]
+		if self.ps > self.cs:
+			starts = first - first[0]
+			db = np.add.reduceat(db, starts, axis=0) / np.diff(np.append(starts, len(c)))[:, None]
+		else:
+			db = db[first - first[0]]
+		return db.T
+
+	def View(self, y, x):
+		"""What the window's thread shows of it, at (x, y) in the section's picture (Shown), as it is now."""
+		return Shown(self, self.colors, self.end, self.channel.pace.anchor, y, x)
+
+
+class Shown:
+	"""A channel's strip as the section's thread last drew it, for the window's thread to show (Into)."""
+
+	def __init__(self, tape, colors, end, anchor, y, x):
+		self.tape, self.colors, self.end, self.anchor, self.y, self.x = tape, colors, end, anchor, y, x
+		self.top = "{:g} kHz".format(round(tape.channel.band[1] / 1e3))
+		self.bottom = "{:g}".format(round(tape.channel.band[0] / 1e3))
+
+	def Into(self, img, now):
+		"""Into img, the strip at now: its right edge at the channel's pace, never past the newest pixel drawn nor
+		back from where it was last shown; the edge (s of the channel's sound)."""
+		tape = self.tape
+		ps, newest = tape.ps, self.end * tape.ps
+		at = tape.channel.pace.At(now, self.anchor)
+		edge = newest if at is None else min(at - ps, newest) # its middle at the pace: the whole pixel there
+		if tape.edge is not None:
+			edge = min(max(edge, tape.edge), newest)
+		tape.edge = edge
+		right = min(self.end, int(np.floor(edge / ps + 1e-6)))
+		# Pixels right - w to right: those kept, at p % n, in one piece or two (round the end); older ones black
+		out = img[self.y:self.y + tape.h, self.x:self.x + tape.w]
+		left = max(right - tape.w, self.end - tape.n)
+		out[:, :left - (right - tape.w)] = 0
+		at = left - (right - tape.w)
+		while left < right:
+			a = left % tape.n
+			k = min(right - left, tape.n - a)
+			out[:, at:at + k] = self.colors[:, a:a + k]
+			left, at = left + k, at + k
+		Put(img, self.top, (self.x + 3, self.y + 11), TEXT, 0.38)
+		Put(img, self.bottom, (self.x + 3, self.y + tape.h - 4), TEXT, 0.38)
+		return edge
 
 
 def Files(folder):
@@ -473,26 +728,15 @@ def Put(img, text, at, color=TEXT, size=0.42):
 	cv2.putText(img, text, (int(at[0]), int(at[1])), FONT, size, color, 1, cv2.LINE_AA)
 
 
-def Shrink(db, h, w):
-	# The spectrogram (bins, columns) at h x w: each row of the picture the loudest of its bins (a narrow call is
-	# not averaged away), the columns averaged (fewer) or repeated (more)
-	rows = db.shape[0]
-	if h < rows:
-		starts = (np.arange(h) * rows) // h
-		db = np.maximum.reduceat(np.nan_to_num(db, nan=-np.inf), starts, axis=0)
-	else:
-		db = np.nan_to_num(db, nan=-np.inf)[(np.arange(h) * rows) // h]
-	db = np.maximum(db, -400.0).astype(np.float32)
-	return cv2.resize(db, (w, h), interpolation=cv2.INTER_AREA if w < db.shape[1] else cv2.INTER_NEAREST)
-
-
 class Section:
 	"""
-	The audio section: a thread (Start, Stop) that reads the audio folder's
+	The audio section: a thread (Start, Stop) that looks at the audio folder's
 	ring buffer (ring.wav), or else its channels' .wav files (folder(): the
-	folder, or None), and draws the section's
-	picture at the size asked (Want), which Picture gives. Look does one
-	round, in the caller's thread (as tests do).
+	folder, or None), every EVERY_S, and draws the section's picture at the
+	size asked (Want) when new sound comes: its levels' part, and each
+	channel's spectrogram (Tape). Picture gives it, each channel's strip where
+	its Pace says at that moment, for the window's thread to show. Look does
+	one round, in the caller's thread (as tests do).
 	"""
 
 	def __init__(self, folder, seconds=SECONDS, band_khz=BAND_KHZ, range_db=RANGE_DB, every_s=EVERY_S):
@@ -501,7 +745,7 @@ class Section:
 		self.ring = None # RingTail, while the folder has RECORDER's ring buffer
 		self.lastRing = None # the last RingTail, kept after the ring is removed (its counts, for the summary)
 		self.refused = 0 # looks at the ring buffer that couldn't open it (RECORDER may lock it for a moment)
-		self.dataAt = {} # channel: when its samples last came (monotonic)
+		self.dataAt = {} # channel: when its samples last came (Now)
 		self.seconds, self.band, self.rangeDb, self.every = seconds, tuple(band_khz), range_db, every_s
 		self.size = (900, TITLE_H + 2 * ROW_H) # width, height
 		self.where = None # the audio folder looked at
@@ -511,7 +755,11 @@ class Section:
 		self.found = None # Files', at the last listing
 		self.listedAt = -np.inf
 		self.said = "" # what the section says above its rows
-		self.picture = None # the last one drawn (BGR), with the size it was asked at
+		self.picture = None # the last one drawn (BGR), with the size it was asked at, its strips left out
+		self.shown = [] # each channel's strip in it, as last drawn (Shown)
+		self.tapes = {} # label: Tape
+		self.drawn = (None, -np.inf) # what the picture was last drawn of (Draw), and when
+		self.edges = deque(maxlen=36000) # each Picture's: (when, the first strip's right edge, its newest, its Tape)
 		self.lookMs = deque(maxlen=36000) # each Look's time (reading, the FFTs, the drawing)
 		self.listMs = deque(maxlen=3600) # each listing's time (Files)
 		self.thread, self.stop = None, threading.Event()
@@ -536,23 +784,55 @@ class Section:
 		return self.thread is not None and self.thread.is_alive()
 
 	def Run(self):
+		beat = Now()
 		while not self.stop.is_set():
 			try:
 				self.Look()
 			except Exception as e: # never the view's end: said in the section
 				self.said = "Audio: could not read or draw it: {}: {}".format(type(e).__name__, e)
 				try:
-					self.Draw(time.monotonic())
+					self.Draw(Now())
 				except Exception:
 					pass
-			self.stop.wait(self.every)
+			# The next look on the beat (a long one: the beat after it, not looks one after another to catch up)
+			now = Now()
+			beat += self.every * max(1, int(np.ceil((now - beat) / self.every)))
+			self.stop.wait(max(0.0, beat - now))
 
 	def Want(self, width, height):
 		self.size = (max(LEFT + 40, int(width)), max(TITLE_H, int(height)))
 
-	def Picture(self):
+	def Picture(self, now=None):
+		"""The section's picture as last drawn, each channel's strip in it where its Pace says at now (Now's):
+		a new one each time while there are strips; None before the first look. For one thread (the window's): it
+		keeps where each strip was last shown, never to go back from there."""
 		with self.lock:
-			return self.picture
+			image, shown = self.picture, self.shown
+		if image is None or not shown:
+			return image
+		now = Now() if now is None else now
+		image = image.copy()
+		edges = [s.Into(image, now) for s in shown]
+		self.edges.append((now, edges[0], shown[0].end * shown[0].tape.ps, shown[0].tape))
+		return image
+
+	def Edge(self):
+		"""The sound (s of its channel's) at the right edge of the first strip in the last Picture; None."""
+		return self.edges[-1][1] if self.edges else None
+
+	def Strip(self):
+		"""How the first channel's strip moved, picture by picture as shown (the summary's audio_strip): pictures shown
+		a second; how far its sound moved from one to the next (ms; still: not at all); how far its right edge was
+		behind the newest sound drawn (ms; the lag, less what hadn't come yet). None before two."""
+		pairs = [(b[0] - a[0], b[1] - a[1], b[2] - b[1]) for a, b in zip(list(self.edges), list(self.edges)[1:])
+			if a[3] is b[3] and 0 < b[0] - a[0] < 0.5]
+		if not pairs:
+			return None
+		every, step, behind = (np.array(x) * 1e3 for x in zip(*pairs))
+		P = lambda x, q: round(float(np.percentile(x, q)), 2)
+		return {"shown": len(pairs) + 1, "per_s": round(1e3 * len(pairs) / float(every.sum()), 1),
+			"step_ms": {"p1": P(step, 1), "p50": P(step, 50), "p99": P(step, 99)}, "still": int((step <= 0).sum()),
+			"behind_ms": {"p50": P(behind, 50), "p99": P(behind, 99)}}
 
 	def Height(self, channels=None):
 		"""The section's height in px for its channels' rows (none: the line saying why there are none)."""
@@ -563,7 +843,7 @@ class Section:
 
 	def Look(self, now=None):
 		start = time.perf_counter()
-		now = time.monotonic() if now is None else now
+		now = Now() if now is None else now
 		folder = self.folder()
 		if folder != self.where:
 			self.where, self.tails, self.channels, self.errors, self.found = folder, {}, {}, {}, None
@@ -656,21 +936,38 @@ class Section:
 	# -- the picture
 
 	def Draw(self, now):
+		# The picture again, when its size, what it says or a channel's sound changed, or DRAW_EVERY_S on; each
+		# channel's strip drawn on (Tape), to be shown by Picture
 		w, h = self.size
+		labels = sorted(set(self.channels) | set(self.errors))
+		state = (w, h, self.said, tuple((k, self.errors.get(k), id(self.channels.get(k)),
+			self.channels[k].samples if k in self.channels else None) for k in labels))
+		if state == self.drawn[0] and 0 <= now - self.drawn[1] < DRAW_EVERY_S:
+			return
 		img = np.empty((h, w, 3), np.uint8)
 		img[:] = BACK
 		Put(img, Fit(self.said, w - 8), (6, 15), DIM if self.channels else TEXT)
-		y = TITLE_H
-		labels = sorted(set(self.channels) | set(self.errors))
+		y, shown, tapes = TITLE_H, [], {}
 		rowH = ROW_H if not labels else max(24, min(ROW_H, (h - TITLE_H) // len(labels)))
+		sw, sh = w - LEFT - 4, rowH - 4 # a strip's
 		for label in labels:
 			if y + rowH > h:
 				break
-			channel = self.channels.get(label)
-			self.Row(img[y:y + rowH], label, channel, self.errors.get(label), self.dataAt.get(label), now)
+			channel, error = self.channels.get(label), self.errors.get(label)
+			self.Row(img[y:y + rowH], label, channel, error, self.dataAt.get(label), now)
+			if channel is not None and error is None and sw >= 8 and sh >= 4:
+				tape = self.tapes.get(label)
+				if tape is None or tape.channel is not channel or (tape.w, tape.h) != (sw, sh) or \
+						tape.ps != self.seconds / sw:
+					tape = Tape(channel, sw, sh, self.seconds, self.rangeDb)
+				tape.Update(now)
+				tapes[label] = tape
+				shown.append(tape.View(y + 2, LEFT))
 			y += rowH
+		self.tapes = tapes
 		with self.lock:
-			self.picture = img
+			self.picture, self.shown = img, shown
+		self.drawn = (state, now)
 
 	def Row(self, img, label, channel, error, dataAt, now):
 		h, w = img.shape[:2]
@@ -702,25 +999,6 @@ class Section:
 		else:
 			Put(img, "{:g}-{:g} kHz".format(round(channel.band[0] / 1e3), round(channel.band[1] / 1e3)), (6, 68), DIM,
 				0.4)
-		# The spectrogram
-		sw, sh = w - LEFT - 4, h - 4
-		if sw < 8 or sh < 4:
-			return
-		db = channel.Picture()
-		filled = db[np.isfinite(db)]
-		if len(filled):
-			middle = float(np.median(filled))
-			channel.floor = middle if channel.floor is None else \
-				channel.floor + FLOOR_FOLLOW * (middle - channel.floor)
-		floor = channel.floor if channel.floor is not None else -120.0
-		pic = Shrink(db, sh, sw)
-		u8 = (np.clip((pic - floor) / self.rangeDb, 0, 1) * 255).astype(np.uint8)
-		colors = cv2.applyColorMap(u8, cv2.COLORMAP_INFERNO)
-		colors[pic <= -399] = 0 # no sound yet
-		img[2:2 + sh, LEFT:LEFT + sw] = colors
-		top, bottom = channel.band[1] / 1e3, channel.band[0] / 1e3
-		Put(img, "{:g} kHz".format(round(top)), (LEFT + 3, 13), TEXT, 0.38)
-		Put(img, "{:g}".format(round(bottom)), (LEFT + 3, h - 6), TEXT, 0.38)
 
 
 def Recorded(folder):
