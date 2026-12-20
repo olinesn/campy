@@ -41,7 +41,7 @@ conda activate campy-live
 ```
 Then install PyTorch for your computer, sleap-nn and the viewer's packages:
 
-- **Mac** with Apple silicon (PyTorch uses the Mac's GPU). Apple menu ▸ **About This Mac** says which: **Chip** Apple M1, M2 … is Apple silicon; **Processor** … Intel is not, and can't run the Quickstart, since PyTorch's last build for an Intel Mac, 2.2, is older than sleap-nn needs. On Apple silicon:
+- **Mac** with Apple silicon (PyTorch uses the Mac's GPU). Apple menu ▸ **About This Mac** says which: **Chip** Apple M1, M2 … is Apple silicon; **Processor** … Intel is not. The line below doesn't work on an Intel Mac (PyPI's last PyTorch for it is 2.2, older than sleap-nn needs), and the Quickstart hasn't been tried on one. On Apple silicon:
   ```
   pip install torch "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
