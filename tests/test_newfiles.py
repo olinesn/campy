@@ -182,16 +182,63 @@ def test_calibration_cameras_with_one_video_name_per_camera():
 @pytest.mark.parametrize("session", [True, False], ids=["session", "folder itself"])
 def test_calibration_videos_are_recorded_as_luc3d_and_sleap_anipose_expect(tmp_path, ratcams, session):
 	# <camera>/calibration_images/<video>, the camera's other files beside it
+	from campy import calibrate, post
 	folder = tmp_path / "rec"
 	code, out = acquire(tmp_path, config(tmp_path, folder, session=session, video="0-calibration.mp4"))
 	assert code == 0, out
 	assert "Calibration video (\"calibration\" in videoFilename) for EyeA, EyeB: each goes into " \
 		"<camera>{0}calibration_images{0}.\n".format(os.sep) in out
-	run = folder / sessions(folder)[0] if session else folder
+	# Its own folder is marked as a calibration's: <date_time>_calibration, and session.json says so too
+	run = folder / calibrations(folder)[0] if session else folder
+	assert not session or sessions(folder) == []
 	recorded(str(run), video="calibration_images", filename="0-calibration.mp4")
 	for name in ("EyeA", "EyeB"):
 		assert os.listdir(run / name / "calibration_images") == ["0-calibration.mp4"]
 		assert not (run / name / "0-calibration.mp4").exists()
+	import json
+	assert json.loads((run / "session.json").read_text())["calibrationRecording"] is True
+	assert "labelCalibrationFolder not set: since " in out # a changed default (campy/defaults.py)
+	# What reads it next finds it as campy-acquire left it: calibrat3's step (campy-calibrate) its videos, and the copy
+	# step keeps its name
+	assert sorted(calibrate.CalibrationVideos(str(run))) == ["EyeA", "EyeB"]
+	assert os.path.basename(post.CopyDest(str(run), str(tmp_path / "share"))[0]) == run.name
+
+
+CALIBRATION = r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_calibration(_\d+)?"
+
+
+def calibrations(folder):
+	return sorted(d for d in os.listdir(folder) if re.fullmatch(CALIBRATION, d))
+
+
+def test_a_calibration_recordings_folder_is_marked_as_one(tmp_path):
+	# Any camera's videoFilename with "calibration" in it: <date_time>_calibration, which still sorts by its date and
+	# time beside the recordings and older calibrations; two in one second get _2
+	p = dict(configurator.DefaultParams(), videoFolder=str(tmp_path / "rec"), videoFilename="calibration.mp4")
+	now = time.mktime((2026, 12, 18, 14, 30, 5, 0, 0, -1))
+	made = [newfiles.MakeSessionFolder(p, now) for _ in range(2)]
+	assert [os.path.basename(m) for m in made] == ["2026-12-18_14-30-05_calibration", "2026-12-18_14-30-05_calibration_2"]
+	one = dict(p, videoFolder=str(tmp_path / "one"), videoFilename=["0.mp4", "1-Calibration.mp4"])
+	assert os.path.basename(newfiles.MakeSessionFolder(one, now)) == "2026-12-18_14-30-05_calibration"
+	# A recording's is as before, and labelCalibrationFolder False leaves the mark off
+	for other in (dict(p, videoFilename="0.mp4"), dict(p, labelCalibrationFolder=False)):
+		other["videoFolder"] = str(tmp_path / "other{}".format(len(os.listdir(tmp_path))))
+		name = os.path.basename(newfiles.MakeSessionFolder(other, now))
+		assert name == "2026-12-18_14-30-05"
+	assert configurator.DefaultParams()["labelCalibrationFolder"] is True
+	# A videoFolder named calibration doesn't make its recordings calibrations: their own videos do
+	assert not newfiles.CalibrationRecording({"videoFolder": os.path.join("data", "calibration"), "videoFilename": "0.mp4"})
+	assert newfiles.CalibrationNames(["0.mp4", "1-Calibration.mp4"]) and not newfiles.CalibrationNames("0.mp4")
+
+
+def test_the_changed_default_is_said_only_for_a_calibration_recording():
+	from campy import defaults
+	cam = lambda video: {"cameras": [{"videoFilename": video, "cameraMake": "emu"}]}
+	said = lambda video: [c.key for c in defaults.Relied({}, {}, cam(video)) if c.key == "labelCalibrationFolder"]
+	assert said("calibration.mp4") == ["labelCalibrationFolder"] and said("D:\\calibration\\0.mp4") == []
+	assert said("0.mp4") == [] and said("2-Calibration.mp4") == ["labelCalibrationFolder"]
+	assert [c.key for c in defaults.Relied({}, {"labelCalibrationFolder": "config"}, cam("calibration.mp4"))
+		if c.key == "labelCalibrationFolder"] == []
 
 
 def test_a_calibration_video_never_replaces_one(tmp_path):

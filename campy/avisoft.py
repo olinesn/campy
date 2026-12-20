@@ -12,13 +12,27 @@ recording's audio folder:
 
   rec_usgh.exe /CFG=<config> /DIR=<recording>\\audio /AUT
 
+Once it records, its window is minimized (avisoft.window: minimized, the
+default), to the taskbar, out of the way of the panel and the view; its
+dialogs are left as they are. It is started shown as usual, never minimized.
+On a Dell Pro Tower Plus with a 416H and RECORDER USGH 4.4.2.36 (18 December
+2026, campytwomics.ini): started minimized (STARTUPINFO's SW_SHOWMINNOACTIVE),
+it never began monitoring (no channel folders, no log) in 2 of 2 starts, and
+closed when asked. Started as usual, it began monitoring in 9 of 9 and
+recorded in 7, 1.3-1.4 s in; the other two had the 416H's trouble below (a
+"USB Interface Error" dialog then an access violation, and a hang after it
+began monitoring). Minimized once recording, it recorded on in 4 of 4, with
+no dropouts, and closed when asked.
+avisoft.window: normal leaves its window as RECORDER opens it.
+
 A configuration whose name has an underscore is refused. On a Dell Pro
 Tower Plus with a 416H and RECORDER USGH 4.4.2.36 (10 December 2026),
 campy_cam416.ini failed 3 of 3 starts (a "USB Interface Error" dialog, a
 hang, an access violation) and cam_416.ini 1 of 1 (an access violation).
 The same file named cam416.ini, campy416.ini or campycam416.ini recorded
 at every start, in between those failures, with no replug. campy's own
-copy is named with letters and digits only. A stuck 416H gives the same
+copy is named with letters and digits only. A good name makes these rare,
+not gone: campytwomics.ini had them in 2 of 9 starts on 18 December 2026. A stuck 416H gives the same
 "USB Interface Error" (e0000b00) whatever the name: pnputil
 /restart-device on the 416H (USB\\VID_0547&PID_0712), or a replug, clears it.
 
@@ -85,13 +99,19 @@ KEYS = {
 	"still_s": ((int, float), 10, "while the recording runs, how long RECORDER may write nothing (its ring buffer's "
 		"pointer with ring: true, else its .wav files) before it counts as hung: the panel's Audio step turns red and "
 		"an alert goes out, until it writes again. 0: not watched"),
+	"window": ((str,), "minimized", "RECORDER's window: minimized (once RECORDER records, to the taskbar, out of the "
+		"way of the panel and the view; the window in front keeps the keyboard) or normal (as RECORDER opens it). Either "
+		"way campy starts and closes RECORDER: leave it open while the recording runs"),
 	}
+
+WINDOW = ("minimized", "normal") # avisoft.window's choices
 
 FOLDER = "audio" # in the recording's folder
 RECORD = "avisoft.json" # in it
 RING_WAV, RING_INI = "ring.wav", "ring.ini" # RECORDER's ring buffer, in its base directory (/DIR: the audio folder)
 RING_FLAGS = 1 # [Ring] flags: the ring buffer on (RECORDER USGH 4.4.2.36: 1 made ring.wav; 2, as saved, didn't)
 WM_CLOSE = 0x0010
+SW_SHOWMINNOACTIVE = 7 # ShowWindow: minimized, and the window in front stays in front, with the keyboard
 
 
 class AvisoftError(Exception):
@@ -238,6 +258,8 @@ def _User32():
 	user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 	user32.IsWindowVisible.argtypes = [wintypes.HWND]
 	user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+	user32.IsIconic.argtypes = [wintypes.HWND]
+	user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 	return ctypes, wintypes, user32, proc
 
 
@@ -295,6 +317,22 @@ def AskToClose(pid):
 	return len(windows)
 
 
+def Minimize(pid):
+	"""Each of pid's visible top-level windows that is neither a dialog (#32770: those stay where campy and the user
+	can read them) nor minimized already, minimized, the window in front keeping the keyboard (SW_SHOWMINNOACTIVE):
+	how many. 0 elsewhere than Windows."""
+	windows = [h for h, cls, _, _ in Windows(pid) if cls != "#32770"]
+	if not windows:
+		return 0
+	_, _, user32, _ = _User32()
+	done = 0
+	for h in windows:
+		if not user32.IsIconic(h):
+			user32.ShowWindow(h, SW_SHOWMINNOACTIVE)
+			done += 1
+	return done
+
+
 def RingConfig(text):
 	"""
 	(text, flags before): a RECORDER configuration's text with its ring buffer
@@ -325,15 +363,18 @@ class Avisoft:
 	"""
 	RECORDER USGH for one recording at a time: Check, Start(folder), Stop(). The parts that touch Windows are
 	arguments, so that tests run a stand-in RECORDER anywhere: popen starts it, dialogs(pid) reads its dialogs, close(proc)
-	asks it to close (on Windows, WM_CLOSE to its windows; elsewhere, SIGTERM).
+	asks it to close (on Windows, WM_CLOSE to its windows; elsewhere, SIGTERM). With avisoft.window: minimized,
+	minimize(pid) minimizes its windows once it records (Minimize); it is never started minimized, since RECORDER then
+	doesn't record (the module's notes).
 	"""
 
 	def __init__(self, section, say=print, popen=subprocess.Popen, dialogs=None, close=None, running=None,
-			config_folder=None):
+			config_folder=None, minimize=None):
 		self.section, self.say = section, say
 		self.popen = popen
 		self.dialogs = dialogs or Dialogs
 		self.close = close or self.Close
+		self.minimize = minimize or Minimize
 		self.running = running or ProgramRunning
 		self.config_folder = config_folder or ConfigFolder()
 		self.proc, self.folder, self.record = None, None, None
@@ -342,7 +383,12 @@ class Avisoft:
 				".ini.".format(self.config_folder))
 		if not section.get("sync_channel") or section["sync_channel"] < 1:
 			raise AvisoftError("avisoft.sync_channel: {!r} is not a channel (1, 2, ...).".format(section.get("sync_channel")))
+		if self.Window() not in WINDOW:
+			raise AvisoftError("avisoft.window: {!r} is not one of {}.".format(self.Window(), ", ".join(WINDOW)))
 		self.ringWas = None # with avisoft.ring: the configuration's [Ring] flags before campy turned the ring on
+
+	def Window(self):
+		return self.section.get("window", "minimized")
 
 	@staticmethod
 	def Close(proc):
@@ -412,6 +458,8 @@ class Avisoft:
 			"ring": ring, "started": None, "stopped": None, "files": {}}
 		if ring:
 			self.record["ring_flags_before"] = self.ringWas
+		minimized = self.Window() == "minimized"
+		self.record["window"] = {"asked": self.Window()}
 		self.Write()
 		t0 = time.monotonic()
 		try:
@@ -444,6 +492,13 @@ class Avisoft:
 		said = "recording into {} ({}), {:.1f} s after it started".format(folder, name, time.monotonic() - t0)
 		if ring:
 			said += "; its ring buffer on (avisoft.ring), so campy-live-view can read the audio as it records"
+		if minimized:
+			# Only now: started minimized, RECORDER doesn't record. A failure is written down, never a reason to stop
+			try:
+				self.record["window"]["windows_minimized"] = self.minimize(self.proc.pid)
+			except OSError as e:
+				self.record["window"]["minimize_failed"] = str(e)
+			said += "; its window minimized (avisoft.window), in the taskbar: leave it open"
 		self.Write()
 		return said
 

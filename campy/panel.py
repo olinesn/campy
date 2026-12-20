@@ -863,9 +863,7 @@ def CalibrateCheck(config, missing=None):
 	warning: the videos are recorded, and the calibration is left for later.
 	"""
 	from campy import calibrate, newfiles
-	names = config.Value("videoFilename", "")
-	if not any(newfiles.CALIBRATION_WORD in os.path.basename(str(n)).lower() for n in
-			(names if isinstance(names, list) else [names])):
+	if not newfiles.CalibrationNames(config.Value("videoFilename", "")):
 		return None
 	options = (config.post or {}).get("calibrate") or {}
 	if not options:

@@ -109,6 +109,7 @@ main{max-width:76rem;margin:0 auto;padding:1rem;display:flex;flex-direction:colu
 .note,.hint{font-size:.9375rem}.hint{min-height:1.4em}
 .tag{display:inline-block;padding:1px .5em;border-radius:6px;font-size:.9375rem}.ok{background:var(--okbg);color:var(--ok)}
 .warn{background:var(--warnbg);color:var(--warn)}.bad{background:var(--badbg);color:var(--bad)}
+.calib{background:var(--soft);color:var(--text);border:1px solid var(--line);font-weight:500}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.625rem}
 .tile{background:var(--soft);border-radius:8px;padding:.625rem .75rem}.big{font-size:1.75rem;font-weight:500;line-height:1.25}
 .cams{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.625rem}
@@ -160,7 +161,9 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 
 <div class="card row">
   <img class="logo" src="@LOGO@" alt="LUC3D" width="48" height="48">
-  <div class="grow"><div id="rig" style="font-weight:500">campy session</div><div id="where" class="mono muted"></div></div>
+  <div class="grow"><div id="rig" style="font-weight:500">campy session</div><div><span id="calibtag" class="tag calib" hidden
+    title="Its videos are calibration videos (videoFilename with &quot;calibration&quot; in it), in each camera's calibration_images folder; its folder's name ends in _calibration">Calibration recording</span>
+    <span id="where" class="mono muted"></span></div></div>
   <span id="state" class="tag">connecting</span>
   <div id="clockbox" style="min-width:12rem"><div id="clock"></div><div class="bar"><div id="progress" style="width:0"></div></div></div>
   <button id="stop" class="stop" hidden>Stop</button>
@@ -428,6 +431,16 @@ function paintEta(){
   $("bgetanum").textContent = num; $("bgetanum").className = "big"+(pct ? " gap" : "")+(wait ? " wait" : "")+(stall ? " stall" : ""); $("bgetalab").textContent = lab; $("bgetaend").textContent = end;
 }
 function paint(){ paintClock(); paintEta(); }
+// Whether the page shows the recording as a calibration (its videoFilename has "calibration" in it: launcher.json's
+// calibrationRecording), and the line under the title: the folder being recorded into, the previous recording's, or
+// the config
+function calibrationShown(L){ return !!(L.folder && L.calibrationRecording); }
+function whereLine(L, st, running, config){
+  if(!L.folder) return "Settings file: " + config;
+  const what = calibrationShown(L) ? "calibration recording" : "recording";
+  return (running ? (calibrationShown(L) ? "Recording a calibration into " : "Recording into ") : st=="post" ?
+    "This "+what+"'s folder: " : "Previous "+what+"'s folder: ") + L.folder;
+}
 function render(s){
   last = s;
   // The server's clock against this page's: the largest offset of the last few statuses (a slow answer only makes it
@@ -441,8 +454,9 @@ function render(s){
   const st = s.state, live = ["checking","starting","preparing","starting live","recording","stopping","post","finishing"].includes(st);
   const running = ["checking","starting","preparing","starting live","recording","stopping"].includes(st);
   // The line under the title says what the path is: the folder being recorded into, the previous recording's, or the config
-  $("where").textContent = L.folder ? (running ? "Recording into " : st=="post" ? "This recording's folder: " : "Previous recording's folder: ") + L.folder :
-    "Settings file: " + s.config;
+  // A calibration recording says so beside its folder, while it records and after (its folder ends in _calibration)
+  $("calibtag").hidden = !calibrationShown(L);
+  $("where").textContent = whereLine(L, st, running, s.config);
   $("state").className = "tag " + (st=="recording" ? "ok" : st=="failed" ? "bad" : live ? "warn" : "");
   $("state").textContent = {ready:"Ready to record", starting:"Starting", checking:"Checking", preparing:"Starting SpikeGLX, gate check", finishing:"Finishing", "starting live":"Starting campy-live",
     recording:"Recording", stopping:"Stopping", post:"Finishing the recording's files", done:"Done", failed:"Failed"}[st] || st;
@@ -646,10 +660,11 @@ function copyRate(j, what){
 function afterTitle(st, L, hurt){
   // The after-recording card's title. A start that failed before the cameras opened (L.clean.nothing, post.NothingRecorded)
   // says so: no recording to look for, here or in the copy folder (two were taken for lost videos, 2026-12-17)
-  const C = L.clean;
-  if(st=="post") return "After the recording";
+  // A calibration recording (launcher.json's calibrationRecording) says so here too, as beside its folder (whereLine)
+  const C = L.clean, cal = !!(L.folder && L.calibrationRecording);
+  if(st=="post") return cal ? "After the calibration recording" : "After the recording";
   if(C && C.nothing) return "Previous start: " + C.nothing + ". Not copied; its logs stay on this computer.";
-  return "Previous recording: " + (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") :
+  return (cal ? "Previous calibration recording: " : "Previous recording: ") + (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") :
     "it didn't end cleanly: " + (C.why||"").split(";")[0] + (String(C.why||"").includes(";") ? "; ..." : "")) :
     L.state=="done" ? "campy-acquire ended" : L.state || "");
 }
