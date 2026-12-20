@@ -25,8 +25,10 @@ set aside as extra.
 What it does:
 - works out every planned rise from the seed: board microseconds from the
   trigger's time 0, when its first frame period starts (frame k's trigger
-  rises at k x period + period / 2); with trigger.ino, each edge that it held
-  back from a camera edge (Hold) where it was made;
+  rises at k x period + period / 2; on a rig steered to lab time, whose
+  sync.json says period_rule "exact", at exact times from k and the frame rate:
+  FrameRule); with trigger.ino, each edge that it held back from a camera edge
+  (Hold) where it was made;
 - finds the board's clock rate first: any four gaps in a row (each one of 801
   values) say where in the plan they are, read at rates within
   --max-rate-error of nominal (3% by default: a board run from a ceramic
@@ -107,14 +109,15 @@ def SyncEdges(sync, until_us):
 	"""
 	(rises, falls): every sync pulse's edges up to until_us, board us from time 0,
 	where the board made them. sync: sync.json's settings (seed, min_gap_ms,
-	max_gap_ms, width_us; with frame_period_us, trigger.ino's holds).
+	max_gap_ms, width_us; with the frame rule (FrameRule.Read: frame_period_us, or
+	period_rule "exact"), the holds of a board that holds sync edges off camera edges).
 	"""
 	planned = PlannedRises(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], until_us)
 	falls = planned + int(sync["width_us"])
-	period = sync.get("frame_period_us")
-	if period:
+	rule = FrameRule.Read(sync)
+	if rule is not None:
 		guard, after = sync.get("hold_guard_us", HOLD_GUARD_US), sync.get("hold_after_us", HOLD_AFTER_US)
-		return planned + Hold(planned, period, guard, after), falls + Hold(falls, period, guard, after)
+		return planned + rule.Hold(planned, guard, after), falls + rule.Hold(falls, guard, after)
 	return planned, falls
 
 
@@ -122,6 +125,147 @@ def TriggerPeriodUs(frame_rate):
 	"""trigger.ino's frame period for a frameRate: it keeps the whole frames per second, then 1e6 / that, in whole us."""
 	fps = int(float(frame_rate))
 	return int(1e6 / fps) if fps > 0 else None
+
+
+# ------------------------------------------------------------------ when each camera frame rises
+
+FLOOR, EXACT = "floor", "exact"
+TICK_NS = 1000 # a board's timer tick: campy_outputs' and trigger.ino's 1 us
+
+
+class FrameRule:
+	"""
+	When the trigger's frame k (k from 0) rises, in board time from the recording's time 0 (the board time sync.json
+	and campy-syncmatch count from), by the trigger record's period_rule:
+
+	  floor  (period_rule absent: every recording before the lab clock, and every rig not steered to it) one whole-us
+	         period P = floor(1e6 / int(fps)) (TriggerPeriodUs): frame k at k x P + P // 2 us, the camera edges at
+	         every multiple of P // 2 and P (trigger.ino's toggling timer). "60 fps" is 16,666 us, 59.9976 fps.
+	  exact  (period_rule "exact": rigs steered to lab time) frame k planned at frame0_ns + floor(k x 1e9 x den / num)
+	         ns, fps = num / den (a whole number, or a ratio as 60000/1001), computed from k each time and never by
+	         adding periods; the board puts each at that floored to its tick (tick_ns, 1 us), so within a tick of
+	         the plan and never drifting: at 60 fps the periods run 16,666 and 16,667 us.
+
+	The record (sync.json, or campy-box's cameras.json) says which: period_rule "exact" with fps_num, fps_den (1 when
+	absent), frame0_ns (frame 0's planned rise; 0 when absent) and tick_ns (1000 when absent); else frame_period_us,
+	the floor rule's period. An exact record has no frame_period_us, so a campy from before it refuses the frame
+	times rather than reading them by the floor rule.
+	"""
+
+	def __init__(self, rule=FLOOR, period_us=None, fps_num=None, fps_den=1, frame0_ns=0, tick_ns=TICK_NS):
+		if rule == FLOOR:
+			if not period_us or int(period_us) <= 0:
+				raise ValueError("the floor rule needs a frame period (frame_period_us) above 0, not {!r}".format(
+					period_us))
+			self.period_us = int(period_us)
+		elif rule == EXACT:
+			if not fps_num or int(fps_num) <= 0 or not fps_den or int(fps_den) <= 0:
+				raise ValueError("the exact rule needs fps_num and fps_den above 0, not {!r}/{!r}".format(fps_num,
+					fps_den))
+			if not tick_ns or int(tick_ns) <= 0:
+				raise ValueError("tick_ns must be above 0, not {!r}".format(tick_ns))
+			self.num, self.den = int(fps_num), int(fps_den)
+			self.frame0_ns, self.tick_ns = int(frame0_ns), int(tick_ns)
+			# floor(k x 1e9 x den / num) as k x q + floor(k x r / num): whole numbers that fit 64 bits for any k a
+			# recording reaches (k x 1e9 x den alone does not past ~9e9 / den frames)
+			self.q, self.r = divmod(1_000_000_000 * self.den, self.num)
+		else:
+			raise ValueError("period_rule {!r}: {} or {}".format(rule, FLOOR, EXACT))
+		self.rule = rule
+
+	@classmethod
+	def Floor(cls, period_us):
+		return cls(FLOOR, period_us=period_us)
+
+	@classmethod
+	def Read(cls, record, period_key="frame_period_us"):
+		"""
+		The rule a trigger record states; None if it says nothing of the frames. period_key: where the floor rule's
+		period is (sync.json's frame_period_us; campy-box's cameras.json has period_us).
+		"""
+		if not isinstance(record, dict):
+			return None
+		rule = record.get("period_rule", FLOOR)
+		if rule == EXACT:
+			num, den = record.get("fps_num"), record.get("fps_den", 1)
+			fps = record.get("fps")
+			if num is None and fps is not None:
+				num, den = Ratio(fps)
+			return cls(EXACT, fps_num=num, fps_den=den, frame0_ns=record.get("frame0_ns", 0),
+				tick_ns=record.get("tick_ns", TICK_NS))
+		if rule != FLOOR:
+			raise ValueError("period_rule {!r} in the trigger record: this campy knows {} and {}; update campy".format(
+				rule, FLOOR, EXACT))
+		period = record.get(period_key)
+		return cls.Floor(period) if period else None
+
+	def Record(self):
+		"""The rule's keys for a trigger record: the floor rule's are frame_period_us alone, as before it had a name."""
+		if self.rule == FLOOR:
+			return {"frame_period_us": self.period_us}
+		return {"period_rule": EXACT, "fps_num": self.num, "fps_den": self.den, "frame0_ns": self.frame0_ns,
+			"tick_ns": self.tick_ns}
+
+	def Describe(self):
+		if self.rule == FLOOR:
+			return "frame k (from 0) at t0 + k * period_us + period_us // 2"
+		return "frame k (from 0) planned at t0 + frame0_ns + floor(k * 1e9 * {} / {}) ns, made at that floored to " \
+			"the board's {} ns tick".format(self.den, self.num, self.tick_ns)
+
+	def PlanNs(self, k):
+		"""Frame k's planned rise, board ns from time 0 (int64; k: whole numbers from 0)."""
+		k = np.asarray(k, np.int64)
+		if self.rule == FLOOR:
+			return (k * self.period_us + self.period_us // 2) * 1000
+		return self.frame0_ns + k * self.q + (k * self.r) // self.num
+
+	def RiseUs(self, k):
+		"""Frame k's rise where the board makes it, board us from time 0 (float64; whole us on a 1 us tick)."""
+		k = np.asarray(k, np.int64)
+		if self.rule == FLOOR:
+			return (k * self.period_us + self.period_us // 2).astype(np.float64)
+		return ((self.PlanNs(k) // self.tick_ns) * self.tick_ns).astype(np.float64) / 1000
+
+	def MeanPeriodUs(self):
+		return float(self.period_us) if self.rule == FLOOR else 1e6 * self.den / self.num
+
+	def Hold(self, t_us, guard_us=HOLD_GUARD_US, after_us=HOLD_AFTER_US):
+		"""
+		How long a board that holds sync edges off camera edges (trigger.ino) holds each sync edge planned at t_us:
+		one due within guard_us before a camera edge, or on it, waits until after_us after it. The floor rule's
+		camera edges are Hold's (every P // 2); the exact rule's are each frame's rise and a fall halfway to the next,
+		floored to the us.
+		"""
+		if self.rule == FLOOR:
+			return Hold(t_us, self.period_us, guard_us, after_us)
+		t = np.asarray(t_us, np.int64)
+		wait = np.zeros(t.shape, np.int64)
+		if not t.size:
+			return wait
+		top = int(t.max()) + 4 * (int(guard_us) + int(after_us)) + 2 * int(self.MeanPeriodUs()) + 2
+		k = np.arange(0, int(np.ceil(top / self.MeanPeriodUs())) + 3, dtype=np.int64)
+		rise = np.floor(self.RiseUs(k)).astype(np.int64)
+		edges = np.sort(np.r_[rise, (rise[:-1] + rise[1:]) // 2])
+		for _ in range(3):
+			at = t + wait
+			nxt = edges[np.clip(np.searchsorted(edges, at, "left"), 0, len(edges) - 1)]
+			to_edge = nxt - at
+			hit = (to_edge >= 0) & (to_edge <= guard_us)
+			if not hit.any():
+				break
+			wait = np.where(hit, wait + to_edge + after_us, wait)
+		return wait
+
+
+def Ratio(fps):
+	"""(num, den) of a frame rate given as a whole number, a "num/den" text or a float with a whole value."""
+	if isinstance(fps, str) and "/" in fps:
+		num, den = fps.split("/", 1)
+		return int(num), int(den)
+	value = float(fps)
+	if not value.is_integer():
+		raise ValueError("the exact rule takes fps as a whole number or num/den, not {!r}".format(fps))
+	return int(value), 1
 
 
 # ------------------------------------------------------------------ reading the recorder's edges
@@ -440,9 +584,17 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 		offset_s=float(cmap.ToRecorder(0.0)), rate=rate, drift_ppm=(rate - 1) * 1e6)
 
 
-def FrameTimes(result, period_us, frames):
-	"""Each camera frame's trigger rise (k from 0) on the recorder's clock: board time k x period + period // 2."""
-	board_us = np.arange(frames, dtype=np.int64) * int(period_us) + int(period_us) // 2
+def FrameTimes(result, rule, frames):
+	"""
+	Each camera frame's trigger rise (k from 0) on the recorder's clock: (board us, recorder s). rule: a FrameRule,
+	or the floor rule's period in us (board time k x period + period // 2).
+	"""
+	if not isinstance(rule, FrameRule):
+		rule = FrameRule.Floor(rule)
+	k = np.arange(frames, dtype=np.int64)
+	board_us = rule.RiseUs(k)
+	if rule.rule == FLOOR:
+		board_us = board_us.astype(np.int64) # whole us, as before the rule had a name
 	return board_us, result["map"].ToRecorder(board_us / 1e6)
 
 
@@ -524,10 +676,14 @@ def Run(argv=None):
 		w.writeheader()
 		w.writerows(rows)
 	if args.frames:
-		period = sync.get("frame_period_us")
-		if not period:
-			raise SystemExit("--frames needs the trigger's frame period (frame_period_us in campy's sync.json)")
-		board_us, rec = FrameTimes(result, period, args.frames)
+		try:
+			rule = FrameRule.Read(sync)
+		except ValueError as e:
+			raise SystemExit("--frames: {}".format(e))
+		if rule is None:
+			raise SystemExit("--frames needs the trigger's frame period (frame_period_us in campy's sync.json, or "
+				"period_rule exact with its rate)")
+		board_us, rec = FrameTimes(result, rule, args.frames)
 		with open(stem + "_frames.csv", "w", newline="") as f:
 			w = csv.writer(f)
 			w.writerow(["frame", "board_s", "recorder_s"])
