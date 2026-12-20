@@ -125,7 +125,7 @@ Starting it first means it tracks the recording from its first frame.
 
 With the No GPU line, campy-live runs on the processor: it builds no compiled copy and prints no `--engine auto` message about one. It was waiting after 23 s on the Windows virtual machine.
 
-**Optional, watch it live:** in a third terminal with the `campy-live` environment active, run `campy-live-view` now, before step 4 (it needs a desktop, not a remote terminal). It shows each camera with the tracked mice drawn on it, and a 3D view ([live view](live-view.md#watching-it-live-campy-live-view)).
+**Optional, watch it live:** open a third terminal and type `conda activate campy-live`, then `campy-live-view` (from any folder), now, before step 4 (it needs a desktop, not a remote terminal). It shows each camera with the tracked mice drawn on it, and a 3D view ([live view](live-view.md#watching-it-live-campy-live-view)).
 
 ## 4. Record
 
