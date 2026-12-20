@@ -53,7 +53,7 @@ Then install PyTorch for your computer, sleap-nn and the viewer's packages:
   pip install "torch==2.14.*" "torchvision==0.29.*" --index-url https://download.pytorch.org/whl/rocm7.14
   pip install "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
-  These are the versions that were tested, on the EVO-X2's Radeon 8060S. Install torchvision in the same command as torch: pytorch.org's own ROCm command installs torch alone, and sleap-nn then brings PyPI's torchvision, which is built for CUDA. `campy-live` then stops at its start with `operator torchvision::nms does not exist`.
+  These are the versions that were tested, on the EVO-X2's Radeon 8060S. The first line downloads about 9 GB, so allow for that on a slow connection and on the disk. Install torchvision in the same command as torch: pytorch.org's own ROCm command installs torch alone, and sleap-nn then brings PyPI's torchvision, which is built for CUDA. `campy-live` then stops at its start with `operator torchvision::nms does not exist`.
 - **No GPU**: as the Linux NVIDIA line. It works, but tracks only a few sets of frames a second.
 
 Optionally, `pip install numba` too: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
@@ -69,7 +69,7 @@ python -c "import torch, torchvision; print(torch.__version__, torch.cuda.is_ava
 ```
 It prints PyTorch's version, then `True` with an NVIDIA or AMD GPU (`False` on a Mac, which campy-live checks differently, and with no GPU). `False` with an NVIDIA or AMD GPU means PyTorch can't use it, and campy-live would track on the processor, slowly: check the GPU's driver, and that you picked your computer's line above. An error here means torch and torchvision don't match ([When something goes wrong](#when-something-goes-wrong)).
 
-On the Mac, installing both took 2–4 minutes, most of it downloading PyTorch. On the EVO-X2, with the AMD lines, it took 2½ minutes, 1½ of them downloading PyTorch.
+On the Mac, installing both took 2–4 minutes, most of it downloading PyTorch. On the EVO-X2, with the AMD lines, it took 2½ minutes, 1½ of them downloading PyTorch, on the lab's fast network. On a slower connection the download takes longer.
 
 ## 2. Get the quickstart data (83 MB)
 
