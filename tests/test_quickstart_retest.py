@@ -199,6 +199,170 @@ def test_the_runner_is_valid_bash_and_refuses_bad_arguments(tmp_path):
 	assert out.returncode == 2 and "--scratch" in out.stderr
 
 
+# run_windows.ps1: the same re-test on Windows, typed into two Miniforge Prompts (cmd.exe) by qs_terminal.ps1
+WIN_RUN = os.path.join(TOOL, "run_windows.ps1")
+WIN_LIB = os.path.join(TOOL, "qs_terminal.ps1")
+PWSH = shutil.which("pwsh") or (shutil.which("powershell") if os.name == "nt" else None)
+
+
+def Text(path):
+	with open(path, encoding="utf-8") as f:
+		return f.read()
+
+
+def test_the_windows_runner_runs_every_block_the_page_has_and_no_other():
+	asked = set(re.findall(r"\$C\.(\w+)", Text(WIN_RUN)))
+	assert asked == set(qc.Commands(Page(), "windows-nvidia")), asked ^ set(qc.Commands(Page(), "windows-nvidia"))
+
+
+def test_the_windows_runners_own_lines_are_the_pages():
+	# Three lines the runner types that are in the page's prose, not in a block: the second terminal's way into campy,
+	# step 2's way out of it, and the other terminal's way into the data
+	page = Page()
+	typed = set(re.findall(r"Type-Line \$\w \S+ '([^']+)'", Text(WIN_RUN)))
+	assert typed == {"conda --version", "cd campy", "cd ..", "cd ../campy-quickstart"}, typed
+	assert "(`cd campy` if you cloned it in your home folder)" in qc.Section(page, 1)
+	assert "not inside it: `cd ..` first" in qc.Section(page, 2)
+	assert "in the other one, `cd ../campy-quickstart`" in qc.Section(page, 2)
+	assert "each one starts in your home folder" in qc.Bullet(page, "Windows")
+
+
+def Pwsh(script, *args, cwd=None):
+	return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, *args],
+		capture_output=True, text=True, cwd=cwd, timeout=120)
+
+
+@pytest.mark.skipif(PWSH is None, reason="needs PowerShell (pwsh)")
+def test_the_windows_scripts_parse_and_the_runner_refuses_bad_arguments(tmp_path):
+	check = tmp_path / "parse.ps1"
+	check.write_text("foreach ($f in $args) { $e = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile("
+		"$f, [ref]$null, [ref]$e); foreach ($x in $e) { \"$f`: $($x.Message) line $($x.Extent.StartLineNumber)\" } }\n")
+	out = Pwsh(str(check), WIN_RUN, WIN_LIB)
+	assert out.returncode == 0 and out.stdout.strip() == "", out.stdout + out.stderr
+	# Refused before anything is made or downloaded: none of these reach the scratch folder
+	for args, said in [((), "-Scratch <folder> is needed"),
+			(("-Scratch", str(tmp_path / "s"), "-Platform", "linux-amd"), "-Platform windows-nvidia"),
+			(("-Scratch", str(tmp_path / "a b")), "a path with a space")]:
+		out = Pwsh(WIN_RUN, *args)
+		assert out.returncode == 2 and said in out.stderr, (args, out.stdout, out.stderr)
+	if os.name != "nt":
+		out = Pwsh(WIN_RUN, "-Scratch", str(tmp_path / "s"))
+		assert out.returncode == 2 and "runs on Windows only" in out.stderr, out.stderr
+	assert not (tmp_path / "s").exists()
+
+
+@pytest.mark.skipif(PWSH is None, reason="needs PowerShell (pwsh)")
+def test_the_windows_runner_reads_what_the_page_and_campy_print(tmp_path, capsys):
+	# quickstart_commands.py's real JSON for the real page, and campy's real Say() lines, read by qs_terminal.ps1's
+	# functions: every line gets a hang limit, conda's creates (which ask to proceed) and nothing else get a `y`
+	cmds = tmp_path / "commands.json"
+	out = subprocess.run([sys.executable, os.path.join(TOOL, "quickstart_commands.py"), PAGE, "--platform", "windows-nvidia"],
+		capture_output=True, text=True)
+	assert out.returncode == 0, out.stderr
+	cmds.write_text(out.stdout, encoding="utf-8")
+	from campy import live
+	from campy.utils import utils
+	folder = "C:\\qs\\home\\campy-quickstart\\2026-12-20_15-04-16"
+	utils.Say("Recording into {}".format(folder))     # as campy-acquire prints it (campy/campy.py)
+	live.Say("Logging to {}.npy.".format("campy-live_2026-12-20_15-04-19"))   # as campy-live does (campy/live.py)
+	printed = capsys.readouterr().out
+	(tmp_path / "printed.txt").write_text("noise\n" + printed + "more noise\n", encoding="utf-8")
+	driver = tmp_path / "driver.ps1"
+	driver.write_text(r"""
+$ErrorActionPreference = 'Stop'
+. $args[0]
+$C = Get-Content -LiteralPath $args[1] -Raw | ConvertFrom-Json
+$rows = foreach ($p in $C.PSObject.Properties) { foreach ($line in $p.Value) {
+	[pscustomobject]@{ block = $p.Name; line = $line; limit = (Get-QsLimit $line); yes = [bool](Test-QsAsks $line) } } }
+$text = Get-Content -LiteralPath $args[2] -Raw
+[pscustomobject]@{ rows = @($rows); folder = (Get-QsRecordingFolder $text); npy = (Get-QsLiveLog $text)
+	leaf = (Get-QsLeaf (Get-QsRecordingFolder $text)) } | ConvertTo-Json -Depth 4
+""", encoding="utf-8")
+	out = Pwsh(str(driver), WIN_LIB, str(cmds), str(tmp_path / "printed.txt"))
+	assert out.returncode == 0, out.stderr
+	got = json.loads(out.stdout)
+	assert got["folder"] == folder and got["leaf"] == "2026-12-20_15-04-16"
+	assert got["npy"] == "campy-live_2026-12-20_15-04-19.npy"
+	rows = got["rows"]
+	assert len(rows) == sum(len(v) for v in qc.Commands(Page(), "windows-nvidia").values())
+	assert {r["line"] for r in rows if r["yes"]} == {r["line"] for r in rows if r["line"].startswith("conda create ")}
+	assert sum(r["yes"] for r in rows) == 2
+	for r in rows:
+		assert 60 <= r["limit"] <= 3600, r
+		if "--index-url" in r["line"]:
+			assert r["limit"] == 3600, r
+
+
+# The terminal mechanism itself, on Windows: real cmd.exe terminals opened through a stand-in activate.bat, with a
+# stand-in `conda` that asks to proceed. No conda, no network.
+TERMINAL_DRIVER = r"""
+$ErrorActionPreference = 'Stop'
+$lib, $dir = $args[0], $args[1]
+. $lib
+$QsPoll = 50
+$out = [ordered]@{}
+$A = Open-QsTerminal -Name A -Activate "$dir\activate.bat" -Prefix $dir -WorkingDirectory "$dir\home" -LogDir "$dir\logs"
+$out.cd = Wait-QsLine (Start-QsLine $A 'cd sub') 60
+$out.where = Wait-QsLine (Start-QsLine $A 'cd > ..\where.txt') 60
+$out.fail = Wait-QsLine (Start-QsLine $A 'fail3') 60
+$out.badcd = Wait-QsLine (Start-QsLine $A 'cd nowhere') 60
+$out.proceed = Wait-QsLine (Start-QsLine $A 'conda create -n x' -Yes) 60
+$out.after = Wait-QsLine (Start-QsLine $A 'echo still here') 60
+$h = Start-QsLine $A 'echo Waiting for the live feed of three cameras'
+$out.until = Wait-QsLine $h 60 'Waiting for the live feed'
+$out.untilEnd = Wait-QsLine $h 60
+$out.exit = Wait-QsLine (Start-QsLine $A 'exit') 60
+# A line that doesn't end, on a simulated clock: 1000 s pass at every look
+$B = Open-QsTerminal -Name B -Activate "$dir\activate.bat" -Prefix $dir -WorkingDirectory "$dir\home" -LogDir "$dir\logs"
+$out.ready = Wait-QsLine (Start-QsLine $B 'echo ready') 60
+$script:fake = 0.0
+$QsNow = { $script:fake += 1000; $script:fake }
+$out.hung = Wait-QsLine (Start-QsLine $B 'ping -n 120 127.0.0.1') 900
+$out.killed = $B.Proc.WaitForExit(20000)
+$out | ConvertTo-Json
+"""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drives cmd.exe")
+@pytest.mark.parametrize("shell", ["powershell", "pwsh"])
+@pytest.mark.parametrize("utf8", [False, True], ids=["console-input", "utf8-input"])
+def test_the_windows_terminal_types_lines_waits_for_each_and_answers_conda(tmp_path, shell, utf8):
+	exe = shutil.which(shell)
+	if exe is None:
+		pytest.skip("no " + shell)
+	for d in ("home/sub", "logs", "bin"):
+		(tmp_path / d).mkdir(parents=True, exist_ok=True)
+	# What the Miniforge Prompt's activate.bat leaves: a prompt with the environment's name, conda on the PATH
+	(tmp_path / "activate.bat").write_text('@set "PATH=%~dp0bin;%PATH%"\n@prompt (base) $P$G\n')
+	(tmp_path / "bin" / "conda.bat").write_text(
+		'@set /p QSANSWER=Proceed ([y]/n)? \n@if /i "%QSANSWER%"=="y" (echo answered y) else (exit /b 1)\n')
+	(tmp_path / "bin" / "fail3.bat").write_text("@exit /b 3\n")
+	driver = tmp_path / "driver.ps1"
+	# utf8-input: [Console]::InputEncoding as GitHub's runners have it, UTF-8 with its byte order mark, on any machine
+	first = "try { [Console]::InputEncoding = New-Object Text.UTF8Encoding($true) } catch { }\n" if utf8 else ""
+	driver.write_text(first + TERMINAL_DRIVER, encoding="utf-8")
+	out = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(driver), WIN_LIB,
+		str(tmp_path)], capture_output=True, text=True, timeout=300)
+	assert out.returncode == 0, out.stdout + out.stderr
+	got = json.loads(out.stdout)
+	log = (tmp_path / "logs" / "term-A.log").read_text(errors="replace")
+	logB = (tmp_path / "logs" / "term-B.log").read_text(errors="replace")
+	# Every line reached cmd as typed: on GitHub's runners Windows PowerShell 5.1 once put a byte order mark before
+	# each terminal's first line, which cmd couldn't run (exit 9009), and terminal B's `echo ready` then gave 9009
+	assert "is not recognized" not in log + logB, log + logB
+	assert got["cd"] == "0" and got["where"] == "0", log
+	# `cd` carries on to the next line, as in a terminal
+	assert (tmp_path / "home" / "where.txt").read_text().strip().endswith("sub"), log
+	assert got["fail"] == "3" and got["badcd"] == "1", log
+	# The lines after it give their own code, not the 3 that cmd's own commands (echo, cd) would leave as it was
+	# The `y` went in only once conda asked, and the marker after it: both were read by the right reader
+	assert got["proceed"] == "0" and "answered y" in log, log
+	assert got["after"] == "0" and "still here" in log
+	assert got["until"] == "UNTIL" and got["untilEnd"] == "0"
+	assert got["exit"] == "TERMINAL-EXITED"
+	assert got["ready"] == "0" and got["hung"] == "HUNG" and got["killed"] is True, logB
+
+
 # torch_check.py: each platform's PyTorch lines resolved in turn, then torch's and torchvision's builds compared. The
 # real resolver is uv over the network (the weekly workflow quickstart-torch.yml runs it); these tests give it a
 # stand-in that answers as the indexes did on 20 December 2026.
