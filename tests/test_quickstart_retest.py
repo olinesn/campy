@@ -183,3 +183,88 @@ def test_the_runner_is_valid_bash_and_refuses_bad_arguments(tmp_path):
 	assert out.returncode == 2 and "linux-amd or linux-nvidia" in out.stderr
 	out = subprocess.run(["bash", run, "--platform", "linux-amd"], capture_output=True, text=True)
 	assert out.returncode == 2 and "--scratch" in out.stderr
+
+
+# torch_check.py: each platform's PyTorch lines resolved in turn, then torch's and torchvision's builds compared. The
+# real resolver is uv over the network (the weekly workflow quickstart-torch.yml runs it); these tests give it a
+# stand-in that answers as the indexes did on 20 December 2026.
+import torch_check as tc  # noqa: E402
+
+PYPI_NOW = {"torch": "2.16.0", "torchvision": "0.29.2", "sleap-nn": "0.3.5", "numpy": "2.3.0"}
+INDEXES = {
+	"https://download.pytorch.org/whl/rocm7.14": {"torch": "2.14.1+rocm7.14", "torchvision": "0.29.2+rocm7.14"},
+	"https://download.pytorch.org/whl/rocm10.2": {"torch": "2.16.0+rocm10.2", "torchvision": "0.29.2+rocm10.0"},
+	"https://download.pytorch.org/whl/cu128": {"torch": "2.11.0+cu128", "torchvision": "0.26.0+cu128"},
+}
+
+
+def FakeCompile(calls):
+	def Compile(reqs, constraints, index, platform):
+		calls.append((reqs, dict(constraints), index, platform))
+		have = INDEXES.get(index, PYPI_NOW)
+		names = [re.match(r"[A-Za-z0-9_.-]+", r).group(0).lower() for r in reqs]
+		if "sleap-nn" in names:      # sleap-nn needs torch and torchvision
+			names += ["torch", "torchvision", "numpy"]
+		got = {}
+		for n in names:
+			if n in constraints:      # what an earlier line installed stays, by its public version
+				got[n] = constraints[n].split("+")[0]
+			elif n in have:
+				got[n] = have[n]
+		return got
+	return Compile
+
+
+@pytest.mark.parametrize("platform", sorted(qc.PLATFORMS))
+def test_torch_check_passes_every_platform_of_the_real_page(platform):
+	calls = []
+	ok, message = tc.Check(Page(), platform, FakeCompile(calls))
+	assert ok, message
+	assert len(calls) == len(qc.Commands(Page(), platform)["torch"])
+	assert {c[3] for c in calls} == {platform}
+
+
+def test_torch_check_keeps_what_the_first_line_installed():
+	calls = []
+	got = tc.Installed(qc.Commands(Page(), "linux-amd")["torch"], "linux-amd", FakeCompile(calls))
+	assert got["torch"] == "2.14.1+rocm7.14" and got["torchvision"] == "0.29.2+rocm7.14"
+	assert calls[0][2] == "https://download.pytorch.org/whl/rocm7.14" and calls[0][1] == {}
+	# The sleap-nn line comes from PyPI, with the ROCm pair held as it is
+	assert calls[1][2] is None and calls[1][1]["torch"] == "2.14.1+rocm7.14"
+
+
+def test_torch_check_fails_torch_alone_from_the_rocm_index():
+	# What broke the Quickstart: pytorch.org's ROCm line installs torch alone, and sleap-nn then brings PyPI's torchvision
+	page = Page().replace('pip install "torch==2.14.*" "torchvision==0.29.*" --index-url https://download.pytorch.org/whl/rocm7.14',
+		"pip install torch --index-url https://download.pytorch.org/whl/rocm10.2")
+	assert page != Page()
+	ok, message = tc.Check(page, "linux-amd", FakeCompile([]))
+	assert not ok and "torch 2.16.0+rocm10.2, torchvision 0.29.2" in message and "rocm and PyPI's" in message
+
+
+def test_torch_check_takes_rocm_pairs_with_different_minor_tags():
+	assert tc.Build("2.16.0+rocm10.2") == tc.Build("0.29.2+rocm10.0") == "rocm"
+	assert tc.Build("2.11.0+cu128") == "cu" and tc.Build("2.16.0") == "" and tc.Build("2.16.0+cpu") == "cpu"
+
+
+def test_torch_check_reads_pip_lines_and_refuses_what_it_doesnt_know():
+	assert tc.PipLine('pip install "torch==2.14.*" torchvision --index-url https://x/y') == (["torch==2.14.*", "torchvision"], "https://x/y")
+	assert tc.PipLine("pip install numba") == (["numba"], None)
+	with pytest.raises(qc.PageError, match="not a `pip install` line"):
+		tc.PipLine("conda install torch")
+	with pytest.raises(qc.PageError, match="--extra-index-url"):
+		tc.PipLine("pip install torch --extra-index-url https://x/y")
+
+
+def test_torch_check_reads_uv_compile_output():
+	# uv pip compile --no-header --no-annotate, as it printed for the AMD line on 20 December 2026
+	text = "filelock==3.20.0\ntorch==2.14.1+rocm7.14\ntorchvision==0.29.2+rocm7.14\nPyQt5_sip==12.17.0\n"
+	assert tc.ParseCompiled(text) == {"filelock": "3.20.0", "torch": "2.14.1+rocm7.14",
+		"torchvision": "0.29.2+rocm7.14", "pyqt5-sip": "12.17.0"}
+
+
+@pytest.mark.skipif(shutil.which("uv") is None or not os.environ.get("CAMPY_NETWORK_TESTS"),
+	reason="needs uv and the network (CAMPY_NETWORK_TESTS=1)")
+def test_torch_check_with_real_uv():
+	ok, message = tc.Check(Page(), "linux-amd")
+	assert ok, message
