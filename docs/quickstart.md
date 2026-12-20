@@ -16,7 +16,7 @@ Tested on a GMKtec EVO-X2 (AMD Ryzen AI Max+ 395 with its Radeon 8060S GPU, Ubun
 
 campy uses two Python environments: one records, with the camera drivers, and one tracks, with PyTorch and sleap-nn. They are kept apart so that neither's packages can break the other's.
 
-You need [conda](https://conda-forge.org/download/) (Miniforge, Miniconda or Anaconda) and [git](https://git-scm.com/downloads).
+You need [conda](https://conda-forge.org/download/) (Miniforge, Miniconda or Anaconda) and [git](https://git-scm.com/downloads). On Linux, Miniforge's installer is a `.sh` file: run it with `bash`, say yes when it offers to initialize conda, then open a new terminal so that `conda` is found. Ubuntu may also need `sudo apt install git curl unzip` for the commands below.
 
 **The recording environment**, on every system:
 ```
@@ -28,7 +28,7 @@ pip install -e .
 ```
 That's all the quickstart needs. For real cameras you'll also install the camera maker's software ([Installation](install.md#installation)).
 
-**The tracking environment.** In a new terminal, from the same `campy` folder:
+**The tracking environment.** In a new terminal, go into the same `campy` folder first (`cd campy` if you cloned it in your home folder):
 ```
 conda create -n campy-live python=3.12 -c conda-forge
 conda activate campy-live
@@ -54,7 +54,7 @@ Then install PyTorch for your computer, sleap-nn and the viewer's packages:
   pip install "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
   These are the versions that were tested, on the EVO-X2's Radeon 8060S. Install torchvision in the same command as torch: pytorch.org's own ROCm command installs torch alone, and sleap-nn then brings PyPI's torchvision, which is built for CUDA. `campy-live` then stops at its start with `operator torchvision::nms does not exist`.
-- **No GPU**: as on Linux. It works, but tracks only a few sets of frames a second.
+- **No GPU**: as the Linux NVIDIA line. It works, but tracks only a few sets of frames a second.
 
 Optionally, `pip install numba` too: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
 
@@ -67,13 +67,13 @@ To check PyTorch:
 ```
 python -c "import torch, torchvision; print(torch.__version__, torch.cuda.is_available())"
 ```
-It prints PyTorch's version, then `True` with an NVIDIA or AMD GPU (`False` on a Mac, which campy-live checks differently, and with no GPU). An error here means torch and torchvision don't match ([When something goes wrong](#when-something-goes-wrong)).
+It prints PyTorch's version, then `True` with an NVIDIA or AMD GPU (`False` on a Mac, which campy-live checks differently, and with no GPU). `False` with an NVIDIA or AMD GPU means PyTorch can't use it, and campy-live would track on the processor, slowly: check the GPU's driver, and that you picked your computer's line above. An error here means torch and torchvision don't match ([When something goes wrong](#when-something-goes-wrong)).
 
-On the Mac, installing both took 2–4 minutes, most of it downloading PyTorch. On the EVO-X2 it took INSTALL_TIME.
+On the Mac, installing both took 2–4 minutes, most of it downloading PyTorch. On the EVO-X2, with the AMD lines, it took 2½ minutes, 1½ of them downloading PyTorch.
 
 ## 2. Get the quickstart data (83 MB)
 
-From the folder that holds your `campy` folder (not inside it):
+From the folder that holds your `campy` folder (not inside it: `cd ..` first), in either terminal:
 
 - **Mac and Linux**:
   ```
@@ -98,7 +98,7 @@ The folder holds:
 | `campy_config_quickstart.yaml` | campy's settings for the three emulated cameras |
 | `README.txt` | what's in the folder |
 
-Run everything below from inside `campy-quickstart`.
+Run everything below from inside `campy-quickstart`, in both terminals: in the other one, `cd ../campy-quickstart`.
 
 ## 3. Start campy-live
 
@@ -114,6 +114,8 @@ Leave it waiting. It took 12 s on the Mac. On a computer with an NVIDIA or AMD G
 
 Starting it first means it tracks the recording from its first frame.
 
+**Optional, watch it live:** in a third terminal with the `campy-live` environment active, run `campy-live-view` now, before step 4 (it needs a desktop, not a remote terminal). It shows each camera with the tracked mice drawn on it, and a 3D view ([live view](live-view.md#watching-it-live-campy-live-view)).
+
 ## 4. Record
 
 In the terminal with the **`campy`** environment active, also inside `campy-quickstart`:
@@ -126,21 +128,20 @@ Meanwhile `campy-live` reports every 10 seconds, and when the recording ends:
 ```
 Done, the recording ended: 285 sets (14.2/s), 312 skipped, 0 misaligned; latency p50 84.9 p99 116.0 max 256.6 ms; inference p50 66.7 p99 88.7 ms; to 3D p50 86.3 p99 117.5 ...
 ```
-Those are the Mac's numbers. A *set* is one frame from each camera, taken at the same moment. campy-live always works on the newest set and skips any that arrive while it is busy, so it never falls behind. The Mac needs about 67 ms per set, so it tracked about half of the 30 sets a second. With this model and five mice, the test machines' NVIDIA and AMD GPUs tracked every set, or all but a handful, at 60 fps ([Hardware](hardware.md) has the measurements). The EVO-X2 tracked all of this one's: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 6.7 p99 17.0 max 19.4 ms`. `0 misaligned` means every set's three frames were taken together.
+Those are the Mac's numbers. A *set* is one frame from each camera, taken at the same moment. campy-live always works on the newest set and skips any that arrive while it is busy, so it never falls behind. The Mac needs about 67 ms per set, so it tracked about half of the 30 sets a second. With this model and five mice, the test machines' NVIDIA and AMD GPUs tracked every set, or all but a handful, at 60 fps ([Hardware](hardware.md) has the measurements). The EVO-X2 tracked all of this one's: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 6.7 p99 12.1 max 24.8 ms`. `0 misaligned` means every set's three frames were taken together.
 
 The recording's folder now holds one folder per camera with its video (`emuclip.mp4`), its frame times and its settings. campy-live wrote its results into the folder it was started from, `campy-quickstart`: `campy-live_<date_time>.npy` and a `.json` summary.
 
-**Optional, watch it live:** in a third terminal with the `campy-live` environment active, run `campy-live-view` before step 4. It shows each camera with the tracked mice drawn on it, and a 3D view ([live view](live-view.md#watching-it-live-campy-live-view)).
 
 ## 5. Open it in LUC3D
 
-In the `campy-live` terminal, export the results into the recording's folder (put in your recording's folder name and campy-live's file name):
+In the `campy-live` terminal, export the results into the recording's folder (put in your recording's folder name, from campy's `Recording into` line, and campy-live's file name, from its `Logging to` line):
 ```
 campy-live-export 2026-10-23_14-05-09 --log campy-live_2026-10-23_14-05-11.npy
 ```
 It takes about a second here, and writes `campy-live.slp` into the recording's folder.
 
-Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D needs their file access; in Brave it says how to turn it on):
+Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D needs their file access; in Brave it says how to turn it on). Ubuntu comes with Firefox only: install [Google Chrome](https://www.google.com/chrome/) first.
 
 1. **File ▸ Load SLP**, and pick `campy-live.slp` in the recording's folder.
 2. LUC3D asks for the videos: click **Select Session Folder** and pick the recording's folder.
