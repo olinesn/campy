@@ -28,6 +28,7 @@ import quickstart_commands as qc  # noqa: E402
 UV_PLATFORM = {
 	"mac": "aarch64-apple-darwin",
 	"windows-nvidia": "x86_64-pc-windows-msvc",
+	"windows-cpu": "x86_64-pc-windows-msvc",
 	"linux-nvidia": "x86_64-manylinux_2_28",
 	"linux-amd": "x86_64-manylinux_2_28",
 }

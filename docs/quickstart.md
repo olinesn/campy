@@ -38,7 +38,7 @@ That's all the quickstart needs. For real cameras you'll also install the camera
 conda create -n campy-live python=3.12 -c conda-forge
 conda activate campy-live
 ```
-Then install PyTorch for your computer, sleap-nn and the viewer's packages:
+Then install PyTorch for your computer, sleap-nn and the viewer's packages. Not sure which GPU your computer has? On Windows, open Task Manager (Ctrl+Shift+Esc), click **Performance**, and read the name under each **GPU**: one starting with NVIDIA takes the NVIDIA line, and anything else takes the **No GPU** line. On Linux, `lspci | grep -i -E "vga|3d"` lists them.
 
 - **Mac** (Apple silicon; PyTorch uses the Mac's GPU):
   ```
@@ -59,7 +59,7 @@ Then install PyTorch for your computer, sleap-nn and the viewer's packages:
   pip install "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
   These are the versions that were tested, on the EVO-X2's Radeon 8060S. The first line downloads about 9 GB, so allow for that on a slow connection and on the disk. Install torchvision in the same command as torch: pytorch.org's own ROCm command installs torch alone, and sleap-nn then brings PyPI's torchvision, which is built for CUDA. `campy-live` then stops at its start with `operator torchvision::nms does not exist`.
-- **No GPU**: as the Linux NVIDIA line. It works, but tracks only a few sets of frames a second.
+- **No GPU**, or a GPU that no line above is for (such as an AMD or Intel GPU on Windows): as the Linux NVIDIA line, on Windows too, where it installs PyTorch's build for the processor. It works, but tracks only a few sets of frames a second.
 
 Optionally, `pip install numba` too: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
 

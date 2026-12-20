@@ -26,6 +26,7 @@ import sys
 PLATFORMS = {
 	"mac": "Mac",
 	"windows-nvidia": "Windows, NVIDIA GPU",
+	"windows-cpu": "No GPU",   # the "No GPU" bullet on Windows: the Linux NVIDIA line, with Windows' download lines
 	"linux-nvidia": "Linux, NVIDIA GPU",
 	"linux-amd": "Linux, AMD GPU",
 }

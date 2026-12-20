@@ -1,5 +1,5 @@
 # Re-test the Quickstart (docs/quickstart.md) as a newcomer would, on Windows: a new Miniforge and an empty home folder
-# in a scratch folder, then steps 1 to 5 with the page's own commands for its "Windows, NVIDIA GPU" bullet, typed into
+# in a scratch folder, then steps 1 to 5 with the page's own commands for one of its Windows lines, typed into
 # two Miniforge Prompts one line at a time. Nothing of the computer's own is read or written: not its conda, its
 # ~/.campy, its pip cache, its git settings or its campy checkout. The Windows counterpart of run.sh.
 #
@@ -10,6 +10,7 @@
 #             delete it afterwards.
 #             Logs go to <scratch>\logs: progress.txt, one term-<terminal>.log per terminal, and steps.tsv with
 #             one line per line typed: the time, the step, its exit code (or HUNG), its seconds and the line.
+# -Platform   windows-nvidia (default: the "Windows, NVIDIA GPU" bullet) or windows-cpu (the "No GPU" bullet)
 # -Page       the page to take the commands from; default: docs\quickstart.md beside this script
 # -Commands   the page's commands as quickstart_commands.py prints them, made elsewhere; by default the new
 #             Miniforge's own Python runs quickstart_commands.py on -Page once it is installed
@@ -35,7 +36,9 @@ $Here = $PSScriptRoot
 if (-not $Page) { $Page = Join-Path (Split-Path -Parent (Split-Path -Parent $Here)) (Join-Path 'docs' 'quickstart.md') }
 
 function Refuse([string]$why) { [Console]::Error.WriteLine($why); exit 2 }
-if ($Platform -ne 'windows-nvidia') { Refuse '-Platform windows-nvidia: the page has no other Windows bullet' }
+if ($Platform -notin 'windows-nvidia', 'windows-cpu') {
+	Refuse '-Platform windows-nvidia (the default) or windows-cpu (the "No GPU" line): the page has no other Windows line'
+}
 if (-not $Scratch) { Refuse '-Scratch <folder> is needed' }
 if ($Scratch -match ' ') { Refuse "-Scratch: Miniforge can't be installed under a path with a space: $Scratch" }
 if ($env:OS -ne 'Windows_NT') { Refuse 'run_windows.ps1 runs on Windows only (run.sh is the Linux one)' }

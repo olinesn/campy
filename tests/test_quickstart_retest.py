@@ -67,6 +67,19 @@ def test_windows_readers_type_into_miniforge_prompt():
 	assert "Miniforge Prompt" in download and "PowerShell" not in download, download
 
 
+def test_windows_readers_without_an_nvidia_gpu_have_a_line_and_can_tell_which_they_need():
+	# The naive-reader check of 20 December 2026: the page gave Windows only an NVIDIA line, didn't say how to tell
+	# which GPU a computer has, and its "No GPU" bullet ("as the Linux NVIDIA line") didn't say it was for Windows too
+	page = Page()
+	s1 = qc.Section(page, 1)
+	assert "Task Manager" in s1 and "**Performance**" in s1
+	no_gpu = qc.Bullet(s1, "No GPU")
+	assert "Windows" in no_gpu and "processor" in no_gpu, no_gpu
+	cpu, nvidia, linux = (qc.Commands(page, p) for p in ("windows-cpu", "windows-nvidia", "linux-nvidia"))
+	assert cpu["torch"] == linux["torch"] and not any("--index-url" in line for line in cpu["torch"])
+	assert cpu["data"] == nvidia["data"] and cpu["data"][0].startswith("curl.exe ")
+
+
 def test_the_amd_and_nvidia_lines_differ():
 	amd, nvidia = (qc.Commands(Page(), p)["torch"] for p in ("linux-amd", "linux-nvidia"))
 	assert any("rocm" in line for line in amd)
