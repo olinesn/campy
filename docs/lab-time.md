@@ -28,4 +28,8 @@ The fit comes by one of two **routes** (bench test B4 picks one; a box with both
 
 **The writer refuses** unless the kernel's TAI offset is 37 s and marked valid (ptp4l's `currentUtcOffsetValid`). A box whose offset is unset would stamp UTC and call it lab time: 37 s off.
 
+Then the box leaves a **refused note** instead, `iobox-clock.refused.json`, in the same format: why it refused, the TAI offset it saw, the time on its own clock (UTC), and where it keeps the raw stamps, so the fit can be redone once the box is fixed. A clock file and a refused note never stand side by side in one folder: writing either removes the other. The box hands either one to campy as text, which campy saves in the recording's folder unchanged.
+
+Each fit also keeps the holdover windows it was cut at, with where each came from: for route a, the Pi's own PTP lock; for route b, the ESP32-P4's lock, which the Pi sees only on its own tap of the PPS.
+
 The format, its writer, reader and fit are campy's `campy/iobox/clockfile.py` (version `iobox-clock/1`; the file's fields are listed at the top of it). The box's daemon imports it, so the box and campy read and write the file with one implementation. It needs only numpy. Every lab time in the file is a whole number of nanoseconds, about 1.8 × 10¹⁸: read them as 64-bit integers (a JavaScript reader needs `BigInt`, since a double holds whole numbers only up to 2⁵³).

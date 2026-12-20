@@ -179,3 +179,56 @@ def test_a_route_with_too_few_edges_says_so():
 	assert fit["segments"] == [] and "too few" in fit["rejected"]["edges"][0]["why"] and fit["problem"]
 	cf = clockfile.ClockFile(clockfile._Plain(clockfile.Record("b", {"b": fit}, "b", **GOOD)))
 	assert list(cf.Lab([1_500_000])[1]) == ["none"]
+
+
+def test_a_refused_box_leaves_a_note_that_says_why_and_reading_says_it_too(tmp_path, sync):
+	# The daemon's path when the TAI offset is unset: Write refuses, WriteRefused leaves the note, campy saves the
+	# note's text in the recording's folder, and reading the folder says why there is no clock file
+	board = Board()
+	stamps, up = board.PiStamps(sync, 120)
+	fit = clockfile.FitRouteA(sync, stamps, 37, 2500)
+	box_dir, rec_dir = tmp_path / "box", tmp_path / "recording"
+	box_dir.mkdir()
+	rec_dir.mkdir()
+	with pytest.raises(clockfile.ClockFileError) as refused:
+		clockfile.Write(box_dir, "box", {"a": fit}, "a", 0, True, {"kind": "ptp"})
+	note = clockfile.WriteRefused(box_dir, "box", str(refused.value), 0, True, 1_797_778_763_000_000_000,
+		"/var/lib/iobox/stamps/2026-12-20_17-00-00", {"kind": "ptp", "port_state": "SLAVE"},
+		{"sync_seed": sync["seed"], "folder": "2026-12-20_17-00-00"})
+	assert os.listdir(box_dir) == ["iobox-clock.refused.json"]
+	text = (box_dir / "iobox-clock.refused.json").read_text()
+	assert text == clockfile.Text(note) and json.loads(text)["refused"]["at_realtime_ns"] == 1_797_778_763_000_000_000
+	assert clockfile.Save(rec_dir, text) == str(rec_dir / "iobox-clock.refused.json")
+	assert (rec_dir / "iobox-clock.refused.json").read_text() == text # saved unchanged
+	with pytest.raises(clockfile.ClockFileError, match="refused to write it: the kernel's TAI offset is 0 s") as e:
+		clockfile.Read(rec_dir)
+	assert "raw stamps are kept at /var/lib/iobox/stamps" in str(e.value) and e.value.refused["box"] == "box"
+	with pytest.raises(clockfile.ClockFileError, match="a refused note, not a clock file"):
+		clockfile.Read(rec_dir / "iobox-clock.refused.json")
+	assert clockfile.ReadRefused(rec_dir)["refused"]["tai_offset_s"] == 0
+	# A good file saved later (the box fixed, the fit redone from the raw stamps) replaces the note
+	good = clockfile.Write(box_dir, "box", {"a": fit}, "a", **GOOD)
+	assert os.listdir(box_dir) == ["iobox-clock.json"]
+	clockfile.Save(rec_dir, clockfile.Text(good))
+	assert os.listdir(rec_dir) == ["iobox-clock.json"] and clockfile.ReadRefused(rec_dir) is None
+	assert (clockfile.Read(rec_dir).Lab(up)[1] == "fit").all()
+	# What isn't either is refused, and nothing is saved
+	for bad, said in [("{oops", "not JSON"), ('{"format": "iobox-clock/2"}', "not an iobox-clock/1"),
+			('{"format": "iobox-clock/1"}', "no tai_offset")]:
+		with pytest.raises(clockfile.ClockFileError, match=said):
+			clockfile.Save(rec_dir, bad)
+	assert os.listdir(rec_dir) == ["iobox-clock.json"]
+
+
+def test_each_fit_keeps_the_holdover_windows_it_was_given_with_their_source(sync):
+	# Route b's holdover is the ESP32-P4's lock, which only the fit knows; the file's top-level holdover is the Pi's
+	board = Board()
+	pps, pi = board.Pps(600)
+	p4 = [{"from_tai_ns": int(board.Lab([200_000_000])[0]), "to_tai_ns": int(board.Lab([260_000_000])[0]),
+		"state": "unlocked", "source": "ESP32-P4: PPS more than 50 us off the Pi's whole second"}]
+	fit = clockfile.FitRouteB(pps, pi, holdover=p4)
+	assert fit["holdover"] == p4 and len(fit["gaps"]) == 1 and "unlocked" in fit["gaps"][0]["why"]
+	pi_hold = [{"from_tai_ns": LAB0_NS + 500 * 10**9, "to_tai_ns": LAB0_NS + 501 * 10**9, "state": "holdover"}]
+	record = clockfile._Plain(clockfile.Record("b", {"b": fit}, "b", holdover=pi_hold, **GOOD))
+	assert record["holdover"][0]["source"] is None and record["fits"]["b"]["holdover"][0]["source"].startswith("ESP32")
+	assert clockfile.FitRouteB(pps, pi)["holdover"] == []

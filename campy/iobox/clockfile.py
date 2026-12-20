@@ -34,7 +34,8 @@ JavaScript reader must do with BigInt, since a double holds whole numbers only t
   tai_offset      {"seconds": 37, "valid": true, "source"}: the kernel's TAI offset when written
   time_source     {"kind": "ptp" | "ntp" | "none", ...}: the Pi's time source and its state (the daemon's own keys:
                   grandmaster, port state, offsets, ...)
-  holdover        [{"from_tai_ns", "to_tai_ns", "state"}]: windows when the time source was not locked
+  holdover        [{"from_tai_ns", "to_tai_ns", "state", "source"}]: windows when the Pi's own time source was not
+                  locked (route a's: ptp4l not locked, or phc2sys's offset past 1 us)
   route           "a" or "b": the fit readers use
   fits            {"a": <fit>, "b": <fit>}: one or both (with both, bench test B4 compares them on one run)
 
@@ -55,7 +56,20 @@ A fit:
                   stretch (no lab time)
   residuals       {"n", "rms_ns", "p99_ns", "max_ns"} over every edge kept
   rejected        {"count", "edges": [{"board_us", "tai_ns", "residual_ns", "why"}]} (the first 1000)
+  holdover        [{"from_tai_ns", "to_tai_ns", "state", "source"}]: the windows this fit was given and cut at, with
+                  where each came from (route b's: the ESP32-P4's lock, as the Pi sees it on its own IN 7 tap)
   problem         null, or why there is no fit at all
+
+When the box can't write the file (Write refuses: the TAI offset is not 37 s and valid), it writes a refused note
+instead, iobox-clock.refused.json, in the same format (WriteRefused), so campy-labsync can say why there is no
+clock file. Its keys: format, timebase, box, written_tai_ns (null: TAI is the thing in doubt), writer, recording,
+time_source, and
+
+  refused         {"reason", "tai_offset_s", "tai_offset_valid", "at_realtime_ns" (the Pi's CLOCK_REALTIME, UTC,
+                  when refused), "raw_stamps" (where the box keeps the raw stamps, so the fit can be redone)}
+
+The box hands either file to campy as text (Text), and campy saves it in the recording's folder (Save), under the
+name its contents call for.
 
 Needs numpy, campy/strictjson.py (every JSON file campy writes goes through it), and campy/syncmatch.py for route
 a's matching; nothing else of campy.
@@ -69,6 +83,7 @@ from campy import strictjson
 
 FORMAT = "iobox-clock/1"
 FILE = "iobox-clock.json"
+REFUSED_FILE = "iobox-clock.refused.json"
 TIMEBASE = "TAI ns since 1970-01-01 00:00:00 TAI"
 # The kernel's TAI offset the writer requires. It changes only with a leap second (IERS Bulletin C announces each
 # months ahead; none is announced as of December 2026): change it here then, with the box's image
@@ -163,7 +178,7 @@ def CheckHoldover(holdover):
 		if int(w["to_tai_ns"]) < int(w["from_tai_ns"]):
 			raise ClockFileError("a holdover window ends before it starts: {!r}".format(w))
 		out.append(dict(w, from_tai_ns=int(w["from_tai_ns"]), to_tai_ns=int(w["to_tai_ns"]),
-			state=str(w.get("state", "holdover"))))
+			state=str(w.get("state", "holdover")), source=None if w.get("source") is None else str(w["source"])))
 	return sorted(out, key=lambda w: w["from_tai_ns"])
 
 
@@ -253,7 +268,7 @@ def FitEdges(board_us, lab_ns, route, holdover=(), segment_s=SEGMENT_S, gap_s=No
 		problem = ("no edges" if not len(board) else "no stretch of {} edges or more outside holdover".format(min_edges))
 	return dict(route=route, segment_s=float(segment_s), segments=segments, gaps=gaps, residuals=_Stats(res),
 		rejected=dict(count=len(rejected), edges=sorted(rejected, key=lambda r: r["board_us"])[:REJECTED_KEPT]),
-		problem=problem)
+		holdover=holdover, problem=problem)
 
 
 def FitRouteA(sync, realtime_ns, tai_offset_s, stamp_delay_ns, holdover=(), delay_source=None, line=None,
@@ -372,19 +387,78 @@ def Write(path, box, fits, use, tai_offset_s, tai_offset_valid, time_source, rec
 		written_tai_ns=None, **more):
 	"""
 	Writes iobox-clock.json (path: the file, or a folder to put it in), whole at once (a new file renamed over any
-	old one). Refuses (ClockFileError, and writes nothing) unless the kernel's TAI offset is 37 s and valid. The
-	record written.
+	old one; a refused note beside it is removed). Refuses (ClockFileError, and writes nothing) unless the kernel's
+	TAI offset is 37 s and valid: then the box calls WriteRefused with the error's text. The record written.
 	"""
 	record = _Plain(Record(box, fits, use, tai_offset_s, tai_offset_valid, time_source, recording, holdover,
 		written_tai_ns, **more))
-	if os.path.isdir(path):
-		path = os.path.join(path, FILE)
+	_WriteText(os.path.join(path, FILE) if os.path.isdir(path) else path, Text(record))
+	return record
+
+
+def Text(record):
+	"""The file's text for a record (Record's or Refusal's), exactly as Write and WriteRefused write it."""
+	return strictjson.dumps(_Plain(record), indent=1) + "\n"
+
+
+def _WriteText(path, text):
+	# Whole at once: a new file renamed over any old one. A clock file and a refused note for one recording never
+	# stand side by side: writing one removes the other beside it
 	temp = "{}.{}.partial".format(path, os.getpid())
 	with open(temp, "w", encoding="utf-8") as f:
-		strictjson.dump(record, f, indent=1)
-		f.write("\n")
+		f.write(text)
 	os.replace(temp, path)
+	folder, name = os.path.split(path)
+	other = {FILE: REFUSED_FILE, REFUSED_FILE: FILE}.get(name)
+	if other and os.path.exists(os.path.join(folder, other)):
+		os.remove(os.path.join(folder, other))
+
+
+def Refusal(box, reason, tai_offset_s, tai_offset_valid, at_realtime_ns, raw_stamps, time_source=None,
+		recording=None):
+	"""The refused note's contents: why the box wrote no iobox-clock.json for a recording."""
+	recording = dict(recording or {})
+	return dict(format=FORMAT, timebase=TIMEBASE, box=str(box), written_tai_ns=None,
+		writer=dict(module=__name__, campy=_CampyVersion()),
+		recording=dict(sync_seed=recording.get("sync_seed"), t0_board_us=recording.get("t0_board_us"),
+			folder=recording.get("folder")),
+		time_source=time_source,
+		refused=dict(reason=str(reason), tai_offset_s=None if tai_offset_s is None else int(np.asarray(
+			tai_offset_s).flat[0]), tai_offset_valid=bool(tai_offset_valid), at_realtime_ns=int(at_realtime_ns),
+			raw_stamps=None if raw_stamps is None else str(raw_stamps)))
+
+
+def WriteRefused(path, box, reason, tai_offset_s, tai_offset_valid, at_realtime_ns, raw_stamps, time_source=None,
+		recording=None):
+	"""
+	Writes iobox-clock.refused.json (path: the file, or a folder to put it in): what the box writes when Write
+	refuses (reason: its ClockFileError's text). The record written.
+	"""
+	record = _Plain(Refusal(box, reason, tai_offset_s, tai_offset_valid, at_realtime_ns, raw_stamps, time_source,
+		recording))
+	_WriteText(os.path.join(path, REFUSED_FILE) if os.path.isdir(path) else path, Text(record))
 	return record
+
+
+def Save(folder, text):
+	"""
+	Saves the text the box handed over (Text's: a clock file or a refused note) in a recording's folder, unchanged,
+	as iobox-clock.json or iobox-clock.refused.json as its contents say, and removes the other one if there was
+	one. ClockFileError (and nothing saved) if the text isn't either. The path saved.
+	"""
+	try:
+		data = strictjson.loads(text)
+	except ValueError as e:
+		raise ClockFileError("what the box sent is not JSON ({})".format(e))
+	if not isinstance(data, dict) or data.get("format") != FORMAT:
+		raise ClockFileError("what the box sent is not an {} file (format {!r})".format(FORMAT,
+			data.get("format") if isinstance(data, dict) else None))
+	refused = "refused" in data
+	if not refused:
+		_Check(data, "what the box sent")
+	path = os.path.join(folder, REFUSED_FILE if refused else FILE)
+	_WriteText(path, text)
+	return path
 
 
 # ------------------------------------------------------------------ reading
@@ -459,9 +533,42 @@ class ClockFile:
 
 
 def Read(path, route=None):
-	"""iobox-clock.json (path: the file, or the folder holding it) as a ClockFile. ClockFileError if it is not one."""
+	"""
+	iobox-clock.json (path: the file, or the folder holding it) as a ClockFile. ClockFileError if it is not one; when
+	the box left a refused note instead, the error says why (and carries the note as .refused).
+	"""
 	if os.path.isdir(path):
 		path = os.path.join(path, FILE)
+	if not os.path.exists(path):
+		note = ReadRefused(os.path.dirname(path) or ".")
+		if note is not None:
+			r = note["refused"]
+			error = ClockFileError("{}: none; the box ({}) refused to write it: {}{}".format(path, note.get("box"),
+				r.get("reason"), "; its raw stamps are kept at {}".format(r["raw_stamps"]) if r.get("raw_stamps")
+				else ""))
+			error.refused = note
+			raise error
+	data = _Load(path)
+	if "refused" in data:
+		error = ClockFileError("{}: a refused note, not a clock file: {}".format(path, data["refused"].get("reason")))
+		error.refused = data
+		raise error
+	_Check(data, path)
+	return ClockFile(data, path, route)
+
+
+def ReadRefused(folder):
+	"""The refused note in a recording's folder (iobox-clock.refused.json), or None if there is none."""
+	path = os.path.join(folder, REFUSED_FILE)
+	if not os.path.exists(path):
+		return None
+	data = _Load(path)
+	if not isinstance(data.get("refused"), dict):
+		raise ClockFileError("{}: not a refused note (no refused in it)".format(path))
+	return data
+
+
+def _Load(path):
 	try:
 		with open(path, encoding="utf-8") as f:
 			data = strictjson.load(f)
@@ -474,12 +581,15 @@ def Read(path, route=None):
 	if data["format"] != FORMAT:
 		raise ClockFileError("{}: format {}, which this campy can't read (it reads {}): update campy".format(path,
 			data["format"], FORMAT))
+	return data
+
+
+def _Check(data, where):
 	for key in ("tai_offset", "time_source", "route", "fits"):
 		if key not in data:
-			raise ClockFileError("{}: no {} in it".format(path, key))
+			raise ClockFileError("{}: no {} in it".format(where, key))
 	if data["route"] not in ROUTES or not isinstance(data["fits"], dict):
-		raise ClockFileError("{}: route {!r}: a or b, with its fit".format(path, data["route"]))
-	return ClockFile(data, path, route)
+		raise ClockFileError("{}: route {!r}: a or b, with its fit".format(where, data["route"]))
 
 
 def NowTaiNs():
