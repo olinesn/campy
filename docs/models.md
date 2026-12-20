@@ -552,6 +552,14 @@ If the calibration file named in the log's summary isn't on the computer, give i
 
 A budget of 40 sets (round one: enough that about a third can become the rig's test set) took 6 for each of the six kinds of flag found and 4 at random, spread over the whole recording.
 
+**On the Dell Pro Tower Plus, 3 mice (3 December 2026).** A 25-minute recording of 3 mice in the 8-camera box at 60 fps, tracked live with 3D by the pair trained for 2 mice (the centroid model fine-tuned on pseudo-labels, the 128 px centered-instance model with 24 filters), `--animals 3 --max-instances 3`. Two stretches weren't the model's doing: the first 115 s, with only 2 mice in the box while tracking expected 3, and 94 s with a hand in the box and then the box slid out of place. They are the only stretches where `campy-live`'s cage check (`outside_cage` in the log) found anything: 1,607 and 3,179 sets, and none in the rest. They flag every camera at once for as long as they last, so leave them out of the sample (pick from the rest, or drop their rows from `flags.csv` before sampling): counting them, 89% of the sets were flagged; without them (12,541 sets), 75%. In the rest:
+
+- No identity swaps and no unmatched detections; 18 sets (0.02%) had a 3D jump.
+- One camera's skeleton far from the 3D was the most common flag: the side camera on the right in 28.5% of sets, the top cameras in 4–16%. A new calibration taken the same day put every camera within 1 mm and 0.17° of the 24-day-old one the run used, so these flags are the model's, not the calibration's.
+- The rear top camera missed a mouse the others saw in 8.2% of sets, a side camera found fewer than 3 in 13.5%.
+
+**Budget in camera frames, not sets.** Correcting is done frame by frame, so with 8 cameras a set is 8 frames to correct. This round packed 16 sets, 128 frames: at the rate of 25 three-camera sets (75 frames) an hour, about 1 hour 45 minutes. Lower `--budget` for rigs with more cameras.
+
 ## Labelling them in LUC3D (`campy-label-pack`, `campy-label-merge`)
 
 `campy-label-pack` turns the sets `campy-live-flag` picked into one file to correct in [LUC3D](https://github.com/talmolab/luc3d), with `campy-live`'s predictions already on them, so labelling means correcting, not starting from nothing. Run it in the inference environment (it needs `sleap-io`, which comes with sleap-nn):
