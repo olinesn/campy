@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 404" width="900" height="404" role="img" aria-label="What the Quickstart builds. Three short videos, one per camera, are played as emulated cameras. campy-acquire, in the campy environment (step 4), records them for 20 seconds into a new recording folder, one emuclip.mp4 per camera, and copies every frame into the live feed in shared memory. campy-live, in the campy-live environment, started first (step 3), reads the live feed with the model and the calibration from the download, finds each mouse's body parts in every camera, puts them together in 3D, and writes its results to campy-live_date_time.npy. campy-live-export (step 5) turns that file and the recording folder into campy-live.slp, which LUC3D at luc3d.sleap.ai opens with the three videos.">
+<style>
+svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;
+--p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--film:#34383e;--hole:#fbfaf7;
+color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
+--panel2:#2a2d34;--edge:#7a818b;--p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--film:#4d535b;--hole:#16181c}}
+.bg{fill:var(--bg)}
+.h{fill:var(--fg);font-size:19px;font-weight:650}
+.t{fill:var(--fg);font-size:14px}
+.ts{fill:var(--fg);font-size:12.5px}
+.m{fill:var(--muted);font-size:13px}
+.b{font-weight:650}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;fill:var(--fg)}
+.panel{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.panel2{fill:var(--panel2);stroke:var(--edge);stroke-width:1.2}
+.campy{fill:var(--pfill);stroke:var(--p);stroke-width:1.6}
+.live{fill:var(--efill);stroke:var(--e);stroke-width:1.6}
+.lead{stroke:var(--muted);stroke-width:1.4;fill:none}
+</style>
+<defs>
+<marker id="qs-overview-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker>
+<g id="qs-overview-film">
+<rect x="0" y="0" width="34" height="22" rx="2" style="fill:var(--film)"/>
+<rect x="3" y="2" width="4" height="3" style="fill:var(--hole)"/><rect x="11" y="2" width="4" height="3" style="fill:var(--hole)"/>
+<rect x="19" y="2" width="4" height="3" style="fill:var(--hole)"/><rect x="27" y="2" width="4" height="3" style="fill:var(--hole)"/>
+<rect x="3" y="17" width="4" height="3" style="fill:var(--hole)"/><rect x="11" y="17" width="4" height="3" style="fill:var(--hole)"/>
+<rect x="19" y="17" width="4" height="3" style="fill:var(--hole)"/><rect x="27" y="17" width="4" height="3" style="fill:var(--hole)"/>
+</g>
+</defs>
+<rect class="bg" width="900" height="404" rx="10"/>
+<text x="24" y="34" class="h">What the Quickstart builds</text>
+<rect x="24" y="47" width="14" height="14" rx="3" class="campy"/>
+<text x="44" y="59" class="m">the campy environment, in one terminal</text>
+<rect x="300" y="47" width="14" height="14" rx="3" class="live"/>
+<text x="320" y="59" class="m">the campy-live environment, in another terminal</text>
+<circle cx="626" cy="54" r="9" style="fill:var(--fg)"/>
+<text x="626" y="58.5" class="ts b" text-anchor="middle" style="fill:var(--bg)">3</text>
+<text x="642" y="59" class="m">the page's step</text>
+
+<!-- row 1: videos -> campy-acquire -> live feed -> campy-live <- models -->
+<rect x="24" y="84" width="140" height="104" rx="10" class="panel"/>
+<use href="#qs-overview-film" x="40" y="96"/><use href="#qs-overview-film" x="80" y="96"/><use href="#qs-overview-film" x="120" y="96" transform="translate(-0,0)"/>
+<text x="40" y="140" class="ts b">3 videos</text>
+<text x="40" y="158" class="ts">one per camera,</text>
+<text x="40" y="176" class="ts">played as cameras</text>
+<path d="M166,136 L186,136" class="lead" marker-end="url(#qs-overview-arr)"/>
+
+<rect x="188" y="84" width="196" height="104" rx="10" class="campy"/>
+<circle cx="210" cy="108" r="12" style="fill:var(--p)"/>
+<text x="210" y="112.5" class="ts b" text-anchor="middle" style="fill:#fff">4</text>
+<text x="230" y="113" class="t b">campy-acquire</text>
+<text x="204" y="140" class="ts">records the 3 cameras</text>
+<text x="204" y="158" class="ts">for 20 s, and copies each</text>
+<text x="204" y="176" class="ts">frame into the live feed</text>
+<path d="M386,136 L406,136" class="lead" marker-end="url(#qs-overview-arr)"/>
+
+<rect x="408" y="96" width="132" height="80" rx="10" class="panel2"/>
+<text x="474" y="124" class="t b" text-anchor="middle">live feed</text>
+<text x="474" y="144" class="ts" text-anchor="middle">every frame, in</text>
+<text x="474" y="162" class="ts" text-anchor="middle">shared memory</text>
+<path d="M542,136 L562,136" class="lead" marker-end="url(#qs-overview-arr)"/>
+
+<rect x="564" y="84" width="196" height="104" rx="10" class="live"/>
+<circle cx="586" cy="108" r="12" style="fill:var(--e)"/>
+<text x="586" y="112.5" class="ts b" text-anchor="middle" style="fill:#fff">3</text>
+<text x="606" y="113" class="t b">campy-live</text>
+<text x="580" y="140" class="ts">started first; finds each</text>
+<text x="580" y="158" class="ts">mouse's body parts in</text>
+<text x="580" y="176" class="ts">every camera, then 3D</text>
+
+<rect x="784" y="84" width="92" height="104" rx="10" class="panel"/>
+<text x="830" y="110" class="ts b" text-anchor="middle">from the</text>
+<text x="830" y="126" class="ts b" text-anchor="middle">download</text>
+<text x="830" y="152" class="ts" text-anchor="middle">the model</text>
+<text x="830" y="168" class="ts" text-anchor="middle">and the</text>
+<text x="830" y="184" class="ts" text-anchor="middle">calibration</text>
+<path d="M782,136 L762,136" class="lead" marker-end="url(#qs-overview-arr)"/>
+
+<!-- row 2: what each writes -->
+<path d="M286,190 L286,220" class="lead" marker-end="url(#qs-overview-arr)"/>
+<rect x="160" y="222" width="252" height="66" rx="10" class="panel"/>
+<text x="176" y="246" class="ts b">a new recording folder</text>
+<text x="176" y="266" class="mono">2026-10-23_14-05-09/</text>
+<text x="176" y="282" class="ts">one emuclip.mp4 per camera</text>
+<path d="M662,190 L662,220" class="lead" marker-end="url(#qs-overview-arr)"/>
+<rect x="536" y="222" width="252" height="66" rx="10" class="panel"/>
+<text x="552" y="246" class="ts b">campy-live's results</text>
+<text x="552" y="266" class="mono">campy-live_&lt;date_time&gt;.npy</text>
+<text x="552" y="282" class="ts">every mouse, every set</text>
+
+<!-- row 3: export -> LUC3D -->
+<path d="M286,290 L286,346 L346,346" class="lead" marker-end="url(#qs-overview-arr)"/>
+<path d="M662,290 L662,312 L560,312 L560,322" class="lead" marker-end="url(#qs-overview-arr)"/>
+<rect x="348" y="324" width="252" height="64" rx="10" class="live"/>
+<circle cx="370" cy="346" r="12" style="fill:var(--e)"/>
+<text x="370" y="350.5" class="ts b" text-anchor="middle" style="fill:#fff">5</text>
+<text x="390" y="351" class="t b">campy-live-export</text>
+<text x="364" y="376" class="ts">writes campy-live.slp into it</text>
+<path d="M602,356 L654,356" class="lead" marker-end="url(#qs-overview-arr)"/>
+<rect x="656" y="324" width="220" height="64" rx="10" class="panel"/>
+<text x="672" y="350" class="t b">LUC3D</text>
+<text x="724" y="350" class="m">luc3d.sleap.ai</text>
+<text x="672" y="376" class="ts">opens it with the 3 videos</text>
+</svg>

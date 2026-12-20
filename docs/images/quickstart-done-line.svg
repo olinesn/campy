@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 666" width="900" height="666" role="img" aria-label="campy-live&#x27;s last line from step 4, on the Windows virtual machine with an RTX 4000 Ada, with each part numbered. 1, 600 sets (29.6/s): a set is one frame from each camera, taken at the same moment; 20 s at 30 fps is 600 sets, and every one was tracked. 2, 0 skipped: sets that came while campy-live was busy with the one before, which it skips so it never falls behind; the Mac tracked 285 and skipped 312. 3, 0 misaligned: no set had frames that were not all taken at the same moment. 4, latency p50 9.2 p99 31.9 max 39.2 ms: from the last camera&#x27;s frame reaching the computer until that set&#x27;s body parts were found in each camera. 5, inference p50 7.1 p99 15.9 ms: the networks&#x27; time per set, which must stay under 33.3 ms at 30 fps, or 16.7 ms at 60 fps, for nothing to be skipped. 6, to 3D p50 11.0 p99 36.4 max 40.7 ms: as latency, but until the mice were put together in 3D. 7, 3D alone p50 1.31 p99 6.09 ms: the 3D step by itself, on the processor. p50 means half the sets took less, p99 all but 1 in 100, and max is the slowest set.">
+<style>
+	svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;--term:#14171b;--termfg:#e6e4df;
+	color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+	@media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
+	--panel2:#2a2d34;--edge:#7a818b;--term:#0b0d10;--termfg:#e6e4df}}
+	.bg{fill:var(--bg)}
+	.h{fill:var(--fg);font-size:19px;font-weight:650}
+	.t{fill:var(--fg);font-size:14px}
+	.ts{fill:var(--fg);font-size:12.5px}
+	.m{fill:var(--muted);font-size:13px}
+	.b{font-weight:650}
+	.panel{fill:var(--panel);stroke:var(--line);stroke-width:1}
+	.panel2{fill:var(--panel2);stroke:var(--edge);stroke-width:1.2}
+	.term{fill:var(--term)}
+	.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;fill:var(--termfg)}
+	</style>
+<rect class="bg" width="900" height="666" rx="10"/>
+<text x="24" y="34" class="h">Reading campy-live's last line</text>
+<text x="24" y="56" class="m">The Windows virtual machine's line from step 4 (RTX 4000 Ada), in three rows here: in the terminal it is one long line.</text>
+<rect x="24" y="68" width="852" height="172" rx="8" class="term"/>
+<line x1="252.3" y1="99" x2="383.3" y2="99" style="stroke:#79b8ff;stroke-width:2.2"/>
+<circle cx="317.8" cy="114" r="9" style="fill:#79b8ff"/>
+<text x="317.8" y="118.5" class="ts b" text-anchor="middle" style="fill:#14171b">1</text>
+<line x1="401.0" y1="99" x2="469.4" y2="99" style="stroke:#56d4a8;stroke-width:2.2"/>
+<circle cx="435.2" cy="114" r="9" style="fill:#56d4a8"/>
+<text x="435.2" y="118.5" class="ts b" text-anchor="middle" style="fill:#14171b">2</text>
+<line x1="487.1" y1="99" x2="579.0" y2="99" style="stroke:#e3b341;stroke-width:2.2"/>
+<circle cx="533.0" cy="114" r="9" style="fill:#e3b341"/>
+<text x="533.0" y="118.5" class="ts b" text-anchor="middle" style="fill:#14171b">3</text>
+<text x="40.0" y="92" class="c">Done, the recording ended: <tspan style="fill:#79b8ff">600 sets (29.6/s)</tspan>, <tspan style="fill:#56d4a8">0 skipped</tspan>, <tspan style="fill:#e3b341">0 misaligned</tspan>;</text>
+<line x1="41.0" y1="153" x2="320.7" y2="153" style="stroke:#ff9a66;stroke-width:2.2"/>
+<circle cx="180.9" cy="168" r="9" style="fill:#ff9a66"/>
+<text x="180.9" y="172.5" class="ts b" text-anchor="middle" style="fill:#14171b">4</text>
+<line x1="338.4" y1="153" x2="563.3" y2="153" style="stroke:#d2a8ff;stroke-width:2.2"/>
+<circle cx="450.9" cy="168" r="9" style="fill:#d2a8ff"/>
+<text x="450.9" y="172.5" class="ts b" text-anchor="middle" style="fill:#14171b">5</text>
+<text x="40.0" y="146" class="c"><tspan style="fill:#ff9a66">latency p50 9.2 p99 31.9 max 39.2 ms</tspan>; <tspan style="fill:#d2a8ff">inference p50 7.1 p99 15.9 ms</tspan>;</text>
+<line x1="41.0" y1="207" x2="312.9" y2="207" style="stroke:#f778ba;stroke-width:2.2"/>
+<circle cx="177.0" cy="222" r="9" style="fill:#f778ba"/>
+<text x="177.0" y="226.5" class="ts b" text-anchor="middle" style="fill:#14171b">6</text>
+<line x1="322.7" y1="207" x2="563.3" y2="207" style="stroke:#a5d6ff;stroke-width:2.2"/>
+<circle cx="443.0" cy="222" r="9" style="fill:#a5d6ff"/>
+<text x="443.0" y="226.5" class="ts b" text-anchor="middle" style="fill:#14171b">7</text>
+<text x="40.0" y="200" class="c"><tspan style="fill:#f778ba">to 3D p50 11.0 p99 36.4 max 40.7 ms</tspan> <tspan style="fill:#a5d6ff">(3D alone p50 1.31 p99 6.09 ms)</tspan></text>
+<rect x="24" y="258" width="418" height="88" rx="10" class="panel"/>
+<circle cx="46" cy="280" r="11" style="fill:#79b8ff"/>
+<text x="46" y="284.5" class="ts b" text-anchor="middle" style="fill:#14171b">1</text>
+<text x="66" y="285" class="t b">sets</text>
+<text x="66" y="304" class="ts">A set is one frame from each camera, taken at</text>
+<text x="66" y="320" class="ts">the same moment. 20 s at 30 fps is 600 sets:</text>
+<text x="66" y="336" class="ts">every one was tracked.</text>
+<rect x="458" y="258" width="418" height="88" rx="10" class="panel"/>
+<circle cx="480" cy="280" r="11" style="fill:#56d4a8"/>
+<text x="480" y="284.5" class="ts b" text-anchor="middle" style="fill:#14171b">2</text>
+<text x="500" y="285" class="t b">skipped</text>
+<text x="500" y="304" class="ts">Sets that came while campy-live was busy with</text>
+<text x="500" y="320" class="ts">the one before. It skips them so it never falls</text>
+<text x="500" y="336" class="ts">behind. The Mac tracked 285 and skipped 312.</text>
+<rect x="24" y="358" width="418" height="88" rx="10" class="panel"/>
+<circle cx="46" cy="380" r="11" style="fill:#e3b341"/>
+<text x="46" y="384.5" class="ts b" text-anchor="middle" style="fill:#14171b">3</text>
+<text x="66" y="385" class="t b">misaligned</text>
+<text x="66" y="404" class="ts">Sets whose frames were not all taken at the</text>
+<text x="66" y="420" class="ts">same moment. 0: every set&#x27;s three frames</text>
+<text x="66" y="436" class="ts">were taken together.</text>
+<rect x="458" y="358" width="418" height="88" rx="10" class="panel"/>
+<circle cx="480" cy="380" r="11" style="fill:#ff9a66"/>
+<text x="480" y="384.5" class="ts b" text-anchor="middle" style="fill:#14171b">4</text>
+<text x="500" y="385" class="t b">latency</text>
+<text x="500" y="404" class="ts">From the last camera&#x27;s frame reaching the</text>
+<text x="500" y="420" class="ts">computer until that set&#x27;s body parts were</text>
+<text x="500" y="436" class="ts">found in each camera (2D).</text>
+<rect x="24" y="458" width="418" height="88" rx="10" class="panel"/>
+<circle cx="46" cy="480" r="11" style="fill:#d2a8ff"/>
+<text x="46" y="484.5" class="ts b" text-anchor="middle" style="fill:#14171b">5</text>
+<text x="66" y="485" class="t b">inference</text>
+<text x="66" y="504" class="ts">The networks&#x27; time per set. It must stay under</text>
+<text x="66" y="520" class="ts">33.3 ms at 30 fps, or 16.7 ms at 60 fps, for</text>
+<text x="66" y="536" class="ts">nothing to be skipped.</text>
+<rect x="458" y="458" width="418" height="88" rx="10" class="panel"/>
+<circle cx="480" cy="480" r="11" style="fill:#f778ba"/>
+<text x="480" y="484.5" class="ts b" text-anchor="middle" style="fill:#14171b">6</text>
+<text x="500" y="485" class="t b">to 3D</text>
+<text x="500" y="504" class="ts">As latency, but until the set&#x27;s mice were put</text>
+<text x="500" y="520" class="ts">together in 3D.</text>
+<rect x="24" y="558" width="418" height="88" rx="10" class="panel"/>
+<circle cx="46" cy="580" r="11" style="fill:#a5d6ff"/>
+<text x="46" y="584.5" class="ts b" text-anchor="middle" style="fill:#14171b">7</text>
+<text x="66" y="585" class="t b">3D alone</text>
+<text x="66" y="604" class="ts">The 3D step by itself, on the processor.</text>
+<rect x="458" y="558" width="418" height="88" rx="10" class="panel2"/>
+<text x="474" y="585" class="t b">p50, p99, max</text>
+<text x="474" y="604" class="ts">p50: half the sets took less than this.</text>
+<text x="474" y="620" class="ts">p99: all but 1 set in 100 took less.</text>
+<text x="474" y="636" class="ts">max: the slowest set.</text>
+</svg>
