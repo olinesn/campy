@@ -121,8 +121,8 @@ def test_the_watch_writes_its_own_log_never_campy_acquires(tmp_path, video):
 	rig.devices.Start()
 	rig.devices.Pico(alive=False) # its program gone at once
 	rig.Run(2)
-	assert rig.Keys() == ["pico/ended"]
 	assert sorted(os.listdir(rig.folder)) == ["alerts-devices.log"]
+	assert rig.Keys() == ["pico/ended"]
 	# Where the page reads it: its Warnings while it records, and its summary once it has ended
 	open_, _ = panel.Alerts(str(rig.folder))
 	assert [e["key"] for e in open_] == ["pico/ended"]
