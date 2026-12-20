@@ -331,6 +331,27 @@ def test_a_box_37_s_off_gives_no_lab_time_whichever_way_it_shows(rec, tmp_path):
 	assert out["clock"]["host_check"]["status"] == "not cross-checked" and s["CamA"]["verdict"] == "meets"
 
 
+def test_frames_before_the_boxs_fit_have_no_lab_time_and_say_so(rec):
+	# The box began stamping 60 s into the recording: what came before has no lab time, and the verdict says so
+	sync = start(rec)
+	board = Board()
+	rises = board.SyncRises(sync, SECONDS)
+	clock(rec, sync, board, drop=[np.flatnonzero(rises < 60e6)])
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	out, text, s = run(rec)
+	for name in ("CamA", "audio"):
+		assert s[name]["verdict"] == "not verified"
+		(w,) = s[name]["not_verified"]
+		assert w["why"].startswith("no lab time: outside the box's fit") and w["from_lab_ns"] is None
+		assert w["to_board_us"] < 60e6 and s[name]["start_tai"].startswith("2026-12-20 17:00:5")
+	assert s["CamA"]["frames_without_lab_time"] > 55 * 60
+	cam = rows(rec, "CamA")
+	assert {x["status"] for x in cam[:3000]} == {"none"} and {x["lab_ns"] for x in cam[:3000]} == {""}
+	assert out["status"] == "not verified"
+
+
 def test_a_clock_file_from_another_recording_is_refused(rec):
 	sync = start(rec)
 	board = Board()

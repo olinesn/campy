@@ -51,7 +51,7 @@ For each stream it writes `<name>_labtime.csv` in the recording's folder:
 - **a camera:** one row per frame: frame, trigger, board µs, lab ns and status;
 - **a recorder:** one row per matched sync pulse: the sample, its time on the recorder's clock, board µs, lab ns, status, and `to_next`. Between two rows the map is a straight line, so any sample's lab time is read by interpolating between the rows on either side.
 
-`status` is `fit` (on both fits), `gap` (in a gap of the box's fit or its holdover: bridged by a straight line, not verified), or `none` (no lab time). `to_next` is `gap` where the recorder's own sync line had no pulse for 5 s or more before the next row (unplugged?). Lab times are whole nanoseconds, about 1.8 × 10¹⁸: read them as 64-bit integers.
+`status` is `fit` (on both fits), `gap` (in a gap of the box's fit or its holdover: bridged by a straight line, not verified), or `none` (no lab time: `lab_ns` is empty). A stretch with no lab time makes the stream "not verified" too. `to_next` is `gap` where the recorder's own sync line had no pulse for 5 s or more before the next row (unplugged?). Lab times are whole nanoseconds, about 1.8 × 10¹⁸: read them as 64-bit integers.
 
 On a sampled line (a `.wav`, Open Ephys), an edge shows at its first sample on the new level, so it fell somewhere in the sample before. `campy-labsync` fits each edge half a sample earlier. Without that, every lab time came out half a sample late (20 µs at 25 kHz) in the tests below. `campy-syncmatch` itself still takes each edge at its first sample.
 
@@ -60,7 +60,7 @@ It writes `labclock.json` (`campy-labclock/1`), with the box's clock (route, hol
 | Verdict | Means |
 |---|---|
 | **meets** | the error estimate is within the stream's target over the whole stream |
-| **not verified** | part of the stream falls in a gap or holdover, the box's or the recorder's own: bridged, not verified |
+| **not verified** | part of the stream falls in a gap or holdover, the box's or the recorder's own (bridged, not verified), or outside the box's fit (no lab time there) |
 | **fails** | the error estimate is over the target |
 | **no lab time** | no usable `iobox-clock.json` (see below) |
 | **no match** | the recorder's pulses could not be matched to `sync.json` |

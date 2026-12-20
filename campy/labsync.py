@@ -19,7 +19,7 @@ before, so the fit takes each edge half a sample earlier (campy-syncmatch itself
 For each stream it writes <recording>/<name>_labtime.csv: cameras, one row per frame (frame, trigger, board_us,
 lab_ns, status); a recorder, one row per matched sync pulse (sample, recorder_s, board_us, lab_ns, status, to_next),
 a clock map to interpolate between, linearly, for any sample in between. status: "fit" (on both fits), "gap" (bridged
-across a gap in the box's fit, or its holdover: not verified), "none" (no lab time there). to_next: "gap" where the
+across a gap in the box's fit, or its holdover: not verified), "none" (no lab time there: lab_ns empty). to_next: "gap" where the
 recorder's own sync line had no pulse for HOLE_S or more before the next row (unplugged?): bridged, not verified.
 
 Then <recording>/labclock.json ("campy-labclock/1"): the box's clock (its route, holdover, gaps, residuals, and
@@ -29,7 +29,8 @@ estimate and the verdict against its target (the lab clock design's accuracy tar
   camera 20 us (each trigger's lab time), audio 100 us, openephys/ni/onebox 50 us, imec 75 us, other: reported only.
 
   meets         the error estimate is within the target over the whole stream
-  not verified  part of the stream falls in a gap or holdover (the box's, or the recorder's own sync line): bridged
+  not verified  part of the stream falls in a gap or holdover (the box's, or the recorder's own sync line): bridged;
+                or outside the box's fit: no lab time there
   fails         the error estimate is over the target
   no lab time   no usable iobox-clock.json (missing, refused by the box, for another recording, or 37 s off)
   no match      the recorder's pulses could not be matched to sync.json
@@ -230,20 +231,28 @@ def Combine(*us):
 
 
 def ClockWindows(cf, board_us, status, lab):
-	"""The not-verified stretches of a run of board times whose lab status is "gap": [{from/to_lab_ns, why}]."""
+	"""
+	The stretches of a run of board times (in time order) that the box's fit doesn't verify: status "gap" (bridged,
+	with the gap's reason) and "none" (no lab time at all: before the fit's first edge or after its last).
+	[{from/to_lab_ns (None where there is no lab time), from/to_board_us, why}].
+	"""
 	out = []
-	gap = status == "gap"
-	if not gap.any():
-		return out
-	idx = np.flatnonzero(gap)
-	runs = np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1)
-	for r in runs:
-		b0, b1 = int(board_us[r[0]]), int(board_us[r[-1]])
-		why = next((g["why"] for g in cf.fit.get("gaps", []) if g["from_board_us"] <= b0 and b1 <= g["to_board_us"]),
-			"a gap in the box's fit")
-		out.append(dict(from_lab_ns=int(lab[r[0]]), to_lab_ns=int(lab[r[-1]]), from_board_us=b0, to_board_us=b1,
-			why="the box's fit: " + why))
-	return out
+	for kind in ("gap", "none"):
+		idx = np.flatnonzero(status == kind)
+		if not len(idx):
+			continue
+		for r in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
+			b0, b1 = int(board_us[r[0]]), int(board_us[r[-1]])
+			if kind == "gap":
+				why = "the box's fit: " + next((g["why"] for g in cf.fit.get("gaps", []) if g["from_board_us"] <= b0 and
+					b1 <= g["to_board_us"]), "a gap in it")
+				out.append(dict(from_lab_ns=int(lab[r[0]]), to_lab_ns=int(lab[r[-1]]), from_board_us=b0, to_board_us=b1,
+					why=why))
+			else:
+				out.append(dict(from_lab_ns=None, to_lab_ns=None, from_board_us=b0, to_board_us=b1, why="no lab time: "
+					"outside the box's fit ({} of its {} here, board time {:.1f} to {:.1f} s)".format(len(r), "rows",
+					b0 / 1e6, b1 / 1e6)))
+	return sorted(out, key=lambda w: w["from_board_us"])
 
 
 def CameraStream(folder, name, cam_folder, cf, rule):
@@ -261,15 +270,14 @@ def CameraStream(folder, name, cam_folder, cf, rule):
 	if cf is None:
 		return Finish(record, None, [], "no lab time"), None
 	lab, status = cf.Lab(board_us)
-	out = [dict(frame=int(f), trigger=t, board_us=int(b), lab_ns=int(l), status=s)
+	out = [dict(frame=int(f), trigger=t, board_us=int(b), lab_ns=int(l) if s != "none" else "", status=s)
 		for f, t, b, l, s in zip(frames, (r["trigger"] for r in rows), board_us, lab, status)]
 	windows = ClockWindows(cf, board_us, status, lab)
 	none = int((status == "none").sum())
 	record.update(Span(lab, status), frames_without_lab_time=none)
 	err = ClockError(cf)
 	record["error_p99_us"] = dict(recorder_to_board=0.0, board_to_lab=err, total=err)
-	return Finish(record, err, windows, "no lab time" if none == len(frames) else None,
-		["{} frames outside the box's fit have no lab time".format(none)] if none else []), out
+	return Finish(record, err, windows, "no lab time" if none == len(frames) else None), out
 
 
 def Span(lab, status):
@@ -353,10 +361,9 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 	to_next[holes] = "gap"
 	to_next[-1:] = ""
 	out = [dict(sample="" if rate is None else int(round(r * rate)), recorder_s="{:.7f}".format(r), board_us=int(b),
-		lab_ns=int(l), status=s, to_next=t) for r, b, l, s, t in zip(rec_s, board_us, lab, status, to_next)]
+		lab_ns=int(l) if s != "none" else "", status=s, to_next=t) for r, b, l, s, t in zip(rec_s, board_us, lab, status,
+		to_next)]
 	none = int((status == "none").sum())
-	if none:
-		notes.append("{} of its pulses fall outside the box's fit, with no lab time".format(none))
 	record.update(Span(lab, status))
 	clock = ClockError(cf)
 	err = Combine(match["residual_p99_us"], clock)
