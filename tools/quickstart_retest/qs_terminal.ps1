@@ -40,7 +40,16 @@ function Open-QsTerminal {
 	$psi.UseShellExecute = $false
 	$psi.RedirectStandardInput = $true
 	$psi.WorkingDirectory = $WorkingDirectory
-	$p = [Diagnostics.Process]::Start($psi)
+	# Typed lines must reach cmd as they are. .NET writes a process's input in [Console]::InputEncoding, and when that
+	# is UTF-8 (as on GitHub's runners) it starts the stream with a byte order mark, which cmd then reads as part of the
+	# first line ("is not recognized", exit 9009). The same code page without the mark: through StandardInputEncoding
+	# where .NET has it (PowerShell 7), or [Console]::InputEncoding for the moment of the start (Windows PowerShell 5.1).
+	$cur = [Console]::InputEncoding
+	$noMark = if ($cur.CodePage -eq 65001) { New-Object Text.UTF8Encoding($false) } else { $cur }
+	$swap = $false
+	if ($psi.PSObject.Properties['StandardInputEncoding']) { $psi.StandardInputEncoding = $noMark }
+	elseif ($cur.GetPreamble().Length -gt 0) { [Console]::InputEncoding = $noMark; $swap = $true }
+	try { $p = [Diagnostics.Process]::Start($psi) } finally { if ($swap) { [Console]::InputEncoding = $cur } }
 	[pscustomobject]@{ Name = $Name; Proc = $p; Log = $log; N = 0 }
 }
 

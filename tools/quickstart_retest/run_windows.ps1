@@ -6,8 +6,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\quickstart_retest\run_windows.ps1 -Scratch D:\qs-retest
 #
 # -Scratch    a folder of its own, with no path that has a space (Miniforge refuses those); made if missing, and
-#             refused if an earlier run left a home folder in it. It ends up large (PyTorch's CUDA build alone is a
-#             2.8 GB download): delete it afterwards.
+#             refused if an earlier run left a home folder in it. It ends up large (11.5 GB on 20 December 2026):
+#             delete it afterwards.
 #             Logs go to <scratch>\logs: progress.txt, one term-<terminal>.log per terminal, and steps.tsv with
 #             one line per line typed: the time, the step, its exit code (or HUNG), its seconds and the line.
 # -Page       the page to take the commands from; default: docs\quickstart.md beside this script

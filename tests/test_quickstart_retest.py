@@ -325,7 +325,8 @@ $out | ConvertTo-Json
 
 @pytest.mark.skipif(os.name != "nt", reason="drives cmd.exe")
 @pytest.mark.parametrize("shell", ["powershell", "pwsh"])
-def test_the_windows_terminal_types_lines_waits_for_each_and_answers_conda(tmp_path, shell):
+@pytest.mark.parametrize("utf8", [False, True], ids=["console-input", "utf8-input"])
+def test_the_windows_terminal_types_lines_waits_for_each_and_answers_conda(tmp_path, shell, utf8):
 	exe = shutil.which(shell)
 	if exe is None:
 		pytest.skip("no " + shell)
@@ -337,13 +338,19 @@ def test_the_windows_terminal_types_lines_waits_for_each_and_answers_conda(tmp_p
 		'@set /p QSANSWER=Proceed ([y]/n)? \n@if /i "%QSANSWER%"=="y" (echo answered y) else (exit /b 1)\n')
 	(tmp_path / "bin" / "fail3.bat").write_text("@exit /b 3\n")
 	driver = tmp_path / "driver.ps1"
-	driver.write_text(TERMINAL_DRIVER, encoding="utf-8")
+	# utf8-input: [Console]::InputEncoding as GitHub's runners have it, UTF-8 with its byte order mark, on any machine
+	first = "try { [Console]::InputEncoding = New-Object Text.UTF8Encoding($true) } catch { }\n" if utf8 else ""
+	driver.write_text(first + TERMINAL_DRIVER, encoding="utf-8")
 	out = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(driver), WIN_LIB,
 		str(tmp_path)], capture_output=True, text=True, timeout=300)
 	assert out.returncode == 0, out.stdout + out.stderr
 	got = json.loads(out.stdout)
 	log = (tmp_path / "logs" / "term-A.log").read_text(errors="replace")
-	assert got["cd"] == "0" and got["where"] == "0"
+	logB = (tmp_path / "logs" / "term-B.log").read_text(errors="replace")
+	# Every line reached cmd as typed: on GitHub's runners Windows PowerShell 5.1 once put a byte order mark before
+	# each terminal's first line, which cmd couldn't run (exit 9009), and terminal B's `echo ready` then gave 9009
+	assert "is not recognized" not in log + logB, log + logB
+	assert got["cd"] == "0" and got["where"] == "0", log
 	# `cd` carries on to the next line, as in a terminal
 	assert (tmp_path / "home" / "where.txt").read_text().strip().endswith("sub"), log
 	assert got["fail"] == "3" and got["badcd"] == "1", log
@@ -353,7 +360,7 @@ def test_the_windows_terminal_types_lines_waits_for_each_and_answers_conda(tmp_p
 	assert got["after"] == "0" and "still here" in log
 	assert got["until"] == "UNTIL" and got["untilEnd"] == "0"
 	assert got["exit"] == "TERMINAL-EXITED"
-	assert got["ready"] == "0" and got["hung"] == "HUNG" and got["killed"] is True
+	assert got["ready"] == "0" and got["hung"] == "HUNG" and got["killed"] is True, logB
 
 
 # torch_check.py: each platform's PyTorch lines resolved in turn, then torch's and torchvision's builds compared. The
