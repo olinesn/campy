@@ -28,7 +28,8 @@ def test_every_step_is_found_on_the_real_page(platform):
 	assert c["recording_env"][0].startswith("conda create -n campy ")
 	assert "git clone -b master https://github.com/olinesn/campy.git" in c["recording_env"]
 	assert c["recording_env"][-1] == "pip install -e ."
-	assert c["tracking_env"] == ["conda create -n campy-live python=3.12 -c conda-forge", "conda activate campy-live"]
+	assert c["tracking_env"] == ["cd campy", "conda create -n campy-live python=3.12 -c conda-forge",
+		"conda activate campy-live"]
 	assert any("sleap-nn" in line for line in c["torch"])
 	assert c["numba"] == ["pip install numba"]
 	assert c["campy_nodeps"] == ["pip install --no-deps -e ."]
@@ -216,12 +217,16 @@ def test_the_windows_runner_runs_every_block_the_page_has_and_no_other():
 
 
 def test_the_windows_runners_own_lines_are_the_pages():
-	# Three lines the runner types that are in the page's prose, not in a block: the second terminal's way into campy,
-	# step 2's way out of it, and the other terminal's way into the data
+	# Two lines the runner types that are in the page's prose, not in a block: step 2's way out of campy and the other
+	# terminal's way into the data. The second terminal's way into campy is its block's first line (the naive-reader
+	# check of 20 December 2026 found it only in the prose), so both runners start that terminal in the home folder.
 	page = Page()
 	typed = set(re.findall(r"Type-Line \$\w \S+ '([^']+)'", Text(WIN_RUN)))
-	assert typed == {"conda --version", "cd campy", "cd ..", "cd ../campy-quickstart"}, typed
-	assert "(`cd campy` if you cloned it in your home folder)" in qc.Section(page, 1)
+	assert typed == {"conda --version", "cd ..", "cd ../campy-quickstart"}, typed
+	assert "It starts in your home folder, where you cloned campy above" in qc.Section(page, 1)
+	for platform in qc.PLATFORMS:
+		assert qc.Commands(page, platform)["tracking_env"][0] == "cd campy", platform
+	assert 'cd "$HOME" || exit 12' in Text(os.path.join(os.path.dirname(WIN_RUN), "run.sh"))
 	assert "not inside it: `cd ..` first" in qc.Section(page, 2)
 	assert "in the other one, `cd ../campy-quickstart`" in qc.Section(page, 2)
 	assert "each one starts in your home folder" in qc.Bullet(page, "Windows")

@@ -33,14 +33,15 @@ pip install -e .
 ```
 That's all the quickstart needs. For real cameras you'll also install the camera maker's software ([Installation](install.md#installation)).
 
-**The tracking environment.** In a new terminal, go into the same `campy` folder first (`cd campy` if you cloned it in your home folder):
+**The tracking environment.** Open a new terminal. It starts in your home folder, where you cloned campy above, so its first line goes into the same `campy` folder (if you cloned campy somewhere else, `cd` there instead):
 ```
+cd campy
 conda create -n campy-live python=3.12 -c conda-forge
 conda activate campy-live
 ```
 Then install PyTorch for your computer, sleap-nn and the viewer's packages:
 
-- **Mac** (Apple silicon; PyTorch uses the Mac's GPU):
+- **Mac** with Apple silicon (PyTorch uses the Mac's GPU; a Mac with an Intel processor can't run the Quickstart, since PyTorch's last build for it, 2.2, is older than sleap-nn needs):
   ```
   pip install torch "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
@@ -119,7 +120,7 @@ Leave it waiting. It took 12 s on the Mac. On Linux with an NVIDIA or AMD GPU, t
 
 Starting it first means it tracks the recording from its first frame.
 
-**Optional, watch it live:** in a third terminal with the `campy-live` environment active, run `campy-live-view` now, before step 4 (it needs a desktop, not a remote terminal). It shows each camera with the tracked mice drawn on it, and a 3D view ([live view](live-view.md#watching-it-live-campy-live-view)).
+**Optional, watch it live:** open a third terminal and type `conda activate campy-live`, then `campy-live-view` (from any folder), now, before step 4 (it needs a desktop, not a remote terminal). It shows each camera with the tracked mice drawn on it, and a 3D view ([live view](live-view.md#watching-it-live-campy-live-view)).
 
 ## 4. Record
 
@@ -146,7 +147,7 @@ campy-live-export 2026-10-23_14-05-09 --log campy-live_2026-10-23_14-05-11.npy
 ```
 It takes a few seconds, writes `campy-live.slp` into the recording's folder, and prints that folder's full path: it is the folder to pick in LUC3D below.
 
-Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D needs their file access; in Brave it says how to turn it on). Ubuntu comes with Firefox only: install [Google Chrome](https://www.google.com/chrome/) first.
+Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D needs their file access; in Brave it says how to turn it on). Ubuntu comes with Firefox only: install [Google Chrome](https://www.google.com/chrome/) first, from any terminal: `curl -LO https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb`, then `sudo apt install ./google-chrome-stable_current_amd64.deb` (it asks for your password).
 
 1. **File ▸ Load SLP**, and pick `campy-live.slp` in the recording's folder.
 2. LUC3D asks for the videos: click **Select Session Folder** and pick the recording's folder.

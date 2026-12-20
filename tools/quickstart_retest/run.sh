@@ -79,8 +79,8 @@ echo "0-miniforge 0 $(( $(date +%s) - t ))" >> "$STEPS"
 
 # --- Step 1 ----------------------------------------------------------------------------------------
 run 1a-recording-env 1800 recording_env || exit 11
-# "In a new terminal, go into the same campy folder first (cd campy ...)"
-conda deactivate; cd "$HOME/campy" || exit 12
+# "Open a new terminal. It starts in your home folder": the tracking block's first line is cd campy
+conda deactivate; cd "$HOME" || exit 12
 run 1b-tracking-env 900 tracking_env || exit 12
 run 1c-pytorch 3600 torch || exit 13
 if [ $NUMBA = 1 ]; then run 1d-numba 900 numba || exit 14; fi
