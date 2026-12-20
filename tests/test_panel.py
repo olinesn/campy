@@ -588,7 +588,6 @@ console.log(JSON.stringify({
 		"Previous recording: every camera recorded to the end"]
 
 
-@POSIX
 def test_the_after_card_points_at_the_start_form_only_when_it_shows():
 	# While the steps after a recording run, the form is hidden (and Start refused): the card must not send the reader to it
 	from campy import panelpage
@@ -604,6 +603,7 @@ console.log(JSON.stringify(Object.fromEntries(["ready","done","failed","post","f
 		"post": [False, later], "finishing": [False, later]}
 
 
+@POSIX
 def test_a_start_that_a_check_stops(tmp_path, home):
 	config, clips = emu_session(tmp_path, home, 5, live={"model": "none", "python": str(tmp_path / "no-python")})
 	proc, lines, url = start_panel(tmp_path, home, config)
