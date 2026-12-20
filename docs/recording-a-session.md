@@ -114,7 +114,7 @@ After the recording, the page shows **After the recording** (at the top: **Finis
 - frames lost in a stopped video encoder (ffmpeg) or before they reached the computer, a camera's error, a camera that stopped without closing its video;
 - each critical alert, with the time it turned critical and whether it was resolved or still open at the end, and the warnings still open at the end. An alert's text is as it was at that time, so its counts can be lower than the totals above.
 
-A recording without a problem says so in one line: `All 8 cameras: every frame saved (3,285 frames each)`. The lines come from the files in the recording's folder (each camera's `metadata.csv`, `logs/campy-acquire.log` and `alerts.log`). They stay on the page until the next recording starts, also when you open the page again, or close the panel and open it again. If a line is red, tell the person in charge of the rig.
+A recording without a problem says so in one line: `All 8 cameras: every frame saved (3,285 frames each)`. The lines come from the files in the recording's folder (each camera's `metadata.csv`, `logs/campy-acquire.log`, and the alerts files at the top of the folder: `alerts.log`, plus `alerts-devices.log` when the Pico, SpikeGLX or RECORDER had an alert and `alerts-live.log` when live tracking had one). They stay on the page until the next recording starts, also when you open the page again, or close the panel and open it again. If a line is red, tell the person in charge of the rig.
 
 Below them, under **Steps after the recording**, the computer:
 
