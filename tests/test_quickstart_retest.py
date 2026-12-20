@@ -73,9 +73,12 @@ def test_windows_readers_without_an_nvidia_gpu_have_a_line_and_can_tell_which_th
 	page = Page()
 	s1 = qc.Section(page, 1)
 	assert "Task Manager" in s1 and "**Performance**" in s1
+	# lspci lists the EVO-X2's Radeon 8060S as a "Display controller", not VGA or 3D
+	assert 'lspci | grep -i -E "vga|3d|display"' in s1
 	no_gpu = qc.Bullet(s1, "No GPU")
 	assert "Windows" in no_gpu and "processor" in no_gpu, no_gpu
 	cpu, nvidia, linux = (qc.Commands(page, p) for p in ("windows-cpu", "windows-nvidia", "linux-nvidia"))
+	# The No GPU bullet prints its own copy of the Linux NVIDIA line: the two must stay the same
 	assert cpu["torch"] == linux["torch"] and not any("--index-url" in line for line in cpu["torch"])
 	assert cpu["data"] == nvidia["data"] and cpu["data"][0].startswith("curl.exe ")
 
