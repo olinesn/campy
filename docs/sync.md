@@ -169,7 +169,7 @@ It can also read an Open Ephys recording (the GUI's binary format): give it the 
 campy-syncmatch "<Record Node folder>" --sync <recording>/sync.json --oe-line 1 --frames 3600
 ```
 
-It turns each event's sample number into seconds at that stream's own sample rate (from `structure.oebin`), so the fit gives the board's pulses on the probe's sample clock. When the folder holds more than one recording or more than one stream with TTL events, it lists them and asks for one: point it at the `recordingN` folder, and pick the stream with `--oe-stream`. It reads the GUI 0.6 layout (`states.npy` and `sample_numbers.npy`) and the older 0.5 one (`channel_states.npy` and `timestamps.npy`). A line that never went high is refused, with the lines that did. The output is written beside the Record Node folder as `openephys_ttl<line>_syncmatch.csv` and `.json` unless `--out` says otherwise.
+It turns each event's sample number into seconds at that stream's own sample rate (from `structure.oebin`), so the fit gives the board's pulses on the probe's sample clock. When the folder holds more than one recording or more than one stream with TTL events, it lists them and asks for one: point it at the `recordingN` folder, and pick the stream with `--oe-stream`. It reads the GUI 0.6 layout (`states.npy` and `sample_numbers.npy`) and the older 0.5 one (`channel_states.npy` and `timestamps.npy`). A line that never went high is refused, with the lines that did. The output goes into the folder given (the one holding `structure.oebin`, if that is what you gave) as `openephys_ttl<line>_syncmatch.csv` and `.json`, unless `--out` says otherwise.
 
 What it does:
 - works out every planned edge from the seed, with the held ones where the sketch put them;

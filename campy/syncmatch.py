@@ -534,7 +534,7 @@ def Run(argv=None):
 		print("  {:.6f} s: {}".format(row["recorder_s"], row["note"]))
 	if args.out:
 		stem = args.out
-	elif openephys.IsOpenEphys(args.edges): # beside the folder or structure.oebin given: openephys_ttl<line>_...
+	elif openephys.IsOpenEphys(args.edges): # in the folder given (or structure.oebin's): openephys_ttl<line>_...
 		where = args.edges if os.path.isdir(args.edges) else os.path.dirname(os.path.abspath(args.edges))
 		stem = os.path.join(where, "openephys_ttl{}".format(args.oe_line))
 	else:
