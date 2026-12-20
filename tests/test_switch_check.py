@@ -87,16 +87,20 @@ def run_cases(keys, tmp_path, home, sglx_state, monkeypatch): # noqa: F811 (fixt
 	return code, seen, clips, config, out
 
 
-# The cases each test records, one after another in its own panel. One records two, so a second session in the same
-# panel is still checked: its switches set anew (video back off after all on), its own folder read, the Pico started
-# again. The other three record one each, so the four run beside each other on pytest-xdist's workers
-RUNS = {"all": ["all"], "photometry": ["photometry"], "probe": ["probe"], "video": ["all", "video"]}
+# The cases each test records, one after another in its own panel. Two record two, so a second session in the same
+# panel is still checked: its switches set anew, its own folder read, the Pico started again. In "video" a switch goes
+# off after a session that had it on (video off after all on); in "probe" one comes back on after a session that had it
+# off (video, with probe off after video off). The other two record one each, so the four run beside each other on
+# pytest-xdist's workers
+RUNS = {"all": ["all"], "photometry": ["photometry"], "probe": ["video", "probe"], "video": ["all", "video"]}
 
 # Each case's own checks, beyond every check passing
 WANTED = {
 	"all": [("all on", "SpikeGLX: probe files present"), ("all on", "bout 2: each camera's frames = the Pico's pulses")],
 	"photometry": [("photometry off", "bout 1: no LED flash"), ("photometry off", "the Pico's log: no LED edge")],
-	"probe": [("probe off", "SpikeGLX: probe files none")],
+	"probe": [("probe off", "SpikeGLX: probe files none"), ("probe off", "camera folders present"),
+		("probe off", "the Pico ran CAMERA=1 LEDS=1"), ("probe off", "bout 1: camera pulses present"),
+		("probe off", "bout 2: each camera's frames = the Pico's pulses")],
 	"video": [("video off", "camera folders none"), ("video off", "the Pico ran CAMERA=0 LEDS=1"),
 		("video off", "the Pico's log: each LED on and off once a bout")],
 }
@@ -121,15 +125,21 @@ def test_each_case_on_the_emulated_rig(key, tmp_path, home, sglx_state, monkeypa
 	folders = [d for d in clips.iterdir() if d.is_dir() and (d / "session.json").is_file()]
 	assert len(folders) == len(keys)
 	assert len({a[0] for a in seen}) == len(keys)
+	# Each session's session.json has its own case's video switch: off where the case turns it off, on again after
+	for k, a in zip(keys, seen):
+		with open(os.path.join(a[0], "session.json")) as f:
+			switches = json.load(f)["experiment"]["fields"]["switches"]
+		assert switches["video"] == (k != "video"), (k, switches)
 	assert "switches" not in config.read_text()
 	log = (out / "switch_check.log").read_text()
 	assert "0 failed" in log and "panel open:" in log
 
 
 def test_the_cases_cover_every_case():
-	# The four tests above are switch_check's four cases, one of them after another case in the same panel, and their
-	# checks name each case as it records it
+	# The four tests above are switch_check's four cases, two of them after another case in the same panel: video off
+	# after video on, and video on again after video off. Their checks name each case as it records it
 	assert set(RUNS) == set(WANTED) == set(sc.CASES) == {"all", "photometry", "probe", "video"}
 	assert all(k == keys[-1] for k, keys in RUNS.items()) and max(len(keys) for keys in RUNS.values()) == 2
+	assert RUNS["video"] == ["all", "video"] and RUNS["probe"] == ["video", "probe"]
 	assert {sc.CASES[k][0] for k in WANTED} == {"all on", "photometry off", "probe off", "video off"}
 	assert all(case == sc.CASES[k][0] for k, pairs in WANTED.items() for case, _ in pairs)
