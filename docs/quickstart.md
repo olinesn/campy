@@ -38,7 +38,7 @@ That's all the quickstart needs. For real cameras you'll also install the camera
 conda create -n campy-live python=3.12 -c conda-forge
 conda activate campy-live
 ```
-Then install PyTorch for your computer, sleap-nn and the viewer's packages. Not sure which GPU your computer has? On Windows, open Task Manager (Ctrl+Shift+Esc), click **Performance** on the left (the second icon, when the names are hidden), and read the name under each **GPU** (GPU 0, GPU 1 …). On Linux, `lspci | grep -i -E "vga|3d|display"` prints a line for each. A GPU whose name starts with NVIDIA takes your system's NVIDIA line; on Linux, one from AMD (`[AMD/ATI]`) takes the AMD line; anything else, or none, takes the **No GPU** line.
+Then install PyTorch for your computer, sleap-nn and the viewer's packages. Not sure which GPU your computer has? On Windows, open Task Manager (Ctrl+Shift+Esc), click **Performance** on the left (if only icons show there, click ☰ at the top left to show their names), and read the name under each **GPU** (GPU 0, GPU 1 …). On Linux, `lspci | grep -i -E "vga|3d|display"` prints a line for each. A GPU with NVIDIA in its name takes your system's NVIDIA line; on Linux, one from AMD (`[AMD/ATI]`) takes the AMD line, which was tested only on the Radeon 8060S: if the check below prints `False` with it, use the **No GPU** line instead. Anything else, or no GPU, takes the **No GPU** line.
 
 - **Mac** (Apple silicon; PyTorch uses the Mac's GPU):
   ```
@@ -59,11 +59,11 @@ Then install PyTorch for your computer, sleap-nn and the viewer's packages. Not 
   pip install "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
   These are the versions that were tested, on the EVO-X2's Radeon 8060S. The first line downloads about 9 GB, so allow for that on a slow connection and on the disk. Install torchvision in the same command as torch: pytorch.org's own ROCm command installs torch alone, and sleap-nn then brings PyPI's torchvision, which is built for CUDA. `campy-live` then stops at its start with `operator torchvision::nms does not exist`.
-- **No GPU**, or a GPU that no line above is for (such as an AMD or Intel GPU on Windows), on Windows or Linux: the same line as Linux with an NVIDIA GPU. On Windows it installs PyTorch's build for the processor:
+- **No GPU**, or a GPU that no line above is for (such as an AMD or Intel GPU on Windows), on Windows or Linux. It is the same line as Linux with an NVIDIA GPU: on Windows it installs PyTorch's build for the processor, and on Linux its CUDA build, a few GB, which runs on the processor too:
   ```
   pip install torch "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
-  It works, but slowly: on 8 processor cores of a Windows 11 virtual machine, it tracked 33 of the quickstart's 600 sets of frames and skipped the rest (step 4).
+  It works, but slowly: on 8 processor cores of a Windows 11 virtual machine, it tracked 33 of the 600 frames each camera recorded and skipped the rest (step 4 says why that is expected).
 
 Optionally, `pip install numba` too: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
 
@@ -123,7 +123,7 @@ Leave it waiting. It took 12 s on the Mac. On Linux with an NVIDIA or AMD GPU, t
 
 Starting it first means it tracks the recording from its first frame.
 
-With the No GPU line, campy-live runs on the processor, builds no compiled copy, and was waiting after 23 s on the Windows virtual machine.
+With the No GPU line, campy-live runs on the processor: it builds no compiled copy and prints no `--engine auto` message about one. It was waiting after 23 s on the Windows virtual machine.
 
 **Optional, watch it live:** in a third terminal with the `campy-live` environment active, run `campy-live-view` now, before step 4 (it needs a desktop, not a remote terminal). It shows each camera with the tracked mice drawn on it, and a 3D view ([live view](live-view.md#watching-it-live-campy-live-view)).
 
@@ -139,7 +139,9 @@ Meanwhile `campy-live` reports every 10 seconds, and when the recording ends:
 ```
 Done, the recording ended: 285 sets (14.2/s), 312 skipped, 0 misaligned; latency p50 84.9 p99 116.0 max 256.6 ms; inference p50 66.7 p99 88.7 ms; to 3D p50 86.3 p99 117.5 ...
 ```
-Those are the Mac's numbers. A *set* is one frame from each camera, taken at the same moment. campy-live always works on the newest set and skips any that arrive while it is busy, so it never falls behind. The Mac needs about 67 ms per set, so it tracked about half of the 30 sets a second. With this model and five mice, the test machines' NVIDIA and AMD GPUs tracked every set, or all but a handful, at 60 fps ([Hardware](hardware.md) has the measurements). The EVO-X2 tracked all of this one's: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 6.7 p99 12.1 max 24.8 ms`. So did the Windows machine's RTX 4000 Ada, without a compiled copy: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 9.2 p99 31.9 max 39.2 ms`. campy-live then stops by itself, and its terminal shows the prompt again. `0 misaligned` means every set's three frames were taken together. On the processor (the No GPU line), most sets are skipped, and that is expected: the Windows virtual machine's 8 cores tracked `33 sets (1.8/s), 567 skipped, 0 misaligned; latency p50 550.3 p99 2236.2 max 2630.7 ms`, and in step 5 LUC3D shows those 33 sets, spread over the 20 s.
+Those are the Mac's numbers. A *set* is one frame from each camera, taken at the same moment. campy-live always works on the newest set and skips any that arrive while it is busy, so it never falls behind. The Mac needs about 67 ms per set, so it tracked about half of the 30 sets a second. With this model and five mice, the test machines' NVIDIA and AMD GPUs tracked every set, or all but a handful, at 60 fps ([Hardware](hardware.md) has the measurements). The EVO-X2 tracked all of this one's: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 6.7 p99 12.1 max 24.8 ms`. So did the Windows machine's RTX 4000 Ada, without a compiled copy: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 9.2 p99 31.9 max 39.2 ms`. campy-live then stops by itself, and its terminal shows the prompt again. `0 misaligned` means every set's three frames were taken together.
+
+On the processor (the No GPU line), most sets are skipped, and that is expected: the Windows virtual machine's 8 cores tracked `33 sets (1.8/s), 567 skipped, 0 misaligned; latency p50 550.3 p99 2236.2 max 2630.7 ms`, and in step 5 LUC3D shows those 33 sets, spread over the 20 s. That was one run on 8 cores of a fast processor: a laptop may track fewer.
 
 The recording's folder now holds one folder per camera with its video (`emuclip.mp4`), its frame times and its settings. campy-live wrote its results into the folder it was started from, `campy-quickstart`: `campy-live_<date_time>.npy` and a `.json` summary. Its name is in campy-live's `Logging to` line, printed when the recording started, e.g. `Logging to campy-live_2026-10-23_14-05-11.npy.` (the last full stop ends the sentence; it isn't part of the name).
 
