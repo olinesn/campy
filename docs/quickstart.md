@@ -19,7 +19,7 @@ campy uses two Python environments: one records, with the camera drivers, and on
 You need [conda](https://conda-forge.org/download/) (Miniforge, Miniconda or Anaconda) and [git](https://git-scm.com/downloads).
 
 - **Windows**: install Miniforge (its Windows installer, from the conda link above) and git, keeping every suggested choice in both installers. Then open **Miniforge Prompt** from the Start menu, and type every command on this page into it: the ordinary Command Prompt and PowerShell don't know the `conda` command. When a step says "a new terminal", open another Miniforge Prompt; each one starts in your home folder.
-- **Linux**: Miniforge's installer is a `.sh` file: run it with `bash`, say yes when it offers to initialize conda, then open a new terminal so that `conda` is found. Ubuntu may also need `sudo apt install git curl unzip` for the commands below.
+- **Linux**: Miniforge's installer is a `.sh` file. Open a terminal (Ctrl+Alt+T on Ubuntu) and run it with `bash` from where it was saved, e.g. `bash ~/Downloads/Miniforge3-Linux-x86_64.sh`; say yes when it offers to initialize conda, then open a new terminal so that `conda` is found. Ubuntu may also need `sudo apt install git curl unzip` for the commands below.
 
 Type the commands below one line at a time, pressing Enter after each. Each `conda create` lists what it will install and asks `Proceed ([y]/n)?`: press Enter again.
 
@@ -140,7 +140,7 @@ The recording's folder now holds one folder per camera with its video (`emuclip.
 
 ## 5. Open it in LUC3D
 
-In the `campy-live` terminal, export the results into the recording's folder (put in your recording's folder name, from campy's `Recording into` line, and campy-live's file name, from its `Logging to` line). To copy a name from a terminal rather than type it, select it with the mouse, press Ctrl+C, and paste it with Ctrl+V (in a Linux terminal, Ctrl+Shift+C and Ctrl+Shift+V; on a Mac, ⌘C and ⌘V). Only the folder's own name is needed, the part after the last `/` or `\`:
+In the `campy-live` terminal, export the results into the recording's folder (put in your recording's folder name, from campy's `Recording into` line, and campy-live's file name, from its `Logging to` line). To copy a name from a terminal rather than type it, drag the mouse across the whole name (a double-click stops at the first `-`), press Ctrl+C, and paste it with Ctrl+V (in a Linux terminal, Ctrl+Shift+C and Ctrl+Shift+V; on a Mac, ⌘C and ⌘V). For the recording, the folder's own name is enough, but its whole path from the `Recording into` line works too:
 ```
 campy-live-export 2026-10-23_14-05-09 --log campy-live_2026-10-23_14-05-11.npy
 ```
