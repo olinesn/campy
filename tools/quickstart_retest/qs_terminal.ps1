@@ -3,8 +3,8 @@
 # by run_windows.ps1, and by tests/test_quickstart_retest.py with a stand-in activate.bat. Functions only: loading it
 # changes nothing.
 #
-# How a line is "typed": it goes to the terminal's input, followed by `echo QSMARK-<terminal>-<n> rc=%ERRORLEVEL%`,
-# and the line has ended when that marker shows in the terminal's output. cmd reads its input a line at a time, so
+# How a line is "typed": it goes to the terminal's input, after `(call )` (which sets %ERRORLEVEL% to 0) and followed
+# by `echo QSMARK-<terminal>-<n> rc=%ERRORLEVEL%`, and the line has ended when that marker shows in the terminal's output. cmd reads its input a line at a time, so
 # the marker runs only once the line before it has. A line that asks a question would read the marker as its answer:
 # with -Yes (for conda's "Proceed ([y]/n)?") the marker is sent only after the question has shown, and `y` before it.
 #
@@ -68,6 +68,9 @@ function Start-QsLine($t, [string]$line, [switch]$Yes) {
 	$t.N++
 	$h = [pscustomobject]@{ Terminal = $t; Line = $line; Mark = "QSMARK-$($t.Name)-$($t.N)"; Yes = [bool]$Yes
 		Asked = $false; From = (Read-QsLog $t.Log).Length; Started = (& $QsNow) }
+	# cmd's own commands (cd, echo, set) leave %ERRORLEVEL% as it was: `(call )` sets it to 0 first, so the marker
+	# gives this line's code and not an earlier line's
+	Send-QsLine $t '(call )'
 	Send-QsLine $t $line
 	if (-not $Yes) { Send-QsLine $t "echo $($h.Mark) rc=%ERRORLEVEL%" }
 	$h

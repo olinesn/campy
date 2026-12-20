@@ -305,6 +305,7 @@ $A = Open-QsTerminal -Name A -Activate "$dir\activate.bat" -Prefix $dir -Working
 $out.cd = Wait-QsLine (Start-QsLine $A 'cd sub') 60
 $out.where = Wait-QsLine (Start-QsLine $A 'cd > ..\where.txt') 60
 $out.fail = Wait-QsLine (Start-QsLine $A 'fail3') 60
+$out.badcd = Wait-QsLine (Start-QsLine $A 'cd nowhere') 60
 $out.proceed = Wait-QsLine (Start-QsLine $A 'conda create -n x' -Yes) 60
 $out.after = Wait-QsLine (Start-QsLine $A 'echo still here') 60
 $h = Start-QsLine $A 'echo Waiting for the live feed of three cameras'
@@ -345,7 +346,8 @@ def test_the_windows_terminal_types_lines_waits_for_each_and_answers_conda(tmp_p
 	assert got["cd"] == "0" and got["where"] == "0"
 	# `cd` carries on to the next line, as in a terminal
 	assert (tmp_path / "home" / "where.txt").read_text().strip().endswith("sub"), log
-	assert got["fail"] == "3", log
+	assert got["fail"] == "3" and got["badcd"] == "1", log
+	# The lines after it give their own code, not the 3 that cmd's own commands (echo, cd) would leave as it was
 	# The `y` went in only once conda asked, and the marker after it: both were read by the right reader
 	assert got["proceed"] == "0" and "answered y" in log, log
 	assert got["after"] == "0" and "still here" in log
