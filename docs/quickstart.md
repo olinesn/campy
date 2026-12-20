@@ -4,7 +4,7 @@ This page takes you from nothing installed to a recording of five mice, tracked 
 
 You'll run three programs:
 
-- **`campy-acquire`** records the cameras and copies every frame into shared memory, the *live feed*.
+- **`campy-acquire`** records the cameras and copies every frame into a part of the computer's memory that other programs can read too, the *live feed*.
 - **`campy-live`** reads the live feed, finds each mouse's body parts in every camera, and puts them together in 3D.
 - **`campy-live-export`** turns the result into files that [LUC3D](https://luc3d.sleap.ai) opens.
 
@@ -61,7 +61,7 @@ Then install PyTorch for your computer, sleap-nn and the viewer's packages:
   These are the versions that were tested, on the EVO-X2's Radeon 8060S. The first line downloads about 9 GB, so allow for that on a slow connection and on the disk. Install torchvision in the same command as torch: pytorch.org's own ROCm command installs torch alone, and sleap-nn then brings PyPI's torchvision, which is built for CUDA. `campy-live` then stops at its start with `operator torchvision::nms does not exist`.
 - **No GPU**: as the Linux NVIDIA line. It works, but tracks only a few sets of frames a second.
 
-Optionally, `pip install numba` too: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
+Optionally, `pip install numba` too, in this same `campy-live` environment: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
 
 Last, install campy into it without its dependencies, so it doesn't need the camera drivers:
 ```
@@ -140,7 +140,7 @@ The recording's folder now holds one folder per camera with its video (`emuclip.
 
 ## 5. Open it in LUC3D
 
-In the `campy-live` terminal, export the results into the recording's folder (put in your recording's folder name, from campy's `Recording into` line, and campy-live's file name, from its `Logging to` line):
+In the `campy-live` terminal, export the results into the recording's folder (put in your recording's folder name, from campy's `Recording into` line, and campy-live's file name, from its `Logging to` line). To copy a name from a terminal rather than type it, select it with the mouse, press Ctrl+C, and paste it with Ctrl+V (in a Linux terminal, Ctrl+Shift+C and Ctrl+Shift+V; on a Mac, ⌘C and ⌘V). Only the folder's own name is needed, the part after the last `/` or `\`:
 ```
 campy-live-export 2026-10-23_14-05-09 --log campy-live_2026-10-23_14-05-11.npy
 ```
