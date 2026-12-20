@@ -7,7 +7,7 @@ Within a rig, the wires stay as they are. Each rig gets one **rig I/O box**: a R
 1. **recorder → board:** the recorder's copy of the sync line, matched to the recording's `sync.json` by `campy-syncmatch`, as today;
 2. **board → lab:** the box's fit, in the recording's `iobox-clock.json`.
 
-Nothing here is built into a box yet: the box, its daemon and the PTP network are still being designed and bench-tested. What campy has so far is the file's format, its writer and its reader.
+Nothing here is built into a box yet: the box, its daemon and the PTP network are still being designed and bench-tested. What campy has so far is the file's format, its writer and reader, and `campy-labsync`, which puts a recording's streams on lab time through it.
 
 ## The box's clock file: `iobox-clock.json`
 
@@ -33,3 +33,66 @@ Then the box leaves a **refused note** instead, `iobox-clock.refused.json`, in t
 Each fit also keeps the holdover windows it was cut at, with where each came from: for route a, the Pi's own PTP lock; for route b, the ESP32-P4's lock, which the Pi sees only on its own tap of the PPS.
 
 The format, its writer, reader and fit are campy's `campy/iobox/clockfile.py` (version `iobox-clock/1`; the file's fields are listed at the top of it). The box's daemon imports it, so the box and campy read and write the file with one implementation. It needs only numpy. Every lab time in the file is a whole number of nanoseconds, about 1.8 × 10¹⁸: read them as 64-bit integers (a JavaScript reader needs `BigInt`, since a double holds whole numbers only up to 2⁵³).
+
+## Checking a recording: `campy-labsync`
+
+```bash
+campy-labsync <recording> [--stream openephys:probeA="<Record Node folder>"]
+```
+
+It puts every stream of the recording on lab time and grades each against its target. It needs the recording's `sync.json` (the trigger's sync line) and the box's `iobox-clock.json`. It reads:
+
+- **every camera folder with an `aligned.csv`** (run `campy-align` first): each frame's trigger is in the board's plan, so each frame's trigger rise goes straight to lab time;
+- **the audio** of the sync channel (`audio/ch1/` by default), each `.wav` file on its own, matched with `campy-syncmatch`;
+- **each `--stream KIND:NAME=PATH`**: any recorder with the sync line that `campy-syncmatch` reads, such as an Open Ephys Record Node folder (`--oe-line`, `--oe-stream`), a `.wav`, or a `.npy` or `.csv` of edge times in seconds. KIND says which target applies: `openephys`, `ni`, `onebox`, `imec`, `audio`, or `other`, which is reported but not graded.
+
+For each stream it writes `<name>_labtime.csv` in the recording's folder:
+
+- **a camera:** one row per frame: frame, trigger, board µs, lab ns and status;
+- **a recorder:** one row per matched sync pulse: the sample, its time on the recorder's clock, board µs, lab ns, status, and `to_next`. Between two rows the map is a straight line, so any sample's lab time is read by interpolating between the rows on either side.
+
+`status` is `fit` (on both fits), `gap` (in a gap of the box's fit or its holdover: bridged by a straight line, not verified), or `none` (no lab time). `to_next` is `gap` where the recorder's own sync line had no pulse for 5 s or more before the next row (unplugged?). Lab times are whole nanoseconds, about 1.8 × 10¹⁸: read them as 64-bit integers.
+
+On a sampled line (a `.wav`, Open Ephys), an edge shows at its first sample on the new level, so it fell somewhere in the sample before. `campy-labsync` fits each edge half a sample earlier. Without that, every lab time came out half a sample late (20 µs at 25 kHz) in the tests below. `campy-syncmatch` itself still takes each edge at its first sample.
+
+It writes `labclock.json` (`campy-labclock/1`), with the box's clock (route, holdover, gaps, residuals, checks) and, for each stream, its match, its start and end on lab time, what is not verified and why, an error estimate and a **verdict**:
+
+| Verdict | Means |
+|---|---|
+| **meets** | the error estimate is within the stream's target over the whole stream |
+| **not verified** | part of the stream falls in a gap or holdover, the box's or the recorder's own: bridged, not verified |
+| **fails** | the error estimate is over the target |
+| **no lab time** | no usable `iobox-clock.json` (see below) |
+| **no match** | the recorder's pulses could not be matched to `sync.json` |
+| **reported** | a stream of kind `other`: no target |
+
+The targets, at the 99th percentile: cameras 20 µs (each trigger's lab time), audio 100 µs, Open Ephys, NI and OneBox streams 50 µs, probe streams 75 µs. The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile. A single edge's residual includes its sampling error, which the fit averages over many edges, so the estimate errs high. It leaves out route a's stamp delay, a bias the box measures and subtracts.
+
+It adds `lab.sync.labTime` to `session.json`, under its lock, keeping the rest: `{"status": "ok" | "not verified" | "problem", "file": "labclock.json", "at", "streams": {name: verdict}}`. `--no-session` leaves `session.json` alone. It exits 0 only when every stream meets its target (or is only reported).
+
+**It gives no stream lab time it can't stand behind.** Each stream then reads **no lab time**, with the reason, when:
+
+- there is no `iobox-clock.json` (with the box's reason, when it left `iobox-clock.refused.json` instead);
+- the file is for another recording (its sync seed isn't `sync.json`'s);
+- its TAI offset isn't 37 s and valid;
+- its lab time is 37 s off the PC's clock plus 37 s (the trigger's start in `session.json`): a box or grandmaster on UTC, not TAI. The PC's clock is only trusted to tell 37 s from 0: when it is more than 5 s off both, the check says it couldn't tell, and the box's lab time stands.
+
+A recorder whose clock runs far from its stated sample rate (1,000 ppm or more: its file's rate is wrong) is still matched, up to `--max-rate-error` (3% by default), and the report says so. One further off isn't matched, and the report says to try a larger `--max-rate-error`.
+
+**Tested on simulated recordings** (`tests/test_labsync.py`), with each file from its real writer where campy has one. That means `sync.json` and `trigger.json` from campy-acquire's, `aligned.csv` from campy-align's, and `iobox-clock.json` from the box's. The `.wav` is written by the test, since RECORDER writes those, not campy. Against the simulated truth, over 4 minutes with a board 12 ppm fast that wandered 3 µs, the lab times came out:
+
+- within 0.3 µs for each camera frame's trigger;
+- within 1.1 µs at the 99th percentile for audio at 25 kHz and Open Ephys at 30 kHz, and within 2.2 µs for audio that started 2 minutes late;
+- the same across midnight TAI, with no step.
+
+Each case of the lab clock's bench test B10 is reported as above:
+
+- a sync line unplugged for 60 s, on the recorder and on the box's tap;
+- the box in holdover;
+- a late start;
+- a midnight crossing;
+- a wrong stated rate, 0.8% and 4.2% off;
+- a missing `iobox-clock.json`;
+- a box 37 s off, either refused by its own writer or on UTC.
+
+**Not checked on real hardware:** no box exists yet. SpikeGLX's NI and OneBox streams need their edges exported to a `.csv` or `.npy` for `--stream` (campy has no SpikeGLX reader on `dev`), and probe streams need TPrime first. The half-sample placement is how a sampled input should behave: B7 checks it on each real recorder.
