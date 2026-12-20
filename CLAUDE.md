@@ -36,7 +36,7 @@ A PR that changes what a beginner reads or does step by step gets this check bef
 3. **The session checks every finding** against the page, the code and the live links. Open links in a browser, not only with curl: a vendor page can answer curl and still be dead. Drop a wrong finding with its reason, and fix BLOCKS first.
 4. **The PR's "Checks run" says "read-checked, not run"**, never "works as written", and gives the branch and commit that the line numbers refer to.
 
-`README.md` and the guide live on `dev` but tell beginners to `git clone -b master`, so a beginner-facing fix reaches them only with a release: say so in the PR.
+Pages read on GitHub show `dev`, the default branch, so a docs fix reaches readers there when it merges; code and config fixes, and the docs inside a `git clone -b master` copy, reach beginners only with a release. Say which applies in the PR.
 
 ## Before a pull request
 
