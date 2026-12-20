@@ -297,7 +297,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   <h3 id="summaryhead" style="margin-top:10px">How it went</h3>
   <ul id="summary"></ul><div id="summarynote" class="muted" hidden>From each camera's metadata.csv and the recording's alerts logs, in its folder.</div>
   <h3 style="margin-top:10px">Steps after the recording</h3><ul id="post"></ul>
-  <p class="muted">Closing this page never stops a recording or these steps. You can start the next recording above at any time.</p></div>
+  <p class="muted">Closing this page never stops a recording or these steps. <span id="afternext"></span></p></div>
 
 <div id="stopdlg" class="modal" hidden><div class="card"><h2>End the recording?</h2>
   <p class="muted" id="stoptext"></p>
@@ -480,7 +480,8 @@ function render(s){
   }
   paintClock();
   $("error").hidden = !s.error; $("error").textContent = s.error || "";
-  $("before").hidden = !(st=="ready" || st=="done" || st=="failed");
+  $("before").hidden = !formShown(st);
+  $("afternext").textContent = afterNext(st);
   if(st=="recording") $("starterr").textContent = ""; // a refusal from before this recording no longer applies
   $("orphan").hidden = $("stoporphan").hidden = !s.orphan;
   if(s.orphan) $("orphan").textContent = "A recording an earlier panel started is still running, in " + s.orphan.folder +
@@ -656,6 +657,11 @@ function copyRate(j, what){
   // been done; nothing while it can't say (just begun, or done and ending)
   if(j.stalled_s!=null) return ", nothing "+what+" for the last "+dur(j.stalled_s);
   return j.speed!=null ? " at "+speedText(j.speed) : "";
+}
+function formShown(st){ return st=="ready" || st=="done" || st=="failed"; } // the start form, above
+function afterNext(st){
+  // The after-recording card's last sentence: while the steps run, the start form is hidden and Start is refused
+  return formShown(st) ? "You can start the next recording above at any time." : "You can start the next recording once these steps are done.";
 }
 function afterTitle(st, L, hurt){
   // The after-recording card's title. A start that failed before the cameras opened (L.clean.nothing, post.NothingRecorded)
