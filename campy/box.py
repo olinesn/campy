@@ -526,6 +526,9 @@ class Cameras:
 		if not self.period or not 100 <= self.period <= 65535:
 			raise BoxError("cameras: {:g} fps is a period of {} us; the board's timer takes 100 to 65,535 us (16 fps or "
 				"more)".format(self.fps, self.period))
+		# When each frame rises (syncmatch.FrameRule): campy_outputs' cam <period_us> is the floor rule, a whole-us
+		# period; the exact rule (lab-clock rigs) needs a sketch that has it
+		self.rule = syncmatch.FrameRule.Floor(self.period)
 		self.frames = int(frames)
 		if self.frames < 0:
 			raise BoxError("cameras: the number of frames must be 0 (until stopped) or more")
@@ -561,7 +564,7 @@ class Cameras:
 
 	def SyncRecord(self, t0_board_us, t0_host_ns):
 		# sync.json, as campy-syncmatch reads it: trigger.ino's, with no holds (the camera edges are the timer's)
-		return dict(self.sync, frame_period_us=self.period, hold_guard_us=0, hold_after_us=0, board="campy_outputs",
+		return dict(self.sync, **self.rule.Record(), hold_guard_us=0, hold_after_us=0, board="campy_outputs",
 			t0_board_us=t0_board_us, t0_host_ns=t0_host_ns)
 
 
@@ -1292,7 +1295,7 @@ class Runner:
 		self.cams.update(started=True, running=True, t0_board_us=t0, t0_host_ns=t0_ns, frames=cams.frames,
 			not_ready=missing)
 		record = dict(board="campy_outputs", fps=cams.fps, period_us=period, frames=cams.frames, pins=cams.pins,
-			t0_board_us=t0, t0_host_ns=t0_ns, rises="frame k (from 0) at t0 + k * period_us + period_us // 2",
+			t0_board_us=t0, t0_host_ns=t0_ns, rises=cams.rule.Describe(),
 			sync=cams.SyncRecord(t0, t0_ns) if cams.sync else None,
 			ready_before_pulses=sorted(ready) if ready is not None else None, not_ready=missing)
 		WriteJson(out + ".cameras.json", record)

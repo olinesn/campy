@@ -118,6 +118,13 @@ The pin must be the sync output's own (not one of `digitalPins`, nor `blinkPin`)
 
 Each recording keeps the settings in **`sync.json`**, next to `trigger.json` (which also gets `syncPin`, `syncSeed` and `syncFile`): the seed, pulse length and gaps, and the frame period. That is all it takes to work out every pulse. Time 0 is the start of the trigger's first frame period: pulse *k* (from 0) rises at the sum of gaps 1 to *k* + 1, and frame *k*'s trigger rises at *k* × period + period / 2. Gap *j* is 1000 × (shortest + SplitMix64(seed, *j*) mod (longest − shortest + 1)) µs: `campy/syncmatch.py` and the sketch compute it the same way.
 
+**The frame-period rule.** Every trigger board campy drives today uses one whole-microsecond period, ⌊10⁶ / fps⌋ µs: "60 fps" is 16,666 µs (59.9976 fps), so its frames run 40 µs a second ahead of true 60 fps. That is campy's **floor** rule, and every recording so far was made by it. Rigs steered to the lab's shared clock ("lab time", TAI served over PTP) will use the **exact** rule instead: frame *k* is planned at ⌊*k* × 10⁹ / fps⌋ ns from frame 0 (fps a whole number, or a ratio such as 60000/1001), worked out from *k* each time, and the board puts it at that rounded down to its 1 µs tick. At 60 fps its periods then run 16,666 and 16,667 µs, and frame 60 comes exactly one second after frame 0. The trigger record says which rule it was made by (`campy/syncmatch.py`, `FrameRule`):
+
+- no `period_rule`: the floor rule, with `frame_period_us` (`sync.json`) or `period_us` (`campy-box`'s `cameras.json`); every recording until now reads exactly as before;
+- `period_rule: "exact"`, with `fps_num`, `fps_den`, `frame0_ns` (frame 0's planned rise from time 0) and `tick_ns` (the board's tick). It has no `frame_period_us`, so an older campy refuses its frame times instead of reading them by the floor rule.
+
+`campy-syncmatch` (its holds and `--frames`) and `campy-align` read the rule. With the exact rule, `campy-align` adds each trigger's sub-µs offset from evenly spaced triggers to its `t_s`, and names the rule in `alignment.json` (`trigger_period_rule`). No board sketch makes the exact rule yet, so nothing campy records uses it today.
+
 ### Keeping the camera edges where they were
 
 `trigger.ino` makes every edge in one loop that waits on the board's microsecond clock. A sync edge written just before a camera edge would delay that camera edge by the time the write takes (a few µs on an Uno). So a sync edge due within 50 µs before a camera edge, or at the same moment, waits until 10 µs after it. The rule is deterministic, so `campy-syncmatch` works out the moved edges exactly. How many edges move depends on the frame rate, because whole-millisecond gaps often line up with a whole-millisecond frame period. Over a day of pulses: 20% at 100 and 200 fps (every edge that falls on a camera edge), 5% at 25 fps, 3% at 333 fps, under 1% at 30 and 60 fps. Each moves by 10 to 60 µs, which the matcher allows for. The sketch works out the next sync edge (64-bit arithmetic, slow on an 8-bit board) only while the next camera edge is more than 200 µs away, or 1500 µs on an AVR board such as the Uno. That caps the frame rate with a sync output at about 1,900 fps on 32-bit boards, and 320 fps on an Uno or Mega.
@@ -162,6 +169,14 @@ campy-syncmatch <recording>/audio/ch1/<file>.wav --sync <recording>/sync.json --
 ```
 
 `--wav-channel` (1 by default) picks the channel and `--wav-bit` (0 by default) the bit. An unwired DIN reads 1 throughout, and campy-syncmatch says so. A pulse cut by the file's start or end is left out. The audio itself loses only that one bit. RECORDER USGH keeps the digital inputs in 16-bit recordings only, not in 8-bit ones. The ChronicRecord Pico's `sync_*.json` works as `--sync` too (it has no frame period, so no edge is held back).
+
+It can also read an Open Ephys recording (the GUI's binary format): give it the Record Node folder, any folder inside it, or its `structure.oebin`, and it reads the sync line from the TTL events the Record Node saved. Wire the sync pin to a digital input of the acquisition board or I/O board, and name that line with `--oe-line` (1 by default, counted from 1 as the GUI shows them):
+
+```bash
+campy-syncmatch "<Record Node folder>" --sync <recording>/sync.json --oe-line 1 --frames 3600
+```
+
+It turns each event's sample number into seconds at that stream's own sample rate (from `structure.oebin`), so the fit gives the board's pulses on the probe's sample clock. When the folder holds more than one recording or more than one stream with TTL events, it lists them and asks for one: point it at the `recordingN` folder, and pick the stream with `--oe-stream`. It reads the GUI 0.6 layout (`states.npy` and `sample_numbers.npy`) and the older 0.5 one (`channel_states.npy` and `timestamps.npy`). A line that never went high is refused, with the lines that did. The output goes into the folder given (the one holding `structure.oebin`, if that is what you gave) as `openephys_ttl<line>_syncmatch.csv` and `.json`, unless `--out` says otherwise.
 
 What it does:
 - works out every planned edge from the seed, with the held ones where the sketch put them;
