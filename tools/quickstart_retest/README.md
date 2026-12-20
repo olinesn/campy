@@ -22,6 +22,6 @@ QS_GUARD=~/sleap-bench/rig_guard.sh RIG_OWNER=<you> RIG_TAG=qs tools/quickstart_
 ```
 
 **What it doesn't do.**
-- The Mac and Windows commands aren't run. `torch_check.py` resolves their PyTorch lines, but nothing installs them.
+- `run.sh` doesn't run the Mac and Windows commands. `torch_check.py` resolves their PyTorch lines, but nothing here installs them. The Windows commands were last run by hand on 20 December 2026, typed into a new Miniforge's Miniforge Prompt, with `quickstart_commands.py --platform windows-nvidia` giving the lines, Windows' own download lines included.
 - The optional `campy-live-view` step needs a desktop, so it isn't run.
 - The clone is `git clone -b master`, as the page says, so it tests the released campy against the page you give it with `--page`.

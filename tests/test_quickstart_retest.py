@@ -33,7 +33,12 @@ def test_every_step_is_found_on_the_real_page(platform):
 	assert c["numba"] == ["pip install numba"]
 	assert c["campy_nodeps"] == ["pip install --no-deps -e ."]
 	assert len(c["check"]) == 1 and c["check"][0].startswith("python -c ") and "torchvision" in c["check"][0]
-	assert c["data"][0].startswith("curl -LO https://github.com/olinesn/campy/releases/download/")
+	if platform.startswith("windows"):
+		# Windows has its own download lines: cmd and PowerShell have curl.exe and tar, not unzip
+		assert c["data"][0].startswith("curl.exe -LO https://github.com/olinesn/campy/releases/download/")
+		assert c["data"][1].startswith("tar -xf ")
+	else:
+		assert c["data"][0].startswith("curl -LO https://github.com/olinesn/campy/releases/download/")
 	assert c["data"][-1] == "cd campy-quickstart"
 	assert c["live"][0].startswith("campy-live --cameras 3 ")
 	assert c["acquire"] == ["campy-acquire campy_config_quickstart.yaml"]
@@ -51,6 +56,15 @@ def test_torch_comes_with_its_torchvision_where_it_comes_from_pytorchs_index():
 		for line in qc.Commands(Page(), platform)["torch"]:
 			if "--index-url" in line:
 				assert re.search(r"\btorch\b", line) and "torchvision" in line, (platform, line)
+
+
+def test_windows_readers_type_into_miniforge_prompt():
+	# Re-tested on Windows on 20 December 2026: the page never said which terminal to use there, and its step 2 sent
+	# Windows readers to PowerShell, which doesn't know `conda`. Every command runs in Miniforge Prompt (cmd.exe).
+	page = Page()
+	assert "**Miniforge Prompt**" in qc.Bullet(qc.Section(page, 1), "Windows")
+	download = qc.Bullet(qc.Section(page, 2), "Windows").splitlines()[0]
+	assert "Miniforge Prompt" in download and "PowerShell" not in download, download
 
 
 def test_the_amd_and_nvidia_lines_differ():
