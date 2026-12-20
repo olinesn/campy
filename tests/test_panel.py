@@ -79,6 +79,16 @@ def test_the_page_has_the_luc3d_logo_inline_and_fetches_nothing_from_elsewhere()
 	assert "Previous recording: " in page and "@LOGO@" not in page
 
 
+def test_the_after_recording_card_does_not_offer_the_hidden_form():
+	# While the steps run the Next recording form is hidden and Start is refused, so the card under them says to
+	# wait for them
+	from campy import panelpage
+	page = panelpage.PAGE
+	assert '$("before").hidden = !(st=="ready" || st=="done" || st=="failed");' in page # not while "post"
+	assert "Once these steps are done, you can start the next recording above." in page
+	assert "next recording above at any time" not in page
+
+
 def test_the_page_says_which_campy_it_runs(monkeypatch):
 	# Version, branch and commit in the page's top right corner, as LUC3D shows its own
 	from campy import manifest, panelpage

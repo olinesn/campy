@@ -297,7 +297,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   <h3 id="summaryhead" style="margin-top:10px">How it went</h3>
   <ul id="summary"></ul><div id="summarynote" class="muted" hidden>From each camera's metadata.csv and the recording's alerts logs, in its folder.</div>
   <h3 style="margin-top:10px">Steps after the recording</h3><ul id="post"></ul>
-  <p class="muted">Closing this page never stops a recording or these steps. You can start the next recording above at any time.</p></div>
+  <p class="muted">Closing this page never stops a recording or these steps. Once these steps are done, you can start the next recording above.</p></div>
 
 <div id="stopdlg" class="modal" hidden><div class="card"><h2>End the recording?</h2>
   <p class="muted" id="stoptext"></p>
