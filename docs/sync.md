@@ -163,6 +163,14 @@ campy-syncmatch <recording>/audio/ch1/<file>.wav --sync <recording>/sync.json --
 
 `--wav-channel` (1 by default) picks the channel and `--wav-bit` (0 by default) the bit. An unwired DIN reads 1 throughout, and campy-syncmatch says so. A pulse cut by the file's start or end is left out. The audio itself loses only that one bit. RECORDER USGH keeps the digital inputs in 16-bit recordings only, not in 8-bit ones. The ChronicRecord Pico's `sync_*.json` works as `--sync` too (it has no frame period, so no edge is held back).
 
+It can also read an Open Ephys recording (the GUI's binary format): give it the Record Node folder, any folder inside it, or its `structure.oebin`, and it reads the sync line from the TTL events the Record Node saved. Wire the sync pin to a digital input of the acquisition board or I/O board, and name that line with `--oe-line` (1 by default, counted from 1 as the GUI shows them):
+
+```bash
+campy-syncmatch "<Record Node folder>" --sync <recording>/sync.json --oe-line 1 --frames 3600
+```
+
+It turns each event's sample number into seconds at that stream's own sample rate (from `structure.oebin`), so the fit gives the board's pulses on the probe's sample clock. When the folder holds more than one recording or more than one stream with TTL events, it lists them and asks for one: point it at the `recordingN` folder, and pick the stream with `--oe-stream`. It reads the GUI 0.6 layout (`states.npy` and `sample_numbers.npy`) and the older 0.5 one (`channel_states.npy` and `timestamps.npy`). A line that never went high is refused, with the lines that did. The output is written beside the Record Node folder as `openephys_ttl<line>_syncmatch.csv` and `.json` unless `--out` says otherwise.
+
 What it does:
 - works out every planned edge from the seed, with the held ones where the sketch put them;
 - finds the board's clock rate first. It reads every stretch of four gaps at each rate within `--max-rate-error` of nominal (3% by default, in steps of 0.01%), and keeps the rate at which the most stretches name a place in the plan. A gap must read within 0.3 ms of a whole millisecond. At a fixed nominal rate, a clock more than about 300 ppm off would fail that check, so resonator and internal-oscillator boards could not be matched at all;

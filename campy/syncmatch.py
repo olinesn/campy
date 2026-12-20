@@ -3,7 +3,7 @@ The trigger board's random sync pulses, as another recorder saw them, matched
 to the pulses the board planned: how the board's clock and the recorder's line
 up, and where the recorder missed a pulse or has one the board never made.
 
-  campy-syncmatch <edges.csv | edges.npy | audio.wav> --sync <recording>/sync.json [--sample-rate HZ]
+  campy-syncmatch <edges.csv | edges.npy | audio.wav | Open Ephys folder> --sync <recording>/sync.json [--sample-rate HZ]
 
 The sync output (syncPin, campy/trigger/trigger.ino; or the ChronicRecord
 Pico's, chronicrecord/chronic_timer) makes pulses with random gaps, 200 to 1000
@@ -16,7 +16,12 @@ ephys or photometry system, a DAQ), then give this the recorder's rise times:
 - a .wav file whose samples carry the sync line in one bit (--wav-bit, 0 by
   default, of --wav-channel, 1 by default): an Avisoft UltraSoundGate keeps
   its digital inputs (DIN) in bit 0 of each 16-bit sample, so the sync line
-  wired to DIN 1 is read from the audio file itself, to the sample.
+  wired to DIN 1 is read from the audio file itself, to the sample;
+- an Open Ephys GUI recording (a Record Node's folder, one of its recordings,
+  its structure.oebin or a TTL folder): the TTL events of one line (--oe-line,
+  1 by default: the Record Node's default sync line) of one stream (--oe-stream,
+  part of its folder's name, when it has several), on that stream's own
+  sample clock (campy/openephys.py).
 
 Times are seconds, or samples with --sample-rate (a WAV's own rate is used).
 Only the sync line's edges: pulses of the wrong width (with falls given) are
@@ -173,9 +178,13 @@ def ReadWavBit(path, channel=1, bit=0):
 	return rises, falls, rate
 
 
-def ReadEdges(path, sample_rate=None, wav_channel=1, wav_bit=0):
-	"""(rises, falls or None), in seconds, sorted: from a .npy array, a csv/txt file or a .wav file's bit (see the top
-	of this file)."""
+def ReadEdges(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream=None):
+	"""(rises, falls or None), in seconds, sorted: from a .npy array, a csv/txt file, a .wav file's bit or an Open Ephys
+	recording's TTL line (see the top of this file)."""
+	from campy import openephys
+	if openephys.IsOpenEphys(path):
+		rises, falls, _ = openephys.ReadTtl(path, oe_line, oe_stream, sample_rate)
+		return rises, falls
 	if path.lower().endswith(".wav"):
 		rises, falls, rate = ReadWavBit(path, wav_channel, wav_bit)
 		if sample_rate and float(sample_rate) != rate:
@@ -471,8 +480,8 @@ def Run(argv=None):
 	"""The command's work: (summary, rows). Main is the console script."""
 	parser = argparse.ArgumentParser(prog="campy-syncmatch", description=__doc__.split("\n\n")[0].strip(),
 		epilog=__doc__.split("\n\n", 1)[1], formatter_class=argparse.RawDescriptionHelpFormatter)
-	parser.add_argument("edges", help="the recorder's sync rises: .npy, or .csv/.txt (rise[, fall] per line), or a .wav "
-		"file with the sync line in one bit of its samples")
+	parser.add_argument("edges", help="the recorder's sync rises: .npy, or .csv/.txt (rise[, fall] per line), a .wav "
+		"file with the sync line in one bit of its samples, or an Open Ephys recording (its folder or structure.oebin)")
 	parser.add_argument("--sync", required=True, help="the recording's sync.json (or the ChronicRecord Pico's sync_*.json)")
 	parser.add_argument("--sample-rate", type=float, help="the edges are sample numbers at this many per second")
 	parser.add_argument("--max-rate-error", type=float, default=0.03,
@@ -488,12 +497,17 @@ def Run(argv=None):
 	parser.add_argument("--wav-channel", type=int, default=1, help="a .wav file's channel with the sync line (default 1)")
 	parser.add_argument("--wav-bit", type=int, default=0, help="the bit of its samples with the sync line (default 0, "
 		"where an Avisoft UltraSoundGate keeps the channel's digital input)")
+	parser.add_argument("--oe-line", type=int, default=1, help="an Open Ephys recording's TTL line with the sync line "
+		"(default 1, the Record Node's default sync line)")
+	parser.add_argument("--oe-stream", help="an Open Ephys recording's stream, when it has several: part of its folder's "
+		"name (e.g. \"Rhythm Data\", \"ProbeA-AP\")")
 	args = parser.parse_args(argv)
+	from campy import openephys
 	with open(args.sync) as f:
 		sync = json.load(f)
 	if "sync" in sync and isinstance(sync["sync"], dict): # a trigger.json-style record holding it
 		sync = sync["sync"]
-	rises, falls = ReadEdges(args.edges, args.sample_rate, args.wav_channel, args.wav_bit)
+	rises, falls = ReadEdges(args.edges, args.sample_rate, args.wav_channel, args.wav_bit, args.oe_line, args.oe_stream)
 	result = Match(rises, sync, falls, args.max_rate_error, args.segment_s, args.line_us, args.until_s)
 	rows = Rows(rises, falls, result)
 	res = result["residual_us"][result["pulse"] >= 0]
@@ -518,7 +532,13 @@ def Run(argv=None):
 		result["segment_s"]), summary["residual_us_max"], summary["residual_us_rms"]))
 	for row in [r for r in rows if "note" in r][:20]:
 		print("  {:.6f} s: {}".format(row["recorder_s"], row["note"]))
-	stem = args.out or os.path.splitext(args.edges)[0]
+	if args.out:
+		stem = args.out
+	elif openephys.IsOpenEphys(args.edges): # beside the folder or structure.oebin given: openephys_ttl<line>_...
+		where = args.edges if os.path.isdir(args.edges) else os.path.dirname(os.path.abspath(args.edges))
+		stem = os.path.join(where, "openephys_ttl{}".format(args.oe_line))
+	else:
+		stem = os.path.splitext(args.edges)[0]
 	with open(stem + "_syncmatch.csv", "w", newline="") as f:
 		w = csv.DictWriter(f, fieldnames=["recorder_s", "width_ms", "pulse", "board_s", "residual_us", "note"])
 		w.writeheader()
