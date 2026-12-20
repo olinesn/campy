@@ -30,11 +30,12 @@ Both copies are public ("anyone with the link"), and readers see each republish 
 A PR that changes what a beginner reads or does step by step gets this check before it is marked ready: `README.md`, `docs/getting-started.md`, `docs/install.md`, any page the guide sends a beginner to for a step, the example configs in `configs/` that the guide tells them to copy, and the messages campy prints on a first run. It is a cheap stand-in: it doesn't replace a real first run on a fresh computer.
 
 1. **A helper agent reads the pages as a named persona and edits nothing** (Sonnet 5.5 at High). Pick the persona the change is for, e.g. "a new lab member on Windows 11 who has never used a terminal, conda, git or Python, has never set up the hardware, does exactly what the text says and knows nothing it doesn't say." It walks the guide step by step to the end result, and follows any page the guide sends it to for a step it must do.
+   - **The first pass walks each changed page whole**, not only the sections the PR changes; start it as you begin, in the background, so its findings land in the first commit. Later passes may read only what changed. A CANT-DO or BLOCKS it finds elsewhere on the page is part of the fix: fix it, don't leave it for a question.
 2. **Each finding gives `file:line`, a quote under 15 words, a kind and a severity.**
    - Kinds: TERM (used before it is explained), CANT-DO (can't be done as written), JUMP (assumes knowledge), DISAGREE (two pages differ). CANT-DO examples: Miniforge Prompt is cmd.exe, so `~` and `cp` fail there; a `/` path on Windows; a button the text names that doesn't exist.
    - Severities: BLOCKS, CONFUSES, MINOR. The report ends with a "what works, don't change" list.
 3. **The session checks every finding** against the page, the code and the live links. Open links in a browser, not only with curl: a vendor page can answer curl and still be dead. Drop a wrong finding with its reason, and fix BLOCKS first.
-4. **The PR's "Checks run" says "read-checked, not run"**, never "works as written", and gives the branch and commit that the line numbers refer to.
+4. **The PR's "Checks run" says "read-checked, not run"**, never "works as written", and gives the branch and commit that the line numbers refer to. Its "Not checked" names any part of the page no pass walked.
 
 `README.md` and the guide live on `dev` but tell beginners to `git clone -b master`, so a beginner-facing fix reaches them only with a release: say so in the PR.
 
