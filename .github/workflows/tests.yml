@@ -32,7 +32,8 @@ jobs:
     # Whether a pull request changes anything the tests run on. One that only changes docs/ or Markdown files (a run
     # book update, a rig result) doesn't: its test jobs still run, so the required checks report under their names,
     # but skip every step after the checkout. docs/config-reference.md is not docs-only: test_configcheck.py checks
-    # it against campy/configschema.py. A push to dev, a manual run, or any doubt here: the tests run in full
+    # it against campy/configschema.py. Nor is docs/quickstart.md: test_quickstart_retest.py reads its commands.
+    # A push to dev, a manual run, or any doubt here: the tests run in full
     name: Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -54,10 +55,10 @@ jobs:
             echo "Could not list the pull request's files: running every test"
             echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          # Not docs only: any file outside docs/ that isn't Markdown, or the one docs file a test reads (grep finding
+          # Not docs only: any file outside docs/ that isn't Markdown, or a docs file a test reads (grep finding
           # nothing is not an error here)
           code=$( { printf '%s\n' "$files" | grep -v '^$' | grep -Ev '^docs/|\.md$' || true; \
-            printf '%s\n' "$files" | grep -x 'docs/config-reference.md' || true; } )
+            printf '%s\n' "$files" | grep -x -e 'docs/config-reference.md' -e 'docs/quickstart.md' || true; } )
           if [ -z "$files" ] || [ -n "$code" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             printf 'Files the tests run on:\n%s\n' "${code:-(none listed)}"
