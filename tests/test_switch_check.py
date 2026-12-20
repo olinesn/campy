@@ -61,9 +61,9 @@ def free_port():
 		return s.getsockname()[1]
 
 
-def run_case(key, tmp_path, home, sglx_state, monkeypatch): # noqa: F811 (fixtures)
-	"""switch_check.Main with the one case, on the emulated rig: its results, the readout's calls, the sessions' folders,
-	the config file and --out."""
+def run_cases(keys, tmp_path, home, sglx_state, monkeypatch): # noqa: F811 (fixtures)
+	"""switch_check.Main with these cases, one after another in one panel, on the emulated rig: its exit code, the
+	readout's calls, the sessions' folder, the config file and --out."""
 	board = ProbeBoard(sglx_state)
 	try:
 		config, clips = chronic_config(tmp_path, home, board)
@@ -81,13 +81,18 @@ def run_case(key, tmp_path, home, sglx_state, monkeypatch): # noqa: F811 (fixtur
 		monkeypatch.setattr(sc, "Snapshots", lambda: types.SimpleNamespace(Main=lambda args: seen.append(args) or
 			snapshot_rows(args)))
 		out = tmp_path / "out"
-		code = sc.Main([str(config), "--out", str(out), "--port", str(free_port()), "--cases", key])
+		code = sc.Main([str(config), "--out", str(out), "--port", str(free_port()), "--cases", ",".join(keys)])
 	finally:
 		board.close()
 	return code, seen, clips, config, out
 
 
-# Each case's own checks, beyond every check passing (one test each: a case records a session through its own panel)
+# The cases each test records, one after another in its own panel. One records two, so a second session in the same
+# panel is still checked: its switches set anew (video back off after all on), its own folder read, the Pico started
+# again. The other three record one each, so the four run beside each other on pytest-xdist's workers
+RUNS = {"all": ["all"], "photometry": ["photometry"], "probe": ["probe"], "video": ["all", "video"]}
+
+# Each case's own checks, beyond every check passing
 WANTED = {
 	"all": [("all on", "SpikeGLX: probe files present"), ("all on", "bout 2: each camera's frames = the Pico's pulses")],
 	"photometry": [("photometry off", "bout 1: no LED flash"), ("photometry off", "the Pico's log: no LED edge")],
@@ -100,26 +105,31 @@ WANTED = {
 @POSIX
 @pytest.mark.parametrize("key", list(sc.CASES))
 def test_each_case_on_the_emulated_rig(key, tmp_path, home, sglx_state, monkeypatch): # noqa: F811 (fixtures)
-	code, seen, clips, config, out = run_case(key, tmp_path, home, sglx_state, monkeypatch)
+	keys = RUNS[key]
+	code, seen, clips, config, out = run_cases(keys, tmp_path, home, sglx_state, monkeypatch)
 	result = json.loads((out / "switch_check.json").read_text())
 	failed = [r for r in result["results"] if not r["ok"]]
 	assert code == 0 and not failed, failed
-	assert {r["case"] for r in result["results"]} == {sc.CASES[key][0]}
+	assert {r["case"] for r in result["results"]} == {sc.CASES[k][0] for k in keys}
 	checks = {(r["case"], r["check"]) for r in result["results"]}
-	assert set(WANTED[key]) <= checks, sorted(checks)
+	assert {p for k in keys for p in WANTED[k]} <= checks, sorted(checks)
 	# The readout was asked with --campy where there was video, into --out (never the recording's folder)
-	assert [("--campy" in a) for a in seen] == [key != "video"]
+	assert [("--campy" in a) for a in seen] == [k != "video" for k in keys]
 	assert all(a[a.index("--csv") + 1].startswith(str(out)) for a in seen)
-	# The case's own session, its switches in its session.json; the panel closed; the config unchanged
+	# Each case's own session, its switches in its session.json, each read from its own folder; the panel closed; the
+	# config unchanged
 	folders = [d for d in clips.iterdir() if d.is_dir() and (d / "session.json").is_file()]
-	assert len(folders) == 1
+	assert len(folders) == len(keys)
+	assert len({a[0] for a in seen}) == len(keys)
 	assert "switches" not in config.read_text()
 	log = (out / "switch_check.log").read_text()
 	assert "0 failed" in log and "panel open:" in log
 
 
 def test_the_cases_cover_every_case():
-	# The four tests above are switch_check's four cases, and their checks name each case as it records it
-	assert set(WANTED) == set(sc.CASES) == {"all", "photometry", "probe", "video"}
+	# The four tests above are switch_check's four cases, one of them after another case in the same panel, and their
+	# checks name each case as it records it
+	assert set(RUNS) == set(WANTED) == set(sc.CASES) == {"all", "photometry", "probe", "video"}
+	assert all(k == keys[-1] for k, keys in RUNS.items()) and max(len(keys) for keys in RUNS.values()) == 2
 	assert {sc.CASES[k][0] for k in WANTED} == {"all on", "photometry off", "probe off", "video off"}
 	assert all(case == sc.CASES[k][0] for k, pairs in WANTED.items() for case, _ in pairs)
