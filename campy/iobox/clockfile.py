@@ -1,0 +1,485 @@
+"""
+iobox-clock.json: the rig I/O box's board time on lab time, for one recording.
+
+Lab time is TAI as PTP counts it: whole nanoseconds since 1970-01-01 00:00:00 TAI, with no leap seconds (37 s ahead
+of UTC since 2017). The box's board (a Nano ESP32 running campy_outputs) makes every edge of the rig, the camera
+triggers and the random-gap sync line, on its own crystal. The box's Pi follows the lab's PTP grandmaster, and fits
+the board's time to lab time by one of two routes (the lab clock's design, bench test B4 picks one):
+
+  a  "Pi stamps": the Pi's kernel stamps each rise of the board's sync line (gpiod line events on CLOCK_REALTIME;
+     the kernel cannot stamp GPIO on TAI), converted to TAI with the kernel's TAI offset, with the stamp's measured
+     delay subtracted. campy-syncmatch's matching names the planned pulse behind each stamp, so its board time.
+  b  "PPS capture": an ESP32-P4 on the PTP network puts out a pulse on every whole lab second into box input IN 7
+     ("PPS"); the board stamps each rise on its 1 us timer, and the Pi names which lab second it was.
+
+Either way: lab ns = a + b x board us, one line per 30 s of board time (segments), with outliers rejected and
+counted, never fitted across a gap (stamps missing for longer than a few edges, or the box's time source in
+holdover): a gap is named, and campy-labsync calls what falls in it "not verified".
+
+The box's daemon (iobox-d) writes the file through Write here, and campy-labsync reads it through Read, so both
+share one implementation. Write refuses unless the kernel's TAI offset is 37 s and marked valid (ptp4l's
+currentUtcOffsetValid): a box whose offset is unset would stamp UTC and call it lab time, 37 s off.
+
+The file (strict JSON; every lab time and board time is a whole number: read them as 64-bit integers, which a
+JavaScript reader must do with BigInt, since a double holds whole numbers only to 2^53):
+
+  format          "iobox-clock/1"
+  timebase        "TAI ns since 1970-01-01 00:00:00 TAI"
+  box             the box's name (its iobox.toml)
+  written_tai_ns  when it was written, on the Pi's TAI clock
+  writer          {"module", "campy": campy's version}
+  recording       {"sync_seed", "t0_board_us", "folder"}: which recording's board time this is (board us are from
+                  that recording's time 0, as its sync.json and campy-syncmatch count them); t0_board_us is time 0 on
+                  the board's own counter, when the board's camgo said it (campy_outputs), else null
+  tai_offset      {"seconds": 37, "valid": true, "source"}: the kernel's TAI offset when written
+  time_source     {"kind": "ptp" | "ntp" | "none", ...}: the Pi's time source and its state (the daemon's own keys:
+                  grandmaster, port state, offsets, ...)
+  holdover        [{"from_tai_ns", "to_tai_ns", "state"}]: windows when the time source was not locked
+  route           "a" or "b": the fit readers use
+  fits            {"a": <fit>, "b": <fit>}: one or both (with both, bench test B4 compares them on one run)
+
+A fit:
+
+  route           "a" or "b"
+  inputs          what it was fitted from: {"kind": "sync tap" | "pps", "line", "edges"; route a: "stamp_clock",
+                  "matched", "unmatched"; route b: "pps_offset_ns", "misnamed"; and the daemon's own keys, e.g.
+                  "load"}
+  stamp_delay_ns  route a: {"subtracted", "source"}: how late the kernel stamps an edge, subtracted from every
+                  stamp (bench test B4 measures it); null for route b
+  segment_s       30
+  segments        [{"from_board_us", "to_board_us", "board0_us", "lab0_ns", "ns_per_us", "n", "rejected",
+                  "residual_rms_ns", "residual_max_ns"}]: lab ns = lab0_ns + ns_per_us x (board us - board0_us)
+                  from from_board_us to to_board_us; the segments of one stretch between gaps meet end to end
+  gaps            [{"from_board_us", "to_board_us", "from_tai_ns", "to_tai_ns", "why", "verified": false}]: between
+                  two stretches of the fit (what falls in one is bridged, not verified), or before or after every
+                  stretch (no lab time)
+  residuals       {"n", "rms_ns", "p99_ns", "max_ns"} over every edge kept
+  rejected        {"count", "edges": [{"board_us", "tai_ns", "residual_ns", "why"}]} (the first 1000)
+  problem         null, or why there is no fit at all
+
+Needs numpy, and campy/syncmatch.py for route a's matching; nothing else of campy.
+"""
+
+import json, os, time
+
+import numpy as np
+
+FORMAT = "iobox-clock/1"
+FILE = "iobox-clock.json"
+TIMEBASE = "TAI ns since 1970-01-01 00:00:00 TAI"
+# The kernel's TAI offset the writer requires. It changes only with a leap second (IERS Bulletin C announces each
+# months ahead; none is announced as of December 2026): change it here then, with the box's image
+TAI_OFFSET_S = 37
+SEGMENT_S = 30.0
+REACH_S = 2.0 # a board time this close before a stretch's first edge or after its last is on that stretch's line
+REJECT_SD = 6.0 # an edge further from its line than this many robust sd (and the floor) is rejected
+REJECTED_KEPT = 1000 # rejected edges listed in the file (all are counted)
+# Route a: a stretch with stamps missing this long is a gap (campy's sync gaps are at most 1 s, so 4 in a row);
+# route b: 3 PPS in a row
+GAP_S = {"a": 5.0, "b": 3.5}
+# The least an edge may sit from its line before it can be rejected: route a's stamps scatter by ~10 us under load
+# (B4's bar is 50 us at most); route b's are the board's own, to its 1 us tick (B4's bar: 5 us at most)
+REJECT_FLOOR_NS = {"a": 50_000, "b": 5_000}
+MIN_EDGES = 5 # edges a stretch needs for a fit
+ROUTES = ("a", "b")
+SOURCES = ("ptp", "ntp", "none")
+NONE_NS = np.iinfo(np.int64).min # lab ns where there is none (status "none")
+
+
+class ClockFileError(Exception):
+	pass
+
+
+# ------------------------------------------------------------------ TAI
+
+def CheckTaiOffset(tai_offset_s, valid):
+	"""Refuses (ClockFileError) unless every offset is 37 s and valid is True: else the stamps are UTC, not TAI."""
+	offsets = np.atleast_1d(np.asarray(tai_offset_s))
+	if valid is not True:
+		raise ClockFileError("the kernel's TAI offset is not marked valid (ptp4l's currentUtcOffsetValid is not "
+			"set): no iobox-clock.json, since its times could be UTC, {} s off lab time".format(TAI_OFFSET_S))
+	if not len(offsets) or not np.all(offsets == TAI_OFFSET_S):
+		bad = sorted(set(int(x) for x in offsets if x != TAI_OFFSET_S)) or ["none"]
+		raise ClockFileError("the kernel's TAI offset is {} s, not {} s: no iobox-clock.json, since its times would "
+			"be off lab time by that difference (is phc2sys running with -w, so it sets the offset from ptp4l's?)"
+			.format(", ".join(str(b) for b in bad), TAI_OFFSET_S))
+
+
+def TaiFromRealtime(realtime_ns, tai_offset_s):
+	"""CLOCK_REALTIME stamps (UTC ns) on TAI: + the kernel's TAI offset, read for each stamp (a leap second)."""
+	return np.asarray(realtime_ns, np.int64) + np.asarray(tai_offset_s, np.int64) * 1_000_000_000
+
+
+# ------------------------------------------------------------------ the fit
+
+def _Stats(r):
+	r = np.abs(np.asarray(r, np.float64))
+	if not len(r):
+		return {"n": 0, "rms_ns": None, "p99_ns": None, "max_ns": None}
+	return {"n": int(len(r)), "rms_ns": round(float(np.sqrt(np.mean(r ** 2))), 1),
+		"p99_ns": round(float(np.percentile(r, 99)), 1), "max_ns": round(float(r.max()), 1)}
+
+
+def _Line(x, y, floor_ns):
+	"""
+	A robust least-squares line y = a + b x through (x, y) (floats, small: relative to an origin): rejects edges
+	further than REJECT_SD robust sd and floor_ns, up to three rounds. (a, b, kept mask).
+	"""
+	keep = np.ones(len(x), bool)
+	for _ in range(4):
+		if keep.sum() < 2:
+			break
+		xm = x[keep].mean()
+		b, a = np.polyfit(x[keep] - xm, y[keep], 1)
+		a -= b * xm
+		r = y - (a + b * x)
+		sd = 1.4826 * np.median(np.abs(r[keep] - np.median(r[keep])))
+		new = np.abs(r) <= max(floor_ns, REJECT_SD * sd)
+		if np.array_equal(new, keep):
+			break
+		keep = new
+	if keep.sum() >= 2:
+		xm = x[keep].mean()
+		b, a = np.polyfit(x[keep] - xm, y[keep], 1)
+		a -= b * xm
+	return float(a), float(b), keep
+
+
+def _InHoldover(tai_ns, holdover):
+	inside = np.zeros(len(tai_ns), bool)
+	for w in holdover:
+		inside |= (tai_ns >= int(w["from_tai_ns"])) & (tai_ns <= int(w["to_tai_ns"]))
+	return inside
+
+
+def CheckHoldover(holdover):
+	out = []
+	for w in holdover or ():
+		if not isinstance(w, dict) or "from_tai_ns" not in w or "to_tai_ns" not in w:
+			raise ClockFileError("a holdover window needs from_tai_ns and to_tai_ns: {!r}".format(w))
+		if int(w["to_tai_ns"]) < int(w["from_tai_ns"]):
+			raise ClockFileError("a holdover window ends before it starts: {!r}".format(w))
+		out.append(dict(w, from_tai_ns=int(w["from_tai_ns"]), to_tai_ns=int(w["to_tai_ns"]),
+			state=str(w.get("state", "holdover"))))
+	return sorted(out, key=lambda w: w["from_tai_ns"])
+
+
+def FitEdges(board_us, lab_ns, route, holdover=(), segment_s=SEGMENT_S, gap_s=None, reject_floor_ns=None,
+		min_edges=MIN_EDGES, why=None):
+	"""
+	The fit of lab ns on board us through edges (board us, lab ns) whose lab times are already lab time: every
+	stretch between gaps cut into segment_s pieces of board time, a robust line through each. An edge in a holdover
+	window is left out, and the window cuts the stretch. why: per edge, a reason it was left out before the fit
+	(e.g. "misnamed"), or None. Returns the fit's dict, without inputs and stamp_delay_ns.
+	"""
+	if route not in ROUTES:
+		raise ClockFileError("route {!r}: a or b".format(route))
+	gap_us = (GAP_S[route] if gap_s is None else float(gap_s)) * 1e6
+	floor = REJECT_FLOOR_NS[route] if reject_floor_ns is None else float(reject_floor_ns)
+	board = np.asarray(board_us, np.int64)
+	lab = np.asarray(lab_ns, np.int64)
+	if board.shape != lab.shape:
+		raise ClockFileError("board times and lab times differ in number")
+	order = np.argsort(board, kind="stable")
+	board, lab = board[order], lab[order]
+	pre = [None] * len(board) if why is None else [why[i] for i in order]
+	out = np.array([w is not None for w in pre], bool)
+	holdover = CheckHoldover(holdover)
+	held = _InHoldover(lab, holdover)
+	rejected = [dict(board_us=int(board[i]), tai_ns=int(lab[i]), residual_ns=None, why=str(pre[i]))
+		for i in np.flatnonzero(out)]
+	use = ~out & ~held
+	b_use, l_use = board[use], lab[use]
+	# Stretches: cut where edges are missing for gap_us, and at every holdover window
+	cut = np.flatnonzero(np.diff(b_use) > gap_us) + 1
+	cuts = set(int(c) for c in cut)
+	for w in holdover:
+		k = int(np.searchsorted(l_use, w["from_tai_ns"]))
+		if 0 < k < len(l_use):
+			cuts.add(k)
+	bounds = [0] + sorted(cuts) + [len(b_use)]
+	stretches = [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1) if bounds[i + 1] > bounds[i]]
+	segments, gaps, kept_res = [], [], []
+	fitted = [] # (first edge, last edge) of each stretch that has a fit
+	for lo, hi in stretches:
+		x_all, y_all = b_use[lo:hi], l_use[lo:hi]
+		if hi - lo < min_edges:
+			for b, t in zip(x_all, y_all):
+				rejected.append(dict(board_us=int(b), tai_ns=int(t), residual_ns=None,
+					why="in a stretch of {} edges, too few for a fit".format(hi - lo)))
+			continue
+		start = int(x_all[0])
+		piece = np.floor((x_all - start) / (segment_s * 1e6)).astype(np.int64)
+		# A last piece with too few edges, or under a third of a segment, joins the one before
+		last = piece.max()
+		if last > 0 and ((piece == last).sum() < min_edges or x_all[-1] - (start + last * segment_s * 1e6) <
+				segment_s * 1e6 / 3):
+			piece[piece == last] = last - 1
+		seg_here = []
+		for p in np.unique(piece):
+			inside = piece == p
+			x, y = x_all[inside], y_all[inside]
+			x0, y0 = int(x[0]), int(y[0])
+			a, b, keep = _Line((x - x0).astype(np.float64), (y - y0).astype(np.float64), floor)
+			res = (y - y0) - (a + b * (x - x0))
+			for bx, ty, r in zip(x[~keep], y[~keep], res[~keep]):
+				rejected.append(dict(board_us=int(bx), tai_ns=int(ty), residual_ns=round(float(r), 1),
+					why="{:.1f} us from its segment's line".format(r / 1e3)))
+			kept_res.append(res[keep])
+			board0 = int(np.round(x[keep].mean())) if keep.any() else x0
+			lab0 = y0 + int(np.round(a + b * (board0 - x0)))
+			seg_here.append(dict(from_board_us=int(start + p * segment_s * 1e6), to_board_us=None, board0_us=board0,
+				lab0_ns=lab0, ns_per_us=b, n=int(keep.sum()), rejected=int((~keep).sum()),
+				residual_rms_ns=round(float(np.sqrt(np.mean(res[keep] ** 2))), 1) if keep.any() else None,
+				residual_max_ns=round(float(np.abs(res[keep]).max()), 1) if keep.any() else None))
+		seg_here[0]["from_board_us"] = int(x_all[0])
+		for s, nxt in zip(seg_here, seg_here[1:]):
+			s["to_board_us"] = nxt["from_board_us"]
+		seg_here[-1]["to_board_us"] = int(x_all[-1])
+		segments += seg_here
+		fitted.append((int(x_all[0]), int(x_all[-1]), int(y_all[0]), int(y_all[-1])))
+	# The gaps between stretches with a fit, each with its reason
+	for (b0, b1, t0, t1), (c0, c1, u0, u1) in zip(fitted, fitted[1:]):
+		inside = [w for w in holdover if w["to_tai_ns"] >= t1 and w["from_tai_ns"] <= u0]
+		reason = ("the time source in {} from {} to {} TAI ns".format(inside[0]["state"], inside[0]["from_tai_ns"],
+			inside[0]["to_tai_ns"]) if inside else "no edges for {:.1f} s".format((c0 - b1) / 1e6))
+		gaps.append(dict(from_board_us=b1, to_board_us=c0, from_tai_ns=t1, to_tai_ns=u0, why=reason, verified=False))
+	res = np.concatenate(kept_res) if kept_res else np.zeros(0)
+	problem = None
+	if not segments:
+		problem = ("no edges" if not len(board) else "no stretch of {} edges or more outside holdover".format(min_edges))
+	return dict(route=route, segment_s=float(segment_s), segments=segments, gaps=gaps, residuals=_Stats(res),
+		rejected=dict(count=len(rejected), edges=sorted(rejected, key=lambda r: r["board_us"])[:REJECTED_KEPT]),
+		problem=problem)
+
+
+def FitRouteA(sync, realtime_ns, tai_offset_s, stamp_delay_ns, holdover=(), delay_source=None, line=None,
+		segment_s=SEGMENT_S, gap_s=None, reject_floor_ns=None, max_rate_error=0.001, extra_inputs=None):
+	"""
+	Route a: the Pi's kernel stamps of the board's sync line (CLOCK_REALTIME ns, one per rise), on TAI with the
+	kernel's TAI offset (s, per stamp or one for all), stamp_delay_ns subtracted from each, matched to the
+	recording's sync plan (sync.json's settings, as campy-syncmatch reads them) for each stamp's board time.
+	Refuses (ClockFileError) unless the TAI offset is 37 s for every stamp. The fit's dict.
+	"""
+	from campy import syncmatch
+	realtime = np.asarray(realtime_ns, np.int64)
+	offset = np.broadcast_to(np.asarray(tai_offset_s), realtime.shape)
+	CheckTaiOffset(offset if len(realtime) else [tai_offset_s], True)
+	delay = int(round(float(stamp_delay_ns)))
+	tai = np.sort(TaiFromRealtime(realtime, offset) - delay)
+	inputs = dict(kind="sync tap", line=line, edges=int(len(tai)),
+		stamp_clock="CLOCK_REALTIME + the kernel's TAI offset, less the stamp delay", matched=0, unmatched=0,
+		sync_seed=sync.get("seed"))
+	inputs.update(extra_inputs or {})
+	stamp = dict(subtracted=delay, source=delay_source)
+	board = np.zeros(0, np.int64)
+	lab = np.zeros(0, np.int64)
+	problem = None
+	if len(tai) > syncmatch.RUN:
+		try:
+			result = syncmatch.Match((tai - tai[0]) / 1e9, sync, None, max_rate_error)
+		except SystemExit as e:
+			problem = "the stamps don't match the recording's sync plan: {}".format(e)
+		else:
+			m = result["pulse"] >= 0
+			board = np.asarray(np.round(result["planned_us"][result["pulse"][m]]), np.int64)
+			lab = tai[m]
+			inputs.update(matched=int(m.sum()), unmatched=int((~m).sum()))
+	else:
+		problem = "{} stamps: too few to match to the sync plan".format(len(tai))
+	fit = FitEdges(board, lab, "a", holdover, segment_s, gap_s, reject_floor_ns)
+	fit["problem"] = problem or fit["problem"]
+	return dict(fit, inputs=inputs, stamp_delay_ns=stamp)
+
+
+def FitRouteB(pps_board_us, pi_tai_ns, holdover=(), t0_board_us=0, pps_offset_ns=0, line="IN 7", segment_s=SEGMENT_S,
+		gap_s=None, reject_floor_ns=None, extra_inputs=None):
+	"""
+	Route b: the board's stamps (board us, on its own counter) of a PPS that rises on every whole lab second (+
+	pps_offset_ns, if its source puts it off the second), each named by the Pi: pi_tai_ns, the Pi's TAI when it
+	heard of the stamp, which only has to be within half a second (it names the second, nothing more). Board us are
+	made the recording's (less t0_board_us). The fit's dict.
+	"""
+	board = np.asarray(pps_board_us, np.int64) - int(t0_board_us)
+	named = np.asarray(pi_tai_ns, np.int64)
+	if board.shape != named.shape:
+		raise ClockFileError("PPS stamps and the Pi's times differ in number")
+	offset = int(pps_offset_ns)
+	second = np.floor_divide(named - offset + 500_000_000, 1_000_000_000)
+	lab = second * 1_000_000_000 + offset
+	# Two stamps named the same second: neither can be trusted
+	_, first, counts = np.unique(second, return_index=True, return_counts=True)
+	twice = np.isin(second, second[first[counts > 1]])
+	why = ["named the same lab second as another stamp" if t else None for t in twice]
+	fit = FitEdges(board, lab, "b", holdover, segment_s, gap_s, reject_floor_ns, why=why)
+	inputs = dict(kind="pps", line=line, edges=int(len(board)), pps_offset_ns=offset, misnamed=int(twice.sum()),
+		t0_board_us=int(t0_board_us))
+	inputs.update(extra_inputs or {})
+	return dict(fit, inputs=inputs, stamp_delay_ns=None)
+
+
+# ------------------------------------------------------------------ writing
+
+def Record(box, fits, use, tai_offset_s, tai_offset_valid, time_source, recording=None, holdover=(),
+		written_tai_ns=None, tai_offset_source="the kernel (adjtimex), set by phc2sys from ptp4l"):
+	"""The file's contents, checked. Refuses (ClockFileError) unless the TAI offset is 37 s and valid."""
+	CheckTaiOffset(tai_offset_s, tai_offset_valid)
+	if not isinstance(fits, dict) or not fits or set(fits) - set(ROUTES):
+		raise ClockFileError("fits: a dict with route a, b or both")
+	for route, fit in fits.items():
+		if fit.get("route") != route:
+			raise ClockFileError("fits[{!r}] is route {!r}'s fit".format(route, fit.get("route")))
+	if use not in fits:
+		raise ClockFileError("route {!r} is not among the fits ({})".format(use, ", ".join(sorted(fits))))
+	if not isinstance(time_source, dict) or time_source.get("kind") not in SOURCES:
+		raise ClockFileError("time_source needs kind: one of {}".format(", ".join(SOURCES)))
+	recording = dict(recording or {})
+	return dict(format=FORMAT, timebase=TIMEBASE, box=str(box),
+		written_tai_ns=int(written_tai_ns) if written_tai_ns is not None else None,
+		writer=dict(module=__name__, campy=_CampyVersion()),
+		recording=dict(sync_seed=recording.get("sync_seed"), t0_board_us=recording.get("t0_board_us"),
+			folder=recording.get("folder")),
+		tai_offset=dict(seconds=int(np.asarray(tai_offset_s).flat[0]), valid=True, source=tai_offset_source),
+		time_source=time_source, holdover=CheckHoldover(holdover), route=use, fits=fits)
+
+
+def _CampyVersion():
+	try:
+		from importlib.metadata import version
+		return version("campy")
+	except Exception: # noqa: BLE001 (a copy run from its folder, not installed)
+		return None
+
+
+def _Plain(x):
+	# numpy's numbers as Python's, and no NaN or infinity (strict JSON)
+	if isinstance(x, dict):
+		return {str(k): _Plain(v) for k, v in x.items()}
+	if isinstance(x, (list, tuple)):
+		return [_Plain(v) for v in x]
+	if isinstance(x, np.integer):
+		return int(x)
+	if isinstance(x, (float, np.floating)):
+		x = float(x)
+		return x if np.isfinite(x) else None
+	return x
+
+
+def Write(path, box, fits, use, tai_offset_s, tai_offset_valid, time_source, recording=None, holdover=(),
+		written_tai_ns=None, **more):
+	"""
+	Writes iobox-clock.json (path: the file, or a folder to put it in), whole at once (a new file renamed over any
+	old one). Refuses (ClockFileError, and writes nothing) unless the kernel's TAI offset is 37 s and valid. The
+	record written.
+	"""
+	record = _Plain(Record(box, fits, use, tai_offset_s, tai_offset_valid, time_source, recording, holdover,
+		written_tai_ns, **more))
+	if os.path.isdir(path):
+		path = os.path.join(path, FILE)
+	temp = "{}.{}.partial".format(path, os.getpid())
+	with open(temp, "w", encoding="utf-8") as f:
+		json.dump(record, f, indent=1, allow_nan=False)
+		f.write("\n")
+	os.replace(temp, path)
+	return record
+
+
+# ------------------------------------------------------------------ reading
+
+class ClockFile:
+	"""
+	A read iobox-clock.json: Lab(board_us) puts board times (us from the recording's time 0) on lab time through the
+	route it names (or route=, either fit).
+	"""
+
+	def __init__(self, data, path=None, route=None):
+		self.data, self.path = data, path
+		self.route = route or data["route"]
+		if self.route not in data["fits"]:
+			raise ClockFileError("{}: no route {} fit in it ({})".format(path, self.route, ", ".join(data["fits"])))
+		self.fit = data["fits"][self.route]
+		segs = self.fit.get("segments") or []
+		self.lo = np.array([s["from_board_us"] for s in segs], np.int64)
+		self.hi = np.array([s["to_board_us"] for s in segs], np.int64)
+		self.board0 = np.array([s["board0_us"] for s in segs], np.int64)
+		self.lab0 = np.array([s["lab0_ns"] for s in segs], np.int64)
+		self.slope = np.array([s["ns_per_us"] for s in segs], np.float64)
+		self.gaps = list(self.fit.get("gaps") or [])
+
+	@property
+	def tai_offset_ok(self):
+		t = self.data.get("tai_offset") or {}
+		return t.get("seconds") == TAI_OFFSET_S and t.get("valid") is True
+
+	def _On(self, i, board):
+		return self.lab0[i] + np.rint(self.slope[i] * (board - self.board0[i]).astype(np.float64)).astype(np.int64)
+
+	def Lab(self, board_us, reach_s=REACH_S):
+		"""
+		(lab ns, status) for each board us: status "fit" on a segment's line (or within reach_s before a stretch's
+		first edge or after its last), "gap" bridged between two stretches (a straight line from one's last edge
+		to the next's first: not verified), or "none" (no lab time: NONE_NS).
+		"""
+		board = np.atleast_1d(np.asarray(board_us, np.int64))
+		lab = np.full(board.shape, NONE_NS, np.int64)
+		status = np.full(board.shape, "none", object)
+		if not len(self.lo):
+			return lab, status
+		reach = int(reach_s * 1e6)
+		i = np.clip(np.searchsorted(self.lo, board, "right") - 1, 0, len(self.lo) - 1)
+		on = (board >= self.lo[i]) & (board <= self.hi[i])
+		lab[on], status[on] = self._On(i[on], board[on]), "fit"
+		# Stretches: segments that meet end to end
+		starts = np.r_[0, np.flatnonzero(self.lo[1:] != self.hi[:-1]) + 1]
+		ends = np.r_[starts[1:] - 1, len(self.lo) - 1]
+		for s, e in zip(starts, ends):
+			near = ~on & (((board < self.lo[s]) & (board >= self.lo[s] - reach)) |
+				((board > self.hi[e]) & (board <= self.hi[e] + reach)))
+			first = near & (board < self.lo[s])
+			lab[first], status[first] = self._On(np.full(first.sum(), s), board[first]), "fit"
+			last = near & (board > self.hi[e])
+			lab[last], status[last] = self._On(np.full(last.sum(), e), board[last]), "fit"
+		for e, s in zip(ends[:-1], starts[1:]):
+			between = (status == "none") & (board > self.hi[e]) & (board < self.lo[s])
+			if between.any():
+				x0, x1 = int(self.hi[e]), int(self.lo[s])
+				y0 = int(self._On(np.array([e]), np.array([x0]))[0])
+				y1 = int(self._On(np.array([s]), np.array([x1]))[0])
+				frac = (board[between] - x0).astype(np.float64) / (x1 - x0)
+				lab[between] = y0 + np.rint(frac * (y1 - y0)).astype(np.int64)
+				status[between] = "gap"
+		return lab, status
+
+	def Span(self):
+		"""(first, last) board us with a fit, or None."""
+		return (int(self.lo[0]), int(self.hi[-1])) if len(self.lo) else None
+
+
+def Read(path, route=None):
+	"""iobox-clock.json (path: the file, or the folder holding it) as a ClockFile. ClockFileError if it is not one."""
+	if os.path.isdir(path):
+		path = os.path.join(path, FILE)
+	try:
+		with open(path, encoding="utf-8") as f:
+			data = json.load(f)
+	except OSError as e:
+		raise ClockFileError("{}: {}".format(path, e.strerror or e))
+	except ValueError as e:
+		raise ClockFileError("{}: not JSON ({})".format(path, e))
+	if not isinstance(data, dict) or not str(data.get("format", "")).startswith("iobox-clock/"):
+		raise ClockFileError("{}: not an iobox-clock.json (no format iobox-clock/...)".format(path))
+	if data["format"] != FORMAT:
+		raise ClockFileError("{}: format {}, which this campy can't read (it reads {}): update campy".format(path,
+			data["format"], FORMAT))
+	for key in ("tai_offset", "time_source", "route", "fits"):
+		if key not in data:
+			raise ClockFileError("{}: no {} in it".format(path, key))
+	if data["route"] not in ROUTES or not isinstance(data["fits"], dict):
+		raise ClockFileError("{}: route {!r}: a or b, with its fit".format(path, data["route"]))
+	return ClockFile(data, path, route)
+
+
+def NowTaiNs():
+	"""The Pi's TAI now (CLOCK_TAI where there is one), for written_tai_ns."""
+	clock = getattr(time, "CLOCK_TAI", None)
+	return time.clock_gettime_ns(clock) if clock is not None else None
