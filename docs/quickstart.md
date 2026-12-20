@@ -10,7 +10,7 @@ You'll run three programs:
 
 Each step below is one section, so you can skip the ones you've done.
 
-**Tested on.** Every step below was run as the page was written at the time, in a new Miniforge, with campy from its `master` branch (the released version, which step 1's `git clone -b master` gets):
+**Tested on.** Every step below was run, as this page said at the time, on a computer with a newly installed Miniforge (step 1 installs it) and campy's released version (`master`, which step 1's `git clone -b master` downloads):
 
 - **Linux** (Ubuntu 24.04), on a GMKtec EVO-X2 with an AMD Radeon 8060S GPU, on 2026-12-20, with campy 2.12.0 and the AMD GPU's install lines. [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export. The NVIDIA and no-GPU install line was installed and imported there too, but not run.
 - **Windows 11**, on a virtual machine with an NVIDIA RTX 4000 Ada, on 2026-12-20, with campy 2.12.0 and the NVIDIA GPU's install lines, typed into Miniforge Prompt. It ran three times, and every step passed each time. luc3d.sleap.ai opened the first and the last run's exports. The no-GPU install line ran there once too, on the processor alone, through step 5, and luc3d.sleap.ai opened its export.
