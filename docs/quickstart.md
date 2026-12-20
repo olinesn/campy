@@ -10,7 +10,7 @@ You'll run three programs:
 
 Each step below is one section, so you can skip the ones you've done.
 
-Tested on a Mac with Apple silicon on 2026-10-23: the Mac's commands in steps 1 to 5, as written, in new conda environments, with campy 2.1.0 (`master`). LUC3D opened the export (a local copy of LUC3D, driven by its own browser tests). The Windows and Linux install commands are the ones the test rigs were set up with ([Live tracking](live-tracking.md#two-python-environments)), and the Windows download commands haven't been run yet.
+Tested on a GMKtec EVO-X2 (AMD Ryzen AI Max+ 395 with its Radeon 8060S GPU, Ubuntu 24.04) on 2026-12-20: the Linux commands in steps 1 to 5, with the AMD GPU's install lines, as written here, in a new Miniforge with campy 2.12.0 (`master`). [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export, in a browser driven by LUC3D's own test tools. The Linux NVIDIA and no-GPU install line was installed and imported there too, without a GPU to run it on. Earlier, on 2026-10-23, the Mac's commands ran the same way on a Mac with Apple silicon, with campy 2.1.0. The Windows commands haven't been run yet: their install lines are the ones the Windows test rigs were set up with ([Live tracking](live-tracking.md#two-python-environments)).
 
 ## 1. Install campy (about 5 minutes)
 
@@ -39,16 +39,21 @@ Then install PyTorch for your computer, sleap-nn and the viewer's packages:
   ```
   pip install torch "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
-- **Windows, NVIDIA GPU**: PyTorch's CUDA build first, then the rest:
+- **Windows, NVIDIA GPU**: PyTorch's CUDA build and its torchvision first, then the rest:
   ```
-  pip install torch --index-url https://download.pytorch.org/whl/cu128
+  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
   pip install "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
 - **Linux, NVIDIA GPU**: PyTorch from PyPI is already the CUDA build:
   ```
   pip install torch "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
-- **Linux, AMD GPU**: a ROCm build of PyTorch for your GPU first ([Live tracking](live-tracking.md#two-python-environments)), then `pip install "sleap-nn>=0.3.5" opencv-python PyQt5`.
+- **Linux, AMD GPU**: PyTorch's ROCm build and its torchvision first, then the rest:
+  ```
+  pip install "torch==2.14.*" "torchvision==0.29.*" --index-url https://download.pytorch.org/whl/rocm7.14
+  pip install "sleap-nn>=0.3.5" opencv-python PyQt5
+  ```
+  These are the versions that were tested, on the EVO-X2's Radeon 8060S. Install torchvision in the same command as torch: pytorch.org's own ROCm command installs torch alone, and sleap-nn then brings PyPI's torchvision, which is built for CUDA. `campy-live` then stops at its start with `operator torchvision::nms does not exist`.
 - **No GPU**: as on Linux. It works, but tracks only a few sets of frames a second.
 
 Optionally, `pip install numba` too: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
@@ -58,7 +63,13 @@ Last, install campy into it without its dependencies, so it doesn't need the cam
 pip install --no-deps -e .
 ```
 
-On the Mac, installing both took 2–4 minutes, most of it downloading PyTorch.
+To check PyTorch:
+```
+python -c "import torch, torchvision; print(torch.__version__, torch.cuda.is_available())"
+```
+It prints PyTorch's version, then `True` with an NVIDIA or AMD GPU (`False` on a Mac, which campy-live checks differently, and with no GPU). An error here means torch and torchvision don't match ([When something goes wrong](#when-something-goes-wrong)).
+
+On the Mac, installing both took 2–4 minutes, most of it downloading PyTorch. On the EVO-X2 it took INSTALL_TIME.
 
 ## 2. Get the quickstart data (83 MB)
 
@@ -95,11 +106,11 @@ In the terminal with the **`campy-live`** environment active:
 ```
 campy-live --cameras 3 --model sleap --centroid models/centroid --instance models/centered_instance --animals 5 --calibration calibration.toml
 ```
-It loads the model, warms it up, and prints:
+It loads the model, warms it up, lists a few defaults that changed in earlier versions of campy (nothing to do about them on a first run), and prints:
 ```
 Waiting for the live feed of campy-live-0, campy-live-1, campy-live-2 (campy-acquire with liveFeed True)...
 ```
-Leave it waiting. It took 12 s on the Mac. On a computer with an NVIDIA or AMD GPU, the first start also builds a faster, compiled copy of the model, which takes up to about 40 s once ([Live tracking](live-tracking.md#compiled-networks---engine-on-by-default-with-a-gpu)).
+Leave it waiting. It took 12 s on the Mac. On a computer with an NVIDIA or AMD GPU, the first start also builds a faster, compiled copy of the model, which takes up to about 40 s once ([Live tracking](live-tracking.md#compiled-networks---engine-on-by-default-with-a-gpu)): 25 s in all on the EVO-X2. On an AMD GPU, a `MIOpen(HIP): Warning` line and a few `xnack 'Off' was requested` lines come first; they are harmless.
 
 Starting it first means it tracks the recording from its first frame.
 
@@ -109,13 +120,13 @@ In the terminal with the **`campy`** environment active, also inside `campy-quic
 ```
 campy-acquire campy_config_quickstart.yaml
 ```
-campy first runs its launch check (one `WARN` about a missing encoder capacity table is expected: it only matters for real rigs), then prints `Recording into …/campy-quickstart/2026-10-23_14-05-09`, a new folder named by the date and time it started. It opens the three cameras, starts them together once all are ready, records for 20 seconds, and closes each camera's video. You should see `saved 600 frames at 30 fps` for each camera.
+campy first lists a few defaults that changed, as campy-live did, then runs its launch check (one `WARN` about a missing encoder capacity table is expected: it only matters for real rigs), then prints `Recording into …/campy-quickstart/2026-10-23_14-05-09`, a new folder named by the date and time it started. It opens the three cameras, starts them together once all are ready, records for 20 seconds, and closes each camera's video. You should see `saved 600 frames at 30 fps` for each camera.
 
 Meanwhile `campy-live` reports every 10 seconds, and when the recording ends:
 ```
 Done, the recording ended: 285 sets (14.2/s), 312 skipped, 0 misaligned; latency p50 84.9 p99 116.0 max 256.6 ms; inference p50 66.7 p99 88.7 ms; to 3D p50 86.3 p99 117.5 ...
 ```
-Those are the Mac's numbers. A *set* is one frame from each camera, taken at the same moment. campy-live always works on the newest set and skips any that arrive while it is busy, so it never falls behind. The Mac needs about 67 ms per set, so it tracked about half of the 30 sets a second. With this model and five mice, the test machines' NVIDIA and AMD GPUs tracked every set, or all but a handful, at 60 fps ([Hardware](hardware.md) has the measurements). `0 misaligned` means every set's three frames were taken together.
+Those are the Mac's numbers. A *set* is one frame from each camera, taken at the same moment. campy-live always works on the newest set and skips any that arrive while it is busy, so it never falls behind. The Mac needs about 67 ms per set, so it tracked about half of the 30 sets a second. With this model and five mice, the test machines' NVIDIA and AMD GPUs tracked every set, or all but a handful, at 60 fps ([Hardware](hardware.md) has the measurements). The EVO-X2 tracked all of this one's: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 6.7 p99 17.0 max 19.4 ms`. `0 misaligned` means every set's three frames were taken together.
 
 The recording's folder now holds one folder per camera with its video (`emuclip.mp4`), its frame times and its settings. campy-live wrote its results into the folder it was started from, `campy-quickstart`: `campy-live_<date_time>.npy` and a `.json` summary.
 
@@ -156,5 +167,6 @@ The quickstart model was trained on about 1,000 frames of three mice from severa
 - **`campy-live` keeps waiting** after the recording started: `liveFeed: True` must be in the config (or `--liveFeed True` on the command line), and both programs must run on the same computer.
 - **Every set "misaligned"**: the cameras' frames came at different moments. With emulated cameras this means a very busy computer; close other programs.
 - **`campy-live-export` says "the log's frames are not this recording's"**: the log is from another recording. Use the `.npy` that campy-live wrote during this one.
+- **`campy-live` stops at its start with `RuntimeError: operator torchvision::nms does not exist`**: torch and torchvision don't match, usually because torch came from PyTorch's own site and torchvision from PyPI. Make the tracking environment again: `conda deactivate`, then `conda env remove -n campy-live`, then step 1's tracking-environment lines for your computer, from `conda create -n campy-live` on.
 
 [Troubleshooting](troubleshooting.md) covers more.
