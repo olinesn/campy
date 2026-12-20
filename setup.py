@@ -42,6 +42,7 @@ setup(
 			"campy-cage = campy.cagegrid:Main",
 			"campy-synctest = campy.synctest:Main",
 			"campy-syncmatch = campy.syncmatch:Main",
+			"campy-labsync = campy.labsync:Main",
 			"campy-flir-reset = campy.flirreset:Main",
 			"campy-linux-setup = campy.linuxsetup:Main",
 			"campy-live = campy.live:Main",

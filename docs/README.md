@@ -54,6 +54,7 @@ campy installs them all. The ones for live tracking run in its second environmen
 - `campy-linux-setup`: on Linux, once per computer: give the FLIR cameras to their users and raise USB buffer memory, without Spinnaker's installer ([FLIR cameras](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)).
 - `campy-align`, `campy-synctest`: put every camera on the trigger's timeline; check that cameras expose together ([Triggering and synchronization](sync.md)).
 - `campy-syncmatch`: match the sync line's pulses that another recorder (ephys, photometry, audio) saw to the trigger board's plan, and give each camera frame's time on that recorder's clock ([Triggering and synchronization](sync.md#matching-the-recorders-pulses-campy-syncmatch)).
+- `campy-labsync`: put every stream of a recording (cameras, audio, Open Ephys, any recorder with the sync line) on lab time, the lab's one clock, through the rig I/O box's `iobox-clock.json`, and grade each against its target ([Lab time](lab-time.md#checking-a-recording-campy-labsync)).
 - `campy-session`: a tracked recording in one command (`run`), from a page in the browser (`panel`), and what to do after a clean stop (`post`: remux, export, copy) ([Live tracking](live-tracking.md#in-one-command-campy-session)).
 - `campy-live`: track animals live, in 2D and 3D, while campy records ([Live tracking](live-tracking.md)).
 - `campy-live-view`: watch the cameras and the tracking live ([Watching it live](live-view.md)).
