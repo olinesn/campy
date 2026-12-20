@@ -10,7 +10,13 @@ You'll run three programs:
 
 Each step below is one section, so you can skip the ones you've done.
 
-Tested on a GMKtec EVO-X2 (AMD Ryzen AI Max+ 395 with its Radeon 8060S GPU, Ubuntu 24.04) on 2026-12-20: the Linux commands in steps 1 to 5, with the AMD GPU's install lines, as written here, in a new Miniforge with campy 2.12.0 (`master`). [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export, in a browser driven by LUC3D's own test tools. The Linux NVIDIA and no-GPU install line was installed and imported there too, without a GPU to run it on. Also on 2026-12-20, on a Windows 11 virtual machine with an NVIDIA RTX 4000 Ada: the Windows commands in steps 1 to 5, with the NVIDIA GPU's install lines, as written here, typed into a new Miniforge's Miniforge Prompt, with campy 2.12.0 (`master`), three times, each by a script that installed Miniforge silently and typed the lines in one at a time; every step passed each time. luc3d.sleap.ai opened the first run's export and the last one's too. The EVO-X2's and the Windows machine's runs can be repeated with [the re-test scripts](../tools/quickstart_retest/README.md), which are for people who keep this page up to date: you don't need them. Earlier, on 2026-10-23, the Mac's commands ran as written on a Mac with Apple silicon, in a new Miniforge with campy 2.1.0.
+**Tested on.** Every step below was run as the page was written at the time, in a new Miniforge, with campy from its `master` branch (the released version, which step 1's `git clone -b master` gets):
+
+- **Linux** (Ubuntu 24.04), on a GMKtec EVO-X2 with an AMD Radeon 8060S GPU, on 2026-12-20, with campy 2.12.0 and the AMD GPU's install lines. [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export. The NVIDIA and no-GPU install line was installed and imported there too, but not run.
+- **Windows 11**, on a virtual machine with an NVIDIA RTX 4000 Ada, on 2026-12-20, with campy 2.12.0 and the NVIDIA GPU's install lines, typed into Miniforge Prompt. It ran three times, and every step passed each time. luc3d.sleap.ai opened the first and the last run's exports. The no-GPU install line ran there once too, on the processor alone, through step 5, and luc3d.sleap.ai opened its export.
+- **Mac** with Apple silicon, on 2026-10-23, with campy 2.1.0 and the page's Mac lines as they were then.
+
+The Linux and Windows runs were made by [scripts](../tools/quickstart_retest/README.md) that type the page's lines in one at a time, so they can be repeated whenever the page changes. They are for the people who keep this page up to date: you don't need them.
 
 ## 1. Install campy (about 5 minutes)
 
