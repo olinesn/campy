@@ -55,7 +55,7 @@ Next to them, under **Checks**, is a list of checks:
 - **ok** (green): fine.
 - **warning** (yellow): you can still record, but read it. The usual one: less free disk space than usual.
 - For ChronicRecord sessions the disk line is what the chosen length needs instead, and a length that doesn't fit stops the start ([below](#chronicrecord-sessions-the-pico-and-spikeglx)).
-- **stops the start** (red): the recording can't start until it is fixed. Ask the person who set up the rig.
+- **stops the start** (red): the recording can't start until it is fixed. Ask the person in charge of the rig.
 
 For ChronicRecord sessions, under **Start recording**, a drawing shows **one bout as the Pico runs it**: a row for each of its outputs (the record gate to SpikeGLX on GP2, the camera trigger on GP3, the blue LED on GP4 and the yellow LED on GP5), from 5 s before the gate opens to the next bout, with a time axis under it in seconds from the gate opening (0 s). The stretches between the axis marks aren't drawn to scale. The LEDs' stretch is the exception: it is zoomed in to milliseconds and shows the camera's real pulses, so you can see which frames each LED lights, which LED comes first, and any dark gap between them. It follows the **Bout settings** as you change them: the page sends a setting when you leave its box or press Enter, and also after a short pause in typing.
 
@@ -94,7 +94,7 @@ Press **Start recording**. Within about a minute, depending on the rig, the page
 | Label | What it means | What to do |
 |---|---|---|
 | `NO FRAMES` | The camera stopped sending pictures | Tell the person in charge of the rig; the other cameras keep recording |
-| `PAUSED 4:30` (grey, on every camera at once) | The trigger is pausing as planned, as between the bouts of a ChronicRecord session: no camera gets pictures until the next bout | Nothing. If it lasts longer than the longest pause the rig allows (set by the person who set up the rig: `alertNoFramesSec` in the config), it turns into `NO FRAMES`: the trigger has stopped |
+| `PAUSED 4:30` (grey, on every camera at once; 4:30 is how long the pause has lasted so far) | The trigger (the device that tells every camera when to take each picture) is pausing as planned, as between the bouts (the stretches that record) of a ChronicRecord session: no camera gets pictures until the next bout | Nothing. If it lasts longer than the longest pause the rig allows (a setting of the rig's: `alertNoFramesSec` in its config), it turns into `NO FRAMES`: the trigger has stopped |
 | `LOST`, `GAP`, `LATE` | The camera lost or delayed a few frames in the last 10 seconds | Nothing, unless it keeps coming back: then note it in a bookmark |
 | `1 FRAME AHEAD` or `BEHIND` | That camera is out of step with the others | Stop, and start a new recording |
 | `40.0 FPS` (lower than the others) | The camera is falling behind | Tell the person in charge of the rig |
@@ -106,39 +106,39 @@ Press **Start recording**. Within about a minute, depending on the rig, the page
 
 ## 5. Stop
 
-The recording stops by itself at its set length. To stop earlier, press **Stop** at the top. Each camera then finishes its video, which takes a few seconds. If a camera hangs, the button turns into **Stop now, without closing** for a few seconds: press it only if the page has been stuck on **Stopping** for more than a minute.
+The recording stops by itself at its set length. To stop earlier, press **Stop** at the top. Each camera then finishes its video, which takes a few seconds. If a camera hangs, the button turns into **Stop now, without closing** for a few seconds (it stops at once, without waiting for that camera to finish its video): press it only if the page has been stuck on **Stopping** for more than a minute.
 
-After the recording, the page shows **After the recording** (at the top: **Finishing the recording's files**, with a progress bar and which step of how many is running, for example `Step 4 of 8 · Calibration (calibrat3) · 0:47`; each step is explained [below](#the-steps-after-the-recording)). Under **Steps after the recording**, the running step says what it is doing and for how long. Once those steps are done, the box is called **Previous recording**, with when it ended and how long it lasted. Under **How it went**, a few lines say what went wrong while it recorded, so the problems shown under **Warnings** aren't lost when the recording ends:
+After the recording, the page shows **After the recording** (at the top: **Finishing the recording's files**, with a progress bar and which step of how many is running, for example `Step 4 of 8 · Calibration (calibrat3) · 0:47`; each step is explained [below](#the-steps-after-the-recording)). Under **Steps after the recording**, the running step says what it is doing and for how long. Once those steps are done, the **After the recording** box is called **Previous recording**, with when it ended and how long it lasted. Under **How it went**, a few lines say what went wrong while it recorded, so the problems shown under **Warnings** aren't lost when the recording ends:
 
 - the cameras that dropped frames, each with how many of the frames it took: `6 of 8 cameras dropped frames: Camera2_mid 501 of 3,285, ... (the video encoder fell more than 5 s behind: writeQueueMaxSec)`; the name at the end is the rig's setting, for the person in charge of the rig;
 - frames lost in a stopped video encoder (ffmpeg, the program that writes each camera's video) or before they reached the computer, a camera's error, a camera that stopped without closing its video;
 - each critical alert, with the time it turned critical and whether it was resolved (the problem went away) or still open (still there when the recording ended), and the warnings still open at the end. An alert is a problem campy noticed while it recorded, the same ones the **Warnings** list showed ([step 4](#4-while-it-records)): a critical one is serious (a camera that sent no frames for 10 s, for example) and is marked **critical** in red there, and a warning is a lesser one, marked **warning** in yellow. An alert's text is as it was when campy noticed it, so a count in it (frames dropped so far, for example) can be lower than that camera's total in the first line.
 
-A recording without a problem says so in one line: `All 8 cameras: every frame saved (3,285 frames each)`. The lines come from the files in the recording's folder (each camera's `metadata.csv`, `logs\campy-acquire.log`, and the alerts files at the top of the folder: `alerts.log`, plus, on some rigs, `alerts-devices.log` for the Pico, SpikeGLX and RECORDER and `alerts-live.log` for live tracking). They stay on the page until the next recording starts, also when you open the page again, or close the panel and open it again. If a line is red, tell the person in charge of the rig.
+A recording without a problem says so in one line: `All 8 cameras: every frame saved (3,285 frames each)`. The lines come from the files in the recording's folder (each camera's `metadata.csv`, `logs\campy-acquire.log`, and the alerts files at the top of the folder: `alerts.log`, plus, on some rigs, `alerts-devices.log` for the Pico, SpikeGLX and RECORDER and `alerts-live.log` for live tracking). They stay on the page until the next recording starts, also when you open the page again, or close the panel and open it again. Lines about frames dropped or lost, a camera's error and critical alerts are red, like the dropped-frames example above; warnings still open at the end are yellow. If a line is red, tell the person in charge of the rig.
 
 ### The steps after the recording
 
-Below them, under **Steps after the recording**, the computer runs the rig's own steps, in this order. A rig has only some of them:
+Below **How it went**, under **Steps after the recording**, the computer runs the rig's own steps, in this order. A rig has only some of them:
 
 - **Video files**: turns the videos into ordinary video files (checked to be identical to what was recorded);
 - **Joined video files**: only when a camera's video was written in more than one file (its ffmpeg was restarted during the recording): joins them into one;
 - **Cameras on the trigger's timeline**: writes, for each camera, each frame's trigger pulse and its time (`aligned.csv` in the camera's folder), so the cameras' frames can be matched;
 - **Calibration (calibrat3)**: after a calibration recording only: makes the cameras' 3D calibration from its videos, with calibrat3, the program that does this ([Calibration](calibration.md#a-calibration-every-day-made-by-itself-calibrat3));
 - **Cage from the box's grid**: on a rig whose box has a 1-inch grid, after the first recording with a new calibration, works out from the videos where the box's floor and walls are, so that nobody has to draw the cage (it takes about a minute). Yellow means it didn't save one, and says why: tell the person in charge of the rig;
-- **Audio on the frames' clock**: on a rig that records sound (Avisoft RECORDER): puts the sound on the cameras' clock, so the sound of each frame can be found;
-- **Tracking files for LUC3D**: writes the tracking in the files LUC3D opens;
+- **Audio on the frames' clock**: on a rig that records sound (with Avisoft RECORDER, the program that records it): puts the sound on the cameras' clock, so the sound of each frame can be found;
+- **Tracking files for LUC3D**: writes the tracking in the files LUC3D opens (LUC3D is the program for looking at the tracking in 3D and correcting it);
 - **Copy**: with a folder in **Copy each recording to** (filled in before the start, [step 2](#2-fill-in-the-experiment-and-check-the-list)): copies the recording there and checks the copy ([Copies](#copies), below);
 - **Extra commands**: any the rig's settings add.
 
-Each step turns green when done (grey **skipped** when it has nothing to do). The top of the page then says **Ready to record**: you can start the next recording.
+Each step turns green when done (grey **skipped** when it has nothing to do). A step that fails turns red (**failed**) and says why: tell the person in charge of the rig. The top of the page then says **Ready to record**: you can start the next recording.
 
 ### Copies
 
 With a folder in **Copy each recording to**, the page then lists the recording under **Copies**, and as the **Copy** step under **Steps after the recording**: waiting, copying (how many GB so far, at what speed, with a progress bar and about how long is left at that speed, with the time it should be done), checking (how many GB read back so far, at what speed, and about how long is left), done, or failed with the reason. The GB so far are what the copy program has really written, so a big file (a SpikeGLX `.ap.bin`, for example) counts little by little as it copies, not all at once as it starts; a copy whose number keeps rising is still going.
 
-- **verified**, beside it, means every file is the same in the copy, byte for byte.
-- **1 not the same** (or more) means a file differs or is missing there, and the copy failed: the recording stays on this computer, and an alert is sent.
-- **deleted here** or **kept here**, with the delete box ticked, says what became of the recording on this computer; kept says why.
+- **verified**, beside the recording's name under **Copies**, means every file is the same in the copy, byte for byte.
+- **1 not the same** (or more) means a file differs or is missing there, and the copy failed: the recording stays on this computer, and an alert is sent (a message to whoever the rig's alerts go to). Tell the person in charge of the rig.
+- **deleted here** or **kept here**, with **Delete each recording from this computer once its copy is checked** ticked, says what became of the recording on this computer; kept says why. A recording deleted here is in the copy folder only.
 
 Copies go one at a time, so a recording waits while the one before it copies. You can start the next recording right away: copying doesn't disturb it, and the next recording always goes into a new folder, so it never writes to or deletes one still waiting to be copied.
 
@@ -150,7 +150,7 @@ If nothing more is copied (or read back) for 15 seconds, the corner says **stall
 
 Under the speed, a small plot shows the speed since the copy began (since the check began, once it checks), from 0 at the bottom to its peak at the top, with the peak written under it (`since it began (5:52) · peak 118 MB/s`): a slow patch or a pause shows as a dip, down to 0 for a pause of a few seconds. It keeps the whole copy on it, however long, in at most 120 points, so on a copy of days each point is the average over a longer stretch.
 
-**Leave the computer on** until the last copy is done, and don't close the panel's command window (the black window that opened with the panel): the copy runs in it, and closing it stops the copy.
+**Leave the computer on** until the last copy is done, and don't close the panel's command window (the black window that opened with the panel): the copy runs in it, and closing it stops the copy (a recording still running goes on to its end, as in step 4).
 
 **How long it takes.** On the 8-camera rig, a 2.1 GB recording (about 15 minutes) took under 2 minutes to copy to the network share. On the Dell Pro Max Slim FCS1250, a 7.6 GB recording (most of it one 5.5 GB SpikeGLX file) took about 7 minutes to copy to a network share (about 17 MB/s), the page's bar and time left following it the whole way. Checking reads it all back, so expect it to take about as long again.
 
@@ -158,7 +158,7 @@ Under the speed, a small plot shows the speed since the copy began (since the ch
 
 ### At the end of the day
 
-When you are done for the day, press **Close the panel** at the top of the page (or, on a rig that doesn't hold the rig's lock, Ctrl-C in the black window). After **Close the panel** the browser tab closes by itself; after Ctrl-C, or if it stays, close it. If recordings are still being copied, the panel stays open until the copies are done, then closes by itself; leave the computer on until then. **Close now, without the copies** closes it at once: the recordings not copied stay on this computer, and each one's `logs\post.log` gives the command that copies it by hand.
+When you are done for the day, press **Close the panel** at the top of the page (it shows whenever nothing is recording). The browser tab then closes by itself; if it stays, close it. (On a rig that other tests don't share, Ctrl-C in the black window closes the panel too.) If recordings are still being copied, the panel stays open until the copies are done, then closes by itself; leave the computer on until then. **Close now, without the copies** closes it at once: the recordings not copied stay on this computer. Tell the person in charge of the rig, who can copy them later (each one's `logs\post.log` gives them the command).
 
 ## ChronicRecord sessions: the Pico and SpikeGLX
 
@@ -240,19 +240,21 @@ Before that day these experiments still started the Arduino that pulsed the came
 
 ## Where the recording is
 
-At the top of the page, under the rig's name, is the recording's folder, for example `D:\data\2026-10-23_14-02-11`: after **Recording into** while it records, **This recording's folder:** while the steps after it run, and **Previous recording's folder:** once they are done, until the next recording starts (for a calibration recording, the words call it a calibration). It holds:
+At the top of the page, under the rig's name, is the recording's folder, for example `D:\data\2026-10-23_14-02-11`: after **Recording into** while it records, **This recording's folder:** while the steps after it run, and **Previous recording's folder:** once they are done, until the next recording starts (for a calibration recording, the words call it a calibration). The page still shows it after you close the panel and open it again. Earlier recordings are beside it, each in a folder named by the date and time it started. It holds:
 
 - one folder per camera, with its video and its `metadata.csv` (the camera's settings and how many frames it saved);
 - `bookmarks.csv`, your bookmarks;
 - `session.json`, which records the experiment, the animal IDs, your notes and how everything was set;
 - the alerts files: `alerts.log`, plus, on some rigs, `alerts-devices.log` (the Pico, SpikeGLX and RECORDER) and `alerts-live.log` (live tracking). They list what went wrong while it recorded, as **How it went** does ([5. Stop](#5-stop));
-- `logs\`, with what each program wrote as it ran (`campy-acquire.log`, and `post.log` for the steps after the recording), which the person who looks after the rig may ask for if something went wrong.
+- `logs\`, with what each program wrote as it ran (`campy-acquire.log`, and `post.log` for the steps after the recording), which the person in charge of the rig may ask for if something went wrong.
 
 The paths into a recording's folder on this page are written as on Windows, with `\`. On a Linux rig the same files are written with `/`, for example `logs/post.log`.
 
-**To open the folder** on Windows: select its path at the top of the page and copy it (Ctrl+C), open File Explorer (the Windows key and E), click the address bar at the top of File Explorer, paste the path (Ctrl+V) and press Enter. On a Linux rig, open the Files app, press Ctrl+L, paste the path and press Enter.
+**To open the folder** on Windows: select its path at the top of the page by dragging the mouse across it, without the words before it, and copy it (Ctrl+C), open File Explorer (the Windows key and E), click the address bar at the top of File Explorer, paste the path (Ctrl+V) and press Enter. On a Linux rig, open the Files app, press Ctrl+L, paste the path and press Enter.
 
-**If something went wrong,** tell the person who looks after the rig the recording's folder, as the page shows it, and the version in the page's top right corner ([1. Open the panel](#1-open-the-panel)). The recording's logs are in that folder, so you don't need to copy any file for them unless they ask.
+A recording deleted from this computer once its copy was checked (**deleted here**, under [Copies](#copies)) is only in the copy: open the folder in **Copy each recording to** instead, and the recording's folder of the same name in it.
+
+**If something went wrong,** tell the person in charge of the rig the recording's folder, as the page shows it, and the version in the page's top right corner ([1. Open the panel](#1-open-the-panel)). The recording's logs are in that folder, so you don't need to copy any file for them unless they ask.
 
 ## For the person who sets up the rig
 
