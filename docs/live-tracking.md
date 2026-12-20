@@ -34,8 +34,8 @@ numba 0.68.1 went into the inference environment of all five rigs on 13 November
 The Windows virtual machine in the fleet has no inference environment (its checks record only), so it has no numba.
 
 Which torch build:
-- **Linux, AMD GPU (ROCm)**: a ROCm build for your GPU. The EVO-X2's Radeon 8060S (gfx1151) used AMD's own torch wheels (torch 2.14.0+rocm10.1.0).
-- **Windows, NVIDIA GPU (CUDA)**: a CUDA build, for example `pip install torch --index-url https://download.pytorch.org/whl/cu128`. The Pro Max Slim uses torch 2.11.0+cu128; the Precision 7875 (RTX 6000 Ada and RTX 4000 Ada, driver 596) uses 2.14.1+cu130 (`--index-url https://download.pytorch.org/whl/cu130`). Any recent CUDA build runs on Ada-generation cards.
+- **Linux, AMD GPU (ROCm)**: a ROCm build for your GPU, with the torchvision built with it, in one command: `pip install "torch==2.14.*" "torchvision==0.29.*" --index-url https://download.pytorch.org/whl/rocm7.14` ran on the EVO-X2's Radeon 8060S (gfx1151) on 20 December 2026 ([Quickstart](quickstart.md#1-install-campy-about-5-minutes)). Installed alone, torch gets PyPI's torchvision when sleap-nn is installed, which is built for CUDA, and `campy-live` stops with `operator torchvision::nms does not exist`. The EVO-X2's own `campy-live` environment uses AMD's torch wheels (torch 2.14.0+rocm10.1.0).
+- **Windows, NVIDIA GPU (CUDA)**: a CUDA build, with its torchvision, for example `pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128`. The Pro Max Slim uses torch 2.11.0+cu128; the Precision 7875 (RTX 6000 Ada and RTX 4000 Ada, driver 596) uses 2.14.1+cu130 (`--index-url https://download.pytorch.org/whl/cu130`). Any recent CUDA build runs on Ada-generation cards.
 
 ## Recording with live tracking
 
