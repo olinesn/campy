@@ -12,7 +12,7 @@ PLAYWRIGHT_DIR=<luc3d>/tests/e2e node tools/quickstart_retest/luc3d_check.mjs "$
 rm -rf /data/qs-retest
 ```
 
-**Size and time.** On the GMKtec EVO-X2 on 20 December 2026, `--platform linux-amd` took 3 min 19 s from nothing to the export, on a fast network. PyTorch's ROCm build is about 9 GB to download, and three runs filled the scratch folder to 74 GB. Delete it afterwards.
+**Size and time.** On the GMKtec EVO-X2 on 20 December 2026, `run.sh --platform linux-amd` took 193 s from nothing to the export, on a fast network: 112 s of it installing PyTorch's ROCm build, which is about 9 GB to download. The scratch folder came to 31 GB: delete it afterwards. `luc3d_check.mjs` then took 6 s on a Mac.
 
 **On a shared computer** that runs timing tests, set `QS_GUARD` to a script that, when sourced, takes the computer's lock and runs `run.sh` under it. rig-lock's `rig_guard.sh` does this ([Timing tests on a shared machine](../../docs/development.md#timing-tests-on-a-shared-machine)):
 ```

@@ -6,7 +6,7 @@
 #   tools/quickstart_retest/run.sh --platform linux-amd --scratch /path/to/empty/folder [--page docs/quickstart.md]
 #
 # --platform   linux-amd or linux-nvidia (the page's "No GPU" bullet points to linux-nvidia's line)
-# --scratch    a folder of its own; made if missing. It ends up large (about 25 GB with the AMD line):
+# --scratch    a folder of its own; made if missing. It ends up large (31 GB with the AMD line):
 #              delete it afterwards. Logs go to <scratch>/logs, one file per step, and <scratch>/steps.txt
 #              has one line per step: its name, exit code and seconds.
 # --page       the page to take the commands from; default: docs/quickstart.md beside this script
