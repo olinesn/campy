@@ -366,13 +366,13 @@ def test_an_open_ephys_stream_given_by_hand_is_put_on_lab_time(rec):
 	assert p["verdict"] == "meets" and p["target_us"] == 50 and p["stream"].startswith("Acquisition_Board")
 	assert p["recorder_to_board"]["missing"] == 0 and p["recorder_to_board"]["drift_ppm"] == pytest.approx(37, abs=1)
 	pr = rows(rec, "probeA")
-	planned_us = syncmatch.SyncEdges(sync, SECONDS * 1e6)[0]
-	# Each row's recorder time is a matched rise: its lab time is the true lab time of the planned pulse
-	board_us = np.array([int(x["board_us"]) for x in pr], np.int64)
-	k = np.abs(planned_us[None, :] - board_us[:, None]).argmin(axis=1)
-	truth = board.Lab(planned_us[k].astype(np.int64))
+	# Each row is a sample (the first of a pulse): its true board time, from the builder's clock (record_node's
+	# defaults: board time 0 at 4 s, 37 ppm fast, sample numbers from 1,234,567 at 30 kHz)
+	sample = np.array([int(x["sample"]) for x in pr], np.int64)
+	board_us = ((sample - 1_234_567) / 30000.0 - 4.0) / (1 + 37e-6) * 1e6
+	truth = board.Lab(np.rint(board_us).astype(np.int64))
 	lab = np.array([int(x["lab_ns"]) for x in pr], np.int64)
-	assert np.percentile(np.abs(lab - truth), 99) < 20_000 # 30 kHz samples (33 us), fitted
+	assert np.percentile(np.abs(lab - truth), 99) < 5_000 # 30 kHz samples (33 us), fitted through ~400 pulses
 
 
 def test_streams_given_badly_are_refused():
