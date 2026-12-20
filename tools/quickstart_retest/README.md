@@ -4,6 +4,8 @@ These scripts run [the Quickstart](../../docs/quickstart.md) as a newcomer would
 
 - **`quickstart_commands.py`** reads `docs/quickstart.md` and prints each step's commands for one platform: `mac`, `windows-nvidia`, `linux-nvidia` or `linux-amd`. It needs only Python's standard library. If the page loses a heading, bullet or code block it relies on, it stops and names what is missing. `tests/test_quickstart_retest.py` runs it on the real page in CI, so a page change it can no longer follow fails there.
 - **`run.sh`** runs steps 1 to 5 on Linux for `linux-amd` or `linux-nvidia`, the latter also being the "No GPU" line. Everything goes into one scratch folder: Miniforge, the home folder (so `~/.campy` and pip's cache are new and the computer's own are untouched), campy's clone, the data and the recording. Each step has a hang limit and its own log in `<scratch>/logs`, and `<scratch>/steps.txt` gives each step's exit code and seconds.
+- **`run_windows.ps1`** does the same on Windows for `windows-nvidia`, the page's only Windows bullet. It installs a new Miniforge silently into the scratch folder (for "Just Me", without shortcuts, PATH, registry or "default Python"), gives the run a new home folder (`USERPROFILE`, `HOME`, `APPDATA`, `LOCALAPPDATA` and `TEMP`, so the computer's own conda, pip cache, `~/.campy` and git settings are untouched), and opens two "terminals" as the Miniforge Prompt shortcut opens one: `cmd.exe /K <miniforge>\Scripts\activate.bat <miniforge>`, in the home folder. It types the page's lines into them one at a time, as a newcomer does, and answers conda's `Proceed ([y]/n)?` with `y` only once conda asks. Terminal A gets the recording environment and runs step 4, terminal B the tracking environment and steps 3 and 5. Logs go to `<scratch>\logs`: `progress.txt`, each terminal's whole output (`term-A.log`, `term-B.log`), and `steps.tsv`, one line per line typed with its exit code (or `HUNG`) and seconds. The new Miniforge's own Python reads the page with `quickstart_commands.py`, so the computer needs no Python of its own; `-Commands` takes its JSON made elsewhere instead.
+- **`qs_terminal.ps1`** is `run_windows.ps1`'s terminals: how a line is typed and waited for (an `echo QSMARK-… rc=%ERRORLEVEL%` after it), each line's hang limit, and reading campy's `Recording into` and `Logging to` lines. `tests/test_quickstart_retest.py` drives it on Windows CI with a stand-in `activate.bat` and `conda`.
 - **`luc3d_check.mjs`** does step 5's LUC3D part in a headless Chromium. It opens [luc3d.sleap.ai](https://luc3d.sleap.ai), loads `campy-live.slp` with File ▸ Load SLP, picks the recording's folder with Select Session Folder, and checks that the load finishes with one view and one video per camera. It needs Playwright: LUC3D's own `tests/e2e` folder has it after `npm install` there. It drives LUC3D's page by its menu ids and its `window.__lucid` state, so a LUC3D release can break it: it was last checked against LUC3D v1.0.6, on 20 December 2026.
 - **`torch_check.py`** checks, without installing anything, that each platform's PyTorch lines still give a torch and a torchvision of the same build. It resolves the lines one after the other with `uv pip compile`, as pip would install them, and compares the builds: PyPI's, CUDA (`cu…`), ROCm (`rocm…`) or CPU. A torch from PyTorch's ROCm index with PyPI's torchvision is what broke the AMD line in December 2026. It needs uv and the network, but no GPU, and takes a few seconds. The workflow `.github/workflows/quickstart-torch.yml` runs it every Monday, and on pull requests that change the page or these scripts. When it fails, the page's step 1 needs a new line, tried on a real machine with `run.sh`.
 
@@ -13,15 +15,27 @@ tools/quickstart_retest/run.sh --platform linux-amd --scratch /data/qs-retest
 PLAYWRIGHT_DIR=<luc3d>/tests/e2e node tools/quickstart_retest/luc3d_check.mjs "$(cat /data/qs-retest/recording.txt)"
 rm -rf /data/qs-retest
 ```
+On Windows, in a PowerShell (not as administrator), from campy's folder:
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\quickstart_retest\run_windows.ps1 -Scratch D:\qs-retest
+Remove-Item -Recurse -Force D:\qs-retest
+```
+The scratch path can't have a space (Miniforge refuses those). `luc3d_check.mjs` takes the folder in `D:\qs-retest\recording.txt`: run it there if the computer has LUC3D's `tests/e2e`, or copy the recording's folder (about 90 MB) to one that has.
 
-**Size and time.** On the GMKtec EVO-X2 on 20 December 2026, `run.sh --platform linux-amd` took 193 s from nothing to the export, on a fast network: 112 s of it installing PyTorch's ROCm build, which is about 9 GB to download. The scratch folder came to 31 GB: delete it afterwards. `luc3d_check.mjs` then took 6 s on a Mac.
+**Size and time.** On the GMKtec EVO-X2 on 20 December 2026, `run.sh --platform linux-amd` took 193 s from nothing to the export, on a fast network: 112 s of it installing PyTorch's ROCm build, which is about 9 GB to download. The scratch folder came to 31 GB: delete it afterwards. `luc3d_check.mjs` then took 6 s on a Mac. On Windows, by hand with the scripts `run_windows.ps1` was made from, on a Windows 11 virtual machine with an RTX 4000 Ada on 20 December 2026: about 8 minutes from nothing to the export, run in two parts: 6½ minutes for Miniforge and steps 1 and 2 (54 s of it Miniforge's installer, 3½ minutes PyTorch's CUDA build, a 2.8 GB download, and sleap-nn), then 1½ minutes for steps 3 to 5.
 
 **On a shared computer** that runs timing tests, set `QS_GUARD` to a script that, when sourced, takes the computer's lock and runs `run.sh` under it. rig-lock's `rig_guard.sh` does this ([Timing tests on a shared machine](../../docs/development.md#timing-tests-on-a-shared-machine)):
 ```
 QS_GUARD=~/sleap-bench/rig_guard.sh RIG_OWNER=<you> RIG_TAG=qs tools/quickstart_retest/run.sh --platform linux-amd --scratch ...
 ```
+`run_windows.ps1` takes `-Guard` (or `QS_GUARD`) the same way: rig-lock's `rig_guard.ps1`, dot-sourced first with the script's own arguments. Set `RIG_TAG`, since the guard otherwise names the run after the first argument, `-Scratch`:
+```
+$env:RIG_OWNER = '<you>'; $env:RIG_TAG = 'qs-win'
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\quickstart_retest\run_windows.ps1 -Scratch D:\qs-retest -Guard <folder>\rig_guard.ps1
+```
 
 **What it doesn't do.**
-- `run.sh` doesn't run the Mac and Windows commands. `torch_check.py` resolves their PyTorch lines, but nothing here installs them. The Windows commands were last run by hand on 20 December 2026, typed into a new Miniforge's Miniforge Prompt, with `quickstart_commands.py --platform windows-nvidia` giving the lines, Windows' own download lines included.
+- Nothing here runs the Mac commands. `torch_check.py` resolves their PyTorch lines, but nothing installs them.
+- `run_windows.ps1` doesn't run Miniforge's and git's graphical installers as a reader does, clicking through them: Miniforge's is run silently, and git must be installed already. Its terminals are `cmd.exe`s fed through a pipe, not a console window, so a program that behaves differently in a console isn't seen as a reader would see it.
 - The optional `campy-live-view` step needs a desktop, so it isn't run.
 - The clone is `git clone -b master`, as the page says, so it tests the released campy against the page you give it with `--page`.
