@@ -33,7 +33,12 @@ def test_every_step_is_found_on_the_real_page(platform):
 	assert c["numba"] == ["pip install numba"]
 	assert c["campy_nodeps"] == ["pip install --no-deps -e ."]
 	assert len(c["check"]) == 1 and c["check"][0].startswith("python -c ") and "torchvision" in c["check"][0]
-	assert c["data"][0].startswith("curl -LO https://github.com/olinesn/campy/releases/download/")
+	if platform.startswith("windows"):
+		# Windows has its own download lines: cmd and PowerShell have curl.exe and tar, not unzip
+		assert c["data"][0].startswith("curl.exe -LO https://github.com/olinesn/campy/releases/download/")
+		assert c["data"][1].startswith("tar -xf ")
+	else:
+		assert c["data"][0].startswith("curl -LO https://github.com/olinesn/campy/releases/download/")
 	assert c["data"][-1] == "cd campy-quickstart"
 	assert c["live"][0].startswith("campy-live --cameras 3 ")
 	assert c["acquire"] == ["campy-acquire campy_config_quickstart.yaml"]

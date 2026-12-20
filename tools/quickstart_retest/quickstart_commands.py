@@ -9,7 +9,7 @@ prints, as JSON, each step's lines for that platform:
     numba           the optional `pip install numba`
     campy_nodeps    pip install --no-deps -e .
     check           the "To check PyTorch" line
-    data            step 2's download lines (Mac and Linux)
+    data            step 2's download lines: the Windows bullet's for windows-nvidia, the Mac and Linux one's otherwise
     live            step 3's campy-live command
     acquire         step 4's campy-acquire command
     export          step 5's campy-live-export command, with {recording} and {log} in place of the page's example names
@@ -112,7 +112,7 @@ def Commands(text, platform):
 		"numba": [InlineCode(s1, "Optionally", "pip install numba")],
 		"campy_nodeps": FencedAfter(s1, "Last, install campy into it"),
 		"check": FencedAfter(s1, "To check PyTorch"),
-		"data": FencedAfter(Bullet(s2, "Mac and Linux"), "**"),
+		"data": FencedAfter(Bullet(s2, "Windows" if platform.startswith("windows") else "Mac and Linux"), "**"),
 		"live": FencedAfter(s3, "In the terminal"),
 		"acquire": FencedAfter(s4, "In the terminal"),
 		"export": ["campy-live-export {recording} --log {log}"],
