@@ -38,7 +38,8 @@ def record_node(root, sync, streams=((STREAM, 30000.0),), seconds=120.0, offset_
 		rec = node / "experiment{}".format(e) / "recording1"
 		oebin = {"GUI version": "0.6.7" if fmt == "0.6" else "0.5.5", "continuous": [], "events": [], "spikes": []}
 		for name, hz in streams:
-			to_samples = lambda b_us: np.round((offset_s + rate * np.asarray(b_us) / 1e6) * hz).astype(np.int64) + first
+			# A TTL change is registered at the first sample on its new level, after the edge
+			to_samples = lambda b_us: np.ceil((offset_s + rate * np.asarray(b_us) / 1e6) * hz).astype(np.int64) + first
 			r, f, c = to_samples(up), to_samples(down), to_samples(cam)
 			events = [(s, sync_line) for s in r] + [(s, -sync_line) for s in f]
 			events += [(s, camera_line) for s in c] + [(s, -camera_line) for s in c + int(hz * 0.002)]
