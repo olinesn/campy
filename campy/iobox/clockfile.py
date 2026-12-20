@@ -57,12 +57,15 @@ A fit:
   rejected        {"count", "edges": [{"board_us", "tai_ns", "residual_ns", "why"}]} (the first 1000)
   problem         null, or why there is no fit at all
 
-Needs numpy, and campy/syncmatch.py for route a's matching; nothing else of campy.
+Needs numpy, campy/strictjson.py (every JSON file campy writes goes through it), and campy/syncmatch.py for route
+a's matching; nothing else of campy.
 """
 
-import json, os, time
+import os, time
 
 import numpy as np
+
+from campy import strictjson
 
 FORMAT = "iobox-clock/1"
 FILE = "iobox-clock.json"
@@ -378,7 +381,7 @@ def Write(path, box, fits, use, tai_offset_s, tai_offset_valid, time_source, rec
 		path = os.path.join(path, FILE)
 	temp = "{}.{}.partial".format(path, os.getpid())
 	with open(temp, "w", encoding="utf-8") as f:
-		json.dump(record, f, indent=1, allow_nan=False)
+		strictjson.dump(record, f, indent=1)
 		f.write("\n")
 	os.replace(temp, path)
 	return record
@@ -461,7 +464,7 @@ def Read(path, route=None):
 		path = os.path.join(path, FILE)
 	try:
 		with open(path, encoding="utf-8") as f:
-			data = json.load(f)
+			data = strictjson.load(f)
 	except OSError as e:
 		raise ClockFileError("{}: {}".format(path, e.strerror or e))
 	except ValueError as e:

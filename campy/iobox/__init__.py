@@ -4,5 +4,6 @@ the daemon and campy's own readers share one implementation.
 
   clockfile  iobox-clock.json: the box's board time on lab time (TAI), its format, writer, reader and fit.
 
-Nothing here imports the rest of campy, PyQt or OpenCV: the box's Pi installs campy with --no-deps and numpy.
+Nothing here imports more of campy than strictjson and syncmatch (the standard library and numpy), nor PyQt or
+OpenCV: the box's Pi installs campy with --no-deps and numpy.
 """
