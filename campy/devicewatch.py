@@ -3,8 +3,18 @@ The devices' watch: campy-session's checks of the Pico, SpikeGLX and Avisoft
 RECORDER (the config's pico:, spikeglx: and avisoft: sections,
 campy/devices.py) while a panel recording runs, sent as alerts
 (campy/notify.py: Slack direct messages) and written to the recording's
-alerts.log, as campy-acquire's recording watch (campy/watch.py) does for the
-cameras.
+alerts-devices.log (LOG), as campy-acquire's recording watch (campy/watch.py)
+does for the cameras into alerts.log.
+
+alerts-devices.log is the devices' watch's own, as alerts-live.log is
+campy-watch's (campy/livewatch.py): each file has one writer. alerts.log is
+one of campy-acquire's own files (newfiles.RecordingFiles), which it makes
+only if the folder doesn't hold it yet. The watch starts as campy-acquire
+does (session.Session.Record), so an alert it raised before campy-acquire
+had checked the folder, into alerts.log as before December 2026, made
+campy-acquire stop: "Stopped before recording: ... already holds a
+recording". The page's summary and its Warnings read all three logs
+(endsummary.ALERT_LOGS).
 
 It runs in campy-session's own loop (Session.Watch, every 0.2 s; checks every
 EVERY_S), and reads what the panel's page shows (Devices.Status: the Pico's
@@ -77,6 +87,7 @@ GATE_FILE_S = 10.0 # how long after a gate rises SpikeGLX has to open its file (
 SERVER_S = 30.0 # SpikeGLX's command server silent this long: a warning
 SERVER_CRITICAL_S = 120.0 # and this long: critical
 FINISH_S = 30.0 # as the recording ends, how long the alerts get to go
+LOG = "alerts-devices.log" # in the recording's folder: the watch's alone (never campy-acquire's alerts.log)
 DiskUsage = shutil.disk_usage # (tests replace it: a disk that fills)
 
 
@@ -126,7 +137,7 @@ class DeviceWatch:
 		self.notifier = notifier
 		self.folder = session.folder
 		if self.folder:
-			self.notifier.SetLog(os.path.join(self.folder, "alerts.log"))
+			self.notifier.SetLog(os.path.join(self.folder, LOG))
 		self.diskFree = float(config.Value("alertDiskFreeGB", 20)) * 1e9
 		self.stopAt = float(config.Value("stopAtFreeGB", 2)) * 1e9
 		self.problems = {} # key: Problem, open

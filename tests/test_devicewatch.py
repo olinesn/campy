@@ -8,7 +8,9 @@ are in tests/test_devices.py.
 
 import json, os, types
 
-from campy import devicewatch, notify, pico, session
+import pytest
+
+from campy import devicewatch, endsummary, notify, panel, pico, session
 from test_watch import Capture, Clock, Disk
 
 # The short plan of tests/test_devices.py: 2 bouts, the gates rising at 0 s and 6 s of the Pico's session
@@ -99,13 +101,33 @@ class Rig:
 			self.watch.Check()
 
 	def Log(self):
-		path = self.folder / "alerts.log"
+		path = self.folder / devicewatch.LOG
 		# Without the lines that say a message went out ("sent to capture"): those have no text of their own
 		events = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 		return [e for e in events if e["text"] is not None]
 
 	def Keys(self, event="problem"):
 		return [e["key"] for e in self.Log() if e["event"] == event]
+
+
+@pytest.mark.parametrize("video", [True, False], ids=["video", "video-off"])
+def test_the_watch_writes_its_own_log_never_campy_acquires(tmp_path, video):
+	# alerts.log is one of campy-acquire's own files (newfiles.RecordingFiles), and the watch starts as campy-acquire
+	# does (Session.Record): an alert it wrote there before campy-acquire had checked the folder made campy-acquire stop,
+	# "already holds a recording" (tests/test_newfiles.py runs campy-acquire after it). Its own log, then, as
+	# campy-watch's alerts-live.log: one writer for each file
+	rig = Rig(tmp_path, video=video)
+	rig.watch.Start()
+	rig.devices.Start()
+	rig.devices.Pico(alive=False) # its program gone at once
+	rig.Run(2)
+	assert rig.Keys() == ["pico/ended"]
+	assert sorted(os.listdir(rig.folder)) == ["alerts-devices.log"]
+	# Where the page reads it: its Warnings while it records, and its summary once it has ended
+	open_, _ = panel.Alerts(str(rig.folder))
+	assert [e["key"] for e in open_] == ["pico/ended"]
+	(level, text), = endsummary.AlertLines(str(rig.folder))
+	assert level == "bad" and "still open at the end: The Pico's program (chronic_control.py) stopped" in text, text
 
 
 def test_a_session_that_runs_as_planned_is_no_alert(tmp_path):

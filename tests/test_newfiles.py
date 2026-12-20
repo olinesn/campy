@@ -8,8 +8,10 @@ camera process refuses on its own. The old files stay byte for byte.
 
 import csv
 import hashlib
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -21,6 +23,8 @@ import imageio_ffmpeg
 from campy import configurator, newfiles, writer
 from campy.cameras import unicam
 from test_failures import FakeCamera, CameraProcess, fake_write_frames, params as camera_params
+from test_devicewatch import Rig as DevicesRig
+from test_emu import write_clip
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -329,6 +333,91 @@ def test_a_new_videoFolder_on_the_command_line_records(tmp_path, first_recording
 	assert code == 0, out
 	recorded(str(tmp_path / "rec2"))
 	assert snapshot(first_recording) == before
+
+
+# ------------------------------------------------------------------ campy-session's folder, its devices' alerts in it
+
+def emu_config(tmp_path):
+	# One emulated camera for 1 s, its clip in <tmp_path>/Camera0: the configured videoFolder, where it is read from
+	# (videoFolderRoot) when the recording goes into a folder it was given (sessionPath), as campy-session gives one
+	(tmp_path / "Camera0").mkdir()
+	write_clip(str(tmp_path / "Camera0" / "clip.mp4"), frames=10)
+	path = tmp_path / "emu.yaml"
+	path.write_text("\n".join([
+		"videoFolder: '{}'".format(tmp_path), 'videoFilename: "emuclip.mp4"', "recTimeInSec: 1", "numCams: 1",
+		'cameraNames: ["Camera0"]', 'cameraMake: "emu"', "frameRate: 30", "chunkLengthInSec: 100", "gpuID: -1",
+		'pixelFormatInput: "gray"', 'pixelFormatOutput: "yuv420p"', 'codec: "h264"', "displayFrameRate: 0",
+		'preflight: "off"', 'ffmpegLogLevel: "warning"', "alertDiskFreeGB: 1",
+		"capacityFile: '{}'".format(tmp_path / "none.json"), ""]))
+	return path
+
+
+def emu_recorded(folder):
+	# The emulated camera's whole recording in folder
+	with open(folder / "Camera0" / "metadata.csv") as f:
+		meta = dict(csv.reader(f))
+	assert int(meta["framesWritten"]) > 0
+	assert imageio_ffmpeg.count_frames_and_secs(str(folder / "Camera0" / "emuclip.mp4"))[0] == int(meta["framesWritten"])
+	assert os.path.getsize(folder / "trigger.json") > 0
+
+
+def devices_watch(tmp_path):
+	# campy-session's devices' watch (campy/devicewatch.py: tests/test_devicewatch.py's made-up Pico and SpikeGLX, on
+	# an injected clock), on the folder campy-session made for the recording: it starts it as it starts campy-acquire
+	# (Session.Record), and gives campy-acquire that folder (--sessionPath)
+	rig = DevicesRig(tmp_path, video=True)
+	rig.watch.Start()
+	rig.devices.Start()
+	return rig
+
+
+def device_alert(rig):
+	# The Pico's program gone: the watch's critical alert, written into the folder where the watch writes it
+	rig.devices.Pico(alive=False)
+	rig.Run(2)
+	assert rig.channel.texts[-1].startswith(":red_circle: *Test rig*: The Pico's program (chronic_control.py) stopped")
+
+
+def alert_keys(path):
+	# The alerts raised (not the lines that say one went out: they have no text of their own)
+	return [e["key"] for e in map(json.loads, path.read_text().splitlines()) if e["event"] == "problem" and e["text"]]
+
+
+def test_a_device_alert_before_campy_acquire_checks_its_folder_is_no_earlier_recording(tmp_path):
+	# An alert of the devices' watch can come before campy-acquire has checked its folder: the watch starts as
+	# campy-acquire does. It went into alerts.log, one of campy-acquire's own files, until December 2026, so
+	# campy-acquire stopped: "Stopped before recording: ... already holds a recording, and campy never replaces one"
+	# (seen while speeding up the tests, pull request 680). The watch has a log of its own now, and the recording goes on
+	rig = devices_watch(tmp_path)
+	device_alert(rig)
+	code, out = acquire(tmp_path, emu_config(tmp_path), args=["--sessionPath", str(rig.folder)])
+	assert code == 0, out
+	assert "already holds a recording" not in out
+	emu_recorded(rig.folder)
+	# Each watch's alerts in its own log: the devices' as they were; the recording watch's alerts.log, its own
+	assert alert_keys(rig.folder / "alerts-devices.log") == ["pico/ended"]
+	assert os.path.getsize(rig.folder / "alerts.log") > 0 and "pico/ended" not in alert_keys(rig.folder / "alerts.log")
+
+
+def test_an_earlier_recordings_alerts_log_still_stops_the_recording(tmp_path):
+	# What stays: campy-acquire's own alerts.log, left by an earlier recording into the folder with its other files
+	# moved away, still stops a new one. The devices' watch's log beside it is no file of the recording's, so the
+	# message lists only alerts.log
+	rig = devices_watch(tmp_path)
+	config_path = emu_config(tmp_path)
+	code, out = acquire(tmp_path, config_path, args=["--sessionPath", str(rig.folder)])
+	assert code == 0, out
+	(tmp_path / "moved").mkdir()
+	for name in os.listdir(rig.folder):
+		if name != "alerts.log":
+			shutil.move(str(rig.folder / name), str(tmp_path / "moved" / name))
+	device_alert(rig)
+	before = snapshot(rig.folder)
+	code, out = acquire(tmp_path, config_path, args=["--sessionPath", str(rig.folder)])
+	assert code == 1, out
+	assert "Stopped before recording: {} already holds a recording, and campy never replaces one. These files are " \
+		"there:\n  alerts.log\n".format(rig.folder) in out
+	assert snapshot(rig.folder) == before
 
 
 # ------------------------------------------------------------------ two campys at once

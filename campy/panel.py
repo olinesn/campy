@@ -730,9 +730,9 @@ def RecordingStatus(folder):
 
 
 def Alerts(folder, keep=200):
-	"""The alerts' logs in the recording's folder (JSON lines): (open ones, the last resolved ones)."""
+	"""The alerts' logs in the recording's folder (JSON lines: endsummary.ALERT_LOGS): (open ones, the last resolved ones)."""
 	latest = collections.OrderedDict()
-	for name in ("alerts.log", "alerts-live.log"):
+	for name in endsummary.ALERT_LOGS:
 		try:
 			with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
 				lines = collections.deque(f, maxlen=keep)

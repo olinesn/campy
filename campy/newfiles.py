@@ -84,7 +84,8 @@ CALIBRATION_SUFFIX = "_calibration"
 TRIGGER_FILE = "trigger.json" # trigger.SaveStart
 SYNC_FILE = "sync.json" # the trigger's sync output: trigger.SaveStart, read by campy-syncmatch
 SESSION_FILE = "session.json" # how the recording was made: manifest.Session
-ALERTS_FILE = "alerts.log" # what the recording watch found: watch.Watch
+ALERTS_FILE = "alerts.log" # what the recording watch found: watch.Watch. Its alone: campy-session's devices' watch writes
+# alerts-devices.log (devicewatch.LOG) and campy-watch alerts-live.log, which are no files of the recording's
 RATCAM_FILES = ("ratcam_frames.csv", "ratcam_sync.csv") # ratcam.Logs
 SEGMENTS_FILE = "segments.csv" # segments.SEGMENTS_FILE (segments imports this module, so not the other way)
 # campy-box's logs in a recording's folder, as campy-session starts it (its --out): <BOX_LOGS>.events.jsonl,

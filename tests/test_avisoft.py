@@ -553,7 +553,7 @@ def test_a_recording_with_audio(tmp_path, home):
 @POSIX
 def test_a_recording_whose_recorder_closes_says_it_at_once_and_records_on(tmp_path, home):
 	# RECORDER closing 1 s in: said while the cameras record (before, only after their last frame), and sent as an
-	# alert by the devices' watch (alerts.log in the recording); the cameras record to the end
+	# alert by the devices' watch (alerts-devices.log in the recording); the cameras record to the end
 	config, clips = emu_session(tmp_path, home, 4)
 	(tmp_path / "dies.ini").write_text("")
 	with open(config, "a") as f:
@@ -567,7 +567,7 @@ def test_a_recording_whose_recorder_closes_says_it_at_once_and_records_on(tmp_pa
 	assert said < out.index("campy-acquire ended: every camera recorded to the end."), out
 	assert "(exit code 4): no audio from then on. The cameras record on." in out[said:]
 	folder = the_folder(clips)
-	alerts = [json.loads(line) for line in (folder / "alerts.log").read_text().splitlines()]
+	alerts = [json.loads(line) for line in (folder / "alerts-devices.log").read_text().splitlines()]
 	ended = [a for a in alerts if a.get("key") == "avisoft/ended" and a.get("text")]
 	assert [a["severity"] for a in ended] == ["critical"], alerts
 	assert ended[0]["text"].startswith("RECORDER USGH closed by itself")

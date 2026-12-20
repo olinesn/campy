@@ -280,7 +280,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   </div>
   <div class="cams" id="cams" style="margin-bottom:12px"></div>
   <div class="two">
-    <div class="card"><h2>Warnings</h2><div class="muted note">Problems now, and the ones that went away (in grey). They stay in the recording's alerts.log.</div>
+    <div class="card"><h2>Warnings</h2><div class="muted note">Problems now, and the ones that went away (in grey). They stay in the recording's alerts logs (alerts.log; the Pico's, SpikeGLX's and RECORDER's in alerts-devices.log).</div>
       <ul id="warnings"><li class="muted">None</li></ul></div>
     <div class="card"><h2>Bookmark</h2>
       <div class="muted note">A moment to find later: type what happened and press Add. It is saved with its exact time and frame in the recording's bookmarks.csv.</div>
@@ -295,7 +295,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 
 <div id="after" class="card" hidden><h2 id="aftertitle">After the recording</h2><div id="afterwhen" class="muted"></div>
   <h3 id="summaryhead" style="margin-top:10px">How it went</h3>
-  <ul id="summary"></ul><div id="summarynote" class="muted" hidden>From each camera's metadata.csv and the recording's alerts.log, in its folder.</div>
+  <ul id="summary"></ul><div id="summarynote" class="muted" hidden>From each camera's metadata.csv and the recording's alerts logs, in its folder.</div>
   <h3 style="margin-top:10px">Steps after the recording</h3><ul id="post"></ul>
   <p class="muted">Closing this page never stops a recording or these steps. You can start the next recording above at any time.</p></div>
 
