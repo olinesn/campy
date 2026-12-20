@@ -120,7 +120,7 @@ Leave it waiting. It took 12 s on the Mac. On Linux with an NVIDIA or AMD GPU, t
 
 Starting it first means it tracks the recording from its first frame.
 
-**Optional, watch it live:** open a third terminal and type `conda activate campy-live`, then `campy-live-view` (from any folder), now, before step 4 (it needs a desktop, not a remote terminal). It shows each camera with the tracked mice drawn on it, and a 3D view ([live view](live-view.md#watching-it-live-campy-live-view)).
+**Optional, watch it live:** in a third terminal with the `campy-live` environment active, run `campy-live-view` now, before step 4 (it needs a desktop, not a remote terminal). It shows each camera with the tracked mice drawn on it, and a 3D view ([live view](live-view.md#watching-it-live-campy-live-view)).
 
 ## 4. Record
 
