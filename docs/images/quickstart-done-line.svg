@@ -28,21 +28,21 @@
 <line x1="487.1" y1="99" x2="579.0" y2="99" style="stroke:#e3b341;stroke-width:2.2"/>
 <circle cx="533.0" cy="114" r="9" style="fill:#e3b341"/>
 <text x="533.0" y="118.5" class="ts b" text-anchor="middle" style="fill:#14171b">3</text>
-<text x="40.0" y="92" class="c">Done, the recording ended: <tspan style="fill:#79b8ff">600 sets (29.6/s)</tspan>, <tspan style="fill:#56d4a8">0 skipped</tspan>, <tspan style="fill:#e3b341">0 misaligned</tspan>;</text>
+<text x="40.0" y="92" class="c" textLength="547.8" lengthAdjust="spacing">Done, the recording ended: <tspan style="fill:#79b8ff">600 sets (29.6/s)</tspan>, <tspan style="fill:#56d4a8">0 skipped</tspan>, <tspan style="fill:#e3b341">0 misaligned</tspan>;</text>
 <line x1="41.0" y1="153" x2="320.7" y2="153" style="stroke:#ff9a66;stroke-width:2.2"/>
 <circle cx="180.9" cy="168" r="9" style="fill:#ff9a66"/>
 <text x="180.9" y="172.5" class="ts b" text-anchor="middle" style="fill:#14171b">4</text>
 <line x1="338.4" y1="153" x2="563.3" y2="153" style="stroke:#d2a8ff;stroke-width:2.2"/>
 <circle cx="450.9" cy="168" r="9" style="fill:#d2a8ff"/>
 <text x="450.9" y="172.5" class="ts b" text-anchor="middle" style="fill:#14171b">5</text>
-<text x="40.0" y="146" class="c"><tspan style="fill:#ff9a66">latency p50 9.2 p99 31.9 max 39.2 ms</tspan>; <tspan style="fill:#d2a8ff">inference p50 7.1 p99 15.9 ms</tspan>;</text>
+<text x="40.0" y="146" class="c" textLength="532.2" lengthAdjust="spacing"><tspan style="fill:#ff9a66">latency p50 9.2 p99 31.9 max 39.2 ms</tspan>; <tspan style="fill:#d2a8ff">inference p50 7.1 p99 15.9 ms</tspan>;</text>
 <line x1="41.0" y1="207" x2="312.9" y2="207" style="stroke:#f778ba;stroke-width:2.2"/>
 <circle cx="177.0" cy="222" r="9" style="fill:#f778ba"/>
 <text x="177.0" y="226.5" class="ts b" text-anchor="middle" style="fill:#14171b">6</text>
 <line x1="322.7" y1="207" x2="563.3" y2="207" style="stroke:#a5d6ff;stroke-width:2.2"/>
 <circle cx="443.0" cy="222" r="9" style="fill:#a5d6ff"/>
 <text x="443.0" y="226.5" class="ts b" text-anchor="middle" style="fill:#14171b">7</text>
-<text x="40.0" y="200" class="c"><tspan style="fill:#f778ba">to 3D p50 11.0 p99 36.4 max 40.7 ms</tspan> <tspan style="fill:#a5d6ff">(3D alone p50 1.31 p99 6.09 ms)</tspan></text>
+<text x="40.0" y="200" class="c" textLength="524.3" lengthAdjust="spacing"><tspan style="fill:#f778ba">to 3D p50 11.0 p99 36.4 max 40.7 ms</tspan> <tspan style="fill:#a5d6ff">(3D alone p50 1.31 p99 6.09 ms)</tspan></text>
 <rect x="24" y="258" width="418" height="88" rx="10" class="panel"/>
 <circle cx="46" cy="280" r="11" style="fill:#79b8ff"/>
 <text x="46" y="284.5" class="ts b" text-anchor="middle" style="fill:#14171b">1</text>

@@ -1,6 +1,7 @@
 """Draws docs/images/quickstart-done-line.svg: campy-live's last line from the Quickstart's step 4, each part
 numbered and explained. Run it from anywhere (python3 tools/quickstart_done_line.py) after changing the line or
 the notes below, and commit what it writes; tests/test_quickstart_figures.py checks the two agree.
+Shapes lined up with monospace text need the text's textLength set: a glyph's width differs between fonts.
 The line is the Windows run's, as docs/quickstart.md quotes it in step 4."""
 import html
 import os
@@ -36,7 +37,10 @@ def Svg():
 	for r, row in enumerate(rows):
 		y = Y0 + r * PITCH
 		x = X0
-		t = ['<text x="{:.1f}" y="{}" class="c">'.format(x, y)]
+		# textLength pins the row's width to the underlines': a narrower monospace font (Consolas on Windows, 0.55 em)
+		# is spaced out to it, so each part stays over its underline whatever font the reader's browser picks
+		width = sum(len(text) for text, _ in row) * CW
+		t = ['<text x="{:.1f}" y="{}" class="c" textLength="{:.1f}" lengthAdjust="spacing">'.format(x, y, width)]
 		for text, n in row:
 			w = len(text) * CW
 			if n:

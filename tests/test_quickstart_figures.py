@@ -75,3 +75,42 @@ def test_no_picture_text_holds_a_home_folder():
 	for rel in _drawings():
 		text = _read(os.path.join(DOCS, rel))
 		assert not re.search(r"[A-Za-z]:\\Users\\|/Users/|/home/", text), rel
+
+
+def test_done_line_rows_keep_their_width_in_any_font():
+	# its underlines are placed by character count: each row's text must be pinned to that width (textLength),
+	# or a narrower monospace font (Consolas, on Windows) leaves them off their parts
+	root = ET.fromstring(_read(os.path.join(DOCS, "images", "quickstart-done-line.svg")))
+	rows = [e for e in root.iter() if e.tag.endswith("text") and e.get("class") == "c"]
+	assert len(rows) == 3, len(rows)
+	assert all(float(e.get("textLength", 0)) > 0 and e.get("lengthAdjust") == "spacing" for e in rows)
+
+
+def test_done_line_drawing_has_the_macs_numbers_the_page_gives():
+	page = _read(PAGE)
+	svg = re.sub(r"<[^>]+>", "", _read(os.path.join(DOCS, "images", "quickstart-done-line.svg")))
+	mac = re.search(r"The Mac tracked (\d+) and skipped (\d+)", svg)
+	assert mac, "the drawing no longer gives the Mac's numbers: update this test"
+	assert "{} sets (".format(mac.group(1)) in page and "{} skipped".format(mac.group(2)) in page, mac.groups()
+
+
+def _page_commands():
+	page = _read(PAGE)
+	lines = [line.strip() for block in re.findall(r"```\n(.*?)```", page, re.S) for line in block.splitlines()]
+	return lines + re.findall(r"`([^`\n]+)`", page)
+
+
+def test_terminal_map_commands_are_the_pages():
+	# each command the map shows, up to its "…", starts a command the page gives, in a code block or in the text
+	# (a line with no prompt, the rest of a long command, is somewhere in one)
+	svg = _read(os.path.join(DOCS, "images", "quickstart-terminals.svg"))
+	shown = []
+	for m in re.finditer(r'class="c">(<tspan class="p[cl]">[^<]*</tspan> )?([^<]*)', svg):
+		text = m.group(2).replace("&gt;", ">").split("…")[0].strip()
+		if text:
+			shown.append((bool(m.group(1)), text)) # no prompt: a long command's second line
+	assert len(shown) >= 15, shown
+	commands = _page_commands()
+	missing = [text for prompt, text in shown
+		if not any(c.startswith(text) if prompt else text in c for c in commands)]
+	assert not missing, missing
