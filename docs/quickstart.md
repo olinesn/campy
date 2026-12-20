@@ -10,13 +10,16 @@ You'll run three programs:
 
 Each step below is one section, so you can skip the ones you've done.
 
-Tested on a GMKtec EVO-X2 (AMD Ryzen AI Max+ 395 with its Radeon 8060S GPU, Ubuntu 24.04) on 2026-12-20: the Linux commands in steps 1 to 5, with the AMD GPU's install lines, as written here, in a new Miniforge with campy 2.12.0 (`master`). [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export, in a browser driven by LUC3D's own test tools. The Linux NVIDIA and no-GPU install line was installed and imported there too, without a GPU to run it on. Earlier, on 2026-10-23, the Mac's commands ran the same way on a Mac with Apple silicon, with campy 2.1.0. The Windows commands haven't been run yet: their install lines are the ones the Windows test rigs were set up with ([Live tracking](live-tracking.md#two-python-environments)).
+Tested on a GMKtec EVO-X2 (AMD Ryzen AI Max+ 395 with its Radeon 8060S GPU, Ubuntu 24.04) on 2026-12-20: the Linux commands in steps 1 to 5, with the AMD GPU's install lines, as written here, in a new Miniforge with campy 2.12.0 (`master`). [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export, in a browser driven by LUC3D's own test tools. The Linux NVIDIA and no-GPU install line was installed and imported there too, without a GPU to run it on. Also on 2026-12-20, on a Windows 11 virtual machine with an NVIDIA RTX 4000 Ada: the Windows commands in steps 1 to 5, with the NVIDIA GPU's install lines, as written here, typed into a new Miniforge's Miniforge Prompt, with campy 2.12.0 (`master`); luc3d.sleap.ai opened that export too. Earlier, on 2026-10-23, the Mac's commands ran the same way on a Mac with Apple silicon, with campy 2.1.0.
 
 ## 1. Install campy (about 5 minutes)
 
 campy uses two Python environments: one records, with the camera drivers, and one tracks, with PyTorch and sleap-nn. They are kept apart so that neither's packages can break the other's.
 
-You need [conda](https://conda-forge.org/download/) (Miniforge, Miniconda or Anaconda) and [git](https://git-scm.com/downloads). On Linux, Miniforge's installer is a `.sh` file: run it with `bash`, say yes when it offers to initialize conda, then open a new terminal so that `conda` is found. Ubuntu may also need `sudo apt install git curl unzip` for the commands below.
+You need [conda](https://conda-forge.org/download/) (Miniforge, Miniconda or Anaconda) and [git](https://git-scm.com/downloads).
+
+- **Windows**: download both installers, run them, and keep every suggested choice. Then open **Miniforge Prompt** from the Start menu, and type every command on this page into it: the ordinary Command Prompt and PowerShell don't know the `conda` command. When a step says "a new terminal", open another Miniforge Prompt; each one starts in your home folder.
+- **Linux**: Miniforge's installer is a `.sh` file: run it with `bash`, say yes when it offers to initialize conda, then open a new terminal so that `conda` is found. Ubuntu may also need `sudo apt install git curl unzip` for the commands below.
 
 **The recording environment**, on every system:
 ```
@@ -26,7 +29,7 @@ git clone -b master https://github.com/olinesn/campy.git
 cd campy
 pip install -e .
 ```
-That's all the quickstart needs. For real cameras you'll also install the camera maker's software ([Installation](install.md#installation)).
+Each `conda create` lists what it will install and asks `Proceed ([y]/n)?`: press Enter. That's all the quickstart needs. For real cameras you'll also install the camera maker's software ([Installation](install.md#installation)).
 
 **The tracking environment.** In a new terminal, go into the same `campy` folder first (`cd campy` if you cloned it in your home folder):
 ```
@@ -69,7 +72,7 @@ python -c "import torch, torchvision; print(torch.__version__, torch.cuda.is_ava
 ```
 It prints PyTorch's version, then `True` with an NVIDIA or AMD GPU (`False` on a Mac, which campy-live checks differently, and with no GPU). `False` with an NVIDIA or AMD GPU means PyTorch can't use it, and campy-live would track on the processor, slowly: check the GPU's driver, and that you picked your computer's line above. An error here means torch and torchvision don't match ([When something goes wrong](#when-something-goes-wrong)).
 
-On the Mac, installing both took 2–4 minutes, most of it downloading PyTorch. On the EVO-X2, with the AMD lines, it took 2½ minutes, 1½ of them downloading PyTorch, on the lab's fast network. On a slower connection the download takes longer.
+On the Mac, installing both took 2–4 minutes, most of it downloading PyTorch. On the EVO-X2, with the AMD lines, it took 2½ minutes, 1½ of them downloading PyTorch, on the lab's fast network. On the Windows machine, with the NVIDIA lines, it took 5 minutes on a fast network: PyTorch's CUDA build is a 2.8 GB download, and its line and sleap-nn's took 1¾ minutes each. On a slower connection the download takes longer.
 
 ## 2. Get the quickstart data (83 MB)
 
@@ -81,7 +84,7 @@ From the folder that holds your `campy` folder (not inside it: `cd ..` first), i
   unzip campy-quickstart-1.zip
   cd campy-quickstart
   ```
-- **Windows** (PowerShell):
+- **Windows** (in Miniforge Prompt):
   ```
   curl.exe -LO https://github.com/olinesn/campy/releases/download/v2.1.0/campy-quickstart-1.zip
   tar -xf campy-quickstart-1.zip
@@ -110,7 +113,7 @@ It loads the model, warms it up, lists a few defaults that changed in earlier ve
 ```
 Waiting for the live feed of campy-live-0, campy-live-1, campy-live-2 (campy-acquire with liveFeed True)...
 ```
-Leave it waiting. It took 12 s on the Mac. On a computer with an NVIDIA or AMD GPU, the first start also builds a faster, compiled copy of the model, which takes up to about 40 s once ([Live tracking](live-tracking.md#compiled-networks---engine-on-by-default-with-a-gpu)): 25 s in all on the EVO-X2. On an AMD GPU, a `MIOpen(HIP): Warning` line and a few `xnack 'Off' was requested` lines come first; they are harmless.
+Leave it waiting. It took 12 s on the Mac. On Linux with an NVIDIA or AMD GPU, the first start also builds a faster, compiled copy of the model, which takes up to about 40 s once ([Live tracking](live-tracking.md#compiled-networks---engine-on-by-default-with-a-gpu)): 25 s in all on the EVO-X2. On Windows, the install lines above leave out the packages that build it, so campy-live says `--engine auto: neither TensorRT ... nor Triton ... is installed; so the networks run in torch`. That is expected here, and it still tracked every set; the same Live tracking section shows how to add them. It took 43 s on the Windows machine. On an AMD GPU, a `MIOpen(HIP): Warning` line and a few `xnack 'Off' was requested` lines come first; they are harmless.
 
 Starting it first means it tracks the recording from its first frame.
 
@@ -128,9 +131,9 @@ Meanwhile `campy-live` reports every 10 seconds, and when the recording ends:
 ```
 Done, the recording ended: 285 sets (14.2/s), 312 skipped, 0 misaligned; latency p50 84.9 p99 116.0 max 256.6 ms; inference p50 66.7 p99 88.7 ms; to 3D p50 86.3 p99 117.5 ...
 ```
-Those are the Mac's numbers. A *set* is one frame from each camera, taken at the same moment. campy-live always works on the newest set and skips any that arrive while it is busy, so it never falls behind. The Mac needs about 67 ms per set, so it tracked about half of the 30 sets a second. With this model and five mice, the test machines' NVIDIA and AMD GPUs tracked every set, or all but a handful, at 60 fps ([Hardware](hardware.md) has the measurements). The EVO-X2 tracked all of this one's: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 6.7 p99 12.1 max 24.8 ms`. `0 misaligned` means every set's three frames were taken together.
+Those are the Mac's numbers. A *set* is one frame from each camera, taken at the same moment. campy-live always works on the newest set and skips any that arrive while it is busy, so it never falls behind. The Mac needs about 67 ms per set, so it tracked about half of the 30 sets a second. With this model and five mice, the test machines' NVIDIA and AMD GPUs tracked every set, or all but a handful, at 60 fps ([Hardware](hardware.md) has the measurements). The EVO-X2 tracked all of this one's: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 6.7 p99 12.1 max 24.8 ms`. So did the Windows machine's RTX 4000 Ada, without a compiled copy: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 9.2 p99 31.9 max 39.2 ms`. campy-live then stops by itself, and its terminal is ready for the next command. `0 misaligned` means every set's three frames were taken together.
 
-The recording's folder now holds one folder per camera with its video (`emuclip.mp4`), its frame times and its settings. campy-live wrote its results into the folder it was started from, `campy-quickstart`: `campy-live_<date_time>.npy` and a `.json` summary.
+The recording's folder now holds one folder per camera with its video (`emuclip.mp4`), its frame times and its settings. campy-live wrote its results into the folder it was started from, `campy-quickstart`: `campy-live_<date_time>.npy`, the name its `Logging to` line gave when the recording started, and a `.json` summary.
 
 
 ## 5. Open it in LUC3D
@@ -139,7 +142,7 @@ In the `campy-live` terminal, export the results into the recording's folder (pu
 ```
 campy-live-export 2026-10-23_14-05-09 --log campy-live_2026-10-23_14-05-11.npy
 ```
-It takes about a second here, and writes `campy-live.slp` into the recording's folder.
+It takes a few seconds, writes `campy-live.slp` into the recording's folder, and prints that folder's full path, for LUC3D below.
 
 Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D needs their file access; in Brave it says how to turn it on). Ubuntu comes with Firefox only: install [Google Chrome](https://www.google.com/chrome/) first.
 
