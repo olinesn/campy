@@ -153,10 +153,9 @@ try {
 	Must (Type-Line $A '0-conda-version' 'conda --version') 'conda --version' 10
 	Type-Block $A '1-recording_env' $C.recording_env 11
 
-	# --- Step 1: the tracking environment: "In a new terminal, go into the same campy folder first" ----------
+	# --- Step 1: the tracking environment: "Open a new terminal. It starts in your home folder" (its block's first line is cd campy)
 	$B = Open-QsTerminal -Name B -Activate $activate -Prefix $MF -WorkingDirectory $H -LogDir $L; $Terms += $B
 	Note "terminal B opened (pid $($B.Proc.Id))"
-	Must (Type-Line $B '1-cd-campy' 'cd campy') 'cd campy' 12
 	Type-Block $B '1-tracking_env' $C.tracking_env 12
 	Type-Block $B '1-torch' $C.torch 13
 	if (-not $NoNumba) { Type-Block $B '1-numba' $C.numba 14 }

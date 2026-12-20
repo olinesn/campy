@@ -4,7 +4,7 @@ This page takes you from nothing installed to a recording of five mice, tracked 
 
 You'll run three programs:
 
-- **`campy-acquire`** records the cameras and copies every frame into shared memory, the *live feed*.
+- **`campy-acquire`** records the cameras and copies every frame into a part of the computer's memory that other programs can read too, the *live feed*.
 - **`campy-live`** reads the live feed, finds each mouse's body parts in every camera, and puts them together in 3D.
 - **`campy-live-export`** turns the result into files that [LUC3D](https://luc3d.sleap.ai) opens.
 
@@ -25,7 +25,7 @@ campy uses two Python environments: one records, with the camera drivers, and on
 You need [conda](https://conda-forge.org/download/) (Miniforge, Miniconda or Anaconda) and [git](https://git-scm.com/downloads).
 
 - **Windows**: install Miniforge (its Windows installer, from the conda link above) and git, keeping every suggested choice in both installers. Then open **Miniforge Prompt** from the Start menu, and type every command on this page into it: the ordinary Command Prompt and PowerShell don't know the `conda` command. When a step says "a new terminal", open another Miniforge Prompt; each one starts in your home folder.
-- **Linux**: Miniforge's installer is a `.sh` file: run it with `bash`, say yes when it offers to initialize conda, then open a new terminal so that `conda` is found. Ubuntu may also need `sudo apt install git curl unzip` for the commands below.
+- **Linux**: Miniforge's installer is a `.sh` file. Open a terminal (Ctrl+Alt+T on Ubuntu) and run it with `bash` from where it was saved, e.g. `bash ~/Downloads/Miniforge3-Linux-x86_64.sh`. Press Enter to read its licence (Space pages through it), type `yes` to accept it, press Enter to keep the folder it suggests, and type `yes` when it offers to initialize conda, then open a new terminal so that `conda` is found. Ubuntu may also need `sudo apt install git curl unzip` for the commands below.
 
 Type the commands below one line at a time, pressing Enter after each. Each `conda create` lists what it will install and asks `Proceed ([y]/n)?`: press Enter again.
 
@@ -39,14 +39,15 @@ pip install -e .
 ```
 That's all the quickstart needs. For real cameras you'll also install the camera maker's software ([Installation](install.md#installation)).
 
-**The tracking environment.** In a new terminal, go into the same `campy` folder first (`cd campy` if you cloned it in your home folder):
+**The tracking environment.** Open a new terminal (not the one above, which is already inside `campy`). It starts in your home folder, where you cloned campy above, so its first line goes into the same `campy` folder (if you cloned campy somewhere else, `cd` there instead):
 ```
+cd campy
 conda create -n campy-live python=3.12 -c conda-forge
 conda activate campy-live
 ```
 Then install PyTorch for your computer, sleap-nn and the viewer's packages. Not sure which GPU your computer has? On Windows, open Task Manager (Ctrl+Shift+Esc), click **Performance** on the left (if only icons show there, click ☰ at the top left to show their names), and read the name under each **GPU** (GPU 0, GPU 1 …). On Linux, `lspci | grep -i -E "vga|3d|display"` prints a line for each. A GPU with NVIDIA in its name takes your system's NVIDIA line; on Linux, one from AMD (`[AMD/ATI]`) takes the AMD line, which was tested only on the Radeon 8060S: if the check below prints `False` with it, make the tracking environment again (its `conda env remove` line is under [When something goes wrong](#when-something-goes-wrong)) and use the **No GPU** line this time. Anything else, or no GPU, takes the **No GPU** line.
 
-- **Mac** (Apple silicon; PyTorch uses the Mac's GPU):
+- **Mac** with Apple silicon (PyTorch uses the Mac's GPU). Apple menu ▸ **About This Mac** says which: **Chip** Apple M1, M2 … is Apple silicon; **Processor** … Intel is not. The line below doesn't work on an Intel Mac (PyPI's last PyTorch for it is 2.2, older than sleap-nn needs), and the Quickstart hasn't been tried on one. On Apple silicon:
   ```
   pip install torch "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
@@ -71,7 +72,7 @@ Then install PyTorch for your computer, sleap-nn and the viewer's packages. Not 
   ```
   It works, but slowly: on 8 processor cores of a Windows 11 virtual machine, it tracked 33 of the 600 frames each camera recorded and skipped the rest (step 4 says why that is expected).
 
-Optionally, `pip install numba` too: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
+Optionally, `pip install numba` too, in this same `campy-live` environment: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
 
 Last, install campy into it without its dependencies, so it doesn't need the camera drivers:
 ```
@@ -154,13 +155,13 @@ The recording's folder now holds one folder per camera with its video (`emuclip.
 
 ## 5. Open it in LUC3D
 
-In the `campy-live` terminal, export the results into the recording's folder (put in your recording's folder name, from campy's `Recording into` line, and campy-live's file name, from its `Logging to` line):
+In the `campy-live` terminal, export the results into the recording's folder (put in your recording's folder name, from campy's `Recording into` line, and campy-live's file name, from its `Logging to` line). To copy a name from a terminal rather than type it, drag the mouse across the whole name (a double-click stops at the first `-`), press Ctrl+C, and paste it with Ctrl+V (in a Linux terminal, Ctrl+Shift+C and Ctrl+Shift+V; on a Mac, ⌘C and ⌘V). For the recording, copy only the folder's own name, its last part (like `2026-10-23_14-05-09`):
 ```
 campy-live-export 2026-10-23_14-05-09 --log campy-live_2026-10-23_14-05-11.npy
 ```
 It takes a few seconds, writes `campy-live.slp` into the recording's folder, and prints that folder's full path: it is the folder to pick in LUC3D below.
 
-Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D needs their file access; in Brave it says how to turn it on). Ubuntu comes with Firefox only: install [Google Chrome](https://www.google.com/chrome/) first.
+Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D needs their file access; in Brave it says how to turn it on). Ubuntu comes with Firefox only: install [Google Chrome](https://www.google.com/chrome/) first, by typing these two lines into one terminal: `curl -LO https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb`, then `sudo apt install ./google-chrome-stable_current_amd64.deb` (it asks for your password, which stays invisible as you type it).
 
 1. **File ▸ Load SLP**, and pick `campy-live.slp` in the recording's folder.
 2. LUC3D asks for the videos: click **Select Session Folder** and pick the recording's folder.

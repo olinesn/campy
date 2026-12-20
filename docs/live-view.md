@@ -68,7 +68,7 @@ for mark in csv.DictReader(open("bookmarks.csv")):
         print(mark["number"], mark["event"], mark["note"], np.searchsorted(numbers, int(mark["frame"])))   # its video frame, from 0
 ```
 
-Each result is drawn on the frames it was made from, never on newer ones. campy-live puts each set's row in shared memory as it logs it (`campy-live-results`, laid out in `campy/liveresults.py`; `--results-feed off` stops that), and the view reads that row's frames back from the live feed (each camera's own frame number, `cam_frame`, which differs from the row's `frame` after a camera lost a frame), which holds each camera's newest 8 frames (0.27 s at 30 fps). A result whose frames are gone by then is counted and left out.
+Each result is drawn on the frames it was made from, never on newer ones. campy-live puts each set's row in shared memory (memory that other programs can read too) as it logs it (`campy-live-results`, laid out in `campy/liveresults.py`; `--results-feed off` stops that), and the view reads that row's frames back from the live feed (each camera's own frame number, `cam_frame`, which differs from the row's `frame` after a camera lost a frame), which holds each camera's newest 8 frames (0.27 s at 30 fps). A result whose frames are gone by then is counted and left out.
 
 It costs campy-live almost nothing. On the Dell Pro Max Slim FCS1250 (3 cameras of 1280x1024 at 30 fps, 3 mice, a recording replayed into the feed, 60 s twice each way), campy-live's inference took 27.44 and 27.45 ms (p50) alone and 27.54 and 27.53 ms with the view running, and it skipped no set either way. Drawing one view of the 3 cameras takes the view 7-8 ms of one core. Results reach it 30 ms after their frames (p50; p99 33), and each is drawn by 38 ms (p99 41).
 
