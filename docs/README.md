@@ -40,7 +40,7 @@ Guides for recording with campy and tracking animals live while it records. The 
 
 ## Commands
 
-campy installs them all. The ones for live tracking run in its second environment, with PyTorch and sleap-nn ([Live tracking](live-tracking.md#two-python-environments)). The link at the end of each line goes to the page that explains it.
+campy installs them all. The ones for live tracking run in its second environment, with PyTorch and sleap-nn ([Live tracking](live-tracking.md#two-python-environments)). The link at the end of each line goes to the page that explains it. A test, `tests/test_docs_index.py`, fails when this list and the commands `setup.py` installs differ, so a new command needs a line here.
 
 - `campy-acquire`: record the cameras ([Recording](acquire.md)).
 - `campy-aim`: aim and focus the cameras, and set their aperture and gain, live and without recording; save the gains into the config ([Aiming and focusing](aim.md)).
