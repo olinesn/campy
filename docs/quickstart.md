@@ -12,11 +12,11 @@ You'll run three programs:
 
 Each step below is one section, so you can skip the ones you've done.
 
-**Tested on.** Every step below was run, as this page said at the time, on a computer with a newly installed Miniforge (step 1 installs it) and campy's released version (`master`, which step 1's `git clone -b master` downloads):
+**Tested on.** The steps below were run, as this page said at the time (each line says what wasn't), on a computer with a newly installed Miniforge (step 1 installs it) and campy's released version (`master`, which step 1's `git clone -b master` downloads):
 
 - **Linux** (Ubuntu 24.04), on a GMKtec EVO-X2 with an AMD Radeon 8060S GPU, on 2026-12-21, with campy 2.13.0 and the AMD GPU's install lines. [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export and drew the cage in 3D. The NVIDIA and no-GPU install line was installed and imported there too on 2026-12-20, with campy 2.12.0, but not run.
 - **Windows 11**, on a virtual machine with an NVIDIA RTX 4000 Ada, on 2026-12-21, with campy 2.13.0 and the NVIDIA GPU's install lines, typed into Miniforge Prompt. Every step passed, and luc3d.sleap.ai opened the export and drew the cage in 3D. The no-GPU install line ran there too on 2026-12-20, with campy 2.12.0, on the processor alone, through step 5, and luc3d.sleap.ai opened its export.
-- **Mac** with Apple silicon (an M2 Pro, macOS 26), on 2026-12-20, with campy 2.12.0 and the page's Mac lines. luc3d.sleap.ai opened the export.
+- **Mac** with Apple silicon (an M2 Pro, macOS 26), on 2026-12-20, with campy 2.12.0 and the page's Mac lines. luc3d.sleap.ai opened the export, without the cage, as with any 2.12.0 export (step 5).
 
 The runs were made by [scripts](../tools/quickstart_retest/README.md) that type the page's lines in one at a time, so they can be repeated whenever the page changes. They are for the people who keep this page up to date: you don't need them.
 
@@ -175,13 +175,13 @@ Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D need
 1. **File ▸ Load SLP**, and pick `campy-live.slp` in the recording's folder.
 2. LUC3D asks for the videos: click **Select Session Folder** and pick the recording's folder.
 
-You'll see the three cameras with each mouse's body parts and its identity, the mice in 3D, and a timeline with one row per mouse and camera. LUC3D also shows a reprojection error (`Error:` at the bottom right, for the frame on screen): how far, in pixels, campy-live's 3D body parts land from the ones found in each camera when drawn back into that camera. It averaged 5.5 px over the Windows run's frames, and half of the frames were under 3.8 px.
+You'll see the three cameras with each mouse's body parts and its identity, the mice in 3D, and a timeline with one row per mouse and camera. LUC3D also shows a reprojection error (`Error:` at the bottom right, for the frame on screen): how far, in pixels, campy-live's 3D body parts land from the ones found in each camera when drawn back into that camera. It averaged 5.5 px over the frames of the Windows run of 20 December, and half of the frames were under 3.8 px.
 
-The picture below also shows the cage in 3D: the box's floor in blue and the outline of its walls in orange. campy 2.13.0 and later put the cage into `campy-live.slp`. If you installed campy before 2.13.0 was released, you have 2.12.0 (`pip show campy` says which), and LUC3D shows the mice in 3D without the cage: nothing is wrong. The picture was made from the Windows run, exported again by 2.13.0's `campy-live-export`.
+The picture below also shows the cage in 3D: the box's floor in blue and the outline of its walls in orange. campy 2.13.0 and later put the cage into `campy-live.slp`. If you installed campy before 2.13.0 was released, you have 2.12.0 (`pip show campy` says which), and LUC3D shows the mice in 3D without the cage: nothing is wrong. The picture was made from that run of 20 December, exported again by 2.13.0's `campy-live-export`.
 
 The timeline has gaps where a mouse wasn't found in a frame, and frames that campy-live skipped have no poses at all.
 
-![LUC3D at luc3d.sleap.ai with the Windows run's export open, at frame 300 of 600. Across the top, the three camera views, Camera0, Camera1 and Camera2, with each mouse's body parts drawn on it in its own colour; to their right, the 3D view: the cage drawn as a blue floor with an orange outline of its walls, and the mice, small at this distance, on its floor. Below, the timeline: for each camera a row per mouse, animal 0 to animal 4, coloured where that mouse was tracked; some rows have long gaps where that mouse wasn't found. At the bottom, the time 00:09.967 of 00:20.000 and the status line: SLP loaded (1 session(s), 12 nodes, 600 labeled frames, 3 views), and Triangulated: 600.](images/quickstart-luc3d.png)
+![LUC3D at luc3d.sleap.ai with the export of the Windows run of 20 December open, at frame 300 of 600. Across the top, the three camera views, Camera0, Camera1 and Camera2, with each mouse's body parts drawn on it in its own colour; to their right, the 3D view: the cage drawn as a blue floor with an orange outline of its walls, and the mice, small at this distance, on its floor. Below, the timeline: for each camera a row per mouse, animal 0 to animal 4, coloured where that mouse was tracked; some rows have long gaps where that mouse wasn't found. At the bottom, the time 00:09.967 of 00:20.000 and the status line: SLP loaded (1 session(s), 12 nodes, 600 labeled frames, 3 views), and Triangulated: 600.](images/quickstart-luc3d.png)
 
 ## Your own camera
 
