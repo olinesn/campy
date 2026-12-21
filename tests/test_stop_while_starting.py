@@ -89,7 +89,7 @@ def a_panel(tmp_path, monkeypatch, waits_for, required=False, devices=False):
 	p = panel.Panel(str(config), browser=False)
 	if devices:
 		p.devices.avisoft.popen, p.devices.avisoft.close, p.devices.avisoft.dialogs = popen_fake, close_fake, \
-			lambda pid: []
+			lambda pid, hidden=False: [] # as campy reads RECORDER's dialogs (avisoft.Dialogs, hidden ones too)
 	return p, go
 
 
