@@ -228,6 +228,10 @@ def test_the_runners_own_timeout_stops_a_step_and_keeps_its_arguments():
 	# own exit code, and keep each argument whole, as the page's quoted lines need (pip install "sleap-nn>=0.3.5")
 	shim = re.search(r"^\ttimeout\(\) \{.*\}$", Text(os.path.join(TOOL, "run.sh")), re.M)
 	assert shim, "run.sh lost its timeout() for macOS"
+	# and its own PATH keeps /sbin, where macOS has md5, which Miniforge's Mac installer runs (its first Mac run
+	# stopped there on 20 December 2026: "md5: command not found")
+	path = re.search(r"^export PATH=(\S+)", Text(os.path.join(TOOL, "run.sh")), re.M).group(1).split(":")
+	assert "/sbin" in path and "/usr/bin" in path, path
 	script = shim.group(0).strip() + """
 timeout 1 sleep 5; echo "slow $?"
 timeout 5 sh -c 'exit 3'; echo "rc $?"

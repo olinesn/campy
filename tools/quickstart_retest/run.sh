@@ -49,7 +49,7 @@ mkdir -p "$L" "$SCRATCH/home"
 : > "$STEPS"
 export HOME=$SCRATCH/home
 unset PYTHONPATH CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL VIRTUAL_ENV
-export PATH=/usr/local/bin:/usr/bin:/bin
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin   # /sbin: Miniforge's Mac installer runs md5
 # macOS has no timeout(1): the same, from perl, which it has (a step stopped past its limit exits 142, not 124)
 if ! command -v timeout > /dev/null; then
 	timeout() { local s=$1; shift; perl -e 'alarm shift; exec @ARGV or exit 127' "$s" "$@"; }
