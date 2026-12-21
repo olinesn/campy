@@ -311,12 +311,12 @@ class SimClock:
 		self.t += seconds
 
 
-def SimulatedSpikeGLX(tmp_path, monkeypatch, data, **state):
-	"""The stand-in SpikeGLX on a simulated clock, its run 2 s old: the clock, for the reader too."""
+def SimulatedSpikeGLX(tmp_path, monkeypatch, data, run_s=2.0, **state):
+	"""The stand-in SpikeGLX on a simulated clock, its run run_s old: the clock, for the reader too."""
 	from campy import spikeglx
 	clock = SimClock()
 	monkeypatch.setattr(spikeglx.Sdk(FAKE_SDK), "Now", clock)
-	path = FakeState(tmp_path, data, **dict({"t_run": clock() - 2.0}, **state))
+	path = FakeState(tmp_path, data, **dict({"t_run": clock() - run_s}, **state))
 	monkeypatch.setenv("FAKE_SGLX_STATE", str(path))
 	return clock, path
 
@@ -562,27 +562,31 @@ def test_each_spike_gets_its_camera_frame(tmp_path, monkeypatch, recording):
 	# The stand-in SpikeGLX's OneBox carries camera pulses at 60 a second, in three bouts on the run's clock: the first
 	# under way when the reading starts (1.5 s into the run), so not numbered; the next two each after a quiet
 	# second and a half. The Pico's status says 210 pulses so far (bout 1), then 270 once bout 2 has ended: bout 2's
-	# frames are 210 to 269, bout 3's 270 to 329, and a spike's frame is the last pulse's before it, none between bouts
-	import threading
+	# frames are 210 to 269, bout 3's 270 to 329, and a spike's frame is the last pulse's before it, none between bouts.
+	# On simulated time: the stand-in SpikeGLX's samples, and the Pico's write at 7.2 s, come with the test's clock,
+	# which moves only by the loop's 20 ms pauses. On the computer's clock (the write by a threading.Timer), a runner
+	# that held the reader up past bout 2's end and the write gave all of bout 2's spikes bout 3's frames: 272 for 212
+	# (dev's Windows Python 3.12 CI, 2 December 2026)
 	data, geometry, truth = recording
 	obx_rate, fps = 30303.0, 60.0
 	bouts = [[0.5, 210], [5.5, 60], [8.0, 60]]
-	state = FakeState(tmp_path, data[:, :32], camera={"fps": fps, "bit": 2, "bouts": bouts}, t_run=time.time() - 1.5)
-	monkeypatch.setenv("FAKE_SGLX_STATE", str(state))
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :32], run_s=1.5,
+		camera={"fps": fps, "bit": 2, "bouts": bouts})
+	t_run = clock() - 1.5
 	status = tmp_path / "status.json"
 	status.write_text(json.dumps({"pulses": 210, "bout": 1}))
-	t_run = json.loads(state.read_text())["t_run"]
-	threading.Timer(t_run + 7.2 - time.time(), lambda: status.write_text(json.dumps({"pulses": 270, "bout": 2}))).start()
-	source = el.SpikeGLXSource(FAKE_SDK)
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
 	frames = el.CameraFrames(source, obx_ip=0, camera_bit=2, pico_status=str(status))
 	engine = el.Engine(source, frames=frames)
 	found = []
 	engine.Start()
 	add = engine.live.Add
 	engine.live.Add = lambda first, x, s, camera=None: (found.append(s), add(first, x, s, camera))
-	while time.time() - t_run < 9.6:
-		if not engine.Step():
-			time.sleep(0.01)
+	while clock() - t_run < 9.6:
+		engine.Step()
+		clock.sleep(0.02)
+		if clock() - t_run >= 7.2 and json.loads(status.read_text())["pulses"] == 210:
+			status.write_text(json.dumps({"pulses": 270, "bout": 2}))
 	source.Close()
 	sample = np.concatenate([s.sample for s in found])
 	frame = np.concatenate([s.frame for s in found])
