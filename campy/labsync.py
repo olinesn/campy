@@ -299,28 +299,21 @@ def Finish(record, error_us, windows, problem=None, notes=()):
 
 def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_channel=1, oe_line=1, oe_stream=None):
 	"""One recorder's sync line matched to the plan and put on lab time: (record, rows)."""
-	from campy import openephys, syncmatch
+	from campy import syncmatch
 	record = dict(name=name, kind=kind, source=os.path.relpath(path, folder) if os.path.abspath(path).startswith(
 		os.path.abspath(folder) + os.sep) else path)
 	rate = None
 	try:
-		if path.lower().endswith(".wav"):
-			rises, falls, rate = syncmatch.ReadWavBit(path, wav_channel, 0)
-			rises, falls = rises / float(rate), falls / float(rate)
-			record["stated_rate_hz"] = float(rate)
-		elif openephys.IsOpenEphys(path):
-			rises, falls, info = openephys.ReadTtl(path, oe_line, oe_stream)
-			rate = info["sample_rate"]
-			record.update(stated_rate_hz=float(rate), stream=info["stream"], line=oe_line)
-		else:
-			rises, falls = syncmatch.ReadEdges(path)
-		# A sampled line shows an edge at its first sample on the new level: the edge fell somewhere in the sample
-		# before, so on average half a sample earlier. The fit takes the edges there; the rows name the samples.
-		half = 0.0 if rate is None else 0.5 / float(rate)
-		record["edges"] = ("half a sample before each edge's first sample on the new level" if rate else
-			"as given (no sample rate known, so not moved)")
-		result = syncmatch.Match(rises - half, sync, None if falls is None else falls - half,
-			max_rate_error=max_rate_error)
+		# A sampled line's edges placed half a sample before their first samples, as campy-syncmatch places them
+		# (syncmatch.Edges): the fit takes them there; the rows name the samples
+		rises, falls, how = syncmatch.Edges(path, wav_channel=wav_channel, oe_line=oe_line, oe_stream=oe_stream)
+		rate = how["sample_rate_hz"]
+		if rate:
+			record["stated_rate_hz"] = rate
+		if "stream" in how:
+			record.update(stream=how["stream"], line=oe_line)
+		record["edges"] = how["placed"]
+		result = syncmatch.Match(rises, sync, falls, max_rate_error=max_rate_error)
 	except SystemExit as e:
 		why = str(e.code if e.code is not None else e)
 		if "Too few sync pulses" in why or "fits the plan" in why:
@@ -329,7 +322,7 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 		record["recorder_to_board"] = dict(problem=why)
 		return Finish(record, None, [], "no match"), None
 	matched = result["pulse"] >= 0
-	rec_s = rises[matched]
+	rec_s = rises[matched] + how["shift_s"] # back on the samples themselves, which the rows name
 	res = result["residual_us"][matched]
 	notes = []
 	match = dict(rises=int(len(rises)), matched=int(matched.sum()), missing=int(len(result["missing"])),

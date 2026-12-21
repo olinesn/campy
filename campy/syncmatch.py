@@ -25,7 +25,10 @@ ephys or photometry system, a DAQ), then give this the recorder's rise times:
 
 Times are seconds, or samples with --sample-rate (a WAV's own rate is used).
 Only the sync line's edges: pulses of the wrong width (with falls given) are
-set aside as extra.
+set aside as extra. A .wav or Open Ephys line is sampled: each edge shows at
+its first sample on the new level, on average half a sample after the edge
+itself, so those edges are placed half a sample earlier (Edges). Edges given
+in seconds, or as sample numbers with --sample-rate, are taken as given.
 
 What it does:
 - works out every planned rise from the seed: board microseconds from the
@@ -65,6 +68,10 @@ SEGMENT_S = 30.0 # a line per this many board seconds, when one line does not fi
 HOLD_GUARD_US = 50
 HOLD_AFTER_US = 10
 WAV_CHUNK_FRAMES = 1 << 22 # a WAV is read this many samples (per channel) at a time
+# A sampled line's edge falls, on average, this many samples before its first sample on the new level (Edges)
+SAMPLED_EDGE_SAMPLES = 0.5
+SAID_PLACED = "half a sample before each edge's first sample on the new level"
+SAID_AS_GIVEN = "as given (no sample rate of the recorder's own, so not moved)"
 
 
 def SplitMix64(seed, j):
@@ -324,16 +331,47 @@ def ReadWavBit(path, channel=1, bit=0):
 
 def ReadEdges(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream=None):
 	"""(rises, falls or None), in seconds, sorted: from a .npy array, a csv/txt file, a .wav file's bit or an Open Ephys
-	recording's TTL line (see the top of this file)."""
+	recording's TTL line (see the top of this file). A sampled line's edges are its first samples on the new level, as
+	read: Edges places them."""
+	rises, falls, _, _ = _Read(path, sample_rate, wav_channel, wav_bit, oe_line, oe_stream)
+	return rises, falls
+
+
+def Edges(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream=None):
+	"""
+	(rises, falls or None, how): ReadEdges's edges, placed. how: {"placed": in words, "sample_rate_hz": the recorder's
+	own rate when it has one (a .wav's, an Open Ephys stream's), else None, "shift_s": how far the edges were moved
+	earlier, and for Open Ephys "stream"}.
+
+	A sampled line (a .wav's bit, an Open Ephys TTL line) shows each edge at its first sample on the new level. The
+	edge itself fell somewhere in the sample period before that, so on average half a sample earlier, and that is
+	where it is placed: taken at the sample, the fit and every time from it come out half a sample late (20 us at
+	25 kHz, 17 us at 30 kHz, 2 us at 250 kHz). Edges given in seconds, or as sample numbers with --sample-rate, are
+	taken as given: campy can't tell first samples from times already placed.
+	"""
+	rises, falls, rate, stream = _Read(path, sample_rate, wav_channel, wav_bit, oe_line, oe_stream)
+	how = dict(placed=SAID_AS_GIVEN, sample_rate_hz=None, shift_s=0.0)
+	if rate:
+		shift = SAMPLED_EDGE_SAMPLES / float(rate)
+		rises = rises - shift
+		falls = None if falls is None else falls - shift
+		how.update(placed=SAID_PLACED, sample_rate_hz=float(rate), shift_s=shift)
+	if stream is not None:
+		how["stream"] = stream
+	return rises, falls, how
+
+
+def _Read(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream=None):
+	"""(rises, falls or None, the recorder's own sample rate or None, an Open Ephys stream's name or None)."""
 	from campy import openephys
 	if openephys.IsOpenEphys(path):
-		rises, falls, _ = openephys.ReadTtl(path, oe_line, oe_stream, sample_rate)
-		return rises, falls
+		rises, falls, info = openephys.ReadTtl(path, oe_line, oe_stream, sample_rate)
+		return rises, falls, info["sample_rate"], info["stream"]
 	if path.lower().endswith(".wav"):
 		rises, falls, rate = ReadWavBit(path, wav_channel, wav_bit)
 		if sample_rate and float(sample_rate) != rate:
 			raise SystemExit("{}: its samples are {:g} a second, not --sample-rate {:g}".format(path, rate, sample_rate))
-		return rises / float(rate), falls / float(rate)
+		return rises / float(rate), falls / float(rate), rate, None
 	if path.lower().endswith(".npy"):
 		data = np.asarray(np.load(path), np.float64)
 	else:
@@ -365,7 +403,7 @@ def ReadEdges(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_st
 		rises = rises / float(sample_rate)
 		falls = None if falls is None else falls / float(sample_rate)
 	order = np.argsort(rises, kind="stable")
-	return rises[order], (None if falls is None else falls[order])
+	return rises[order], (None if falls is None else falls[order]), None, None
 
 
 # ------------------------------------------------------------------ matching
@@ -659,7 +697,7 @@ def Run(argv=None):
 		sync = json.load(f)
 	if "sync" in sync and isinstance(sync["sync"], dict): # a trigger.json-style record holding it
 		sync = sync["sync"]
-	rises, falls = ReadEdges(args.edges, args.sample_rate, args.wav_channel, args.wav_bit, args.oe_line, args.oe_stream)
+	rises, falls, how = Edges(args.edges, args.sample_rate, args.wav_channel, args.wav_bit, args.oe_line, args.oe_stream)
 	result = Match(rises, sync, falls, args.max_rate_error, args.segment_s, args.line_us, args.until_s)
 	rows = Rows(rises, falls, result)
 	res = result["residual_us"][result["pulse"] >= 0]
@@ -669,10 +707,14 @@ def Run(argv=None):
 		fit=result["mode"], segment_s=result["segment_s"], recorder_s_at_board_0=result["offset_s"],
 		recorder_s_per_board_s=result["rate"], drift_ppm=result["drift_ppm"],
 		residual_us_max=float(np.abs(res).max()), residual_us_rms=float(np.sqrt((res ** 2).mean())),
+		edges_placed=how["placed"], sample_rate_hz=how["sample_rate_hz"], edge_shift_us=round(how["shift_s"] * 1e6, 3),
 		lines=[dict(from_board_s=None if np.isinf(lo) else float(lo), a=a, b=b)
 			for (a, b), lo in zip(result["map"].lines, result["map"].bounds)])
 	print("{} rises, {} matched to the board's plan (seed {}), {} missing, {} extra.".format(len(rises), summary["matched"],
 		sync["seed"], summary["missing"], extra))
+	if how["shift_s"]:
+		print("Each edge placed half a sample ({:.1f} us at {:g} Hz) before its first sample on the new level.".format(
+			how["shift_s"] * 1e6, how["sample_rate_hz"]))
 	print("Board time 0 is recorder time {:.6f} s.".format(result["offset_s"]))
 	print("The recorder counts {:.9f} s per second of the board's clock: {:+.1f} ppm ({:+.1f} ms an hour).".format(
 		result["rate"], result["drift_ppm"], result["drift_ppm"] * 3.6))

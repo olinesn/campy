@@ -133,6 +133,9 @@ def test_the_command_reads_csv_and_npy_and_writes_frame_times(tmp_path, capsys):
 	written = list(csv.DictReader(open(tmp_path / "edges_syncmatch.csv")))
 	assert sum(1 for row in written if row["note"].startswith("missing")) == summary["missing"] > 0
 	assert json.loads((tmp_path / "edges_syncmatch.json").read_text())["matched"] == n
+	# Sample numbers someone exported are taken as given: campy can't tell first samples from times already placed
+	assert summary["edge_shift_us"] == 0 and summary["edges_placed"].startswith("as given")
+	assert summary["sample_rate_hz"] is None and "placed half a sample" not in said
 	# The rises alone, in seconds, as an array
 	np.save(tmp_path / "rises.npy", r)
 	summary, _ = syncmatch.Run([str(tmp_path / "rises.npy"), "--sync", str(tmp_path / "sync.json")])
@@ -404,3 +407,27 @@ def test_a_wav_without_the_sync_line_says_why(tmp_path):
 		syncmatch.Run(args + ["--wav-channel", "3"])
 	with pytest.raises(SystemExit, match="25000 a second, not --sample-rate 30000"):
 		syncmatch.Run(args + ["--wav-channel", "2", "--sample-rate", "30000"])
+
+
+def test_a_sampled_lines_edges_are_placed_half_a_sample_before_their_first_samples(tmp_path, capsys):
+	# A recorder sees each sync edge at the first sample on its new level, on average half a sample after the edge.
+	# Taken at those samples, every frame time in _frames.csv came out half a sample late: 20 us at 25 kHz, a fifth
+	# of the audio's 100 us target. Placed half a sample earlier, they are right on average
+	offset_s, rate, hz = 2.0, 1.0001, 25000
+	wav_with_sync(tmp_path / "audio.wav", SYNC, ["sync"], sample_rate=hz, seconds=120.0, offset_s=offset_s, rate=rate)
+	(tmp_path / "sync.json").write_text(json.dumps(dict(SYNC, pin=7)))
+	summary, rows = syncmatch.Run([str(tmp_path / "audio.wav"), "--sync", str(tmp_path / "sync.json"),
+		"--frames", "11000"])
+	with open(tmp_path / "audio_frames.csv") as f:
+		frames = list(csv.DictReader(f))
+	k = np.array([int(r["frame"]) for r in frames])
+	got_s = np.array([float(r["recorder_s"]) for r in frames])
+	true_s = offset_s + rate * syncmatch.FrameRule.Floor(SYNC["frame_period_us"]).RiseUs(k) / 1e6
+	err_us = (got_s - true_s) * 1e6
+	assert abs(err_us.mean()) < 4 # a tenth of a sample; half a sample (+20 us) before
+	assert np.abs(err_us).max() < 10
+	assert summary["edges_placed"].startswith("half a sample before") and summary["edge_shift_us"] == 20.0
+	assert summary["sample_rate_hz"] == hz and "placed half a sample (20.0 us at 25000 Hz)" in capsys.readouterr().out
+	# The rows give each edge where it was placed: the sample's time less half a sample
+	first = next(r for r in rows if r.get("pulse") == 0)
+	assert (first["recorder_s"] * hz) % 1 == pytest.approx(0.5, abs=1e-3)
