@@ -4,10 +4,12 @@ The docs' index (docs/README.md) lists every command campy installs, under
 it replaced had silently lost 4 of the 29 commands in setup.py (campy-syncmatch,
 campy-watch, campy-calibrate, campy-train-check): these tests keep the two in
 step both ways, so a new command can't be left out and a renamed or removed one
-can't stay listed.
+can't stay listed. The live programs (campy-live, campy-live-view,
+campy-live-flag, campy-watch, campy-ephys) are LUC3D-LIVE's: their entry points
+are read from its installed packages, which campy's tests need anyway.
 """
 
-import ast, os, re
+import ast, importlib.metadata, os, re
 
 import pytest
 
@@ -34,6 +36,17 @@ def installed_commands(setup_text):
 	raise AssertionError("setup.py has no setup(entry_points=...): has campy's packaging moved?")
 
 
+def luc3d_live_commands():
+	# The commands LUC3D-LIVE's installed packages (luc3d-live, luc3d-live-pose, luc3d-live-ephys) put on the path,
+	# but its own luc3d-live (registering the modules), which its README covers
+	return {ep.name for ep in importlib.metadata.entry_points(group="console_scripts")
+		if ep.dist is not None and ep.dist.name.lower().replace("_", "-").startswith("luc3d-live")} - {"luc3d-live"}
+
+
+def all_installed(setup_text):
+	return installed_commands(setup_text) | luc3d_live_commands()
+
+
 def commands_section(index_text):
 	# From "## Commands" to the next "## " heading
 	parts = re.split(r"^## Commands[ \t]*$", index_text, flags=re.M)
@@ -55,11 +68,11 @@ def listed_commands(index_text):
 
 
 def missing_from_index(setup_text, index_text):
-	return sorted(installed_commands(setup_text) - set(listed_commands(index_text)))
+	return sorted(all_installed(setup_text) - set(listed_commands(index_text)))
 
 
 def not_installed(setup_text, index_text):
-	return sorted(set(listed_commands(index_text)) - installed_commands(setup_text))
+	return sorted(set(listed_commands(index_text)) - all_installed(setup_text))
 
 
 def test_every_installed_command_is_in_the_docs_index():
@@ -77,7 +90,8 @@ def test_every_listed_command_is_installed():
 
 def test_commands_are_read_from_the_real_files():
 	# A check that read nothing would pass: both sides must hold the commands a beginner starts with
-	assert {"campy-acquire", "campy-config", "campy-live"} <= installed_commands(read(SETUP))
+	assert {"campy-acquire", "campy-config"} <= installed_commands(read(SETUP))
+	assert {"campy-live", "campy-live-view", "campy-ephys"} <= luc3d_live_commands()
 	assert {"campy-acquire", "campy-config", "campy-live"} <= set(listed_commands(read(INDEX)))
 
 
