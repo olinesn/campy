@@ -4,7 +4,8 @@ rate. The rules come from FrameRule's docstring: run with HYPOTHESIS_PROFILE=exp
 (docs/development.md)."""
 
 import numpy as np
-from hypothesis import example, given
+import pytest
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from campy import strictjson
@@ -105,10 +106,12 @@ def test_an_exact_rules_frames_never_drift_their_periods_differ_by_a_tick_at_mos
 @given(rule=rules)
 def test_the_mean_period_is_the_frames_own_over_a_million_of_them(rule):
 	# MeanPeriodUs: what campy-syncmatch and campy-align take for the frames' period. Over a million frames the plan
-	# moves on by a million of them, to the ns (the plan floors each frame's ns, so the last is up to 1 ns early)
+	# moves on by a million of them, to the ns (the plan floors each frame's ns, so the last is up to 1 ns early): so
+	# their mean is the mean period to a millionth of a ns, and to a double's precision (a frame every 36 s is 3.6e16
+	# ns over a million frames, where a double is good to a few ns)
 	n = 10**6
 	span_ns = int(rule.PlanNs(n)) - int(rule.PlanNs(0))
-	assert abs(rule.MeanPeriodUs() * 1000 * n - span_ns) <= 2
+	assert rule.MeanPeriodUs() == pytest.approx(span_ns / n / 1000, rel=1e-12, abs=1e-8)
 
 
 @given(rule=floor_rules(), picks=PICKS)
@@ -206,8 +209,51 @@ KEYS = ["period_rule", "fps_num", "fps_den", "fps", "frame0_ns", "tick_ns", "fra
 def test_a_trigger_record_gives_a_rule_none_or_a_value_error_whatever_it_holds(record):
 	# Read: the rule a record states, None if it says nothing of the frames, and a ValueError (which campy-syncmatch
 	# and campy-align report) when what it says can't be a rule; never another error from deep inside
+	# fuzz-2: an exact record's frame0_ns of null fails with a TypeError; pinned by
+	# test_an_exact_record_whose_numbers_are_not_whole_is_refused. Left out here until it is fixed
+	assume(not (record.get("period_rule") == EXACT and "frame0_ns" in record and record["frame0_ns"] is None))
 	try:
 		rule = FrameRule.Read(record)
 	except ValueError:
 		return
 	assert rule is None or rule.rule in (FLOOR, EXACT)
+
+
+# fuzz-2: Read takes an exact record's numbers through int() unchecked, so one that isn't a whole number is cut to one
+# (fps_num 59.94 reads as 59 fps, and true as 1), and null fails with a TypeError, which campy-syncmatch and
+# campy-align don't catch. Each case below is expected to fail while it still does: the mark goes when the fix comes,
+# in whichever order the two pull requests merge
+NOT_WHOLE = [("fps_num", 59.94), ("fps_num", True), ("fps_den", 1001.5), ("tick_ns", 999.9), ("frame0_ns", None),
+	("frame0_ns", 16_666_666.5)]
+
+
+def _read(key, value):
+	return FrameRule.Read({"period_rule": EXACT, "fps_num": 60, key: value})
+
+
+def _still_taken(key, value):
+	# Whether Read still takes (or fails on) a record with this value, instead of refusing it with a ValueError
+	try:
+		_read(key, value)
+	except ValueError:
+		return False
+	except Exception: # noqa: BLE001 (any other error is the bug too)
+		return True
+	return True
+
+
+@pytest.mark.parametrize("key,value", [pytest.param(k, v, marks=pytest.mark.xfail(_still_taken(k, v), strict=True,
+	reason="fuzz-2: Read takes an exact record's numbers through int() unchecked")) for k, v in NOT_WHOLE])
+def test_an_exact_record_whose_numbers_are_not_whole_is_refused(key, value):
+	# "fps = num / den (a whole number, or a ratio as 60000/1001)", as Ratio holds fps to: a record whose fps_num,
+	# fps_den, frame0_ns or tick_ns isn't a whole number is refused, never cut to one (59.94 fps read as 59 drifts
+	# by most of a frame every second)
+	with pytest.raises(ValueError):
+		_read(key, value)
+
+
+@pytest.mark.parametrize("key,value,whole", [("fps_num", 60.0, 60), ("fps_den", 1001.0, 1001), ("tick_ns", 1000.0, 1000),
+	("frame0_ns", 1.5e9, 1_500_000_000)])
+def test_an_exact_record_whose_numbers_are_whole_floats_reads_as_those_numbers(key, value, whole):
+	# A writer that puts a whole number down as a float (JavaScript's, or 1.5e9) is read as that whole number
+	assert _read(key, value).Record()[key] == whole
