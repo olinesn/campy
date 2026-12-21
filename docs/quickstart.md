@@ -177,7 +177,7 @@ Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D need
 
 You'll see the three cameras with each mouse's body parts and its identity, the mice in 3D, and a timeline with one row per mouse and camera. LUC3D also shows a reprojection error (`Error:` at the bottom right, for the frame on screen): how far, in pixels, campy-live's 3D body parts land from the ones found in each camera when drawn back into that camera. It averaged 5.5 px over the Windows run's frames, and half of the frames were under 3.8 px.
 
-The picture below also shows the cage in 3D: the box's floor in blue and the outline of its walls in orange. You won't see that yet: campy 2.12.0, which step 1 installs until campy's next release, doesn't put the cage into `campy-live.slp`, so LUC3D shows the mice in 3D without it. The picture was made from the Windows run, exported again by the next release's `campy-live-export`.
+The picture below also shows the cage in 3D: the box's floor in blue and the outline of its walls in orange. campy 2.13.0 and later put the cage into `campy-live.slp`. If you installed campy before 2.13.0 was released, you have 2.12.0 (`pip show campy` says which), and LUC3D shows the mice in 3D without the cage: nothing is wrong. The picture was made from the Windows run, exported again by 2.13.0's `campy-live-export`.
 
 The timeline has gaps where a mouse wasn't found in a frame, and frames that campy-live skipped have no poses at all.
 
