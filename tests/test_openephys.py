@@ -173,3 +173,19 @@ def test_a_rise_whose_fall_is_missing_is_set_aside_not_paired_with_the_next(tmp_
 	with open(sync) as fh:
 		result = syncmatch.Match(rises, json.load(fh), f)
 	assert result["pulse"][10] == -1 and (result["pulse"] >= 0).sum() == len(r) - 1
+
+
+GUI_RECORDING = os.path.join(os.path.dirname(__file__), "data", "openephys-gui-1.1.0", "Record Node 101")
+
+
+def test_a_recording_written_by_the_open_ephys_gui_itself():
+	# structure.oebin and the TTL folder exactly as Open Ephys GUI 1.1.0 wrote them (its Acquisition Board stream,
+	# a square wave on TTL line 1 at 0.5 Hz; the continuous data left out): the folder names, the 1-based lines and
+	# the sample rate are the GUI's own, not this file's guess at them
+	assert openephys.IsOpenEphys(GUI_RECORDING)
+	rises, falls, info = openephys.ReadTtl(GUI_RECORDING)
+	assert info["stream"] == "Acquisition_Board-100.acquisition_board" and info["sample_rate"] == 30000
+	np.testing.assert_array_equal(np.rint(rises * 30000), [29999, 89999])
+	np.testing.assert_array_equal(np.rint(falls * 30000), [59999, 119999])
+	with pytest.raises(openephys.OpenEphysError, match="line 2 never went high; the lines with events: 1"):
+		openephys.ReadTtl(GUI_RECORDING, line=2)
