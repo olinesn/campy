@@ -10,8 +10,8 @@ One file holds a cage for both campy and LUC3D: `<calibration>.cage.json`, kept 
 | `campy-cage` | from a box's printed 1-inch grid, with no clicking ([3D poses](pose3d.md#the-cage-from-the-enclosures-grid-campy-cage)); or with `--from-luc3d`, from a LUC3D project ([below](#from-a-luc3d-project-campy-cage---from-luc3d)) | |
 | `campy-live` | | sets aside any 3D outside it ([Live tracking](live-tracking.md#the-cage-3d-outside-it-is-not-found---cage)) |
 | `campy-session` | runs `campy-cage` after a recording (`post: cage:`) | says on the panel how the cage was made |
-| `campy-live-export` | copies it beside the `calibration.toml` it writes in the recording's folder, and into `campy-live.slp`'s provenance (`campy-cage`, as `campy-label-pack` writes it), which LUC3D's File ▸ Load SLP reads | |
-| `campy-label-pack` | copies it beside the package's `calibration.toml` and into the package's provenance ([Models](models.md)) | |
+| `campy-live-export` | copies it beside the `calibration.toml` it writes in the recording's folder, and into `campy-live.slp`'s provenance (`campy-cage`, as `campy-label-pack` writes it), which LUC3D's File ▸ Load SLP reads; and into its session as LUC3D's Define Planes nodes and planes, which LUC3D draws in its 3D view ([below](#into-a-slp-for-luc3ds-3d-view)) | |
+| `campy-label-pack` | copies it beside the package's `calibration.toml`, into the package's provenance, and into its session as Define Planes nodes and planes ([Models](models.md)) | |
 | LUC3D | Define Planes, as nodes and planes ([below](#in-luc3d-define-planes)) | stands its 3D view on the floor, uses the walls as mirrors for the animal outlines |
 
 ## What's in it
@@ -82,7 +82,18 @@ LUC3D keeps its Define Planes state in each session's `metadata.lucid` in the pr
 | `planes[i].role` | from the name: floor or ground is the floor, a name with "wall" a wall, lid, top, ceiling or roof the lid |
 | `cameras` | the session's calibration (its cameras' `rotation` and `translation`) |
 
-Opening a cage file there means making a node per point and a plane per plane, with a mesh object, "cage", that groups them. Saving one means writing them back, with the box made again from the floor. LUC3D's side of this is its own change: today LUC3D reads the box only.
+Opening a cage file there means making a node per point and a plane per plane, with a mesh object, "cage", that groups them. Saving one means writing them back, with the box made again from the floor. LUC3D's side of this is its own change: today LUC3D reads the box only. campy writes the other way already, into a `.slp` (below).
+
+### Into a `.slp`, for LUC3D's 3D view
+
+`campy-live-export` and `campy-label-pack` write the cage into their `.slp`'s session as Define Planes state, so LUC3D draws it in its 3D view. LUC3D has read that state since before its cage reader, so luc3d.sleap.ai 1.0.6 draws it as well (`cagefile.WriteLuc3dPlanes`):
+
+- `planeNodes`: a node per point, with its `xyz`, name, id and colour (yellow when the point has none).
+- `planes`: a plane per plane, by its nodes, with `edges` once around its outline. A node inside a plane, such as LUC3D's `origin` node, stays on the plane but out of its outline. The floor is `filled` (blue); the walls (orange) are open, so the animals show through them.
+- `planeOrigin`: the floor's middle, with the cage's up as its z axis. LUC3D stands its 3D view on it, as Set Origin does, so the animals stand on the floor.
+- No `planePlacements`: the clicks are left out, since Define Planes would solve the nodes again from them, and the cage's own `xyz` are what `campy-live` used.
+
+Whatever else the session's `metadata.lucid` holds is kept. `campy-cage --from-luc3d` reads the same cage back from such a `.slp`.
 
 ## From a LUC3D project: `campy-cage --from-luc3d`
 
