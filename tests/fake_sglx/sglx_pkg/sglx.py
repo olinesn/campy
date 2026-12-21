@@ -22,8 +22,11 @@ the tests read and change. Its SpikeGLX:
               into dir at each rise of the gate while it is
   ap_npy      a probe's AP samples (.npy, int16 [samples, channels]), for
               campy/ephyslive.py: its stream (js 2, ip 0) at 30,000 samples
-              a second from the run's start, the file over and over; fetch
-              gives the last BUFFER_S seconds of it
+              a second from the run's start, the file over and over. Like
+              SpikeGLX's, fetch keeps the last BUFFER_S seconds of it
+              (FILTERED_BUFFER_S of the filtered band, js -2), and fails a
+              read that starts before them with too_late's error (default
+              SpikeGLX's own) rather than give the oldest it still has
   camera      the OneBox's camera pulses (js 1: XA0-11, XD0, SY0, at 30,303 a
               second), on XD0's bit "bit": {"fps": 60, "bit": 2, "bouts":
               [[start s from the run's start, pulses], ...]}, each pulse 3 ms
@@ -43,9 +46,11 @@ import numpy as np
 RATE = 30303.0
 IMEC_RATE = 30000.0
 UV = 0.62 / 8192 / 80 # volts per count: a Neuropixels 2.0 probe's
-BUFFER_S = 4.0
+BUFFER_S = 4.0 # SpikeGLX keeps a stream's last 8 s (2 s at the least, on a computer short of memory)
+FILTERED_BUFFER_S = 0.5 # and its filtered AP band's (js -2) last 0.5 s, unless set longer (its IM Setup tab)
 DEFAULT = {"open": True, "validated": True, "trigMode": "2", "running": False, "enabled": False, "dir": "", "run": "",
-	"t_run": None, "calls": [], "devices": "(20,1,1)(20,obx)", "no_addrs": False, "stuck": False, "preroll_s": 0}
+	"t_run": None, "calls": [], "devices": "(20,1,1)(20,obx)", "no_addrs": False, "stuck": False, "preroll_s": 0,
+	"too_late": "FETCH: Too late."}
 
 
 def Now():
@@ -249,7 +254,8 @@ def c_sglx_fetch(data_ref, n_ref, h, js, ip, start, max_samps, channels, n_cs, d
 	state = Load()
 	state["calls"].append("fetch")
 	Save(state)
-	if abs(js) == 1 and state["running"]: # the OneBox: its XD0 (channel 12) alone
+	if abs(js) == 1 and state["running"]: # the OneBox: its XD0 (channel 12) alone; asked for older samples than it keeps,
+		# the oldest it has (SpikeGLX would fail the read)
 		count = c_sglx_getStreamSampleCount(h, js, ip)
 		start = max(int(start), count - int(BUFFER_S * RATE))
 		end = min(count, start + max_samps)
@@ -266,7 +272,10 @@ def c_sglx_fetch(data_ref, n_ref, h, js, ip, start, max_samps, channels, n_cs, d
 		h.error = b"fetch: not running"
 		return 0
 	count = c_sglx_getStreamSampleCount(h, js, ip)
-	start = max(int(start), count - int(BUFFER_S * IMEC_RATE)) # older samples are gone
+	if int(start) < count - int((FILTERED_BUFFER_S if js == -2 else BUFFER_S) * IMEC_RATE): # gone
+		h.error = "sglx_fetch: ERROR {}".format(state["too_late"]).encode() # SpikeGLX's server's error, as its SDK says it
+		return 0
+	start = int(start)
 	end = min(count, start + max_samps)
 	if end <= start:
 		Set(n_ref, 0)
