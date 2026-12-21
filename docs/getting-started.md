@@ -173,7 +173,7 @@ A *config* is a text file of settings, one per line, that you give to every camp
 | FLIR | `copy configs\campy_config_1cam_flir.yaml my_camera.yaml` | `cp configs/campy_config_1cam_flir.yaml my_camera.yaml` |
 | Basler, mono | `copy configs\campy_config_1cam_mono.yaml my_camera.yaml` | `cp configs/campy_config_1cam_mono.yaml my_camera.yaml` |
 
-Open it in a text editor: `notepad my_camera.yaml` on Windows, `open -e my_camera.yaml` on a Mac, `gnome-text-editor my_camera.yaml` on Ubuntu. Check these lines, change what doesn't fit your camera, and save:
+Open it in a text editor: `notepad my_camera.yaml` on Windows, `open -e my_camera.yaml` on a Mac, `gnome-text-editor my_camera.yaml` on Ubuntu (`gedit my_camera.yaml` on Ubuntu 22.04 and older). Check these lines, change what doesn't fit your camera, and save:
 
 - `frameWidth` and `frameHeight`: your camera's picture size (FLIR; a Basler camera takes its size from the `.pfs` file the config names).
 - `pixelFormatInput`: `"gray"` for a mono camera, or a colour camera's pattern (FLIR). To find the pattern, select the camera in SpinView: its Pixel Format list (under Image Format Control) names it in formats such as `BayerRG8`. `BayerRG8` is `"bayer_rggb8"`, `BayerBG8` is `"bayer_bggr8"`, `BayerGB8` is `"bayer_gbrg8"` and `BayerGR8` is `"bayer_grbg8"`. A wrong pattern swaps the colours in the video.
