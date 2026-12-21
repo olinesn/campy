@@ -668,15 +668,25 @@ def test_the_package_carries_the_calibrations_cage_and_what_it_was_measured_agai
 	assert np.allclose(got.corners, CORNERS) and got.height == 180.0
 	folder_cal = pose3d.LoadCalibration(os.path.join(out["folder"], "calibration.toml"))
 	assert set(got.clicks) == {c.name for c in folder_cal} and got.ClickError(folder_cal) < 1e-3
-	# A labeller's save keeps the provenance, cage and all
-	saved = sio.load_slp(correct(out["package"], str(made["tmp"] / "round1.labels.slp")))
+	# In its session too, as LUC3D's Define Planes nodes and planes, which LUC3D draws in 3D: the same cage
+	from campy import cagefile
+	back = cagefile.FromLuc3d(out["package"])
+	assert np.allclose(back.corners, CORNERS) and abs(back.height - 180.0) < 1e-6
+	assert [q["name"] for q in cagefile.ReadLuc3dSession(out["package"])["metadata"]["lucid"]["planes"]] == \
+		["floor", "wall 1", "wall 2", "wall 3", "wall 4"]
+	# A labeller's save keeps the provenance, cage and all, and the planes
+	saved_path = correct(out["package"], str(made["tmp"] / "round1.labels.slp"))
+	saved = sio.load_slp(saved_path)
 	assert saved.provenance[labelpack.CAGE_KEY] == entry
+	assert np.allclose(cagefile.FromLuc3d(saved_path).corners, CORNERS)
 
 
 def test_without_a_cage_the_package_is_as_before(made, tmp_path):
 	out = pack(made)
 	assert not out["cage"]
 	assert set(sio.load_slp(out["package"]).provenance) - {"filename"} == {"campy-label-pack"} # sleap-io adds filename
+	from campy import cagefile
+	assert "metadata" not in cagefile.ReadLuc3dSession(out["package"])
 	assert not os.path.exists(os.path.join(out["folder"], "calibration.cage.json"))
 	# --cage off: none either, though the calibration has one; a package packed again loses the old one's file
 	write_cage(made)

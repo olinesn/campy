@@ -618,3 +618,53 @@ def test_cage_files_read_as_expected():
 		if fitted is not None:
 			assert same_ring(fitted.corners, e["in_calibration"]["corners"]), name
 			assert np.allclose(fitted.up, e["in_calibration"]["up"], atol=1e-5), name
+
+
+def test_a_cage_goes_into_a_slp_as_luc3d_draws_it_and_comes_back_the_same(tmp_path):
+	# campy-live-export and campy-label-pack put the cage in their .slp as LUC3D's Define Planes state
+	# (cagefile.WriteLuc3dPlanes), which LUC3D draws in 3D. campy-cage --from-luc3d's reader, made for LUC3D's own
+	# projects, finds the same cage there again, for each of the shared cage files
+	h5py = pytest.importorskip("h5py")
+	from campy import cagefile
+	expected = json.load(open(os.path.join(CAGE_FILES, "expected.json")))
+	for name in expected["files"]:
+		cage = pose3d.Cage.Load(os.path.join(CAGE_FILES, name))
+		slp = str(tmp_path / (name + ".slp"))
+		with h5py.File(slp, "w") as f: # a session as sleap-io writes it, with something of LUC3D's own already there
+			f.create_dataset("sessions_json", data=[np.bytes_(json.dumps({"calibration": {},
+				"metadata": {"lucid": {"visibility": {"kept": True}}}}))], maxshape=(None,))
+			cagefile.WriteLuc3dPlanes(f, cage)
+		back = cagefile.FromLuc3d(slp)
+		assert same_ring(back.corners, cage.corners), name
+		assert np.allclose(back.up, cage.up, atol=1e-6) and abs(back.height - cage.height) < 1e-3, name
+		lucid = cagefile.ReadLuc3dSession(slp)["metadata"]["lucid"]
+		assert lucid["visibility"] == {"kept": True}, name
+		points, planes = cage.Arena()
+		assert [(n["id"], n["name"]) for n in lucid["planeNodes"]] == [(p["id"], p["name"]) for p in points], name
+		assert [(q["id"], q["name"], q["nodeIds"]) for q in lucid["planes"]] == \
+			[(q["id"], q["name"], q["points"]) for q in planes], name
+		# The floor filled, its middle the view's origin and up its up; the walls open, so the animals show
+		filled = [q["name"] for q in lucid["planes"] if q.get("filled")]
+		assert filled == [q["name"] for q in planes if q["role"] == "floor"], name
+		assert lucid["planeOrigin"]["sourcePlane"] == filled[0], name
+		assert np.allclose(lucid["planeOrigin"]["origin"], np.mean(cage.corners, 0), atol=1e-6), name
+		assert np.allclose(lucid["planeOrigin"]["zAxis"], cage.up), name
+		# Each plane's edges go once around its outline
+		for q in lucid["planes"]:
+			ring = [a for a, _ in q["edges"]]
+			assert [b for _, b in q["edges"]] == ring[1:] + ring[:1] and len(set(ring)) == len(ring), (name, q["name"])
+	# A floor drawn in LUC3D with its origin node inside: the node stays on the plane, out of its outline
+	lucid = cagefile.ReadLuc3dSession(str(tmp_path / "v2-planes-only.cage.json.slp"))["metadata"]["lucid"]
+	origin = [n["id"] for n in lucid["planeNodes"] if n["name"] == "origin"][0]
+	ground = [q for q in lucid["planes"] if q["name"] == "Ground"][0]
+	assert origin in ground["nodeIds"] and all(origin not in e for e in ground["edges"]) and len(ground["edges"]) == 4
+
+
+def test_a_planes_outline_leaves_out_points_inside_it():
+	from campy import cagefile
+	square = [[0, 0, 5], [10, 0, 5], [10, 10, 5], [0, 10, 5]]
+	for order in ([0, 1, 2, 3], [2, 0, 3, 1]):
+		pts = [square[i] for i in order] + [[5, 5, 5], [5, 0, 5]] # one inside, one on an edge
+		ring = [order[i] for i in cagefile.Outline(pts) if i < 4]
+		assert len(cagefile.Outline(pts)) == 4 and sorted(ring) == [0, 1, 2, 3]
+		assert any(ring == list(np.roll([0, 1, 2, 3], k)) or ring == list(np.roll([3, 2, 1, 0], k)) for k in range(4))

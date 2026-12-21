@@ -730,9 +730,9 @@ def RecordingStatus(folder):
 
 
 def Alerts(folder, keep=200):
-	"""The alerts' logs in the recording's folder (JSON lines): (open ones, the last resolved ones)."""
+	"""The alerts' logs in the recording's folder (JSON lines: endsummary.ALERT_LOGS): (open ones, the last resolved ones)."""
 	latest = collections.OrderedDict()
-	for name in ("alerts.log", "alerts-live.log"):
+	for name in endsummary.ALERT_LOGS:
 		try:
 			with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
 				lines = collections.deque(f, maxlen=keep)
@@ -863,9 +863,7 @@ def CalibrateCheck(config, missing=None):
 	warning: the videos are recorded, and the calibration is left for later.
 	"""
 	from campy import calibrate, newfiles
-	names = config.Value("videoFilename", "")
-	if not any(newfiles.CALIBRATION_WORD in os.path.basename(str(n)).lower() for n in
-			(names if isinstance(names, list) else [names])):
+	if not newfiles.CalibrationNames(config.Value("videoFilename", "")):
 		return None
 	options = (config.post or {}).get("calibrate") or {}
 	if not options:
@@ -940,6 +938,12 @@ def Ended(status):
 	except Exception as e:
 		clean, why = False, "could not be told ({})".format(e)
 	status["clean"] = {"clean": bool(clean), "why": why}
+	try:
+		nothing = post.NothingRecorded(status["folder"])
+	except Exception:
+		nothing = ""
+	if nothing:
+		status["clean"]["nothing"] = nothing # the page: "Previous start: nothing was recorded", not "didn't end cleanly"
 	return status
 
 
@@ -1878,6 +1882,13 @@ class Panel:
 		s = self.session
 		if s is None:
 			return "Nothing is recording."
+		if s.StopStarting(level):
+			# Before campy-acquire has started (SpikeGLX's run and RECORDER starting, campy-live loading its models,
+			# campy-box setting its board up): the start ends with nothing recorded, as at Ctrl-C. Before December 2026
+			# this Stop found no campy-acquire ("campy-acquire isn't running."), or, with a Pico, SpikeGLX or RECORDER,
+			# waited for campy-acquire's loop: either way the recording started
+			Say("Stop asked from the page before the recording started: nothing is recorded.")
+			return None
 		if self.devices is not None and level == 1:
 			# The Pico (after its bout, or now), then campy, then SpikeGLX: from the session's main thread
 			if mode not in ("bout", "now"):
@@ -2693,7 +2704,14 @@ class Panel:
 			self.wanted = None
 			if self.session is not None and self.session.folder:
 				self.last = Ended(self.session.StatusDict())
-				if copy_to:
+				from campy import post
+				nothing = post.NothingRecorded(self.session.folder)
+				if copy_to and nothing:
+					# A start that failed before the cameras opened: its folder holds only logs, and copied to the share
+					# it was taken for a recording whose videos had been deleted (2026-12-17). Kept here, with its logs
+					Say("Not copied into {}: {}. Its logs stay on this computer, in {}.".format(copy_to, nothing,
+						self.session.folder))
+				elif copy_to:
 					# The computer kept awake while it copies as while it recorded: the recording's keepAwake
 					self.copies.Add(self.session.folder, copy_to, delete=bool(fields.get("copy_delete")),
 						keep_awake=bool(self.session.config.Value("keepAwake", True)))

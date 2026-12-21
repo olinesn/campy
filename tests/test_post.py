@@ -200,6 +200,79 @@ def test_what_a_clean_stop_is(tmp_path):
 	assert post.CleanStop(str(tmp_path / "f"))[0] is False
 
 
+def failed_start(folder, problem="RECORDER USGH didn't start: RECORDER USGH closed 5 s after it started (exit code "
+		"3221225477), writing no audio."):
+	# What a start that failed before campy-acquire ran leaves, as on the Dell Pro Tower Plus on 2026-12-17 (its
+	# launcher.json's keys as campy-session wrote them, the folder's files by name): logs and RECORDER's settings only
+	for name in ("logs/session-config.yaml", "logs/campy-acquire.yaml", "logs/session-config.original.yaml",
+			"audio/avisoft.json", "audio/campytwomics.ini", "audio/ch1/ch1.log", "audio/ch1/filenumber.txt"):
+		(folder / name).parent.mkdir(parents=True, exist_ok=True)
+		(folder / name).write_text("x")
+	(folder / "launcher.json").write_text(json.dumps({"schema": 1, "state": "failed", "folder": str(folder), "parts": {},
+		"problems": [{"time": "2026-12-17T16:16:24.963-05:00", "text": problem}], "video": True,
+		"recording": {"started": None, "elapsed_s": None, "planned_s": 30000.0, "stop_asked": 0}}))
+	return folder
+
+
+def test_a_start_that_never_ran_campy_acquire_says_nothing_was_recorded(tmp_path):
+	# Not "campy-acquire had not ended ... (campy-session stopped while it recorded?)": it never started, and the folder
+	# holds no recording. The panel keeps such a folder off the share (two were taken for lost videos, 2026-12-17)
+	folder = failed_start(tmp_path / "2026-12-17_16-16-19")
+	why = "nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: RECORDER USGH closed 5 s " \
+		"after it started (exit code 3221225477), writing no audio.)"
+	assert post.NothingRecorded(str(folder)) == why
+	assert post.CleanStop(str(folder)) == (False, why)
+
+
+@pytest.mark.parametrize("recorded", ["audio/ch1/campytwomics_00001.wav", "Camera0/0.mp4", "spikeglx/run_g0_t0.imec0.ap.bin",
+	"campy-live.npy"])
+def test_a_folder_with_anything_recorded_in_it_is_never_said_empty(tmp_path, recorded):
+	# RECORDER wrote audio before the cameras failed, a camera's file, SpikeGLX's, campy-live's: something was recorded
+	folder = failed_start(tmp_path / "2026-12-17_16-16-19")
+	(folder / recorded).parent.mkdir(parents=True, exist_ok=True)
+	(folder / recorded).write_bytes(b"\0" * 10)
+	assert post.NothingRecorded(str(folder)) == ""
+
+
+def test_ready_and_stop_files_and_campy_boxs_logs_are_no_recording(tmp_path):
+	# campy-live's and campy-box's ready files, the stop files campy-session writes them, and campy-box's logs (its task
+	# starts at the first camera frame, so with no campy-acquire it never ran) are nothing recorded. Before, a start stopped
+	# as campy-box set its board up left campy-box.stop (campy-box doesn't remove it) and campy-box's logs, and its folder
+	# was taken for a recording, copied to the share (December 2026)
+	folder = failed_start(tmp_path / "2026-12-20_23-10-00", problem="Stopped (the page's Stop) before the recording "
+		"started: nothing was recorded.")
+	for name in ("logs/campy-live.ready", "logs/campy-live.stop", "logs/campy-box.ready", "logs/campy-box.stop",
+			"logs/campy-watch.stop", "box/campy-box.events.jsonl", "box/campy-box.board.txt", "box/campy-box.task.yaml"):
+		(folder / name).parent.mkdir(parents=True, exist_ok=True)
+		(folder / name).write_text("x")
+	assert post.NothingRecorded(str(folder)) == "nothing was recorded: campy-acquire never started (Stopped (the " \
+		"page's Stop) before the recording started: nothing was recorded.)"
+	(folder / "boxes").mkdir() # only campy-box's own folder
+	(folder / "boxes" / "events.jsonl").write_text("x")
+	assert post.NothingRecorded(str(folder)) == ""
+
+
+def test_only_a_start_with_no_campy_acquire_is_said_empty(tmp_path):
+	# campy-acquire started (cut short or ended), the Video switch off (the Pico and SpikeGLX record), no or an unreadable
+	# launcher.json: never "nothing was recorded"
+	cases = {"started": {"parts": {"acquire": {"state": "running", "pid": 4}}}, "video off": {"parts": {}, "video": False}}
+	for name, status in cases.items():
+		folder = failed_start(tmp_path / name)
+		(folder / "launcher.json").write_text(json.dumps(status))
+		assert post.NothingRecorded(str(folder)) == "", name
+	folder = failed_start(tmp_path / "unreadable")
+	(folder / "launcher.json").write_text("{")
+	assert post.NothingRecorded(str(folder)) == ""
+	(folder / "launcher.json").unlink()
+	assert post.NothingRecorded(str(folder)) == ""
+	assert post.NothingRecorded(str(tmp_path / "not there")) == ""
+	# No problem written: said without a reason
+	folder = failed_start(tmp_path / "no reason")
+	status = json.loads((folder / "launcher.json").read_text())
+	(folder / "launcher.json").write_text(json.dumps(dict(status, problems=[])))
+	assert post.NothingRecorded(str(folder)) == "nothing was recorded: campy-acquire never started"
+
+
 def test_square_brackets_in_the_recordings_path_are_part_of_its_name(tmp_path):
 	# A lab folder such as "M12 [ChR2]": its cameras are found, so a clean stop is one and its steps run
 	folder = recording(tmp_path / "data" / "M12 [ChR2]")

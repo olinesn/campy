@@ -26,7 +26,9 @@ folder, next to the camera folders:
                        which LUC3D finds beside calibration.toml. The same
                        cage goes in campy-live.slp's provenance ("campy-cage",
                        as campy-label-pack writes it), which LUC3D's File >
-                       Load SLP reads.
+                       Load SLP reads, and in its session as LUC3D's Define
+                       Planes nodes and planes, which LUC3D draws in its 3D
+                       view, standing it on the cage's floor.
   skeleton.json        the model's skeleton
                        These three are LUC3D's session folder: File > Load
                        Session Folder, the recording's folder. 2D only (LUC3D
@@ -676,6 +678,9 @@ def Export(recording, log, calibration=None, skeleton=None, cameras=None, frames
 			(files[c + 1], 0, 0, 0)] for c in range(len(cams))])
 		if with3d and len(layout.kept):
 			Write3D(files[0], rows, place, layout)
+		if cage is not None: # LUC3D draws it in its 3D view, as Define Planes nodes and planes (cagefile)
+			from campy import cagefile
+			cagefile.WriteLuc3dPlanes(files[0], cage[0])
 		for f in files:
 			f.close()
 		sio.save_skeleton(skel, out["skeleton"])

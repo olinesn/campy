@@ -1,6 +1,6 @@
 # Recording folders: what they hold and how they were made
 
-Each run of `campy-acquire` records into a new folder inside `videoFolder`, named by the date and time it started (`2026-10-23_14-05-11`). This page covers what goes into that folder, the `session.json` that records how the recording was made, how to enter the experiment's details, and the warnings campy shows at startup when a config relies on a default that has changed.
+Each run of `campy-acquire` records into a new folder inside `videoFolder`, named by the date and time it started (`2026-10-23_14-05-11`). A calibration recording's folder ends in `_calibration` (`2026-12-18_14-30-05_calibration`: [Calibration recordings are marked](#calibration-recordings-are-marked)). This page covers what goes into that folder, the `session.json` that records how the recording was made, how to enter the experiment's details, and the warnings campy shows at startup when a config relies on a default that has changed.
 
 ## What is in the folder
 
@@ -36,6 +36,16 @@ A camera whose ffmpeg was restarted during the recording (`restartFfmpeg`, see [
 **A recording cut short** (campy killed, a power cut, the computer crashed) has no totals in its cameras' "metadata.csv" (`framesWritten` is missing). Its "frametimes.npy" can then have rows for frames that never reached the video: a frame gets its row as it is queued for the encoder, a second or more before it is in the file, and a fragmented MP4 ends at its last fragment written. The last frame written can also be cut in the middle, and an encoder's frame just before it (a B-frame) can be missing. `campy-live-export`, `campy-label-pack` and `campy-session post`'s join read which frames each video file holds, from its packets (without decoding: seconds for an hour of video), and keep only those frames' rows, as campy does itself when a recording ends normally. They say how many rows were left out. If ffmpeg can't open the file at all, the export keeps every row and says the last frames' results may be off. An .avi file is never counted this way, since its packets have no timestamps: the export keeps every row and says so, as for a file ffmpeg can't open. An .mp4 or .mkv file is counted at any frame rate (an .mkv's timestamps are whole milliseconds; up to this version, one at 60 or 80 fps could not be counted). A camera whose ffmpeg was restarted is joined with `campy-session post <folder> --only join --force` (post's steps run after a crash only with `--force`).
 
 `campy-live-export` later adds `campy-live.slp`, `skeleton.json`, `calibration.toml` and `points3d.h5`, and `calibration.cage.json` when the calibration has a cage that fits it, which also goes into `campy-live.slp` ([The cage file](cage-file.md)) (see [Live tracking](live-tracking.md)).
+
+## Calibration recordings are marked
+
+A calibration recording (a `videoFilename` with "calibration" in it, so each camera's video goes into `<camera>/calibration_images/`) is marked as one, so it isn't taken for an ordinary recording beside them, on a share or in LUC3D:
+
+- **Its folder's name** ends in `_calibration`, after the date and time: `2026-12-18_14-30-05_calibration` (two in the same second: `..._calibration_2`). The date stays first, so folders still sort by when they were made. A copy of the folder, made by the panel or by the `copy` step after the recording, keeps the name. `labelCalibrationFolder: False` in the config (or the rig profile) names it by the date and time only, as before ([settings reference](config-reference.md)).
+- **`session.json`** has `"calibrationRecording": true` (`false` for any other recording), whatever the folder is called. (Not to be confused with `calibration` in [campy-live-session.json](#campy-live-sessionjson), which names the calibration a recording was tracked with.)
+- **The recording panel** shows a grey **Calibration recording** label at the top of the page, beside the folder's path, while it records and after. Below, the box about the recording that ended is titled **Previous calibration recording: …** (**After the calibration recording** while its steps run).
+
+Calibration folders named by the date and time only are older ones (campy 2.12.0 and before). They still work as before: a `live: calibration:` folder finds the newest calibration by date among old and new names alike, and calibrat3, `campy-cage` and LUC3D find a calibration's videos by `calibration_images/`, not by the folder's name.
 
 ## session.json
 
@@ -171,6 +181,7 @@ Each warning appears only where it applies (`cameraGamma` and `cameraLinkLimitMB
 | `writeQueueMaxSec` | 2.1.0 | `None` (no limit) | 5 s, then frames are dropped and counted | always |
 | `fragmentedVideo` | 2.1.0 | `False` (plain MP4) | `True` | .mp4 or .mov videos |
 | `sessionFolder` | 2.1.0 | `False` (records into `videoFolder` itself) | `True` | always |
+| `labelCalibrationFolder` | 2.13.0 | `False` (a calibration's folder named `<date_time>`) | `True` (`<date_time>_calibration`) | a calibration video |
 | campy-live `--fixed-crops` | 2.1.0 | `off` | `auto` (on with a GPU) | a GPU |
 | campy-live `--cuda-graphs` | 2.1.0 | `off` | `auto` (on with a GPU) | a GPU |
 | campy-live `--fast-upsample` | 2.1.0 | `off` | `auto` (on with ROCm) | ROCm |

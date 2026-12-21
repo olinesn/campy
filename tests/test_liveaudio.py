@@ -8,7 +8,7 @@ header whose sizes are 0 until the file is closed, then a chunk of its own
 after the samples (as RECORDER's on 2026-12-10).
 """
 
-import json, os, struct, threading, time
+import json, os, struct, threading, time, types
 
 import numpy as np
 import pytest
@@ -181,6 +181,29 @@ def test_the_level_peak_and_clipping():
 	assert channel.Peak(1.5) == pytest.approx(0.0, abs=0.01) and channel.Level() == pytest.approx(-60, abs=0.1)
 	channel.Add(np.full(100, 0.001), now=1.1 + liveaudio.PEAK_HOLD_S)
 	assert channel.Peak(1.1 + liveaudio.PEAK_HOLD_S) == pytest.approx(-60, abs=0.1)
+
+
+def test_a_channel_counts_its_samples_only_once_their_level_and_columns_are_made(monkeypatch):
+	# Another thread (the window's, a test's) that sees the count must see what was made of every sample it counts.
+	# The count went up first: a reader saw a new file's samples counted while the newest column was still the old
+	# file's tone (test_the_section_reads_recorders_files_as_they_grow_in_its_own_thread, on CI's Windows and ARM
+	# runners, 19 December 2026). Each FFT sees the count as it was before this Add
+	channel = liveaudio.Channel("ch1", RATE)
+	seen, rfft = [], np.fft.rfft
+
+	def Watched(*a, **k):
+		seen.append((channel.samples, len(channel.recent)))
+		return rfft(*a, **k)
+
+	monkeypatch.setattr(np.fft, "rfft", Watched)
+	channel.Add(tone(0.05, 30, 0.2), now=0.0)
+	assert seen == [(0, len(channel.recent))] and channel.samples == RATE // 20
+	assert abs(channel.Strongest() - 30e3) < 500
+	channel.Add(tone(0.05, 45, 0.2), now=0.05)
+	assert seen[1] == (RATE // 20, len(channel.recent)) and channel.samples == RATE // 10
+	assert abs(channel.Strongest() - 45e3) < 500
+	channel.Add(tone(0.0001, 45, 0.2), now=0.1) # fewer samples than a column: counted all the same
+	assert len(seen) == 2 and channel.samples == RATE // 10 + int(0.0001 * RATE)
 
 
 def test_the_416h_sync_bit_is_not_sound():
@@ -531,3 +554,189 @@ def test_a_band_above_the_files_nyquist():
 	assert channel.band[1] == 22050 and channel.band[0] >= 20000 # 20-22 kHz of it
 	low = liveaudio.Channel("ch1", 22050)
 	assert low.band[0] > 0 and low.band[1] == 11025 # all of it
+
+
+# -------------------------------------------------------------- the strip's pace (smooth, as the cameras)
+
+class Clock:
+	"""The section's clock, the test's own: liveaudio's time.perf_counter (Now, which also times the looks: 0 ms
+	here), and its sleep (between reads of a ring's pointer) moving it on. Its time.monotonic moves on only every
+	tick, as on Windows before Python 3.13 (1/64 s: GetTickCount64), to show the section doesn't place the strip by
+	it."""
+
+	def __init__(self, monkeypatch, tick=1 / 64):
+		self.now = 0.0
+		monkeypatch.setattr(liveaudio, "time", types.SimpleNamespace(perf_counter=lambda: self.now,
+			monotonic=lambda: self.now // tick * tick, sleep=self.Sleep))
+
+	def Sleep(self, seconds):
+		self.now += seconds
+
+
+STEP = 8192 # RECORDER moves its ring's pointer every 8,192 samples (33 ms at 250 kHz)
+
+
+class Steps:
+	"""RECORDER writing two channels into ring.wav (by the tests' writer, as the stand-in RECORDER writes it), a
+	step at a time, each written its delay after its last sample was recorded (Due), at the earliest the step before
+	it; a 60 kHz call at call_s in the sound."""
+
+	def __init__(self, path, delay, call_s=1.0):
+		self.ring = RingWriter(path, RATE, 2, 1 << 20)
+		self.delay, self.call_s, self.steps, self.due = delay, call_s, 0, delay(0)
+
+	def Write(self, now):
+		"""The steps due by now; how many."""
+		n = 0
+		while now >= self.due:
+			t = (self.steps * STEP + np.arange(STEP)) / RATE
+			x = np.random.default_rng(self.steps).normal(0, 0.003, STEP)
+			call = (t >= self.call_s) & (t < self.call_s + 0.02)
+			x[call] += 0.3 * np.sin(2 * np.pi * 60e3 * t[call])
+			self.ring.Write(pcm(np.stack([x, x], 1)).tobytes())
+			self.steps += 1
+			self.due = max(self.due, self.delay(self.steps))
+			n += 1
+		return n
+
+
+def CallX(picture, row=0):
+	# Where the call's left edge is in a channel's strip (x in the section's picture, right of its kHz labels); None
+	y = liveaudio.TITLE_H + row * liveaudio.ROW_H + 2
+	lit = picture[y:y + liveaudio.ROW_H - 4, liveaudio.LEFT + 80:].astype(int).sum(-1).max(axis=0) > 600
+	return liveaudio.LEFT + 80 + int(np.argmax(lit)) if lit.any() else None
+
+
+@pytest.mark.parametrize("tick", [1e-9, 1 / 64], ids=["fine-monotonic", "windows-py312-monotonic"])
+def test_the_strip_moves_evenly_whenever_recorders_steps_come(tmp_path, monkeypatch, tick):
+	# The owner saw the strip "quite choppy, compared to the cameras and tracking" (Dell Pro Tower Plus, 18 December
+	# 2026): drawn up to the newest sound, it jumped a step (33 or 66 ms) at a time, when the section next looked.
+	# Here RECORDER writes each step 15-35 ms after it was recorded, at random; the section looks every 10 ms and the
+	# window shows it 60 times a second, on the test's own clock. A call in the sound moves left, from one shown
+	# picture to the next, as far as the time between them (4 or 5 pixels at 3.8 ms a pixel): never not at all,
+	# never back, never a step at once, whether its step came just before a look or between two. Also where
+	# time.monotonic moves on only every 1/64 s, as on that PC's Python 3.12: placed by it, the strip moved 15.6 or
+	# 31.2 ms at a time (4 or 8 pixels)
+	clock = Clock(monkeypatch, tick)
+	audio = tmp_path / "audio"
+	audio.mkdir()
+	rng = np.random.default_rng(1)
+	recorder = Steps(str(audio / "ring.wav"), lambda k: (k + 1) * STEP / RATE + rng.uniform(0.015, 0.035))
+	section = section_at(str(audio))
+	section.Want(1500, section.Height(2))
+	ps = liveaudio.SECONDS / (1500 - liveaudio.LEFT - 4)
+	shows, unread, frame = [], False, 0
+	for ms in range(3500):
+		clock.now = ms / 1000
+		unread |= recorder.Write(clock.now) > 0 # sound written since the last look
+		if ms % 10 == 0:
+			section.Look(now=clock.now)
+			unread = False
+		if ms >= np.ceil(frame * 1000 / 60):
+			frame += 1
+			picture = section.Picture() # the window's, at the clock's now
+			shows.append((clock.now, CallX(picture), CallX(picture, 1), unread))
+	late = [s for s in shows if s[0] >= 1.6] # the call in the strip, and the lag settled
+	assert all(x is not None and x == x2 for _, x, x2, _ in late) # both channels alike
+	moved = -np.diff([x for _, x, _, _ in late])
+	assert set(moved) <= {4, 5}, sorted(moved)
+	assert any(u for *_, u in late[1:]) # some shown with a step written but not read yet: they moved as the rest
+	elapsed = late[-1][0] - late[0][0]
+	assert abs(moved.sum() * ps - elapsed) <= liveaudio.LAG_SLEW * elapsed + ps
+	strip = section.Strip() # the summary's audio_strip
+	assert strip["per_s"] == pytest.approx(60, abs=1) and strip["step_ms"]["p50"] == pytest.approx(1000 / 60, abs=1)
+
+
+def test_the_strip_waits_for_late_sound_and_never_goes_back(tmp_path, monkeypatch):
+	# A step 0.4 s late (a hiccup): the strip goes on until it reaches the newest sound, waits there (never past it,
+	# no blank at its right edge), and goes on once the sound comes, never back. Sound lost (the waits all 1 s longer
+	# from then on): its lag goes to the new one at once, not 5% at a time
+	clock = Clock(monkeypatch)
+	audio = tmp_path / "audio"
+	audio.mkdir()
+	recorder = Steps(str(audio / "ring.wav"), lambda k: (k + 1) * STEP / RATE + 0.02 + (0.4 if k == 60 else 0))
+	section = section_at(str(audio))
+	section.Want(1500, section.Height(2))
+	edges = []
+	for ms in range(4000):
+		clock.now = ms / 1000
+		recorder.Write(clock.now)
+		if ms % 10 == 0:
+			section.Look(now=clock.now)
+		if ms % 16 == 0:
+			section.Picture()
+			if section.shown: # sound, so a strip
+				shown = section.shown[0]
+				edges.append((clock.now, section.Edge(), shown.end * shown.tape.ps))
+	t, edge, newest = (np.array(x) for x in zip(*edges))
+	assert np.all(edge <= newest + 1e-9) and np.all(np.diff(edge) >= 0)
+	held = (t > 2.0) & (t < 2.4)
+	assert np.any(np.diff(edge)[held[1:]] == 0) # it waited for the late step
+	after = t > 3.0
+	assert np.all(np.diff(edge)[after[1:]] > 0) # and goes on evenly again
+	pace = section.channels["ch1"].pace
+	lag = liveaudio.Lag(pace.anchor, clock.now)
+	pace.Got(clock.now + 0.01, edge[-1] - 1.0, edge[-1] - 0.97) # sound lost: a wait 1 s longer
+	for k in range(1, 200):
+		pace.Got(clock.now + 0.01 + k * 0.033, edge[-1] - 1.0 + k * 0.033, edge[-1] - 0.97 + k * 0.033)
+	assert liveaudio.Lag(pace.anchor, clock.now + 6.6) == pytest.approx(lag + 1.0, abs=0.06)
+
+
+def test_the_pace_lag_is_the_longest_wait_and_changes_slowly():
+	# Steps of 33 ms found 20-30 ms after they ended: the strip's lag the longest wait (a step and the most it was
+	# late) and LAG_MARGIN_S; its right edge goes on as the clock does, within LAG_SLEW
+	pace = liveaudio.Pace()
+	assert pace.At(0.0) is None
+	rng = np.random.default_rng(3)
+	step = STEP / RATE
+	waits = [] # (a look, its wait)
+	for k in range(1, 200):
+		now = k * step + rng.uniform(0.02, 0.03)
+		if k > 1:
+			waits.append((now, now - (k - 1) * step))
+		pace.Got(now, (k - 1) * step, k * step)
+	recent = [w for at, w in waits if at >= now - liveaudio.LAG_WINDOW_S]
+	assert pace.anchor[2] == pytest.approx(max(recent) + liveaudio.LAG_MARGIN_S, abs=1e-9)
+	assert liveaudio.Lag(pace.anchor, now + 1) == pytest.approx(pace.anchor[2], abs=1e-9) # reached
+	t = np.arange(now, now + 1, 0.001)
+	at = np.array([pace.At(x) for x in t])
+	assert np.all(np.abs(np.diff(at) / 0.001 - 1) <= liveaudio.LAG_SLEW + 1e-9)
+	# One step 0.5 s late (a hiccup): the lag goes at most LAG_ABOVE_S above the median wait, at LAG_SLEW
+	late = 200 * step + 0.5
+	pace.Got(late, 199 * step, 200 * step)
+	middle = np.median([w for at, w in waits if at >= late - liveaudio.LAG_WINDOW_S] + [late - 199 * step])
+	assert pace.anchor[2] == pytest.approx(middle + liveaudio.LAG_ABOVE_S + liveaudio.LAG_MARGIN_S, abs=1e-9)
+	assert liveaudio.Lag(pace.anchor, late + 0.1) - pace.anchor[1] == pytest.approx(liveaudio.LAG_SLEW * 0.1)
+
+
+@pytest.mark.parametrize("w", [1318, 200]) # a pixel 3.8 ms (less than a column) or 25 ms (two and a half)
+def test_a_strips_pixels_are_drawn_once_whatever_the_chunks(w):
+	# Each pixel is a fixed stretch of the sound, drawn once all its columns are made: in chunks as the sound comes,
+	# the same as at once
+	rng = np.random.default_rng(4)
+	x = pcm(tone(1.5, 45, 0.05) + tone(1.5, 90, 0.05) + rng.normal(0, 0.003, int(1.5 * RATE))) / 32768
+	chunked, whole = liveaudio.Channel("ch1", RATE), liveaudio.Channel("ch1", RATE)
+	tape = liveaudio.Tape(chunked, w, 60, liveaudio.SECONDS, liveaudio.RANGE_DB)
+	for k, chunk in enumerate(np.array_split(x, 97)):
+		chunked.Add(chunk, now=k * 0.015)
+		tape.Update(k * 0.015)
+	whole.Add(x)
+	once = liveaudio.Tape(whole, w, 60, liveaudio.SECONDS, liveaudio.RANGE_DB)
+	once.Update(0.0)
+	assert tape.end == once.end and abs(tape.end * tape.ps - whole.made * whole.Seconds()) <= tape.ps
+	p = np.arange(tape.end - tape.n, tape.end) % tape.n
+	np.testing.assert_allclose(tape.db[:, p], once.db[:, p], atol=1e-4, equal_nan=True)
+	drawn = once.db[:, np.arange(once.end - int(1.4 / once.ps), once.end) % once.n]
+	assert np.isfinite(drawn).all()
+	# Each row the loudest of its bins, the top the highest: the tones' rows
+	bins = len(whole.bins)
+	row = lambda khz: int((whole.band[1] - khz * 1e3) / (RATE / whole.nfft) * once.h / bins)
+	mean = drawn.mean(axis=1)
+	assert abs(int(np.argmax(mean[:30])) - row(90)) <= 1 and abs(30 + int(np.argmax(mean[30:])) - row(45)) <= 1
+	# A pixel: its columns' (the middle one's, or the mean of those whose middles are in it)
+	p = once.end - 5
+	first, last = once.Columns(np.array([p]))
+	assert last[0] - first[0] + 1 in ({1} if once.ps < once.cs else {2, 3})
+	columns = whole.columns[np.arange(first[0], last[0] + 1) % len(whole.columns)][:, ::-1]
+	rows = np.maximum.reduceat(columns, (np.arange(once.h) * bins) // once.h, axis=1)
+	np.testing.assert_allclose(once.db[:, p % once.n], rows.mean(axis=0), atol=1e-4)

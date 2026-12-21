@@ -107,6 +107,10 @@ campy already puts how a file was made. The entry (CageEntry):
   calibration  {file: its name, sha256: of the calibration.toml read}
   source       {file: the cage file's name, sha256: of it}
 
+The package's session has it too, as LUC3D's Define Planes nodes and planes
+(metadata.lucid, cagefile.WriteLuc3dPlanes), so LUC3D draws its floor and
+walls in the 3D view, luc3d.sleap.ai 1.0.6 included.
+
 The re-base rule (CageNow is the reference). Provenance is kept verbatim, so
 after LUC3D's Set as New Calibration (the whole project moved by p' = R·p + t,
 each camera's rotation R_c' = R_c·Rᵀ and translation t_c' = t_c - R_c'·t) the
@@ -750,6 +754,9 @@ def Pack(sample_path, recordings, out=None, name=None, skeleton=None, calibratio
 					a.copy(a[key], b, key)
 			b["metadata"].attrs["format_id"] = max(float(b["metadata"].attrs["format_id"]),
 				float(a["metadata"].attrs["format_id"]))
+			if cage_entry is not None and "sessions_json" in b: # LUC3D draws it in 3D, as Define Planes (cagefile)
+				from campy import cagefile
+				cagefile.WriteLuc3dPlanes(b, pose3d.Cage.FromJson(cage_entry["cage"]))
 			Int32Videos(b)
 		with open(os.path.join(folder, "sets.csv"), "w", newline="") as f:
 			w = csv.DictWriter(f, fieldnames=list(table[0]))

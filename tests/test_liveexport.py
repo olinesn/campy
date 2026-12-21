@@ -231,6 +231,14 @@ def test_the_calibrations_cage_comes_beside_its_calibration_under_campys_names(r
 	assert np.allclose(entry["cage"]["corners"], corners, atol=1e-3) and set(entry["cage"]["clicks"]) == set(CAMERAS)
 	assert [c["name"] for c in entry["cameras"]] == CAMERAS and [c["calibrationName"] for c in entry["cameras"]] \
 		== CALIBRATION_NAMES
+	# ... and in its session as LUC3D's Define Planes nodes and planes, which LUC3D draws in 3D: the same cage
+	from campy import cagefile
+	back = cagefile.FromLuc3d(out["slp"])
+	assert np.allclose(back.corners, corners, atol=1e-3) and abs(back.height - 180.0) < 1e-6
+	lucid = cagefile.ReadLuc3dSession(out["slp"])["metadata"]["lucid"]
+	assert [q["name"] for q in lucid["planes"]] == ["floor", "wall 1", "wall 2", "wall 3", "wall 4"]
+	assert np.allclose(lucid["planeOrigin"]["origin"], [0, 0, 0], atol=1e-6)
+	assert len(sio.load_slp(out["slp"]).sessions) == 1 # sleap-io still reads the session
 	# One drawn on another calibration is not exported, and said
 	other = [scene3d.look_at(n, eye) for n, eye in zip(CALIBRATION_NAMES, [(40, 30, 700), (-560, -280, 450),
 		(530, -300, 470)])]
@@ -239,6 +247,7 @@ def test_the_calibrations_cage_comes_beside_its_calibration_under_campys_names(r
 	out = liveexport.Export(rec, log, force=True)
 	assert "cage" not in out and not os.path.exists(os.path.join(rec, "calibration.cage.json"))
 	assert labelpack.CAGE_KEY not in sio.load_slp(out["slp"]).provenance
+	assert "metadata" not in cagefile.ReadLuc3dSession(out["slp"])
 	assert "is not exported" in capsys.readouterr().out
 
 

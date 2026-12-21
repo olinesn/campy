@@ -1028,14 +1028,14 @@ def test_campy_live_makes_the_3d_while_the_model_runs_on_the_next_set(tmp_path, 
 	monkeypatch.setattr(live.MODELS["seeing"], "Predict", Predict)
 	update = pose3d.Tracker.Update
 	seen = []
-	def Update(tracker, keypoints, scores=None, frame=None):
+	def Update(tracker, keypoints, scores=None, frame=None, later=False):
 		if not seen:
 			deadline = time.monotonic() + 10
 			while len(predicted) < 2:
 				assert time.monotonic() < deadline, "the model did not go on to the next set"
 				time.sleep(0.001)
 		seen.append(frame)
-		return update(tracker, keypoints, scores, frame)
+		return update(tracker, keypoints, scores, frame, later)
 	monkeypatch.setattr(pose3d.Tracker, "Update", Update)
 	out = str(tmp_path / "live3d")
 	assert run_live(name(), out, args, frames=600) == 0
@@ -1047,7 +1047,7 @@ def test_campy_live_makes_the_3d_while_the_model_runs_on_the_next_set(tmp_path, 
 def test_campy_live_stops_at_a_3d_error(tmp_path, monkeypatch):
 	from campy import pose3d
 	args, truth, order = seeing(tmp_path, monkeypatch)
-	def Update(tracker, keypoints, scores=None, frame=None):
+	def Update(tracker, keypoints, scores=None, frame=None, later=False):
 		raise ValueError("the 3D failed")
 	monkeypatch.setattr(pose3d.Tracker, "Update", Update)
 	with pytest.raises(ValueError, match="the 3D failed"):
@@ -1728,3 +1728,39 @@ def test_campy_live_takes_back_a_camera_plugged_back_in(rings, monkeypatch):
 	for number, own, seen in back:
 		assert seen[0] == seen[1] == seen[2] == number % 251 and own[1] == number, (number, own, seen)
 	assert cams.offset == [0, 0, 0]
+
+
+def test_the_3d_thread_logs_a_sets_poses_before_what_only_the_next_set_needs(tmp_path):
+	# Pose3DThread: each set's poses (Update(later=True)) go into the log first, then the tracker finishes the set
+	# (Finish: what the next set is matched against), timed apart; the 3D step's time is the poses' alone
+	order = []
+
+	class Tracker:
+		def Update(self, keypoints, scores, frame, later=False):
+			order.append(("update", frame, later))
+			return "poses"
+
+		def Finish(self):
+			order.append(("finish",))
+			time.sleep(0.02)
+
+	class Log:
+		def Add(self, row, frames, poses, pose3d_ns=None, durations=None):
+			order.append(("add", poses, durations[1]))
+
+		def AddFinish(self, ns):
+			order.append(("finished", ns))
+
+	worker = live.Pose3DThread(Tracker(), Log())
+	for frame in range(3):
+		worker.Put({"keypoints": None, "peak_vals": None, "frame": frame}, None, 0)
+	worker.Close()
+	assert [o[0] for o in order] == ["update", "add", "finish", "finished"] * 3
+	assert [o[1:] for o in order if o[0] == "update"] == [(0, True), (1, True), (2, True)]
+	assert all(o[2] < 0.015e9 for o in order if o[0] == "add") and all(o[1] >= 0.02e9 for o in order if o[0] == "finished")
+	# The summary has both parts
+	log = live.Log(str(tmp_path / "log.npy"), 3, 2, 4, 60)
+	for ms in (1, 2, 3):
+		log.AddFinish(ms * 1e6)
+	log.Close()
+	assert log.Summary()["pose3d_after_ms"]["p50"] == 2.0 and "pose3d_ms" in log.Summary()

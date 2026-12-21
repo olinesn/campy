@@ -109,6 +109,7 @@ main{max-width:76rem;margin:0 auto;padding:1rem;display:flex;flex-direction:colu
 .note,.hint{font-size:.9375rem}.hint{min-height:1.4em}
 .tag{display:inline-block;padding:1px .5em;border-radius:6px;font-size:.9375rem}.ok{background:var(--okbg);color:var(--ok)}
 .warn{background:var(--warnbg);color:var(--warn)}.bad{background:var(--badbg);color:var(--bad)}
+.calib{background:var(--soft);color:var(--text);border:1px solid var(--line);font-weight:500}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.625rem}
 .tile{background:var(--soft);border-radius:8px;padding:.625rem .75rem}.big{font-size:1.75rem;font-weight:500;line-height:1.25}
 .cams{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.625rem}
@@ -121,6 +122,7 @@ button:hover{background:var(--soft)}button:disabled{opacity:.45;cursor:default;b
 input{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);width:100%}
 label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500;margin:0 0 .375rem}h3{font-size:1.0625rem;font-weight:600;margin:0 0 .25rem}
 .logo{width:3rem;height:3rem;flex:none;display:block}.okmsg{color:var(--ok);margin-left:.5rem}.gone{border-left:4px solid var(--bad)}
+.failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
 .topline{display:flex;gap:.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:-.5rem 2px -.375rem}
 .version{text-align:right;font-size:.9375rem}.textsize{display:flex;gap:.375rem;align-items:center;color:var(--muted);font-size:.9375rem}
 .textsize button{padding:.125em .625em;min-width:2.75em}
@@ -159,12 +161,15 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 
 <div class="card row">
   <img class="logo" src="@LOGO@" alt="LUC3D" width="48" height="48">
-  <div class="grow"><div id="rig" style="font-weight:500">campy session</div><div id="where" class="mono muted"></div></div>
+  <div class="grow"><div id="rig" style="font-weight:500">campy session</div><div><span id="calibtag" class="tag calib" hidden
+    title="Its videos are calibration videos (videoFilename with &quot;calibration&quot; in it), in each camera's calibration_images folder; its folder's name ends in _calibration">Calibration recording</span>
+    <span id="where" class="mono muted"></span></div></div>
   <span id="state" class="tag">connecting</span>
   <div id="clockbox" style="min-width:12rem"><div id="clock"></div><div class="bar"><div id="progress" style="width:0"></div></div></div>
   <button id="stop" class="stop" hidden>Stop</button>
   <button id="close" hidden title="Close the panel (nothing is recording)">Close the panel</button>
 </div>
+<div id="failstart" class="card failstart" role="alert" hidden><h2 id="failtitle"></h2><p id="failtext"></p><button id="failok">Stop the alarm</button></div>
 <div id="error" class="err" hidden></div>
 <div id="gone" class="card gone" hidden><h2 id="gonetitle"></h2><p id="gonetext" class="muted"></p></div>
 <div id="bgcopy" class="card bgcopy" hidden><div class="row" style="align-items:flex-start"><div class="grow"><b id="bgcopytitle">Copying in the background</b>
@@ -275,7 +280,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   </div>
   <div class="cams" id="cams" style="margin-bottom:12px"></div>
   <div class="two">
-    <div class="card"><h2>Warnings</h2><div class="muted note">Problems now, and the ones that went away (in grey). They stay in the recording's alerts.log.</div>
+    <div class="card"><h2>Warnings</h2><div class="muted note">Problems now, and the ones that went away (in grey). They stay in the recording's alerts logs (alerts.log; the Pico's, SpikeGLX's and RECORDER's in alerts-devices.log).</div>
       <ul id="warnings"><li class="muted">None</li></ul></div>
     <div class="card"><h2>Bookmark</h2>
       <div class="muted note">A moment to find later: type what happened and press Add. It is saved with its exact time and frame in the recording's bookmarks.csv.</div>
@@ -290,9 +295,9 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 
 <div id="after" class="card" hidden><h2 id="aftertitle">After the recording</h2><div id="afterwhen" class="muted"></div>
   <h3 id="summaryhead" style="margin-top:10px">How it went</h3>
-  <ul id="summary"></ul><div id="summarynote" class="muted" hidden>From each camera's metadata.csv and the recording's alerts.log, in its folder.</div>
+  <ul id="summary"></ul><div id="summarynote" class="muted" hidden>From each camera's metadata.csv and the recording's alerts logs, in its folder.</div>
   <h3 style="margin-top:10px">Steps after the recording</h3><ul id="post"></ul>
-  <p class="muted">Closing this page never stops a recording or these steps. You can start the next recording above at any time.</p></div>
+  <p class="muted">Closing this page never stops a recording or these steps. <span id="afternext"></span></p></div>
 
 <div id="stopdlg" class="modal" hidden><div class="card"><h2>End the recording?</h2>
   <p class="muted" id="stoptext"></p>
@@ -426,6 +431,16 @@ function paintEta(){
   $("bgetanum").textContent = num; $("bgetanum").className = "big"+(pct ? " gap" : "")+(wait ? " wait" : "")+(stall ? " stall" : ""); $("bgetalab").textContent = lab; $("bgetaend").textContent = end;
 }
 function paint(){ paintClock(); paintEta(); }
+// Whether the page shows the recording as a calibration (its videoFilename has "calibration" in it: launcher.json's
+// calibrationRecording), and the line under the title: the folder being recorded into, the previous recording's, or
+// the config
+function calibrationShown(L){ return !!(L.folder && L.calibrationRecording); }
+function whereLine(L, st, running, config){
+  if(!L.folder) return "Settings file: " + config;
+  const what = calibrationShown(L) ? "calibration recording" : "recording";
+  return (running ? (calibrationShown(L) ? "Recording a calibration into " : "Recording into ") : st=="post" ?
+    "This "+what+"'s folder: " : "Previous "+what+"'s folder: ") + L.folder;
+}
 function render(s){
   last = s;
   // The server's clock against this page's: the largest offset of the last few statuses (a slow answer only makes it
@@ -439,18 +454,20 @@ function render(s){
   const st = s.state, live = ["checking","starting","preparing","starting live","recording","stopping","post","finishing"].includes(st);
   const running = ["checking","starting","preparing","starting live","recording","stopping"].includes(st);
   // The line under the title says what the path is: the folder being recorded into, the previous recording's, or the config
-  $("where").textContent = L.folder ? (running ? "Recording into " : st=="post" ? "This recording's folder: " : "Previous recording's folder: ") + L.folder :
-    "Settings file: " + s.config;
+  // A calibration recording says so beside its folder, while it records and after (its folder ends in _calibration)
+  $("calibtag").hidden = !calibrationShown(L);
+  $("where").textContent = whereLine(L, st, running, s.config);
   $("state").className = "tag " + (st=="recording" ? "ok" : st=="failed" ? "bad" : live ? "warn" : "");
   $("state").textContent = {ready:"Ready to record", starting:"Starting", checking:"Checking", preparing:"Starting SpikeGLX, gate check", finishing:"Finishing", "starting live":"Starting campy-live",
     recording:"Recording", stopping:"Stopping", post:"Finishing the recording's files", done:"Done", failed:"Failed"}[st] || st;
-  $("stop").hidden = !(st=="recording" || st=="stopping");
+  $("stop").hidden = !stopShown(st);
   $("close").hidden = !(st=="ready" || st=="done" || st=="failed");
   renderDevices(s, st);
+  renderFailedStart(st, L); // after renderDevices: its tab title wins over "Cameras ready"
   renderEphys(s.ephys);
   renderAim(s.aim);
   renderTypes(TY, st, s);
-  $("stop").textContent = stopArmed ? "Stop now, without closing" : (rec.stop_asked ? "Stopping…" : "Stop");
+  $("stop").textContent = stopArmed ? "Stop now, without closing" : (stopAsked(s) ? "Stopping…" : "Stop");
   const DP = s.devices && s.devices.plan ? s.devices.pico : null;
   if(DP){ // a Pico's session: its time against its plan (campy's recTimeInSec is camera time, not the clock's)
     const on = DP.alive && s.devices.pico_started && DP.mode != "wiring"; $("clockbox").hidden = !on && !live;
@@ -463,7 +480,8 @@ function render(s){
   }
   paintClock();
   $("error").hidden = !s.error; $("error").textContent = s.error || "";
-  $("before").hidden = !(st=="ready" || st=="done" || st=="failed");
+  $("before").hidden = !formShown(st);
+  $("afternext").textContent = afterNext(st);
   if(st=="recording") $("starterr").textContent = ""; // a refusal from before this recording no longer applies
   $("orphan").hidden = $("stoporphan").hidden = !s.orphan;
   if(s.orphan) $("orphan").textContent = "A recording an earlier panel started is still running, in " + s.orphan.folder +
@@ -551,9 +569,7 @@ function render(s){
   const AQ = (L.parts||{}).acquire || {};
   $("afterwhen").textContent = AQ.ended ? "Ended at "+when(AQ.ended)+(rec.elapsed_s!=null ? ", after "+mins(rec.elapsed_s) : "") : "";
   $("summaryhead").hidden = !SM;
-  const C = L.clean; $("aftertitle").textContent = st=="post" ? "After the recording" : "Previous recording: " +
-    (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") : "it didn't end cleanly: " + (C.why||"").split(";")[0] + (String(C.why||"").includes(";") ? "; ..." : "")) :
-    L.state=="done" ? "campy-acquire ended" : L.state || "");
+  $("aftertitle").textContent = afterTitle(st, L, hurt);
   $("summary").innerHTML = SM ? SM.lines.map(x => "<li>"+tag(x.level=="ok"?"ok":x.level=="bad"?"problem":"warning", x.level)+" "+esc(x.text)+"</li>").join("") : "";
   $("summarynote").hidden = !hurt;
   const CJ = ((s.copies||{}).jobs||[]).find(j => L.folder && j.folder == L.folder);
@@ -641,6 +657,81 @@ function copyRate(j, what){
   // been done; nothing while it can't say (just begun, or done and ending)
   if(j.stalled_s!=null) return ", nothing "+what+" for the last "+dur(j.stalled_s);
   return j.speed!=null ? " at "+speedText(j.speed) : "";
+}
+function formShown(st){ return st=="ready" || st=="done" || st=="failed"; } // the start form, above
+function afterNext(st){
+  // The after-recording card's last sentence: while the steps run, the start form is hidden and Start is refused
+  return formShown(st) ? "You can start the next recording above at any time." : "You can start the next recording once these steps are done.";
+}
+function afterTitle(st, L, hurt){
+  // The after-recording card's title. A start that failed before the cameras opened (L.clean.nothing, post.NothingRecorded)
+  // says so: no recording to look for, here or in the copy folder (two were taken for lost videos, 2026-12-17)
+  // A calibration recording (launcher.json's calibrationRecording) says so here too, as beside its folder (whereLine)
+  const C = L.clean, cal = !!(L.folder && L.calibrationRecording);
+  if(st=="post") return cal ? "After the calibration recording" : "After the recording";
+  if(C && C.nothing) return "Previous start: " + C.nothing + ". Not copied; its logs stay on this computer.";
+  return (cal ? "Previous calibration recording: " : "Previous recording: ") + (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") :
+    "it didn't end cleanly: " + (C.why||"").split(";")[0] + (String(C.why||"").includes(";") ? "; ..." : "")) :
+    L.state=="done" ? "campy-acquire ended" : L.state || "");
+}
+const ALARM_EVERY_MS = 10000, ALARM_OFF_KEY = "campy-panel-alarm-off";
+let failAlarm = {key: null, at: null}, alarmAudio = null;
+function stopShown(st){
+  // Stop, from when campy-session has started (its checks, SpikeGLX's run and RECORDER, campy-live loading its models,
+  // campy-box setting its board up: a Stop then ends the start, with nothing recorded) to the recording's end. Before
+  // December 2026 it showed only once the cameras recorded
+  return ["checking","preparing","starting live","recording","stopping"].includes(st);
+}
+function stopAsked(s){
+  // Whether Stop was asked of this recording, or of its start: not of the last recording, whose status the page has
+  // (its launcher) until this one has made its folder
+  const L = s.launcher || {};
+  return !!(L.state == s.state && L.recording && L.recording.stop_asked);
+}
+function stopText(st, D){
+  // The Stop dialog's text, with a Pico, SpikeGLX or RECORDER
+  const P = D.pico, on = P && P.alive && D.pico_started;
+  if(!["recording","stopping"].includes(st)){ // campy-acquire hasn't started: the start ends
+    const also = [D.spikeglx ? "SpikeGLX's run" : "", D.audio ? "RECORDER" : ""].filter(x => x);
+    return "The cameras haven't started recording: the start stops, and nothing is recorded"+(also.length ? " ("+also.join(" and ")+" stop"+(also.length > 1 ? "" : "s")+" too)" : "")+".";
+  }
+  return on ? (P.bout ? "After this bout: the Pico finishes bout "+P.bout+" (its gate falls on time, so SpikeGLX's file closes as planned), then campy and SpikeGLX stop." : "After this bout: the Pico is between bouts, so it stops at once, before the next bout starts, then campy and SpikeGLX stop.")+" Now: the Pico stops at once, then campy, then SpikeGLX." :
+    "campy stops (each camera closes its video)"+(D.spikeglx?", then SpikeGLX's run":"")+".";
+}
+function failedStart(st, L){
+  // The red banner over the page after a start that recorded nothing (L.clean.nothing, post.NothingRecorded), until the
+  // next Start. The after-recording card alone was easy to miss: on 2026-12-17 a trial was run after a start that had
+  // failed 1 s in, with nothing recording it. null when there is none
+  // A start stopped on purpose (the page's Stop, Ctrl-C: its state "stopped") didn't fail, and sounds no alarm
+  const C = L.clean;
+  if(st != "ready" || !C || !C.nothing || !L.folder || L.state == "stopped") return null;
+  const P = (L.problems||[])[0], t = P && P.time ? when(P.time) : "";
+  return {key: L.folder, title: "NOT RECORDING: the last start failed",
+    text: "The start"+(t ? " at "+t : "")+" "+String(C.nothing).replace(/^nothing was recorded/, "recorded nothing")+
+      ". No camera recorded and live tracking never ran. Press Start to try again."};
+}
+function alarmDue(key, off, at, now){
+  // Whether a failed start's alarm sounds now: at once, then every ALARM_EVERY_MS, until "Stop the alarm" is pressed for
+  // it (off: the key it was pressed for) or the banner goes (the next Start)
+  return !!key && key !== off && (at == null || now - at >= ALARM_EVERY_MS);
+}
+function alarmOff(){ try { return localStorage.getItem(ALARM_OFF_KEY); } catch(e) { return null; } }
+function renderFailedStart(st, L){
+  // The banner, the tab's title and the alarm. "Stop the alarm" is kept in the browser, so a reload doesn't sound it again
+  const F = failedStart(st, L);
+  $("failstart").hidden = !F; if(!F) return;
+  $("failtitle").textContent = F.title; $("failtext").textContent = F.text;
+  if(F.key !== failAlarm.key) failAlarm = {key: F.key, at: null};
+  const off = alarmOff(), now = Date.now();
+  if(alarmDue(F.key, off, failAlarm.at, now)){ failAlarm.at = now; alarmSound(); }
+  $("failok").hidden = F.key === off;
+  document.title = "NOT RECORDING · campy panel";
+}
+function alarmSound(){ // three falling tones, louder and harsher than chime's. Browsers play it once the page has had a click (Start)
+  try { alarmAudio = alarmAudio || new (window.AudioContext||window.webkitAudioContext)(); if(alarmAudio.state == "suspended") alarmAudio.resume();
+    [880, 660, 440].forEach((f, i) => { const t = alarmAudio.currentTime + 0.25*i, o = alarmAudio.createOscillator(), g = alarmAudio.createGain();
+      o.type = "square"; o.frequency.value = f; g.gain.setValueAtTime(0.3, t); g.gain.exponentialRampToValueAtTime(0.001, t+0.22);
+      o.connect(g); g.connect(alarmAudio.destination); o.start(t); o.stop(t+0.23); }); } catch(e) {}
 }
 function copyText(j){
   if(j.state=="copying" && j.phase=="checking") return "checking the copy byte for byte: "+gb(j.checked_bytes)+" of "+gb(j.check_bytes)+" GB read back"+copyRate(j, "read back")+", "+dur(j.seconds||0)+copyEta(j);
@@ -1020,6 +1111,7 @@ $("ledyes").onclick = () => {
       $("lederr").textContent = "Enter both numbers for "+P.leds[i]+" (0 or more; 0 for an LED that is off)."; return; }
     leds.push({led: P.leds[i], driver_mA: Number(ma), fiber_tip_uW: Number(uw)}); }
   $("leddlg").hidden = true; const start = Object.assign({}, ledStart, {led_power: leds}); ledStart = null; startWith(start); };
+$("failok").onclick = () => { try { localStorage.setItem(ALARM_OFF_KEY, failAlarm.key); } catch(e) {} $("failok").hidden = true; };
 $("copydelete").onchange = () => { $("copydeletenote").style.color = $("copydelete").checked ? "var(--bad)" : ""; };
 $("animals").oninput = () => { animalTyped = true; animalNote(); };
 $("animals").onchange = async () => { const e = await post("/animals", {animals: $("animals").value.trim()});
@@ -1059,13 +1151,12 @@ $("stoppico").onclick = async () => { if(!confirm("Stop the Pico's session now? 
 $("stopsglx").onclick = async () => { if(!confirm("Stop SpikeGLX's run? Its files close.")) return; const e = await post("/stop-left", {what:"spikeglx"}); if(e) alert(e); tick(); };
 $("stop").onclick = async () => {
   const D = (last||{}).devices;
-  if(D && !(last.launcher && last.launcher.recording && last.launcher.recording.stop_asked)){
+  if(D && !stopAsked(last)){
     const P = D.pico, on = P && P.alive && D.pico_started;
     $("stopbout").hidden = !on;
-    $("stoptext").textContent = on ? (P.bout ? "After this bout: the Pico finishes bout "+P.bout+" (its gate falls on time, so SpikeGLX's file closes as planned), then campy and SpikeGLX stop." : "After this bout: the Pico is between bouts, so it stops at once, before the next bout starts, then campy and SpikeGLX stop.")+" Now: the Pico stops at once, then campy, then SpikeGLX." :
-      "campy stops (each camera closes its video)"+(D.spikeglx?", then SpikeGLX's run":"")+".";
+    $("stoptext").textContent = stopText(last.state, D);
     $("stopdlg").hidden = false; return; }
-  if(last && last.launcher && last.launcher.recording && last.launcher.recording.stop_asked && !stopArmed){ stopArmed = 1; setTimeout(() => {stopArmed = 0;}, 5000); tick(); return; }
+  if(stopAsked(last||{}) && !stopArmed){ stopArmed = 1; setTimeout(() => {stopArmed = 0;}, 5000); tick(); return; }
   const e = await post("/stop", {now: !!stopArmed}); stopArmed = 0; if(e) alert(e); tick(); };
 $("mark").onclick = async () => { const e = await post("/bookmark", {note:$("note").value}); $("markerr").textContent = e || ""; if(!e) $("note").value = ""; tick(); };
 $("note").addEventListener("keydown", ev => { if(ev.key=="Enter") $("mark").click(); });
@@ -1108,7 +1199,8 @@ function ephysMatchText(H){ // the templates matched in a thread of their own (s
 function ephysCamText(C){ // the camera's frame, from the OneBox's camera pulses and the Pico's count
   if(!C) return "";
   if(C.known) return " · camera frame "+Number(C.frame).toLocaleString()+(C.bout!=null ? " (bout "+C.bout+")" : "");
-  if(C.pulses_seen) return " · camera pulses seen: frame numbers from the next bout (this one was under way)";
+  if(C.waiting) return " · camera pulses seen: this bout's frame numbers once the Pico's count is read while it runs";
+  if(C.pulses_seen) return " · camera pulses seen: frame numbers from the next bout (this one was under way, or the reader fell behind through it)";
   return " · "+esc(C.state||"");
 }
 $("ephysbtn").onclick = async () => {

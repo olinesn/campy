@@ -11,9 +11,11 @@ the same for a page opened again, or a panel started again, later:
   - logs/campy-acquire.log's end line for a camera whose metadata.csv has no
     totals ("Camera2 grabbed 3285 frames at 60 fps; its video holds 2784
     (501 dropped).");
-  - alerts.log and alerts-live.log (JSON lines: notify.Notifier.Log): each
-    critical alert raised while it recorded, open at the end or resolved,
-    and the warnings still open at the end.
+  - alerts.log, alerts-devices.log and alerts-live.log (JSON lines:
+    notify.Notifier.Log; campy-acquire's recording watch, campy-session's
+    devices' watch and campy-watch write one each): each critical alert
+    raised while it recorded, open at the end or resolved, and the warnings
+    still open at the end.
 
 Summary(folder) gives {"level": ok, warn or bad, "lines": [{"level", "text"}],
 "cameras": how many}. A recording without a problem is one line: "All 8
@@ -24,7 +26,8 @@ import collections, os, re
 
 from campy import post, strictjson
 
-ALERT_LOGS = ("alerts.log", "alerts-live.log")
+# The recording watch's (campy/watch.py), the devices' watch's (devicewatch.LOG) and campy-watch's (LUC3D-LIVE's luc3d_live/livewatch.py)
+ALERT_LOGS = ("alerts.log", "alerts-devices.log", "alerts-live.log")
 ACQUIRE_LOG = os.path.join("logs", "campy-acquire.log")
 TEXT_MAX = 240 # an alert's first line, at most, on the page
 
@@ -170,7 +173,7 @@ def Clock(stamp):
 
 
 def First(text):
-	# An alert's first line, without its "worse: " or "still: " (the full text stays in alerts.log)
+	# An alert's first line, without its "worse: " or "still: " (the full text stays in its alerts log)
 	line = re.sub(r"^(worse|still|flapping|coming and going): ", "", str(text or "").strip().split("\n")[0])
 	return line if len(line) <= TEXT_MAX else line[:TEXT_MAX - 1].rstrip() + "…"
 

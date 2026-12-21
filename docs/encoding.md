@@ -334,6 +334,33 @@ So for AV1 on Quick Sync, the filter makes files about a fifth to a quarter smal
 
 **Not yet measured.** White mice on light bedding (the hardest case for telling fur from bedding; the filter still can't move any pixel by more than 4 levels there), more than two mice, and longer stretches.
 
+## File sizes before and after the switch (8-camera arena)
+
+In short: with the settings the 8-camera arena on the Dell Pro Tower Plus records with now (AV1 on Quick Sync at quality 88, `denoise: "atadenoise"`, full range), a recording is about as big as one from the older campy it used before (`campy_v03`) in July 2026: about 22 Mbit/s for all 8 cameras, 10 GB an hour. That rests on two 5-minute recordings with three mice so far, so take it as a first estimate. The same settings in limited range, used until at least 24 November, wrote about a quarter less: 16 Mbit/s, 7 GB an hour. The older campy's earlier recordings, at QP 20, were twice as big: 44 Mbit/s, 20 GB an hour.
+
+Measured on 15 December 2026 from recordings already on that computer, from their file sizes and frame counts: 8 FLIR Blackfly S mono cameras, 1280 × 1024 at 60 fps, the same 8 cameras and views throughout (gain 5 dB and exposure 2 ms in the configs from July 2026 on; the earlier settings weren't kept). A camera's bitrate is its video's bytes × 8 over its frames / 60 (every part of a video counted; none of these was split). GB an hour for 8 cameras is Mbit/s × 0.45. Recordings under about 5 minutes, calibrations (10 fps) and recordings with a broken camera file are left out.
+
+| Recorded with | Encoder | Recordings | All 8 cameras, Mbit/s (median) | One camera, Mbit/s (median) | GB an hour, 8 cameras (median) |
+|---|---|---|---|---|---|
+| older campy, Sep 2025 and Feb 2026 | H.265 on NVENC (RTX A2000), QP 20, preset fast, no B-frames, from RGB, limited range, ffmpeg 4.2; filter not known | 29 on 4 days (5–15 min) | 40–50 (44) | 3.4–7.7 (5.6) | 18–23 (20) |
+| older campy, Apr 2026 | the same at QP 24 | 15 on 2 days (5–15 min) | 6.8–7.9 (7.2) | 0.6–1.3 (0.8) | 3.1–3.6 (3.2) |
+| older campy, Jul 2026 | the same at QP 24, most likely with atadenoise (`s=5`; see below) | 20 on 4 days (13–39 min) | 19–28 (22) | 1.8–4.0 (2.7) | 8.6–12.5 (9.8) |
+| this campy, 7–9 Nov 2026 | AV1 on Quick Sync, quality 88, preset faster, no B-frames, a keyframe every 0.5 s, limited range, no filter | 5 (5–22 min) | 16–21 (20) | 1.6–3.0 (2.5) | 7.4–9.4 (9.0) |
+| this campy, 9–24 Nov 2026 | the same with atadenoise | 3 (5–11 min) | 14–16 (16) | 1.3–2.3 (2.0) | 6.5–7.4 (7.2) |
+| this campy, 10 Dec 2026 (today's settings) | the same with atadenoise, full range | 2 (5 min, three mice) | 22 and 22 | 2.0–3.1 (2.9) | 9.9 and 10.1 |
+
+**What makes the difference.**
+- **The encoder settings, about even.** AV1 at quality 88 without the filter writes about what the older campy's H.265 at QP 24 with the filter wrote. On 7 November, minutes apart, the older campy (by then with ffmpeg 8.1) wrote 19.2 Mbit/s for 8 cameras in a 25 s recording, and this campy, without the filter, 20.9 Mbit/s in a 22-minute one. What was in the arena isn't recorded.
+- **The filter: about a quarter less.** atadenoise took this campy's AV1 from 16–21 to 14–16 Mbit/s for 8 cameras (−20 to −28% on the same near-raw frames: [Denoising before encoding (atadenoise)](#denoising-before-encoding-atadenoise)). The older campy most likely gained the same filter on 1 July 2026: its test recordings that afternoon, all at QP 24, went back and forth between 27–28.5 and 17 Mbit/s for 8 cameras, and its writer, which has the filter, was last changed at 3:03 PM that day. Whether its recordings before that were filtered isn't known, since its folder isn't under version control.
+- **Full range: about a fifth more.** At the same quality a full-range video is about 20% larger ([Full-range video](#full-range-video-colorrange)). The arena's profile has recorded in full range since early December (the 24 November recording was still limited). Full range alone would take the filtered AV1 from about 16 to about 19 Mbit/s; the two full-range recordings wrote 22, and the rest may come from their three mice, which these recordings can't separate. Which quality would give full range limited range's size on this rig hasn't been measured.
+- **QP 20 against QP 24.** The older campy recorded at QP 20 until March 2026, which keeps more of the sensor's noise. With whatever else differed (the filter, the scene), those files were twice July's.
+- **What the cameras see, as much as any setting.** April 2026's recordings, at the same QP 24 as July's, were a third the size, and July's own ranged from 19 to 28 Mbit/s. More animals, more movement, more light or more gain write more.
+
+**What wasn't comparable.**
+- There is no long recording from this campy yet: these 10 are 5–22 minutes, and the two at today's settings are 5-minute recordings of three mice. The older campy's July recordings are 13–39 minutes, on other days, with other animals, light and bedding: in a November check the arena's foam was 39 gray levels bright in July's frames and 30–35 in November's.
+- No controlled comparison: no single set of frames has been encoded both ways. The one close to it is the 7 November pair above.
+- The older campy's ffmpeg changed from 4.2 to 8.1 between July and November; on NVENC, 8.1's `-preset fast` is a faster preset ([NVIDIA GPU encoding](#nvidia-gpu-encoding-nvenc)), so a recording from it today may not match July's.
+
 ## Helpful tips
 - To debug broken ffmpeg pipe error, include this in config.yaml:
 ```

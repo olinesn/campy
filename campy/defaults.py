@@ -37,8 +37,8 @@ environment of its own, uses it too.
 
 import re
 
-# The version the next release is planned as, for changes made since 2.12.0
-NEXT = "2.12.1"
+# The version the next release is planned as, for changes made since 2.13.0
+NEXT = "2.13.1"
 
 
 class Change:
@@ -113,6 +113,11 @@ CHANGES = [
 		"another port no longer swaps two cameras' names. cameraSerials in the rig profile pins them for good.",
 		lambda context: not context.get("camerasNamed") and
 			sum(1 for cam in context.get("cameras", []) if Make(cam) in ("flir", "basler")) > 1, pr=616),
+	Change("labelCalibrationFolder", "2.13.0", False, True,
+		"A calibration recording's folder is <date_time>_calibration, not <date_time>, so it is told from a recording "
+		"beside it and in its copies. A live: calibration: folder finds the newest calibration either way.",
+		AnyCamera(lambda cam: "calibration" in str(cam.get("videoFilename", "")).replace("\\", "/").rsplit("/", 1)[-1]
+			.lower()), pr=741),
 
 	# campy-live: options
 	Change("--fixed-crops", "2.1.0", "off", "auto",

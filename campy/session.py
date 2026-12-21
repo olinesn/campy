@@ -81,7 +81,7 @@ rewritten every 2 s. Only one campy-session runs at a time on a computer
 (~/.campy/status/launcher.lock).
 """
 
-import argparse, collections, difflib, hashlib, json, os, signal, subprocess, sys, tempfile, time
+import argparse, collections, difflib, hashlib, json, os, signal, subprocess, sys, tempfile, threading, time
 from datetime import datetime
 
 import yaml
@@ -1042,6 +1042,10 @@ class Session:
 		self.last_press = None
 		self.status_at = 0
 		self.stop_written = 0 # what campy-session asked of campy-acquire's stop file: 1 stop, 2 now
+		# The page's Stop while campy-session starts, before campy-acquire runs (StopStarting): 1, or 2 (its Stop now). The
+		# start then ends with nothing recorded, as at Ctrl-C (presses). stop_lock keeps it apart from campy-acquire's start
+		self.stop_asked = 0
+		self.stop_lock = threading.Lock()
 		self.post_results = {}
 		self.post_plan = None # the steps after the recording, in order, once they have started
 		self.recording_span = [None, None] # video off: when the recording started and ended (NoVideo)
@@ -1057,7 +1061,11 @@ class Session:
 	def MakeFolder(self):
 		base = os.path.abspath(str(self.config.Value("videoFolder", "./test")))
 		if self.config.Value("sessionFolder", True):
-			folder = newfiles.MakeSessionFolder({"videoFolder": base})
+			# A calibration recording's folder ends in _calibration (newfiles.MakeSessionFolder): campy-acquire records
+			# into this one (sessionPath), so it is named here
+			folder = newfiles.MakeSessionFolder({"videoFolder": base, "videoFilename": self.config.Value("videoFilename",
+				"") if self.config.video else "", "labelCalibrationFolder": self.config.Value("labelCalibrationFolder",
+				True)})
 		else:
 			folder = base
 			os.makedirs(folder, exist_ok=True)
@@ -1176,20 +1184,22 @@ class Session:
 				self.Problem(str(e))
 				self.Status()
 				return 1
-			if self.presses:
+			if self.StopAsked():
 				return self.StoppedBeforeRecording()
+			# From here, as SpikeGLX's run and RECORDER have started: while campy-live and campy-box start
+			# (WatchStarting), then while campy-acquire records (Watch)
+			self.StartDeviceWatch(video=True)
 
 		if config.live is not None and not self.StartLive(1, wait=True):
 			if config.live["required"]:
 				self.state = "failed"
 				self.Problem("No recording: campy-live did not start, and live.required is true.")
-				if self.devices is not None:
-					self.devices.After(self, 1) # what Devices.Before started: SpikeGLX's run, RECORDER
+				self.StopDevices(1)
 				self.Status()
 				return 1
-		if config.live is not None and config.live["watch"] and not self.presses:
+		if config.live is not None and config.live["watch"] and not self.StopAsked():
 			self.StartWatch()
-		if self.presses:
+		if self.StopAsked():
 			return self.StoppedBeforeRecording()
 		if config.box is not None and not self.StartBox():
 			if config.box["required"]:
@@ -1197,16 +1207,15 @@ class Session:
 				self.Problem("No recording: campy-box did not set the board up, and box.required is true.")
 				self.EndLive()
 				self.EndWatch()
-				if self.devices is not None:
-					self.devices.After(self, 1) # what Devices.Before started: SpikeGLX's run, RECORDER
+				self.StopDevices(1)
 				self.Status()
 				return 1
-		if self.presses:
+		if self.StopAsked():
 			return self.StoppedBeforeRecording()
 
 		if config.view["show"]:
 			self.StartView()
-		if self.presses: # while the view started
+		if self.StopAsked(): # while the view started
 			return self.StoppedBeforeRecording()
 
 		env = dict(os.environ, PYTHONUNBUFFERED="1")
@@ -1215,15 +1224,19 @@ class Session:
 		acquire = Part("acquire", [Python(), "-c", ACQUIRE, self.acquireConfig, "--sessionPath", self.folder,
 			"--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
 			cwd=os.getcwd(), apart="console" if self.detached else False)
-		self.parts["acquire"] = acquire.Start()
-		if self.presses:
-			# A Ctrl-C as campy-acquire started: Press found no campy-acquire to stop, and the press may have come before
-			# campy-acquire was there to get it too. Its stop file says it (campy-acquire refuses to start with one there,
-			# or stops as it sees it); a press that did find it wrote the file already, and this writes nothing
+		acquire.Start()
+		with self.stop_lock: # from here, the page's Stop is campy-acquire's (RequestStop), not the start's (StopStarting)
+			self.parts["acquire"] = acquire
+		if self.StopAsked():
+			# A Ctrl-C, or the page's Stop, as campy-acquire started: Press, or StopStarting, found no campy-acquire to
+			# stop, and the press may have come before campy-acquire was there to get it too. Its stop file says it
+			# (campy-acquire refuses to start with one there, or stops as it sees it); a press that did find it wrote the
+			# file already, and this writes nothing
 			self.RequestStop(1)
+			if self.stop_asked and self.devices is not None:
+				self.devices.Ask("stop", "now") # the page's Stop as campy-acquire's loop takes it: the Pico never starts
 		self.state = "recording"
 		self.Status()
-		self.StartDeviceWatch(video=True)
 
 		while not acquire.Check():
 			self.Watch()
@@ -1344,10 +1357,11 @@ class Session:
 		return 0 if why is None else 1
 
 	def StartDeviceWatch(self, video):
-		# The Pico's, SpikeGLX's and RECORDER's alerts (campy/devicewatch.py), once the recording runs; video off, the
-		# disk's too, and how it ended. Never stops a recording from starting
+		# The Pico's, SpikeGLX's and RECORDER's alerts (campy/devicewatch.py), once they have started (Devices.Before):
+		# with video, from before campy-live and campy-box start (WatchStarting); video off, the disk's too, and how it
+		# ended. Never stops a recording from starting
 		devices = self.devices
-		if devices is None or (devices.pico is None and devices.sglx is None and getattr(devices, "avisoft", None) is None):
+		if devices is None or all(getattr(devices, name, None) is None for name in ("pico", "sglx", "avisoft")):
 			return None
 		try:
 			from campy import devicewatch
@@ -1356,6 +1370,15 @@ class Session:
 			self.Problem("The devices' alerts didn't start ({}): the recording goes on without them.".format(e))
 			self.device_watch = None
 		return self.device_watch
+
+	def StopDevices(self, code):
+		# A start that stops before campy-acquire: what Devices.Before started (SpikeGLX's run, RECORDER) is stopped,
+		# the devices' watch halted first (their end is no problem), and ended after
+		if self.device_watch is not None:
+			self.device_watch.Halt()
+		if self.devices is not None:
+			self.devices.After(self, code)
+		self.EndDeviceWatch()
 
 	def EndDeviceWatch(self, why=None, took=None):
 		watch, self.device_watch = self.device_watch, None
@@ -1403,7 +1426,7 @@ class Session:
 	def StartView(self):
 		view = Part("view", [self.ViewPython(), "-m", "luc3d_live.liveview", "--cameras", str(self.config.Cameras()[0]),
 			"--name", str(self.config.Value("liveFeedName", "campy-live"))] + self.RateArgs() + self.PauseArgs() +
-			[str(a) for a in self.config.view["args"]],
+			self.AudioArgs() + [str(a) for a in self.config.view["args"]],
 			os.path.join(self.logs, "campy-live-view.log"), env=self.ViewEnv(), tied=True)
 		self.parts["view"] = view.Start()
 		return view
@@ -1412,6 +1435,14 @@ class Session:
 		# Without tracking, the cameras alone at displayFrameRate (with it, the view keeps up with campy-live's results)
 		rate = self.config.DisplayRate()
 		return ["--fps", "{:g}".format(rate)] if self.config.live is None and rate > 0 else []
+
+	def AudioArgs(self):
+		# With RECORDER's audio and its ring buffer (avisoft: with ring: true), the view opens with its audio section
+		# shown (the owner's wish, 18 December 2026). Only with the ring: without it RECORDER lets no program read what
+		# it writes, and the section could only say so all recording (the owner chose this, 19 December). Before the
+		# config's view: args, so that a --no-audio there starts it hidden
+		avisoft = getattr(self.config, "avisoft", None)
+		return ["--audio"] if avisoft is not None and avisoft.get("ring") else []
 
 	def PauseArgs(self):
 		# The viewer tells planned trigger pauses (all cameras at once) from a camera stopping, as the watch does
@@ -1470,18 +1501,39 @@ class Session:
 				self.Problem("campy-live stopped as it started (exit code {}): see {}.{}".format(live.code, live.log,
 					"" if self.config.live["required"] else " Recording without tracking."))
 				return False
-			if self.presses:
-				return False
+			if self.StopAsked():
+				# StoppedBeforeRecording ends it, as StartBox's. Before December 2026 this said False, so with live.required
+				# a Ctrl-C here ended the start as campy-live failing ("No recording: campy-live did not start"), and left
+				# campy-live running
+				return True
 			if time.monotonic() - t0 > self.config.live["ready_timeout_s"]:
 				self.Problem("campy-live was not ready after {:g} s (live.ready_timeout_s): see {}.{}".format(
 					self.config.live["ready_timeout_s"], live.log, "" if self.config.live["required"] else
 					" Recording without tracking."))
 				self.EndLive()
 				return False
+			self.WatchStarting()
 			time.sleep(0.1)
 		live.tail.Read()
 		Say("campy-live is ready, after {:.1f} s.".format(time.monotonic() - t0))
 		return True
+
+	def WatchStarting(self):
+		"""
+		While campy-session waits for campy-live (up to live.ready_timeout_s,
+		120 s) and campy-box (box.ready_timeout_s, 30 s) to start, after
+		Devices.Before and before campy-acquire: the devices that have started,
+		as Watch watches them once campy-acquire runs. RECORDER closing by
+		itself or writing nothing (Devices.WatchStarting: said at once, with
+		any dialog it showed), and the devices' alerts (SpikeGLX's run
+		stopping, RECORDER's end). Before December 2026 nothing watched them
+		then. The page's asks (Devices.Watch) wait for Watch, but its Stop is
+		taken now (StopStarting), and these waits end on it.
+		"""
+		if self.devices is not None:
+			self.devices.WatchStarting(self)
+		if self.device_watch is not None:
+			self.device_watch.Check()
 
 	def Watch(self):
 		# While the cameras record: the logs shown, campy-live started again if it died, the status written
@@ -1546,7 +1598,7 @@ class Session:
 		Say("Starting campy-box ({}): the board is set up, and the task starts with the first camera frame.".format(
 			os.path.basename(box["task"])))
 		deadline = time.monotonic() + box["ready_timeout_s"]
-		while time.monotonic() < deadline and not self.presses:
+		while time.monotonic() < deadline and not self.StopAsked():
 			if os.path.exists(paths["ready"]):
 				Say("campy-box is ready.")
 				return True
@@ -1554,8 +1606,9 @@ class Session:
 				self.Problem("campy-box ended before the board was set up (exit code {}): see {}.".format(part.code,
 					part.log))
 				return False
+			self.WatchStarting()
 			time.sleep(0.1)
-		if self.presses:
+		if self.StopAsked():
 			return True # StoppedBeforeRecording ends it
 		self.Problem("campy-box did not set the board up within {:g} s (box.ready_timeout_s): see {}.".format(
 			box["ready_timeout_s"], part.log))
@@ -1741,18 +1794,23 @@ class Session:
 			return True
 
 	def StoppedBeforeRecording(self):
-		# Ctrl-C before campy-acquire started: nothing recorded. What did start is ended: campy-live, campy-watch, the
-		# view, and the devices' runs (SpikeGLX's; before, a Ctrl-C while campy-live started left it running)
+		# Ctrl-C, or the page's Stop (StopStarting), before campy-acquire started: nothing recorded. What did start is
+		# ended: campy-box, campy-live, campy-watch, the view, and the devices' runs (SpikeGLX's, RECORDER; before, a
+		# Ctrl-C while campy-live started left it running)
 		self.state = "stopped"
-		self.Problem("Stopped (Ctrl-C) before the recording started: nothing was recorded.")
+		page = self.stop_asked and not self.presses
+		self.Problem("Stopped ({}) before the recording started: nothing was recorded.".format("the page's Stop" if page
+			else "Ctrl-C"))
+		if page and self.devices is not None:
+			self.devices.stop_mode = "now" # Devices.After says the Stop is done
+			self.devices.Step("Stop", "running", "before the recording started: nothing is recorded")
 		self.EndBox()
 		self.EndLive()
 		self.EndWatch()
 		view = self.parts.get("view")
 		if view is not None:
 			view.End()
-		if self.devices is not None:
-			self.devices.After(self, 1)
+		self.StopDevices(1)
 		self.Status()
 		return 1
 
@@ -1854,6 +1912,32 @@ class Session:
 		self.stop_written = level
 		return True
 
+	def StopStarting(self, level=1):
+		"""
+		The panel's Stop while campy-session starts, before campy-acquire
+		runs: as SpikeGLX's run and RECORDER start (Devices.Before), campy-live
+		loads its models (up to live.ready_timeout_s, 120 s), campy-box sets
+		its board up (box.ready_timeout_s, 30 s), or the view opens. Taken as
+		Ctrl-C is (Press): the start's waits end, and StoppedBeforeRecording
+		ends what started, with nothing recorded. True when it was taken.
+		False once campy-acquire has started (RequestStop's, then), and with
+		video off (NoVideo's loop takes the page's Stop: Devices.Watch).
+		Before December 2026 the page's Stop found no campy-acquire to stop
+		here ("campy-acquire isn't running."), or, with a Pico, SpikeGLX or
+		RECORDER, waited for campy-acquire: either way the recording started.
+		"""
+		if not self.config.video:
+			return False
+		with self.stop_lock:
+			if self.parts.get("acquire") is not None:
+				return False
+			self.stop_asked = max(self.stop_asked, level)
+			return True
+
+	def StopAsked(self):
+		# A stop before campy-acquire started: Ctrl-C here (Press), or the page's Stop (StopStarting)
+		return bool(self.presses or self.stop_asked)
+
 	# ---------------------------------------------------------- status
 
 	def PostStatus(self):
@@ -1867,6 +1951,10 @@ class Session:
 			return {step: {k: v for k, v in entry.items() if k in ("state", "message", "fraction", "time", "seconds")}
 				for step, entry in steps.items()}
 		return {step: {"state": state, "message": message} for step, (state, message) in self.post_results.items()}
+
+	def Calibration(self):
+		# Whether this is a calibration recording (newfiles.CalibrationRecording): its videos are calibration videos
+		return bool(self.config.video) and newfiles.CalibrationNames(self.config.Value("videoFilename", ""))
 
 	def StatusDict(self):
 		acquire = self.parts.get("acquire")
@@ -1883,6 +1971,8 @@ class Session:
 			planned = (plan or {}).get("ends_s")
 		return {"schema": SCHEMA, "launcher": VERSION, "updated_at": Stamp(time.time()), "state": self.state,
 			"folder": self.folder, "config": self.config.path, "pid": os.getpid(),
+			# A calibration recording (videoFilename with "calibration" in it): the panel says so beside its folder
+			"calibrationRecording": self.Calibration(),
 			"manifests": ["session.json", "campy-live-session.json"],
 			"parts": {name: part.Status() for name, part in self.parts.items() if not name.startswith("live")},
 			"live": [part.Status() for part in self.live_parts],
@@ -1898,7 +1988,7 @@ class Session:
 			"no_video_end": self.no_video_end,
 			"box": self.BoxStatus(),
 			"recording": {"started": Stamp(started), "elapsed_s": round((ended or time.time()) - started, 1) if started else
-				None, "planned_s": planned, "stop_asked": self.stop_written}}
+				None, "planned_s": planned, "stop_asked": self.stop_written or self.stop_asked}}
 
 	def Status(self):
 		self.status_at = time.monotonic()
