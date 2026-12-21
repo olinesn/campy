@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from campy import avisoft, devices, post, session
-from test_session import emu_session, start, the_folder, write_config, home # noqa: F401 (home: a fixture)
+from test_session import BOX_TASK, emu_session, start, the_folder, write_config, home # noqa: F401 (home: a fixture)
 from test_syncmatch import SYNC, wav_with_sync
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -436,6 +436,57 @@ def test_recorder_closing_by_itself_is_said_at_once_not_at_the_end(tmp_path, hom
 	assert audio_step(d)["text"] == text and problems == [text]
 
 
+def test_recorder_closing_while_campy_live_starts_is_said_at_once_and_the_pages_asks_wait(tmp_path, home):
+	# After RECORDER has started (Devices.Before), campy-session waits up to live.ready_timeout_s (120 s) for campy-live
+	# and box.ready_timeout_s (30 s) for campy-box, before campy-acquire starts. Before, nothing watched RECORDER then: a
+	# RECORDER that closed was said only once campy-acquire ran, and a dialog it showed was never read (only while it
+	# runs). Devices.WatchStarting watches it then. The page's asks wait for campy-acquire's loop: a Stop taken now would
+	# find no campy-acquire to stop (Session.RequestStop), and be lost
+	shown = []
+	d, s, problems = the_devices(tmp_path, name="crashes.ini")
+	d.avisoft.dialogs = lambda pid: list(shown)
+	d.Before(s)
+	d.Ask("stop", "now")
+	shown.append("RECORDER USGH USB Interface Error")
+	d.WatchStarting(s) # campy-session's wait for campy-live, while RECORDER runs and shows its dialog
+	assert d.avisoft.Running() and audio_step(d)["state"] == "done" and problems == []
+	(tmp_path / "rec" / "audio" / "crash").write_text("")
+	assert d.avisoft.proc.wait(10) == 4
+	d.WatchStarting(s) # the next look says it
+	assert audio_step(d)["state"] == "failed", d.steps
+	text = audio_step(d)["text"]
+	assert re.fullmatch(r"RECORDER USGH closed by itself before the cameras started, at {} \(exit code 4\); it had shown "
+		r"a dialog: RECORDER USGH USB Interface Error: no audio from then on\. The cameras start all the same\.".format(
+		CLOCK), text), text
+	assert d.audio == "ended" and problems == [text] and d.Status()["audio"]["ended"] == text
+	assert d.wanted == [("stop", "now")] # for campy-acquire's loop (Devices.Watch)
+	record = avisoft.Recorded(s.folder)
+	assert record["stopped"] and record["end"] == "it had closed by itself during the recording (exit code 4)"
+	d.After(s, 1) # and not said again
+	assert audio_step(d)["text"] == text and problems == [text]
+
+
+def test_recorder_writing_nothing_while_campy_live_starts_is_said(tmp_path, home):
+	# RECORDER's writing, read on campy's clock (WatchAudio's now): standing still for still_s while campy-session waits
+	# for campy-live is said then too, and so is its writing again
+	d, s, problems = the_devices(tmp_path, still_s=3)
+	d.Before(s)
+	written = [("wav", 1000)]
+	d.avisoft.Written = lambda: written[0]
+	d.WatchStarting(s, now=100.0)
+	d.WatchStarting(s, now=102.0) # its looks are AUDIO_LOOK_S (1 s) apart
+	assert audio_step(d)["state"] == "done" and problems == []
+	d.WatchStarting(s, now=103.0)
+	text = audio_step(d)["text"]
+	assert re.fullmatch(r"RECORDER USGH has written no audio since {} \(its \.wav files don't grow\), though it still runs: "
+		r"it may hang\. The cameras start all the same\.".format(CLOCK), text), text
+	assert audio_step(d)["state"] == "failed" and problems == [text] and d.Status()["audio"]["still"] == text
+	written[0] = ("wav", 2000)
+	d.WatchStarting(s, now=104.0)
+	assert audio_step(d)["state"] == "done" and d.Status()["audio"]["still"] is None
+	d.After(s, 1)
+
+
 @pytest.mark.parametrize("ring", [True, False])
 def test_a_recorder_that_writes_nothing_while_it_runs_is_said(tmp_path, home, ring):
 	# Running, but writing nothing for avisoft.still_s: with the ring buffer on, its pointer stands still; without
@@ -594,6 +645,137 @@ def test_no_recording_when_recorder_doesnt_start(tmp_path, home):
 	why = post.NothingRecorded(str(folder))
 	assert why.startswith("nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: "), why
 	assert post.CleanStop(str(folder)) == (False, why)
+
+
+# A stand-in for campy-live and campy-box, the programs campy-session waits for after RECORDER has started and before
+# campy-acquire (Session.StartLive, StartBox), run in the recording's folder. mode "after RECORDER": ready (its
+# --ready-file) only once campy-session has said RECORDER's end, in avisoft.json and as the devices' watch's alert, so
+# both came while campy-session waited for it; exit code 9 if they don't within 30 s. "ready": ready at once. "fails":
+# exit code 9 at once. Then it ends at its --stop-file
+STAND_IN = """
+import json, os, sys, time
+args = sys.argv[1:]
+ready, stop = args[args.index('--ready-file') + 1], args[args.index('--stop-file') + 1]
+mode, t0 = {mode!r}, time.monotonic()
+
+def said():
+	try:
+		with open(os.path.join('audio', 'avisoft.json')) as f:
+			end = json.load(f).get('end') or ''
+		with open('alerts-devices.log') as f:
+			keys = [json.loads(line).get('key') for line in f if line.strip()]
+	except (OSError, ValueError):
+		return False
+	return 'closed by itself' in end and 'avisoft/ended' in keys
+
+while mode == 'fails' or mode == 'after RECORDER' and not said():
+	if mode == 'fails' or time.monotonic() - t0 > 30:
+		sys.exit(9)
+	time.sleep(0.05)
+open(ready, 'w').close()
+while not os.path.exists(stop) and time.monotonic() - t0 < 120:
+	time.sleep(0.05)
+"""
+
+
+def a_session_with_recorder(tmp_path, monkeypatch, name, waits_for, mode, view=False):
+	"""
+	campy-session's own start (Session.Run), in this process: the stand-in RECORDER (name: what it does), then the
+	stand-in campy-live or campy-box (waits_for, in STAND_IN's mode), then a campy-acquire that ends at once, exit code 0.
+	"""
+	ini = tmp_path / name
+	ini.write_bytes(INI.encode())
+	sections = {"view": view, "post": {"remux": False, "export": False},
+		"avisoft": {"config": str(ini), "exe": FAKE, "start_timeout_s": 10}}
+	if waits_for == "live":
+		sections["live"] = {"model": "none", "python": sys.executable, "required": True, "watch": False}
+		monkeypatch.setattr(session, "CheckLiveEnv", lambda python, env=None: {})
+		monkeypatch.setattr(session, "LiveEnvProblem", lambda python, found, model: None)
+	else:
+		task = tmp_path / "task.yaml"
+		task.write_text(BOX_TASK.replace("TRIALS", "2"))
+		sections["box"] = {"task": str(task)}
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1, "cameraMake": "emu",
+		"videoFolder": str(tmp_path / "rec"), "frameRate": 20, "recTimeInSec": 60, "preflight": "off",
+		"liveFeedName": "x"}, **sections)), [])
+	real = session.Part.__init__
+
+	def Part(part, name, command, *args, **kwargs):
+		if name == waits_for: # [python, "-m", "campy.live" or "campy.box", its options...]
+			command = [sys.executable, "-c", STAND_IN.format(mode=mode)] + list(command[command.index("-m") + 2:])
+		real(part, name, command, *args, **kwargs)
+	monkeypatch.setattr(session.Part, "__init__", Part)
+	monkeypatch.setattr(session, "ACQUIRE", "import os; os._exit(0)")
+	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
+	d = devices.Devices(config, say=lambda text: None)
+	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid: []
+	return session.Session(config, lock=False, devices=d), d
+
+
+def alerts_in(folder):
+	path = os.path.join(folder, "alerts-devices.log")
+	if not os.path.exists(path):
+		return []
+	with open(path, encoding="utf-8") as f:
+		return [json.loads(line) for line in f if line.strip()]
+
+
+@pytest.mark.parametrize("waits_for", ["live", "box"])
+def test_recorder_closing_while_campy_session_waits_for_campy_live_or_campy_box_is_said_at_once(tmp_path, home,
+		monkeypatch, waits_for):
+	# campy-session's real start path: RECORDER shows a dialog, then closes by itself (crashes.ini, once campy has read
+	# the dialog), while campy-session waits for a campy-live (or campy-box) that is slow to get ready. The stand-in
+	# gets ready only once campy-session has said it, the Audio step and the devices' watch's alert, so both come while
+	# it waits, dialog included. Before, campy-session looked at RECORDER only once campy-acquire ran: the stand-in
+	# never got ready (exit code 9), and with live.required (box.required) nothing recorded
+	s, d = a_session_with_recorder(tmp_path, monkeypatch, "crashes.ini", waits_for, "after RECORDER")
+	shown = "RECORDER USGH USB Interface Error"
+
+	def dialogs(pid):
+		# Once RECORDER records (a dialog as it starts is a start that failed: Avisoft.Start), it shows its dialog, and
+		# closes once campy has read it: campy reads dialogs only while RECORDER runs
+		if d.audio != "recording":
+			return []
+		with open(os.path.join(s.folder, "audio", "crash"), "w"):
+			pass
+		return [shown]
+	d.avisoft.dialogs = dialogs
+	assert s.Run() == 0, s.problems
+	waited = s.parts[waits_for]
+	assert waited.code == 0 # ready, then ended at its stop file
+	text = audio_step(d)["text"]
+	assert re.fullmatch(r"RECORDER USGH closed by itself before the cameras started, at {} \(exit code 4\); it had shown "
+		r"a dialog: {}: no audio from then on\. The cameras start all the same\.".format(CLOCK, shown), text), text
+	assert audio_step(d)["state"] == "failed" and text in [t for _, t in s.problems]
+	ended = [a for a in alerts_in(s.folder) if a.get("key") == "avisoft/ended" and a.get("text")]
+	assert [a["severity"] for a in ended] == ["critical"], alerts_in(s.folder)
+	assert ended[0]["text"].startswith("RECORDER USGH closed by itself before the cameras started") and shown in \
+		ended[0]["text"]
+	assert not d.avisoft.Running() and s.device_watch is None
+
+
+@pytest.mark.parametrize("how", ["campy-live fails", "campy-box fails", "Ctrl-C"])
+def test_the_devices_watch_from_before_campy_live_ends_with_a_start_that_stops(tmp_path, home, monkeypatch, how):
+	# The devices' watch starts once the devices have (Devices.Before), so that it watches them while campy-session
+	# waits for campy-live and campy-box. A start that stops there (a required campy-live or campy-box that doesn't
+	# start, a Ctrl-C) halts it before the devices are stopped (Devices.After: campy closing RECORDER is no alert), then
+	# ends it
+	waits_for = "box" if how == "campy-box fails" else "live"
+	s, d = a_session_with_recorder(tmp_path, monkeypatch, "lab416.ini", waits_for, "ready" if how == "Ctrl-C" else
+		"fails", view=how == "Ctrl-C")
+	monkeypatch.setattr(s, "StartView", lambda: s.Press(signal.SIGINT, None)) # the press as the view starts
+	halted, after = [], d.After
+
+	def After(session_, code):
+		halted.append(session_.device_watch is not None and session_.device_watch.halted)
+		after(session_, code)
+	d.After = After
+	assert s.Run() == 1
+	assert halted == [True] and s.device_watch is None
+	assert not d.avisoft.Running() and audio_step(d)["state"] == "done"
+	assert [a for a in alerts_in(s.folder) if a.get("event") == "problem"] == []
+	said = " ".join(text for _, text in s.problems)
+	assert ("No recording" if how != "Ctrl-C" else "Stopped (Ctrl-C) before the recording started") in said, said
 
 
 # ------------------------------------------------------------------ campy-session post's audio step
