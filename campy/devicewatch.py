@@ -155,7 +155,7 @@ class DeviceWatch:
 		self.stopped = None # why the watch stopped the recording (the disk), if it did
 		self.picoSaid = False # pico/ended raised
 		self.audioSaid = False # avisoft/ended raised
-		self.audioStills = 0 # RECORDER's times of writing nothing raised as avisoft/still (Status' audio stills)
+		self.audioStills = 0 # RECORDER's times of writing nothing raised as avisoft/still (Devices.audio_still_count)
 		self.serverSince = None # since when SpikeGLX's command server hasn't answered
 		self.gates = self.Gates()
 		self.baseline = None # SpikeGLX's openings as the watch began (the gate check's file)
@@ -386,15 +386,17 @@ class DeviceWatch:
 
 	def CheckAudio(self, status, now):
 		# What Devices.WatchAudio found (Status' audio): RECORDER closed by itself, or writing nothing (a hang). Each
-		# hang it counted (stills) is raised, even one over by now: WatchAudio looks every second, so a hang a little
-		# longer than still_s can be found and be over between two of these checks (EVERY_S); then resolved at once
+		# hang it counted (audio_still_count) is raised, even one over by now: WatchAudio looks every second, so a hang
+		# a little longer than still_s can be found and be over between two of these checks (EVERY_S); then resolved
+		# at once
 		audio = (status or {}).get("audio")
 		if not audio:
 			return
-		still, stills = audio.get("still"), audio.get("stills") or 0
-		if still or stills > self.audioStills:
-			self.audioStills = max(self.audioStills, stills)
-			self.Raise("avisoft/still", notify.CRITICAL, still or audio.get("still_text"))
+		d = self.devices
+		still = audio.get("still")
+		if still or d.audio_still_count > self.audioStills:
+			self.audioStills = max(self.audioStills, d.audio_still_count)
+			self.Raise("avisoft/still", notify.CRITICAL, still or d.audio_still_text)
 		if not still and "avisoft/still" in self.problems:
 			self.Clear("avisoft/still", audio.get("still_over"))
 		if audio.get("ended") and not self.audioSaid:

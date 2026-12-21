@@ -48,6 +48,7 @@ class Devices:
 		self.pico_status = None
 		self.sglx_status = {"answers": True, "running": True, "saving": True, "openings": 1}
 		self.audio_status = None # RECORDER's, as Devices.WatchAudio leaves it (Status' audio)
+		self.audio_still_count, self.audio_still_text = 0, None # its hangs so far, and the last one's text
 
 	def Start(self, at=STARTED):
 		self.pico_started = at + 0.5
