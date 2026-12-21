@@ -13,13 +13,13 @@ def Svg():
 	CW = 13 * 0.602  # monospace advance at 13px (Menlo/SF Mono/Consolas are 0.60-0.55 em; 0.602 is the widest)
 	rows = [
 		[("Done, the recording ended: ", 0), ("600 sets (29.6/s)", 1), (", ", 0), ("0 skipped", 2), (", ", 0), ("0 misaligned", 3), (";", 0)],
-		[("latency p50 9.2 p99 31.9 max 39.2 ms", 4), ("; ", 0), ("inference p50 7.1 p99 15.9 ms", 5), (";", 0)],
-		[("to 3D p50 11.0 p99 36.4 max 40.7 ms", 6), (" ", 0), ("(3D alone p50 1.31 p99 6.09 ms)", 7)],
+		[("latency p50 8.6 p99 23.7 max 59.8 ms", 4), ("; ", 0), ("inference p50 7.1 p99 16.2 ms", 5), (";", 0)],
+		[("to 3D p50 10.8 p99 28.9 max 61.7 ms", 6), (" ", 0), ("(3D alone p50 1.87 p99 9.12 ms)", 7)],
 	]
 	col = {1: "#79b8ff", 2: "#56d4a8", 3: "#e3b341", 4: "#ff9a66", 5: "#d2a8ff", 6: "#f778ba", 7: "#a5d6ff"}
 	notes = {
 		1: ("sets", ["A set is one frame from each camera, taken at", "the same moment. 20 s at 30 fps is 600 sets:", "every one was tracked."]),
-		2: ("skipped", ["Sets that came while campy-live was busy with", "the one before. It skips them so it never falls", "behind. The Mac tracked 285 and skipped 312."]),
+		2: ("skipped", ["Sets that came while campy-live was busy with", "the one before. It skips them so it never falls", "behind. The Mac tracked 489 and skipped 111."]),
 		3: ("misaligned", ["Sets whose frames were not all taken at the", "same moment. 0: every set's three frames", "were taken together."]),
 		4: ("latency", ["From the last camera's frame reaching the", "computer until that set's body parts were", "found in each camera (2D)."]),
 		5: ("inference", ["The networks' time per set. It must stay under", "33.3 ms at 30 fps, or 16.7 ms at 60 fps, for", "nothing to be skipped."]),
@@ -79,12 +79,12 @@ def Svg():
 	H = int(EY + 4 * (BH + GAP) - GAP + 20)
 	alt = ("campy-live's last line from step 4, on the Windows virtual machine with an RTX 4000 Ada, with each part numbered. "
 		"1, 600 sets (29.6/s): a set is one frame from each camera, taken at the same moment; 20 s at 30 fps is 600 sets, and every one was tracked. "
-		"2, 0 skipped: sets that came while campy-live was busy with the one before, which it skips so it never falls behind; the Mac tracked 285 and skipped 312. "
+		"2, 0 skipped: sets that came while campy-live was busy with the one before, which it skips so it never falls behind; the Mac tracked 489 and skipped 111. "
 		"3, 0 misaligned: no set had frames that were not all taken at the same moment. "
-		"4, latency p50 9.2 p99 31.9 max 39.2 ms: from the last camera's frame reaching the computer until that set's body parts were found in each camera. "
-		"5, inference p50 7.1 p99 15.9 ms: the networks' time per set, which must stay under 33.3 ms at 30 fps, or 16.7 ms at 60 fps, for nothing to be skipped. "
-		"6, to 3D p50 11.0 p99 36.4 max 40.7 ms: as latency, but until the mice were put together in 3D. "
-		"7, 3D alone p50 1.31 p99 6.09 ms: the 3D step by itself, on the processor. "
+		"4, latency p50 8.6 p99 23.7 max 59.8 ms: from the last camera's frame reaching the computer until that set's body parts were found in each camera. "
+		"5, inference p50 7.1 p99 16.2 ms: the networks' time per set, which must stay under 33.3 ms at 30 fps, or 16.7 ms at 60 fps, for nothing to be skipped. "
+		"6, to 3D p50 10.8 p99 28.9 max 61.7 ms: as latency, but until the mice were put together in 3D. "
+		"7, 3D alone p50 1.87 p99 9.12 ms: the 3D step by itself, on the processor. "
 		"p50 means half the sets took less, p99 all but 1 in 100, and max is the slowest set.")
 	STYLE = """<style>
 	svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;--term:#14171b;--termfg:#e6e4df;
