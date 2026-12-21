@@ -386,7 +386,8 @@ def test_a_hang_found_and_over_between_two_checks_is_alerted(tmp_path):
 			watch.Check(now=clock.now) # the watch's reads at 104 s and 106 s
 		assert audio_step(d)["state"] == "done" and len(d.audio_stills) == 1 and len(problems) == 1, (d.steps, problems)
 		watch.Ended(timeout=0)
-		events = [json.loads(line) for line in open(os.path.join(s.folder, devicewatch.LOG))]
+		log = os.path.join(s.folder, devicewatch.LOG) # there once the watch has written something
+		events = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
 		events = [e for e in events if e["text"] is not None]
 		assert [(e["event"], e["key"], e["severity"]) for e in events] == [("problem", "avisoft/still", "critical"),
 			("resolved", "avisoft/still", "critical")], events
