@@ -29,6 +29,11 @@ the tests read and change. Its SpikeGLX:
               [[start s from the run's start, pulses], ...]}, each pulse 3 ms
               from the sample at or after its time; mapSample: the same
               moment on another stream, both counted from the run's start
+
+Its clock (Now: a run's start, and so its sample counts) is the
+computer's, unless a test puts a simulated one in its place
+(tests/test_ephyslive.py), so that a busy computer can't put a reader
+behind.
 """
 
 import ctypes, json, os, time
@@ -41,6 +46,10 @@ UV = 0.62 / 8192 / 80 # volts per count: a Neuropixels 2.0 probe's
 BUFFER_S = 4.0
 DEFAULT = {"open": True, "validated": True, "trigMode": "2", "running": False, "enabled": False, "dir": "", "run": "",
 	"t_run": None, "calls": [], "devices": "(20,1,1)(20,obx)", "no_addrs": False, "stuck": False, "preroll_s": 0}
+
+
+def Now():
+	return time.time()
 
 
 def Path():
@@ -170,7 +179,7 @@ def c_sglx_setRunName(h, name):
 
 
 def c_sglx_startRun(h, name):
-	Call("startRun", running=True, t_run=time.time() - Load()["preroll_s"], enabled=False)
+	Call("startRun", running=True, t_run=Now() - Load()["preroll_s"], enabled=False)
 	return True
 
 
@@ -184,7 +193,7 @@ def c_sglx_getStreamSampleRate(h, js, ip):
 
 def c_sglx_getStreamSampleCount(h, js, ip):
 	state = Load()
-	return int(Rate(js) * (time.time() - state["t_run"])) if state["running"] and state["t_run"] else 0
+	return int(Rate(js) * (Now() - state["t_run"])) if state["running"] and state["t_run"] else 0
 
 
 def Ap(h):
