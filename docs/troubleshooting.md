@@ -82,7 +82,7 @@ Before recording, campy checks the config and the computer, and most problems sh
 
 **`... not set: since 2.1.0 the default is ...` at startup.** The config leaves out a setting whose default changed, so it records differently than it did with an older campy. Set the setting to keep either behaviour ([Recording folders](recordings.md#defaults-that-changed-the-startup-warnings)).
 
-**`Stopped before recording: ... already holds a recording, and campy never replaces one.`** With `sessionFolder: False`, campy records into `videoFolder` itself, and a recording is already there. Record into a new folder, or move that one away first ([Stop Recording](acquire.md#stop-recording)).
+**`Stopped before recording: ... already holds a recording, and campy never replaces one.`** With `sessionFolder: False`, campy records into `videoFolder` itself, and a recording is already there. Record into a new folder, or move that one away first ([Stop Recording](acquire.md#stop-recording)). `campy-session` and the panel stop the same way (`campy-session: Stopped before recording: ...`), before they start SpikeGLX, the Pico or RECORDER.
 
 **campy stops with "The trigger Arduino … did not answer".** Before any camera starts, campy checks that the trigger Arduino responds. Unplug its USB cable and plug it back in (or power-cycle it), then run campy again. The Arduino sometimes stays busy with a command from a run that just stopped.
 
