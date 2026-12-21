@@ -32,7 +32,10 @@ hang, an access violation) and cam_416.ini 1 of 1 (an access violation).
 The same file named cam416.ini, campy416.ini or campycam416.ini recorded
 at every start, in between those failures, with no replug. campy's own
 copy is named with letters and digits only. A good name makes these rare,
-not gone: campytwomics.ini had them in 2 of 9 starts on 18 December 2026. A stuck 416H gives the same
+not gone: campytwomics.ini had them in 2 of 9 starts on 18 December 2026. Nor is an underscore always
+fatal: on 21 December 2026 campy_twomics.ini, a copy of twomics.ini, recorded at 5 of 6 starts
+(twomics.ini 6 of 7). Whether RECORDER then read it or the configuration it had used just before (the
+same settings) can't be told, so the refusal stays. A stuck 416H gives the same
 "USB Interface Error" (e0000b00) whatever the name: pnputil
 /restart-device on the 416H (USB\\VID_0547&PID_0712), or a replug, clears it.
 
