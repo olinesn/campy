@@ -7,7 +7,12 @@ The timeline is the trigger. A triggered camera (cameraTrigger set) makes one
 frame per trigger pulse. A RatCam (cameraMake "ratcam") runs on its own
 clock, but with the trigger line wired to its SYNC input it timestamps every
 pulse, so each of its frames lands between two pulses. Trigger k is at
-t_s = (k - 1) x the trigger period.
+t_s = (k - 1) x the trigger period. On a rig steered to lab time, whose
+trigger record (campy-box's cameras.json, or sync.json) says period_rule
+"exact" (campy/syncmatch.py, FrameRule), its frames are planned at exact
+times that a whole-us board tick rounds, so the periods are not all alike
+(16,666 and 16,667 us at 60 fps): each trigger's t_s then also has the plan's
+sub-us offset from evenly spaced, and alignment.json names the rule.
 
 What it works out, for every camera:
 - the trigger behind each frame, from the camera's own timestamps. A step of
@@ -41,7 +46,7 @@ folder, and prints a summary.
 import argparse, ast, csv, json, os, sys
 import numpy as np
 
-from campy import newfiles, segments, strictjson
+from campy import newfiles, segments, strictjson, syncmatch
 
 
 IRREGULAR = 0.25   # a step this far from a whole number of periods is not a clean trigger step
@@ -212,6 +217,38 @@ def ReadStart(folder):
 		if ready is not None:
 			return ready, path
 	return None, None
+
+
+def ReadFrameRule(folder):
+	"""
+	When each of the trigger's frames rises (syncmatch.FrameRule), and the file
+	that says so (relative to folder, with "/"): campy-box's cameras.json when
+	the box's board made the camera pulses, else sync.json; (None, None)
+	without either, or when they say nothing of the frames. AlignError for a
+	period_rule this campy doesn't know.
+	"""
+	for path, key in ((BOX_RECORD, "period_us"), (newfiles.SYNC_FILE, "frame_period_us")):
+		try:
+			with open(os.path.join(folder, *path.split("/"))) as f:
+				record = strictjson.load(f)
+		except (OSError, ValueError):
+			continue
+		try:
+			rule = syncmatch.FrameRule.Read(record, key)
+		except ValueError as e:
+			raise AlignError("{}: {}".format(path, e))
+		if rule is not None:
+			return rule, path
+	return None, None
+
+
+def PlanOffsetS(rule, trigger):
+	"""
+	The exact rule's offset of each trigger (from 1; a RatCam's fractional ones
+	by the trigger before) from evenly spaced triggers, in s: under one tick.
+	"""
+	k = np.maximum(np.floor(np.asarray(trigger, np.float64) - 1), 0).astype(np.int64)
+	return (rule.RiseUs(k) - rule.RiseUs(0) - k * rule.MeanPeriodUs()) / 1e6
 
 
 def LoadRecording(folder):
@@ -409,7 +446,7 @@ def ArrivalStarts(anchored, period, candidates):
 
 # ------------------------------------------------------------------ align
 
-def Align(cams, ready=None):
+def Align(cams, ready=None, rule=None):
 	nominal = NominalPeriod(cams)
 	for c in cams:
 		if c["ratcam"]:
@@ -438,6 +475,8 @@ def Align(cams, ready=None):
 		else:
 			c["trigger"] = c["k"] + c["start"] + 1
 		c["t_s"] = (c["trigger"] - 1) * period
+		if rule is not None and rule.rule == syncmatch.EXACT:
+			c["t_s"] = c["t_s"] + PlanOffsetS(rule, c["trigger"])
 	return period, ref
 
 
@@ -550,7 +589,8 @@ def Describe(c):
 def Run(folder, log=print):
 	cams = LoadRecording(folder)
 	ready, ready_from = ReadStart(folder)
-	period, ref = Align(cams, ready)
+	rule, rule_from = ReadFrameRule(folder)
+	period, ref = Align(cams, ready, rule)
 	pauses = Pauses(cams)
 	summary = {
 		"trigger_period_s": period,
@@ -562,6 +602,9 @@ def Run(folder, log=print):
 			"at_s": round((a - 1) * period, 6)} for a, b in pauses],
 		"cameras": {c["name"]: CameraSummary(c) for c in cams},
 		}
+	if rule is not None and rule.rule == syncmatch.EXACT:
+		# Only for the exact rule: a recording by the floor rule (every one before it) reads as it always did
+		summary["trigger_period_rule"] = dict(rule.Record(), rises=rule.Describe(), from_file=rule_from)
 	for c in cams:
 		if c["usable"]:
 			WriteAligned(c)
@@ -577,6 +620,9 @@ def Run(folder, log=print):
 			.format(period * 1e3, 1.0 / period, ", by arrival times" if ref else " (assumed: no arrival times)"))
 	else:
 		log("No camera could be put on a trigger timeline:")
+	if "trigger_period_rule" in summary:
+		log("The trigger's frames are on the exact rule ({}, from {}): each trigger's t_s has the plan's offset from "
+			"evenly spaced, under {} us.".format(rule.Describe(), rule_from, rule.tick_ns / 1000))
 	if pauses:
 		log(PausesText(pauses, period))
 	width = max(len(c["name"]) for c in cams)
