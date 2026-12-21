@@ -3,7 +3,7 @@
 How to install campy for recording, with each camera maker's software. New to the command line, or setting up one camera? [Getting started](getting-started.md) goes through the same steps one at a time, with a check after each. Tracking animals live needs a second Python environment, with PyTorch and sleap-nn: [Live tracking](live-tracking.md#two-python-environments) says how, and the [quickstart](quickstart.md) does both in a few minutes.
 
 1. Update graphics drivers
-2. Create and activate a new conda environment with Python 3.12. campy needs Python 3.12 or newer, and 3.12 is the version it is set up for: FLIR's PySpin (Spinnaker 4.4) is built for Python 3.12 on Windows, macOS and Ubuntu 24.04. On Ubuntu 22.04, PySpin is built for Python 3.10 only, which campy no longer supports, so use Ubuntu 24.04 for FLIR cameras.
+2. Create and activate a new conda environment with Python 3.12. campy needs Python 3.12 or newer, and 3.12 is the version it is set up for: FLIR's PySpin (Spinnaker 4.4) is built for Python 3.12 on Windows, macOS and Ubuntu 24.04. On Ubuntu 22.04, PySpin is built for Python 3.10 only, and on Ubuntu 20.04 for Python 3.8 only, which campy no longer supports, so use Ubuntu 24.04 for FLIR cameras through Spinnaker. On Ubuntu 20.04, campy records FLIR cameras through Aravis instead: [Ubuntu 20.04 with FLIR cameras](#ubuntu-2004-with-flir-cameras).
 ```
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
@@ -99,6 +99,57 @@ That turns the agent off now if it is on, and adds the scheduled task "campy kee
 campy-encode-check --config <your config>.yaml
 ```
 For each encoder the config's cameras use, it records a short test ramp of every gray level 0-255 (and colour patches for a colour camera) with campy's own command, in full and in limited range, and reads it back: OK when every level comes back, with neutral gray and the colour tags campy writes. It takes under a minute and saves its results beside the encoder capacity table (`~/.campy/encodecheck.json`). From then on, the launch check WARNs a camera set to full range whose encoder and ffmpeg this computer hasn't checked, and FAILs one whose check failed. Run it again after updating ffmpeg or a graphics driver: each result is kept with the ffmpeg and driver it was made with, so the launch check WARNs until you do. campy's default, limited range (16-235), needs no check. Full range (0-255) keeps every gray level of the camera and saves ffmpeg CPU, but some encoders, ffmpeg versions and readers get it wrong, and a video whose levels came out wrong can't be put right afterwards ([Full-range video](encoding.md#full-range-video-colorrange)).
+
+## Ubuntu 20.04 with FLIR cameras
+campy records FLIR cameras on Ubuntu 20.04, but only through the open-source Aravis library (`flirBackend: "aravis"`, [FLIR cameras](flir.md#aravis-instead-of-spinnaker-flirbackend)), not through Spinnaker and PySpin, and Aravis has to be built from its source code first. Updating the computer to Ubuntu 24.04 is the simpler way, if that's possible: everything on this page then works as written, and it's what campy's rigs run.
+
+**Why not Spinnaker.** campy needs Python 3.12 or newer. FLIR builds PySpin for Ubuntu 20.04 for Python 3.8 only (and for Ubuntu 22.04 for Python 3.10 only), and its Ubuntu 24.04 build doesn't run on 20.04: Spinnaker 4.4.0.246's `libSpinnaker.so` needs glibc 2.38 and `GLIBCXX_3.4.32`, and Ubuntu 20.04 has glibc 2.31 and `GLIBCXX_3.4.28`. campy has needed Python 3.9 or newer since October 2026, and 3.12 since November 2026.
+
+**Why Aravis has to be built.** campy's Aravis library needs Aravis 0.8, and Ubuntu 20.04's own package is the older 0.6 (`gir1.2-aravis-0.6`). Aravis 0.8.36 builds on Ubuntu 20.04 from its source, as below.
+
+**Everything else works as it is.** Ubuntu 20.04 ships Python 3.8, but conda (Miniforge) installs Python 3.12 beside it, and every package campy installs comes ready-built for it (each needs glibc 2.28 at most). conda-forge's ffmpeg 8.1 runs there too, with NVENC, VA-API and Quick Sync encoders. Don't use Ubuntu 20.04's own ffmpeg (`sudo apt install ffmpeg` gives 4.2.7): it is too old for NVENC on current NVIDIA drivers ([NVIDIA GPU encoding](encoding.md#nvidia-gpu-encoding-nvenc)).
+
+The steps, in a terminal:
+
+1. Install Miniforge and git, as in [Getting started](getting-started.md#2-install-campy), then the tools that build Aravis:
+```
+sudo apt install build-essential pkg-config ninja-build libglib2.0-dev libxml2-dev libusb-1.0-0-dev zlib1g-dev gobject-introspection libgirepository1.0-dev libcairo2-dev gettext curl
+```
+2. Make campy's environment and install campy, as in steps 2, 4–7 above:
+```
+conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
+conda activate campy
+git clone -b master https://github.com/olinesn/campy.git
+cd campy
+pip install -e .
+cd ..
+```
+3. Build and install Aravis 0.8.36, with campy's environment active (it brings a newer `meson` than Ubuntu 20.04's, which is too old for Aravis):
+```
+pip install meson
+curl -fsSL https://github.com/AravisProject/aravis/releases/download/0.8.36/aravis-0.8.36.tar.xz | tar -xJ
+cd aravis-0.8.36
+meson setup build --prefix=/usr -Dviewer=disabled -Dgst-plugin=disabled -Dusb=enabled -Dintrospection=enabled -Dtests=false -Ddocumentation=disabled -Dpacket-socket=disabled
+ninja -C build
+sudo ninja -C build install
+sudo ldconfig
+cd ..
+```
+   `--prefix=/usr` puts it where Python finds it with no further setting. Ubuntu 20.04 has no Aravis 0.8 package for it to clash with.
+4. Install Aravis's Python bindings into campy's environment. PyGObject 3.51 and newer need a newer GLib than Ubuntu 20.04's (2.64), so ask for an older one:
+```
+pip install "PyGObject<3.51"
+```
+5. Check that Aravis sees the cameras (each one is listed with its serial number):
+```
+python -c "from aravis_cameras import library; arv = library.aravis(); arv.update_device_list(); print([arv.get_device_id(i) for i in range(arv.get_n_devices())])"
+```
+6. Run `campy-linux-setup` once ([Linux: camera access and USB memory](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)). Without Spinnaker's installer nothing else lets you open the cameras or raises Linux's USB buffer memory, and with more than one camera Aravis then loses nearly every frame.
+7. Put `flirBackend: "aravis"` in the config.
+
+**What was tested** (21 December 2026): Ubuntu 20.04.6's own files in a container on a GMKtec EVO-X2, with its three FLIR Blackfly S BFS-U3-13Y3M passed in, campy 2.13.0. Steps 1–5 as written, then a 30 s `campy-acquire` recording of all three cameras at 60 fps (1280 × 1024, H.264 on the CPU): every camera saved all 1,800 frames. The same with Python 3.12 from uv in place of conda, and campy's Aravis tests against Aravis's fake camera. Not tested: Ubuntu 20.04's own kernel (the container ran on the EVO-X2's newer one), `campy-linux-setup` on Ubuntu 20.04, GPU encoding, live tracking and the panel's desktop icon there, and the BFS-U3-16S2M.
+
+**Five 1440 × 1080 cameras on USB.** A BFS-U3-16S2M (1440 × 1080, mono) sends 47 MB/s at 30 fps, 93 MB/s at 60 fps and 156 MB/s at 100 fps. campy's launch check allows 300 MB/s on each 5 Gb/s USB controller ([Hardware](hardware.md)), so five such cameras fit on one controller at 30 fps (233 MB/s), need two at 60 fps (3 and 2), and one each at 100 fps. A PCIe USB card with one controller per port gives that.
 
 ## Spinnaker's files: which ones, and why campy doesn't ship them
 Every rig runs Spinnaker 4.4.0.246 and its PySpin for Python 3.12. On 13 November 2026 FLIR's release notes still listed 4.4.0.246 as the newest version. Its PySpin wheels are built for Python 3.12 on Windows x64, macOS and Ubuntu 24.04 (x86-64 and Arm64), and for Python 3.10 on Ubuntu 22.04. None is built for Python 3.13. The PyPI package `spinnaker-python` holds only an old 2.4.0.144 wheel for Python 3.8 on Windows, so don't install PySpin from PyPI.
