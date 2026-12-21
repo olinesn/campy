@@ -203,7 +203,10 @@ class Log:
 UNCLEAN_KEPT = "kept here: the recording didn't stop cleanly:" # FinishCopy's why, for a recording never deleted
 # The only files a start that failed before campy-acquire ran leaves (launcher.json, logs/, RECORDER's settings and
 # logs in audio/): a file of any other kind is something recorded (a video, a .wav, SpikeGLX's .bin, campy-live's .npy)
-SETUP_ONLY = (".json", ".yaml", ".yml", ".log", ".ini", ".txt")
+# .ready and .stop: campy-live's and campy-box's ready files and the stop files campy-session writes them. A start stopped
+# as campy-box set its board up (the page's Stop, Ctrl-C) left campy-box.stop, which campy-box doesn't remove, and its
+# folder was taken for a recording (December 2026)
+SETUP_ONLY = (".json", ".yaml", ".yml", ".log", ".ini", ".txt", ".ready", ".stop")
 
 
 def NothingRecorded(folder):

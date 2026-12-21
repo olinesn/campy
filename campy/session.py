@@ -81,7 +81,7 @@ rewritten every 2 s. Only one campy-session runs at a time on a computer
 (~/.campy/status/launcher.lock).
 """
 
-import argparse, collections, difflib, hashlib, json, os, signal, subprocess, sys, tempfile, time
+import argparse, collections, difflib, hashlib, json, os, signal, subprocess, sys, tempfile, threading, time
 from datetime import datetime
 
 import yaml
@@ -1038,6 +1038,10 @@ class Session:
 		self.last_press = None
 		self.status_at = 0
 		self.stop_written = 0 # what campy-session asked of campy-acquire's stop file: 1 stop, 2 now
+		# The page's Stop while campy-session starts, before campy-acquire runs (StopStarting): 1, or 2 (its Stop now). The
+		# start then ends with nothing recorded, as at Ctrl-C (presses). stop_lock keeps it apart from campy-acquire's start
+		self.stop_asked = 0
+		self.stop_lock = threading.Lock()
 		self.post_results = {}
 		self.post_plan = None # the steps after the recording, in order, once they have started
 		self.recording_span = [None, None] # video off: when the recording started and ended (NoVideo)
@@ -1176,7 +1180,7 @@ class Session:
 				self.Problem(str(e))
 				self.Status()
 				return 1
-			if self.presses:
+			if self.StopAsked():
 				return self.StoppedBeforeRecording()
 			# From here, as SpikeGLX's run and RECORDER have started: while campy-live and campy-box start
 			# (WatchStarting), then while campy-acquire records (Watch)
@@ -1189,9 +1193,9 @@ class Session:
 				self.StopDevices(1)
 				self.Status()
 				return 1
-		if config.live is not None and config.live["watch"] and not self.presses:
+		if config.live is not None and config.live["watch"] and not self.StopAsked():
 			self.StartWatch()
-		if self.presses:
+		if self.StopAsked():
 			return self.StoppedBeforeRecording()
 		if config.box is not None and not self.StartBox():
 			if config.box["required"]:
@@ -1202,12 +1206,12 @@ class Session:
 				self.StopDevices(1)
 				self.Status()
 				return 1
-		if self.presses:
+		if self.StopAsked():
 			return self.StoppedBeforeRecording()
 
 		if config.view["show"]:
 			self.StartView()
-		if self.presses: # while the view started
+		if self.StopAsked(): # while the view started
 			return self.StoppedBeforeRecording()
 
 		env = dict(os.environ, PYTHONUNBUFFERED="1")
@@ -1216,12 +1220,17 @@ class Session:
 		acquire = Part("acquire", [Python(), "-c", ACQUIRE, self.acquireConfig, "--sessionPath", self.folder,
 			"--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
 			cwd=os.getcwd(), apart="console" if self.detached else False)
-		self.parts["acquire"] = acquire.Start()
-		if self.presses:
-			# A Ctrl-C as campy-acquire started: Press found no campy-acquire to stop, and the press may have come before
-			# campy-acquire was there to get it too. Its stop file says it (campy-acquire refuses to start with one there,
-			# or stops as it sees it); a press that did find it wrote the file already, and this writes nothing
+		acquire.Start()
+		with self.stop_lock: # from here, the page's Stop is campy-acquire's (RequestStop), not the start's (StopStarting)
+			self.parts["acquire"] = acquire
+		if self.StopAsked():
+			# A Ctrl-C, or the page's Stop, as campy-acquire started: Press, or StopStarting, found no campy-acquire to
+			# stop, and the press may have come before campy-acquire was there to get it too. Its stop file says it
+			# (campy-acquire refuses to start with one there, or stops as it sees it); a press that did find it wrote the
+			# file already, and this writes nothing
 			self.RequestStop(1)
+			if self.stop_asked and self.devices is not None:
+				self.devices.Ask("stop", "now") # the page's Stop as campy-acquire's loop takes it: the Pico never starts
 		self.state = "recording"
 		self.Status()
 
@@ -1488,8 +1497,11 @@ class Session:
 				self.Problem("campy-live stopped as it started (exit code {}): see {}.{}".format(live.code, live.log,
 					"" if self.config.live["required"] else " Recording without tracking."))
 				return False
-			if self.presses:
-				return False
+			if self.StopAsked():
+				# StoppedBeforeRecording ends it, as StartBox's. Before December 2026 this said False, so with live.required
+				# a Ctrl-C here ended the start as campy-live failing ("No recording: campy-live did not start"), and left
+				# campy-live running
+				return True
 			if time.monotonic() - t0 > self.config.live["ready_timeout_s"]:
 				self.Problem("campy-live was not ready after {:g} s (live.ready_timeout_s): see {}.{}".format(
 					self.config.live["ready_timeout_s"], live.log, "" if self.config.live["required"] else
@@ -1582,7 +1594,7 @@ class Session:
 		Say("Starting campy-box ({}): the board is set up, and the task starts with the first camera frame.".format(
 			os.path.basename(box["task"])))
 		deadline = time.monotonic() + box["ready_timeout_s"]
-		while time.monotonic() < deadline and not self.presses:
+		while time.monotonic() < deadline and not self.StopAsked():
 			if os.path.exists(paths["ready"]):
 				Say("campy-box is ready.")
 				return True
@@ -1592,7 +1604,7 @@ class Session:
 				return False
 			self.WatchStarting()
 			time.sleep(0.1)
-		if self.presses:
+		if self.StopAsked():
 			return True # StoppedBeforeRecording ends it
 		self.Problem("campy-box did not set the board up within {:g} s (box.ready_timeout_s): see {}.".format(
 			box["ready_timeout_s"], part.log))
@@ -1776,10 +1788,16 @@ class Session:
 			return True
 
 	def StoppedBeforeRecording(self):
-		# Ctrl-C before campy-acquire started: nothing recorded. What did start is ended: campy-live, campy-watch, the
-		# view, and the devices' runs (SpikeGLX's; before, a Ctrl-C while campy-live started left it running)
+		# Ctrl-C, or the page's Stop (StopStarting), before campy-acquire started: nothing recorded. What did start is
+		# ended: campy-box, campy-live, campy-watch, the view, and the devices' runs (SpikeGLX's, RECORDER; before, a
+		# Ctrl-C while campy-live started left it running)
 		self.state = "stopped"
-		self.Problem("Stopped (Ctrl-C) before the recording started: nothing was recorded.")
+		page = self.stop_asked and not self.presses
+		self.Problem("Stopped ({}) before the recording started: nothing was recorded.".format("the page's Stop" if page
+			else "Ctrl-C"))
+		if page and self.devices is not None:
+			self.devices.stop_mode = "now" # Devices.After says the Stop is done
+			self.devices.Step("Stop", "running", "before the recording started: nothing is recorded")
 		self.EndBox()
 		self.EndLive()
 		self.EndWatch()
@@ -1888,6 +1906,32 @@ class Session:
 		self.stop_written = level
 		return True
 
+	def StopStarting(self, level=1):
+		"""
+		The panel's Stop while campy-session starts, before campy-acquire
+		runs: as SpikeGLX's run and RECORDER start (Devices.Before), campy-live
+		loads its models (up to live.ready_timeout_s, 120 s), campy-box sets
+		its board up (box.ready_timeout_s, 30 s), or the view opens. Taken as
+		Ctrl-C is (Press): the start's waits end, and StoppedBeforeRecording
+		ends what started, with nothing recorded. True when it was taken.
+		False once campy-acquire has started (RequestStop's, then), and with
+		video off (NoVideo's loop takes the page's Stop: Devices.Watch).
+		Before December 2026 the page's Stop found no campy-acquire to stop
+		here ("campy-acquire isn't running."), or, with a Pico, SpikeGLX or
+		RECORDER, waited for campy-acquire: either way the recording started.
+		"""
+		if not self.config.video:
+			return False
+		with self.stop_lock:
+			if self.parts.get("acquire") is not None:
+				return False
+			self.stop_asked = max(self.stop_asked, level)
+			return True
+
+	def StopAsked(self):
+		# A stop before campy-acquire started: Ctrl-C here (Press), or the page's Stop (StopStarting)
+		return bool(self.presses or self.stop_asked)
+
 	# ---------------------------------------------------------- status
 
 	def PostStatus(self):
@@ -1938,7 +1982,7 @@ class Session:
 			"no_video_end": self.no_video_end,
 			"box": self.BoxStatus(),
 			"recording": {"started": Stamp(started), "elapsed_s": round((ended or time.time()) - started, 1) if started else
-				None, "planned_s": planned, "stop_asked": self.stop_written}}
+				None, "planned_s": planned, "stop_asked": self.stop_written or self.stop_asked}}
 
 	def Status(self):
 		self.status_at = time.monotonic()
