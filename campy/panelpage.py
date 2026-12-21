@@ -460,14 +460,14 @@ function render(s){
   $("state").className = "tag " + (st=="recording" ? "ok" : st=="failed" ? "bad" : live ? "warn" : "");
   $("state").textContent = {ready:"Ready to record", starting:"Starting", checking:"Checking", preparing:"Starting SpikeGLX, gate check", finishing:"Finishing", "starting live":"Starting campy-live",
     recording:"Recording", stopping:"Stopping", post:"Finishing the recording's files", done:"Done", failed:"Failed"}[st] || st;
-  $("stop").hidden = !(st=="recording" || st=="stopping");
+  $("stop").hidden = !stopShown(st);
   $("close").hidden = !(st=="ready" || st=="done" || st=="failed");
   renderDevices(s, st);
   renderFailedStart(st, L); // after renderDevices: its tab title wins over "Cameras ready"
   renderEphys(s.ephys);
   renderAim(s.aim);
   renderTypes(TY, st, s);
-  $("stop").textContent = stopArmed ? "Stop now, without closing" : (rec.stop_asked ? "Stopping…" : "Stop");
+  $("stop").textContent = stopArmed ? "Stop now, without closing" : (stopAsked(s) ? "Stopping…" : "Stop");
   const DP = s.devices && s.devices.plan ? s.devices.pico : null;
   if(DP){ // a Pico's session: its time against its plan (campy's recTimeInSec is camera time, not the clock's)
     const on = DP.alive && s.devices.pico_started && DP.mode != "wiring"; $("clockbox").hidden = !on && !live;
@@ -676,12 +676,35 @@ function afterTitle(st, L, hurt){
 }
 const ALARM_EVERY_MS = 10000, ALARM_OFF_KEY = "campy-panel-alarm-off";
 let failAlarm = {key: null, at: null}, alarmAudio = null;
+function stopShown(st){
+  // Stop, from when campy-session has started (its checks, SpikeGLX's run and RECORDER, campy-live loading its models,
+  // campy-box setting its board up: a Stop then ends the start, with nothing recorded) to the recording's end. Before
+  // December 2026 it showed only once the cameras recorded
+  return ["checking","preparing","starting live","recording","stopping"].includes(st);
+}
+function stopAsked(s){
+  // Whether Stop was asked of this recording, or of its start: not of the last recording, whose status the page has
+  // (its launcher) until this one has made its folder
+  const L = s.launcher || {};
+  return !!(L.state == s.state && L.recording && L.recording.stop_asked);
+}
+function stopText(st, D){
+  // The Stop dialog's text, with a Pico, SpikeGLX or RECORDER
+  const P = D.pico, on = P && P.alive && D.pico_started;
+  if(!["recording","stopping"].includes(st)){ // campy-acquire hasn't started: the start ends
+    const also = [D.spikeglx ? "SpikeGLX's run" : "", D.audio ? "RECORDER" : ""].filter(x => x);
+    return "The cameras haven't started recording: the start stops, and nothing is recorded"+(also.length ? " ("+also.join(" and ")+" stop"+(also.length > 1 ? "" : "s")+" too)" : "")+".";
+  }
+  return on ? (P.bout ? "After this bout: the Pico finishes bout "+P.bout+" (its gate falls on time, so SpikeGLX's file closes as planned), then campy and SpikeGLX stop." : "After this bout: the Pico is between bouts, so it stops at once, before the next bout starts, then campy and SpikeGLX stop.")+" Now: the Pico stops at once, then campy, then SpikeGLX." :
+    "campy stops (each camera closes its video)"+(D.spikeglx?", then SpikeGLX's run":"")+".";
+}
 function failedStart(st, L){
   // The red banner over the page after a start that recorded nothing (L.clean.nothing, post.NothingRecorded), until the
   // next Start. The after-recording card alone was easy to miss: on 2026-12-17 a trial was run after a start that had
   // failed 1 s in, with nothing recording it. null when there is none
+  // A start stopped on purpose (the page's Stop, Ctrl-C: its state "stopped") didn't fail, and sounds no alarm
   const C = L.clean;
-  if(st != "ready" || !C || !C.nothing || !L.folder) return null;
+  if(st != "ready" || !C || !C.nothing || !L.folder || L.state == "stopped") return null;
   const P = (L.problems||[])[0], t = P && P.time ? when(P.time) : "";
   return {key: L.folder, title: "NOT RECORDING: the last start failed",
     text: "The start"+(t ? " at "+t : "")+" "+String(C.nothing).replace(/^nothing was recorded/, "recorded nothing")+
@@ -1128,13 +1151,12 @@ $("stoppico").onclick = async () => { if(!confirm("Stop the Pico's session now? 
 $("stopsglx").onclick = async () => { if(!confirm("Stop SpikeGLX's run? Its files close.")) return; const e = await post("/stop-left", {what:"spikeglx"}); if(e) alert(e); tick(); };
 $("stop").onclick = async () => {
   const D = (last||{}).devices;
-  if(D && !(last.launcher && last.launcher.recording && last.launcher.recording.stop_asked)){
+  if(D && !stopAsked(last)){
     const P = D.pico, on = P && P.alive && D.pico_started;
     $("stopbout").hidden = !on;
-    $("stoptext").textContent = on ? (P.bout ? "After this bout: the Pico finishes bout "+P.bout+" (its gate falls on time, so SpikeGLX's file closes as planned), then campy and SpikeGLX stop." : "After this bout: the Pico is between bouts, so it stops at once, before the next bout starts, then campy and SpikeGLX stop.")+" Now: the Pico stops at once, then campy, then SpikeGLX." :
-      "campy stops (each camera closes its video)"+(D.spikeglx?", then SpikeGLX's run":"")+".";
+    $("stoptext").textContent = stopText(last.state, D);
     $("stopdlg").hidden = false; return; }
-  if(last && last.launcher && last.launcher.recording && last.launcher.recording.stop_asked && !stopArmed){ stopArmed = 1; setTimeout(() => {stopArmed = 0;}, 5000); tick(); return; }
+  if(stopAsked(last||{}) && !stopArmed){ stopArmed = 1; setTimeout(() => {stopArmed = 0;}, 5000); tick(); return; }
   const e = await post("/stop", {now: !!stopArmed}); stopArmed = 0; if(e) alert(e); tick(); };
 $("mark").onclick = async () => { const e = await post("/bookmark", {note:$("note").value}); $("markerr").textContent = e || ""; if(!e) $("note").value = ""; tick(); };
 $("note").addEventListener("keydown", ev => { if(ev.key=="Enter") $("mark").click(); });

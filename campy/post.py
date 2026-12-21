@@ -203,7 +203,9 @@ class Log:
 UNCLEAN_KEPT = "kept here: the recording didn't stop cleanly:" # FinishCopy's why, for a recording never deleted
 # The only files a start that failed before campy-acquire ran leaves (launcher.json, logs/, RECORDER's settings and
 # logs in audio/): a file of any other kind is something recorded (a video, a .wav, SpikeGLX's .bin, campy-live's .npy)
-SETUP_ONLY = (".json", ".yaml", ".yml", ".log", ".ini", ".txt")
+# .ready and .stop: campy-live's and campy-box's ready files, and the stop files campy-session writes them (campy-box
+# doesn't remove its own)
+SETUP_ONLY = (".json", ".yaml", ".yml", ".log", ".ini", ".txt", ".ready", ".stop")
 
 
 def NothingRecorded(folder):
@@ -211,11 +213,16 @@ def NothingRecorded(folder):
 	Why nothing was recorded in folder, or "": a start that failed before
 	campy-acquire ran (RECORDER didn't start, campy-live didn't when it was
 	required), its launcher.json naming no campy-acquire and the folder holding
-	only what campy-session writes before it (SETUP_ONLY). Seen on the Dell Pro
-	Tower Plus on 2026-12-17: two such folders, copied to the share by the
-	panel, were taken for recordings whose videos had been deleted. Never ""
-	for a folder holding anything else, nor with the Video switch off (the
-	Pico and SpikeGLX record then), nor when launcher.json can't be read.
+	only what campy-session writes before it (SETUP_ONLY), and campy-box's
+	logs (newfiles.BOX_LOGS: its task starts at the first camera frame, so
+	with no campy-acquire it never ran). Seen on the Dell Pro Tower Plus on
+	2026-12-17: two such folders, copied to the share by the panel, were taken
+	for recordings whose videos had been deleted. Never "" for a folder
+	holding anything else, nor with the Video switch off (the Pico and
+	SpikeGLX record then), nor when launcher.json can't be read. Before
+	December 2026 a start stopped as campy-box set its board up (the page's
+	Stop, Ctrl-C) was taken for a recording: its stop file and campy-box's
+	logs counted as recorded files.
 	"""
 	try:
 		with open(os.path.join(folder, "launcher.json")) as f:
@@ -224,7 +231,11 @@ def NothingRecorded(folder):
 		return ""
 	if not isinstance(status, dict) or status.get("video") is False or (status.get("parts") or {}).get("acquire"):
 		return ""
+	box = os.path.normcase(os.path.join(os.path.abspath(folder), os.path.dirname(newfiles.BOX_LOGS)))
 	for root, _, files in os.walk(folder):
+		here = os.path.normcase(os.path.abspath(root))
+		if here == box or here.startswith(box + os.sep):
+			continue
 		if any(os.path.splitext(name)[1].lower() not in SETUP_ONLY for name in files):
 			return ""
 	problems = [p.get("text") for p in status.get("problems") or [] if isinstance(p, dict) and p.get("text")]

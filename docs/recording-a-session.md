@@ -79,7 +79,7 @@ Press **Start recording**. Within about a minute, depending on the rig, the page
 
 **On a rig with a Pico** (the page shows a card titled with the Pico's port, for example **Pico (COM5)**), nothing records until the Pico starts. When the card says all the cameras are ready, press **Start the Pico** and confirm; if you gave it a time, it starts by itself then ([ChronicRecord sessions](#chronicrecord-sessions-the-pico-and-spikeglx)).
 
-**If the start fails** before the camera program starts (for example, the audio recorder doesn't start), nothing is recorded. campy newer than 2.12.0 says **Previous start: nothing was recorded**, with the reason, shows a red **NOT RECORDING** banner and sounds an alarm until you press **Stop the alarm**; 2.12.0 or older shows no banner. Either way, before you start with the animals, check that the page says **Recording** (on a rig with a Pico, also that the Pico has started). If the start failed, tell the person in charge of the rig, or fix the cause, and press **Start recording** again.
+**If the start fails** before the camera program starts (for example, the audio recorder doesn't start), nothing is recorded. campy newer than 2.12.0 says **Previous start: nothing was recorded**, with the reason, shows a red **NOT RECORDING** banner and sounds an alarm until you press **Stop the alarm**; 2.12.0 or older shows no banner. A start you stopped yourself with **Stop** ([5. Stop](#5-stop)) says **Previous start: nothing was recorded** too, with no banner and no alarm. Either way, before you start with the animals, check that the page says **Recording** (on a rig with a Pico, also that the Pico has started). If the start failed, tell the person in charge of the rig, or fix the cause, and press **Start recording** again.
 
 Once it is recording, the page shows:
 
@@ -118,7 +118,9 @@ Once it is recording, the page shows:
 
 ## 5. Stop
 
-The recording stops by itself at its set length. To stop earlier, press **Stop** at the top. On a rig with a Pico, the page first asks **End the recording?**: press **Keep recording**, **Stop after this bout** (shown only once the Pico has started) or **Stop now** (what each does: [ChronicRecord sessions](#chronicrecord-sessions-the-pico-and-spikeglx)). Each camera then finishes its video, which takes a few seconds.
+The recording stops by itself at its set length. To stop earlier, press **Stop** at the top. On a rig with a Pico, SpikeGLX or the audio recorder (RECORDER), the page first asks **End the recording?**: press **Keep recording**, **Stop after this bout** (shown only once the Pico has started) or **Stop now** (what each does: [ChronicRecord sessions](#chronicrecord-sessions-the-pico-and-spikeglx)). Each camera then finishes its video, which takes a few seconds.
+
+**Stop before it records.** On campy newer than 2.12.0, **Stop** is there once the page says **Checking**, and while it says **Starting SpikeGLX, gate check** or **Starting campy-live**, not only once it says **Recording**. Pressed then, for example while live tracking loads its models (up to 2 minutes) or the operant box sets up, it ends the start: nothing is recorded, and SpikeGLX's run and the audio recorder (RECORDER), if they had started, stop too. On a rig with a Pico, SpikeGLX or RECORDER, the page asks first, and **Stop now** ends the start. The page says **Finishing** while what had started ends, then **Previous start: nothing was recorded**, with the reason (`Stopped (the page's Stop) before the recording started`), and you can press **Start recording** again. On 2.12.0 or older, **Stop** appears only once it records.
 
 If the button has read **Stopping…** for more than a minute, a camera has hung: press it once, and it reads **Stop now, without closing** for 5 seconds; press it again while it does. That stops at once, without waiting for that camera to finish its video. (If the set length has passed and the page still says **Recording** a minute later, a camera has hung: press **Stop** (on a rig with a Pico, then **Stop now**), and then do as above.)
 
@@ -235,7 +237,7 @@ While it records, the **Pico** card shows the bout (for example `bout 212 of 172
 
 It only reads from SpikeGLX: it never changes SpikeGLX or what it records. It runs in a program of its own at low priority, only while the card is shown, and stops when you press **Hide** or close the page. Its spikes are threshold crossings, sorted into units only with templates (above). How it works and what it costs: [Live electrophysiology](live-ephys.md).
 
-**Stop.** **Stop** asks first, and offers two ways:
+**Stop.** **Stop** asks first, and offers two ways (**Stop after this bout** only once the Pico has started; before the page says **Recording**, **Stop now** ends the start: nothing is recorded, and SpikeGLX's run stops, see [5. Stop](#5-stop)):
 
 - **Stop after this bout:** the Pico finishes the bout it is in, so its gate falls on time and SpikeGLX's file closes as planned; then campy and SpikeGLX stop.
 - **Stop now:** the Pico stops at once (every output low), then campy, then SpikeGLX.
