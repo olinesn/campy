@@ -103,8 +103,8 @@ HIDDEN_ERROR = "Avisoft-RECORDER USGH USB Interface Error (hidden)"
 
 def test_recorder_closing_at_its_start_names_the_dialog_it_kept_hidden(tmp_path):
 	# On a Dell Pro Tower Plus (18 December 2026, RECORDER USGH 4.4.2.36), RECORDER's "USB Interface Error" dialog was
-	# there 1.5 s into a start but hidden (IsWindowVisible false), and RECORDER crashed (0xc0000005) within about a
-	# second. campy read only the dialogs on screen: it said that RECORDER had closed, and no dialog. Here the stand-in
+	# there 1.5 s into a start but hidden (IsWindowVisible false), and RECORDER crashed (0xc0000005) at most about
+	# 1.5 s later. campy read only the dialogs on screen: it said that RECORDER had closed, and no dialog. Here the stand-in
 	# keeps its dialog hidden and closes once campy has read it
 	rec = tmp_path / "rec"
 
@@ -184,9 +184,10 @@ def top_level_windows():
 
 
 @pytest.mark.skipif(not WINDOWS, reason="reads real windows: Windows only")
-def test_recorders_hidden_dialog_is_read_from_a_program_that_answers_no_message(tmp_path):
+def test_recorders_hidden_dialog_is_read_from_a_program_that_answers_no_message(record_property):
 	# Windows' own listing: the dialog read, hidden, with its text; nothing waits on its program; and what one listing
-	# takes, written into CI's job summary (campy-session reads RECORDER's dialogs at every look, 0.1-0.2 s apart)
+	# takes, said at the end of the run (conftest's "measured"), so CI's log keeps it: campy-session reads RECORDER's
+	# dialogs at every look, 0.1-0.2 s apart
 	started = []
 
 	def start(n):
@@ -225,10 +226,7 @@ def test_recorders_hidden_dialog_is_read_from_a_program_that_answers_no_message(
 			"{} top-level windows, {:.2f} ms a listing (median of 50; most {:.2f}); {} of them, {:.2f} ms (most {:.2f})"
 			.format(alone, 1000 * statistics.median(took), 1000 * max(took), busy, 1000 * statistics.median(took_busy),
 			1000 * max(took_busy)))
-		print(line)
-		if os.environ.get("GITHUB_STEP_SUMMARY"):
-			with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-				summary.write("- {}\n".format(line))
+		record_property("measured", line)
 	finally:
 		for p in started:
 			try:

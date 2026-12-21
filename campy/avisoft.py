@@ -334,7 +334,7 @@ def Dialogs(pid, hidden=False):
 	string each. hidden: also each dialog Windows hasn't put on screen, its
 	text ending HIDDEN. On a Dell Pro Tower Plus (18 December 2026, RECORDER
 	USGH 4.4.2.36), RECORDER's "USB Interface Error" dialog was there but
-	hidden 1.5 s into a start, and RECORDER crashed within about a second.
+	hidden 1.5 s into a start, and RECORDER crashed at most about 1.5 s later.
 	"""
 	return [" ".join(t for t in [title] + kids if t) + ("" if shown else HIDDEN) for _, cls, title, kids, shown in
 		Listed(pid, hidden) if cls == "#32770"]
