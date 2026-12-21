@@ -1178,13 +1178,15 @@ class Session:
 				return 1
 			if self.presses:
 				return self.StoppedBeforeRecording()
+			# From here, as SpikeGLX's run and RECORDER have started: while campy-live and campy-box start
+			# (WatchStarting), then while campy-acquire records (Watch)
+			self.StartDeviceWatch(video=True)
 
 		if config.live is not None and not self.StartLive(1, wait=True):
 			if config.live["required"]:
 				self.state = "failed"
 				self.Problem("No recording: campy-live did not start, and live.required is true.")
-				if self.devices is not None:
-					self.devices.After(self, 1) # what Devices.Before started: SpikeGLX's run, RECORDER
+				self.StopDevices(1)
 				self.Status()
 				return 1
 		if config.live is not None and config.live["watch"] and not self.presses:
@@ -1197,8 +1199,7 @@ class Session:
 				self.Problem("No recording: campy-box did not set the board up, and box.required is true.")
 				self.EndLive()
 				self.EndWatch()
-				if self.devices is not None:
-					self.devices.After(self, 1) # what Devices.Before started: SpikeGLX's run, RECORDER
+				self.StopDevices(1)
 				self.Status()
 				return 1
 		if self.presses:
@@ -1223,7 +1224,6 @@ class Session:
 			self.RequestStop(1)
 		self.state = "recording"
 		self.Status()
-		self.StartDeviceWatch(video=True)
 
 		while not acquire.Check():
 			self.Watch()
@@ -1344,10 +1344,11 @@ class Session:
 		return 0 if why is None else 1
 
 	def StartDeviceWatch(self, video):
-		# The Pico's, SpikeGLX's and RECORDER's alerts (campy/devicewatch.py), once the recording runs; video off, the
-		# disk's too, and how it ended. Never stops a recording from starting
+		# The Pico's, SpikeGLX's and RECORDER's alerts (campy/devicewatch.py), once they have started (Devices.Before):
+		# with video, from before campy-live and campy-box start (WatchStarting); video off, the disk's too, and how it
+		# ended. Never stops a recording from starting
 		devices = self.devices
-		if devices is None or (devices.pico is None and devices.sglx is None and getattr(devices, "avisoft", None) is None):
+		if devices is None or all(getattr(devices, name, None) is None for name in ("pico", "sglx", "avisoft")):
 			return None
 		try:
 			from campy import devicewatch
@@ -1356,6 +1357,15 @@ class Session:
 			self.Problem("The devices' alerts didn't start ({}): the recording goes on without them.".format(e))
 			self.device_watch = None
 		return self.device_watch
+
+	def StopDevices(self, code):
+		# A start that stops before campy-acquire: what Devices.Before started (SpikeGLX's run, RECORDER) is stopped,
+		# the devices' watch halted first (their end is no problem), and ended after
+		if self.device_watch is not None:
+			self.device_watch.Halt()
+		if self.devices is not None:
+			self.devices.After(self, code)
+		self.EndDeviceWatch()
 
 	def EndDeviceWatch(self, why=None, took=None):
 		watch, self.device_watch = self.device_watch, None
@@ -1486,10 +1496,28 @@ class Session:
 					" Recording without tracking."))
 				self.EndLive()
 				return False
+			self.WatchStarting()
 			time.sleep(0.1)
 		live.tail.Read()
 		Say("campy-live is ready, after {:.1f} s.".format(time.monotonic() - t0))
 		return True
+
+	def WatchStarting(self):
+		"""
+		While campy-session waits for campy-live (up to live.ready_timeout_s,
+		120 s) and campy-box (box.ready_timeout_s, 30 s) to start, after
+		Devices.Before and before campy-acquire: the devices that have started,
+		as Watch watches them once campy-acquire runs. RECORDER closing by
+		itself or writing nothing (Devices.WatchStarting: said at once, with
+		any dialog it showed), and the devices' alerts (SpikeGLX's run
+		stopping, RECORDER's end). Before December 2026 nothing watched them
+		then. The page's asks (Devices.Watch) wait for Watch: a Stop needs a
+		campy-acquire to stop (RequestStop).
+		"""
+		if self.devices is not None:
+			self.devices.WatchStarting(self)
+		if self.device_watch is not None:
+			self.device_watch.Check()
 
 	def Watch(self):
 		# While the cameras record: the logs shown, campy-live started again if it died, the status written
@@ -1562,6 +1590,7 @@ class Session:
 				self.Problem("campy-box ended before the board was set up (exit code {}): see {}.".format(part.code,
 					part.log))
 				return False
+			self.WatchStarting()
 			time.sleep(0.1)
 		if self.presses:
 			return True # StoppedBeforeRecording ends it
@@ -1757,8 +1786,7 @@ class Session:
 		view = self.parts.get("view")
 		if view is not None:
 			view.End()
-		if self.devices is not None:
-			self.devices.After(self, 1)
+		self.StopDevices(1)
 		self.Status()
 		return 1
 

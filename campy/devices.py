@@ -21,10 +21,12 @@ A recording with them, in order (campy/session.py calls each step):
    .wav file grows (or, with avisoft.required false, without audio).
 3. campy starts (and campy-live, the view, as always). Once every camera is
    ready, the Pico's session starts when the page's "Start the Pico" is
-   pressed, or at the time set on the page; its log goes to pico/. While it
-   records, RECORDER is watched (WatchAudio): closing by itself, or writing
-   nothing for avisoft.still_s, turns the Audio step red at once, and the
-   devices' watch sends an alert (campy/devicewatch.py).
+   pressed, or at the time set on the page; its log goes to pico/. RECORDER
+   is watched (WatchAudio) from its start: while campy-session waits for
+   campy-live and campy-box (WatchStarting), then while campy records
+   (Watch). Closing by itself, or writing nothing for avisoft.still_s,
+   turns the Audio step red at once, and the devices' watch sends an alert
+   (campy/devicewatch.py).
 4. The end. campy stops by itself after the plan's last frame; the Pico's
    last gate falls a little later (10 s in the default plan), so it is
    waited for (pico.last_gate_s), then SpikeGLX's run stops, closing its
@@ -363,14 +365,16 @@ class Devices:
 				self.StillsText()))
 			s.Problem("RECORDER USGH {}: the audio ends before the cameras.".format(said))
 
-	def WatchAudio(self, s, now=None):
+	def WatchAudio(self, s, now=None, starting=False):
 		"""
-		Each moment while the recording runs: RECORDER closed by itself is said
+		Each moment from RECORDER's start: RECORDER closed by itself is said
 		at once (the Audio step red, its exit code and any dialog it had shown,
 		a problem; its end written into avisoft.json), as is a RECORDER that
 		still runs but has written nothing for avisoft.still_s (it may hang),
 		until it writes again. The devices' watch sends both as alerts
-		(Status' audio). The recording goes on.
+		(Status' audio). The recording goes on. starting: campy-session waits
+		for campy-live or campy-box (WatchStarting), so the cameras haven't
+		started yet.
 		"""
 		if self.audio != "recording":
 			return
@@ -383,9 +387,9 @@ class Devices:
 			a.Stop() # its end written into avisoft.json, its ring buffer's files removed
 			self.audio = "ended"
 			self.audio_end = "RECORDER USGH closed by itself {}at {} ({}){}{}: no audio from then on. {}".format(
-				"{} into the recording, ".format(Took(time.time() - started)) if started else "", Clock(time.time()),
-				ExitCodeText(code), "; it had shown a dialog: {}".format(self.audio_dialog) if self.audio_dialog else "",
-				self.StillsText(), self.GoesOn())
+				"before the cameras started, " if starting else "{} into the recording, ".format(Took(time.time() -
+				started)) if started else "", Clock(time.time()), ExitCodeText(code), "; it had shown a dialog: {}".format(
+				self.audio_dialog) if self.audio_dialog else "", self.StillsText(), self.GoesOn(starting))
 			self.Step("Audio", "failed", self.audio_end)
 			s.Problem(self.audio_end)
 			return
@@ -416,7 +420,7 @@ class Devices:
 			self.audio_still_text = "RECORDER USGH has written no audio since {} ({}), though it still runs{}: it may " \
 				"hang. {}".format(Clock(self.audio_still[1]), "its ring buffer's pointer stands still" if written[0] ==
 				"ring" else "its .wav files don't grow", "; it shows a dialog: {}".format(self.audio_dialog) if
-				self.audio_dialog else "", self.GoesOn())
+				self.audio_dialog else "", self.GoesOn(starting))
 			self.Step("Audio", "failed", self.audio_still_text)
 			s.Problem(self.audio_still_text)
 
@@ -442,8 +446,10 @@ class Devices:
 			len(self.audio_stills), notify.Duration(max(seconds for _, seconds in self.audio_stills)),
 			Clock(self.audio_stills[0][0]))
 
-	def GoesOn(self):
+	def GoesOn(self, starting=False):
 		# What goes on without the audio
+		if starting:
+			return "The cameras start all the same." # campy-session waits for campy-live or campy-box (WatchStarting)
 		if not self.Video():
 			return "The Pico's session and SpikeGLX record on."
 		return "The cameras record on."
@@ -462,6 +468,24 @@ class Devices:
 			return None
 		cams = record.get("cameras") or []
 		return sum(1 for c in cams if c.get("ready")), len(cams)
+
+	def WatchStarting(self, s, now=None):
+		"""
+		Each moment while campy-session waits for campy-live and campy-box to
+		start (up to live.ready_timeout_s, 120 s, and box.ready_timeout_s,
+		30 s), after Before and before campy-acquire runs: what has started
+		and can end by itself, RECORDER (WatchAudio), so that its end, with any
+		dialog it showed, is said at once. Before December 2026 nothing
+		watched it then: its end was said only once campy-acquire ran, and its
+		dialog was never read (only while RECORDER runs). Nothing else Watch
+		does: the page's asks wait for campy-acquire's loop (a Stop taken now
+		would find no campy-acquire to stop, Session.RequestStop, and be lost),
+		and the cameras getting ready and the Pico's start come only once
+		campy-acquire runs. SpikeGLX's run is the devices' watch's
+		(campy/devicewatch.py), which campy-session checks here too.
+		"""
+		if self.avisoft is not None:
+			self.WatchAudio(s, now, starting=True)
 
 	def Watch(self, s):
 		"""Each moment while campy-acquire runs: the page's asks, the cameras getting ready, the Pico's start at its
