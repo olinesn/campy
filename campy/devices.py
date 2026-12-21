@@ -106,6 +106,7 @@ class Devices:
 		self.audio_still_text = None # what was said of it then
 		self.audio_still_over = None # and once it wrote again (or ended)
 		self.audio_stills = [] # [(since: time.time(), seconds)]: each time it wrote nothing for longer than still_s
+		self.audio_still_count = 0 # how many times it has so far, the one going on too (the devices' watch's alerts)
 		self.audio_dialog = None # the last dialog RECORDER showed while it recorded (its text)
 		self.audio_looked = float("-inf")
 		self.stop_mode = None
@@ -420,7 +421,8 @@ class Devices:
 		if self.audio_still is None and now - self.audio_written[1] >= still_s:
 			since = self.audio_written[1]
 			self.audio_still = (since, time.time() - (now - since))
-			self.audio_still_text = "RECORDER USGH has written no audio since {} ({}), though it still runs{}: it may " \
+			self.audio_still_count += 1
+			self.audio_still_text ="RECORDER USGH has written no audio since {} ({}), though it still runs{}: it may " \
 				"hang. {}".format(Clock(self.audio_still[1]), "its ring buffer's pointer stands still" if written[0] ==
 				"ring" else "its .wav files don't grow", "; it shows a dialog: {}".format(self.audio_dialog) if
 				self.audio_dialog else "", self.GoesOn(starting))
@@ -698,9 +700,12 @@ class Devices:
 			steps = [dict(step) for step in self.steps]
 		audio = None
 		if self.avisoft is not None:
-			# For the devices' watch's alerts: RECORDER's end during the recording, a time it writes nothing
+			# For the devices' watch's alerts: RECORDER's end during the recording, a time it writes nothing. stills:
+			# how many so far, with the last one's text, so that one found and over between two of the watch's reads
+			# (WatchAudio looks every AUDIO_LOOK_S, the watch reads every 2 s) is alerted too
 			audio = {"state": self.audio, "ended": self.audio_end, "still": self.audio_still_text if self.audio_still
-				is not None else None, "still_over": self.audio_still_over}
+				is not None else None, "still_over": self.audio_still_over, "stills": self.audio_still_count,
+				"still_text": self.audio_still_text}
 		return {"pico": pico, "audio": audio, "spikeglx": self.cached.get("spikeglx") if self.sglx is not None else None,
 			"steps": steps, "length": self.length, "plan": self.plan, "settings": self.settings,
 			"start_at": Clock(self.start_at) if self.start_at else None,
