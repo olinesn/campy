@@ -588,6 +588,21 @@ console.log(JSON.stringify({
 		"Previous recording: every camera recorded to the end"]
 
 
+def test_the_after_card_points_at_the_start_form_only_when_it_shows():
+	# While the steps after a recording run, the form is hidden (and Start refused): the card must not send the reader to it
+	from campy import panelpage
+	assert "start the next recording above" not in panelpage.PAGE.split('id="after"')[1].split('id="stopdlg"')[0]
+	assert '$("before").hidden = !formShown(st);' in panelpage.PAGE
+	assert '$("afternext").textContent = afterNext(st);' in panelpage.PAGE
+	_, fns = page_functions("formShown", "afterNext")
+	out = run_node(fns + """
+console.log(JSON.stringify(Object.fromEntries(["ready","done","failed","post","finishing"].map(s => [s, [formShown(s), afterNext(s)]]))));
+""")
+	above, later = "You can start the next recording above at any time.", "You can start the next recording once these steps are done."
+	assert out == {"ready": [True, above], "done": [True, above], "failed": [True, above],
+		"post": [False, later], "finishing": [False, later]}
+
+
 @POSIX
 def test_a_start_that_a_check_stops(tmp_path, home):
 	config, clips = emu_session(tmp_path, home, 5, live={"model": "none", "python": str(tmp_path / "no-python")})

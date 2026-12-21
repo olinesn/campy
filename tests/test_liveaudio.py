@@ -183,6 +183,29 @@ def test_the_level_peak_and_clipping():
 	assert channel.Peak(1.1 + liveaudio.PEAK_HOLD_S) == pytest.approx(-60, abs=0.1)
 
 
+def test_a_channel_counts_its_samples_only_once_their_level_and_columns_are_made(monkeypatch):
+	# Another thread (the window's, a test's) that sees the count must see what was made of every sample it counts.
+	# The count went up first: a reader saw a new file's samples counted while the newest column was still the old
+	# file's tone (test_the_section_reads_recorders_files_as_they_grow_in_its_own_thread, on CI's Windows and ARM
+	# runners, 19 December 2026). Each FFT sees the count as it was before this Add
+	channel = liveaudio.Channel("ch1", RATE)
+	seen, rfft = [], np.fft.rfft
+
+	def Watched(*a, **k):
+		seen.append((channel.samples, len(channel.recent)))
+		return rfft(*a, **k)
+
+	monkeypatch.setattr(np.fft, "rfft", Watched)
+	channel.Add(tone(0.05, 30, 0.2), now=0.0)
+	assert seen == [(0, len(channel.recent))] and channel.samples == RATE // 20
+	assert abs(channel.Strongest() - 30e3) < 500
+	channel.Add(tone(0.05, 45, 0.2), now=0.05)
+	assert seen[1] == (RATE // 20, len(channel.recent)) and channel.samples == RATE // 10
+	assert abs(channel.Strongest() - 45e3) < 500
+	channel.Add(tone(0.0001, 45, 0.2), now=0.1) # fewer samples than a column: counted all the same
+	assert len(seen) == 2 and channel.samples == RATE // 10 + int(0.0001 * RATE)
+
+
 def test_the_416h_sync_bit_is_not_sound():
 	# Silence, with the trigger's pulses in bit 0 (DIN 1 on the sync channel): no level, no spectrogram
 	bits = np.zeros(RATE // 10, "<i2")

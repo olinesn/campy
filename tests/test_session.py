@@ -131,9 +131,10 @@ def test_the_view_without_tracking_runs_at_display_frame_rate(tmp_path, monkeypa
 
 
 def test_with_recorder_s_audio_the_view_opens_with_its_audio_section_shown(tmp_path, monkeypatch):
-	# The owner's wish (18 December 2026): when the config records audio (avisoft:), the viewer starts with its audio
-	# section shown; view: args can still start it hidden. The command campy-session builds is read by campy-live-view's
-	# own argument parser
+	# The owner's wish (18 December 2026): when the config records audio with RECORDER's ring buffer (avisoft: with
+	# ring: true), the viewer starts with its audio section shown; view: args can still start it hidden. Without the
+	# ring, hidden: RECORDER lets the section read nothing while it records (the owner's choice, 19 December). The
+	# command campy-session builds is read by campy-live-view's own argument parser
 	from campy import liveview
 	started = []
 	monkeypatch.setattr(session.Part, "Start", lambda part: started.append(part.command) or part)
@@ -152,6 +153,10 @@ def test_with_recorder_s_audio_the_view_opens_with_its_audio_section_shown(tmp_p
 	assert Shown(avisoft=audio) is True
 	assert Shown(avisoft=audio, view={"args": ["--no-audio"]}) is False
 	assert Shown(avisoft=audio, view={"show": True, "args": ["--audio-seconds", "3"]}) is True
+	# RECORDER without its ring buffer (ring's default, false): hidden at first, unless view: args say --audio
+	assert Shown(avisoft={"config": "lab416"}) is False
+	assert Shown(avisoft={"config": "lab416", "ring": False}) is False
+	assert Shown(avisoft={"config": "lab416"}, view={"args": ["--audio"]}) is True
 	# Without audio, hidden at first, as before; view: args can show it
 	assert Shown() is False
 	assert Shown(view={"args": ["--audio"]}) is True

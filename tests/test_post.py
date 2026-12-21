@@ -234,6 +234,24 @@ def test_a_folder_with_anything_recorded_in_it_is_never_said_empty(tmp_path, rec
 	assert post.NothingRecorded(str(folder)) == ""
 
 
+def test_ready_and_stop_files_and_campy_boxs_logs_are_no_recording(tmp_path):
+	# campy-live's and campy-box's ready files, the stop files campy-session writes them, and campy-box's logs (its task
+	# starts at the first camera frame, so with no campy-acquire it never ran) are nothing recorded. Before, a start stopped
+	# as campy-box set its board up left campy-box.stop (campy-box doesn't remove it) and campy-box's logs, and its folder
+	# was taken for a recording, copied to the share (December 2026)
+	folder = failed_start(tmp_path / "2026-12-20_23-10-00", problem="Stopped (the page's Stop) before the recording "
+		"started: nothing was recorded.")
+	for name in ("logs/campy-live.ready", "logs/campy-live.stop", "logs/campy-box.ready", "logs/campy-box.stop",
+			"logs/campy-watch.stop", "box/campy-box.events.jsonl", "box/campy-box.board.txt", "box/campy-box.task.yaml"):
+		(folder / name).parent.mkdir(parents=True, exist_ok=True)
+		(folder / name).write_text("x")
+	assert post.NothingRecorded(str(folder)) == "nothing was recorded: campy-acquire never started (Stopped (the " \
+		"page's Stop) before the recording started: nothing was recorded.)"
+	(folder / "boxes").mkdir() # only campy-box's own folder
+	(folder / "boxes" / "events.jsonl").write_text("x")
+	assert post.NothingRecorded(str(folder)) == ""
+
+
 def test_only_a_start_with_no_campy_acquire_is_said_empty(tmp_path):
 	# campy-acquire started (cut short or ended), the Video switch off (the Pico and SpikeGLX record), no or an unreadable
 	# launcher.json: never "nothing was recorded"

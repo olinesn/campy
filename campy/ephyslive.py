@@ -256,19 +256,21 @@ class SpikeGLXSource:
 	"""A probe's AP stream (js 2, ip), read live from SpikeGLX's command server with read-only calls: from where the
 	last read ended, up to max_s at a time, at most every every_s (asked as soon as samples come, a reader would ask
 	about 400 times a second, each costing SpikeGLX some CPU). More than max_lag_s behind (this computer busy), it skips to the newest
-	samples and counts what it skipped, rather than falling further behind. filtered: from SpikeGLX's filtered AP
+	samples and counts what it skipped, rather than falling further behind; so too, in one jump, when SpikeGLX no longer
+	has the samples it asks for (held up longer than SpikeGLX keeps them). filtered: from SpikeGLX's filtered AP
 	buffer (js -2; on only if it is turned on in SpikeGLX's IM Setup tab), so Filter skips its high-pass."""
 
 	def __init__(self, sdk_folder, host="127.0.0.1", port=4142, ip=0, filtered=False, max_s=0.5, max_lag_s=1.0,
-		every_s=0.05):
+		every_s=0.05, clock=None):
 		from campy import spikeglx
 		self.sdk = ReadOnly(spikeglx.Sdk(sdk_folder))
+		self.clock = clock or time.monotonic # seconds, for every_s and the lag's check (tests give a simulated one)
 		self.host, self.port, self.ip, self.filtered = host, port, ip, filtered
 		self.max_s, self.max_lag_s = max_s, max_lag_s
 		self.every_s, self.fetched_at = every_s, 0.0 # a read at most every every_s: SpikeGLX answers each one
 		self.conn, self.stream, self.next = None, None, None
 		self.state, self.skipped, self.lag = "not connected", 0, None
-		self.unavailable = 0 # of those skipped: samples SpikeGLX no longer had (or didn't have yet, as its run starts)
+		self.unavailable = 0 # of those skipped: samples a fetch's answer started after (never SpikeGLX's)
 		self.lag_at = 0.0
 
 	def Connect(self):
@@ -327,9 +329,9 @@ class SpikeGLXSource:
 		from ctypes import POINTER, byref, c_int, c_short
 		if self.stream is None and self.Open() is None:
 			return None
-		if time.monotonic() - self.fetched_at < self.every_s:
+		if self.clock() - self.fetched_at < self.every_s:
 			return None
-		self.fetched_at = time.monotonic()
+		self.fetched_at = self.clock()
 		sglx, h, rate = self.sdk, self.conn.h, self.stream.rate
 		if self.next is None: # from 1 at the least: SpikeGLX's fetch says 0 for an error, so not from sample 0
 			self.next = max(1, self.Count() - int(rate * 0.05))
@@ -338,32 +340,47 @@ class SpikeGLXSource:
 		head = sglx.c_sglx_fetch(byref(data), byref(nd), h, -2 if self.filtered else 2, self.ip, self.next,
 			int(rate * self.max_s), self.chans, nc, 1)
 		if head == 0:
+			error = self.conn.Error() # before another call sets its own
 			if not self.conn.Running():
 				self.state, self.stream, self.next = "SpikeGLX runs no run", None, None
 				return None
 			count = self.Count()
 			if count < self.next: # a new run: its count starts again
 				self.stream, self.next = None, None
+				return None
+			# SpikeGLX refuses a read that starts before the oldest sample it still has ("FETCH: Too late."): it keeps
+			# a stream's last 8 s (2 s at the least, on a computer short of memory), its filtered AP band's 0.5 s
+			# unless set longer. Asking on from there, the reader would be refused again and again: on from the
+			# newest instead, in one jump, counted as falling behind (how many of them SpikeGLX no longer had, it
+			# doesn't say). Any other refused read while more than max_lag_s behind, the same
+			if "too late" in error.lower() or count - self.next > rate * self.max_lag_s:
+				self.lag_at = self.clock()
+				self.SkipTo(count)
 			return None
 		samples = nd.value // nc
 		if samples == 0:
 			return None
-		if head > self.next: # SpikeGLX no longer had them (or, as its run starts, not yet)
+		if head > self.next: # SpikeGLX's fetch answers from the sample asked for (or fails), but one that didn't: counted
 			self.skipped += head - self.next
 			self.unavailable += head - self.next
 		block = np.ctypeslib.as_array(data, shape=(samples * nc,)).reshape(samples, nc).copy()
 		self.next = head + samples
-		now = time.monotonic()
+		now = self.clock()
 		if samples >= int(rate * self.max_s) or now - self.lag_at > 1.0:
 			self.lag_at = now
 			count = self.Count()
 			self.lag = (count - self.next) / rate
 			if self.lag > self.max_lag_s: # behind: on from the newest samples
-				jump = count - int(rate * 0.05)
-				self.skipped += jump - self.next
-				self.next = jump
-				self.lag = (count - self.next) / rate
+				self.SkipTo(count)
 		return int(head), block
+
+	def SkipTo(self, count):
+		"""On from SpikeGLX's newest samples (50 ms before its count), each one skipped counted once."""
+		jump = count - int(self.stream.rate * 0.05)
+		if jump > self.next:
+			self.skipped += jump - self.next
+			self.next = jump
+		self.lag = (count - self.next) / self.stream.rate
 
 	def Lag(self):
 		return self.lag
@@ -395,10 +412,35 @@ class CameraFrames:
 	within a frame period (-1 between bouts); probe samples become OneBox ones
 	through SpikeGLX's own sync (mapSample, once a read).
 
+	The Pico's count is right for a bout only while it stands still between
+	the bout before's end and this bout's: a reader held up past this bout's
+	end (this computer busy, SpikeGLX keeping 8 s of samples) would read a
+	count with the bout in it, and number the whole bout from the next one's
+	first frame. So the count is read every POLL_S, each read placed on the
+	OneBox's clock between SpikeGLX's sample counts just before and just
+	after it, and a bout takes it only from a read made SETTLED_S or more
+	after the bout before's last pulse (chronic_control.py rewrites its status
+	every second) and MARGIN_S or more before one of this bout's own pulses
+	(SpikeGLX's newest sample is that close to the hardware's): the newest
+	such read. Until one is seen the bout's pulses have no frame numbers (-1),
+	and they get theirs once one is; a bout with none at all (a reader held up
+	from SETTLED_S after the bout before's end to past this one's) has none.
+
+	Held up longer than SpikeGLX keeps samples (8 s, 2 s at the least),
+	SpikeGLX refuses the read ("FETCH: Too late."): it goes on from the
+	OneBox's newest samples, in one jump, counted (skipped). The pulses it
+	skipped can't be counted, so the rest of a bout under way has no frame
+	numbers; the next bout is numbered as any is, from the quiet before it.
+
 	This is the live view's: a camera that dropped a frame is off by one
 	from then on. The recording's exact timeline is campy-align's and
 	chronicrecord/sync_match.py's.
 	"""
+
+	POLL_S = 0.25 # the Pico's count read at most this often (of OneBox samples read)
+	KEPT_S = 2.0 # SpikeGLX keeps at least this much of a stream: a read refused further behind may be too late
+	SETTLED_S = 2.0 # a read this long after a bout's last pulse has that bout in the Pico's count
+	MARGIN_S = 0.1 # a read this long before one of a bout's pulses doesn't have that bout in it
 
 	def __init__(self, source, obx_ip=0, camera_bit=2, pico_status=None, gap_s=1.0):
 		self.source, self.obx_ip, self.bit, self.pico_status, self.gap_s = source, obx_ip, camera_bit, pico_status, gap_s
@@ -410,9 +452,13 @@ class CameraFrames:
 		self.level = 0 # the camera bit at the last sample read
 		self.watched = None # the first OneBox sample read: a bout must start gap_s after it to be counted
 		self.last_rise, self.base, self.in_bout = None, None, 0 # the last rise; its bout's first frame; pulses in it
+		self.waiting = False # the bout seen from its first pulse, its first frame not yet known
+		self.quiet_from = None # the bout before's last pulse (or the first sample read): the quiet before this bout
+		self.reads, self.polled = [], None # the Pico's count: (OneBox sample count before, after, pulses); last poll
 		self.rises = np.zeros(0, np.int64) # recent rises (OneBox samples) and their frames
 		self.frames = np.zeros(0, np.int64)
 		self.anchor = None # (probe sample, OneBox sample): the same moment
+		self.skipped = 0 # OneBox samples skipped: SpikeGLX no longer had them
 		self.state = "not started"
 		self.bout = None
 
@@ -430,6 +476,28 @@ class CameraFrames:
 		self.chan, self.rate = counts[0], sglx.c_sglx_getStreamSampleRate(h, 1, self.obx_ip)
 		self.state = "counting camera pulses on OneBox {} XD0 bit {}".format(self.obx_ip, self.bit)
 		return self.rate > 0
+
+	def Poll(self):
+		"""Read the Pico's count, every POLL_S of OneBox samples read, between SpikeGLX's sample counts."""
+		if not self.pico_status or (self.polled is not None and self.next - self.polled < self.POLL_S * self.rate):
+			return
+		self.polled = self.next
+		sglx, h = self.source.sdk, self.source.conn.h
+		before = int(sglx.c_sglx_getStreamSampleCount(h, 1, self.obx_ip))
+		pulses = self.PicoPulses()
+		after = int(sglx.c_sglx_getStreamSampleCount(h, 1, self.obx_ip))
+		if pulses is not None and 0 < before <= after:
+			self.reads.append((before, after, pulses))
+			del self.reads[:-1000]
+
+	def Settled(self, rise):
+		"""The Pico's count for the bout this rise is in: from the newest read made SETTLED_S after the quiet before
+		the bout began and MARGIN_S before this rise, or None."""
+		after, before = self.quiet_from + self.SETTLED_S * self.rate, rise - self.MARGIN_S * self.rate
+		for t0, t1, pulses in reversed(self.reads):
+			if t0 >= after and t1 < before:
+				return pulses
+		return None
 
 	def PicoPulses(self):
 		"""The Pico's camera pulses so far (its bouts already ended), or None."""
@@ -459,31 +527,66 @@ class CameraFrames:
 		if self.next is None or self.next > at + self.rate: # the start, or a new run
 			self.next = max(1, int(at))
 			self.watched, self.last_rise, self.level = self.next, None, 0
+			self.base, self.waiting, self.reads, self.polled = None, False, [], None
+		self.Poll()
 		data, nd = POINTER(c_short)(), c_int()
 		chans = (c_int * 1)(self.chan)
 		head = sglx.c_sglx_fetch(byref(data), byref(nd), h, 1, self.obx_ip, self.next, int(self.rate * 2), chans, 1, 1)
-		if head == 0 or nd.value == 0:
+		if head == 0:
+			# SpikeGLX refuses a read that starts before the oldest sample it still has ("FETCH: Too late."): asking on
+			# from there, the reader would be refused again and again, and see no camera pulse for the rest of the run.
+			# On from the OneBox's newest samples instead, in one jump (as SpikeGLXSource does). Any other refused read
+			# more than KEPT_S behind, the same: it may be the same refusal, said otherwise
+			error = self.source.conn.Error() # before another call sets its own
+			count = int(sglx.c_sglx_getStreamSampleCount(h, 1, self.obx_ip))
+			if "too late" in error.lower() or count - self.next > self.KEPT_S * self.rate:
+				self.SkipTo(count)
 			return none
-		if head > self.next: # samples gone: a bout seen from its middle can't be counted
-			self.watched, self.last_rise = int(head), None
+		if nd.value == 0:
+			return none
+		if head > self.next: # samples gone (SpikeGLX's fetch answers from the sample asked for, but one that didn't)
+			self.Lost(int(head))
 		bits = (np.ctypeslib.as_array(data, shape=(nd.value,)).astype(np.int32) >> self.bit) & 1
 		prev = np.concatenate([[self.level], bits[:-1]])
 		rises = np.flatnonzero((bits == 1) & (prev == 0)) + int(head)
 		self.level, self.next = int(bits[-1]), int(head) + len(bits)
-		frames = np.empty(len(rises), np.int64)
+		start = len(self.rises)
+		self.rises = np.concatenate([self.rises, rises])
+		self.frames = np.concatenate([self.frames, -np.ones(len(rises), np.int64)])
 		gap = self.gap_s * self.rate
-		for i, r in enumerate(rises):
+		for i, r in enumerate(rises.tolist()):
 			if r - (self.last_rise if self.last_rise is not None else self.watched) > gap: # a bout's first pulse
-				if self.last_rise is None and r - self.watched <= gap:
-					self.base = None # under way when the reading started
-				else:
-					self.base, self.in_bout = self.PicoPulses(), 0
-			frames[i] = -1 if self.base is None else self.base + self.in_bout
+				self.quiet_from = self.last_rise if self.last_rise is not None else self.watched
+				self.base, self.in_bout, self.waiting = None, 0, True
+				self.reads = [x for x in self.reads if x[0] >= self.quiet_from + self.SETTLED_S * self.rate]
+			if self.waiting: # this pulse may show a read was made before it: the bout's count, and its pulses' frames
+				self.base = self.Settled(r)
+				if self.base is not None:
+					self.waiting = False
+					j = start + i
+					k = min(self.in_bout, j) # its pulses before this one still in the list
+					self.frames[j - k:j] = self.base + np.arange(self.in_bout - k, self.in_bout)
+			if self.base is not None:
+				self.frames[start + i] = self.base + self.in_bout
 			self.in_bout += 1
-			self.last_rise = int(r)
-		self.rises = np.concatenate([self.rises, rises])[-4000:]
-		self.frames = np.concatenate([self.frames, frames])[-4000:]
+			self.last_rise = r
+		frames = self.frames[start:].copy()
+		self.rises, self.frames = self.rises[-4000:], self.frames[-4000:]
 		return self.ToProbe(rises), frames
+
+	def SkipTo(self, count):
+		"""On from the OneBox's newest samples (50 ms before its count), each one skipped counted once."""
+		jump = count - int(self.rate * 0.05)
+		if jump > self.next:
+			self.skipped += jump - self.next
+			self.next = jump
+			self.Lost(jump)
+
+	def Lost(self, head):
+		"""The samples before head, from where the last read ended, gone: a bout seen from its middle can't be counted,
+		nor the rest of one under way. A pulse under way at head isn't a rise (its start was before)."""
+		self.watched, self.last_rise, self.level = head, None, 1
+		self.base, self.waiting = None, False
 
 	def ToProbe(self, obx):
 		p, o = self.anchor
@@ -507,7 +610,11 @@ class CameraFrames:
 	def Status(self):
 		latest = int(self.frames[-1]) if len(self.frames) else None
 		return {"state": self.state, "frame": latest if latest is not None and latest >= 0 else None,
-			"known": latest is not None and latest >= 0, "bout": self.bout, "pulses_seen": len(self.rises)}
+			"known": latest is not None and latest >= 0, "bout": self.bout, "pulses_seen": len(self.rises),
+			# OneBox samples SpikeGLX no longer had when read (held up longer than it keeps them): pulses not counted
+			"skipped_s": self.skipped / self.rate if self.rate else 0.0,
+			# a bout under way whose first frame is still to come (one that ended without it has none)
+			"waiting": self.waiting and self.last_rise is not None and self.next - self.last_rise <= self.gap_s * self.rate}
 
 
 # ---------------------------------------------------------------- filtering and spikes

@@ -755,14 +755,15 @@ def test_video_off_stops_from_the_page(tmp_path, home, rig, sglx_state):
 
 
 def alerts(folder):
-	path = folder / "alerts.log"
+	# The devices' watch's own log (alerts.log is campy-acquire's)
+	path = folder / "alerts-devices.log"
 	return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
 @POSIX
 def test_video_off_alerts_when_spikeglx_stops(tmp_path, home, rig, sglx_state):
 	# Video off, so no campy-acquire and no recording watch: campy-session's devices' watch says that SpikeGLX's run
-	# stopped mid-session, and that the next bout's gate got no file, as alerts (alerts.log; Slack with an alerts file)
+	# stopped mid-session, and that the next bout's gate got no file, as alerts (alerts-devices.log; Slack with an alerts file)
 	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}], gate_check=False)
 	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
 	try:
@@ -802,7 +803,7 @@ def test_video_off_alerts_when_spikeglx_stops(tmp_path, home, rig, sglx_state):
 		bouts = re.match(r"- The Pico: (\d+) of 10 bouts, stopped early$", end[1])
 		assert bouts and int(bouts.group(1)) >= 2 and end[2] == "- SpikeGLX: files for 1 of {} bouts' gates".format(
 			bouts.group(1)), end
-		# The page's summary of the recording has them too (from alerts.log)
+		# The page's summary of the recording has them too (from alerts-devices.log)
 		texts = [l["text"] for l in status["summary"]["lines"]]
 		assert any("still open at the end: SpikeGLX's run has stopped" in t for t in texts), texts
 	finally:

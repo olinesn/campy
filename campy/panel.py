@@ -730,9 +730,9 @@ def RecordingStatus(folder):
 
 
 def Alerts(folder, keep=200):
-	"""The alerts' logs in the recording's folder (JSON lines): (open ones, the last resolved ones)."""
+	"""The alerts' logs in the recording's folder (JSON lines: endsummary.ALERT_LOGS): (open ones, the last resolved ones)."""
 	latest = collections.OrderedDict()
-	for name in ("alerts.log", "alerts-live.log"):
+	for name in endsummary.ALERT_LOGS:
 		try:
 			with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
 				lines = collections.deque(f, maxlen=keep)
@@ -1882,6 +1882,13 @@ class Panel:
 		s = self.session
 		if s is None:
 			return "Nothing is recording."
+		if s.StopStarting(level):
+			# Before campy-acquire has started (SpikeGLX's run and RECORDER starting, campy-live loading its models,
+			# campy-box setting its board up): the start ends with nothing recorded, as at Ctrl-C. Before December 2026
+			# this Stop found no campy-acquire ("campy-acquire isn't running."), or, with a Pico, SpikeGLX or RECORDER,
+			# waited for campy-acquire's loop: either way the recording started
+			Say("Stop asked from the page before the recording started: nothing is recorded.")
+			return None
 		if self.devices is not None and level == 1:
 			# The Pico (after its bout, or now), then campy, then SpikeGLX: from the session's main thread
 			if mode not in ("bout", "now"):

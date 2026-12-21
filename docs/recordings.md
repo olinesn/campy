@@ -181,7 +181,7 @@ Each warning appears only where it applies (`cameraGamma` and `cameraLinkLimitMB
 | `writeQueueMaxSec` | 2.1.0 | `None` (no limit) | 5 s, then frames are dropped and counted | always |
 | `fragmentedVideo` | 2.1.0 | `False` (plain MP4) | `True` | .mp4 or .mov videos |
 | `sessionFolder` | 2.1.0 | `False` (records into `videoFolder` itself) | `True` | always |
-| `labelCalibrationFolder` | the release after 2.12.0 | `False` (a calibration's folder named `<date_time>`) | `True` (`<date_time>_calibration`) | a calibration video |
+| `labelCalibrationFolder` | 2.13.0 | `False` (a calibration's folder named `<date_time>`) | `True` (`<date_time>_calibration`) | a calibration video |
 | campy-live `--fixed-crops` | 2.1.0 | `off` | `auto` (on with a GPU) | a GPU |
 | campy-live `--cuda-graphs` | 2.1.0 | `off` | `auto` (on with a GPU) | a GPU |
 | campy-live `--fast-upsample` | 2.1.0 | `off` | `auto` (on with ROCm) | ROCm |
