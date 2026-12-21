@@ -114,12 +114,12 @@ The folder holds:
 |---|---|
 | `Camera0/clip.mp4`, `Camera1/clip.mp4`, `Camera2/clip.mp4` | 20 s of five mice, filmed by three cameras at once (1280 × 1024, grey, 30 fps): Camera0 looks down from high up, Camera1 from halfway up, and Camera2 from low down, with a longer lens |
 | `calibration.toml` | where the three cameras are, so the mice can be put together in 3D |
-| `calibration.cage.json` | the box's floor and walls, in the calibration's millimetres: campy-live sets aside any 3D outside them ([The cage file](cage-file.md)) |
+| `calibration.cage.json` | the cage: where the floor and walls are of the box the mice are in, in millimetres. campy-live sets aside any 3D position outside it ([The cage file](cage-file.md)) |
 | `models/centroid`, `models/centered_instance` | a small two-part sleap-nn model fast enough to track live ([Models](models.md)) |
 | `campy_config_quickstart.yaml` | campy's settings for the three emulated cameras |
 | `README.txt` | what's in the folder |
 
-![The three quickstart videos at the same moment, 10 seconds in: five white mice in a dark box with a grid on its floor and walls, seen from the same side at three heights: from high up, looking down on the floor; from halfway up; and from low down, through a longer lens that shows the box's back wall nearly straight on. The two wider lenses bend the box's edges.](images/quickstart-cameras.jpg)
+![The three quickstart videos at the same moment, 10 seconds in: five white mice in a dark box with a grid on its floor and walls, seen from the same side at three heights: from high up, looking down on the floor; from halfway up; and from low down, through a longer lens that shows the box's back wall nearly straight on. The two wider lenses bend the box's edges. In Camera0's view, the shiny surface in front of the box mirrors the mice, so they seem to be more than five.](images/quickstart-cameras.jpg)
 
 Run everything below from inside `campy-quickstart`, in both terminals: in the other one, `cd ../campy-quickstart`.
 
@@ -175,11 +175,13 @@ Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D need
 1. **File ▸ Load SLP**, and pick `campy-live.slp` in the recording's folder.
 2. LUC3D asks for the videos: click **Select Session Folder** and pick the recording's folder.
 
-You'll see the three cameras with each mouse's body parts and its identity, the mice in 3D, and a timeline with one row per mouse and camera. LUC3D's reprojection error of campy-live's 3D poses averaged 5.5 px over the Windows run's frames, and half of the frames were under 3.8 px.
+You'll see the three cameras with each mouse's body parts and its identity, the mice in 3D, and a timeline with one row per mouse and camera. LUC3D also shows a reprojection error (`Error:` at the bottom right, for the frame on screen): how far, in pixels, campy-live's 3D body parts land from the ones found in each camera when drawn back into that camera. It averaged 5.5 px over the Windows run's frames, and half of the frames were under 3.8 px.
 
-The picture below also shows the box in 3D: its floor in blue and its walls in orange, from `calibration.cage.json`. campy releases after 2.12.0 put the box into `campy-live.slp` for LUC3D. With campy 2.12.0, LUC3D shows the mice in 3D without it. Frames that campy-live skipped have no poses; they show as gaps in the timeline.
+The picture below also shows the cage in 3D: the box's floor in blue and the outline of its walls in orange. You won't see that yet: campy 2.12.0, which step 1 installs until campy's next release, doesn't put the cage into `campy-live.slp`, so LUC3D shows the mice in 3D without it. The picture was made from the Windows run, exported again by the next release's `campy-live-export`.
 
-![LUC3D at luc3d.sleap.ai with the Windows run's export open, at frame 300 of 600. Across the top, the three camera views, Camera0, Camera1 and Camera2, with each mouse's body parts drawn on it in its own colour; to their right, the 3D view: the box drawn as a blue floor and four orange walls, with the five mice on its floor. Below, the timeline: for each camera a row per mouse, animal 0 to animal 4, coloured where that mouse was tracked, with a few short gaps. At the bottom, the time 00:09.967 of 00:20.000 and the status line: SLP loaded (1 session(s), 12 nodes, 600 labeled frames, 3 views), and Triangulated: 600.](images/quickstart-luc3d.png)
+The timeline has gaps where a mouse wasn't found in a frame, and frames that campy-live skipped have no poses at all.
+
+![LUC3D at luc3d.sleap.ai with the Windows run's export open, at frame 300 of 600. Across the top, the three camera views, Camera0, Camera1 and Camera2, with each mouse's body parts drawn on it in its own colour; to their right, the 3D view: the cage drawn as a blue floor with an orange outline of its walls, and the mice, small at this distance, on its floor. Below, the timeline: for each camera a row per mouse, animal 0 to animal 4, coloured where that mouse was tracked; some rows have long gaps where that mouse wasn't found. At the bottom, the time 00:09.967 of 00:20.000 and the status line: SLP loaded (1 session(s), 12 nodes, 600 labeled frames, 3 views), and Triangulated: 600.](images/quickstart-luc3d.png)
 
 ## Your own camera
 
