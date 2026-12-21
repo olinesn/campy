@@ -475,6 +475,79 @@ def test_campy_acquire_alone_with_logs(tmp_path, home):
 	assert not (folder / "campy-live.npy").exists()
 
 
+def everything_in(folder):
+	# Every file in the folder and below it, with what it holds
+	return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def changed_files(before, after):
+	return sorted(name for name in set(before) | set(after) if before.get(name) != after.get(name))
+
+
+@pytest.mark.parametrize("audio", [False, pytest.param(True, marks=pytest.mark.skipif(sys.platform == "win32",
+	reason="the stand-in RECORDER runs as a program of its own on Linux and macOS"))])
+def test_a_second_run_into_a_folder_that_holds_a_recording_changes_nothing_in_it(tmp_path, home, audio):
+	# sessionFolder: false records into videoFolder itself, so the same config run again finds the first recording
+	# there. campy-acquire refuses it ("Nothing in the folder is changed", docs/acquire.md), but campy-session wrote
+	# into it before campy-acquire started: its logs and launcher.json, and its devices' files, as Devices.Before
+	# started them (RECORDER's avisoft.json and configuration copy; SpikeGLX's run and the Pico's folder too). Found
+	# by the red team's lifecycle pass
+	config, clips = emu_session(tmp_path, home, 2)
+	with open(config, "a") as f:
+		f.write("sessionFolder: false\n")
+		if audio:
+			from test_avisoft import a_program # here, not at the top: test_avisoft imports this module
+			(tmp_path / "lab416.ini").write_text("")
+			f.write("avisoft: {{config: {}, exe: {}}}\n".format(json.dumps(str(tmp_path / "lab416.ini")),
+				json.dumps(a_program(tmp_path))))
+	proc, lines = start(tmp_path, home, config)
+	proc.wait(timeout=120)
+	assert proc.returncode == 0, "".join(lines)
+	assert recorded(clips) == [40, 40] # the first recording, in videoFolder itself
+	if audio:
+		record = json.loads((clips / "audio" / "avisoft.json").read_text())
+		assert record["started"] < record["stopped"] and record["end"].startswith("closed ")
+	first = everything_in(clips)
+
+	proc, lines = start(tmp_path, home, config) # the same config again
+	proc.wait(timeout=120)
+	out = "".join(lines)
+	assert proc.returncode == 1, out
+	assert changed_files(first, everything_in(clips)) == [], out
+	assert "campy-session: Stopped before recording: {} already holds a recording, and campy never replaces " \
+		"one.".format(clips) in out, out
+	assert "[acquire]" not in out and "Audio: recording into" not in out, out # neither campy-acquire nor RECORDER ran
+
+
+@pytest.mark.parametrize("video", [True, False])
+def test_no_device_starts_in_a_folder_that_holds_a_recording(tmp_path, home, monkeypatch, video):
+	# SpikeGLX's run, the Pico and RECORDER start (Devices.Before) before campy-acquire, which refuses a folder that
+	# holds a recording; with video off there is no campy-acquire at all. campy-session refuses it first, by the same
+	# rule, and keeps no folder: the panel then copies nothing
+	rec = tmp_path / "rec"
+	rec.mkdir()
+	(rec / "session.json").write_text('{"status": "done"}')
+	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "cameraMake": "emu", "videoFolder": str(rec),
+		"sessionFolder": False, "frameRate": 20, "recTimeInSec": 60, "preflight": "off", "liveFeedName": "x"},
+		view=False, post={"remux": False, "export": False})
+	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
+	s = session.Session(session.Config(str(config)))
+	started = []
+
+	def Before(s):
+		started.append("devices")
+		raise session.SessionError("the devices started")
+	s.devices = types.SimpleNamespace(Before=Before, After=lambda s, code: None, Status=lambda: None,
+		pico=object(), sglx=object(), plan=None)
+	s.config.video = video
+	first = everything_in(rec)
+	with pytest.raises(session.SessionError, match=re.escape("Stopped before recording: {} already holds a recording, "
+			"and campy never replaces one. These files are there:\n  session.json\n".format(rec))):
+		s.Run()
+	assert started == [] and s.folder is None
+	assert changed_files(first, everything_in(rec)) == []
+
+
 @POSIX
 def test_ctrl_c_stops_the_recording_and_campy_live_tracks_to_its_end(tmp_path, home):
 	# Ctrl-C in the console: every process of the console's group gets it, as a terminal sends it.
