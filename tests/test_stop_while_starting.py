@@ -181,6 +181,10 @@ def test_the_pages_stop_while_campy_session_starts_stops_spikeglx_and_recorder(t
 	assert steps["Stop"]["state"] == "done" and steps["Stop"]["text"] == "stopped now", steps
 	assert steps["End"]["text"] == "stopped (campy's exit code 1)", steps
 	assert p.devices.wanted == [] # nothing left for the next recording's loop
+	# The devices' watch, on from Devices.Before (pull request 785), is halted before they stop: a Stop is no alert
+	path = os.path.join(last["folder"], "alerts-devices.log")
+	alerts = [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()] if os.path.exists(path) else []
+	assert [a for a in alerts if a.get("event") == "problem"] == [], alerts
 
 
 def test_ctrl_c_while_a_required_campy_live_starts_ends_the_start_and_campy_live(tmp_path, home, monkeypatch):
