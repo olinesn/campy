@@ -3,11 +3,11 @@ A stand-in for Avisoft's RECORDER USGH (tests/test_avisoft.py): rec_usgh.py /CFG
 <folder>/ch1/<name>_<n>.wav, 16-bit mono at 25 kHz, a piece every 0.1 s, until it is asked to close (SIGTERM, or
 SIGBREAK/Ctrl-Break on Windows), then finishes the file and exits 0. What it does is chosen by the configuration's
 name: "silent" writes nothing; "quits" exits 3 at once; "dies" exits 4 after 1 s of audio; "crashes" exits 4 once
-<folder>/crash is there (when a test says, not after a time a busy computer may outlast); "stubborn" ignores the
-request to close; "hangs" writes nothing (neither its .wav file nor its ring buffer) while <folder>/hang is there, and
-runs on. With its ring buffer on (the configuration's [Ring] flags=1, read from the copy campy puts in
-<folder>), it also writes <folder>/ring.wav as RECORDER does (tests/fake_recorder/ringwav.py), a 1 s ring, and
-leaves it there.
+<folder>/crash is there (when a test says, not after a time a busy computer may outlast), having written nothing
+with "silent" too; "stubborn" ignores the request to close; "hangs" writes nothing (neither its .wav file nor its ring
+buffer) while <folder>/hang is there, and runs on. With its ring buffer on (the configuration's [Ring] flags=1, read
+from the copy campy puts in <folder>), it also writes <folder>/ring.wav as RECORDER does (tests/fake_recorder/ringwav.py),
+a 1 s ring, and leaves it there.
 """
 
 import os, re, signal, sys, time, wave
@@ -47,8 +47,9 @@ while not asked:
 			ring.Write(b"\x01\x00" * 2500)
 	if "dies" in name and time.monotonic() - t0 > 1 or "crashes" in name and os.path.exists(os.path.join(folder,
 		"crash")):
-		out.close()
-		raw.close()
+		if out is not None: # "silentcrashes": a RECORDER that writes nothing, then crashes
+			out.close()
+			raw.close()
 		sys.exit(4)
 	time.sleep(0.1)
 if out is not None:

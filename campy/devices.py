@@ -48,8 +48,8 @@ from campy.utils.utils import ExitCodeText
 
 STATUS_EVERY_S = 2.0
 GATE_FILE_S = 10.0 # how long SpikeGLX has to open a file for the gate's blink
-AUDIO_LOOK_S = 1.0 # while it records, how often RECORDER's writing is looked at (avisoft.still_s)
-AUDIO_DIALOGS_S = 2.0 # and its dialogs read (Windows), to say with its end
+AUDIO_LOOK_S = 1.0 # while it records, how often RECORDER's writing is looked at (avisoft.still_s). Its dialogs are
+# read at each WatchAudio, 0.1-0.2 s apart, to say with its end
 
 
 def Say(text):
@@ -107,7 +107,7 @@ class Devices:
 		self.audio_still_over = None # and once it wrote again (or ended)
 		self.audio_stills = [] # [(since: time.time(), seconds)]: each time it wrote nothing for longer than still_s
 		self.audio_dialog = None # the last dialog RECORDER showed while it recorded (its text)
-		self.audio_looked = self.audio_dialogs_looked = float("-inf")
+		self.audio_looked = float("-inf")
 		self.stop_mode = None
 		self.stop_campy_after_pico = False
 		self.left_running = None # what was left running after campy failed on its own
@@ -371,7 +371,10 @@ class Devices:
 		at once (the Audio step red, its exit code and any dialog it had shown,
 		a problem; its end written into avisoft.json), as is a RECORDER that
 		still runs but has written nothing for avisoft.still_s (it may hang),
-		until it writes again. The devices' watch sends both as alerts
+		until it writes again. Its dialogs are read at each call (campy-
+		session's waits call it every 0.1 s, its loop every 0.2 s), those
+		Windows keeps hidden too (avisoft.Dialogs), so that one RECORDER shows
+		just before it closes is named. The devices' watch sends both as alerts
 		(Status' audio). The recording goes on. starting: campy-session waits
 		for campy-live or campy-box (WatchStarting), so the cameras haven't
 		started yet.
@@ -393,14 +396,14 @@ class Devices:
 			self.Step("Audio", "failed", self.audio_end)
 			s.Problem(self.audio_end)
 			return
-		if now - self.audio_dialogs_looked >= AUDIO_DIALOGS_S:
-			self.audio_dialogs_looked = now
-			try:
-				shown = a.dialogs(a.proc.pid)
-			except Exception:
-				shown = None # read again next time
-			if shown:
-				self.audio_dialog = " / ".join(shown)
+		# Its dialogs, hidden ones too, at each call: they go with RECORDER, and read every 2 s (before), one that came
+		# up less than 2 s before RECORDER closed was lost. The listing sends RECORDER no message (avisoft.Listed)
+		try:
+			shown = a.dialogs(a.proc.pid, hidden=True)
+		except Exception:
+			shown = None # read again at the next look
+		if shown:
+			self.audio_dialog = " / ".join(shown)
 		still_s = a.section.get("still_s") or 0
 		if still_s <= 0 or now - self.audio_looked < AUDIO_LOOK_S:
 			return
