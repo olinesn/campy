@@ -337,14 +337,15 @@ def wav_with_sync(path, sync, channel_bits, sample_rate=25000, seconds=45.0, off
 	carrying each channel's digital input. channel_bits: per channel, "sync" (the sync line, as a recorder whose clock
 	runs `rate` s per board s and whose board time 0 is offset_s into the file), "high" (an unwired input) or "noise".
 	It also starts in a pulse that isn't the sync line's and ends in another: neither is whole. Returns the sync
-	pulses whole in the file.
+	pulses whole in the file. Each edge shows at the first sample on its new level, after the edge, as a sampled
+	digital input shows it.
 	"""
 	import wave
 	rng = np.random.default_rng(seed)
 	n = int(seconds * sample_rate)
 	up, down = syncmatch.SyncEdges(sync, seconds * 1e6)
-	r = np.round((offset_s + rate * up / 1e6) * sample_rate).astype(np.int64)
-	f = np.round((offset_s + rate * down / 1e6) * sample_rate).astype(np.int64)
+	r = np.ceil((offset_s + rate * up / 1e6) * sample_rate).astype(np.int64)
+	f = np.ceil((offset_s + rate * down / 1e6) * sample_rate).astype(np.int64)
 	whole = (r > 200) & (f < n - 200)
 	line = np.zeros(n, np.int16)
 	for a, b in zip(r[whole], f[whole]):
