@@ -1177,7 +1177,8 @@ function ephysMatchText(H){ // the templates matched in a thread of their own (s
 function ephysCamText(C){ // the camera's frame, from the OneBox's camera pulses and the Pico's count
   if(!C) return "";
   if(C.known) return " · camera frame "+Number(C.frame).toLocaleString()+(C.bout!=null ? " (bout "+C.bout+")" : "");
-  if(C.pulses_seen) return " · camera pulses seen: frame numbers from the next bout (this one was under way)";
+  if(C.waiting) return " · camera pulses seen: this bout's frame numbers once the Pico's count is read while it runs";
+  if(C.pulses_seen) return " · camera pulses seen: frame numbers from the next bout (this one was under way, or the reader fell behind through it)";
   return " · "+esc(C.state||"");
 }
 $("ephysbtn").onclick = async () => {
