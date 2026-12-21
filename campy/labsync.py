@@ -14,7 +14,7 @@ The streams: every camera folder with an aligned.csv (run campy-align first); th
 campy-syncmatch reads (an Open Ephys Record Node, a .wav, a .npy or .csv of edge times in seconds).
 
 A sampled line (a .wav, Open Ephys) shows an edge at its first sample on the new level: the edge fell in the sample
-before, so the fit takes each edge half a sample earlier (campy-syncmatch itself takes it at that sample).
+before, so the fit takes each edge half a sample earlier, as campy-syncmatch places it (syncmatch.Edges).
 
 For each stream it writes <recording>/<name>_labtime.csv: cameras, one row per frame (frame, trigger, board_us,
 lab_ns, status); a recorder, one row per matched sync pulse (sample, recorder_s, board_us, lab_ns, status, to_next),
