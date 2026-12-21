@@ -57,7 +57,11 @@ alert (campy/devicewatch.py).
 
 After campy ends (Devices.After): RECORDER is asked to close (WM_CLOSE to
 its window, as its close button), so it finishes its files; killed only if
-it hasn't closed within avisoft.stop_timeout_s.
+it hasn't closed within avisoft.stop_timeout_s. After a start that failed
+(no growing .wav file, or a dialog), it is killed if it hasn't closed within
+FAILED_START_CLOSE_S: it recorded nothing, so has no file to finish. On 18
+December 2026 such a RECORDER didn't close when asked, and campy waited the
+30 s of stop_timeout_s before it said the start had failed.
 
 RECORDER lets no other program read a .wav file while it writes it. With
 avisoft.ring, campy turns on RECORDER's ring buffer in its copy of the
@@ -96,7 +100,8 @@ KEYS = {
 	"sync_channel": ((int,), 1, "the UltraSoundGate channel whose digital input (DIN) has the trigger's sync line "
 		"(syncPin): campy-session post's audio step matches it (campy-syncmatch)"),
 	"start_timeout_s": ((int, float), 20, "how long RECORDER may take to write a growing .wav file"),
-	"stop_timeout_s": ((int, float), 30, "how long RECORDER may take to close, finishing its files"),
+	"stop_timeout_s": ((int, float), 30, "how long RECORDER may take to close, finishing its files (after a start "
+		"that recorded nothing, 5 s at most)"),
 	"ring": ((bool,), False, "RECORDER's ring buffer on (campy's copy of the configuration, [Ring] flags=1): it then "
 		"also writes the audio as it comes into <recording>/audio/ring.wav, which campy-live-view's audio section (u) "
 		"reads as it records, about 30-80 ms behind (RECORDER lets no program read its .wav files while it writes them); "
@@ -118,6 +123,10 @@ RING_FLAGS = 1 # [Ring] flags: the ring buffer on (RECORDER USGH 4.4.2.36: 1 mad
 WM_CLOSE = 0x0010
 SW_SHOWMINNOACTIVE = 7 # ShowWindow: minimized, and the window in front stays in front, with the keyboard
 HIDDEN = " (hidden)" # the end of a dialog's text (Dialogs) when Windows hasn't put it on screen
+# How long a RECORDER whose start failed may take to close before it is killed (at most stop_timeout_s): it recorded
+# nothing, so has no file to finish. A RECORDER that recorded closed 0.4-0.6 s after it was asked to (Dell Pro Tower
+# Plus, 18 December 2026)
+FAILED_START_CLOSE_S = 5
 
 
 class AvisoftError(Exception):
@@ -412,6 +421,7 @@ class Avisoft:
 		self.running = running or ProgramRunning
 		self.config_folder = config_folder or ConfigFolder()
 		self.proc, self.folder, self.record = None, None, None
+		self.killed = None # Stop: how RECORDER didn't close, when it was killed
 		if not section.get("config"):
 			raise AvisoftError("avisoft.config: give RECORDER's configuration, the name of one in {} or the path to an "
 				".ini.".format(self.config_folder))
@@ -517,17 +527,18 @@ class Avisoft:
 				seen = "; it had shown a dialog: {}".format(" / ".join(said))
 			shown = [text for text in said if not text.endswith(HIDDEN)]
 			if shown:
-				self.Stop(why="it showed a dialog")
-				raise AvisoftError("RECORDER USGH showed a dialog instead of recording: {}".format(" / ".join(shown)))
+				killed = self.FailedStartStop("it showed a dialog")
+				raise AvisoftError("RECORDER USGH showed a dialog instead of recording: {}{}".format(" / ".join(shown),
+					killed))
 			now = Wavs(folder)
 			if any(path in sizes and size > sizes[path] for path, size in now.items()):
 				break
 			sizes = now
 			if time.monotonic() - t0 > self.section["start_timeout_s"]:
-				self.Stop(why="it wrote no audio")
+				killed = self.FailedStartStop("it wrote no audio")
 				raise AvisoftError("RECORDER USGH wrote no growing .wav file in {} within {:g} s (avisoft.start_timeout_s)"
-					"{}. Is the UltraSoundGate plugged in, and does {} record (it is started with /AUT)?".format(folder,
-					self.section["start_timeout_s"], seen, name))
+					"{}{}. Is the UltraSoundGate plugged in, and does {} record (it is started with /AUT)?".format(folder,
+					self.section["start_timeout_s"], seen, killed, name))
 		self.record["started"] = time.time()
 		said = "recording into {} ({}), {:.1f} s after it started".format(folder, name, time.monotonic() - t0)
 		if ring:
@@ -542,9 +553,17 @@ class Avisoft:
 		self.Write()
 		return said
 
-	def Stop(self, why=None):
-		"""RECORDER asked to close, so it finishes its files (killed only after stop_timeout_s): the text to say."""
+	def FailedStartStop(self, why):
+		"""Stop after a start that failed (why), RECORDER killed if it hasn't closed within FAILED_START_CLOSE_S: what
+		to add to the start's failure ("" if it closed when asked)."""
+		self.Stop(why=why, recorded=False)
+		return "; it {}, so campy killed it".format(self.killed) if self.killed else ""
+
+	def Stop(self, why=None, recorded=True):
+		"""RECORDER asked to close, so it finishes its files (killed only after stop_timeout_s; when it recorded
+		nothing, after FAILED_START_CLOSE_S at most): the text to say."""
 		proc, self.proc = self.proc, None
+		self.killed = None # how it didn't close, when it was killed
 		if proc is None:
 			return "not running"
 		if proc.poll() is not None:
@@ -556,15 +575,23 @@ class Avisoft:
 			asked = self.close(proc)
 		except OSError:
 			pass
+		wait_s = self.section["stop_timeout_s"] if asked else 2
+		if not recorded:
+			wait_s = min(wait_s, FAILED_START_CLOSE_S)
 		try:
-			proc.wait(self.section["stop_timeout_s"] if asked else 2)
+			proc.wait(wait_s)
 			text = "closed{} {:.1f} s after it was asked to".format(" ({})".format(why) if why else "",
 				time.monotonic() - t0)
 		except subprocess.TimeoutExpired:
 			proc.kill()
 			proc.wait(10)
-			text = ("killed: it {} within {:g} s (avisoft.stop_timeout_s), so its last .wav file may lack its end"
-				.format("didn't close" if asked else "had no window to close", self.section["stop_timeout_s"]))
+			if recorded:
+				text = ("killed: it {} within {:g} s (avisoft.stop_timeout_s), so its last .wav file may lack its end"
+					.format("didn't close" if asked else "had no window to close", self.section["stop_timeout_s"]))
+			else:
+				self.killed = "didn't close within {:g} s of being asked".format(wait_s) if asked else "had no window to close"
+				text = "killed{}: it {}, and had recorded nothing to finish".format(" ({})".format(why) if why else "",
+					self.killed)
 		return self.Ended(text)
 
 	def Ended(self, text):
