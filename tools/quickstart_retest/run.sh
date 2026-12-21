@@ -1,11 +1,12 @@
 #!/bin/bash
-# Re-test the Quickstart (docs/quickstart.md) as a newcomer would, on Linux: a new Miniforge and an empty home
+# Re-test the Quickstart (docs/quickstart.md) as a newcomer would, on Linux or a Mac: a new Miniforge and an empty home
 # folder in a scratch folder, then steps 1 to 5 with the page's own commands for one platform's bullet. Nothing of
 # the computer's own is read or written: not its conda, its ~/.campy, its pip cache or its campy checkout.
 #
 #   tools/quickstart_retest/run.sh --platform linux-amd --scratch /path/to/empty/folder [--page docs/quickstart.md]
 #
-# --platform   linux-amd or linux-nvidia (the page's "No GPU" bullet points to linux-nvidia's line)
+# --platform   linux-amd or linux-nvidia (the page's "No GPU" bullet points to linux-nvidia's line), or mac
+#              (Apple silicon: the page's Mac line, Miniforge's MacOSX-arm64 installer)
 # --scratch    a folder of its own; made if missing. It ends up large (31 GB with the AMD line):
 #              delete it afterwards. Logs go to <scratch>/logs, one file per step, and <scratch>/steps.txt
 #              has one line per step: its name, exit code and seconds.
@@ -29,7 +30,11 @@ while [ $# -gt 0 ]; do
 		*) echo "unknown argument $1" >&2; exit 2 ;;
 	esac
 done
-case $PLATFORM in linux-amd|linux-nvidia) ;; *) echo "--platform linux-amd or linux-nvidia" >&2; exit 2 ;; esac
+case $PLATFORM in
+	linux-amd|linux-nvidia) [ "$(uname -s)" = Linux ] || { echo "--platform $PLATFORM runs on Linux" >&2; exit 2; } ;;
+	mac) [ "$(uname -s)" = Darwin ] || { echo "--platform mac runs on a Mac" >&2; exit 2; } ;;
+	*) echo "--platform linux-amd, linux-nvidia or mac" >&2; exit 2 ;;
+esac
 [ -n "$SCRATCH" ] || { echo "--scratch <folder> is needed" >&2; exit 2; }
 mkdir -p "$SCRATCH" && SCRATCH=$(cd "$SCRATCH" && pwd)
 PAGE=$(cd "$(dirname "$PAGE")" && pwd)/$(basename "$PAGE")
@@ -44,7 +49,11 @@ mkdir -p "$L" "$SCRATCH/home"
 : > "$STEPS"
 export HOME=$SCRATCH/home
 unset PYTHONPATH CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL VIRTUAL_ENV
-export PATH=/usr/local/bin:/usr/bin:/bin
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin   # /sbin: Miniforge's Mac installer runs md5
+# macOS has no timeout(1): the same, from perl, which it has (a step stopped past its limit exits 142, not 124)
+if ! command -v timeout > /dev/null; then
+	timeout() { local s=$1; shift; perl -e 'alarm shift; exec @ARGV or exit 127' "$s" "$@"; }
+fi
 # What a newcomer answers by hand: conda's "Proceed ([y]/n)?", pip's prompts
 export CONDA_ALWAYS_YES=true PIP_NO_INPUT=1
 cd "$HOME"
@@ -71,7 +80,8 @@ run() {
 
 # --- Before step 1: Miniforge (the page links to conda-forge.org/download) -----------------------
 t=$(date +%s)
-{ curl -fsSL -o Miniforge3.sh "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-$(uname -m).sh" \
+OS=$(uname -s); [ "$OS" = Darwin ] && OS=MacOSX
+{ curl -fsSL -o Miniforge3.sh "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-$OS-$(uname -m).sh" \
 	&& bash Miniforge3.sh -b -p "$HOME/miniforge3"; } > "$L/0-miniforge.log" 2>&1 || { echo "Miniforge failed: $L/0-miniforge.log"; exit 10; }
 rm -f Miniforge3.sh
 eval "$("$HOME/miniforge3/bin/conda" shell.bash hook)"

@@ -8,15 +8,17 @@ You'll run three programs:
 - **`campy-live`** reads the live feed, finds each mouse's body parts in every camera, and puts them together in 3D.
 - **`campy-live-export`** turns the result into files that [LUC3D](https://luc3d.sleap.ai) opens.
 
+![What the Quickstart builds. Three short videos, one per camera, are played as emulated cameras. campy-acquire, in the campy environment, records them for 20 seconds (step 4) into a new recording folder named by the date and time, one emuclip.mp4 per camera, and copies every frame into the live feed, in shared memory. campy-live, in the campy-live environment, is started first (step 3): it reads the live feed with the model and the calibration from the download, finds each mouse's body parts in every camera, puts them together in 3D, and writes its results to campy-live_<date_time>.npy. campy-live-export (step 5) turns that file and the recording folder into campy-live.slp, which LUC3D, at luc3d.sleap.ai, opens with the three videos.](images/quickstart-overview.svg)
+
 Each step below is one section, so you can skip the ones you've done.
 
 **Tested on.** Every step below was run, as this page said at the time, on a computer with a newly installed Miniforge (step 1 installs it) and campy's released version (`master`, which step 1's `git clone -b master` downloads):
 
 - **Linux** (Ubuntu 24.04), on a GMKtec EVO-X2 with an AMD Radeon 8060S GPU, on 2026-12-20, with campy 2.12.0 and the AMD GPU's install lines. [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export. The NVIDIA and no-GPU install line was installed and imported there too, but not run.
-- **Windows 11**, on a virtual machine with an NVIDIA RTX 4000 Ada, on 2026-12-20, with campy 2.12.0 and the NVIDIA GPU's install lines, typed into Miniforge Prompt. It ran three times, and every step passed each time. luc3d.sleap.ai opened the first and the last run's exports. The no-GPU install line ran there once too, on the processor alone, through step 5, and luc3d.sleap.ai opened its export.
-- **Mac** with Apple silicon, on 2026-10-23, with campy 2.1.0 and the page's Mac lines as they were then.
+- **Windows 11**, on a virtual machine with an NVIDIA RTX 4000 Ada, on 2026-12-20, with campy 2.12.0 and the NVIDIA GPU's install lines, typed into Miniforge Prompt. Every step passed, and luc3d.sleap.ai opened the export. The no-GPU install line ran there too, on the processor alone, through step 5, and luc3d.sleap.ai opened its export.
+- **Mac** with Apple silicon (an M2 Pro, macOS 26), on 2026-12-20, with campy 2.12.0 and the page's Mac lines. luc3d.sleap.ai opened the export.
 
-The Linux and Windows runs were made by [scripts](../tools/quickstart_retest/README.md) that type the page's lines in one at a time, so they can be repeated whenever the page changes. They are for the people who keep this page up to date: you don't need them.
+The runs were made by [scripts](../tools/quickstart_retest/README.md) that type the page's lines in one at a time, so they can be repeated whenever the page changes. They are for the people who keep this page up to date: you don't need them.
 
 ## 1. Install campy (about 5 minutes)
 
@@ -26,6 +28,8 @@ You need [conda](https://conda-forge.org/download/) (Miniforge, Miniconda or Ana
 
 - **Windows**: install Miniforge (its Windows installer, from the conda link above) and git, keeping every suggested choice in both installers. Then open **Miniforge Prompt** from the Start menu, and type every command on this page into it: the ordinary Command Prompt and PowerShell don't know the `conda` command. When a step says "a new terminal", open another Miniforge Prompt; each one starts in your home folder.
 - **Linux**: Miniforge's installer is a `.sh` file. Open a terminal (Ctrl+Alt+T on Ubuntu) and run it with `bash` from where it was saved, e.g. `bash ~/Downloads/Miniforge3-Linux-x86_64.sh`. Press Enter to read its licence (Space pages through it), type `yes` to accept it, press Enter to keep the folder it suggests, and type `yes` when it offers to initialize conda, then open a new terminal so that `conda` is found. Ubuntu may also need `sudo apt install git curl unzip` for the commands below.
+
+![Two terminals, step by step. Terminal 1 has the campy environment, terminal 2 the campy-live environment; the word in brackets at the start of each prompt says which environment is active, (base) before either is. Each prompt also shows the folder it is in, with backslashes in paths on Windows, and the dates in the names are this example's: yours are when you record. Step 1, install: terminal 1 makes and activates campy, clones campy and installs it; terminal 2 goes into the campy folder, makes and activates campy-live, and installs PyTorch, sleap-nn and campy. Step 2, data: terminal 1 goes up a folder, downloads and unpacks the quickstart data with step 2's lines for its system, and goes into campy-quickstart; terminal 2 goes into ../campy-quickstart. Step 3: terminal 2 starts campy-live, which prints Waiting for the live feed; leave it running. Step 4: terminal 1 runs campy-acquire campy_config_quickstart.yaml, which prints Recording into the new folder and saved 600 frames at 30 fps for each camera; meanwhile terminal 2 prints Logging to its file, a report every 10 seconds, and Done, the recording ended, then its prompt comes back. Step 5: terminal 2 runs campy-live-export with the recording folder's name and the log's name, and it prints where it wrote campy-live.slp. On Windows each terminal is a Miniforge Prompt. Optional, before step 4: a third terminal with campy-live active runs campy-live-view to watch.](images/quickstart-terminals.svg)
 
 Type the commands below one line at a time, pressing Enter after each. Each `conda create` lists what it will install and asks `Proceed ([y]/n)?`: press Enter again.
 
@@ -70,7 +74,7 @@ Then install PyTorch for your computer, sleap-nn and the viewer's packages. Not 
   ```
   pip install torch "sleap-nn>=0.3.5" opencv-python PyQt5
   ```
-  It works, but slowly: on 8 processor cores of a Windows 11 virtual machine, it tracked 33 of the 600 frames each camera recorded and skipped the rest (step 4 says why that is expected).
+  It works, but slowly: on 8 processor cores of a Windows 11 virtual machine, it tracked 37 of the 600 frames each camera recorded and skipped the rest (step 4 says why that is expected).
 
 Optionally, `pip install numba` too, in this same `campy-live` environment: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
 
@@ -87,20 +91,20 @@ It prints PyTorch's version, then `True` with an NVIDIA or AMD GPU (`False` on a
 
 On the Mac, installing both took 2–4 minutes, most of it downloading PyTorch. On the EVO-X2, with the AMD lines, it took 2½ minutes, 1½ of them downloading PyTorch, on the lab's fast network. On the Windows machine, with the NVIDIA lines, it took 5 minutes on a fast network, 3½ of them for PyTorch's line and sleap-nn's: PyTorch's CUDA build is a 2.8 GB download. On a slower connection the download takes longer.
 
-## 2. Get the quickstart data (83 MB)
+## 2. Get the quickstart data (80 MB)
 
 From the folder that holds your `campy` folder (not inside it: `cd ..` first), in either terminal:
 
 - **Mac and Linux**:
   ```
-  curl -LO https://github.com/olinesn/campy/releases/download/v2.1.0/campy-quickstart-1.zip
-  unzip campy-quickstart-1.zip
+  curl -LO https://github.com/olinesn/campy/releases/download/v2.12.0/campy-quickstart-2.zip
+  unzip campy-quickstart-2.zip
   cd campy-quickstart
   ```
 - **Windows** (in Miniforge Prompt):
   ```
-  curl.exe -LO https://github.com/olinesn/campy/releases/download/v2.1.0/campy-quickstart-1.zip
-  tar -xf campy-quickstart-1.zip
+  curl.exe -LO https://github.com/olinesn/campy/releases/download/v2.12.0/campy-quickstart-2.zip
+  tar -xf campy-quickstart-2.zip
   cd campy-quickstart
   ```
 
@@ -108,11 +112,14 @@ The folder holds:
 
 | | |
 |---|---|
-| `Camera0/clip.mp4`, `Camera1/clip.mp4`, `Camera2/clip.mp4` | 20 s of five mice, filmed by three cameras at once (1280 × 1024, grey, 30 fps) |
+| `Camera0/clip.mp4`, `Camera1/clip.mp4`, `Camera2/clip.mp4` | 20 s of five mice, filmed by three cameras at once (1280 × 1024, grey, 30 fps): Camera0 looks down from high up, Camera1 from halfway up, and Camera2 from low down, with a longer lens |
 | `calibration.toml` | where the three cameras are, so the mice can be put together in 3D |
+| `calibration.cage.json` | the cage: where the floor and walls are of the box the mice are in, in millimetres. campy-live sets aside any 3D position outside it ([The cage file](cage-file.md)) |
 | `models/centroid`, `models/centered_instance` | a small two-part sleap-nn model fast enough to track live ([Models](models.md)) |
 | `campy_config_quickstart.yaml` | campy's settings for the three emulated cameras |
 | `README.txt` | what's in the folder |
+
+![The three quickstart videos at the same moment, 10 seconds in: five white mice in a dark box with a grid on its floor and walls, seen from the same side at three heights: from high up, looking down on the floor; from halfway up; and from low down, through a longer lens that shows the box's back wall nearly straight on. The two wider lenses bend the box's edges. In Camera0's view, the shiny surface in front of the box mirrors the mice, so they seem to be more than five.](images/quickstart-cameras.jpg)
 
 Run everything below from inside `campy-quickstart`, in both terminals: in the other one, `cd ../campy-quickstart`.
 
@@ -144,11 +151,13 @@ campy first lists a few defaults that changed, as campy-live did, then runs its 
 
 Meanwhile `campy-live` reports every 10 seconds, and when the recording ends:
 ```
-Done, the recording ended: 285 sets (14.2/s), 312 skipped, 0 misaligned; latency p50 84.9 p99 116.0 max 256.6 ms; inference p50 66.7 p99 88.7 ms; to 3D p50 86.3 p99 117.5 ...
+Done, the recording ended: 489 sets (24.3/s), 111 skipped, 0 misaligned; latency p50 58.0 p99 77.4 max 149.1 ms; inference p50 40.1 p99 46.6 ms; to 3D p50 59.2 p99 79.0 ...
 ```
-Those are the Mac's numbers. A *set* is one frame from each camera, taken at the same moment. campy-live always works on the newest set and skips any that arrive while it is busy, so it never falls behind. The Mac needs about 67 ms per set, so it tracked about half of the 30 sets a second. With this model and five mice, the test machines' NVIDIA and AMD GPUs tracked every set, or all but a handful, at 60 fps ([Hardware](hardware.md) has the measurements). The EVO-X2 tracked all of this one's: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 6.7 p99 12.1 max 24.8 ms`. So did the Windows machine's RTX 4000 Ada, without a compiled copy: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 9.2 p99 31.9 max 39.2 ms`. campy-live then stops by itself, and its terminal shows the prompt again. `0 misaligned` means every set's three frames were taken together.
+Those are a Mac's numbers (an M2 Pro). A *set* is one frame from each camera, taken at the same moment. campy-live always works on the newest set and skips any that arrive while it is busy, so it never falls behind. The Mac needs about 40 ms per set, so it tracked about four in five of the 30 sets a second. With this model and five mice, the test machines' NVIDIA and AMD GPUs tracked every set, or all but a handful, at 60 fps ([Hardware](hardware.md) has the measurements). The EVO-X2 tracked all of this one's: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 6.7 p99 14.8 max 24.8 ms`. So did the Windows machine's RTX 4000 Ada, without a compiled copy: `600 sets (29.6/s), 0 skipped, 0 misaligned; latency p50 8.6 p99 23.7 max 59.8 ms`. campy-live then stops by itself, and its terminal shows the prompt again. `0 misaligned` means every set's three frames were taken together.
 
-On the processor (the No GPU line), most sets are skipped, and that is expected: the Windows virtual machine's 8 cores tracked `33 sets (1.8/s), 567 skipped, 0 misaligned; latency p50 550.3 p99 2236.2 max 2630.7 ms`, and in step 5 LUC3D shows those 33 sets, spread over the 20 s. That was one run on 8 cores of a fast processor: a laptop may track fewer.
+![campy-live's last line from step 4, on the Windows virtual machine with an RTX 4000 Ada, with each part numbered. 1, 600 sets (29.6/s): a set is one frame from each camera, taken at the same moment; 20 s at 30 fps is 600 sets, and every one was tracked. 2, 0 skipped: sets that came while campy-live was busy with the one before, which it skips so it never falls behind; the Mac tracked 489 and skipped 111. 3, 0 misaligned: no set had frames that were not all taken at the same moment. 4, latency: from the last camera's frame reaching the computer until that set's body parts were found in each camera. 5, inference: the networks' time per set, which must stay under 33.3 ms at 30 fps, or 16.7 ms at 60 fps, for nothing to be skipped. 6, to 3D: as latency, but until the mice were put together in 3D. 7, 3D alone: the 3D step by itself, on the processor. p50 means half the sets took less, p99 all but 1 in 100, and max is the slowest set.](images/quickstart-done-line.svg)
+
+On the processor (the No GPU line), most sets are skipped, and that is expected: the Windows virtual machine's 8 cores tracked `37 sets (2.1/s), 563 skipped, 0 misaligned; latency p50 477.5 p99 2288.3 max 3054.4 ms`, and in step 5 LUC3D shows those 37 sets, spread over the 20 s. That was one run on 8 cores of a fast processor: a laptop may track fewer.
 
 The recording's folder now holds one folder per camera with its video (`emuclip.mp4`), its frame times and its settings. campy-live wrote its results into the folder it was started from, `campy-quickstart`: `campy-live_<date_time>.npy` and a `.json` summary. Its name is in campy-live's `Logging to` line, printed when the recording started, e.g. `Logging to campy-live_2026-10-23_14-05-11.npy.` (the last full stop ends the sentence; it isn't part of the name).
 
@@ -166,7 +175,13 @@ Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D need
 1. **File ▸ Load SLP**, and pick `campy-live.slp` in the recording's folder.
 2. LUC3D asks for the videos: click **Select Session Folder** and pick the recording's folder.
 
-You'll see the three cameras with each mouse's body parts and its identity, the mice in 3D, and a timeline with one row per mouse and camera. LUC3D's reprojection error of campy-live's 3D poses was 2.1 px on the Mac's run. Frames that campy-live skipped have no poses; they show as gaps in the timeline.
+You'll see the three cameras with each mouse's body parts and its identity, the mice in 3D, and a timeline with one row per mouse and camera. LUC3D also shows a reprojection error (`Error:` at the bottom right, for the frame on screen): how far, in pixels, campy-live's 3D body parts land from the ones found in each camera when drawn back into that camera. It averaged 5.5 px over the Windows run's frames, and half of the frames were under 3.8 px.
+
+The picture below also shows the cage in 3D: the box's floor in blue and the outline of its walls in orange. You won't see that yet: campy 2.12.0, which step 1 installs until campy's next release, doesn't put the cage into `campy-live.slp`, so LUC3D shows the mice in 3D without it. The picture was made from the Windows run, exported again by the next release's `campy-live-export`.
+
+The timeline has gaps where a mouse wasn't found in a frame, and frames that campy-live skipped have no poses at all.
+
+![LUC3D at luc3d.sleap.ai with the Windows run's export open, at frame 300 of 600. Across the top, the three camera views, Camera0, Camera1 and Camera2, with each mouse's body parts drawn on it in its own colour; to their right, the 3D view: the cage drawn as a blue floor with an orange outline of its walls, and the mice, small at this distance, on its floor. Below, the timeline: for each camera a row per mouse, animal 0 to animal 4, coloured where that mouse was tracked; some rows have long gaps where that mouse wasn't found. At the bottom, the time 00:09.967 of 00:20.000 and the status line: SLP loaded (1 session(s), 12 nodes, 600 labeled frames, 3 views), and Triangulated: 600.](images/quickstart-luc3d.png)
 
 ## Your own camera
 

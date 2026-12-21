@@ -183,7 +183,8 @@ def test_the_runner_asks_only_for_blocks_the_page_has():
 	with open(os.path.join(TOOL, "run.sh"), encoding="utf-8") as f:
 		script = f.read()
 	asked = set(re.findall(r"^\s*run \S+ \d+ (\w+)", script, re.M)) | set(re.findall(r"block (\w+)\)", script))
-	assert asked and asked <= set(qc.Commands(Page(), "linux-amd")), asked - set(qc.Commands(Page(), "linux-amd"))
+	for platform in ("linux-amd", "mac"):
+		assert asked and asked <= set(qc.Commands(Page(), platform)), (platform, asked - set(qc.Commands(Page(), platform)))
 
 
 def test_the_runner_reads_the_lines_campy_prints():
@@ -210,10 +211,34 @@ def test_the_runner_reads_the_lines_campy_prints():
 def test_the_runner_is_valid_bash_and_refuses_bad_arguments(tmp_path):
 	run = os.path.join(TOOL, "run.sh")
 	assert subprocess.run(["bash", "-n", run]).returncode == 0
-	out = subprocess.run(["bash", run, "--platform", "mac", "--scratch", str(tmp_path)], capture_output=True, text=True)
-	assert out.returncode == 2 and "linux-amd or linux-nvidia" in out.stderr
-	out = subprocess.run(["bash", run, "--platform", "linux-amd"], capture_output=True, text=True)
+	out = subprocess.run(["bash", run, "--platform", "windows-nvidia", "--scratch", str(tmp_path)], capture_output=True, text=True)
+	assert out.returncode == 2 and "linux-amd, linux-nvidia or mac" in out.stderr
+	# each platform runs only where it is: a Mac's run on Linux, or a Linux one on a Mac, stops before anything
+	other = "linux-amd" if sys.platform == "darwin" else "mac"
+	out = subprocess.run(["bash", run, "--platform", other, "--scratch", str(tmp_path)], capture_output=True, text=True)
+	assert out.returncode == 2 and "runs on" in out.stderr and not os.listdir(tmp_path)
+	here = "mac" if sys.platform == "darwin" else "linux-amd"
+	out = subprocess.run(["bash", run, "--platform", here], capture_output=True, text=True)
 	assert out.returncode == 2 and "--scratch" in out.stderr
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None or shutil.which("perl") is None, reason="needs bash and perl")
+def test_the_runners_own_timeout_stops_a_step_and_keeps_its_arguments():
+	# macOS has no timeout(1), so run.sh makes one from perl: it must stop a step past its limit, pass on the step's
+	# own exit code, and keep each argument whole, as the page's quoted lines need (pip install "sleap-nn>=0.3.5")
+	shim = re.search(r"^\ttimeout\(\) \{.*\}$", Text(os.path.join(TOOL, "run.sh")), re.M)
+	assert shim, "run.sh lost its timeout() for macOS"
+	# and its own PATH keeps /sbin, where macOS has md5, which Miniforge's Mac installer runs (its first Mac run
+	# stopped there on 20 December 2026: "md5: command not found")
+	path = re.search(r"^export PATH=(\S+)", Text(os.path.join(TOOL, "run.sh")), re.M).group(1).split(":")
+	assert "/sbin" in path and "/usr/bin" in path, path
+	script = shim.group(0).strip() + """
+timeout 1 sleep 5; echo "slow $?"
+timeout 5 sh -c 'exit 3'; echo "rc $?"
+timeout 5 printf '%s|' "sleap-nn>=0.3.5" "a b"; echo
+"""
+	out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+	assert out.stdout.splitlines() == ["slow 142", "rc 3", "sleap-nn>=0.3.5|a b|"], out
 
 
 # run_windows.ps1: the same re-test on Windows, typed into two Miniforge Prompts (cmd.exe) by qs_terminal.ps1
