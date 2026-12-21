@@ -5,7 +5,7 @@ file to grow, closed after them; what happens when it doesn't start, shows a dia
 campy-session post's audio step (campy/post.py), which puts every frame on the audio's clock with campy-syncmatch.
 """
 
-import csv, datetime, json, os, re, signal, stat, statistics, subprocess, sys, threading, time, types, wave
+import csv, datetime, errno, json, os, re, signal, stat, statistics, subprocess, sys, threading, time, types, wave
 
 import numpy as np
 
@@ -468,6 +468,56 @@ def test_a_ring_buffer_a_reader_holds_is_tried_again_then_kept_and_said(tmp_path
 	assert (tmp_path / "audio" / "ring.wav").exists() and not (tmp_path / "audio" / "ring.ini").exists()
 
 
+def test_avisoft_json_a_reader_holds_is_tried_again_and_one_that_cant_be_written_is_said_not_raised(tmp_path,
+		monkeypatch):
+	# campy-live-view reads avisoft.json every second (campy/liveaudio.py), and a virus scanner may open it too. Windows
+	# refuses to replace a file another program has open ([WinError 5] Access is denied), and before, that error left
+	# Write, and with it campy-session's loop or its end (Devices.WatchAudio, Devices.After), or a start with RECORDER
+	# recording. Here a real reader has avisoft.json open until campy's first try: on Windows that try is refused and
+	# the next one writes it; elsewhere the first one does
+	said = []
+	a = recorder(tmp_path)
+	a.say = said.append
+	a.folder = str(tmp_path / "audio")
+	os.makedirs(a.folder)
+	a.record = {"started": 1.0, "stopped": None}
+	a.Write()
+	path = tmp_path / "audio" / "avisoft.json"
+	reader = open(path) # as campy-live-view's Recorded opens it
+	real, refused = os.replace, []
+
+	def replace(src, dst):
+		try:
+			real(src, dst)
+		except PermissionError as e:
+			refused.append(e)
+			reader.close() # the reader is done with it
+			raise
+	monkeypatch.setattr(avisoft.os, "replace", replace)
+	a.record["stopped"] = 2.0
+	try:
+		a.Write(pause_s=0)
+	finally:
+		reader.close()
+	assert len(refused) == (1 if WINDOWS else 0), refused
+	assert json.loads(path.read_text()) == {"started": 1.0, "stopped": 2.0} and said == []
+	# Held for all its tries, or a full disk (not tried again: that doesn't clear in 2 s): said, never raised, and the
+	# avisoft.json written before left whole
+	for error, tries in ((PermissionError(errno.EACCES, "Access is denied"), 3),
+			(OSError(errno.ENOSPC, "No space left on device"), 1)):
+		tried = []
+
+		def refuse(src, dst, error=error):
+			tried.append(dst)
+			raise error
+		monkeypatch.setattr(avisoft.os, "replace", refuse)
+		a.record["stopped"] = 3.0
+		a.Write(tries=3, pause_s=0)
+		assert len(tried) == tries and json.loads(path.read_text())["stopped"] == 2.0, tried
+		assert said[-1] == "RECORDER USGH: campy couldn't write {} ({}), and goes on without it.".format(path,
+			error.strerror), said
+
+
 def test_the_audio_step_never_matches_the_ring_buffer(tmp_path):
 	# A ring.wav left in the audio folder (not removed: held, or RECORDER killed) is not a channel's file: campy-syncmatch
 	# would find the sync line's last seconds in it, out of place
@@ -623,6 +673,74 @@ def test_recorder_closing_by_itself_is_said_at_once_not_at_the_end(tmp_path, hom
 	assert d.Status()["audio"] == {"state": "ended", "ended": text, "still": None, "still_over": None}
 	d.After(s, 0) # and not said again
 	assert audio_step(d)["text"] == text and problems == [text]
+
+
+@pytest.mark.parametrize("how", ["held for a moment", "disk full"])
+@pytest.mark.parametrize("when", ["the start", "closing by itself", "the end"])
+def test_avisoft_json_that_cant_be_written_stops_neither_the_recording_nor_recorder(tmp_path, home, monkeypatch, when,
+		how):
+	# Before, Write's OSError left Devices.StartAudio with RECORDER recording (no AvisoftError: nothing closed it, so it
+	# held the UltraSoundGate and the next start was refused), Devices.WatchAudio (campy-session's loop) and
+	# Devices.After (its end: campy-live, the view and the steps after the recording were never ended or run). "held
+	# for a moment": a reader such as campy-live-view has avisoft.json open at that write, which Windows then refuses,
+	# and lets go; "disk full": that write and every one after it fail. At the start, the write once RECORDER records
+	d, s, problems = the_devices(tmp_path, name="crashes.ini")
+	said, started = [], []
+	d.avisoft.say = said.append
+	popen = d.avisoft.popen
+
+	def spied(args, **kwargs):
+		started.append(popen(args, **kwargs))
+		return started[-1]
+	d.avisoft.popen = spied
+	real, writes = os.replace, []
+
+	def fail_writes(skip=0):
+		def replace(src, dst):
+			if os.path.basename(dst) == avisoft.RECORD:
+				writes.append(dst)
+				if len(writes) > skip and (how == "disk full" or len(writes) == skip + 1):
+					raise PermissionError(errno.EACCES, "Access is denied", dst) if how == "held for a moment" else \
+						OSError(errno.ENOSPC, "No space left on device", dst)
+			return real(src, dst)
+		monkeypatch.setattr(avisoft.os, "replace", replace)
+	try:
+		if when == "the start":
+			fail_writes(skip=1)
+		d.Before(s)
+		assert d.audio == "recording" and audio_step(d)["state"] == "done" and d.avisoft.Running()
+		d.Watch(s)
+		if when == "closing by itself":
+			fail_writes()
+			(tmp_path / "rec" / "audio" / "crash").write_text("")
+			assert started[0].wait(10) == 4
+			d.Watch(s) # the next look of campy-session's loop says it, and the recording goes on
+			assert audio_step(d)["state"] == "failed" and d.audio == "ended", d.steps
+			assert len(problems) == 1 and problems[0].startswith("RECORDER USGH closed by itself "), problems
+		elif when == "the end":
+			fail_writes()
+		d.After(s, 0)
+		steps = {step["name"]: step for step in d.steps}
+		assert steps["End"]["state"] == "done", d.steps
+		if when != "closing by itself":
+			assert steps["Audio"]["state"] == "done" and steps["Audio"]["text"].startswith("RECORDER USGH closed "), d.steps
+			assert problems == []
+		assert len(started) == 1 and started[0].poll() is not None and not d.avisoft.Running()
+		record = avisoft.Recorded(s.folder) # as Write wrote it
+		if how == "held for a moment": # tried again: what ran, to its end
+			assert said == [] and record["started"] and record["pid"] == started[0].pid and record["stopped"], record
+			assert record["end"] == ("it had closed by itself during the recording (exit code 4)" if when ==
+				"closing by itself" else steps["Audio"]["text"][len("RECORDER USGH "):]), record
+		else: # said at each write that failed; the avisoft.json written before is left whole
+			assert said and all(text == "RECORDER USGH: campy couldn't write {} (No space left on device), and goes on "
+				"without it.".format(os.path.join(s.folder, "audio", "avisoft.json")) for text in said), said
+			assert record["stopped"] is None, record
+			assert (record["started"] is None) == (when == "the start"), record # there, written before RECORDER started
+	finally:
+		for proc in started: # a RECORDER left running (before) is the test's to stop
+			if proc.poll() is None:
+				proc.kill()
+				proc.wait(10)
 
 
 def test_a_dialog_recorder_shows_just_before_it_closes_is_named(tmp_path, home):
