@@ -49,8 +49,11 @@ It never gives a stream lab time it can't stand behind. It refuses lab time, and
 A recorder clock far off its stated rate (its file's sample rate is wrong) is matched anyway, up to
 --max-rate-error, and reported.
 
-Last, it adds lab.sync.labTime to session.json (under its lock; the lab block is made if there is none):
-{"status": "ok" | "not verified" | "problem", "file": "labclock.json", "at", "streams": {name: verdict}}.
+Last, when session.json has a lab block (lab-session/1, a recording set up for the lab's database), it adds
+lab.sync.labTime to it, under its lock: {"status": "ok" | "not verified" | "problem", "file": "labclock.json", "at",
+"hostCheck": "agrees" | "37 s off" | "not cross-checked" | null, "streams": {name: verdict}}. Without a lab block
+it leaves session.json as it is, as campy-ephyssync does: a lab block marks a recording for the lab's database, so
+campy-labsync never makes one.
 
 Exit status: 0 when every stream meets its target (or is only reported), else 1.
 """
@@ -393,20 +396,26 @@ def SessionStatus(streams):
 
 
 def WriteSession(folder, entry):
-	"""lab.sync.labTime into session.json, under its lock (the rest kept as it is). A line saying so, or None."""
+	"""
+	lab.sync.labTime into session.json's lab block, under its lock (the rest kept as it is), when it has one: a lab
+	block marks a recording for the lab's database, so one is never made here. A line saying what it did, or None.
+	"""
 	from campy import manifest
 	path = manifest.SessionPath(folder)
 	if not os.path.isfile(path):
 		return None
 	f = manifest.JsonFile(path)
 	f.written = True # adding to it, not making it
+	if not isinstance((f.Read() or {}).get("lab"), dict):
+		return ("session.json has no lab block (the recording isn't set up for the lab's database): left as it is; "
+			"the result is in {}.".format(OUT))
 
 	def add(old):
 		if old is None:
 			raise LabSyncError("{} cannot be read as JSON: lab.sync not written".format(path))
 		lab = old.get("lab")
 		if not isinstance(lab, dict):
-			lab = old["lab"] = {}
+			return old # gone since it was read: nothing to add to
 		sync = lab.get("sync")
 		if not isinstance(sync, dict):
 			sync = lab["sync"] = {}
@@ -499,7 +508,8 @@ def Run(argv=None, say=print):
 			for w in s["not_verified"]) + "".join("\n      " + n for n in s.get("notes", []))))
 	say("Wrote {}{}.".format(OUT, "".join(", " + s["file"] for s in streams if s.get("file"))))
 	if not args.no_session:
-		entry = dict(status=status, file=OUT, at=out["written"], streams={s["name"]: s["verdict"] for s in streams})
+		entry = dict(status=status, file=OUT, at=out["written"], hostCheck=((out.get("clock") or {}).get("host_check")
+			or {}).get("status"), streams={s["name"]: s["verdict"] for s in streams})
 		line = WriteSession(folder, entry)
 		if line:
 			say(line)

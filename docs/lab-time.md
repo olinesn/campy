@@ -68,7 +68,7 @@ It writes `labclock.json` (`campy-labclock/1`), with the box's clock (route, hol
 
 The targets, at the 99th percentile: cameras 20 µs (each trigger's lab time), audio 100 µs, Open Ephys, NI and OneBox streams 50 µs, probe streams 75 µs. The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile. A single edge's residual includes its sampling error, which the fit averages over many edges, so the estimate errs high. It leaves out route a's stamp delay, a bias the box measures and subtracts.
 
-It adds `lab.sync.labTime` to `session.json`, under its lock, keeping the rest: `{"status": "ok" | "not verified" | "problem", "file": "labclock.json", "at", "streams": {name: verdict}}`. `--no-session` leaves `session.json` alone. It exits 0 only when every stream meets its target (or is only reported).
+When `session.json` has a `lab` block (a recording set up for the lab's database), it adds `lab.sync.labTime` to it, under its lock, keeping the rest: `{"status": "ok" | "not verified" | "problem", "file": "labclock.json", "at", "hostCheck": "agrees" | "37 s off" | "not cross-checked" | null, "streams": {name: verdict}}`. Without a `lab` block it leaves `session.json` as it is and says so, as `campy-ephyssync` does: a `lab` block marks a recording for the lab's database, so `campy-labsync` never makes one, and its result is in `labclock.json`. `--no-session` leaves `session.json` alone either way. It exits 0 only when every stream meets its target (or is only reported).
 
 **It gives no stream lab time it can't stand behind.** Each stream then reads **no lab time**, with the reason, when:
 

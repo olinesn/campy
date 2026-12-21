@@ -40,12 +40,18 @@ def start(folder, seed=987654321, ready=("CamA",)):
 		return json.load(f)
 
 
-def session(folder, board, pc_off_s=0.0):
-	"""session.json with the trigger's start on the PC's clock (UTC + offset), pc_off_s off true time, and a note."""
+def session(folder, board, pc_off_s=0.0, lab=True):
+	"""
+	session.json with the trigger's start on the PC's clock (UTC + offset), pc_off_s off true time, and a note; with
+	lab, a lab block, as a recording set up for the lab's database has.
+	"""
 	utc_s = (board.lab0_ns - 37 * 1_000_000_000) / 1e9 + pc_off_s
 	at = datetime.fromtimestamp(round(utc_s), timezone.utc).astimezone(EST).isoformat(timespec="seconds")
-	(folder / "session.json").write_text(json.dumps({"schema": "campy-session/1", "status": "complete",
-		"recording": {"at": at, "stopping": False}, "annotations": []}))
+	record = {"schema": "campy-session/1", "status": "complete", "recording": {"at": at, "stopping": False},
+		"annotations": []}
+	if lab:
+		record["lab"] = {"schema": "lab-session/1", "rig": "rig 1"}
+	(folder / "session.json").write_text(json.dumps(record))
 	manifest.AddNote(str(folder), "a note campy-labsync must keep")
 
 
@@ -162,9 +168,23 @@ def test_a_clean_recording_puts_cameras_and_audio_on_lab_time_within_their_targe
 	sess = json.loads((rec / "session.json").read_text())
 	assert sess["lab"]["sync"]["labTime"]["status"] == "ok"
 	assert sess["lab"]["sync"]["labTime"]["streams"] == {"CamA": "meets", "audio": "meets"}
+	assert sess["lab"]["sync"]["labTime"]["hostCheck"] == "agrees" and sess["lab"]["rig"] == "rig 1"
 	assert sess["annotations"][0]["text"] == "a note campy-labsync must keep" and sess["status"] == "complete"
 	# The lab times are whole ns as JSON integers, too big for a double
 	assert isinstance(s["CamA"]["start_lab_ns"], int) and s["CamA"]["start_lab_ns"] > 1.79e18
+
+
+def test_a_recording_with_no_lab_block_keeps_its_session_json_as_it_was(rec):
+	# A lab block marks a recording for the lab's database: campy-labsync adds to one, never makes one
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	session(rec, board, lab=False)
+	before = (rec / "session.json").read_bytes()
+	out, text, _ = run(rec)
+	assert out["status"] == "ok" and "session.json has no lab block" in text and "labclock.json" in text
+	assert (rec / "session.json").read_bytes() == before
 
 
 def test_a_60_s_unplugged_sync_line_is_not_verified_never_fitted_across(rec):
@@ -292,7 +312,8 @@ def test_without_iobox_clock_json_nothing_gets_lab_time(rec):
 	assert {x["verdict"] for x in s.values()} == {"no lab time"} and out["status"] == "problem"
 	assert s["audio"]["recorder_to_board"]["matched"] > 300 # the recorder -> board match is still reported
 	assert not list(rec.glob("*_labtime.csv")) and "Lab clock: NONE" in text
-	assert json.loads((rec / "session.json").read_text())["lab"]["sync"]["labTime"]["status"] == "problem"
+	labtime = json.loads((rec / "session.json").read_text())["lab"]["sync"]["labTime"]
+	assert labtime["status"] == "problem" and labtime["hostCheck"] is None # no clock file: nothing to cross-check
 	assert labsync.Main([str(rec), "--no-session"]) == 1
 
 
