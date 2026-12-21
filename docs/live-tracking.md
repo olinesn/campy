@@ -1168,7 +1168,7 @@ Notes on the measurements:
 
   On each machine every module that imported before still imports, and every config still loads, with the old code and the new: the Pro Max Slim's sixteen, the EVO-X2's five and the Jetson's two (the VM has none). The update's locks ended `RIG_CLEAN`, apart from the Pro Max Slim's `RIG_CONTAMINATED` (load outside the job in 4 of 24 looks, which doesn't matter for an update). Each launch check's colour-range line reads OK.
 
-  The camera machines then ran their rig checks at 8:24–8:35 AM, the same scripts as at 2.12.0, each under its lock. Every frame was recorded, no set was skipped or misaligned, and every run tracked from frame 1 but the Pro Max Slim's second replay, which started at frame 2 (1,799 sets; its first replay, the contaminated one, started at frame 1). Latency p50 / inference p50 / to 3D p50 / to 3D p99, in ms:
+  The camera machines then ran their rig checks at 8:24–8:35 AM, the same scripts as at 2.12.0, each under its lock. Every frame was recorded, no set was skipped or misaligned, and every run tracked from frame 1 but the Pro Max Slim's second replay, which started at frame 2 (1,799 sets; its first replay, the contaminated one, started at frame 1). The replay wrote all 1,800 sets both times; on this PC it has started at frame 2 now and then before (above), and why hasn't been found. Latency p50 / inference p50 / to 3D p50 / to 3D p99, in ms:
 
   | Machine | One camera | Three cameras | Three-camera replay | Against 2.12.0 at p50 |
   |---|---|---|---|---|
