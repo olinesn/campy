@@ -23,12 +23,20 @@ FAKE_SDK = os.path.join(REPO, "tests", "fake_sglx")
 
 # A stand-in for campy-live and campy-box, run in the recording's folder: slow to get ready, as campy-live loading its
 # models. It writes its --ready-file only once the test's go file is there, and ends at its --stop-file (exit code 0),
-# removing it as campy-live does (stopfile.Watch.Stop), or leaving it as campy-box does (remove); exit code 9 if neither
-# comes within 120 s
+# removing it as campy-live does (stopfile.Watch.Stop), or leaving it as campy-box does (box). As campy-box (box), it
+# first writes its logs, as campy-box does before its board is set up (box.Box.Run: <--out>.events.jsonl, .task.yaml,
+# .board.txt). Exit code 9 if neither file comes within 120 s
 STAND_IN = """
-import os, sys, time
+import json, os, sys, time
 args = sys.argv[1:]
 ready, stop, go = args[args.index('--ready-file') + 1], args[args.index('--stop-file') + 1], {go!r}
+if {box!r}:
+	out = args[args.index('--out') + 1]
+	os.makedirs(os.path.dirname(out), exist_ok=True)
+	with open(out + '.events.jsonl', 'x') as f:
+		f.write(json.dumps(dict(kind='start', host_ns=time.time_ns())) + '\\n')
+	for end in ('.task.yaml', '.board.txt'):
+		open(out + end, 'x').close()
 t0 = time.monotonic()
 while not os.path.exists(stop) and time.monotonic() - t0 < 120:
 	if os.path.exists(go) and not os.path.exists(ready):
@@ -36,7 +44,7 @@ while not os.path.exists(stop) and time.monotonic() - t0 < 120:
 	time.sleep(0.02)
 if not os.path.exists(stop):
 	sys.exit(9)
-if {remove!r}:
+if not {box!r}:
 	os.remove(stop)
 """
 
@@ -72,7 +80,7 @@ def a_panel(tmp_path, monkeypatch, waits_for, required=False, devices=False):
 
 	def Part(part, name, command, *args, **kwargs):
 		if name == waits_for: # [python, "-m", "campy.live" or "campy.box", its options...]
-			command = [sys.executable, "-c", STAND_IN.format(go=str(go), remove=name == "live")] + \
+			command = [sys.executable, "-c", STAND_IN.format(go=str(go), box=name == "box")] + \
 				list(command[command.index("-m") + 2:])
 		real(part, name, command, *args, **kwargs)
 	monkeypatch.setattr(session.Part, "__init__", Part)
@@ -146,7 +154,7 @@ def test_the_pages_stop_while_campy_live_or_campy_box_starts_ends_the_start(tmp_
 	assert ended_at_its_stop_file(last, waits_for), last
 	assert not os.path.exists(os.path.join(last["folder"], "logs", "campy-live.ready" if waits_for == "live" else
 		"campy-box.ready")) # it was still starting: the Stop was taken while campy-session waited
-	# Nothing recorded, so not copied: campy-box's stop file, which campy-box leaves, is campy-session's own (SETUP_ONLY)
+	# Nothing recorded, so not copied: campy-box's logs and its stop file, which it leaves, aren't a recording
 	assert post.NothingRecorded(last["folder"]) == "nothing was recorded: campy-acquire never started (Stopped (the " \
 		"page's Stop) before the recording started: nothing was recorded.)"
 	assert p.session is None and p.Stop(1) == "Nothing is recording."

@@ -481,9 +481,9 @@ class Devices:
 		dialog it showed, is said at once. Before December 2026 nothing
 		watched it then: its end was said only once campy-acquire ran, and its
 		dialog was never read (only while RECORDER runs). Nothing else Watch
-		does: the page's asks wait for campy-acquire's loop (a Stop taken now
-		would find no campy-acquire to stop, Session.RequestStop, and be lost),
-		and the cameras getting ready and the Pico's start come only once
+		does: the page's asks wait for campy-acquire's loop (its Stop is
+		campy-session's until campy-acquire runs: Session.StopStarting), and
+		the cameras getting ready and the Pico's start come only once
 		campy-acquire runs. SpikeGLX's run is the devices' watch's
 		(campy/devicewatch.py), which campy-session checks here too.
 		"""

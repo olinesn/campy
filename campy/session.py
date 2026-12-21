@@ -1523,8 +1523,8 @@ class Session:
 		itself or writing nothing (Devices.WatchStarting: said at once, with
 		any dialog it showed), and the devices' alerts (SpikeGLX's run
 		stopping, RECORDER's end). Before December 2026 nothing watched them
-		then. The page's asks (Devices.Watch) wait for Watch: a Stop needs a
-		campy-acquire to stop (RequestStop).
+		then. The page's asks (Devices.Watch) wait for Watch, but its Stop is
+		taken now (StopStarting), and these waits end on it.
 		"""
 		if self.devices is not None:
 			self.devices.WatchStarting(self)
