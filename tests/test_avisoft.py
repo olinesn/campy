@@ -5,7 +5,7 @@ file to grow, closed after them; what happens when it doesn't start, shows a dia
 campy-session post's audio step (campy/post.py), which puts every frame on the audio's clock with campy-syncmatch.
 """
 
-import csv, datetime, json, os, re, signal, stat, subprocess, sys, time, types, wave
+import csv, datetime, json, os, re, signal, stat, statistics, subprocess, sys, threading, time, types, wave
 
 import numpy as np
 
@@ -43,7 +43,7 @@ def recorder(tmp_path, name="lab416.ini", dialogs=None, **given):
 	ini.write_bytes(INI.encode())
 	section = session.Section("avisoft", dict({"config": str(ini), "exe": FAKE, "start_timeout_s": 10}, **given),
 		avisoft.KEYS)
-	return avisoft.Avisoft(section, say=lambda text: None, popen=popen_fake, dialogs=dialogs or (lambda pid: []),
+	return avisoft.Avisoft(section, say=lambda text: None, popen=popen_fake, dialogs=dialogs or (lambda pid, hidden=False: []),
 		close=close_fake, running=lambda exe: False, config_folder=str(tmp_path / "configurations"))
 
 
@@ -91,10 +91,152 @@ def test_recorder_that_closes_at_once_says_its_exit_code(tmp_path):
 
 
 def test_recorder_showing_a_dialog_is_closed_and_the_dialog_read_out(tmp_path):
-	a = recorder(tmp_path, dialogs=lambda pid: ["Avisoft-RECORDER USGH No UltraSoundGate device found!"])
+	a = recorder(tmp_path, dialogs=lambda pid, hidden=False: ["Avisoft-RECORDER USGH No UltraSoundGate device found!"])
 	with pytest.raises(avisoft.AvisoftError, match=r"showed a dialog instead of recording: .*No UltraSoundGate device"):
 		a.Start(str(tmp_path / "rec"))
 	assert a.proc is None
+
+
+# RECORDER's "USB Interface Error", as a dialog Windows keeps hidden: what avisoft.Dialogs(pid, hidden=True) gives
+HIDDEN_ERROR = "Avisoft-RECORDER USGH USB Interface Error (hidden)"
+
+
+def test_recorder_closing_at_its_start_names_the_dialog_it_kept_hidden(tmp_path):
+	# On a Dell Pro Tower Plus (18 December 2026, RECORDER USGH 4.4.2.36), RECORDER's "USB Interface Error" dialog was
+	# there 1.5 s into a start but hidden (IsWindowVisible false), and RECORDER crashed (0xc0000005) at most about
+	# 1.5 s later. campy read only the dialogs on screen: it said that RECORDER had closed, and no dialog. Here the stand-in
+	# keeps its dialog hidden and closes once campy has read it
+	rec = tmp_path / "rec"
+
+	def dialogs(pid, hidden=False):
+		if not hidden:
+			return [] # none on screen
+		(rec / "audio" / "crash").write_text("")
+		return [HIDDEN_ERROR]
+	a = recorder(tmp_path, name="silentcrashes.ini", dialogs=dialogs, start_timeout_s=5)
+	with pytest.raises(avisoft.AvisoftError) as e:
+		a.Start(str(rec))
+	assert re.fullmatch(r"RECORDER USGH closed [0-5] s after it started \(exit code 4\), writing no audio; it had shown a "
+		r"dialog: Avisoft-RECORDER USGH USB Interface Error \(hidden\)\.", str(e.value)), str(e.value)
+	assert json.loads((rec / "audio" / "avisoft.json").read_text())["end"] == ("closed by itself before it recorded (exit "
+		"code 4); it had shown a dialog: {}".format(HIDDEN_ERROR))
+
+
+def test_recorder_writing_nothing_at_its_start_names_the_dialog_it_kept_hidden(tmp_path):
+	# The other start that failed that evening: RECORDER began monitoring, wrote nothing, and didn't close when asked,
+	# none on screen. That fits a dialog kept hidden, not proven; one is named now
+	a = recorder(tmp_path, name="silent.ini", dialogs=lambda pid, hidden=False: [HIDDEN_ERROR] if hidden else [],
+		start_timeout_s=1.5)
+	with pytest.raises(avisoft.AvisoftError, match=r"wrote no growing \.wav file .* within 1\.5 s \(avisoft\.start_timeout_s\); "
+		r"it had shown a dialog: Avisoft-RECORDER USGH USB Interface Error \(hidden\)\. Is the UltraSoundGate plugged in"):
+		a.Start(str(tmp_path / "rec"))
+	assert a.proc is None
+
+
+def test_a_dialog_recorder_keeps_hidden_doesnt_end_a_start_that_records(tmp_path):
+	# Only a dialog on screen ends RECORDER's start: whether a RECORDER that records ever keeps one hidden isn't known
+	# (in 7 good starts that evening, none at 0.5 and 1.5 s), and a start refused for one would leave every recording
+	# without audio
+	a = recorder(tmp_path, dialogs=lambda pid, hidden=False: [HIDDEN_ERROR] if hidden else [])
+	said = a.Start(str(tmp_path / "rec"))
+	assert said.startswith("recording into ") and a.Running()
+	assert a.Stop().startswith("closed ")
+
+
+# A program with a dialog Windows keeps hidden, titled and worded as RECORDER's "USB Interface Error", that answers no
+# message: it runs no message loop, so a program that sent its windows one (SendMessage, WM_GETTEXT) would wait for
+# ever, as on a hung RECORDER. Given a number, it makes that many hidden top-level windows instead, none a dialog: a
+# busy desktop's other programs' windows, which a listing goes through too
+NO_ANSWER = r"""
+import ctypes, os, sys, time
+from ctypes import wintypes
+user32, kernel32 = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
+kernel32.GetModuleHandleW.restype, kernel32.GetModuleHandleW.argtypes = wintypes.HMODULE, [wintypes.LPCWSTR]
+user32.CreateWindowExW.restype = wintypes.HWND
+user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int,
+	ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+here = kernel32.GetModuleHandleW(None)
+POPUP, CAPTION, CHILD, VISIBLE = 0x80000000, 0x00C00000, 0x40000000, 0x10000000
+
+
+def window(cls, text, style, parent=None):
+	return user32.CreateWindowExW(0, cls, text, style, 0, 0, 300, 120, parent, None, here, None)
+
+
+others = int(sys.argv[1])
+if others:
+	print("others", sum(1 for _ in range(others) if window("Static", "other", POPUP)), os.getpid(), flush=True)
+else:
+	# The dialog class by its name, or by its atom (MAKEINTATOM(32770))
+	dialog = window("#32770", "Avisoft-RECORDER USGH", POPUP | CAPTION) or window(ctypes.cast(32770,
+		wintypes.LPCWSTR), "Avisoft-RECORDER USGH", POPUP | CAPTION)
+	text = dialog and window("Static", "USB Interface Error", CHILD | VISIBLE, dialog)
+	print("dialog" if text else "failed {}".format(ctypes.get_last_error()), os.getpid(), flush=True)
+time.sleep(300)
+"""
+
+
+def top_level_windows():
+	ctypes, wintypes, user32, proc = avisoft._User32()
+	n = []
+	user32.EnumWindows(proc(lambda h, _: n.append(h) or True), 0)
+	return len(n)
+
+
+@pytest.mark.skipif(not WINDOWS, reason="reads real windows: Windows only")
+def test_recorders_hidden_dialog_is_read_from_a_program_that_answers_no_message(record_property):
+	# Windows' own listing: the dialog read, hidden, with its text; nothing waits on its program; and what one listing
+	# takes, said at the end of the run (conftest's "measured"), so CI's log keeps it: campy-session reads RECORDER's
+	# dialogs at every look, 0.1-0.2 s apart
+	started = []
+
+	def start(n):
+		p = subprocess.Popen([sys.executable, "-c", NO_ANSWER, str(n)], stdout=subprocess.PIPE, text=True)
+		started.append(p)
+		said = p.stdout.readline().split()
+		if said[-1:] and said[-1].isdigit():
+			started.append(int(said[-1])) # the program itself: from a venv, python.exe starts another
+		return said
+
+	def listed(times):
+		got, took = [], []
+
+		def read():
+			for _ in range(times):
+				t0 = time.perf_counter()
+				got.append(avisoft.Dialogs(pid, hidden=True))
+				took.append(time.perf_counter() - t0)
+		reader = threading.Thread(target=read, daemon=True)
+		reader.start()
+		reader.join(60)
+		assert not reader.is_alive(), "the listing waits on a program that answers no message"
+		return got, took
+	try:
+		said = start(0)
+		assert said[:1] == ["dialog"], said
+		pid = int(said[1])
+		assert avisoft.Dialogs(pid) == [] and avisoft.Windows(pid) == [] # not on screen
+		got, took = listed(50)
+		assert got == [[HIDDEN_ERROR]] * 50
+		alone = top_level_windows()
+		said = start(500)
+		assert said[:1] == ["others"], said
+		busy, took_busy = top_level_windows(), listed(50)[1]
+		line = ("RECORDER's dialogs read (avisoft.Dialogs, hidden ones too) from a program that answers no message: "
+			"{} top-level windows, {:.2f} ms a listing (median of 50; most {:.2f}); {} of them, {:.2f} ms (most {:.2f})"
+			.format(alone, 1000 * statistics.median(took), 1000 * max(took), busy, 1000 * statistics.median(took_busy),
+			1000 * max(took_busy)))
+		record_property("measured", line)
+	finally:
+		for p in started:
+			try:
+				if isinstance(p, int):
+					os.kill(p, signal.SIGTERM) # TerminateProcess on Windows
+				else:
+					p.kill()
+					p.wait(10)
+			except (OSError, subprocess.TimeoutExpired):
+				pass
 
 
 def test_recorder_that_died_during_the_recording_is_said(tmp_path):
@@ -367,7 +509,7 @@ def the_devices(tmp_path, name="lab416.ini", **given):
 	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1, "videoFolder": str(tmp_path)},
 		avisoft=dict({"config": str(ini), "exe": FAKE, "start_timeout_s": 1.5}, **given))), [])
 	d = devices.Devices(config, say=lambda text: None)
-	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid: []
+	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid, hidden=False: []
 	problems = []
 	s = types.SimpleNamespace(folder=str(tmp_path / "rec"), Problem=problems.append)
 	return d, s, problems
@@ -423,7 +565,7 @@ def test_recorder_closing_by_itself_is_said_at_once_not_at_the_end(tmp_path, hom
 	# the recording", no dialog)
 	shown = []
 	d, s, problems = the_devices(tmp_path, name="crashes.ini")
-	d.avisoft.dialogs = lambda pid: list(shown)
+	d.avisoft.dialogs = lambda pid, hidden=False: list(shown)
 	d.Before(s)
 	shown.append("RECORDER USGH USB Interface Error")
 	d.Watch(s) # campy-session's loop, while RECORDER runs and shows its dialog
@@ -445,6 +587,29 @@ def test_recorder_closing_by_itself_is_said_at_once_not_at_the_end(tmp_path, hom
 	assert audio_step(d)["text"] == text and problems == [text]
 
 
+def test_a_dialog_recorder_shows_just_before_it_closes_is_named(tmp_path, home):
+	# Before, the watch read RECORDER's dialogs every 2 s (AUDIO_DIALOGS_S), and only those on screen: a dialog that came
+	# up less than 2 s before RECORDER closed was lost, as was one Windows kept hidden, as RECORDER's "USB Interface
+	# Error" was before it crashed (18 December 2026, at a start). Each look reads them now, hidden ones too. On campy's
+	# clock (WatchAudio's now): looks 0.2 s apart, as campy-session's loop makes them
+	shown = []
+	d, s, problems = the_devices(tmp_path, name="crashes.ini")
+	d.avisoft.dialogs = lambda pid, hidden=False: list(shown) if hidden else []
+	d.Before(s)
+	d.WatchAudio(s, now=100.0) # no dialog yet
+	shown.append(HIDDEN_ERROR)
+	d.WatchAudio(s, now=100.2) # RECORDER shows its dialog, hidden, then closes
+	(tmp_path / "rec" / "audio" / "crash").write_text("")
+	assert d.avisoft.proc.wait(10) == 4
+	d.WatchAudio(s, now=100.4)
+	text = audio_step(d)["text"]
+	assert re.fullmatch(r"RECORDER USGH closed by itself 0:0\d into the recording, at {} \(exit code 4\); it had shown a "
+		r"dialog: Avisoft-RECORDER USGH USB Interface Error \(hidden\): no audio from then on\. The cameras record on\."
+		.format(CLOCK), text), text
+	assert problems == [text]
+	d.After(s, 0)
+
+
 def test_recorder_closing_while_campy_live_starts_is_said_at_once_and_the_pages_asks_wait(tmp_path, home):
 	# After RECORDER has started (Devices.Before), campy-session waits up to live.ready_timeout_s (120 s) for campy-live
 	# and box.ready_timeout_s (30 s) for campy-box, before campy-acquire starts. Before, nothing watched RECORDER then: a
@@ -453,7 +618,7 @@ def test_recorder_closing_while_campy_live_starts_is_said_at_once_and_the_pages_
 	# find no campy-acquire to stop (Session.RequestStop), and be lost
 	shown = []
 	d, s, problems = the_devices(tmp_path, name="crashes.ini")
-	d.avisoft.dialogs = lambda pid: list(shown)
+	d.avisoft.dialogs = lambda pid, hidden=False: list(shown)
 	d.Before(s)
 	d.Ask("stop", "now")
 	shown.append("RECORDER USGH USB Interface Error")
@@ -717,7 +882,7 @@ def a_session_with_recorder(tmp_path, monkeypatch, name, waits_for, mode, view=F
 	monkeypatch.setattr(session, "ACQUIRE", "import os; os._exit(0)")
 	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
 	d = devices.Devices(config, say=lambda text: None)
-	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid: []
+	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid, hidden=False: []
 	return session.Session(config, lock=False, devices=d), d
 
 
@@ -740,7 +905,7 @@ def test_recorder_closing_while_campy_session_waits_for_campy_live_or_campy_box_
 	s, d = a_session_with_recorder(tmp_path, monkeypatch, "crashes.ini", waits_for, "after RECORDER")
 	shown = "RECORDER USGH USB Interface Error"
 
-	def dialogs(pid):
+	def dialogs(pid, hidden=False):
 		# Once RECORDER records (a dialog as it starts is a start that failed: Avisoft.Start), it shows its dialog, and
 		# closes once campy has read it: campy reads dialogs only while RECORDER runs
 		if d.audio != "recording":

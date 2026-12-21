@@ -40,15 +40,20 @@ The cameras start only once RECORDER writes a .wav file there that grows
 (avisoft.start_timeout_s): so the audio holds the trigger's first pulses. A
 dialog RECORDER shows meanwhile (no UltraSoundGate, say) is read out and
 RECORDER closed; the recording then doesn't start (avisoft.required, the
-default), or starts without audio (required: false), said either way.
+default), or starts without audio (required: false), said either way. A
+dialog Windows keeps hidden doesn't end the start, but is said if RECORDER
+then closes or writes nothing: on 18 December 2026 its "USB Interface
+Error" stayed hidden until RECORDER crashed, and campy said no dialog.
 
-While the recording runs (Devices.WatchAudio, from campy-session's loop):
-RECORDER closing by itself is said at once, its end written down and its
-exit code and any dialog it had shown with it; and a RECORDER that still
-runs but has written nothing for avisoft.still_s (Written: its ring
-buffer's write pointer with avisoft.ring, else its .wav files' sizes) is
-said as hung, until it writes again. The panel's Audio step turns red, and
-the devices' watch sends an alert (campy/devicewatch.py).
+From its start (Devices.WatchAudio, from campy-session's waits for
+campy-live and campy-box, then its loop while the cameras record): RECORDER
+closing by itself is said at once, its end written down and its exit code
+and any dialog it had shown with it (read at every look, 0.1-0.2 s apart,
+hidden ones too: Listed); and a RECORDER that still runs but has written
+nothing for avisoft.still_s (Written: its ring buffer's write pointer with
+avisoft.ring, else its .wav files' sizes) is said as hung, until it writes
+again. The panel's Audio step turns red, and the devices' watch sends an
+alert (campy/devicewatch.py).
 
 After campy ends (Devices.After): RECORDER is asked to close (WM_CLOSE to
 its window, as its close button), so it finishes its files; killed only if
@@ -112,6 +117,7 @@ RING_WAV, RING_INI = "ring.wav", "ring.ini" # RECORDER's ring buffer, in its bas
 RING_FLAGS = 1 # [Ring] flags: the ring buffer on (RECORDER USGH 4.4.2.36: 1 made ring.wav; 2, as saved, didn't)
 WM_CLOSE = 0x0010
 SW_SHOWMINNOACTIVE = 7 # ShowWindow: minimized, and the window in front stays in front, with the keyboard
+HIDDEN = " (hidden)" # the end of a dialog's text (Dialogs) when Windows hasn't put it on screen
 
 
 class AvisoftError(Exception):
@@ -265,6 +271,24 @@ def _User32():
 
 def Windows(pid):
 	"""[(hwnd, class, title, [child texts])]: pid's visible top-level windows. [] elsewhere than Windows."""
+	return [(h, c, title, kids) for h, c, title, kids, _ in Listed(pid)]
+
+
+def Listed(pid, hidden_dialogs=False):
+	"""
+	[(hwnd, class, title, [child texts], shown)]: pid's visible top-level
+	windows, and with hidden_dialogs its dialogs (#32770) that Windows hasn't
+	put on screen too (shown False). [] elsewhere than Windows.
+
+	Nothing here sends pid's windows a message: EnumWindows, the class,
+	IsWindowVisible, and GetWindowTextW, which for another program's window
+	returns the text Windows keeps for it rather than asking the program
+	(WM_GETTEXT; Microsoft's notes on GetWindowText). So a hung RECORDER
+	can't hold campy up, and campy-session reads RECORDER's dialogs at every
+	look (Devices.WatchAudio). tests/test_avisoft.py reads the dialog of a
+	program that answers no message, and times a listing on CI's Windows
+	runner.
+	"""
 	if sys.platform != "win32":
 		return []
 	ctypes, wintypes, user32, proc = _User32()
@@ -284,12 +308,14 @@ def Windows(pid):
 	def each(h, _):
 		owner = wintypes.DWORD()
 		user32.GetWindowThreadProcessId(h, ctypes.byref(owner))
-		if owner.value == pid and user32.IsWindowVisible(h):
-			tops.append(h)
+		if owner.value == pid:
+			shown = bool(user32.IsWindowVisible(h))
+			if shown or hidden_dialogs and cls(h) == "#32770":
+				tops.append((h, shown))
 		return True
 	user32.EnumWindows(proc(each), 0)
 	out = []
-	for h in tops:
+	for h, shown in tops:
 		kids = []
 
 		def kid(c, _):
@@ -298,13 +324,20 @@ def Windows(pid):
 				kids.append(t.replace("\r", " ").replace("\n", " "))
 			return True
 		user32.EnumChildWindows(h, proc(kid), 0)
-		out.append((h, cls(h), text(h), kids))
+		out.append((h, cls(h), text(h), kids, shown))
 	return out
 
 
-def Dialogs(pid):
-	"""The text of each dialog pid shows (a message box's class is #32770), one string each."""
-	return [" ".join(t for t in [title] + kids if t) for _, cls, title, kids in Windows(pid) if cls == "#32770"]
+def Dialogs(pid, hidden=False):
+	"""
+	The text of each dialog pid shows (a message box's class is #32770), one
+	string each. hidden: also each dialog Windows hasn't put on screen, its
+	text ending HIDDEN. On a Dell Pro Tower Plus (18 December 2026, RECORDER
+	USGH 4.4.2.36), RECORDER's "USB Interface Error" dialog was there but
+	hidden 1.5 s into a start, and RECORDER crashed at most about 1.5 s later.
+	"""
+	return [" ".join(t for t in [title] + kids if t) + ("" if shown else HIDDEN) for _, cls, title, kids, shown in
+		Listed(pid, hidden) if cls == "#32770"]
 
 
 def AskToClose(pid):
@@ -362,7 +395,8 @@ def RingConfig(text):
 class Avisoft:
 	"""
 	RECORDER USGH for one recording at a time: Check, Start(folder), Stop(). The parts that touch Windows are
-	arguments, so that tests run a stand-in RECORDER anywhere: popen starts it, dialogs(pid) reads its dialogs, close(proc)
+	arguments, so that tests run a stand-in RECORDER anywhere: popen starts it, dialogs(pid, hidden=) reads its dialogs
+	(Dialogs: hidden, also those Windows keeps hidden, their text ending HIDDEN), close(proc)
 	asks it to close (on Windows, WM_CLOSE to its windows; elsewhere, SIGTERM). With avisoft.window: minimized,
 	minimize(pid) minimizes its windows once it records (Minimize); it is never started minimized, since RECORDER then
 	doesn't record (the module's notes).
@@ -467,27 +501,33 @@ class Avisoft:
 		except OSError as e:
 			raise AvisoftError("RECORDER USGH didn't start: {}".format(e))
 		self.record["pid"] = self.proc.pid
-		sizes = {}
+		sizes, seen = {}, ""
 		while True:
 			time.sleep(0.25)
 			if self.proc.poll() is not None:
 				code, self.proc = self.proc.returncode, None
-				self.Ended("closed by itself before it recorded (exit code {})".format(code))
-				raise AvisoftError("RECORDER USGH closed {:.0f} s after it started (exit code {}), writing no audio."
-					.format(time.monotonic() - t0, code))
-			said = self.dialogs(self.proc.pid)
+				self.Ended("closed by itself before it recorded (exit code {}){}".format(code, seen))
+				raise AvisoftError("RECORDER USGH closed {:.0f} s after it started (exit code {}), writing no audio{}."
+					.format(time.monotonic() - t0, code, seen))
+			# A dialog on screen ends the start. One Windows keeps hidden doesn't (a RECORDER that records may have
+			# one, for all campy knows), but is said if RECORDER then closes or writes nothing: on 18 December 2026
+			# RECORDER's "USB Interface Error" was hidden until it crashed (Dialogs)
+			said = self.dialogs(self.proc.pid, hidden=True)
 			if said:
+				seen = "; it had shown a dialog: {}".format(" / ".join(said))
+			shown = [text for text in said if not text.endswith(HIDDEN)]
+			if shown:
 				self.Stop(why="it showed a dialog")
-				raise AvisoftError("RECORDER USGH showed a dialog instead of recording: {}".format(" / ".join(said)))
+				raise AvisoftError("RECORDER USGH showed a dialog instead of recording: {}".format(" / ".join(shown)))
 			now = Wavs(folder)
 			if any(path in sizes and size > sizes[path] for path, size in now.items()):
 				break
 			sizes = now
 			if time.monotonic() - t0 > self.section["start_timeout_s"]:
 				self.Stop(why="it wrote no audio")
-				raise AvisoftError("RECORDER USGH wrote no growing .wav file in {} within {:g} s (avisoft.start_timeout_s)."
-					" Is the UltraSoundGate plugged in, and does {} record (it is started with /AUT)?".format(folder,
-					self.section["start_timeout_s"], name))
+				raise AvisoftError("RECORDER USGH wrote no growing .wav file in {} within {:g} s (avisoft.start_timeout_s)"
+					"{}. Is the UltraSoundGate plugged in, and does {} record (it is started with /AUT)?".format(folder,
+					self.section["start_timeout_s"], seen, name))
 		self.record["started"] = time.time()
 		said = "recording into {} ({}), {:.1f} s after it started".format(folder, name, time.monotonic() - t0)
 		if ring:

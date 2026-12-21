@@ -144,6 +144,18 @@ def pytest_collection_modifyitems(config, items):
 			item.add_marker(skip)
 
 
+def pytest_terminal_summary(terminalreporter):
+	# What a test measured (record_property("measured", "<a line>")), said at the end of the run, so that CI's log
+	# keeps it: a passing test's output isn't shown, and pytest-xdist's workers' output never is. tests/test_avisoft.py
+	# times a listing of RECORDER's windows on CI's Windows runner
+	lines = [value for report in terminalreporter.stats.get("passed", []) for name, value in
+		getattr(report, "user_properties", []) if name == "measured"]
+	if lines:
+		terminalreporter.section("measured")
+		for line in lines:
+			terminalreporter.write_line(line)
+
+
 @pytest.fixture(scope="session")
 def sim(tmp_path_factory):
 	# campy/trigger/trigger.ino
