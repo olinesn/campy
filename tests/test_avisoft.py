@@ -558,13 +558,22 @@ CLOCK = r"\w{3} \d{1,2}:\d\d [AP]M" # devices.Clock: "Tue 8:01 AM"
 
 def test_recorder_closing_by_itself_is_said_at_once_not_at_the_end(tmp_path, home):
 	# Before, a RECORDER that closed during the recording was said only once the cameras had stopped (Devices.After):
-	# a 2-hour session that lost RECORDER 10 minutes in lost the rest of its audio, and nobody heard of it until the end
+	# a 2-hour session that lost RECORDER 10 minutes in lost the rest of its audio, and nobody heard of it until the end.
+	# The stand-in closes when the test says (crashes.ini), after campy has looked at it running: campy reads a dialog
+	# only while RECORDER runs, and the one that closed by itself 1 s after it started (dies.ini) had closed before
+	# campy's first look when a busy runner held that look up (CI's Windows Python 3.12, 18 December 2026: "0:01 into
+	# the recording", no dialog)
 	shown = []
-	d, s, problems = the_devices(tmp_path, name="dies.ini")
+	d, s, problems = the_devices(tmp_path, name="crashes.ini")
 	d.avisoft.dialogs = lambda pid, hidden=False: list(shown)
 	d.Before(s)
 	shown.append("RECORDER USGH USB Interface Error")
-	assert watch_until(d, s, 10, lambda: audio_step(d)["state"] == "failed"), d.steps
+	d.Watch(s) # campy-session's loop, while RECORDER runs and shows its dialog
+	assert d.avisoft.Running() and d.audio == "recording" and audio_step(d)["state"] == "done" and problems == []
+	(tmp_path / "rec" / "audio" / "crash").write_text("")
+	assert d.avisoft.proc.wait(10) == 4
+	d.Watch(s) # the next look says it
+	assert audio_step(d)["state"] == "failed", d.steps
 	text = audio_step(d)["text"]
 	assert re.fullmatch(r"RECORDER USGH closed by itself 0:0\d into the recording, at {} \(exit code 4\); it had shown a "
 		r"dialog: RECORDER USGH USB Interface Error: no audio from then on\. The cameras record on\.".format(CLOCK),
