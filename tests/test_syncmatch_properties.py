@@ -220,11 +220,11 @@ def test_a_trigger_record_gives_a_rule_none_or_a_value_error_whatever_it_holds(r
 
 
 # fuzz-2: Read takes an exact record's numbers through int() unchecked, so one that isn't a whole number is cut to one
-# (fps_num 59.94 reads as 59 fps, and true as 1), and null fails with a TypeError, which campy-syncmatch and
-# campy-align don't catch. Each case below is expected to fail while it still does: the mark goes when the fix comes,
-# in whichever order the two pull requests merge
+# (fps_num 59.94 reads as 59 fps, and true as 1), and null or infinity (the text "Infinity", as strictjson reads it)
+# fails with a TypeError or OverflowError, which campy-syncmatch and campy-align don't catch. Each case below is
+# expected to fail while it still does: the mark goes when the fix comes, in whichever order the two pull requests merge
 NOT_WHOLE = [("fps_num", 59.94), ("fps_num", True), ("fps_den", 1001.5), ("tick_ns", 999.9), ("frame0_ns", None),
-	("frame0_ns", 16_666_666.5)]
+	("frame0_ns", 16_666_666.5), ("fps_num", float("inf"))]
 
 
 def _read(key, value):
