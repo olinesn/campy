@@ -3,12 +3,12 @@ The frame-period rule (syncmatch.FrameRule): the floor rule every recording so f
 before; the exact rule (rigs steered to lab time) plans frame k at floor(k x 1e9 / fps) ns and never drifts.
 """
 
-import csv, json, os
+import csv, json, math, os, re
 
 import numpy as np
 import pytest
 
-from campy import align, box, configurator, syncmatch
+from campy import align, box, configurator, strictjson, syncmatch
 from campy.trigger import arduino, trigger
 
 SYNC = dict(seed=987654321, width_us=10000, min_gap_ms=200, max_gap_ms=1000)
@@ -108,6 +108,36 @@ def test_an_exact_record_has_no_floor_period_so_older_readers_refuse_it():
 		syncmatch.Ratio(59.94)
 
 
+def real_exact_record(**change):
+	# An exact sync.json's keys as campy writes them (FrameRule.Record, through strictjson), with what a hand edit or
+	# another tool's writer could change, read back as campy reads it (strictjson: its "Infinity" is the number)
+	rule = syncmatch.FrameRule(syncmatch.EXACT, fps_num=60, frame0_ns=500)
+	record = strictjson.loads(strictjson.dumps(dict(SYNC, **rule.Record())))
+	record.update(change)
+	return strictjson.loads(strictjson.dumps(record))
+
+
+@pytest.mark.parametrize("key,value", [("fps_num", 59.94), ("fps_num", True), ("fps_num", math.inf),
+	("fps_num", math.nan), ("fps_den", 1001.5), ("tick_ns", 999.9), ("frame0_ns", None), ("frame0_ns", 16_666_666.5)])
+def test_an_exact_records_numbers_that_are_not_whole_are_refused_never_cut(key, value):
+	# "fps = num / den (a whole number, or a ratio as 60000/1001)": fps_num 59.94 read as 59 fps would put frame 3600
+	# at 61.017 s, not 60.060 s, and null or "Infinity" failed with a TypeError or OverflowError that campy-align and
+	# campy-labsync don't catch. Each is a ValueError naming the key and the value, which they report
+	record = real_exact_record(**{key: value})
+	with pytest.raises(ValueError, match="{} as a whole number, not {}".format(key, re.escape(repr(record[key])))):
+		syncmatch.FrameRule.Read(record)
+
+
+@pytest.mark.parametrize("key,value,whole", [("fps_num", 60.0, 60), ("fps_num", "60", 60), ("fps_den", 1001.0, 1001),
+	("tick_ns", 1000.0, 1000), ("frame0_ns", 1.5e9, 1_500_000_000), ("frame0_ns", "500", 500)])
+def test_an_exact_records_whole_floats_and_whole_texts_read_as_those_numbers(key, value, whole):
+	# A whole number written as a float (JavaScript's, or 1.5e9) or as a text reads as that number, as before
+	rule = syncmatch.FrameRule.Read(real_exact_record(**{key: value}))
+	assert rule.Record()[key] == whole and type(rule.Record()[key]) is int
+	k = np.arange(3601, dtype=np.int64)
+	assert np.array_equal(rule.PlanNs(k), rule.frame0_ns + k * 10**9 * rule.den // rule.num)
+
+
 def test_the_exact_rules_hold_waits_off_its_own_camera_edges():
 	rule = syncmatch.FrameRule.Read(exact("60"))
 	rise = rule.RiseUs(np.arange(4)).astype(np.int64) # 0, 16666, 33333, 50000
@@ -194,4 +224,14 @@ def test_align_refuses_a_rule_it_does_not_know(tmp_path):
 	camera(tmp_path, "CamA", np.arange(100) / 60)
 	box_cameras(tmp_path, {"period_rule": "nearest", "period_us": 16666})
 	with pytest.raises(align.AlignError, match="nearest"):
+		align.Run(str(tmp_path), log=lambda *_: None)
+
+
+@pytest.mark.parametrize("key,value", [("frame0_ns", None), ("fps_num", 59.94)])
+def test_align_reports_an_exact_record_whose_numbers_are_not_whole(tmp_path, key, value):
+	# campy-align (and campy-labsync through it) reports the record's problem, never a traceback (null) or 59 fps
+	camera(tmp_path, "CamA", np.arange(100) / 60)
+	box_cameras(tmp_path, dict(syncmatch.FrameRule(syncmatch.EXACT, fps_num=60).Record(), **{key: value}))
+	with pytest.raises(align.AlignError, match="cameras.json: the exact rule takes {} as a whole number, not {}".format(
+			key, value)):
 		align.Run(str(tmp_path), log=lambda *_: None)
