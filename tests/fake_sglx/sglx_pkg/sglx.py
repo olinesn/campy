@@ -30,8 +30,10 @@ the tests read and change. Its SpikeGLX:
   camera      the OneBox's camera pulses (js 1: XA0-11, XD0, SY0, at 30,303 a
               second), on XD0's bit "bit": {"fps": 60, "bit": 2, "bouts":
               [[start s from the run's start, pulses], ...]}, each pulse 3 ms
-              from the sample at or after its time; mapSample: the same
-              moment on another stream, both counted from the run's start
+              from the sample at or after its time; fetch keeps its last
+              BUFFER_S seconds and fails an older read as the probe's does;
+              mapSample: the same moment on another stream, both counted from
+              the run's start
 
 Its clock (Now: a run's start, and so its sample counts) is the
 computer's, unless a test puts a simulated one in its place
@@ -254,25 +256,11 @@ def c_sglx_fetch(data_ref, n_ref, h, js, ip, start, max_samps, channels, n_cs, d
 	state = Load()
 	state["calls"].append("fetch")
 	Save(state)
-	if abs(js) == 1 and state["running"]: # the OneBox: its XD0 (channel 12) alone; asked for older samples than it keeps,
-		# the oldest it has (SpikeGLX would fail the read)
-		count = c_sglx_getStreamSampleCount(h, js, ip)
-		start = max(int(start), count - int(BUFFER_S * RATE))
-		end = min(count, start + max_samps)
-		if end <= start:
-			Set(n_ref, 0)
-			return start
-		samples = np.arange(start, end)
-		cols = [CameraWord(state, samples) if c == 12 else np.zeros(len(samples), np.int16) for c in channels[:n_cs]]
-		h.block = np.ascontiguousarray(np.stack(cols, axis=1), np.int16).ravel()
-		data_ref._obj.contents = ctypes.c_short.from_buffer(h.block)
-		Set(n_ref, len(h.block))
-		return start
 	if not state["running"]:
 		h.error = b"fetch: not running"
 		return 0
 	count = c_sglx_getStreamSampleCount(h, js, ip)
-	if int(start) < count - int((FILTERED_BUFFER_S if js == -2 else BUFFER_S) * IMEC_RATE): # gone
+	if int(start) < count - int((FILTERED_BUFFER_S if js == -2 else BUFFER_S) * Rate(js)): # gone
 		h.error = "sglx_fetch: ERROR {}".format(state["too_late"]).encode() # SpikeGLX's server's error, as its SDK says it
 		return 0
 	start = int(start)
@@ -280,9 +268,13 @@ def c_sglx_fetch(data_ref, n_ref, h, js, ip, start, max_samps, channels, n_cs, d
 	if end <= start:
 		Set(n_ref, 0)
 		return start
-	ap = Ap(h)
-	rows = np.arange(start, end) % len(ap)
-	h.block = np.ascontiguousarray(ap[rows][:, list(channels[:n_cs])], np.int16).ravel()
+	samples = np.arange(start, end)
+	if abs(js) == 1: # the OneBox: its XD0 (channel 12) alone
+		cols = [CameraWord(state, samples) if c == 12 else np.zeros(len(samples), np.int16) for c in channels[:n_cs]]
+		h.block = np.ascontiguousarray(np.stack(cols, axis=1), np.int16).ravel()
+	else:
+		ap = Ap(h)
+		h.block = np.ascontiguousarray(ap[samples % len(ap)][:, list(channels[:n_cs])], np.int16).ravel()
 	data_ref._obj.contents = ctypes.c_short.from_buffer(h.block)
 	Set(n_ref, len(h.block))
 	return start
