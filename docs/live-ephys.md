@@ -160,19 +160,25 @@ In ChronicRecord sessions the OneBox records the Pico's camera pulses (its XD0 w
 
 1. **Finds the camera pulses.** A pulse after more than 1 s with none is a bout's first.
 2. **Numbers them.** A bout's first pulse is frame *n*, where *n* is the Pico's count of camera pulses so far: `pulses` in `chronic_control.py`'s `status.json`, which counts every pulse of the bouts already ended. Each pulse after it in the bout is one more. That is campy's frame number, since each camera takes one frame a pulse from the recording's first.
+   - **The count is taken only from a read made while it stood still.** The reader reads `status.json` every 0.25 s and places each read on the OneBox's clock, between SpikeGLX's sample counts just before and just after it. A bout takes the newest read made at least 2 s after the bout before ended (`chronic_control.py` rewrites its status every second) and at least 0.1 s before one of this bout's own pulses (so the count can't have this bout in it yet).
+   - **So a reader that fell behind can't misnumber a bout.** Before this, the reader read the count when it came to the bout's first pulse. A reader held up past the bout's end (the computer busy; SpikeGLX keeps 8 s of samples) read a count that had the bout in it already, and numbered the whole bout from the next bout's first frame, with no warning. Bouts with less than about 7 s of camera time could be misnumbered this way on the rig. The test stand-in did it once on CI (272 for 212).
 3. **Gives each spike its frame:** the last pulse's before it, within a frame period, or none (−1) between bouts. A probe sample becomes a OneBox sample through SpikeGLX's own sync (`mapSample`, once a read).
 
 What this means:
 - **A bout already under way** when the card was opened has no frame numbers. They come from the next bout's first pulse.
+- **A bout with no such read has no frame numbers either (−1)**, rather than wrong ones. That happens when the reader was held up from 2 s after the bout before's end until after this bout's end, or when SpikeGLX no longer had some of the bout's samples (then the rest of that bout has none).
+- **After a quiet of less than about 2.5 s between bouts, a bout's first pulses wait** for a read 2 s after the bout before's end. Until then they have no frame numbers (−1), and the card says it is waiting; once the read comes, those pulses get their numbers too, though spikes already passed on keep −1. With `chronic_control.py`'s default settings the camera is quiet for 15 s or more between bouts.
 - **With the panel's Video switch off** there are no camera pulses, so the card counts no frames: its spikes have none (−1), and its status line no frame or bout. Switching Video on or off starts an open card again.
 - **The Live ephys card** shows the current frame and bout in its status line, and a tick for each frame along the top of its oscilloscope.
 - **The panel tells the reader where to look:** the OneBox is `spikeglx.stream`'s (the one with the gate's TTL), and the Pico's `status.json` is the `pico:` section's.
-- **It costs** one more read (one channel) and one `mapSample` call each read.
+- **It costs** one more read (one channel) and one `mapSample` call each read, and every 0.25 s a read of `status.json` between two sample-count calls.
 - **It's approximate:** a camera that drops a frame is one off from then on, live. The recording's exact timeline stays `campy-align`'s and `chronicrecord/sync_match.py`'s.
 
-Checked in the tests with the stand-in SpikeGLX's OneBox (camera pulses in bouts) and a Pico `status.json`:
+Checked in the tests on simulated time, with the stand-in SpikeGLX's OneBox (camera pulses in bouts) and the Pico's `status.json` written by `chronic_control.py`'s own code as the board reports each bout's end:
 - every spike's frame equals the frame worked out from the pulses' plan;
 - a bout under way at the start gets none, and spikes between bouts get none;
+- a reader held up across the Pico's next write numbers the bout from the count read before it began; held up through the whole bout, it gives none; held up past SpikeGLX's buffer in the middle of a bout, it gives the rest of that bout none. No spike or pulse ever gets a frame that isn't its own;
+- after a short quiet, a bout's first pulses wait, then get their numbers;
 - the panel passes the OneBox and the Pico's status on.
 
 Not yet tried with the rig's own OneBox and Pico.
