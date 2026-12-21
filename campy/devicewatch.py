@@ -9,14 +9,17 @@ does for the cameras into alerts.log.
 alerts-devices.log is the devices' watch's own, as alerts-live.log is
 campy-watch's (campy/livewatch.py): each file has one writer. alerts.log is
 one of campy-acquire's own files (newfiles.RecordingFiles), which it makes
-only if the folder doesn't hold it yet. The watch starts as campy-acquire
-does (session.Session.Record), so an alert it raised before campy-acquire
-had checked the folder, into alerts.log as before December 2026, made
-campy-acquire stop: "Stopped before recording: ... already holds a
-recording". The page's summary and its Warnings read all three logs
+only if the folder doesn't hold it yet. The watch then started as
+campy-acquire did, so an alert it raised before campy-acquire had checked
+the folder, into alerts.log as before December 2026, made campy-acquire
+stop: "Stopped before recording: ... already holds a recording". With
+video it now starts earlier still, once the devices have (Devices.Before),
+before campy-live and campy-box start: campy-acquire claims only its own
+files. The page's summary and its Warnings read all three logs
 (endsummary.ALERT_LOGS).
 
-It runs in campy-session's own loop (Session.Watch, every 0.2 s; checks every
+It runs in campy-session's own loops (Session.WatchStarting while campy-live
+and campy-box start, then Session.Watch, each every 0.1-0.2 s; checks every
 EVERY_S), and reads what the panel's page shows (Devices.Status: the Pico's
 status.json and SpikeGLX's command server, read at most every 2 s, and
 SpikeGLX's file count, and what Devices.WatchAudio found of RECORDER), so
@@ -119,8 +122,9 @@ class DeviceWatch:
 	(its folder, config, Problem; RequestStop through devices.Stop);
 	devices: its Devices. video: whether cameras record (campy-acquire's
 	watch then has the disk, the notes and the heartbeat). Start() once the
-	recording runs, Check() from its loop, Halt() before the devices are
-	stopped (Devices.After), Ended() last (video off: the summary).
+	devices have started (Devices.Before), Check() from campy-session's
+	loops, Halt() before the devices are stopped (Devices.After), Ended()
+	last (video off: the summary).
 	"""
 
 	def __init__(self, session, devices, video=True, notifier=None, clock=time.monotonic, disk_usage=None, say=None,
