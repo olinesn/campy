@@ -14,8 +14,8 @@ Each step below is one section, so you can skip the ones you've done.
 
 **Tested on.** Every step below was run, as this page said at the time, on a computer with a newly installed Miniforge (step 1 installs it) and campy's released version (`master`, which step 1's `git clone -b master` downloads):
 
-- **Linux** (Ubuntu 24.04), on a GMKtec EVO-X2 with an AMD Radeon 8060S GPU, on 2026-12-20, with campy 2.12.0 and the AMD GPU's install lines. [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export. The NVIDIA and no-GPU install line was installed and imported there too, but not run.
-- **Windows 11**, on a virtual machine with an NVIDIA RTX 4000 Ada, on 2026-12-20, with campy 2.12.0 and the NVIDIA GPU's install lines, typed into Miniforge Prompt. Every step passed, and luc3d.sleap.ai opened the export. The no-GPU install line ran there too, on the processor alone, through step 5, and luc3d.sleap.ai opened its export.
+- **Linux** (Ubuntu 24.04), on a GMKtec EVO-X2 with an AMD Radeon 8060S GPU, on 2026-12-21, with campy 2.13.0 and the AMD GPU's install lines. [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export and drew the cage in 3D. The NVIDIA and no-GPU install line was installed and imported there too on 2026-12-20, with campy 2.12.0, but not run.
+- **Windows 11**, on a virtual machine with an NVIDIA RTX 4000 Ada, on 2026-12-21, with campy 2.13.0 and the NVIDIA GPU's install lines, typed into Miniforge Prompt. Every step passed, and luc3d.sleap.ai opened the export and drew the cage in 3D. The no-GPU install line ran there too on 2026-12-20, with campy 2.12.0, on the processor alone, through step 5, and luc3d.sleap.ai opened its export.
 - **Mac** with Apple silicon (an M2 Pro, macOS 26), on 2026-12-20, with campy 2.12.0 and the page's Mac lines. luc3d.sleap.ai opened the export.
 
 The runs were made by [scripts](../tools/quickstart_retest/README.md) that type the page's lines in one at a time, so they can be repeated whenever the page changes. They are for the people who keep this page up to date: you don't need them.
