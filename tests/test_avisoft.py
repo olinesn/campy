@@ -239,6 +239,44 @@ def test_recorders_hidden_dialog_is_read_from_a_program_that_answers_no_message(
 				pass
 
 
+@pytest.mark.parametrize("how", ["writes nothing", "shows a dialog", "has no window"])
+def test_a_recorder_that_wont_close_after_a_failed_start_is_killed_soon_not_after_stop_timeout_s(tmp_path, how):
+	# On a Dell Pro Tower Plus (18 December 2026, RECORDER USGH 4.4.2.36), a start wrote no audio, and RECORDER didn't
+	# close when asked: campy waited avisoft.stop_timeout_s (30 s) before it killed RECORDER, then said only that it had
+	# written no audio. That wait is for RECORDER to finish its files; a start that recorded nothing has none to finish.
+	# Here the stand-in writes nothing and ignores the request to close, with stop_timeout_s at its default. "has no
+	# window": none on screen to ask (avisoft.AskToClose), as with one Windows keeps hidden
+	a = recorder(tmp_path, name="silentstubborn.ini", start_timeout_s=1.5,
+		dialogs=(lambda pid, hidden=False: ["Avisoft-RECORDER USGH No UltraSoundGate device found!"]) if how ==
+		"shows a dialog" else None)
+	if how == "has no window":
+		a.close = lambda proc: False
+	assert a.section["stop_timeout_s"] == 30
+	waits = []
+	popen = a.popen
+
+	def spied(args, **kwargs):
+		proc = popen(args, **kwargs)
+		wait = proc.wait
+
+		def waited(timeout=None):
+			waits.append(timeout) # how long campy gave RECORDER, not how long it took: no clock in the test
+			return wait(timeout)
+		proc.wait = waited
+		return proc
+	a.popen = spied
+	with pytest.raises(avisoft.AvisoftError) as e:
+		a.Start(str(tmp_path / "rec"))
+	# avisoft.FAILED_START_CLOSE_S; with no window to ask, 2 s as before
+	assert waits[0] == (2 if how == "has no window" else 5) and a.proc is None, waits
+	end = json.loads((tmp_path / "rec" / "audio" / "avisoft.json").read_text())["end"]
+	why = "it showed a dialog" if how == "shows a dialog" else "it wrote no audio"
+	didnt = "had no window to close" if how == "has no window" else "didn't close within 5 s of being asked"
+	assert end == "killed ({}): it {}, and had recorded nothing to finish".format(why, didnt), end
+	# Said with the start's failure, so a RECORDER that hangs isn't taken for one that closed
+	assert "; it {}, so campy killed it".format(didnt) in str(e.value), str(e.value)
+
+
 def test_recorder_that_died_during_the_recording_is_said(tmp_path):
 	a = recorder(tmp_path, name="dies.ini")
 	a.Start(str(tmp_path / "rec"))
