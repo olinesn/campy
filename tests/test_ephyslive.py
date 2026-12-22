@@ -1014,3 +1014,47 @@ def test_a_pico_count_read_before_the_bout_before_settled_is_not_taken(tmp_path,
 		unnumbered=[(1.5, 3.9), (4.1, 6.4)])
 	r = rises / OBX_RATE >= 8.7
 	assert r.sum() == 120 and (given[r][:5] == -1).all() and (final[r] == TrueFrames(bouts, rises[r])[0]).all()
+
+
+@pytest.mark.xfail(strict=True, reason="CameraFrames takes a OneBox read over 1 s ahead of the probe read's first "
+	"sample for a new run: a reader that catches up from a ~1.46 s hold-up counts pulses twice and loses its bout's frames")
+def test_a_reader_catching_up_from_a_hold_up_counts_each_pulse_once(tmp_path, monkeypatch, recording):
+	# Held up 1.46 s in a numbered bout, the probe's reader catches up without skipping: its first read after the
+	# hold-up leaves it just under max_lag_s (1 s) behind. Engine filters and finds spikes between the probe's read
+	# and the OneBox's (30 ms here, on the simulated clock), so CameraFrames, which read the OneBox up to its newest
+	# sample before, is then just over a second ahead of that read's first sample, and takes it for a new SpikeGLX run
+	# (a new run comes to it through Engine.Start, which resets it): it reads the OneBox again from there, counting
+	# that second's pulses twice, out of order, and leaves the rest of the bout unnumbered. Each pulse should be
+	# counted once, at its first sample, the bout keeping its frames. Found while checking what the "new run" test
+	# for a mutation (M16: the reset's second condition dropped) would catch: with it dropped, this passes
+	bouts = [[0.5, 210], [6.5, 300]]
+	data = recording[0]
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8], run_s=1.5,
+		camera={"fps": FPS, "bit": 2, "bouts": bouts})
+	t_run = clock() - 1.5
+	pico = StandInPico(tmp_path, WRITES[:1]) # bout 1's 210 pulses, written 4.7 s into the run
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
+	frames = el.CameraFrames(source, obx_ip=0, camera_bit=2, pico_status=pico.path)
+	Update = el.CameraFrames.Update
+
+	def AfterFiltering(self, first, n):
+		clock.sleep(0.03)
+		return Update(self, first, n)
+	monkeypatch.setattr(el.CameraFrames, "Update", AfterFiltering)
+	engine = el.Engine(source, frames=frames)
+	held = False
+	while clock() - t_run < 10.0:
+		engine.Step()
+		if not held and clock() - t_run >= 8.0:
+			clock.sleep(1.46)
+			held = True
+		else:
+			clock.sleep(0.02)
+		pico.At(clock() - t_run)
+	source.Close()
+	assert source.skipped == 0 # caught up without skipping
+	planted = PlantedRises(bouts)
+	rises = frames.rises
+	assert np.array_equal(rises, planted[(planted >= rises[0]) & (planted <= rises[-1])]), "pulses counted twice"
+	r = rises / OBX_RATE >= 6.5
+	assert (frames.frames[r] == TrueFrames(bouts, rises[r])[0]).all()
