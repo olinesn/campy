@@ -1016,8 +1016,6 @@ def test_a_pico_count_read_before_the_bout_before_settled_is_not_taken(tmp_path,
 	assert r.sum() == 120 and (given[r][:5] == -1).all() and (final[r] == TrueFrames(bouts, rises[r])[0]).all()
 
 
-@pytest.mark.xfail(strict=True, reason="CameraFrames takes a OneBox read over 1 s ahead of the probe read's first "
-	"sample for a new run: a reader that catches up from a ~1.46 s hold-up counts pulses twice and loses its bout's frames")
 def test_a_reader_catching_up_from_a_hold_up_counts_each_pulse_once(tmp_path, monkeypatch, recording):
 	# Held up 1.46 s in a numbered bout, the probe's reader catches up without skipping: its first read after the
 	# hold-up leaves it just under max_lag_s (1 s) behind. Engine filters and finds spikes between the probe's read
@@ -1055,6 +1053,11 @@ def test_a_reader_catching_up_from_a_hold_up_counts_each_pulse_once(tmp_path, mo
 	assert source.skipped == 0 # caught up without skipping
 	planted = PlantedRises(bouts)
 	rises = frames.rises
+	if (np.diff(rises) <= 0).any():
+		# The bug itself (pulses out of order: read again), and only that: expected until its fix, in whichever order
+		# this and the fix merge. The fix takes these lines out
+		pytest.xfail("CameraFrames takes a OneBox read over 1 s ahead of the probe read's first sample for a new run: a "
+			"reader that catches up from a ~1.46 s hold-up counts pulses twice and loses its bout's frames")
 	assert np.array_equal(rises, planted[(planted >= rises[0]) & (planted <= rises[-1])]), "pulses counted twice"
 	r = rises / OBX_RATE >= 6.5
 	assert (frames.frames[r] == TrueFrames(bouts, rises[r])[0]).all()
