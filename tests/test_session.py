@@ -513,7 +513,8 @@ def test_a_second_run_into_a_folder_that_holds_a_recording_changes_nothing_in_it
 	proc.wait(timeout=120)
 	out = "".join(lines)
 	assert proc.returncode == 1, out
-	assert changed_files(first, everything_in(clips)) == [], out
+	changed = changed_files(first, everything_in(clips))
+	assert changed == [], "the second run changed the first recording's {}\n{}".format(", ".join(changed), out)
 	assert "campy-session: Stopped before recording: {} already holds a recording, and campy never replaces " \
 		"one.".format(clips) in out, out
 	assert "[acquire]" not in out and "Audio: recording into" not in out, out # neither campy-acquire nor RECORDER ran
