@@ -807,6 +807,45 @@ def test_replay_at_a_speed_on_simulated_time(monkeypatch, recording, speed):
 	assert abs(sum(n for _, n in pieces) - 0.5 * RATE * speed) <= 1, pieces
 
 
+def test_a_replay_started_part_way_gives_its_samples_at_once(tmp_path, monkeypatch, recording):
+	# A saved recording replayed from start_s on, at the recorded speed: its first samples come with the first 62.5 ms,
+	# those from start_s, numbered as the recording numbers them (timed from the file's start instead, it gave nothing
+	# until start_s had gone by)
+	data, geometry, _ = recording
+	clock = SimClock()
+	monkeypatch.setattr(el, "time", SimTime(clock))
+	source = el.ReplaySource(WriteBin(str(tmp_path), data[:15000], geometry), speed=1.0, start_s=0.25)
+	assert source.Read() is None # its clock starts at the first read
+	for k in range(4): # to the file's end, 0.25 s on
+		clock.sleep(0.0625)
+		piece = source.Read()
+		assert piece is not None, "nothing {} s after the start".format(0.0625 * (k + 1))
+		at = 7500 + 1875 * k
+		assert piece[0] == 1234 + at and np.array_equal(piece[1], data[at:at + 1875]) # firstSample: 1234
+
+
+def test_a_looped_replay_keeps_the_recorded_speed(monkeypatch, recording):
+	# Replayed in a loop at the recorded speed, each lap takes as long as the first: at every read, no more samples than
+	# the time gone by gives, nor fewer than that by over a read's for each lap done (its clock starts again at the next
+	# lap's first read). A lap still timed from the first one's start came all at once
+	data, geometry, _ = recording
+	clock = SimClock()
+	monkeypatch.setattr(el, "time", SimTime(clock))
+	source = el.ReplaySource.FromArray(data[:15000], RATE, np.full(data.shape[1], UV, np.float32), geometry, speed=1.0,
+		loop=True)
+	assert source.Read() is None # its clock starts at the first read
+	total = 0
+	for k in range(1, 31): # 1.9 s: three laps of 0.5 s, and into the fourth
+		clock.sleep(0.0625)
+		piece = source.Read()
+		if piece is not None:
+			assert piece[0] == total # counting on, each sample once
+			total += len(piece[1])
+		gone = 0.0625 * k * RATE
+		assert gone - 1875 * (total // 15000) - 1 <= total <= gone + 1, (k, total, gone)
+	assert total > 3 * 15000
+
+
 def test_a_reader_started_in_a_run_s_first_50_ms_reads_from_its_first_sample(tmp_path, monkeypatch, recording):
 	# A reader started 20 ms into SpikeGLX's run, before 50 ms of samples have come: it reads from sample 1 (SpikeGLX's
 	# fetch answers 0 for an error, so a read from sample 0 can't be told from a refused one), at once, and every sample
@@ -886,6 +925,53 @@ def test_a_fetch_answered_from_later_than_asked_counts_what_it_skipped(tmp_path,
 	end = sum(pieces[-1])
 	assert sum(n for _, n in pieces) + source.skipped == end - first
 	assert newest - end < RATE * 0.1 # on SpikeGLX's newest samples again
+
+
+def test_spikeglx_s_filtered_band_is_not_high_passed_again(tmp_path, monkeypatch, recording):
+	# Read from SpikeGLX's filtered AP buffer, the samples are filtered already: the engine's filter skips its high-pass
+	# and only takes the median across channels off (high-passed twice, a spike's shape and trough change). The
+	# stand-in gives the same samples on both bands, slow swings and all: on the raw band, the high-pass takes them off
+	data = recording[0]
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :32])
+	for filtered in (True, False):
+		source = el.SpikeGLXSource(FAKE_SDK, filtered=filtered, clock=clock)
+		engine = el.Engine(source)
+		assert engine.Start()
+		_, raw = source.Read()
+		source.Close()
+		uv = raw * np.float32(UV)
+		median_off = uv - np.median(uv, axis=1, keepdims=True)
+		off = np.abs(engine.filter.Apply(raw) - median_off).max()
+		assert off < 0.01 if filtered else off > 50, (filtered, off)
+
+
+def test_a_read_refused_with_no_new_sample_keeps_the_stream(tmp_path, monkeypatch, recording):
+	# A SpikeGLX that refuses a read for which no sample has come yet (the stand-in's refuses_ahead): its count stands
+	# exactly where the last read ended, so it's the same run. The reader keeps its stream and goes on from there, each
+	# sample read once (taken for a new run, the stream was opened again and its last samples read twice). Only a count
+	# below where the last read ended is a new run: then it starts again, on the new run's samples
+	data = recording[0]
+	clock, path = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8], refuses_ahead=True)
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock, every_s=0.0)
+	first, raw = source.Read()
+	stream, end = source.stream, first + len(raw)
+	for _ in range(5):
+		assert source.Count() == end
+		assert source.Read() is None # refused: nothing new
+		assert source.stream is stream
+		clock.sleep(0.02) # under the 50 ms a newly opened stream starts back from the newest sample
+		first, raw = source.Read()
+		assert first == end and source.stream is stream
+		end = first + len(raw)
+	assert source.skipped == 0
+	state = json.loads(path.read_text())
+	state["t_run"] = clock() - 0.5 # a new run, 0.5 s old
+	path.write_text(json.dumps(state))
+	assert source.Read() is None # refused: the old run's count is past the new one's
+	first, raw = source.Read()
+	source.Close()
+	assert source.stream is not stream
+	assert 1 <= first < first + len(raw) <= int(0.5 * RATE) + 1
 
 
 def test_the_lag_is_measured_while_the_reader_keeps_up(tmp_path, monkeypatch, recording):
@@ -1014,6 +1100,37 @@ def test_a_pico_count_read_before_the_bout_before_settled_is_not_taken(tmp_path,
 		unnumbered=[(1.5, 3.9), (4.1, 6.4)])
 	r = rises / OBX_RATE >= 8.7
 	assert r.sum() == 120 and (given[r][:5] == -1).all() and (final[r] == TrueFrames(bouts, rises[r])[0]).all()
+
+
+def test_a_pico_count_read_just_after_a_bout_s_last_pulse_is_not_taken(tmp_path, monkeypatch, recording):
+	# Held up from before the Pico's count had settled (2 s after bout 1's end) until about 40 ms after bout 2's last pulse,
+	# when the Pico has just written its count with bout 2 in it (270). Only a read made 0.1 s or more before one of
+	# bout 2's own pulses is known not to have bout 2 in it, and this one was made after them all: bout 2 has no frame
+	# numbers, rather than bout 3's (270 for 210, with no warning). Bout 3 is numbered from its first pulse
+	last = BOUTS[1][0] + (BOUTS[1][1] - 1) / FPS # bout 2's last pulse: 7.483 s
+	writes = [[4.7, 210], [7.49, 60]]
+	sample, frame, rises, given, final, frames, statuses = CameraRun(tmp_path, monkeypatch, recording, BOUTS, writes,
+		11.6, hold=(5.95, 1.56))
+	before = max(t for t, _ in statuses if t < 7)
+	resumed = min(t for t, _ in statuses if t > 7)
+	assert before < 0.5 + 209 / FPS + 2.0 and writes[1][0] < resumed < last + 0.1 # the case this test is for
+	CheckFrames(BOUTS, sample, frame, rises, given, final, numbered=[(10.0, 11.0)], unnumbered=[(6.5, 7.5)])
+
+
+def test_a_bout_that_lost_samples_while_waiting_for_its_count_is_not_numbered(tmp_path, monkeypatch, recording):
+	# Bout 2 starts 1.5 s after bout 1's end, so its first pulses wait for a read of the Pico's count 2 s after that end.
+	# The reader is held up before one, longer than SpikeGLX keeps samples (the stand-in's 4 s): pulses are lost, and the
+	# count read next is right (210) but bout 2's pulses can't be counted from its first. None of bout 2 is numbered, and
+	# it waits no more (still waiting, the rest of it was numbered as if no pulse was lost: some 270 frames too low).
+	# Bout 3 is numbered from its first pulse, with bout 2's 600 pulses in the Pico's count
+	bouts = [[0.5, 210], [5.5, 600], [18.5, 60]]
+	writes = [[4.7, 210], [16.2, 600]]
+	sample, frame, rises, given, final, frames, statuses = CameraRun(tmp_path, monkeypatch, recording, bouts, writes,
+		20.0, hold=(5.7, 4.5))
+	assert [status["waiting"] for t, status in statuses if 5.6 < t < 7][-1] # the case this test is for: held up waiting,
+	assert frames.Status()["skipped_s"] > 4 # and samples lost
+	CheckFrames(bouts, sample, frame, rises, given, final, numbered=[(18.5, 19.5)], unnumbered=[(5.5, 5.75), (10.3, 15.5)])
+	assert not any(status["waiting"] for t, status in statuses if t > 10.3)
 
 
 def test_a_reader_catching_up_from_a_hold_up_counts_each_pulse_once(tmp_path, monkeypatch, recording):

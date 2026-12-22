@@ -30,6 +30,10 @@ the tests read and change. Its SpikeGLX:
               gives_oldest: answers such a read from the oldest sample it
               still has instead (a fetch that starts later than asked, as
               this stand-in once did), for both streams
+  refuses_ahead  fetch fails a read that starts at or past the newest sample
+              (none has come yet), for both streams, instead of answering it
+              with no samples (default false). It models a SpikeGLX that says
+              "nothing yet" with an error; the real one isn't known to
   camera      the OneBox's camera pulses (js 1: XA0-11, XD0, SY0, at 30,303 a
               second), on XD0's bit "bit": {"fps": 60, "bit": 2, "bouts":
               [[start s from the run's start, pulses], ...]}, each pulse 3 ms
@@ -55,7 +59,7 @@ BUFFER_S = 4.0 # SpikeGLX keeps a stream's last 8 s (2 s at the least, on a comp
 FILTERED_BUFFER_S = 0.5 # and its filtered AP band's (js -2) last 0.5 s, unless set longer (its IM Setup tab)
 DEFAULT = {"open": True, "validated": True, "trigMode": "2", "running": False, "enabled": False, "dir": "", "run": "",
 	"t_run": None, "calls": [], "devices": "(20,1,1)(20,obx)", "no_addrs": False, "stuck": False, "preroll_s": 0,
-	"too_late": "FETCH: Too late.", "gives_oldest": False}
+	"too_late": "FETCH: Too late.", "gives_oldest": False, "refuses_ahead": False}
 
 
 def Now():
@@ -272,6 +276,9 @@ def c_sglx_fetch(data_ref, n_ref, h, js, ip, start, max_samps, channels, n_cs, d
 	start = int(start)
 	end = min(count, start + max_samps)
 	if end <= start:
+		if state["refuses_ahead"]:
+			h.error = b"sglx_fetch: ERROR FETCH: No samples yet." # this stand-in's words, not SpikeGLX's
+			return 0
 		Set(n_ref, 0)
 		return start
 	samples = np.arange(start, end)
