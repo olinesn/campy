@@ -753,3 +753,264 @@ def test_a_reader_held_up_longer_than_spikeglx_keeps_samples_goes_on_from_the_ne
 	# What it skipped: the hold-up's samples, less the 50 ms it goes on from before SpikeGLX's newest
 	assert abs(frames.Status()["skipped_s"] - hold[1]) < 0.1, frames.Status()
 	assert not any(status["waiting"] for _, status in statuses) # each bout numbered from its first pulse, or not at all
+
+
+# ---------------------------------------------------------------- the readers' promises a mutation run found untested
+# (bugs planted in campy/ephyslive.py that every test above let through: each test below says which it catches)
+
+
+def test_a_looped_replay_counts_on(tmp_path, recording):
+	# A saved recording replayed in a loop: the stream's count goes on from lap to lap, as SpikeGLX's does, so the
+	# second lap's first sample comes right after the first lap's last, and no sample number comes twice (the replay
+	# restarting its count at each lap gave a lap's spikes the numbers of the lap before's)
+	data, geometry, _ = recording
+	path = WriteBin(str(tmp_path), data[:3000], geometry) # its .meta's firstSample: 1234
+	source = el.ReplaySource(path, speed=0, chunk_s=0.05, loop=True)
+	source.Open()
+	pieces = [source.Read() for _ in range(6)] # three laps of two 1500-sample pieces
+	assert [first for first, _ in pieces] == [1234 + 1500 * k for k in range(6)]
+	for k, (_, raw) in enumerate(pieces):
+		assert np.array_equal(raw, data[1500 * (k % 2):1500 * (k % 2 + 1)])
+	assert source.state == "replaying"
+
+
+class SimTime:
+	"""ephyslive's time module with its monotonic on a SimClock: ReplaySource reads time.monotonic itself."""
+
+	def __init__(self, clock):
+		self.clock = clock
+
+	def monotonic(self):
+		return self.clock()
+
+	def __getattr__(self, name):
+		return getattr(time, name)
+
+
+@pytest.mark.parametrize("speed", [1.0, 2.0, 0.5])
+def test_replay_at_a_speed_on_simulated_time(monkeypatch, recording, speed):
+	# A replay at speed x the rate it was recorded at: half a second gives speed x half a second of samples, each once
+	# and in order (asked for speed 2, it replayed at 1)
+	data, geometry, _ = recording
+	clock = SimClock()
+	monkeypatch.setattr(el, "time", SimTime(clock))
+	source = el.ReplaySource.FromArray(data, RATE, np.full(data.shape[1], UV, np.float32), geometry, speed=speed)
+	source.Open()
+	assert source.Read() is None # its clock starts at the first read
+	pieces = []
+	for _ in range(8): # 0.5 s, a read every 62.5 ms (exact in binary: no rounding under every_s's 50 ms)
+		clock.sleep(0.0625)
+		piece = source.Read()
+		if piece is not None:
+			pieces.append((piece[0], len(piece[1])))
+	assert pieces[0][0] == 0 and all(a + n == b for (a, n), (b, _) in zip(pieces, pieces[1:]))
+	assert abs(sum(n for _, n in pieces) - 0.5 * RATE * speed) <= 1, pieces
+
+
+def test_a_reader_started_in_a_run_s_first_50_ms_reads_from_its_first_sample(tmp_path, monkeypatch, recording):
+	# A reader started 20 ms into SpikeGLX's run, before 50 ms of samples have come: it reads from sample 1 (SpikeGLX's
+	# fetch answers 0 for an error, so a read from sample 0 can't be told from a refused one), at once, and every sample
+	# from there once, none skipped (asked from 0, its reads all looked refused: nothing read until it was 1 s behind)
+	data = recording[0]
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8], run_s=0.02)
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
+	pieces = []
+	for _ in range(8):
+		piece = source.Read()
+		if piece is not None:
+			pieces.append((piece[0], len(piece[1])))
+		clock.sleep(0.0625)
+	source.Close()
+	assert len(pieces) == 8 and pieces[0][0] == 1, pieces
+	assert all(a + n == b for (a, n), (b, _) in zip(pieces, pieces[1:]))
+	assert source.skipped == 0 and source.Lag() is not None and source.Lag() < 0.1
+
+
+def test_a_too_late_refusal_goes_on_from_the_newest_at_once(tmp_path, monkeypatch, recording):
+	# SpikeGLX keeps its filtered AP band's last 0.5 s (the stand-in too). Held up 0.8 s, still under max_lag_s (1 s),
+	# the reader's next read is refused, "FETCH: Too late." as SpikeGLX says it: it goes on from the newest samples at
+	# that first refused read, counted as skipped (reading the message as case matters, it was refused again and again
+	# until it was max_lag_s behind)
+	data = recording[0]
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8])
+	source = el.SpikeGLXSource(FAKE_SDK, filtered=True, clock=clock)
+	pieces = []
+	for _ in range(8):
+		piece = source.Read()
+		if piece is not None:
+			pieces.append((piece[0], len(piece[1])))
+		clock.sleep(0.0625)
+	assert pieces and source.skipped == 0
+	stopped = sum(pieces[-1])
+	clock.sleep(0.8)
+	jump = source.Count() - int(RATE * 0.05) # 50 ms before SpikeGLX's newest
+	assert source.Read() is None # refused
+	assert source.skipped == jump - stopped
+	clock.sleep(0.0625)
+	piece = source.Read()
+	source.Close()
+	assert piece is not None and piece[0] == jump
+
+
+@pytest.mark.parametrize("max_lag_s", [1.0, 10.0])
+def test_a_fetch_answered_from_later_than_asked_counts_what_it_skipped(tmp_path, monkeypatch, recording, max_lag_s):
+	# A SpikeGLX whose fetch answers a read older than it keeps from the oldest sample it still has, rather than
+	# refusing it: the reader counts the samples before that answer as skipped (and unavailable: SpikeGLX no longer had
+	# them), and goes on from after what it was given, so no sample comes twice. Held up 4.6 s, past the stand-in's 4 s:
+	# with max_lag_s 1 s it then skips to the newest; with 10 s it catches up from there. Each sample from the first
+	# on is read or skipped, once (not counting them, or going on from where it asked, broke that)
+	data = recording[0]
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8], gives_oldest=True)
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock, max_lag_s=max_lag_s)
+	pieces = []
+
+	def ReadFor(seconds):
+		end = clock() + seconds
+		while clock() < end:
+			piece = source.Read()
+			if piece is not None:
+				pieces.append((piece[0], len(piece[1])))
+			clock.sleep(0.02)
+	ReadFor(0.5)
+	first, stopped = pieces[0][0], sum(pieces[-1])
+	assert source.skipped == 0
+	clock.sleep(4.6)
+	oldest = source.Count() - int(4.0 * RATE) # the stand-in keeps 4 s
+	before = len(pieces)
+	ReadFor(1.0)
+	newest = source.Count()
+	source.Close()
+	assert pieces[before][0] == oldest # the answer started later than asked
+	assert source.unavailable == oldest - stopped
+	assert all(a + n <= b for (a, n), (b, _) in zip(pieces, pieces[1:])), "a sample read twice"
+	end = sum(pieces[-1])
+	assert sum(n for _, n in pieces) + source.skipped == end - first
+	assert newest - end < RATE * 0.1 # on SpikeGLX's newest samples again
+
+
+def test_the_lag_is_measured_while_the_reader_keeps_up(tmp_path, monkeypatch, recording):
+	# Lag() (the panel's "behind by") is measured about once a second however much each read brings: while the reader
+	# keeps up, and after a hold-up it caught up from in reads under max_s (measured only after a full read, it was
+	# None while the reader kept up, and stayed at a hold-up's lag once it had caught up)
+	data = recording[0]
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8])
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
+
+	def ReadFor(seconds):
+		end = clock() + seconds
+		while clock() < end:
+			source.Read()
+			clock.sleep(0.02)
+	ReadFor(1.2)
+	assert source.Lag() is not None and source.Lag() < 0.1, source.Lag()
+	clock.sleep(0.8) # held up, under max_lag_s
+	source.Read() # a full read (max_s, 0.5 s): 0.3 s behind
+	assert 0.25 < source.Lag() < 0.4, source.Lag()
+	ReadFor(1.2)
+	source.Close()
+	assert source.Lag() < 0.1, source.Lag()
+
+
+def PlantedRises(bouts):
+	"""The stand-in SpikeGLX's camera pulses' first samples on the OneBox's stream, in order."""
+	return np.concatenate([np.ceil((start + np.arange(n) / FPS) * OBX_RATE).astype(np.int64) for start, n in bouts])
+
+
+def OneBoxReader(tmp_path, monkeypatch, recording, bouts, writes):
+	"""CameraFrames on the stand-in SpikeGLX (its OneBox carrying camera pulses in bouts, as CameraRun's), read at run
+	times the test picks, on simulated time: Read(run_s, probe_first=None) moves the clock to run_s, lets a StandInPico
+	write what it has by then, and gives CameraFrames a probe read of the 50 ms before (or from probe_first). Returns
+	the CameraFrames, Read and the probe's source."""
+	data = recording[0]
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8], run_s=0.0,
+		camera={"fps": FPS, "bit": 2, "bouts": bouts})
+	t_run = clock()
+	pico = StandInPico(tmp_path, writes)
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
+	assert source.Open() is not None
+	frames = el.CameraFrames(source, obx_ip=0, camera_bit=2, pico_status=pico.path)
+
+	def Read(run_s, probe_first=None):
+		clock.t = t_run + run_s
+		pico.At(run_s)
+		n = int(RATE * 0.05)
+		return frames.Update(source.Count() - n if probe_first is None else probe_first, n)
+	return frames, Read, source
+
+
+def test_camera_pulses_across_reads_on_the_probe_s_clock(tmp_path, monkeypatch, recording):
+	# A bout of 60 pulses (3 ms high each), numbered from the Pico's count (100) read in the quiet before it. Its reads
+	# end 1.5 ms into a pulse, so each such pulse is high across two reads: it is counted once, at its first sample (the
+	# camera bit's level not carried from one read to the next counted it again where the next read began). The pulses
+	# come back on the probe's clock at their planted times (30,000 Hz there, the OneBox's 30,303 Hz: not the samples'
+	# difference unscaled). A spike on a pulse's own sample gets that pulse's frame, the one the camera takes from that
+	# sample; a spike a sample before, the frame before
+	bouts = [[3.0, 60]]
+	frames, Read, source = OneBoxReader(tmp_path, monkeypatch, recording, bouts, [[0.1, 100]])
+	planted = PlantedRises(bouts)
+	high = int(0.003 * OBX_RATE) # samples a pulse is high, the stand-in's
+	probe, given, across = [], [], 0
+	times = [0.5 + 0.1 * k for k in range(25)] + [3.0 + 5 * k / FPS + 0.0015 for k in range(12)] + [4.2]
+	for run_s in times:
+		p, f = Read(run_s)
+		probe.append(p)
+		given.append(f)
+		last = int(OBX_RATE * run_s) - 1 # the read's last sample (to a sample: the clock's rounding)
+		k = np.searchsorted(planted, last, side="right") - 1
+		across += bool(k >= 0 and 2 <= last - planted[k] < high - 2)
+	assert across >= 10 # the case this test is for: reads that end in a pulse
+	assert np.array_equal(frames.rises, planted), (len(frames.rises), len(planted))
+	assert np.array_equal(np.concatenate(given), 100 + np.arange(60))
+	at = (bouts[0][0] + np.arange(60) / FPS) * RATE # each pulse's planted time on the probe's clock
+	assert np.abs(np.concatenate(probe) - at).max() <= 2, np.abs(np.concatenate(probe) - at).max()
+	# A probe sample on a pulse's own OneBox sample (by SpikeGLX's mapSample, the reads' anchor): bout pulse j
+	for j in range(30, 60):
+		on = [c for c in range(int(planted[j] * RATE / OBX_RATE) - 1, int(planted[j] * RATE / OBX_RATE) + 3)
+			if round(c * OBX_RATE / RATE) == planted[j]]
+		if on:
+			break
+	Read(4.3, probe_first=on[0])
+	source.Close()
+	assert frames.Frame([on[0], on[0] - 1]).tolist() == [100 + j, 100 + j - 1]
+
+
+def test_a_jump_into_a_camera_pulse_is_not_a_rise(tmp_path, monkeypatch, recording):
+	# Held up longer than SpikeGLX keeps samples (the stand-in's 4 s) in a long bout: SpikeGLX refuses the read, and the
+	# reader goes on from 50 ms before the OneBox's newest sample, which here falls 40 samples into a pulse. That pulse
+	# began before (its first sample skipped): not a rise. Every pulse counted is at its own first sample, the rest of
+	# the bout unnumbered, the skipped samples counted (a pulse under way at the jump counted as a rise put one pulse
+	# too many in pulses_seen)
+	bouts = [[3.0, 600]]
+	frames, Read, source = OneBoxReader(tmp_path, monkeypatch, recording, bouts, [[0.1, 100]])
+	planted = PlantedRises(bouts)
+	for k in range(36): # 0.5 s to 4.0 s
+		Read(0.5 + 0.1 * k)
+	stopped = int(OBX_RATE * 4.0) # where the last read ended (to a sample)
+	assert (frames.frames >= 100).all() and len(frames.rises) > 50
+	j = int(np.searchsorted(planted, 8.4 * OBX_RATE))
+	jump = int(planted[j]) + 40 # 50 ms before the newest sample, when the reader is next let read
+	run_s = (jump + int(OBX_RATE * 0.05) + 0.5) / OBX_RATE
+	assert Read(run_s)[0].size == 0 # refused: too late
+	given = [Read(run_s + 0.1 * k)[1] for k in range(1, 11)]
+	source.Close()
+	end = int(OBX_RATE * (run_s + 1.0))
+	expected = planted[(planted < stopped) | ((planted > jump) & (planted < end))]
+	assert np.isin(frames.rises, planted).all(), sorted(set(frames.rises.tolist()) - set(planted.tolist()))
+	assert np.array_equal(frames.rises, expected) and frames.Status()["pulses_seen"] == len(expected)
+	assert (np.concatenate(given) == -1).all() and len(np.concatenate(given)) > 50
+	assert abs(frames.Status()["skipped_s"] - (jump - stopped) / OBX_RATE) < 2 / OBX_RATE
+
+
+def test_a_pico_count_read_before_the_bout_before_settled_is_not_taken(tmp_path, monkeypatch, recording):
+	# Bout 3 starts 1.2 s after bout 2's end, and the Pico's status has bout 2's 60 pulses in its count only 1.8 s
+	# after that end (under SETTLED_S, 2 s): reads of the count in bout 3's first 0.6 s still say 210. Bout 3 takes
+	# its count only from a read made 2 s or more after bout 2's last pulse (270), and numbers its first pulses once
+	# it has it, never from one of those reads (which gave bout 3 bout 2's frames)
+	bouts = [[0.5, 210], [6.5, 60], [8.7, 120]]
+	writes = [[4.7, 210], [9.3, 60]]
+	sample, frame, rises, given, final, frames, statuses = CameraRun(tmp_path, monkeypatch, recording, bouts, writes,
+		11.0)
+	CheckFrames(bouts, sample, frame, rises, given, final, numbered=[(6.5, 7.4), (10.0, 10.6)],
+		unnumbered=[(1.5, 3.9), (4.1, 6.4)])
+	r = rises / OBX_RATE >= 8.7
+	assert r.sum() == 120 and (given[r][:5] == -1).all() and (final[r] == TrueFrames(bouts, rises[r])[0]).all()
