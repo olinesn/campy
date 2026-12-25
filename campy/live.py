@@ -378,8 +378,8 @@ MISALIGNED_SETS = 3
 # How often, waiting for the next set, the feeds are looked at for a camera that stopped (Cameras.Watch)
 WATCH_S = 0.01
 REPAIR_S = 0.1 # and at most how often they are paired again from there
-# From this long before the next set is due (the last set's newest frame plus a frame period) till this long
-# after, the feeds are looked at without sleeping (time.sleep(0): the CPU and the GIL given up between looks),
+# From this long before the next set is due (the last set's newest frame plus a frame period) till twice as
+# long after, the feeds are looked at without sleeping (time.sleep(0): the CPU and the GIL given up between looks),
 # not every poll: on Windows time.sleep(0.0005) sleeps about 1 ms (1.0 / 1.4 ms at p50 / p99 on the Dell Pro
 # Tower Plus), so a set waited up to that long to be seen (Cameras.Pause; --spin-ms)
 SPIN_S = 0.0015
