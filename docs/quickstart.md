@@ -49,30 +49,30 @@ cd campy
 conda create -n campy-live python=3.12 -c conda-forge
 conda activate campy-live
 ```
-Then install PyTorch for your computer, sleap-nn and the viewer's packages. Not sure which GPU your computer has? On Windows, open Task Manager (Ctrl+Shift+Esc), click **Performance** on the left (if only icons show there, click ☰ at the top left to show their names), and read the name under each **GPU** (GPU 0, GPU 1 …). On Linux, `lspci | grep -i -E "vga|3d|display"` prints a line for each. A GPU with NVIDIA in its name takes your system's NVIDIA line; on Linux, one from AMD (`[AMD/ATI]`) takes the AMD line, which was tested only on the Radeon 8060S: if the check below prints `False` with it, make the tracking environment again (its `conda env remove` line is under [When something goes wrong](#when-something-goes-wrong)) and use the **No GPU** line this time. Anything else, or no GPU, takes the **No GPU** line.
+Then install PyTorch for your computer, sleap-nn and the viewer's packages. (`"PyQt5!=5.15.12"` means any version of PyQt5, which draws the windows, but 5.15.12: that one crashed campy's camera-aiming window on Linux and Windows.) Not sure which GPU your computer has? On Windows, open Task Manager (Ctrl+Shift+Esc), click **Performance** on the left (if only icons show there, click ☰ at the top left to show their names), and read the name under each **GPU** (GPU 0, GPU 1 …). On Linux, `lspci | grep -i -E "vga|3d|display"` prints a line for each. A GPU with NVIDIA in its name takes your system's NVIDIA line; on Linux, one from AMD (`[AMD/ATI]`) takes the AMD line, which was tested only on the Radeon 8060S: if the check below prints `False` with it, make the tracking environment again (its `conda env remove` line is under [When something goes wrong](#when-something-goes-wrong)) and use the **No GPU** line this time. Anything else, or no GPU, takes the **No GPU** line.
 
 - **Mac** with Apple silicon (PyTorch uses the Mac's GPU). Apple menu ▸ **About This Mac** says which: **Chip** Apple M1, M2 … is Apple silicon; **Processor** … Intel is not. The line below doesn't work on an Intel Mac (PyPI's last PyTorch for it is 2.2, older than sleap-nn needs), and the Quickstart hasn't been tried on one. On Apple silicon:
   ```
-  pip install torch "sleap-nn>=0.3.5" opencv-python PyQt5
+  pip install torch "sleap-nn>=0.3.5" opencv-python "PyQt5!=5.15.12"
   ```
 - **Windows, NVIDIA GPU**: PyTorch's CUDA build and its torchvision first, then the rest:
   ```
   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-  pip install "sleap-nn>=0.3.5" opencv-python PyQt5
+  pip install "sleap-nn>=0.3.5" opencv-python "PyQt5!=5.15.12"
   ```
 - **Linux, NVIDIA GPU**: PyTorch from PyPI is already the CUDA build:
   ```
-  pip install torch "sleap-nn>=0.3.5" opencv-python PyQt5
+  pip install torch "sleap-nn>=0.3.5" opencv-python "PyQt5!=5.15.12"
   ```
 - **Linux, AMD GPU**: PyTorch's ROCm build and its torchvision first, then the rest:
   ```
   pip install "torch==2.14.*" "torchvision==0.29.*" --index-url https://download.pytorch.org/whl/rocm7.14
-  pip install "sleap-nn>=0.3.5" opencv-python PyQt5
+  pip install "sleap-nn>=0.3.5" opencv-python "PyQt5!=5.15.12"
   ```
   These are the versions that were tested, on the EVO-X2's Radeon 8060S. The first line downloads about 9 GB, so allow for that on a slow connection and on the disk. Install torchvision in the same command as torch: pytorch.org's own ROCm command installs torch alone, and sleap-nn then brings PyPI's torchvision, which is built for CUDA. `campy-live` then stops at its start with `operator torchvision::nms does not exist`.
 - **No GPU**, or a GPU that no line above is for (such as an AMD or Intel GPU on Windows), on Windows or Linux. It is the same line as Linux with an NVIDIA GPU: on Windows it installs PyTorch's build for the processor, and on Linux its CUDA build, a few GB, which runs on the processor too:
   ```
-  pip install torch "sleap-nn>=0.3.5" opencv-python PyQt5
+  pip install torch "sleap-nn>=0.3.5" opencv-python "PyQt5!=5.15.12"
   ```
   It works, but slowly: on 8 processor cores of a Windows 11 virtual machine, it tracked 37 of the 600 frames each camera recorded and skipped the rest (step 4 says why that is expected).
 
