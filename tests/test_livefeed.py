@@ -669,6 +669,13 @@ def test_a_set_that_is_late_is_looked_for_every_poll_again(rings):
 		cams.Close()
 
 
+def test_looking_without_sleeping_is_on_by_default_on_windows_only():
+	# Timed on a Windows computer, whose 0.5 ms sleep takes about 1 ms; elsewhere --spin-ms turns it on
+	assert (live.SpinDefault(windows=True), live.SpinDefault(windows=False)) == (0.0015, 0.0)
+	assert live.Parser().get_default("spin_ms") == live.SpinDefault() * 1e3
+	assert live.Cameras(["a"]).spin == live.SpinDefault()
+
+
 def half_made(writer):
 	# The writer's ring as campy-acquire leaves it for a moment: the shared memory made,
 	# its header not written yet. Returns what makes it whole again.

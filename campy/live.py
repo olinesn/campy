@@ -381,10 +381,15 @@ REPAIR_S = 0.1 # and at most how often they are paired again from there
 # From this long before the next set is due (the last set's newest frame plus a frame period) till twice as
 # long after, the feeds are looked at without sleeping (time.sleep(0): the CPU and the GIL given up between looks),
 # not every poll: on Windows time.sleep(0.0005) sleeps about 1 ms (1.0 / 1.4 ms at p50 / p99 on the Dell Pro
-# Tower Plus), so a set waited up to that long to be seen (Cameras.Pause; --spin-ms)
+# Tower Plus), so a set waited up to that long to be seen (Cameras.Pause; --spin-ms). On by default on Windows
+# only: elsewhere the sleep is closer to what is asked, and neither the gain nor the CPU it takes was measured
 SPIN_S = 0.0015
 EVENTS_KEPT = 1000 # the summary's feed events: the first ones (a free-running camera could make many)
 SAID_MOST = 20 # offset changes said on the console; the rest only in the summary
+
+
+def SpinDefault(windows=os.name == "nt"):
+	return SPIN_S if windows else 0.0
 
 
 class FrameSet(list):
@@ -412,10 +417,10 @@ class Cameras:
 	frames again: tracking goes on with the others meanwhile.
 	"""
 
-	def __init__(self, names, poll=0.0005, say=None, spin=SPIN_S, clock=None, sleep=None):
+	def __init__(self, names, poll=0.0005, say=None, spin=None, clock=None, sleep=None):
 		self.names = list(names)
 		self.poll = poll
-		self.spin = spin # s: looked at without sleeping from this long before the next set is due (Pause)
+		self.spin = SpinDefault() if spin is None else spin # s: looked at without sleeping from this long before the next set is due (Pause)
 		self.clock = clock or hostclock.HostNs # the frames' host times' clock (ns)
 		self.sleep = sleep or time.sleep
 		self.period = None # ns between sets, from the frame rate (Attach); None: not known, no looking without sleep
@@ -4105,10 +4110,10 @@ def Parser():
 		"that started campy-live, before campy-acquire) ends first. Once the feed is there, campy-live tracks on to its "
 		"end whatever that program does.")
 	p.add_argument("--poll-ms", type=float, default=0.5, help="How often to look for a new set.")
-	p.add_argument("--spin-ms", type=float, default=SPIN_S * 1e3, help="From this long before the next set is due "
+	p.add_argument("--spin-ms", type=float, default=SpinDefault() * 1e3, help="From this long before the next set is due "
 		"(the last set's newest frame plus a frame period) till twice as long after, look for it without sleeping "
 		"(the CPU and the other threads get each moment between looks): on Windows a 0.5 ms sleep takes about 1 ms, "
-		"which a set waited to be seen. 0: always sleep --poll-ms.")
+		"which a set waited to be seen. 0: always sleep --poll-ms. Default: 1.5 on Windows, 0 elsewhere.")
 	p.add_argument("--report-sec", type=float, default=10, help="Say how it goes this often; 0: only at the end.")
 	p.add_argument("--nice", type=int, default=0, help="Lower this program's CPU priority by this much (POSIX).")
 	p.add_argument("--cpus", default="auto", help="The CPUs campy-live runs on: auto (on a CPU with performance and \
