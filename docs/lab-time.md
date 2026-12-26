@@ -53,7 +53,7 @@ For each stream it writes `<name>_labtime.csv` in the recording's folder:
 
 `status` is `fit` (on both fits), `gap` (in a gap of the box's fit or its holdover: bridged by a straight line, not verified), or `none` (no lab time: `lab_ns` is empty). A stretch with no lab time makes the stream "not verified" too. `to_next` is `gap` where the recorder's own sync line had no pulse for 5 s or more before the next row (unplugged?). Lab times are whole nanoseconds, about 1.8 × 10¹⁸: read them as 64-bit integers.
 
-On a sampled line (a `.wav`, Open Ephys), an edge shows at its first sample on the new level, so it fell somewhere in the sample before. `campy-labsync` fits each edge half a sample earlier. Without that, every lab time came out half a sample late (20 µs at 25 kHz) in the tests below. `campy-syncmatch` itself still takes each edge at its first sample.
+On a sampled line (a `.wav`, Open Ephys), an edge shows at its first sample on the new level, so it fell somewhere in the sample before. `campy-labsync` fits each edge half a sample earlier, as `campy-syncmatch` places them ([where a sampled edge is placed](sync.md#matching-the-recorders-pulses-campy-syncmatch)). Without that, every lab time came out half a sample late (20 µs at 25 kHz) in the tests below. Its rows still name each pulse's sample.
 
 It writes `labclock.json` (`campy-labclock/1`), with the box's clock (route, holdover, gaps, residuals, checks) and, for each stream, its match, its start and end on lab time, what is not verified and why, an error estimate and a **verdict**:
 
