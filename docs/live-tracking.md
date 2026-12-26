@@ -1340,7 +1340,7 @@ Since pull request 750 the tracker takes the views away once: down to 50 px for 
 | this change, run 2 | 10.3 / 12.5 / 15.9 | 11.4 / **14.0** / 17.0 | 0.81 / **1.68** / 2.52 | 1.9 | 0.29 / 1.51 |
 
 - **The 3D poses come 1.8–1.9 ms after a set's 2D at p99, against 3.6–3.7 ms**, and from frame to 3D p99 went from 14.2–14.7 to 13.5–14.0 ms. The 3D step to the poses is half as long at p99 (3.4 → 1.65 ms) and a third shorter at the median (1.15 → 0.8 ms); part of that is the 20 px part, now after the poses (`pose3d_after_ms`). Two runs a side: the 3D times are far apart, but the 0.7 ms from frame to 3D is about the spread between runs of the same code (0.5 ms), so take it as approximate.
-- **Still not within 13.3 ms. What's left is the 2D.** The 3D now comes 1.8–1.9 ms after a set's 2D at p99, against 3.6–3.7 ms before. On dev, most of the slowest 1% of sets to 3D were slow 3D steps; now three quarters of them are sets whose 2D was already among the slowest 1%. Even if every set's 3D came the median time after its 2D, frame to 3D would be 13.1–13.5 ms at p99.
+- **Still not within 13.3 ms. What's left is the 2D.** The 3D now comes 1.8–1.9 ms after a set's 2D at p99, against 3.6–3.7 ms before. On dev, most of the slowest 1% of sets to 3D were slow 3D steps; now three quarters of them are sets whose 2D was already among the slowest 1%. Even if every set's 3D came the median time after its 2D, frame to 3D would be 13.1–13.5 ms at p99. Since then: [Seeing each set as it comes](#seeing-each-set-as-it-comes---spin-ms-25-december-2026), 11.8 ms.
 
 **The real cameras' slower 3D step.** On 9 November, with real cameras, the 3D step took 4.5 ms at the median and 10.1 ms at p99, against 1.2 / 3.7 ms in the replays. That run isn't comparable: it ran on dev `2b72a38`, before the 3D step's faster numpy code (pull request 420) and numba (421), with the box's July calibration. The box's newer real recordings with tracking are two 5-minute ones from 10 December: 3 mice, 8 cameras at 60 fps, the 24-filter round-4 pair with 4 crops a camera, the 3 December calibration and its cage. Their 3D step took 1.6–1.8 ms at the median and 5.2–5.4 ms at p99. Each log's own keypoints were run through the 3D step again offline on the same computer, one set at a time and nothing else running, with dev's code and with this change's:
 
@@ -1354,6 +1354,26 @@ Since pull request 750 the tracker takes the views away once: down to 50 px for 
 - **Most of the difference is in the sets themselves.** Offline, with nothing else running, the real recordings' sets took 4.0 ms at p99, against 3.1 ms for the replay's: 3 mice, not 2, and more disagreeing cameras to settle. This change brings them to 1.4–1.6 ms.
 - **Live adds about twice as much with the real cameras.** The live step took 0.6 ms more than offline at the median and 2.7 ms more at p99, against 0.4 and 1.5 ms in the replay. Where that comes from wasn't measured. The 3D thread shares Python's lock with the main thread, which had more to do in those runs (14 ms of inference a set, against 7.7 ms in the replay).
 - **Not checked:** the distilled 16-filter pair with 3 crops, the box's tracked configs since 14 December, with real cameras. The box has no real recording with tracking since 10 December.
+
+### Seeing each set as it comes (`--spin-ms`, 25 December 2026)
+
+`campy-live` waited for the next set by looking at the shared memory every 0.5 ms (`--poll-ms`), sleeping in between. On Windows a sleep of 0.5 ms takes longer than that: 1.0 ms at the median and 1.4 ms at p99, measured on the Pro Tower Plus. So a set whose frames were all there waited up to that long to be seen. Since pull request 807 `campy-live` works out when the next set is due (the last set's newest frame plus a frame period) and, from 1.5 ms before then until 3 ms after, looks without sleeping, giving up the CPU and Python's lock between looks. Outside that window, and in a pause of the trigger, it sleeps as before. `--spin-ms` sets the 1.5 ms (the window ends twice as long after). It is on by default on Windows only; `--spin-ms 0` turns it off there, and `--spin-ms 1.5` turns it on elsewhere. What it computes is unchanged: only when it starts.
+
+**Replays on the Pro Tower Plus**, as in the section above (8 emulated cameras, 2 mice, 60 fps, 120 s, AV1 on Quick Sync, the distilled 16-filter pair, 3 crops), on 25 December from 11:02 to 11:13 AM, in the order without, with, with, without. "Without" is pull request 750's code, "with" adds this change to it. Every run was clean apart from the security software within its known limits, and tracked all 7,200 sets. Times are in ms, median / p99 / max.
+
+| | Frame to 2D | Frame to 3D | Seen and copied, once the last frame is in shared memory |
+|---|---|---|---|
+| without, run 1 | 10.5 / **11.7** / 13.9 | 11.5 / **12.9** / 16.1 | 2.20 / 3.14 / 4.22 |
+| without, run 2 | 10.5 / **11.7** / 14.5 | 11.6 / **13.0** / 16.6 | 2.20 / 3.13 / 3.91 |
+| with, run 1 | 9.5 / **10.5** / 15.2 | 10.6 / **11.8** / 19.6 | 1.25 / 1.89 / 5.06 |
+| with, run 2 | 9.6 / **10.5** / 17.8 | 10.6 / **11.8** / 21.3 | 1.24 / 1.89 / 2.71 |
+
+- **About 1 ms sooner at the median and 1.2 ms at p99, for the 2D and the 3D.** All of it is the wait to see the set. In another replay that timed each step, a set was seen 0.02 ms after its last frame was in shared memory (p99 0.09 ms).
+- **Without it these runs were within 13.3 ms too.** The change is worth about 1.1 ms to 3D at p99; whether the 13.3 ms is met turned more on the slow sets below, which neither version escaped on 18 December.
+- **The slowest single set isn't faster:** to 3D it took 19.6 and 21.3 ms with the change, 16.1 and 16.6 ms without. That is one set of 7,200 in each run.
+- **On 18 December the same change moved the median but not p99, and that isn't explained.** Two runs each that evening gave frame to 2D 12.0 and 12.7 ms at p99 without it and 12.2 and 12.1 with it, and frame to 3D 13.6 and 14.3 against 13.7 and 13.7. In those runs the slowest 1% of sets came once a second: for a moment the cameras' writes into shared memory and `campy-live`'s copies out of it were both slower, about 2 ms a set together. At the same moments Windows' own thread that clears freed memory was busy. On 25 December neither showed, with or without the change, and the computer hadn't been restarted in between. Freeing memory at the replay's rate, without `campy-live`, didn't bring the slow sets back, so that thread isn't shown to be their cause. If they return, expect 3D p99 near 13.7 ms again rather than 11.8.
+- **What it costs:** the thread is awake for about 2 ms more of each 16.7 ms at 60 fps, about an eighth of one core (worked out, not measured).
+- **Not checked:** real cameras, and the other computers. On Linux a 0.5 ms sleep should be closer to 0.5 ms, so expect less there; that is why it is off by default there.
 
 
 ## Fixed crops (`--fixed-crops`, on by default with a GPU)
