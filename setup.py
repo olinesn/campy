@@ -14,7 +14,9 @@ setup(
 					'scipy',
 					'psutil',
 					'scikit-image',
-					'PyQt5',
+					# Not 5.15.12 (22 December 2026): campy-aim crashed as it ran on Linux and Windows (a segfault, an access
+					# violation; tests/test_aim.py in CI), with the same Qt and sip as 5.15.11, which works
+					'PyQt5!=5.15.12',
 					# campy-live-view, the one window campy-acquire shows its cameras in (displayFrameRate): it
 					# draws with OpenCV, in Qt's window (PyQt5, above). Headless: no GUI of its own, whose Qt
 					# would clash with PyQt5's

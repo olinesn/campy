@@ -22,7 +22,7 @@ On the 3D view's floor, each mouse leaves a **trail** in its colour: where it wa
 
 It is campy's only window on the cameras. You rarely need to start it by hand: `campy-acquire` opens it by itself, showing every camera at `displayFrameRate` frames per second (`displayFrameRate: 0` for none, [Recording with campy-acquire](acquire.md#seeing-the-cameras-displayframerate)), and `campy-session` and its desktop panel open it too (its `view:` section; without one, it opens when `campy-live` tracks or `displayFrameRate` is above 0). Without `campy-live`, it shows the cameras' newest frames alone. A colour camera's raw Bayer frames are shown in colour, demosaiced by the pattern its config gives (`pixelFormatInput`).
 
-It runs in campy-live's environment, with OpenCV (`pip install opencv-python`) and, for its Qt window, PyQt5 (`pip install PyQt5`), on the computer that records, as a program of its own at a lower priority. Start it before or after the others; it stays open from one recording to the next:
+It runs in campy-live's environment, with OpenCV (`pip install opencv-python`) and, for its Qt window, PyQt5 (`pip install "PyQt5!=5.15.12"`: any version except 5.15.12, which crashed campy's camera-aiming window, [`campy-aim`](aim.md), on Linux and Windows), on the computer that records, as a program of its own at a lower priority. Start it before or after the others; it stays open from one recording to the next:
 ```
 campy-live-view                   # every camera, in a grid
 campy-live-view --camera 0        # camera 0 alone
