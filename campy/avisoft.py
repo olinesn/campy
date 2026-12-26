@@ -83,7 +83,9 @@ hold all of it.
 
 <recording>/audio/avisoft.json keeps what ran: the program, its arguments,
 the configuration (and a copy of it), sync_channel, whether the ring buffer
-was on, and when it started and stopped. campy-session post's audio step (campy/post.py) reads it: with the
+was on, and when it started and stopped. A write campy can't make (a full
+disk, or a reader holding the file for more than 2 s on Windows: Write) is
+said, never a reason to stop. campy-session post's audio step (campy/post.py) reads it: with the
 trigger's sync line (syncPin) wired to the UltraSoundGate's DIN of
 sync_channel, campy-syncmatch puts every camera frame on the audio's clock.
 """
@@ -660,13 +662,27 @@ class Avisoft:
 		files = Wavs(self.folder)
 		return ("wav", sum(files.values())) if files else None
 
-	def Write(self):
+	def Write(self, tries=20, pause_s=0.1):
+		"""avisoft.json written whole: a temporary file renamed over it. A reader (campy-live-view reads it every second)
+		may have it open for a moment, and Windows refuses to replace a file another program has open, so the rename is
+		tried again for up to 2 s. One that still fails, or a full disk, is said, never raised: before, it left
+		campy-session's loop or its end, or a start with RECORDER recording and nothing to close it."""
 		if self.folder is None:
 			return
 		path = os.path.join(self.folder, RECORD)
-		with open(path + ".tmp", "w") as f:
-			strictjson.dump(self.record, f, indent=1)
-		os.replace(path + ".tmp", path)
+		try:
+			with open(path + ".tmp", "w") as f:
+				strictjson.dump(self.record, f, indent=1)
+			for k in range(tries):
+				try:
+					os.replace(path + ".tmp", path)
+					return
+				except PermissionError:
+					if k == tries - 1:
+						raise
+					time.sleep(pause_s)
+		except OSError as e:
+			self.say("RECORDER USGH: campy couldn't write {} ({}), and goes on without it.".format(path, e.strerror or e))
 
 
 def Recorded(folder):
