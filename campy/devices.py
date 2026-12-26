@@ -106,6 +106,8 @@ class Devices:
 		self.audio_still_text = None # what was said of it then
 		self.audio_still_over = None # and once it wrote again (or ended)
 		self.audio_stills = [] # [(since: time.time(), seconds)]: each time it wrote nothing for longer than still_s
+		self.audio_still_count = 0 # how many times it has so far, the one going on too: the devices' watch alerts each,
+		# even one over before its next read (it reads every 2 s, WatchAudio looks every AUDIO_LOOK_S)
 		self.audio_dialog = None # the last dialog RECORDER showed while it recorded (its text)
 		self.audio_looked = float("-inf")
 		self.stop_mode = None
@@ -420,6 +422,7 @@ class Devices:
 		if self.audio_still is None and now - self.audio_written[1] >= still_s:
 			since = self.audio_written[1]
 			self.audio_still = (since, time.time() - (now - since))
+			self.audio_still_count += 1
 			self.audio_still_text = "RECORDER USGH has written no audio since {} ({}), though it still runs{}: it may " \
 				"hang. {}".format(Clock(self.audio_still[1]), "its ring buffer's pointer stands still" if written[0] ==
 				"ring" else "its .wav files don't grow", "; it shows a dialog: {}".format(self.audio_dialog) if
