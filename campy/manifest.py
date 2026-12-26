@@ -46,7 +46,9 @@ can lose each other's writes.
 
 Notes after the recording: campy-session note <folder> "text" (or python -m
 campy.manifest note <folder> "text") adds {"at", "text"} to session.json's
-"annotations", which is the only part anything but campy-acquire writes.
+"annotations". That and "lab.sync.labTime", which campy-labsync adds once
+the recording is over to a lab block that is already there (campy/labsync.py),
+are the only parts anything but campy-acquire writes.
 
 Both are strict JSON, which any program can read. JSON has no infinity or
 NaN: an infinite or NaN number is written as the text "Infinity",

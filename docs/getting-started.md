@@ -139,7 +139,7 @@ Coming back after a restart, or in a new terminal? First run `conda activate cam
 
 campy talks to the camera through its maker's software, which you install once per computer. For a FLIR camera on Windows, follow [the steps below](#a-flir-camera-on-windows). For the others, [Installation](install.md), step 3, has the details:
 
-- **FLIR on a Mac or Linux**: the Spinnaker SDK and its Python part, PySpin, from Teledyne's website (Teledyne owns FLIR's camera business; it needs a free account), with PySpin installed into the `campy` environment. Or campy can drive FLIR cameras through the free, open-source Aravis library instead, with no Spinnaker ([Aravis instead of Spinnaker](flir.md#aravis-instead-of-spinnaker-flirbackend)). On Linux, also run `campy-linux-setup` once (it asks for your password), so that you can open the cameras without being an administrator ([FLIR cameras](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)).
+- **FLIR on a Mac or Linux**: the Spinnaker SDK and its Python part, PySpin, from Teledyne's website (Teledyne owns FLIR's camera business; it needs a free account), with PySpin installed into the `campy` environment. Or campy can drive FLIR cameras through the free, open-source Aravis library instead, with no Spinnaker ([Aravis instead of Spinnaker](flir.md#aravis-instead-of-spinnaker-flirbackend)). On Linux, also run `campy-linux-setup` once (it asks for your password), so that you can open the cameras without being an administrator ([FLIR cameras](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)). On Ubuntu 20.04 only Aravis works, built from its source: [Ubuntu 20.04 with FLIR cameras](install.md#ubuntu-2004-with-flir-cameras).
 - **Basler**: pylon from Basler's website, and its Python part, pypylon, installed into the `campy` environment.
 
 Then plug the camera into a USB 3 port (on Windows with a FLIR camera, that is step 5 below).
@@ -179,7 +179,7 @@ A *config* is a text file of settings, one per line, that you give to every camp
 | FLIR | `copy configs\campy_config_1cam_flir.yaml my_camera.yaml` | `cp configs/campy_config_1cam_flir.yaml my_camera.yaml` |
 | Basler, mono | `copy configs\campy_config_1cam_mono.yaml my_camera.yaml` | `cp configs/campy_config_1cam_mono.yaml my_camera.yaml` |
 
-Open it in a text editor: `notepad my_camera.yaml` on Windows, `open -e my_camera.yaml` on a Mac, `gnome-text-editor my_camera.yaml` on Ubuntu. Check these lines, change what doesn't fit your camera, and save:
+Open it in a text editor: `notepad my_camera.yaml` on Windows, `open -e my_camera.yaml` on a Mac, `gnome-text-editor my_camera.yaml` on Ubuntu (`gedit my_camera.yaml` on Ubuntu 22.04 and older). Check these lines, change what doesn't fit your camera, and save:
 
 - `frameWidth` and `frameHeight`: your camera's picture size (FLIR; a Basler camera takes its size from the `.pfs` file the config names).
 - `pixelFormatInput`: `"gray"` for a mono camera, or a colour camera's pattern (FLIR). To find the pattern, select the camera in SpinView: its Pixel Format list (under Image Format Control) names it in formats such as `BayerRG8`. `BayerRG8` is `"bayer_rggb8"`, `BayerBG8` is `"bayer_bggr8"`, `BayerGB8` is `"bayer_gbrg8"` and `BayerGR8` is `"bayer_grbg8"`. A wrong pattern swaps the colours in the video.
