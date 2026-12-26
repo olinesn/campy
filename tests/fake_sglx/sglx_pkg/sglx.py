@@ -26,7 +26,14 @@ the tests read and change. Its SpikeGLX:
               SpikeGLX's, fetch keeps the last BUFFER_S seconds of it
               (FILTERED_BUFFER_S of the filtered band, js -2), and fails a
               read that starts before them with too_late's error (default
-              SpikeGLX's own) rather than give the oldest it still has
+              SpikeGLX's own) rather than give the oldest it still has;
+              gives_oldest: answers such a read from the oldest sample it
+              still has instead (a fetch that starts later than asked, as
+              this stand-in once did), for both streams
+  refuses_ahead  fetch fails a read that starts at or past the newest sample
+              (none has come yet), for both streams, instead of answering it
+              with no samples (default false). It models a SpikeGLX that says
+              "nothing yet" with an error; the real one isn't known to
   camera      the OneBox's camera pulses (js 1: XA0-11, XD0, SY0, at 30,303 a
               second), on XD0's bit "bit": {"fps": 60, "bit": 2, "bouts":
               [[start s from the run's start, pulses], ...]}, each pulse 3 ms
@@ -52,7 +59,7 @@ BUFFER_S = 4.0 # SpikeGLX keeps a stream's last 8 s (2 s at the least, on a comp
 FILTERED_BUFFER_S = 0.5 # and its filtered AP band's (js -2) last 0.5 s, unless set longer (its IM Setup tab)
 DEFAULT = {"open": True, "validated": True, "trigMode": "2", "running": False, "enabled": False, "dir": "", "run": "",
 	"t_run": None, "calls": [], "devices": "(20,1,1)(20,obx)", "no_addrs": False, "stuck": False, "preroll_s": 0,
-	"too_late": "FETCH: Too late."}
+	"too_late": "FETCH: Too late.", "gives_oldest": False, "refuses_ahead": False}
 
 
 def Now():
@@ -260,12 +267,18 @@ def c_sglx_fetch(data_ref, n_ref, h, js, ip, start, max_samps, channels, n_cs, d
 		h.error = b"fetch: not running"
 		return 0
 	count = c_sglx_getStreamSampleCount(h, js, ip)
-	if int(start) < count - int((FILTERED_BUFFER_S if js == -2 else BUFFER_S) * Rate(js)): # gone
-		h.error = "sglx_fetch: ERROR {}".format(state["too_late"]).encode() # SpikeGLX's server's error, as its SDK says it
-		return 0
+	oldest = count - int((FILTERED_BUFFER_S if js == -2 else BUFFER_S) * Rate(js))
+	if int(start) < oldest: # gone
+		if not state["gives_oldest"]:
+			h.error = "sglx_fetch: ERROR {}".format(state["too_late"]).encode() # SpikeGLX's server's error, as its SDK says it
+			return 0
+		start = oldest
 	start = int(start)
 	end = min(count, start + max_samps)
 	if end <= start:
+		if state["refuses_ahead"]:
+			h.error = b"sglx_fetch: ERROR FETCH: No samples yet." # this stand-in's words, not SpikeGLX's
+			return 0
 		Set(n_ref, 0)
 		return start
 	samples = np.arange(start, end)
