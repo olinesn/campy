@@ -26,7 +26,7 @@ import collections, os, re
 
 from campy import post, strictjson
 
-# The recording watch's (campy/watch.py), the devices' watch's (devicewatch.LOG) and campy-watch's (campy/livewatch.py)
+# The recording watch's (campy/watch.py), the devices' watch's (devicewatch.LOG) and campy-watch's (LUC3D-LIVE's luc3d_live/livewatch.py)
 ALERT_LOGS = ("alerts.log", "alerts-devices.log", "alerts-live.log")
 ACQUIRE_LOG = os.path.join("logs", "campy-acquire.log")
 TEXT_MAX = 240 # an alert's first line, at most, on the page

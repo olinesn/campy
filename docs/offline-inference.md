@@ -269,7 +269,7 @@ campy-infer <session folder> --centroid ... --instance ... --max-instances 5 --o
 
 Each video's line in the output gives its frames, its time, frames per second, and how much of it went to the models, to making the labels and to saving. The `.slp` records how it was made: its provenance has sleap-nn's usual fields and a `campy_infer` entry with campy's version, the engine, the precision and the peak finding.
 
-**Install:** in the environment with sleap-nn and PyTorch (`campy-live`'s), `pip install --no-deps -e <campy folder>`. For the fast paths, also `pip install tensorrt onnx PyNvVideoCodec` on NVIDIA. Use the `tensorrt` package for the CUDA version PyTorch was built for (`tensorrt-cu12` for `+cu124`). On AMD, Triton comes with ROCm's PyTorch. ffmpeg is the one on the `PATH`, or imageio-ffmpeg's own.
+**Install:** in the environment with sleap-nn and PyTorch (`campy-live`'s), LUC3D-LIVE's contract package (`pip install -e <LUC3D-LIVE folder>/packages/feeds`), then `pip install --no-deps -e <campy folder>`, and LUC3D-LIVE's pose module (`pip install --no-deps -e <LUC3D-LIVE folder>/modules/pose`), whose `campy-live` engine `campy-infer` runs the models with. For the fast paths, also `pip install tensorrt onnx PyNvVideoCodec` on NVIDIA. Use the `tensorrt` package for the CUDA version PyTorch was built for (`tensorrt-cu12` for `+cu124`). On AMD, Triton comes with ROCm's PyTorch. ffmpeg is the one on the `PATH`, or imageio-ffmpeg's own.
 
 **On a Slurm cluster,** one job per session, one GPU, 12 CPU cores, 64 GB of memory:
 

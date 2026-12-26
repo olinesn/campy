@@ -913,7 +913,7 @@ def a_session_with_recorder(tmp_path, monkeypatch, name, waits_for, mode, view=F
 	real = session.Part.__init__
 
 	def Part(part, name, command, *args, **kwargs):
-		if name == waits_for: # [python, "-m", "campy.live" or "campy.box", its options...]
+		if name == waits_for: # [python, "-m", "luc3d_live_pose.live" or "campy.box", its options...]
 			command = [sys.executable, "-c", STAND_IN.format(mode=mode)] + list(command[command.index("-m") + 2:])
 		real(part, name, command, *args, **kwargs)
 	monkeypatch.setattr(session.Part, "__init__", Part)

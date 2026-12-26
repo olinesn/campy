@@ -21,7 +21,7 @@ the tests read and change. Its SpikeGLX:
   enabled     recording enabled; the tests' stand-in Pico writes a .bin file
               into dir at each rise of the gate while it is
   ap_npy      a probe's AP samples (.npy, int16 [samples, channels]), for
-              campy/ephyslive.py: its stream (js 2, ip 0) at 30,000 samples
+              luc3d_live_ephys/ephyslive.py: its stream (js 2, ip 0) at 30,000 samples
               a second from the run's start, the file over and over. Like
               SpikeGLX's, fetch keeps the last BUFFER_S seconds of it
               (FILTERED_BUFFER_S of the filtered band, js -2), and fails a

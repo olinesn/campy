@@ -38,10 +38,12 @@ Type the commands below one line at a time, pressing Enter after each. Each `con
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
 git clone -b master https://github.com/olinesn/campy.git
+git clone https://github.com/olinesn/LUC3D-LIVE.git
 cd campy
+pip install -e ../LUC3D-LIVE/packages/feeds
 pip install -e .
 ```
-That's all the quickstart needs. For real cameras you'll also install the camera maker's software ([Installation](install.md#installation)).
+The first install is LUC3D-LIVE's contract package (the cameras' live feed), which campy needs. That's all the quickstart needs. For real cameras you'll also install the camera maker's software ([Installation](install.md#installation)).
 
 **The tracking environment.** Open a new terminal (not the one above, which is already inside `campy`). It starts in your home folder, where you cloned campy above, so its first line goes into the same `campy` folder (if you cloned campy somewhere else, `cd` there instead):
 ```
@@ -78,9 +80,12 @@ Then install PyTorch for your computer, sleap-nn and the viewer's packages. Not 
 
 Optionally, `pip install numba` too, in this same `campy-live` environment: with 3D tracking, `campy-live` then runs the 3D step's busiest loops compiled, faster and with the same numbers ([Live tracking](live-tracking.md#two-python-environments)).
 
-Last, install campy into it without its dependencies, so it doesn't need the camera drivers:
+Last, install LUC3D-LIVE's contract, campy without its dependencies (so it doesn't need the camera drivers), then LUC3D-LIVE's core and pose module (`campy-live`, `campy-live-view`), and register them:
 ```
+pip install -e ../LUC3D-LIVE/packages/feeds
 pip install --no-deps -e .
+pip install --no-deps -e ../LUC3D-LIVE -e ../LUC3D-LIVE/modules/pose
+luc3d-live register
 ```
 
 To check PyTorch:

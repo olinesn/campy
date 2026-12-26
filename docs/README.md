@@ -56,8 +56,8 @@ campy installs them all. The ones for live tracking run in its second environmen
 - `campy-syncmatch`: match the sync line's pulses that another recorder (ephys, photometry, audio) saw to the trigger board's plan, and give each camera frame's time on that recorder's clock ([Triggering and synchronization](sync.md#matching-the-recorders-pulses-campy-syncmatch)).
 - `campy-labsync`: put every stream of a recording (cameras, audio, Open Ephys, any recorder with the sync line) on lab time, the lab's one clock, through the rig I/O box's `iobox-clock.json`, and grade each against its target ([Lab time](lab-time.md#checking-a-recording-campy-labsync)).
 - `campy-session`: a tracked recording in one command (`run`), from a page in the browser (`panel`), and what to do after a clean stop (`post`: remux, export, copy) ([Live tracking](live-tracking.md#in-one-command-campy-session)).
-- `campy-live`: track animals live, in 2D and 3D, while campy records ([Live tracking](live-tracking.md)).
-- `campy-live-view`: watch the cameras and the tracking live ([Watching it live](live-view.md)).
+- `campy-live`: track animals live, in 2D and 3D, while campy records ([Live tracking](live-tracking.md); from [LUC3D-LIVE](https://github.com/olinesn/LUC3D-LIVE), like `campy-live-view`, `campy-live-flag`, `campy-watch` and `campy-ephys`).
+- `campy-live-view`: watch the cameras and the tracking live ([Watching it live](live-view.md); LUC3D-LIVE).
 - `campy-cage`: make the cage that the 3D is kept inside from a box's own 1-inch grid, with no clicking, and check that each camera's picture matches its calibration ([3D poses](pose3d.md#the-cage-from-the-enclosures-grid-campy-cage)).
 - `campy-calibrate`: make a calibration from a recording of the calibration board, through calibrat3, with no clicking; the panel's `calibrate` step runs it after each calibration recording ([Calibration](calibration.md#a-calibration-every-day-made-by-itself-calibrat3)).
 - `campy-live-export`: open a tracked recording in LUC3D ([Live tracking](live-tracking.md#opening-a-tracked-recording-in-luc3d)).

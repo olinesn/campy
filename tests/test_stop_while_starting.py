@@ -79,7 +79,7 @@ def a_panel(tmp_path, monkeypatch, waits_for, required=False, devices=False):
 	real = session.Part.__init__
 
 	def Part(part, name, command, *args, **kwargs):
-		if name == waits_for: # [python, "-m", "campy.live" or "campy.box", its options...]
+		if name == waits_for: # [python, "-m", "luc3d_live_pose.live" or "campy.box", its options...]
 			command = [sys.executable, "-c", STAND_IN.format(go=str(go), box=name == "box")] + \
 				list(command[command.index("-m") + 2:])
 		real(part, name, command, *args, **kwargs)

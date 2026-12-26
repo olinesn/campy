@@ -32,7 +32,8 @@ def test_every_step_is_found_on_the_real_page(platform):
 		"conda activate campy-live"]
 	assert any("sleap-nn" in line for line in c["torch"])
 	assert c["numba"] == ["pip install numba"]
-	assert c["campy_nodeps"] == ["pip install --no-deps -e ."]
+	assert c["campy_nodeps"] == ["pip install -e ../LUC3D-LIVE/packages/feeds", "pip install --no-deps -e .",
+		"pip install --no-deps -e ../LUC3D-LIVE -e ../LUC3D-LIVE/modules/pose", "luc3d-live register"]
 	assert len(c["check"]) == 1 and c["check"][0].startswith("python -c ") and "torchvision" in c["check"][0]
 	if platform.startswith("windows"):
 		# Windows has its own download lines: cmd and PowerShell have curl.exe and tar, not unzip
@@ -191,7 +192,8 @@ def test_the_runner_reads_the_lines_campy_prints():
 	# run.sh finds step 5's two names in what campy-acquire and campy-live print; their real Say() lines
 	with open(os.path.join(REPO, "campy", "campy.py"), encoding="utf-8") as f:
 		assert 'Say("Recording into {}".format(folder))' in f.read()
-	with open(os.path.join(REPO, "campy", "live.py"), encoding="utf-8") as f:
+	from luc3d_live_pose import live # campy-live is LUC3D-LIVE's
+	with open(live.__file__, encoding="utf-8") as f:
 		assert 'Say("Logging to {}.npy.".format(out))' in f.read()
 	if shutil.which("sed") is None or os.name == "nt":
 		pytest.skip("needs sed")
@@ -306,11 +308,11 @@ def test_the_windows_runner_reads_what_the_page_and_campy_print(tmp_path, capsys
 		capture_output=True, text=True)
 	assert out.returncode == 0, out.stderr
 	cmds.write_text(out.stdout, encoding="utf-8")
-	from campy import live
+	from luc3d_live_pose import live
 	from campy.utils import utils
 	folder = "C:\\qs\\home\\campy-quickstart\\2026-12-20_15-04-16"
 	utils.Say("Recording into {}".format(folder))     # as campy-acquire prints it (campy/campy.py)
-	live.Say("Logging to {}.npy.".format("campy-live_2026-12-20_15-04-19"))   # as campy-live does (campy/live.py)
+	live.Say("Logging to {}.npy.".format("campy-live_2026-12-20_15-04-19"))   # as campy-live does (LUC3D-LIVE's luc3d_live_pose/live.py)
 	printed = capsys.readouterr().out
 	(tmp_path / "printed.txt").write_text("noise\n" + printed + "more noise\n", encoding="utf-8")
 	driver = tmp_path / "driver.ps1"

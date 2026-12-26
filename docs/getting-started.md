@@ -58,13 +58,15 @@ campy needs two free tools first:
 
 ### campy
 
-Run these five commands one at a time, each once the one before has finished:
+Run these seven commands one at a time, each once the one before has finished:
 
 ```
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
 git clone -b master https://github.com/olinesn/campy.git
+git clone https://github.com/olinesn/LUC3D-LIVE.git
 cd campy
+pip install -e ../LUC3D-LIVE/packages/feeds
 pip install -e .
 ```
 
@@ -72,9 +74,11 @@ What each one does:
 
 1. `conda create ...` makes an environment named `campy`, with Python 3.12 and ffmpeg (the program that compresses the video). It lists what it will install and asks `Proceed ([y]/n)?`: press Enter. This takes a few minutes.
 2. `conda activate campy` switches the terminal to that environment: the prompt now starts with `(campy)`. **Do this in every new terminal** before running a campy command.
-3. `git clone -b master ...` downloads campy into a new folder named `campy`, inside the folder you are in. `master` is the released version. If git says `destination path 'campy' already exists`, campy is already downloaded: go on with `cd campy`.
-4. `cd campy` goes into that folder.
-5. `pip install -e .` installs campy and everything it needs (`.` means "this folder"). It runs campy from this folder, so keep the folder where it is.
+3. `git clone -b master ...` downloads campy into a new folder named `campy`, inside the folder you are in. `master` is the released version. If git says `destination path 'campy' already exists`, campy is already downloaded: go on with the next step (and the same for `LUC3D-LIVE`).
+4. `git clone ... LUC3D-LIVE.git` downloads LUC3D-LIVE, campy's live-tracking companion, into a folder named `LUC3D-LIVE` beside `campy`. campy itself uses only one small piece of it: the cameras' live feed.
+5. `cd campy` goes into the `campy` folder.
+6. `pip install -e ../LUC3D-LIVE/packages/feeds` installs that piece (`..` means "the folder above"). campy won't install without it.
+7. `pip install -e .` installs campy and everything else it needs (`.` means "this folder"). It runs campy from this folder, so keep both folders where they are.
 
 **Check:** `campy-acquire --help` prints a long list of campy's settings, starting with `usage: campy-acquire`.
 
@@ -87,6 +91,8 @@ cd campy
 **Updating campy** to the newest release, from inside the `campy` folder with the environment active:
 ```
 git pull
+git -C ../LUC3D-LIVE pull
+pip install -e ../LUC3D-LIVE/packages/feeds
 pip install -e .
 ```
 

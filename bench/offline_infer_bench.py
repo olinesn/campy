@@ -29,7 +29,7 @@ run
                  resizing, cropping and peak finding run there
   --sleapnn-compile  sleap-nn's own TorchBackend torch.compile option
                  (reduce-overhead, dynamic=False): one compile per crop count
---path fixed     campy-live's FixedCrops (campy/live.py): the whole batch with
+--path fixed     campy-live's FixedCrops (luc3d_live_pose/live.py): the whole batch with
                  fixed shapes (batch x max_instances crops), no host wait
                  between the two models, results in one copy
   --engine eager|compile|tensorrt   the two networks as campy-live's --engine
@@ -521,7 +521,7 @@ def Build(args):
 	if args.engine == "compile" or args.sleapnn_compile:
 		SamePadInPython()
 	from sleap_nn.inference.predictor import Predictor
-	from campy.live import SleapProblem
+	from luc3d_live_pose.live import SleapProblem
 	if SleapProblem(): # 0.3.5 on: crops at their size, tied peaks kept (what --exact-crop and --peaks tied were)
 		raise SystemExit(SleapProblem())
 	with warnings.catch_warnings():
@@ -581,7 +581,7 @@ def Run(args):
 	stages.device = args.device
 	fixed = None
 	if args.path == "fixed":
-		from campy.live import FixedCrops
+		from luc3d_live_pose.live import FixedCrops
 		fixed = FixedCrops(layer, B, args.device, args.max_instances, graph=args.cuda_graphs == "on",
 			engine=args.engine, cache=args.engine_cache)
 		host = torch.empty((B, H, W, 1), dtype=torch.uint8, pin_memory=True)

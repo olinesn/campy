@@ -35,7 +35,7 @@ December 2026). Now each pixel of a channel's strip is a fixed stretch of its
 sound, drawn once, and the strip's right edge is at the clock less a lag: the
 longest the section waited for new sound over the last 3 s, so the sound
 there has almost always come. Qt shows the strip with each of the cameras'
-results (campy/liveviewqt.py), so it moves as far as the time between them,
+results (LUC3D-LIVE's luc3d_live/liveviewqt.py), so it moves as far as the time between them,
 a whole pixel at a time. It never goes past the newest sound drawn (late
 sound: it waits there) nor back. The lag holds the strip a steady distance
 behind the newest sound read (about one of RECORDER's steps, and how late

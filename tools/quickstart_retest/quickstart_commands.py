@@ -7,7 +7,8 @@ prints, as JSON, each step's lines for that platform:
     tracking_env    step 1's tracking environment (conda create -n campy-live, conda activate)
     torch           step 1's PyTorch lines for the platform's bullet
     numba           the optional `pip install numba`
-    campy_nodeps    pip install --no-deps -e .
+    campy_nodeps    step 1's "Last, install" block: LUC3D-LIVE's contract, campy (pip install --no-deps -e .),
+                    LUC3D-LIVE's core and pose module, luc3d-live register
     check           the "To check PyTorch" line
     data            step 2's download lines: the Windows bullet's for windows-nvidia, the Mac and Linux one's otherwise
     live            step 3's campy-live command
@@ -111,7 +112,7 @@ def Commands(text, platform):
 		"tracking_env": FencedAfter(s1, "**The tracking environment.**"),
 		"torch": torch,
 		"numba": [InlineCode(s1, "Optionally", "pip install numba")],
-		"campy_nodeps": FencedAfter(s1, "Last, install campy into it"),
+		"campy_nodeps": FencedAfter(s1, "Last, install "),
 		"check": FencedAfter(s1, "To check PyTorch"),
 		"data": FencedAfter(Bullet(s2, "Windows" if platform.startswith("windows") else "Mac and Linux"), "**"),
 		"live": FencedAfter(s3, "In the terminal"),

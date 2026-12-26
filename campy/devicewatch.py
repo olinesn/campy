@@ -7,7 +7,7 @@ alerts-devices.log (LOG), as campy-acquire's recording watch (campy/watch.py)
 does for the cameras into alerts.log.
 
 alerts-devices.log is the devices' watch's own, as alerts-live.log is
-campy-watch's (campy/livewatch.py): each file has one writer. alerts.log is
+campy-watch's (LUC3D-LIVE's luc3d_live/livewatch.py): each file has one writer. alerts.log is
 one of campy-acquire's own files (newfiles.RecordingFiles), which it makes
 only if the folder doesn't hold it yet. The watch then started as
 campy-acquire did, so an alert it raised before campy-acquire had checked

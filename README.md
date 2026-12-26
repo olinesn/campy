@@ -34,12 +34,14 @@ You need two free tools first: Miniforge (which gives you `conda`) and git. [Get
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
 git clone -b master https://github.com/olinesn/campy.git
+git clone https://github.com/olinesn/LUC3D-LIVE.git
 cd campy
+pip install -e ../LUC3D-LIVE/packages/feeds
 pip install -e .
 ```
-This makes a separate copy of Python for campy (an *environment*, named `campy`), downloads campy and installs it. `campy-acquire --help` checks that it worked: it prints a long list of campy's settings, starting with `usage: campy-acquire`. In every new terminal, run `conda activate campy` and `cd campy` before using campy.
+This makes a separate copy of Python for campy (an *environment*, named `campy`), downloads campy and LUC3D-LIVE's small contract package (the cameras' live feed, which campy needs) and installs them. `campy-acquire --help` checks that it worked: it prints a long list of campy's settings, starting with `usage: campy-acquire`. In every new terminal, run `conda activate campy` and `cd campy` before using campy.
 
-Then install your cameras' software: for one camera, [Getting started](docs/getting-started.md#install-the-camera-makers-software); for a rig, [Installation](docs/install.md), step 3. Live tracking runs in a second environment, with PyTorch and sleap-nn: [Live tracking](docs/live-tracking.md#two-python-environments).
+Then install your cameras' software: for one camera, [Getting started](docs/getting-started.md#install-the-camera-makers-software); for a rig, [Installation](docs/install.md), step 3. Live tracking runs in a second environment, with PyTorch and sleap-nn: [Live tracking](docs/live-tracking.md#two-python-environments). The live programs (`campy-live`, `campy-live-view`, `campy-live-flag`, `campy-watch`, `campy-ephys`) are [LUC3D-LIVE](https://github.com/olinesn/LUC3D-LIVE)'s, the live companion to LUC3D: a platform of modules (pose, ephys) that runs beside campy.
 
 ## Record
 
