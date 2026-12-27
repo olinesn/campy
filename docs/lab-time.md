@@ -16,7 +16,7 @@ The box's daemon writes `iobox-clock.json` into the recording's folder. It holds
 - lab ns = a + b × board µs, one line per **30 s segment** of board time;
 - the residuals, and the edges rejected as outliers, each counted and the first 1,000 listed;
 - the **gaps**: stretches where the box had no edges (a sync line unplugged for a minute) or its time source was in **holdover** (the grandmaster lost). A fit never runs across one. A board time in a gap, however short, is bridged by a straight line between the fits on either side and marked "not verified"; one before or after every fit has no lab time, except within 2 s of the fit's own first or last edge (a recording starts before its first edge and ends after its last) and outside a holdover;
-- any **step** in the clock that stamped the edges. The board's crystal runs steadily, so the lines of neighbouring segments must agree where they meet, and so must those on either side of a segment or a gap. Where they are further apart than an honest clock explains (10 µs, or 8 standard errors when the stamps scatter more), that clock jumped: an NTP step, someone's `date`, a grandmaster that came back on another time. One side of the jump is then on the wrong time, and nothing says which, so nothing on that fit is verified: `campy-labsync` gives every row the status `gap`, still with its lab time, and every stream the verdict "not verified", with where the step is and how large. The box can warn when it writes the file, and campy works it out again when it reads one, so a file that says nothing of it is checked too;
+- any **step** in the clock that stamped the edges. The board's crystal runs steadily, so the lines of neighbouring segments must agree where they meet, and so must those on either side of a segment or a gap. Where they are further apart than an honest clock explains (10 µs, or 8 standard errors when the stamps scatter more, and what a crystal whose rate changes adds), that clock jumped: an NTP step, someone's `date`, a grandmaster that came back on another time. One side of the jump is then on the wrong time, and nothing says which, so nothing on that fit is verified: `campy-labsync` gives every row the status `gap`, still with its lab time, and every stream the verdict "not verified", with where the step is and how large. The box can warn when it writes the file, and campy works it out again when it reads one, so a file that says nothing of it is checked too;
 - the box's time source (PTP or NTP) and its holdover windows;
 - the kernel's TAI offset when written.
 
@@ -86,13 +86,30 @@ A recorder whose clock runs far from its stated sample rate (1,000 ppm or more: 
 - within 1.1 µs at the 99th percentile for audio at 25 kHz and Open Ephys at 30 kHz, and within 2.2 µs for audio that started 2 minutes late;
 - the same across midnight TAI, with no step.
 
-**What the step check finds** (simulated recordings of 2 hours, 27 December 2026):
+**What the step check finds** (22,500 simulated recordings of 2 hours through the real fit, 27 December 2026). In 60 recordings each, a step was found in:
 
-- a step of 50 µs or more, at a join or inside a segment, in 98% or more of the recordings when the stamps scatter by 5 µs or less. When they scatter by 15 µs, where the cameras miss their target anyway, it finds every step of 500 µs, and one of 100 µs in 73% or more;
-- a step during a gap: of 500 µs or more in a gap of a minute, and of 2 ms in one of 5 minutes, even when only 4 s of the recording come after it;
-- none in 18,000 honest recordings, with stamps scattered by up to 15 µs, 1% of them late, and a crystal warming by 5 ppm in 10 minutes.
+| Where the clock steps | Size | Stamps scatter by 0.8 µs | by 5 µs | by 15 µs |
+|---|---|---|---|---|
+| where two segments meet | 50 µs | 100% | 100% | 13% |
+| inside a segment | 50 µs | 100% | 93% | 0% |
+| inside a segment | 100 µs | 100% | 100% | 38% |
+| inside a segment | 500 µs, 2 ms | 100% | 100% | 100% |
+| in a gap of a minute | 100 µs | 100% | 97% | 0% |
+| in a gap of a minute | 500 µs, 2 ms | 100% | 100% | 100% |
+| in a gap of 5 minutes | 500 µs | 100% | 100% | 0% |
+| in a gap of 5 minutes | 2 ms | 100% | 100% | 100% |
 
-It doesn't find a clock that steps and steps back within one 30 s segment, a step inside a fit's first or last segment (or one beside a gap) more than about 2 s from its join, a small step in a long gap (under about 500 µs in a minute, 2 ms in 5 minutes), or a clock dragged slowly (under about 1 ppm), which looks like a crystal warming up. The first two raise that segment's own residuals (`residual_rms_ns`), but in a long recording not the 99th percentile the streams are graded on.
+At 15 µs of scatter the cameras miss their target anyway. With only 5 s of the recording after the gap, a step of 500 µs in a gap of a minute and one of 2 ms in a gap of 5 minutes were still found every time.
+
+It called no honest recording a step without a gap or with one of a minute (7,500 of them, on crystals that wander, warm up, or change their rate by 5 ppm within two minutes). With a gap of 5 or 30 minutes it called 45 of 3,000 one, all on a crystal that changed by 5 ppm within two minutes: the streams that run through such a gap are "not verified" already, and their frames outside it then read `gap` too. How a box's crystal really behaves, and how its stamps scatter, is for bench test B4 to measure.
+
+It doesn't find:
+
+- a clock that steps and is back within about 16 s (for 2 ms; up to about 35 s for 100 µs);
+- a step inside the fit's first or last segment, more than about 2 s from its join;
+- a clock dragged slowly (under about 1 ppm), which looks like a crystal warming up.
+
+The first two leave at most a segment or so of wrong times, which mostly shows in that segment's own residuals (`residual_rms_ns`), but in a long recording not in the 99th percentile the streams are graded on.
 
 Each case of the lab clock's bench test B10 is reported as above:
 
