@@ -383,6 +383,79 @@ def test_a_clock_file_from_another_recording_is_refused(rec):
 	assert "for another recording" in out["clock"]["why"] and s["CamA"]["verdict"] == "no lab time"
 
 
+def camera_off_ms(folder, name, true):
+	"""How far each frame's trigger, as its _labtime.csv has it, is from the true one ({frame: trigger}), in ms."""
+	r = rows(folder, name)
+	return {round((int(float(x["trigger"])) - true[int(x["frame"])]) * 1e3 / 60, 1) for x in r}, {x["status"] for x in r}
+
+
+def test_a_camera_whose_start_align_is_unsure_of_is_not_verified(rec):
+	# CamB wasn't grabbing when campy started the trigger, and its frames take 9 ms longer to arrive than CamA's:
+	# campy-align puts it one trigger late, and says it could be off by one (alignment.json's start_unsure)
+	sync = start(rec, ready=("CamA",))
+	board = Board()
+	clock(rec, sync, board)
+	last = SECONDS * 60 - 1
+	triggered_camera(rec, "CamA", 1, last, lag_ms=6)
+	true = triggered_camera(rec, "CamB", 31, last, lag_ms=15, seed=5)
+	align.Run(str(rec), log=lambda *_: None)
+	assert json.loads((rec / "alignment.json").read_text())["cameras"]["CamB"]["start_unsure"] is True
+	session(rec, board)
+	out, text, s = run(rec)
+	off, status = camera_off_ms(rec, "CamB", true)
+	assert off == {16.7} and status == {"unsure"} # one frame off, and no row says "fit"
+	b = s["CamB"]
+	assert b["verdict"] == "not verified" and out["status"] == "not verified"
+	(w,) = b["not_verified"]
+	assert "off by one trigger" in w["why"] and "16.7 ms" in w["why"] and "not verified: campy-align placed" in text
+	assert (w["from_lab_ns"], w["to_lab_ns"]) == (b["start_lab_ns"], b["end_lab_ns"]) # every frame of it
+	assert b["recorder_to_board"]["start_doubt"] == w["why"] and b["error_p99_us"]["total"] is None
+	# CamA was grabbing before the trigger: sure, and graded as before
+	assert s["CamA"]["verdict"] == "meets" and s["CamA"]["recorder_to_board"]["start_doubt"] is None
+	assert labsync.Main([str(rec), "--no-session"]) == 1
+
+
+def test_a_late_camera_placed_without_doubt_meets_its_target(rec):
+	# The same late camera, its frames as quick to arrive as CamA's: campy-align is sure of it, and it is right
+	sync = start(rec, ready=("CamA",))
+	board = Board()
+	clock(rec, sync, board)
+	last = SECONDS * 60 - 1
+	triggered_camera(rec, "CamA", 1, last)
+	true = triggered_camera(rec, "CamB", 31, last, seed=5)
+	align.Run(str(rec), log=lambda *_: None)
+	session(rec, board)
+	out, _, s = run(rec)
+	assert camera_off_ms(rec, "CamB", true) == ({0.0}, {"fit"})
+	assert s["CamB"]["verdict"] == "meets" and s["CamB"]["not_verified"] == [] and out["status"] == "ok"
+
+
+@pytest.mark.parametrize("case,said", [("no camera ready", "against no camera known to have been grabbing"),
+	("no arrival times", "no arrival times for it and assumed"), ("no alignment.json", "alignment.json can't be read"),
+	("alignment.json without it", "doesn't say how sure"), ("another run's", "isn't the one alignment.json describes")])
+def test_a_camera_whose_start_nothing_vouches_for_is_not_verified(rec, case, said):
+	# The camera missed the trigger's first 5 pulses, and nothing says so: its lab times are 5 frames off
+	sync = start(rec, ready=("CamA",) if case in ("no alignment.json", "alignment.json without it", "another run's")
+		else ())
+	board = Board()
+	clock(rec, sync, board)
+	true = triggered_camera(rec, "CamA", 6, SECONDS * 60 - 1, host=case != "no arrival times")
+	align.Run(str(rec), log=lambda *_: None)
+	path = rec / "alignment.json"
+	if case == "no alignment.json":
+		path.unlink()
+	elif case == "alignment.json without it":
+		path.write_text(json.dumps(dict(json.loads(path.read_text()), cameras={})))
+	elif case == "another run's": # aligned.csv left from before, a frame shorter
+		csv_path = rec / "CamA" / "aligned.csv"
+		csv_path.write_text("".join(csv_path.read_text().splitlines(keepends=True)[:-1]))
+	session(rec, board)
+	out, text, s = run(rec)
+	assert camera_off_ms(rec, "CamA", true) == ({-83.3}, {"unsure"})
+	(w,) = s["CamA"]["not_verified"]
+	assert s["CamA"]["verdict"] == "not verified" and said in w["why"] and said in text
+
+
 def test_a_box_fit_too_loose_for_the_cameras_fails_them(rec):
 	# Stamps scattered by 15 us sd: the box's residuals p99 ~ 39 us, over the cameras' 20 us, under the audio's 100 us
 	sync = start(rec)

@@ -19,8 +19,10 @@ before, so the fit takes each edge half a sample earlier (campy-syncmatch itself
 For each stream it writes <recording>/<name>_labtime.csv: cameras, one row per frame (frame, trigger, board_us,
 lab_ns, status); a recorder, one row per matched sync pulse (sample, recorder_s, board_us, lab_ns, status, to_next),
 a clock map to interpolate between, linearly, for any sample in between. status: "fit" (on both fits), "gap" (bridged
-across a gap in the box's fit, or its holdover: not verified), "none" (no lab time there: lab_ns empty). to_next: "gap" where the
-recorder's own sync line had no pulse for HOLE_S or more before the next row (unplugged?): bridged, not verified.
+across a gap in the box's fit, or its holdover: not verified), "none" (no lab time there: lab_ns empty), "unsure" (a
+camera only: on the box's fit, but campy-align can't say for certain which trigger the camera's first frame is, so every
+frame could be a whole number of frame periods off: not verified). to_next: "gap" where the recorder's own sync line had
+no pulse for HOLE_S or more before the next row (unplugged?): bridged, not verified.
 
 Then <recording>/labclock.json ("campy-labclock/1"): the box's clock (its route, holdover, gaps, residuals, and
 the checks below), and for each stream its match, its start and end on lab time, what is not verified, the error
@@ -30,7 +32,8 @@ estimate and the verdict against its target (the lab clock design's accuracy tar
 
   meets         the error estimate is within the target over the whole stream
   not verified  part of the stream falls in a gap or holdover (the box's, or the recorder's own sync line): bridged;
-                or outside the box's fit: no lab time there
+                or outside the box's fit: no lab time there; or a camera whose first trigger campy-align isn't sure of
+                (alignment.json: its start could be off by one, was assumed, or isn't tied to the trigger's start)
   fails         the error estimate is over the target
   no lab time   no usable iobox-clock.json (missing, refused by the box, for another recording, or 37 s off)
   no match      the recorder's pulses could not be matched to sync.json
@@ -258,6 +261,54 @@ def ClockWindows(cf, board_us, status, lab):
 	return sorted(out, key=lambda w: w["from_board_us"])
 
 
+def StartDoubt(folder, cam_folder, rows, period_us):
+	"""
+	Why the trigger numbers in a camera's aligned.csv (its rows) can't be stood behind, or None when they can.
+	campy-align counts a camera's triggers from its first frame's, and only alignment.json, from the same run, says how
+	sure that first one is: sure when the camera was grabbing before the trigger started, or was placed by arrival
+	times, with no doubt, against one that was.
+	"""
+	from campy import align
+	path = os.path.join(folder, "alignment.json")
+	any_number = "every frame's lab time could be a whole number of frame periods ({:.1f} ms each) off".format(
+		period_us / 1e3)
+	try:
+		with open(path, encoding="utf-8") as f:
+			data = strictjson.load(f)
+		cams, ready, ref = data["cameras"], data.get("ready_before_trigger") or [], data.get("starts_from")
+		name = os.path.basename(cam_folder)
+		try: # alignment.json goes by the camera's name, which its folder has too unless someone renamed it
+			name = str(align.ReadMetadata(os.path.join(cam_folder, "metadata.csv")).get("cameraName", name))
+		except OSError:
+			pass
+		cam = cams[name]
+		how, unsure, frames = cam["start_from"], cam["start_unsure"], cam["frames"]
+		ends = [None if x is None else float(x) for x in (cam["first_trigger"], cam["last_trigger"])]
+	except OSError as e:
+		return "alignment.json can't be read ({}), so nothing says how sure its first frame's trigger is: {}. Run " \
+			"campy-align again".format(e.strerror or e, any_number)
+	except (ValueError, KeyError, TypeError, AttributeError):
+		return "alignment.json doesn't say how sure its first frame's trigger is: {}. Run campy-align again".format(
+			any_number)
+	mine = [float(rows[0]["trigger"]), float(rows[-1]["trigger"])] if rows else [None, None]
+	if frames != len(rows) or any((a is None) != (b is None) or a is not None and abs(a - b) > 0.001
+			for a, b in zip(ends, mine)):
+		return "its aligned.csv isn't the one alignment.json describes ({} frames, triggers {} to {}; aligned.csv has {}, " \
+			"{} to {}), so nothing says how sure its first frame's trigger is: {}. Run campy-align again".format(frames,
+			*ends, len(rows), *mine, any_number)
+	if unsure:
+		return "campy-align placed its first frame by arrival times, and that could be off by one trigger " \
+			"(alignment.json's start_unsure): every frame's lab time could be one frame period ({:.1f} ms) off".format(
+			period_us / 1e3)
+	if how == "ready before the trigger" or (how == "arrival times" and ref in ready):
+		return None
+	if how == "arrival times":
+		return "campy-align placed its first frame by arrival times, but against no camera known to have been grabbing " \
+			"before the trigger started, so its trigger 1 may not be the trigger's first pulse: {}".format(any_number)
+	return "campy-align had no arrival times for it and assumed it started at the trigger's first pulse: {}".format(
+		any_number)
+
+
 def CameraStream(folder, name, cam_folder, cf, rule):
 	"""One camera's frames on lab time: (record, rows)."""
 	with open(os.path.join(cam_folder, "aligned.csv"), newline="") as f:
@@ -267,19 +318,27 @@ def CameraStream(folder, name, cam_folder, cf, rule):
 	k = np.floor(trig - 1).astype(np.int64) # triggers count from 1; frame k (from 0) of the rule
 	board = np.asarray(rule.RiseUs(k), np.float64) + (trig - 1 - k) * rule.MeanPeriodUs()
 	board_us = np.rint(board).astype(np.int64)
+	doubt = StartDoubt(folder, cam_folder, rows, rule.MeanPeriodUs())
 	record = dict(name=name, kind="camera", source=os.path.relpath(os.path.join(cam_folder, "aligned.csv"), folder),
-		frames=int(len(frames)), recorder_to_board=dict(how="the trigger plan ({}): exact on the board".format(
-		rule.Describe())))
+		frames=int(len(frames)), recorder_to_board=dict(how="the trigger plan ({}): exact on the board{}".format(
+		rule.Describe(), "" if doubt is None else ", if its first frame's trigger is right"), start_doubt=doubt))
 	if cf is None:
 		return Finish(record, None, [], "no lab time"), None
 	lab, status = cf.Lab(board_us)
+	windows = ClockWindows(cf, board_us, status, lab)
+	have = np.flatnonzero(status != "none")
+	if doubt is not None and len(have):
+		windows.insert(0, dict(from_lab_ns=int(lab[have[0]]), to_lab_ns=int(lab[have[-1]]),
+			from_board_us=int(board_us[have[0]]), to_board_us=int(board_us[have[-1]]), why=doubt))
+		status = np.where(status == "fit", "unsure", status)
 	out = [dict(frame=int(f), trigger=t, board_us=int(b), lab_ns=int(l) if s != "none" else "", status=s)
 		for f, t, b, l, s in zip(frames, (r["trigger"] for r in rows), board_us, lab, status)]
-	windows = ClockWindows(cf, board_us, status, lab)
 	none = int((status == "none").sum())
 	record.update(Span(lab, status), frames_without_lab_time=none)
 	err = ClockError(cf)
-	record["error_p99_us"] = dict(recorder_to_board=0.0, board_to_lab=err, total=err)
+	# With its start in doubt, the camera's own part has no estimate, nor has the total
+	record["error_p99_us"] = dict(recorder_to_board=0.0, board_to_lab=err, total=err) if doubt is None else dict(
+		recorder_to_board=None, board_to_lab=err, total=None)
 	return Finish(record, err, windows, "no lab time" if none == len(frames) else None), out
 
 
