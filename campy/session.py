@@ -1064,6 +1064,14 @@ class Session:
 				True)})
 		else:
 			folder = base
+			# videoFolder itself (sessionFolder false), which may hold a recording already: refused here by campy-acquire's
+			# own rule (newfiles.Check, as it runs it on the folder this gives it, sessionPath), before anything goes in.
+			# Before, this session's logs and launcher.json went into it, and the devices started into it (SpikeGLX's run,
+			# the Pico, RECORDER's avisoft.json), before campy-acquire refused it
+			try:
+				newfiles.Check(newfiles.UseSession(dict(self.config.acquire), folder))
+			except newfiles.WouldOverwrite as e:
+				raise SessionError(str(e))
 			os.makedirs(folder, exist_ok=True)
 		self.folder = folder
 		self.logs = os.path.join(folder, "logs")
