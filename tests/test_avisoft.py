@@ -1114,7 +1114,9 @@ def test_the_last_look_at_the_devices_waits_for_no_spikeglx_that_doesnt_answer(t
 		d.cached_at = 0.0
 		assert d.Status()["spikeglx"]["answers"] is answers
 	monkeypatch.setattr(s, "Watch", Watch)
-	monkeypatch.setattr(devices, "STATUS_EVERY_S", 1000.0) # on a busy computer too, what was just read is recent
+	# On a busy computer too, what was just read is recent. Not longer than a CI runner has been up: cached_at 0, read
+	# again, would count as recent there
+	monkeypatch.setattr(devices, "STATUS_EVERY_S", 60.0)
 	assert s.Run() == 0
 	assert during == [int(answers)] and problems_sent(s.folder) == []
 
