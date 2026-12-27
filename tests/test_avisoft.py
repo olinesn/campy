@@ -1568,6 +1568,181 @@ def test_recorder_closing_while_campy_session_waits_for_campy_live_or_campy_box_
 	assert not d.avisoft.Running() and s.device_watch is None
 
 
+# A campy-acquire that records until its stop file is there (exit code 0), or the test's hub file (3: cameras lost)
+UNTIL_IT_ENDS = """
+import os, sys, time
+args, t0 = sys.argv, time.monotonic()
+stop, hub = args[args.index('--stopFile') + 1], os.path.join(args[args.index('--sessionPath') + 1], 'hub')
+while time.monotonic() - t0 < 60:
+	if os.path.exists(hub):
+		os._exit(3)
+	if os.path.exists(stop):
+		os._exit(0)
+	time.sleep(0.02)
+os._exit(9)
+"""
+
+
+def a_recording_with_a_pico(tmp_path, monkeypatch, name):
+	"""
+	campy-session's run (Session.Run), in this process, with UNTIL_IT_ENDS as campy-acquire, the stand-in SpikeGLX and
+	RECORDER (name: what it does), and a Pico whose session runs: (the session, its devices, the Pico's status.json, as a
+	dict the test changes).
+	"""
+	ini = tmp_path / name
+	ini.write_bytes(INI.encode())
+	(tmp_path / "sglx.json").write_text(json.dumps({"preroll_s": 3.5})) # its first samples there at once
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(tmp_path / "sglx.json"))
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1, "cameraMake": "emu",
+		"videoFolder": str(tmp_path / "rec"), "frameRate": 20, "recTimeInSec": 60, "preflight": "off",
+		"liveFeedName": "x"}, view=False, post={"remux": False, "export": False}, avisoft={"config": str(ini),
+		"exe": FAKE, "start_timeout_s": 10}, spikeglx={"sdk": os.path.join(REPO, "tests", "fake_sglx"),
+		"start_timeout_s": 20})), [])
+	monkeypatch.setattr(session, "ACQUIRE", UNTIL_IT_ENDS)
+	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
+	d = devices.Devices(config, say=lambda text: None)
+	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid, hidden=False: []
+	status = {"state": "running", "alive": True, "mode": "bouts", "session_s": 5, "bouts": 2, "started": time.time()}
+
+	def Stop(now):
+		status.update(state="done", alive=False, end_requested=True)
+		return True, "stopped"
+	d.pico = types.SimpleNamespace(section={"gate_check": False, "port": "", "last_gate_s": 1}, Stop=Stop,
+		Status=lambda: dict(status), Running=lambda: status if status["alive"] else None, CopyLog=lambda folder: True)
+	return session.Session(config, lock=False, devices=d), d, status
+
+
+def problems_sent(folder):
+	return sorted((a["key"], a["severity"]) for a in alerts_in(folder) if a.get("event") == "problem")
+
+
+@pytest.mark.parametrize("last_look", ["after RECORDER closed", "before"])
+def test_recorder_closing_as_the_cameras_end_is_sent_as_an_alert(tmp_path, home, monkeypatch, last_look):
+	# A USB hub shared by the UltraSoundGate, the Pico and the cameras resets: all three end within campy-session's last
+	# moments. The devices' watch looks every 2 s, and campy-session halted it as soon as campy-acquire had ended: a
+	# RECORDER found closed since its last look was said on the page, and sent no alert (last_look: after RECORDER
+	# closed). One that closed after campy-session's own last look (every 0.2 s) was found only as it was stopped, and
+	# sent none either (before). On a clock that stands still, so that the watch never comes to its next look. Found by
+	# the red team's lifecycle pass
+	s, d, pico = a_recording_with_a_pico(tmp_path, monkeypatch, "crashes.ini")
+	real, looks = s.Watch, []
+
+	def Watch():
+		looks.append(1)
+		if len(looks) > 1:
+			return # campy-acquire has ended: campy-session finds it as it next checks
+		d.pico_started = pico["started"]
+		s.device_watch.clock = lambda: 100.0
+		real() # they all run
+		assert d.audio == "recording" and problems_sent(s.folder) == []
+		with open(os.path.join(s.folder, "audio", "crash"), "w"):
+			pass
+		assert d.avisoft.proc.wait(10) == 4
+		pico.update(state="failed", alive=False, error="the board's USB port is gone")
+		if last_look == "after RECORDER closed":
+			real()
+			assert d.audio == "ended" and problems_sent(s.folder) == []
+		with open(os.path.join(s.folder, "hub"), "w"):
+			pass
+		assert s.parts["acquire"].process.wait(30) == 3
+	monkeypatch.setattr(s, "Watch", Watch)
+	assert s.Run() == 3
+	assert problems_sent(s.folder) == [("avisoft/ended", "critical"), ("pico/ended", "critical")], alerts_in(s.folder)
+	[text] = [a["text"] for a in alerts_in(s.folder) if a.get("event") == "problem" and a["key"] == "avisoft/ended"]
+	assert re.fullmatch(r"RECORDER USGH closed by itself 0:\d\d into the recording, at {} \(exit code 4\): no audio from "
+		r"then on\. {}".format(CLOCK, r"The cameras record on\." if last_look == "after RECORDER closed" else
+		r"The cameras ended at the same moment\."), text), text
+	assert audio_step(d)["state"] == "failed" and audio_step(d)["text"] == text
+	assert len([t for _, t in s.problems if "RECORDER" in t]) == 1 # said once
+
+
+@pytest.mark.parametrize("how", ["the plan's end", "the page's Stop"])
+def test_devices_that_end_with_the_recording_are_no_alert(tmp_path, home, monkeypatch, how):
+	# The devices' watch looks once more as campy-acquire has ended, before campy stops SpikeGLX's run and RECORDER
+	s, d, pico = a_recording_with_a_pico(tmp_path, monkeypatch, "lab416.ini")
+	real, looks = s.Watch, []
+
+	def Watch():
+		looks.append(1)
+		if len(looks) == 1:
+			d.pico_started = pico["started"]
+			real()
+			if how == "the page's Stop":
+				d.Ask("stop", "now")
+			else:
+				pico.update(state="done", alive=False)
+				s.RequestStop(1) # campy-acquire's own end
+		real()
+	monkeypatch.setattr(s, "Watch", Watch)
+	last = []
+	from campy import devicewatch
+	check = devicewatch.DeviceWatch.Check
+
+	def Check(watch, now=None, force=False):
+		if force:
+			last.append((d.avisoft.Running(), d.sglx.Status()["running"], pico["state"]))
+		check(watch, now, force)
+	monkeypatch.setattr(devicewatch.DeviceWatch, "Check", Check)
+	assert s.Run() == 0
+	assert last == [(True, True, "done")] and s.problems == []
+	assert problems_sent(s.folder) == [], alerts_in(s.folder)
+	assert not d.avisoft.Running() and json.loads((tmp_path / "sglx.json").read_text())["running"] is False
+	assert {step["name"]: step["state"] for step in d.steps}["Audio"] == "done"
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_the_last_look_at_the_devices_waits_for_no_spikeglx_that_doesnt_answer(tmp_path, home, monkeypatch, answers):
+	# One that doesn't answer can take seconds to say so, and was asked less than 2 s ago: the recording's end goes on
+	s, d, pico = a_recording_with_a_pico(tmp_path, monkeypatch, "lab416.ini")
+	real, look, asked, during = d.sglx.Status, s.LastDeviceCheck, [], []
+
+	def Status():
+		asked.append(1)
+		return real()
+	d.sglx.Status = Status
+
+	def Look():
+		before = len(asked)
+		look()
+		during.append(len(asked) - before)
+	monkeypatch.setattr(s, "LastDeviceCheck", Look)
+
+	def Watch():
+		s.RequestStop(1)
+		assert s.parts["acquire"].process.wait(30) == 0
+		if not answers:
+			state = json.loads((tmp_path / "sglx.json").read_text())
+			(tmp_path / "sglx.json").write_text(json.dumps(dict(state, open=False)))
+		d.cached_at = 0.0
+		assert d.Status()["spikeglx"]["answers"] is answers
+	monkeypatch.setattr(s, "Watch", Watch)
+	# On a busy computer too, what was just read is recent. Not longer than a CI runner has been up: cached_at 0, read
+	# again, would count as recent there
+	monkeypatch.setattr(devices, "STATUS_EVERY_S", 60.0)
+	assert s.Run() == 0
+	assert during == [int(answers)] and problems_sent(s.folder) == []
+
+
+def test_a_last_look_at_the_devices_that_fails_leaves_the_recordings_end_as_it_is(tmp_path, home, monkeypatch, capsys):
+	s, d, pico = a_recording_with_a_pico(tmp_path, monkeypatch, "crashes.ini")
+
+	def Watch():
+		with open(os.path.join(s.folder, "audio", "crash"), "w"):
+			pass
+		assert d.avisoft.proc.wait(10) == 4 # so that the last look finds it closed
+		s.RequestStop(1)
+		assert s.parts["acquire"].process.wait(30) == 0
+	monkeypatch.setattr(s, "Watch", Watch)
+
+	def full(*args, **kwargs):
+		raise OSError(28, "No space left on device")
+	monkeypatch.setattr(d, "WatchAudio", full)
+	assert s.Run() == 0 and s.state == "done"
+	assert "The devices' last check failed ([Errno 28] No space left on device)" in capsys.readouterr().out
+	assert json.loads((tmp_path / "sglx.json").read_text())["running"] is False and s.device_watch is None
+	assert audio_step(d)["state"] == "failed" and "the audio ends before the cameras" in audio_step(d)["text"]
+
+
 @pytest.mark.parametrize("how", ["campy-live fails", "campy-box fails", "Ctrl-C"])
 def test_the_devices_watch_from_before_campy_live_ends_with_a_start_that_stops(tmp_path, home, monkeypatch, how):
 	# The devices' watch starts once the devices have (Devices.Before), so that it watches them while campy-session

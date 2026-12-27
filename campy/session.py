@@ -1270,6 +1270,7 @@ class Session:
 			self.Watch()
 			time.sleep(0.2)
 		if self.device_watch is not None:
+			self.LastDeviceCheck()
 			self.device_watch.Halt() # before the devices stop: their end is no problem
 		self.state = "stopping"
 		code = acquire.code
@@ -1398,6 +1399,27 @@ class Session:
 			self.Problem("The devices' alerts didn't start ({}): the recording goes on without them.".format(e))
 			self.device_watch = None
 		return self.device_watch
+
+	def LastDeviceCheck(self):
+		"""
+		The devices' watch once more as campy-acquire has ended, before campy
+		stops the devices: it looks every 2 s, so an end in the last 2 s (a USB
+		hub that takes RECORDER and the cameras with it) was said on the page
+		but sent no alert, as NoVideo's last check does. RECORDER is looked at
+		again first (WatchAudio looks every 0.2 s), and the Pico's and
+		SpikeGLX's status is read now, not up to 2 s ago (not from a SpikeGLX
+		that doesn't answer: waiting for it would hold up the end). An error
+		here is said: the recording's end goes on.
+		"""
+		devices = self.devices
+		try:
+			if devices.avisoft is not None and not devices.avisoft.Running():
+				devices.WatchAudio(self, ended=True)
+			if (devices.cached.get("spikeglx") or {}).get("answers", True):
+				devices.cached_at = 0.0
+			self.device_watch.Check(force=True)
+		except Exception as e:
+			Say("The devices' last check failed ({}): one that ended just before the cameras may have sent no alert.".format(e))
 
 	def StopDevices(self, code):
 		# A start that stops before campy-acquire: what Devices.Before started (SpikeGLX's run, RECORDER) is stopped,
