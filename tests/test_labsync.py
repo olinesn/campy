@@ -694,6 +694,49 @@ def test_a_frame_rule_that_cannot_be_read_is_reported_for_the_cameras_and_the_au
 	assert json.loads((rec / "labclock.json").read_text())["streams"] == out["streams"]
 
 
+@pytest.mark.parametrize("name,part", [("sample_numbers.npy", 0.5), ("sample_numbers.npy", 0.9), ("states.npy", 0.02),
+	("states.npy", 0), ("edges.npy", None)])
+def test_a_stream_whose_files_are_cut_short_is_no_match_and_the_others_are_still_graded(rec, name, part):
+	# A copy off the acquisition PC that stopped partway (part: how much of the file came over; None: none of it). Numpy's
+	# error ended campy-labsync with a traceback, before labclock.json was written
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS - 10)
+	path = rec.parent / name if part is None else next(node.rglob(name))
+	if part is not None:
+		data = path.read_bytes()
+		path.write_bytes(data[:int(len(data) * part)])
+	out, text, s = run(rec, "--stream", "openephys:probeA={}".format(path if part is None else node))
+	assert {n: x["verdict"] for n, x in s.items()} == {"CamA": "meets", "audio": "meets", "probeA": "no match"}
+	problem = s["probeA"]["recorder_to_board"]["problem"]
+	assert "can't be read" in problem and problem in text
+	written = json.loads((rec / "labclock.json").read_text())
+	assert written["status"] == "problem" and written["streams"] == out["streams"]
+	assert sorted(p.name for p in rec.glob("*_labtime.csv")) == ["CamA_labtime.csv", "audio_labtime.csv"]
+
+
+@pytest.mark.parametrize("last,verdict,said", [("7000,", "no match", "CamA/aligned.csv can't be read"),
+	("", "not verified", "isn't the one alignment.json describes")])
+def test_an_aligned_csv_cut_short_never_meets_and_the_others_are_still_graded(rec, last, verdict, said):
+	# campy-align writes it in place, so a full disk can cut it: mid-row, which ended campy-labsync with a traceback, or
+	# at a row's end, which read as a whole camera of half as many frames, and met its target
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	path = rec / "CamA" / "aligned.csv"
+	path.write_text("".join(path.read_text().splitlines(keepends=True)[:7000]) + last)
+	out, text, s = run(rec)
+	assert {n: x["verdict"] for n, x in s.items()} == {"CamA": verdict, "audio": "meets"}
+	assert said in text.replace(os.sep, "/") and (rec / "labclock.json").is_file()
+
+
 def test_streams_given_badly_are_refused():
 	for text, said in [("probe", "KIND:NAME=PATH"), ("video:p=x", "kind 'video'"), ("openephys:a b=x", "a name of")]:
 		with pytest.raises(labsync.LabSyncError, match=said):

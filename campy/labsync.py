@@ -37,7 +37,7 @@ estimate and the verdict against its target (the lab clock design's accuracy tar
                 (alignment.json: its start could be off by one, was assumed, or isn't tied to the trigger's start)
   fails         the error estimate is over the target
   no lab time   no usable iobox-clock.json (missing, refused by the box, for another recording, or 37 s off)
-  no match      the recorder's pulses could not be matched to sync.json
+  no match      the recorder's pulses could not be matched to sync.json, or its files could not be read
   reported      no target for this kind
 
 The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile: what the edges
@@ -330,16 +330,21 @@ def StartDoubt(folder, cam_folder, rows, period_us):
 
 def CameraStream(folder, name, cam_folder, cf, rule):
 	"""One camera's frames on lab time: (record, rows)."""
-	with open(os.path.join(cam_folder, "aligned.csv"), newline="") as f:
-		rows = list(csv.DictReader(f))
-	frames = np.array([int(r["frame"]) for r in rows], np.int64)
-	trig = np.array([float(r["trigger"]) for r in rows], np.float64)
+	source = os.path.relpath(os.path.join(cam_folder, "aligned.csv"), folder)
+	try:
+		with open(os.path.join(cam_folder, "aligned.csv"), newline="") as f:
+			rows = list(csv.DictReader(f))
+		frames = np.array([int(r["frame"]) for r in rows], np.int64)
+		trig = np.array([float(r["trigger"]) for r in rows], np.float64)
+	except (OSError, ValueError, KeyError, TypeError) as e: # a row cut short, or no such column
+		return Finish(dict(name=name, kind="camera", source=source, recorder_to_board=dict(problem="{} can't be read "
+			"({}: {}): was it cut short? Run campy-align again".format(source, type(e).__name__, e))), None, [],
+			"no match"), None
 	k = np.floor(trig - 1).astype(np.int64) # triggers count from 1; frame k (from 0) of the rule
 	board = np.asarray(rule.RiseUs(k), np.float64) + (trig - 1 - k) * rule.MeanPeriodUs()
 	board_us = np.rint(board).astype(np.int64)
 	doubt = StartDoubt(folder, cam_folder, rows, rule.MeanPeriodUs())
-	record = dict(name=name, kind="camera", source=os.path.relpath(os.path.join(cam_folder, "aligned.csv"), folder),
-		frames=int(len(frames)), recorder_to_board=dict(how="the trigger plan ({}): exact on the board{}".format(
+	record = dict(name=name, kind="camera", source=source, frames=int(len(frames)), recorder_to_board=dict(how="the trigger plan ({}): exact on the board{}".format(
 		rule.Describe(), "" if doubt is None else ", if its first frame's trigger is right"), start_doubt=doubt))
 	if cf is None:
 		return Finish(record, None, [], "no lab time"), None
@@ -410,6 +415,10 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 			why += (" If the recorder's stated sample rate may be wrong by more than {:g}%, try a larger "
 				"--max-rate-error.".format(max_rate_error * 100))
 		record["recorder_to_board"] = dict(problem=why)
+		return Finish(record, None, [], "no match"), None
+	except (OSError, ValueError, EOFError) as e: # numpy's, for a .npy cut short: this stream's problem, not the others'
+		record["recorder_to_board"] = dict(problem="its files can't be read ({}: {}): was a copy of them cut short?"
+			.format(type(e).__name__, e))
 		return Finish(record, None, [], "no match"), None
 	matched = result["pulse"] >= 0
 	rec_s = rises[matched]
