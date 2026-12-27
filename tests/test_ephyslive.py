@@ -1151,9 +1151,13 @@ def test_a_reader_catching_up_from_a_hold_up_counts_each_pulse_once(tmp_path, mo
 	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
 	frames = el.CameraFrames(source, obx_ip=0, camera_bit=2, pico_status=pico.path)
 	Update = el.CameraFrames.Update
+	ahead = [] # at each read, how far CameraFrames has read the OneBox past the probe read's first sample
 
 	def AfterFiltering(self, first, n):
 		clock.sleep(0.03)
+		if self.next is not None:
+			ahead.append(self.next - self.source.sdk.c_sglx_mapSample(self.source.conn.h, 1, self.obx_ip, int(first), 2,
+				self.source.ip))
 		return Update(self, first, n)
 	monkeypatch.setattr(el.CameraFrames, "Update", AfterFiltering)
 	engine = el.Engine(source, frames=frames)
@@ -1167,7 +1171,8 @@ def test_a_reader_catching_up_from_a_hold_up_counts_each_pulse_once(tmp_path, mo
 			clock.sleep(0.02)
 		pico.At(clock() - t_run)
 	source.Close()
-	assert source.skipped == 0 # caught up without skipping
+	assert source.skipped == 0 and max(ahead) > frames.rate # the case this test is for: caught up without skipping, the
+	# OneBox read over 1 s past the probe read's first sample
 	planted = PlantedRises(bouts)
 	rises = frames.rises
 	if (np.diff(rises) <= 0).any():
