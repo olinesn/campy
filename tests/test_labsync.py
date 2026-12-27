@@ -373,6 +373,26 @@ def test_frames_before_the_boxs_fit_have_no_lab_time_and_say_so(rec):
 	assert out["status"] == "not verified"
 
 
+@pytest.mark.parametrize("unplug,ends", [((10, 30), (None, None)), ((40, 75), (None, int)), ((190, 220), (None, None)),
+	((160, 200), (int, None))])
+def test_a_recorders_hole_outside_the_boxs_fit_has_no_made_up_lab_time(rec, unplug, ends):
+	# The box stamped from 60 to 180 s only, and the audio's own sync line was out for a while: an end of that hole
+	# outside the box's fit has no lab time, which labclock.json says as null (it held int64's least, a date in 1677)
+	sync = start(rec)
+	board = Board()
+	rises = board.SyncRises(sync, SECONDS)
+	clock(rec, sync, board, drop=[np.flatnonzero((rises < 60e6) | (rises > 180e6))])
+	audio(rec, sync, unplug=unplug)
+	session(rec, board)
+	run(rec)
+	(a,) = json.loads((rec / "labclock.json").read_text())["streams"]
+	(hole,) = [w for w in a["not_verified"] if "recorder's sync line" in w["why"]]
+	for key, end in (("from_lab_ns", ends[0]), ("to_lab_ns", ends[1])):
+		assert hole[key] is None if end is None else LAB0_NS < hole[key] < LAB0_NS + SECONDS * 10**9, (key, hole)
+	assert hole["from_recorder_s"] < unplug[0] + 1 and hole["to_recorder_s"] > unplug[1] - 1
+	assert a["verdict"] == "not verified"
+
+
 def test_a_clock_file_from_another_recording_is_refused(rec):
 	sync = start(rec)
 	board = Board()

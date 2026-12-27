@@ -420,9 +420,10 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 		return Finish(record, None, windows, "no lab time", notes), None
 	lab, status = cf.Lab(board_us)
 	windows = ClockWindows(cf, board_us, status, lab)
-	for i in holes:
-		windows.append(dict(from_lab_ns=int(lab[i]), to_lab_ns=int(lab[i + 1]), from_recorder_s=round(float(rec_s[i]),
-			6), to_recorder_s=round(float(rec_s[i + 1]), 6), why="the recorder's sync line: no pulse for {:.1f} s "
+	for i in holes: # a hole's end outside the box's fit has no lab time: None, as ClockWindows has it
+		start, end = (int(lab[j]) if status[j] != "none" else None for j in (i, i + 1))
+		windows.append(dict(from_lab_ns=start, to_lab_ns=end, from_recorder_s=round(float(rec_s[i]), 6),
+			to_recorder_s=round(float(rec_s[i + 1]), 6), why="the recorder's sync line: no pulse for {:.1f} s "
 			"(unplugged?)".format(rec_s[i + 1] - rec_s[i])))
 	to_next = np.full(len(rec_s), "fit", object)
 	to_next[holes] = "gap"
