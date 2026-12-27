@@ -119,6 +119,9 @@ KEYS = {
 	}
 
 WINDOW = ("minimized", "normal") # avisoft.window's choices
+# The most start_timeout_s and stop_timeout_s take, 49 days: Python gives Windows a wait's milliseconds in 32 bits, so
+# a longer stop_timeout_s would be cut short, to 0 for some numbers: RECORDER killed as soon as it is asked to close
+LONGEST_WAIT_S = 4294967
 
 FOLDER = "audio" # in the recording's folder
 RECORD = "avisoft.json" # in it
@@ -131,9 +134,6 @@ HIDDEN = " (hidden)" # the end of a dialog's text (Dialogs) when Windows hasn't 
 # nothing, so has no file to finish. A RECORDER that recorded closed 0.4-0.6 s after it was asked to (Dell Pro Tower
 # Plus, 18 December 2026)
 FAILED_START_CLOSE_S = 5
-# The most start_timeout_s and stop_timeout_s take, 49 days: Python gives Windows a wait's milliseconds in 32 bits, so
-# a longer stop_timeout_s would be cut short, to 0 for some numbers: RECORDER killed as soon as it is asked to close
-LONGEST_WAIT_S = 4294967
 
 
 class AvisoftError(Exception):

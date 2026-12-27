@@ -10,9 +10,8 @@ import csv, datetime, json, os, re, signal, stat, statistics, subprocess, sys, t
 import numpy as np
 
 import pytest
-import yaml
 
-from campy import avisoft, devices, panel, post, session
+from campy import avisoft, devices, post, session
 from test_session import BOX_TASK, emu_session, start, the_folder, write_config, home # noqa: F401 (home: a fixture)
 from test_syncmatch import SYNC, wav_with_sync
 
@@ -338,6 +337,8 @@ def config_saying(tmp_path, line=None):
 def test_a_time_campy_cant_wait_by_is_refused_before_anything_starts(tmp_path, home, capsys, key, given):
 	# stop_timeout_s: -1, meant as "no limit", killed RECORDER at every stop, which can cut the end of the audio, and
 	# still_s: .nan turned the watch for a RECORDER that hangs off without a word (the red-team pass of 21 December 2026)
+	import yaml
+	from campy import panel
 	config = config_saying(tmp_path, "{}: {}".format(key, given))
 	says = "avisoft.{}: {!r} is not {}".format(key, yaml.safe_load(given), "a whole number or a number." if given == "true"
 		else "0 or a number of seconds above it. To turn the watch for a hang off, give 0." if key == "still_s" else
@@ -354,6 +355,7 @@ def test_a_time_campy_cant_wait_by_is_refused_before_anything_starts(tmp_path, h
 @pytest.mark.parametrize("line", [None, "start_timeout_s: 90", "start_timeout_s: 0.5", "stop_timeout_s: 3600",
 	"stop_timeout_s: 0.5", "stop_timeout_s: 4294967", "still_s: 0", "still_s: 2.5", "still_s: 60"])
 def test_an_ordinary_time_is_taken_as_given(tmp_path, home, line):
+	import yaml
 	d = devices.Devices(session.Config(config_saying(tmp_path, line)), say=lambda text: None)
 	times = {key: d.avisoft.section[key] for key in ("start_timeout_s", "stop_timeout_s", "still_s")}
 	assert times == dict({"start_timeout_s": 20, "stop_timeout_s": 30, "still_s": 10}, **yaml.safe_load(line or "{}"))
