@@ -873,13 +873,13 @@ os._exit(0)
 """
 
 
-def a_session_with_devices(tmp_path, monkeypatch, video=True):
+def a_session_with_devices(tmp_path, monkeypatch, video=True, name="lab416.ini"):
 	"""
-	campy-session with the stand-in SpikeGLX and RECORDER, in this process, and UNTIL_STOPPED as campy-acquire. Video off:
-	with a Pico that answers nothing here (Running: the test's), and no campy-acquire. (the session, its devices, what
-	SpikeGLX says of itself, as a function).
+	campy-session with the stand-in SpikeGLX and RECORDER (name: what it does), in this process, and UNTIL_STOPPED as
+	campy-acquire. Video off: with a Pico that answers nothing here (Running: the test's), and no campy-acquire.
+	(the session, its devices, what SpikeGLX says of itself, as a function).
 	"""
-	ini, state = tmp_path / "lab416.ini", tmp_path / "sglx.json"
+	ini, state = tmp_path / name, tmp_path / "sglx.json"
 	ini.write_bytes(INI.encode())
 	state.write_text(json.dumps({"preroll_s": 3.5})) # its first samples there at once: its start waits for none
 	monkeypatch.setenv("FAKE_SGLX_STATE", str(state))
@@ -933,6 +933,24 @@ def test_an_error_before_the_recording_runs_stops_spikeglx_and_recorder(tmp_path
 	if when == "the Pico waits": # its start was sent, so its end is: critical, not a recording that ended well
 		note = alerts_in(s.folder)[-1]
 		assert note["severity"] == "critical" and "the start failed (ValueError: no such window)" in note["text"], note
+
+
+def test_a_recorder_that_closed_as_its_start_broke_off_has_its_end_said_and_written(tmp_path, home, monkeypatch):
+	# RECORDER crashes as campy looks at it, and the look fails: nothing left to close, but its end is known
+	s, d, sglx = a_session_with_devices(tmp_path, monkeypatch, name="crashes.ini")
+
+	def broken(*args, **kwargs):
+		with open(os.path.join(s.folder, "audio", "crash"), "w"):
+			pass
+		assert d.avisoft.proc.wait(10) == 4
+		raise ValueError("no such window")
+	d.avisoft.dialogs = broken
+	assert s.Run() == 1 and s.state == "failed" and sglx()["running"] is False
+	first, second = [text for _, text in s.problems]
+	assert first.startswith("No recording: the start failed (ValueError: no such window). ")
+	assert second.startswith("RECORDER USGH it had closed by itself during the recording (exit code 4)")
+	assert audio_step(d)["state"] == "failed" and d.avisoft.proc is None
+	assert avisoft.Recorded(s.folder)["end"] == "it had closed by itself during the recording (exit code 4)"
 
 
 @pytest.mark.parametrize("when", ["campy-acquire runs", "campy-acquire has just started", "the Pico runs",
