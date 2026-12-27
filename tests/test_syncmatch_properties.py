@@ -5,7 +5,7 @@ rate. The rules come from FrameRule's docstring: run with HYPOTHESIS_PROFILE=exp
 
 import numpy as np
 import pytest
-from hypothesis import assume, example, given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from campy import strictjson
@@ -209,9 +209,6 @@ KEYS = ["period_rule", "fps_num", "fps_den", "fps", "frame0_ns", "tick_ns", "fra
 def test_a_trigger_record_gives_a_rule_none_or_a_value_error_whatever_it_holds(record):
 	# Read: the rule a record states, None if it says nothing of the frames, and a ValueError (which campy-syncmatch
 	# and campy-align report) when what it says can't be a rule; never another error from deep inside
-	# fuzz-2: an exact record's frame0_ns of null fails with a TypeError; pinned by
-	# test_an_exact_record_whose_numbers_are_not_whole_is_refused. Left out here until it is fixed
-	assume(not (record.get("period_rule") == EXACT and "frame0_ns" in record and record["frame0_ns"] is None))
 	try:
 		rule = FrameRule.Read(record)
 	except ValueError:
@@ -219,10 +216,10 @@ def test_a_trigger_record_gives_a_rule_none_or_a_value_error_whatever_it_holds(r
 	assert rule is None or rule.rule in (FLOOR, EXACT)
 
 
-# fuzz-2: Read takes an exact record's numbers through int() unchecked, so one that isn't a whole number is cut to one
-# (fps_num 59.94 reads as 59 fps, and true as 1), and null or infinity (the text "Infinity", as strictjson reads it)
-# fails with a TypeError or OverflowError, which campy-syncmatch and campy-align don't catch. Each case below is
-# expected to fail while it still does: the mark goes when the fix comes, in whichever order the two pull requests merge
+# fuzz-2, found by these tests and fixed in #800: Read took an exact record's numbers through int() unchecked, so one
+# that isn't a whole number was cut to one (fps_num 59.94 read as 59 fps, and true as 1), and null or infinity (the text
+# "Infinity", as strictjson reads it) failed with a TypeError or OverflowError, which campy-syncmatch and campy-align
+# don't catch
 NOT_WHOLE = [("fps_num", 59.94), ("fps_num", True), ("fps_den", 1001.5), ("tick_ns", 999.9), ("frame0_ns", None),
 	("frame0_ns", 16_666_666.5), ("fps_num", float("inf"))]
 
@@ -231,19 +228,7 @@ def _read(key, value):
 	return FrameRule.Read({"period_rule": EXACT, "fps_num": 60, key: value})
 
 
-def _still_taken(key, value):
-	# Whether Read still takes (or fails on) a record with this value, instead of refusing it with a ValueError
-	try:
-		_read(key, value)
-	except ValueError:
-		return False
-	except Exception: # noqa: BLE001 (any other error is the bug too)
-		return True
-	return True
-
-
-@pytest.mark.parametrize("key,value", [pytest.param(k, v, marks=pytest.mark.xfail(_still_taken(k, v), strict=True,
-	reason="fuzz-2: Read takes an exact record's numbers through int() unchecked")) for k, v in NOT_WHOLE])
+@pytest.mark.parametrize("key,value", NOT_WHOLE)
 def test_an_exact_record_whose_numbers_are_not_whole_is_refused(key, value):
 	# "fps = num / den (a whole number, or a ratio as 60000/1001)", as Ratio holds fps to: a record whose fps_num,
 	# fps_den, frame0_ns or tick_ns isn't a whole number is refused, never cut to one (59.94 fps read as 59 drifts

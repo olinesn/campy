@@ -113,8 +113,8 @@ def test_two_stamps_named_the_same_second_are_both_set_aside_whatever_order_they
 	state=st.sampled_from(["holdover", "freerun"]))
 def test_a_holdover_window_cuts_the_fit_and_its_edges_are_left_out(run, at, length, state):
 	# Stamps while the time source was in holdover (a window of TAI ns) are left out of the fit, and the window cuts
-	# the stretch there, even when it is too short for a gap of its own: the gap names the window's state, and board
-	# times across it are still put on lab time (bridged, or within reach of a stretch)
+	# the stretch there, even when it is too short for a gap of its own: the gap names the window's state, and the
+	# stamps left out are still put on lab time, but bridged ("gap": not verified), never on a stretch's line ("fit")
 	pps_board_us, named, t0, offset, board, lab = run
 	window = {"from_tai_ns": int(lab[at]) - S // 10, "to_tai_ns": int(lab[at + length - 1]) + S // 10, "state": state,
 		"source": "ptp4l"}
@@ -125,16 +125,17 @@ def test_a_holdover_window_cuts_the_fit_and_its_edges_are_left_out(run, at, leng
 		[(int(board[at - 1]), int(board[at + length]), int(lab[at - 1]), int(lab[at + length]))]
 	assert fit["gaps"][0]["why"].startswith("the time source in {} from ".format(state))
 	got, status = clock(fit).Lab(board)
-	assert set(status) <= {"fit", "gap"}
+	assert list(status) == ["gap" if at <= i < at + length else "fit" for i in range(len(board))]
 	assert np.abs(got - lab).max() <= TOL_NS
 
 
 @given(a=pps_runs(max_n=40), b=pps_runs(max_n=40), missing_s=st.integers(5, 600))
-def test_a_gap_between_two_stretches_is_named_bridged_and_never_reached_past(a, b, missing_s):
+def test_a_gap_between_two_stretches_is_named_bridged_and_never_reached_into(a, b, missing_s):
 	# Two stretches of one board's PPS, with missing_s seconds of stamps missing between them (more than route b's
-	# 3.5 s gap): the gap is named between them, a board time well inside it is bridged ("gap") between their ends'
-	# lab times, a board time within REACH_S of a stretch is on its line ("fit"), and one far outside both has no
-	# lab time ("none", NONE_NS)
+	# 3.5 s gap): the gap is named between them, and a board time anywhere inside it, 1 us from a stretch too, is
+	# bridged ("gap") between their ends' lab times, never "fit". A board time within REACH_S before the first stretch
+	# or after the last is on that one's line ("fit"), and one far outside both has no lab time ("none", NONE_NS). The
+	# board's clock ran on through the gap, so its two sides are never taken for a step
 	_, named_a, t0, offset, board_a, lab_a = a
 	rate = (lab_a[-1] - lab_a[0]) / max(1, board_a[-1] - board_a[0]) if len(lab_a) > 1 else 1000.0
 	_, named_b_err, _, _, board_b, _ = b
@@ -151,14 +152,19 @@ def test_a_gap_between_two_stretches_is_named_bridged_and_never_reached_past(a, 
 		[(int(board_a[-1]), int(board_b[0]), int(lab_a[-1]), int(lab_b[0]))]
 	assert fit["gaps"][0]["why"].startswith("no edges for ") and fit["gaps"][0]["verified"] is False
 	c = clock(fit)
-	mid = (int(board_a[-1]) + int(board_b[0])) // 2
+	assert c.steps == []
 	reach = int(cf.REACH_S * 1e6)
-	probe = np.array([mid, int(board_a[-1]) + reach // 2, int(board_b[0]) - reach // 2,
-		int(board_a[0]) - 3 * reach, int(board_b[-1]) + 3 * reach], np.int64)
-	got, status = c.Lab(probe)
-	assert list(status) == ["gap", "fit", "fit", "none", "none"]
-	assert lab_a[-1] - TOL_NS <= got[0] <= lab_b[0] + TOL_NS
-	assert list(got[3:]) == [cf.NONE_NS, cf.NONE_NS]
+	first, end_a, start_b, last = (int(x) for x in (board_a[0], board_a[-1], board_b[0], board_b[-1]))
+	inside = np.array([end_a + 1, end_a + reach // 2, (end_a + start_b) // 2, start_b - reach // 2, start_b - 1], np.int64)
+	got, status = c.Lab(inside)
+	assert list(status) == ["gap"] * len(inside)
+	assert np.abs(got - (lab_a[-1] + (inside - end_a) * rate)).max() <= TOL_NS
+	got, status = c.Lab(np.array([first - reach // 2, end_a, start_b, last + reach // 2], np.int64))
+	assert list(status) == ["fit"] * 4
+	assert np.abs(got - np.array([lab_a[0] - reach // 2 * rate, lab_a[-1], lab_b[0], lab_b[-1] + reach // 2 * rate])).max() \
+		<= TOL_NS
+	got, status = c.Lab(np.array([first - 3 * reach, last + 3 * reach], np.int64))
+	assert list(status) == ["none"] * 2 and list(got) == [cf.NONE_NS] * 2
 
 
 # Names a person gives a box or a recording's folder: brackets, spaces, accents, other scripts, a backslash, quotes,
