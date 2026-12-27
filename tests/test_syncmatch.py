@@ -134,7 +134,7 @@ def test_the_command_reads_csv_and_npy_and_writes_frame_times(tmp_path, capsys):
 	assert sum(1 for row in written if row["note"].startswith("missing")) == summary["missing"] > 0
 	assert json.loads((tmp_path / "edges_syncmatch.json").read_text())["matched"] == n
 	# Sample numbers someone exported are taken as given: campy can't tell first samples from times already corrected
-	assert summary["sync_delay_us"] == 0 and summary["sync_delay_from"].startswith("none")
+	assert summary["edge_rounding_us"] == 0 and summary["edge_rounding_from"].startswith("none")
 	assert summary["sample_rate_hz"] is None and "Taken off" not in said
 	# The rises alone, in seconds, as an array
 	np.save(tmp_path / "rises.npy", r)
@@ -426,7 +426,7 @@ def test_a_sampled_recorders_half_sample_is_taken_off_the_frame_times_and_never_
 	err_us = (got_s - true_s) * 1e6
 	assert abs(err_us.mean()) < 4 # a tenth of a sample; half a sample (+20 us) before
 	assert np.abs(err_us).max() < 10
-	assert summary["sync_delay_us"] == 20.0 and "not measured" in summary["sync_delay_from"]
+	assert summary["edge_rounding_us"] == 20.0 and "read once per sample" in summary["edge_rounding_from"]
 	assert summary["sample_rate_hz"] == hz and "Taken off the fit and the frame times: 20.0 us" in capsys.readouterr().out
 	# Every pulse's row is the sample the recorder saw it at, which rounding gives back exactly...
 	with open(tmp_path / "audio_syncmatch.csv") as f:
@@ -438,16 +438,32 @@ def test_a_sampled_recorders_half_sample_is_taken_off_the_frame_times_and_never_
 	a, b = summary["lines"][0]["a"], summary["lines"][0]["b"]
 	assert summary["fit"] == "line" and len(seen) > 150
 	for r in seen:
-		off_us = (float(r["recorder_s"]) - summary["sync_delay_us"] / 1e6 - (a + b * float(r["board_s"]))) * 1e6
+		off_us = (float(r["recorder_s"]) - summary["edge_rounding_us"] / 1e6 - (a + b * float(r["board_s"]))) * 1e6
 		assert off_us == pytest.approx(float(r["residual_us"]), abs=1.0)
 
 
+@pytest.mark.parametrize("given", ["a .wav file", "edges in seconds"])
+def test_the_datas_own_delay_is_said_to_be_unmeasured_and_never_0(tmp_path, capsys, given):
+	# How late the sound sits in the file against the sync input is known for no recorder. A 0 would read as measured, and
+	# taking the edges' rounding for it would hide it
+	(tmp_path / "sync.json").write_text(json.dumps(dict(SYNC, pin=7)))
+	path = tmp_path / ("audio.wav" if given == "a .wav file" else "edges.npy")
+	if given == "a .wav file":
+		wav_with_sync(path, SYNC, ["sync"])
+	else:
+		np.save(path, recorder(SYNC, hours=0.02)[0])
+	syncmatch.Run([str(path), "--sync", str(tmp_path / "sync.json")])
+	text = (tmp_path / (path.stem + "_syncmatch.json")).read_text()
+	assert '"data_delay_us": null' in text and "not measured" in json.loads(text)["data_delay"]
+	assert "Not in these times: how late the recorder's own data" in capsys.readouterr().out
+
+
 def test_a_missing_pulses_row_is_where_the_recorder_would_have_shown_it(tmp_path):
-	# Beside the recorded pulses, so on their terms: the fit's time plus the recorder's delay
+	# Beside the recorded pulses, so on their terms: the fit's time plus the edges' rounding
 	r, f, _ = recorder(SYNC, hours=0.05)
-	result = syncmatch.Match(np.delete(r, 40), SYNC, np.delete(f, 40), delay_s=0.0)
-	late = syncmatch.Match(np.delete(r, 40) + 1e-3, SYNC, np.delete(f, 40) + 1e-3, delay_s=1e-3)
-	assert late["offset_s"] == pytest.approx(result["offset_s"], abs=1e-9) # the delay is off the fit
+	result = syncmatch.Match(np.delete(r, 40), SYNC, np.delete(f, 40), rounding_s=0.0)
+	late = syncmatch.Match(np.delete(r, 40) + 1e-3, SYNC, np.delete(f, 40) + 1e-3, rounding_s=1e-3)
+	assert late["offset_s"] == pytest.approx(result["offset_s"], abs=1e-9) # the rounding is off the fit
 	missing = [row for row in syncmatch.Rows(np.delete(r, 40) + 1e-3, np.delete(f, 40) + 1e-3, late) if "missing" in
 		row.get("note", "")]
 	assert min(abs(row["recorder_s"] - (r[40] + 1e-3)) for row in missing) < 50e-6

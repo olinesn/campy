@@ -14,8 +14,10 @@ The streams: every camera folder with an aligned.csv (run campy-align first); th
 campy-syncmatch reads (an Open Ephys Record Node, a .wav, a .npy or .csv of edge times in seconds).
 
 A sampled line (a .wav, Open Ephys) shows an edge at its first sample on the new level: the edge fell in the sample
-before, half a sample earlier on average. The fit takes that delay off, as campy-syncmatch's does
-(syncmatch.ReadSync); the rows keep each pulse's own sample. It isn't measured on any recorder yet.
+before, half a sample earlier on average. The fit takes that rounding off, as campy-syncmatch's does
+(syncmatch.ReadSync); the rows keep each pulse's own sample. A stream's lab times are its sync input's: how late its
+data (sound, voltage) sits in the file against that input is not measured for any recorder, and is neither taken off nor
+in the verdict (data_delay_us: null).
 
 For each stream it writes <recording>/<name>_labtime.csv: cameras, one row per frame (frame, trigger, board_us,
 lab_ns, status); a recorder, one row per matched sync pulse (sample, recorder_s, board_us, lab_ns, status, to_next),
@@ -505,15 +507,16 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 		return Finish(record, None, [], "no match"), None
 	rate = None
 	try:
-		# The fit takes off how late the recorder shows the sync line; the rows name the samples as recorded
+		# The fit takes off the sync edges' rounding; the rows name the samples as recorded
 		rises, falls, recorder = syncmatch.ReadSync(path, wav_channel=wav_channel, oe_line=oe_line, oe_stream=oe_stream)
 		rate = recorder["sample_rate_hz"]
 		if rate:
 			record["stated_rate_hz"] = rate
 		if "stream" in recorder:
 			record.update(stream=recorder["stream"], line=oe_line)
-		record.update(sync_delay_us=round(recorder["sync_delay_s"] * 1e6, 3), sync_delay_from=recorder["sync_delay_from"])
-		result = syncmatch.Match(rises, sync, falls, max_rate_error=max_rate_error, delay_s=recorder["sync_delay_s"])
+		record.update(edge_rounding_us=round(recorder["edge_rounding_s"] * 1e6, 3), edge_rounding_from=recorder[
+			"edge_rounding_from"], data_delay_us=recorder["data_delay_us"], data_delay=syncmatch.NO_DATA_DELAY)
+		result = syncmatch.Match(rises, sync, falls, max_rate_error=max_rate_error, rounding_s=recorder["edge_rounding_s"])
 	except SystemExit as e:
 		why = str(e.code if e.code is not None else e)
 		if "Too few sync pulses" in why or "fits the plan" in why:

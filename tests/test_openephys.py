@@ -115,7 +115,7 @@ def test_frame_times_from_a_record_node_are_right_on_average_not_half_a_sample_l
 	true_s = 1_234_567 / 30000 + 4.0 + (1 + 37e-6) * rule.RiseUs(k) / 1e6 # record_node's clock, from sample 0
 	err_us = (got_s - true_s) * 1e6
 	assert abs(err_us.mean()) < 3 # a tenth of a sample; +16.7 us before
-	assert summary["sync_delay_us"] == pytest.approx(16.667, abs=1e-3) and summary["sample_rate_hz"] == 30000
+	assert summary["edge_rounding_us"] == pytest.approx(16.667, abs=1e-3) and summary["sample_rate_hz"] == 30000
 
 
 def test_every_way_of_naming_the_recording_reads_the_same(tmp_path):

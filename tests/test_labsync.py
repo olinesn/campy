@@ -920,8 +920,8 @@ def test_an_open_ephys_stream_given_by_hand_is_put_on_lab_time(rec):
 	assert np.percentile(np.abs(lab - truth), 99) < 5_000 # 30 kHz samples (33 us), fitted through ~400 pulses
 
 
-def test_both_tools_take_off_the_one_shared_delay_and_neither_moves_what_was_recorded(rec, monkeypatch):
-	# How late a recorder shows the sync line is one value (syncmatch.SYNC_DELAY_SAMPLES): a measured one put there
+def test_both_tools_take_off_the_one_shared_rounding_and_neither_moves_what_was_recorded(rec, monkeypatch):
+	# The sync edges' rounding is one value (syncmatch.EDGE_ROUNDING_SAMPLES): another one put there
 	# moves campy-syncmatch's fit and campy-labsync's lab times by the same time, and no pulse's own sample
 	sync = start(rec)
 	board = Board()
@@ -936,11 +936,15 @@ def test_both_tools_take_off_the_one_shared_delay_and_neither_moves_what_was_rec
 		return (s["audio"], summary, [x["sample"] for x in r], [p["recorder_s"] for p in pulses],
 			np.array([int(x["lab_ns"]) for x in r], np.int64))
 	stream, summary, sample, recorded, lab = both()
-	assert stream["sync_delay_us"] == summary["sync_delay_us"] == pytest.approx(0.5e6 / FS, abs=1e-3)
-	assert stream["sync_delay_from"] == summary["sync_delay_from"] and "not measured" in summary["sync_delay_from"]
-	monkeypatch.setattr(syncmatch, "SYNC_DELAY_SAMPLES", 2.5)
+	assert stream["edge_rounding_us"] == summary["edge_rounding_us"] == pytest.approx(0.5e6 / FS, abs=1e-3)
+	assert stream["edge_rounding_from"] == summary["edge_rounding_from"]
+	# The data's own delay is neither tool's to know: null, not 0, and said in words
+	assert stream["data_delay_us"] is None and summary["data_delay_us"] is None
+	assert stream["data_delay"] == summary["data_delay"] and "not measured" in stream["data_delay"]
+	assert '"data_delay_us": null' in (rec / "labclock.json").read_text()
+	monkeypatch.setattr(syncmatch, "EDGE_ROUNDING_SAMPLES", 2.5)
 	stream_, summary_, sample_, recorded_, lab_ = both()
-	assert stream_["sync_delay_us"] == summary_["sync_delay_us"] == pytest.approx(2.5e6 / FS, abs=1e-3)
+	assert stream_["edge_rounding_us"] == summary_["edge_rounding_us"] == pytest.approx(2.5e6 / FS, abs=1e-3)
 	assert sample_ == sample and recorded_ == recorded # as the recorder saw them
 	more_us = 2e6 / FS
 	assert (summary["recorder_s_at_board_0"] - summary_["recorder_s_at_board_0"]) * 1e6 == pytest.approx(more_us, abs=0.1)
