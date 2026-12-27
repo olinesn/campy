@@ -417,6 +417,29 @@ def test_an_open_ephys_stream_given_by_hand_is_put_on_lab_time(rec):
 	assert np.percentile(np.abs(lab - truth), 99) < 5_000 # 30 kHz samples (33 us), fitted through ~400 pulses
 
 
+@pytest.mark.parametrize("change,said", [(dict(frame0_ns=None), "frame0_ns as a whole number, not None"),
+	(dict(fps_num=59.94), "fps_num as a whole number, not 59.94"), (dict(period_rule="other"), "period_rule")])
+def test_a_frame_rule_that_cannot_be_read_is_reported_for_the_cameras_and_the_audio(rec, change, said):
+	# sync.json with the exact rule as campy writes it (FrameRule.Record), then one key as a hand edit or another tool
+	# could leave it. Each stream says why it isn't on lab time, and labclock.json is written: the .wav's match read the
+	# rule for itself, and its ValueError ended campy-labsync in a traceback, with nothing written
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	exact = syncmatch.FrameRule(syncmatch.EXACT, fps_num=60, frame0_ns=500).Record()
+	(rec / "sync.json").write_text(json.dumps(dict(sync, **dict(exact, **change))))
+	out, text, s = run(rec)
+	assert set(s) == {"CamA", "audio"} and out["status"] != "ok"
+	for stream in s.values():
+		assert said in stream["recorder_to_board"]["problem"] and stream["recorder_to_board"]["problem"].startswith(
+			"sync.json: "), stream
+		assert stream["verdict"] not in ("meets", "ok") and "file" not in stream
+	assert json.loads((rec / "labclock.json").read_text())["streams"] == out["streams"]
+
+
 def test_streams_given_badly_are_refused():
 	for text, said in [("probe", "KIND:NAME=PATH"), ("video:p=x", "kind 'video'"), ("openephys:a b=x", "a name of")]:
 		with pytest.raises(labsync.LabSyncError, match=said):
