@@ -276,13 +276,12 @@ def ClockError(cf):
 
 def BoxStretches(cf):
 	"""
-	The box's fit piece by piece: (from board us, to board us, how far its line is from the edges around it at its worst,
-	us). A file from before residual_local_ns gives the piece's largest residual, which is never less.
+	The box's fit piece by piece: (from board us, to board us, how far off lab time it may be, us: clockfile.PiecesOff).
 	"""
+	from campy.iobox import clockfile
 	segs = cf.fit.get("segments") or []
-	off = [s.get("residual_local_ns", s.get("residual_max_ns")) for s in segs]
 	return (np.array([s["from_board_us"] for s in segs], np.int64), np.array([s["to_board_us"] for s in segs], np.int64),
-		np.array([0.0 if o is None else float(o) / 1000 for o in off]))
+		clockfile.PiecesOff(cf.fit) / 1000)
 
 
 def Joins(cmap, board_us, runs, local):
@@ -336,8 +335,13 @@ def WorstStretch(kind, cf, board_us, status, res_us=None, cmap=None):
 		return None
 	total = np.hypot(own, off)
 	i, target = int(np.argmax(total)), TARGETS_US.get(kind)
-	lab, _ = cf.Lab(np.array([starts[i], ends[i]]))
-	return dict(from_board_us=int(starts[i]), to_board_us=int(ends[i]), from_lab_ns=int(lab[0]), to_lab_ns=int(lab[1]),
+	start, end = int(starts[i]), int(ends[i])
+	if res_us is not None and off[i] > own[i]: # the box's fault: name its piece, which two of the recorder's can touch
+		touching = np.flatnonzero((hi >= start) & (lo <= end))
+		p = touching[np.argmax(box[touching])]
+		start, end = max(int(lo[p]), int(b[0])), min(int(hi[p]), int(b[-1]))
+	lab, _ = cf.Lab(np.array([start, end]))
+	return dict(from_board_us=start, to_board_us=end, from_lab_ns=int(lab[0]), to_lab_ns=int(lab[1]),
 		from_tai=TaiText(int(lab[0])), to_tai=TaiText(int(lab[1])), recorder_to_board=round(float(own[i]), 2),
 		board_to_lab=round(float(off[i]), 2), total=round(float(total[i]), 2),
 		over=0 if target is None else int((total > target).sum()), of=len(total))

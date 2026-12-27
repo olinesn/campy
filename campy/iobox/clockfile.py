@@ -162,15 +162,46 @@ def _Stats(r):
 
 def LocalOffset(residuals):
 	"""
-	How far a line is from the edges around each edge: per edge, the median residual of the LOCAL_EDGES around it (all of
-	them when there are fewer). A line bent by a jump in the clock is off by this much there, and so is every time read
-	from it. One edge that came late on its own hardly moves it, nor the line.
+	How far a line is from the edges around each edge: per edge, the median residual of the LOCAL_EDGES around it, and of
+	the first or last 3 for the two at either end (two edges off there are half a stretch of LOCAL_EDGES or less). A line
+	bent by a jump in the clock is off by this much there, and so is every time read from it. One edge that came late on its
+	own hardly moves it, nor the line.
 	"""
 	r = np.asarray(residuals, np.float64)
-	if len(r) <= LOCAL_EDGES:
+	if len(r) <= 3:
 		return np.full(len(r), np.median(r) if len(r) else 0.0)
-	mid = np.median(np.lib.stride_tricks.sliding_window_view(r, LOCAL_EDGES), axis=1)
-	return mid[np.clip(np.arange(len(r)) - LOCAL_EDGES // 2, 0, len(mid) - 1)]
+	out = np.empty(len(r))
+	out[:2], out[-2:] = np.median(r[:3]), np.median(r[-3:])
+	if len(r) >= LOCAL_EDGES:
+		out[2:-2] = np.median(np.lib.stride_tricks.sliding_window_view(r, LOCAL_EDGES), axis=1)
+	return out
+
+
+def PiecesOff(fit):
+	"""
+	How far off lab time each piece of a fit may be, ns: (per segment) its line's worst offset from its own edges
+	(residual_local_ns; residual_max_ns, never less, in a file from before it), or how far apart the lines on either side
+	are, if that is more: neighbours where they meet, and the two beside a piece in its middle, which a clock that steps
+	and stays leaves the whole step apart. What two neighbours are apart by is put down to the less clean one. Steps calls
+	only what no honest clock explains a step; this is for grading, against a target that can be smaller.
+	"""
+	segs = fit.get("segments") or []
+	own = [s.get("residual_local_ns", s.get("residual_max_ns")) for s in segs]
+	own = np.array([0.0 if o is None else float(o) for o in own])
+	out = own.copy()
+
+	def Apart(a, b, at):
+		ya, yb = (float(s["ns_per_us"]) * (at - int(s["board0_us"])) for s in (a, b))
+		return abs(int(b["lab0_ns"]) - int(a["lab0_ns"]) + yb - ya)
+	meets = [int(a["to_board_us"]) == int(b["from_board_us"]) for a, b in zip(segs, segs[1:])]
+	for i, touching in enumerate(meets):
+		if touching:
+			worse = i if own[i] >= own[i + 1] else i + 1
+			out[worse] = max(out[worse], Apart(segs[i], segs[i + 1], int(segs[i]["to_board_us"])))
+			if i + 1 < len(meets) and meets[i + 1]:
+				mid = (int(segs[i + 1]["from_board_us"]) + int(segs[i + 1]["to_board_us"])) // 2
+				out[i + 1] = max(out[i + 1], Apart(segs[i], segs[i + 2], mid))
+	return out
 
 
 def _Line(x, y, floor_ns):
@@ -285,7 +316,8 @@ def FitEdges(board_us, lab_ns, route, holdover=(), segment_s=SEGMENT_S, gap_s=No
 				lab0_ns=lab0, ns_per_us=b, n=int(keep.sum()), rejected=int((~keep).sum()),
 				residual_rms_ns=round(float(np.sqrt(np.mean(res[keep] ** 2))), 1) if keep.any() else None,
 				residual_max_ns=round(float(np.abs(res[keep]).max()), 1) if keep.any() else None,
-				residual_local_ns=round(float(np.abs(LocalOffset(res[keep])).max()), 1) if keep.any() else None))
+				# Of the rejected ones too: several in a row are the clock on another time there, not late stamps
+				residual_local_ns=round(float(np.abs(LocalOffset(res)).max()), 1) if keep.any() else None))
 		seg_here[0]["from_board_us"] = int(x_all[0])
 		for s, nxt in zip(seg_here, seg_here[1:]):
 			s["to_board_us"] = nxt["from_board_us"]

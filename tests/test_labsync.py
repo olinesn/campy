@@ -669,6 +669,66 @@ def test_a_box_clock_that_steps_and_comes_back_fails_what_it_moved(rec):
 	assert cam["worst_stretch"]["from_board_us"] <= 1820e6 and cam["worst_stretch"]["to_board_us"] >= 1808e6
 
 
+def boxed(rec, stamps, seconds=1200, jitter_ns=800, seed=1):
+	"""A recording whose box clock is stamps(ns, up) of the Pi's honest stamps, for the edges at up (board us)."""
+	sync, board = start(rec), Board()
+	ns, up = board.PiStamps(sync, seconds, jitter_ns=jitter_ns, seed=seed)
+	fit = clockfile.FitRouteA(sync, stamps(ns, up), 37, 2500)
+	clockfile.Write(str(rec), "rig-box", {"a": fit}, "a", recording={"sync_seed": sync["seed"], "t0_board_us": T0,
+		"folder": rec.name}, **GOOD)
+	session(rec, board)
+	return board, sync
+
+
+@pytest.mark.parametrize("step_us", [200, 2000, 20_000])
+def test_a_box_clock_that_steps_in_its_first_seconds_never_reads_meets(rec, step_us):
+	# The three edges before the step were rejected as outliers, and what was left lay on a clean line: the whole recording
+	# was off by the step and read "meets" (a red team of this grading, as the next three)
+	board, sync = boxed(rec, lambda ns, up: ns + step_us * 1000 * (up > 3e6))
+	cameras(rec, 1200)
+	_, _, s = run(rec, "--stream", "audio:mic={}".format(edges(rec, sync, seconds=1200)))
+	assert np.abs(camera_errors_ns(rec, board, sync)[0]).min() > 0.9e3 * step_us # every frame is
+	assert s["CamA"]["verdict"] != "meets" and s["mic"]["verdict"] != "meets"
+
+
+@pytest.mark.parametrize("scatter_ns,step_us,at_s", [(5000, 32, 606), (5000, 36, 606), (5000, 28, 603), (3000, 25, 603)])
+def test_a_box_clock_that_steps_by_little_more_than_the_cameras_target_never_reads_meets(rec, scatter_ns, step_us, at_s):
+	# Too small a step for the fit to call one (Steps), and each piece clean enough: half the recording was over 20 us off
+	board, sync = boxed(rec, lambda ns, up: ns + step_us * 1000 * (up > at_s * 1e6), jitter_ns=scatter_ns, seed=2)
+	cameras(rec, 1200)
+	_, _, s = run(rec)
+	assert np.abs(camera_errors_ns(rec, board, sync)[0]).max() > 20_000 and s["CamA"]["verdict"] != "meets"
+	assert s["CamA"]["worst_stretch"]["from_board_us"] <= at_s * 1e6 + 30e6 and s["CamA"]["worst_stretch"]["over"] >= 1
+
+
+@pytest.mark.parametrize("where,samples", [("end, in a full piece", 10), ("end, in a new piece", 10),
+	("end, in a new piece", 1000), ("start", 10)])
+def test_samples_lost_two_pulses_from_either_end_of_a_stream_never_read_meets(rec, where, samples):
+	# Two pulses are outvoted by the three beside them, and at an end there is no next piece to disagree with. In a new
+	# piece of their own they are in no line at all, and a loss of 40 ms passed
+	board, sync = hour(rec)
+	seconds, up = HOUR, syncmatch.SyncEdges(sync, (HOUR + 60) * 1e6)[0] / 1e6
+	if where == "end, in a new piece":
+		first = np.flatnonzero(up >= HOUR - 30)[0]
+		seconds = (up[first + 1] + up[first + 2]) / 2
+	up = up[up < seconds]
+	at_s = (up[1] + up[2]) / 2 if where == "start" else (up[-3] + up[-2]) / 2
+	_, _, s = run(rec, "--stream", "audio:mic={}".format(edges(rec, sync, seconds=seconds, lost=(at_s, samples))))
+	assert s["mic"]["recorder_to_board"]["matched"] == len(up) and s["mic"]["verdict"] == "fails"
+
+
+def test_the_stretch_named_is_the_one_with_the_boxs_fault_in_it(rec):
+	# A recorder started 28 s late: its stretches aren't the box's pieces, two of them touch the bad one, and its own noise
+	# picked between them
+	board, sync = boxed(rec, lambda ns, up: ns + 2_000_000 * ((up > 1808e6) & (up < 1820e6)), seconds=2400)
+	pulses = np.stack(syncmatch.SyncEdges(sync, 2400e6), 1) / 1e6
+	np.save(rec / "probe.npy", np.ceil(recorder_board_s(pulses[pulses[:, 0] > 28], 25.0, 28.0) * 30_000) / 30_000)
+	_, _, s = run(rec, "--stream", "openephys:probeA={}".format(rec / "probe.npy"))
+	worst = s["probeA"]["worst_stretch"]
+	assert s["probeA"]["verdict"] == "fails" and worst["board_to_lab"] > worst["recorder_to_board"]
+	assert worst["from_board_us"] <= 1808e6 and worst["to_board_us"] >= 1820e6
+
+
 def test_one_pulse_late_on_its_own_fails_nothing(rec):
 	# One edge of 6,000 moves its piece's line by about a fiftieth of how late it is, so no row is off by more than the
 	# target: a stamp 45 us late (the box keeps those under 50) and a pulse 150 us late, against targets of 20 and 100

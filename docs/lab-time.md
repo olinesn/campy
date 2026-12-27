@@ -71,12 +71,12 @@ It writes `labclock.json` (`campy-labclock/1`), with the box's clock (route, hol
 
 The targets, at the 99th percentile: cameras 20 µs (each trigger's lab time), audio 100 µs, Open Ephys, NI and OneBox streams 50 µs, probe streams 75 µs. The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile. A single edge's residual includes its sampling error, which the fit averages over many edges, so the estimate errs high. It leaves out route a's stamp delay, a bias the box measures and subtracts.
 
-**One bad stretch fails the stream.** Thirty seconds is under 1% of an hour, so the whole stream's 99th percentile can't show it: 0.4 ms of samples lost half an hour into an audio file put about 30 s of it up to 0.2 ms off, and that figure stayed at 22 µs. So each stretch of about 30 s, the length of the fits' own pieces, is held to the same target. Its error is the larger of two things, together with the box's own fit there:
+**One bad stretch fails the stream.** Thirty seconds is under 1% of an hour, so the whole stream's 99th percentile can't show it: 0.4 ms of samples lost half an hour into an audio file put about 30 s of it up to 0.2 ms off, and that figure stayed at 22 µs. So each stretch of about 30 s, the length of the fits' own pieces, is held to the same target. Its error is the root sum of squares of the recorder's fit's and the box's, and each of those is the larger of two things:
 
-- how far the fitted line is from the pulses around it: the median over 5 pulses, about 3 s. A line bent by lost samples, or by a pulse at the wrong time, is off by that much, and so is every time read from it;
-- how far the recorder's line is from its neighbour's where the two pieces meet. Samples lost within a second or so of there leave both lines clean, and only the two no longer meet.
+- how far the fitted line is from the pulses around it: the median over 5 pulses, about 3 s, or over the first or last 3 at either end. A line bent by lost samples, or by a pulse at the wrong time, is off by that much, and so is every time read from it;
+- how far the line is from its neighbour's where the two pieces meet. Samples lost within a second or so of there leave both lines clean, and only the two no longer meet. For the box, also how far apart the lines on either side of a piece are, which shows a clock that stepped inside it and stayed.
 
-One pulse that comes late on its own doesn't count, since it hardly moves the line. In `labclock.json`, each stream's `worst_stretch` has its start and end (lab time and board time), its error (`total`, in µs, from `recorder_to_board` and `board_to_lab`), and how many stretches are over the target (`over`, of `of`). When one is, `campy-labsync` prints it.
+One pulse that comes late on its own doesn't count, since it hardly moves the line. So samples lost between a stream's last two pulses, or its first two, don't show: about its first or last second. In `labclock.json`, each stream's `worst_stretch` has its start and end (lab time and board time), its error (`total`, in µs, from `recorder_to_board` and `board_to_lab`), and how many stretches are over the target (`over`, of `of`). When one is, `campy-labsync` prints it.
 
 **A camera's first trigger isn't certain** when the camera was not grabbing before the trigger started and `campy-align` had to place it. If it is one trigger off, every frame of that camera is one frame period off (16.7 ms at 60 fps), however good the box's clock is. So `campy-labsync` marks each of the camera's rows `unsure` and grades it "not verified", with the reason, unless `alignment.json` says the start is certain: the camera was grabbing before the trigger started, or its arrival times put it, without doubt, against a camera that was. The reason is one of:
 
@@ -121,12 +121,13 @@ It called no honest recording a step without a gap or with one of a minute (7,50
 
 It doesn't find:
 
-- a clock that steps and is back within about 16 s (for 2 ms; up to about 35 s for 100 µs). The times in between are wrong;
-- many of the steps inside the fit's first or last segment, more than about 2 s from its join. After one in the first segment, everything later is off by the step;
+- a clock that steps and is back within about 16 s (for 2 ms; up to about 35 s for 100 µs). The times in between are wrong. The grading by stretches does find it when it bends the fit by more than a stream's target;
+- many of the steps inside the fit's first or last segment, more than about 2 s from its join. After one in the first segment, everything later is off by the step. The grading finds those too, unless only the fit's very first or last edge is on the other side;
+- a step smaller than about 30 µs. The grading holds the cameras to 20 µs, and finds nearly all of those: of 600 steps of 25 to 40 µs that stayed, with stamps that scattered by up to 5 µs, it missed one. It called none of 480 honest hours over;
 - a small step in a long gap: one of 100 µs in 5 minutes, or 500 µs in half an hour. Everything on one side of the gap is then off by that much;
 - a clock dragged by up to about 3 ppm, which looks like a crystal changing its rate: 2 ppm for 1,000 s puts everything after it 2 ms off. Many small steps through most of a recording can pass the same way.
 
-The first two mostly show in that segment's own residuals (`residual_rms_ns`), but in a long recording not in the 99th percentile the streams are graded on. The other way round, a crystal that swings by 0.4 ppm and back every 2 minutes is taken for a step.
+What the grading finds reads "fails", and the rest passes. The other way round, a crystal that swings by 0.4 ppm and back every 2 minutes is taken for a step.
 
 Each case of the lab clock's bench test B10 is reported as above:
 

@@ -593,10 +593,17 @@ def test_each_piece_says_how_far_its_line_is_from_the_edges_around_it():
 	r[20:30] = 9_000
 	assert np.abs(clockfile.LocalOffset(r)).max() == 9_000
 	assert list(clockfile.LocalOffset([1.0, 5.0, 3.0])) == [3.0] * 3 and len(clockfile.LocalOffset([])) == 0
+	assert list(clockfile.LocalOffset([0, 0, 0, 7, 7])) == [0, 0, 0, 7, 7] # two at an end, which three outvote
+	assert list(clockfile.LocalOffset([0, 0, 0, 7])) == [0] * 4 # one at an end is one late edge
 	board = np.arange(0, 120_000_000, 500_000)
 	lab = LAB0_NS + board * 1000
 	bent = lab + 40_000 * ((board > 40e6) & (board < 50e6)) # under the 50 us an edge may be off: kept in the fit
 	fit = clockfile.FitEdges(board, bent, "a")
 	off = [s["residual_local_ns"] for s in fit["segments"]]
 	assert 20_000 < off[1] < 40_000 and max(off[0], off[2], off[3]) < 1
-	assert [s["residual_local_ns"] for s in clockfile.FitEdges(board, lab, "a")["segments"]] == [0.0] * 4
+	honest = clockfile.FitEdges(board, lab, "a")
+	assert [s["residual_local_ns"] for s in honest["segments"]] == [0.0] * 4 and clockfile.PiecesOff(honest).max() < 1
+	# A clock that steps 8 us at a join and stays: each piece is clean, and the two there are 8 us apart
+	stayed = clockfile.FitEdges(board, lab + 8_000 * (board >= 60e6), "a")
+	assert max(s["residual_local_ns"] for s in stayed["segments"]) < 1 and stayed["steps"] == []
+	assert clockfile.PiecesOff(stayed).max() == pytest.approx(8_000, abs=10)
