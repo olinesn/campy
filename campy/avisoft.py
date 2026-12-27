@@ -293,18 +293,6 @@ def FormatText(fmt):
 	return "{:g} kHz, {} channel{}, {}-bit".format(fmt[0] / 1000, fmt[1], "" if fmt[1] == 1 else "s", fmt[2])
 
 
-def StillRuns(pid):
-	"""Whether the program with this process id runs; not one that has ended, though whoever started it hasn't collected
-	it yet (a zombie). False with no id."""
-	import psutil
-	try:
-		return pid is not None and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-	except psutil.NoSuchProcess:
-		return False
-	except psutil.Error:
-		return True # it is there, but says no more
-
-
 def OpenAlone(path):
 	"""
 	path open to read and write, while no other program has it open; OSError when one does. On Windows, where RECORDER
@@ -696,6 +684,7 @@ class Avisoft:
 		self.config_folder = config_folder or ConfigFolder()
 		self.proc, self.folder, self.record = None, None, None
 		self.killed = None # Stop: how RECORDER didn't close, when it was killed
+		self.ending = None # Stop: the RECORDER whose end is written (StillThere)
 		if not section.get("config"):
 			raise AvisoftError("avisoft.config: give RECORDER's configuration, the name of one in {} or the path to an "
 				".ini.".format(self.config_folder))
@@ -809,7 +798,7 @@ class Avisoft:
 				"has free space and lets you write to it.".format(folder, e.strerror or e))
 		exe = self.section["exe"]
 		args = [exe, "/CFG={}".format(name), "/DIR={}".format(folder), "/AUT"]
-		self.folder = folder
+		self.folder, self.ending = folder, None
 		ring = bool(self.section.get("ring"))
 		self.record = {"program": exe, "args": args[1:], "config": name, "sync_channel": self.section["sync_channel"],
 			"ring": ring, "started": None, "stopped": None, "files": {}}
@@ -881,6 +870,7 @@ class Avisoft:
 		self.stuck = False # still there when campy went on, whatever the kill did
 		if proc is None:
 			return "not running"
+		self.ending = proc
 		if proc.poll() is not None:
 			text = "it had closed by itself during the recording (exit code {})".format(proc.returncode)
 			return self.Ended(text)
@@ -922,12 +912,19 @@ class Avisoft:
 
 	unfinished = "" # what the last end said of the .wav files RECORDER didn't finish (Mended)
 
+	def StillThere(self):
+		"""Whether the RECORDER whose end is written still runs, as one that outlived its kill does. Its own process is
+		asked, never the computer's list of them: Windows can list a program as running for up to 8 ms after it has ended
+		(measured on Windows 11), and campy comes here right after its kill."""
+		proc = self.proc or self.ending
+		return proc is not None and proc.poll() is None
+
 	def Ended(self, text):
 		"""RECORDER ended (text: how): the .wav files it didn't finish given their header (Mended), its ring buffer's files
 		removed, avisoft.json written. The text to say."""
 		self.unfinished = ""
 		if self.folder is not None:
-			if self.record is not None and not StillRuns(self.record.get("pid")): # one that outlived its kill holds its files
+			if self.record is not None and not self.StillThere(): # one that outlived its kill holds its files
 				self.unfinished, _ = Mended(self.folder, self.record) # first: the ring buffer's header says the sample rate
 			text += self.RemoveRing()
 			text += "; " + self.unfinished if self.unfinished else ""
