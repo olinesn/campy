@@ -285,6 +285,236 @@ def test_recorder_that_died_during_the_recording_is_said(tmp_path):
 	assert a.Stop() == "it had closed by itself during the recording (exit code 4)"
 
 
+# ------------------------------------------------------------------ the .wav files RECORDER didn't finish
+
+# The configuration with its channels and their rate, as RECORDER USGH 4.4.2.36 saves them (two microphones on a 416H,
+# 26 December 2026; an UltraSoundGate that isn't there keeps its own rate)
+RATED = INI.replace("typech0=11\r\n", "active0=1\r\nname0=ch1\r\ndeviceid0=0\r\nchannel0=0\r\nactive1=1\r\nname1=ch2\r\n"
+	"deviceid1=0\r\nchannel1=1\r\nactive2=0\r\nfAbtast0=25000\r\nformat0=1\r\noutfAbtast0=-22050\r\nfAbtast1=250000\r\n"
+	"format1=1\r\n") + "[enabledecimation]\r\nchannels=0\r\n"
+
+
+def killed(tmp_path, name, config=INI, **given):
+	# A recording whose RECORDER ignores the request to close, so campy kills it: (its audio folder, what Stop said)
+	a = recorder(tmp_path, name=name, stop_timeout_s=0.5, **given)
+	(tmp_path / name).write_bytes(config.encode())
+	a.Start(str(tmp_path / "rec"))
+	audio = tmp_path / "rec" / "audio"
+	deadline = time.monotonic() + 10
+	while "splits" in name and not any(p.stat().st_size > 44 for p in audio.glob("ch1/*_00002.wav")) and \
+			time.monotonic() < deadline:
+		time.sleep(0.05)
+	closed = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in audio.glob("ch*/*.wav") if p.read_bytes()[:4] == b"RIFF"}
+	said = a.Stop()
+	assert said.startswith("killed: ") and not a.Running()
+	assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in closed} == closed # a file RECORDER closed isn't touched
+	return audio, said
+
+
+def opens(path, rate=25000):
+	# The file opens at its rate, and holds every sample RECORDER wrote (the stand-in's are all 1)
+	with wave.open(str(path)) as w:
+		assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (rate, 1, 2)
+		assert w.readframes(w.getnframes()) == b"\x01\x00" * ((os.path.getsize(path) - 44) // 2) != b""
+
+
+@pytest.mark.parametrize("ring, config, source", [(True, INI, "ring.wav"), (False, RATED, "campytwomicsstubborn.ini")],
+	ids=["the ring buffer", "the configuration"])
+def test_a_killed_recorders_wav_files_get_the_header_they_lack(tmp_path, ring, config, source):
+	# RECORDER writes a file's header only as it closes it. On a Dell Pro Tower Plus (26 December 2026, RECORDER USGH
+	# 4.4.2.36), each RECORDER that campy or Task Manager killed left 44 zeros there, in both channels' files, 3 of 3
+	# recordings: no program opened them, and campy said only that the last file may lack its end
+	audio, said = killed(tmp_path, "twomicsstubborn.ini", config, ring=ring)
+	names = [os.path.join(ch, "campytwomicsstubborn_00001.wav") for ch in ("ch1", "ch2")]
+	for name in names:
+		opens(audio / name)
+	assert said.endswith("; RECORDER hadn't finished {0} (25 kHz, as {2} says) and {1} (25 kHz, as {2} says): no program could "
+		"open them, so campy put back the header each lacked. The last moments of the sound may be missing".format(*names,
+		source)), said
+	record = avisoft.Recorded(str(tmp_path / "rec"))
+	assert record["end"] == said and "not_mended" not in record and list(record["files"]) == names
+	assert record["mended"] == [{"file": name, "rate": 25000, "channels": 1, "bits": 16, "from": source} for name in names]
+	assert not (audio / "ring.wav").exists() # removed only once its header had been read
+
+
+def test_a_killed_recorders_last_file_gets_the_header_of_the_one_before_it(tmp_path):
+	# RECORDER splits a long recording: the files before the last are closed, and say the format when nothing else does
+	audio, said = killed(tmp_path, "splitsstubborn.ini")
+	first, last = (os.path.join("ch1", "campysplitsstubborn_0000{}.wav".format(n)) for n in (1, 2))
+	opens(audio / last)
+	assert "RECORDER hadn't finished {} (25 kHz, as {} says): no program could open it".format(last, first) in said, said
+	assert [m["file"] for m in avisoft.Recorded(str(tmp_path / "rec"))["mended"]] == [last]
+
+
+def test_a_killed_recorders_file_with_nothing_to_say_its_rate_is_left_and_said(tmp_path):
+	# Never a guess: at a wrong rate the file would open, with every time and pitch in it wrong
+	audio, said = killed(tmp_path, "stubborn.ini")
+	name = os.path.join("ch1", "campystubborn_00001.wav")
+	raw = (audio / name).read_bytes()
+	assert raw[:44] == bytes(44) and raw[44:] == b"\x01\x00" * (len(raw) // 2 - 22)
+	assert ("; {} can't be opened as it is: RECORDER hadn't finished it, so it has no header, and nothing beside it says its "
+		"sample rate. Its sound is in it: import it as raw data".format(name)) in said, said
+	record = avisoft.Recorded(str(tmp_path / "rec"))
+	assert "mended" not in record and [m["file"] for m in record["not_mended"]] == [name] and record["end"] == said
+
+
+def test_a_recorder_still_there_is_never_touched(tmp_path):
+	# It may outlive its kill (stuck in its USB driver), and then its end is written while it runs. Its files are its own
+	# as long as it does, whatever asks: nothing waited for, nothing said, and nothing written over what it writes
+	a = recorder(tmp_path, name="stubborn.ini", stop_timeout_s=0.5)
+	(tmp_path / "stubborn.ini").write_bytes(RATED.encode())
+	a.Start(str(tmp_path / "rec"))
+	audio = tmp_path / "rec" / "audio"
+	wav = audio / "ch1" / "campystubborn_00001.wav"
+	try:
+		assert a.Ended("it still hasn't ended") == "it still hasn't ended" and a.unfinished == ""
+		# Asked for all the same, as campy-session post does, which has no RECORDER to ask after: the file is held
+		mended, left = avisoft.MendWavs(str(audio), {"config": "campystubborn.ini"}, tries=2, pause_s=0)
+		assert mended == [] and [m["file"] for m in left] == [os.path.join("ch1", wav.name)]
+		assert left[0]["why"].startswith("may not open as it is: campy couldn't open it (") and a.Running()
+		assert wav.read_bytes()[:44] == bytes(44)
+	finally:
+		a.Stop()
+	opens(wav) # once it has gone
+
+
+def unfinished(path, samples=b"\x02\x00" * 5000, after=b""):
+	# A .wav file as a killed RECORDER leaves it, from this morning
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_bytes(bytes(44) + samples + after)
+	os.utime(path, (1.7e9, 1.7e9))
+	return path
+
+
+def hold(path):
+	# The file open in another program: on Windows any program that reads it; elsewhere one that locks it (avisoft.OpenAlone)
+	f = open(path, "rb")
+	if not WINDOWS:
+		import fcntl
+		fcntl.flock(f, fcntl.LOCK_SH)
+	return f
+
+
+def test_a_file_another_program_holds_is_left_until_it_is_let_go(tmp_path, monkeypatch):
+	wav = unfinished(tmp_path / "ch1" / "a.wav")
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+	was, name = wav.read_bytes(), os.path.join("ch1", "a.wav")
+	with hold(wav):
+		slept = []
+		monkeypatch.setattr(avisoft.time, "sleep", slept.append)
+		mended, left = avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"})
+		assert mended == [] and [m["file"] for m in left] == [name] and wav.read_bytes() == was
+		assert re.fullmatch(r"may not open as it is: campy couldn't open it \(.+\) to put back the header it may lack\. Another "
+			r"program may have it open: once none has, campy-session post <the recording's folder> puts it back", left[0]["why"])
+		assert sum(slept) == pytest.approx(1.9) # tried again for as long as the ring buffer's files are
+	# One held for a moment (Windows' indexer, a virus scanner) is tried again
+	held = [hold(wav)]
+	monkeypatch.setattr(avisoft.time, "sleep", lambda s: held.pop().close())
+	mended, left = avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"})
+	assert [m["file"] for m in mended] == [name] and left == [] and held == []
+	opened = wav.read_bytes()
+	assert opened[:4] == b"RIFF" and opened[44:] == was[44:] and wav.stat().st_mtime == 1.7e9 # when it was recorded
+
+
+def test_a_file_recorder_lets_nobody_read_is_left(tmp_path, monkeypatch):
+	# RECORDER refuses its open file to every program, readers too (a sharing violation, on Windows)
+	wav = unfinished(tmp_path / "ch1" / "a.wav")
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+
+	def refused(path, *args, **kwargs):
+		if str(path).endswith(".wav"):
+			raise PermissionError(13, "The process cannot access the file")
+		return open(path, *args, **kwargs)
+	with monkeypatch.context() as m:
+		m.setattr(avisoft, "open", refused, raising=False)
+		m.setattr(avisoft, "OpenAlone", None) # never asked for
+		mended, left = avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"}, tries=2, pause_s=0)
+	assert mended == [] and len(left) == 1 and "(The process cannot access the file)" in left[0]["why"]
+	assert wav.read_bytes()[:44] == bytes(44)
+
+
+def test_a_file_that_gets_its_header_meanwhile_keeps_it(tmp_path, monkeypatch):
+	# Between campy's look at a file and its opening of it, another campy (campy-session post by hand, say) mends it: the
+	# header that is there by then isn't written over, nor said as this one's doing
+	wav, formats = unfinished(tmp_path / "ch1" / "a.wav"), avisoft.Formats
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+	theirs = []
+
+	def meanwhile(*args):
+		assert avisoft.PutHeader(str(wav), (50000, 1, 16)) is True # another rate, to tell whose it is
+		theirs.append(wav.read_bytes())
+		return formats(*args)
+	monkeypatch.setattr(avisoft, "Formats", meanwhile)
+	assert avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"}) == ([], [])
+	assert [wav.read_bytes()] == theirs
+
+
+def test_a_mended_file_is_the_one_recorder_would_have_closed(tmp_path):
+	# The stand-in's own file, whole: untouched; its header taken out, as if RECORDER had been killed between its closing
+	# chunks (TIME, bext: not sound) and the header: put back, byte for byte
+	a = recorder(tmp_path)
+	(tmp_path / "lab416.ini").write_bytes(RATED.encode())
+	a.Start(str(tmp_path / "rec"))
+	said = a.Stop()
+	wav = tmp_path / "rec" / "audio" / "ch1" / "campylab416_00001.wav"
+	whole, record = wav.read_bytes(), avisoft.Recorded(str(tmp_path / "rec"))
+	assert "header" not in said and a.unfinished == "" and "mended" not in record and whole[-866:-862] == b"bext"
+	os.utime(wav, (1.7e9, 1.7e9))
+	assert avisoft.MendWavs(str(wav.parent.parent), record) == ([], [])
+	assert wav.read_bytes() == whole and wav.stat().st_mtime == 1.7e9
+	unfinished(wav, whole[44:])
+	assert [m["from"] for m in avisoft.MendWavs(str(wav.parent.parent), record)[0]] == ["campylab416.ini"]
+	assert wav.read_bytes() == whole and wav.stat().st_mtime == 1.7e9
+
+
+@pytest.mark.parametrize("content, why", [
+	(bytes(44) + b"\x02\x00" * 50 + b"\x02", "its 145 bytes aren't a whole number of samples"),
+	(bytes(44 + 32768), "its first samples are zeros too, so it may not be a recording"),
+	(bytes(44), "RECORDER hadn't finished it, and it holds no sound"),
+	(b"", "RECORDER hadn't finished it, and it holds no sound"),
+	(bytes(20) + b"\x02\x00" * 5000, "it begins with neither a .wav file's header nor the zeros RECORDER leaves there"),
+], ids=["half a sample", "all zeros", "no samples", "empty", "something else"])
+def test_an_unusual_file_is_left_as_it_is_and_said(tmp_path, content, why):
+	wav = tmp_path / "ch1" / "a.wav"
+	wav.parent.mkdir()
+	wav.write_bytes(content)
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+	mended, left = avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"})
+	assert mended == [] and len(left) == 1 and why in left[0]["why"], left
+	assert wav.read_bytes() == content
+
+
+def test_the_rate_is_never_guessed(tmp_path):
+	def said(config, channel="ch1"):
+		(tmp_path / "lab.ini").write_bytes(config.encode())
+		return avisoft.ConfigFormat(str(tmp_path / "lab.ini"), channel)
+	assert said(RATED) == said(RATED, "ch2") == (25000, 1, 16)
+	assert said(INI) is None and said(RATED, "ch3") is None # no rate, no such channel (ch3 isn't active)
+	assert said(RATED.replace("format0=1", "format0=0")) is None # a format not seen in a file of RECORDER's
+	assert said(RATED.replace("fAbtast0=25000", "fAbtast0=-25000")) is None
+	assert said(RATED.replace("deviceid1=0", "deviceid1=1")) is None # two UltraSoundGates, two rates
+	assert said(RATED.replace("[enabledecimation]\r\nchannels=0", "[enabledecimation]\r\nchannels=1")) is None
+	assert avisoft.ConfigFormat(str(tmp_path / "none.ini"), "ch1") is None
+	# What stands beside the file disagrees (an earlier run's file at another rate, say): neither is taken
+	wav = unfinished(tmp_path / "ch1" / "b.wav")
+	was = wav.read_bytes()
+	with wave.open(str(tmp_path / "ch1" / "a.wav"), "wb") as w:
+		w.setnchannels(1)
+		w.setsampwidth(2)
+		w.setframerate(250000)
+		w.writeframes(b"\x02\x00" * 100)
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+	mended, left = avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"})
+	assert mended == [] and wav.read_bytes() == was
+	assert "doesn't agree on its format ({}: 250 kHz, 1 channel, 16-bit; lab.ini: 25 kHz, 1 channel, 16-bit)".format(
+		os.path.join("ch1", "a.wav")) in left[0]["why"]
+	# A file in no channel's folder, beside a ring buffer of two channels: it may hold one of them or both
+	from fake_recorder.ringwav import RingWriter
+	wav = unfinished(tmp_path / "other" / "a.wav")
+	RingWriter(str(tmp_path / "other" / "ring.wav"), 25000, 2, 100)
+	assert avisoft.MendWavs(str(tmp_path / "other"))[0] == [] and wav.read_bytes()[:44] == bytes(44)
+
+
 def test_recorder_that_wont_close_is_killed_and_said(tmp_path):
 	a = recorder(tmp_path, name="stubborn.ini", stop_timeout_s=1)
 	a.Start(str(tmp_path / "rec"))
@@ -733,6 +963,29 @@ def test_a_recorder_that_writes_nothing_while_it_runs_is_said(tmp_path, home, ri
 	assert problems == [text]
 
 
+@pytest.mark.parametrize("config", [RATED, INI], ids=["mended", "nothing says its rate"])
+def test_a_recorder_that_crashes_leaves_files_that_open_or_says_what_to_do(tmp_path, home, config):
+	# Ended from Task Manager, or crashed, in the middle of the recording: its .wav file has no header. The page says so
+	# with RECORDER's end, whichever way it went; before, it said nothing of the file
+	d, s, problems = the_devices(tmp_path)
+	(tmp_path / "lab416.ini").write_bytes(config.encode())
+	d.Before(s)
+	d.avisoft.proc.kill()
+	d.avisoft.proc.wait(10)
+	d.Watch(s)
+	assert d.audio == "ended" and len(problems) == 2 and problems[0] == audio_step(d)["text"], problems
+	name = os.path.join("ch1", "campylab416_00001.wav")
+	if config == RATED:
+		opens(tmp_path / "rec" / "audio" / name)
+		assert problems[1] == ("RECORDER USGH's audio: RECORDER hadn't finished {} (25 kHz, as campylab416.ini says): no program "
+			"could open it, so campy put back the header it lacked. The last moments of the sound may be missing.".format(name))
+	else:
+		assert problems[1].startswith("RECORDER USGH's audio: {} can't be opened as it is: ".format(name))
+		assert problems[1].endswith("and the sample rate RECORDER recorded at).")
+	d.After(s, 0)
+	assert len(problems) == 2
+
+
 def test_the_still_watch_can_be_turned_off(tmp_path, home):
 	d, s, problems = the_devices(tmp_path, name="hangs.ini", still_s=0)
 	d.Before(s)
@@ -1028,6 +1281,54 @@ def test_the_audio_step_puts_every_frame_on_the_audios_clock(tmp_path):
 	assert len(rows) == 100 # alignment.json's last trigger
 	assert abs(float(rows[10]["recorder_s"]) - (2.0 + 1.0001 * 0.105)) < 1 / 25000 # frame 10: trigger 11, at 105 ms
 	assert any("matched to the board's plan" in line for line in log.lines)
+
+
+def killed_recording(tmp_path):
+	# a_recording as a killed RECORDER left it, in two channels: no header on either file, the configuration beside them
+	folder, wav, n = a_recording(tmp_path)
+	audio = folder / "audio"
+	for path in (wav, audio / "ch2" / "audio_00001.wav"):
+		unfinished(path, wav.read_bytes()[44:])
+	(audio / "campylab416.ini").write_bytes(RATED.encode())
+	(audio / "avisoft.json").write_text(json.dumps({"sync_channel": 1, "config": "campylab416.ini", "stopped": 1.7e9}))
+	return folder, wav, n
+
+
+def test_the_audio_step_matches_a_mended_file_as_it_does_a_whole_one(tmp_path):
+	folder, wav, n = a_recording(tmp_path / "whole")
+	state, whole = post.StepAudio(str(folder), {}, Log())
+	results = {end: open(str(wav)[:-4] + end).read() for end in ("_frames.csv", "_syncmatch.csv")}
+	assert state == "done" and "{0} of {0} pulses matched".format(n) in whole
+	# Before, campy-syncmatch refused it: not a WAV file this can read (file does not start with RIFF id)
+	folder, killed_wav, _ = killed_recording(tmp_path / "killed")
+	state, text = post.StepAudio(str(folder), {}, Log())
+	names = [os.path.join(ch, "audio_00001.wav") for ch in ("ch1", "ch2")]
+	assert (state, text) == ("done", "{}; RECORDER hadn't finished {} (25 kHz, as campylab416.ini says) and {} (25 kHz, as "
+		"campylab416.ini says): no program could open them, so campy put back the header each lacked. The last moments of the "
+		"sound may be missing".format(whole, *names))
+	assert {end: open(str(killed_wav)[:-4] + end).read() for end in results} == results
+	assert killed_wav.read_bytes() == wav.read_bytes() and killed_wav.stat().st_mtime == 1.7e9
+	record = avisoft.Recorded(str(folder))
+	assert [m["file"] for m in record["mended"]] == names and record["stopped"] == 1.7e9
+	assert post.StepAudio(str(folder), {}, Log()) == ("done", whole) # a second time: nothing to mend, nothing said of it
+	assert avisoft.Recorded(str(folder)) == record
+
+
+def test_the_audio_step_mends_without_a_sync_line_and_fails_on_a_file_it_cant(tmp_path):
+	folder, wav, _ = killed_recording(tmp_path / "a")
+	os.remove(folder / "sync.json")
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert state == "skipped" and text.startswith("no sync.json: ") and "; RECORDER hadn't finished " in text
+	assert wav.read_bytes()[:4] == b"RIFF"
+	# Nothing says the rate: said once, not again as campy-syncmatch's refusal of the same file
+	folder, wav, _ = killed_recording(tmp_path / "b")
+	os.remove(folder / "audio" / "campylab416.ini")
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert state == "failed" and text.count("nothing beside it says its sample rate") == 2 and "WAV file" not in text, text
+	assert text.startswith(os.path.join("ch1", "audio_00001.wav") + " can't be opened as it is: ")
+	assert wav.read_bytes()[:44] == bytes(44) and len(avisoft.Recorded(str(folder))["not_mended"]) == 2
+	os.remove(folder / "sync.json")
+	assert post.StepAudio(str(folder), {}, Log())[0] == "failed" # no pulses to match, but files nobody can open
 
 
 def test_the_audio_step_reads_a_file_with_every_channel(tmp_path):

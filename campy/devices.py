@@ -395,6 +395,8 @@ class Devices:
 				self.audio_dialog) if self.audio_dialog else "", self.StillsText(), self.GoesOn(starting))
 			self.Step("Audio", "failed", self.audio_end)
 			s.Problem(self.audio_end)
+			if a.unfinished: # its .wav files, which it had no time to finish: given their header, or not and what to do
+				s.Problem("RECORDER USGH's audio: {}.".format(a.unfinished))
 			return
 		# Its dialogs, hidden ones too, at each call: they go with RECORDER, and read every 2 s (before), one that came
 		# up less than 2 s before RECORDER closed was lost. The listing sends RECORDER no message (avisoft.Listed)
