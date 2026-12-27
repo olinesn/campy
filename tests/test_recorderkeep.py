@@ -193,11 +193,13 @@ def test_campy_session_killed_while_it_closes_recorder(tmp_path, started, alerts
 	r.Gone()
 	r.recorder.wait(HANG_S)
 	assert r.keeper_process.wait(HANG_S) == 0
-	assert r.Record()["end"] == KILLED
+	end = r.Record()["end"]
+	assert end.startswith(KILLED), end
 	text, = alerts.Texts() # the one alert says how it ended: no second one
-	assert text.endswith("Nothing else was recording. RECORDER USGH: {}.".format(KILLED)), text
+	assert text.endswith("Nothing else was recording. RECORDER USGH: {}.".format(end)), text
 
 
+# How its end begins: what campy could do about its .wav files may follow (avisoft.Avisoft.Ended)
 KILLED = "killed: it didn't close within 1 s (avisoft.stop_timeout_s), so its last .wav file may lack its end; asked by " \
 	"RECORDER's keeper, as campy-session was gone"
 
@@ -208,11 +210,13 @@ def test_recorder_that_has_to_be_killed_after_the_cameras_brings_a_second_alert(
 	assert until(lambda: alerts.Texts()), r.Log()
 	r.end.touch()
 	r.recorder.wait(HANG_S)
-	assert r.keeper_process.wait(HANG_S) == 0 and r.Record()["end"] == KILLED
+	assert r.keeper_process.wait(HANG_S) == 0
+	end = r.Record()["end"]
+	assert end.startswith(KILLED), end
 	first, second = alerts.Texts()
 	assert first == GONE
 	assert re.fullmatch(r":red_circle: RECORDER USGH had to be killed at {} in the recording 2026-12-26_20-15-00, after "
-		r"campy-session had gone: {}\. The cameras had ended\.".format(AT, re.escape(KILLED)), second), second
+		r"campy-session had gone: {}\. The cameras had ended\.".format(AT, re.escape(end)), second), second
 	assert alerts.times[1] >= r.Record()["stopped"] # RECORDER first: the alert never holds up its closing
 
 
