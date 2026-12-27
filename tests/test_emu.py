@@ -454,8 +454,7 @@ def stalled_grabs(camera, clock, n, poll=0.005):
 def test_a_stall_refuses_grabs_until_just_before_its_frame_on_the_pulses_time(monkeypatch):
 	# "*:stall@3+0.3" at 20 fps, on a clock of the test's own: frame 3 is due 0.3 s after its pulse (0.15 s), and
 	# every grab is refused until STALL_WAKE_SEC before that, then the next waits for it. Timed from the pulse, not
-	# from when the camera asked (test_a_stall_ends_on_the_same_pulse_for_every_camera has it on the real clock,
-	# with a bound a busy runner allows: a stall timed from the ask passes that one)
+	# from when the camera asked
 	clock = FakeClock()
 	monkeypatch.setattr(emu, "time", clock)
 	period, pause = 1 / 20.0, 0.3
@@ -493,44 +492,26 @@ def test_a_stall_is_on_its_frame_only(monkeypatch):
 		assert clock.t == pytest.approx(start.value + n / 20.0)
 
 
-def test_a_stall_ends_on_the_same_pulse_for_every_camera():
+def test_a_stall_ends_on_the_same_pulse_for_every_camera(monkeypatch):
 	# CAMPY_EMU_FAULTS "*:stall@3+0.3": every camera's frame 3 comes 0.3 s after it was due, on the shared start's
 	# time. It was timed from when each camera asked for it and ended at its first poll after that, so a camera a busy
 	# computer polled slowly came back later than the others: a pulse apart at 10 fps on GitHub's Windows runner
-	# (29 November 2026), said as that camera's own missed pulse, or as a longer pause
-	import threading
-	start = types.SimpleNamespace(value=time.perf_counter() + 0.1)
-	period, came, errors = 1 / 20.0, {}, []
-
-	def run(name, busy): # busy: seconds more between its grabs, as a busy runner's
-		try:
-			camera = emu.EmulatedCamera(types.SimpleNamespace(get_data=lambda n: n), 20.0, start,
-				emu.Faults(0, "*:stall@3+0.3"))
-			for n in range(3):
-				camera.get_data(n)
-			polls = 0
-			while True:
-				try:
-					assert camera.get_data(3) == 3
-					break
-				except emu.NoFrame:
-					polls += 1
-					time.sleep(busy)
-			came[name] = (time.perf_counter(), polls)
-			assert camera.get_data(4) == 4 and time.perf_counter() >= start.value + 4 * period + 0.3 # on time after
-		except Exception as e:
-			errors.append((name, e))
-
-	threads = [threading.Thread(target=run, args=a) for a in (("prompt", 0.0), ("slow", 0.06))]
-	for t in threads:
-		t.start()
-	for t in threads:
-		t.join(10)
-	assert not errors, errors
+	# (29 November 2026), said as that camera's own missed pulse, or as a longer pause. Each camera is on a clock of its
+	# own here: on the real one, a computer that holds the test up by 30 ms fails it
+	period = 1 / 20.0
+	start = types.SimpleNamespace(value=100.1) # 0.1 s from now on every camera's clock (a FakeClock starts at 100)
 	due = start.value + 3 * period + 0.3
-	# Each did meet the stall: at least one grab with no frame. Not more than one: a stall's grabs end STALL_WAKE_SEC
-	# before its frame is due, and the grab after waits for the frame, so a camera that polls less often than the
-	# 0.05 s left ("slow", or any on a busy runner) meets one (GitHub's Windows runner, 29 November 2026)
-	assert all(polls >= 1 for _, polls in came.values()), came
-	for name, (t, _) in came.items():
-		assert 0 <= t - due < 0.02, (name, t - due)
+	# late: seconds before it first asks for frame 3; busy: seconds between its grabs then
+	for name, late, busy in (("prompt", 0.0, 0.0), ("slow", 0.0, 0.06), ("held up", 0.0, 0.3), ("asks late", 0.3, 0.0)):
+		clock = FakeClock()
+		monkeypatch.setattr(emu, "time", clock)
+		camera = emu.EmulatedCamera(types.SimpleNamespace(get_data=lambda n: n), 20.0, start, emu.Faults(0, "*:stall@3+0.3"))
+		for n in range(3):
+			assert camera.get_data(n) == n
+		# Each meets the stall (a grab or more with no frame), but for the one that asks once it is nearly over, and each
+		# one's frame comes on the same pulse
+		clock.sleep(late)
+		refused, _, came = stalled_grabs(camera, clock, 3, poll=busy)
+		assert bool(refused) == (not late), name
+		assert came == pytest.approx(due) and camera.Stamp() == pytest.approx(due), name
+		assert camera.get_data(4) == 4 and clock.t == pytest.approx(due + period), name # on time after it
