@@ -9,12 +9,13 @@ import csv, datetime, json, os, re, signal, stat, statistics, subprocess, sys, t
 
 import numpy as np
 
-import psutil
 import pytest
 
-from campy import avisoft, devices, panel, post, recorderkeep, session
-from test_session import BOX_TASK, emu_session, start, the_folder, wait_for, write_config, home # noqa: F401 (home: a fixture)
+from campy import avisoft, devices, post, session
+from test_session import BOX_TASK, emu_session, start, the_folder, write_config, home # noqa: F401 (home: a fixture)
 from test_syncmatch import SYNC, wav_with_sync
+from campy import panel, recorderkeep
+from test_session import wait_for
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAKE = os.path.join(REPO, "tests", "fake_recorder", "rec_usgh.py")
@@ -847,6 +848,7 @@ def test_campy_session_killed_as_it_records_recorder_is_closed_after_the_cameras
 	# into the finished recording and held the UltraSoundGate, and avisoft.json never got an end. RECORDER's keeper closes
 	# it now (campy/recorderkeep.py; tests/test_recorderkeep.py), also when the page of a panel opened again stops the
 	# recording left running (panel.StopOrphan)
+	import psutil
 	config, clips = emu_session(tmp_path, home, 4 if cameras_end == "by themselves" else 60)
 	(tmp_path / "lab416.ini").write_text("")
 	with open(config, "a") as f:
