@@ -218,3 +218,14 @@ def test_dropped_frames_beside_a_slow_camera_are_both_said(tmp_path):
 	assert s["level"] == "bad" and texts(s, "warn") == ["1 of 8 cameras slower than the trigger: Camera0_topB 27.1 of 60.0 "
 		"frames/s"]
 	assert "saved" not in "\n".join(texts(s))
+
+
+def test_a_slow_alert_of_campy_watchs_that_was_over_changes_nothing(tmp_path):
+	# alerts-live.log: a camera that isn't triggered has no pulses to be out of step with. (Found missing by mutation
+	# testing, 27 December 2026)
+	folder = recording(tmp_path, dropped={})
+	with open(os.path.join(folder, "alerts-live.log"), "w") as f:
+		f.write(alert("live/Camera1_topC/slow", "warning", "problem", "open", "Camera1_topC: 27.1 frames/s, behind") +
+			alert("live/Camera1_topC/slow", "warning", "resolved", "resolved", "Camera1_topC: up to speed again"))
+	s = endsummary.Summary(folder)
+	assert s["level"] == "ok" and texts(s) == ["All 8 cameras: every frame saved (3,285 frames each)"]

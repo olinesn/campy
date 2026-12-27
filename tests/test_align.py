@@ -734,3 +734,44 @@ def test_an_earlier_aligned_csv_of_a_slow_camera_goes(tmp_path):
 	assert not (tmp_path / "CamB" / "aligned.csv").exists()
 	assert summary["cameras"]["CamB"]["warnings"][-1] == "the aligned.csv an earlier campy-align wrote for it is removed"
 	assert "the aligned.csv an earlier campy-align wrote for it is removed" in text
+
+
+# Found missing by mutation testing (27 December 2026)
+
+def test_a_camera_faster_than_the_trigger_is_not_aligned(tmp_path):
+	# Its trigger mode didn't take, say, and it free-runs
+	triggered_camera(tmp_path, "CamA", 1, 600)
+	own_rate_camera(tmp_path, "CamB", 66)
+	triggered_camera(tmp_path, "CamC", 1, 600, seed=3)
+	summary, _ = run(tmp_path)
+	b = summary["cameras"]["CamB"]
+	assert b["aligned"] is False and b["frames_per_s"] == pytest.approx(66, abs=0.01)
+	assert not (tmp_path / "CamB" / "aligned.csv").exists()
+	assert summary["cameras"]["CamA"]["aligned"] and summary["cameras"]["CamC"]["aligned"]
+
+
+def test_a_ratcam_with_a_poor_clock_stays_on_the_timeline(tmp_path):
+	# 1.5 % off: its pulses and its frames are on the same clock, so it doesn't matter to either
+	triggered_camera(tmp_path, "CamA", 1, 600)
+	triggered_camera(tmp_path, "CamB", 1, 600, seed=3)
+	eye = ratcam(tmp_path, "Eye", 1, 600, ppm=15000.0)
+	summary, _ = run(tmp_path)
+	assert all(c["aligned"] for c in summary["cameras"].values())
+	rows = aligned(tmp_path, "Eye")
+	assert max(abs(float(r["trigger"]) - eye[int(r["frame"])]) for r in rows) < 1e-3
+
+
+def test_a_slow_cameras_rate_leaves_out_the_triggers_pause(tmp_path):
+	# 3 s without a trigger in 10: at 40.6 frames a second while it ran, not 28.4 over it all
+	triggered_camera(tmp_path, "CamA", 1, 600, missed=set(range(200, 380)))
+	triggered_camera(tmp_path, "CamC", 1, 600, missed=set(range(200, 380)), seed=3)
+	own_rate_camera(tmp_path, "CamB", 40.6)
+	path = tmp_path / "CamB" / "frametimes.npy"
+	t = np.load(path)[1]
+	t = t[(t < 3.3) | (t > 6.3)]
+	np.save(path, np.array([np.arange(1, len(t) + 1), t]))
+	np.save(tmp_path / "CamB" / "hosttimes.npy", (HOST0 + t * 1e9 + 6e6).astype(np.int64))
+	summary, _ = run(tmp_path)
+	b = summary["cameras"]["CamB"]
+	assert b["aligned"] is False and b["frames_per_s"] == pytest.approx(40.6, abs=0.01)
+	assert [p["triggers"] for p in summary["trigger_pauses"]] == [180]

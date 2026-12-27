@@ -813,3 +813,52 @@ def test_a_camera_without_a_trigger_is_not_a_problem(rec):
 	session(rec, board)
 	out, _, s = run(rec)
 	assert list(s) == ["CamA"] and out["status"] == "ok"
+
+
+# Found missing by mutation testing (27 December 2026)
+
+def slow_camera(rec, *others):
+	"""CamA on the trigger and CamB slower than it, with a good clock; others: (name, fps) of free-running cameras."""
+	sync = start(rec, ready=("CamA", "CamB"))
+	board = Board()
+	clock(rec, sync, board)
+	triggered_camera(rec, "CamA", 1, SECONDS * 60 - 1)
+	own_rate_camera(rec, "CamB", 40.6, seconds=SECONDS)
+	for name, fps in others:
+		own_rate_camera(rec, name, fps, seconds=SECONDS)
+		write_meta(rec / name, cameraName=name, cameraMake="flir", frameRate=fps, cameraTrigger="None")
+	session(rec, board)
+
+
+def test_a_camera_without_a_trigger_does_not_hide_the_slow_one(rec):
+	slow_camera(rec, ("Free", 25))
+	align.Run(str(rec), log=lambda *_: None)
+	out, _, s = run(rec)
+	assert list(s) == ["CamA", "CamB"] and s["CamB"]["verdict"] == "no match" and out["status"] == "problem"
+
+
+def test_a_slow_camera_is_never_graded_from_an_old_aligned_csv(rec, monkeypatch):
+	# The file open in another program (Windows), so campy-align couldn't remove it: one stream, not a graded one too
+	slow_camera(rec)
+	old = "frame,trigger,t_s\n" + "".join("{},{},{:.6f}\n".format(n, n, (n - 1) / 60) for n in range(1, 101))
+	(rec / "CamB" / "aligned.csv").write_text(old)
+
+	def Held(path):
+		raise PermissionError(13, "The process cannot access the file because it is being used by another process", path)
+	with monkeypatch.context() as m:
+		m.setattr(align.os, "remove", Held)
+		summary = align.Run(str(rec), log=lambda *_: None)
+	assert summary["cameras"]["CamB"]["warnings"][-1].startswith("its aligned.csv is an earlier campy-align's and wrong: "
+		"delete it (")
+	assert (rec / "CamB" / "aligned.csv").read_text() == old
+	out, _, s = run(rec)
+	assert [(x["name"], x["verdict"]) for x in out["streams"]] == [("CamA", "meets"), ("CamB", "no match")]
+	assert out["status"] == "problem" and not (rec / "CamB_labtime.csv").exists()
+
+
+def test_a_stream_can_not_take_the_slow_cameras_name(rec):
+	slow_camera(rec)
+	align.Run(str(rec), log=lambda *_: None)
+	with pytest.raises(labsync.LabSyncError, match="CamB"):
+		run(rec, "--stream", "other:CamB={}".format(rec / "edges.csv"))
+	assert not (rec / "labclock.json").exists()
