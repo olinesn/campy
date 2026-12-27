@@ -498,10 +498,12 @@ class Avisoft:
 				os.remove(out + ".tmp")
 			except OSError:
 				pass # it wasn't made, or can't be removed either
+			# The program Windows blocks: a computer has several python.exe, and a venv's only starts another
+			python = getattr(sys, "_base_executable", None) or sys.executable
 			raise AvisoftError("avisoft.config: campy can't write its copy of the configuration for RECORDER, {} ({}). If "
-				"Windows' Controlled folder access is on, allow python.exe through it (Windows Security > Virus & threat "
+				"Windows' Controlled folder access is on, allow {} through it (Windows Security > Virus & threat "
 				"protection > Manage ransomware protection), then close the panel and open it again. If Documents is in "
-				"OneDrive or on a network drive, check that this is connected.".format(out, e.strerror or e))
+				"OneDrive or on a network drive, check that this is connected.".format(out, e.strerror or e, python))
 		return name, out
 
 	def Check(self):

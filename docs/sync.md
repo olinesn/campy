@@ -254,7 +254,7 @@ avisoft:
 
 An `.ini` edited by hand easily goes wrong: its `id<n>` is the UltraSoundGate's number (0 for every input of a single 416H), not the input's. Channels written with `id1=1` and up made RECORDER USGH 4.4.2.36 stop with "USB Interface Error … IOCTL_USBIO_SET_CONFIGURATION failed" at every start (2 and 4 channels, at 250 and 125 kHz), while the same two channels saved from RECORDER recorded every time.
 
-**If the configuration can't be copied** (step 1): when RECORDER's configurations folder or the recording's `audio` folder refuses the copy, campy says which one, why and what to do, and no recording starts (with `required: false`, the cameras record without audio). RECORDER's folder is in Documents: Windows' Controlled folder access, if it is on, blocks `python.exe` there until you allow it.
+**If the configuration can't be copied** (step 1): when RECORDER's configurations folder or the recording's `audio` folder refuses the copy, campy says which one, why and what to do, and no recording starts (with `required: false`, the cameras record without audio). RECORDER's folder is in Documents: Windows' Controlled folder access, if it is on, blocks campy's `python.exe` there until you allow it: the one that campy's message names, since a computer can have several.
 
 RECORDER writes each channel into a folder of its own, named after the channel (`audio\ch1\`, `audio\ch2\`). Each channel keeps its own DIN in bit 0, so the sync line is only in the file of the channel whose DIN is wired (`sync_channel`), and only that file gets a `_frames.csv`. The channels of one UltraSoundGate share its sample clock and their files have the same number of samples, so the times in channel 1's `_frames.csv` hold for the other channels' files too.
 

@@ -8,6 +8,7 @@ campy-session post's audio step (campy/post.py), which puts every frame on the a
 import csv, datetime, json, os, re, signal, stat, statistics, subprocess, sys, threading, time, types, wave
 
 import numpy as np
+import psutil
 
 import pytest
 
@@ -467,9 +468,11 @@ def test_a_configuration_that_cant_be_copied_says_which_file_why_and_what_to_do(
 	with pytest.raises(avisoft.AvisoftError) as e:
 		a.Check()
 	said = re.fullmatch(r"avisoft\.config: campy can't write its copy of the configuration for RECORDER, (.+?) \((.+?)\)\. "
-		r"If Windows' Controlled folder access is on, allow python\.exe through it .+ OneDrive .+", str(e.value))
+		r"If Windows' Controlled folder access is on, allow (.+) through it \(.+ OneDrive .+", str(e.value))
 	assert said and said.group(1) == str(out), str(e.value)
 	assert how != "refused" or said.group(2) == "Permission denied"
+	# The python.exe to allow: the program that was refused, by its full path
+	assert os.path.isfile(said.group(3)) and (not WINDOWS or os.path.samefile(said.group(3), psutil.Process().exe()))
 	assert list(tmp_path.glob("**/*.tmp")) == []
 
 
