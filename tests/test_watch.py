@@ -1713,12 +1713,15 @@ def test_a_shared_pause_with_a_late_slow_camera_and_one_pulse_more_missed(monkey
 		rig.Pause(c, 48)
 	rig.watch.Check()
 	rig.clock.now += 0.9
+	rig.Frame(0, 36), rig.Frame(2, 36)
 	rig.watch.Check()
 	rig.clock.now += 0.4
+	rig.Frame(0, 16), rig.Frame(2, 14)
 	rig.Pause(1, 60)
 	rig.Pause(2, 1)
 	rig.watch.Check()
 	rig.clock.now += 1.1
+	rig.Frame(0, 44), rig.Frame(1, 30), rig.Frame(2, 44)
 	rig.watch.Check()
 	assert "The trigger paused: all 3 cameras got no frame for the same 48 pulses" in rig.Sent()[1]
 	assert list(rig.watch.Open()) == ["trigger/paused", "Camera2/missed"] and rig.watch.missedAlone == {2: 1}

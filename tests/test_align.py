@@ -775,3 +775,69 @@ def test_a_slow_cameras_rate_leaves_out_the_triggers_pause(tmp_path):
 	b = summary["cameras"]["CamB"]
 	assert b["aligned"] is False and b["frames_per_s"] == pytest.approx(40.6, abs=0.01)
 	assert [p["triggers"] for p in summary["trigger_pauses"]] == [180]
+
+
+def spell_camera(root, name, spells, seconds=300.0, fps=40.0, jitter_s=5e-6):
+	# A camera on the trigger that ran at a rate of its own for a while: spells [(from s, to s, frames a second)]
+	rng = np.random.default_rng(7)
+	folder = root / name
+	folder.mkdir()
+	t, out = 0.0, []
+	while t < seconds:
+		out.append(t)
+		own = next((1 / rate for a, b, rate in spells if a <= t < b), 0.0)
+		t = max(t + own, (np.floor(t * fps + 1e-6) + 1) / fps) # the next pulse, or when it is done
+	t = np.array(out)
+	np.save(folder / "frametimes.npy", np.array([np.arange(1, len(t) + 1), t + rng.uniform(-jitter_s, jitter_s, len(t))]))
+	np.save(folder / "hosttimes.npy", (HOST0 + t * 1e9 + 6e6).astype(np.int64))
+	write_meta(folder, cameraName=name, cameraMake="flir", frameRate=fps, cameraTrigger="Line0")
+	return len(t)
+
+
+@pytest.mark.parametrize("rate,lost", [(27.1, 64), (26.6667, 66)])
+def test_a_camera_slow_for_a_few_seconds_is_not_aligned(tmp_path, rate, lost):
+	# 5 s of 5 minutes: under 1 % of its pulses, but every frame after is some 65 pulses from its own
+	frames = spell_camera(tmp_path, "CamA", [])
+	assert abs(frames - spell_camera(tmp_path, "CamB", [(100, 105, rate)]) - lost) <= 2
+	spell_camera(tmp_path, "CamC", [])
+	summary, text = run(tmp_path)
+	b = summary["cameras"]["CamB"]
+	assert b["aligned"] is False and b["frames_per_s"] == pytest.approx(rate, abs=0.05)
+	assert "ran at {:.2f} frames/s for 13".format(b["frames_per_s"]) in b["warnings"][-1]
+	assert " from frame 400" in b["warnings"][-1] and "and the trigger at 40.00: " in b["warnings"][-1]
+	assert summary["cameras"]["CamA"]["aligned"] and summary["cameras"]["CamC"]["aligned"]
+
+
+def test_a_trigger_that_changed_its_rate_takes_no_camera_off(tmp_path):
+	# Every camera has the same steps that are no whole periods: the trigger's own, not a camera's
+	for name in ("CamA", "CamB"):
+		spell_camera(tmp_path, name, [(100, 130, 27.1)])
+	summary, _ = run(tmp_path)
+	assert [c["aligned"] for c in summary["cameras"].values()] == [True, True]
+
+
+def test_slow_cameras_that_agree_do_not_outvote_a_good_one(tmp_path):
+	# Two on one USB hub at 40.6 frames a second, and one on the 60 Hz trigger that campy set
+	own_rate_camera(tmp_path, "CamA", 40.6)
+	own_rate_camera(tmp_path, "CamB", 40.6, seed=6)
+	triggered_camera(tmp_path, "CamC", 1, 600)
+	summary, _ = run(tmp_path)
+	assert [summary["cameras"][n]["aligned"] for n in ("CamA", "CamB", "CamC")] == [False, False, True]
+
+
+def test_slow_cameras_whose_counts_come_near_the_triggers_rate_do_not_outvote_a_good_one(tmp_path):
+	# Steps of 1.9 and 1.94 pulses are counted as 2: 63 and 62 pulses a second, near enough to each other to agree
+	own_rate_camera(tmp_path, "CamA", 60 / 1.9)
+	own_rate_camera(tmp_path, "CamB", 60 / 1.94, seed=6)
+	triggered_camera(tmp_path, "CamC", 1, 600)
+	summary, _ = run(tmp_path)
+	assert [summary["cameras"][n]["aligned"] for n in ("CamA", "CamB", "CamC")] == [False, False, True]
+	assert summary["trigger_period_s"] == pytest.approx(T_TRUE, rel=1e-4)
+
+
+def test_a_camera_just_under_every_other_pulse_is_not_aligned(tmp_path):
+	# At steps of 2.05 pulses, a rate that the good camera almost keeps to as well
+	triggered_camera(tmp_path, "CamA", 1, 600)
+	own_rate_camera(tmp_path, "CamB", 60 / 2.05)
+	summary, _ = run(tmp_path)
+	assert [summary["cameras"][n]["aligned"] for n in ("CamA", "CamB")] == [True, False]

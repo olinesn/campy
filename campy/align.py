@@ -55,7 +55,12 @@ from campy import livehealth, newfiles, segments, strictjson, syncmatch
 
 IRREGULAR = 0.25   # a step this far from a whole number of periods is not a clean trigger step
 NOT_PERIODIC = 0.2 # more irregular steps than this share: not a periodic trigger
-OFF_TRIGGER = 0.01 # a camera's count of the pulses this share (and 2) off the others': it did not keep to the trigger
+OFF_TRIGGER = 0.002, 0.03 # a camera's count of the pulses this share (and 2) off the others': it did not keep to the
+                   # trigger. The second for unsteady timestamps, whose steps are themselves miscounted now and then
+OFF_BEAT = 0.25    # below this, frames keep to no beat (OnBeat: 1 for steady ones, 0.37 for 35 % of a period off at random)
+BEAT_FRAMES = 16   # OnBeat and Spells look at this many frames at a time
+STEADY = 0.9       # OnBeat of a camera whose steps are worth looking at one by one (Spells)
+UNEVEN = 0.1       # Spells: a step this far from a whole number of periods is not from one pulse to another
 UNSURE = 0.3       # a start offset this far from a whole number of triggers could be off by one
 FRAME_LAG = 0.2    # see Starts: frames reach the computer after their trigger's pulse does
 WINDOW = 50        # arrivals per window when fitting a clock to the computer's (ClockMap)
@@ -322,39 +327,92 @@ def CountTriggers(cam, nominal):
 	return True
 
 
+def OnBeat(t, period):
+	"""
+	How well times keep to a beat of this period, from 0 (they fall anywhere between two beats) to 1 (all at one point
+	between them): the length of the mean of their phases. Of BEAT_FRAMES at a time (at most 1000 of those, over the
+	recording), and the middle one of them, since a pause of the trigger need not last a whole number of periods, and
+	clocks drift.
+	"""
+	t = np.asarray(t, float)
+	n = len(t) // BEAT_FRAMES
+	runs = t[:n * BEAT_FRAMES].reshape(n, BEAT_FRAMES)[::max(1, n // 1000)] if n else t.reshape(1, -1)
+	return float(np.median(np.abs(np.exp(2j * np.pi * (runs / period)).mean(1))))
+
+
+def Spells(t, period):
+	"""
+	Where a camera whose timestamps are steady did not keep to the trigger for a while: which of its steps are in a
+	stretch of BEAT_FRAMES of which most are not a whole number of periods (one is at the end of a pause).
+	"""
+	ratio = np.diff(t) / period
+	uneven = (np.abs(ratio - np.rint(ratio)) > UNEVEN) | (ratio < 0.5)
+	many = np.convolve(uneven, np.ones(BEAT_FRAMES), "valid") > BEAT_FRAMES / 2 if len(uneven) >= BEAT_FRAMES else np.zeros(0)
+	within = np.zeros(len(uneven) + 1, np.int64) # +1 where such a stretch begins, -1 after its end
+	np.add.at(within, np.nonzero(many)[0], 1)
+	np.add.at(within, np.nonzero(many)[0] + BEAT_FRAMES, -1)
+	return uneven & (np.cumsum(within)[:-1] > 0)
+
+
 def OffTrigger(cams, nominal):
 	"""
 	Takes the triggered cameras that did not keep to the trigger off its
-	timeline (usable False, with a warning). Each camera's pulses, as its own
-	timestamps count them (pauses and missed ones in), over the time they took,
-	are the trigger's rate, the same for every camera on it to about 0.01 %
-	(their clocks). One that ran slower than the trigger counts a pulse for each
-	of its frames, 27 a second where the others count 40, and each frame would
-	be put on a pulse further and further from its own. Its steps alone can't
-	say so: at 36 of 40 fps they are regular, of a period of its own. OFF_TRIGGER
-	is tighter than the 3 % the cameras are watched by as they record
-	(livehealth.Slower), which counts a few seconds' frames: here one pulse in a
-	hundred is a frame period off every 2.5 s at 40 fps. Needs another camera on
-	the trigger to say so.
+	timeline (usable False, with a warning). One that ran slower takes a frame
+	when it is done with the last, not at a pulse, and each would be put on a
+	pulse further and further from its own. Its steps alone can't say so: at 36 of
+	40 fps they are regular, of a period of its own. Three ways to tell, each
+	against the other cameras:
+	- its count of the pulses (Steps: pauses and missed ones in) over the time
+	  they took is not the trigger's rate, 27 a second where the others count 40.
+	  Cameras on the trigger agree to about 0.01 % (their clocks), so OFF_TRIGGER
+	  is much tighter than the 3 % they are watched by as they record
+	  (livehealth.Slower), which counts a few seconds' frames;
+	- its frames keep to no beat of the trigger's (OnBeat). At 40 of 60 fps, a
+	  few us of unsteady timestamps round each step of 1.5 pulses to 1 or to 2 at
+	  random, and the count comes out right. A camera on the trigger keeps to the
+	  beat however unsteady its timestamps are;
+	- it was so for a while only (Spells): the pulses it missed then are not
+	  known, nor which pulse any later frame is of.
+	The trigger's rate is one that most cameras keep to by both of the first two,
+	at about frameRate if there is one near it. Without one, nothing says which
+	camera is off.
 	"""
 	counted = []
 	for c in cams:
 		k, t = (c["q"], c["pulse_t"]) if c["ratcam"] else (c["k"], c["t"])
+		if t[-1] > t[0]:
+			rate = k[-1] / float(t[-1] - t[0])
+			counted.append((c, t, rate, rate > 0 and OnBeat(t, 1 / rate) >= STEADY)) # steady: by a beat of its own
+
+	def Keeps(t, rate, steady, trigger):
+		# Whether a camera's times are of this trigger's pulses, by its own count of them (rate) and by the beat
 		span = float(t[-1] - t[0])
-		if span > 0:
-			counted.append((c, span, k[-1] / span))
-	trigger = livehealth.TriggerRate([rate for _, _, rate in counted], 1 / nominal)
-	if trigger is None:
-		return
-	# The middle one of those near it: the fastest alone could be the one that is off
-	trigger = float(np.median([rate for _, _, rate in counted if not livehealth.Slower(rate, trigger) and
-		not livehealth.Slower(trigger, rate)]))
-	for c, span, rate in counted:
-		if not c["ratcam"] and abs(rate - trigger) * span > max(2, OFF_TRIGGER * trigger * span):
-			c["usable"] = False
-			c["frames_per_s"] = 1 / float(np.median(np.diff(c["t"]))) # not over the whole time: the trigger may have paused
-			c["warnings"].append("ran at {:.2f} frames/s, and the trigger at {:.2f}: its frames are not of the trigger's "
-				"pulses, so it is not aligned (no aligned.csv)".format(c["frames_per_s"], trigger))
+		return abs(rate - trigger) * span <= max(2, OFF_TRIGGER[0 if steady else 1] * trigger * span) and \
+			OnBeat(t, 1 / trigger) >= OFF_BEAT
+	rates = [rate for _, _, rate, _ in counted if rate > 0]
+	near = [rate for rate in rates if not livehealth.Slower(rate, 1 / nominal) and not livehealth.Slower(1 / nominal, rate)]
+	votes = {trigger: sum(Keeps(*x[1:], trigger) for x in counted) for trigger in near or rates}
+	if not votes or not max(votes.values()):
+		return # the trigger keeps no beat (random), or not this one (frameRate is wrong)
+	trigger = max(votes, key=lambda rate: (votes[rate], -abs(rate - 1 / nominal) if near else rate))
+	trigger = float(np.median([x[2] for x in counted if Keeps(*x[1:], trigger)]))
+	spells = {id(c): Spells(t, 1 / trigger) for c, t, _, steady in counted if steady}
+	if all(spell.any() for spell in spells.values()):
+		spells = {} # every camera's: the trigger's own
+	for c, t, rate, steady in counted:
+		step, spell = np.diff(t), spells.get(id(c), np.zeros(0, bool))
+		if spell.sum() > len(step) / 2:
+			spell = np.zeros(0, bool) # not for a while: a rate of its own
+		elif not spell.any() and Keeps(t, rate, steady, trigger):
+			continue
+		if c["ratcam"]:
+			continue
+		c["usable"] = False
+		c["frames_per_s"] = 1 / float(np.median(step[spell] if spell.any() else step)) # (the trigger may have paused)
+		c["warnings"].append("ran at {:.2f} frames/s{}, and the trigger at {:.2f}: its frames are not of the trigger's "
+			"pulses{}, so it is not aligned (no aligned.csv)".format(c["frames_per_s"], " for {} of its {} frames".format(
+			int(spell.sum()), len(t)) if spell.any() else "", trigger, " from frame {} on".format(
+			int(c["frame"][np.argmax(spell)])) if spell.any() else ""))
 
 
 def CountPulses(cam, nominal):

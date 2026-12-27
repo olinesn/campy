@@ -862,3 +862,19 @@ def test_a_stream_can_not_take_the_slow_cameras_name(rec):
 	with pytest.raises(labsync.LabSyncError, match="CamB"):
 		run(rec, "--stream", "other:CamB={}".format(rec / "edges.csv"))
 	assert not (rec / "labclock.json").exists()
+
+
+@pytest.mark.parametrize("fps", [40.0, 24.0])
+def test_a_camera_half_way_between_two_pulses_gets_no_lab_time(rec, fps):
+	# Found by fuzzing (27 December 2026): 40 of 60 frames a second, timestamps 5 us off either way (a FLIR camera's step
+	# is 10 us). Each step of 1.5 pulses was rounded to 1 or 2 at random, so its count of the pulses was right, and it was
+	# aligned and "meets", its worst frame 0.42 s off
+	sync = start(rec, ready=("CamA", "CamB"))
+	board = Board()
+	clock(rec, sync, board)
+	triggered_camera(rec, "CamA", 1, SECONDS * 60 - 1)
+	own_rate_camera(rec, "CamB", fps, seconds=SECONDS, jitter_s=5e-6)
+	align.Run(str(rec), log=lambda *_: None)
+	session(rec, board)
+	out, _, s = run(rec)
+	assert s["CamA"]["verdict"] == "meets" and s["CamB"]["verdict"] == "no match" and out["status"] == "problem"
