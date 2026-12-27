@@ -825,6 +825,7 @@ def test_a_view_whose_python_is_gone_is_a_failed_start_that_ends_what_it_had_sta
 	assert said.startswith("No recording: the start failed (FileNotFoundError: ") and said.endswith("starting "
 		"campy-live-view with {}). What it had started is stopped. The whole error, for whoever looks into it: {}".format(
 		gone, log)), said
+	assert {step["name"]: step for step in p.devices.steps}["Start"].items() >= {"state": "failed", "text": said}.items()
 	with open(log, encoding="utf-8") as f:
 		kept = f.read()
 	assert "Traceback (most recent call last)" in kept and "in StartView" in kept, kept
@@ -854,10 +855,11 @@ def test_a_part_that_wont_end_after_a_failed_start_leaves_none_of_the_others_run
 	last = p.last
 	assert last["state"] == "failed" and last["live"][0]["state"] == "ended", last["live"]
 	assert not p.devices.avisoft.Running() and avisoft.Recorded(last["folder"])["end"].startswith("closed ")
-	first, second = [problem["text"] for problem in last["problems"] if not problem["text"].startswith("campy-live ended")]
-	assert first.startswith("No recording: the start failed (FileNotFoundError: ") and gone in first
-	assert second == "Stopping what the start had started, this failed: campy-live (OSError: [Errno 28] No space left on " \
-		"device); the devices (ValueError: the SDK's answer makes no sense). Check that it isn't still running."
+	said = last["problems"][0]["text"] # the first: the panel's page shows no other after a start that recorded nothing
+	assert said.startswith("No recording: the start failed (FileNotFoundError: ") and gone in said
+	# campy-live, whose stop file failed, was ended all the same: only what may still be running is named
+	assert "). Not all that it had started is stopped. This may still be running: SpikeGLX (its run didn't stop: ValueError: " \
+		"the SDK's answer makes no sense). Check it before the next start. The whole error" in said, said
 	with open(os.path.join(last["folder"], "logs", session.ERROR_LOG), encoding="utf-8") as f:
 		kept = f.read()
 	assert "No space left on device" in kept and "the SDK's answer makes no sense" in kept
@@ -932,7 +934,64 @@ def test_an_error_before_the_recording_runs_stops_spikeglx_and_recorder(tmp_path
 		assert record["status"] == "failed" and record["end"]["error"] == said and record["end"]["exitCode"] == 1
 	if when == "the Pico waits": # its start was sent, so its end is: critical, not a recording that ended well
 		note = alerts_in(s.folder)[-1]
-		assert note["severity"] == "critical" and "the start failed (ValueError: no such window)" in note["text"], note
+		assert note["severity"] == "critical" and "the start failed (ValueError: no such window). What it had started is " \
+			"stopped." in note["text"], note
+
+
+@pytest.mark.parametrize("video", [True, False])
+@pytest.mark.parametrize("what", ["SpikeGLX's run doesn't stop", "SpikeGLX's start breaks off", "the gate check breaks off",
+	"RECORDER doesn't close"])
+def test_a_failed_start_says_what_may_still_be_running_in_the_one_problem_the_page_shows(tmp_path, home, monkeypatch,
+		what, video):
+	# Before, it said that all was stopped before that was known, and a SpikeGLXError as its run is stopped (SpikeGLX not
+	# answering, here) only turned its step red (Devices.StopSpikeGLX). The panel's page shows only the first problem
+	s, d, sglx = a_session_with_devices(tmp_path, monkeypatch, video)
+	started = []
+
+	def broken(*args, **kwargs):
+		if d.avisoft.proc is not None:
+			started.append(d.avisoft.proc)
+		if what == "SpikeGLX's run doesn't stop":
+			(tmp_path / "sglx.json").write_text(json.dumps(dict(sglx(), open=False)))
+		raise ValueError("no such window")
+
+	def Start(*args):
+		start(*args)
+		broken()
+	start = d.sglx.Start
+	if what == "SpikeGLX's start breaks off":
+		d.sglx.Start = Start
+		left = r"SpikeGLX \(its run was just being started\)"
+	elif what == "the gate check breaks off":
+		pico = {"section": {"gate_check": True, "port": "", "last_gate_s": 1}, "Blink": broken}
+		d.pico = types.SimpleNamespace(Status=lambda: None, Running=lambda: None, CopyLog=lambda folder: True, **pico)
+		left = r"the Pico \(its gate check was running\)"
+	else:
+		d.avisoft.dialogs = broken
+		left = r"SpikeGLX \(its run didn't stop: SpikeGLX doesn't answer on .+ \(connection refused\)\. Is it open, .+\?\)"
+	if what == "RECORDER doesn't close":
+		left = r"RECORDER \(it hasn't closed\)"
+
+		def Stop(*args, **kwargs): # as when it outlives its kill: Avisoft.Stop lets go of it either way
+			d.avisoft.proc = None
+			return "killed"
+		monkeypatch.setattr(d.avisoft, "Stop", Stop)
+	try:
+		assert s.Run() == 1 and s.state == "failed"
+		with open(os.path.join(s.folder, "launcher.json")) as f:
+			said = json.load(f)["problems"][0]["text"]
+		assert re.fullmatch(r"No recording: the start failed \(ValueError: no such window\)\. Not all that it had started is "
+			r"stopped\. This may still be running: {}\. Check it before the next start\. The whole error, for whoever looks into "
+			r"it: .+\.log".format(left), said), said
+		if not video:
+			assert s.no_video_end == {"clean": False, "why": said}
+			with open(os.path.join(s.folder, "session.json")) as f:
+				assert json.load(f)["end"]["error"] == said
+	finally:
+		for proc in started:
+			if proc.poll() is None:
+				proc.kill()
+				proc.wait(10)
 
 
 def test_a_recorder_that_closed_as_its_start_broke_off_has_its_end_said_and_written(tmp_path, home, monkeypatch):

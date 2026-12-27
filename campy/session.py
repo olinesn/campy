@@ -881,12 +881,15 @@ class Part:
 				self.process = subprocess.Popen(self.command, **kwargs)
 		except OSError as e:
 			# Which program it was: Windows' error names no file (StartFailed says it)
-			e.add_note("starting {} with {}".format(os.path.splitext(os.path.basename(self.log))[0], self.command[0]))
+			e.add_note("starting {} with {}".format(self.Program(), self.command[0]))
 			raise
 		finally:
 			out.close() # the child has its own handle
 		self.started = time.time()
 		return self
+
+	def Program(self):
+		return os.path.splitext(os.path.basename(self.log))[0] # "campy-live-view"
 
 	def Running(self):
 		return self.process is not None and self.process.poll() is None
@@ -1831,48 +1834,70 @@ class Session:
 		"""
 		A start that ends on an error none of its steps expects (e), such as a
 		view whose python is gone, once the recording has its folder and before
-		it runs (Recording): said as a failed start, exit code 1, its traceback
-		kept (KeepError), and what had started is ended, as
-		StoppedBeforeRecording ends it. Each part on its own: one that fails to
-		end leaves none of the others running. Before December 2026 SpikeGLX's
-		run and RECORDER went on with nothing to stop them, and the panel ended
-		with a traceback.
+		it runs (Recording): what had started is ended, as
+		StoppedBeforeRecording ends it, each part on its own, so that one that
+		fails to end leaves none of the others running. Then it is said as a
+		failed start, with what may still be running (LeftRunning), exit code 1,
+		its traceback kept (KeepError). One problem, the first: the panel's page
+		shows no other after a start that recorded nothing. Before December 2026
+		SpikeGLX's run and RECORDER went on with nothing to stop them, and the
+		panel ended with a traceback.
 		"""
 		self.state = "failed"
+		at, devices, errors = Stamp(time.time()), self.devices, {}
 		why = str(e) if isinstance(e, SessionError) else "; ".join(["{}: {}".format(type(e).__name__, e)] +
 			getattr(e, "__notes__", []))
 		kept = self.KeepError()
-		text = "No recording: the start failed ({}). What it had started is stopped.{}".format(why,
-			" The whole error, for whoever looks into it: {}".format(kept) if kept else "")
-		failed = []
+		recorder = devices.avisoft.proc if devices is not None and devices.avisoft is not None else None
 
 		def Try(what, call):
 			try:
 				call()
 			except Exception as again:
-				failed.append("{} ({}: {})".format(what, type(again).__name__, again))
+				errors[what] = "{}: {}".format(type(again).__name__, again)
 				self.KeepError()
-		Try("the console", lambda: self.Problem(text))
-		Try("campy-box", self.EndBox)
-		Try("campy-live", self.EndLive)
-		Try("campy-watch", self.EndWatch)
-		for part in list(self.parts.values()):
-			Try(part.name, part.End) # the view, and one of the three that hasn't ended
-		devices = self.devices
+
+		def Tell(state, text): # on the console, and on the page as one of the devices' steps
+			Say(text) if devices is None else devices.Step("Start", state, text)
+		Try("console", lambda: Tell("running", "the start failed ({}): what it had started is being stopped".format(why)))
+		for end in [self.EndBox, self.EndLive, self.EndWatch] + [part.End for part in self.parts.values()]:
+			Try("parts", end) # the parts' own ends: the view's, and that of one of the three that hasn't ended
 		if devices is not None:
 			if self.device_watch is not None:
 				self.device_watch.Halt() # their end is no problem
-			Try("the devices", lambda: devices.After(self, 1))
+			Try("devices", lambda: devices.After(self, 1))
 			Try("RECORDER", lambda: devices.StopAudio(self)) # when After failed before it came to it
-			Try("the devices' alerts", lambda: self.EndDeviceWatch(why="the start failed ({})".format(why)))
+		left = self.LeftRunning(recorder, errors.get("devices"))
+		ended = "Not all that it had started is stopped. This may still be running: {}. Check it before the next " \
+			"start.".format("; ".join(left)) if left else "What it had started is stopped."
+		text = "No recording: the start failed ({}). {}{}".format(why, ended,
+			" The whole error, for whoever looks into it: {}".format(kept) if kept else "")
+		self.problems.insert(0, (at, text))
+		Try("console", lambda: Tell("failed", text))
+		Try("alerts", lambda: self.EndDeviceWatch(why="the start failed ({}). {}".format(why, ended[:-1])))
 		if self.record is not None:
 			self.no_video_end = {"clean": False, "why": text}
 			Try("session.json", lambda: self.record.End(error=text, exit_code=1))
-		if failed:
-			Try("the console", lambda: self.Problem("Stopping what the start had started, this failed: {}. Check that "
-				"it isn't still running.".format("; ".join(failed))))
 		Try("launcher.json", self.Status)
 		return 1
+
+	def LeftRunning(self, recorder, error):
+		# What a failed start may have left running, by name, and why. recorder: RECORDER's process, when it had started;
+		# error: the one that Devices.After ended on, which is no SpikeGLXError (that one is in SpikeGLX's step)
+		left = [part.Program() for part in self.parts.values() if part.Running()]
+		if self.devices is not None:
+			steps = {step["name"]: step for step in self.devices.steps}
+			sglx, gate = steps.get("SpikeGLX", {}), steps.get("Gate check", {})
+			if self.devices.sglx_started:
+				left.append("SpikeGLX ({})".format(sglx.get("text") if sglx.get("state") == "failed" else
+					"its run didn't stop: {}".format(error)))
+			elif sglx.get("state") == "running":
+				left.append("SpikeGLX (its run was just being started)")
+			if gate.get("state") == "running":
+				left.append("the Pico (its gate check was running)")
+		if recorder is not None and recorder.poll() is None:
+			left.append("RECORDER (it hasn't closed)")
+		return left
 
 	def KeepError(self):
 		# The traceback of the error being handled, added to ERROR_LOG: its path; on the console when it can't be written
