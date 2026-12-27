@@ -116,22 +116,26 @@ KEYS = {
 		"said)"),
 	"sync_channel": ((int,), 1, "the UltraSoundGate channel whose digital input (DIN) has the trigger's sync line "
 		"(syncPin): campy-session post's audio step matches it (campy-syncmatch)"),
-	"start_timeout_s": ((int, float), 20, "how long RECORDER may take to write a growing .wav file"),
+	"start_timeout_s": ((int, float), 20, "how long RECORDER may take to write a growing .wav file: above 0"),
 	"stop_timeout_s": ((int, float), 30, "how long RECORDER may take to close, finishing its files (after a start "
-		"that recorded nothing, 5 s at most)"),
+		"that recorded nothing, 5 s at most): above 0. -1 isn't \"no limit\" and is refused: give a large number, such as "
+		"3600 (an hour)"),
 	"ring": ((bool,), False, "RECORDER's ring buffer on (campy's copy of the configuration, [Ring] flags=1): it then "
 		"also writes the audio as it comes into <recording>/audio/ring.wav, which campy-live-view's audio section (u) "
 		"reads as it records, about 30-80 ms behind (RECORDER lets no program read its .wav files while it writes them); "
 		"removed once RECORDER closes"),
 	"still_s": ((int, float), 10, "while the recording runs, how long RECORDER may write nothing (its ring buffer's "
 		"pointer with ring: true, else its .wav files) before it counts as hung: the panel's Audio step turns red and "
-		"an alert goes out, until it writes again. 0: not watched"),
+		"an alert goes out, until it writes again. 0: not watched; below 0 is refused"),
 	"window": ((str,), "minimized", "RECORDER's window: minimized (once RECORDER records, to the taskbar, out of the "
 		"way of the panel and the view; the window in front keeps the keyboard) or normal (as RECORDER opens it). Either "
 		"way campy starts and closes RECORDER: leave it open while the recording runs"),
 	}
 
 WINDOW = ("minimized", "normal") # avisoft.window's choices
+# The most start_timeout_s and stop_timeout_s take, 49 days: Python gives Windows a wait's milliseconds in 32 bits, so
+# a longer stop_timeout_s would be cut short, to 0 for some numbers: RECORDER killed as soon as it is asked to close
+LONGEST_WAIT_S = 4294967
 
 FOLDER = "audio" # in the recording's folder
 RECORD = "avisoft.json" # in it
@@ -699,6 +703,15 @@ class Avisoft:
 			raise AvisoftError("avisoft.sync_channel: {!r} is not a channel (1, 2, ...).".format(section.get("sync_channel")))
 		if self.Window() not in WINDOW:
 			raise AvisoftError("avisoft.window: {!r} is not one of {}.".format(self.Window(), ", ".join(WINDOW)))
+		# "not (within the limits)" refuses .nan too, which is neither above nor below any number
+		for key in ("start_timeout_s", "stop_timeout_s"):
+			if not 0 < section[key] <= LONGEST_WAIT_S:
+				raise AvisoftError("avisoft.{}: {!r} is not a number of seconds above 0 (at most {}, 49 days). There is no "
+					"\"no limit\" here: for a long wait, give a large number, such as 3600 (an hour).".format(key, section[key],
+					LONGEST_WAIT_S))
+		if not 0 <= section["still_s"] < float("inf"):
+			raise AvisoftError("avisoft.still_s: {!r} is not 0 or a number of seconds above it. To turn the watch for a hang "
+				"off, give 0.".format(section["still_s"]))
 		self.ringWas = None # with avisoft.ring: the configuration's [Ring] flags before campy turned the ring on
 
 	def Window(self):
