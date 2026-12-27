@@ -24,8 +24,8 @@ At the start: its data folder is <recording>/spikeglx, its run name
 once its stream (spikeglx.stream: js, ip; the OneBox's on the ChronicRecord
 rig) holds more samples than the trigger's margin plus 2 s, recording is
 enabled. (SpikeGLX says it is running about 6 s before the OneBox's samples
-flow, and a gate edge then would open no file.) At the end: the run stops,
-which closes its files.
+flow, and a gate edge then would open no file.) A start that fails after
+startRun stops its run again. At the end: the run stops, which closes its files.
 
 Before campy opens SpikeGLX: the data folder SpikeGLX remembers (the first
 dataDir entry in _Configs/mainapp.ini, next to spikeglx.exe) must exist. If
@@ -65,6 +65,7 @@ KEYS = {
 
 TTL_TRIGGER = "2" # [DAQSettings] trigMode: 0 immediate, 1 timed, 2 TTL, ...
 FOLDER = "spikeglx" # in the recording's folder
+STOP_S = 10.0 # how long the run of a start that failed may take to end, once asked to
 
 
 class SpikeGLXError(Exception):
@@ -400,28 +401,66 @@ class SpikeGLX:
 			self.section["open_timeout_s"]))
 
 	def Start(self, folder, run):
-		"""Its run, into folder (made if missing), named run; once it acquires, recording enabled."""
+		"""
+		Its run, into folder (made if missing), named run; once it acquires,
+		recording enabled. A start that fails after that stops its run again,
+		and its error says whether it did (StopFailed).
+		"""
 		js, ip = self.section["stream"]
 		with self.lock, self.Connect() as conn:
 			self.Check(conn, select=True)
 			os.makedirs(folder, exist_ok=True)
 			conn.Ok(conn.sglx.c_sglx_setDataDir(conn.h, 0, os.path.abspath(folder).encode()), "setDataDir")
 			conn.Ok(conn.sglx.c_sglx_setRunName(conn.h, run.encode()), "setRunName")
-			conn.Ok(conn.sglx.c_sglx_startRun(conn.h, run.encode()), "startRun")
-			deadline = time.monotonic() + self.section["start_timeout_s"]
-			while True:
-				if time.monotonic() > deadline:
-					raise SpikeGLXError("SpikeGLX's run didn't start acquiring within {:g} s ({}).".format(
-						self.section["start_timeout_s"], conn.Error()))
-				if conn.Running():
-					rate, count = conn.Samples(js, ip)
-					if rate > 0 and count > rate * (self.margin + 2.0):
-						break
-				time.sleep(0.5)
-			conn.Ok(conn.sglx.c_sglx_setRecordingEnable(conn.h, True), "setRecordingEnable")
-			time.sleep(1.0)
-			return "SpikeGLX: run {} acquiring ({:.0f} samples on stream {},{}), recording enabled, into {}.".format(run,
-				conn.Samples(js, ip)[1], js, ip, conn.DataDir())
+			try:
+				conn.Ok(conn.sglx.c_sglx_startRun(conn.h, run.encode()), "startRun")
+				deadline = time.monotonic() + self.section["start_timeout_s"]
+				while True:
+					if time.monotonic() > deadline:
+						raise SpikeGLXError("SpikeGLX's run didn't start acquiring within {:g} s ({}).".format(
+							self.section["start_timeout_s"], conn.Error()))
+					if conn.Running():
+						rate, count = conn.Samples(js, ip)
+						if rate > 0 and count > rate * (self.margin + 2.0):
+							break
+					time.sleep(0.5)
+				conn.Ok(conn.sglx.c_sglx_setRecordingEnable(conn.h, True), "setRecordingEnable")
+				time.sleep(1.0)
+				return "SpikeGLX: run {} acquiring ({:.0f} samples on stream {},{}), recording enabled, into {}.".format(run,
+					conn.Samples(js, ip)[1], js, ip, conn.DataDir())
+			except BaseException as e: # any error, and Ctrl-C: only this start knows of its run
+				if "STARTRUN:" in str(e):
+					raise # SpikeGLX refused to start it: a run going now is another's, though setRunName gave it this name
+				said = self.StopFailed(run)
+				if isinstance(e, SpikeGLXError):
+					raise SpikeGLXError("{}. {}".format(str(e).rstrip("."), said)) from e
+				e.add_note("SpikeGLX: " + said)
+				raise
+
+	def StopFailed(self, run):
+		"""
+		The run of a start that failed, stopped if it is still going under its
+		name: what came of it, for the failure's text. Raises no error. SpikeGLX
+		answers stopRun before it stops the run, so this waits for its end.
+		"""
+		try:
+			with self.Connect() as conn: # a new one: an answer that came too late would be taken for the next call's
+				if not conn.Running():
+					return "SpikeGLX has no run going now."
+				name = conn.Text(conn.sglx.c_sglx_getRunName, "getRunName")
+				if name != run:
+					return "SpikeGLX now runs \"{}\", not this start's \"{}\": left going. Stop it in SpikeGLX before the next " \
+						"start.".format(name, run)
+				conn.Ok(conn.sglx.c_sglx_stopRun(conn.h), "stopRun")
+				deadline = time.monotonic() + STOP_S
+				while conn.Running():
+					if time.monotonic() > deadline:
+						raise SpikeGLXError("still going {:g} s after it was asked to stop".format(STOP_S))
+					time.sleep(0.5)
+				return "Its run is stopped."
+		except Exception as e: # said beside the start's own error, never instead of it
+			return "Its run may still be going: stopping it failed too ({}). Stop it in SpikeGLX before the next start." \
+				.format(str(e).rstrip("."))
 
 	def Stop(self):
 		"""Stop its run (its files close): a line saying what happened."""

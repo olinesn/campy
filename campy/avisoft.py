@@ -64,7 +64,9 @@ it hasn't closed within avisoft.stop_timeout_s. After a start that failed
 (no growing .wav file, or a dialog), it is killed if it hasn't closed within
 FAILED_START_CLOSE_S: it recorded nothing, so has no file to finish. On 18
 December 2026 such a RECORDER didn't close when asked, and campy waited the
-30 s of stop_timeout_s before it said the start had failed.
+30 s of stop_timeout_s before it said the start had failed. A RECORDER still
+there KILLED_WAIT_S after its kill (stuck in its USB driver, say), or one
+Windows refuses to kill, is said too, and campy goes on.
 
 RECORDER lets no other program read a .wav file while it writes it. With
 avisoft.ring, campy turns on RECORDER's ring buffer in its copy of the
@@ -81,9 +83,21 @@ a 20-minute recording had no dropout and every sync pulse matched. ring.wav
 and ring.ini are removed once RECORDER has closed: the channels' own files
 hold all of it.
 
+RECORDER writes a .wav file's header, its first 44 bytes, only as it closes
+the file. Killed (as campy does above, or from Task Manager) or crashed, it
+leaves 44 zeros there and the samples after them, and no program opens the
+file: so in 3 of 3 recordings with RECORDER USGH 4.4.2.36 on a Dell Pro Tower
+Plus (26 December 2026). Once RECORDER has gone, campy puts the header back
+(MendWavs), as its end is written (Avisoft.Ended) and again in campy-session
+post's audio step, when something beside the file says its sample rate
+(Formats): another file of its channel that RECORDER did close, its ring
+buffer, or the configuration it ran.
+
 <recording>/audio/avisoft.json keeps what ran: the program, its arguments,
 the configuration (and a copy of it), sync_channel, whether the ring buffer
-was on, and when it started and stopped. campy-session post's audio step (campy/post.py) reads it: with the
+was on, and when it started and stopped. A write campy can't make (a full
+disk, or a reader holding the file for more than 2 s on Windows: Write) is
+said, never a reason to stop. campy-session post's audio step (campy/post.py) reads it: with the
 trigger's sync line (syncPin) wired to the UltraSoundGate's DIN of
 sync_channel, campy-syncmatch puts every camera frame on the audio's clock.
 """
@@ -102,22 +116,26 @@ KEYS = {
 		"said)"),
 	"sync_channel": ((int,), 1, "the UltraSoundGate channel whose digital input (DIN) has the trigger's sync line "
 		"(syncPin): campy-session post's audio step matches it (campy-syncmatch)"),
-	"start_timeout_s": ((int, float), 20, "how long RECORDER may take to write a growing .wav file"),
+	"start_timeout_s": ((int, float), 20, "how long RECORDER may take to write a growing .wav file: above 0"),
 	"stop_timeout_s": ((int, float), 30, "how long RECORDER may take to close, finishing its files (after a start "
-		"that recorded nothing, 5 s at most)"),
+		"that recorded nothing, 5 s at most): above 0. -1 isn't \"no limit\" and is refused: give a large number, such as "
+		"3600 (an hour)"),
 	"ring": ((bool,), False, "RECORDER's ring buffer on (campy's copy of the configuration, [Ring] flags=1): it then "
 		"also writes the audio as it comes into <recording>/audio/ring.wav, which campy-live-view's audio section (u) "
 		"reads as it records, about 30-80 ms behind (RECORDER lets no program read its .wav files while it writes them); "
 		"removed once RECORDER closes"),
 	"still_s": ((int, float), 10, "while the recording runs, how long RECORDER may write nothing (its ring buffer's "
 		"pointer with ring: true, else its .wav files) before it counts as hung: the panel's Audio step turns red and "
-		"an alert goes out, until it writes again. 0: not watched"),
+		"an alert goes out, until it writes again. 0: not watched; below 0 is refused"),
 	"window": ((str,), "minimized", "RECORDER's window: minimized (once RECORDER records, to the taskbar, out of the "
 		"way of the panel and the view; the window in front keeps the keyboard) or normal (as RECORDER opens it). Either "
 		"way campy starts and closes RECORDER: leave it open while the recording runs"),
 	}
 
 WINDOW = ("minimized", "normal") # avisoft.window's choices
+# The most start_timeout_s and stop_timeout_s take, 49 days: Python gives Windows a wait's milliseconds in 32 bits, so
+# a longer stop_timeout_s would be cut short, to 0 for some numbers: RECORDER killed as soon as it is asked to close
+LONGEST_WAIT_S = 4294967
 
 FOLDER = "audio" # in the recording's folder
 RECORD = "avisoft.json" # in it
@@ -130,6 +148,9 @@ HIDDEN = " (hidden)" # the end of a dialog's text (Dialogs) when Windows hasn't 
 # nothing, so has no file to finish. A RECORDER that recorded closed 0.4-0.6 s after it was asked to (Dell Pro Tower
 # Plus, 18 December 2026)
 FAILED_START_CLOSE_S = 5
+# How long a RECORDER that was killed may take to end before campy goes on without waiting: Windows ends a program only
+# once its call into a driver (the UltraSoundGate's USB driver) returns
+KILLED_WAIT_S = 10
 
 
 class AvisoftError(Exception):
@@ -247,6 +268,244 @@ def RingWritten(path):
 	except OSError:
 		return None
 	return None
+
+
+# ------------------------------------------------------------------ the .wav files RECORDER didn't finish
+
+HEADER = "<4sI4s4sIHHIIHH4sI" # a .wav file's first bytes, as RECORDER writes them: RIFF, WAVE, a 16-byte fmt chunk, data
+HEADER_BYTES = struct.calcsize(HEADER) # 44: zeros until RECORDER closes the file
+RAW = "Its sound is in it: import it as raw data (in Audacity: File > Import > Raw Data, 16-bit, little-endian, 1 channel, " \
+	"an offset of 44 bytes, and the sample rate RECORDER recorded at)"
+
+
+def WavFormat(head):
+	"""(sample rate, channels, bits) of a .wav file's first 44 bytes, a header as RECORDER writes one; else None."""
+	if len(head) < HEADER_BYTES:
+		return None
+	riff, _, kind, fmt, size, pcm, channels, rate, per_s, block, bits, data, _ = struct.unpack(HEADER, head[:HEADER_BYTES])
+	if (riff, kind, fmt, size, pcm, data) != (b"RIFF", b"WAVE", b"fmt ", 16, 1, b"data") or not rate or not channels or \
+			bits not in (8, 16, 24, 32) or block != channels * bits // 8 or per_s != rate * block:
+		return None
+	return rate, channels, bits
+
+
+def FormatText(fmt):
+	return "{:g} kHz, {} channel{}, {}-bit".format(fmt[0] / 1000, fmt[1], "" if fmt[1] == 1 else "s", fmt[2])
+
+
+def OpenAlone(path):
+	"""
+	path open to read and write, while no other program has it open; OSError when one does. On Windows, where RECORDER
+	runs, the system sees to that (a file opened to be shared with nobody). Elsewhere only a program that locks the file
+	(flock) is seen, another campy say; a RECORDER that writes it over a share is refused by Windows there too.
+	"""
+	if sys.platform == "win32":
+		import ctypes, msvcrt
+		from ctypes import wintypes
+		kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+		kernel32.CreateFileW.restype = wintypes.HANDLE
+		kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+			wintypes.DWORD, wintypes.HANDLE]
+		# GENERIC_READ | GENERIC_WRITE, shared with nobody (0), OPEN_EXISTING
+		handle = kernel32.CreateFileW(path, 0xC0000000, 0, None, 3, 0, None)
+		if handle is None or handle == wintypes.HANDLE(-1).value:
+			raise ctypes.WinError(ctypes.get_last_error())
+		return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY), "r+b", buffering=0)
+	import fcntl
+	f = open(path, "r+b", buffering=0)
+	try:
+		fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+	except BlockingIOError:
+		f.close()
+		raise
+	except OSError:
+		pass # a disk without locks
+	return f
+
+
+def SamplesEnd(f, length):
+	"""Where the samples of the open .wav file end: its end, or RECORDER's own chunks (TIME, bext: 958 bytes on 26 December
+	2026's files), which it adds as it closes a file. Killed between them and the header, it leaves both."""
+	start = max(HEADER_BYTES, length - 4096)
+	f.seek(start)
+	tail = f.read(length - start)
+	first = at = tail.find(b"TIME")
+	while 0 <= at <= len(tail) - 8:
+		size = struct.unpack("<I", tail[at + 4:at + 8])[0]
+		at += 8 + size + (size & 1)
+	return start + first if first >= 0 and at == len(tail) else length
+
+
+def PutHeader(path, fmt):
+	"""
+	The header RECORDER would have written, put over the 44 zeros path begins with, for samples of the format fmt
+	(WavFormat's). Nothing else of the file changes, its modified time included. True when done, False when it doesn't
+	begin with zeros (it has its header by now), or why it was left as it was. OSError when another program has it open.
+	"""
+	rate, channels, bits = fmt
+	block = channels * bits // 8
+	with OpenAlone(path) as f:
+		was = os.fstat(f.fileno())
+		length = was.st_size
+		if f.read(HEADER_BYTES) != bytes(HEADER_BYTES):
+			return False
+		if not any(f.read(1 << 16)):
+			# A microphone's input is never that quiet: a copy that was cut short, say, whose file has only its length yet
+			return "its first samples are zeros too, so it may not be a recording (a copy that was cut short, say)"
+		size = SamplesEnd(f, length) - HEADER_BYTES
+		if size <= 0 or size % block or length - 8 > 0xFFFFFFFF:
+			return "its {:,} bytes aren't a whole number of samples that a .wav file can hold. {}".format(length, RAW)
+		f.seek(0)
+		f.write(struct.pack(HEADER, b"RIFF", length - 8, b"WAVE", b"fmt ", 16, 1, channels, rate, rate * block, block, bits,
+			b"data", size))
+	try:
+		os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns)) # closed first: Windows sets it as a written file closes
+	except OSError:
+		pass # a share can refuse it, to one who doesn't own the file: its header is there all the same
+	return True
+
+
+def ConfigFormat(path, channel):
+	"""
+	(sample rate, 1, 16): the format of channel's .wav files (its folder's name: ch1) as the RECORDER configuration at
+	path states it. RECORDER USGH 4.4.2 saves an active channel's name (name<n>) and UltraSoundGate (deviceid<n>), and
+	each UltraSoundGate's rate (fAbtast<n>) and format<n>, 1 in the one whose files are 16-bit. None when it states no
+	rate or another format, when its active channels don't all have the same, or when it has RECORDER decimate.
+	"""
+	try:
+		with open(path, encoding="latin-1") as f:
+			lines = f.read().splitlines()
+	except OSError:
+		return None
+	section, values = "", {}
+	for line in lines:
+		line = line.strip().lower()
+		if line.startswith("[") and line.endswith("]"):
+			section = line[1:-1].strip()
+		elif "=" in line:
+			key, value = line.split("=", 1)
+			values.setdefault((section, key.strip()), value.strip())
+	names, found = set(), set()
+	for (section, key), value in values.items():
+		n = re.fullmatch(r"name(\d+)", key)
+		if section == "configuration" and n and values.get((section, "active" + n.group(1))) == "1":
+			device = values.get((section, "deviceid" + n.group(1)), "")
+			names.add(value)
+			found.add((values.get((section, "fabtast" + device), ""), values.get((section, "format" + device))))
+	if channel.lower() not in names or len(found) != 1 or values.get(("enabledecimation", "channels"), "0") != "0":
+		return None
+	rate, bits = found.pop()
+	return (int(rate), 1, 16) if re.fullmatch(r"[1-9][0-9]{3,6}", rate) and bits == "1" else None
+
+
+def Formats(folder, path, closed, record):
+	"""
+	[(what says so, its format)], the surest first, for path, a .wav file in folder that RECORDER didn't finish: the
+	files of its channel's folder that RECORDER closed (closed: {path: format}; it splits a long recording), its ring
+	buffer, and the configuration it ran (record: avisoft.json's). RECORDER gives each channel a folder of its own, one
+	channel a file; for a file outside one, the ring buffer says the format only when it has one channel.
+	"""
+	own = os.path.dirname(path)
+	found = [(os.path.relpath(p, folder), fmt) for p, fmt in sorted(closed.items()) if os.path.dirname(p) == own]
+	apart = os.path.normpath(own) != os.path.normpath(folder)
+	try:
+		with open(os.path.join(folder, RING_WAV), "rb") as f:
+			ring = WavFormat(f.read(HEADER_BYTES))
+	except OSError:
+		ring = None
+	if ring is not None and (apart or ring[1] == 1):
+		found.append((RING_WAV, (ring[0], 1, ring[2])))
+	config = os.path.basename(str(record.get("config") or ""))
+	stated = ConfigFormat(os.path.join(folder, config), os.path.basename(own)) if config and apart else None
+	if stated is not None:
+		found.append((config, stated))
+	return found
+
+
+def MendWavs(folder, record=None, tries=20, pause_s=0.1):
+	"""
+	The .wav files under folder that RECORDER left without their header (their first 44 bytes zeros: it writes them only
+	as it closes a file) given it back: ([{file, rate, channels, bits, from}], [{file, why}]), the files mended and
+	those left as they were, why to be read after the file's name. Only once RECORDER has gone. A file with a header
+	isn't touched, nor one that another program has open, tried again for up to 2 s (Windows' indexer may hold a file
+	just closed). record: avisoft.json's.
+	"""
+	wavs, mended, left = sorted(Wavs(folder)), [], []
+	unfinished = "can't be opened as it is: RECORDER hadn't finished it, so it has no header, and "
+
+	def Leave(path, why):
+		left.append({"file": os.path.relpath(path, folder), "why": why})
+
+	def Each(do, paths):
+		done, waiting = {}, list(paths)
+		for k in range(tries):
+			refused = {}
+			for path in waiting:
+				try:
+					done[path] = do(path)
+				except FileNotFoundError:
+					pass # removed since it was listed
+				except OSError as e:
+					refused[path] = e
+			waiting = list(refused)
+			if not waiting:
+				break
+			if k < tries - 1:
+				time.sleep(pause_s)
+		for path in waiting:
+			Leave(path, "may not open as it is: campy couldn't open it ({}) to put back the header it may lack. Another program "
+				"may have it open: once none has, campy-session post <the recording's folder> puts it back".format(
+				refused[path].strerror or refused[path]))
+		return done
+
+	def Head(path):
+		with open(path, "rb") as f:
+			return f.read(HEADER_BYTES), os.fstat(f.fileno()).st_size
+	heads = Each(Head, wavs)
+	closed = {path: WavFormat(head) for path, (head, _) in heads.items() if WavFormat(head)} # those with their header
+	todo = {} # {path: (what says its format, the format)}
+	for path, (head, length) in heads.items():
+		if head[:4] in (b"RIFF", b"RF64", b"BW64"):
+			continue # it has its header
+		if any(head):
+			Leave(path, "can't be opened: it begins with neither a .wav file's header nor the zeros RECORDER leaves there")
+		elif length <= HEADER_BYTES:
+			Leave(path, "can't be opened: RECORDER hadn't finished it, and it holds no sound")
+		else:
+			said = Formats(folder, path, closed, record or {})
+			if len({fmt for _, fmt in said}) == 1:
+				todo[path] = said[0]
+			elif said:
+				Leave(path, "{}what is beside it doesn't agree on its format ({}). {}".format(unfinished, "; ".join("{}: {}".format(
+					what, FormatText(fmt)) for what, fmt in said), RAW))
+			else:
+				Leave(path, "{}nothing beside it says its sample rate. {}".format(unfinished, RAW))
+	for path, done in Each(lambda path: PutHeader(path, todo[path][1]), todo).items():
+		what, (rate, channels, bits) = todo[path]
+		if done is True:
+			mended.append({"file": os.path.relpath(path, folder), "rate": rate, "channels": channels, "bits": bits,
+				"from": what})
+		elif done:
+			Leave(path, unfinished + done)
+	return mended, left
+
+
+def Mended(folder, record):
+	"""MendWavs in folder, what it did written into record (avisoft.json's): (what to say, "" when every file has its
+	header; the files left as they were, as in it)."""
+	mended, left = MendWavs(folder, record)
+	if mended:
+		record["mended"] = record.get("mended", []) + mended
+	record.pop("not_mended", None)
+	if left:
+		record["not_mended"] = left
+	said = []
+	if mended:
+		said.append("RECORDER hadn't finished {}: no program could open {}, so campy put back the header {} lacked. The last "
+			"moments of the sound may be missing".format(" and ".join("{} ({:g} kHz, as {} says)".format(m["file"], m["rate"] /
+			1000, m["from"]) for m in mended), "it" if len(mended) == 1 else "them", "it" if len(mended) == 1 else "each"))
+	said += ["{} {}".format(m["file"], m["why"]) for m in left]
+	return "; ".join(said), [m["file"] for m in left]
 
 
 def ProgramRunning(exe):
@@ -425,6 +684,7 @@ class Avisoft:
 		self.config_folder = config_folder or ConfigFolder()
 		self.proc, self.folder, self.record = None, None, None
 		self.killed = None # Stop: how RECORDER didn't close, when it was killed
+		self.ending = None # Stop: the RECORDER whose end is written (StillThere)
 		if not section.get("config"):
 			raise AvisoftError("avisoft.config: give RECORDER's configuration, the name of one in {} or the path to an "
 				".ini.".format(self.config_folder))
@@ -432,6 +692,15 @@ class Avisoft:
 			raise AvisoftError("avisoft.sync_channel: {!r} is not a channel (1, 2, ...).".format(section.get("sync_channel")))
 		if self.Window() not in WINDOW:
 			raise AvisoftError("avisoft.window: {!r} is not one of {}.".format(self.Window(), ", ".join(WINDOW)))
+		# "not (within the limits)" refuses .nan too, which is neither above nor below any number
+		for key in ("start_timeout_s", "stop_timeout_s"):
+			if not 0 < section[key] <= LONGEST_WAIT_S:
+				raise AvisoftError("avisoft.{}: {!r} is not a number of seconds above 0 (at most {}, 49 days). There is no "
+					"\"no limit\" here: for a long wait, give a large number, such as 3600 (an hour).".format(key, section[key],
+					LONGEST_WAIT_S))
+		if not 0 <= section["still_s"] < float("inf"):
+			raise AvisoftError("avisoft.still_s: {!r} is not 0 or a number of seconds above it. To turn the watch for a hang "
+				"off, give 0.".format(section["still_s"]))
 		self.ringWas = None # with avisoft.ring: the configuration's [Ring] flags before campy turned the ring on
 
 	def Window(self):
@@ -447,7 +716,8 @@ class Avisoft:
 	def ConfigName(self):
 		"""(the /CFG= name, the .ini's path): a path is copied into RECORDER's folder as campy<name>.ini first, its
 		name in letters and digits only (RECORDER fails to record with a configuration whose name has an underscore).
-		With avisoft.ring, a name is copied so too, and the copy has its ring buffer on (RingConfig)."""
+		With avisoft.ring, a name is copied so too, and the copy has its ring buffer on (RingConfig). AvisoftError when
+		the .ini can't be read, or its copy can't be written."""
 		given = self.section["config"]
 		ring = bool(self.section.get("ring"))
 		if os.path.dirname(given):
@@ -462,22 +732,47 @@ class Avisoft:
 		if not os.path.isfile(path):
 			raise AvisoftError("avisoft.config: no {} in RECORDER's configurations folder, {}.".format(given,
 				self.config_folder))
-		return self.Copy(path, ring) if ring else (given, path)
+		if ring:
+			return self.Copy(path, ring)
+		self.Read(path) # one that can't be read is said by the panel's check, not only at the start, which copies it
+		return given, path
+
+	@staticmethod
+	def Read(path):
+		"""A configuration's bytes. AvisoftError when it can't be read."""
+		try:
+			with open(path, "rb") as f:
+				return f.read()
+		except OSError as e:
+			raise AvisoftError("avisoft.config: campy can't read {} ({}). Check that it opens in Notepad. If it is in "
+				"OneDrive or on a network drive, check that this is connected.".format(path, e.strerror or e))
 
 	def Copy(self, path, ring):
 		"""path copied into RECORDER's folder as campy<name>.ini (letters and digits only), with its ring buffer on when
-		ring: (its name, its path)."""
+		ring: (its name, its path). AvisoftError when that folder refuses it: it is in Documents, which Windows'
+		Controlled folder access guards against programs it doesn't know (python.exe), and which may be kept in OneDrive."""
 		name = "campy" + re.sub(r"[^A-Za-z0-9]", "", os.path.splitext(os.path.basename(path))[0]) + ".ini"
 		out = os.path.join(self.config_folder, name)
-		with open(path, "rb") as f:
-			data = f.read()
+		data = self.Read(path)
 		if ring:
 			text, self.ringWas = RingConfig(data.decode("latin-1"))
 			data = text.encode("latin-1")
-		os.makedirs(self.config_folder, exist_ok=True)
-		with open(out + ".tmp", "wb") as f:
-			f.write(data)
-		os.replace(out + ".tmp", out)
+		try:
+			os.makedirs(self.config_folder, exist_ok=True)
+			with open(out + ".tmp", "wb") as f:
+				f.write(data)
+			os.replace(out + ".tmp", out)
+		except OSError as e:
+			try:
+				os.remove(out + ".tmp")
+			except OSError:
+				pass # it wasn't made, or can't be removed either
+			# The program Windows blocks: a computer has several python.exe, and a venv's only starts another
+			python = getattr(sys, "_base_executable", None) or sys.executable
+			raise AvisoftError("avisoft.config: campy can't write its copy of the configuration for RECORDER, {} ({}). If "
+				"Windows' Controlled folder access is on, allow {} through it (Windows Security > Virus & threat "
+				"protection > Manage ransomware protection), then close the panel and open it again. If Documents is in "
+				"OneDrive or on a network drive, check that this is connected.".format(out, e.strerror or e, python))
 		return name, out
 
 	def Check(self):
@@ -495,11 +790,15 @@ class Avisoft:
 		self.Check()
 		name, ini = self.ConfigName()
 		folder = os.path.join(recording, FOLDER)
-		os.makedirs(folder, exist_ok=True)
-		shutil.copyfile(ini, os.path.join(folder, os.path.basename(ini))) # the configuration it ran, with the audio
+		try:
+			os.makedirs(folder, exist_ok=True)
+			shutil.copyfile(ini, os.path.join(folder, os.path.basename(ini))) # the configuration it ran, with the audio
+		except OSError as e:
+			raise AvisoftError("campy can't write to the recording's audio folder, {} ({}). Check that its disk is connected, "
+				"has free space and lets you write to it.".format(folder, e.strerror or e))
 		exe = self.section["exe"]
 		args = [exe, "/CFG={}".format(name), "/DIR={}".format(folder), "/AUT"]
-		self.folder = folder
+		self.folder, self.ending = folder, None
 		ring = bool(self.section.get("ring"))
 		self.record = {"program": exe, "args": args[1:], "config": name, "sync_channel": self.section["sync_channel"],
 			"ring": ring, "started": None, "stopped": None, "files": {}}
@@ -560,15 +859,18 @@ class Avisoft:
 		"""Stop after a start that failed (why), RECORDER killed if it hasn't closed within FAILED_START_CLOSE_S: what
 		to add to the start's failure ("" if it closed when asked)."""
 		self.Stop(why=why, recorded=False)
-		return "; it {}, so campy killed it".format(self.killed) if self.killed else ""
+		return "; it {}".format(self.killed) if self.killed else ""
 
 	def Stop(self, why=None, recorded=True):
 		"""RECORDER asked to close, so it finishes its files (killed only after stop_timeout_s; when it recorded
-		nothing, after FAILED_START_CLOSE_S at most): the text to say."""
+		nothing, after FAILED_START_CLOSE_S at most): the text to say. A RECORDER that outlives its kill, or that can't be
+		killed, is said and never raised: before, it ended campy-session in the middle of the recording's end."""
 		proc, self.proc = self.proc, None
-		self.killed = None # how it didn't close, when it was killed
+		self.killed = None # how it didn't close and what the kill did, when it recorded nothing and was killed
+		self.stuck = False # still there when campy went on, whatever the kill did
 		if proc is None:
 			return "not running"
+		self.ending = proc
 		if proc.poll() is not None:
 			text = "it had closed by itself during the recording (exit code {})".format(proc.returncode)
 			return self.Ended(text)
@@ -586,21 +888,47 @@ class Avisoft:
 			text = "closed{} {:.1f} s after it was asked to".format(" ({})".format(why) if why else "",
 				time.monotonic() - t0)
 		except subprocess.TimeoutExpired:
-			proc.kill()
-			proc.wait(10)
+			killed, there = "killed", ""
+			try:
+				proc.kill()
+			except OSError as e: # Windows can refuse it (access denied) while RECORDER is still there
+				killed = "couldn't be killed ({})".format(e.strerror or e)
+			try:
+				proc.wait(KILLED_WAIT_S)
+			except subprocess.TimeoutExpired:
+				self.stuck = True
+				there = ("; it still hadn't ended {:g} s later, when campy went on, and may hold the UltraSoundGate and its "
+					"files: until it has gone, the next start can be refused (RECORDER USGH is open already)".format(
+					KILLED_WAIT_S))
 			if recorded:
-				text = ("killed: it {} within {:g} s (avisoft.stop_timeout_s), so its last .wav file may lack its end"
-					.format("didn't close" if asked else "had no window to close", self.section["stop_timeout_s"]))
+				text = ("{}: it {} within {:g} s (avisoft.stop_timeout_s), so its last .wav file may lack its end{}".format(
+					killed, "didn't close" if asked else "had no window to close", self.section["stop_timeout_s"], there))
 			else:
-				self.killed = "didn't close within {:g} s of being asked".format(wait_s) if asked else "had no window to close"
-				text = "killed{}: it {}, and had recorded nothing to finish".format(" ({})".format(why) if why else "",
-					self.killed)
+				didnt = "didn't close within {:g} s of being asked".format(wait_s) if asked else "had no window to close"
+				self.killed = "{}, {}{}".format(didnt, "so campy killed it" if killed == "killed" else "and " + killed, there)
+				text = "{}{}: it {}, and had recorded nothing to finish{}".format(killed, " ({})".format(why) if why else "",
+					didnt, there)
 		return self.Ended(text)
 
+	unfinished = "" # what the last end said of the .wav files RECORDER didn't finish (Mended)
+
+	def StillThere(self):
+		"""Whether the RECORDER whose end is written still runs, as one that outlived its kill does. campy-session asks the
+		process it started, not Windows' list by its id: that can say running for up to 8 ms after a program has ended
+		(measured on Windows 11), and campy comes here right after its kill. RECORDER's keeper, which didn't start it, asks
+		psutil, as it did while it waited for the end (recorderkeep.Recorder)."""
+		proc = self.proc or self.ending
+		return proc is not None and proc.poll() is None
+
 	def Ended(self, text):
-		"""RECORDER ended (text: how): its ring buffer's files removed, avisoft.json written. The text to say."""
+		"""RECORDER ended (text: how): the .wav files it didn't finish given their header (Mended), its ring buffer's files
+		removed, avisoft.json written. The text to say."""
+		self.unfinished = ""
 		if self.folder is not None:
+			if self.record is not None and not self.StillThere(): # one that outlived its kill holds its files
+				self.unfinished, _ = Mended(self.folder, self.record) # first: the ring buffer's header says the sample rate
 			text += self.RemoveRing()
+			text += "; " + self.unfinished if self.unfinished else ""
 		if self.record is not None:
 			self.record.update(stopped=time.time(), end=text, files={os.path.relpath(p, self.folder): n for p, n in
 				sorted(Wavs(self.folder).items())})
@@ -660,13 +988,27 @@ class Avisoft:
 		files = Wavs(self.folder)
 		return ("wav", sum(files.values())) if files else None
 
-	def Write(self):
+	def Write(self, tries=20, pause_s=0.1):
+		"""avisoft.json written whole: a temporary file renamed over it. A reader (campy-live-view reads it every second)
+		may have it open for a moment, and Windows refuses to replace a file another program has open, so the rename is
+		tried again for up to 2 s. One that still fails, or a full disk, is said, never raised: before, it left
+		campy-session's loop or its end, or a start with RECORDER recording and nothing to close it."""
 		if self.folder is None:
 			return
 		path = os.path.join(self.folder, RECORD)
-		with open(path + ".tmp", "w") as f:
-			strictjson.dump(self.record, f, indent=1)
-		os.replace(path + ".tmp", path)
+		try:
+			with open(path + ".tmp", "w") as f:
+				strictjson.dump(self.record, f, indent=1)
+			for k in range(tries):
+				try:
+					os.replace(path + ".tmp", path)
+					return
+				except PermissionError:
+					if k == tries - 1:
+						raise
+					time.sleep(pause_s)
+		except OSError as e:
+			self.say("RECORDER USGH: campy couldn't write {} ({}), and goes on without it.".format(path, e.strerror or e))
 
 
 def Recorded(folder):

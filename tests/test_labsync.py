@@ -11,7 +11,7 @@ of its samples, from the real sync.json's plan, and campy-labsync reads it with 
 simulated time: nothing waits.
 """
 
-import csv, json, os, wave
+import builtins, csv, errno, json, os, wave
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -187,6 +187,46 @@ def test_a_recording_with_no_lab_block_keeps_its_session_json_as_it_was(rec):
 	assert (rec / "session.json").read_bytes() == before
 
 
+@pytest.mark.parametrize("case,said", [("held by another program", "being used by another process"),
+	("cut short", "empty, cut short or not JSON"), ("empty", "empty, cut short or not JSON"),
+	("held against writing", "can't be written")])
+def test_a_session_json_it_cannot_read_or_write_is_said_and_never_called_one_without_a_lab_block(rec, monkeypatch,
+		capsys, case, said):
+	# session.json has a lab block, but campy-labsync can't use it: on Windows a program can hold a file open with no
+	# reading or no writing by others, and a crash can leave it empty or cut. It said the recording wasn't set up for
+	# the lab's database, wrote no lab.sync.labTime, and exited 0
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	session(rec, board)
+	path = rec / "session.json"
+	if case in ("cut short", "empty"):
+		path.write_text(path.read_text()[:-40] if case == "cut short" else "")
+	before = path.read_bytes()
+	held = {"held by another program": "r", "held against writing": "w"}.get(case)
+	real_open, real_replace = builtins.open, os.replace
+	refuse = lambda file: (_ for _ in ()).throw(PermissionError(errno.EACCES, "The process cannot access the file "
+		"because it is being used by another process", str(file)))
+	monkeypatch.setattr(manifest.JsonFile, "REPLACE_WAIT_S", 0)
+	monkeypatch.setattr(builtins, "open", lambda file, mode="r", *a, **k: refuse(file) if held and held in mode and
+		os.path.basename(str(file)) == "session.json" else real_open(file, mode, *a, **k))
+	monkeypatch.setattr(os, "replace", lambda src, dst: refuse(dst) if held and os.path.basename(str(dst)) ==
+		"session.json" else real_replace(src, dst))
+	assert labsync.Main([str(rec)]) == 1 # every stream met its target, but the database's copy isn't there
+	monkeypatch.undo()
+	text = capsys.readouterr().out
+	assert "has no lab block" not in text and said in text and "lab.sync.labTime isn't in it" in text
+	assert path.read_bytes() == before and sorted(p.name for p in rec.glob("session.json*")) == ["session.json"]
+	out = json.loads((rec / "labclock.json").read_text())
+	assert out["status"] == "ok" and out["streams"][0]["verdict"] == "meets" # the result itself is whole
+	check = out["clock"]["host_check"]
+	if case == "held against writing":
+		assert check["status"] == "agrees"
+	else: # nor is it called a session.json with no start time
+		assert check["status"] == "not cross-checked" and "can't be read" in check["said"]
+
+
 def test_a_60_s_unplugged_sync_line_is_not_verified_never_fitted_across(rec):
 	# The recorder's own sync line out for 60 s (audio), and the box's tap out for 60 s (the box's fit)
 	sync = start(rec)
@@ -234,6 +274,132 @@ def test_box_holdover_is_named_and_what_falls_in_it_is_not_verified(rec):
 		assert "holdover" in w["why"] and w["from_lab_ns"] >= hold[0]["from_tai_ns"] - 2_000_000_000
 	assert out["status"] == "not verified"
 	assert json.loads((rec / "session.json").read_text())["lab"]["sync"]["labTime"]["status"] == "not verified"
+
+
+class FullDisk:
+	"""A file on a disk with room for only so many more characters: what fits is written, then ENOSPC."""
+
+	def __init__(self, f, room):
+		self.f, self.room = f, room
+
+	def write(self, text):
+		if len(text) > self.room:
+			self.f.write(text[:self.room])
+			self.f.flush()
+			raise OSError(errno.ENOSPC, "No space left on device", self.f.name)
+		self.room -= len(text)
+		return self.f.write(text)
+
+	def __getattr__(self, name):
+		return getattr(self.f, name)
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *exc):
+		self.f.close()
+
+
+@pytest.mark.parametrize("full_at", ["CamA_labtime.csv", "audio_labtime.csv", "labclock.json"])
+def test_a_rerun_stopped_by_a_full_disk_leaves_the_earlier_runs_files_whole(rec, monkeypatch, capsys, full_at):
+	# The disk fills as campy-labsync, run again, writes one of its files. Each _labtime.csv was written in place, so
+	# one cut mid-row stood beside the earlier labclock.json, which said it met its target
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	run(rec)
+	before = {p.name: p.read_bytes() for p in rec.iterdir() if p.is_file()}
+	clock(rec, sync, board, jitter_ns=5_000) # another fit: the second run's files would differ
+	before["iobox-clock.json"] = (rec / "iobox-clock.json").read_bytes()
+	real_open = builtins.open
+	monkeypatch.setattr(builtins, "open", lambda file, mode="r", *a, **k: FullDisk(real_open(file, mode, *a, **k), 1000)
+		if "w" in mode and os.path.basename(str(file)).startswith(full_at) else real_open(file, mode, *a, **k))
+	assert labsync.Main([str(rec)]) == 1
+	monkeypatch.undo()
+	assert "No space left on device" in capsys.readouterr().err
+	assert {p.name: p.read_bytes() for p in rec.iterdir() if p.is_file()} == before # nor any partial file left
+	out, _, _ = run(rec) # with room again, all of it is new
+	assert out["status"] == "ok" and all((rec / n).read_bytes() != before[n] for n in ("CamA_labtime.csv",
+		"audio_labtime.csv", "labclock.json"))
+
+
+def test_a_labtime_file_that_cannot_be_replaced_leaves_no_labclock_json_vouching_for_it(rec, monkeypatch, capsys):
+	# Windows: audio_labtime.csv is open in a program that lets no one replace it (Excel). CamA's file is the new run's
+	# by then and the audio's the old one's, so no labclock.json stands beside them
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	run(rec)
+	real_replace = os.replace
+
+	def replace(src, dst):
+		if os.path.basename(str(dst)) == "audio_labtime.csv":
+			raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used by another "
+				"process", str(dst))
+		real_replace(src, dst)
+	monkeypatch.setattr(os, "replace", replace)
+	assert labsync.Main([str(rec)]) == 1
+	monkeypatch.undo()
+	err = capsys.readouterr().err
+	assert "audio_labtime.csv" in err and "close the program that holds the file" in err
+	assert not (rec / "labclock.json").exists() and not list(rec.glob("*.partial"))
+	# Nor does session.json go on giving the lab's database the earlier run's "ok"
+	kept = json.loads((rec / "session.json").read_text())
+	assert kept["lab"]["sync"]["labTime"]["status"] == "problem" and kept["lab"]["sync"]["labTime"]["streams"] == {}
+	assert kept["annotations"][0]["text"] == "a note campy-labsync must keep"
+	assert labsync.Main([str(rec)]) == 0 and (rec / "labclock.json").exists()
+	assert json.loads((rec / "session.json").read_text())["lab"]["sync"]["labTime"]["status"] == "ok"
+
+
+def test_a_rerun_that_gives_no_lab_time_removes_the_earlier_runs_lab_times(rec):
+	# The box's clock file replaced by its refused note, as the box's own writer leaves it. Every stream then has no lab
+	# time, but the first run's _labtime.csv files stayed, every row still "fit"
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS - 10)
+	run(rec, "--stream", "openephys:probeA={}".format(node))
+	probe = (rec / "probeA_labtime.csv").read_bytes()
+	# Run again without --stream: probeA's file is of a stream this run knows nothing of, so it is left, and said
+	out, text, _ = run(rec)
+	assert (rec / "probeA_labtime.csv").read_bytes() == probe
+	assert "Left as before: probeA_labtime.csv" in text and "Removed" not in text and "don't use" not in text
+	clockfile.WriteRefused(str(rec), "rig-box", "the kernel's TAI offset is 0 s, not 37 s", 0, True,
+		board.lab0_ns - 37 * 10**9, None, recording={"sync_seed": sync["seed"]})
+	out, text, s = run(rec)
+	assert {x["verdict"] for x in s.values()} == {"no lab time"} and set(s) == {"CamA", "audio"}
+	assert [p.name for p in rec.glob("*_labtime.csv")] == ["probeA_labtime.csv"]
+	assert "Removed CamA_labtime.csv, audio_labtime.csv: from an earlier run" in text
+	assert "Left as before: probeA_labtime.csv" in text and "don't use the lab times there" in text
+
+
+def test_a_rerun_that_no_longer_matches_a_recorder_removes_its_earlier_lab_times(rec):
+	# One stream loses its match (its .wav cut to a few seconds); the camera still has lab time
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	wav = audio(rec, sync)
+	session(rec, board)
+	run(rec)
+	with wave.open(str(wav), "rb") as w:
+		params, samples = w.getparams(), w.readframes(3 * FS)
+	with wave.open(str(wav), "wb") as w:
+		w.setparams(params)
+		w.writeframes(samples)
+	out, text, s = run(rec)
+	assert s["audio"]["verdict"] == "no match" and s["CamA"]["verdict"] == "meets"
+	assert [p.name for p in rec.glob("*_labtime.csv")] == ["CamA_labtime.csv"]
+	assert "Removed audio_labtime.csv: from an earlier run, and this one gives that stream no lab time" in text
 
 
 def test_a_recorder_started_late_is_placed_on_lab_time(rec):
@@ -373,6 +539,26 @@ def test_frames_before_the_boxs_fit_have_no_lab_time_and_say_so(rec):
 	assert out["status"] == "not verified"
 
 
+@pytest.mark.parametrize("unplug,ends", [((10, 30), (None, None)), ((40, 75), (None, int)), ((190, 220), (None, None)),
+	((160, 200), (int, None))])
+def test_a_recorders_hole_outside_the_boxs_fit_has_no_made_up_lab_time(rec, unplug, ends):
+	# The box stamped from 60 to 180 s only, and the audio's own sync line was out for a while: an end of that hole
+	# outside the box's fit has no lab time, which labclock.json says as null (it held int64's least, a date in 1677)
+	sync = start(rec)
+	board = Board()
+	rises = board.SyncRises(sync, SECONDS)
+	clock(rec, sync, board, drop=[np.flatnonzero((rises < 60e6) | (rises > 180e6))])
+	audio(rec, sync, unplug=unplug)
+	session(rec, board)
+	run(rec)
+	(a,) = json.loads((rec / "labclock.json").read_text())["streams"]
+	(hole,) = [w for w in a["not_verified"] if "recorder's sync line" in w["why"]]
+	for key, end in (("from_lab_ns", ends[0]), ("to_lab_ns", ends[1])):
+		assert hole[key] is None if end is None else LAB0_NS < hole[key] < LAB0_NS + SECONDS * 10**9, (key, hole)
+	assert hole["from_recorder_s"] < unplug[0] + 1 and hole["to_recorder_s"] > unplug[1] - 1
+	assert a["verdict"] == "not verified"
+
+
 def test_a_clock_file_from_another_recording_is_refused(rec):
 	sync = start(rec)
 	board = Board()
@@ -381,6 +567,79 @@ def test_a_clock_file_from_another_recording_is_refused(rec):
 	session(rec, board)
 	out, _, s = run(rec)
 	assert "for another recording" in out["clock"]["why"] and s["CamA"]["verdict"] == "no lab time"
+
+
+def camera_off_ms(folder, name, true):
+	"""How far each frame's trigger, as its _labtime.csv has it, is from the true one ({frame: trigger}), in ms."""
+	r = rows(folder, name)
+	return {round((int(float(x["trigger"])) - true[int(x["frame"])]) * 1e3 / 60, 1) for x in r}, {x["status"] for x in r}
+
+
+def test_a_camera_whose_start_align_is_unsure_of_is_not_verified(rec):
+	# CamB wasn't grabbing when campy started the trigger, and its frames take 9 ms longer to arrive than CamA's:
+	# campy-align puts it one trigger late, and says it could be off by one (alignment.json's start_unsure)
+	sync = start(rec, ready=("CamA",))
+	board = Board()
+	clock(rec, sync, board)
+	last = SECONDS * 60 - 1
+	triggered_camera(rec, "CamA", 1, last, lag_ms=6)
+	true = triggered_camera(rec, "CamB", 31, last, lag_ms=15, seed=5)
+	align.Run(str(rec), log=lambda *_: None)
+	assert json.loads((rec / "alignment.json").read_text())["cameras"]["CamB"]["start_unsure"] is True
+	session(rec, board)
+	out, text, s = run(rec)
+	off, status = camera_off_ms(rec, "CamB", true)
+	assert off == {16.7} and status == {"unsure"} # one frame off, and no row says "fit"
+	b = s["CamB"]
+	assert b["verdict"] == "not verified" and out["status"] == "not verified"
+	(w,) = b["not_verified"]
+	assert "off by one trigger" in w["why"] and "16.7 ms" in w["why"] and "not verified: campy-align placed" in text
+	assert (w["from_lab_ns"], w["to_lab_ns"]) == (b["start_lab_ns"], b["end_lab_ns"]) # every frame of it
+	assert b["recorder_to_board"]["start_doubt"] == w["why"] and b["error_p99_us"]["total"] is None
+	# CamA was grabbing before the trigger: sure, and graded as before
+	assert s["CamA"]["verdict"] == "meets" and s["CamA"]["recorder_to_board"]["start_doubt"] is None
+	assert labsync.Main([str(rec), "--no-session"]) == 1
+
+
+def test_a_late_camera_placed_without_doubt_meets_its_target(rec):
+	# The same late camera, its frames as quick to arrive as CamA's: campy-align is sure of it, and it is right
+	sync = start(rec, ready=("CamA",))
+	board = Board()
+	clock(rec, sync, board)
+	last = SECONDS * 60 - 1
+	triggered_camera(rec, "CamA", 1, last)
+	true = triggered_camera(rec, "CamB", 31, last, seed=5)
+	align.Run(str(rec), log=lambda *_: None)
+	session(rec, board)
+	out, _, s = run(rec)
+	assert camera_off_ms(rec, "CamB", true) == ({0.0}, {"fit"})
+	assert s["CamB"]["verdict"] == "meets" and s["CamB"]["not_verified"] == [] and out["status"] == "ok"
+
+
+@pytest.mark.parametrize("case,said", [("no camera ready", "against no camera known to have been grabbing"),
+	("no arrival times", "no arrival times for it and assumed"), ("no alignment.json", "alignment.json can't be read"),
+	("alignment.json without it", "doesn't say how sure"), ("another run's", "isn't the one alignment.json describes")])
+def test_a_camera_whose_start_nothing_vouches_for_is_not_verified(rec, case, said):
+	# The camera missed the trigger's first 5 pulses, and nothing says so: its lab times are 5 frames off
+	sync = start(rec, ready=("CamA",) if case in ("no alignment.json", "alignment.json without it", "another run's")
+		else ())
+	board = Board()
+	clock(rec, sync, board)
+	true = triggered_camera(rec, "CamA", 6, SECONDS * 60 - 1, host=case != "no arrival times")
+	align.Run(str(rec), log=lambda *_: None)
+	path = rec / "alignment.json"
+	if case == "no alignment.json":
+		path.unlink()
+	elif case == "alignment.json without it":
+		path.write_text(json.dumps(dict(json.loads(path.read_text()), cameras={})))
+	elif case == "another run's": # aligned.csv left from before, a frame shorter
+		csv_path = rec / "CamA" / "aligned.csv"
+		csv_path.write_text("".join(csv_path.read_text().splitlines(keepends=True)[:-1]))
+	session(rec, board)
+	out, text, s = run(rec)
+	assert camera_off_ms(rec, "CamA", true) == ({-83.3}, {"unsure"})
+	(w,) = s["CamA"]["not_verified"]
+	assert s["CamA"]["verdict"] == "not verified" and said in w["why"] and said in text
 
 
 def test_a_box_fit_too_loose_for_the_cameras_fails_them(rec):
@@ -417,12 +676,98 @@ def test_an_open_ephys_stream_given_by_hand_is_put_on_lab_time(rec):
 	assert np.percentile(np.abs(lab - truth), 99) < 5_000 # 30 kHz samples (33 us), fitted through ~400 pulses
 
 
+@pytest.mark.parametrize("change,said", [(dict(frame0_ns=None), "frame0_ns as a whole number, not None"),
+	(dict(fps_num=59.94), "fps_num as a whole number, not 59.94"), (dict(period_rule="other"), "period_rule")])
+def test_a_frame_rule_that_cannot_be_read_is_reported_for_the_cameras_and_the_audio(rec, change, said):
+	# sync.json with the exact rule as campy writes it (FrameRule.Record), then one key as a hand edit or another tool
+	# could leave it. Each stream says why it isn't on lab time, and labclock.json is written: the .wav's match read the
+	# rule for itself, and its ValueError ended campy-labsync in a traceback, with nothing written
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	exact = syncmatch.FrameRule(syncmatch.EXACT, fps_num=60, frame0_ns=500).Record()
+	(rec / "sync.json").write_text(json.dumps(dict(sync, **dict(exact, **change))))
+	out, text, s = run(rec)
+	assert set(s) == {"CamA", "audio"} and out["status"] != "ok"
+	for stream in s.values():
+		assert said in stream["recorder_to_board"]["problem"] and stream["recorder_to_board"]["problem"].startswith(
+			"sync.json: "), stream
+		assert stream["verdict"] not in ("meets", "ok") and "file" not in stream
+	assert json.loads((rec / "labclock.json").read_text())["streams"] == out["streams"]
+
+
+@pytest.mark.parametrize("name,part", [("sample_numbers.npy", 0.5), ("sample_numbers.npy", 0.9), ("states.npy", 0.02),
+	("states.npy", 0), ("edges.npy", None)])
+def test_a_stream_whose_files_are_cut_short_is_no_match_and_the_others_are_still_graded(rec, name, part):
+	# A copy off the acquisition PC that stopped partway (part: how much of the file came over; None: none of it). Numpy's
+	# error ended campy-labsync with a traceback, before labclock.json was written
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS - 10)
+	# (the TTL events' own: continuous/ has a sample_numbers.npy too, which campy-labsync doesn't read)
+	(path,) = [rec.parent / name] if part is None else node.rglob("TTL/" + name)
+	if part is not None:
+		data = path.read_bytes()
+		path.write_bytes(data[:int(len(data) * part)])
+	out, text, s = run(rec, "--stream", "openephys:probeA={}".format(path if part is None else node))
+	assert {n: x["verdict"] for n, x in s.items()} == {"CamA": "meets", "audio": "meets", "probeA": "no match"}
+	problem = s["probeA"]["recorder_to_board"]["problem"]
+	assert "can't be read" in problem and problem in text
+	written = json.loads((rec / "labclock.json").read_text())
+	assert written["status"] == "problem" and written["streams"] == out["streams"]
+	assert sorted(p.name for p in rec.glob("*_labtime.csv")) == ["CamA_labtime.csv", "audio_labtime.csv"]
+
+
+@pytest.mark.parametrize("last,verdict,said", [("7000,", "no match", "CamA/aligned.csv can't be read"),
+	("", "not verified", "isn't the one alignment.json describes")])
+def test_an_aligned_csv_cut_short_never_meets_and_the_others_are_still_graded(rec, last, verdict, said):
+	# campy-align writes it in place, so a full disk can cut it: mid-row, which ended campy-labsync with a traceback, or
+	# at a row's end, which read as a whole camera of half as many frames, and met its target
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	path = rec / "CamA" / "aligned.csv"
+	path.write_text("".join(path.read_text().splitlines(keepends=True)[:7000]) + last)
+	out, text, s = run(rec)
+	assert {n: x["verdict"] for n, x in s.items()} == {"CamA": verdict, "audio": "meets"}
+	assert said in text.replace(os.sep, "/") and (rec / "labclock.json").is_file()
+
+
 def test_streams_given_badly_are_refused():
 	for text, said in [("probe", "KIND:NAME=PATH"), ("video:p=x", "kind 'video'"), ("openephys:a b=x", "a name of")]:
 		with pytest.raises(labsync.LabSyncError, match=said):
 			labsync.ParseStream(text)
 	assert labsync.ParseStream("openephys:probeA=Record Node 101") == ("openephys", "probeA", "Record Node 101")
 	assert labsync.ParseStream("box=events.csv") == ("other", "box", "events.csv")
+
+
+@pytest.mark.parametrize("name", ["audio", "Audio", "cama", "probe"])
+def test_streams_whose_files_would_be_one_are_refused_before_anything_is_written(rec, name):
+	# <name>_labtime.csv is one file for "audio" and "Audio" on Windows and macOS: the second stream wrote over the
+	# first, and labclock.json still named it as the first's clock map
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=60)
+	more = ["--stream", "openephys:{}={}".format(name, node)]
+	if name == "probe": # two given by hand
+		more += ["--stream", "openephys:PROBE={}".format(node)]
+	with pytest.raises(labsync.LabSyncError, match="two streams named alike: ") as e:
+		run(rec, *more)
+	assert name in str(e.value)
+	assert not list(rec.glob("*_labtime.csv")) and not (rec / "labclock.json").exists()
 
 
 def test_a_recording_without_sync_json_is_refused(tmp_path):

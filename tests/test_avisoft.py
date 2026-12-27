@@ -5,15 +5,18 @@ file to grow, closed after them; what happens when it doesn't start, shows a dia
 campy-session post's audio step (campy/post.py), which puts every frame on the audio's clock with campy-syncmatch.
 """
 
-import csv, datetime, json, os, re, signal, stat, statistics, subprocess, sys, threading, time, types, wave
+import csv, datetime, errno, json, os, re, signal, stat, statistics, subprocess, sys, threading, time, types, wave
 
 import numpy as np
+import psutil
 
 import pytest
 
-from campy import avisoft, devices, post, session
+from campy import avisoft, devices, post, session, spikeglx
 from test_session import BOX_TASK, emu_session, start, the_folder, write_config, home # noqa: F401 (home: a fixture)
 from test_syncmatch import SYNC, wav_with_sync
+from campy import panel, recorderkeep
+from test_session import wait_for
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAKE = os.path.join(REPO, "tests", "fake_recorder", "rec_usgh.py")
@@ -285,11 +288,375 @@ def test_recorder_that_died_during_the_recording_is_said(tmp_path):
 	assert a.Stop() == "it had closed by itself during the recording (exit code 4)"
 
 
+# ------------------------------------------------------------------ the .wav files RECORDER didn't finish
+
+# The configuration with its channels and their rate, as RECORDER USGH 4.4.2.36 saves them (two microphones on a 416H,
+# 26 December 2026; an UltraSoundGate that isn't there keeps its own rate)
+RATED = INI.replace("typech0=11\r\n", "active0=1\r\nname0=ch1\r\ndeviceid0=0\r\nchannel0=0\r\nactive1=1\r\nname1=ch2\r\n"
+	"deviceid1=0\r\nchannel1=1\r\nactive2=0\r\nfAbtast0=25000\r\nformat0=1\r\noutfAbtast0=-22050\r\nfAbtast1=250000\r\n"
+	"format1=1\r\n") + "[enabledecimation]\r\nchannels=0\r\n"
+
+
+def killed(tmp_path, name, config=INI, **given):
+	# A recording whose RECORDER ignores the request to close, so campy kills it: (its audio folder, what Stop said)
+	a = recorder(tmp_path, name=name, stop_timeout_s=0.5, **given)
+	(tmp_path / name).write_bytes(config.encode())
+	a.Start(str(tmp_path / "rec"))
+	audio = tmp_path / "rec" / "audio"
+	deadline = time.monotonic() + 10
+	while "splits" in name and not any(p.stat().st_size > 44 for p in audio.glob("ch1/*_00002.wav")) and \
+			time.monotonic() < deadline:
+		time.sleep(0.05)
+	closed = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in audio.glob("ch*/*.wav") if p.read_bytes()[:4] == b"RIFF"}
+	said = a.Stop()
+	assert said.startswith("killed: ") and not a.Running()
+	assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in closed} == closed # a file RECORDER closed isn't touched
+	return audio, said
+
+
+def opens(path, rate=25000):
+	# The file opens at its rate, and holds every sample RECORDER wrote (the stand-in's are all 1)
+	with wave.open(str(path)) as w:
+		assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (rate, 1, 2)
+		assert w.readframes(w.getnframes()) == b"\x01\x00" * ((os.path.getsize(path) - 44) // 2) != b""
+
+
+@pytest.mark.parametrize("ring, config, source", [(True, INI, "ring.wav"), (False, RATED, "campytwomicsstubborn.ini")],
+	ids=["the ring buffer", "the configuration"])
+def test_a_killed_recorders_wav_files_get_the_header_they_lack(tmp_path, ring, config, source):
+	# RECORDER writes a file's header only as it closes it. On a Dell Pro Tower Plus (26 December 2026, RECORDER USGH
+	# 4.4.2.36), each RECORDER that campy or Task Manager killed left 44 zeros there, in both channels' files, 3 of 3
+	# recordings: no program opened them, and campy said only that the last file may lack its end
+	audio, said = killed(tmp_path, "twomicsstubborn.ini", config, ring=ring)
+	names = [os.path.join(ch, "campytwomicsstubborn_00001.wav") for ch in ("ch1", "ch2")]
+	for name in names:
+		opens(audio / name)
+	assert said.endswith("; RECORDER hadn't finished {0} (25 kHz, as {2} says) and {1} (25 kHz, as {2} says): no program could "
+		"open them, so campy put back the header each lacked. The last moments of the sound may be missing".format(*names,
+		source)), said
+	record = avisoft.Recorded(str(tmp_path / "rec"))
+	assert record["end"] == said and "not_mended" not in record and list(record["files"]) == names
+	assert record["mended"] == [{"file": name, "rate": 25000, "channels": 1, "bits": 16, "from": source} for name in names]
+	assert not (audio / "ring.wav").exists() # removed only once its header had been read
+
+
+@pytest.mark.parametrize("crashed", [False, True], ids=["killed by campy", "crashed"])
+def test_a_recorder_that_has_ended_but_is_still_listed_gets_its_header(tmp_path, monkeypatch, crashed):
+	# Windows can list a program as running for some ms after it has ended (below). campy took it for one that outlived its
+	# kill: its file kept no header, and nothing was said of it (seen once, in CI on Windows, on 27 December 2026)
+	class Listed:
+		def __init__(self, pid):
+			self.pid = pid
+
+		def status(self):
+			return psutil.STATUS_RUNNING
+	monkeypatch.setattr(psutil, "Process", Listed)
+	a = recorder(tmp_path, name="stubborn.ini", stop_timeout_s=0.5)
+	(tmp_path / "stubborn.ini").write_bytes(RATED.encode())
+	a.Start(str(tmp_path / "rec"))
+	if crashed:
+		a.proc.kill()
+		a.proc.wait(10)
+	said = a.Stop()
+	name = os.path.join("ch1", "campystubborn_00001.wav")
+	assert "RECORDER hadn't finished {} (25 kHz, as campystubborn.ini says)".format(name) in said, said
+	opens(tmp_path / "rec" / "audio" / name)
+	assert [m["file"] for m in avisoft.Recorded(str(tmp_path / "rec"))["mended"]] == [name]
+
+
+@pytest.mark.skipif(not WINDOWS, reason="only Windows lists a program that has ended")
+def test_a_recorder_that_has_just_ended_gets_its_header_on_windows(tmp_path):
+	# As it happens, with nothing made up. campy and RECORDER share one processor, and campy comes first on it, so it goes
+	# on the moment Windows says RECORDER has ended: Windows still listed the ended program 614 times of 614, for 5 ms
+	a, me = recorder(tmp_path), psutil.Process()
+	(tmp_path / "lab416.ini").write_bytes(RATED.encode())
+	a.Start(str(tmp_path / "rec"))
+	processors, priority = me.cpu_affinity(), me.nice()
+	try:
+		psutil.Process(a.proc.pid).cpu_affinity(processors[:1])
+		me.cpu_affinity(processors[:1])
+		me.nice(psutil.HIGH_PRIORITY_CLASS)
+		a.proc.kill()
+		a.proc.wait(10)
+		said = a.Stop()
+	finally:
+		me.nice(priority)
+		me.cpu_affinity(processors)
+	name = os.path.join("ch1", "campylab416_00001.wav")
+	assert "RECORDER hadn't finished {} (25 kHz, as campylab416.ini says)".format(name) in said, said
+	opens(tmp_path / "rec" / "audio" / name)
+
+
+def test_a_killed_recorders_last_file_gets_the_header_of_the_one_before_it(tmp_path):
+	# RECORDER splits a long recording: the files before the last are closed, and say the format when nothing else does
+	audio, said = killed(tmp_path, "splitsstubborn.ini")
+	first, last = (os.path.join("ch1", "campysplitsstubborn_0000{}.wav".format(n)) for n in (1, 2))
+	opens(audio / last)
+	assert "RECORDER hadn't finished {} (25 kHz, as {} says): no program could open it".format(last, first) in said, said
+	assert [m["file"] for m in avisoft.Recorded(str(tmp_path / "rec"))["mended"]] == [last]
+
+
+def test_a_killed_recorders_file_with_nothing_to_say_its_rate_is_left_and_said(tmp_path):
+	# Never a guess: at a wrong rate the file would open, with every time and pitch in it wrong
+	audio, said = killed(tmp_path, "stubborn.ini")
+	name = os.path.join("ch1", "campystubborn_00001.wav")
+	raw = (audio / name).read_bytes()
+	assert raw[:44] == bytes(44) and raw[44:] == b"\x01\x00" * (len(raw) // 2 - 22)
+	assert ("; {} can't be opened as it is: RECORDER hadn't finished it, so it has no header, and nothing beside it says its "
+		"sample rate. Its sound is in it: import it as raw data".format(name)) in said, said
+	record = avisoft.Recorded(str(tmp_path / "rec"))
+	assert "mended" not in record and [m["file"] for m in record["not_mended"]] == [name] and record["end"] == said
+
+
+def test_a_recorder_still_there_is_never_touched(tmp_path):
+	# It may outlive its kill (stuck in its USB driver), and then its end is written while it runs. Its files are its own
+	# as long as it does, whatever asks: nothing waited for, nothing said, and nothing written over what it writes
+	a = recorder(tmp_path, name="stubborn.ini", stop_timeout_s=0.5)
+	(tmp_path / "stubborn.ini").write_bytes(RATED.encode())
+	a.Start(str(tmp_path / "rec"))
+	audio = tmp_path / "rec" / "audio"
+	wav = audio / "ch1" / "campystubborn_00001.wav"
+	try:
+		assert a.Ended("it still hasn't ended") == "it still hasn't ended" and a.unfinished == ""
+		# Asked for all the same, as campy-session post does, which has no RECORDER to ask after: the file is held
+		mended, left = avisoft.MendWavs(str(audio), {"config": "campystubborn.ini"}, tries=2, pause_s=0)
+		assert mended == [] and [m["file"] for m in left] == [os.path.join("ch1", wav.name)]
+		assert left[0]["why"].startswith("may not open as it is: campy couldn't open it (") and a.Running()
+		assert wav.read_bytes()[:44] == bytes(44)
+	finally:
+		a.Stop()
+	opens(wav) # once it has gone
+
+
+def unfinished(path, samples=b"\x02\x00" * 5000, after=b""):
+	# A .wav file as a killed RECORDER leaves it, from this morning
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_bytes(bytes(44) + samples + after)
+	os.utime(path, (1.7e9, 1.7e9))
+	return path
+
+
+def hold(path):
+	# The file open in another program: on Windows any program that reads it; elsewhere one that locks it (avisoft.OpenAlone)
+	f = open(path, "rb")
+	if not WINDOWS:
+		import fcntl
+		fcntl.flock(f, fcntl.LOCK_SH)
+	return f
+
+
+def test_a_file_another_program_holds_is_left_until_it_is_let_go(tmp_path, monkeypatch):
+	wav = unfinished(tmp_path / "ch1" / "a.wav")
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+	was, name = wav.read_bytes(), os.path.join("ch1", "a.wav")
+	with hold(wav):
+		slept = []
+		monkeypatch.setattr(avisoft.time, "sleep", slept.append)
+		mended, left = avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"})
+		assert mended == [] and [m["file"] for m in left] == [name] and wav.read_bytes() == was
+		assert re.fullmatch(r"may not open as it is: campy couldn't open it \(.+\) to put back the header it may lack\. Another "
+			r"program may have it open: once none has, campy-session post <the recording's folder> puts it back", left[0]["why"])
+		assert sum(slept) == pytest.approx(1.9) # tried again for as long as the ring buffer's files are
+	# One held for a moment (Windows' indexer, a virus scanner) is tried again
+	held = [hold(wav)]
+	monkeypatch.setattr(avisoft.time, "sleep", lambda s: held.pop().close())
+	mended, left = avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"})
+	assert [m["file"] for m in mended] == [name] and left == [] and held == []
+	opened = wav.read_bytes()
+	assert opened[:4] == b"RIFF" and opened[44:] == was[44:] and wav.stat().st_mtime == 1.7e9 # when it was recorded
+
+
+def test_a_file_recorder_lets_nobody_read_is_left(tmp_path, monkeypatch):
+	# RECORDER refuses its open file to every program, readers too (a sharing violation, on Windows)
+	wav = unfinished(tmp_path / "ch1" / "a.wav")
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+
+	def refused(path, *args, **kwargs):
+		if str(path).endswith(".wav"):
+			raise PermissionError(13, "The process cannot access the file")
+		return open(path, *args, **kwargs)
+	with monkeypatch.context() as m:
+		m.setattr(avisoft, "open", refused, raising=False)
+		m.setattr(avisoft, "OpenAlone", None) # never asked for
+		mended, left = avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"}, tries=2, pause_s=0)
+	assert mended == [] and len(left) == 1 and "(The process cannot access the file)" in left[0]["why"]
+	assert wav.read_bytes()[:44] == bytes(44)
+
+
+def test_a_file_that_gets_its_header_meanwhile_keeps_it(tmp_path, monkeypatch):
+	# Between campy's look at a file and its opening of it, another campy (campy-session post by hand, say) mends it: the
+	# header that is there by then isn't written over, nor said as this one's doing
+	wav, formats = unfinished(tmp_path / "ch1" / "a.wav"), avisoft.Formats
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+	theirs = []
+
+	def meanwhile(*args):
+		assert avisoft.PutHeader(str(wav), (50000, 1, 16)) is True # another rate, to tell whose it is
+		theirs.append(wav.read_bytes())
+		return formats(*args)
+	monkeypatch.setattr(avisoft, "Formats", meanwhile)
+	assert avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"}) == ([], [])
+	assert [wav.read_bytes()] == theirs
+
+
+def test_a_mended_file_is_the_one_recorder_would_have_closed(tmp_path):
+	# The stand-in's own file, whole: untouched; its header taken out, as if RECORDER had been killed between its closing
+	# chunks (TIME, bext: not sound) and the header: put back, byte for byte
+	a = recorder(tmp_path)
+	(tmp_path / "lab416.ini").write_bytes(RATED.encode())
+	a.Start(str(tmp_path / "rec"))
+	said = a.Stop()
+	wav = tmp_path / "rec" / "audio" / "ch1" / "campylab416_00001.wav"
+	whole, record = wav.read_bytes(), avisoft.Recorded(str(tmp_path / "rec"))
+	assert "header" not in said and a.unfinished == "" and "mended" not in record and whole[-866:-862] == b"bext"
+	os.utime(wav, (1.7e9, 1.7e9))
+	assert avisoft.MendWavs(str(wav.parent.parent), record) == ([], [])
+	assert wav.read_bytes() == whole and wav.stat().st_mtime == 1.7e9
+	unfinished(wav, whole[44:])
+	assert [m["from"] for m in avisoft.MendWavs(str(wav.parent.parent), record)[0]] == ["campylab416.ini"]
+	assert wav.read_bytes() == whole and wav.stat().st_mtime == 1.7e9
+
+
+@pytest.mark.parametrize("content, why", [
+	(bytes(44) + b"\x02\x00" * 50 + b"\x02", "its 145 bytes aren't a whole number of samples"),
+	(bytes(44 + 32768), "its first samples are zeros too, so it may not be a recording"),
+	(bytes(44), "RECORDER hadn't finished it, and it holds no sound"),
+	(b"", "RECORDER hadn't finished it, and it holds no sound"),
+	(bytes(20) + b"\x02\x00" * 5000, "it begins with neither a .wav file's header nor the zeros RECORDER leaves there"),
+], ids=["half a sample", "all zeros", "no samples", "empty", "something else"])
+def test_an_unusual_file_is_left_as_it_is_and_said(tmp_path, content, why):
+	wav = tmp_path / "ch1" / "a.wav"
+	wav.parent.mkdir()
+	wav.write_bytes(content)
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+	mended, left = avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"})
+	assert mended == [] and len(left) == 1 and why in left[0]["why"], left
+	assert wav.read_bytes() == content
+
+
+def test_the_rate_is_never_guessed(tmp_path):
+	def said(config, channel="ch1"):
+		(tmp_path / "lab.ini").write_bytes(config.encode())
+		return avisoft.ConfigFormat(str(tmp_path / "lab.ini"), channel)
+	assert said(RATED) == said(RATED, "ch2") == (25000, 1, 16)
+	assert said(INI) is None and said(RATED, "ch3") is None # no rate, no such channel (ch3 isn't active)
+	assert said(RATED.replace("format0=1", "format0=0")) is None # a format not seen in a file of RECORDER's
+	assert said(RATED.replace("fAbtast0=25000", "fAbtast0=-25000")) is None
+	assert said(RATED.replace("deviceid1=0", "deviceid1=1")) is None # two UltraSoundGates, two rates
+	assert said(RATED.replace("[enabledecimation]\r\nchannels=0", "[enabledecimation]\r\nchannels=1")) is None
+	assert avisoft.ConfigFormat(str(tmp_path / "none.ini"), "ch1") is None
+	# What stands beside the file disagrees (an earlier run's file at another rate, say): neither is taken
+	wav = unfinished(tmp_path / "ch1" / "b.wav")
+	was = wav.read_bytes()
+	with wave.open(str(tmp_path / "ch1" / "a.wav"), "wb") as w:
+		w.setnchannels(1)
+		w.setsampwidth(2)
+		w.setframerate(250000)
+		w.writeframes(b"\x02\x00" * 100)
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+	mended, left = avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"})
+	assert mended == [] and wav.read_bytes() == was
+	assert "doesn't agree on its format ({}: 250 kHz, 1 channel, 16-bit; lab.ini: 25 kHz, 1 channel, 16-bit)".format(
+		os.path.join("ch1", "a.wav")) in left[0]["why"]
+	# A file in no channel's folder, beside a ring buffer of two channels: it may hold one of them or both
+	from fake_recorder.ringwav import RingWriter
+	wav = unfinished(tmp_path / "other" / "a.wav")
+	RingWriter(str(tmp_path / "other" / "ring.wav"), 25000, 2, 100)
+	assert avisoft.MendWavs(str(tmp_path / "other"))[0] == [] and wav.read_bytes()[:44] == bytes(44)
+
+
 def test_recorder_that_wont_close_is_killed_and_said(tmp_path):
 	a = recorder(tmp_path, name="stubborn.ini", stop_timeout_s=1)
 	a.Start(str(tmp_path / "rec"))
 	assert a.Stop().startswith("killed: it didn't close within 1 s (avisoft.stop_timeout_s)")
 	assert not a.Running()
+
+
+@pytest.fixture
+def lingering():
+	"""
+	popen for a RECORDER that outlives its kill, as one stuck in a call into its USB driver would: the stand-in, whose
+	kill() leaves it running (with popen.refused, raises as Popen's does on Windows when access is denied and RECORDER is
+	still there), and whose wait() gives up at once, the time it was given kept in popen.waits: no clock in the test.
+	"""
+	started = []
+
+	def popen(args, **kwargs):
+		proc = popen_fake(args, **kwargs)
+		started.append((proc, proc.kill, proc.wait))
+
+		def kill():
+			if popen.refused:
+				raise PermissionError(13, "Access is denied")
+
+		def wait(timeout=None):
+			popen.waits.append(timeout)
+			raise subprocess.TimeoutExpired("rec_usgh.exe", timeout)
+		proc.kill, proc.wait = kill, wait
+		return proc
+	popen.waits, popen.refused = [], False
+	yield popen
+	for _, kill, wait in started:
+		kill()
+		wait(10)
+
+
+STILL_THERE = ("; it still hadn't ended 10 s later, when campy went on, and may hold the UltraSoundGate and its files: until "
+	"it has gone, the next start can be refused (RECORDER USGH is open already)")
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["outlives its kill", "can't be killed"])
+def test_a_recorder_still_there_after_its_kill_is_said_and_the_recordings_end_goes_on(tmp_path, home, monkeypatch,
+		lingering, refused):
+	# Before, subprocess.TimeoutExpired (or the kill's PermissionError) came out of Avisoft.Stop and Devices.After, so
+	# campy-session ended there: no End step, no end in avisoft.json, no alert of the end, no steps after the recording
+	d, s, problems = the_devices(tmp_path, name="stubborn.ini", start_timeout_s=10, ring=True)
+	d.avisoft.popen, lingering.refused = lingering, refused
+	d.Before(s)
+	assert d.audio == "recording" and d.avisoft.section["stop_timeout_s"] == 30
+	remove, slept = os.remove, []
+
+	def held(path):
+		# RECORDER still has its ring buffer open: Windows refuses to remove it
+		if os.path.basename(path) == "ring.wav":
+			raise PermissionError(13, "The process cannot access the file")
+		remove(path)
+	with monkeypatch.context() as m:
+		m.setattr(avisoft.os, "remove", held)
+		m.setattr(time, "sleep", slept.append)
+		d.After(s, 0)
+	steps = {step["name"]: step for step in d.steps}
+	said = ("{}: it didn't close within 30 s (avisoft.stop_timeout_s), so its last .wav file may lack its end{}; its ring "
+		"buffer's ring.wav (The process cannot access the file) not removed".format("couldn't be killed (Access is denied)"
+		if refused else "killed", STILL_THERE))
+	# A red step and a problem: RECORDER may hold the UltraSoundGate, and the next start be refused
+	assert (steps["Audio"]["state"], steps["Audio"]["text"]) == ("failed", "RECORDER USGH " + said)
+	assert problems == ["RECORDER USGH " + said + "."]
+	assert (steps["End"]["state"], steps["End"]["text"]) == ("done", "everything stopped")
+	record = avisoft.Recorded(s.folder) # as campy wrote it
+	assert record["end"] == said and record["stopped"] >= record["started"] and record["ring_kept"]
+	assert record["files"][os.path.join("ch1", "campystubborn_00001.wav")] > 0
+	# campy waits no longer than this: for RECORDER to close, for its kill, then 2 s for its ring buffer's file (and 1 s
+	# before it all, for the trigger's last pulse)
+	assert lingering.waits == [30, avisoft.KILLED_WAIT_S] and sum(slept) == pytest.approx(3)
+	assert d.avisoft.Stop() == "not running"
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["outlives its kill", "can't be killed"])
+def test_a_recorder_still_there_after_a_failed_starts_kill_is_said_with_the_failure(tmp_path, lingering, refused):
+	# Before, subprocess.TimeoutExpired came out of Avisoft.Start in the failure's place: campy-session catches an
+	# AvisoftError there, so it ended without saying that the start had failed, or why, and left SpikeGLX's run going
+	a = recorder(tmp_path, name="silentstubborn.ini", dialogs=lambda pid, hidden=False: ["No UltraSoundGate device found!"])
+	a.popen, lingering.refused = lingering, refused
+	with pytest.raises(avisoft.AvisoftError) as e:
+		a.Start(str(tmp_path / "rec"))
+	assert str(e.value) == ("RECORDER USGH showed a dialog instead of recording: No UltraSoundGate device found!; it didn't "
+		"close within 5 s of being asked, {}{}".format("and couldn't be killed (Access is denied)" if refused else
+		"so campy killed it", STILL_THERE))
+	assert avisoft.Recorded(str(tmp_path / "rec"))["end"] == ("{} (it showed a dialog): it didn't close within 5 s of being "
+		"asked, and had recorded nothing to finish{}".format("couldn't be killed (Access is denied)" if refused else
+		"killed", STILL_THERE))
+	assert lingering.waits == [avisoft.FAILED_START_CLOSE_S, avisoft.KILLED_WAIT_S] and a.proc is None
 
 
 def test_the_section_is_checked(tmp_path):
@@ -318,6 +685,47 @@ def test_the_section_is_checked(tmp_path):
 	a.section = dict(a.section, exe=str(tmp_path / "rec_usgh.exe"))
 	with pytest.raises(avisoft.AvisoftError, match=r"isn't at .*rec_usgh\.exe \(avisoft\.exe\)"):
 		a.Check()
+
+
+def config_saying(tmp_path, line=None):
+	# A config file as someone types it, its avisoft: section with line in it: YAML reads .nan, true and the rest
+	ini = tmp_path / "lab416.ini"
+	ini.write_bytes(INI.encode())
+	path = tmp_path / "c.yaml"
+	path.write_text("numCams: 1\nvideoFolder: {}\navisoft:\n  config: {}\n  exe: {}\n{}".format(
+		json.dumps(str(tmp_path / "videos")), json.dumps(str(ini)), json.dumps(FAKE), "  {}\n".format(line) if line else ""))
+	return str(path)
+
+
+# 4294968 s is more milliseconds than the 32 bits Windows waits by, where some such numbers are a wait of 0
+@pytest.mark.parametrize("key, given", [(key, given) for key in ("start_timeout_s", "stop_timeout_s") for given in
+	("-1", "0", ".nan", ".inf", "-.inf", "4294968", "true")] + [("still_s", given) for given in
+	("-1", ".nan", ".inf", "-.inf", "true")])
+def test_a_time_campy_cant_wait_by_is_refused_before_anything_starts(tmp_path, home, capsys, key, given):
+	# stop_timeout_s: -1, meant as "no limit", killed RECORDER at every stop, which can cut the end of the audio, and
+	# still_s: .nan turned the watch for a RECORDER that hangs off without a word (the red-team pass of 21 December 2026)
+	import yaml
+	from campy import panel
+	config = config_saying(tmp_path, "{}: {}".format(key, given))
+	says = "avisoft.{}: {!r} is not {}".format(key, yaml.safe_load(given), "a whole number or a number." if given == "true"
+		else "0 or a number of seconds above it. To turn the watch for a hang off, give 0." if key == "still_s" else
+		"a number of seconds above 0 (at most 4294967, 49 days). There is no \"no limit\" here: for a long wait, give a "
+		"large number, such as 3600 (an hour).")
+	with pytest.raises(session.SessionError) as refused:
+		panel.Panel(config, browser=False)
+	assert str(refused.value) == says
+	assert session.RunMain([config]) == 1
+	assert capsys.readouterr().err == "campy-session: {}\n".format(says)
+	assert not (tmp_path / "videos").exists() # nothing started: no recording's folder
+
+
+@pytest.mark.parametrize("line", [None, "start_timeout_s: 90", "start_timeout_s: 0.5", "stop_timeout_s: 3600",
+	"stop_timeout_s: 0.5", "stop_timeout_s: 4294967", "still_s: 0", "still_s: 2.5", "still_s: 60"])
+def test_an_ordinary_time_is_taken_as_given(tmp_path, home, line):
+	import yaml
+	d = devices.Devices(session.Config(config_saying(tmp_path, line)), say=lambda text: None)
+	times = {key: d.avisoft.section[key] for key in ("start_timeout_s", "stop_timeout_s", "still_s")}
+	assert times == dict({"start_timeout_s": 20, "stop_timeout_s": 30, "still_s": 10}, **yaml.safe_load(line or "{}"))
 
 
 # ------------------------------------------------------------------ RECORDER's window (avisoft.window)
@@ -442,6 +850,129 @@ def test_a_configuration_with_no_ring_section_is_refused_with_the_ring_on():
 			avisoft.RingConfig(bad)
 
 
+def refuse(monkeypatch, folder, modes):
+	# campy/avisoft.py's open() refused for the files in folder, in these modes, as Windows' Controlled folder access
+	# refuses python.exe a write in Documents: chmod refuses nothing on Windows, nor to root
+	def opened(path, mode="r", *args, **kwargs):
+		if os.path.dirname(path) == str(folder) and mode in modes:
+			raise PermissionError(13, "Permission denied", path)
+		return open(path, mode, *args, **kwargs)
+	monkeypatch.setattr(avisoft, "open", opened, raising=False)
+
+
+@pytest.mark.parametrize("how", ["refused", "no folder", "not replaced"])
+def test_a_configuration_that_cant_be_copied_says_which_file_why_and_what_to_do(tmp_path, monkeypatch, how):
+	# Before, Copy let the OSError out, which nothing around RECORDER's check and start catches
+	a = recorder(tmp_path)
+	folder = tmp_path / "configurations" # RECORDER's
+	out = folder / "campylab416.ini"
+	if how == "refused":
+		refuse(monkeypatch, folder, ("wb",))
+	elif how == "no folder":
+		folder.write_text("") # a file has its name, so it can't be made
+	else:
+		out.mkdir(parents=True) # a folder has the copy's name: campy writes its .tmp file, and can't rename it
+	with pytest.raises(avisoft.AvisoftError) as e:
+		a.Check()
+	said = re.fullmatch(r"avisoft\.config: campy can't write its copy of the configuration for RECORDER, (.+?) \((.+?)\)\. "
+		r"If Windows' Controlled folder access is on, allow (.+) through it \(.+ OneDrive .+", str(e.value))
+	assert said and said.group(1) == str(out), str(e.value)
+	assert how != "refused" or said.group(2) == "Permission denied"
+	# The python.exe to allow: the program that was refused, by its full path
+	assert os.path.isfile(said.group(3)) and (not WINDOWS or os.path.samefile(said.group(3), psutil.Process().exe()))
+	assert list(tmp_path.glob("**/*.tmp")) == []
+
+
+@pytest.mark.parametrize("given", ["a path", "a name", "a name, with the ring on"])
+def test_a_configuration_that_cant_be_read_is_said_by_the_check(tmp_path, monkeypatch, given):
+	# A file kept in OneDrive is listed, but can't be opened while OneDrive is offline. A name used as it is wasn't read
+	# by the check: only the start, which copies it beside the audio, would have found out
+	a = recorder(tmp_path, ring="ring" in given)
+	ini = tmp_path / "lab416.ini"
+	if given != "a path":
+		a.config_folder = str(tmp_path)
+		a.section["config"] = "lab416.ini"
+	refuse(monkeypatch, tmp_path, ("rb",))
+	with pytest.raises(avisoft.AvisoftError) as e:
+		a.Check()
+	assert str(e.value).startswith("avisoft.config: campy can't read {} (Permission denied). ".format(ini)), str(e.value)
+
+
+def with_spikeglx(d, tmp_path, monkeypatch):
+	# The stand-in SpikeGLX (tests/fake_sglx) beside RECORDER: what it says of itself (its state file), as a function
+	path = tmp_path / "sglx.json"
+	path.write_text(json.dumps({"preroll_s": 3.5})) # its first samples there at once, so its start waits for none
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(path))
+	d.sglx = spikeglx.SpikeGLX(session.Section("spikeglx", {"sdk": os.path.join(REPO, "tests", "fake_sglx"),
+		"start_timeout_s": 20}, session.SECTIONS["spikeglx"]), say=lambda text: None)
+	return lambda: json.loads(path.read_text())
+
+
+NOT_ROOT = pytest.mark.skipif(WINDOWS or hasattr(os, "geteuid") and os.geteuid() == 0,
+	reason="chmod makes a folder read-only on Linux and macOS, and not to root")
+
+
+@pytest.mark.parametrize("required", [True, False])
+@pytest.mark.parametrize("by", ["campy's open", pytest.param("the system", marks=NOT_ROOT)])
+def test_recorders_folder_refusing_the_configuration_blocks_or_records_without_audio(tmp_path, home, monkeypatch, by,
+		required):
+	# Before, a PermissionError came out of the panel's checks (it couldn't open this config at all) and of the start:
+	# with required: false nothing was recorded, and with required: true SpikeGLX's run, started just before, ran on
+	d, s, problems = the_devices(tmp_path, required=required)
+	sglx = with_spikeglx(d, tmp_path, monkeypatch)
+	folder = home / "Documents" / "Avisoft Bioacoustics" / "Configurations" / "RECORDER_USGH"
+	folder.mkdir(parents=True)
+	assert d.avisoft.config_folder == str(folder)
+	if by == "campy's open":
+		refuse(monkeypatch, folder, ("wb",))
+	else:
+		folder.chmod(stat.S_IRUSR | stat.S_IXUSR)
+	try:
+		[(level, text)] = [(level, text) for level, text, _ in d.Checks() if "avisoft" in text or "RECORDER" in text]
+		assert level == ("block" if required else "warn")
+		assert "{} (Permission denied)".format(folder / "campylab416.ini") in text
+		if required:
+			with pytest.raises(session.SessionError) as e:
+				d.Before(s)
+			assert str(e.value) == "RECORDER USGH didn't start: " + text
+			assert "startRun" in " ".join(sglx()["calls"]) and not sglx()["running"] # its run started, then stopped
+			assert audio_step(d)["state"] == "failed" and audio_step(d)["text"] == text
+		else:
+			d.Before(s) # the cameras and SpikeGLX record without audio
+			assert d.audio == "none" and problems == ["No audio: " + text] and sglx()["running"]
+			assert {step["name"]: step["state"] for step in d.steps} == {"SpikeGLX": "done", "Audio": "failed",
+				"Cameras": "running"}
+			d.After(s, 0)
+			assert not sglx()["running"]
+	finally:
+		folder.chmod(stat.S_IRWXU)
+	assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize("required", [True, False])
+@pytest.mark.parametrize("how", ["not made", "not written to"])
+def test_an_audio_folder_that_cant_be_written_fails_the_start_or_records_without_audio(tmp_path, home, how, required):
+	d, s, problems = the_devices(tmp_path, required=required)
+	audio = tmp_path / "rec" / "audio"
+	if how == "not made":
+		audio.parent.mkdir()
+		audio.write_text("") # a file has its name
+	else:
+		(audio / "campylab416.ini").mkdir(parents=True) # a folder has the name of the configuration's copy
+	started = []
+	d.avisoft.popen = lambda args, **kwargs: started.append(args)
+	said = "campy can't write to the recording's audio folder, {} (".format(audio)
+	if required:
+		with pytest.raises(session.SessionError) as e:
+			d.Before(s)
+		assert str(e.value).startswith("RECORDER USGH didn't start: " + said), str(e.value)
+	else:
+		d.Before(s)
+		assert d.audio == "none" and len(problems) == 1 and problems[0].startswith("No audio: " + said), problems
+		d.After(s, 0)
+	assert started == [] and audio_step(d)["state"] == "failed" and audio_step(d)["text"].startswith(said)
+
+
 def test_a_ring_buffer_a_reader_holds_is_tried_again_then_kept_and_said(tmp_path, monkeypatch):
 	# campy-live-view may have ring.wav open for a moment as RECORDER closes: removing it is tried again for up to 2 s;
 	# still held, it is kept and said (it is the same audio again, its last seconds)
@@ -466,6 +997,56 @@ def test_a_ring_buffer_a_reader_holds_is_tried_again_then_kept_and_said(tmp_path
 	assert a.RemoveRing(tries=3, pause_s=0) == "; its ring buffer's ring.wav (The process cannot access the file) " \
 		"not removed"
 	assert (tmp_path / "audio" / "ring.wav").exists() and not (tmp_path / "audio" / "ring.ini").exists()
+
+
+def test_avisoft_json_a_reader_holds_is_tried_again_and_one_that_cant_be_written_is_said_not_raised(tmp_path,
+		monkeypatch):
+	# campy-live-view reads avisoft.json every second (campy/liveaudio.py), and a virus scanner may open it too. Windows
+	# refuses to replace a file another program has open ([WinError 5] Access is denied), and before, that error left
+	# Write, and with it campy-session's loop or its end (Devices.WatchAudio, Devices.After), or a start with RECORDER
+	# recording. Here a real reader has avisoft.json open until campy's first try: on Windows that try is refused and
+	# the next one writes it; elsewhere the first one does
+	said = []
+	a = recorder(tmp_path)
+	a.say = said.append
+	a.folder = str(tmp_path / "audio")
+	os.makedirs(a.folder)
+	a.record = {"started": 1.0, "stopped": None}
+	a.Write()
+	path = tmp_path / "audio" / "avisoft.json"
+	reader = open(path) # as campy-live-view's Recorded opens it
+	real, refused = os.replace, []
+
+	def replace(src, dst):
+		try:
+			real(src, dst)
+		except PermissionError as e:
+			refused.append(e)
+			reader.close() # the reader is done with it
+			raise
+	monkeypatch.setattr(avisoft.os, "replace", replace)
+	a.record["stopped"] = 2.0
+	try:
+		a.Write(pause_s=0)
+	finally:
+		reader.close()
+	assert len(refused) == (1 if WINDOWS else 0), refused
+	assert json.loads(path.read_text()) == {"started": 1.0, "stopped": 2.0} and said == []
+	# Held for all its tries, or a full disk (not tried again: that doesn't clear in 2 s): said, never raised, and the
+	# avisoft.json written before left whole
+	for error, tries in ((PermissionError(errno.EACCES, "Access is denied"), 3),
+			(OSError(errno.ENOSPC, "No space left on device"), 1)):
+		tried = []
+
+		def refuse(src, dst, error=error):
+			tried.append(dst)
+			raise error
+		monkeypatch.setattr(avisoft.os, "replace", refuse)
+		a.record["stopped"] = 3.0
+		a.Write(tries=3, pause_s=0)
+		assert len(tried) == tries and json.loads(path.read_text())["stopped"] == 2.0, tried
+		assert said[-1] == "RECORDER USGH: campy couldn't write {} ({}), and goes on without it.".format(path,
+			error.strerror), said
 
 
 def test_the_audio_step_never_matches_the_ring_buffer(tmp_path):
@@ -625,6 +1206,74 @@ def test_recorder_closing_by_itself_is_said_at_once_not_at_the_end(tmp_path, hom
 	assert audio_step(d)["text"] == text and problems == [text]
 
 
+@pytest.mark.parametrize("how", ["held for a moment", "disk full"])
+@pytest.mark.parametrize("when", ["the start", "closing by itself", "the end"])
+def test_avisoft_json_that_cant_be_written_stops_neither_the_recording_nor_recorder(tmp_path, home, monkeypatch, when,
+		how):
+	# Before, Write's OSError left Devices.StartAudio with RECORDER recording (no AvisoftError: nothing closed it, so it
+	# held the UltraSoundGate and the next start was refused), Devices.WatchAudio (campy-session's loop) and
+	# Devices.After (its end: campy-live, the view and the steps after the recording were never ended or run). "held
+	# for a moment": a reader such as campy-live-view has avisoft.json open at that write, which Windows then refuses,
+	# and lets go; "disk full": that write and every one after it fail. At the start, the write once RECORDER records
+	d, s, problems = the_devices(tmp_path, name="crashes.ini")
+	said, started = [], []
+	d.avisoft.say = said.append
+	popen = d.avisoft.popen
+
+	def spied(args, **kwargs):
+		started.append(popen(args, **kwargs))
+		return started[-1]
+	d.avisoft.popen = spied
+	real, writes = os.replace, []
+
+	def fail_writes(skip=0):
+		def replace(src, dst):
+			if os.path.basename(dst) == avisoft.RECORD:
+				writes.append(dst)
+				if len(writes) > skip and (how == "disk full" or len(writes) == skip + 1):
+					raise PermissionError(errno.EACCES, "Access is denied", dst) if how == "held for a moment" else \
+						OSError(errno.ENOSPC, "No space left on device", dst)
+			return real(src, dst)
+		monkeypatch.setattr(avisoft.os, "replace", replace)
+	try:
+		if when == "the start":
+			fail_writes(skip=1)
+		d.Before(s)
+		assert d.audio == "recording" and audio_step(d)["state"] == "done" and d.avisoft.Running()
+		d.Watch(s)
+		if when == "closing by itself":
+			fail_writes()
+			(tmp_path / "rec" / "audio" / "crash").write_text("")
+			assert started[0].wait(10) == 4
+			d.Watch(s) # the next look of campy-session's loop says it, and the recording goes on
+			assert audio_step(d)["state"] == "failed" and d.audio == "ended", d.steps
+			assert len(problems) == 1 and problems[0].startswith("RECORDER USGH closed by itself "), problems
+		elif when == "the end":
+			fail_writes()
+		d.After(s, 0)
+		steps = {step["name"]: step for step in d.steps}
+		assert steps["End"]["state"] == "done", d.steps
+		if when != "closing by itself":
+			assert steps["Audio"]["state"] == "done" and steps["Audio"]["text"].startswith("RECORDER USGH closed "), d.steps
+			assert problems == []
+		assert len(started) == 1 and started[0].poll() is not None and not d.avisoft.Running()
+		record = avisoft.Recorded(s.folder) # as Write wrote it
+		if how == "held for a moment": # tried again: what ran, to its end
+			assert said == [] and record["started"] and record["pid"] == started[0].pid and record["stopped"], record
+			assert record["end"] == ("it had closed by itself during the recording (exit code 4)" if when ==
+				"closing by itself" else steps["Audio"]["text"][len("RECORDER USGH "):]), record
+		else: # said at each write that failed; the avisoft.json written before is left whole
+			assert said and all(text == "RECORDER USGH: campy couldn't write {} (No space left on device), and goes on "
+				"without it.".format(os.path.join(s.folder, "audio", "avisoft.json")) for text in said), said
+			assert record["stopped"] is None, record
+			assert (record["started"] is None) == (when == "the start"), record # there, written before RECORDER started
+	finally:
+		for proc in started: # a RECORDER left running (before) is the test's to stop
+			if proc.poll() is None:
+				proc.kill()
+				proc.wait(10)
+
+
 def test_a_dialog_recorder_shows_just_before_it_closes_is_named(tmp_path, home):
 	# Before, the watch read RECORDER's dialogs every 2 s (AUDIO_DIALOGS_S), and only those on screen: a dialog that came
 	# up less than 2 s before RECORDER closed was lost, as was one Windows kept hidden, as RECORDER's "USB Interface
@@ -733,6 +1382,29 @@ def test_a_recorder_that_writes_nothing_while_it_runs_is_said(tmp_path, home, ri
 	assert problems == [text]
 
 
+@pytest.mark.parametrize("config", [RATED, INI], ids=["mended", "nothing says its rate"])
+def test_a_recorder_that_crashes_leaves_files_that_open_or_says_what_to_do(tmp_path, home, config):
+	# Ended from Task Manager, or crashed, in the middle of the recording: its .wav file has no header. The page says so
+	# with RECORDER's end, whichever way it went; before, it said nothing of the file
+	d, s, problems = the_devices(tmp_path)
+	(tmp_path / "lab416.ini").write_bytes(config.encode())
+	d.Before(s)
+	d.avisoft.proc.kill()
+	d.avisoft.proc.wait(10)
+	d.Watch(s)
+	assert d.audio == "ended" and len(problems) == 2 and problems[0] == audio_step(d)["text"], problems
+	name = os.path.join("ch1", "campylab416_00001.wav")
+	if config == RATED:
+		opens(tmp_path / "rec" / "audio" / name)
+		assert problems[1] == ("RECORDER USGH's audio: RECORDER hadn't finished {} (25 kHz, as campylab416.ini says): no program "
+			"could open it, so campy put back the header it lacked. The last moments of the sound may be missing.".format(name))
+	else:
+		assert problems[1].startswith("RECORDER USGH's audio: {} can't be opened as it is: ".format(name))
+		assert problems[1].endswith("and the sample rate RECORDER recorded at).")
+	d.After(s, 0)
+	assert len(problems) == 2
+
+
 def test_the_still_watch_can_be_turned_off(tmp_path, home):
 	d, s, problems = the_devices(tmp_path, name="hangs.ini", still_s=0)
 	d.Before(s)
@@ -777,6 +1449,279 @@ def test_a_required_part_that_fails_ends_what_the_devices_started(tmp_path, home
 	assert s.Steps() == 1
 	assert calls == ["before", ("after", 1)]
 	assert "No recording: campy-live did not start" in " ".join(text for _, text in s.problems)
+
+
+def start_with_a_gone_view(tmp_path, home, monkeypatch, waits_for):
+	"""
+	The panel's start (Panel.Record, in this process) with the stand-in SpikeGLX and RECORDER, then a stand-in campy-live
+	or campy-box, then a view whose python is gone: (the panel, that python, the start itself as a function).
+	"""
+	from test_stop_while_starting import a_panel # here, not at the top: it imports this module
+	p, go = a_panel(tmp_path, monkeypatch, waits_for, devices=True)
+	gone = str(tmp_path / "gone-env" / "bin" / "python")
+	view = "view: true\n"
+	if waits_for == "live":
+		view = "view: {{python: {}}}\n".format(json.dumps(gone))
+	else: # campy-live's environment, registered once and removed since: it draws the view (Session.ViewPython)
+		(home / ".campy").mkdir(exist_ok=True)
+		(home / ".campy" / "envs.json").write_text(json.dumps({"live": {"python": gone}}))
+	config = (tmp_path / "c.yaml").read_text()
+	assert config.count("view: false\n") == 1
+	(tmp_path / "c.yaml").write_text(config.replace("view: false\n", view))
+	go.write_text("") # campy-live or campy-box gets ready at once
+
+	def Start():
+		p.wanted = {}
+		try:
+			p.Record()
+		finally:
+			if getattr(p, "ephys", None) is not None:
+				p.ephys.Shutdown()
+			if p.devices.avisoft.Running(): # before the fix
+				p.devices.avisoft.Stop()
+	return p, gone, Start
+
+
+@pytest.mark.parametrize("waits_for", ["live", "box"])
+def test_a_view_whose_python_is_gone_is_a_failed_start_that_ends_what_it_had_started(tmp_path, home, monkeypatch,
+		waits_for):
+	# An error no step of the start expects, after SpikeGLX's run and RECORDER have started. Before, it came out of
+	# Session.Run: RECORDER and SpikeGLX's run went on with nothing to stop them, and so did campy-live or campy-box, and
+	# the panel, which catches only SessionError, ended with a traceback. Found by the red team's lifecycle pass
+	p, gone, Start = start_with_a_gone_view(tmp_path, home, monkeypatch, waits_for)
+	Start() # and the panel lives on
+	last = p.last
+	assert last["state"] == "failed" and "acquire" not in last["parts"]
+	[said] = [problem["text"] for problem in last["problems"]]
+	log = os.path.join(last["folder"], "logs", session.ERROR_LOG)
+	assert said.startswith("No recording: the start failed (FileNotFoundError: ") and said.endswith("starting "
+		"campy-live-view with {}). What it had started is stopped. The whole error, for whoever looks into it: {}".format(
+		gone, log)), said
+	assert {step["name"]: step for step in p.devices.steps}["Start"].items() >= {"state": "failed", "text": said}.items()
+	with open(log, encoding="utf-8") as f:
+		kept = f.read()
+	assert "Traceback (most recent call last)" in kept and "in StartView" in kept, kept
+	part = last["live"][0] if waits_for == "live" else last["parts"]["box"]
+	assert part["state"] == "ended" and part["exit_code"] == 0 # at its stop file
+	assert json.loads((tmp_path / "sglx.json").read_text())["running"] is False
+	assert not p.devices.avisoft.Running() and p.devices.audio == "stopped"
+	assert audio_step(p.devices)["state"] == "done" and audio_step(p.devices)["text"].startswith("RECORDER USGH closed ")
+	assert avisoft.Recorded(last["folder"])["end"].startswith("closed ")
+	assert [a for a in alerts_in(last["folder"]) if a.get("event") == "problem"] == [] # campy ended them
+	assert p.session is None and p.Stop(1) == "Nothing is recording."
+
+
+def test_a_part_that_wont_end_after_a_failed_start_leaves_none_of_the_others_running(tmp_path, home, monkeypatch):
+	# campy-live's stop file can't be written (a full disk, say), then SpikeGLX's SDK fails as its run is stopped, which
+	# Devices.After doesn't expect either, and RECORDER comes after it there
+	p, gone, Start = start_with_a_gone_view(tmp_path, home, monkeypatch, "live")
+
+	def refused(*args, **kwargs):
+		raise OSError(28, "No space left on device")
+
+	def broken():
+		raise ValueError("the SDK's answer makes no sense")
+	monkeypatch.setattr(session.stopfile, "Write", refused)
+	monkeypatch.setattr(p.devices.sglx, "Stop", broken)
+	Start()
+	last = p.last
+	assert last["state"] == "failed" and last["live"][0]["state"] == "ended", last["live"]
+	assert not p.devices.avisoft.Running() and avisoft.Recorded(last["folder"])["end"].startswith("closed ")
+	said = last["problems"][0]["text"] # the first: the panel's page shows no other after a start that recorded nothing
+	assert said.startswith("No recording: the start failed (FileNotFoundError: ") and gone in said
+	# campy-live, whose stop file failed, was ended all the same: only what may still be running is named
+	assert "). Not all that it had started is stopped. This may still be running: SpikeGLX (its run didn't stop: ValueError: " \
+		"the SDK's answer makes no sense). Check it before the next start. The whole error" in said, said
+	with open(os.path.join(last["folder"], "logs", session.ERROR_LOG), encoding="utf-8") as f:
+		kept = f.read()
+	assert "No space left on device" in kept and "the SDK's answer makes no sense" in kept
+
+
+# A campy-acquire that records until its stop file is there
+UNTIL_STOPPED = """
+import os, sys, time
+stop, t0 = sys.argv[sys.argv.index('--stopFile') + 1], time.monotonic()
+while not os.path.exists(stop) and time.monotonic() - t0 < 60:
+	time.sleep(0.05)
+os._exit(0)
+"""
+
+
+def a_session_with_devices(tmp_path, monkeypatch, video=True, name="lab416.ini"):
+	"""
+	campy-session with the stand-in SpikeGLX and RECORDER (name: what it does), in this process, and UNTIL_STOPPED as
+	campy-acquire. Video off: with a Pico that answers nothing here (Running: the test's), and no campy-acquire.
+	(the session, its devices, what SpikeGLX says of itself, as a function).
+	"""
+	ini, state = tmp_path / name, tmp_path / "sglx.json"
+	ini.write_bytes(INI.encode())
+	state.write_text(json.dumps({"preroll_s": 3.5})) # its first samples there at once: its start waits for none
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(state))
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1, "cameraMake": "emu",
+		"videoFolder": str(tmp_path / "rec"), "frameRate": 20, "recTimeInSec": 60, "preflight": "off",
+		"liveFeedName": "x"}, view=False, post={"remux": False, "export": False}, avisoft={"config": str(ini),
+		"exe": FAKE, "start_timeout_s": 10}, spikeglx={"sdk": os.path.join(REPO, "tests", "fake_sglx"),
+		"start_timeout_s": 20})), [])
+	monkeypatch.setattr(session, "ACQUIRE", UNTIL_STOPPED)
+	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
+	d = devices.Devices(config, say=lambda text: None)
+	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid, hidden=False: []
+	if not video:
+		config.video = False
+		d.pico = types.SimpleNamespace(section={"gate_check": False, "port": "", "last_gate_s": 1}, Status=lambda: None,
+			Running=lambda: None, CopyLog=lambda folder: True)
+	return session.Session(config, lock=False, devices=d), d, lambda: json.loads(state.read_text())
+
+
+@pytest.mark.parametrize("video, when", [(True, "RECORDER starts"), (False, "RECORDER starts"),
+	(False, "the Pico waits")])
+def test_an_error_before_the_recording_runs_stops_spikeglx_and_recorder(tmp_path, home, monkeypatch, video, when):
+	# RECORDER starts: it runs, and campy hasn't seen it record yet (Devices.audio says nothing), so Devices.StopAudio
+	# passed it over. The Pico waits: video off, SpikeGLX and RECORDER ready, and the Pico not started from the page yet
+	s, d, sglx = a_session_with_devices(tmp_path, monkeypatch, video)
+
+	def broken(*args, **kwargs):
+		raise ValueError("no such window")
+	if when == "RECORDER starts":
+		d.avisoft.dialogs = broken
+	else:
+		d.Watch = broken
+	try:
+		assert s.Run() == 1
+		assert not d.avisoft.Running() and "startRun" in sglx()["calls"] and sglx()["running"] is False
+	finally:
+		if d.avisoft.Running(): # before the fix
+			d.avisoft.Stop()
+	assert s.state == "failed" and s.acquire is None and s.device_watch is None
+	[said] = [text for _, text in s.problems]
+	assert said.startswith("No recording: the start failed (ValueError: no such window). What it had started is stopped.")
+	assert avisoft.Recorded(s.folder)["end"].startswith("closed ")
+	assert {step["name"]: step["state"] for step in d.steps}["Audio"] == "done"
+	with open(os.path.join(s.folder, "launcher.json")) as f:
+		assert json.load(f)["state"] == "failed"
+	if not video: # session.json is campy-session's own, and so is how the recording ended
+		assert s.no_video_end == {"clean": False, "why": said} and post.CleanStop(s.folder) == (False, said)
+		with open(os.path.join(s.folder, "session.json")) as f:
+			record = json.load(f)
+		assert record["status"] == "failed" and record["end"]["error"] == said and record["end"]["exitCode"] == 1
+	if when == "the Pico waits": # its start was sent, so its end is: critical, not a recording that ended well
+		note = alerts_in(s.folder)[-1]
+		assert note["severity"] == "critical" and "the start failed (ValueError: no such window). What it had started is " \
+			"stopped." in note["text"], note
+
+
+@pytest.mark.parametrize("video", [True, False])
+@pytest.mark.parametrize("what", ["SpikeGLX's run doesn't stop", "SpikeGLX's start breaks off", "the gate check breaks off",
+	"RECORDER doesn't close"])
+def test_a_failed_start_says_what_may_still_be_running_in_the_one_problem_the_page_shows(tmp_path, home, monkeypatch,
+		what, video):
+	# Before, it said that all was stopped before that was known, and a SpikeGLXError as its run is stopped (SpikeGLX not
+	# answering, here) only turned its step red (Devices.StopSpikeGLX). The panel's page shows only the first problem
+	s, d, sglx = a_session_with_devices(tmp_path, monkeypatch, video)
+	started = []
+
+	def broken(*args, **kwargs):
+		if d.avisoft.proc is not None:
+			started.append(d.avisoft.proc)
+		if what == "SpikeGLX's run doesn't stop":
+			(tmp_path / "sglx.json").write_text(json.dumps(dict(sglx(), open=False)))
+		raise ValueError("no such window")
+
+	def Start(*args):
+		start(*args)
+		broken()
+	start = d.sglx.Start
+	if what == "SpikeGLX's start breaks off":
+		d.sglx.Start = Start
+		left = r"SpikeGLX \(its run was just being started\)"
+	elif what == "the gate check breaks off":
+		pico = {"section": {"gate_check": True, "port": "", "last_gate_s": 1}, "Blink": broken}
+		d.pico = types.SimpleNamespace(Status=lambda: None, Running=lambda: None, CopyLog=lambda folder: True, **pico)
+		left = r"the Pico \(its gate check was running\)"
+	else:
+		d.avisoft.dialogs = broken
+		left = r"SpikeGLX \(its run didn't stop: SpikeGLX doesn't answer on .+ \(connection refused\)\. Is it open, .+\?\)"
+	if what == "RECORDER doesn't close":
+		left = r"RECORDER \(it hasn't closed\)"
+
+		def Stop(*args, **kwargs): # as when it outlives its kill: Avisoft.Stop lets go of it either way
+			d.avisoft.proc = None
+			return "killed"
+		monkeypatch.setattr(d.avisoft, "Stop", Stop)
+	try:
+		assert s.Run() == 1 and s.state == "failed"
+		with open(os.path.join(s.folder, "launcher.json")) as f:
+			said = json.load(f)["problems"][0]["text"]
+		assert re.fullmatch(r"No recording: the start failed \(ValueError: no such window\)\. Not all that it had started is "
+			r"stopped\. This may still be running: {}\. Check it before the next start\. The whole error, for whoever looks into "
+			r"it: .+\.log".format(left), said), said
+		if not video:
+			assert s.no_video_end == {"clean": False, "why": said}
+			with open(os.path.join(s.folder, "session.json")) as f:
+				assert json.load(f)["end"]["error"] == said
+	finally:
+		for proc in started:
+			if proc.poll() is None:
+				proc.kill()
+				proc.wait(10)
+
+
+def test_a_recorder_that_closed_as_its_start_broke_off_has_its_end_said_and_written(tmp_path, home, monkeypatch):
+	# RECORDER crashes as campy looks at it, and the look fails: nothing left to close, but its end is known
+	s, d, sglx = a_session_with_devices(tmp_path, monkeypatch, name="crashes.ini")
+
+	def broken(*args, **kwargs):
+		with open(os.path.join(s.folder, "audio", "crash"), "w"):
+			pass
+		assert d.avisoft.proc.wait(10) == 4
+		raise ValueError("no such window")
+	d.avisoft.dialogs = broken
+	assert s.Run() == 1 and s.state == "failed" and sglx()["running"] is False
+	first, second = [text for _, text in s.problems]
+	assert first.startswith("No recording: the start failed (ValueError: no such window). ")
+	assert second.startswith("RECORDER USGH it had closed by itself during the recording (exit code 4)")
+	assert audio_step(d)["state"] == "failed" and d.avisoft.proc is None
+	assert avisoft.Recorded(s.folder)["end"] == "it had closed by itself during the recording (exit code 4)"
+
+
+@pytest.mark.parametrize("when", ["campy-acquire runs", "campy-acquire has just started", "the Pico runs",
+	"the Pico's start gives no answer"])
+def test_an_error_once_the_recording_runs_leaves_it_running(tmp_path, home, monkeypatch, when):
+	# campy-acquire (with video off, the Pico's session) runs: an error in campy-session comes out as it did, and stops
+	# nothing: the cameras (the animal's LEDs) go on, and SpikeGLX and RECORDER record beside them
+	s, d, sglx = a_session_with_devices(tmp_path, monkeypatch, when.startswith("campy-acquire"))
+
+	def broken(*args, **kwargs):
+		raise ValueError("a mistake in campy-session")
+	real, acquire = session.Part.Start, []
+
+	def Start(part):
+		acquire.append(real(part))
+		if when == "campy-acquire has just started": # and campy-session doesn't have it in its parts yet
+			broken()
+		return part
+	monkeypatch.setattr(session.Part, "Start", Start)
+	if when == "campy-acquire runs":
+		monkeypatch.setattr(s, "Watch", broken)
+	elif not when.startswith("campy-acquire"):
+
+		def Watch(session_):
+			if when == "the Pico runs":
+				d.pico_started = time.time()
+			d.pico.Running = lambda: {"alive": True}
+			broken()
+		d.Watch = Watch
+	try:
+		with pytest.raises(ValueError, match="a mistake in campy-session"):
+			s.Run()
+		assert d.avisoft.Running() and sglx()["running"] is True and s.problems == []
+		assert len(acquire) == when.startswith("campy-acquire")
+		assert all(part.Running() for part in acquire) and not os.path.exists(s.stopFile)
+	finally:
+		d.avisoft.Stop()
+		open(s.stopFile, "w").close()
+		for part in acquire:
+			assert part.process.wait(30) == 0
 
 
 # ------------------------------------------------------------------ whole recordings (campy-session run)
@@ -836,6 +1781,80 @@ def test_a_recording_whose_recorder_closes_says_it_at_once_and_records_on(tmp_pa
 	assert ended[0]["text"].startswith("RECORDER USGH closed by itself")
 	record = json.loads((folder / "audio" / "avisoft.json").read_text())
 	assert record["end"] == "it had closed by itself during the recording (exit code 4)"
+
+
+def keeper_said(folder):
+	# Waits until RECORDER's keeper has written RECORDER's end. Its log says so: on Windows, an avisoft.json being read
+	# can't be replaced
+	log, t0 = os.path.join(folder, "logs", recorderkeep.LOG), time.monotonic()
+	said = ""
+	while "RECORDER USGH: " not in said:
+		assert time.monotonic() - t0 < 30, said or "the keeper said nothing"
+		time.sleep(0.05)
+		if os.path.exists(log):
+			with open(log, encoding="utf-8") as f:
+				said = f.read()
+
+
+@POSIX
+@pytest.mark.parametrize("cameras_end", ["by themselves", "from a panel opened again"])
+def test_campy_session_killed_as_it_records_recorder_is_closed_after_the_cameras_not_before(tmp_path, home, monkeypatch,
+		cameras_end):
+	# Before, campy-acquire (apart from campy-session) recorded to its end, and nothing closed RECORDER: it recorded on
+	# into the finished recording and held the UltraSoundGate, and avisoft.json never got an end. RECORDER's keeper closes
+	# it now (campy/recorderkeep.py; tests/test_recorderkeep.py), also when the page of a panel opened again stops the
+	# recording left running (panel.StopOrphan)
+	import psutil
+	config, clips = emu_session(tmp_path, home, 4 if cameras_end == "by themselves" else 60)
+	(tmp_path / "lab416.ini").write_text("")
+	with open(config, "a") as f:
+		f.write("avisoft: {{config: {}, exe: {}, stop_timeout_s: 3}}\n".format(json.dumps(str(tmp_path / "lab416.ini")),
+			json.dumps(a_program(tmp_path))))
+	proc, lines = start(tmp_path, home, config)
+	left = []
+	try:
+		assert wait_for(lines, r"Audio: recording into"), "".join(lines)
+		folder = the_folder(clips)
+		left.append(psutil.Process(json.loads((folder / "audio" / "avisoft.json").read_text())["pid"]))
+		t0 = time.monotonic()
+		while not (list(folder.glob("*/hosttimes.npy")) and session.AnyFrames(str(folder))): # the cameras record
+			assert proc.poll() is None and time.monotonic() - t0 < 60, "".join(lines)
+			time.sleep(0.05)
+		left.append(psutil.Process(json.loads((folder / "launcher.json").read_text())["parts"]["acquire"]["pid"]))
+		recorder, acquire = left
+		proc.kill()
+		proc.wait(30)
+		if cameras_end != "by themselves":
+			monkeypatch.setattr(panel, "Say", lambda text: None)
+			assert panel.Panel.StopOrphan(None) is None
+		looks = 0
+		while recorderkeep.Runs(acquire):
+			# The cameras first in each look: RECORDER is closed a second after they have ended
+			assert recorderkeep.Runs(recorder) or not recorderkeep.Runs(acquire), "RECORDER closed while the cameras record"
+			assert time.monotonic() - t0 < 90, "campy-acquire didn't end"
+			looks += 1
+			time.sleep(0.1)
+		assert looks > 5 or cameras_end != "by themselves" # killed well before the cameras' end
+		t0 = time.monotonic()
+		while recorderkeep.Runs(recorder):
+			assert time.monotonic() - t0 < 15, "RECORDER still records into {}, {:.0f} s after the cameras ended".format(
+				folder / "audio", time.monotonic() - t0)
+			time.sleep(0.1)
+		keeper_said(folder)
+		record = avisoft.Recorded(str(folder))
+		assert re.fullmatch(r"closed [0-9.]+ s after it was asked to; asked by RECORDER's keeper, as campy-session was gone",
+			record["end"]), record["end"]
+		assert (folder / "Camera0" / "emuclip.mp4").exists()
+		if cameras_end == "by themselves": # past the cameras' last frame
+			assert frames_in(folder / "audio" / "ch1" / "campylab416_00001.wav") >= 4 * 25000
+	finally:
+		for p in left:
+			try:
+				p.kill()
+			except psutil.Error:
+				pass
+		if proc.poll() is None:
+			proc.kill()
 
 
 @POSIX
@@ -966,6 +1985,181 @@ def test_recorder_closing_while_campy_session_waits_for_campy_live_or_campy_box_
 	assert not d.avisoft.Running() and s.device_watch is None
 
 
+# A campy-acquire that records until its stop file is there (exit code 0), or the test's hub file (3: cameras lost)
+UNTIL_IT_ENDS = """
+import os, sys, time
+args, t0 = sys.argv, time.monotonic()
+stop, hub = args[args.index('--stopFile') + 1], os.path.join(args[args.index('--sessionPath') + 1], 'hub')
+while time.monotonic() - t0 < 60:
+	if os.path.exists(hub):
+		os._exit(3)
+	if os.path.exists(stop):
+		os._exit(0)
+	time.sleep(0.02)
+os._exit(9)
+"""
+
+
+def a_recording_with_a_pico(tmp_path, monkeypatch, name):
+	"""
+	campy-session's run (Session.Run), in this process, with UNTIL_IT_ENDS as campy-acquire, the stand-in SpikeGLX and
+	RECORDER (name: what it does), and a Pico whose session runs: (the session, its devices, the Pico's status.json, as a
+	dict the test changes).
+	"""
+	ini = tmp_path / name
+	ini.write_bytes(INI.encode())
+	(tmp_path / "sglx.json").write_text(json.dumps({"preroll_s": 3.5})) # its first samples there at once
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(tmp_path / "sglx.json"))
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1, "cameraMake": "emu",
+		"videoFolder": str(tmp_path / "rec"), "frameRate": 20, "recTimeInSec": 60, "preflight": "off",
+		"liveFeedName": "x"}, view=False, post={"remux": False, "export": False}, avisoft={"config": str(ini),
+		"exe": FAKE, "start_timeout_s": 10}, spikeglx={"sdk": os.path.join(REPO, "tests", "fake_sglx"),
+		"start_timeout_s": 20})), [])
+	monkeypatch.setattr(session, "ACQUIRE", UNTIL_IT_ENDS)
+	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
+	d = devices.Devices(config, say=lambda text: None)
+	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid, hidden=False: []
+	status = {"state": "running", "alive": True, "mode": "bouts", "session_s": 5, "bouts": 2, "started": time.time()}
+
+	def Stop(now):
+		status.update(state="done", alive=False, end_requested=True)
+		return True, "stopped"
+	d.pico = types.SimpleNamespace(section={"gate_check": False, "port": "", "last_gate_s": 1}, Stop=Stop,
+		Status=lambda: dict(status), Running=lambda: status if status["alive"] else None, CopyLog=lambda folder: True)
+	return session.Session(config, lock=False, devices=d), d, status
+
+
+def problems_sent(folder):
+	return sorted((a["key"], a["severity"]) for a in alerts_in(folder) if a.get("event") == "problem")
+
+
+@pytest.mark.parametrize("last_look", ["after RECORDER closed", "before"])
+def test_recorder_closing_as_the_cameras_end_is_sent_as_an_alert(tmp_path, home, monkeypatch, last_look):
+	# A USB hub shared by the UltraSoundGate, the Pico and the cameras resets: all three end within campy-session's last
+	# moments. The devices' watch looks every 2 s, and campy-session halted it as soon as campy-acquire had ended: a
+	# RECORDER found closed since its last look was said on the page, and sent no alert (last_look: after RECORDER
+	# closed). One that closed after campy-session's own last look (every 0.2 s) was found only as it was stopped, and
+	# sent none either (before). On a clock that stands still, so that the watch never comes to its next look. Found by
+	# the red team's lifecycle pass
+	s, d, pico = a_recording_with_a_pico(tmp_path, monkeypatch, "crashes.ini")
+	real, looks = s.Watch, []
+
+	def Watch():
+		looks.append(1)
+		if len(looks) > 1:
+			return # campy-acquire has ended: campy-session finds it as it next checks
+		d.pico_started = pico["started"]
+		s.device_watch.clock = lambda: 100.0
+		real() # they all run
+		assert d.audio == "recording" and problems_sent(s.folder) == []
+		with open(os.path.join(s.folder, "audio", "crash"), "w"):
+			pass
+		assert d.avisoft.proc.wait(10) == 4
+		pico.update(state="failed", alive=False, error="the board's USB port is gone")
+		if last_look == "after RECORDER closed":
+			real()
+			assert d.audio == "ended" and problems_sent(s.folder) == []
+		with open(os.path.join(s.folder, "hub"), "w"):
+			pass
+		assert s.parts["acquire"].process.wait(30) == 3
+	monkeypatch.setattr(s, "Watch", Watch)
+	assert s.Run() == 3
+	assert problems_sent(s.folder) == [("avisoft/ended", "critical"), ("pico/ended", "critical")], alerts_in(s.folder)
+	[text] = [a["text"] for a in alerts_in(s.folder) if a.get("event") == "problem" and a["key"] == "avisoft/ended"]
+	assert re.fullmatch(r"RECORDER USGH closed by itself 0:\d\d into the recording, at {} \(exit code 4\): no audio from "
+		r"then on\. {}".format(CLOCK, r"The cameras record on\." if last_look == "after RECORDER closed" else
+		r"The cameras ended at the same moment\."), text), text
+	assert audio_step(d)["state"] == "failed" and audio_step(d)["text"] == text
+	assert len([t for _, t in s.problems if "RECORDER" in t]) == 1 # said once
+
+
+@pytest.mark.parametrize("how", ["the plan's end", "the page's Stop"])
+def test_devices_that_end_with_the_recording_are_no_alert(tmp_path, home, monkeypatch, how):
+	# The devices' watch looks once more as campy-acquire has ended, before campy stops SpikeGLX's run and RECORDER
+	s, d, pico = a_recording_with_a_pico(tmp_path, monkeypatch, "lab416.ini")
+	real, looks = s.Watch, []
+
+	def Watch():
+		looks.append(1)
+		if len(looks) == 1:
+			d.pico_started = pico["started"]
+			real()
+			if how == "the page's Stop":
+				d.Ask("stop", "now")
+			else:
+				pico.update(state="done", alive=False)
+				s.RequestStop(1) # campy-acquire's own end
+		real()
+	monkeypatch.setattr(s, "Watch", Watch)
+	last = []
+	from campy import devicewatch
+	check = devicewatch.DeviceWatch.Check
+
+	def Check(watch, now=None, force=False):
+		if force:
+			last.append((d.avisoft.Running(), d.sglx.Status()["running"], pico["state"]))
+		check(watch, now, force)
+	monkeypatch.setattr(devicewatch.DeviceWatch, "Check", Check)
+	assert s.Run() == 0
+	assert last == [(True, True, "done")] and s.problems == []
+	assert problems_sent(s.folder) == [], alerts_in(s.folder)
+	assert not d.avisoft.Running() and json.loads((tmp_path / "sglx.json").read_text())["running"] is False
+	assert {step["name"]: step["state"] for step in d.steps}["Audio"] == "done"
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_the_last_look_at_the_devices_waits_for_no_spikeglx_that_doesnt_answer(tmp_path, home, monkeypatch, answers):
+	# One that doesn't answer can take seconds to say so, and was asked less than 2 s ago: the recording's end goes on
+	s, d, pico = a_recording_with_a_pico(tmp_path, monkeypatch, "lab416.ini")
+	real, look, asked, during = d.sglx.Status, s.LastDeviceCheck, [], []
+
+	def Status():
+		asked.append(1)
+		return real()
+	d.sglx.Status = Status
+
+	def Look():
+		before = len(asked)
+		look()
+		during.append(len(asked) - before)
+	monkeypatch.setattr(s, "LastDeviceCheck", Look)
+
+	def Watch():
+		s.RequestStop(1)
+		assert s.parts["acquire"].process.wait(30) == 0
+		if not answers:
+			state = json.loads((tmp_path / "sglx.json").read_text())
+			(tmp_path / "sglx.json").write_text(json.dumps(dict(state, open=False)))
+		d.cached_at = 0.0
+		assert d.Status()["spikeglx"]["answers"] is answers
+	monkeypatch.setattr(s, "Watch", Watch)
+	# On a busy computer too, what was just read is recent. Not longer than a CI runner has been up: cached_at 0, read
+	# again, would count as recent there
+	monkeypatch.setattr(devices, "STATUS_EVERY_S", 60.0)
+	assert s.Run() == 0
+	assert during == [int(answers)] and problems_sent(s.folder) == []
+
+
+def test_a_last_look_at_the_devices_that_fails_leaves_the_recordings_end_as_it_is(tmp_path, home, monkeypatch, capsys):
+	s, d, pico = a_recording_with_a_pico(tmp_path, monkeypatch, "crashes.ini")
+
+	def Watch():
+		with open(os.path.join(s.folder, "audio", "crash"), "w"):
+			pass
+		assert d.avisoft.proc.wait(10) == 4 # so that the last look finds it closed
+		s.RequestStop(1)
+		assert s.parts["acquire"].process.wait(30) == 0
+	monkeypatch.setattr(s, "Watch", Watch)
+
+	def full(*args, **kwargs):
+		raise OSError(28, "No space left on device")
+	monkeypatch.setattr(d, "WatchAudio", full)
+	assert s.Run() == 0 and s.state == "done"
+	assert "The devices' last check failed ([Errno 28] No space left on device)" in capsys.readouterr().out
+	assert json.loads((tmp_path / "sglx.json").read_text())["running"] is False and s.device_watch is None
+	assert audio_step(d)["state"] == "failed" and "the audio ends before the cameras" in audio_step(d)["text"]
+
+
 @pytest.mark.parametrize("how", ["campy-live fails", "campy-box fails", "Ctrl-C"])
 def test_the_devices_watch_from_before_campy_live_ends_with_a_start_that_stops(tmp_path, home, monkeypatch, how):
 	# The devices' watch starts once the devices have (Devices.Before), so that it watches them while campy-session
@@ -988,6 +2182,65 @@ def test_the_devices_watch_from_before_campy_live_ends_with_a_start_that_stops(t
 	assert [a for a in alerts_in(s.folder) if a.get("event") == "problem"] == []
 	said = " ".join(text for _, text in s.problems)
 	assert ("No recording" if how != "Ctrl-C" else "Stopped (Ctrl-C) before the recording started") in said, said
+
+
+def a_recording_that_waits(tmp_path, monkeypatch):
+	# As above, with a campy-acquire that records until a file named end is there
+	s, d = a_session_with_recorder(tmp_path, monkeypatch, "windowed.ini", "live", "ready")
+	monkeypatch.setattr(session, "ACQUIRE", "import os, time\nt0 = time.monotonic()\nwhile not os.path.exists({!r}) and "
+		"time.monotonic() - t0 < 120:\n\ttime.sleep(0.05)\n".format(str(tmp_path / "end")))
+	return s, d
+
+
+@pytest.mark.parametrize("error", [session.SessionError, RuntimeError])
+def test_an_error_in_the_recordings_own_code_leaves_recorder_to_its_keeper(tmp_path, home, monkeypatch, error):
+	# campy-session's loop ends with an error while campy-acquire records on. A SessionError leaves the panel open, so
+	# its process doesn't end; Session.Run lets go of the keeper either way
+	s, d = a_recording_that_waits(tmp_path, monkeypatch)
+	told, tell = [], recorderkeep.Keeper.Tell
+
+	def Watch():
+		raise error("in the recording's loop")
+	monkeypatch.setattr(s, "Watch", Watch)
+	monkeypatch.setattr(recorderkeep.Keeper, "Tell", lambda self, **line: told.append(line) or tell(self, **line))
+	try:
+		with pytest.raises(error, match="in the recording's loop"):
+			s.Run()
+		acquire = s.parts["acquire"].process
+		assert told[-2:] == [{"recorder": d.avisoft.proc.pid}, {"until": acquire.pid}] # and never that it was done
+		time.sleep(2 * recorderkeep.PULSE_S) # longer than the keeper takes once the cameras have ended
+		assert acquire.poll() is None and d.avisoft.Running() and avisoft.Recorded(s.folder)["stopped"] is None
+		(tmp_path / "end").touch()
+		assert acquire.wait(30) == 0 and d.avisoft.proc.wait(30) == 0
+		keeper_said(s.folder)
+		assert "; asked by RECORDER's keeper, as campy-session was gone" in avisoft.Recorded(s.folder)["end"]
+	finally:
+		for part in s.parts.values(): # the stand-in campy-live, which campy-session would have stopped, too
+			if part.process is not None:
+				part.process.kill()
+				part.process.wait(30)
+		if d.avisoft.Running():
+			d.avisoft.proc.kill()
+
+
+def test_a_recording_whose_keeper_is_killed_ends_normally(tmp_path, home, monkeypatch):
+	s, d = a_recording_that_waits(tmp_path, monkeypatch)
+	watch, killed = s.Watch, []
+
+	def Watch():
+		if not killed:
+			killed.append(d.keeper.process)
+			killed[0].kill()
+			killed[0].wait(30)
+			(tmp_path / "end").touch()
+		watch()
+	monkeypatch.setattr(s, "Watch", Watch)
+	assert s.Run() == 0, s.problems
+	said = [text for _, text in s.problems]
+	assert len(said) == 1 and said[0].startswith("RECORDER's keeper has ended (") and killed, said
+	assert audio_step(d)["state"] == "done" and not d.avisoft.Running() and d.keeper.process is None
+	end = avisoft.Recorded(s.folder)["end"]
+	assert end.startswith("closed ") and "keeper" not in end
 
 
 # ------------------------------------------------------------------ campy-session post's audio step
@@ -1028,6 +2281,54 @@ def test_the_audio_step_puts_every_frame_on_the_audios_clock(tmp_path):
 	assert len(rows) == 100 # alignment.json's last trigger
 	assert abs(float(rows[10]["recorder_s"]) - (2.0 + 1.0001 * 0.105)) < 1 / 25000 # frame 10: trigger 11, at 105 ms
 	assert any("matched to the board's plan" in line for line in log.lines)
+
+
+def killed_recording(tmp_path):
+	# a_recording as a killed RECORDER left it, in two channels: no header on either file, the configuration beside them
+	folder, wav, n = a_recording(tmp_path)
+	audio = folder / "audio"
+	for path in (wav, audio / "ch2" / "audio_00001.wav"):
+		unfinished(path, wav.read_bytes()[44:])
+	(audio / "campylab416.ini").write_bytes(RATED.encode())
+	(audio / "avisoft.json").write_text(json.dumps({"sync_channel": 1, "config": "campylab416.ini", "stopped": 1.7e9}))
+	return folder, wav, n
+
+
+def test_the_audio_step_matches_a_mended_file_as_it_does_a_whole_one(tmp_path):
+	folder, wav, n = a_recording(tmp_path / "whole")
+	state, whole = post.StepAudio(str(folder), {}, Log())
+	results = {end: open(str(wav)[:-4] + end).read() for end in ("_frames.csv", "_syncmatch.csv")}
+	assert state == "done" and "{0} of {0} pulses matched".format(n) in whole
+	# Before, campy-syncmatch refused it: not a WAV file this can read (file does not start with RIFF id)
+	folder, killed_wav, _ = killed_recording(tmp_path / "killed")
+	state, text = post.StepAudio(str(folder), {}, Log())
+	names = [os.path.join(ch, "audio_00001.wav") for ch in ("ch1", "ch2")]
+	assert (state, text) == ("done", "{}; RECORDER hadn't finished {} (25 kHz, as campylab416.ini says) and {} (25 kHz, as "
+		"campylab416.ini says): no program could open them, so campy put back the header each lacked. The last moments of the "
+		"sound may be missing".format(whole, *names))
+	assert {end: open(str(killed_wav)[:-4] + end).read() for end in results} == results
+	assert killed_wav.read_bytes() == wav.read_bytes() and killed_wav.stat().st_mtime == 1.7e9
+	record = avisoft.Recorded(str(folder))
+	assert [m["file"] for m in record["mended"]] == names and record["stopped"] == 1.7e9
+	assert post.StepAudio(str(folder), {}, Log()) == ("done", whole) # a second time: nothing to mend, nothing said of it
+	assert avisoft.Recorded(str(folder)) == record
+
+
+def test_the_audio_step_mends_without_a_sync_line_and_fails_on_a_file_it_cant(tmp_path):
+	folder, wav, _ = killed_recording(tmp_path / "a")
+	os.remove(folder / "sync.json")
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert state == "skipped" and text.startswith("no sync.json: ") and "; RECORDER hadn't finished " in text
+	assert wav.read_bytes()[:4] == b"RIFF"
+	# Nothing says the rate: said once, not again as campy-syncmatch's refusal of the same file
+	folder, wav, _ = killed_recording(tmp_path / "b")
+	os.remove(folder / "audio" / "campylab416.ini")
+	state, text = post.StepAudio(str(folder), {}, Log())
+	assert state == "failed" and text.count("nothing beside it says its sample rate") == 2 and "WAV file" not in text, text
+	assert text.startswith(os.path.join("ch1", "audio_00001.wav") + " can't be opened as it is: ")
+	assert wav.read_bytes()[:44] == bytes(44) and len(avisoft.Recorded(str(folder))["not_mended"]) == 2
+	os.remove(folder / "sync.json")
+	assert post.StepAudio(str(folder), {}, Log())[0] == "failed" # no pulses to match, but files nobody can open
 
 
 def test_the_audio_step_reads_a_file_with_every_channel(tmp_path):
