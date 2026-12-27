@@ -349,8 +349,10 @@ def test_a_recorder_still_there_after_its_kill_is_said_and_the_recordings_end_go
 	said = ("{}: it didn't close within 30 s (avisoft.stop_timeout_s), so its last .wav file may lack its end{}; its ring "
 		"buffer's ring.wav (The process cannot access the file) not removed".format("couldn't be killed (Access is denied)"
 		if refused else "killed", STILL_THERE))
-	assert steps["Audio"]["text"] == "RECORDER USGH " + said
-	assert (steps["End"]["state"], steps["End"]["text"]) == ("done", "everything stopped") and problems == []
+	# A red step and a problem: RECORDER may hold the UltraSoundGate, and the next start be refused
+	assert (steps["Audio"]["state"], steps["Audio"]["text"]) == ("failed", "RECORDER USGH " + said)
+	assert problems == ["RECORDER USGH " + said + "."]
+	assert (steps["End"]["state"], steps["End"]["text"]) == ("done", "everything stopped")
 	record = avisoft.Recorded(s.folder) # as campy wrote it
 	assert record["end"] == said and record["stopped"] >= record["started"] and record["ring_kept"]
 	assert record["files"][os.path.join("ch1", "campystubborn_00001.wav")] > 0

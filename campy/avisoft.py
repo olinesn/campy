@@ -573,6 +573,7 @@ class Avisoft:
 		killed, is said and never raised: before, it ended campy-session in the middle of the recording's end."""
 		proc, self.proc = self.proc, None
 		self.killed = None # how it didn't close and what the kill did, when it recorded nothing and was killed
+		self.stuck = False # still there when campy went on, whatever the kill did
 		if proc is None:
 			return "not running"
 		if proc.poll() is not None:
@@ -600,6 +601,7 @@ class Avisoft:
 			try:
 				proc.wait(KILLED_WAIT_S)
 			except subprocess.TimeoutExpired:
+				self.stuck = True
 				there = ("; it still hadn't ended {:g} s later, when campy went on, and may hold the UltraSoundGate and its "
 					"files: until it has gone, the next start can be refused (RECORDER USGH is open already)".format(
 					KILLED_WAIT_S))
