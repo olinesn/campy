@@ -1422,7 +1422,7 @@ def test_a_camera_that_keeps_missing_a_pulse_is_said_while_it_records(monkeypatc
 		paced(rig, 0.5, 40, 38, 40, 40)
 		rig.clock.now += 0.4
 		rig.Frame(0, 16), rig.Frame(2, 16), rig.Frame(3, 16), rig.Frame(1, 16)
-	assert len(rig.Sent()) == 2 and " trigger pulses (0." in rig.Sent()[1]
+	assert len(rig.Sent()) == 2 and ": Camera1: no frame for 40 trigger pulses (1.00" in rig.Sent()[1]
 	assert " s) that the other cameras got, the latest just before its frame " in rig.Sent()[1]
 
 
