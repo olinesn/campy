@@ -711,7 +711,8 @@ def test_a_stream_whose_files_are_cut_short_is_no_match_and_the_others_are_still
 	audio(rec, sync)
 	session(rec, board)
 	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS - 10)
-	path = rec.parent / name if part is None else next(node.rglob(name))
+	# (the TTL events' own: continuous/ has a sample_numbers.npy too, which campy-labsync doesn't read)
+	(path,) = [rec.parent / name] if part is None else node.rglob("TTL/" + name)
 	if part is not None:
 		data = path.read_bytes()
 		path.write_bytes(data[:int(len(data) * part)])
