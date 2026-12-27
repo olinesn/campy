@@ -43,7 +43,7 @@ pip install -e .
 ```
 That's all the quickstart needs. For real cameras you'll also install the camera maker's software ([Installation](install.md#installation)).
 
-**The tracking environment.** Open a new terminal (not the one above, which is already inside `campy`). It starts in your home folder, where the `git clone` line above put the `campy` folder, so its first line goes into that same folder (if you ran `git clone` somewhere else, `cd` there instead):
+**The tracking environment.** Open a new terminal (not the one above, which is already inside `campy`). It starts in your home folder, where you cloned campy above (the `git clone` line made the `campy` folder there), so its first line goes into the same `campy` folder (if you cloned campy somewhere else, `cd` there instead):
 ```
 cd campy
 conda create -n campy-live python=3.12 -c conda-forge
