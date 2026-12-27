@@ -108,7 +108,10 @@ def Runs(process):
 	"""Whether psutil's process still runs: not another program that got its id since, nor one that has ended but that
 	the program that started it hasn't collected yet (a zombie: the panel lives on after an error in a recording)."""
 	try:
-		return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+		if not process.is_running():
+			return False
+		# (Windows has no zombies, and psutil's status there reads every process: too much for each look)
+		return sys.platform == "win32" or process.status() != psutil.STATUS_ZOMBIE
 	except psutil.NoSuchProcess:
 		return False
 	except psutil.Error:

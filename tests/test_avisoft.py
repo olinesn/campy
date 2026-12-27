@@ -840,6 +840,19 @@ def test_a_recording_whose_recorder_closes_says_it_at_once_and_records_on(tmp_pa
 	assert record["end"] == "it had closed by itself during the recording (exit code 4)"
 
 
+def keeper_said(folder):
+	# Waits until RECORDER's keeper has written RECORDER's end. Its log says so: on Windows, an avisoft.json being read
+	# can't be replaced
+	log, t0 = os.path.join(folder, "logs", recorderkeep.LOG), time.monotonic()
+	said = ""
+	while "RECORDER USGH: " not in said:
+		assert time.monotonic() - t0 < 30, said or "the keeper said nothing"
+		time.sleep(0.05)
+		if os.path.exists(log):
+			with open(log, encoding="utf-8") as f:
+				said = f.read()
+
+
 @POSIX
 @pytest.mark.parametrize("cameras_end", ["by themselves", "from a panel opened again"])
 def test_campy_session_killed_as_it_records_recorder_is_closed_after_the_cameras_not_before(tmp_path, home, monkeypatch,
@@ -884,10 +897,7 @@ def test_campy_session_killed_as_it_records_recorder_is_closed_after_the_cameras
 			assert time.monotonic() - t0 < 15, "RECORDER still records into {}, {:.0f} s after the cameras ended".format(
 				folder / "audio", time.monotonic() - t0)
 			time.sleep(0.1)
-		log = folder / "logs" / recorderkeep.LOG
-		while not avisoft.Recorded(str(folder))["stopped"]:
-			assert time.monotonic() - t0 < 15, log.read_text() if log.exists() else "the keeper said nothing"
-			time.sleep(0.1)
+		keeper_said(folder)
 		record = avisoft.Recorded(str(folder))
 		assert re.fullmatch(r"closed [0-9.]+ s after it was asked to; asked by RECORDER's keeper, as campy-session was gone",
 			record["end"]), record["end"]
@@ -1084,9 +1094,7 @@ def test_an_error_in_the_recordings_own_code_leaves_recorder_to_its_keeper(tmp_p
 		assert acquire.poll() is None and d.avisoft.Running() and avisoft.Recorded(s.folder)["stopped"] is None
 		(tmp_path / "end").touch()
 		assert acquire.wait(30) == 0 and d.avisoft.proc.wait(30) == 0
-		t0 = time.monotonic()
-		while not avisoft.Recorded(s.folder)["stopped"] and time.monotonic() - t0 < 15:
-			time.sleep(0.05)
+		keeper_said(s.folder)
 		assert "; asked by RECORDER's keeper, as campy-session was gone" in avisoft.Recorded(s.folder)["end"]
 	finally:
 		for part in s.parts.values(): # the stand-in campy-live, which campy-session would have stopped, too

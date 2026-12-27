@@ -131,7 +131,8 @@ def test_recorder_records_on_while_the_cameras_do_and_is_closed_after_them(tmp_p
 	record = r.Record()
 	assert re.fullmatch(r"closed [0-9.]+ s after it was asked to; asked by RECORDER's keeper, as campy-session was gone; its "
 		r"ring buffer's ring\.wav removed", record["end"]), record["end"]
-	assert record["started"] < at < record["stopped"] and list(record["files"]) and not (r.folder / "audio" / "ring.wav").exists()
+	assert record["started"] and list(record["files"]) and not (r.folder / "audio" / "ring.wav").exists()
+	assert record["stopped"] - at > 0.8 * recorderkeep.PULSE_S # the trigger's last sync pulse is in the audio
 	assert alerts.Texts() == [":red_circle: campy-session is gone in the middle of the recording 2026-12-26_20-15-00: it was "
 		"killed or closed, or it ended with an error. The cameras record on to their end, and so does the audio, but nothing "
 		"checks RECORDER any more: if it closes or hangs, no alert comes. Once they have ended, RECORDER is closed."]
@@ -415,15 +416,19 @@ def test_campy_session_gone_while_the_cameras_record_recorder_is_closed_after_th
 	p.process.kill() if how == "killed" else p.CloseConsole()
 	p.process.wait(HANG_S)
 	log = p.Folder() / "logs" / recorderkeep.LOG
-	assert until(lambda: alerts.Texts()), log.read_text(encoding="utf-8") if log.exists() else "the keeper said nothing"
+
+	def said():
+		return log.read_text(encoding="utf-8") if log.exists() else "the keeper said nothing"
+	assert until(lambda: alerts.Texts()), said()
 	time.sleep(2 * recorderkeep.PULSE_S)
 	assert not ended(cameras) and not ended(p.recorder)
 	if WINDOWS:
 		assert [w[1] for w in avisoft.Windows(p.recorder)] == ["Static"] # its window, not asked to close yet
 	assert avisoft.Recorded(str(p.Folder()))["stopped"] is None
 	p.end.touch()
-	assert until(lambda: ended(p.recorder)), log.read_text(encoding="utf-8")
-	assert until(lambda: avisoft.Recorded(str(p.Folder()))["stopped"]) and ended(cameras)
+	assert until(lambda: ended(p.recorder)), said()
+	# Its log, not avisoft.json, is what is looked at meanwhile: on Windows a file being read can't be replaced
+	assert until(lambda: "RECORDER USGH: " in said()) and ended(cameras), said()
 	end = avisoft.Recorded(str(p.Folder()))["end"]
 	assert re.fullmatch(r"closed [0-9.]+ s after it was asked to; asked by RECORDER's keeper, as campy-session was gone",
 		end), end
