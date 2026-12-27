@@ -433,6 +433,22 @@ def test_a_file_recorder_lets_nobody_read_is_left(tmp_path, monkeypatch):
 	assert wav.read_bytes()[:44] == bytes(44)
 
 
+def test_a_file_that_gets_its_header_meanwhile_keeps_it(tmp_path, monkeypatch):
+	# Between campy's look at a file and its opening of it, another campy (campy-session post by hand, say) mends it: the
+	# header that is there by then isn't written over, nor said as this one's doing
+	wav, formats = unfinished(tmp_path / "ch1" / "a.wav"), avisoft.Formats
+	(tmp_path / "lab.ini").write_bytes(RATED.encode())
+	theirs = []
+
+	def meanwhile(*args):
+		assert avisoft.PutHeader(str(wav), (50000, 1, 16)) is True # another rate, to tell whose it is
+		theirs.append(wav.read_bytes())
+		return formats(*args)
+	monkeypatch.setattr(avisoft, "Formats", meanwhile)
+	assert avisoft.MendWavs(str(tmp_path), {"config": "lab.ini"}) == ([], [])
+	assert [wav.read_bytes()] == theirs
+
+
 def test_a_mended_file_is_the_one_recorder_would_have_closed(tmp_path):
 	# The stand-in's own file, whole: untouched; its header taken out, as if RECORDER had been killed between its closing
 	# chunks (TIME, bext: not sound) and the header: put back, byte for byte
