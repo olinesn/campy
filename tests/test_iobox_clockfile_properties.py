@@ -192,6 +192,10 @@ def holdovers(draw, lab0):
 	return out
 
 
+# Which recording a clock file is for: time 0 on the board's own counter, and its sync line's seed (route a's fit was
+# matched to that line). For the tests that are about something else: a file that doesn't say is refused from #827 on
+RECORDING = {"sync_seed": 7, "t0_board_us": 5_000_000}
+
 _FIT = None
 
 
@@ -207,11 +211,11 @@ def a_fit():
 
 
 @given(box=TEXT_NOT_A_NUMBER, folder=TEXT_NOT_A_NUMBER, seed=st.one_of(st.none(), st.integers(0, 2**63 - 1)),
-	t0=st.one_of(st.none(), st.integers(-2**62, 2**62)), written=st.one_of(st.none(), st.integers(0, 2**63 - 1)),
+	t0=st.integers(-2**62, 2**62), written=st.one_of(st.none(), st.integers(0, 2**63 - 1)),
 	extra=st.dictionaries(st.text(min_size=1, max_size=8).filter(lambda k: k != "kind"), JSON_VALUES, max_size=4),
 	kind=st.sampled_from(cf.SOURCES), data=st.data())
-@example(box="null", folder="0", seed=None, t0=None, written=None, extra={"grandmaster": "true"}, kind="ptp", data=None)
-@example(box="box1", folder="x", seed=None, t0=None, written=None, extra={"offset_ns": float("nan"),
+@example(box="null", folder="0", seed=None, t0=0, written=None, extra={"grandmaster": "true"}, kind="ptp", data=None)
+@example(box="box1", folder="x", seed=None, t0=0, written=None, extra={"offset_ns": float("nan"),
 	"drift": float("inf"), "x": [float("-inf"), 1.5]}, kind="ptp", data=None)
 def test_a_clock_file_reads_back_as_written(box, folder, seed, t0, written, extra, kind, data):
 	# Write's record is what Read gives back, every whole number of it exact (lab ns past 2^53), every name and free
@@ -256,7 +260,7 @@ def test_a_clock_file_with_both_routes_reads_through_the_one_asked_for(use, shif
 	fits = {"a": cf.FitEdges(board, lab, "a"), "b": fit_b}
 	probe = np.array([0, 1, 12_345_678, 79_000_000], np.int64)
 	with tempfile.TemporaryDirectory() as tmp:
-		cf.Write(tmp, "box", fits, use, 37, True, {"kind": "ptp"})
+		cf.Write(tmp, "box", fits, use, 37, True, {"kind": "ptp"}, recording=RECORDING)
 		for route in (None,) + cf.ROUTES:
 			c = cf.Read(tmp, route=route)
 			want = cf.ClockFile({"route": route or use, "fits": {route or use: fits[route or use]}}).Lab(probe)
@@ -269,7 +273,7 @@ def test_a_clock_file_with_both_routes_reads_through_the_one_asked_for(use, shif
 def test_a_clock_file_of_another_version_is_refused_not_misread(version):
 	# "format iobox-clock/1": a file of any other version is refused (ClockFileError: update campy), never read as one
 	with tempfile.TemporaryDirectory() as tmp:
-		record = cf.Write(tmp, "box", {"b": a_fit()}, "b", 37, True, {"kind": "ptp"})
+		record = cf.Write(tmp, "box", {"b": a_fit()}, "b", 37, True, {"kind": "ptp"}, recording=RECORDING)
 		with open(os.path.join(tmp, cf.FILE), "w", encoding="utf-8") as f:
 			f.write(cf.Text(dict(record, format=version)))
 		with pytest.raises(cf.ClockFileError) as e:
@@ -281,7 +285,7 @@ def _text_back(box="NaN", folder="Infinity", note="-Infinity"):
 	# Whether a clock file with this free text reads back as written
 	with tempfile.TemporaryDirectory() as tmp:
 		record = cf.Write(tmp, box, {"b": a_fit()}, "b", 37, True, {"kind": "ptp", "note": note},
-			recording={"folder": folder})
+			recording=dict(RECORDING, folder=folder))
 		return cf.Read(tmp).data == record
 
 
@@ -303,7 +307,7 @@ def test_a_clock_file_is_written_only_with_the_kernels_tai_offset_37_s_and_valid
 	with tempfile.TemporaryDirectory() as tmp:
 		try:
 			cf.Write(tmp, "box", {"b": a_fit()}, "b", offsets if len(offsets) > 1 else offsets[0], valid,
-				{"kind": "ptp"})
+				{"kind": "ptp"}, recording=RECORDING)
 		except cf.ClockFileError:
 			assert not ok
 			assert os.listdir(tmp) == []
@@ -329,7 +333,7 @@ class TheBoxAndCampyWriteInAnyOrder(RuleBasedStateMachine):
 	def box_writes_a_clock_file(self, box, by_file):
 		# Write's path: the recording's folder, or the file itself (there already or not)
 		path = os.path.join(self.folder, cf.FILE) if by_file else self.folder
-		cf.Write(path, box, {"b": a_fit()}, "b", 37, True, {"kind": "ptp"})
+		cf.Write(path, box, {"b": a_fit()}, "b", 37, True, {"kind": "ptp"}, recording=RECORDING)
 		self.last = ("clock", box)
 
 	@rule(box=TEXT_NOT_A_NUMBER, reason=st.text(max_size=30),
@@ -343,7 +347,7 @@ class TheBoxAndCampyWriteInAnyOrder(RuleBasedStateMachine):
 		if refused:
 			text = cf.Text(cf.Refusal(box, "the kernel's TAI offset is 0 s", 0, False, 1_766_000_000 * S, None))
 		else:
-			text = cf.Text(cf.Record(box, {"b": a_fit()}, "b", 37, True, {"kind": "ntp"}))
+			text = cf.Text(cf.Record(box, {"b": a_fit()}, "b", 37, True, {"kind": "ntp"}, recording=RECORDING))
 		path = cf.Save(self.folder, text)
 		assert os.path.basename(path) == (cf.REFUSED_FILE if refused else cf.FILE)
 		self.last = ("refused" if refused else "clock", box)
