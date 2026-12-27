@@ -31,22 +31,25 @@ estimate and the verdict against its target (the lab clock design's accuracy tar
 
   camera 20 us (each trigger's lab time), audio 100 us, openephys/ni/onebox 50 us, imec 75 us, other: reported only.
 
-  meets         the error estimate is within the target over the whole stream
+  meets         the error is within the target, over the whole stream and in every stretch of about 30 s
   not verified  part of the stream falls in a gap or holdover (the box's, or the recorder's own sync line): bridged;
                 or outside the box's fit: no lab time there; or a camera whose first trigger campy-align isn't sure of
                 (alignment.json: its start could be off by one, was assumed, or isn't tied to the trigger's start)
-  fails         the error estimate is over the target
+  fails         the error is over the target, over the whole stream or in any one stretch of about 30 s (worst_stretch
+                says which: 30 s is under 1% of an hour, so the whole stream's 99th percentile can't show it)
   no lab time   no usable iobox-clock.json (missing, refused by the box, for another recording, or 37 s off)
   no match      the recorder's pulses could not be matched to sync.json, or its files could not be read
   reported      no target for this kind
 
 The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile: what the edges
 say of the fits, not a measurement against true time (the lab clock's bench tests measure that). It leaves out
-route a's stamp delay, a bias the box measures and subtracts.
+route a's stamp delay, a bias the box measures and subtracts. A stretch's error is how far the two fits' lines are from
+the edges around them there, at its worst, or the recorder's line from its neighbour's where they meet (WorstStretch).
 
 It never gives a stream lab time it can't stand behind. It refuses lab time, and says why, when:
   - there is no iobox-clock.json (and says the box's reason when it left iobox-clock.refused.json instead);
-  - the file is for another recording (its sync seed isn't sync.json's);
+  - the file is for another recording, or doesn't say which: its t0_board_us (the recording's time 0 on the board's
+    counter), or its sync seed, isn't sync.json's, or one of the two says nothing;
   - its TAI offset isn't 37 s and valid;
   - its lab time is 37 s off the PC's clock (session.json's trigger start, UTC, plus 37 s): a box or grandmaster
     on UTC. The PC's clock is trusted only to tell 37 s from 0: one more than 5 s off either is reported, not judged.
@@ -77,6 +80,7 @@ SUFFIX = "_labtime.csv"
 TAI_UTC_S = 37
 TARGETS_US = {"camera": 20.0, "audio": 100.0, "openephys": 50.0, "ni": 50.0, "onebox": 50.0, "imec": 75.0}
 KINDS = ("camera", "audio", "openephys", "ni", "onebox", "imec", "other")
+STRETCH_S = 30.0 # a stream is graded by its worst stretch this long (WorstStretch), the length of the fits' own pieces
 HOLE_S = 5.0 # a recorder with no matched pulse this long: what falls between is not verified
 AGREE_S = 5.0 # the box's lab time and the PC's clock + 37 s agree within this; 37 s off within this of 37 s
 OFF_RATE_PPM = 1000.0 # a recorder clock this far off its stated rate: its stated rate is wrong (crystals: < 100)
@@ -100,6 +104,29 @@ def _P99(x):
 
 
 # ------------------------------------------------------------------ the box's clock
+
+def NotThisRecordings(clock, sync):
+	"""
+	Why the box's clock file (clock) can't be taken as this recording's (its sync.json), as a list, empty when it is.
+	Board time counts from a recording's own time 0, so another recording's fit puts every time off by the time between
+	them. t0_board_us, that time 0 on the board's own counter, tells recordings apart; the sync seed alone doesn't, where
+	a rig's config fixes it or a day's recordings share one.
+	"""
+	said = clock.get("recording") or {}
+	seed, t0, here = said.get("sync_seed"), said.get("t0_board_us"), sync.get("t0_board_us")
+	other = "it is for another recording: "
+	if seed is not None and seed != sync["seed"]:
+		return [other + "its sync seed is {}, sync.json's is {}".format(seed, sync["seed"])]
+	if t0 is None or (seed is None and "a" in clock["fits"]):
+		return ["it doesn't say which recording it is for (no {}), so its lab times may be another's".format("t0_board_us, "
+			"the recording's time 0 on the board's counter" if t0 is None else "sync_seed")]
+	if here is None:
+		return ["sync.json doesn't say when the recording's time 0 was on the board's counter (t0_board_us), so nothing says "
+			"the box's file is this recording's: campy-box writes it when the box's board makes the trigger"]
+	if t0 != here:
+		return [other + "its time 0 was at {} us on the board's counter, sync.json's at {} us".format(t0, here)]
+	return []
+
 
 def Clock(folder, sync, session, unread=None):
 	"""
@@ -128,10 +155,7 @@ def Clock(folder, sync, session, unread=None):
 		holdover=d.get("holdover", []), gaps=cf.fit.get("gaps", []), residuals=cf.fit.get("residuals"),
 		rejected=(cf.fit.get("rejected") or {}).get("count"), problem=cf.fit.get("problem"),
 		recording=d.get("recording"))
-	why = []
-	seed = (d.get("recording") or {}).get("sync_seed")
-	if seed is not None and int(seed) != int(sync["seed"]):
-		why.append("it is for another recording: its sync seed is {}, sync.json's is {}".format(seed, sync["seed"]))
+	why = NotThisRecordings(d, sync)
 	off = d.get("tai_offset") or {}
 	if off.get("seconds") != TAI_UTC_S or off.get("valid") is not True:
 		why.append("its TAI offset is {!r} s{}, not {} s and valid".format(off.get("seconds"),
@@ -231,13 +255,13 @@ def CheckNames(names):
 			"only in case, on Windows and macOS). Give one another name; nothing was written.".format("; ".join(said), SUFFIX))
 
 
-def Grade(kind, error_us, not_verified, problem=None):
+def Grade(kind, error_us, not_verified, problem=None, worst=None):
 	target = TARGETS_US.get(kind)
 	if problem:
 		return problem, target
 	if target is None:
 		return "reported", None
-	if error_us is not None and error_us > target:
+	if (error_us is not None and error_us > target) or (worst or {}).get("over"):
 		return "fails", target
 	if not_verified:
 		return "not verified", target
@@ -248,6 +272,90 @@ def ClockError(cf):
 	"""The board -> lab fit's residuals at the 99th percentile, us."""
 	p99 = (cf.fit.get("residuals") or {}).get("p99_ns")
 	return None if p99 is None else float(p99) / 1000
+
+
+def BoxStretches(cf):
+	"""
+	The box's fit piece by piece: (from board us, to board us, how far off lab time it may be, us: clockfile.PiecesOff).
+	"""
+	from campy.iobox import clockfile
+	segs = cf.fit.get("segments") or []
+	return (np.array([s["from_board_us"] for s in segs], np.int64), np.array([s["to_board_us"] for s in segs], np.int64),
+		clockfile.PiecesOff(cf.fit) / 1000)
+
+
+def Joins(cmap, board_us, runs, local):
+	"""
+	How far off each piece of the recorder's fit (runs: its pulses) is, us: local, its line's worst offset from its own
+	pulses, or how far its line is from its neighbour's where the two meet, if that is more. A recorder that loses samples
+	within a second or so of a join leaves each piece a clean line, and only they no longer meet. What they are apart by is
+	put down to the less clean of the two, so a bent piece isn't held against a sound one beside it. Not across a hole of
+	HOLE_S or more, over which honest clocks part too.
+	"""
+	out = np.array(local, np.float64)
+	for i in range(len(runs) - 1):
+		before, after = board_us[runs[i][-1]], board_us[runs[i + 1][0]]
+		j, k = cmap.Segment(before / 1e6), cmap.Segment(after / 1e6)
+		if j != k and after - before < HOLE_S * 1e6:
+			(a0, b0), (a1, b1), at = cmap.lines[j], cmap.lines[k], (before + after) / 2e6
+			apart = abs((a1 + b1 * at) - (a0 + b0 * at)) * 1e6
+			worse = i if local[i] >= local[i + 1] else i + 1
+			out[worse] = max(out[worse], apart)
+	return out
+
+
+def WorstStretch(kind, cf, board_us, status, res_us=None, cmap=None):
+	"""
+	The stretch of about STRETCH_S of a stream that is worst off lab time, for labclock.json, or None when none can be
+	told: board_us and status, the stream's rows in time order; res_us, their residuals from the recorder's own fit, and
+	cmap, that fit (None for a camera, which has none of its own). A stretch's error is how far the two fits are from the
+	edges around them, at its worst (clockfile.LocalOffset), or the recorder's from its neighbours' where they meet
+	(Joins), as a root sum of squares. "over": how many of the "of" stretches are over the stream's target.
+	"""
+	from campy.iobox import clockfile
+	lo, hi, box = BoxStretches(cf)
+	on = np.flatnonzero(status != "none")
+	if not len(lo) or not len(on):
+		return None
+	b = board_us[on]
+	if res_us is None: # a camera: the box's own pieces, those with a frame in them
+		use = np.flatnonzero((hi >= b[0]) & (lo <= b[-1]))
+		starts, ends, own, off = np.maximum(lo[use], b[0]), np.minimum(hi[use], b[-1]), np.zeros(len(use)), box[use]
+	else:
+		if len(cmap.lines) < 2: # one line for all of it
+			piece = ((b - b[0]) // int(STRETCH_S * 1e6)).astype(np.int64)
+		else:
+			piece = cmap.Segment(b / 1e6)
+		cut = np.flatnonzero(np.diff(piece)) + 1
+		runs = np.split(np.arange(len(b)), cut)
+		starts, ends = np.array([b[r[0]] for r in runs]), np.array([b[r[-1]] for r in runs])
+		own = Joins(cmap, b, runs, [np.abs(clockfile.LocalOffset(res_us[on][r])).max() for r in runs])
+		off = np.array([box[(hi >= s) & (lo <= e)].max(initial=0.0) for s, e in zip(starts, ends)])
+	if not len(starts):
+		return None
+	total = np.hypot(own, off)
+	i, target = int(np.argmax(total)), TARGETS_US.get(kind)
+	start, end = int(starts[i]), int(ends[i])
+	if res_us is not None and off[i] > own[i]: # the box's fault: name its piece, which two of the recorder's can touch
+		touching = np.flatnonzero((hi >= start) & (lo <= end))
+		p = touching[np.argmax(box[touching])]
+		start, end = max(int(lo[p]), int(b[0])), min(int(hi[p]), int(b[-1]))
+	lab, _ = cf.Lab(np.array([start, end]))
+	return dict(from_board_us=start, to_board_us=end, from_lab_ns=int(lab[0]), to_lab_ns=int(lab[1]),
+		from_tai=TaiText(int(lab[0])), to_tai=TaiText(int(lab[1])), recorder_to_board=round(float(own[i]), 2),
+		board_to_lab=round(float(off[i]), 2), total=round(float(total[i]), 2),
+		over=0 if target is None else int((total > target).sum()), of=len(total))
+
+
+def StretchNote(kind, worst):
+	"""What to say of a stream's worst stretch when it is over the target, as a list for its notes."""
+	if not worst or not worst["over"]:
+		return []
+	return ["{} of its {} stretches of about {:g} s {} off lab time by more than its target of {:g} us, the worst by {:.0f} us: "
+		"{} to {} TAI (board time {:.0f} to {:.0f} s){}".format(worst["over"], worst["of"], STRETCH_S, "is" if worst["over"] ==
+		1 else "are", TARGETS_US[kind], worst["total"], worst["from_tai"], worst["to_tai"], worst["from_board_us"] / 1e6,
+		worst["to_board_us"] / 1e6, "" if worst["recorder_to_board"] < worst["board_to_lab"] else ". Its own pulses don't lie "
+		"on one line there: the recorder lost samples, or a pulse came at the wrong time")]
 
 
 def Combine(*us):
@@ -363,7 +471,8 @@ def CameraStream(folder, name, cam_folder, cf, rule):
 	# With its start in doubt, the camera's own part has no estimate, nor has the total
 	record["error_p99_us"] = dict(recorder_to_board=0.0, board_to_lab=err, total=err) if doubt is None else dict(
 		recorder_to_board=None, board_to_lab=err, total=None)
-	return Finish(record, err, windows, "no lab time" if none == len(frames) else None), out
+	return Finish(record, err, windows, "no lab time" if none == len(frames) else None,
+		worst=WorstStretch("camera", cf, board_us, status)), out
 
 
 def Span(lab, status):
@@ -374,9 +483,12 @@ def Span(lab, status):
 	return dict(start_lab_ns=lo, end_lab_ns=hi, start_tai=TaiText(lo), end_tai=TaiText(hi))
 
 
-def Finish(record, error_us, windows, problem=None, notes=()):
-	verdict, target = Grade(record["kind"], error_us, windows, problem)
+def Finish(record, error_us, windows, problem=None, notes=(), worst=None):
+	verdict, target = Grade(record["kind"], error_us, windows, problem, worst)
 	record.update(not_verified=windows, verdict=verdict, target_us=target, notes=list(notes))
+	if worst is not None:
+		record["worst_stretch"] = worst
+		record["notes"] += StretchNote(record["kind"], worst)
 	return record
 
 
@@ -465,7 +577,8 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 	err = Combine(match["residual_p99_us"], clock)
 	record["error_p99_us"] = dict(recorder_to_board=match["residual_p99_us"], board_to_lab=clock,
 		total=None if err is None else round(err, 2))
-	return Finish(record, err, windows, "no lab time" if none == len(rec_s) else None, notes), out
+	worst = WorstStretch(kind, cf, board_us, status, res, result["map"])
+	return Finish(record, err, windows, "no lab time" if none == len(rec_s) else None, notes, worst), out
 
 
 def WriteRows(path, rows):
