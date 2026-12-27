@@ -35,12 +35,12 @@ never named, is looked for by its command line. What the keeper did goes into
 the recording's logs/recorder-keeper.log, which is there only then.
 """
 
-import json, os, subprocess, sys, tempfile, time, traceback
+import os, subprocess, sys, tempfile, time, traceback
 from datetime import datetime
 
 import psutil
 
-from campy import avisoft, notify
+from campy import avisoft, notify, strictjson
 
 LOG = "recorder-keeper.log" # in the recording's logs folder
 ALERT = "session/gone"
@@ -81,7 +81,7 @@ class Keeper:
 		if self.process is None:
 			return
 		try:
-			self.process.stdin.write((json.dumps(told) + "\n").encode())
+			self.process.stdin.write((strictjson.dumps(told) + "\n").encode())
 		except OSError as e:
 			self.LetGo() # so it is said once
 			self.say("RECORDER's keeper has ended ({}): if campy-session is killed, nothing closes RECORDER after the "
@@ -192,7 +192,7 @@ def Listen(pipe):
 	told = {}
 	for line in pipe:
 		try:
-			new = json.loads(line)
+			new = strictjson.loads(line)
 		except ValueError:
 			continue # cut short
 		if "done" in new:
