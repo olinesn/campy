@@ -192,11 +192,29 @@ def test_campy_acquire_opens_one_view_that_reads_every_cameras_feed(tmp_path):
 	assert "campy-live-view stopped" not in out
 
 
+# campy-live-view as campy-acquire starts it, but closing its window 25 drawn views after it said that a camera is lost
+CLOSES_AFTER_THE_LOSS = """
+from campy import liveview, liveviewqt
+step, drawn = liveviewqt.Window.Step, []
+def Step(self):
+	step(self)
+	if self.viewer.lost:
+		drawn.append(self.viewer.raw)
+		if drawn[-1] >= drawn[0] + 25:
+			self.close()
+liveviewqt.Window.Step = Step
+liveview.Main()
+"""
+
+
 def test_a_camera_unplugged_mid_recording_leaves_the_others_in_the_view(tmp_path):
 	# A real recording of 3 emulated cameras, camera 1 unplugged at its 20th frame (1 s in: CAMPY_EMU_FAULTS lost).
 	# campy records on with cameras 0 and 2, and so does the view: it says camera 1 is lost, and goes on drawing
 	# the others' frames (it used to call one camera's feed ending the recording's end, and drew nothing more).
-	# The view stops itself after 5 s (--seconds), and its --summary counts the views it drew
+	# The view closes itself once it has drawn 25 views more after saying so (CLOSES_AFTER_THE_LOSS), and writes its
+	# --summary then: counted in views, not in seconds, so a slow start on a busy computer costs it nothing (it used to
+	# close 5 s after it opened, on 27 December 2026 before the first frame had come). A view that draws no more after
+	# the loss never gets there: campy ends it with the recording, and there is no summary
 	pytest.importorskip("cv2")
 	pytest.importorskip("PyQt5")
 	from test_liveviewqt import OFFSCREEN, QtStarts
@@ -218,13 +236,18 @@ def test_a_camera_unplugged_mid_recording_leaves_the_others_in_the_view(tmp_path
 	env = dict(OFFSCREEN, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", CAMPY_EMU_FAULTS="1:lost@20")
 	for key in (manifest.LAUNCHER_ENV, livefeed.FEED_ENV, "IMAGEIO_FFMPEG_EXE"):
 		env.pop(key, None)
-	code = ("import sys; summary = sys.argv[2]; sys.argv = ['campy-acquire', sys.argv[1]]\n"
-		"from campy import acquireview\n"
-		"args = acquireview.Args\n"
-		"acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal', '--seconds', '5', "
-		"'--summary', summary]\n"
+	view = tmp_path / "view.py"
+	view.write_text(CLOSES_AFTER_THE_LOSS)
+	code = ("import sys; view, summary = sys.argv[2:]; sys.argv = ['campy-acquire', sys.argv[1]]\n"
+		"from campy import acquireview, children\n"
+		"args, start = acquireview.Args, acquireview.View.Start\n"
+		"acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal', '--summary', summary]\n"
+		"def Popen(command, **options):\n"
+		"	assert command[1:3] == ['-m', 'campy.liveview'], command\n"
+		"	return children.Child([command[0], view] + command[3:], **options)\n"
+		"acquireview.View.Start = lambda self: start(self, popen=Popen)\n"
 		"from campy.campy import Main; Main()")
-	proc = subprocess.run([sys.executable, "-c", code, str(config), str(summary)], cwd=str(tmp_path), env=env,
+	proc = subprocess.run([sys.executable, "-c", code, str(config), str(view), str(summary)], cwd=str(tmp_path), env=env,
 		capture_output=True, text=True, timeout=120)
 	out = proc.stdout + proc.stderr
 	session, = [d for d in tmp_path.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", d.name)]
@@ -232,10 +255,9 @@ def test_a_camera_unplugged_mid_recording_leaves_the_others_in_the_view(tmp_path
 	log = (session / "campy-live-view.log").read_text()
 	lost = re.search(r"Camera1's feed ended at its frame \d+ while the other cameras record on", log)
 	assert lost, log
-	assert "The recording ended." not in log[:lost.start()], log # not taken for the recording's end
-	views = json.loads(summary.read_text())["frames_alone"]
-	# At 10 views a second, about 3 s of them after the loss (the view starts ~1 s in, the loss is said ~3 s in)
-	assert views >= 25, (views, log)
+	assert "The recording ended." not in log, log # not taken for the recording's end
+	assert summary.exists(), log # it drew its 25 views after the loss, and closed itself
+	assert json.loads(summary.read_text())["frames_alone"] >= 25, log
 
 
 def test_a_camera_plugged_back_in_comes_back_into_the_view(tmp_path):
