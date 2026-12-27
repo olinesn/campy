@@ -111,9 +111,10 @@ MIN_EDGES = 5 # edges a stretch needs for a fit
 # came to 7.6 standard errors apart at most (27 December 2026)
 STEP_FLOOR_NS = 10_000
 STEP_SD = 8.0
-# How the crystal's rate may change, honestly (judged from its likely temperatures, not measured on a board): how fast,
-# how far to and back unseen between two lines, and how far in all
-CRYSTAL_PPM_S, CRYSTAL_WANDER_PPM, CRYSTAL_RANGE_PPM = 0.05, 1.0, 3.0
+# How the crystal's rate may change, honestly (judged from how its temperature may change, not measured on a board): how
+# fast, and how far in all; and how far there and back, unseen between two lines, after how many s of them
+CRYSTAL_PPM_S, CRYSTAL_RANGE_PPM = 0.05, 3.0
+CRYSTAL_WANDER_PPM, CRYSTAL_WANDER_S = 1.0, 100.0
 BENT = 3.0 # a piece whose residuals are this many times the median piece's isn't one line: a step may be inside it
 ROUTES = ("a", "b")
 SOURCES = ("ptp", "ntp", "none")
@@ -318,8 +319,8 @@ def Steps(fit):
 		end, start, ca, cb = (int(x) for x in (a["to_board_us"], b["from_board_us"], a["board0_us"], b["board0_us"]))
 		between, reach = start - end, cb - ca
 		# What the crystal explains, ns: in the middle, and carrying one line all the way to the other's edges
-		middle = CRYSTAL_PPM_S * ppm / 1e6 * max(end - ca, cb - start) ** 2 / 2 + between / 2 * (abs(float(b["ns_per_us"]) -
-			float(a["ns_per_us"])) + ppm * min(CRYSTAL_WANDER_PPM, CRYSTAL_PPM_S * between / 1e6))
+		middle = max(CRYSTAL_PPM_S * ppm / 1e6 * max(end - ca, cb - start) ** 2 / 2, between / 2 * (abs(float(b["ns_per_us"]) -
+			float(a["ns_per_us"])) + ppm * CRYSTAL_WANDER_PPM * min(1, between / 1e6 / CRYSTAL_WANDER_S)))
 		far = ppm * reach * min(CRYSTAL_RANGE_PPM, CRYSTAL_PPM_S * reach / 1e6 / 2)
 		found = []
 		for x, crystal in [((end + start) // 2, middle)] + ([(ca, far), (cb, far)] if between else []):

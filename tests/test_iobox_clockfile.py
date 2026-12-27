@@ -466,6 +466,18 @@ def test_a_step_across_a_gap_is_found_with_a_few_seconds_on_one_side(tmp_path, s
 			assert set(read_back(tmp_path, {"a": fit}).Lab(up)[1]) == {"gap"}
 
 
+@pytest.mark.parametrize("jitter_ns", [800, 5_000])
+def test_a_step_of_50_us_inside_a_piece_is_found(sync, jitter_ns):
+	# What the crystal is allowed must not hide a step more than twice the cameras' 20 us target
+	board = Board()
+	found = 0
+	for n in range(10):
+		stamps, up = board.PiStamps(sync, 300, jitter_ns=jitter_ns, seed=n + 1)
+		fit = clockfile.FitRouteA(sync, stamps + np.where(up > up[0] + 135e6, 50_000, 0), 37, 2500)
+		found += len(fit["steps"]) == 1
+	assert found >= 8
+
+
 @pytest.mark.parametrize("route", ["a", "b"])
 @pytest.mark.parametrize("first_s,apart_s", [(195, 30), (205, 14), (185, 48), (195, 75)])
 def test_two_steps_close_together_do_not_hide_each_other(sync, route, first_s, apart_s):
