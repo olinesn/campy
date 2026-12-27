@@ -7,7 +7,7 @@ campy drives FLIR cameras through FLIR's Spinnaker and PySpin by default. With `
 
 `bufferMode: "NewestOnly"` works through Aravis too: each grab takes every frame already waiting and keeps the newest, since a camera holds the frames it can't send while every buffer is taken (with 3 buffers, oldest first, a Blackfly S taken at 3 of its 10 fps fell 6.4 s behind). Not there yet through Aravis: `bufferMode` `NewestFirst` and `OldestFirstOverwrite` (it uses oldest first, and says so), white balance, GigE cameras, and the note `flir.RecoverFrameRate` keeps for a run that was killed. The launch check's `gige` line is Spinnaker's alone, so there is none. `campy-flir-reset` works through either library ([below](#flir-cameras-at-43-mbs-after-a-restart)). `flirBackend` is one setting for the whole rig: every FLIR camera in a config goes through the same library.
 
-**Linux (Ubuntu 24.04).** Install Aravis and its Python bindings from Ubuntu, then let campy's environment see the bindings. They are built for Ubuntu's own Python, 3.12, so campy's environment must be Python 3.12 too:
+**Linux (Ubuntu 24.04).** Install Aravis and its Python bindings from Ubuntu, then let campy's environment see the bindings. They are built for Ubuntu's own Python, 3.12, so campy's environment must be Python 3.12 too. On Ubuntu 20.04, whose own Aravis is the older 0.6, build Aravis 0.8 instead: [Ubuntu 20.04 with FLIR cameras](install.md#ubuntu-2004-with-flir-cameras).
 ```
 sudo apt install gir1.2-aravis-0.8 python3-gi
 ln -s /usr/lib/python3/dist-packages/gi "$(python -c 'import site; print(site.getsitepackages()[0])')/gi"   # with campy's environment active
