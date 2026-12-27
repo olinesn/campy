@@ -24,7 +24,22 @@ and checks:
                    say. Each resolved after 2 min without another. With
                    alertTriggerPauseSec, a pause at least that long is
                    planned (a trigger that runs the cameras in bouts):
-                   said on the console and written in alerts.log, not sent
+                   said on the console and written in alerts.log, not sent.
+                   A camera whose own frame period isn't the trigger's (a
+                   slow one, below) counts its pulses in that period: the
+                   pause goes by the other cameras, and its count is not said
+  slow camera      a triggered camera gets fewer frames than the others in
+                   the same time (by 3 % and half a frame a second:
+                   livehealth.Slower, campy-live-view's rule), over
+                   SLOW_WINDOW_S at every check for SLOW_HOLD_S: a warning.
+                   Without that wait when its own timestamps say so too (its
+                   frame period, from its first frames). An evenly slow camera
+                   has no gaps, so "trigger pause" above can't see it. Needs
+                   two triggered cameras; time in which the trigger paused is
+                   not counted; not for a camera that is gone or has no
+                   frames. While it is open, the pulses that camera misses are
+                   counted, not said apart. Resolved after 2 min at the
+                   others' rate
   first frame      no frame 10 s after the trigger Arduino started, or
                    after the start when every camera free-runs
                    (cameraTrigger "None"): critical (an external trigger:
@@ -80,7 +95,7 @@ check in the alerts file, it pings it every minute and pauses it at the end
 (notify.Notifier.Heartbeat).
 
 Two cameras or more with a problem of the same kind (frames waiting, dropped
-frames, no frames, a recording ended, USB 2), starting in the same check, are
+frames, no frames, slow, a recording ended, USB 2), starting in the same check, are
 one message ("3 cameras at once: ...", key cameras/<kind>), and so is their
 resolution, once each camera's is over: a disk that stalls fills every
 camera's queue at once. Each camera's own problem is still said on the
@@ -94,7 +109,10 @@ campy-acquire's recording (Stop's error) makes the summary critical, and
 recording.json "failed".
 
 What it finds goes into the recording's alerts.log (one JSON object a line:
-notify.Notifier.Log), whether or not the alerts file names a channel. And
+notify.Notifier.Log), whether or not the alerts file names a channel; and, as
+the recording ends, which cameras were slow and which missed pulses, in all
+(event "total", keys cameras/slow and cameras/missed), for the panel's After
+the recording card (campy/endsummary.py). And
 every STATUS_EVERY_S, and as the recording ends, it writes the recording's
 state now to ~/.campy/status/recording.json (Windows:
 %USERPROFILE%\\.campy\\status\\recording.json; CAMPY_STATUS_DIR names
@@ -131,7 +149,7 @@ fails), resolved once it works again; the other checks go on.
 
 import collections, datetime, json, math, os, shutil, sys, threading, time
 
-from campy import gpulog, notify, segments, strictjson, status as camstatus
+from campy import gpulog, livehealth, notify, segments, strictjson, status as camstatus
 from campy.utils.utils import Say, ErrorText
 
 EVERY_S = 2.0 # how often the cameras are checked
@@ -152,6 +170,10 @@ EXTERNAL_WAIT_S = 600.0 # an external trigger (startArduino False): waiting this
 TOGETHER_S = camstatus.TOGETHER_S # cameras whose last frames are this close stopped together: the trigger
 MISSED_SETTLE_S = 1.0 # pulses without a frame are looked at once this old: every camera that missed them has said so
 MISSED_CLEAR_S = 120.0 # a trigger pause, or a camera's missed pulses, are over once none came for this long
+MISSED_WAIT_S = 30.0 # a camera that keeps missing pulses never settles: said after this long all the same
+SLOW_WINDOW_S = 6.0 # a camera's rate against the other triggered cameras': their frames over this long
+SLOW_HOLD_S = 18.0 # slow at every check for this long: one stop of under alertNoFramesSec (10 s) has left the window by then
+SLOW_CLEAR_S = 120.0
 SENT_WINDOW_S = 10.0
 RESTARTS_PER_HOUR = 3 # as writer.RESTARTS_PER_HOUR (a test checks), which this module does not import
 DiskUsage = shutil.disk_usage # (tests replace it: a disk that fills)
@@ -182,6 +204,7 @@ GROUPS = {
 	"queue": "frames waiting for ffmpeg. The disk or the encoder has stalled{}.",
 	"drops": "frames dropped: more than writeQueueMaxSec ({}) of frames were waiting for ffmpeg.",
 	"no-frames": "no frames.",
+	"slow": "slower than the trigger, so their frame numbers are ever later moments than the other cameras'.",
 	"ended": "their recordings have ended.",
 	"usb": "on a USB 2 link, not USB 3: they can't carry their frames. Check their cables, hub and ports.",
 }
@@ -283,6 +306,12 @@ class Watch:
 		self.planned = [] # its planned pauses (alertTriggerPauseSec), the same way: logged, not sent
 		self.missedAlone = collections.defaultdict(int) # camera: pulses it missed that the others got
 		self.missedSince = {} # camera: (ns, frame) of its pulses without a frame not yet said, as first seen
+		self.missedUnsure = set() # cameras whose pulses without a frame could be the trigger's pause: no other to tell
+		self.paceLast = None # (now, {triggered camera: its frames}, {camera: seconds since its last}) at the last check
+		self.pace = collections.deque() # (seconds, {triggered camera: its new frames}) between checks, the trigger running
+		self.keptUp = set() # cameras seen keeping up with the others
+		self.slowRun = {} # camera: [seconds, its frames, the trigger's, seconds at first] since it is slow, said or not
+		self.slow = {} # camera: the same, of each time it was said, in all
 		self.lastError = None
 		self.errors = set() # the checks whose error has been said on the console
 		self.failing = set() # the checks failing now (an alert, watch/<check>)
@@ -515,6 +544,7 @@ class Watch:
 			self.CheckDrops(c, name, row, now)
 			self.CheckQueue(c, name, row, now, c in gaps and gaps[c][0] > self.noFramesSec)
 		self.CheckQuiet(rows, gaps, now)
+		self.CheckSlow(rows, ns, now)
 		self.CheckFirst(rows, now)
 
 	def Failures(self):
@@ -639,20 +669,29 @@ class Watch:
 		triggered = [c for c, row in enumerate(rows) if row["grabbed"] > 0 and self.Triggered(c) and
 			row["state"] in (camstatus.GRABBING, camstatus.ENDED)] # a camera that failed is said apart
 		new = {c: rows[c]["missed"] - self.missedSaid[c] for c in triggered if rows[c]["missed"] > self.missedSaid[c]}
+		# A camera slower than the trigger from its first frames counts pulses in its own, longer period: 32 in a pause of
+		# 48 (27 fps among 40). Taken as the pause every camera shared, the other 16 were said as missed by each of the
+		# 7 cameras that keep up (real timestamps of June 2026, replayed 27 December 2026)
+		off = self.OffPace(rows, triggered)
+		steady = [c for c in triggered if c not in off]
 		# When each camera's unsaid pulses came, as first seen: the pause every camera shares is told by these. A
 		# camera's row has only its latest, and one that missed a pulse more within the second it settles in was
 		# taken for not paused with the others: each camera's pause said as its own (GitHub's Windows runner, 29
 		# November 2026, a camera's frame read late 1 s after a planned pause)
 		self.missedSince = {c: self.missedSince.get(c, (rows[c]["missedNs"], rows[c]["missedFrame"])) for c in new}
-		if not new:
-			if self.pauses:
-				self.Clear("trigger/paused", "Trigger: no pause for {} ({} in all)".format(
-					notify.Duration(MISSED_CLEAR_S), len(self.pauses)), now)
-			for c, n in self.missedAlone.items():
+		if self.pauses and not (steady and all(c in new for c in steady)):
+			self.Clear("trigger/paused", "Trigger: no pause for {} ({} in all)".format(
+				notify.Duration(MISSED_CLEAR_S), len(self.pauses)), now)
+		for c, n in self.missedAlone.items():
+			if c not in new:
 				self.Clear("{}/missed".format(self.names[c]), "{}: no trigger pulse missed for {} ({} in all)".format(
 					self.names[c], notify.Duration(MISSED_CLEAR_S), n), now)
+		if not new:
 			return
-		if not final and (ns - max(rows[c]["missedNs"] for c in new)) / 1e9 < MISSED_SETTLE_S:
+		# A camera said to be slow misses pulses all the time: the others' don't wait for it to settle
+		settling = [c for c in new if c not in off and not self.SlowNow(c)] or list(new)
+		if not final and (ns - max(rows[c]["missedNs"] for c in settling)) / 1e9 < MISSED_SETTLE_S and \
+				(ns - min(self.missedSince[c][0] for c in settling)) / 1e9 < MISSED_WAIT_S:
 			return
 		since, self.missedSince = self.missedSince, {}
 		for c in new:
@@ -660,23 +699,33 @@ class Watch:
 		# Together by each camera's latest pulses without a frame (a camera that missed one just before the pause
 		# too), or by its first unsaid ones (one that missed one more just after it): the frame the pause ended at,
 		# the latest's, or else the first's
-		latest = camstatus.Together(rows[c]["missedNs"] for c in new)
-		if len(triggered) >= 2 and len(new) == len(triggered) and (latest or camstatus.Together(since[c][0] for c in new)):
-			n = min(new.values())
-			frame = min(rows[c]["missedFrame"] if latest else since[c][1] for c in new)
+		# Every camera that keeps up with the trigger, and how many pulses by their count. With only one of those, the
+		# slower cameras' gaps at the same time say that the trigger paused, too
+		mine = {c: n for c, n in new.items() if c not in off}
+		group = list(mine) if len(steady) >= 2 else list(new)
+		latest = camstatus.Together(rows[c]["missedNs"] for c in group)
+		if mine and len(mine) == len(steady) and (latest or camstatus.Together(since[c][0] for c in group)):
+			n = min(mine.values())
+			frame = min(rows[c]["missedFrame"] if latest else since[c][1] for c in mine)
+			who = "all {} cameras".format(len(triggered)) if len(new) == len(triggered) else \
+				"all {} cameras that keep up with the trigger".format(len(steady))
 			if self.Planned(n):
-				self.LogPlanned(len(triggered), n, frame, now)
+				self.LogPlanned(who, n, frame, now)
 			else:
 				self.pauses.append((n, frame))
-				self.RaisePause(len(triggered), n, frame, now)
-			new = {c: k - n for c, k in new.items() if k > n} # more than the pause: missed by that camera too
-		for c, n in new.items():
+				self.RaisePause(who, n, frame, now)
+			mine = {c: k - n for c, k in mine.items() if k > n} # more than the pause: missed by that camera too
+		for c, n in mine.items():
 			name = self.names[c]
-			if len(triggered) == 1 and self.Planned(n): # one camera: a pause this long is the trigger's, planned
-				self.LogPlanned(1, n, rows[c]["missedFrame"], now)
+			if len(steady) == 1 and self.Planned(n): # one camera: a pause this long is the trigger's, planned
+				self.LogPlanned(None, n, rows[c]["missedFrame"], now)
 				continue
 			self.missedAlone[c] += n
-			if len(triggered) >= 2:
+			if len(steady) < 2:
+				self.missedUnsure.add(c)
+			if self.SlowNow(c):
+				continue # said as a slow camera: these are why
+			if len(steady) >= 2:
 				text = "{}: no frame for {} trigger pulse{} ({:.2f} s) that the other cameras got, just before its " \
 					"frame {}{}. Counted from the start, its frames are out of step with theirs from there on; " \
 					"campy-align puts every camera on the trigger's timeline.".format(name, n, "" if n == 1 else "s",
@@ -688,6 +737,103 @@ class Watch:
 					rows[c]["missedFrame"], self.InAll(self.missedAlone[c], n))
 			self.Raise("{}/missed".format(name), notify.WARNING, text, hold=MISSED_CLEAR_S)
 
+	def OffPace(self, rows, cameras):
+		# Those of these cameras whose own time from frame to frame (status.Camera.Period: the median of their first
+		# steps) is not the trigger's, by the others': they don't take a frame at each pulse
+		fps = {c: 1e9 / rows[c]["periodNs"] for c in cameras if rows[c]["periodNs"] > 0}
+		rate = livehealth.TriggerRate(fps.values(), self.frameRate)
+		return {c for c, f in fps.items() if rate and (livehealth.Slower(f, rate) or livehealth.Slower(rate, f))}
+
+	def SlowNow(self, c):
+		# Whether camera c is said to be slow, and still is
+		problem = self.problems.get("{}/slow".format(self.names[c]))
+		return problem is not None and problem.clearSince is None
+
+	def Pace(self, c):
+		# Camera c's and the trigger's frames a second over the last SLOW_WINDOW_S that the trigger ran, by the other
+		# triggered cameras that recorded through them all; None before there is that much, or with no other camera
+		seconds, frames = 0.0, None
+		for dt, new in reversed(self.pace):
+			if c not in new or seconds >= SLOW_WINDOW_S - 0.5:
+				break
+			seconds += dt
+			frames = dict(new) if frames is None else {k: n + new[k] for k, n in frames.items() if k in new}
+		if frames is None or seconds < SLOW_WINDOW_S - 0.5 or len(frames) < 2:
+			return None
+		return frames[c] / seconds, livehealth.TriggerRate([n / seconds for n in frames.values()], self.frameRate), seconds
+
+	def CheckSlow(self, rows, ns, now):
+		# A triggered camera with fewer frames than the others in the same time. Frames are counted, not timed: a pause of
+		# the trigger takes the same from every camera, and the time it paused is left out.
+		here = {c: Frames(row) for c, row in enumerate(rows) if row["state"] == camstatus.GRABBING and row["grabbed"] > 0
+			and self.Triggered(c) and "{}/no-frames".format(self.names[c]) not in self.problems}
+		ages = {c: (ns - rows[c]["frameNs"]) / 1e9 for c in here}
+		last, self.paceLast = self.paceLast, (now, here, ages)
+		for c in list(self.slowRun):
+			if c not in here and not self.SlowNow(c):
+				del self.slowRun[c] # gone, or without frames: said as that
+		if last is None:
+			return
+		then, before, agesBefore = last
+		dt, new = now - then, {c: n - before[c] for c, n in here.items() if c in before}
+		fresh = max(0.5, 5 / self.frameRate) # as campy-live-view tells a pause (livehealth.Rig.Status)
+		if dt <= 0 or not any(n > 0 and ages[c] < fresh and agesBefore[c] < fresh for c, n in new.items()):
+			return # the trigger paused in it
+		self.pace.append((dt, new))
+		while sum(d for d, _ in self.pace) - self.pace[0][0] >= SLOW_WINDOW_S:
+			self.pace.popleft()
+		off = None
+		for c in new:
+			pace = self.Pace(c)
+			if pace is None or pace[1] is None:
+				continue # the others have ended, say: as it was
+			fps, trigger, seconds = pace
+			name = self.names[c]
+			if not livehealth.Slower(fps, trigger):
+				self.keptUp.add(c)
+				if self.slowRun.pop(c, None) is not None:
+					self.Clear("{}/slow".format(name), "{}: as many frames as the other triggered cameras again ({:.1f} a "
+						"second)".format(name, fps), now)
+				continue
+			said = self.SlowNow(c)
+			if off is None and not said:
+				off = self.OffPace(rows, here)
+			run = self.slowRun.get(c)
+			if run is not None:
+				run = [run[0] + dt, run[1] + new[c], run[2] + trigger * dt, run[3]]
+			elif not said and c in off:
+				run = [seconds, fps * seconds, trigger * seconds, seconds] # slow all along
+			else:
+				run = [dt, new[c], trigger * dt, dt] # the window's earlier part may be from before
+			self.slowRun[c] = run
+			if not said:
+				if run[0] - run[3] < SLOW_HOLD_S and c not in off: # (the trigger's pauses left out)
+					continue
+				self.slow[c] = [a + b for a, b in zip(self.slow.get(c, (0.0, 0.0, 0.0)), run)]
+				missed = self.problems.get("{}/missed".format(name))
+				if missed is not None: # the same trouble: over as an alert of its own
+					missed.hold, missed.clearSince = 0.0, (now, "{}: it goes on, and is said as a slow camera "
+						"from now on".format(name))
+			else:
+				self.slow[c] = [a + b for a, b in zip(self.slow[c], (dt, new[c], trigger * dt))]
+			line = "{}: {:.1f} frames/s for the last {}, while the triggered cameras that keep up made {:.1f}".format(name,
+				run[1] / run[0], notify.Duration(run[0]), run[2] / run[0])
+			self.Raise("{}/slow".format(name), notify.WARNING, "{}. It is slower than the trigger, so its frame numbers are "
+				"ever later moments than the other cameras'. Check its exposure time and, for a FLIR camera, its USB limit "
+				"(cameraLinkLimitMBps).".format(line), hold=SLOW_CLEAR_S, line=line)
+
+	def SlowAtTheEnd(self, rows):
+		# {camera: (its frames a second, the trigger's, for how many seconds)} of the cameras that were slow. One in a
+		# recording too short to say it meanwhile: by its own frame period, if it was never seen keeping up (seconds None)
+		out = {c: (frames / seconds, trigger / seconds, seconds) for c, (seconds, frames, trigger) in self.slow.items()}
+		cameras = [c for c, row in enumerate(rows) if row["grabbed"] > 0 and self.Triggered(c)]
+		fps = {c: 1e9 / rows[c]["periodNs"] for c in cameras if rows[c]["periodNs"] > 0}
+		trigger = livehealth.TriggerRate(fps.values(), self.frameRate)
+		for c in self.OffPace(rows, cameras):
+			if c not in out and c not in self.keptUp and livehealth.Slower(fps[c], trigger):
+				out[c] = (fps[c], trigger, None)
+		return dict(sorted(out.items()))
+
 	def InAll(self, total, n):
 		return " ({} in all)".format(total) if total != n else ""
 
@@ -695,11 +841,11 @@ class Watch:
 		# Whether a pause of n pulses is planned: at least alertTriggerPauseSec long
 		return self.plannedPause is not None and n / self.frameRate >= self.plannedPause - 1e-9
 
-	def LogPlanned(self, cameras, n, frame, now):
-		# A planned pause: on the console and in alerts.log, not sent
+	def LogPlanned(self, who, n, frame, now):
+		# A planned pause: on the console and in alerts.log, not sent. who: "all 4 cameras"; None: one camera, alone
 		self.planned.append((n, frame))
 		since = notify.Duration(now - self.started) if self.started is not None else "?"
-		who = "all {} cameras got no frame for the same".format(cameras) if cameras > 1 else "no frame for"
+		who = "{} got no frame for the same".format(who) if who else "no frame for"
 		text = "The trigger paused as planned: {} {} pulse{} ({}), just before frame {}, about {} in " \
 			"(alertTriggerPauseSec {:g}: logged, not sent). Planned pause {} of the recording.".format(who, n,
 			"" if n == 1 else "s", notify.Duration(n / self.frameRate), frame, since, self.plannedPause,
@@ -707,12 +853,12 @@ class Watch:
 		self.say("Trigger: {}".format(text))
 		self.notifier.Log(notify.INFO, "trigger/planned-pause", "planned pause", "logged only", text)
 
-	def RaisePause(self, cameras, n, frame, now):
+	def RaisePause(self, who, n, frame, now):
 		total = sum(p for p, _ in self.pauses) + sum(p for p, _ in self.planned)
 		since = notify.Duration(now - self.started) if self.started is not None else "?"
-		text = "The trigger paused: all {} cameras got no frame for the same {} pulse{} ({:.2f} s), just before frame " \
+		text = "The trigger paused: {} got no frame for the same {} pulse{} ({:.2f} s), just before frame " \
 			"{}, about {} in. No frame was lost, but from there on the frames are {:.2f} s later than their numbers " \
-			"say at {:g} fps; frametimes.npy has each one's time.".format(cameras, n, "" if n == 1 else "s",
+			"say at {:g} fps; frametimes.npy has each one's time.".format(who, n, "" if n == 1 else "s",
 			n / self.frameRate, frame, since, total / self.frameRate, self.frameRate)
 		if len(self.pauses) > 1:
 			text += " Pause {} of the recording.".format(len(self.pauses))
@@ -1126,10 +1272,10 @@ class Watch:
 	def StillOpen(self, severity=notify.WARNING):
 		# The problems open as the recording ends, at least this bad, oldest first. A camera that ended is left
 		# out (Ended says it on that camera's line), and so is the disk stop (its first line), and so are trigger
-		# pauses and missed pulses (lines of their own). A recording stopped (Ctrl-C, its stop file) while a camera
-		# had no frames, or with the trigger unplugged, ends as asked, but did not record what it should have.
+		# pauses, slow cameras and missed pulses (lines of their own). A recording stopped (Ctrl-C, its stop file) while
+		# a camera had no frames, or with the trigger unplugged, ends as asked, but did not record what it should have.
 		return [p for key, p in self.problems.items() if p.clearSince is None and not key.endswith("/ended") and
-			not key.endswith("/missed") and key not in ("disk/stop", "trigger/paused") and
+			not key.endswith(("/missed", "/slow")) and key not in ("disk/stop", "trigger/paused") and
 			notify.LEVELS[p.severity] >= notify.LEVELS[severity]]
 
 	def Ended(self, failures, error=None):
@@ -1140,6 +1286,7 @@ class Watch:
 			self.CheckMissed(rows, camstatus.Now(), self.clock(), final=True) # in its last seconds
 		except Exception as e:
 			self.say("Watch: could not count the trigger's pulses without a frame: {}".format(ErrorText(e)))
+		slow = self.SlowAtTheEnd(rows)
 		for c, name in enumerate(self.names):
 			row = rows[c]
 			self.CheckRestarts(c, name, row) # one in its last seconds
@@ -1155,9 +1302,13 @@ class Watch:
 			if row["restarts"]:
 				text += ", in {} video files: {} ffmpeg restart{}, {} frame{} lost".format(row["restarts"] + 1,
 					row["restarts"], "" if row["restarts"] == 1 else "s", row["lost"], "" if row["lost"] == 1 else "s")
+			if c in slow:
+				fps, trigger, seconds = slow[c]
+				text += ", slower than the trigger{}: {:.1f} frames/s, not {:.1f}".format(
+					" for {}".format(notify.Duration(seconds)) if seconds is not None else "", fps, trigger)
 			if self.missedAlone[c]:
 				text += ", no frame for {} trigger pulse{} the other cameras got".format(self.missedAlone[c],
-					"" if self.missedAlone[c] == 1 else "s") if len(self.names) > 1 else \
+					"" if self.missedAlone[c] == 1 else "s") if len(self.names) > 1 and c not in self.missedUnsure else \
 					", no frame for {} trigger pulse{}".format(self.missedAlone[c], "" if self.missedAlone[c] == 1 else "s")
 			if name in failures:
 				text += ": " + "; ".join(failures[name])
@@ -1198,6 +1349,9 @@ class Watch:
 		elif restarts:
 			head, severity = "Recording {} ended after {}, with ffmpeg restarted:".format(self.Session(), took), \
 				notify.WARNING
+		elif slow:
+			head, severity = "Recording {} ended after {}, with {} slower than the trigger:".format(self.Session(), took,
+				"a camera" if len(slow) == 1 else "{} cameras".format(len(slow))), notify.WARNING
 		elif self.pauses:
 			head, severity = "Recording {} ended after {}, with the trigger paused:".format(self.Session(), took), \
 				notify.WARNING
@@ -1209,7 +1363,21 @@ class Watch:
 				notify.WARNING
 		else:
 			head, severity = "Recording {} ended after {}:".format(self.Session(), took), notify.INFO
+		self.LogTotals(slow)
 		self.notifier.Note("\n".join([head] + lines), severity, urgent=True) # ahead of the messages still waiting
+
+	def LogTotals(self, slow):
+		# Into alerts.log, for the After the recording card (endsummary.TotalLines): the slow cameras, and the pulses each
+		# camera missed that the others got. Neither shows in the cameras' own totals, and an alert's text has the count
+		# as it was then
+		def Log(kind, cameras, what):
+			if cameras:
+				self.notifier.Log(notify.WARNING, "cameras/" + kind, "total", "logged only", "{} of {} {}: {}".format(
+					len(cameras), len(self.names), what, ", ".join(cameras)))
+		Log("slow", ["{} {:.1f} of {:.1f} frames/s".format(self.names[c], fps, trigger) for c, (fps, trigger, _) in
+			slow.items()], "cameras slower than the trigger")
+		Log("missed", ["{} {:,}".format(self.names[c], n) for c, n in sorted(self.missedAlone.items()) if n and
+			c not in self.missedUnsure], "cameras missed trigger pulses that the others got")
 
 
 def Frames(row):

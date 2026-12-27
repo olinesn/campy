@@ -683,16 +683,20 @@ def StepAlign(folder, settings, log, stop=None):
 	aligned = [name for name, c in cams.items() if c.get("aligned")]
 	if not aligned:
 		return "failed", "no camera could be put on the trigger's timeline"
+	off = ["{} ({:.1f} frames/s, the trigger {:.1f})".format(name, c["frames_per_s"], summary["trigger_rate_hz"])
+		for name, c in cams.items() if c.get("frames_per_s")] # slower than the trigger: on none of its pulses
 	pauses = summary.get("trigger_pauses") or []
 	missed = {name: c["missed_by_camera"] for name, c in cams.items() if c.get("missed_by_camera")}
 	text = "{} of {} cameras on the trigger's timeline (alignment.json, aligned.csv)".format(len(aligned), len(cams))
+	if off:
+		text += "; not on it, at a rate of its own: {}".format(", ".join(off))
 	if pauses:
 		n = sum(p["triggers"] for p in pauses)
 		text += "; the trigger paused {} time{}, {} pulses ({:.2f} s) with no frame in any camera".format(len(pauses),
 			"" if len(pauses) == 1 else "s", n, sum(p["seconds"] for p in pauses))
 	if missed:
 		text += "; pulses missed by one camera: {}".format(", ".join("{} {}".format(k, v) for k, v in missed.items()))
-	if not pauses and not missed:
+	if not pauses and not missed and not off:
 		text += "; no trigger pulse without a frame"
 	return "done", text
 

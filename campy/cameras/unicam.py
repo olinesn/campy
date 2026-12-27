@@ -1109,8 +1109,11 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 				if grabdata["firstStamp"] is None:
 					grabdata["firstStamp"] = timeStamp
 				grabdata["lastGrabStamp"] = timeStamp
-				if gaps is not None and gaps.Add(timeStamp, frameNumber):
-					mine.Missed(gaps.missed, gaps.frame)
+				if gaps is not None:
+					new = gaps.Add(timeStamp, frameNumber)
+					mine.Period(gaps.period) # before the pulses counted in it: the recording watch reads both
+					if new:
+						mine.Missed(gaps.missed, gaps.frame)
 
 				# Queue the frame for the writer, with its frameNumber and timeStamp,
 				# unless the writer is writeQueueMaxSec behind

@@ -23,6 +23,10 @@ What it works out, for every camera:
   for, with two cameras or more. No frame is lost there, but every frame
   after is later than its number says. A camera's "missed" triggers leave
   those out;
+- which cameras kept to the trigger at all (OffTrigger). One that ran slower
+  than it (its USB limit or its exposure too long for the frame rate) has
+  frames that are not of its pulses, so it is not aligned: "aligned" false,
+  no aligned.csv, and a warning with its rate and the trigger's;
 - for a RatCam, each frame's fractional trigger, between the pulses around it;
 - where the camera started. When campy starts the trigger itself
   (startArduino), it waits until every camera is grabbing, and trigger.json
@@ -46,11 +50,12 @@ folder, and prints a summary.
 import argparse, ast, csv, json, os, sys
 import numpy as np
 
-from campy import newfiles, segments, strictjson, syncmatch
+from campy import livehealth, newfiles, segments, strictjson, syncmatch
 
 
 IRREGULAR = 0.25   # a step this far from a whole number of periods is not a clean trigger step
 NOT_PERIODIC = 0.2 # more irregular steps than this share: not a periodic trigger
+OFF_TRIGGER = 0.01 # a camera's count of the pulses this share (and 2) off the others': it did not keep to the trigger
 UNSURE = 0.3       # a start offset this far from a whole number of triggers could be off by one
 FRAME_LAG = 0.2    # see Starts: frames reach the computer after their trigger's pulse does
 WINDOW = 50        # arrivals per window when fitting a clock to the computer's (ClockMap)
@@ -317,6 +322,41 @@ def CountTriggers(cam, nominal):
 	return True
 
 
+def OffTrigger(cams, nominal):
+	"""
+	Takes the triggered cameras that did not keep to the trigger off its
+	timeline (usable False, with a warning). Each camera's pulses, as its own
+	timestamps count them (pauses and missed ones in), over the time they took,
+	are the trigger's rate, the same for every camera on it to about 0.01 %
+	(their clocks). One that ran slower than the trigger counts a pulse for each
+	of its frames, 27 a second where the others count 40, and each frame would
+	be put on a pulse further and further from its own. Its steps alone can't
+	say so: at 36 of 40 fps they are regular, of a period of its own. OFF_TRIGGER
+	is tighter than the 3 % the cameras are watched by as they record
+	(livehealth.Slower), which counts a few seconds' frames: here one pulse in a
+	hundred is a frame period off every 2.5 s at 40 fps. Needs another camera on
+	the trigger to say so.
+	"""
+	counted = []
+	for c in cams:
+		k, t = (c["q"], c["pulse_t"]) if c["ratcam"] else (c["k"], c["t"])
+		span = float(t[-1] - t[0])
+		if span > 0:
+			counted.append((c, span, k[-1] / span))
+	trigger = livehealth.TriggerRate([rate for _, _, rate in counted], 1 / nominal)
+	if trigger is None:
+		return
+	# The middle one of those near it: the fastest alone could be the one that is off
+	trigger = float(np.median([rate for _, _, rate in counted if not livehealth.Slower(rate, trigger) and
+		not livehealth.Slower(trigger, rate)]))
+	for c, span, rate in counted:
+		if not c["ratcam"] and abs(rate - trigger) * span > max(2, OFF_TRIGGER * trigger * span):
+			c["usable"] = False
+			c["frames_per_s"] = 1 / float(np.median(np.diff(c["t"]))) # not over the whole time: the trigger may have paused
+			c["warnings"].append("ran at {:.2f} frames/s, and the trigger at {:.2f}: its frames are not of the trigger's "
+				"pulses, so it is not aligned (no aligned.csv)".format(c["frames_per_s"], trigger))
+
+
 def CountPulses(cam, nominal):
 	# Each SYNC pulse's trigger, from 0, by the RatCam's clock
 	p = cam["pulse_t"]
@@ -455,6 +495,7 @@ def Align(cams, ready=None, rule=None):
 			c["usable"] = c["triggered"] and CountTriggers(c, nominal)
 			if not c["triggered"]:
 				c["warnings"].append("not triggered, and not a RatCam: nothing ties it to the trigger")
+	OffTrigger([c for c in cams if c["usable"]], nominal)
 
 	periods = [c["period"] for c in cams if c["usable"] and "period" in c]
 	period = float(np.median(periods)) if periods else nominal
@@ -520,6 +561,8 @@ def CameraSummary(c):
 	s = {"make": c["make"], "frames": int(len(c["frame"])), "warnings": c["warnings"]}
 	if not c["usable"]:
 		s["aligned"] = False
+		if "frames_per_s" in c: # it did not keep to the trigger (OffTrigger)
+			s["frames_per_s"] = round(c["frames_per_s"], 3)
 		return s
 	s.update({
 		"aligned": True,
@@ -606,8 +649,16 @@ def Run(folder, log=print):
 		# Only for the exact rule: a recording by the floor rule (every one before it) reads as it always did
 		summary["trigger_period_rule"] = dict(rule.Record(), rises=rule.Describe(), from_file=rule_from)
 	for c in cams:
+		path = os.path.join(c["folder"], "aligned.csv")
 		if c["usable"]:
 			WriteAligned(c)
+		elif os.path.exists(path):
+			# An earlier campy-align's, which put it on the timeline: what reads the camera's triggers goes by this file
+			try:
+				os.remove(path)
+				c["warnings"].append("the aligned.csv an earlier campy-align wrote for it is removed")
+			except OSError as e: # open in another program, on Windows
+				c["warnings"].append("its aligned.csv is an earlier campy-align's and wrong: delete it ({})".format(e))
 	with open(os.path.join(folder, "alignment.json"), "w") as f:
 		strictjson.dump(summary, f, indent=2)
 

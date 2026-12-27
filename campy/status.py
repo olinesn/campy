@@ -18,9 +18,9 @@ from campy import clock
 
 # A camera's row: its fields, in this order
 FIELDS = ("grabbed", "queued", "sent", "dropped", "frameNs", "sentNs", "state", "restarts", "counted", "lost",
-	"missed", "missedNs", "missedFrame", "pulseNs", "reconnects", "goneFrames", "frameSeq")
+	"missed", "missedNs", "missedFrame", "pulseNs", "reconnects", "goneFrames", "frameSeq", "periodNs")
 GRABBED, QUEUED, SENT, DROPPED, FRAME_NS, SENT_NS, STATE, RESTARTS, COUNTED, LOST_FRAMES, MISSED, MISSED_NS, \
-	MISSED_FRAME, PULSE_NS, RECONNECTS, GONE_FRAMES, FRAME_SEQ = range(len(FIELDS))
+	MISSED_FRAME, PULSE_NS, RECONNECTS, GONE_FRAMES, FRAME_SEQ, PERIOD_NS = range(len(FIELDS))
 WIDTH = 24 # words per camera: room for more fields
 
 # Others: how many times one camera's row is read again while its camera thread is storing a frame
@@ -162,6 +162,12 @@ class Camera:
 			self.a[o + MISSED_NS] = Now()
 			self.a[o + MISSED_FRAME] = frame
 			self.a[o + MISSED] = missed # last: the watch reads the others once missed has changed
+
+	def Period(self, seconds):
+		# The time from one of its frames to the next by its own timestamps, once known (frametimes.TriggerGaps' period,
+		# which its pulses without a frame are counted in): longer than the others', the camera is slower than the trigger
+		if self.a is not None and seconds:
+			self.a[self.o + PERIOD_NS] = int(round(seconds * 1e9))
 
 	def QuietTogether(self):
 		"""
