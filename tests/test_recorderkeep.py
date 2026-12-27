@@ -6,15 +6,16 @@ process outlives which. In most tests this one is campy-session, and letting go 
 last ones a program of its own is, and is killed. Whole recordings: tests/test_avisoft.py.
 """
 
-import json, os, re, subprocess, sys, time, types
+import json, os, re, subprocess, sys, threading, time, types
 
 import psutil
 import pytest
 
-from campy import avisoft, recorderkeep, session
+from campy import avisoft, devices, recorderkeep, session
 from test_avisoft import FAKE, INI, WINDOWS, close_fake, popen_fake, recorder, the_devices
+from test_devices import chronic_config, rig, sglx_state # noqa: F401 (rig, sglx_state: fixtures)
 from test_notify import Service
-from test_session import REPO, home, write_config # noqa: F401 (home: a fixture)
+from test_session import POSIX, REPO, home, wait_for, write_config # noqa: F401 (home: a fixture)
 
 HANG_S = 40 # nothing here takes this long: a wait that does has failed
 
@@ -114,6 +115,8 @@ class Recording:
 
 def test_recorder_records_on_while_the_cameras_do_and_is_closed_after_them(tmp_path, started, alerts):
 	r = Recording(tmp_path, started, ring=True).Start()
+	if not WINDOWS: # a session of its own: no Ctrl-C or hang-up of campy-session's terminal reaches it
+		assert os.getsid(r.keeper_process.pid) == r.keeper_process.pid
 	r.Gone()
 	assert until(lambda: alerts.Texts()), r.Log() # sent as campy-session goes, not as the cameras end
 	size = sum(avisoft.Wavs(str(r.folder / "audio")).values())
@@ -259,3 +262,184 @@ def test_a_keeper_that_is_killed_is_said_once(tmp_path, started, alerts):
 	r.keeper.Done()
 	assert len(r.said) == 1 and r.said[0].startswith("RECORDER's keeper has ended ("), r.said
 	assert r.Record()["end"].startswith("closed ") and "keeper" not in r.Record()["end"] and alerts.requests == []
+
+
+# ------------------------------------------------------------------ what campy-session tells it (campy/devices.py)
+
+def test_a_start_of_recorder_that_fails_leaves_no_keeper(tmp_path, home, started, alerts):
+	d, s, problems = the_devices(tmp_path, name="silent.ini")
+	with pytest.raises(session.SessionError, match="wrote no growing"):
+		d.Before(s)
+	keeper, = started
+	assert keeper.wait(HANG_S) == 0 and d.keeper.process is None and problems == [] and alerts.requests == []
+	assert d.avisoft.popen is popen_fake # as it was, for the next start
+
+
+def test_recorder_closing_by_itself_while_campy_session_lives_ends_its_keeper(tmp_path, home, started, alerts):
+	# campy-session says it and writes its end (Devices.WatchAudio): nothing is left for the keeper, whatever comes after
+	d, s, problems = the_devices(tmp_path, name="crashes.ini")
+	d.Before(s)
+	(tmp_path / "rec" / "audio" / "crash").touch()
+	assert d.avisoft.proc.wait(HANG_S) == 4
+	d.WatchAudio(s)
+	keeper, = started
+	assert d.audio == "ended" and keeper.wait(HANG_S) == 0 and len(problems) == 1 and alerts.requests == []
+	assert avisoft.Recorded(s.folder)["end"] == "it had closed by itself during the recording (exit code 4)"
+
+
+@POSIX
+def test_with_video_off_recorder_is_kept_open_for_the_picos_session(tmp_path, home, started, alerts, rig):
+	# The real chronic_control.py, on the stand-in Pico: its session program is what the keeper is told to wait for, and
+	# what it finds by its command line if campy-session is killed while it starts the Pico's session
+	config, _ = chronic_config(tmp_path, home, rig, gate_check=False)
+	(tmp_path / "lab416.ini").write_bytes(INI.encode())
+	with open(config, "a") as f:
+		f.write("avisoft: {{config: {}, exe: {}}}\n".format(json.dumps(str(tmp_path / "lab416.ini")), json.dumps(FAKE)))
+	d = devices.Devices(session.Config(str(config), [], switches={"video": False}), say=lambda text: None)
+	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid, hidden=False: []
+	problems = []
+	s = types.SimpleNamespace(folder=str(tmp_path / "rec"), Problem=problems.append, state="recording")
+	(tmp_path / "rec" / "logs").mkdir(parents=True)
+	d.Plan(12)
+	d.folder = s.folder
+	told, tell = [], d.keeper.Tell
+	d.keeper.Tell = lambda **line: told.append(line) or tell(**line)
+	try:
+		d.StartAudio(s)
+		recorder, keeper = d.avisoft.proc, started[0]
+		started.append(recorder)
+		d.StartPico(s)
+		pid = d.pico.Running()["pid"]
+		assert told[-1] == {"until": pid}
+		assert [p.pid for p in recorderkeep.Look(["--log-dir", d.PicoFolder()], 0)] == [pid]
+		d.keeper.LetGo() # campy-session is killed
+		assert until(lambda: alerts.Texts())
+		time.sleep(2 * recorderkeep.PULSE_S)
+		assert recorder.poll() is None and d.pico.Running() and problems == []
+	finally:
+		d.pico.Stop(now=True)
+	assert recorder.wait(HANG_S) == 0 and keeper.wait(HANG_S) == 0 and not d.pico.Running()
+	assert "asked by RECORDER's keeper" in avisoft.Recorded(s.folder)["end"]
+	assert "The Pico's session goes on to its end, and so does the audio" in alerts.Texts()[0] and len(alerts.Texts()) == 1
+
+
+# ------------------------------------------------------------------ campy-session killed: a program of its own
+
+# campy-session as the panel runs it (Session.Run, with campy-acquire apart from its console), with the stand-in RECORDER
+# and cameras. On Windows the stand-in RECORDER has no console, as RECORDER has none: closing campy-session's leaves it
+PROGRAM = """
+import json, subprocess, sys
+from campy import devices, session
+given = json.loads(sys.argv[1])
+
+def popen(args, **kwargs):
+	if sys.platform == "win32":
+		kwargs["creationflags"] = subprocess.DETACHED_PROCESS
+	p = subprocess.Popen([given["python"], given["fake"]] + args[1:], **kwargs)
+	print("recorder", p.pid, flush=True)
+	return p
+
+if sys.platform == "win32":
+	import ctypes
+	from ctypes import wintypes
+	window = ctypes.WinDLL("kernel32").GetConsoleWindow
+	window.restype = wintypes.HWND
+	print("console", window() or 0, flush=True)
+session.ACQUIRE = given["cameras"]
+config = session.Config(given["config"], [])
+d = devices.Devices(config)
+d.avisoft.popen, d.avisoft.running = popen, lambda exe: False
+sys.exit(session.Session(config, lock=False, detached=True, devices=d).Run())
+"""
+
+
+class Program:
+	def __init__(self, tmp_path, started, name, **given):
+		(tmp_path / name).write_bytes(INI.encode())
+		self.end, self.videos = tmp_path / "end", tmp_path / "videos"
+		config = write_config(tmp_path / "c.yaml", {"numCams": 1, "cameraMake": "emu", "videoFolder": str(self.videos),
+			"frameRate": 20, "recTimeInSec": 60, "preflight": "off", "displayFrameRate": 0, "keepAwake": False},
+			view=False, avisoft=dict({"config": str(tmp_path / name), "exe": FAKE}, **given))
+		# From a venv on Windows, python.exe starts another: the stand-in's own process is wanted, whose window is asked
+		python = getattr(sys, "_base_executable", None) or sys.executable
+		kwargs = {}
+		if WINDOWS: # a console of its own, not shown
+			kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+			kwargs["startupinfo"] = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW,
+				wShowWindow=subprocess.SW_HIDE)
+		self.process = subprocess.Popen([sys.executable, "-c", PROGRAM, json.dumps({"config": str(config), "fake": FAKE,
+			"python": python if WINDOWS else sys.executable, "cameras": CAMERAS.replace("sys.argv[1]", repr(str(self.end)))})],
+			stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, cwd=str(tmp_path),
+			env=dict(os.environ, PYTHONPATH=REPO, PYTHONUNBUFFERED="1"), **kwargs)
+		started.append(self.process)
+		self.started, self.lines = started, []
+		threading.Thread(target=lambda: self.lines.extend(self.process.stdout), daemon=True).start()
+		self.recorder = self.Said("recorder")
+		started.append(self.recorder)
+
+	def Said(self, name):
+		assert wait_for(self.lines, r"^{} \d+".format(name), HANG_S), "".join(self.lines)
+		return next(int(line.split()[1]) for line in self.lines if re.match(r"{} \d+".format(name), line))
+
+	def Folder(self):
+		folder, = self.videos.iterdir()
+		return folder
+
+	def Cameras(self):
+		"""campy-acquire's process id, once campy-session has started it."""
+		def pid():
+			try:
+				with open(self.Folder() / "launcher.json", encoding="utf-8") as f:
+					return json.load(f)["parts"]["acquire"]["pid"]
+			except (OSError, ValueError, KeyError):
+				return None
+		assert until(pid), "".join(self.lines)
+		self.started.append(pid())
+		return pid()
+
+	def CloseConsole(self):
+		# As its close button: Windows then ends every program in the console
+		_, _, user32, _ = avisoft._User32()
+		assert user32.PostMessageW(self.Said("console"), avisoft.WM_CLOSE, 0, 0)
+
+
+@pytest.mark.parametrize("how", ["killed", pytest.param("its console closed", marks=pytest.mark.skipif(not WINDOWS,
+	reason="Windows' consoles; elsewhere a terminal's hang-up reaches neither the keeper nor campy-acquire, each in a "
+	"session of its own"))])
+def test_campy_session_gone_while_the_cameras_record_recorder_is_closed_after_them(tmp_path, home, started, alerts, how):
+	# On Windows: TerminateProcess, or campy-session's console closed; RECORDER has a real window, which must stay until the
+	# cameras have ended, and then gets WM_CLOSE. campy-acquire started after the keeper, so it would hold the keeper's pipe
+	# open had it inherited it: the alert, sent while it still runs, says that it hasn't
+	p = Program(tmp_path, started, "windowed.ini")
+	cameras = p.Cameras()
+	p.process.kill() if how == "killed" else p.CloseConsole()
+	p.process.wait(HANG_S)
+	log = p.Folder() / "logs" / recorderkeep.LOG
+	assert until(lambda: alerts.Texts()), log.read_text(encoding="utf-8") if log.exists() else "the keeper said nothing"
+	time.sleep(2 * recorderkeep.PULSE_S)
+	assert not ended(cameras) and not ended(p.recorder)
+	if WINDOWS:
+		assert [w[1] for w in avisoft.Windows(p.recorder)] == ["Static"] # its window, not asked to close yet
+	assert avisoft.Recorded(str(p.Folder()))["stopped"] is None
+	p.end.touch()
+	assert until(lambda: ended(p.recorder)), log.read_text(encoding="utf-8")
+	assert until(lambda: avisoft.Recorded(str(p.Folder()))["stopped"]) and ended(cameras)
+	end = avisoft.Recorded(str(p.Folder()))["end"]
+	assert re.fullmatch(r"closed [0-9.]+ s after it was asked to; asked by RECORDER's keeper, as campy-session was gone",
+		end), end
+	text, = alerts.Texts()
+	assert "The cameras record on to their end, and so does the audio" in text
+
+
+def test_campy_session_killed_while_recorder_starts_leaves_no_recorder(tmp_path, home, started, alerts):
+	# RECORDER writes nothing yet, and campy-session waits for its first audio (start_timeout_s, 60 s here): killed as
+	# soon as there is a RECORDER, whether or not it had told its keeper which process that is
+	p = Program(tmp_path, started, "silentwindowed.ini", start_timeout_s=60)
+	p.process.kill()
+	p.process.wait(HANG_S)
+	assert until(lambda: ended(p.recorder)), "".join(p.lines)
+	assert until(lambda: alerts.Texts())
+	record = avisoft.Recorded(str(p.Folder()))
+	assert record["started"] is None and record["end"].endswith("; asked by RECORDER's keeper, as campy-session was gone")
+	text, = alerts.Texts()
+	assert text.endswith("Nothing else was recording. RECORDER USGH: {}.".format(record["end"])), text

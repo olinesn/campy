@@ -58,6 +58,10 @@ The recording comes first:
   not stop within a minute after the recording ended.
 - campy-live-view is only a display: it is tied to campy-session
   (campy/children.py) and dies with it.
+- Avisoft RECORDER (an avisoft: section) records on while the cameras do,
+  whatever happens to campy-session. If campy-session is killed, RECORDER's
+  keeper (campy/recorderkeep.py), a small program started with RECORDER,
+  sends an alert and closes RECORDER once the cameras have ended.
 
 An operant box (a box: section, docs/operant-boxes.md): campy-box runs its task on the outputs board. It is started
 before the view and the cameras, once campy-live is ready, and waits until it has set the board up (box.ready_timeout_s;
@@ -1144,6 +1148,9 @@ class Session:
 					awake.problem))
 			return self.Steps()
 		finally:
+			keeper = getattr(self.devices, "keeper", None)
+			if keeper is not None:
+				keeper.LetGo() # an error in the recording's own code: RECORDER, if it still runs, is its keeper's to close
 			try:
 				signal.signal(signal.SIGINT, previous)
 				if self.lock is not None:
@@ -1221,6 +1228,9 @@ class Session:
 			"--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
 			cwd=os.getcwd(), apart="console" if self.detached else False)
 		acquire.Start()
+		keeper = getattr(self.devices, "keeper", None)
+		if keeper is not None:
+			keeper.Tell(until=acquire.process.pid) # RECORDER's keeper: what RECORDER is kept open for
 		with self.stop_lock: # from here, the page's Stop is campy-acquire's (RequestStop), not the start's (StopStarting)
 			self.parts["acquire"] = acquire
 		if self.StopAsked():
