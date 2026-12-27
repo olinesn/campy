@@ -11,7 +11,7 @@ of its samples, from the real sync.json's plan, and campy-labsync reads it with 
 simulated time: nothing waits.
 """
 
-import csv, json, os, wave
+import builtins, csv, errno, json, os, wave
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -185,6 +185,46 @@ def test_a_recording_with_no_lab_block_keeps_its_session_json_as_it_was(rec):
 	out, text, _ = run(rec)
 	assert out["status"] == "ok" and "session.json has no lab block" in text and "labclock.json" in text
 	assert (rec / "session.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("case,said", [("held by another program", "being used by another process"),
+	("cut short", "empty, cut short or not JSON"), ("empty", "empty, cut short or not JSON"),
+	("held against writing", "can't be written")])
+def test_a_session_json_it_cannot_read_or_write_is_said_and_never_called_one_without_a_lab_block(rec, monkeypatch,
+		capsys, case, said):
+	# session.json has a lab block, but campy-labsync can't use it: on Windows a program can hold a file open with no
+	# reading or no writing by others, and a crash can leave it empty or cut. It said the recording wasn't set up for
+	# the lab's database, wrote no lab.sync.labTime, and exited 0
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	session(rec, board)
+	path = rec / "session.json"
+	if case in ("cut short", "empty"):
+		path.write_text(path.read_text()[:-40] if case == "cut short" else "")
+	before = path.read_bytes()
+	held = {"held by another program": "r", "held against writing": "w"}.get(case)
+	real_open, real_replace = builtins.open, os.replace
+	refuse = lambda file: (_ for _ in ()).throw(PermissionError(errno.EACCES, "The process cannot access the file "
+		"because it is being used by another process", str(file)))
+	monkeypatch.setattr(manifest.JsonFile, "REPLACE_WAIT_S", 0)
+	monkeypatch.setattr(builtins, "open", lambda file, mode="r", *a, **k: refuse(file) if held and held in mode and
+		os.path.basename(str(file)) == "session.json" else real_open(file, mode, *a, **k))
+	monkeypatch.setattr(os, "replace", lambda src, dst: refuse(dst) if held and os.path.basename(str(dst)) ==
+		"session.json" else real_replace(src, dst))
+	assert labsync.Main([str(rec)]) == 1 # every stream met its target, but the database's copy isn't there
+	monkeypatch.undo()
+	text = capsys.readouterr().out
+	assert "has no lab block" not in text and said in text and "lab.sync.labTime isn't in it" in text
+	assert path.read_bytes() == before and sorted(p.name for p in rec.glob("session.json*")) == ["session.json"]
+	out = json.loads((rec / "labclock.json").read_text())
+	assert out["status"] == "ok" and out["streams"][0]["verdict"] == "meets" # the result itself is whole
+	check = out["clock"]["host_check"]
+	if case == "held against writing":
+		assert check["status"] == "agrees"
+	else: # nor is it called a session.json with no start time
+		assert check["status"] == "not cross-checked" and "can't be read" in check["said"]
 
 
 def test_a_60_s_unplugged_sync_line_is_not_verified_never_fitted_across(rec):

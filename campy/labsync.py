@@ -56,9 +56,11 @@ Last, when session.json has a lab block (lab-session/1, a recording set up for t
 lab.sync.labTime to it, under its lock: {"status": "ok" | "not verified" | "problem", "file": "labclock.json", "at",
 "hostCheck": "agrees" | "37 s off" | "not cross-checked" | null, "streams": {name: verdict}}. Without a lab block
 it leaves session.json as it is, as campy-ephyssync does: a lab block marks a recording for the lab's database, so
-campy-labsync never makes one.
+campy-labsync never makes one. A session.json that can't be read (another program holds it, or it is cut short) is
+said to be that, never taken for one without a lab block.
 
-Exit status: 0 when every stream meets its target (or is only reported), else 1.
+Exit status: 0 when every stream meets its target (or is only reported), else 1; also 1 when session.json couldn't be
+read, or lab.sync.labTime couldn't be written to it.
 """
 
 import argparse, csv, glob, os, sys
@@ -98,10 +100,10 @@ def _P99(x):
 
 # ------------------------------------------------------------------ the box's clock
 
-def Clock(folder, sync, session):
+def Clock(folder, sync, session, unread=None):
 	"""
 	The recording's board -> lab map: (ClockFile or None, its record for labclock.json). None when there is no
-	lab time to give: the record's "status" and "why" say why.
+	lab time to give: the record's "status" and "why" say why. unread: why session.json couldn't be read, if so.
 	"""
 	from campy.iobox import clockfile
 	record = dict(file=clockfile.FILE, status="ok")
@@ -136,7 +138,7 @@ def Clock(folder, sync, session):
 	if not cf.fit.get("segments"):
 		why.append("route {} has no fit: {}".format(cf.route, cf.fit.get("problem") or "no segments"))
 	if not why:
-		check = HostCheck(cf, session)
+		check = HostCheck(cf, session, unread)
 		record["host_check"] = check
 		if check["status"] == "37 s off":
 			why.append(check["said"])
@@ -146,12 +148,14 @@ def Clock(folder, sync, session):
 	return cf, record
 
 
-def HostCheck(cf, session):
+def HostCheck(cf, session, unread=None):
 	"""
 	The box's lab time at board time 0 against the PC's clock when the trigger started (session.json's
 	recording.at, UTC) plus 37 s: agrees, 37 s off (lab time on UTC), or not cross-checked.
 	"""
 	at = ((session or {}).get("recording") or {}).get("at")
+	if unread:
+		return dict(status="not cross-checked", said=unread)
 	if not at:
 		return dict(status="not cross-checked", said="session.json has no trigger start time (recording.at)")
 	try:
@@ -474,20 +478,46 @@ def SessionStatus(streams):
 	return "ok"
 
 
-def WriteSession(folder, entry):
+def ReadSession(folder):
 	"""
-	lab.sync.labTime into session.json's lab block, under its lock (the rest kept as it is), when it has one: a lab
-	block marks a recording for the lab's database, so one is never made here. A line saying what it did, or None.
+	(session.json's record, None), (None, None) when there is no such file, or (None, why) when it can't be read.
+	manifest.JsonFile's Read gives None for all of these, and a file that can't be read must not pass for one that
+	says nothing.
 	"""
 	from campy import manifest
 	path = manifest.SessionPath(folder)
 	if not os.path.isfile(path):
-		return None
+		return None, None
+	try:
+		with open(path, encoding="utf-8") as f:
+			data = strictjson.load(f)
+	except OSError as e:
+		return None, "session.json can't be read ({}: is it open in another program?)".format(e.strerror or e)
+	except ValueError:
+		return None, "session.json can't be read (it is empty, cut short or not JSON)"
+	return (data, None) if isinstance(data, dict) else (None, "session.json can't be read (it isn't a record)")
+
+
+def WriteSession(folder, entry):
+	"""
+	lab.sync.labTime into session.json's lab block, under its lock (the rest kept as it is), when it has one: a lab
+	block marks a recording for the lab's database, so one is never made here. (A line saying what it did, or None;
+	whether all is well: False when the file couldn't be read or written.)
+	"""
+	from campy import manifest
+	path = manifest.SessionPath(folder)
+	session, unread = ReadSession(folder)
+	missed = ("{}: lab.sync.labTime isn't in it, so the lab's database won't have this result if the recording is set up "
+		"for it. The result is in " + OUT + ": close what holds session.json, or mend it, and run campy-labsync again.")
+	if unread:
+		return missed.format(unread), False
+	if session is None:
+		return None, True
+	if not isinstance(session.get("lab"), dict):
+		return ("session.json has no lab block (the recording isn't set up for the lab's database): left as it is; "
+			"the result is in {}.".format(OUT)), True
 	f = manifest.JsonFile(path)
 	f.written = True # adding to it, not making it
-	if not isinstance((f.Read() or {}).get("lab"), dict):
-		return ("session.json has no lab block (the recording isn't set up for the lab's database): left as it is; "
-			"the result is in {}.".format(OUT))
 
 	def add(old):
 		if old is None:
@@ -500,8 +530,11 @@ def WriteSession(folder, entry):
 			sync = lab["sync"] = {}
 		sync["labTime"] = entry
 		return old
-	f.Update(add)
-	return "session.json: lab.sync.labTime {}.".format(entry["status"])
+	try:
+		f.Update(add)
+	except OSError as e:
+		return missed.format("session.json can't be written ({})".format(e.strerror or e)), False
+	return "session.json: lab.sync.labTime {}.".format(entry["status"]), True
 
 
 # ------------------------------------------------------------------ the command
@@ -529,8 +562,8 @@ def Run(argv=None, say=print):
 		raise LabSyncError("{}: no sync.json: the trigger had no sync line (syncPin), so nothing can be put on the "
 			"board's time, nor on lab time".format(folder))
 	from campy import align, manifest
-	session = manifest.JsonFile(manifest.SessionPath(folder)).Read()
-	cf, clock = Clock(folder, sync, session)
+	session, unread = ReadSession(folder)
+	cf, clock = Clock(folder, sync, session, unread)
 	say("Lab clock: {}".format("{} ({}), route {}, residuals {:.1f} us p99{}".format(clock["file"], clock.get("box"),
 		clock["route"], ClockError(cf) or 0, "; " + clock["host_check"]["said"] if clock.get("host_check") else "")
 		if cf is not None else "NONE: " + clock["why"]))
@@ -587,9 +620,10 @@ def Run(argv=None, say=print):
 	if not args.no_session:
 		entry = dict(status=status, file=OUT, at=out["written"], hostCheck=((out.get("clock") or {}).get("host_check")
 			or {}).get("status"), streams={s["name"]: s["verdict"] for s in streams})
-		line = WriteSession(folder, entry)
+		line, well = WriteSession(folder, entry)
 		if line:
 			say(line)
+		out["session_missed"] = not well # for Main's exit status; labclock.json is written by now
 	say("Lab time: {}.".format(status.upper()))
 	return out
 
@@ -600,7 +634,7 @@ def Main(argv=None):
 	except LabSyncError as e:
 		print(e, file=sys.stderr)
 		return 1
-	return 0 if out["status"] == "ok" else 1
+	return 0 if out["status"] == "ok" and not out.get("session_missed") else 1
 
 
 if __name__ == "__main__":
