@@ -359,7 +359,6 @@ def PutHeader(path, fmt):
 		f.seek(0)
 		f.write(struct.pack(HEADER, b"RIFF", length - 8, b"WAVE", b"fmt ", 16, 1, channels, rate, rate * block, block, bits,
 			b"data", size))
-		os.fsync(f.fileno())
 	try:
 		os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns)) # closed first: Windows sets it as a written file closes
 	except OSError:
@@ -464,11 +463,7 @@ def MendWavs(folder, record=None, tries=20, pause_s=0.1):
 		with open(path, "rb") as f:
 			return f.read(HEADER_BYTES), os.fstat(f.fileno()).st_size
 	heads = Each(Head, wavs)
-	closed = {} # a header whose size says the whole file: RECORDER closed it
-	for path, (head, length) in heads.items():
-		fmt = WavFormat(head)
-		if fmt is not None and struct.unpack("<I", head[4:8])[0] == length - 8:
-			closed[path] = fmt
+	closed = {path: WavFormat(head) for path, (head, _) in heads.items() if WavFormat(head)} # those with their header
 	todo = {} # {path: (what says its format, the format)}
 	for path, (head, length) in heads.items():
 		if head[:4] in (b"RIFF", b"RF64", b"BW64"):

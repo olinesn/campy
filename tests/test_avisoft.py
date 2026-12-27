@@ -301,7 +301,8 @@ def killed(tmp_path, name, config=INI, **given):
 	a.Start(str(tmp_path / "rec"))
 	audio = tmp_path / "rec" / "audio"
 	deadline = time.monotonic() + 10
-	while "splits" in name and not list(audio.glob("ch1/*_00002.wav")) and time.monotonic() < deadline:
+	while "splits" in name and not any(p.stat().st_size > 44 for p in audio.glob("ch1/*_00002.wav")) and \
+			time.monotonic() < deadline:
 		time.sleep(0.05)
 	closed = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in audio.glob("ch*/*.wav") if p.read_bytes()[:4] == b"RIFF"}
 	said = a.Stop()
@@ -491,6 +492,11 @@ def test_the_rate_is_never_guessed(tmp_path):
 	assert mended == [] and wav.read_bytes() == was
 	assert "doesn't agree on its format ({}: 250 kHz, 1 channel, 16-bit; lab.ini: 25 kHz, 1 channel, 16-bit)".format(
 		os.path.join("ch1", "a.wav")) in left[0]["why"]
+	# A file in no channel's folder, beside a ring buffer of two channels: it may hold one of them or both
+	from fake_recorder.ringwav import RingWriter
+	wav = unfinished(tmp_path / "other" / "a.wav")
+	RingWriter(str(tmp_path / "other" / "ring.wav"), 25000, 2, 100)
+	assert avisoft.MendWavs(str(tmp_path / "other"))[0] == [] and wav.read_bytes()[:44] == bytes(44)
 
 
 def test_recorder_that_wont_close_is_killed_and_said(tmp_path):
@@ -1305,6 +1311,8 @@ def test_the_audio_step_mends_without_a_sync_line_and_fails_on_a_file_it_cant(tm
 	assert state == "failed" and text.count("nothing beside it says its sample rate") == 2 and "WAV file" not in text, text
 	assert text.startswith(os.path.join("ch1", "audio_00001.wav") + " can't be opened as it is: ")
 	assert wav.read_bytes()[:44] == bytes(44) and len(avisoft.Recorded(str(folder))["not_mended"]) == 2
+	os.remove(folder / "sync.json")
+	assert post.StepAudio(str(folder), {}, Log())[0] == "failed" # no pulses to match, but files nobody can open
 
 
 def test_the_audio_step_reads_a_file_with_every_channel(tmp_path):
