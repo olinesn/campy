@@ -64,7 +64,9 @@ it hasn't closed within avisoft.stop_timeout_s. After a start that failed
 (no growing .wav file, or a dialog), it is killed if it hasn't closed within
 FAILED_START_CLOSE_S: it recorded nothing, so has no file to finish. On 18
 December 2026 such a RECORDER didn't close when asked, and campy waited the
-30 s of stop_timeout_s before it said the start had failed.
+30 s of stop_timeout_s before it said the start had failed. A RECORDER still
+there KILLED_WAIT_S after its kill (stuck in its USB driver, say), or one
+Windows refuses to kill, is said too, and campy goes on.
 
 RECORDER lets no other program read a .wav file while it writes it. With
 avisoft.ring, campy turns on RECORDER's ring buffer in its copy of the
@@ -140,6 +142,9 @@ HIDDEN = " (hidden)" # the end of a dialog's text (Dialogs) when Windows hasn't 
 # nothing, so has no file to finish. A RECORDER that recorded closed 0.4-0.6 s after it was asked to (Dell Pro Tower
 # Plus, 18 December 2026)
 FAILED_START_CLOSE_S = 5
+# How long a RECORDER that was killed may take to end before campy goes on without waiting: Windows ends a program only
+# once its call into a driver (the UltraSoundGate's USB driver) returns
+KILLED_WAIT_S = 10
 
 
 class AvisoftError(Exception):
@@ -820,13 +825,15 @@ class Avisoft:
 		"""Stop after a start that failed (why), RECORDER killed if it hasn't closed within FAILED_START_CLOSE_S: what
 		to add to the start's failure ("" if it closed when asked)."""
 		self.Stop(why=why, recorded=False)
-		return "; it {}, so campy killed it".format(self.killed) if self.killed else ""
+		return "; it {}".format(self.killed) if self.killed else ""
 
 	def Stop(self, why=None, recorded=True):
 		"""RECORDER asked to close, so it finishes its files (killed only after stop_timeout_s; when it recorded
-		nothing, after FAILED_START_CLOSE_S at most): the text to say."""
+		nothing, after FAILED_START_CLOSE_S at most): the text to say. A RECORDER that outlives its kill, or that can't be
+		killed, is said and never raised: before, it ended campy-session in the middle of the recording's end."""
 		proc, self.proc = self.proc, None
-		self.killed = None # how it didn't close, when it was killed
+		self.killed = None # how it didn't close and what the kill did, when it recorded nothing and was killed
+		self.stuck = False # still there when campy went on, whatever the kill did
 		if proc is None:
 			return "not running"
 		if proc.poll() is not None:
@@ -846,15 +853,26 @@ class Avisoft:
 			text = "closed{} {:.1f} s after it was asked to".format(" ({})".format(why) if why else "",
 				time.monotonic() - t0)
 		except subprocess.TimeoutExpired:
-			proc.kill()
-			proc.wait(10)
+			killed, there = "killed", ""
+			try:
+				proc.kill()
+			except OSError as e: # Windows can refuse it (access denied) while RECORDER is still there
+				killed = "couldn't be killed ({})".format(e.strerror or e)
+			try:
+				proc.wait(KILLED_WAIT_S)
+			except subprocess.TimeoutExpired:
+				self.stuck = True
+				there = ("; it still hadn't ended {:g} s later, when campy went on, and may hold the UltraSoundGate and its "
+					"files: until it has gone, the next start can be refused (RECORDER USGH is open already)".format(
+					KILLED_WAIT_S))
 			if recorded:
-				text = ("killed: it {} within {:g} s (avisoft.stop_timeout_s), so its last .wav file may lack its end"
-					.format("didn't close" if asked else "had no window to close", self.section["stop_timeout_s"]))
+				text = ("{}: it {} within {:g} s (avisoft.stop_timeout_s), so its last .wav file may lack its end{}".format(
+					killed, "didn't close" if asked else "had no window to close", self.section["stop_timeout_s"], there))
 			else:
-				self.killed = "didn't close within {:g} s of being asked".format(wait_s) if asked else "had no window to close"
-				text = "killed{}: it {}, and had recorded nothing to finish".format(" ({})".format(why) if why else "",
-					self.killed)
+				didnt = "didn't close within {:g} s of being asked".format(wait_s) if asked else "had no window to close"
+				self.killed = "{}, {}{}".format(didnt, "so campy killed it" if killed == "killed" else "and " + killed, there)
+				text = "{}{}: it {}, and had recorded nothing to finish{}".format(killed, " ({})".format(why) if why else "",
+					didnt, there)
 		return self.Ended(text)
 
 	unfinished = "" # what the last end said of the .wav files RECORDER didn't finish (Mended)

@@ -524,6 +524,93 @@ def test_recorder_that_wont_close_is_killed_and_said(tmp_path):
 	assert not a.Running()
 
 
+@pytest.fixture
+def lingering():
+	"""
+	popen for a RECORDER that outlives its kill, as one stuck in a call into its USB driver would: the stand-in, whose
+	kill() leaves it running (with popen.refused, raises as Popen's does on Windows when access is denied and RECORDER is
+	still there), and whose wait() gives up at once, the time it was given kept in popen.waits: no clock in the test.
+	"""
+	started = []
+
+	def popen(args, **kwargs):
+		proc = popen_fake(args, **kwargs)
+		started.append((proc, proc.kill, proc.wait))
+
+		def kill():
+			if popen.refused:
+				raise PermissionError(13, "Access is denied")
+
+		def wait(timeout=None):
+			popen.waits.append(timeout)
+			raise subprocess.TimeoutExpired("rec_usgh.exe", timeout)
+		proc.kill, proc.wait = kill, wait
+		return proc
+	popen.waits, popen.refused = [], False
+	yield popen
+	for _, kill, wait in started:
+		kill()
+		wait(10)
+
+
+STILL_THERE = ("; it still hadn't ended 10 s later, when campy went on, and may hold the UltraSoundGate and its files: until "
+	"it has gone, the next start can be refused (RECORDER USGH is open already)")
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["outlives its kill", "can't be killed"])
+def test_a_recorder_still_there_after_its_kill_is_said_and_the_recordings_end_goes_on(tmp_path, home, monkeypatch,
+		lingering, refused):
+	# Before, subprocess.TimeoutExpired (or the kill's PermissionError) came out of Avisoft.Stop and Devices.After, so
+	# campy-session ended there: no End step, no end in avisoft.json, no alert of the end, no steps after the recording
+	d, s, problems = the_devices(tmp_path, name="stubborn.ini", start_timeout_s=10, ring=True)
+	d.avisoft.popen, lingering.refused = lingering, refused
+	d.Before(s)
+	assert d.audio == "recording" and d.avisoft.section["stop_timeout_s"] == 30
+	remove, slept = os.remove, []
+
+	def held(path):
+		# RECORDER still has its ring buffer open: Windows refuses to remove it
+		if os.path.basename(path) == "ring.wav":
+			raise PermissionError(13, "The process cannot access the file")
+		remove(path)
+	with monkeypatch.context() as m:
+		m.setattr(avisoft.os, "remove", held)
+		m.setattr(time, "sleep", slept.append)
+		d.After(s, 0)
+	steps = {step["name"]: step for step in d.steps}
+	said = ("{}: it didn't close within 30 s (avisoft.stop_timeout_s), so its last .wav file may lack its end{}; its ring "
+		"buffer's ring.wav (The process cannot access the file) not removed".format("couldn't be killed (Access is denied)"
+		if refused else "killed", STILL_THERE))
+	# A red step and a problem: RECORDER may hold the UltraSoundGate, and the next start be refused
+	assert (steps["Audio"]["state"], steps["Audio"]["text"]) == ("failed", "RECORDER USGH " + said)
+	assert problems == ["RECORDER USGH " + said + "."]
+	assert (steps["End"]["state"], steps["End"]["text"]) == ("done", "everything stopped")
+	record = avisoft.Recorded(s.folder) # as campy wrote it
+	assert record["end"] == said and record["stopped"] >= record["started"] and record["ring_kept"]
+	assert record["files"][os.path.join("ch1", "campystubborn_00001.wav")] > 0
+	# campy waits no longer than this: for RECORDER to close, for its kill, then 2 s for its ring buffer's file (and 1 s
+	# before it all, for the trigger's last pulse)
+	assert lingering.waits == [30, avisoft.KILLED_WAIT_S] and sum(slept) == pytest.approx(3)
+	assert d.avisoft.Stop() == "not running"
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["outlives its kill", "can't be killed"])
+def test_a_recorder_still_there_after_a_failed_starts_kill_is_said_with_the_failure(tmp_path, lingering, refused):
+	# Before, subprocess.TimeoutExpired came out of Avisoft.Start in the failure's place: campy-session catches an
+	# AvisoftError there, so it ended without saying that the start had failed, or why, and left SpikeGLX's run going
+	a = recorder(tmp_path, name="silentstubborn.ini", dialogs=lambda pid, hidden=False: ["No UltraSoundGate device found!"])
+	a.popen, lingering.refused = lingering, refused
+	with pytest.raises(avisoft.AvisoftError) as e:
+		a.Start(str(tmp_path / "rec"))
+	assert str(e.value) == ("RECORDER USGH showed a dialog instead of recording: No UltraSoundGate device found!; it didn't "
+		"close within 5 s of being asked, {}{}".format("and couldn't be killed (Access is denied)" if refused else
+		"so campy killed it", STILL_THERE))
+	assert avisoft.Recorded(str(tmp_path / "rec"))["end"] == ("{} (it showed a dialog): it didn't close within 5 s of being "
+		"asked, and had recorded nothing to finish{}".format("couldn't be killed (Access is denied)" if refused else
+		"killed", STILL_THERE))
+	assert lingering.waits == [avisoft.FAILED_START_CLOSE_S, avisoft.KILLED_WAIT_S] and a.proc is None
+
+
 def test_the_section_is_checked(tmp_path):
 	with pytest.raises(avisoft.AvisoftError, match=r"avisoft\.config: give RECORDER's configuration"):
 		avisoft.Avisoft(session.Section("avisoft", {}, avisoft.KEYS))

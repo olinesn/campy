@@ -384,7 +384,10 @@ class Devices:
 		self.keeper.Done()
 		self.audio = "stopped"
 		if running:
-			self.Step("Audio", "failed" if hung else "done", "RECORDER USGH {}{}".format(said, self.StillsText()))
+			stuck = self.avisoft.stuck # still there after its kill: the next start may find the UltraSoundGate held
+			self.Step("Audio", "failed" if hung or stuck else "done", "RECORDER USGH {}{}".format(said, self.StillsText()))
+			if stuck:
+				s.Problem("RECORDER USGH {}.".format(said))
 		else:
 			self.Step("Audio", "failed", "RECORDER USGH {}: the audio ends before the cameras{}".format(said,
 				self.StillsText()))
