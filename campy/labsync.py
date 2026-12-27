@@ -302,6 +302,11 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 	from campy import openephys, syncmatch
 	record = dict(name=name, kind=kind, source=os.path.relpath(path, folder) if os.path.abspath(path).startswith(
 		os.path.abspath(folder) + os.sep) else path)
+	try:
+		syncmatch.FrameRule.Read(sync) # Match reads it too: a rule it can't read is reported, as it is for the cameras
+	except ValueError as e:
+		record["recorder_to_board"] = dict(problem="sync.json: {}".format(e))
+		return Finish(record, None, [], "no match"), None
 	rate = None
 	try:
 		if path.lower().endswith(".wav"):
