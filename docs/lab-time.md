@@ -42,33 +42,40 @@ campy-labsync <recording> [--stream openephys:probeA="<Record Node folder>"]
 
 It puts every stream of the recording on lab time and grades each against its target. It needs the recording's `sync.json` (the trigger's sync line) and the box's `iobox-clock.json`. It reads:
 
-- **every camera folder with an `aligned.csv`** (run `campy-align` first): each frame's trigger is in the board's plan, so each frame's trigger rise goes straight to lab time;
+- **every camera folder with an `aligned.csv`** (run `campy-align` first): each frame's trigger is in the board's plan, so each frame's trigger rise goes straight to lab time. How sure `campy-align` is of the camera's first trigger is in its `alignment.json`, which `campy-labsync` reads too;
 - **the audio** of the sync channel (`audio/ch1/` by default), each `.wav` file on its own, matched with `campy-syncmatch`;
-- **each `--stream KIND:NAME=PATH`**: any recorder with the sync line that `campy-syncmatch` reads, such as an Open Ephys Record Node folder (`--oe-line`, `--oe-stream`), a `.wav`, or a `.npy` or `.csv` of edge times in seconds. KIND says which target applies: `openephys`, `ni`, `onebox`, `imec`, `audio`, or `other`, which is reported but not graded.
+- **each `--stream KIND:NAME=PATH`**: any recorder with the sync line that `campy-syncmatch` reads, such as an Open Ephys Record Node folder (`--oe-line`, `--oe-stream`), a `.wav`, or a `.npy` or `.csv` of edge times in seconds. KIND says which target applies: `openephys`, `ni`, `onebox`, `imec`, `audio`, or `other`, which is reported but not graded. NAME names the file it writes, so it can't be another stream's name, not even in other capitals (`Audio` beside the recording's own `audio`): on Windows and macOS the two would write one file. `campy-labsync` refuses that before it writes anything.
 
 For each stream it writes `<name>_labtime.csv` in the recording's folder:
 
 - **a camera:** one row per frame: frame, trigger, board µs, lab ns and status;
 - **a recorder:** one row per matched sync pulse: the sample, its time on the recorder's clock, board µs, lab ns, status, and `to_next`. Between two rows the map is a straight line, so any sample's lab time is read by interpolating between the rows on either side.
 
-`status` is `fit` (on both fits), `gap` (in a gap of the box's fit or its holdover: bridged by a straight line, not verified), or `none` (no lab time: `lab_ns` is empty). A stretch with no lab time makes the stream "not verified" too. `to_next` is `gap` where the recorder's own sync line had no pulse for 5 s or more before the next row (unplugged?). Lab times are whole nanoseconds, about 1.8 × 10¹⁸: read them as 64-bit integers.
+`status` is `fit` (on both fits), `gap` (in a gap of the box's fit or its holdover: bridged by a straight line, not verified), or `none` (no lab time: `lab_ns` is empty). A stretch with no lab time makes the stream "not verified" too. A camera's rows read `unsure` instead of `fit` when its first trigger isn't certain (below). `to_next` is `gap` where the recorder's own sync line had no pulse for 5 s or more before the next row (unplugged?). Lab times are whole nanoseconds, about 1.8 × 10¹⁸: read them as 64-bit integers.
 
 On a sampled line (a `.wav`, Open Ephys), an edge shows at its first sample on the new level, so it fell somewhere in the sample before. `campy-labsync` fits each edge half a sample earlier. Without that, every lab time came out half a sample late (20 µs at 25 kHz) in the tests below. `campy-syncmatch` itself still takes each edge at its first sample.
 
-It writes `labclock.json` (`campy-labclock/1`), with the box's clock (route, holdover, gaps, residuals, checks) and, for each stream, its match, its start and end on lab time, what is not verified and why, an error estimate and a **verdict**:
+It writes `labclock.json` (`campy-labclock/1`), with the box's clock (route, holdover, gaps, residuals, checks) and, for each stream, its match, its start and end on lab time, what is not verified and why, an error estimate and a **verdict**. It is written last: `campy-labsync` writes every file whole under another name first, so a run stopped by a full disk leaves an earlier run's files as they were, and `labclock.json` never stands beside a `_labtime.csv` that contradicts it. A run stopped while it puts the new files in place (a `.csv` open in Excel, say) leaves no `labclock.json`, and `lab.sync.labTime` reads "problem" until it is run again. When a stream gets no lab time, a `_labtime.csv` an earlier run left for it is removed. One left for a stream this run wasn't given stays, and `campy-labsync` names it. The verdicts:
 
 | Verdict | Means |
 |---|---|
 | **meets** | the error estimate is within the stream's target over the whole stream |
-| **not verified** | part of the stream falls in a gap or holdover, the box's or the recorder's own (bridged, not verified), or outside the box's fit (no lab time there) |
+| **not verified** | part of the stream falls in a gap or holdover, the box's or the recorder's own (bridged, not verified), or outside the box's fit (no lab time there); or a camera's first trigger isn't certain |
 | **fails** | the error estimate is over the target |
 | **no lab time** | no usable `iobox-clock.json` (see below) |
-| **no match** | the recorder's pulses could not be matched to `sync.json` |
+| **no match** | the recorder's pulses could not be matched to `sync.json`, or the stream's files could not be read (a copy cut short); the other streams are graded all the same |
 | **reported** | a stream of kind `other`: no target |
 
 The targets, at the 99th percentile: cameras 20 µs (each trigger's lab time), audio 100 µs, Open Ephys, NI and OneBox streams 50 µs, probe streams 75 µs. The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile. A single edge's residual includes its sampling error, which the fit averages over many edges, so the estimate errs high. It leaves out route a's stamp delay, a bias the box measures and subtracts.
 
-When `session.json` has a `lab` block (a recording set up for the lab's database), it adds `lab.sync.labTime` to it, under its lock, keeping the rest: `{"status": "ok" | "not verified" | "problem", "file": "labclock.json", "at", "hostCheck": "agrees" | "37 s off" | "not cross-checked" | null, "streams": {name: verdict}}`. Without a `lab` block it leaves `session.json` as it is and says so, as `campy-ephyssync` does: a `lab` block marks a recording for the lab's database, so `campy-labsync` never makes one, and its result is in `labclock.json`. `--no-session` leaves `session.json` alone either way. It exits 0 only when every stream meets its target (or is only reported).
+**A camera's first trigger isn't certain** when the camera was not grabbing before the trigger started and `campy-align` had to place it. If it is one trigger off, every frame of that camera is one frame period off (16.7 ms at 60 fps), however good the box's clock is. So `campy-labsync` marks each of the camera's rows `unsure` and grades it "not verified", with the reason, unless `alignment.json` says the start is certain: the camera was grabbing before the trigger started, or its arrival times put it, without doubt, against a camera that was. The reason is one of:
+
+- `campy-align` says the start could be off by one (`start_unsure`; [Aligning cameras after recording](sync.md#aligning-cameras-after-recording) says how it places them);
+- it had no arrival times and assumed the camera started at trigger 1;
+- no camera is known to have been grabbing before the trigger started, so trigger 1 is only the first trigger any camera has a frame for;
+- `alignment.json` is missing, or describes another `aligned.csv` than the one in the camera's folder: run `campy-align` again.
+
+When `session.json` has a `lab` block (a recording set up for the lab's database), it adds `lab.sync.labTime` to it, under its lock, keeping the rest: `{"status": "ok" | "not verified" | "problem", "file": "labclock.json", "at", "hostCheck": "agrees" | "37 s off" | "not cross-checked" | null, "streams": {name: verdict}}`. Without a `lab` block it leaves `session.json` as it is and says so, as `campy-ephyssync` does: a `lab` block marks a recording for the lab's database, so `campy-labsync` never makes one, and its result is in `labclock.json`. `--no-session` leaves `session.json` alone either way. When `session.json` can't be read or written (another program holds it open, or it is cut short), it says so, and that the result is only in `labclock.json`: close what holds the file and run it again. It exits 0 only when every stream meets its target (or is only reported) and nothing stopped it from adding `lab.sync.labTime`.
 
 **It gives no stream lab time it can't stand behind.** Each stream then reads **no lab time**, with the reason, when:
 
