@@ -14,7 +14,10 @@ the board's time to lab time by one of two routes (the lab clock's design, bench
 
 Either way: lab ns = a + b x board us, one line per 30 s of board time (segments), with outliers rejected and
 counted, never fitted across a gap (stamps missing for longer than a few edges, or the box's time source in
-holdover): a gap is named, and campy-labsync calls what falls in it "not verified".
+holdover): a gap is named, and campy-labsync calls what falls in it "not verified". The board's crystal runs steadily,
+so the lines must agree where they meet, and across a gap: where they don't, the clock that stamped the edges stepped (an
+NTP step, someone's `date`, a grandmaster that came back on another time), and one side of the step is on the wrong time
+with nothing here to say which. Then nothing on that fit is verified (Steps).
 
 The box's daemon (iobox-d) writes the file through Write here, and campy-labsync reads it through Read, so both
 share one implementation. Write refuses unless the kernel's TAI offset is 37 s and marked valid (ptp4l's
@@ -54,6 +57,9 @@ A fit:
   gaps            [{"from_board_us", "to_board_us", "from_tai_ns", "to_tai_ns", "why", "verified": false}]: between
                   two stretches of the fit (what falls in one is bridged, not verified), or before or after every
                   stretch (no lab time)
+  steps           [{"at_board_us", "step_ns", "limit_ns", "where"}]: where the fit's lines disagree by more than an
+                  honest clock explains (Steps): for the box to warn of when it writes the file. A reader works it out
+                  from the segments again (ClockFile), so a file without this key is checked too
   residuals       {"n", "rms_ns", "p99_ns", "max_ns"} over every edge kept
   rejected        {"count", "edges": [{"board_us", "tai_ns", "residual_ns", "why"}]} (the first 1000)
   holdover        [{"from_tai_ns", "to_tai_ns", "state", "source"}]: the windows this fit was given and cut at, with
@@ -99,6 +105,13 @@ GAP_S = {"a": 5.0, "b": 3.5}
 # (B4's bar is 50 us at most); route b's are the board's own, to its 1 us tick (B4's bar: 5 us at most)
 REJECT_FLOOR_NS = {"a": 50_000, "b": 5_000}
 MIN_EDGES = 5 # edges a stretch needs for a fit
+# Two lines of a fit further apart than both of these where they should agree are a step in the clock (Steps): half the
+# cameras' 20 us target, and this many standard errors of their difference. In simulated 2-hour recordings of honest
+# clocks (stamps scattered by 0.8 to 15 us, 1% of them late, bursts of load, a crystal warming by 5 ppm in 10 minutes)
+# lines came to 7.6 standard errors apart at most (27 December 2026)
+STEP_FLOOR_NS = 10_000
+STEP_SD = 8.0
+STEP_WANDER_PPM = 0.05 # across a gap: a rate that wandered and came back unseen (a guess, not measured)
 ROUTES = ("a", "b")
 SOURCES = ("ptp", "ntp", "none")
 NONE_NS = np.iinfo(np.int64).min # lab ns where there is none (status "none")
@@ -266,9 +279,53 @@ def FitEdges(board_us, lab_ns, route, holdover=(), segment_s=SEGMENT_S, gap_s=No
 	problem = None
 	if not segments:
 		problem = ("no edges" if not len(board) else "no stretch of {} edges or more outside holdover".format(min_edges))
-	return dict(route=route, segment_s=float(segment_s), segments=segments, gaps=gaps, residuals=_Stats(res),
+	return dict(route=route, segment_s=float(segment_s), segments=segments, gaps=gaps,
+		steps=Steps(dict(segments=segments)), residuals=_Stats(res),
 		rejected=dict(count=len(rejected), edges=sorted(rejected, key=lambda r: r["board_us"])[:REJECTED_KEPT]),
 		holdover=holdover, problem=problem)
+
+
+def Steps(fit):
+	"""
+	Where a fit's lines disagree by more than an honest clock explains, from its segments alone: [{"at_board_us" (about
+	where), "step_ns" (the later line less the earlier), "limit_ns", "where"}], none for a sound fit. Compared are
+
+	  neighbours, where they meet: a step within about 2 s of there leaves each piece a clean line of its own;
+	  the pieces on either side of one, in its middle: a step inside a piece bends that piece's line, and with it the
+	    scatter that says how sure it is, but not theirs;
+	  the pieces on either side of a gap, in its middle: the board's crystal ran on through it at about the same rate.
+
+	The limit is the larger of STEP_FLOOR_NS and STEP_SD standard errors; across a gap, also what a change of rate
+	between its two sides explains. Not seen: a clock that steps and steps back within one piece, a step in a stretch's
+	first or last piece away from its join (both show in that piece's residuals), and a slow slew (under about 1 ppm).
+	"""
+	segs = [dict(s, rms=float(s.get("residual_rms_ns") or 0.0), n=max(int(s["n"]), 1)) for s in fit.get("segments") or ()]
+	typical = float(np.median([s["rms"] for s in segs])) if segs else 0.0
+
+	def At(s, x): # the line at board time x, ns from its own lab0_ns; and its variance there, its edges spread evenly
+		sd = max(s["rms"] * np.sqrt(s["n"] / max(s["n"] - 2, 1)), typical)
+		off, length = x - int(s["board0_us"]), max(int(s["to_board_us"]) - int(s["from_board_us"]), 1)
+		return float(s["ns_per_us"]) * off, sd ** 2 * (1 + 12 * (off / length) ** 2) / s["n"]
+
+	def Compare(a, b, x, gap_us, where):
+		(ya, va), (yb, vb) = At(a, x), At(b, x)
+		d = int(b["lab0_ns"]) - int(a["lab0_ns"]) + yb - ya
+		limit = max(STEP_FLOOR_NS, STEP_SD * float(np.sqrt(va + vb))) + gap_us / 2 * (abs(float(b["ns_per_us"]) - float(
+			a["ns_per_us"])) + STEP_WANDER_PPM * 1e-3)
+		if abs(d) > limit:
+			out.append(dict(at_board_us=int(x), step_ns=round(d, 1), limit_ns=round(limit, 1), where=where))
+
+	out = []
+	meets = [int(a["to_board_us"]) == int(b["from_board_us"]) for a, b in zip(segs, segs[1:])]
+	for i, (a, b) in enumerate(zip(segs, segs[1:])):
+		end, start = int(a["to_board_us"]), int(b["from_board_us"])
+		if not meets[i]:
+			Compare(a, b, (end + start) // 2, start - end, "across a gap")
+			continue
+		Compare(a, b, end, 0, "where two pieces meet")
+		if i + 2 < len(segs) and meets[i + 1]:
+			Compare(a, segs[i + 2], (start + int(b["to_board_us"])) // 2, 0, "inside a piece")
+	return out
 
 
 def FitRouteA(sync, realtime_ns, tai_offset_s, stamp_delay_ns, holdover=(), delay_source=None, line=None,
@@ -477,7 +534,9 @@ def Save(folder, text):
 class ClockFile:
 	"""
 	A read iobox-clock.json: Lab(board_us) puts board times (us from the recording's time 0) on lab time through the
-	route it names (or route=, either fit).
+	route it names (or route=, either fit). When that fit's lines step apart (Steps, worked out here whatever the file
+	says of it), its steps are in .steps, nothing on it is "fit", and .fit's gaps end with one over all of it that says
+	why.
 	"""
 
 	def __init__(self, data, path=None, route=None):
@@ -493,6 +552,17 @@ class ClockFile:
 		self.lab0 = np.array([s["lab0_ns"] for s in segs], np.int64)
 		self.slope = np.array([s["ns_per_us"] for s in segs], np.float64)
 		self.gaps = list(self.fit.get("gaps") or [])
+		self.steps = Steps(self.fit)
+		if self.steps:
+			worst = max(self.steps, key=lambda s: abs(s["step_ns"]) / s["limit_ns"])
+			ends = np.array([self.lo[0] - int(REACH_S * 1e6), self.hi[-1] + int(REACH_S * 1e6)])
+			tai = self._On(np.array([0, len(segs) - 1]), ends)
+			self.gaps.append(dict(from_board_us=int(ends[0]), to_board_us=int(ends[1]), from_tai_ns=int(tai[0]),
+				to_tai_ns=int(tai[1]), verified=False, why="its clock steps by {:+,.1f} us near board time {:.1f} s ({}; an "
+				"honest clock's lines agree to {:,.1f} us there). One side of the step is on the wrong lab time and nothing says "
+				"which, so none of this fit is verified".format(worst["step_ns"] / 1e3, worst["at_board_us"] / 1e6,
+				worst["where"], worst["limit_ns"] / 1e3)))
+			self.fit = dict(self.fit, gaps=self.gaps, steps=self.steps)
 
 	@property
 	def tai_offset_ok(self):
@@ -507,7 +577,8 @@ class ClockFile:
 		(lab ns, status) for each board us: status "fit" on a segment's line (or within reach_s before the whole fit's
 		first edge or after its last, outside any holdover: a recording starts before its first edge and ends after its
 		last), "gap" bridged between two stretches (a straight line from one's last edge to the next's first: not
-		verified, however short the gap), or "none" (no lab time: NONE_NS).
+		verified, however short the gap), or "none" (no lab time: NONE_NS). On a fit whose clock steps (.steps), what
+		would be "fit" is "gap" too: its lab time is the line's, not verified.
 		"""
 		board = np.atleast_1d(np.asarray(board_us, np.int64))
 		lab = np.full(board.shape, NONE_NS, np.int64)
@@ -536,6 +607,8 @@ class ClockFile:
 				frac = (board[between] - x0).astype(np.float64) / (x1 - x0)
 				lab[between] = y0 + np.rint(frac * (y1 - y0)).astype(np.int64)
 				status[between] = "gap"
+		if self.steps:
+			status[status == "fit"] = "gap"
 		return lab, status
 
 	def Span(self):

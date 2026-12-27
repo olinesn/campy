@@ -1,6 +1,6 @@
 """iobox-clock.json: the box's board time on lab time (TAI), written and read by one implementation, on simulated time."""
 
-import json, os
+import json, os, re
 
 import numpy as np
 import pytest
@@ -332,3 +332,129 @@ def test_each_fit_keeps_the_holdover_windows_it_was_given_with_their_source(sync
 	record = clockfile._Plain(clockfile.Record("b", {"b": fit}, "b", holdover=pi_hold, **GOOD))
 	assert record["holdover"][0]["source"] is None and record["fits"]["b"]["holdover"][0]["source"].startswith("ESP32")
 	assert clockfile.FitRouteB(pps, pi)["holdover"] == []
+
+
+# ------------------------------------------------------------------ a step in the clock that stamps the edges
+
+def stepped(board, sync, seconds, step_ns, at_s, route="a", back_s=None, **more):
+	"""The fit of a recording whose clock steps by step_ns at_s of board time after its first edge (and back, back_s
+	later), as an NTP step or a `date` on the Pi makes it, and the board us of the step."""
+	if route == "a":
+		stamps, up = board.PiStamps(sync, seconds, **more)
+	else:
+		up, stamps = board.Pps(seconds)
+	at = int(up[0]) + int(at_s * 1e6)
+	on = (up >= at) & (up < (at + int(back_s * 1e6) if back_s else np.inf))
+	# Route b's clock is the ESP32-P4's, whose pulses the board stamps: they come early by the step
+	return (clockfile.FitRouteA(sync, stamps + on * step_ns, 37, 2500) if route == "a" else clockfile.FitRouteB(
+		up - on * (step_ns // 1000), stamps)), at
+
+
+def read_back(tmp_path, fits, use="a"):
+	clockfile.Write(tmp_path, "box", fits, use, **GOOD)
+	return clockfile.Read(tmp_path)
+
+
+@pytest.mark.parametrize("at_s,step_ns", [(30, 2_000_000), (31.5, -2_000_000), (28.5, 2_000_000), (105, 2_000_000),
+	(120, 100_000), (130, -100_000)])
+def test_a_step_in_the_boxs_clock_is_never_passed_as_meets(tmp_path, at_s, step_ns):
+	# A whole recording through campy-labsync, on campy-acquire's sync.json and campy-align's aligned.csv. At a join of
+	# two 30 s pieces (30, 120 s) or within 2 s of one, each piece kept a clean line of its own: every frame was "fit" and
+	# the cameras met their 20 us target, with those on one side of the step 2 ms off
+	rec = tmp_path / "2026-12-20_12-00-00"
+	sync = test_labsync.start(rec)
+	board = Board()
+	fit, at = stepped(board, sync, test_labsync.SECONDS, step_ns, at_s)
+	clockfile.Write(rec, "rig-box", {"a": fit}, "a", recording={"sync_seed": sync["seed"], "folder": rec.name}, **GOOD)
+	test_labsync.cameras(rec)
+	test_labsync.session(rec, board)
+	out, text, s = test_labsync.run(rec)
+	frames = test_labsync.rows(rec, "CamA")
+	off = np.array([int(r["lab_ns"]) for r in frames]) - board.Lab([int(r["board_us"]) for r in frames])
+	assert np.abs(off).max() > abs(step_ns) * 0.9 # some frames really are off by the step
+	assert {r["status"] for r in frames} == {"gap"} # and none says it is on the fit
+	assert s["CamA"]["verdict"] in ("not verified", "fails") and out["status"] != "ok"
+	(w,) = s["CamA"]["not_verified"]
+	said = float(re.search(r"its clock steps by ([-+][\d,.]+) us", w["why"]).group(1).replace(",", ""))
+	assert said == pytest.approx(step_ns / 1e3, rel=0.05) and w["why"] in text
+	assert out["clock"]["gaps"][-1]["why"] in w["why"]
+
+
+@pytest.mark.parametrize("route", ["a", "b"])
+@pytest.mark.parametrize("at_s", [60, 61, 65, 75, 89])
+def test_a_step_is_found_where_it_is_and_by_how_much(sync, route, at_s):
+	board = Board()
+	fit, at = stepped(board, sync, 300, 1_000_000, at_s, route)
+	assert fit["steps"], "the box can warn as it writes the file"
+	worst = max(fit["steps"], key=lambda s: abs(s["step_ns"]) / s["limit_ns"])
+	assert abs(worst["step_ns"]) == pytest.approx(1_000_000, rel=0.01) and abs(worst["at_board_us"] - at) <= 16_000_000
+	assert worst["limit_ns"] <= 30_000
+
+
+def test_a_step_is_found_in_a_file_that_says_nothing_of_it(tmp_path, sync):
+	# A file already written, or by a box with an earlier campy: no "steps" in it. The reader works it out
+	board = Board()
+	fit, at = stepped(board, sync, 300, 2_000_000, 60)
+	clockfile.Write(tmp_path, "box", {"a": fit}, "a", **GOOD)
+	path = tmp_path / "iobox-clock.json"
+	data = json.loads(path.read_text())
+	assert data["fits"]["a"].pop("steps") and data["fits"]["a"]["gaps"] == []
+	path.write_text(json.dumps(data))
+	cf = clockfile.Read(tmp_path)
+	frames = np.arange(0, 299_000_000, 16_666)
+	lab, status = cf.Lab(frames)
+	assert cf.steps and set(status) == {"gap"} and lab.min() > LAB0_NS - 10**9 # the numbers are still given
+	(whole,) = cf.fit["gaps"]
+	assert whole["verified"] is False and "none of this fit is verified" in whole["why"]
+	assert whole["from_board_us"] < frames[0] and frames[-1] < whole["to_board_us"]
+	assert list(cf.Lab([-10_000_000, 310_000_000])[1]) == ["none", "none"]
+
+
+def test_a_step_in_one_route_leaves_the_other_usable(tmp_path, sync):
+	board = Board()
+	a, _ = stepped(board, sync, 300, 2_000_000, 60)
+	fits = {"a": a, "b": clockfile.FitRouteB(*board.Pps(300))}
+	assert set(read_back(tmp_path, fits, "a").Lab([100_000_000])[1]) == {"gap"}
+	assert set(clockfile.Read(tmp_path, route="b").Lab([100_000_000])[1]) == {"fit"}
+
+
+@pytest.mark.parametrize("hold", [False, True])
+def test_a_step_across_a_gap_is_found_and_an_honest_gap_is_not_one(tmp_path, sync, hold):
+	# No edges for a minute, or a minute of holdover; the clock comes back 2 ms off, or as it was
+	board = Board()
+	rises = board.SyncRises(sync, 600)
+	quiet = (rises > 200e6) & (rises < 260e6)
+	for step_ns in (0, 2_000_000):
+		stamps, up = board.PiStamps(sync, 600)
+		stamps = stamps + np.where(up > 230e6, step_ns, 0)
+		windows = [{"from_tai_ns": int(board.Lab([200_000_000])[0]), "to_tai_ns": int(board.Lab([260_000_000])[0]) + step_ns,
+			"state": "holdover"}] if hold else []
+		fit = clockfile.FitRouteA(sync, stamps if hold else stamps[~quiet], 37, 2500, holdover=windows)
+		cf = read_back(tmp_path, {"a": fit})
+		assert len(fit["gaps"]) == 1
+		assert [s["where"] for s in cf.steps] == (["across a gap"] if step_ns else [])
+		assert list(cf.Lab([100_000_000, 400_000_000])[1]) == (["gap", "gap"] if step_ns else ["fit", "fit"])
+
+
+def test_a_piece_whose_every_edge_was_thrown_out_is_not_fit(tmp_path, sync):
+	# 14 s of a piece 2 ms off, then back: the robust line throws out every edge of it and still gives a line, which
+	# was read as "fit", about 1 ms off
+	board = Board()
+	fit, at = stepped(board, sync, 300, 2_000_000, 68, back_s=14)
+	assert 0 in [s["n"] for s in fit["segments"]]
+	assert set(read_back(tmp_path, {"a": fit}).Lab(np.arange(0, 299_000_000, 100_000))[1]) == {"gap"}
+
+
+@pytest.mark.parametrize("jitter_ns", [0, 800, 5_000, 15_000])
+@pytest.mark.parametrize("warm_ppm", [0, 5])
+def test_an_honest_clock_has_no_steps(sync, jitter_ns, warm_ppm):
+	# Half an hour of the Pi's stamps under more and more load, 1% of them up to 0.4 ms late, on a crystal that wanders
+	# and one that also warms up by 5 ppm over 10 minutes; and the board's own stamps of the PPS
+	rng = np.random.default_rng(jitter_ns + warm_ppm)
+	board = Board(ppm=-20.0, wander_ns=6000.0, wander_s=600.0)
+	stamps, up = board.PiStamps(sync, 1800, jitter_ns=jitter_ns, outliers={int(i): int(rng.exponential(60_000)) for i in
+		rng.integers(0, 2900, 29)})
+	warming = np.rint(warm_ppm * 1e-6 * 600e9 * (1 - np.exp(-up / 600e6))).astype(np.int64)
+	fit = clockfile.FitRouteA(sync, stamps + warming, 37, 2500)
+	assert fit["steps"] == [] and len(fit["segments"]) == 60
+	assert clockfile.FitRouteB(*board.Pps(1800))["steps"] == []
