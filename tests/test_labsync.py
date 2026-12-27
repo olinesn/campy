@@ -21,7 +21,7 @@ from campy import align, configurator, labsync, manifest, syncmatch
 from campy.iobox import clockfile
 from campy.trigger import arduino, trigger
 from labclock_sim import Board, DAY_NS, LAB0_NS
-from test_align import HOST0, triggered_camera
+from test_align import HOST0, own_rate_camera, triggered_camera
 from test_openephys import record_node
 
 FS = 25_000 # the audio's samples a second (RECORDER's stand-in's rate)
@@ -778,3 +778,18 @@ def test_a_recording_without_sync_json_is_refused(tmp_path):
 def test_tai_text_counts_days_from_1970_tai():
 	assert labsync.TaiText(LAB0_NS) == "2026-12-20 17:00:00.000000 TAI"
 	assert labsync.TaiText(20_808 * DAY_NS - 1_000) == "2026-12-20 23:59:59.999999 TAI"
+
+
+def test_a_camera_slower_than_the_trigger_gets_no_lab_time(rec):
+	# CamB ran at 40.6 of 60 frames a second, evenly. campy-align gave each of its frames the next pulse, further and
+	# further from its own (77 s by the end), and campy-labsync said it meets its target. Now it has no aligned.csv
+	sync = start(rec, ready=("CamA", "CamB"))
+	board = Board()
+	clock(rec, sync, board)
+	triggered_camera(rec, "CamA", 1, SECONDS * 60 - 1)
+	own_rate_camera(rec, "CamB", 40.6, seconds=SECONDS)
+	align.Run(str(rec), log=lambda *_: None)
+	session(rec, board)
+	_, _, s = run(rec)
+	assert list(s) == ["CamA"] and s["CamA"]["verdict"] == "meets"
+	assert not (rec / "CamB_labtime.csv").exists()

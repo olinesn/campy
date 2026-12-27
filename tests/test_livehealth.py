@@ -247,3 +247,15 @@ def test_one_camera_stopping_is_no_frames_even_in_a_bout_session():
 	status = sampled(frames(stop=(0, 200)), pause_s=30, stop_s=400).Status()
 	assert problems(status)[0] == ["NO FRAMES"] and status.cameras[0].paused_s is None
 	assert problems(status)[1:] == [[], []] and status.paused_s is None
+
+
+def test_slower_and_the_triggers_rate():
+	# By 3 % and by half a frame a second: both
+	assert livehealth.Slower(38.7, 40) and not livehealth.Slower(38.9, 40)
+	assert livehealth.Slower(9.4, 10) and not livehealth.Slower(9.55, 10)
+	rate = livehealth.TriggerRate
+	assert rate([27.1, 40.0, 39.9], 40) == 40.0
+	assert rate([27.1, 40.0], 40) == 40.0 and rate([27, 27, 40], 40) == 40 # one that keeps up is enough
+	assert rate([60, 40, 40], 40) == 40 # one camera alone, above the rate set: not the trigger's
+	assert rate([45, 45, 27], 40) == 45 # the trigger is faster than the rate set: two cameras say so
+	assert rate([], 40) is None and rate([0, None], 40) is None

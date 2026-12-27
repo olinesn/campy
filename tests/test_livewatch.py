@@ -363,3 +363,14 @@ def test_ctrl_c_at_any_instruction_of_campy_watch_stops_it(monkeypatch, python_c
 		assert any(t.startswith("campy-watch: watching") for t in said), said
 		assert not lost, "a Ctrl-C was lost (trial {})".format(trial)
 		assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+def test_a_triggered_camera_that_is_slow_is_campy_acquires_to_say(monkeypatch):
+	# campy-acquire's recording watch compares the triggered cameras itself: a second alert would say the same thing. A
+	# camera that isn't triggered is said here, as before
+	w, clock, channel, said = Make()
+	w.triggered = {"Camera0", "Camera1"}
+	w.rig = Cameras(("Camera1", "27.1 FPS", "Camera1: 27.1 frames/s, behind the fastest camera's 40.0"),
+		("Camera2", "20.0 FPS", "Camera2: 20.0 frames/s, behind the fastest camera's 40.0"))
+	Run(w, clock, livewatch.COUNTS_HOLD_S + 2)
+	assert Texts(channel) == ["Camera2: 20.0 frames/s, behind the fastest camera's 40.0"]

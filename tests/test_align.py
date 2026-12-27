@@ -658,3 +658,79 @@ def test_lost_frames_in_a_recording_killed_before_its_last_arrival_times(tmp_pat
 	assert cam["frame"].tolist() == kept
 	rows = [i for i, n in enumerate(sorted(b)) if not 100 <= n <= 160]
 	assert np.array_equal(cam["host_ns"], host[rows[:len(cam["host_ns"])]])
+
+
+# ------------------------------------------------------------------ a camera slower than the trigger
+
+def own_rate_camera(root, name, fps, seconds=10.0, jitter_s=0.0, frame_rate=60, seed=5):
+	# A camera with cameraTrigger set whose frames come at a rate of its own; or, with jitter_s, on the trigger's beat
+	# with timestamps that far off it at random
+	rng = np.random.default_rng(seed)
+	folder = root / name
+	folder.mkdir()
+	true = np.arange(int(seconds * fps)) / fps
+	t = np.sort(true + rng.uniform(-jitter_s, jitter_s, len(true)))
+	np.save(folder / "frametimes.npy", np.array([np.arange(1, len(t) + 1), t - t[0]]))
+	np.save(folder / "hosttimes.npy", (HOST0 + true * 1e9 + 6e6).astype(np.int64))
+	write_meta(folder, cameraName=name, cameraMake="flir", frameRate=frame_rate, cameraTrigger="Line0")
+
+
+@pytest.mark.parametrize("fps", [40.6, 54.0, 59.0])
+def test_a_camera_at_a_rate_of_its_own_is_not_aligned(tmp_path, fps):
+	# At 54 of 60 fps its steps are regular, of a period of its own: no warning at all, and each frame on a pulse
+	# further from its own
+	triggered_camera(tmp_path, "CamA", 1, 600)
+	own_rate_camera(tmp_path, "CamB", fps)
+	triggered_camera(tmp_path, "CamC", 1, 600, seed=3)
+	summary, text = run(tmp_path)
+	b = summary["cameras"]["CamB"]
+	assert b["aligned"] is False and b["frames_per_s"] == pytest.approx(fps, abs=0.01)
+	assert b["warnings"][-1].startswith("ran at {:.2f} frames/s, and the trigger at 59.99: ".format(fps))
+	assert not (tmp_path / "CamB" / "aligned.csv").exists() and "CamB  flir    not aligned" in text
+	assert summary["cameras"]["CamA"]["aligned"] and summary["cameras"]["CamC"]["aligned"]
+	assert summary["trigger_period_s"] == pytest.approx(T_TRUE, rel=1e-4)
+
+
+def test_the_slow_one_of_two_cameras_is_the_one_not_aligned(tmp_path):
+	own_rate_camera(tmp_path, "CamA", 50)
+	triggered_camera(tmp_path, "CamB", 1, 600)
+	summary, _ = run(tmp_path)
+	assert [summary["cameras"][n]["aligned"] for n in ("CamA", "CamB")] == [False, True]
+	assert summary["trigger_period_s"] == pytest.approx(T_TRUE, rel=1e-4) # not the two cameras' average
+
+
+def test_a_slow_camera_beside_a_ratcam_that_has_the_pulses(tmp_path):
+	own_rate_camera(tmp_path, "CamA", 50)
+	ratcam(tmp_path, "Eye", 1, 600)
+	summary, _ = run(tmp_path)
+	assert [summary["cameras"][n]["aligned"] for n in ("CamA", "Eye")] == [False, True]
+
+
+def test_a_camera_that_takes_every_other_pulse_is_on_the_trigger(tmp_path):
+	# Slower, but each of its frames is of a pulse: aligned, and the pulses it missed counted
+	triggered_camera(tmp_path, "CamA", 1, 600)
+	half = triggered_camera(tmp_path, "CamB", 1, 600, missed=set(range(2, 601, 2)))
+	summary, _ = run(tmp_path)
+	b = summary["cameras"]["CamB"]
+	assert b["aligned"] and b["missed_by_camera"] == 299 and b["warnings"] == []
+	assert {int(r["frame"]): int(r["trigger"]) for r in aligned(tmp_path, "CamB")} == half
+
+
+def test_unsteady_timestamps_on_the_trigger_are_still_aligned(tmp_path):
+	# Steps far from whole periods, but a frame for each pulse: its rate is the trigger's
+	triggered_camera(tmp_path, "CamA", 1, 600)
+	own_rate_camera(tmp_path, "CamB", 1 / T_TRUE, jitter_s=0.35 * T_TRUE)
+	summary, _ = run(tmp_path)
+	b = summary["cameras"]["CamB"]
+	assert b["aligned"] and any("not a whole number of trigger periods" in w for w in b["warnings"])
+
+
+def test_an_earlier_aligned_csv_of_a_slow_camera_goes(tmp_path):
+	# campy-align run before it told such a camera apart: what reads the triggers goes by this file
+	triggered_camera(tmp_path, "CamA", 1, 600)
+	own_rate_camera(tmp_path, "CamB", 40.6)
+	(tmp_path / "CamB" / "aligned.csv").write_text("frame,trigger,t_s\n1,1,0.0\n")
+	summary, text = run(tmp_path)
+	assert not (tmp_path / "CamB" / "aligned.csv").exists()
+	assert summary["cameras"]["CamB"]["warnings"][-1] == "the aligned.csv an earlier campy-align wrote for it is removed"
+	assert "the aligned.csv an earlier campy-align wrote for it is removed" in text

@@ -311,7 +311,7 @@ class Watch:
 		self.pace = collections.deque() # (seconds, {triggered camera: its new frames}) between checks, the trigger running
 		self.keptUp = set() # cameras seen keeping up with the others
 		self.slowRun = {} # camera: [seconds, its frames, the trigger's, seconds at first] since it is slow, said or not
-		self.slow = {} # camera: the same, of each time it was said, in all
+		self.slow = {} # camera: [seconds, its frames, the trigger's] of every time it was said to be slow, in all
 		self.lastError = None
 		self.errors = set() # the checks whose error has been said on the console
 		self.failing = set() # the checks failing now (an alert, watch/<check>)
@@ -690,8 +690,8 @@ class Watch:
 			return
 		# A camera said to be slow misses pulses all the time: the others' don't wait for it to settle
 		settling = [c for c in new if c not in off and not self.SlowNow(c)] or list(new)
-		if not final and (ns - max(rows[c]["missedNs"] for c in settling)) / 1e9 < MISSED_SETTLE_S and \
-				(ns - min(self.missedSince[c][0] for c in settling)) / 1e9 < MISSED_WAIT_S:
+		settled = (ns - max(rows[c]["missedNs"] for c in settling)) / 1e9 >= MISSED_SETTLE_S
+		if not (final or settled) and (ns - min(self.missedSince[c][0] for c in settling)) / 1e9 < MISSED_WAIT_S:
 			return
 		since, self.missedSince = self.missedSince, {}
 		for c in new:
@@ -726,10 +726,10 @@ class Watch:
 			if self.SlowNow(c):
 				continue # said as a slow camera: these are why
 			if len(steady) >= 2:
-				text = "{}: no frame for {} trigger pulse{} ({:.2f} s) that the other cameras got, just before its " \
+				text = "{}: no frame for {} trigger pulse{} ({:.2f} s) that the other cameras got, {}just before its " \
 					"frame {}{}. Counted from the start, its frames are out of step with theirs from there on; " \
 					"campy-align puts every camera on the trigger's timeline.".format(name, n, "" if n == 1 else "s",
-					n / self.frameRate, rows[c]["missedFrame"], self.InAll(self.missedAlone[c], n))
+					n / self.frameRate, "" if settled else "the latest ", rows[c]["missedFrame"], self.InAll(self.missedAlone[c], n))
 			else:
 				text = "{}: no frame for {} trigger pulse{} ({:.2f} s), just before frame {}{}: the trigger paused, " \
 					"or the camera missed them. From there on its frames are later than their numbers say; " \
@@ -796,8 +796,8 @@ class Watch:
 						"second)".format(name, fps), now)
 				continue
 			said = self.SlowNow(c)
-			if off is None and not said:
-				off = self.OffPace(rows, here)
+			if off is None and not said: # slow since its first frames, by its own timestamps: no need to wait
+				off = self.OffPace(rows, here) - self.keptUp
 			run = self.slowRun.get(c)
 			if run is not None:
 				run = [run[0] + dt, run[1] + new[c], run[2] + trigger * dt, run[3]]
@@ -1367,7 +1367,7 @@ class Watch:
 		self.notifier.Note("\n".join([head] + lines), severity, urgent=True) # ahead of the messages still waiting
 
 	def LogTotals(self, slow):
-		# Into alerts.log, for the After the recording card (endsummary.TotalLines): the slow cameras, and the pulses each
+		# Into alerts.log, for the After the recording card (endsummary.Alerts): the slow cameras, and the pulses each
 		# camera missed that the others got. Neither shows in the cameras' own totals, and an alert's text has the count
 		# as it was then
 		def Log(kind, cameras, what):
