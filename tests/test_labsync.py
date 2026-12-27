@@ -352,6 +352,51 @@ def test_a_labtime_file_that_cannot_be_replaced_leaves_no_labclock_json_vouching
 	assert labsync.Main([str(rec)]) == 0 and (rec / "labclock.json").exists()
 
 
+def test_a_rerun_that_gives_no_lab_time_removes_the_earlier_runs_lab_times(rec):
+	# The box's clock file replaced by its refused note, as the box's own writer leaves it. Every stream then has no lab
+	# time, but the first run's _labtime.csv files stayed, every row still "fit"
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS - 10)
+	run(rec, "--stream", "openephys:probeA={}".format(node))
+	probe = (rec / "probeA_labtime.csv").read_bytes()
+	# Run again without --stream: probeA's file is of a stream this run knows nothing of, so it is left, and said
+	out, text, _ = run(rec)
+	assert (rec / "probeA_labtime.csv").read_bytes() == probe
+	assert "Left as before: probeA_labtime.csv" in text and "Removed" not in text and "don't use" not in text
+	clockfile.WriteRefused(str(rec), "rig-box", "the kernel's TAI offset is 0 s, not 37 s", 0, True,
+		board.lab0_ns - 37 * 10**9, None, recording={"sync_seed": sync["seed"]})
+	out, text, s = run(rec)
+	assert {x["verdict"] for x in s.values()} == {"no lab time"} and set(s) == {"CamA", "audio"}
+	assert [p.name for p in rec.glob("*_labtime.csv")] == ["probeA_labtime.csv"]
+	assert "Removed CamA_labtime.csv, audio_labtime.csv: from an earlier run" in text
+	assert "Left as before: probeA_labtime.csv" in text and "don't use the lab times there" in text
+
+
+def test_a_rerun_that_no_longer_matches_a_recorder_removes_its_earlier_lab_times(rec):
+	# One stream loses its match (its .wav cut to a few seconds); the camera still has lab time
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	wav = audio(rec, sync)
+	session(rec, board)
+	run(rec)
+	with wave.open(str(wav), "rb") as w:
+		params, samples = w.getparams(), w.readframes(3 * FS)
+	with wave.open(str(wav), "wb") as w:
+		w.setparams(params)
+		w.writeframes(samples)
+	out, text, s = run(rec)
+	assert s["audio"]["verdict"] == "no match" and s["CamA"]["verdict"] == "meets"
+	assert [p.name for p in rec.glob("*_labtime.csv")] == ["CamA_labtime.csv"]
+	assert "Removed audio_labtime.csv: from an earlier run, and this one gives that stream no lab time" in text
+
+
 def test_a_recorder_started_late_is_placed_on_lab_time(rec):
 	sync = start(rec)
 	board = Board()

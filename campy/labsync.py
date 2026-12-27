@@ -22,7 +22,8 @@ a clock map to interpolate between, linearly, for any sample in between. status:
 across a gap in the box's fit, or its holdover: not verified), "none" (no lab time there: lab_ns empty), "unsure" (a
 camera only: on the box's fit, but campy-align can't say for certain which trigger the camera's first frame is, so every
 frame could be a whole number of frame periods off: not verified). to_next: "gap" where the recorder's own sync line had
-no pulse for HOLE_S or more before the next row (unplugged?): bridged, not verified.
+no pulse for HOLE_S or more before the next row (unplugged?): bridged, not verified. A stream that gets no lab time has
+no such file: one an earlier run left is removed.
 
 Then <recording>/labclock.json ("campy-labclock/1", written last, so that it always describes the files beside it): the box's clock (its route, holdover, gaps, residuals, and
 the checks below), and for each stream its match, its start and end on lab time, what is not verified, the error
@@ -467,13 +468,23 @@ def WriteRows(path, rows):
 		os.fsync(f.fileno()) # a full disk or share is said here, not after the file is in place
 
 
-def WriteAll(folder, files, out):
+def Earlier(folder, streams):
+	"""
+	The <name>_labtime.csv files already in the folder that this run doesn't write again: (those of its own streams,
+	which got no lab time this time: to be removed; the others, of streams it wasn't given).
+	"""
+	mine = {(s["name"] + SUFFIX).casefold(): "file" in s for s in streams}
+	there = sorted(os.path.basename(p) for p in glob.glob(os.path.join(glob.escape(folder), "*" + SUFFIX)))
+	return ([n for n in there if mine.get(n.casefold()) is False], [n for n in there if n.casefold() not in mine])
+
+
+def WriteAll(folder, files, out, stale=()):
 	"""
 	The run's files, {name: rows} and labclock.json (out), written so that labclock.json never stands beside a
 	<name>_labtime.csv it doesn't describe. All of them are written whole under other names first: when that fails (a
-	full disk), an earlier run's files are as they were. Then the old labclock.json goes, each .csv is put in place, and
-	the new labclock.json comes last: stopped in between, no labclock.json vouches for what is there. OSError if a file
-	can't be written or replaced.
+	full disk), an earlier run's files are as they were. Then the old labclock.json goes, the stale .csv files (Earlier)
+	are removed, each .csv is put in place, and the new labclock.json comes last: stopped in between, no labclock.json
+	vouches for what is there. OSError if a file can't be written, removed or replaced.
 	"""
 	final = os.path.join(folder, OUT)
 	temps = {os.path.join(folder, name): os.path.join(folder, "{}.{}.partial".format(name, os.getpid()))
@@ -488,6 +499,8 @@ def WriteAll(folder, files, out):
 			os.fsync(f.fileno())
 		if os.path.exists(final):
 			os.remove(final)
+		for name in stale:
+			os.remove(os.path.join(folder, name))
 		for path, temp in temps.items(): # labclock.json is the last of them
 			os.replace(temp, path)
 	finally:
@@ -632,7 +645,8 @@ def Run(argv=None, say=print):
 		file="sync.json"), clock=clock, streams=streams, status=status)
 	from campy.iobox.clockfile import _CampyVersion
 	out["campy"] = _CampyVersion()
-	WriteAll(folder, files, out)
+	stale, others = Earlier(folder, streams)
+	WriteAll(folder, files, out, stale)
 	for s in streams:
 		err = (s.get("error_p99_us") or {}).get("total")
 		say("  {:<16} {:<9} {:<13} {}{}{}".format(s["name"], s["kind"], s["verdict"].upper(),
@@ -641,6 +655,12 @@ def Run(argv=None, say=print):
 			else (s.get("recorder_to_board") or {}).get("problem", ""), "".join("\n      not verified: " + w["why"]
 			for w in s["not_verified"]) + "".join("\n      " + n for n in s.get("notes", []))))
 	say("Wrote {}{}.".format(OUT, "".join(", " + s["file"] for s in streams if s.get("file"))))
+	if stale:
+		say("Removed {}: from an earlier run, and this one gives {} no lab time.".format(", ".join(stale),
+			"that stream" if len(stale) == 1 else "those streams"))
+	if others:
+		say("Left as before: {}, from an earlier run, of no stream in this one.{}".format(", ".join(others), "" if cf is
+			not None else " This run has no lab time for the recording: don't use the lab times there."))
 	if not args.no_session:
 		entry = dict(status=status, file=OUT, at=out["written"], hostCheck=((out.get("clock") or {}).get("host_check")
 			or {}).get("status"), streams={s["name"]: s["verdict"] for s in streams})
