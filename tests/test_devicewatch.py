@@ -6,11 +6,13 @@ and SpikeGLX's as Devices.Status gives them); whole sessions from the page
 are in tests/test_devices.py.
 """
 
-import json, os, types
+import json, os, re, types
 
 import pytest
 
 from campy import devicewatch, endsummary, notify, panel, pico, session
+from test_avisoft import audio_step, the_devices
+from test_session import home # noqa: F401 (a fixture, used by name)
 from test_watch import Capture, Clock, Disk
 
 # The short plan of tests/test_devices.py: 2 bouts, the gates rising at 0 s and 6 s of the Pico's session
@@ -46,6 +48,7 @@ class Devices:
 		self.pico_status = None
 		self.sglx_status = {"answers": True, "running": True, "saving": True, "openings": 1}
 		self.audio_status = None # RECORDER's, as Devices.WatchAudio leaves it (Status' audio)
+		self.audio_still_count, self.audio_still_text = 0, None # its hangs so far, and the last one's text
 
 	def Start(self, at=STARTED):
 		self.pico_started = at + 0.5
@@ -356,6 +359,44 @@ def test_recorder_writing_nothing_then_closed_by_itself(tmp_path):
 	rig.Run(3600) # once: no reminders
 	assert rig.Keys() == ["avisoft/still", "avisoft/ended"]
 	assert [e["severity"] for e in rig.Log() if e["key"] == "avisoft/ended"] == ["critical"]
+
+
+@pytest.mark.usefixtures("home") # ~/.campy of the test's own
+def test_a_hang_found_and_over_between_two_checks_is_alerted(tmp_path):
+	# Devices.WatchAudio looks at RECORDER's writing every AUDIO_LOOK_S (1 s); the watch reads what it found every
+	# EVERY_S (2 s), each in campy-session's loop (Session.Watch: devices.Watch, then the watch's Check). A stall a
+	# little longer than still_s is a hang at one look and over at the next: before, it could fall between two of the
+	# watch's reads, and no alert went out, though the Audio step turned red and it was said as a problem. Here the
+	# real Devices, with the stand-in RECORDER running (tests/test_avisoft.py), its writing and every clock simulated
+	d, s, problems = the_devices(tmp_path, still_s=3)
+	d.Before(s)
+	try:
+		clock = Clock()
+		clock.now = 100.0
+		notifier = notify.Notifier("Test rig", channels=[Capture()], clock=clock, background=False, say=lambda t: None)
+		watch = devicewatch.DeviceWatch(types.SimpleNamespace(folder=s.folder, config=Config()), d, notifier=notifier,
+			clock=clock, say=lambda t: None).Start()
+		written = [("wav", 1000)]
+		d.avisoft.Written = lambda: written[0]
+		for i in range(int(12 / 0.25)): # campy-session's loop, a turn every 0.25 s
+			clock.now = 100.0 + i * 0.25
+			if clock.now <= 102 or clock.now >= 106: # it writes nothing from 102 s to 106 s
+				written[0] = ("wav", 1000 + i)
+			d.WatchAudio(s, now=clock.now) # a hang at its look at 105 s, over at 106 s
+			watch.Check(now=clock.now) # the watch's reads at 104 s and 106 s
+		assert audio_step(d)["state"] == "done" and len(d.audio_stills) == 1 and len(problems) == 1, (d.steps, problems)
+		watch.Ended(timeout=0)
+		log = os.path.join(s.folder, devicewatch.LOG) # there once the watch has written something
+		events = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
+		events = [e for e in events if e["text"] is not None]
+		assert [(e["event"], e["key"], e["severity"]) for e in events] == [("problem", "avisoft/still", "critical"),
+			("resolved", "avisoft/still", "critical")], events
+		assert events[0]["text"] == problems[0] # as the page said it
+		assert events[1]["text"] == "resolved, after 0 s: " + d.audio_still_over, events[1]["text"]
+		assert re.fullmatch(r"RECORDER USGH writes audio again, after 4 s with none \(from .+\)", d.audio_still_over)
+		assert watch.criticals == [problems[0]] # and in the end summary (Video off)
+	finally:
+		d.After(s, 0)
 
 
 def test_recorder_closed_by_campy_at_the_end_is_no_alert(tmp_path):

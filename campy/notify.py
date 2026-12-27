@@ -287,6 +287,7 @@ class Alert:
 		self.said = None # when its first message went out (None: not sent: below the channels' level, or capped)
 		self.reminded = now
 		self.handles = {} # channel index: what its Update needs
+		self.sending = set() # the channels (index) whose first message hasn't gone yet: no handle so far
 		self.resolving = None # (when Resolved was called, its text): sent after hold
 		self.first = None # its first message, as sent (the edit at its resolution strikes it through)
 		self.flapping = False
@@ -483,11 +484,17 @@ class Notifier:
 			# (Slack's ~...~ ends at a line's end)
 			original = alert.first or "{} {}{}".format(ICONS[alert.severity], where, alert.text)
 			struck = "\n".join("~{}~".format(line) if line.strip() else line for line in original.split("\n"))
-			for index, handle in list(alert.handles.items()):
-				channel = self.channels[index]
-				edited = "{} {} resolved after {}".format(struck, ICONS["resolved"], Duration(now - alert.since))
-				self.Queue(Job(lambda c=channel, h=handle, t=edited: self.Try(c, "update", lambda: c.Update(h, t)),
-					kind="update", key=alert.key))
+			edited = "{} {} resolved after {}".format(struck, ICONS["resolved"], Duration(now - alert.since))
+			for index in sorted(alert.sending.union(alert.handles)):
+
+				def Edit(c=self.channels[index], i=index):
+					# The handle is read only now: a problem resolved before its first message had gone (queued before
+					# this, so sent by now) had none yet
+					with self.lock:
+						handle = alert.handles.get(i)
+					if handle:
+						self.Try(c, "update", lambda: c.Update(handle, edited))
+				self.Queue(Job(Edit, kind="update", key=alert.key))
 		if first:
 			alert.first = body
 		if self.Deliver(alert.severity, body, alert if first else None, key=alert.key, kind=kind) and first:
@@ -523,13 +530,17 @@ class Notifier:
 		urgent = urgent or critical
 		for i in targets:
 			channel = self.channels[i]
+			if alert is not None:
+				alert.sending.add(i)
 
 			def Send(c=channel, i=i):
 				handle = self.Try(c, kind, lambda: c.Send(body), urgent=urgent)
-				if alert is not None and handle:
+				if alert is not None:
 					with self.lock:
-						alert.handles[i] = handle
-						self.SaveState()
+						alert.sending.discard(i)
+						if handle:
+							alert.handles[i] = handle
+							self.SaveState()
 			self.Queue(Job(Send, urgent, severity, key, kind, body))
 		return True
 
