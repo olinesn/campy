@@ -81,6 +81,16 @@ a 20-minute recording had no dropout and every sync pulse matched. ring.wav
 and ring.ini are removed once RECORDER has closed: the channels' own files
 hold all of it.
 
+RECORDER writes a .wav file's header, its first 44 bytes, only as it closes
+the file. Killed (as campy does above, or from Task Manager) or crashed, it
+leaves 44 zeros there and the samples after them, and no program opens the
+file: so in 3 of 3 recordings with RECORDER USGH 4.4.2.36 on a Dell Pro Tower
+Plus (26 December 2026). Once RECORDER has gone, campy puts the header back
+(MendWavs), as its end is written (Avisoft.Ended) and again in campy-session
+post's audio step, when something beside the file says its sample rate
+(Formats): another file of its channel that RECORDER did close, its ring
+buffer, or the configuration it ran.
+
 <recording>/audio/avisoft.json keeps what ran: the program, its arguments,
 the configuration (and a copy of it), sync_channel, whether the ring buffer
 was on, and when it started and stopped. campy-session post's audio step (campy/post.py) reads it: with the
@@ -247,6 +257,261 @@ def RingWritten(path):
 	except OSError:
 		return None
 	return None
+
+
+# ------------------------------------------------------------------ the .wav files RECORDER didn't finish
+
+HEADER = "<4sI4s4sIHHIIHH4sI" # a .wav file's first bytes, as RECORDER writes them: RIFF, WAVE, a 16-byte fmt chunk, data
+HEADER_BYTES = struct.calcsize(HEADER) # 44: zeros until RECORDER closes the file
+RAW = "Its sound is in it: import it as raw data (in Audacity: File > Import > Raw Data, 16-bit, little-endian, 1 channel, " \
+	"an offset of 44 bytes, and the sample rate RECORDER recorded at)"
+
+
+def WavFormat(head):
+	"""(sample rate, channels, bits) of a .wav file's first 44 bytes, a header as RECORDER writes one; else None."""
+	if len(head) < HEADER_BYTES:
+		return None
+	riff, _, kind, fmt, size, pcm, channels, rate, per_s, block, bits, data, _ = struct.unpack(HEADER, head[:HEADER_BYTES])
+	if (riff, kind, fmt, size, pcm, data) != (b"RIFF", b"WAVE", b"fmt ", 16, 1, b"data") or not rate or not channels or \
+			bits not in (8, 16, 24, 32) or block != channels * bits // 8 or per_s != rate * block:
+		return None
+	return rate, channels, bits
+
+
+def FormatText(fmt):
+	return "{:g} kHz, {} channel{}, {}-bit".format(fmt[0] / 1000, fmt[1], "" if fmt[1] == 1 else "s", fmt[2])
+
+
+def StillRuns(pid):
+	"""Whether the program with this process id runs; not one that has ended, though whoever started it hasn't collected
+	it yet (a zombie). False with no id."""
+	import psutil
+	try:
+		return pid is not None and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+	except psutil.NoSuchProcess:
+		return False
+	except psutil.Error:
+		return True # it is there, but says no more
+
+
+def OpenAlone(path):
+	"""
+	path open to read and write, while no other program has it open; OSError when one does. On Windows, where RECORDER
+	runs, the system sees to that (a file opened to be shared with nobody). Elsewhere only a program that locks the file
+	(flock) is seen, another campy say; a RECORDER that writes it over a share is refused by Windows there too.
+	"""
+	if sys.platform == "win32":
+		import ctypes, msvcrt
+		from ctypes import wintypes
+		kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+		kernel32.CreateFileW.restype = wintypes.HANDLE
+		kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+			wintypes.DWORD, wintypes.HANDLE]
+		# GENERIC_READ | GENERIC_WRITE, shared with nobody (0), OPEN_EXISTING
+		handle = kernel32.CreateFileW(path, 0xC0000000, 0, None, 3, 0, None)
+		if handle is None or handle == wintypes.HANDLE(-1).value:
+			raise ctypes.WinError(ctypes.get_last_error())
+		return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY), "r+b", buffering=0)
+	import fcntl
+	f = open(path, "r+b", buffering=0)
+	try:
+		fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+	except BlockingIOError:
+		f.close()
+		raise
+	except OSError:
+		pass # a disk without locks
+	return f
+
+
+def SamplesEnd(f, length):
+	"""Where the samples of the open .wav file end: its end, or RECORDER's own chunks (TIME, bext: 958 bytes on 26 December
+	2026's files), which it adds as it closes a file. Killed between them and the header, it leaves both."""
+	start = max(HEADER_BYTES, length - 4096)
+	f.seek(start)
+	tail = f.read(length - start)
+	first = at = tail.find(b"TIME")
+	while 0 <= at <= len(tail) - 8:
+		size = struct.unpack("<I", tail[at + 4:at + 8])[0]
+		at += 8 + size + (size & 1)
+	return start + first if first >= 0 and at == len(tail) else length
+
+
+def PutHeader(path, fmt):
+	"""
+	The header RECORDER would have written, put over the 44 zeros path begins with, for samples of the format fmt
+	(WavFormat's). Nothing else of the file changes, its modified time included. True when done, False when it doesn't
+	begin with zeros (it has its header by now), or why it was left as it was. OSError when another program has it open.
+	"""
+	rate, channels, bits = fmt
+	block = channels * bits // 8
+	with OpenAlone(path) as f:
+		was = os.fstat(f.fileno())
+		length = was.st_size
+		if f.read(HEADER_BYTES) != bytes(HEADER_BYTES):
+			return False
+		if not any(f.read(1 << 16)):
+			# A microphone's input is never that quiet: a copy that was cut short, say, whose file has only its length yet
+			return "its first samples are zeros too, so it may not be a recording (a copy that was cut short, say)"
+		size = SamplesEnd(f, length) - HEADER_BYTES
+		if size <= 0 or size % block or length - 8 > 0xFFFFFFFF:
+			return "its {:,} bytes aren't a whole number of samples that a .wav file can hold. {}".format(length, RAW)
+		f.seek(0)
+		f.write(struct.pack(HEADER, b"RIFF", length - 8, b"WAVE", b"fmt ", 16, 1, channels, rate, rate * block, block, bits,
+			b"data", size))
+		os.fsync(f.fileno())
+	try:
+		os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns)) # closed first: Windows sets it as a written file closes
+	except OSError:
+		pass # a share can refuse it, to one who doesn't own the file: its header is there all the same
+	return True
+
+
+def ConfigFormat(path, channel):
+	"""
+	(sample rate, 1, 16): the format of channel's .wav files (its folder's name: ch1) as the RECORDER configuration at
+	path states it. RECORDER USGH 4.4.2 saves an active channel's name (name<n>) and UltraSoundGate (deviceid<n>), and
+	each UltraSoundGate's rate (fAbtast<n>) and format<n>, 1 in the one whose files are 16-bit. None when it states no
+	rate or another format, when its active channels don't all have the same, or when it has RECORDER decimate.
+	"""
+	try:
+		with open(path, encoding="latin-1") as f:
+			lines = f.read().splitlines()
+	except OSError:
+		return None
+	section, values = "", {}
+	for line in lines:
+		line = line.strip().lower()
+		if line.startswith("[") and line.endswith("]"):
+			section = line[1:-1].strip()
+		elif "=" in line:
+			key, value = line.split("=", 1)
+			values.setdefault((section, key.strip()), value.strip())
+	names, found = set(), set()
+	for (section, key), value in values.items():
+		n = re.fullmatch(r"name(\d+)", key)
+		if section == "configuration" and n and values.get((section, "active" + n.group(1))) == "1":
+			device = values.get((section, "deviceid" + n.group(1)), "")
+			names.add(value)
+			found.add((values.get((section, "fabtast" + device), ""), values.get((section, "format" + device))))
+	if channel.lower() not in names or len(found) != 1 or values.get(("enabledecimation", "channels"), "0") != "0":
+		return None
+	rate, bits = found.pop()
+	return (int(rate), 1, 16) if re.fullmatch(r"[1-9][0-9]{3,6}", rate) and bits == "1" else None
+
+
+def Formats(folder, path, closed, record):
+	"""
+	[(what says so, its format)], the surest first, for path, a .wav file in folder that RECORDER didn't finish: the
+	files of its channel's folder that RECORDER closed (closed: {path: format}; it splits a long recording), its ring
+	buffer, and the configuration it ran (record: avisoft.json's). RECORDER gives each channel a folder of its own, one
+	channel a file; for a file outside one, the ring buffer says the format only when it has one channel.
+	"""
+	own = os.path.dirname(path)
+	found = [(os.path.relpath(p, folder), fmt) for p, fmt in sorted(closed.items()) if os.path.dirname(p) == own]
+	apart = os.path.normpath(own) != os.path.normpath(folder)
+	try:
+		with open(os.path.join(folder, RING_WAV), "rb") as f:
+			ring = WavFormat(f.read(HEADER_BYTES))
+	except OSError:
+		ring = None
+	if ring is not None and (apart or ring[1] == 1):
+		found.append((RING_WAV, (ring[0], 1, ring[2])))
+	config = os.path.basename(str(record.get("config") or ""))
+	stated = ConfigFormat(os.path.join(folder, config), os.path.basename(own)) if config and apart else None
+	if stated is not None:
+		found.append((config, stated))
+	return found
+
+
+def MendWavs(folder, record=None, tries=20, pause_s=0.1):
+	"""
+	The .wav files under folder that RECORDER left without their header (their first 44 bytes zeros: it writes them only
+	as it closes a file) given it back: ([{file, rate, channels, bits, from}], [{file, why}]), the files mended and
+	those left as they were, why to be read after the file's name. Only once RECORDER has gone. A file with a header
+	isn't touched, nor one that another program has open, tried again for up to 2 s (Windows' indexer may hold a file
+	just closed). record: avisoft.json's.
+	"""
+	wavs, mended, left = sorted(Wavs(folder)), [], []
+	unfinished = "can't be opened as it is: RECORDER hadn't finished it, so it has no header, and "
+
+	def Leave(path, why):
+		left.append({"file": os.path.relpath(path, folder), "why": why})
+
+	def Each(do, paths):
+		done, waiting = {}, list(paths)
+		for k in range(tries):
+			refused = {}
+			for path in waiting:
+				try:
+					done[path] = do(path)
+				except FileNotFoundError:
+					pass # removed since it was listed
+				except OSError as e:
+					refused[path] = e
+			waiting = list(refused)
+			if not waiting:
+				break
+			if k < tries - 1:
+				time.sleep(pause_s)
+		for path in waiting:
+			Leave(path, "may not open as it is: campy couldn't open it ({}) to put back the header it may lack. Another program "
+				"may have it open: once none has, campy-session post <the recording's folder> puts it back".format(
+				refused[path].strerror or refused[path]))
+		return done
+
+	def Head(path):
+		with open(path, "rb") as f:
+			return f.read(HEADER_BYTES), os.fstat(f.fileno()).st_size
+	heads = Each(Head, wavs)
+	closed = {} # a header whose size says the whole file: RECORDER closed it
+	for path, (head, length) in heads.items():
+		fmt = WavFormat(head)
+		if fmt is not None and struct.unpack("<I", head[4:8])[0] == length - 8:
+			closed[path] = fmt
+	todo = {} # {path: (what says its format, the format)}
+	for path, (head, length) in heads.items():
+		if head[:4] in (b"RIFF", b"RF64", b"BW64"):
+			continue # it has its header
+		if any(head):
+			Leave(path, "can't be opened: it begins with neither a .wav file's header nor the zeros RECORDER leaves there")
+		elif length <= HEADER_BYTES:
+			Leave(path, "can't be opened: RECORDER hadn't finished it, and it holds no sound")
+		else:
+			said = Formats(folder, path, closed, record or {})
+			if len({fmt for _, fmt in said}) == 1:
+				todo[path] = said[0]
+			elif said:
+				Leave(path, "{}what is beside it doesn't agree on its format ({}). {}".format(unfinished, "; ".join("{}: {}".format(
+					what, FormatText(fmt)) for what, fmt in said), RAW))
+			else:
+				Leave(path, "{}nothing beside it says its sample rate. {}".format(unfinished, RAW))
+	for path, done in Each(lambda path: PutHeader(path, todo[path][1]), todo).items():
+		what, (rate, channels, bits) = todo[path]
+		if done is True:
+			mended.append({"file": os.path.relpath(path, folder), "rate": rate, "channels": channels, "bits": bits,
+				"from": what})
+		elif done:
+			Leave(path, unfinished + done)
+	return mended, left
+
+
+def Mended(folder, record):
+	"""MendWavs in folder, what it did written into record (avisoft.json's): (what to say, "" when every file has its
+	header; the files left as they were, as in it)."""
+	mended, left = MendWavs(folder, record)
+	if mended:
+		record["mended"] = record.get("mended", []) + mended
+	record.pop("not_mended", None)
+	if left:
+		record["not_mended"] = left
+	said = []
+	if mended:
+		said.append("RECORDER hadn't finished {}: no program could open {}, so campy put back the header {} lacked. The last "
+			"moments of the sound may be missing".format(" and ".join("{} ({:g} kHz, as {} says)".format(m["file"], m["rate"] /
+			1000, m["from"]) for m in mended), "it" if len(mended) == 1 else "them", "it" if len(mended) == 1 else "each"))
+	said += ["{} {}".format(m["file"], m["why"]) for m in left]
+	return "; ".join(said), [m["file"] for m in left]
 
 
 def ProgramRunning(exe):
@@ -597,10 +862,17 @@ class Avisoft:
 					self.killed)
 		return self.Ended(text)
 
+	unfinished = "" # what the last end said of the .wav files RECORDER didn't finish (Mended)
+
 	def Ended(self, text):
-		"""RECORDER ended (text: how): its ring buffer's files removed, avisoft.json written. The text to say."""
+		"""RECORDER ended (text: how): the .wav files it didn't finish given their header (Mended), its ring buffer's files
+		removed, avisoft.json written. The text to say."""
+		self.unfinished = ""
 		if self.folder is not None:
+			if self.record is not None and not StillRuns(self.record.get("pid")): # one that outlived its kill holds its files
+				self.unfinished, _ = Mended(self.folder, self.record) # first: the ring buffer's header says the sample rate
 			text += self.RemoveRing()
+			text += "; " + self.unfinished if self.unfinished else ""
 		if self.record is not None:
 			self.record.update(stopped=time.time(), end=text, files={os.path.relpath(p, self.folder): n for p, n in
 				sorted(Wavs(self.folder).items())})
