@@ -32,8 +32,10 @@ JavaScript reader must do with BigInt, since a double holds whole numbers only t
   written_tai_ns  when it was written, on the Pi's TAI clock
   writer          {"module", "campy": campy's version}
   recording       {"sync_seed", "t0_board_us", "folder"}: which recording's board time this is (board us are from
-                  that recording's time 0, as its sync.json and campy-syncmatch count them); t0_board_us is time 0 on
-                  the board's own counter, when the board's camgo said it (campy_outputs), else null
+                  that recording's time 0, as its sync.json and campy-syncmatch count them). t0_board_us, time 0 on
+                  the board's own counter (camgo's answer), is always there: it tells recordings apart, where a rig
+                  uses one sync seed for many. sync_seed is null only for a recording with no sync line, which only
+                  route b can fit. campy-labsync takes the file only when both are its sync.json's
   tai_offset      {"seconds": 37, "valid": true, "source"}: the kernel's TAI offset when written
   time_source     {"kind": "ptp" | "ntp" | "none", ...}: the Pi's time source and its state (the daemon's own keys:
                   grandmaster, port state, offsets, ...)
@@ -52,7 +54,8 @@ A fit:
                   stamp (bench test B4 measures it); null for route b
   segment_s       30
   segments        [{"from_board_us", "to_board_us", "board0_us", "lab0_ns", "ns_per_us", "n", "rejected",
-                  "residual_rms_ns", "residual_max_ns"}]: lab ns = lab0_ns + ns_per_us x (board us - board0_us)
+                  "residual_rms_ns", "residual_max_ns", "residual_local_ns" (how far the line is from the edges around
+                  it, at its worst: LocalOffset)}]: lab ns = lab0_ns + ns_per_us x (board us - board0_us)
                   from from_board_us to to_board_us; the segments of one stretch between gaps meet end to end
   gaps            [{"from_board_us", "to_board_us", "from_tai_ns", "to_tai_ns", "why", "verified": false}]: between
                   two stretches of the fit (what falls in one is bridged, not verified), or before or after every
@@ -106,6 +109,7 @@ GAP_S = {"a": 5.0, "b": 3.5}
 # (B4's bar is 50 us at most); route b's are the board's own, to its 1 us tick (B4's bar: 5 us at most)
 REJECT_FLOOR_NS = {"a": 50_000, "b": 5_000}
 MIN_EDGES = 5 # edges a stretch needs for a fit
+LOCAL_EDGES = 5 # LocalOffset: the edges, about 3 s of the sync line, whose median says how far a line is from them there
 # Two lines of a fit further apart than this where they should agree are a step in the clock (Steps): half the cameras'
 # 20 us target, or this many standard errors of their difference if that is more, plus what the board's crystal can do. In
 # simulated 2-hour recordings of honest clocks (stamps scattered by 0.8 to 15 us, 1% of them late, bursts of load) lines
@@ -154,6 +158,19 @@ def _Stats(r):
 		return {"n": 0, "rms_ns": None, "p99_ns": None, "max_ns": None}
 	return {"n": int(len(r)), "rms_ns": round(float(np.sqrt(np.mean(r ** 2))), 1),
 		"p99_ns": round(float(np.percentile(r, 99)), 1), "max_ns": round(float(r.max()), 1)}
+
+
+def LocalOffset(residuals):
+	"""
+	How far a line is from the edges around each edge: per edge, the median residual of the LOCAL_EDGES around it (all of
+	them when there are fewer). A line bent by a jump in the clock is off by this much there, and so is every time read
+	from it. One edge that came late on its own hardly moves it, nor the line.
+	"""
+	r = np.asarray(residuals, np.float64)
+	if len(r) <= LOCAL_EDGES:
+		return np.full(len(r), np.median(r) if len(r) else 0.0)
+	mid = np.median(np.lib.stride_tricks.sliding_window_view(r, LOCAL_EDGES), axis=1)
+	return mid[np.clip(np.arange(len(r)) - LOCAL_EDGES // 2, 0, len(mid) - 1)]
 
 
 def _Line(x, y, floor_ns):
@@ -267,7 +284,8 @@ def FitEdges(board_us, lab_ns, route, holdover=(), segment_s=SEGMENT_S, gap_s=No
 			seg_here.append(dict(from_board_us=int(start + p * segment_s * 1e6), to_board_us=None, board0_us=board0,
 				lab0_ns=lab0, ns_per_us=b, n=int(keep.sum()), rejected=int((~keep).sum()),
 				residual_rms_ns=round(float(np.sqrt(np.mean(res[keep] ** 2))), 1) if keep.any() else None,
-				residual_max_ns=round(float(np.abs(res[keep]).max()), 1) if keep.any() else None))
+				residual_max_ns=round(float(np.abs(res[keep]).max()), 1) if keep.any() else None,
+				residual_local_ns=round(float(np.abs(LocalOffset(res[keep])).max()), 1) if keep.any() else None))
 		seg_here[0]["from_board_us"] = int(x_all[0])
 		for s, nxt in zip(seg_here, seg_here[1:]):
 			s["to_board_us"] = nxt["from_board_us"]
@@ -427,7 +445,10 @@ def FitRouteB(pps_board_us, pi_tai_ns, holdover=(), t0_board_us=0, pps_offset_ns
 
 def Record(box, fits, use, tai_offset_s, tai_offset_valid, time_source, recording=None, holdover=(),
 		written_tai_ns=None, tai_offset_source="the kernel (adjtimex), set by phc2sys from ptp4l"):
-	"""The file's contents, checked. Refuses (ClockFileError) unless the TAI offset is 37 s and valid."""
+	"""
+	The file's contents, checked. Refuses (ClockFileError) unless the TAI offset is 37 s and valid, and recording says
+	which recording it is for: t0_board_us always, and sync_seed when there is a route a fit.
+	"""
 	CheckTaiOffset(tai_offset_s, tai_offset_valid)
 	if not isinstance(fits, dict) or not fits or set(fits) - set(ROUTES):
 		raise ClockFileError("fits: a dict with route a, b or both")
@@ -439,6 +460,11 @@ def Record(box, fits, use, tai_offset_s, tai_offset_valid, time_source, recordin
 	if not isinstance(time_source, dict) or time_source.get("kind") not in SOURCES:
 		raise ClockFileError("time_source needs kind: one of {}".format(", ".join(SOURCES)))
 	recording = dict(recording or {})
+	if recording.get("t0_board_us") is None:
+		raise ClockFileError("recording needs t0_board_us, its time 0 on the board's own counter (camgo's answer): that says "
+			"which recording the file is for, since rigs can use one sync seed for many")
+	if "a" in fits and recording.get("sync_seed") is None:
+		raise ClockFileError("recording needs sync_seed: route a's fit was matched to that recording's sync line")
 	return dict(format=FORMAT, timebase=TIMEBASE, box=str(box),
 		written_tai_ns=int(written_tai_ns) if written_tai_ns is not None else None,
 		writer=dict(module=__name__, campy=_CampyVersion()),
@@ -475,7 +501,8 @@ def Write(path, box, fits, use, tai_offset_s, tai_offset_valid, time_source, rec
 	"""
 	Writes iobox-clock.json (path: the file, or a folder to put it in), whole at once (a new file renamed over any
 	old one; a refused note beside it is removed). Refuses (ClockFileError, and writes nothing) unless the kernel's
-	TAI offset is 37 s and valid: then the box calls WriteRefused with the error's text. The record written.
+	TAI offset is 37 s and valid, and recording says which recording it is for (Record): then the box calls WriteRefused
+	with the error's text. The record written.
 	"""
 	record = _Plain(Record(box, fits, use, tai_offset_s, tai_offset_valid, time_source, recording, holdover,
 		written_tai_ns, **more))

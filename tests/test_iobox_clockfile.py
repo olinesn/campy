@@ -9,7 +9,8 @@ from campy.iobox import clockfile
 from labclock_sim import Board, DAY_NS, LAB0_NS, RealSyncJson
 import test_labsync # its helpers: a whole recording, each file from its real writer
 
-GOOD = dict(tai_offset_s=37, tai_offset_valid=True, time_source={"kind": "ptp", "port_state": "SLAVE"})
+GOOD = dict(tai_offset_s=37, tai_offset_valid=True, time_source={"kind": "ptp", "port_state": "SLAVE"},
+	recording={"sync_seed": 1, "t0_board_us": 5_000_000})
 
 
 @pytest.fixture
@@ -36,7 +37,7 @@ def test_route_a_puts_every_sync_edge_on_lab_time_and_rejects_the_late_stamps(tm
 	assert fit["inputs"]["matched"] == len(up) and fit["inputs"]["unmatched"] == 0
 	assert fit["stamp_delay_ns"] == {"subtracted": 2500, "source": "B4, idle"}
 	assert len(fit["segments"]) == 20 # 30 s each
-	clockfile.Write(tmp_path, "box-a", {"a": fit}, "a", recording={"sync_seed": sync["seed"]}, **GOOD)
+	clockfile.Write(tmp_path, "box-a", {"a": fit}, "a", **dict(GOOD, recording={"sync_seed": sync["seed"], "t0_board_us": 7}))
 	cf = clockfile.Read(tmp_path)
 	err = edge_errors_ns(cf, board, up)
 	assert np.percentile(np.abs(err), 99) < 3_000 and np.abs(np.delete(err, [50, 51, 400])).max() < 4_000
@@ -84,6 +85,20 @@ def test_the_writer_refuses_a_box_37_s_off_and_writes_nothing(tmp_path, sync):
 	with pytest.raises(clockfile.ClockFileError, match="36"):
 		clockfile.FitRouteA(sync, stamps, offsets, 2500)
 	assert clockfile.FitRouteA(sync, stamps, np.full(len(stamps), 37), 2500)["segments"]
+
+
+@pytest.mark.parametrize("recording,said", [(None, "t0_board_us"), ({"sync_seed": 1}, "t0_board_us"),
+	({"t0_board_us": 5}, "sync_seed")])
+def test_the_writer_refuses_a_file_that_does_not_name_its_recording(tmp_path, recording, said):
+	# A file that can't say which recording it is for was taken for any: campy-labsync now refuses it, so never write one
+	fit = clockfile.FitEdges(np.arange(0, 60_000_000, 500_000), LAB0_NS + np.arange(0, 60_000_000, 500_000) * 1000, "a")
+	with pytest.raises(clockfile.ClockFileError, match="recording needs " + said):
+		clockfile.Write(tmp_path, "box", {"a": fit}, "a", **dict(GOOD, recording=recording))
+	assert os.listdir(tmp_path) == []
+	# Route b's fit isn't matched to a sync line: a recording without one has no seed, and is named all the same
+	b = clockfile.FitEdges(np.arange(0, 60_000_000, 1_000_000), LAB0_NS + np.arange(0, 60_000_000, 1_000_000) * 1000, "b")
+	clockfile.Write(tmp_path, "box", {"b": b}, "b", **dict(GOOD, recording={"t0_board_us": 5}))
+	assert clockfile.Read(tmp_path).data["recording"] == {"sync_seed": None, "t0_board_us": 5, "folder": None}
 
 
 def test_a_60_s_unplugged_sync_tap_is_a_gap_never_fitted_across(sync):
@@ -203,8 +218,8 @@ def test_the_file_round_trip_keeps_every_nanosecond_and_both_routes(tmp_path, sy
 	pps, pi = board.Pps(300)
 	fits = {"a": clockfile.FitRouteA(sync, stamps, 37, 2500), "b": clockfile.FitRouteB(pps, pi)}
 	record = clockfile.Write(tmp_path / "iobox-clock.json", "dp-box", fits, "b",
-		recording={"sync_seed": sync["seed"], "folder": "2026-12-20_17-00-00"}, written_tai_ns=LAB0_NS + 400 * 10**9,
-		holdover=[], **GOOD)
+		written_tai_ns=LAB0_NS + 400 * 10**9, holdover=[], **dict(GOOD, recording={"sync_seed": sync["seed"],
+		"t0_board_us": 5_000_000, "folder": "2026-12-20_17-00-00"}))
 	text = (tmp_path / "iobox-clock.json").read_text()
 	data = json.loads(text) # plain JSON, no NaN or Infinity
 	assert data == record and data["format"] == "iobox-clock/1" and data["route"] == "b"
@@ -376,7 +391,8 @@ def test_a_step_in_the_boxs_clock_is_never_passed_as_meets(tmp_path, at_s, step_
 	sync = test_labsync.start(rec)
 	board = Board()
 	fit, at = stepped(board, sync, test_labsync.SECONDS, step_ns, at_s)
-	clockfile.Write(rec, "rig-box", {"a": fit}, "a", recording={"sync_seed": sync["seed"], "folder": rec.name}, **GOOD)
+	clockfile.Write(rec, "rig-box", {"a": fit}, "a", **dict(GOOD, recording={"sync_seed": sync["seed"],
+		"t0_board_us": sync["t0_board_us"], "folder": rec.name}))
 	test_labsync.cameras(rec)
 	test_labsync.session(rec, board)
 	out, text, s = test_labsync.run(rec)
@@ -567,3 +583,20 @@ def test_half_an_hour_without_edges_and_a_crystal_that_wandered_is_not_a_step(sy
 		used = (rises > start * 1e6) & ((rises < (start + 600) * 1e6) | (rises > (start + 2400) * 1e6))
 		fit = clockfile.FitEdges(rises[used], board.Lab(rises[used]), "a")
 		assert len(fit["gaps"]) == 1 and fit["steps"] == []
+
+
+def test_each_piece_says_how_far_its_line_is_from_the_edges_around_it():
+	# One late edge on its own is not a bent line; a run of them is
+	r = np.zeros(50)
+	r[20] = 9_000
+	assert np.abs(clockfile.LocalOffset(r)).max() == 0
+	r[20:30] = 9_000
+	assert np.abs(clockfile.LocalOffset(r)).max() == 9_000
+	assert list(clockfile.LocalOffset([1.0, 5.0, 3.0])) == [3.0] * 3 and len(clockfile.LocalOffset([])) == 0
+	board = np.arange(0, 120_000_000, 500_000)
+	lab = LAB0_NS + board * 1000
+	bent = lab + 40_000 * ((board > 40e6) & (board < 50e6)) # under the 50 us an edge may be off: kept in the fit
+	fit = clockfile.FitEdges(board, bent, "a")
+	off = [s["residual_local_ns"] for s in fit["segments"]]
+	assert 20_000 < off[1] < 40_000 and max(off[0], off[2], off[3]) < 1
+	assert [s["residual_local_ns"] for s in clockfile.FitEdges(board, lab, "a")["segments"]] == [0.0] * 4
