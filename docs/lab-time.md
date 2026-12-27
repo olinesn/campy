@@ -76,7 +76,7 @@ The targets, at the 99th percentile: cameras 20 µs (each trigger's lab time), a
 - how far the fitted line is from the pulses around it: the median over 5 pulses, about 3 s, or over the first or last 3 at either end. A line bent by lost samples, or by a pulse at the wrong time, is off by that much, and so is every time read from it;
 - how far the line is from its neighbour's where the two pieces meet. Samples lost within a second or so of there leave both lines clean, and only the two no longer meet. For the box, also how far apart the lines on either side of a piece are, which shows a clock that stepped inside it and stayed.
 
-One pulse that comes late on its own doesn't count, since it hardly moves the line. So samples lost between a stream's last two pulses, or its first two, don't show: about its first or last second. In `labclock.json`, each stream's `worst_stretch` has its start and end (lab time and board time), its error (`total`, in µs, from `recorder_to_board` and `board_to_lab`), and how many stretches are over the target (`over`, of `of`). When one is, `campy-labsync` prints it.
+One pulse that comes a little late on its own doesn't count, since it hardly moves the line; one late by half a millisecond or more can bend its piece by more than a 50 µs target, and then it does. So samples lost between a stream's last two pulses, or its first two, don't show: about its first or last second. In `labclock.json`, each stream's `worst_stretch` has its start and end (lab time and board time), its error (`total`, in µs, from `recorder_to_board` and `board_to_lab`), and how many stretches are over the target (`over`, of `of`). When one is, `campy-labsync` prints it.
 
 **A camera's first trigger isn't certain** when the camera was not grabbing before the trigger started and `campy-align` had to place it. If it is one trigger off, every frame of that camera is one frame period off (16.7 ms at 60 fps), however good the box's clock is. So `campy-labsync` marks each of the camera's rows `unsure` and grades it "not verified", with the reason, unless `alignment.json` says the start is certain: the camera was grabbing before the trigger started, or its arrival times put it, without doubt, against a camera that was. The reason is one of:
 
@@ -101,6 +101,17 @@ A recorder whose clock runs far from its stated sample rate (1,000 ppm or more: 
 - within 0.3 µs for each camera frame's trigger;
 - within 1.1 µs at the 99th percentile for audio at 25 kHz and Open Ephys at 30 kHz, and within 2.2 µs for audio that started 2 minutes late;
 - the same across midnight TAI, with no step.
+
+**What the grading by stretches finds** (simulated recordings of an hour, 27 December 2026):
+
+| In the recording | Recordings | Off by more than the target | Of those, passed | Within the target, but failed |
+|---|---|---|---|---|
+| nothing wrong, all five kinds of recorder with a target | 598 | 0 | — | 0 |
+| samples lost once, 30 µs to 1.6 ms | 144 | 129 | 0 | 2 |
+| one bounced sync pulse, up to 4 ms late | 138 | 97 | 0 | 1 |
+| one pulse late by up to 4 ms | 740 | 175 | 6 | 13 |
+
+The six that passed were off by 1.2 times the target at most. The two under "samples lost" lost over 1 ms between two pulses: every row is right, but the samples between those two pulses aren't, so "fails" is the right answer. The other 14 were within a quarter of their target.
 
 **What the step check finds** (22,500 simulated recordings of 2 hours through the real fit, 27 December 2026). In 60 recordings each, a step was found in:
 
