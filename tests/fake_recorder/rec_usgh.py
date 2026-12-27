@@ -60,19 +60,19 @@ asked = []
 for sig in ("SIGTERM", "SIGBREAK", "SIGINT"):
 	if hasattr(signal, sig):
 		signal.signal(getattr(signal, sig), lambda *_: None if "stubborn" in name else asked.append(1))
-out = []
+out = None
 if "silent" not in name and "AUT" in args:
 	out = Files(1)
 ring, split = None, False
 try:
 	with open(os.path.join(folder, name), errors="replace") as f:
-		if out and re.search(r"(?ms)^\[Ring\][^\[]*^flags=1\s*$", f.read()):
+		if out is not None and re.search(r"(?ms)^\[Ring\][^\[]*^flags=1\s*$", f.read()):
 			ring = RingWriter(os.path.join(folder, "ring.wav"), RATE, len(out), RATE)
 except OSError:
 	pass
 t0 = time.monotonic()
 while not asked:
-	if out and not ("hangs" in name and os.path.exists(os.path.join(folder, "hang"))):
+	if out is not None and not ("hangs" in name and os.path.exists(os.path.join(folder, "hang"))):
 		for wav in out:
 			wav.Write(b"\x01\x00" * 2500) # 0.1 s; bit 0 high, as an unwired digital input reads
 		if ring is not None:
@@ -83,10 +83,12 @@ while not asked:
 			out, split = Files(2), True
 	if "dies" in name and time.monotonic() - t0 > 1 or "crashes" in name and os.path.exists(os.path.join(folder,
 		"crash")):
-		for wav in out: # none with "silentcrashes": a RECORDER that writes nothing, then crashes
-			wav.Close()
+		if out is not None: # "silentcrashes": a RECORDER that writes nothing, then crashes
+			for wav in out:
+				wav.Close()
 		sys.exit(4)
 	time.sleep(0.1)
-for wav in out:
-	wav.Close()
+if out is not None:
+	for wav in out:
+		wav.Close()
 sys.exit(0)
