@@ -373,6 +373,8 @@ class Devices:
 		return Start
 
 	def StopAudio(self, s):
+		if self.audio is None and self.avisoft is not None and self.avisoft.proc is not None:
+			self.audio = "recording" # its start broke off on an error before StartAudio could say so (Session.StartFailed)
 		if self.audio != "recording":
 			return # not started, or closed by itself during the recording: said then (WatchAudio)
 		running = self.avisoft.Running()
