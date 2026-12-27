@@ -24,7 +24,7 @@ camera only: on the box's fit, but campy-align can't say for certain which trigg
 frame could be a whole number of frame periods off: not verified). to_next: "gap" where the recorder's own sync line had
 no pulse for HOLE_S or more before the next row (unplugged?): bridged, not verified.
 
-Then <recording>/labclock.json ("campy-labclock/1"): the box's clock (its route, holdover, gaps, residuals, and
+Then <recording>/labclock.json ("campy-labclock/1", written last, so that it always describes the files beside it): the box's clock (its route, holdover, gaps, residuals, and
 the checks below), and for each stream its match, its start and end on lab time, what is not verified, the error
 estimate and the verdict against its target (the lab clock design's accuracy targets, at the 99th percentile):
 
@@ -459,12 +459,41 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 
 
 def WriteRows(path, rows):
-	if not rows:
-		return
 	with open(path, "w", newline="") as f:
 		w = csv.DictWriter(f, fieldnames=list(rows[0]))
 		w.writeheader()
 		w.writerows(rows)
+		f.flush()
+		os.fsync(f.fileno()) # a full disk or share is said here, not after the file is in place
+
+
+def WriteAll(folder, files, out):
+	"""
+	The run's files, {name: rows} and labclock.json (out), written so that labclock.json never stands beside a
+	<name>_labtime.csv it doesn't describe. All of them are written whole under other names first: when that fails (a
+	full disk), an earlier run's files are as they were. Then the old labclock.json goes, each .csv is put in place, and
+	the new labclock.json comes last: stopped in between, no labclock.json vouches for what is there. OSError if a file
+	can't be written or replaced.
+	"""
+	final = os.path.join(folder, OUT)
+	temps = {os.path.join(folder, name): os.path.join(folder, "{}.{}.partial".format(name, os.getpid()))
+		for name in [*files, OUT]}
+	try:
+		for name, rows in files.items():
+			WriteRows(temps[os.path.join(folder, name)], rows)
+		with open(temps[final], "w", encoding="utf-8") as f:
+			strictjson.dump(out, f, indent=1)
+			f.write("\n")
+			f.flush()
+			os.fsync(f.fileno())
+		if os.path.exists(final):
+			os.remove(final)
+		for path, temp in temps.items(): # labclock.json is the last of them
+			os.replace(temp, path)
+	finally:
+		for temp in temps.values():
+			if os.path.exists(temp):
+				os.remove(temp)
 
 
 # ------------------------------------------------------------------ session.json
@@ -567,7 +596,7 @@ def Run(argv=None, say=print):
 	say("Lab clock: {}".format("{} ({}), route {}, residuals {:.1f} us p99{}".format(clock["file"], clock.get("box"),
 		clock["route"], ClockError(cf) or 0, "; " + clock["host_check"]["said"] if clock.get("host_check") else "")
 		if cf is not None else "NONE: " + clock["why"]))
-	streams = []
+	streams, files = [], {} # files: each stream's rows, written once every stream is graded (WriteAll)
 	rule_problem = None
 	try:
 		rule, _ = align.ReadFrameRule(folder)
@@ -587,14 +616,14 @@ def Run(argv=None, say=print):
 		record, rows = CameraStream(folder, name, cam, cf, rule)
 		streams.append(record)
 		if rows:
-			WriteRows(os.path.join(folder, name + SUFFIX), rows)
+			files[name + SUFFIX] = rows
 			record["file"] = name + SUFFIX
 	for kind, name, path, channel in todo:
 		record, rows = RecorderStream(folder, kind, name, path, sync, cf, args.max_rate_error, channel, args.oe_line,
 			args.oe_stream)
 		streams.append(record)
 		if rows:
-			WriteRows(os.path.join(folder, name + SUFFIX), rows)
+			files[name + SUFFIX] = rows
 			record["file"] = name + SUFFIX
 	if not streams:
 		say("No streams: no camera folder with an aligned.csv (run campy-align), no audio, no --stream.")
@@ -603,12 +632,7 @@ def Run(argv=None, say=print):
 		file="sync.json"), clock=clock, streams=streams, status=status)
 	from campy.iobox.clockfile import _CampyVersion
 	out["campy"] = _CampyVersion()
-	path = os.path.join(folder, OUT)
-	temp = "{}.{}.partial".format(path, os.getpid())
-	with open(temp, "w", encoding="utf-8") as f:
-		strictjson.dump(out, f, indent=1)
-		f.write("\n")
-	os.replace(temp, path)
+	WriteAll(folder, files, out)
 	for s in streams:
 		err = (s.get("error_p99_us") or {}).get("total")
 		say("  {:<16} {:<9} {:<13} {}{}{}".format(s["name"], s["kind"], s["verdict"].upper(),
@@ -633,6 +657,10 @@ def Main(argv=None):
 		out = Run(argv)
 	except LabSyncError as e:
 		print(e, file=sys.stderr)
+		return 1
+	except OSError as e:
+		print("campy-labsync stopped: {}. {} is only there if it describes the files beside it: free the disk, or close "
+			"the program that holds the file, and run it again.".format(e, OUT), file=sys.stderr)
 		return 1
 	return 0 if out["status"] == "ok" and not out.get("session_missed") else 1
 

@@ -276,6 +276,82 @@ def test_box_holdover_is_named_and_what_falls_in_it_is_not_verified(rec):
 	assert json.loads((rec / "session.json").read_text())["lab"]["sync"]["labTime"]["status"] == "not verified"
 
 
+class FullDisk:
+	"""A file on a disk with room for only so many more characters: what fits is written, then ENOSPC."""
+
+	def __init__(self, f, room):
+		self.f, self.room = f, room
+
+	def write(self, text):
+		if len(text) > self.room:
+			self.f.write(text[:self.room])
+			self.f.flush()
+			raise OSError(errno.ENOSPC, "No space left on device", self.f.name)
+		self.room -= len(text)
+		return self.f.write(text)
+
+	def __getattr__(self, name):
+		return getattr(self.f, name)
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *exc):
+		self.f.close()
+
+
+@pytest.mark.parametrize("full_at", ["CamA_labtime.csv", "audio_labtime.csv", "labclock.json"])
+def test_a_rerun_stopped_by_a_full_disk_leaves_the_earlier_runs_files_whole(rec, monkeypatch, capsys, full_at):
+	# The disk fills as campy-labsync, run again, writes one of its files. Each _labtime.csv was written in place, so
+	# one cut mid-row stood beside the earlier labclock.json, which said it met its target
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	run(rec)
+	before = {p.name: p.read_bytes() for p in rec.iterdir() if p.is_file()}
+	clock(rec, sync, board, jitter_ns=5_000) # another fit: the second run's files would differ
+	before["iobox-clock.json"] = (rec / "iobox-clock.json").read_bytes()
+	real_open = builtins.open
+	monkeypatch.setattr(builtins, "open", lambda file, mode="r", *a, **k: FullDisk(real_open(file, mode, *a, **k), 1000)
+		if "w" in mode and os.path.basename(str(file)).startswith(full_at) else real_open(file, mode, *a, **k))
+	assert labsync.Main([str(rec)]) == 1
+	monkeypatch.undo()
+	assert "No space left on device" in capsys.readouterr().err
+	assert {p.name: p.read_bytes() for p in rec.iterdir() if p.is_file()} == before # nor any partial file left
+	out, _, _ = run(rec) # with room again, all of it is new
+	assert out["status"] == "ok" and all((rec / n).read_bytes() != before[n] for n in ("CamA_labtime.csv",
+		"audio_labtime.csv", "labclock.json"))
+
+
+def test_a_labtime_file_that_cannot_be_replaced_leaves_no_labclock_json_vouching_for_it(rec, monkeypatch, capsys):
+	# Windows: audio_labtime.csv is open in a program that lets no one replace it (Excel). CamA's file is the new run's
+	# by then and the audio's the old one's, so no labclock.json stands beside them
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	run(rec)
+	real_replace = os.replace
+
+	def replace(src, dst):
+		if os.path.basename(str(dst)) == "audio_labtime.csv":
+			raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used by another "
+				"process", str(dst))
+		real_replace(src, dst)
+	monkeypatch.setattr(os, "replace", replace)
+	assert labsync.Main([str(rec)]) == 1
+	monkeypatch.undo()
+	err = capsys.readouterr().err
+	assert "audio_labtime.csv" in err and "close the program that holds the file" in err
+	assert not (rec / "labclock.json").exists() and not list(rec.glob("*.partial"))
+	assert labsync.Main([str(rec)]) == 0 and (rec / "labclock.json").exists()
+
+
 def test_a_recorder_started_late_is_placed_on_lab_time(rec):
 	sync = start(rec)
 	board = Board()
