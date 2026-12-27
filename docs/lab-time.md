@@ -15,7 +15,7 @@ The box's daemon writes `iobox-clock.json` into the recording's folder. It holds
 
 - lab ns = a + b × board µs, one line per **30 s segment** of board time;
 - the residuals, and the edges rejected as outliers, each counted and the first 1,000 listed;
-- the **gaps**: stretches where the box had no edges (a sync line unplugged for a minute) or its time source was in **holdover** (the grandmaster lost). A fit never runs across one. A board time in a gap is bridged by a straight line between the fits on either side and marked "not verified"; one before or after every fit has no lab time;
+- the **gaps**: stretches where the box had no edges (a sync line unplugged for a minute) or its time source was in **holdover** (the grandmaster lost). A fit never runs across one. A board time in a gap, however short, is bridged by a straight line between the fits on either side and marked "not verified"; one before or after every fit has no lab time, except within 2 s of the fit's own first or last edge (a recording starts before its first edge and ends after its last) and outside a holdover;
 - the box's time source (PTP or NTP) and its holdover windows;
 - the kernel's TAI offset when written.
 

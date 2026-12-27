@@ -89,7 +89,7 @@ TIMEBASE = "TAI ns since 1970-01-01 00:00:00 TAI"
 # months ahead; none is announced as of December 2026): change it here then, with the box's image
 TAI_OFFSET_S = 37
 SEGMENT_S = 30.0
-REACH_S = 2.0 # a board time this close before a stretch's first edge or after its last is on that stretch's line
+REACH_S = 2.0 # a board time this close before the fit's first edge or after its last is on its line (never in a gap)
 REJECT_SD = 6.0 # an edge further from its line than this many robust sd (and the floor) is rejected
 REJECTED_KEPT = 1000 # rejected edges listed in the file (all are counted)
 # Route a: a stretch with stamps missing this long is a gap (campy's sync gaps are at most 1 s, so 4 in a row);
@@ -504,9 +504,10 @@ class ClockFile:
 
 	def Lab(self, board_us, reach_s=REACH_S):
 		"""
-		(lab ns, status) for each board us: status "fit" on a segment's line (or within reach_s before a stretch's
-		first edge or after its last), "gap" bridged between two stretches (a straight line from one's last edge
-		to the next's first: not verified), or "none" (no lab time: NONE_NS).
+		(lab ns, status) for each board us: status "fit" on a segment's line (or within reach_s before the whole fit's
+		first edge or after its last, outside any holdover: a recording starts before its first edge and ends after its
+		last), "gap" bridged between two stretches (a straight line from one's last edge to the next's first: not
+		verified, however short the gap), or "none" (no lab time: NONE_NS).
 		"""
 		board = np.atleast_1d(np.asarray(board_us, np.int64))
 		lab = np.full(board.shape, NONE_NS, np.int64)
@@ -520,13 +521,12 @@ class ClockFile:
 		# Stretches: segments that meet end to end
 		starts = np.r_[0, np.flatnonzero(self.lo[1:] != self.hi[:-1]) + 1]
 		ends = np.r_[starts[1:] - 1, len(self.lo) - 1]
-		for s, e in zip(starts, ends):
-			near = ~on & (((board < self.lo[s]) & (board >= self.lo[s] - reach)) |
-				((board > self.hi[e]) & (board <= self.hi[e] + reach)))
-			first = near & (board < self.lo[s])
-			lab[first], status[first] = self._On(np.full(first.sum(), s), board[first]), "fit"
-			last = near & (board > self.hi[e])
-			lab[last], status[last] = self._On(np.full(last.sum(), e), board[last]), "fit"
+		for near, end in (((board < self.lo[0]) & (board >= self.lo[0] - reach), 0),
+				((board > self.hi[-1]) & (board <= self.hi[-1] + reach), len(self.lo) - 1)):
+			near = np.flatnonzero(near)
+			line = self._On(np.full(len(near), end), board[near])
+			held = _InHoldover(line, self.fit.get("holdover") or ())
+			lab[near[~held]], status[near[~held]] = line[~held], "fit"
 		for e, s in zip(ends[:-1], starts[1:]):
 			between = (status == "none") & (board > self.hi[e]) & (board < self.lo[s])
 			if between.any():

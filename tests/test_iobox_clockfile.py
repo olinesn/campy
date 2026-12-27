@@ -7,6 +7,7 @@ import pytest
 
 from campy.iobox import clockfile
 from labclock_sim import Board, DAY_NS, LAB0_NS, RealSyncJson
+import test_labsync # its helpers: a whole recording, each file from its real writer
 
 GOOD = dict(tai_offset_s=37, tai_offset_valid=True, time_source={"kind": "ptp", "port_state": "SLAVE"})
 
@@ -113,6 +114,64 @@ def test_holdover_cuts_the_fit_and_is_named(sync):
 	cf = clockfile.ClockFile(clockfile._Plain(clockfile.Record("b", {"a": fit}, "a", holdover=hold, **GOOD)))
 	assert list(cf.Lab([350e6])[1]) == ["gap"]
 	assert cf.data["holdover"][0]["state"] == "holdover"
+
+
+@pytest.mark.parametrize("route", ["a", "b"])
+@pytest.mark.parametrize("held_s", [0.05, 1.5, 3.0, 10.0])
+def test_what_falls_in_a_holdover_is_never_fit_however_short_it_is(sync, route, held_s):
+	# The box named the gap a holdover cut, but a board time within 2 s of either side read "fit": all of a holdover
+	# shorter than about 4 s. The 2 s are for the recording's two ends only
+	board = Board()
+	from_us, to_us = 100_000_000, 100_000_000 + int(held_s * 1e6)
+	hold = [{"from_tai_ns": int(board.Lab([from_us])[0]), "to_tai_ns": int(board.Lab([to_us])[0]), "state": "holdover"}]
+	if route == "a":
+		stamps, up = board.PiStamps(sync, 300)
+		fit = clockfile.FitRouteA(sync, stamps, 37, 2500, holdover=hold)
+	else:
+		fit = clockfile.FitRouteB(*board.Pps(300), holdover=hold)
+	(gap,) = fit["gaps"]
+	assert gap["from_board_us"] <= from_us and to_us <= gap["to_board_us"] and "holdover" in gap["why"]
+	cf = clockfile.ClockFile(clockfile._Plain(clockfile.Record("b", {route: fit}, route, holdover=hold, **GOOD)))
+	inside = np.arange(gap["from_board_us"] + 1, gap["to_board_us"], 1000)
+	lab, status = cf.Lab(inside)
+	assert set(status) == {"gap"} and np.abs(lab - board.Lab(inside)).max() < 4_000 # bridged well, not verified
+	edges = [gap["from_board_us"], gap["to_board_us"]]
+	assert list(cf.Lab(edges)[1]) == ["fit", "fit"] # the edges on either side are the fit's own
+
+
+def test_campy_labsync_calls_the_frames_in_a_short_holdover_not_verified(tmp_path):
+	# The same through campy-labsync, on campy-acquire's sync.json and campy-align's aligned.csv: 3 s of holdover left
+	# every frame "fit" and the camera meeting its target
+	rec = tmp_path / "2026-12-20_12-00-00"
+	board = Board()
+	sync = test_labsync.start(rec)
+	hold = [{"from_tai_ns": int(board.Lab([100_000_000])[0]), "to_tai_ns": int(board.Lab([103_000_000])[0]),
+		"state": "holdover", "source": "phc2sys: offset past 1 us"}]
+	test_labsync.clock(rec, sync, board, holdover=hold)
+	test_labsync.cameras(rec)
+	test_labsync.session(rec, board)
+	out, text, s = test_labsync.run(rec)
+	inside = [r for r in test_labsync.rows(rec, "CamA") if 100_000_000 <= int(r["board_us"]) <= 103_000_000]
+	assert len(inside) == 180 and {r["status"] for r in inside} == {"gap"}
+	(w,) = s["CamA"]["not_verified"]
+	assert s["CamA"]["verdict"] == "not verified" and "holdover" in w["why"] and "holdover" in text
+
+
+def test_a_holdover_at_a_recordings_end_is_not_reached_into(sync):
+	# The time source lost 280 s into 300 s, and never back; and locked only 20 s in. No edge beyond, so no gap to
+	# bridge: what is in the holdover has no lab time, not 2 s more of the line
+	board = Board()
+	at = lambda us: int(board.Lab([us])[0])
+	hold = [{"from_tai_ns": at(-5_000_000), "to_tai_ns": at(20_000_000), "state": "unlocked"},
+		{"from_tai_ns": at(280_000_000), "to_tai_ns": at(310_000_000), "state": "holdover"}]
+	stamps, up = board.PiStamps(sync, 300)
+	fit = clockfile.FitRouteA(sync, stamps, 37, 2500, holdover=hold)
+	cf = clockfile.ClockFile(clockfile._Plain(clockfile.Record("b", {"a": fit}, "a", holdover=hold, **GOOD)))
+	first, last = cf.Span()
+	assert 20e6 <= first < 21e6 and 279e6 < last <= 280e6
+	lab, status = cf.Lab([19_500_000, first, 150_000_000, last, 280_500_000])
+	assert list(status) == ["none", "fit", "fit", "fit", "none"]
+	assert lab[0] == clockfile.NONE_NS and lab[4] == clockfile.NONE_NS
 
 
 def test_before_and_after_every_fit_there_is_no_lab_time(sync):
