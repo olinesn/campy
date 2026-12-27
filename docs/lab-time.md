@@ -44,7 +44,7 @@ It puts every stream of the recording on lab time and grades each against its ta
 
 - **every camera folder with an `aligned.csv`** (run `campy-align` first): each frame's trigger is in the board's plan, so each frame's trigger rise goes straight to lab time. How sure `campy-align` is of the camera's first trigger is in its `alignment.json`, which `campy-labsync` reads too;
 - **the audio** of the sync channel (`audio/ch1/` by default), each `.wav` file on its own, matched with `campy-syncmatch`;
-- **each `--stream KIND:NAME=PATH`**: any recorder with the sync line that `campy-syncmatch` reads, such as an Open Ephys Record Node folder (`--oe-line`, `--oe-stream`), a `.wav`, or a `.npy` or `.csv` of edge times in seconds. KIND says which target applies: `openephys`, `ni`, `onebox`, `imec`, `audio`, or `other`, which is reported but not graded.
+- **each `--stream KIND:NAME=PATH`**: any recorder with the sync line that `campy-syncmatch` reads, such as an Open Ephys Record Node folder (`--oe-line`, `--oe-stream`), a `.wav`, or a `.npy` or `.csv` of edge times in seconds. KIND says which target applies: `openephys`, `ni`, `onebox`, `imec`, `audio`, or `other`, which is reported but not graded. NAME names the file it writes, so it can't be another stream's name, not even in other capitals (`Audio` beside the recording's own `audio`): on Windows and macOS the two would write one file. `campy-labsync` refuses that before it writes anything.
 
 For each stream it writes `<name>_labtime.csv` in the recording's folder:
 

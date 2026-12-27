@@ -212,6 +212,20 @@ def ParseStream(text):
 	return kind, name, path
 
 
+def CheckNames(names):
+	"""
+	Refuses two streams whose <name>_labtime.csv would be one file. Windows' and macOS's disks take names that differ
+	only in case as one name: the second stream would write over the first.
+	"""
+	alike = {}
+	for name in names:
+		alike.setdefault(name.casefold(), []).append(name)
+	said = [", ".join(same) for same in alike.values() if len(same) > 1]
+	if said:
+		raise LabSyncError("two streams named alike: {} (each writes <name>{}, which is one file for names that differ "
+			"only in case, on Windows and macOS). Give one another name; nothing was written.".format("; ".join(said), SUFFIX))
+
+
 def Grade(kind, error_us, not_verified, problem=None):
 	target = TARGETS_US.get(kind)
 	if problem:
@@ -528,7 +542,11 @@ def Run(argv=None, say=print):
 		rule, rule_problem = None, str(e)
 	if rule is None and rule_problem is None:
 		rule_problem = "neither sync.json nor campy-box's cameras.json says when the trigger's frames rise"
-	for name, cam in Cameras(folder):
+	cameras = Cameras(folder)
+	todo = [("audio", n, w, ch) for n, w, ch in AudioFiles(folder)]
+	todo += [(k, n, pth, 1) for k, n, pth in (ParseStream(s) for s in args.stream)]
+	CheckNames([name for name, _ in cameras] + [t[1] for t in todo])
+	for name, cam in cameras:
 		if rule is None:
 			streams.append(Finish(dict(name=name, kind="camera", recorder_to_board=dict(problem=rule_problem)), None,
 				[], "no match"))
@@ -538,12 +556,6 @@ def Run(argv=None, say=print):
 		if rows:
 			WriteRows(os.path.join(folder, name + SUFFIX), rows)
 			record["file"] = name + SUFFIX
-	todo = [("audio", n, w, ch) for n, w, ch in AudioFiles(folder)]
-	todo += [(k, n, pth, 1) for k, n, pth in (ParseStream(s) for s in args.stream)]
-	names = [s["name"] for s in streams] + [t[1] for t in todo]
-	if len(set(names)) != len(names):
-		raise LabSyncError("two streams named alike: {}".format(", ".join(sorted({n for n in names if
-			names.count(n) > 1}))))
 	for kind, name, path, channel in todo:
 		record, rows = RecorderStream(folder, kind, name, path, sync, cf, args.max_rate_error, channel, args.oe_line,
 			args.oe_stream)

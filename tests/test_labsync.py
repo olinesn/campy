@@ -541,6 +541,25 @@ def test_streams_given_badly_are_refused():
 	assert labsync.ParseStream("box=events.csv") == ("other", "box", "events.csv")
 
 
+@pytest.mark.parametrize("name", ["audio", "Audio", "cama", "probe"])
+def test_streams_whose_files_would_be_one_are_refused_before_anything_is_written(rec, name):
+	# <name>_labtime.csv is one file for "audio" and "Audio" on Windows and macOS: the second stream wrote over the
+	# first, and labclock.json still named it as the first's clock map
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=60)
+	more = ["--stream", "openephys:{}={}".format(name, node)]
+	if name == "probe": # two given by hand
+		more += ["--stream", "openephys:PROBE={}".format(node)]
+	with pytest.raises(labsync.LabSyncError, match="two streams named alike: ") as e:
+		run(rec, *more)
+	assert name in str(e.value)
+	assert not list(rec.glob("*_labtime.csv")) and not (rec / "labclock.json").exists()
+
+
 def test_a_recording_without_sync_json_is_refused(tmp_path):
 	with pytest.raises(labsync.LabSyncError, match="no sync.json"):
 		labsync.Run([str(tmp_path)], say=lambda *_: None)
