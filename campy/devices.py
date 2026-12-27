@@ -365,7 +365,7 @@ class Devices:
 				self.StillsText()))
 			s.Problem("RECORDER USGH {}: the audio ends before the cameras.".format(said))
 
-	def WatchAudio(self, s, now=None, starting=False):
+	def WatchAudio(self, s, now=None, starting=False, ended=False):
 		"""
 		Each moment from RECORDER's start: RECORDER closed by itself is said
 		at once (the Audio step red, its exit code and any dialog it had shown,
@@ -377,7 +377,7 @@ class Devices:
 		just before it closes is named. The devices' watch sends both as alerts
 		(Status' audio). The recording goes on. starting: campy-session waits
 		for campy-live or campy-box (WatchStarting), so the cameras haven't
-		started yet.
+		started yet. ended: they have just ended (Session.LastDeviceCheck).
 		"""
 		if self.audio != "recording":
 			return
@@ -392,7 +392,7 @@ class Devices:
 			self.audio_end = "RECORDER USGH closed by itself {}at {} ({}){}{}: no audio from then on. {}".format(
 				"before the cameras started, " if starting else "{} into the recording, ".format(Took(time.time() -
 				started)) if started else "", Clock(time.time()), ExitCodeText(code), "; it had shown a dialog: {}".format(
-				self.audio_dialog) if self.audio_dialog else "", self.StillsText(), self.GoesOn(starting))
+				self.audio_dialog) if self.audio_dialog else "", self.StillsText(), self.GoesOn(starting, ended))
 			self.Step("Audio", "failed", self.audio_end)
 			s.Problem(self.audio_end)
 			return
@@ -449,8 +449,10 @@ class Devices:
 			len(self.audio_stills), notify.Duration(max(seconds for _, seconds in self.audio_stills)),
 			Clock(self.audio_stills[0][0]))
 
-	def GoesOn(self, starting=False):
+	def GoesOn(self, starting=False, ended=False):
 		# What goes on without the audio
+		if ended:
+			return "The cameras ended at the same moment."
 		if starting:
 			return "The cameras start all the same." # campy-session waits for campy-live or campy-box (WatchStarting)
 		if not self.Video():
