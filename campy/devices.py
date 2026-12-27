@@ -34,7 +34,9 @@ A recording with them, in order (campy/session.py calls each step):
    its bout (stop after this bout: the bout's SpikeGLX file closes on time),
    then stops campy and SpikeGLX; or stops the Pico at once, then campy,
    then SpikeGLX. RECORDER is closed last, a second after the last frame,
-   so the audio holds the trigger's last sync pulse. If campy fails on its own, the Pico and SpikeGLX are left
+   so the audio holds the trigger's last sync pulse. (With campy-session
+   itself killed, RECORDER's keeper closes it after the cameras:
+   campy/recorderkeep.py.) If campy fails on its own, the Pico and SpikeGLX are left
    running (an animal's LED schedule goes on, and SpikeGLX records it), and
    the page says so, with a button to stop each.
 """
@@ -42,8 +44,8 @@ A recording with them, in order (campy/session.py calls each step):
 import os, threading, time
 from datetime import datetime
 
-from campy import avisoft as avmod, notify, pico as picomod, session as sessionmod, spikeglx as sglxmod, strictjson, \
-	winsetup
+from campy import avisoft as avmod, notify, pico as picomod, recorderkeep, session as sessionmod, spikeglx as sglxmod, \
+	strictjson, winsetup
 from campy.utils.utils import ExitCodeText
 
 STATUS_EVERY_S = 2.0
@@ -81,6 +83,7 @@ class Devices:
 				"section, or gate_check: false.")
 		self.windows = config.windows
 		self.lock = threading.Lock()
+		self.keeper = recorderkeep.Keeper() # closes RECORDER after the cameras, should campy-session be killed
 		self.Reset()
 		self.cached, self.cached_at = {}, 0.0
 
@@ -335,9 +338,12 @@ class Devices:
 		# RECORDER, last before the cameras: a failure stops what started before it (SpikeGLX's run), unless
 		# avisoft.required is false: then the recording goes on without audio, said
 		self.Step("Audio", "running", "starting RECORDER USGH ({})".format(self.avisoft.section["config"]))
+		popen = self.avisoft.popen
+		self.avisoft.popen = self.Kept(s, popen)
 		try:
 			said = self.avisoft.Start(s.folder)
 		except avmod.AvisoftError as e:
+			self.keeper.Done()
 			if not self.avisoft.section["required"]:
 				self.audio = "none"
 				self.Step("Audio", "failed", "{} The recording goes on without audio (avisoft.required is false).".format(e))
@@ -347,8 +353,24 @@ class Devices:
 			if self.sglx_started:
 				self.StopSpikeGLX()
 			raise sessionmod.SessionError("RECORDER USGH didn't start: {}".format(e))
+		finally:
+			self.avisoft.popen = popen
 		self.audio = "recording"
 		self.Step("Audio", "done", said)
+
+	def Kept(self, s, popen):
+		"""avisoft.popen for one start of RECORDER, with its keeper (campy/recorderkeep.py): started first, and told
+		RECORDER's process id as soon as there is one, since Start then waits for RECORDER's first audio. What it is kept
+		open for is campy-acquire, whose id Session.Steps tells, or with video off the Pico's session (StartPico)."""
+		def Start(args, **kwargs):
+			self.keeper.Start(sessionmod.Python(), s.Problem, recording=s.folder, section=self.avisoft.section,
+				alerts=bool(self.config.Value("alerts", True)), video=bool(self.Video()),
+				recorder_args=[a for a in args if a.startswith("/DIR=")],
+				until_args=["--sessionPath", s.folder] if self.Video() else ["--log-dir", self.PicoFolder()])
+			proc = popen(args, **kwargs)
+			self.keeper.Tell(recorder=proc.pid)
+			return proc
+		return Start
 
 	def StopAudio(self, s):
 		if self.audio != "recording":
@@ -357,6 +379,7 @@ class Devices:
 		hung = self.audio_still is not None
 		self.StillOver(time.monotonic(), "ended")
 		said = self.avisoft.Stop()
+		self.keeper.Done()
 		self.audio = "stopped"
 		if running:
 			self.Step("Audio", "failed" if hung else "done", "RECORDER USGH {}{}".format(said, self.StillsText()))
@@ -388,6 +411,7 @@ class Devices:
 			started = (a.record or {}).get("started")
 			self.StillOver(now, "ended")
 			a.Stop() # its end written into avisoft.json, its ring buffer's files removed
+			self.keeper.Done()
 			self.audio = "ended"
 			self.audio_end = "RECORDER USGH closed by itself {}at {} ({}){}{}: no audio from then on. {}".format(
 				"before the cameras started, " if starting else "{} into the recording, ".format(Took(time.time() -
@@ -564,6 +588,8 @@ class Devices:
 				"or Stop.".format(said))
 			return
 		self.pico_started = time.time()
+		if not self.Video():
+			self.keeper.Tell(until=(self.pico.Status() or {}).get("pid"))
 		self.Step("Pico", "done", said.splitlines()[-1] if said else "started")
 
 	def Stop(self, s, mode):

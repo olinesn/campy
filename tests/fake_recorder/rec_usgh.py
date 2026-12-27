@@ -7,7 +7,8 @@ name: "twomics" writes <folder>/ch2/ too; "splits" goes on in a second file afte
 "silent" writes nothing; "quits" exits 3 at once; "dies" exits 4 after 1 s of audio; "crashes" exits 4 once
 <folder>/crash is there (when a test says, not after a time a busy computer may outlast), having written nothing
 with "silent" too; "stubborn" ignores the request to close; "hangs" writes nothing (neither its .wav file nor its ring
-buffer) while <folder>/hang is there, and runs on. With its ring buffer on (the configuration's [Ring] flags=1, read
+buffer) while <folder>/hang is there, and runs on; "windowed" has a real window on Windows, and WM_CLOSE to it asks it to
+close (tests/fake_recorder/realwindow.py). With its ring buffer on (the configuration's [Ring] flags=1, read
 from the copy campy puts in <folder>), it also writes <folder>/ring.wav as RECORDER does (tests/fake_recorder/ringwav.py),
 a 1 s ring, and leaves it there.
 """
@@ -70,8 +71,14 @@ try:
 			ring = RingWriter(os.path.join(folder, "ring.wav"), RATE, len(out), RATE)
 except OSError:
 	pass
+window = None
+if "windowed" in name and sys.platform == "win32":
+	from realwindow import Window
+	window = Window("Avisoft-RECORDER USGH")
 t0 = time.monotonic()
 while not asked:
+	if window is not None and window.Asked() and "stubborn" not in name:
+		break
 	if out is not None and not ("hangs" in name and os.path.exists(os.path.join(folder, "hang"))):
 		for wav in out:
 			wav.Write(b"\x01\x00" * 2500) # 0.1 s; bit 0 high, as an unwired digital input reads

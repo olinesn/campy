@@ -14,6 +14,8 @@ import pytest
 from campy import avisoft, devices, post, session
 from test_session import BOX_TASK, emu_session, start, the_folder, write_config, home # noqa: F401 (home: a fixture)
 from test_syncmatch import SYNC, wav_with_sync
+from campy import panel, recorderkeep
+from test_session import wait_for
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAKE = os.path.join(REPO, "tests", "fake_recorder", "rec_usgh.py")
@@ -1091,6 +1093,80 @@ def test_a_recording_whose_recorder_closes_says_it_at_once_and_records_on(tmp_pa
 	assert record["end"] == "it had closed by itself during the recording (exit code 4)"
 
 
+def keeper_said(folder):
+	# Waits until RECORDER's keeper has written RECORDER's end. Its log says so: on Windows, an avisoft.json being read
+	# can't be replaced
+	log, t0 = os.path.join(folder, "logs", recorderkeep.LOG), time.monotonic()
+	said = ""
+	while "RECORDER USGH: " not in said:
+		assert time.monotonic() - t0 < 30, said or "the keeper said nothing"
+		time.sleep(0.05)
+		if os.path.exists(log):
+			with open(log, encoding="utf-8") as f:
+				said = f.read()
+
+
+@POSIX
+@pytest.mark.parametrize("cameras_end", ["by themselves", "from a panel opened again"])
+def test_campy_session_killed_as_it_records_recorder_is_closed_after_the_cameras_not_before(tmp_path, home, monkeypatch,
+		cameras_end):
+	# Before, campy-acquire (apart from campy-session) recorded to its end, and nothing closed RECORDER: it recorded on
+	# into the finished recording and held the UltraSoundGate, and avisoft.json never got an end. RECORDER's keeper closes
+	# it now (campy/recorderkeep.py; tests/test_recorderkeep.py), also when the page of a panel opened again stops the
+	# recording left running (panel.StopOrphan)
+	import psutil
+	config, clips = emu_session(tmp_path, home, 4 if cameras_end == "by themselves" else 60)
+	(tmp_path / "lab416.ini").write_text("")
+	with open(config, "a") as f:
+		f.write("avisoft: {{config: {}, exe: {}, stop_timeout_s: 3}}\n".format(json.dumps(str(tmp_path / "lab416.ini")),
+			json.dumps(a_program(tmp_path))))
+	proc, lines = start(tmp_path, home, config)
+	left = []
+	try:
+		assert wait_for(lines, r"Audio: recording into"), "".join(lines)
+		folder = the_folder(clips)
+		left.append(psutil.Process(json.loads((folder / "audio" / "avisoft.json").read_text())["pid"]))
+		t0 = time.monotonic()
+		while not (list(folder.glob("*/hosttimes.npy")) and session.AnyFrames(str(folder))): # the cameras record
+			assert proc.poll() is None and time.monotonic() - t0 < 60, "".join(lines)
+			time.sleep(0.05)
+		left.append(psutil.Process(json.loads((folder / "launcher.json").read_text())["parts"]["acquire"]["pid"]))
+		recorder, acquire = left
+		proc.kill()
+		proc.wait(30)
+		if cameras_end != "by themselves":
+			monkeypatch.setattr(panel, "Say", lambda text: None)
+			assert panel.Panel.StopOrphan(None) is None
+		looks = 0
+		while recorderkeep.Runs(acquire):
+			# The cameras first in each look: RECORDER is closed a second after they have ended
+			assert recorderkeep.Runs(recorder) or not recorderkeep.Runs(acquire), "RECORDER closed while the cameras record"
+			assert time.monotonic() - t0 < 90, "campy-acquire didn't end"
+			looks += 1
+			time.sleep(0.1)
+		assert looks > 5 or cameras_end != "by themselves" # killed well before the cameras' end
+		t0 = time.monotonic()
+		while recorderkeep.Runs(recorder):
+			assert time.monotonic() - t0 < 15, "RECORDER still records into {}, {:.0f} s after the cameras ended".format(
+				folder / "audio", time.monotonic() - t0)
+			time.sleep(0.1)
+		keeper_said(folder)
+		record = avisoft.Recorded(str(folder))
+		assert re.fullmatch(r"closed [0-9.]+ s after it was asked to; asked by RECORDER's keeper, as campy-session was gone",
+			record["end"]), record["end"]
+		assert (folder / "Camera0" / "emuclip.mp4").exists()
+		if cameras_end == "by themselves": # past the cameras' last frame
+			assert frames_in(folder / "audio" / "ch1" / "campylab416_00001.wav") >= 4 * 25000
+	finally:
+		for p in left:
+			try:
+				p.kill()
+			except psutil.Error:
+				pass
+		if proc.poll() is None:
+			proc.kill()
+
+
 @POSIX
 def test_no_recording_when_recorder_doesnt_start(tmp_path, home):
 	config, clips = emu_session(tmp_path, home, 2)
@@ -1241,6 +1317,65 @@ def test_the_devices_watch_from_before_campy_live_ends_with_a_start_that_stops(t
 	assert [a for a in alerts_in(s.folder) if a.get("event") == "problem"] == []
 	said = " ".join(text for _, text in s.problems)
 	assert ("No recording" if how != "Ctrl-C" else "Stopped (Ctrl-C) before the recording started") in said, said
+
+
+def a_recording_that_waits(tmp_path, monkeypatch):
+	# As above, with a campy-acquire that records until a file named end is there
+	s, d = a_session_with_recorder(tmp_path, monkeypatch, "windowed.ini", "live", "ready")
+	monkeypatch.setattr(session, "ACQUIRE", "import os, time\nt0 = time.monotonic()\nwhile not os.path.exists({!r}) and "
+		"time.monotonic() - t0 < 120:\n\ttime.sleep(0.05)\n".format(str(tmp_path / "end")))
+	return s, d
+
+
+@pytest.mark.parametrize("error", [session.SessionError, RuntimeError])
+def test_an_error_in_the_recordings_own_code_leaves_recorder_to_its_keeper(tmp_path, home, monkeypatch, error):
+	# campy-session's loop ends with an error while campy-acquire records on. A SessionError leaves the panel open, so
+	# its process doesn't end; Session.Run lets go of the keeper either way
+	s, d = a_recording_that_waits(tmp_path, monkeypatch)
+	told, tell = [], recorderkeep.Keeper.Tell
+
+	def Watch():
+		raise error("in the recording's loop")
+	monkeypatch.setattr(s, "Watch", Watch)
+	monkeypatch.setattr(recorderkeep.Keeper, "Tell", lambda self, **line: told.append(line) or tell(self, **line))
+	try:
+		with pytest.raises(error, match="in the recording's loop"):
+			s.Run()
+		acquire = s.parts["acquire"].process
+		assert told[-2:] == [{"recorder": d.avisoft.proc.pid}, {"until": acquire.pid}] # and never that it was done
+		time.sleep(2 * recorderkeep.PULSE_S) # longer than the keeper takes once the cameras have ended
+		assert acquire.poll() is None and d.avisoft.Running() and avisoft.Recorded(s.folder)["stopped"] is None
+		(tmp_path / "end").touch()
+		assert acquire.wait(30) == 0 and d.avisoft.proc.wait(30) == 0
+		keeper_said(s.folder)
+		assert "; asked by RECORDER's keeper, as campy-session was gone" in avisoft.Recorded(s.folder)["end"]
+	finally:
+		for part in s.parts.values(): # the stand-in campy-live, which campy-session would have stopped, too
+			if part.process is not None:
+				part.process.kill()
+				part.process.wait(30)
+		if d.avisoft.Running():
+			d.avisoft.proc.kill()
+
+
+def test_a_recording_whose_keeper_is_killed_ends_normally(tmp_path, home, monkeypatch):
+	s, d = a_recording_that_waits(tmp_path, monkeypatch)
+	watch, killed = s.Watch, []
+
+	def Watch():
+		if not killed:
+			killed.append(d.keeper.process)
+			killed[0].kill()
+			killed[0].wait(30)
+			(tmp_path / "end").touch()
+		watch()
+	monkeypatch.setattr(s, "Watch", Watch)
+	assert s.Run() == 0, s.problems
+	said = [text for _, text in s.problems]
+	assert len(said) == 1 and said[0].startswith("RECORDER's keeper has ended (") and killed, said
+	assert audio_step(d)["state"] == "done" and not d.avisoft.Running() and d.keeper.process is None
+	end = avisoft.Recorded(s.folder)["end"]
+	assert end.startswith("closed ") and "keeper" not in end
 
 
 # ------------------------------------------------------------------ campy-session post's audio step
