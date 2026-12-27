@@ -8,10 +8,11 @@ campy-session post's audio step (campy/post.py), which puts every frame on the a
 import csv, datetime, json, os, re, signal, stat, statistics, subprocess, sys, threading, time, types, wave
 
 import numpy as np
+import psutil
 
 import pytest
 
-from campy import avisoft, devices, post, session
+from campy import avisoft, devices, post, session, spikeglx
 from test_session import BOX_TASK, emu_session, start, the_folder, write_config, home # noqa: F401 (home: a fixture)
 from test_syncmatch import SYNC, wav_with_sync
 from campy import panel, recorderkeep
@@ -759,6 +760,129 @@ def test_a_configuration_with_no_ring_section_is_refused_with_the_ring_on():
 	for bad in ("[Configuration]\ntypech0=11\n", "[Other]\nflags=2\n", "[Ring]\nflags=1\nflags=2\n"):
 		with pytest.raises(avisoft.AvisoftError, match=r"avisoft\.ring: the configuration has [02] \[Ring\] flags lines"):
 			avisoft.RingConfig(bad)
+
+
+def refuse(monkeypatch, folder, modes):
+	# campy/avisoft.py's open() refused for the files in folder, in these modes, as Windows' Controlled folder access
+	# refuses python.exe a write in Documents: chmod refuses nothing on Windows, nor to root
+	def opened(path, mode="r", *args, **kwargs):
+		if os.path.dirname(path) == str(folder) and mode in modes:
+			raise PermissionError(13, "Permission denied", path)
+		return open(path, mode, *args, **kwargs)
+	monkeypatch.setattr(avisoft, "open", opened, raising=False)
+
+
+@pytest.mark.parametrize("how", ["refused", "no folder", "not replaced"])
+def test_a_configuration_that_cant_be_copied_says_which_file_why_and_what_to_do(tmp_path, monkeypatch, how):
+	# Before, Copy let the OSError out, which nothing around RECORDER's check and start catches
+	a = recorder(tmp_path)
+	folder = tmp_path / "configurations" # RECORDER's
+	out = folder / "campylab416.ini"
+	if how == "refused":
+		refuse(monkeypatch, folder, ("wb",))
+	elif how == "no folder":
+		folder.write_text("") # a file has its name, so it can't be made
+	else:
+		out.mkdir(parents=True) # a folder has the copy's name: campy writes its .tmp file, and can't rename it
+	with pytest.raises(avisoft.AvisoftError) as e:
+		a.Check()
+	said = re.fullmatch(r"avisoft\.config: campy can't write its copy of the configuration for RECORDER, (.+?) \((.+?)\)\. "
+		r"If Windows' Controlled folder access is on, allow (.+) through it \(.+ OneDrive .+", str(e.value))
+	assert said and said.group(1) == str(out), str(e.value)
+	assert how != "refused" or said.group(2) == "Permission denied"
+	# The python.exe to allow: the program that was refused, by its full path
+	assert os.path.isfile(said.group(3)) and (not WINDOWS or os.path.samefile(said.group(3), psutil.Process().exe()))
+	assert list(tmp_path.glob("**/*.tmp")) == []
+
+
+@pytest.mark.parametrize("given", ["a path", "a name", "a name, with the ring on"])
+def test_a_configuration_that_cant_be_read_is_said_by_the_check(tmp_path, monkeypatch, given):
+	# A file kept in OneDrive is listed, but can't be opened while OneDrive is offline. A name used as it is wasn't read
+	# by the check: only the start, which copies it beside the audio, would have found out
+	a = recorder(tmp_path, ring="ring" in given)
+	ini = tmp_path / "lab416.ini"
+	if given != "a path":
+		a.config_folder = str(tmp_path)
+		a.section["config"] = "lab416.ini"
+	refuse(monkeypatch, tmp_path, ("rb",))
+	with pytest.raises(avisoft.AvisoftError) as e:
+		a.Check()
+	assert str(e.value).startswith("avisoft.config: campy can't read {} (Permission denied). ".format(ini)), str(e.value)
+
+
+def with_spikeglx(d, tmp_path, monkeypatch):
+	# The stand-in SpikeGLX (tests/fake_sglx) beside RECORDER: what it says of itself (its state file), as a function
+	path = tmp_path / "sglx.json"
+	path.write_text(json.dumps({"preroll_s": 3.5})) # its first samples there at once, so its start waits for none
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(path))
+	d.sglx = spikeglx.SpikeGLX(session.Section("spikeglx", {"sdk": os.path.join(REPO, "tests", "fake_sglx"),
+		"start_timeout_s": 20}, session.SECTIONS["spikeglx"]), say=lambda text: None)
+	return lambda: json.loads(path.read_text())
+
+
+NOT_ROOT = pytest.mark.skipif(WINDOWS or hasattr(os, "geteuid") and os.geteuid() == 0,
+	reason="chmod makes a folder read-only on Linux and macOS, and not to root")
+
+
+@pytest.mark.parametrize("required", [True, False])
+@pytest.mark.parametrize("by", ["campy's open", pytest.param("the system", marks=NOT_ROOT)])
+def test_recorders_folder_refusing_the_configuration_blocks_or_records_without_audio(tmp_path, home, monkeypatch, by,
+		required):
+	# Before, a PermissionError came out of the panel's checks (it couldn't open this config at all) and of the start:
+	# with required: false nothing was recorded, and with required: true SpikeGLX's run, started just before, ran on
+	d, s, problems = the_devices(tmp_path, required=required)
+	sglx = with_spikeglx(d, tmp_path, monkeypatch)
+	folder = home / "Documents" / "Avisoft Bioacoustics" / "Configurations" / "RECORDER_USGH"
+	folder.mkdir(parents=True)
+	assert d.avisoft.config_folder == str(folder)
+	if by == "campy's open":
+		refuse(monkeypatch, folder, ("wb",))
+	else:
+		folder.chmod(stat.S_IRUSR | stat.S_IXUSR)
+	try:
+		[(level, text)] = [(level, text) for level, text, _ in d.Checks() if "avisoft" in text or "RECORDER" in text]
+		assert level == ("block" if required else "warn")
+		assert "{} (Permission denied)".format(folder / "campylab416.ini") in text
+		if required:
+			with pytest.raises(session.SessionError) as e:
+				d.Before(s)
+			assert str(e.value) == "RECORDER USGH didn't start: " + text
+			assert "startRun" in " ".join(sglx()["calls"]) and not sglx()["running"] # its run started, then stopped
+			assert audio_step(d)["state"] == "failed" and audio_step(d)["text"] == text
+		else:
+			d.Before(s) # the cameras and SpikeGLX record without audio
+			assert d.audio == "none" and problems == ["No audio: " + text] and sglx()["running"]
+			assert {step["name"]: step["state"] for step in d.steps} == {"SpikeGLX": "done", "Audio": "failed",
+				"Cameras": "running"}
+			d.After(s, 0)
+			assert not sglx()["running"]
+	finally:
+		folder.chmod(stat.S_IRWXU)
+	assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize("required", [True, False])
+@pytest.mark.parametrize("how", ["not made", "not written to"])
+def test_an_audio_folder_that_cant_be_written_fails_the_start_or_records_without_audio(tmp_path, home, how, required):
+	d, s, problems = the_devices(tmp_path, required=required)
+	audio = tmp_path / "rec" / "audio"
+	if how == "not made":
+		audio.parent.mkdir()
+		audio.write_text("") # a file has its name
+	else:
+		(audio / "campylab416.ini").mkdir(parents=True) # a folder has the name of the configuration's copy
+	started = []
+	d.avisoft.popen = lambda args, **kwargs: started.append(args)
+	said = "campy can't write to the recording's audio folder, {} (".format(audio)
+	if required:
+		with pytest.raises(session.SessionError) as e:
+			d.Before(s)
+		assert str(e.value).startswith("RECORDER USGH didn't start: " + said), str(e.value)
+	else:
+		d.Before(s)
+		assert d.audio == "none" and len(problems) == 1 and problems[0].startswith("No audio: " + said), problems
+		d.After(s, 0)
+	assert started == [] and audio_step(d)["state"] == "failed" and audio_step(d)["text"].startswith(said)
 
 
 def test_a_ring_buffer_a_reader_holds_is_tried_again_then_kept_and_said(tmp_path, monkeypatch):
