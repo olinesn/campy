@@ -28,7 +28,7 @@ The fit comes by one of two **routes** (bench test B4 picks one; a box with both
 
 **The writer refuses** unless the kernel's TAI offset is 37 s and marked valid (ptp4l's `currentUtcOffsetValid`). A box whose offset is unset would stamp UTC and call it lab time: 37 s off.
 
-Then the box leaves a **refused note** instead, `iobox-clock.refused.json`, in the same format: why it refused, the TAI offset it saw, the time on its own clock (UTC), and where it keeps the raw stamps, so the fit can be redone once the box is fixed. A clock file and a refused note never stand side by side in one folder: writing either removes the other. The box hands either one to campy as text, which campy saves in the recording's folder unchanged.
+Then the box leaves a **refused note** instead, `iobox-clock.refused.json`, in the same format: why it refused, the TAI offset it saw, the time on its own clock (UTC), and where it keeps the raw stamps, so the fit can be redone once the box is fixed. Writing either file removes the other. If that is stopped halfway (on Windows, by a program that holds the old file open), a refused note can be left beside the clock file it withdraws: the note then counts, and the clock file is not used. The box hands either one to campy as text, which campy saves in the recording's folder unchanged.
 
 Each fit also keeps the holdover windows it was cut at, with where each came from: for route a, the Pi's own PTP lock; for route b, the ESP32-P4's lock, which the Pi sees only on its own tap of the PPS.
 

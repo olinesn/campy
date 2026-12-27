@@ -402,16 +402,27 @@ def Text(record):
 
 
 def _WriteText(path, text):
-	# Whole at once: a new file renamed over any old one. A clock file and a refused note for one recording never
-	# stand side by side: writing one removes the other beside it
+	# Whole at once: a new file renamed over any old one. Writing a clock file or a refused note removes the other one
+	# beside it, in the order that is safe to stop at (killed, or on Windows another program holding the old file open):
+	# a note is in place before the clock file it withdraws goes, and Read takes a note over a clock file beside it; a
+	# clock file comes only once the note is gone
 	temp = "{}.{}.partial".format(path, os.getpid())
 	with open(temp, "w", encoding="utf-8") as f:
 		f.write(text)
-	os.replace(temp, path)
 	folder, name = os.path.split(path)
-	other = {FILE: REFUSED_FILE, REFUSED_FILE: FILE}.get(name)
-	if other and os.path.exists(os.path.join(folder, other)):
-		os.remove(os.path.join(folder, other))
+	try:
+		if name == FILE:
+			_Remove(os.path.join(folder, REFUSED_FILE))
+		os.replace(temp, path)
+	finally:
+		_Remove(temp)
+	if name == REFUSED_FILE:
+		_Remove(os.path.join(folder, FILE))
+
+
+def _Remove(path):
+	if os.path.exists(path):
+		os.remove(path)
 
 
 def Refusal(box, reason, tai_offset_s, tai_offset_valid, at_realtime_ns, raw_stamps, time_source=None,
@@ -535,19 +546,19 @@ class ClockFile:
 def Read(path, route=None):
 	"""
 	iobox-clock.json (path: the file, or the folder holding it) as a ClockFile. ClockFileError if it is not one; when
-	the box left a refused note instead, the error says why (and carries the note as .refused).
+	the box left a refused note instead, the error says why (and carries the note as .refused). A note beside a clock
+	file withdraws it: that is what a Save of the note leaves when it is stopped before the old file is gone.
 	"""
 	if os.path.isdir(path):
 		path = os.path.join(path, FILE)
-	if not os.path.exists(path):
-		note = ReadRefused(os.path.dirname(path) or ".")
-		if note is not None:
-			r = note["refused"]
-			error = ClockFileError("{}: none; the box ({}) refused to write it: {}{}".format(path, note.get("box"),
-				r.get("reason"), "; its raw stamps are kept at {}".format(r["raw_stamps"]) if r.get("raw_stamps")
-				else ""))
-			error.refused = note
-			raise error
+	note = ReadRefused(os.path.dirname(path) or ".") if os.path.basename(path) == FILE or not os.path.exists(path) else None
+	if note is not None:
+		r = note["refused"]
+		error = ClockFileError("{}: {}; the box ({}) refused to write it: {}{}".format(path, "withdrawn" if
+			os.path.exists(path) else "none", note.get("box"), r.get("reason"), "; its raw stamps are kept at {}".format(
+			r["raw_stamps"]) if r.get("raw_stamps") else ""))
+		error.refused = note
+		raise error
 	data = _Load(path)
 	if "refused" in data:
 		error = ClockFileError("{}: a refused note, not a clock file: {}".format(path, data["refused"].get("reason")))

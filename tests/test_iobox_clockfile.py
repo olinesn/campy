@@ -220,6 +220,47 @@ def test_a_refused_box_leaves_a_note_that_says_why_and_reading_says_it_too(tmp_p
 	assert os.listdir(rec_dir) == ["iobox-clock.json"]
 
 
+@pytest.mark.parametrize("stop", ["held", "killed"])
+@pytest.mark.parametrize("first,then", [("clock", "note"), ("note", "clock")])
+def test_a_save_stopped_between_its_two_steps_never_leaves_a_withdrawn_clock_file_in_use(tmp_path, sync, monkeypatch,
+		first, then, stop):
+	# Save puts the new file in place and removes the other. Stopped between the two (killed, or Windows refusing to
+	# remove a file another program holds open), a refused note stood beside the clock file it withdrew, and Read took
+	# the clock file
+	board = Board()
+	stamps, up = board.PiStamps(sync, 120)
+	fit = clockfile.FitRouteA(sync, stamps, 37, 2500)
+	text = {"clock": clockfile.Text(clockfile.Record("box", {"a": fit}, "a", **GOOD)), "note": clockfile.Text(
+		clockfile.Refusal("box", "the kernel's TAI offset is 0 s, not 37 s", 0, True, 1_797_778_763_000_000_000, None))}
+	rec_dir = tmp_path / "recording"
+	rec_dir.mkdir()
+	clockfile.Save(rec_dir, text[first])
+	real_remove = os.remove
+
+	def remove(path, *a, **k):
+		if str(path).endswith(".json"):
+			if stop == "killed":
+				raise KeyboardInterrupt
+			raise PermissionError(13, "The process cannot access the file because it is being used by another process",
+				str(path))
+		real_remove(path, *a, **k)
+	monkeypatch.setattr(os, "remove", remove)
+	with pytest.raises((PermissionError, KeyboardInterrupt)): # said at the time
+		clockfile.Save(rec_dir, text[then])
+	monkeypatch.undo()
+	assert not list(rec_dir.glob("*.partial"))
+	with pytest.raises(clockfile.ClockFileError, match="refused to write it: the kernel's TAI offset is 0 s") as e:
+		clockfile.Read(rec_dir)
+	assert e.value.refused["box"] == "box"
+	with pytest.raises(clockfile.ClockFileError, match="refused to write it"): # by the file's own path too
+		clockfile.Read(rec_dir / "iobox-clock.json")
+	# Saved again with nothing in the way, the last word stands, alone
+	clockfile.Save(rec_dir, text[then])
+	assert os.listdir(rec_dir) == ["iobox-clock.json" if then == "clock" else "iobox-clock.refused.json"]
+	if then == "clock":
+		assert (clockfile.Read(rec_dir).Lab(up)[1] == "fit").all()
+
+
 def test_each_fit_keeps_the_holdover_windows_it_was_given_with_their_source(sync):
 	# Route b's holdover is the ESP32-P4's lock, which only the fit knows; the file's top-level holdover is the Pi's
 	board = Board()
