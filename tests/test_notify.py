@@ -311,6 +311,24 @@ def test_a_resolved_message_of_several_lines_is_struck_through_line_by_line(serv
 		"~- Camera0: 4 s~\n~- Camera1: 4 s~ :white_check_mark: resolved after 0 s")
 
 
+@pytest.mark.parametrize("severity", [notify.WARNING, notify.CRITICAL])
+def test_a_problem_over_before_its_first_message_has_gone_is_struck_through_too(service, severity):
+	# The devices' watch raises and resolves a RECORDER hang that is already over in one check, so the first message is
+	# still on its way (here held at the service) when the problem is resolved: what edits it wasn't known yet, and it
+	# stayed as it was, looking open. A critical message goes ahead of the edit; a warning only by its place in line
+	service.gate = threading.Event()
+	n = notify.Notifier("rig", channels=[Bot(service)], say=lambda t: None)
+	n.Problem("avisoft/still", "RECORDER USGH has written no audio", severity)
+	n.Resolved("avisoft/still", "RECORDER USGH writes audio again")
+	service.gate.set()
+	assert n.Flush(10)
+	assert len(service.Texts()) == 2 and "resolved, after" in service.Texts()[1]
+	(update,) = [r[2] for r in service.requests if r[0] == "/api/chat.update"]
+	assert update["ts"] == "1700000000.000001" # the first message's
+	assert update["text"].startswith("~{} *rig*: RECORDER USGH has written no audio~ :white_check_mark: resolved after "
+		.format(notify.ICONS[severity]))
+
+
 # ---------------------------------------------------------------------- failures to send
 
 def test_retry_then_sent(service):

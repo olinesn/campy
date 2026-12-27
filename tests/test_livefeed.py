@@ -585,6 +585,97 @@ def test_rings_left_by_a_killed_recording_are_passed_by(rings, capsys):
 		cams.Close()
 
 
+class SimulatedWait:
+	"""A clock and a sleep for live.Cameras on simulated time: each sleep moves the clock on (a sleep of 0, which
+	only gives up the CPU, by 20 µs), and each frame of `arrivals` (frame number: host ns) is written into every
+	ring once the clock reaches it."""
+
+	def __init__(self, writers, start_ns, arrivals):
+		self.writers, self.now, self.arrivals, self.sleeps, self.at = writers, start_ns, dict(arrivals), [], []
+
+	def clock(self):
+		return self.now
+
+	def sleep(self, seconds):
+		self.sleeps.append(seconds)
+		self.at.append(self.now) # when it went to sleep
+		self.now += int(seconds * 1e9) if seconds > 0 else 20_000
+		for n, at in sorted(self.arrivals.items()):
+			if self.now >= at:
+				for w in self.writers:
+					w.Write(frame(n), n, at)
+				del self.arrivals[n]
+
+
+def test_campy_live_looks_for_a_set_without_sleeping_once_it_is_due(rings):
+	# On Windows time.sleep(0.0005) sleeps about 1 ms (1.0 / 1.4 ms at p50 / p99 on the Dell Pro Tower Plus), so
+	# campy-live, sleeping --poll-ms between looks, saw each set up to that long after its frames were in shared
+	# memory. From --spin-ms before the next set is due (the last set's newest frame plus a frame period) it
+	# looks without sleeping, and sees the set as it comes
+	prefix = name()
+	writers = [rings(livefeed.RingName(prefix, c), (16, 20), np.uint8, slots=4, frameRate=60) for c in range(2)]
+	first = 1_000_000_000
+	period = 1e9 / 60
+	due = first + int(period)
+	sim = SimulatedWait(writers, first + 1_000_000, {2: due + 300_000}) # set 2 comes 0.3 ms after it was due
+	cams = live.Cameras([livefeed.RingName(prefix, c) for c in range(2)], poll=0.0005, spin=0.0015,
+		clock=sim.clock, sleep=sim.sleep)
+	try:
+		assert cams.Attach(wait=5)
+		out = np.empty((2, 16, 20, 1), np.uint8)
+		for w in writers:
+			w.Write(frame(1), 1, first)
+		assert cams.NextSet(out)[0].number == 1 and sim.sleeps == []
+		frames, skipped = cams.NextSet(out)
+		assert frames.number == 2 and skipped == 0
+		# Slept --poll-ms until 1.5 ms before set 2 was due, then only gave up the CPU: seen within 20 µs of
+		# coming, not up to a poll later
+		assert 0 < sim.now - (due + 300_000) <= 20_000
+		first_zero = sim.sleeps.index(0)
+		assert set(sim.sleeps[:first_zero]) == {0.0005} and set(sim.sleeps[first_zero:]) == {0}
+		assert first_zero == int((due - 1_500_000 - (first + 1_000_000)) / 500_000) + 1
+	finally:
+		cams.Close()
+
+
+def test_a_set_that_is_late_is_looked_for_every_poll_again(rings):
+	# A set that hasn't come 3 ms after it was due (the trigger paused, a camera stopped) isn't looked for without
+	# sleeping any longer: campy-live sleeps --poll-ms between looks again, as before, till it comes
+	prefix = name()
+	writers = [rings(livefeed.RingName(prefix, c), (16, 20), np.uint8, slots=4, frameRate=60) for c in range(2)]
+	first = 1_000_000_000
+	due = first + int(1e9 / 60)
+	sim = SimulatedWait(writers, first + 1_000_000, {2: due + 20_000_000}) # 20 ms late
+	cams = live.Cameras([livefeed.RingName(prefix, c) for c in range(2)], poll=0.0005, spin=0.0015,
+		clock=sim.clock, sleep=sim.sleep)
+	try:
+		assert cams.Attach(wait=5)
+		out = np.empty((2, 16, 20, 1), np.uint8)
+		for w in writers:
+			w.Write(frame(1), 1, first)
+		cams.NextSet(out)
+		assert cams.NextSet(out)[0].number == 2
+		zeros = [i for i, s in enumerate(sim.sleeps) if s == 0]
+		# Without sleeping only from 1.5 ms before it was due (the first look after then) till 3 ms after
+		assert zeros == list(range(zeros[0], zeros[-1] + 1))
+		assert due - 1_500_000 <= sim.at[zeros[0]] < due - 1_000_000
+		assert due + 3_000_000 - 20_000 < sim.at[zeros[-1]] <= due + 3_000_000 < sim.at[zeros[-1] + 1]
+		assert set(sim.sleeps[zeros[-1] + 1:]) == {0.0005}
+		# --spin-ms 0: always the poll
+		sim2 = SimulatedWait(writers, due + 21_000_000, {3: due + int(1e9 / 60) + 300_000})
+		cams.spin, cams.clock, cams.sleep = 0, sim2.clock, sim2.sleep
+		assert cams.NextSet(out)[0].number == 3 and set(sim2.sleeps) == {0.0005}
+	finally:
+		cams.Close()
+
+
+def test_looking_without_sleeping_is_on_by_default_on_windows_only():
+	# Timed on a Windows computer, whose 0.5 ms sleep takes about 1 ms; elsewhere --spin-ms turns it on
+	assert (live.SpinDefault(windows=True), live.SpinDefault(windows=False)) == (0.0015, 0.0)
+	assert live.Parser().get_default("spin_ms") == live.SpinDefault() * 1e3
+	assert live.Cameras(["a"]).spin == live.SpinDefault()
+
+
 def half_made(writer):
 	# The writer's ring as campy-acquire leaves it for a moment: the shared memory made,
 	# its header not written yet. Returns what makes it whole again.

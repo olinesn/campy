@@ -47,6 +47,9 @@ What it does:
 Writes <edges>_syncmatch.csv (one row per pulse seen, missing or extra) and
 <edges>_syncmatch.json (the fit and the counts); with --frames N, also
 <edges>_frames.csv: each camera frame's trigger on the recorder's clock.
+For an Open Ephys recording, <edges> is openephys_ttl<line> in the folder
+given; when several of its streams have TTL events, the stream's name is
+added, since each has a clock and results of its own.
 """
 
 import argparse, csv, json, os, sys, wave
@@ -152,9 +155,9 @@ class FrameRule:
 	         the plan and never drifting: at 60 fps the periods run 16,666 and 16,667 us.
 
 	The record (sync.json, or campy-box's cameras.json) says which: period_rule "exact" with fps_num, fps_den (1 when
-	absent), frame0_ns (frame 0's planned rise; 0 when absent) and tick_ns (1000 when absent); else frame_period_us,
-	the floor rule's period. An exact record has no frame_period_us, so a campy from before it refuses the frame
-	times rather than reading them by the floor rule.
+	absent), frame0_ns (frame 0's planned rise; 0 when absent) and tick_ns (1000 when absent), each a whole number
+	(Whole); else frame_period_us, the floor rule's period. An exact record has no frame_period_us, so a campy from
+	before it refuses the frame times rather than reading them by the floor rule.
 	"""
 
 	def __init__(self, rule=FLOOR, period_us=None, fps_num=None, fps_den=1, frame0_ns=0, tick_ns=TICK_NS):
@@ -164,13 +167,13 @@ class FrameRule:
 					period_us))
 			self.period_us = int(period_us)
 		elif rule == EXACT:
-			if not fps_num or int(fps_num) <= 0 or not fps_den or int(fps_den) <= 0:
+			if not fps_num or Whole("fps_num", fps_num) <= 0 or not fps_den or Whole("fps_den", fps_den) <= 0:
 				raise ValueError("the exact rule needs fps_num and fps_den above 0, not {!r}/{!r}".format(fps_num,
 					fps_den))
-			if not tick_ns or int(tick_ns) <= 0:
+			if not tick_ns or Whole("tick_ns", tick_ns) <= 0:
 				raise ValueError("tick_ns must be above 0, not {!r}".format(tick_ns))
-			self.num, self.den = int(fps_num), int(fps_den)
-			self.frame0_ns, self.tick_ns = int(frame0_ns), int(tick_ns)
+			self.num, self.den = Whole("fps_num", fps_num), Whole("fps_den", fps_den)
+			self.frame0_ns, self.tick_ns = Whole("frame0_ns", frame0_ns), Whole("tick_ns", tick_ns)
 			# floor(k x 1e9 x den / num) as k x q + floor(k x r / num): whole numbers that fit 64 bits for any k a
 			# recording reaches (k x 1e9 x den alone does not past ~9e9 / den frames)
 			self.q, self.r = divmod(1_000_000_000 * self.den, self.num)
@@ -271,6 +274,20 @@ def Ratio(fps):
 	if not value.is_integer():
 		raise ValueError("the exact rule takes fps as a whole number or num/den, not {!r}".format(fps))
 	return int(value), 1
+
+
+def Whole(key, value):
+	"""
+	An exact record's number (key: its name) as an int: a whole number, a float with a whole value (60.0, 1.5e9) or a
+	text int() reads ("60"); anything else (true, null, 59.94, inf, NaN) is refused, never cut to a whole number.
+	"""
+	if not isinstance(value, bool):
+		try:
+			if isinstance(value, (int, str)) or float(value).is_integer():
+				return int(value)
+		except (TypeError, ValueError, OverflowError):
+			pass
+	raise ValueError("the exact rule takes {} as a whole number, not {!r}".format(key, value))
 
 
 # ------------------------------------------------------------------ reading the recorder's edges
@@ -684,13 +701,15 @@ def Run(argv=None):
 		result["segment_s"]), summary["residual_us_max"], summary["residual_us_rms"]))
 	for row in [r for r in rows if "note" in r][:20]:
 		print("  {:.6f} s: {}".format(row["recorder_s"], row["note"]))
-	if args.out:
-		stem = args.out
-	elif openephys.IsOpenEphys(args.edges): # in the folder given (or structure.oebin's): openephys_ttl<line>_...
+	stem = os.path.splitext(args.edges)[0]
+	if openephys.IsOpenEphys(args.edges): # in the folder given (or structure.oebin's): openephys_ttl<line>_...
+		recording, _, stream, _ = openephys.Pick(args.edges, args.oe_stream)
+		summary.update(stream=stream, line=args.oe_line)
 		where = args.edges if os.path.isdir(args.edges) else os.path.dirname(os.path.abspath(args.edges))
 		stem = os.path.join(where, "openephys_ttl{}".format(args.oe_line))
-	else:
-		stem = os.path.splitext(args.edges)[0]
+		if len({name for _, name, _ in openephys.TtlFolders(recording)}) > 1: # a second stream's run wrote over the first's
+			stem += "_" + stream
+	stem = args.out or stem
 	with open(stem + "_syncmatch.csv", "w", newline="") as f:
 		w = csv.DictWriter(f, fieldnames=["recorder_s", "width_ms", "pulse", "board_s", "residual_us", "note"])
 		w.writeheader()

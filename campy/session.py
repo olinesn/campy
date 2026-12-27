@@ -58,6 +58,10 @@ The recording comes first:
   not stop within a minute after the recording ended.
 - campy-live-view is only a display: it is tied to campy-session
   (campy/children.py) and dies with it.
+- Avisoft RECORDER (an avisoft: section) records on while the cameras do,
+  whatever happens to campy-session. If campy-session is killed, RECORDER's
+  keeper (campy/recorderkeep.py), a small program started with RECORDER,
+  sends an alert and closes RECORDER once the cameras have ended.
 
 An operant box (a box: section, docs/operant-boxes.md): campy-box runs its task on the outputs board. It is started
 before the view and the cameras, once campy-live is ready, and waits until it has set the board up (box.ready_timeout_s;
@@ -92,6 +96,7 @@ from campy.utils.utils import ExitCodeText
 SCHEMA = 1 # launcher.json's: bumped when a field changes meaning
 VERSION = "campy-launcher/{}".format(SCHEMA)
 LAUNCHER_ENV = "CAMPY_LAUNCHER" # set in campy-acquire's environment: who started it
+ERROR_LOG = "campy-session-error.log" # in <folder>/logs: the traceback of an error that ended a start (StartFailed)
 
 # The config's sections campy-session reads, and campy-acquire never sees.
 # Each key: (the kinds it takes, its default, what it is)
@@ -878,10 +883,17 @@ class Part:
 					else:
 						kwargs["start_new_session"] = True # nor the terminal's hang-up when it closes
 				self.process = subprocess.Popen(self.command, **kwargs)
+		except OSError as e:
+			# Which program it was: Windows' error names no file (StartFailed says it)
+			e.add_note("starting {} with {}".format(self.Program(), self.command[0]))
+			raise
 		finally:
 			out.close() # the child has its own handle
 		self.started = time.time()
 		return self
+
+	def Program(self):
+		return os.path.splitext(os.path.basename(self.log))[0] # "campy-live-view"
 
 	def Running(self):
 		return self.process is not None and self.process.poll() is None
@@ -1030,6 +1042,8 @@ class Session:
 		self.folder = None
 		self.state = "checking"
 		self.parts = {}
+		self.acquire = None # campy-acquire, from before it is started: whether it runs (Recording)
+		self.record = None # video off: session.json's writer (NoVideo)
 		self.live_parts = [] # campy-live, and each time it was started again
 		self.restarts = collections.deque() # when campy-live was started again
 		self.restart_due = None
@@ -1064,6 +1078,14 @@ class Session:
 				True)})
 		else:
 			folder = base
+			# videoFolder itself (sessionFolder false), which may hold a recording already: refused here by campy-acquire's
+			# own rule (newfiles.Check, as it runs it on the folder this gives it, sessionPath), before anything goes in.
+			# Before, this session's logs and launcher.json went into it, and the devices started into it (SpikeGLX's run,
+			# the Pico, RECORDER's avisoft.json), before campy-acquire refused it
+			try:
+				newfiles.Check(newfiles.UseSession(dict(self.config.acquire), folder))
+			except newfiles.WouldOverwrite as e:
+				raise SessionError(str(e))
 			os.makedirs(folder, exist_ok=True)
 		self.folder = folder
 		self.logs = os.path.join(folder, "logs")
@@ -1143,7 +1165,14 @@ class Session:
 				Say("Could not keep this computer awake for this session: {}. Set its sleep timeout to Never.".format(
 					awake.problem))
 			return self.Steps()
+		except Exception as e:
+			if self.folder is None or self.Recording():
+				raise # nothing has started yet; or the recording runs, and goes on without campy-session
+			return self.StartFailed(e)
 		finally:
+			keeper = getattr(self.devices, "keeper", None)
+			if keeper is not None:
+				keeper.LetGo() # an error in the recording's own code: RECORDER, if it still runs, is its keeper's to close
 			try:
 				signal.signal(signal.SIGINT, previous)
 				if self.lock is not None:
@@ -1217,10 +1246,13 @@ class Session:
 		env = dict(os.environ, PYTHONUNBUFFERED="1")
 		env[LAUNCHER_ENV] = VERSION
 		env.pop(newfiles.SESSION_ENV, None)
-		acquire = Part("acquire", [Python(), "-c", ACQUIRE, self.acquireConfig, "--sessionPath", self.folder,
+		acquire = self.acquire = Part("acquire", [Python(), "-c", ACQUIRE, self.acquireConfig, "--sessionPath", self.folder,
 			"--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
 			cwd=os.getcwd(), apart="console" if self.detached else False)
 		acquire.Start()
+		keeper = getattr(self.devices, "keeper", None)
+		if keeper is not None:
+			keeper.Tell(until=acquire.process.pid) # RECORDER's keeper: what RECORDER is kept open for
 		with self.stop_lock: # from here, the page's Stop is campy-acquire's (RequestStop), not the start's (StopStarting)
 			self.parts["acquire"] = acquire
 		if self.StopAsked():
@@ -1238,6 +1270,7 @@ class Session:
 			self.Watch()
 			time.sleep(0.2)
 		if self.device_watch is not None:
+			self.LastDeviceCheck()
 			self.device_watch.Halt() # before the devices stop: their end is no problem
 		self.state = "stopping"
 		code = acquire.code
@@ -1284,8 +1317,8 @@ class Session:
 		Say("Recording into {} (video off: the Pico's bouts and SpikeGLX, no cameras)".format(self.folder))
 		Say("Logs: {}".format(self.logs))
 		params = dict(self.config.acquire, numCams=0, videoFolder=self.folder)
-		record = manifest.Session(params, self.config.resolved.sources, self.config.path, probe=manifest.Probe(ffmpeg=False),
-			say=Say)
+		record = self.record = manifest.Session(params, self.config.resolved.sources, self.config.path,
+			probe=manifest.Probe(ffmpeg=False), say=Say)
 		record.Start(params)
 		self.state = "preparing"
 		self.Status()
@@ -1366,6 +1399,27 @@ class Session:
 			self.Problem("The devices' alerts didn't start ({}): the recording goes on without them.".format(e))
 			self.device_watch = None
 		return self.device_watch
+
+	def LastDeviceCheck(self):
+		"""
+		The devices' watch once more as campy-acquire has ended, before campy
+		stops the devices: it looks every 2 s, so an end in the last 2 s (a USB
+		hub that takes RECORDER and the cameras with it) was said on the page
+		but sent no alert, as NoVideo's last check does. RECORDER is looked at
+		again first (WatchAudio looks every 0.2 s), and the Pico's and
+		SpikeGLX's status is read now, not up to 2 s ago (not from a SpikeGLX
+		that doesn't answer: waiting for it would hold up the end). An error
+		here is said: the recording's end goes on.
+		"""
+		devices = self.devices
+		try:
+			if devices.avisoft is not None and not devices.avisoft.Running():
+				devices.WatchAudio(self, ended=True)
+			if (devices.cached.get("spikeglx") or {}).get("answers", True):
+				devices.cached_at = 0.0
+			self.device_watch.Check(force=True)
+		except Exception as e:
+			Say("The devices' last check failed ({}): one that ended just before the cameras may have sent no alert.".format(e))
 
 	def StopDevices(self, code):
 		# A start that stops before campy-acquire: what Devices.Before started (SpikeGLX's run, RECORDER) is stopped,
@@ -1807,6 +1861,95 @@ class Session:
 		self.StopDevices(1)
 		self.Status()
 		return 1
+
+	def Recording(self):
+		# Whether the recording itself has started, which an error in campy-session must never stop: campy-acquire (its
+		# process, there before parts has it), or with video off the Pico's session, also one whose start's answer was lost
+		if self.config.video:
+			return self.acquire is not None and self.acquire.process is not None
+		pico = self.devices.pico
+		return bool(self.devices.pico_started or self.state == "recording" and pico is not None and pico.Running())
+
+	def StartFailed(self, e):
+		"""
+		A start that ends on an error none of its steps expects (e), such as a
+		view whose python is gone, once the recording has its folder and before
+		it runs (Recording): what had started is ended, as
+		StoppedBeforeRecording ends it, each part on its own, so that one that
+		fails to end leaves none of the others running. Then it is said as a
+		failed start, with what may still be running (LeftRunning), exit code 1,
+		its traceback kept (KeepError). One problem, the first: the panel's page
+		shows no other after a start that recorded nothing. Before December 2026
+		SpikeGLX's run and RECORDER went on with nothing to stop them, and the
+		panel ended with a traceback.
+		"""
+		self.state = "failed"
+		at, devices, errors = Stamp(time.time()), self.devices, {}
+		why = str(e) if isinstance(e, SessionError) else "; ".join(["{}: {}".format(type(e).__name__, e)] +
+			getattr(e, "__notes__", []))
+		kept = self.KeepError()
+		recorder = devices.avisoft.proc if devices is not None and devices.avisoft is not None else None
+
+		def Try(what, call):
+			try:
+				call()
+			except Exception as again:
+				errors[what] = "{}: {}".format(type(again).__name__, again)
+				self.KeepError()
+
+		def Tell(state, text): # on the console, and on the page as one of the devices' steps
+			Say(text) if devices is None else devices.Step("Start", state, text)
+		Try("console", lambda: Tell("running", "the start failed ({}): what it had started is being stopped".format(why)))
+		for end in [self.EndBox, self.EndLive, self.EndWatch] + [part.End for part in self.parts.values()]:
+			Try("parts", end) # the parts' own ends: the view's, and that of one of the three that hasn't ended
+		if devices is not None:
+			if self.device_watch is not None:
+				self.device_watch.Halt() # their end is no problem
+			Try("devices", lambda: devices.After(self, 1))
+			Try("RECORDER", lambda: devices.StopAudio(self)) # when After failed before it came to it
+		left = self.LeftRunning(recorder, errors.get("devices"))
+		ended = "Not all that it had started is stopped. This may still be running: {}. Check it before the next " \
+			"start.".format("; ".join(left)) if left else "What it had started is stopped."
+		text = "No recording: the start failed ({}). {}{}".format(why, ended,
+			" The whole error, for whoever looks into it: {}".format(kept) if kept else "")
+		self.problems.insert(0, (at, text))
+		Try("console", lambda: Tell("failed", text))
+		Try("alerts", lambda: self.EndDeviceWatch(why="the start failed ({}). {}".format(why, ended[:-1])))
+		if self.record is not None:
+			self.no_video_end = {"clean": False, "why": text}
+			Try("session.json", lambda: self.record.End(error=text, exit_code=1))
+		Try("launcher.json", self.Status)
+		return 1
+
+	def LeftRunning(self, recorder, error):
+		# What a failed start may have left running, by name, and why. recorder: RECORDER's process, when it had started;
+		# error: the one that Devices.After ended on, which is no SpikeGLXError (that one is in SpikeGLX's step)
+		left = [part.Program() for part in self.parts.values() if part.Running()]
+		if self.devices is not None:
+			steps = {step["name"]: step for step in self.devices.steps}
+			sglx, gate = steps.get("SpikeGLX", {}), steps.get("Gate check", {})
+			if self.devices.sglx_started:
+				left.append("SpikeGLX ({})".format(sglx.get("text") if sglx.get("state") == "failed" else
+					"its run didn't stop: {}".format(error)))
+			elif sglx.get("state") == "running":
+				left.append("SpikeGLX (its run was just being started)")
+			if gate.get("state") == "running":
+				left.append("the Pico (its gate check was running)")
+		if recorder is not None and recorder.poll() is None:
+			left.append("RECORDER (it hasn't closed)")
+		return left
+
+	def KeepError(self):
+		# The traceback of the error being handled, added to ERROR_LOG: its path; on the console when it can't be written
+		import traceback
+		path = os.path.join(self.logs, ERROR_LOG)
+		try:
+			with open(path, "a", encoding="utf-8", errors="backslashreplace") as f:
+				f.write("{}\n{}\n".format(Stamp(time.time()), traceback.format_exc()))
+			return path
+		except OSError:
+			traceback.print_exc()
+			return None
 
 	def EndLive(self):
 		# campy-live ends once the feed has; else its stop file, then it is ended

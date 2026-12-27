@@ -11,13 +11,14 @@ import shutil
 import subprocess
 import sys
 import time
+import wave
 
 import numpy as np
 import pytest
 
 import yaml
 
-from campy import keepawake, post, session
+from campy import avisoft, keepawake, post, session
 from test_emu import write_clip
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -324,6 +325,29 @@ def test_running_again_does_only_what_is_not_done(tmp_path, capsys):
 
 
 # ------------------------------------------------------------------ align
+
+def test_running_again_mends_a_wav_file_recorder_still_held(tmp_path, monkeypatch):
+	# RECORDER, stuck after its kill, still has its .wav file open as the steps run: the audio step fails, saying so.
+	# campy-session post again, once RECORDER has gone, puts the file's header back and matches it
+	from test_avisoft import hold, killed_recording # here: it imports test_session, which imports this file
+	folder, wav, n = killed_recording(tmp_path)
+	(folder / "launcher.json").write_text(json.dumps({"parts": {"acquire": {"state": "ended", "exit_code": 0}}}))
+	(folder / "Camera0").mkdir()
+	write_metadata(folder / "Camera0" / "metadata.csv", framesWritten=100)
+	was = wav.read_bytes()
+	with hold(wav):
+		monkeypatch.setattr(avisoft.time, "sleep", lambda s: None)
+		state, text = post.Run(str(folder), {}, only=["audio"], out=io.StringIO())["audio"]
+	assert state == "failed" and "Another program may have it open: once none has, campy-session post" in text, text
+	assert wav.read_bytes() == was
+	state, text = post.Run(str(folder), {}, only=["audio"], out=io.StringIO())["audio"]
+	assert state == "done" and "{0} of {0} pulses matched".format(n) in text and "campy put back the header" in text, text
+	with wave.open(str(wav)) as w:
+		assert (w.getframerate(), 2 * w.getnframes()) == (25000, len(was) - 44)
+	record = avisoft.Recorded(str(folder)) # channel 2's was mended the first time
+	assert sorted(m["file"] for m in record["mended"]) == [os.path.join(ch, "audio_00001.wav") for ch in ("ch1", "ch2")]
+	assert "not_mended" not in record
+
 
 def frame_times(folder, missed=(), frames=12, rate=20):
 	# frametimes.npy for frames triggers apart from the missed ones, and arrival times, as campy writes them
