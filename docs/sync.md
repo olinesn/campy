@@ -272,7 +272,11 @@ Each microphone hears the room, not just its own noise. In a 30 s recording with
 
 The steady 20.1 kHz tone is a sound in that room: both microphones hear it and the empty input doesn't. Finger snaps near the microphones took both to full scale (0 dBFS). The empty input takes about 6 s after RECORDER starts to settle from a DC offset.
 
-The other keys: `exe` (RECORDER's program, by default where its installer puts it), `window` (step 1) and `still_s` (step 3). The start and stop are tested with a stand-in RECORDER (`tests/test_avisoft.py`), including whole `campy-session run` recordings with emulated cameras.
+The other keys: `exe` (RECORDER's program, by default where its installer puts it), `window` (step 1) and `still_s` (step 3).
+
+**The three times** are in seconds: `start_timeout_s` and `stop_timeout_s` take a number above 0 (at most 4294967, 49 days), `still_s` 0 or more. campy-session and the panel refuse any other value, `-1`, `.nan` and `.inf` included, before anything starts, and name the key. There is no "no limit": for a long wait, give a large number, such as `stop_timeout_s: 3600` (an hour). Before campy checked them, `stop_timeout_s: -1` killed RECORDER as soon as it was asked to close, which can cut the end of the audio, and `still_s: .nan` turned the check for a hang off without a word.
+
+The start and stop are tested with a stand-in RECORDER (`tests/test_avisoft.py`), including whole `campy-session run` recordings with emulated cameras.
 
 **How far behind a live reader of RECORDER is** (`tools/ring_delay.py`): with `ring: true` (above), to measure how long after a sound a program reading `audio\ring.wav` has it, start this on the computer that records, with the recording:
 

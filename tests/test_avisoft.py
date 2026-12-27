@@ -10,8 +10,9 @@ import csv, datetime, json, os, re, signal, stat, statistics, subprocess, sys, t
 import numpy as np
 
 import pytest
+import yaml
 
-from campy import avisoft, devices, post, session
+from campy import avisoft, devices, panel, post, session
 from test_session import BOX_TASK, emu_session, start, the_folder, write_config, home # noqa: F401 (home: a fixture)
 from test_syncmatch import SYNC, wav_with_sync
 
@@ -318,6 +319,44 @@ def test_the_section_is_checked(tmp_path):
 	a.section = dict(a.section, exe=str(tmp_path / "rec_usgh.exe"))
 	with pytest.raises(avisoft.AvisoftError, match=r"isn't at .*rec_usgh\.exe \(avisoft\.exe\)"):
 		a.Check()
+
+
+def config_saying(tmp_path, line=None):
+	# A config file as someone types it, its avisoft: section with line in it: YAML reads .nan, true and the rest
+	ini = tmp_path / "lab416.ini"
+	ini.write_bytes(INI.encode())
+	path = tmp_path / "c.yaml"
+	path.write_text("numCams: 1\nvideoFolder: {}\navisoft:\n  config: {}\n  exe: {}\n{}".format(
+		json.dumps(str(tmp_path / "videos")), json.dumps(str(ini)), json.dumps(FAKE), "  {}\n".format(line) if line else ""))
+	return str(path)
+
+
+# 4294968 s is more milliseconds than the 32 bits Windows waits by, where some such numbers are a wait of 0
+@pytest.mark.parametrize("key, given", [(key, given) for key in ("start_timeout_s", "stop_timeout_s") for given in
+	("-1", "0", ".nan", ".inf", "-.inf", "4294968", "true")] + [("still_s", given) for given in
+	("-1", ".nan", ".inf", "-.inf", "true")])
+def test_a_time_campy_cant_wait_by_is_refused_before_anything_starts(tmp_path, home, capsys, key, given):
+	# stop_timeout_s: -1, meant as "no limit", killed RECORDER at every stop, which can cut the end of the audio, and
+	# still_s: .nan turned the watch for a RECORDER that hangs off without a word (the red-team pass of 21 December 2026)
+	config = config_saying(tmp_path, "{}: {}".format(key, given))
+	says = "avisoft.{}: {!r} is not {}".format(key, yaml.safe_load(given), "a whole number or a number." if given == "true"
+		else "0 or a number of seconds above it. To turn the watch for a hang off, give 0." if key == "still_s" else
+		"a number of seconds above 0 (at most 4294967, 49 days). There is no \"no limit\" here: for a long wait, give a "
+		"large number, such as 3600 (an hour).")
+	with pytest.raises(session.SessionError) as refused:
+		panel.Panel(config, browser=False)
+	assert str(refused.value) == says
+	assert session.RunMain([config]) == 1
+	assert capsys.readouterr().err == "campy-session: {}\n".format(says)
+	assert not (tmp_path / "videos").exists() # nothing started: no recording's folder
+
+
+@pytest.mark.parametrize("line", [None, "start_timeout_s: 90", "start_timeout_s: 0.5", "stop_timeout_s: 3600",
+	"stop_timeout_s: 0.5", "stop_timeout_s: 4294967", "still_s: 0", "still_s: 2.5", "still_s: 60"])
+def test_an_ordinary_time_is_taken_as_given(tmp_path, home, line):
+	d = devices.Devices(session.Config(config_saying(tmp_path, line)), say=lambda text: None)
+	times = {key: d.avisoft.section[key] for key in ("start_timeout_s", "stop_timeout_s", "still_s")}
+	assert times == dict({"start_timeout_s": 20, "stop_timeout_s": 30, "still_s": 10}, **yaml.safe_load(line or "{}"))
 
 
 # ------------------------------------------------------------------ RECORDER's window (avisoft.window)
