@@ -133,9 +133,9 @@ def test_the_command_reads_csv_and_npy_and_writes_frame_times(tmp_path, capsys):
 	written = list(csv.DictReader(open(tmp_path / "edges_syncmatch.csv")))
 	assert sum(1 for row in written if row["note"].startswith("missing")) == summary["missing"] > 0
 	assert json.loads((tmp_path / "edges_syncmatch.json").read_text())["matched"] == n
-	# Sample numbers someone exported are taken as given: campy can't tell first samples from times already placed
-	assert summary["edge_shift_us"] == 0 and summary["edges_placed"].startswith("as given")
-	assert summary["sample_rate_hz"] is None and "placed half a sample" not in said
+	# Sample numbers someone exported are taken as given: campy can't tell first samples from times already corrected
+	assert summary["sync_delay_us"] == 0 and summary["sync_delay_from"].startswith("none")
+	assert summary["sample_rate_hz"] is None and "Taken off" not in said
 	# The rises alone, in seconds, as an array
 	np.save(tmp_path / "rises.npy", r)
 	summary, _ = syncmatch.Run([str(tmp_path / "rises.npy"), "--sync", str(tmp_path / "sync.json")])
@@ -409,10 +409,10 @@ def test_a_wav_without_the_sync_line_says_why(tmp_path):
 		syncmatch.Run(args + ["--wav-channel", "2", "--sample-rate", "30000"])
 
 
-def test_a_sampled_lines_edges_are_placed_half_a_sample_before_their_first_samples(tmp_path, capsys):
-	# A recorder sees each sync edge at the first sample on its new level, on average half a sample after the edge.
-	# Taken at those samples, every frame time in _frames.csv came out half a sample late: 20 us at 25 kHz, a fifth
-	# of the audio's 100 us target. Placed half a sample earlier, they are right on average
+def test_a_sampled_recorders_half_sample_is_taken_off_the_frame_times_and_never_off_the_pulses(tmp_path, capsys):
+	# An ideal sampled input shows each sync edge at the first sample on its new level, on average half a sample after
+	# the edge. Fitted at those samples, every frame time in _frames.csv came out half a sample late: 20 us at 25 kHz.
+	# The fit takes the half sample off; what the recorder recorded stays as it is
 	offset_s, rate, hz = 2.0, 1.0001, 25000
 	wav_with_sync(tmp_path / "audio.wav", SYNC, ["sync"], sample_rate=hz, seconds=120.0, offset_s=offset_s, rate=rate)
 	(tmp_path / "sync.json").write_text(json.dumps(dict(SYNC, pin=7)))
@@ -426,8 +426,28 @@ def test_a_sampled_lines_edges_are_placed_half_a_sample_before_their_first_sampl
 	err_us = (got_s - true_s) * 1e6
 	assert abs(err_us.mean()) < 4 # a tenth of a sample; half a sample (+20 us) before
 	assert np.abs(err_us).max() < 10
-	assert summary["edges_placed"].startswith("half a sample before") and summary["edge_shift_us"] == 20.0
-	assert summary["sample_rate_hz"] == hz and "placed half a sample (20.0 us at 25000 Hz)" in capsys.readouterr().out
-	# The rows give each edge where it was placed: the sample's time less half a sample
-	first = next(r for r in rows if r.get("pulse") == 0)
-	assert (first["recorder_s"] * hz) % 1 == pytest.approx(0.5, abs=1e-3)
+	assert summary["sync_delay_us"] == 20.0 and "not measured" in summary["sync_delay_from"]
+	assert summary["sample_rate_hz"] == hz and "Taken off the fit and the frame times: 20.0 us" in capsys.readouterr().out
+	# Every pulse's row is the sample the recorder saw it at, which rounding gives back exactly...
+	with open(tmp_path / "audio_syncmatch.csv") as f:
+		seen = [r for r in csv.DictReader(f) if not r["note"].startswith("missing")]
+	first_samples, _, _ = syncmatch.ReadWavBit(str(tmp_path / "audio.wav"), 1, 0)
+	assert [round(float(r["recorder_s"]) * hz) for r in seen] == [int(s) for s in first_samples]
+	assert all(abs(float(r["recorder_s"]) * hz - round(float(r["recorder_s"]) * hz)) < 0.01 for r in seen)
+	# ...and less the delay the .json states, it lands on the .json's fit, its residual away
+	a, b = summary["lines"][0]["a"], summary["lines"][0]["b"]
+	assert summary["fit"] == "line" and len(seen) > 150
+	for r in seen:
+		off_us = (float(r["recorder_s"]) - summary["sync_delay_us"] / 1e6 - (a + b * float(r["board_s"]))) * 1e6
+		assert off_us == pytest.approx(float(r["residual_us"]), abs=1.0)
+
+
+def test_a_missing_pulses_row_is_where_the_recorder_would_have_shown_it(tmp_path):
+	# Beside the recorded pulses, so on their terms: the fit's time plus the recorder's delay
+	r, f, _ = recorder(SYNC, hours=0.05)
+	result = syncmatch.Match(np.delete(r, 40), SYNC, np.delete(f, 40), delay_s=0.0)
+	late = syncmatch.Match(np.delete(r, 40) + 1e-3, SYNC, np.delete(f, 40) + 1e-3, delay_s=1e-3)
+	assert late["offset_s"] == pytest.approx(result["offset_s"], abs=1e-9) # the delay is off the fit
+	missing = [row for row in syncmatch.Rows(np.delete(r, 40) + 1e-3, np.delete(f, 40) + 1e-3, late) if "missing" in
+		row.get("note", "")]
+	assert min(abs(row["recorder_s"] - (r[40] + 1e-3)) for row in missing) < 50e-6

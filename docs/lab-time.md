@@ -53,7 +53,7 @@ For each stream it writes `<name>_labtime.csv` in the recording's folder:
 
 `status` is `fit` (on both fits), `gap` (in a gap of the box's fit or its holdover: bridged by a straight line, not verified), or `none` (no lab time: `lab_ns` is empty). A stretch with no lab time makes the stream "not verified" too. `to_next` is `gap` where the recorder's own sync line had no pulse for 5 s or more before the next row (unplugged?). Lab times are whole nanoseconds, about 1.8 × 10¹⁸: read them as 64-bit integers.
 
-On a sampled line (a `.wav`, Open Ephys), an edge shows at its first sample on the new level, so it fell somewhere in the sample before. `campy-labsync` fits each edge half a sample earlier, as `campy-syncmatch` places them ([where a sampled edge is placed](sync.md#matching-the-recorders-pulses-campy-syncmatch)). Without that, every lab time came out half a sample late (20 µs at 25 kHz) in the tests below. Its rows still name each pulse's sample.
+On a sampled line (a `.wav`, Open Ephys), an edge shows at its first sample on the new level, so it fell in the sample before: half a sample earlier on average. `campy-labsync` takes that half sample off its fit, as `campy-syncmatch` does ([how late the recorder shows the sync line](sync.md#matching-the-recorders-pulses-campy-syncmatch)), and `labclock.json` says so for each stream (`sync_delay_us`, `sync_delay_from`). Without it, every lab time came out half a sample late (20 µs at 25 kHz) in the tests below. Its rows still name each pulse's own sample.
 
 It writes `labclock.json` (`campy-labclock/1`), with the box's clock (route, holdover, gaps, residuals, checks) and, for each stream, its match, its start and end on lab time, what is not verified and why, an error estimate and a **verdict**:
 
@@ -95,4 +95,4 @@ Each case of the lab clock's bench test B10 is reported as above:
 - a missing `iobox-clock.json`;
 - a box 37 s off, either refused by its own writer or on UTC.
 
-**Not checked on real hardware:** no box exists yet. SpikeGLX's NI and OneBox streams need their edges exported to a `.csv` or `.npy` for `--stream` (campy has no SpikeGLX reader on `dev`), and probe streams need TPrime first. The half-sample placement is how a sampled input should behave: B7 checks it on each real recorder.
+**Not checked on real hardware:** no box exists yet. SpikeGLX's NI and OneBox streams need their edges exported to a `.csv` or `.npy` for `--stream` (campy has no SpikeGLX reader on `dev`), and probe streams need TPrime first. No recorder's own delay has been measured: the half sample taken off is how a sampled input should behave, and neither the residuals nor the bench tests planned so far can show whether a real one differs.

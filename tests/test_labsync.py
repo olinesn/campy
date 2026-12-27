@@ -417,6 +417,33 @@ def test_an_open_ephys_stream_given_by_hand_is_put_on_lab_time(rec):
 	assert np.percentile(np.abs(lab - truth), 99) < 5_000 # 30 kHz samples (33 us), fitted through ~400 pulses
 
 
+def test_both_tools_take_off_the_one_shared_delay_and_neither_moves_what_was_recorded(rec, monkeypatch):
+	# How late a recorder shows the sync line is one value (syncmatch.SYNC_DELAY_SAMPLES): a measured one put there
+	# moves campy-syncmatch's fit and campy-labsync's lab times by the same time, and no pulse's own sample
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	path = audio(rec, sync)
+	session(rec, board)
+
+	def both():
+		_, _, s = run(rec, "--no-session")
+		summary, pulses = syncmatch.Run([str(path), "--sync", str(rec / "sync.json"), "--out", str(rec.parent / "alone")])
+		r = rows(rec, "audio")
+		return (s["audio"], summary, [x["sample"] for x in r], [p["recorder_s"] for p in pulses],
+			np.array([int(x["lab_ns"]) for x in r], np.int64))
+	stream, summary, sample, recorded, lab = both()
+	assert stream["sync_delay_us"] == summary["sync_delay_us"] == pytest.approx(0.5e6 / FS, abs=1e-3)
+	assert stream["sync_delay_from"] == summary["sync_delay_from"] and "not measured" in summary["sync_delay_from"]
+	monkeypatch.setattr(syncmatch, "SYNC_DELAY_SAMPLES", 2.5)
+	stream_, summary_, sample_, recorded_, lab_ = both()
+	assert stream_["sync_delay_us"] == summary_["sync_delay_us"] == pytest.approx(2.5e6 / FS, abs=1e-3)
+	assert sample_ == sample and recorded_ == recorded # as the recorder saw them
+	more_us = 2e6 / FS
+	assert (summary["recorder_s_at_board_0"] - summary_["recorder_s_at_board_0"]) * 1e6 == pytest.approx(more_us, abs=0.1)
+	assert np.abs((lab_ - lab) / 1e3 - more_us).max() < 1.5 # a sample is later on lab time by as much; board us are whole
+
+
 @pytest.mark.parametrize("change,said", [(dict(frame0_ns=None), "frame0_ns as a whole number, not None"),
 	(dict(fps_num=59.94), "fps_num as a whole number, not 59.94"), (dict(period_rule="other"), "period_rule")])
 def test_a_frame_rule_that_cannot_be_read_is_reported_for_the_cameras_and_the_audio(rec, change, said):

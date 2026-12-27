@@ -101,8 +101,8 @@ def test_campy_syncmatch_reads_a_record_node_from_its_command_line(tmp_path, cap
 
 def test_frame_times_from_a_record_node_are_right_on_average_not_half_a_sample_late(tmp_path):
 	# Open Ephys registers each TTL change at the first sample after it: taken there, the fit and every frame time
-	# came out half a sample late (17 us at 30 kHz, a third of the 50 us target). campy-syncmatch places each edge
-	# half a sample earlier
+	# came out half a sample late (17 us at 30 kHz, a third of the 50 us target). campy-syncmatch takes the half
+	# sample off its fit
 	sync = real_sync_json(tmp_path)
 	node, _ = record_node(tmp_path, sync)
 	summary, _ = syncmatch.Run([str(node), "--sync", sync, "--frames", "7000"])
@@ -115,7 +115,7 @@ def test_frame_times_from_a_record_node_are_right_on_average_not_half_a_sample_l
 	true_s = 1_234_567 / 30000 + 4.0 + (1 + 37e-6) * rule.RiseUs(k) / 1e6 # record_node's clock, from sample 0
 	err_us = (got_s - true_s) * 1e6
 	assert abs(err_us.mean()) < 3 # a tenth of a sample; +16.7 us before
-	assert summary["edge_shift_us"] == pytest.approx(16.667, abs=1e-3) and summary["sample_rate_hz"] == 30000
+	assert summary["sync_delay_us"] == pytest.approx(16.667, abs=1e-3) and summary["sample_rate_hz"] == 30000
 
 
 def test_every_way_of_naming_the_recording_reads_the_same(tmp_path):
