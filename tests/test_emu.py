@@ -132,35 +132,52 @@ class Value:
 	value = 0.0
 
 
-def test_an_emu_camera_waits_for_the_shared_start(clip):
+def slow_clip(clip, clock):
+	# The clip's own frames, each taking 7 ms of clock (a FakeClock) to read
+	frames = emu.Clip(clip)
+	read = frames.get_data
+
+	def get_data(n):
+		clock.sleep(0.007)
+		return read(n)
+	frames.get_data = get_data
+	return frames
+
+
+def test_an_emu_camera_waits_for_the_shared_start(clip, monkeypatch):
+	# On a clock of the test's own, as the test below: on the real one, a computer that holds the test up by 30 ms after
+	# frame 3 (40 ms in the one below) fails it
+	clock = FakeClock()
+	monkeypatch.setattr(emu, "time", clock)
 	start = Value()
-	camera = emu.EmulatedCamera(emu.Clip(clip), 20, start)
+	camera = emu.EmulatedCamera(slow_clip(clip, clock), 20, start)
 	try:
 		# Until campy's main process says go: no frame, as a triggered camera waits for its trigger
-		t = time.perf_counter()
+		asked = clock.t
 		with pytest.raises(emu.NotStarted):
 			emu.GrabFrame(camera, 0)
-		assert 0.04 < time.perf_counter() - t < 0.5
+		assert clock.t - asked == pytest.approx(emu.WAIT_FOR_START_SEC, abs=0.0011) # it looks every 1 ms
 		emu.StartClock(start, lead=0.1)
-		assert start.value > time.perf_counter()
+		assert start.value == pytest.approx(clock.t + 0.1)
 		for n in range(4):
 			emu.GrabFrame(camera, n)
-			# Frame n at the start plus n frame periods, not before
-			assert time.perf_counter() >= start.value + n / 20.0
-		assert time.perf_counter() - (start.value + 3 / 20.0) < 0.03
+			# Frame n at the start plus n frame periods, not before, and no later for the time it takes to read
+			assert clock.t == pytest.approx(start.value + n / 20.0)
 	finally:
 		camera.close()
 
 
-def test_without_a_shared_start_an_emu_camera_starts_its_own_clock(clip):
+def test_without_a_shared_start_an_emu_camera_starts_its_own_clock(clip, monkeypatch):
 	# Outside campy-acquire (and as before): frame 0 at once, then on time
-	camera = emu.EmulatedCamera(emu.Clip(clip), 20)
+	clock = FakeClock()
+	monkeypatch.setattr(emu, "time", clock)
+	camera = emu.EmulatedCamera(slow_clip(clip, clock), 20)
 	try:
-		t = time.perf_counter()
+		asked = clock.t
 		emu.GrabFrame(camera, 0)
-		assert time.perf_counter() - t < 0.04
+		assert camera.startTime == asked and clock.t == pytest.approx(asked + 0.007) # as soon as it is read
 		emu.GrabFrame(camera, 2)
-		assert time.perf_counter() >= camera.startTime + 0.1
+		assert clock.t == pytest.approx(asked + 0.1)
 	finally:
 		camera.close()
 
