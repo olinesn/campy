@@ -313,27 +313,40 @@ def test_the_clips_frames_are_counted_without_decoding(tmp_path):
 	assert emu.ClipFrames(str(bad)) is None
 
 
-def test_an_emulated_camera_unplugged_and_plugged_back_in(monkeypatch):
+@pytest.mark.parametrize("held_up_s", [0, 0.1])
+def test_an_emulated_camera_unplugged_and_plugged_back_in(monkeypatch, held_up_s):
 	# CAMPY_EMU_FAULTS "1:lost@3+0.2": CameraLost from frame 3 on, until Reopen finds it back 0.2 s later; its clock
-	# starts again at 0, and its next frame is the next pulse's
-	import time
-	from campy.cameras import emu, unicam
+	# starts again at 0, and its next frame is the next pulse's. On a clock of the test's own: on the real one, a busy
+	# computer that held the test up by 0.1 s before that frame (held_up_s) made it a later pulse's, and the test failed
+	# (GitHub's ARM runner, 27 December 2026)
+	from campy.cameras import unicam
+	clock = FakeClock()
+	monkeypatch.setattr(emu, "time", clock)
 	assert emu.Faults(1, "1:lost@3+0.2") == [("lost", 3, 0.2)]
-	camera = emu.EmulatedCamera(types.SimpleNamespace(get_data=lambda n: n), 100.0, None, emu.Faults(1, "1:lost@3+0.2"))
+
+	def read(n): # a clip whose every frame takes 7 ms to read
+		clock.sleep(0.007)
+		return n
+	camera = emu.EmulatedCamera(types.SimpleNamespace(get_data=read), 100.0, None, emu.Faults(1, "1:lost@3+0.2"))
+	started = clock.t
 	assert [camera.get_data(n) for n in range(3)] == [0, 1, 2]
+	assert camera.startTime == started
 	with pytest.raises(unicam.CameraLost):
 		camera.get_data(3)
+	unplugged = clock.t
 	params = {"cameraName": "Camera1"}
 	assert emu.Reopen(params, camera) is None # not yet
-	time.sleep(0.25)
+	clock.t = unplugged + 0.199
+	assert emu.Reopen(params, camera) is None # nor just before its 0.2 s
+	clock.t = started + 0.275 # half-way from pulse 27 to pulse 28
 	assert emu.Reopen(params, camera) is camera
+	clock.sleep(held_up_s)
 	grab = emu.GrabFrame(camera, 3)
 	n = emu.GetImageArray(grab) # the next pulse's frame, not frame 3's
-	assert n >= 20, n
-	# Its clock from 0 as it was plugged back in, and the frame stamped on its pulse: within a period of that
-	stamp = emu.GetTimeStamp(grab)
-	assert 0 <= stamp < 0.05, stamp
-	assert abs(camera.startTime + n / 100.0 - camera.clockStart - stamp) < 1e-9
+	assert n == (38 if held_up_s else 28)
+	# Its clock from 0 as it was plugged back in, and the frame stamped on its pulse, though it was read 2 ms after it
+	assert clock.t == pytest.approx(started + n / 100.0 + 0.002)
+	assert emu.GetTimeStamp(grab) == pytest.approx(held_up_s + 0.005)
 
 
 def test_after_a_replug_the_emulated_camera_keeps_to_its_own_pulses_whatever_number_campy_gives():
