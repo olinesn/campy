@@ -447,7 +447,8 @@ class Avisoft:
 	def ConfigName(self):
 		"""(the /CFG= name, the .ini's path): a path is copied into RECORDER's folder as campy<name>.ini first, its
 		name in letters and digits only (RECORDER fails to record with a configuration whose name has an underscore).
-		With avisoft.ring, a name is copied so too, and the copy has its ring buffer on (RingConfig)."""
+		With avisoft.ring, a name is copied so too, and the copy has its ring buffer on (RingConfig). AvisoftError when
+		the .ini can't be read, or its copy can't be written."""
 		given = self.section["config"]
 		ring = bool(self.section.get("ring"))
 		if os.path.dirname(given):
@@ -462,22 +463,45 @@ class Avisoft:
 		if not os.path.isfile(path):
 			raise AvisoftError("avisoft.config: no {} in RECORDER's configurations folder, {}.".format(given,
 				self.config_folder))
-		return self.Copy(path, ring) if ring else (given, path)
+		if ring:
+			return self.Copy(path, ring)
+		self.Read(path) # one that can't be read is said by the panel's check, not only at the start, which copies it
+		return given, path
+
+	@staticmethod
+	def Read(path):
+		"""A configuration's bytes. AvisoftError when it can't be read."""
+		try:
+			with open(path, "rb") as f:
+				return f.read()
+		except OSError as e:
+			raise AvisoftError("avisoft.config: campy can't read {} ({}). Check that it opens in Notepad. If it is in "
+				"OneDrive or on a network drive, check that this is connected.".format(path, e.strerror or e))
 
 	def Copy(self, path, ring):
 		"""path copied into RECORDER's folder as campy<name>.ini (letters and digits only), with its ring buffer on when
-		ring: (its name, its path)."""
+		ring: (its name, its path). AvisoftError when that folder refuses it: it is in Documents, which Windows'
+		Controlled folder access guards against programs it doesn't know (python.exe), and which may be kept in OneDrive."""
 		name = "campy" + re.sub(r"[^A-Za-z0-9]", "", os.path.splitext(os.path.basename(path))[0]) + ".ini"
 		out = os.path.join(self.config_folder, name)
-		with open(path, "rb") as f:
-			data = f.read()
+		data = self.Read(path)
 		if ring:
 			text, self.ringWas = RingConfig(data.decode("latin-1"))
 			data = text.encode("latin-1")
-		os.makedirs(self.config_folder, exist_ok=True)
-		with open(out + ".tmp", "wb") as f:
-			f.write(data)
-		os.replace(out + ".tmp", out)
+		try:
+			os.makedirs(self.config_folder, exist_ok=True)
+			with open(out + ".tmp", "wb") as f:
+				f.write(data)
+			os.replace(out + ".tmp", out)
+		except OSError as e:
+			try:
+				os.remove(out + ".tmp")
+			except OSError:
+				pass # it wasn't made, or can't be removed either
+			raise AvisoftError("avisoft.config: campy can't write its copy of the configuration for RECORDER, {} ({}). If "
+				"Windows' Controlled folder access is on, allow python.exe through it (Windows Security > Virus & threat "
+				"protection > Manage ransomware protection), then close the panel and open it again. If Documents is in "
+				"OneDrive or on a network drive, check that this is connected.".format(out, e.strerror or e))
 		return name, out
 
 	def Check(self):
@@ -495,8 +519,12 @@ class Avisoft:
 		self.Check()
 		name, ini = self.ConfigName()
 		folder = os.path.join(recording, FOLDER)
-		os.makedirs(folder, exist_ok=True)
-		shutil.copyfile(ini, os.path.join(folder, os.path.basename(ini))) # the configuration it ran, with the audio
+		try:
+			os.makedirs(folder, exist_ok=True)
+			shutil.copyfile(ini, os.path.join(folder, os.path.basename(ini))) # the configuration it ran, with the audio
+		except OSError as e:
+			raise AvisoftError("campy can't write to the recording's audio folder, {} ({}). Check that its disk is connected, "
+				"has free space and lets you write to it.".format(folder, e.strerror or e))
 		exe = self.section["exe"]
 		args = [exe, "/CFG={}".format(name), "/DIR={}".format(folder), "/AUT"]
 		self.folder = folder
