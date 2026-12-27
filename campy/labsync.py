@@ -655,7 +655,15 @@ def Run(argv=None, say=print):
 	from campy.iobox.clockfile import _CampyVersion
 	out["campy"] = _CampyVersion()
 	stale, others = Earlier(folder, streams)
-	WriteAll(folder, files, out, stale)
+	try:
+		WriteAll(folder, files, out, stale)
+	except OSError:
+		# Stopped once the earlier labclock.json was gone: session.json must not go on giving that run's verdicts
+		if not args.no_session and not os.path.exists(os.path.join(folder, OUT)):
+			line, _ = WriteSession(folder, dict(status="problem", file=OUT, at=out["written"], hostCheck=None, streams={}))
+			if line:
+				say(line)
+		raise
 	for s in streams:
 		err = (s.get("error_p99_us") or {}).get("total")
 		say("  {:<16} {:<9} {:<13} {}{}{}".format(s["name"], s["kind"], s["verdict"].upper(),

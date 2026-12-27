@@ -349,7 +349,12 @@ def test_a_labtime_file_that_cannot_be_replaced_leaves_no_labclock_json_vouching
 	err = capsys.readouterr().err
 	assert "audio_labtime.csv" in err and "close the program that holds the file" in err
 	assert not (rec / "labclock.json").exists() and not list(rec.glob("*.partial"))
+	# Nor does session.json go on giving the lab's database the earlier run's "ok"
+	kept = json.loads((rec / "session.json").read_text())
+	assert kept["lab"]["sync"]["labTime"]["status"] == "problem" and kept["lab"]["sync"]["labTime"]["streams"] == {}
+	assert kept["annotations"][0]["text"] == "a note campy-labsync must keep"
 	assert labsync.Main([str(rec)]) == 0 and (rec / "labclock.json").exists()
+	assert json.loads((rec / "session.json").read_text())["lab"]["sync"]["labTime"]["status"] == "ok"
 
 
 def test_a_rerun_that_gives_no_lab_time_removes_the_earlier_runs_lab_times(rec):
