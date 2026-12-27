@@ -779,6 +779,202 @@ def test_a_required_part_that_fails_ends_what_the_devices_started(tmp_path, home
 	assert "No recording: campy-live did not start" in " ".join(text for _, text in s.problems)
 
 
+def start_with_a_gone_view(tmp_path, home, monkeypatch, waits_for):
+	"""
+	The panel's start (Panel.Record, in this process) with the stand-in SpikeGLX and RECORDER, then a stand-in campy-live
+	or campy-box, then a view whose python is gone: (the panel, that python, the start itself as a function).
+	"""
+	from test_stop_while_starting import a_panel # here, not at the top: it imports this module
+	p, go = a_panel(tmp_path, monkeypatch, waits_for, devices=True)
+	gone = str(tmp_path / "gone-env" / "bin" / "python")
+	view = "view: true\n"
+	if waits_for == "live":
+		view = "view: {{python: {}}}\n".format(json.dumps(gone))
+	else: # campy-live's environment, registered once and removed since: it draws the view (Session.ViewPython)
+		(home / ".campy").mkdir(exist_ok=True)
+		(home / ".campy" / "envs.json").write_text(json.dumps({"live": {"python": gone}}))
+	config = (tmp_path / "c.yaml").read_text()
+	assert config.count("view: false\n") == 1
+	(tmp_path / "c.yaml").write_text(config.replace("view: false\n", view))
+	go.write_text("") # campy-live or campy-box gets ready at once
+
+	def Start():
+		p.wanted = {}
+		try:
+			p.Record()
+		finally:
+			if getattr(p, "ephys", None) is not None:
+				p.ephys.Shutdown()
+			if p.devices.avisoft.Running(): # before the fix
+				p.devices.avisoft.Stop()
+	return p, gone, Start
+
+
+@pytest.mark.parametrize("waits_for", ["live", "box"])
+def test_a_view_whose_python_is_gone_is_a_failed_start_that_ends_what_it_had_started(tmp_path, home, monkeypatch,
+		waits_for):
+	# An error no step of the start expects, after SpikeGLX's run and RECORDER have started. Before, it came out of
+	# Session.Run: RECORDER and SpikeGLX's run went on with nothing to stop them, and so did campy-live or campy-box, and
+	# the panel, which catches only SessionError, ended with a traceback. Found by the red team's lifecycle pass
+	p, gone, Start = start_with_a_gone_view(tmp_path, home, monkeypatch, waits_for)
+	Start() # and the panel lives on
+	last = p.last
+	assert last["state"] == "failed" and "acquire" not in last["parts"]
+	[said] = [problem["text"] for problem in last["problems"]]
+	log = os.path.join(last["folder"], "logs", session.ERROR_LOG)
+	assert said.startswith("No recording: the start failed (FileNotFoundError: ") and said.endswith("starting "
+		"campy-live-view with {}). What it had started is stopped. The whole error, for whoever looks into it: {}".format(
+		gone, log)), said
+	with open(log, encoding="utf-8") as f:
+		kept = f.read()
+	assert "Traceback (most recent call last)" in kept and "in StartView" in kept, kept
+	part = last["live"][0] if waits_for == "live" else last["parts"]["box"]
+	assert part["state"] == "ended" and part["exit_code"] == 0 # at its stop file
+	assert json.loads((tmp_path / "sglx.json").read_text())["running"] is False
+	assert not p.devices.avisoft.Running() and p.devices.audio == "stopped"
+	assert audio_step(p.devices)["state"] == "done" and audio_step(p.devices)["text"].startswith("RECORDER USGH closed ")
+	assert avisoft.Recorded(last["folder"])["end"].startswith("closed ")
+	assert [a for a in alerts_in(last["folder"]) if a.get("event") == "problem"] == [] # campy ended them
+	assert p.session is None and p.Stop(1) == "Nothing is recording."
+
+
+def test_a_part_that_wont_end_after_a_failed_start_leaves_none_of_the_others_running(tmp_path, home, monkeypatch):
+	# campy-live's stop file can't be written (a full disk, say), then SpikeGLX's SDK fails as its run is stopped, which
+	# Devices.After doesn't expect either, and RECORDER comes after it there
+	p, gone, Start = start_with_a_gone_view(tmp_path, home, monkeypatch, "live")
+
+	def refused(*args, **kwargs):
+		raise OSError(28, "No space left on device")
+
+	def broken():
+		raise ValueError("the SDK's answer makes no sense")
+	monkeypatch.setattr(session.stopfile, "Write", refused)
+	monkeypatch.setattr(p.devices.sglx, "Stop", broken)
+	Start()
+	last = p.last
+	assert last["state"] == "failed" and last["live"][0]["state"] == "ended", last["live"]
+	assert not p.devices.avisoft.Running() and avisoft.Recorded(last["folder"])["end"].startswith("closed ")
+	first, second = [problem["text"] for problem in last["problems"] if not problem["text"].startswith("campy-live ended")]
+	assert first.startswith("No recording: the start failed (FileNotFoundError: ") and gone in first
+	assert second == "Stopping what the start had started, this failed: campy-live (OSError: [Errno 28] No space left on " \
+		"device); the devices (ValueError: the SDK's answer makes no sense). Check that it isn't still running."
+	with open(os.path.join(last["folder"], "logs", session.ERROR_LOG), encoding="utf-8") as f:
+		kept = f.read()
+	assert "No space left on device" in kept and "the SDK's answer makes no sense" in kept
+
+
+# A campy-acquire that records until its stop file is there
+UNTIL_STOPPED = """
+import os, sys, time
+stop, t0 = sys.argv[sys.argv.index('--stopFile') + 1], time.monotonic()
+while not os.path.exists(stop) and time.monotonic() - t0 < 60:
+	time.sleep(0.05)
+os._exit(0)
+"""
+
+
+def a_session_with_devices(tmp_path, monkeypatch, video=True):
+	"""
+	campy-session with the stand-in SpikeGLX and RECORDER, in this process, and UNTIL_STOPPED as campy-acquire. Video off:
+	with a Pico that answers nothing here (Running: the test's), and no campy-acquire. (the session, its devices, what
+	SpikeGLX says of itself, as a function).
+	"""
+	ini, state = tmp_path / "lab416.ini", tmp_path / "sglx.json"
+	ini.write_bytes(INI.encode())
+	state.write_text(json.dumps({"preroll_s": 3.5})) # its first samples there at once: its start waits for none
+	monkeypatch.setenv("FAKE_SGLX_STATE", str(state))
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1, "cameraMake": "emu",
+		"videoFolder": str(tmp_path / "rec"), "frameRate": 20, "recTimeInSec": 60, "preflight": "off",
+		"liveFeedName": "x"}, view=False, post={"remux": False, "export": False}, avisoft={"config": str(ini),
+		"exe": FAKE, "start_timeout_s": 10}, spikeglx={"sdk": os.path.join(REPO, "tests", "fake_sglx"),
+		"start_timeout_s": 20})), [])
+	monkeypatch.setattr(session, "ACQUIRE", UNTIL_STOPPED)
+	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
+	d = devices.Devices(config, say=lambda text: None)
+	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid, hidden=False: []
+	if not video:
+		config.video = False
+		d.pico = types.SimpleNamespace(section={"gate_check": False, "port": "", "last_gate_s": 1}, Status=lambda: None,
+			Running=lambda: None, CopyLog=lambda folder: True)
+	return session.Session(config, lock=False, devices=d), d, lambda: json.loads(state.read_text())
+
+
+@pytest.mark.parametrize("video, when", [(True, "RECORDER starts"), (False, "RECORDER starts"),
+	(False, "the Pico waits")])
+def test_an_error_before_the_recording_runs_stops_spikeglx_and_recorder(tmp_path, home, monkeypatch, video, when):
+	# RECORDER starts: it runs, and campy hasn't seen it record yet (Devices.audio says nothing), so Devices.StopAudio
+	# passed it over. The Pico waits: video off, SpikeGLX and RECORDER ready, and the Pico not started from the page yet
+	s, d, sglx = a_session_with_devices(tmp_path, monkeypatch, video)
+
+	def broken(*args, **kwargs):
+		raise ValueError("no such window")
+	if when == "RECORDER starts":
+		d.avisoft.dialogs = broken
+	else:
+		d.Watch = broken
+	try:
+		assert s.Run() == 1
+		assert not d.avisoft.Running() and "startRun" in sglx()["calls"] and sglx()["running"] is False
+	finally:
+		if d.avisoft.Running(): # before the fix
+			d.avisoft.Stop()
+	assert s.state == "failed" and s.acquire is None and s.device_watch is None
+	[said] = [text for _, text in s.problems]
+	assert said.startswith("No recording: the start failed (ValueError: no such window). What it had started is stopped.")
+	assert avisoft.Recorded(s.folder)["end"].startswith("closed ")
+	assert {step["name"]: step["state"] for step in d.steps}["Audio"] == "done"
+	with open(os.path.join(s.folder, "launcher.json")) as f:
+		assert json.load(f)["state"] == "failed"
+	if not video: # session.json is campy-session's own, and so is how the recording ended
+		assert s.no_video_end == {"clean": False, "why": said} and post.CleanStop(s.folder) == (False, said)
+		with open(os.path.join(s.folder, "session.json")) as f:
+			record = json.load(f)
+		assert record["status"] == "failed" and record["end"]["error"] == said and record["end"]["exitCode"] == 1
+	if when == "the Pico waits": # its start was sent, so its end is: critical, not a recording that ended well
+		note = alerts_in(s.folder)[-1]
+		assert note["severity"] == "critical" and "the start failed (ValueError: no such window)" in note["text"], note
+
+
+@pytest.mark.parametrize("when", ["campy-acquire runs", "campy-acquire has just started", "the Pico runs",
+	"the Pico's start gives no answer"])
+def test_an_error_once_the_recording_runs_leaves_it_running(tmp_path, home, monkeypatch, when):
+	# campy-acquire (with video off, the Pico's session) runs: an error in campy-session comes out as it did, and stops
+	# nothing: the cameras (the animal's LEDs) go on, and SpikeGLX and RECORDER record beside them
+	s, d, sglx = a_session_with_devices(tmp_path, monkeypatch, when.startswith("campy-acquire"))
+
+	def broken(*args, **kwargs):
+		raise ValueError("a mistake in campy-session")
+	real, acquire = session.Part.Start, []
+
+	def Start(part):
+		acquire.append(real(part))
+		if when == "campy-acquire has just started": # and campy-session doesn't have it in its parts yet
+			broken()
+		return part
+	monkeypatch.setattr(session.Part, "Start", Start)
+	if when == "campy-acquire runs":
+		monkeypatch.setattr(s, "Watch", broken)
+	elif not when.startswith("campy-acquire"):
+
+		def Watch(session_):
+			if when == "the Pico runs":
+				d.pico_started = time.time()
+			d.pico.Running = lambda: {"alive": True}
+			broken()
+		d.Watch = Watch
+	try:
+		with pytest.raises(ValueError, match="a mistake in campy-session"):
+			s.Run()
+		assert d.avisoft.Running() and sglx()["running"] is True and s.problems == []
+		assert len(acquire) == when.startswith("campy-acquire")
+		assert all(part.Running() for part in acquire) and not os.path.exists(s.stopFile)
+	finally:
+		d.avisoft.Stop()
+		open(s.stopFile, "w").close()
+		for part in acquire:
+			assert part.process.wait(30) == 0
+
+
 # ------------------------------------------------------------------ whole recordings (campy-session run)
 
 def a_program(tmp_path):
@@ -988,202 +1184,6 @@ def test_the_devices_watch_from_before_campy_live_ends_with_a_start_that_stops(t
 	assert [a for a in alerts_in(s.folder) if a.get("event") == "problem"] == []
 	said = " ".join(text for _, text in s.problems)
 	assert ("No recording" if how != "Ctrl-C" else "Stopped (Ctrl-C) before the recording started") in said, said
-
-
-def start_with_a_gone_view(tmp_path, home, monkeypatch, waits_for):
-	"""
-	The panel's start (Panel.Record, in this process) with the stand-in SpikeGLX and RECORDER, then a stand-in campy-live
-	or campy-box, then a view whose python is gone: (the panel, that python, the start itself as a function).
-	"""
-	from test_stop_while_starting import a_panel # here, not at the top: it imports this module
-	p, go = a_panel(tmp_path, monkeypatch, waits_for, devices=True)
-	gone = str(tmp_path / "gone-env" / "bin" / "python")
-	view = "view: true\n"
-	if waits_for == "live":
-		view = "view: {{python: {}}}\n".format(json.dumps(gone))
-	else: # campy-live's environment, registered once and removed since: it draws the view (Session.ViewPython)
-		(home / ".campy").mkdir(exist_ok=True)
-		(home / ".campy" / "envs.json").write_text(json.dumps({"live": {"python": gone}}))
-	config = (tmp_path / "c.yaml").read_text()
-	assert config.count("view: false\n") == 1
-	(tmp_path / "c.yaml").write_text(config.replace("view: false\n", view))
-	go.write_text("") # campy-live or campy-box gets ready at once
-
-	def Start():
-		p.wanted = {}
-		try:
-			p.Record()
-		finally:
-			if getattr(p, "ephys", None) is not None:
-				p.ephys.Shutdown()
-			if p.devices.avisoft.Running(): # before the fix
-				p.devices.avisoft.Stop()
-	return p, gone, Start
-
-
-@pytest.mark.parametrize("waits_for", ["live", "box"])
-def test_a_view_whose_python_is_gone_is_a_failed_start_that_ends_what_it_had_started(tmp_path, home, monkeypatch,
-		waits_for):
-	# An error no step of the start expects, after SpikeGLX's run and RECORDER have started. Before, it came out of
-	# Session.Run: RECORDER and SpikeGLX's run went on with nothing to stop them, and so did campy-live or campy-box, and
-	# the panel, which catches only SessionError, ended with a traceback. Found by the red team's lifecycle pass
-	p, gone, Start = start_with_a_gone_view(tmp_path, home, monkeypatch, waits_for)
-	Start() # and the panel lives on
-	last = p.last
-	assert last["state"] == "failed" and "acquire" not in last["parts"]
-	[said] = [problem["text"] for problem in last["problems"]]
-	log = os.path.join(last["folder"], "logs", session.ERROR_LOG)
-	assert said.startswith("No recording: the start failed (FileNotFoundError: ") and said.endswith("starting "
-		"campy-live-view with {}). What it had started is stopped. The whole error, for whoever looks into it: {}".format(
-		gone, log)), said
-	with open(log, encoding="utf-8") as f:
-		kept = f.read()
-	assert "Traceback (most recent call last)" in kept and "in StartView" in kept, kept
-	part = last["live"][0] if waits_for == "live" else last["parts"]["box"]
-	assert part["state"] == "ended" and part["exit_code"] == 0 # at its stop file
-	assert json.loads((tmp_path / "sglx.json").read_text())["running"] is False
-	assert not p.devices.avisoft.Running() and p.devices.audio == "stopped"
-	assert audio_step(p.devices)["state"] == "done" and audio_step(p.devices)["text"].startswith("RECORDER USGH closed ")
-	assert avisoft.Recorded(last["folder"])["end"].startswith("closed ")
-	assert [a for a in alerts_in(last["folder"]) if a.get("event") == "problem"] == [] # campy ended them
-	assert p.session is None and p.Stop(1) == "Nothing is recording."
-
-
-def test_a_part_that_wont_end_after_a_failed_start_leaves_none_of_the_others_running(tmp_path, home, monkeypatch):
-	# campy-live's stop file can't be written (a full disk, say), then SpikeGLX's SDK fails as its run is stopped, which
-	# Devices.After doesn't expect either, and RECORDER comes after it there
-	p, gone, Start = start_with_a_gone_view(tmp_path, home, monkeypatch, "live")
-
-	def refused(*args, **kwargs):
-		raise OSError(28, "No space left on device")
-
-	def broken():
-		raise ValueError("the SDK's answer makes no sense")
-	monkeypatch.setattr(session.stopfile, "Write", refused)
-	monkeypatch.setattr(p.devices.sglx, "Stop", broken)
-	Start()
-	last = p.last
-	assert last["state"] == "failed" and last["live"][0]["state"] == "ended", last["live"]
-	assert not p.devices.avisoft.Running() and avisoft.Recorded(last["folder"])["end"].startswith("closed ")
-	first, second = [problem["text"] for problem in last["problems"] if not problem["text"].startswith("campy-live ended")]
-	assert first.startswith("No recording: the start failed (FileNotFoundError: ") and gone in first
-	assert second == "Stopping what the start had started, this failed: campy-live (OSError: [Errno 28] No space left on " \
-		"device); the devices (ValueError: the SDK's answer makes no sense). Check that it isn't still running."
-	with open(os.path.join(last["folder"], "logs", session.ERROR_LOG), encoding="utf-8") as f:
-		kept = f.read()
-	assert "No space left on device" in kept and "the SDK's answer makes no sense" in kept
-
-
-# A campy-acquire that records until its stop file is there
-UNTIL_STOPPED = """
-import os, sys, time
-stop, t0 = sys.argv[sys.argv.index('--stopFile') + 1], time.monotonic()
-while not os.path.exists(stop) and time.monotonic() - t0 < 60:
-	time.sleep(0.05)
-os._exit(0)
-"""
-
-
-def a_session_with_devices(tmp_path, monkeypatch, video=True):
-	"""
-	campy-session with the stand-in SpikeGLX and RECORDER, in this process, and UNTIL_STOPPED as campy-acquire. Video off:
-	with a Pico that answers nothing here (Running: the test's), and no campy-acquire. (the session, its devices, what
-	SpikeGLX says of itself, as a function).
-	"""
-	ini, state = tmp_path / "lab416.ini", tmp_path / "sglx.json"
-	ini.write_bytes(INI.encode())
-	state.write_text(json.dumps({"preroll_s": 3.5})) # its first samples there at once: its start waits for none
-	monkeypatch.setenv("FAKE_SGLX_STATE", str(state))
-	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1, "cameraMake": "emu",
-		"videoFolder": str(tmp_path / "rec"), "frameRate": 20, "recTimeInSec": 60, "preflight": "off",
-		"liveFeedName": "x"}, view=False, post={"remux": False, "export": False}, avisoft={"config": str(ini),
-		"exe": FAKE, "start_timeout_s": 10}, spikeglx={"sdk": os.path.join(REPO, "tests", "fake_sglx"),
-		"start_timeout_s": 20})), [])
-	monkeypatch.setattr(session, "ACQUIRE", UNTIL_STOPPED)
-	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
-	d = devices.Devices(config, say=lambda text: None)
-	d.avisoft.popen, d.avisoft.close, d.avisoft.dialogs = popen_fake, close_fake, lambda pid, hidden=False: []
-	if not video:
-		config.video = False
-		d.pico = types.SimpleNamespace(section={"gate_check": False, "port": "", "last_gate_s": 1}, Status=lambda: None,
-			Running=lambda: None, CopyLog=lambda folder: True)
-	return session.Session(config, lock=False, devices=d), d, lambda: json.loads(state.read_text())
-
-
-@pytest.mark.parametrize("video, when", [(True, "RECORDER starts"), (False, "RECORDER starts"),
-	(False, "the Pico waits")])
-def test_an_error_before_the_recording_runs_stops_spikeglx_and_recorder(tmp_path, home, monkeypatch, video, when):
-	# RECORDER starts: it runs, and campy hasn't seen it record yet (Devices.audio says nothing), so Devices.StopAudio
-	# passed it over. The Pico waits: video off, SpikeGLX and RECORDER ready, and the Pico not started from the page yet
-	s, d, sglx = a_session_with_devices(tmp_path, monkeypatch, video)
-
-	def broken(*args, **kwargs):
-		raise ValueError("no such window")
-	if when == "RECORDER starts":
-		d.avisoft.dialogs = broken
-	else:
-		d.Watch = broken
-	try:
-		assert s.Run() == 1
-		assert not d.avisoft.Running() and "startRun" in sglx()["calls"] and sglx()["running"] is False
-	finally:
-		if d.avisoft.Running(): # before the fix
-			d.avisoft.Stop()
-	assert s.state == "failed" and s.acquire is None and s.device_watch is None
-	[said] = [text for _, text in s.problems]
-	assert said.startswith("No recording: the start failed (ValueError: no such window). What it had started is stopped.")
-	assert avisoft.Recorded(s.folder)["end"].startswith("closed ")
-	assert {step["name"]: step["state"] for step in d.steps}["Audio"] == "done"
-	with open(os.path.join(s.folder, "launcher.json")) as f:
-		assert json.load(f)["state"] == "failed"
-	if not video: # session.json is campy-session's own, and so is how the recording ended
-		assert s.no_video_end == {"clean": False, "why": said} and post.CleanStop(s.folder) == (False, said)
-		with open(os.path.join(s.folder, "session.json")) as f:
-			record = json.load(f)
-		assert record["status"] == "failed" and record["end"]["error"] == said and record["end"]["exitCode"] == 1
-	if when == "the Pico waits": # its start was sent, so its end is: critical, not a recording that ended well
-		note = alerts_in(s.folder)[-1]
-		assert note["severity"] == "critical" and "the start failed (ValueError: no such window)" in note["text"], note
-
-
-@pytest.mark.parametrize("when", ["campy-acquire runs", "campy-acquire has just started", "the Pico runs",
-	"the Pico's start gives no answer"])
-def test_an_error_once_the_recording_runs_leaves_it_running(tmp_path, home, monkeypatch, when):
-	# campy-acquire (with video off, the Pico's session) runs: an error in campy-session comes out as it did, and stops
-	# nothing: the cameras (the animal's LEDs) go on, and SpikeGLX and RECORDER record beside them
-	s, d, sglx = a_session_with_devices(tmp_path, monkeypatch, when.startswith("campy-acquire"))
-
-	def broken(*args, **kwargs):
-		raise ValueError("a mistake in campy-session")
-	real, acquire = session.Part.Start, []
-
-	def Start(part):
-		acquire.append(real(part))
-		if when == "campy-acquire has just started": # and campy-session doesn't have it in its parts yet
-			broken()
-		return part
-	monkeypatch.setattr(session.Part, "Start", Start)
-	if when == "campy-acquire runs":
-		monkeypatch.setattr(s, "Watch", broken)
-	elif not when.startswith("campy-acquire"):
-
-		def Watch(session_):
-			if when == "the Pico runs":
-				d.pico_started = time.time()
-			d.pico.Running = lambda: {"alive": True}
-			broken()
-		d.Watch = Watch
-	try:
-		with pytest.raises(ValueError, match="a mistake in campy-session"):
-			s.Run()
-		assert d.avisoft.Running() and sglx()["running"] is True and s.problems == []
-		assert len(acquire) == when.startswith("campy-acquire")
-		assert all(part.Running() for part in acquire) and not os.path.exists(s.stopFile)
-	finally:
-		d.avisoft.Stop()
-		open(s.stopFile, "w").close()
-		for part in acquire:
-			assert part.process.wait(30) == 0
 
 
 # ------------------------------------------------------------------ campy-session post's audio step
