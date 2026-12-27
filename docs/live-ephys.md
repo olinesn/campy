@@ -179,7 +179,7 @@ What this means:
 Checked in the tests on simulated time, with the stand-in SpikeGLX's OneBox (camera pulses in bouts) and the Pico's `status.json` written by `chronic_control.py`'s own code as the board reports each bout's end:
 - every spike's frame equals the frame worked out from the pulses' plan;
 - a bout under way at the start gets none, and spikes between bouts get none;
-- a reader held up across the Pico's next write numbers the bout from the count read before it began; held up through the whole bout, it gives none; held up past SpikeGLX's buffer in the middle of a bout, it gives the rest of that bout none. No spike or pulse ever gets a frame that isn't its own;
+- a reader held up across the Pico's next write numbers the bout from the count read before it began; held up through the whole bout, it gives none; held up past SpikeGLX's buffer in the middle of a bout, it gives the rest of that bout none. No spike or pulse gets a frame that isn't its own, except just before a stall longer than SpikeGLX keeps samples: the spikes of the last few milliseconds before it can get a frame number that is 1 too low (in simulated runs for up to 8 ms, and once up to 2 too low for 33 ms);
 - a reader held up past SpikeGLX's buffer (the stand-in's 4 s), between bouts or in one, is refused as SpikeGLX refuses it, goes on from the newest samples, and numbers the next bout from its first pulse; so too when the refusal is said otherwise;
 - after a short quiet, a bout's first pulses wait, then get their numbers;
 - the panel passes the OneBox and the Pico's status on.
