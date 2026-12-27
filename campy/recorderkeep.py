@@ -10,7 +10,8 @@ UltraSoundGate: the next start was refused until someone closed it by hand.
 
 campy-session starts one keeper as it starts RECORDER (Keeper; python -m
 campy.recorderkeep), apart from its own console or terminal, so that neither
-a Ctrl-C there nor its window closing ends it. While campy-session lives, the
+a Ctrl-C there nor its window closing ends it (but under rig.py, panel's
+rig_lock, everything ends with the window). While campy-session lives, the
 keeper does nothing but wait, and campy-session never waits for it: without
 it, the recording goes on as before.
 
@@ -27,10 +28,12 @@ it, a line of JSON each (Keeper.Tell):
   is campy-acquire, or with video off the Pico's session program;
 - done: RECORDER has closed, or its start failed. The keeper then ends.
 
-With campy-session gone and no done, the keeper (Keep) sends one alert, waits
+With campy-session gone and no done, the keeper (Keep) sends an alert, waits
 for the cameras (or the Pico's session) to end, closes RECORDER as
 campy-session does (avisoft.Avisoft.Stop) and writes its end into
-avisoft.json. A program campy-session was starting as it was killed, and so
+avisoft.json. If RECORDER closes by itself meanwhile, or has to be killed, a
+second alert says so at once. One that hangs isn't noticed while the cameras
+record: nothing looks at what it writes. A program campy-session was starting as it was killed, and so
 never named, is looked for by its command line. What the keeper did goes into
 the recording's logs/recorder-keeper.log, which is there only then.
 """
@@ -43,7 +46,7 @@ import psutil
 from campy import avisoft, notify, strictjson
 
 LOG = "recorder-keeper.log" # in the recording's logs folder
-ALERT = "session/gone"
+ALERT, AUDIO_ALERT = "session/gone", "session/gone-audio" # the alerts' keys: campy-session gone; then RECORDER, not as asked
 LOOK_S = 3.0 # how long a program campy-session was starting as it was killed may take to be there
 PULSE_S = 1.0 # after the cameras' last frame: the trigger's last sync pulse into the audio, as Devices.After waits
 EVERY_S = 0.25
@@ -125,6 +128,7 @@ class Recorder:
 
 	def __init__(self, process):
 		self.process, self.pid = process, process.pid
+		self.killed = False # it had to be, or that was tried
 
 	def poll(self):
 		return None if Runs(self.process) else self.returncode
@@ -141,6 +145,7 @@ class Recorder:
 		self.End(self.process.terminate)
 
 	def kill(self):
+		self.killed = True
 		self.End(self.process.kill)
 
 	def End(self, how):
@@ -226,8 +231,11 @@ def Close(a):
 
 def Keep(told):
 	"""campy-session is gone, and RECORDER was its to close: closed once the cameras (or the Pico's session) end."""
-	recording, video = told["recording"], told["video"]
+	recording = told["recording"]
+	name = os.path.basename(os.path.normpath(recording))
 	log = os.path.join(recording, "logs", LOG)
+	what, goes, their, have = ("The cameras", "record", "their", "they have") if told["video"] else ("The Pico's session",
+		"goes", "its", "it has")
 
 	def Say(text):
 		try:
@@ -236,21 +244,24 @@ def Keep(told):
 		except OSError:
 			pass
 
-	def Alert(text):
-		# Sent from the notifier's own thread, so it holds nothing up: the notifier, to finish with, or None
-		text = "campy-session is gone in the middle of the recording {}: it was killed or closed, or it ended with an " \
-			"error. {}".format(os.path.basename(os.path.normpath(recording)), text)
-		Say("Alert: " + text)
-		if not told["alerts"]:
-			return None
+	notifier = None
+	if told["alerts"]:
 		try:
 			notifier = notify.Notifier(say=Say)
-			notifier.Problem(ALERT, text, notify.CRITICAL, remind=False)
-			return notifier
-		except Exception as e:
-			Say("Could not send the alert: {}".format(e))
-			return None
+		except Exception as e: # RECORDER is closed all the same
+			Say("The alerts didn't start: {}".format(e))
 
+	def Alert(key, text):
+		# Sent from the notifier's own thread, in order: it holds nothing up
+		Say("Alert: " + text)
+		if notifier is not None:
+			try:
+				notifier.Problem(key, text, notify.CRITICAL, remind=False)
+			except Exception as e:
+				Say("Could not send the alert: {}".format(e))
+
+	gone = "campy-session is gone in the middle of the recording {}: it was killed or closed, or it ended with an error. " \
+		.format(name)
 	a = Left(told["section"], say=Say)
 	a.folder, a.record = os.path.join(recording, avisoft.FOLDER), avisoft.Recorded(recording) or {}
 	found = told["recorder"] if "recorder" in told else Look(told["recorder_args"])
@@ -262,9 +273,8 @@ def Keep(told):
 	goes_on = any(Runs(process) for process in until)
 	waits = goes_on and a.Running()
 	if waits:
-		sent = Alert("{0} on to {1} end, and so does the audio, but nothing checks RECORDER any more: if it closes or hangs, "
-			"no alert comes. Once {2} ended, RECORDER is closed.".format(*(("The cameras record", "their", "they have") if
-			video else ("The Pico's session goes", "its", "it has"))))
+		Alert(ALERT, gone + "{} {} on to {} end, and so does the audio. Once {} ended, RECORDER is closed. If it closes before "
+			"that, or has to be killed, another alert says so; if it hangs, none does.".format(what, goes, their, have))
 	while goes_on and a.Running():
 		time.sleep(EVERY_S)
 		if not any(Runs(process) for process in until):
@@ -273,13 +283,18 @@ def Keep(told):
 			goes_on = bool(until)
 	if a.Running():
 		time.sleep(PULSE_S)
+	recorder, itself = a.proc, not a.Running()
 	said = Close(a)
 	Say("RECORDER USGH: {}".format(said))
 	if not waits: # only now: RECORDER is closed first
-		sent = Alert("{}. RECORDER USGH: {}.".format(("The cameras record on" if video else "The Pico's session goes on") if
-			goes_on else "Nothing else was recording", said))
-	if sent is not None:
-		sent.Finish(30, "RECORDER's keeper")
+		Alert(ALERT, gone + "{}. RECORDER USGH: {}.".format("{} {} on".format(what, goes) if goes_on else
+			"Nothing else was recording", said))
+	elif itself or recorder.killed:
+		Alert(AUDIO_ALERT, "RECORDER USGH {} at {} in the recording {}, after campy-session had gone: {}. {}.".format(
+			"closed by itself" if itself else "had to be killed", datetime.now().strftime("%a %I:%M %p").replace(" 0", " "),
+			name, said, "{} {} on, without audio".format(what, goes) if goes_on else "{} had ended".format(what)))
+	if notifier is not None:
+		notifier.Finish(30, "RECORDER's keeper")
 
 
 def Main():

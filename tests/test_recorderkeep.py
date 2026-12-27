@@ -1,6 +1,6 @@
 """
 RECORDER's keeper (campy/recorderkeep.py): campy-session gone while it records, however it went, RECORDER is closed once
-the cameras have ended, its end written, and one alert sent. The keeper is a real process here, as are the stand-in
+the cameras have ended, its end written, and an alert sent (two when RECORDER didn't close as asked). The keeper is a real process here, as are the stand-in
 RECORDER (tests/fake_recorder) and the stand-in cameras (CAMERAS, which end when a test says): what is tested is which
 process outlives which. In most tests this one is campy-session, and letting go of the keeper's pipe is its end; in the
 last ones a program of its own is, and is killed. Whole recordings: tests/test_avisoft.py.
@@ -22,6 +22,13 @@ HANG_S = 40 # nothing here takes this long: a wait that does has failed
 # The cameras (campy-acquire), or the Pico's session: runs until the file it is given first is there
 CAMERAS = "import os, sys, time\nt0 = time.monotonic()\n" \
 	"while not os.path.exists(sys.argv[1]) and time.monotonic() - t0 < 120:\n\ttime.sleep(0.05)\n"
+
+
+# The alert as campy-session goes, and the time in the second one
+GONE = ":red_circle: campy-session is gone in the middle of the recording 2026-12-26_20-15-00: it was killed or closed, or it " \
+	"ended with an error. The cameras record on to their end, and so does the audio. Once they have ended, RECORDER is " \
+	"closed. If it closes before that, or has to be killed, another alert says so; if it hangs, none does."
+AT = r"\w{3} \d{1,2}:\d\d [AP]M"
 
 
 def until(done, seconds=HANG_S):
@@ -133,9 +140,7 @@ def test_recorder_records_on_while_the_cameras_do_and_is_closed_after_them(tmp_p
 		r"ring buffer's ring\.wav removed", record["end"]), record["end"]
 	assert record["started"] and list(record["files"]) and not (r.folder / "audio" / "ring.wav").exists()
 	assert record["stopped"] - at > 0.8 * recorderkeep.PULSE_S # the trigger's last sync pulse is in the audio
-	assert alerts.Texts() == [":red_circle: campy-session is gone in the middle of the recording 2026-12-26_20-15-00: it was "
-		"killed or closed, or it ended with an error. The cameras record on to their end, and so does the audio, but nothing "
-		"checks RECORDER any more: if it closes or hangs, no alert comes. Once they have ended, RECORDER is closed."]
+	assert alerts.Texts() == [GONE] # RECORDER closed as asked: no second one
 	assert "RECORDER USGH: closed " in r.Log() and r.said == []
 
 
@@ -188,8 +193,27 @@ def test_campy_session_killed_while_it_closes_recorder(tmp_path, started, alerts
 	r.Gone()
 	r.recorder.wait(HANG_S)
 	assert r.keeper_process.wait(HANG_S) == 0
-	assert r.Record()["end"] == ("killed: it didn't close within 1 s (avisoft.stop_timeout_s), so its last .wav file may lack "
-		"its end; asked by RECORDER's keeper, as campy-session was gone")
+	assert r.Record()["end"] == KILLED
+	text, = alerts.Texts() # the one alert says how it ended: no second one
+	assert text.endswith("Nothing else was recording. RECORDER USGH: {}.".format(KILLED)), text
+
+
+KILLED = "killed: it didn't close within 1 s (avisoft.stop_timeout_s), so its last .wav file may lack its end; asked by " \
+	"RECORDER's keeper, as campy-session was gone"
+
+
+def test_recorder_that_has_to_be_killed_after_the_cameras_brings_a_second_alert(tmp_path, started, alerts):
+	r = Recording(tmp_path, started, name="stubbornwindowed.ini", stop_timeout_s=1).Start()
+	r.Gone()
+	assert until(lambda: alerts.Texts()), r.Log()
+	r.end.touch()
+	r.recorder.wait(HANG_S)
+	assert r.keeper_process.wait(HANG_S) == 0 and r.Record()["end"] == KILLED
+	first, second = alerts.Texts()
+	assert first == GONE
+	assert re.fullmatch(r":red_circle: RECORDER USGH had to be killed at {} in the recording 2026-12-26_20-15-00, after "
+		r"campy-session had gone: {}\. The cameras had ended\.".format(AT, re.escape(KILLED)), second), second
+	assert alerts.times[1] >= r.Record()["stopped"] # RECORDER first: the alert never holds up its closing
 
 
 def test_campy_session_killed_just_after_it_closed_recorder_changes_nothing(tmp_path, started, alerts):
@@ -201,16 +225,20 @@ def test_campy_session_killed_just_after_it_closed_recorder_changes_nothing(tmp_
 	assert r.Record() == record and r.Log() == "" and alerts.requests == []
 
 
-def test_recorder_closing_by_itself_after_campy_session_is_gone_has_its_end_written(tmp_path, started, alerts):
+def test_recorder_closing_by_itself_after_campy_session_is_gone_is_written_down_and_alerted(tmp_path, started, alerts):
 	r = Recording(tmp_path, started, name="crashes.ini").Start()
 	r.Gone()
-	assert until(lambda: "Alert: " in r.Log()), r.Log()
+	assert until(lambda: "Alert: " in r.Log()), r.Log() # at once: the first may still be on its way as the second comes
 	(r.folder / "audio" / "crash").touch()
 	assert r.recorder.wait(HANG_S) == 4 and r.keeper_process.wait(HANG_S) == 0
-	assert r.cameras.poll() is None # at once, not after the cameras
-	assert r.Record()["end"] == ("it had closed by itself during the recording (exit code unknown); noted by RECORDER's "
-		"keeper, as campy-session was gone")
-	assert len(alerts.Texts()) == 1
+	assert r.cameras.poll() is None # both written and alerted at once, not after the cameras
+	end = "it had closed by itself during the recording (exit code unknown); noted by RECORDER's keeper, as campy-session " \
+		"was gone"
+	assert r.Record()["end"] == end
+	first, second = alerts.Texts()
+	assert first == GONE
+	assert re.fullmatch(r":red_circle: RECORDER USGH closed by itself at {} in the recording 2026-12-26_20-15-00, after "
+		r"campy-session had gone: {}\. The cameras record on, without audio\.".format(AT, re.escape(end)), second), second
 
 
 def test_no_alert_goes_out_with_alerts_false(tmp_path, started, alerts):
@@ -218,6 +246,15 @@ def test_no_alert_goes_out_with_alerts_false(tmp_path, started, alerts):
 	r.Gone()
 	assert r.recorder.wait(HANG_S) == 0 and r.keeper_process.wait(HANG_S) == 0
 	assert "Alert: campy-session is gone" in r.Log() and alerts.requests == []
+
+
+def test_nor_does_the_second_with_alerts_false(tmp_path, started, alerts):
+	r = Recording(tmp_path, started, name="crashes.ini", alerts=False).Start()
+	r.Gone()
+	assert until(lambda: "Alert: campy-session is gone" in r.Log()), r.Log()
+	(r.folder / "audio" / "crash").touch()
+	assert r.recorder.wait(HANG_S) == 4 and r.keeper_process.wait(HANG_S) == 0
+	assert "Alert: RECORDER USGH closed by itself at " in r.Log() and alerts.requests == []
 
 
 @pytest.mark.parametrize("refused", [False, True], ids=["outlives its kill", "can't be killed"])
