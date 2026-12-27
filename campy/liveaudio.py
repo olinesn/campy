@@ -56,10 +56,12 @@ Bit 0 of each 16-bit sample is set to 0 before any of this: on the 416H the
 sync channel's bit 0 is its digital input (DIN), the trigger's pulses, not
 sound (campy/post.py's audio step reads it from the files themselves).
 
-A .wav file being written: RECORDER USGH writes a 44-byte header, then the
-samples, and on closing the file a chunk of its own after them (958 bytes
-on 2026-12-10's files), with the header's sizes then final: its RIFF size
-is the file's length less 8. So the header's data size is used only when
+A .wav file being written: RECORDER USGH writes the samples from byte 44
+on, and only on closing the file its own chunks after them (958 bytes on
+2026-12-10's files) and the 44-byte header, zeros until then (a RECORDER
+killed on 26 December 2026 left them: campy/avisoft.py, MendWavs). Its RIFF
+size is then the file's length less 8; another program may write a header
+first and its sizes last. So the header's data size is used only when
 its RIFF size says the file's whole length (closed, or a header kept up to
 date as it is written); otherwise the samples are read by the file's length
 (taken from the open file, not the folder's listing, which may lag on

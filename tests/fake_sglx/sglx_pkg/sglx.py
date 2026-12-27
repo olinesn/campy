@@ -18,6 +18,11 @@ the tests read and change. Its SpikeGLX:
               startRun (default 0): with 3.5, campy's Start finds the trigger's
               margin plus 2 s of samples at once instead of waiting 3 s for them
               (tests/test_devices.py, where only the start's own test waits)
+  no_stream   its run goes, but its OneBox's stream never comes: its rate and
+              its samples fail with SpikeGLX's own error, as once on a rig
+              (docs/chronicrecord-run-book.html)
+  stop_s      a run goes on this long after stopRun has answered (default 0):
+              SpikeGLX answers first, then stops the run (its CmdServer.cpp)
   enabled     recording enabled; the tests' stand-in Pico writes a .bin file
               into dir at each rise of the gate while it is
   ap_npy      a probe's AP samples (.npy, int16 [samples, channels]), for
@@ -51,6 +56,7 @@ UV = 0.62 / 8192 / 80 # volts per count: a Neuropixels 2.0 probe's
 BUFFER_S = 4.0 # SpikeGLX keeps a stream's last 8 s (2 s at the least, on a computer short of memory)
 FILTERED_BUFFER_S = 0.5 # and its filtered AP band's (js -2) last 0.5 s, unless set longer (its IM Setup tab)
 DEFAULT = {"open": True, "validated": True, "trigMode": "2", "running": False, "enabled": False, "dir": "", "run": "",
+	"no_stream": False, "stop_s": 0, "t_stop": None,
 	"t_run": None, "calls": [], "devices": "(20,1,1)(20,obx)", "no_addrs": False, "stuck": False, "preroll_s": 0,
 	"too_late": "FETCH: Too late."}
 
@@ -117,7 +123,11 @@ def c_sglx_getError(h):
 
 
 def c_sglx_isRunning(ref, h):
-	Set(ref, Load()["running"])
+	state = Load()
+	if state["t_stop"] is not None and Now() >= state["t_stop"]: # stopRun's, stop_s ago
+		state.update(running=False, enabled=False, t_stop=None)
+		Save(state)
+	Set(ref, state["running"])
 	return True
 
 
@@ -185,7 +195,15 @@ def c_sglx_setRunName(h, name):
 	return True
 
 
+def c_sglx_getRunName(ref, h):
+	Set(ref, Load()["run"].encode())
+	return True
+
+
 def c_sglx_startRun(h, name):
+	if Load()["running"]:
+		h.error = b"sglx_startRun: ERROR STARTRUN: Already running; stop previous run before starting another."
+		return False
 	Call("startRun", running=True, t_run=Now() - Load()["preroll_s"], enabled=False)
 	return True
 
@@ -194,11 +212,22 @@ def Rate(js):
 	return IMEC_RATE if abs(js) == 2 else RATE
 
 
+def NoStream(h, call):
+	if Load()["no_stream"]:
+		h.error = "sglx_{}: ERROR {}: obx stream not enabled.".format(call, call.upper()).encode()
+		return True
+	return False
+
+
 def c_sglx_getStreamSampleRate(h, js, ip):
+	if NoStream(h, "getStreamSampleRate"):
+		return 0.0
 	return Rate(js) if Load()["running"] else 0.0
 
 
 def c_sglx_getStreamSampleCount(h, js, ip):
+	if NoStream(h, "getStreamSampleCount"):
+		return 0
 	state = Load()
 	return int(Rate(js) * (Now() - state["t_run"])) if state["running"] and state["t_run"] else 0
 
@@ -286,5 +315,6 @@ def c_sglx_setRecordingEnable(h, enable):
 
 
 def c_sglx_stopRun(h):
-	Call("stopRun", running=False, enabled=False)
+	stop_s = Load()["stop_s"]
+	Call("stopRun", **(dict(t_stop=Now() + stop_s) if stop_s else dict(running=False, enabled=False)))
 	return True

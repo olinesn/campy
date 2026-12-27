@@ -396,6 +396,155 @@ def test_devices_that_dont_take_stop_the_start(tmp_path, sglx_state):
 	assert "startRun" not in state(sglx_state)["calls"]
 
 
+class SimTime:
+	"""
+	campy/spikeglx.py's time module and the stand-in SpikeGLX's clock in one, so that a wait takes no time. at: what
+	happens once a wait has come to that many seconds from its start, [(seconds, a function), ...] in order.
+	"""
+
+	def __init__(self):
+		self.now, self.at = 0.0, []
+
+	def time(self):
+		return self.now
+
+	monotonic = time
+
+	def sleep(self, s):
+		self.now += s
+		while self.at and self.at[0][0] <= self.now:
+			self.at.pop(0)[1]()
+
+
+@pytest.fixture
+def sim(sglx_state, monkeypatch):
+	sim = SimTime()
+	monkeypatch.setattr(spikeglx, "time", sim)
+	monkeypatch.setattr(spikeglx.Sdk(FAKE_SDK), "Now", sim.time)
+	return sim
+
+
+def fails(monkeypatch, call, error, done=False):
+	"""The stand-in's c_sglx_<call> fails with this error; done: it does what was asked, and only its answer is lost."""
+	sdk = spikeglx.Sdk(FAKE_SDK)
+	real = getattr(sdk, "c_sglx_" + call)
+
+	def failing(*args):
+		if done:
+			real(*args)
+		next(a for a in args if isinstance(a, sdk.Handle)).error = "sglx_{}: {}".format(call, error).encode()
+		return False
+	monkeypatch.setattr(sdk, "c_sglx_" + call, failing)
+
+
+LOST = "rcvLine: Receive timed out." # the SDK's own error once SpikeGLX hasn't answered for 10 s
+
+
+@pytest.mark.parametrize("what, why", [
+	("never acquires", r"SpikeGLX's run didn't start acquiring within 20 s \(.*obx stream not enabled\.\)"),
+	("recording not enabled", "SpikeGLX: setRecordingEnable failed: .*Receive timed out"),
+	("startRun's answer lost", "SpikeGLX: startRun failed: .*Receive timed out")])
+def test_a_start_that_fails_once_its_run_has_started_stops_that_run(tmp_path, sglx_state, sim, monkeypatch, what, why):
+	# SpikeGLX's run starts, and the start fails after it: its OneBox's samples never come (seen once on a rig), or a call
+	# gets no answer. Before, nothing stopped that run: it held the probe and the OneBox, and the next start was refused
+	# ("SpikeGLX is running a run already"). As campy-session's start sees it, through Devices.Before
+	set_state(sglx_state, stop_s=1.5, no_stream=what == "never acquires") # stopRun answers before the run has ended
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 2, "videoFolder": str(tmp_path / "v"),
+		"frameRate": 60}, spikeglx={"sdk": FAKE_SDK, "run_prefix": "chronic_", "start_timeout_s": 20})))
+	d = devices.Devices(config, say=lambda text: None)
+
+	def start(name):
+		(tmp_path / name).mkdir()
+		d.Before(types.SimpleNamespace(folder=str(tmp_path / name), config=config))
+	with monkeypatch.context() as once:
+		if what == "recording not enabled":
+			fails(once, "setRecordingEnable", LOST)
+		elif what == "startRun's answer lost":
+			fails(once, "startRun", LOST, done=True)
+		with pytest.raises(session.SessionError, match="^SpikeGLX's run did not start: " + why +
+				r"\. Its run is stopped\.$") as failed:
+			start("2026-12-26_10-00-00")
+	now = state(sglx_state)
+	assert now["run"] == "chronic_2026-12-26_10-00-00" and "startRun" in now["calls"] # it had started
+	assert now["calls"][-1] == "stopRun" and now["running"] is False and d.sglx_started is False
+	[step] = d.steps
+	assert step["state"] == "failed" and "SpikeGLX's run did not start: " + step["text"] == str(failed.value)
+	d.cached_at = float("-inf")
+	assert d.Status()["spikeglx"]["running"] is False # so the page has nothing under "Still running"
+	# The next start, with SpikeGLX well again, is an ordinary one
+	set_state(sglx_state, no_stream=False)
+	start("2026-12-26_10-05-00")
+	now = state(sglx_state)
+	assert now["running"] and now["enabled"] and now["run"] == "chronic_2026-12-26_10-05-00" and d.sglx_started
+	assert d.sglx.Stop() == "SpikeGLX: run stopped, its files closed."
+
+
+@pytest.mark.parametrize("what, why", [
+	("stopRun fails", "SpikeGLX: stopRun failed: .*Receive timed out"),
+	("SpikeGLX has gone", r"SpikeGLX doesn't answer on 127\.0\.0\.1:4142 .*"),
+	("the run doesn't end", "still going 10 s after it was asked to stop"),
+	("an SDK without getRunName", ".*c_sglx_getRunName.*")])
+def test_a_failed_starts_run_that_cant_be_stopped_is_said_beside_why_the_start_failed(tmp_path, sglx_state, sim,
+		monkeypatch, what, why):
+	set_state(sglx_state, no_stream=True)
+	if what == "stopRun fails":
+		fails(monkeypatch, "stopRun", LOST)
+	elif what == "SpikeGLX has gone":
+		sim.at = [(20.0, lambda: set_state(sglx_state, open=False))] # its last answer said the run goes
+	elif what == "the run doesn't end":
+		set_state(sglx_state, stop_s=3600)
+	else:
+		monkeypatch.delattr(spikeglx.Sdk(FAKE_SDK), "c_sglx_getRunName")
+	with pytest.raises(spikeglx.SpikeGLXError, match=r"^SpikeGLX's run didn't start acquiring within 20 s \(.*obx stream "
+			r"not enabled\.\)\. Its run may still be going: stopping it failed too \({}\)\. Stop it in SpikeGLX before the next "
+			r"start\.$".format(why)):
+		a_sglx().Start(str(tmp_path / "rec" / "spikeglx"), "chronic_a")
+	assert state(sglx_state)["running"] is True
+	assert sim.now <= 20 + spikeglx.STOP_S + 1.5 # the panel isn't held for long
+
+
+def test_a_failed_start_never_stops_a_run_that_isnt_its_own(tmp_path, sglx_state, sim, monkeypatch):
+	# Someone stops campy's run in SpikeGLX as it waits for samples, and starts one of their own: SpikeGLX says its name
+	set_state(sglx_state, no_stream=True)
+	sim.at = [(10.0, lambda: set_state(sglx_state, run="by_hand"))]
+	with pytest.raises(spikeglx.SpikeGLXError, match=r"didn't start acquiring within 20 s \(.*\)\. SpikeGLX now runs "
+			r"\"by_hand\", not this start's \"chronic_a\": left going\. Stop it in SpikeGLX before the next start\.$"):
+		a_sglx().Start(str(tmp_path / "a"), "chronic_a")
+	assert state(sglx_state)["running"] is True and "stopRun" not in state(sglx_state)["calls"]
+	# Or they stopped it and started none: nothing to stop
+	set_state(sglx_state, running=False)
+	sim.now, sim.at = 0.0, [(10.0, lambda: set_state(sglx_state, running=False))]
+	with pytest.raises(spikeglx.SpikeGLXError, match=r"within 20 s \(.*\)\. SpikeGLX has no run going now\.$"):
+		a_sglx().Start(str(tmp_path / "b"), "chronic_b")
+	assert "stopRun" not in state(sglx_state)["calls"]
+	# Theirs began just before campy's: SpikeGLX refuses to start campy's, and calls theirs by the name campy had just set
+	sdk = spikeglx.Sdk(FAKE_SDK)
+	name_it = sdk.c_sglx_setRunName
+
+	def their_run_begins(h, name):
+		set_state(sglx_state, running=True)
+		return name_it(h, name)
+	monkeypatch.setattr(sdk, "c_sglx_setRunName", their_run_begins)
+	with pytest.raises(spikeglx.SpikeGLXError, match="^SpikeGLX: startRun failed: .*STARTRUN: Already running; stop previous "
+			r"run before starting another\.$"):
+		a_sglx().Start(str(tmp_path / "c"), "chronic_c")
+	now = state(sglx_state)
+	assert now["running"] is True and now["run"] == "chronic_c" and "stopRun" not in now["calls"]
+
+
+@pytest.mark.parametrize("kind", [KeyboardInterrupt, ValueError])
+def test_an_error_nobody_expects_in_a_start_stops_its_run_too(tmp_path, sglx_state, sim, monkeypatch, kind):
+	error = kind("the SDK's answer makes no sense")
+
+	def broken(*args):
+		raise error
+	monkeypatch.setattr(spikeglx.Sdk(FAKE_SDK), "c_sglx_getStreamSampleCount", broken)
+	with pytest.raises(kind) as raised:
+		a_sglx().Start(str(tmp_path / "rec" / "spikeglx"), "chronic_a")
+	assert raised.value is error and error.__notes__ == ["SpikeGLX: Its run is stopped."]
+	assert "startRun" in state(sglx_state)["calls"] and state(sglx_state)["running"] is False
+
+
 def test_devices_strings():
 	assert spikeglx.Wanted("(20,1,1)(20,obx)") == ({(20, 1, 1)}, {20})
 	assert spikeglx.Wanted("(20,obx)") == (set(), {20})

@@ -54,7 +54,9 @@ SpikeGLX or RECORDER:
   avisoft/still    RECORDER still runs but has written nothing for
                    avisoft.still_s (its ring buffer's pointer, with
                    avisoft.ring; else its .wav files): it may hang.
-                   Critical; resolved once it writes again
+                   Critical; resolved once it writes again. One that
+                   WatchAudio found and saw end between two checks is
+                   raised and resolved at the next
 
 With the Video switch off (no campy-acquire, so no recording watch), it also
 does what that watch does for the recording as a whole:
@@ -153,6 +155,7 @@ class DeviceWatch:
 		self.stopped = None # why the watch stopped the recording (the disk), if it did
 		self.picoSaid = False # pico/ended raised
 		self.audioSaid = False # avisoft/ended raised
+		self.audioStills = 0 # RECORDER's times of writing nothing raised as avisoft/still (Devices.audio_still_count)
 		self.serverSince = None # since when SpikeGLX's command server hasn't answered
 		self.gates = self.Gates()
 		self.baseline = None # SpikeGLX's openings as the watch began (the gate check's file)
@@ -382,13 +385,19 @@ class DeviceWatch:
 	# ------------------------------------------------------------------ RECORDER
 
 	def CheckAudio(self, status, now):
-		# What Devices.WatchAudio found (Status' audio): RECORDER closed by itself, or writing nothing (a hang)
+		# What Devices.WatchAudio found (Status' audio): RECORDER closed by itself, or writing nothing (a hang). Each
+		# hang it counted (audio_still_count) is raised, even one over by now: WatchAudio looks every second, so a hang
+		# a little longer than still_s can be found and be over between two of these checks (EVERY_S); then resolved
+		# at once
 		audio = (status or {}).get("audio")
 		if not audio:
 			return
-		if audio.get("still"):
-			self.Raise("avisoft/still", notify.CRITICAL, audio["still"])
-		elif "avisoft/still" in self.problems:
+		d = self.devices
+		still = audio.get("still")
+		if still or d.audio_still_count > self.audioStills:
+			self.audioStills = max(self.audioStills, d.audio_still_count)
+			self.Raise("avisoft/still", notify.CRITICAL, still or d.audio_still_text)
+		if not still and "avisoft/still" in self.problems:
 			self.Clear("avisoft/still", audio.get("still_over"))
 		if audio.get("ended") and not self.audioSaid:
 			self.audioSaid = True

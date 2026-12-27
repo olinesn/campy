@@ -61,7 +61,10 @@ audio    with RECORDER's audio (an avisoft: section, campy/avisoft.py: audio/)
          fit, the clock's drift). Each .wav file is matched on its own (RECORDER
          may split a long recording). It says each dropout RECORDER logged
          (its ch<n>.log): the audio's clock jumps there. Skipped without
-         audio or sync.json.
+         audio or sync.json. Before all that, with or without sync.json, a
+         .wav file that RECORDER never finished (it was killed or crashed)
+         gets the header it lacks (avisoft.Mended); one that can't fails
+         the step, said why and what to do.
 calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
@@ -721,10 +724,11 @@ def StepAudio(folder, settings, log, stop=None):
 	if settings.get("audio", True) is False:
 		return "skipped", "audio is off"
 	from campy import syncmatch
+	mended, left = MendAudio(folder, audio, log)
 	sync = os.path.join(folder, newfiles.SYNC_FILE)
 	if not os.path.isfile(sync):
-		return "skipped", "no {}: the trigger had no sync line (syncPin), so the audio can't be put on the frames' " \
-			"clock".format(newfiles.SYNC_FILE)
+		return "failed" if left else "skipped", "no {}: the trigger had no sync line (syncPin), so the audio can't be put " \
+			"on the frames' clock{}".format(newfiles.SYNC_FILE, "; " + mended if mended else "")
 	channel = int((avisoft.Recorded(folder) or {}).get("sync_channel") or 1)
 	# RECORDER writes each channel into a folder of its own (ch1, ch2, ...), mono; else one file with every channel
 	own = os.path.join(audio, "ch{}".format(channel))
@@ -737,6 +741,8 @@ def StepAudio(folder, settings, log, stop=None):
 	for wav in wavs:
 		if stop and stop():
 			return "failed", "stopped (Ctrl-C)"
+		if os.path.relpath(wav, audio) in left:
+			continue # no program can open it: said in mended
 		name = os.path.relpath(wav, folder)
 		args = [wav, "--sync", sync, "--wav-channel", "1" if os.path.isdir(own) else str(channel)]
 		if triggers:
@@ -761,9 +767,26 @@ def StepAudio(folder, settings, log, stop=None):
 		text += " ({} frames on the audio's clock in each _frames.csv)".format(triggers)
 	dropouts = avisoft.Dropouts(audio)
 	if dropouts:
-		text += "; " + DropoutsSaid(dropouts, pulses if len(done) == 1 else None)
+		text += ("; " if text else "") + DropoutsSaid(dropouts, pulses if len(done) == 1 else None)
 		log.Say("  RECORDER logged {} dropout{} (its ch<n>.log)".format(len(dropouts), "s" if len(dropouts) > 1 else ""))
-	return ("failed" if failed else "done"), text
+	return ("failed" if failed or left else "done"), "; ".join(t for t in (text, mended) if t)
+
+
+def MendAudio(folder, audio, log):
+	"""The .wav files RECORDER never finished given their header, written into avisoft.json: avisoft.Mended's (what to
+	say, the files left without)."""
+	record = avisoft.Recorded(folder)
+	now = dict(record or {})
+	said, left = avisoft.Mended(audio, now)
+	if record is not None and now != record:
+		path = os.path.join(audio, avisoft.RECORD)
+		try:
+			with open(path + ".tmp", "w") as f:
+				strictjson.dump(now, f, indent=1)
+			ReplaceRetry(path + ".tmp", path)
+		except OSError as e:
+			log.Say("  {} couldn't be written ({}): it doesn't say which .wav files campy mended".format(path, e))
+	return said, left
 
 
 def DropoutsSaid(dropouts, pulses=None):
