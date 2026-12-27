@@ -21,7 +21,7 @@ from campy import align, configurator, labsync, manifest, syncmatch
 from campy.iobox import clockfile
 from campy.trigger import arduino, trigger
 from labclock_sim import Board, DAY_NS, LAB0_NS
-from test_align import HOST0, own_rate_camera, triggered_camera
+from test_align import HOST0, own_rate_camera, triggered_camera, write_meta
 from test_openephys import record_node
 
 FS = 25_000 # the audio's samples a second (RECORDER's stand-in's rate)
@@ -782,7 +782,8 @@ def test_tai_text_counts_days_from_1970_tai():
 
 def test_a_camera_slower_than_the_trigger_gets_no_lab_time(rec):
 	# CamB ran at 40.6 of 60 frames a second, evenly. campy-align gave each of its frames the next pulse, further and
-	# further from its own (77 s by the end), and campy-labsync said it meets its target. Now it has no aligned.csv
+	# further from its own (78 s by the end), and campy-labsync said it meets its target. Now it has no aligned.csv, and
+	# campy-labsync says so: a recording that lacks a camera's lab time isn't "ok", and an earlier run's lab times go
 	sync = start(rec, ready=("CamA", "CamB"))
 	board = Board()
 	clock(rec, sync, board)
@@ -790,6 +791,25 @@ def test_a_camera_slower_than_the_trigger_gets_no_lab_time(rec):
 	own_rate_camera(rec, "CamB", 40.6, seconds=SECONDS)
 	align.Run(str(rec), log=lambda *_: None)
 	session(rec, board)
-	_, _, s = run(rec)
-	assert list(s) == ["CamA"] and s["CamA"]["verdict"] == "meets"
-	assert not (rec / "CamB_labtime.csv").exists()
+	(rec / "CamB_labtime.csv").write_text("frame,trigger,board_us,lab_ns,status\n")
+	out, text, s = run(rec)
+	assert s["CamA"]["verdict"] == "meets" and s["CamB"]["verdict"] == "no match" and list(s) == ["CamA", "CamB"]
+	why = "campy-align: it ran at 40.60 frames/s, and the trigger at 59.99, so none of its frames has a trigger, nor a lab time"
+	assert s["CamB"]["recorder_to_board"] == {"problem": why} and why in text
+	assert out["status"] == "problem" and "file" not in s["CamB"] and not (rec / "CamB_labtime.csv").exists()
+	assert json.loads((rec / "session.json").read_text())["lab"]["sync"]["labTime"]["streams"] == {"CamA": "meets",
+		"CamB": "no match"}
+
+
+def test_a_camera_without_a_trigger_is_not_a_problem(rec):
+	# A free-running camera beside the triggered one has no trigger to keep to: left out, as before
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	triggered_camera(rec, "CamA", 1, SECONDS * 60 - 1)
+	own_rate_camera(rec, "Free", 25, seconds=SECONDS)
+	write_meta(rec / "Free", cameraName="Free", cameraMake="flir", frameRate=25, cameraTrigger="None")
+	align.Run(str(rec), log=lambda *_: None)
+	session(rec, board)
+	out, _, s = run(rec)
+	assert list(s) == ["CamA"] and out["status"] == "ok"
