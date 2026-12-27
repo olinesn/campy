@@ -1088,6 +1088,37 @@ def test_devices_that_end_with_the_recording_are_no_alert(tmp_path, home, monkey
 	assert {step["name"]: step["state"] for step in d.steps}["Audio"] == "done"
 
 
+@pytest.mark.parametrize("answers", [True, False])
+def test_the_last_look_at_the_devices_waits_for_no_spikeglx_that_doesnt_answer(tmp_path, home, monkeypatch, answers):
+	# One that doesn't answer can take seconds to say so, and was asked less than 2 s ago: the recording's end goes on
+	s, d, pico = a_recording_with_a_pico(tmp_path, monkeypatch, "lab416.ini")
+	real, look, asked, during = d.sglx.Status, s.LastDeviceCheck, [], []
+
+	def Status():
+		asked.append(1)
+		return real()
+	d.sglx.Status = Status
+
+	def Look():
+		before = len(asked)
+		look()
+		during.append(len(asked) - before)
+	monkeypatch.setattr(s, "LastDeviceCheck", Look)
+
+	def Watch():
+		s.RequestStop(1)
+		assert s.parts["acquire"].process.wait(30) == 0
+		if not answers:
+			state = json.loads((tmp_path / "sglx.json").read_text())
+			(tmp_path / "sglx.json").write_text(json.dumps(dict(state, open=False)))
+		d.cached_at = 0.0
+		assert d.Status()["spikeglx"]["answers"] is answers
+	monkeypatch.setattr(s, "Watch", Watch)
+	monkeypatch.setattr(devices, "STATUS_EVERY_S", 1000.0) # on a busy computer too, what was just read is recent
+	assert s.Run() == 0
+	assert during == [int(answers)] and problems_sent(s.folder) == []
+
+
 def test_a_last_look_at_the_devices_that_fails_leaves_the_recordings_end_as_it_is(tmp_path, home, monkeypatch, capsys):
 	s, d, pico = a_recording_with_a_pico(tmp_path, monkeypatch, "crashes.ini")
 

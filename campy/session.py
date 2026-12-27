@@ -1375,14 +1375,16 @@ class Session:
 		hub that takes RECORDER and the cameras with it) was said on the page
 		but sent no alert, as NoVideo's last check does. RECORDER is looked at
 		again first (WatchAudio looks every 0.2 s), and the Pico's and
-		SpikeGLX's status is read now, not up to 2 s ago. An error here is said:
-		the recording's end goes on.
+		SpikeGLX's status is read now, not up to 2 s ago (not from a SpikeGLX
+		that doesn't answer: waiting for it would hold up the end). An error
+		here is said: the recording's end goes on.
 		"""
 		devices = self.devices
 		try:
 			if devices.avisoft is not None and not devices.avisoft.Running():
 				devices.WatchAudio(self, ended=True)
-			devices.cached_at = 0.0
+			if (devices.cached.get("spikeglx") or {}).get("answers", True):
+				devices.cached_at = 0.0
 			self.device_watch.Check(force=True)
 		except Exception as e:
 			Say("The devices' last check failed ({}): one that ended just before the cameras may have sent no alert.".format(e))
