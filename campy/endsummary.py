@@ -225,7 +225,9 @@ def Alerts(folder):
 	return list(alerts.values()), totals
 
 
-def AlertLines(alerts, totals):
+def AlertLines(folder, read=None):
+	# read: Alerts(folder), already read
+	alerts, totals = read or Alerts(folder)
 	lines = [("warn", totals[kind]) for kind in KEPT if kind in totals]
 	for a in alerts:
 		when = "still open at the end" if a["state"] == "open" else "resolved at {}".format(Clock(a["resolved"]))
@@ -262,7 +264,7 @@ def Summary(folder):
 			[("bad", "Video off: {}".format(end.get("why")))]
 	else:
 		lines = CameraLines(cams, bool(totals) or any(a["kept"] for a in alerts)) if cams else [("bad", "No camera saved anything: no camera folder with a metadata.csv")]
-	lines += AlertLines(alerts, totals)
+	lines += AlertLines(folder, (alerts, totals))
 	level = min((level for level, _ in lines), key=ORDER.get)
 	return {"level": level, "lines": [{"level": level_, "text": text} for level_, text in lines], "cameras": len(cams)}
 
