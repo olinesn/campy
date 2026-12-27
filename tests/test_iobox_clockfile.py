@@ -313,6 +313,17 @@ def test_a_save_stopped_between_its_two_steps_never_leaves_a_withdrawn_clock_fil
 	assert e.value.refused["box"] == "box"
 	with pytest.raises(clockfile.ClockFileError, match="refused to write it"): # by the file's own path too
 		clockfile.Read(rec_dir / "iobox-clock.json")
+	# The box sends a clock file again while the old one is still held, so it can't be replaced either: the note must not
+	# go first, which would leave the withdrawn clock file alone
+	if (rec_dir / "iobox-clock.json").exists():
+		def replace(src, dst):
+			raise PermissionError(13, "The process cannot access the file because it is being used by another process", str(dst))
+		monkeypatch.setattr(os, "replace", replace)
+		with pytest.raises(PermissionError):
+			clockfile.Save(rec_dir, text["clock"])
+		monkeypatch.undo()
+		with pytest.raises(clockfile.ClockFileError, match="refused to write it"):
+			clockfile.Read(rec_dir)
 	# Saved again with nothing in the way, the last word stands, alone
 	clockfile.Save(rec_dir, text[then])
 	assert os.listdir(rec_dir) == ["iobox-clock.json" if then == "clock" else "iobox-clock.refused.json"]
@@ -388,7 +399,7 @@ def test_a_step_is_found_where_it_is_and_by_how_much(sync, route, at_s):
 	assert fit["steps"], "the box can warn as it writes the file"
 	worst = max(fit["steps"], key=lambda s: abs(s["step_ns"]) / s["limit_ns"])
 	assert abs(worst["step_ns"]) == pytest.approx(1_000_000, rel=0.01) and abs(worst["at_board_us"] - at) <= 16_000_000
-	assert worst["limit_ns"] <= 30_000
+	assert worst["limit_ns"] <= 40_000 and len(fit["steps"]) == 1 # one step, named once
 
 
 def test_a_step_is_found_in_a_file_that_says_nothing_of_it(tmp_path, sync):
@@ -436,6 +447,55 @@ def test_a_step_across_a_gap_is_found_and_an_honest_gap_is_not_one(tmp_path, syn
 		assert list(cf.Lab([100_000_000, 400_000_000])[1]) == (["gap", "gap"] if step_ns else ["fit", "fit"])
 
 
+@pytest.mark.parametrize("jitter_ns", [800, 5_000, 15_000])
+@pytest.mark.parametrize("before_s,after_s", [(600, 5), (5, 600), (600, 45)])
+def test_a_step_across_a_gap_is_found_with_a_few_seconds_on_one_side(tmp_path, sync, before_s, after_s, jitter_ns):
+	# A minute unplugged with only 5 s of edges after it (or before): the slope of so short a stretch says nothing of the
+	# middle of the gap, where alone the two were compared, and a step passed (an architect review of this change)
+	board = Board()
+	seconds = before_s + 60 + after_s
+	rises = board.SyncRises(sync, seconds)
+	quiet = np.flatnonzero((rises > before_s * 1e6) & (rises < (before_s + 60) * 1e6))
+	stamps, up = board.PiStamps(sync, seconds, jitter_ns=jitter_ns, drop=[quiet])
+	for step_ns in (0, 500_000, -500_000):
+		fit = clockfile.FitRouteA(sync, stamps + np.where(up > before_s * 1e6, step_ns, 0), 37, 2500)
+		assert len(fit["gaps"]) == 1
+		assert [s["where"] for s in fit["steps"]] == (["across a gap"] if step_ns else [])
+		if step_ns:
+			assert fit["steps"][0]["step_ns"] == pytest.approx(step_ns, abs=60_000)
+			assert set(read_back(tmp_path, {"a": fit}).Lab(up)[1]) == {"gap"}
+
+
+@pytest.mark.parametrize("route", ["a", "b"])
+@pytest.mark.parametrize("first_s,apart_s", [(195, 30), (205, 14), (185, 48), (195, 75)])
+def test_two_steps_close_together_do_not_hide_each_other(sync, route, first_s, apart_s):
+	# Two steps the same way, in pieces next to each other: every comparison of a piece with the next two had a bent piece
+	# in it, whose own scatter excused the disagreement, and half of a long recording was 4 ms off and "fit" (found by a
+	# verifier of this change)
+	board = Board()
+	fit, at = stepped(board, sync, 600, 2_000_000, first_s, route)
+	if route == "a":
+		stamps, up = board.PiStamps(sync, 600)
+		on = (up >= at).astype(np.int64) + (up >= at + int(apart_s * 1e6))
+		fit = clockfile.FitRouteA(sync, stamps + on * 2_000_000, 37, 2500)
+	else:
+		up, pi = board.Pps(600)
+		on = (up >= at).astype(np.int64) + (up >= at + int(apart_s * 1e6))
+		fit = clockfile.FitRouteB(up - on * 2000, pi)
+	assert sum(abs(s["step_ns"]) for s in fit["steps"]) == pytest.approx(4_000_000, rel=0.02)
+
+
+def test_a_step_inside_a_piece_beside_a_gap_is_found(sync):
+	# The piece before a minute unplugged has the step in its middle, so no piece of its own stretch is after it
+	board = Board()
+	rises = board.SyncRises(sync, 600)
+	quiet = np.flatnonzero((rises > 240e6) & (rises < 300e6))
+	stamps, up = board.PiStamps(sync, 600, drop=[quiet])
+	fit = clockfile.FitRouteA(sync, stamps + np.where(up > 225e6, 2_000_000, 0), 37, 2500)
+	assert [s["where"] for s in fit["steps"]] == ["across a gap"]
+	assert fit["steps"][0]["step_ns"] == pytest.approx(2_000_000, rel=0.02)
+
+
 def test_a_piece_whose_every_edge_was_thrown_out_is_not_fit(tmp_path, sync):
 	# 14 s of a piece 2 ms off, then back: the robust line throws out every edge of it and still gives a line, which
 	# was read as "fit", about 1 ms off
@@ -458,3 +518,26 @@ def test_an_honest_clock_has_no_steps(sync, jitter_ns, warm_ppm):
 	fit = clockfile.FitRouteA(sync, stamps + warming, 37, 2500)
 	assert fit["steps"] == [] and len(fit["segments"]) == 60
 	assert clockfile.FitRouteB(*board.Pps(1800))["steps"] == []
+
+
+@pytest.mark.parametrize("ppm,tau_s", [(3, 60), (5, 120), (-3, 60)])
+def test_a_crystal_that_changes_its_rate_quickly_has_no_steps(sync, ppm, tau_s):
+	# A crystal whose temperature changes partway through (a door opened, the box moved): its rate goes to another within
+	# a minute or two, and every line is still right to a few us
+	board = Board()
+	stamps, up = board.PiStamps(sync, 1200)
+	for at_s in (605, 615, 625):
+		t = np.clip(up / 1e6 - at_s, 0, None)
+		off = np.rint(ppm * 1e3 * (t - tau_s * (1 - np.exp(-t / tau_s)))).astype(np.int64)
+		assert clockfile.FitRouteA(sync, stamps + off, 37, 2500)["steps"] == []
+
+
+def test_half_an_hour_without_edges_and_a_crystal_that_wandered_is_not_a_step(sync):
+	# Its rate went 0.3 ppm up and back within the gap: the lines on either side miss each other by half a millisecond
+	for phase in range(6):
+		board = Board(wander_ns=0.3e-6 * 1800e9 / (2 * np.pi), wander_s=1800)
+		sync_s, start = 3000, 300 * phase
+		rises = board.SyncRises(sync, sync_s + start)
+		used = (rises > start * 1e6) & ((rises < (start + 600) * 1e6) | (rises > (start + 2400) * 1e6))
+		fit = clockfile.FitEdges(rises[used], board.Lab(rises[used]), "a")
+		assert len(fit["gaps"]) == 1 and fit["steps"] == []

@@ -105,13 +105,16 @@ GAP_S = {"a": 5.0, "b": 3.5}
 # (B4's bar is 50 us at most); route b's are the board's own, to its 1 us tick (B4's bar: 5 us at most)
 REJECT_FLOOR_NS = {"a": 50_000, "b": 5_000}
 MIN_EDGES = 5 # edges a stretch needs for a fit
-# Two lines of a fit further apart than both of these where they should agree are a step in the clock (Steps): half the
-# cameras' 20 us target, and this many standard errors of their difference. In simulated 2-hour recordings of honest
-# clocks (stamps scattered by 0.8 to 15 us, 1% of them late, bursts of load, a crystal warming by 5 ppm in 10 minutes)
-# lines came to 7.6 standard errors apart at most (27 December 2026)
+# Two lines of a fit further apart than this where they should agree are a step in the clock (Steps): half the cameras'
+# 20 us target, or this many standard errors of their difference if that is more, plus what the board's crystal can do. In
+# simulated 2-hour recordings of honest clocks (stamps scattered by 0.8 to 15 us, 1% of them late, bursts of load) lines
+# came to 7.6 standard errors apart at most (27 December 2026)
 STEP_FLOOR_NS = 10_000
 STEP_SD = 8.0
-STEP_WANDER_PPM = 0.05 # across a gap: a rate that wandered and came back unseen (a guess, not measured)
+# How the crystal's rate may change, honestly (judged from its likely temperatures, not measured on a board): how fast,
+# how far to and back unseen between two lines, and how far in all
+CRYSTAL_PPM_S, CRYSTAL_WANDER_PPM, CRYSTAL_RANGE_PPM = 0.05, 1.0, 3.0
+BENT = 3.0 # a piece whose residuals are this many times the median piece's isn't one line: a step may be inside it
 ROUTES = ("a", "b")
 SOURCES = ("ptp", "ntp", "none")
 NONE_NS = np.iinfo(np.int64).min # lab ns where there is none (status "none")
@@ -288,44 +291,61 @@ def FitEdges(board_us, lab_ns, route, holdover=(), segment_s=SEGMENT_S, gap_s=No
 def Steps(fit):
 	"""
 	Where a fit's lines disagree by more than an honest clock explains, from its segments alone: [{"at_board_us" (about
-	where), "step_ns" (the later line less the earlier), "limit_ns", "where"}], none for a sound fit. Compared are
+	where), "step_ns" (the later line less the earlier), "limit_ns", "where"}], none for a sound fit.
 
-	  neighbours, where they meet: a step within about 2 s of there leaves each piece a clean line of its own;
-	  the pieces on either side of one, in its middle: a step inside a piece bends that piece's line, and with it the
-	    scatter that says how sure it is, but not theirs;
-	  the pieces on either side of a gap, in its middle: the board's crystal ran on through it at about the same rate.
+	A step within about 2 s of where two pieces meet leaves each a clean line of its own, so neighbours are compared
+	there. A step inside a piece bends that piece's line, and swells the scatter that says how sure it is, so each piece is
+	compared with the second and third after it as well, and with the next one that isn't bent. The same goes across a
+	gap, which the board's crystal ran on through. Two lines are compared in the middle between them, where a steady
+	change of rate cancels, and at each one's own edges, since the slope of a stretch of a few seconds says little further off.
 
-	The limit is the larger of STEP_FLOOR_NS and STEP_SD standard errors; across a gap, also what a change of rate
-	between its two sides explains. Not seen: a clock that steps and steps back within one piece, a step in a stretch's
-	first or last piece away from its join (both show in that piece's residuals), and a slow slew (under about 1 ppm).
+	Not seen: a clock that steps and is back within a piece or two, a step in the fit's first or last piece away from its
+	join, one smaller than the limit (about 30 us in a good fit, more across a long gap), and a slow slew.
 	"""
-	segs = [dict(s, rms=float(s.get("residual_rms_ns") or 0.0), n=max(int(s["n"]), 1)) for s in fit.get("segments") or ()]
+	segs = [dict(s, rms=float(s.get("residual_rms_ns") or 0.0), n=int(s.get("n") or 0)) for s in fit.get("segments") or ()]
 	typical = float(np.median([s["rms"] for s in segs])) if segs else 0.0
+	bent = [s["rms"] > BENT * typical or s["n"] < MIN_EDGES for s in segs]
+	ppm = 1e-3 # in ns per us
 
 	def At(s, x): # the line at board time x, ns from its own lab0_ns; and its variance there, its edges spread evenly
-		sd = max(s["rms"] * np.sqrt(s["n"] / max(s["n"] - 2, 1)), typical)
+		n = max(s["n"], 1)
+		sd = max(s["rms"] * np.sqrt(n / max(n - 2, 1)), typical)
 		off, length = x - int(s["board0_us"]), max(int(s["to_board_us"]) - int(s["from_board_us"]), 1)
-		return float(s["ns_per_us"]) * off, sd ** 2 * (1 + 12 * (off / length) ** 2) / s["n"]
+		return float(s["ns_per_us"]) * off, sd ** 2 * (1 + 12 * (off / length) ** 2) / n
 
-	def Compare(a, b, x, gap_us, where):
-		(ya, va), (yb, vb) = At(a, x), At(b, x)
-		d = int(b["lab0_ns"]) - int(a["lab0_ns"]) + yb - ya
-		limit = max(STEP_FLOOR_NS, STEP_SD * float(np.sqrt(va + vb))) + gap_us / 2 * (abs(float(b["ns_per_us"]) - float(
-			a["ns_per_us"])) + STEP_WANDER_PPM * 1e-3)
-		if abs(d) > limit:
-			out.append(dict(at_board_us=int(x), step_ns=round(d, 1), limit_ns=round(limit, 1), where=where))
+	def Compare(i, j):
+		a, b = segs[i], segs[j]
+		end, start, ca, cb = (int(x) for x in (a["to_board_us"], b["from_board_us"], a["board0_us"], b["board0_us"]))
+		between, reach = start - end, cb - ca
+		# What the crystal explains, ns: in the middle, and carrying one line all the way to the other's edges
+		middle = CRYSTAL_PPM_S * ppm / 1e6 * max(end - ca, cb - start) ** 2 / 2 + between / 2 * (abs(float(b["ns_per_us"]) -
+			float(a["ns_per_us"])) + ppm * min(CRYSTAL_WANDER_PPM, CRYSTAL_PPM_S * between / 1e6))
+		far = ppm * reach * min(CRYSTAL_RANGE_PPM, CRYSTAL_PPM_S * reach / 1e6 / 2)
+		found = []
+		for x, crystal in [((end + start) // 2, middle)] + ([(ca, far), (cb, far)] if between else []):
+			(ya, va), (yb, vb) = At(a, x), At(b, x)
+			d = int(b["lab0_ns"]) - int(a["lab0_ns"]) + yb - ya
+			limit = max(STEP_FLOOR_NS, STEP_SD * float(np.sqrt(va + vb))) + crystal
+			if abs(d) > limit:
+				found.append((abs(d) / limit, d, limit))
+		if found:
+			ratio, d, limit = max(found)
+			gap = any(int(p["to_board_us"]) != int(q["from_board_us"]) for p, q in zip(segs[i:j], segs[i + 1:j + 1]))
+			apart.append((ratio, ca, cb, dict(at_board_us=(end + start) // 2, step_ns=round(d, 1), limit_ns=round(limit, 1),
+				where="across a gap" if gap else "where two pieces meet" if j == i + 1 else "inside a piece" if j == i + 2 else
+				"within {} pieces".format(j - i - 1))))
 
-	out = []
-	meets = [int(a["to_board_us"]) == int(b["from_board_us"]) for a, b in zip(segs, segs[1:])]
-	for i, (a, b) in enumerate(zip(segs, segs[1:])):
-		end, start = int(a["to_board_us"]), int(b["from_board_us"])
-		if not meets[i]:
-			Compare(a, b, (end + start) // 2, start - end, "across a gap")
-			continue
-		Compare(a, b, end, 0, "where two pieces meet")
-		if i + 2 < len(segs) and meets[i + 1]:
-			Compare(a, segs[i + 2], (start + int(b["to_board_us"])) // 2, 0, "inside a piece")
-	return out
+	apart, out = [], []
+	for i in range(len(segs)):
+		sound = next((j for j in range(i + 1, len(segs)) if not bent[j]), i) # the next piece that isn't bent
+		for j in sorted({i + 1, i + 2, i + 3, sound} - {i}):
+			if j < len(segs):
+				Compare(i, j)
+	# One step sets every two lines on either side of it apart: the sharpest comparison is the one to name it by
+	for _, lo, hi, step in sorted(apart, key=lambda c: -c[0]):
+		if all(hi <= other_lo or lo >= other_hi for other_lo, other_hi, _ in out):
+			out.append((lo, hi, step))
+	return [step for _, _, step in sorted(out, key=lambda c: c[0])]
 
 
 def FitRouteA(sync, realtime_ns, tai_offset_s, stamp_delay_ns, holdover=(), delay_source=None, line=None,
@@ -459,22 +479,22 @@ def Text(record):
 
 
 def _WriteText(path, text):
-	# Whole at once: a new file renamed over any old one. Writing a clock file or a refused note removes the other one
-	# beside it, in the order that is safe to stop at (killed, or on Windows another program holding the old file open):
-	# a note is in place before the clock file it withdraws goes, and Read takes a note over a clock file beside it; a
-	# clock file comes only once the note is gone
+	# Whole at once: a new file renamed over any old one. Then the other one beside it is removed. Stopped in between
+	# (killed, or on Windows another program holding that file open), both are left, and Read then takes the note: a
+	# withdrawn clock file is never used, and a new one is only once the note is gone (saving it again finishes that).
+	# So the note always goes last: were it removed first, a new clock file that can't be put in place would leave the
+	# withdrawn one alone
 	temp = "{}.{}.partial".format(path, os.getpid())
 	with open(temp, "w", encoding="utf-8") as f:
 		f.write(text)
 	folder, name = os.path.split(path)
 	try:
-		if name == FILE:
-			_Remove(os.path.join(folder, REFUSED_FILE))
 		os.replace(temp, path)
 	finally:
 		_Remove(temp)
-	if name == REFUSED_FILE:
-		_Remove(os.path.join(folder, FILE))
+	other = {FILE: REFUSED_FILE, REFUSED_FILE: FILE}.get(name)
+	if other:
+		_Remove(os.path.join(folder, other))
 
 
 def _Remove(path):
@@ -620,7 +640,7 @@ def Read(path, route=None):
 	"""
 	iobox-clock.json (path: the file, or the folder holding it) as a ClockFile. ClockFileError if it is not one; when
 	the box left a refused note instead, the error says why (and carries the note as .refused). A note beside a clock
-	file withdraws it: that is what a Save of the note leaves when it is stopped before the old file is gone.
+	file counts, not the clock file: a Save that was stopped between its two steps leaves both (_WriteText).
 	"""
 	if os.path.isdir(path):
 		path = os.path.join(path, FILE)
