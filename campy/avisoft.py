@@ -913,9 +913,10 @@ class Avisoft:
 	unfinished = "" # what the last end said of the .wav files RECORDER didn't finish (Mended)
 
 	def StillThere(self):
-		"""Whether the RECORDER whose end is written still runs, as one that outlived its kill does. Its own process is
-		asked, never the computer's list of them: Windows can list a program as running for up to 8 ms after it has ended
-		(measured on Windows 11), and campy comes here right after its kill."""
+		"""Whether the RECORDER whose end is written still runs, as one that outlived its kill does. campy-session asks the
+		process it started, not Windows' list by its id: that can say running for up to 8 ms after a program has ended
+		(measured on Windows 11), and campy comes here right after its kill. RECORDER's keeper, which didn't start it, asks
+		psutil, as it did while it waited for the end (recorderkeep.Recorder)."""
 		proc = self.proc or self.ending
 		return proc is not None and proc.poll() is None
 
