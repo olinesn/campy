@@ -16,7 +16,7 @@ The box's daemon writes `iobox-clock.json` into the recording's folder. It holds
 - lab ns = a + b × board µs, one line per **30 s segment** of board time;
 - the residuals, and the edges rejected as outliers, each counted and the first 1,000 listed;
 - the **gaps**: stretches where the box had no edges (a sync line unplugged for a minute) or its time source was in **holdover** (the grandmaster lost). A fit never runs across one. A board time in a gap, however short, is bridged by a straight line between the fits on either side and marked "not verified"; one before or after every fit has no lab time, except within 2 s of the fit's own first or last edge (a recording starts before its first edge and ends after its last) and outside a holdover;
-- any **step** in the clock that stamped the edges. The board's crystal runs steadily, so the lines of neighbouring segments must agree where they meet, and so must those on either side of a segment or a gap. Where they are further apart than an honest clock explains (10 µs, or 8 standard errors when the stamps scatter more, and what a crystal whose rate changes adds), that clock jumped: an NTP step, someone's `date`, a grandmaster that came back on another time. One side of the jump is then on the wrong time, and nothing says which, so nothing on that fit is verified: `campy-labsync` gives every row the status `gap`, still with its lab time, and every stream the verdict "not verified", with where the step is and how large. The box can warn when it writes the file, and campy works it out again when it reads one, so a file that says nothing of it is checked too;
+- any **step** in the clock that stamped the edges. The board's crystal runs steadily, so the lines of neighbouring segments must agree where they meet, and so must those on either side of a segment or a gap. Where they are further apart than an honest clock explains (10 µs, or 8 standard errors when the stamps scatter more, and what a crystal whose rate changes adds), that clock jumped: an NTP step, someone's `date`, a grandmaster that came back on another time. One side of the jump is then on the wrong time, and nothing says which, so nothing on that fit is verified: `campy-labsync` gives every row the status `gap`, still with its lab time, and every stream the verdict "not verified", with where the step is and how large. When the step is inside the fit's first or last segment, how large it is can't be told, and `campy-labsync` says only where. The box can warn when it writes the file, and campy works it out again when it reads one, so a file that says nothing of it is checked too;
 - the box's time source (PTP or NTP) and its holdover windows;
 - the kernel's TAI offset when written.
 
@@ -29,7 +29,7 @@ The fit comes by one of two **routes** (bench test B4 picks one; a box with both
 
 **The writer refuses** unless the kernel's TAI offset is 37 s and marked valid (ptp4l's `currentUtcOffsetValid`). A box whose offset is unset would stamp UTC and call it lab time: 37 s off.
 
-Then the box leaves a **refused note** instead, `iobox-clock.refused.json`, in the same format: why it refused, the TAI offset it saw, the time on its own clock (UTC), and where it keeps the raw stamps, so the fit can be redone once the box is fixed. Writing either file removes the other. If that is stopped halfway (on Windows, by a program that holds the old file open), a refused note can be left beside the clock file it withdraws: the note then counts, and the clock file is not used. The box hands either one to campy as text, which campy saves in the recording's folder unchanged.
+Then the box leaves a **refused note** instead, `iobox-clock.refused.json`, in the same format: why it refused, the TAI offset it saw, the time on its own clock (UTC), and where it keeps the raw stamps, so the fit can be redone once the box is fixed. Writing either file removes the other. If that is stopped halfway (on Windows, by a program that holds the old file open), a refused note can be left beside a clock file, the one it withdraws or a newer one. The note then counts, and the clock file is not used until it is saved again and the note is gone. The box hands either one to campy as text, which campy saves in the recording's folder unchanged.
 
 Each fit also keeps the holdover windows it was cut at, with where each came from: for route a, the Pi's own PTP lock; for route b, the ESP32-P4's lock, which the Pi sees only on its own tap of the PPS.
 
@@ -105,11 +105,12 @@ It called no honest recording a step without a gap or with one of a minute (7,50
 
 It doesn't find:
 
-- a clock that steps and is back within about 16 s (for 2 ms; up to about 35 s for 100 µs);
-- a step inside the fit's first or last segment, more than about 2 s from its join;
-- a clock dragged slowly (under about 1 ppm), which looks like a crystal warming up.
+- a clock that steps and is back within about 16 s (for 2 ms; up to about 35 s for 100 µs). The times in between are wrong;
+- many of the steps inside the fit's first or last segment, more than about 2 s from its join. After one in the first segment, everything later is off by the step;
+- a small step in a long gap: one of 100 µs in 5 minutes, or 500 µs in half an hour. Everything on one side of the gap is then off by that much;
+- a clock dragged by up to about 3 ppm, which looks like a crystal changing its rate: 2 ppm for 1,000 s puts everything after it 2 ms off. Many small steps through most of a recording can pass the same way.
 
-The first two leave at most a segment or so of wrong times, which mostly shows in that segment's own residuals (`residual_rms_ns`), but in a long recording not in the 99th percentile the streams are graded on.
+The first two mostly show in that segment's own residuals (`residual_rms_ns`), but in a long recording not in the 99th percentile the streams are graded on. The other way round, a crystal that swings by 0.4 ppm and back every 2 minutes is taken for a step.
 
 Each case of the lab clock's bench test B10 is reported as above:
 

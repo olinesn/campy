@@ -508,6 +508,20 @@ def test_a_step_inside_a_piece_beside_a_gap_is_found(sync):
 	assert fit["steps"][0]["step_ns"] == pytest.approx(2_000_000, rel=0.02)
 
 
+@pytest.mark.parametrize("at_s", [6, 10, 20, 279, 290])
+def test_a_step_inside_the_first_or_last_piece_is_never_given_a_size_it_does_not_have(tmp_path, sync, at_s):
+	# With no sound piece on one side, only the piece's own bent line disagrees with the others. Carried a minute off, it
+	# called a 2 ms step 7.6 ms the other way, a minute from where it was (found by a verifier of this change)
+	board = Board()
+	fit, at = stepped(board, sync, 300, 2_000_000, at_s)
+	for s in fit["steps"]:
+		assert s["step_ns"] is None and s["where"] == "inside a piece" and abs(s["at_board_us"] - at) < 31e6
+	if fit["steps"]:
+		why = read_back(tmp_path, {"a": fit}).fit["gaps"][-1]["why"]
+		assert "its clock steps near board time" in why and json.loads((tmp_path / "iobox-clock.json").read_text())["fits"]["a"][
+			"steps"][0]["step_ns"] is None
+
+
 def test_a_piece_whose_every_edge_was_thrown_out_is_not_fit(tmp_path, sync):
 	# 14 s of a piece 2 ms off, then back: the robust line throws out every edge of it and still gives a line, which
 	# was read as "fit", about 1 ms off

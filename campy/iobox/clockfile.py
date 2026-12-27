@@ -58,8 +58,9 @@ A fit:
                   two stretches of the fit (what falls in one is bridged, not verified), or before or after every
                   stretch (no lab time)
   steps           [{"at_board_us", "step_ns", "limit_ns", "where"}]: where the fit's lines disagree by more than an
-                  honest clock explains (Steps): for the box to warn of when it writes the file. A reader works it out
-                  from the segments again (ClockFile), so a file without this key is checked too
+                  honest clock explains (Steps; step_ns null where that can't be told): for the box to warn of when it
+                  writes the file. A reader works it out from the segments again (ClockFile), so a file without this key
+                  is checked too
   residuals       {"n", "rms_ns", "p99_ns", "max_ns"} over every edge kept
   rejected        {"count", "edges": [{"board_us", "tai_ns", "residual_ns", "why"}]} (the first 1000)
   holdover        [{"from_tai_ns", "to_tai_ns", "state", "source"}]: the windows this fit was given and cut at, with
@@ -292,16 +293,19 @@ def FitEdges(board_us, lab_ns, route, holdover=(), segment_s=SEGMENT_S, gap_s=No
 def Steps(fit):
 	"""
 	Where a fit's lines disagree by more than an honest clock explains, from its segments alone: [{"at_board_us" (about
-	where), "step_ns" (the later line less the earlier), "limit_ns", "where"}], none for a sound fit.
+	where), "step_ns" (the later line less the earlier; None when the step is inside a piece with nothing sound on one
+	side of it, whose own bent line can't say), "limit_ns", "where"}], none for a sound fit.
 
 	A step within about 2 s of where two pieces meet leaves each a clean line of its own, so neighbours are compared
 	there. A step inside a piece bends that piece's line, and swells the scatter that says how sure it is, so each piece is
 	compared with the second and third after it as well, and with the next one that isn't bent. The same goes across a
 	gap, which the board's crystal ran on through. Two lines are compared in the middle between them, where a steady
-	change of rate cancels, and at each one's own edges, since the slope of a stretch of a few seconds says little further off.
+	change of rate cancels, and at each one's own centre, since the slope of a stretch of a few seconds says little further
+	off.
 
-	Not seen: a clock that steps and is back within a piece or two, a step in the fit's first or last piece away from its
-	join, one smaller than the limit (about 30 us in a good fit, more across a long gap), and a slow slew.
+	Not seen: a clock that steps and is back within a piece or two; often, a step in the fit's first or last piece away from
+	its join; one smaller than the limit (about 30 us in a good fit, 0.5 ms across a gap of 5 minutes, 2 ms across half an
+	hour); and a clock dragged at up to about 3 ppm, as a crystal changing its rate would look.
 	"""
 	segs = [dict(s, rms=float(s.get("residual_rms_ns") or 0.0), n=int(s.get("n") or 0)) for s in fit.get("segments") or ()]
 	typical = float(np.median([s["rms"] for s in segs])) if segs else 0.0
@@ -332,9 +336,14 @@ def Steps(fit):
 		if found:
 			ratio, d, limit = max(found)
 			gap = any(int(p["to_board_us"]) != int(q["from_board_us"]) for p, q in zip(segs[i:j], segs[i + 1:j + 1]))
-			apart.append((ratio, ca, cb, dict(at_board_us=(end + start) // 2, step_ns=round(d, 1), limit_ns=round(limit, 1),
-				where="across a gap" if gap else "where two pieces meet" if j == i + 1 else "inside a piece" if j == i + 2 else
-				"within {} pieces".format(j - i - 1))))
+			step = dict(at_board_us=(end + start) // 2, step_ns=round(d, 1), limit_ns=round(limit, 1), where="across a gap" if
+				gap else "where two pieces meet" if j == i + 1 else "inside a piece" if j == i + 2 else "within {} pieces".format(
+				j - i - 1))
+			crooked = [s for s, is_bent in ((a, bent[i]), (b, bent[j])) if is_bent]
+			if crooked: # its line is no measure of the step, least of all carried far from it: the step is inside it
+				step.update(at_board_us=(int(crooked[0]["from_board_us"]) + int(crooked[0]["to_board_us"])) // 2, step_ns=None,
+					where="inside a piece")
+			apart.append((bool(crooked), -ratio, ca, cb, step))
 
 	apart, out = [], []
 	for i in range(len(segs)):
@@ -342,8 +351,8 @@ def Steps(fit):
 		for j in sorted({i + 1, i + 2, i + 3, sound} - {i}):
 			if j < len(segs):
 				Compare(i, j)
-	# One step sets every two lines on either side of it apart: the sharpest comparison is the one to name it by
-	for _, lo, hi, step in sorted(apart, key=lambda c: -c[0]):
+	# One step sets every two lines on either side of it apart: the sharpest comparison of two sound ones names it
+	for _, _, lo, hi, step in sorted(apart, key=lambda c: c[:4]):
 		if all(hi <= other_lo or lo >= other_hi for other_lo, other_hi, _ in out):
 			out.append((lo, hi, step))
 	return [step for _, _, step in sorted(out, key=lambda c: c[0])]
@@ -575,14 +584,15 @@ class ClockFile:
 		self.gaps = list(self.fit.get("gaps") or [])
 		self.steps = Steps(self.fit)
 		if self.steps:
-			worst = max(self.steps, key=lambda s: abs(s["step_ns"]) / s["limit_ns"])
+			worst = max(self.steps, key=lambda s: abs(s["step_ns"] or 0) / s["limit_ns"])
+			size = "" if worst["step_ns"] is None else " by {:+,.1f} us".format(worst["step_ns"] / 1e3)
 			ends = np.array([self.lo[0] - int(REACH_S * 1e6), self.hi[-1] + int(REACH_S * 1e6)])
 			tai = self._On(np.array([0, len(segs) - 1]), ends)
 			self.gaps.append(dict(from_board_us=int(ends[0]), to_board_us=int(ends[1]), from_tai_ns=int(tai[0]),
-				to_tai_ns=int(tai[1]), verified=False, why="its clock steps by {:+,.1f} us near board time {:.1f} s ({}; an "
+				to_tai_ns=int(tai[1]), verified=False, why="its clock steps{} near board time {:.1f} s ({}; an "
 				"honest clock's lines agree to {:,.1f} us there). One side of the step is on the wrong lab time and nothing says "
-				"which, so none of this fit is verified".format(worst["step_ns"] / 1e3, worst["at_board_us"] / 1e6,
-				worst["where"], worst["limit_ns"] / 1e3)))
+				"which, so none of this fit is verified".format(size, worst["at_board_us"] / 1e6, worst["where"],
+				worst["limit_ns"] / 1e3)))
 			self.fit = dict(self.fit, gaps=self.gaps, steps=self.steps)
 
 	@property
@@ -648,7 +658,7 @@ def Read(path, route=None):
 	note = ReadRefused(os.path.dirname(path) or ".") if os.path.basename(path) == FILE or not os.path.exists(path) else None
 	if note is not None:
 		r = note["refused"]
-		error = ClockFileError("{}: {}; the box ({}) refused to write it: {}{}".format(path, "withdrawn" if
+		error = ClockFileError("{}: {}; the box ({}) refused to write it: {}{}".format(path, "not used" if
 			os.path.exists(path) else "none", note.get("box"), r.get("reason"), "; its raw stamps are kept at {}".format(
 			r["raw_stamps"]) if r.get("raw_stamps") else ""))
 		error.refused = note
