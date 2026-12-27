@@ -51,6 +51,9 @@ What it does:
 Writes <edges>_syncmatch.csv (one row per pulse seen, missing or extra) and
 <edges>_syncmatch.json (the fit and the counts); with --frames N, also
 <edges>_frames.csv: each camera frame's trigger on the recorder's clock.
+For an Open Ephys recording, <edges> is openephys_ttl<line> in the folder
+given; when several of its streams have TTL events, the stream's name is
+added, since each has a clock and results of its own.
 """
 
 import argparse, csv, json, os, sys, wave
@@ -745,13 +748,15 @@ def Run(argv=None):
 		result["segment_s"]), summary["residual_us_max"], summary["residual_us_rms"]))
 	for row in [r for r in rows if "note" in r][:20]:
 		print("  {:.6f} s: {}".format(row["recorder_s"], row["note"]))
-	if args.out:
-		stem = args.out
-	elif openephys.IsOpenEphys(args.edges): # in the folder given (or structure.oebin's): openephys_ttl<line>_...
+	stem = os.path.splitext(args.edges)[0]
+	if openephys.IsOpenEphys(args.edges): # in the folder given (or structure.oebin's): openephys_ttl<line>_...
+		recording, _, stream, _ = openephys.Pick(args.edges, args.oe_stream)
+		summary.update(stream=stream, line=args.oe_line)
 		where = args.edges if os.path.isdir(args.edges) else os.path.dirname(os.path.abspath(args.edges))
 		stem = os.path.join(where, "openephys_ttl{}".format(args.oe_line))
-	else:
-		stem = os.path.splitext(args.edges)[0]
+		if len({name for _, name, _ in openephys.TtlFolders(recording)}) > 1: # a second stream's run wrote over the first's
+			stem += "_" + stream
+	stem = args.out or stem
 	with open(stem + "_syncmatch.csv", "w", newline="") as f:
 		w = csv.DictWriter(f, fieldnames=["recorder_s", "width_ms", "pulse", "board_s", "residual_us", "note"])
 		w.writeheader()

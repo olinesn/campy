@@ -20,30 +20,37 @@ before, half a sample earlier on average. The fit takes that delay off, as campy
 For each stream it writes <recording>/<name>_labtime.csv: cameras, one row per frame (frame, trigger, board_us,
 lab_ns, status); a recorder, one row per matched sync pulse (sample, recorder_s, board_us, lab_ns, status, to_next),
 a clock map to interpolate between, linearly, for any sample in between. status: "fit" (on both fits), "gap" (bridged
-across a gap in the box's fit, or its holdover: not verified), "none" (no lab time there: lab_ns empty). to_next: "gap" where the
-recorder's own sync line had no pulse for HOLE_S or more before the next row (unplugged?): bridged, not verified.
+across a gap in the box's fit, or its holdover: not verified), "none" (no lab time there: lab_ns empty), "unsure" (a
+camera only: on the box's fit, but campy-align can't say for certain which trigger the camera's first frame is, so every
+frame could be a whole number of frame periods off: not verified). to_next: "gap" where the recorder's own sync line had
+no pulse for HOLE_S or more before the next row (unplugged?): bridged, not verified. A stream that gets no lab time has
+no such file: one an earlier run left is removed.
 
-Then <recording>/labclock.json ("campy-labclock/1"): the box's clock (its route, holdover, gaps, residuals, and
+Then <recording>/labclock.json ("campy-labclock/1", written last, so that it always describes the files beside it): the box's clock (its route, holdover, gaps, residuals, and
 the checks below), and for each stream its match, its start and end on lab time, what is not verified, the error
 estimate and the verdict against its target (the lab clock design's accuracy targets, at the 99th percentile):
 
   camera 20 us (each trigger's lab time), audio 100 us, openephys/ni/onebox 50 us, imec 75 us, other: reported only.
 
-  meets         the error estimate is within the target over the whole stream
+  meets         the error is within the target, over the whole stream and in every stretch of about 30 s
   not verified  part of the stream falls in a gap or holdover (the box's, or the recorder's own sync line): bridged;
-                or outside the box's fit: no lab time there
-  fails         the error estimate is over the target
+                or outside the box's fit: no lab time there; or a camera whose first trigger campy-align isn't sure of
+                (alignment.json: its start could be off by one, was assumed, or isn't tied to the trigger's start)
+  fails         the error is over the target, over the whole stream or in any one stretch of about 30 s (worst_stretch
+                says which: 30 s is under 1% of an hour, so the whole stream's 99th percentile can't show it)
   no lab time   no usable iobox-clock.json (missing, refused by the box, for another recording, or 37 s off)
-  no match      the recorder's pulses could not be matched to sync.json
+  no match      the recorder's pulses could not be matched to sync.json, or its files could not be read
   reported      no target for this kind
 
 The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile: what the edges
 say of the fits, not a measurement against true time (the lab clock's bench tests measure that). It leaves out
-route a's stamp delay, a bias the box measures and subtracts.
+route a's stamp delay, a bias the box measures and subtracts. A stretch's error is how far the two fits' lines are from
+the edges around them there, at its worst, or the recorder's line from its neighbour's where they meet (WorstStretch).
 
 It never gives a stream lab time it can't stand behind. It refuses lab time, and says why, when:
   - there is no iobox-clock.json (and says the box's reason when it left iobox-clock.refused.json instead);
-  - the file is for another recording (its sync seed isn't sync.json's);
+  - the file is for another recording, or doesn't say which: its t0_board_us (the recording's time 0 on the board's
+    counter), or its sync seed, isn't sync.json's, or one of the two says nothing;
   - its TAI offset isn't 37 s and valid;
   - its lab time is 37 s off the PC's clock (session.json's trigger start, UTC, plus 37 s): a box or grandmaster
     on UTC. The PC's clock is trusted only to tell 37 s from 0: one more than 5 s off either is reported, not judged.
@@ -54,9 +61,11 @@ Last, when session.json has a lab block (lab-session/1, a recording set up for t
 lab.sync.labTime to it, under its lock: {"status": "ok" | "not verified" | "problem", "file": "labclock.json", "at",
 "hostCheck": "agrees" | "37 s off" | "not cross-checked" | null, "streams": {name: verdict}}. Without a lab block
 it leaves session.json as it is, as campy-ephyssync does: a lab block marks a recording for the lab's database, so
-campy-labsync never makes one.
+campy-labsync never makes one. A session.json that can't be read (another program holds it, or it is cut short) is
+said to be that, never taken for one without a lab block.
 
-Exit status: 0 when every stream meets its target (or is only reported), else 1.
+Exit status: 0 when every stream meets its target (or is only reported), else 1; also 1 when session.json couldn't be
+read, or lab.sync.labTime couldn't be written to it.
 """
 
 import argparse, csv, glob, os, sys
@@ -72,6 +81,7 @@ SUFFIX = "_labtime.csv"
 TAI_UTC_S = 37
 TARGETS_US = {"camera": 20.0, "audio": 100.0, "openephys": 50.0, "ni": 50.0, "onebox": 50.0, "imec": 75.0}
 KINDS = ("camera", "audio", "openephys", "ni", "onebox", "imec", "other")
+STRETCH_S = 30.0 # a stream is graded by its worst stretch this long (WorstStretch), the length of the fits' own pieces
 HOLE_S = 5.0 # a recorder with no matched pulse this long: what falls between is not verified
 AGREE_S = 5.0 # the box's lab time and the PC's clock + 37 s agree within this; 37 s off within this of 37 s
 OFF_RATE_PPM = 1000.0 # a recorder clock this far off its stated rate: its stated rate is wrong (crystals: < 100)
@@ -96,10 +106,33 @@ def _P99(x):
 
 # ------------------------------------------------------------------ the box's clock
 
-def Clock(folder, sync, session):
+def NotThisRecordings(clock, sync):
+	"""
+	Why the box's clock file (clock) can't be taken as this recording's (its sync.json), as a list, empty when it is.
+	Board time counts from a recording's own time 0, so another recording's fit puts every time off by the time between
+	them. t0_board_us, that time 0 on the board's own counter, tells recordings apart; the sync seed alone doesn't, where
+	a rig's config fixes it or a day's recordings share one.
+	"""
+	said = clock.get("recording") or {}
+	seed, t0, here = said.get("sync_seed"), said.get("t0_board_us"), sync.get("t0_board_us")
+	other = "it is for another recording: "
+	if seed is not None and seed != sync["seed"]:
+		return [other + "its sync seed is {}, sync.json's is {}".format(seed, sync["seed"])]
+	if t0 is None or (seed is None and "a" in clock["fits"]):
+		return ["it doesn't say which recording it is for (no {}), so its lab times may be another's".format("t0_board_us, "
+			"the recording's time 0 on the board's counter" if t0 is None else "sync_seed")]
+	if here is None:
+		return ["sync.json doesn't say when the recording's time 0 was on the board's counter (t0_board_us), so nothing says "
+			"the box's file is this recording's: campy-box writes it when the box's board makes the trigger"]
+	if t0 != here:
+		return [other + "its time 0 was at {} us on the board's counter, sync.json's at {} us".format(t0, here)]
+	return []
+
+
+def Clock(folder, sync, session, unread=None):
 	"""
 	The recording's board -> lab map: (ClockFile or None, its record for labclock.json). None when there is no
-	lab time to give: the record's "status" and "why" say why.
+	lab time to give: the record's "status" and "why" say why. unread: why session.json couldn't be read, if so.
 	"""
 	from campy.iobox import clockfile
 	record = dict(file=clockfile.FILE, status="ok")
@@ -123,10 +156,7 @@ def Clock(folder, sync, session):
 		holdover=d.get("holdover", []), gaps=cf.fit.get("gaps", []), residuals=cf.fit.get("residuals"),
 		rejected=(cf.fit.get("rejected") or {}).get("count"), problem=cf.fit.get("problem"),
 		recording=d.get("recording"))
-	why = []
-	seed = (d.get("recording") or {}).get("sync_seed")
-	if seed is not None and int(seed) != int(sync["seed"]):
-		why.append("it is for another recording: its sync seed is {}, sync.json's is {}".format(seed, sync["seed"]))
+	why = NotThisRecordings(d, sync)
 	off = d.get("tai_offset") or {}
 	if off.get("seconds") != TAI_UTC_S or off.get("valid") is not True:
 		why.append("its TAI offset is {!r} s{}, not {} s and valid".format(off.get("seconds"),
@@ -134,7 +164,7 @@ def Clock(folder, sync, session):
 	if not cf.fit.get("segments"):
 		why.append("route {} has no fit: {}".format(cf.route, cf.fit.get("problem") or "no segments"))
 	if not why:
-		check = HostCheck(cf, session)
+		check = HostCheck(cf, session, unread)
 		record["host_check"] = check
 		if check["status"] == "37 s off":
 			why.append(check["said"])
@@ -144,12 +174,14 @@ def Clock(folder, sync, session):
 	return cf, record
 
 
-def HostCheck(cf, session):
+def HostCheck(cf, session, unread=None):
 	"""
 	The box's lab time at board time 0 against the PC's clock when the trigger started (session.json's
 	recording.at, UTC) plus 37 s: agrees, 37 s off (lab time on UTC), or not cross-checked.
 	"""
 	at = ((session or {}).get("recording") or {}).get("at")
+	if unread:
+		return dict(status="not cross-checked", said=unread)
 	if not at:
 		return dict(status="not cross-checked", said="session.json has no trigger start time (recording.at)")
 	try:
@@ -210,13 +242,27 @@ def ParseStream(text):
 	return kind, name, path
 
 
-def Grade(kind, error_us, not_verified, problem=None):
+def CheckNames(names):
+	"""
+	Refuses two streams whose <name>_labtime.csv would be one file. Windows' and macOS's disks take names that differ
+	only in case as one name: the second stream would write over the first.
+	"""
+	alike = {}
+	for name in names:
+		alike.setdefault(name.casefold(), []).append(name)
+	said = [", ".join(same) for same in alike.values() if len(same) > 1]
+	if said:
+		raise LabSyncError("two streams named alike: {} (each writes <name>{}, which is one file for names that differ "
+			"only in case, on Windows and macOS). Give one another name; nothing was written.".format("; ".join(said), SUFFIX))
+
+
+def Grade(kind, error_us, not_verified, problem=None, worst=None):
 	target = TARGETS_US.get(kind)
 	if problem:
 		return problem, target
 	if target is None:
 		return "reported", None
-	if error_us is not None and error_us > target:
+	if (error_us is not None and error_us > target) or (worst or {}).get("over"):
 		return "fails", target
 	if not_verified:
 		return "not verified", target
@@ -227,6 +273,90 @@ def ClockError(cf):
 	"""The board -> lab fit's residuals at the 99th percentile, us."""
 	p99 = (cf.fit.get("residuals") or {}).get("p99_ns")
 	return None if p99 is None else float(p99) / 1000
+
+
+def BoxStretches(cf):
+	"""
+	The box's fit piece by piece: (from board us, to board us, how far off lab time it may be, us: clockfile.PiecesOff).
+	"""
+	from campy.iobox import clockfile
+	segs = cf.fit.get("segments") or []
+	return (np.array([s["from_board_us"] for s in segs], np.int64), np.array([s["to_board_us"] for s in segs], np.int64),
+		clockfile.PiecesOff(cf.fit) / 1000)
+
+
+def Joins(cmap, board_us, runs, local):
+	"""
+	How far off each piece of the recorder's fit (runs: its pulses) is, us: local, its line's worst offset from its own
+	pulses, or how far its line is from its neighbour's where the two meet, if that is more. A recorder that loses samples
+	within a second or so of a join leaves each piece a clean line, and only they no longer meet. What they are apart by is
+	put down to the less clean of the two, so a bent piece isn't held against a sound one beside it. Not across a hole of
+	HOLE_S or more, over which honest clocks part too.
+	"""
+	out = np.array(local, np.float64)
+	for i in range(len(runs) - 1):
+		before, after = board_us[runs[i][-1]], board_us[runs[i + 1][0]]
+		j, k = cmap.Segment(before / 1e6), cmap.Segment(after / 1e6)
+		if j != k and after - before < HOLE_S * 1e6:
+			(a0, b0), (a1, b1), at = cmap.lines[j], cmap.lines[k], (before + after) / 2e6
+			apart = abs((a1 + b1 * at) - (a0 + b0 * at)) * 1e6
+			worse = i if local[i] >= local[i + 1] else i + 1
+			out[worse] = max(out[worse], apart)
+	return out
+
+
+def WorstStretch(kind, cf, board_us, status, res_us=None, cmap=None):
+	"""
+	The stretch of about STRETCH_S of a stream that is worst off lab time, for labclock.json, or None when none can be
+	told: board_us and status, the stream's rows in time order; res_us, their residuals from the recorder's own fit, and
+	cmap, that fit (None for a camera, which has none of its own). A stretch's error is how far the two fits are from the
+	edges around them, at its worst (clockfile.LocalOffset), or the recorder's from its neighbours' where they meet
+	(Joins), as a root sum of squares. "over": how many of the "of" stretches are over the stream's target.
+	"""
+	from campy.iobox import clockfile
+	lo, hi, box = BoxStretches(cf)
+	on = np.flatnonzero(status != "none")
+	if not len(lo) or not len(on):
+		return None
+	b = board_us[on]
+	if res_us is None: # a camera: the box's own pieces, those with a frame in them
+		use = np.flatnonzero((hi >= b[0]) & (lo <= b[-1]))
+		starts, ends, own, off = np.maximum(lo[use], b[0]), np.minimum(hi[use], b[-1]), np.zeros(len(use)), box[use]
+	else:
+		if len(cmap.lines) < 2: # one line for all of it
+			piece = ((b - b[0]) // int(STRETCH_S * 1e6)).astype(np.int64)
+		else:
+			piece = cmap.Segment(b / 1e6)
+		cut = np.flatnonzero(np.diff(piece)) + 1
+		runs = np.split(np.arange(len(b)), cut)
+		starts, ends = np.array([b[r[0]] for r in runs]), np.array([b[r[-1]] for r in runs])
+		own = Joins(cmap, b, runs, [np.abs(clockfile.LocalOffset(res_us[on][r])).max() for r in runs])
+		off = np.array([box[(hi >= s) & (lo <= e)].max(initial=0.0) for s, e in zip(starts, ends)])
+	if not len(starts):
+		return None
+	total = np.hypot(own, off)
+	i, target = int(np.argmax(total)), TARGETS_US.get(kind)
+	start, end = int(starts[i]), int(ends[i])
+	if res_us is not None and off[i] > own[i]: # the box's fault: name its piece, which two of the recorder's can touch
+		touching = np.flatnonzero((hi >= start) & (lo <= end))
+		p = touching[np.argmax(box[touching])]
+		start, end = max(int(lo[p]), int(b[0])), min(int(hi[p]), int(b[-1]))
+	lab, _ = cf.Lab(np.array([start, end]))
+	return dict(from_board_us=start, to_board_us=end, from_lab_ns=int(lab[0]), to_lab_ns=int(lab[1]),
+		from_tai=TaiText(int(lab[0])), to_tai=TaiText(int(lab[1])), recorder_to_board=round(float(own[i]), 2),
+		board_to_lab=round(float(off[i]), 2), total=round(float(total[i]), 2),
+		over=0 if target is None else int((total > target).sum()), of=len(total))
+
+
+def StretchNote(kind, worst):
+	"""What to say of a stream's worst stretch when it is over the target, as a list for its notes."""
+	if not worst or not worst["over"]:
+		return []
+	return ["{} of its {} stretches of about {:g} s {} off lab time by more than its target of {:g} us, the worst by {:.0f} us: "
+		"{} to {} TAI (board time {:.0f} to {:.0f} s){}".format(worst["over"], worst["of"], STRETCH_S, "is" if worst["over"] ==
+		1 else "are", TARGETS_US[kind], worst["total"], worst["from_tai"], worst["to_tai"], worst["from_board_us"] / 1e6,
+		worst["to_board_us"] / 1e6, "" if worst["recorder_to_board"] < worst["board_to_lab"] else ". Its own pulses don't lie "
+		"on one line there: the recorder lost samples, or a pulse came at the wrong time")]
 
 
 def Combine(*us):
@@ -259,29 +389,91 @@ def ClockWindows(cf, board_us, status, lab):
 	return sorted(out, key=lambda w: w["from_board_us"])
 
 
+def StartDoubt(folder, cam_folder, rows, period_us):
+	"""
+	Why the trigger numbers in a camera's aligned.csv (its rows) can't be stood behind, or None when they can.
+	campy-align counts a camera's triggers from its first frame's, and only alignment.json, from the same run, says how
+	sure that first one is: sure when the camera was grabbing before the trigger started, or was placed by arrival
+	times, with no doubt, against one that was.
+	"""
+	from campy import align
+	path = os.path.join(folder, "alignment.json")
+	any_number = "every frame's lab time could be a whole number of frame periods ({:.1f} ms each) off".format(
+		period_us / 1e3)
+	try:
+		with open(path, encoding="utf-8") as f:
+			data = strictjson.load(f)
+		cams, ready, ref = data["cameras"], data.get("ready_before_trigger") or [], data.get("starts_from")
+		name = os.path.basename(cam_folder)
+		try: # alignment.json goes by the camera's name, which its folder has too unless someone renamed it
+			name = str(align.ReadMetadata(os.path.join(cam_folder, "metadata.csv")).get("cameraName", name))
+		except OSError:
+			pass
+		cam = cams[name]
+		how, unsure, frames = cam["start_from"], cam["start_unsure"], cam["frames"]
+		ends = [None if x is None else float(x) for x in (cam["first_trigger"], cam["last_trigger"])]
+	except OSError as e:
+		return "alignment.json can't be read ({}), so nothing says how sure its first frame's trigger is: {}. Run " \
+			"campy-align again".format(e.strerror or e, any_number)
+	except (ValueError, KeyError, TypeError, AttributeError):
+		return "alignment.json doesn't say how sure its first frame's trigger is: {}. Run campy-align again".format(
+			any_number)
+	mine = [float(rows[0]["trigger"]), float(rows[-1]["trigger"])] if rows else [None, None]
+	if frames != len(rows) or any((a is None) != (b is None) or a is not None and abs(a - b) > 0.001
+			for a, b in zip(ends, mine)):
+		return "its aligned.csv isn't the one alignment.json describes ({} frames, triggers {} to {}; aligned.csv has {}, " \
+			"{} to {}), so nothing says how sure its first frame's trigger is: {}. Run campy-align again".format(frames,
+			*ends, len(rows), *mine, any_number)
+	if unsure:
+		return "campy-align placed its first frame by arrival times, and that could be off by one trigger " \
+			"(alignment.json's start_unsure): every frame's lab time could be one frame period ({:.1f} ms) off".format(
+			period_us / 1e3)
+	if how == "ready before the trigger" or (how == "arrival times" and ref in ready):
+		return None
+	if how == "arrival times":
+		return "campy-align placed its first frame by arrival times, but against no camera known to have been grabbing " \
+			"before the trigger started, so its trigger 1 may not be the trigger's first pulse: {}".format(any_number)
+	return "campy-align had no arrival times for it and assumed it started at the trigger's first pulse: {}".format(
+		any_number)
+
+
 def CameraStream(folder, name, cam_folder, cf, rule):
 	"""One camera's frames on lab time: (record, rows)."""
-	with open(os.path.join(cam_folder, "aligned.csv"), newline="") as f:
-		rows = list(csv.DictReader(f))
-	frames = np.array([int(r["frame"]) for r in rows], np.int64)
-	trig = np.array([float(r["trigger"]) for r in rows], np.float64)
+	source = os.path.relpath(os.path.join(cam_folder, "aligned.csv"), folder)
+	try:
+		with open(os.path.join(cam_folder, "aligned.csv"), newline="") as f:
+			rows = list(csv.DictReader(f))
+		frames = np.array([int(r["frame"]) for r in rows], np.int64)
+		trig = np.array([float(r["trigger"]) for r in rows], np.float64)
+	except (OSError, ValueError, KeyError, TypeError) as e: # a row cut short, or no such column
+		return Finish(dict(name=name, kind="camera", source=source, recorder_to_board=dict(problem="{} can't be read "
+			"({}: {}): was it cut short? Run campy-align again".format(source, type(e).__name__, e))), None, [],
+			"no match"), None
 	k = np.floor(trig - 1).astype(np.int64) # triggers count from 1; frame k (from 0) of the rule
 	board = np.asarray(rule.RiseUs(k), np.float64) + (trig - 1 - k) * rule.MeanPeriodUs()
 	board_us = np.rint(board).astype(np.int64)
-	record = dict(name=name, kind="camera", source=os.path.relpath(os.path.join(cam_folder, "aligned.csv"), folder),
-		frames=int(len(frames)), recorder_to_board=dict(how="the trigger plan ({}): exact on the board".format(
-		rule.Describe())))
+	doubt = StartDoubt(folder, cam_folder, rows, rule.MeanPeriodUs())
+	record = dict(name=name, kind="camera", source=source, frames=int(len(frames)), recorder_to_board=dict(how="the trigger plan ({}): exact on the board{}".format(
+		rule.Describe(), "" if doubt is None else ", if its first frame's trigger is right"), start_doubt=doubt))
 	if cf is None:
 		return Finish(record, None, [], "no lab time"), None
 	lab, status = cf.Lab(board_us)
+	windows = ClockWindows(cf, board_us, status, lab)
+	have = np.flatnonzero(status != "none")
+	if doubt is not None and len(have):
+		windows.insert(0, dict(from_lab_ns=int(lab[have[0]]), to_lab_ns=int(lab[have[-1]]),
+			from_board_us=int(board_us[have[0]]), to_board_us=int(board_us[have[-1]]), why=doubt))
+		status = np.where(status == "fit", "unsure", status)
 	out = [dict(frame=int(f), trigger=t, board_us=int(b), lab_ns=int(l) if s != "none" else "", status=s)
 		for f, t, b, l, s in zip(frames, (r["trigger"] for r in rows), board_us, lab, status)]
-	windows = ClockWindows(cf, board_us, status, lab)
 	none = int((status == "none").sum())
 	record.update(Span(lab, status), frames_without_lab_time=none)
 	err = ClockError(cf)
-	record["error_p99_us"] = dict(recorder_to_board=0.0, board_to_lab=err, total=err)
-	return Finish(record, err, windows, "no lab time" if none == len(frames) else None), out
+	# With its start in doubt, the camera's own part has no estimate, nor has the total
+	record["error_p99_us"] = dict(recorder_to_board=0.0, board_to_lab=err, total=err) if doubt is None else dict(
+		recorder_to_board=None, board_to_lab=err, total=None)
+	return Finish(record, err, windows, "no lab time" if none == len(frames) else None,
+		worst=WorstStretch("camera", cf, board_us, status)), out
 
 
 def Span(lab, status):
@@ -292,9 +484,12 @@ def Span(lab, status):
 	return dict(start_lab_ns=lo, end_lab_ns=hi, start_tai=TaiText(lo), end_tai=TaiText(hi))
 
 
-def Finish(record, error_us, windows, problem=None, notes=()):
-	verdict, target = Grade(record["kind"], error_us, windows, problem)
+def Finish(record, error_us, windows, problem=None, notes=(), worst=None):
+	verdict, target = Grade(record["kind"], error_us, windows, problem, worst)
 	record.update(not_verified=windows, verdict=verdict, target_us=target, notes=list(notes))
+	if worst is not None:
+		record["worst_stretch"] = worst
+		record["notes"] += StretchNote(record["kind"], worst)
 	return record
 
 
@@ -326,6 +521,10 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 				"--max-rate-error.".format(max_rate_error * 100))
 		record["recorder_to_board"] = dict(problem=why)
 		return Finish(record, None, [], "no match"), None
+	except (OSError, ValueError, EOFError) as e: # numpy's, for a .npy cut short: this stream's problem, not the others'
+		record["recorder_to_board"] = dict(problem="its files can't be read ({}: {}): was a copy of them cut short?"
+			.format(type(e).__name__, e))
+		return Finish(record, None, [], "no match"), None
 	matched = result["pulse"] >= 0
 	rec_s = rises[matched]
 	res = result["residual_us"][matched]
@@ -354,9 +553,10 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 		return Finish(record, None, windows, "no lab time", notes), None
 	lab, status = cf.Lab(board_us)
 	windows = ClockWindows(cf, board_us, status, lab)
-	for i in holes:
-		windows.append(dict(from_lab_ns=int(lab[i]), to_lab_ns=int(lab[i + 1]), from_recorder_s=round(float(rec_s[i]),
-			6), to_recorder_s=round(float(rec_s[i + 1]), 6), why="the recorder's sync line: no pulse for {:.1f} s "
+	for i in holes: # a hole's end outside the box's fit has no lab time: None, as ClockWindows has it
+		start, end = (int(lab[j]) if status[j] != "none" else None for j in (i, i + 1))
+		windows.append(dict(from_lab_ns=start, to_lab_ns=end, from_recorder_s=round(float(rec_s[i]), 6),
+			to_recorder_s=round(float(rec_s[i + 1]), 6), why="the recorder's sync line: no pulse for {:.1f} s "
 			"(unplugged?)".format(rec_s[i + 1] - rec_s[i])))
 	to_next = np.full(len(rec_s), "fit", object)
 	to_next[holes] = "gap"
@@ -370,16 +570,58 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 	err = Combine(match["residual_p99_us"], clock)
 	record["error_p99_us"] = dict(recorder_to_board=match["residual_p99_us"], board_to_lab=clock,
 		total=None if err is None else round(err, 2))
-	return Finish(record, err, windows, "no lab time" if none == len(rec_s) else None, notes), out
+	worst = WorstStretch(kind, cf, board_us, status, res, result["map"])
+	return Finish(record, err, windows, "no lab time" if none == len(rec_s) else None, notes, worst), out
 
 
 def WriteRows(path, rows):
-	if not rows:
-		return
 	with open(path, "w", newline="") as f:
 		w = csv.DictWriter(f, fieldnames=list(rows[0]))
 		w.writeheader()
 		w.writerows(rows)
+		f.flush()
+		os.fsync(f.fileno()) # a full disk or share is said here, not after the file is in place
+
+
+def Earlier(folder, streams):
+	"""
+	The <name>_labtime.csv files already in the folder that this run doesn't write again: (those of its own streams,
+	which got no lab time this time: to be removed; the others, of streams it wasn't given).
+	"""
+	mine = {(s["name"] + SUFFIX).casefold(): "file" in s for s in streams}
+	there = sorted(os.path.basename(p) for p in glob.glob(os.path.join(glob.escape(folder), "*" + SUFFIX)))
+	return ([n for n in there if mine.get(n.casefold()) is False], [n for n in there if n.casefold() not in mine])
+
+
+def WriteAll(folder, files, out, stale=()):
+	"""
+	The run's files, {name: rows} and labclock.json (out), written so that labclock.json never stands beside a
+	<name>_labtime.csv it doesn't describe. All of them are written whole under other names first: when that fails (a
+	full disk), an earlier run's files are as they were. Then the old labclock.json goes, the stale .csv files (Earlier)
+	are removed, each .csv is put in place, and the new labclock.json comes last: stopped in between, no labclock.json
+	vouches for what is there. OSError if a file can't be written, removed or replaced.
+	"""
+	final = os.path.join(folder, OUT)
+	temps = {os.path.join(folder, name): os.path.join(folder, "{}.{}.partial".format(name, os.getpid()))
+		for name in [*files, OUT]}
+	try:
+		for name, rows in files.items():
+			WriteRows(temps[os.path.join(folder, name)], rows)
+		with open(temps[final], "w", encoding="utf-8") as f:
+			strictjson.dump(out, f, indent=1)
+			f.write("\n")
+			f.flush()
+			os.fsync(f.fileno())
+		if os.path.exists(final):
+			os.remove(final)
+		for name in stale:
+			os.remove(os.path.join(folder, name))
+		for path, temp in temps.items(): # labclock.json is the last of them
+			os.replace(temp, path)
+	finally:
+		for temp in temps.values():
+			if os.path.exists(temp):
+				os.remove(temp)
 
 
 # ------------------------------------------------------------------ session.json
@@ -393,20 +635,46 @@ def SessionStatus(streams):
 	return "ok"
 
 
-def WriteSession(folder, entry):
+def ReadSession(folder):
 	"""
-	lab.sync.labTime into session.json's lab block, under its lock (the rest kept as it is), when it has one: a lab
-	block marks a recording for the lab's database, so one is never made here. A line saying what it did, or None.
+	(session.json's record, None), (None, None) when there is no such file, or (None, why) when it can't be read.
+	manifest.JsonFile's Read gives None for all of these, and a file that can't be read must not pass for one that
+	says nothing.
 	"""
 	from campy import manifest
 	path = manifest.SessionPath(folder)
 	if not os.path.isfile(path):
-		return None
+		return None, None
+	try:
+		with open(path, encoding="utf-8") as f:
+			data = strictjson.load(f)
+	except OSError as e:
+		return None, "session.json can't be read ({}: is it open in another program?)".format(e.strerror or e)
+	except ValueError:
+		return None, "session.json can't be read (it is empty, cut short or not JSON)"
+	return (data, None) if isinstance(data, dict) else (None, "session.json can't be read (it isn't a record)")
+
+
+def WriteSession(folder, entry):
+	"""
+	lab.sync.labTime into session.json's lab block, under its lock (the rest kept as it is), when it has one: a lab
+	block marks a recording for the lab's database, so one is never made here. (A line saying what it did, or None;
+	whether all is well: False when the file couldn't be read or written.)
+	"""
+	from campy import manifest
+	path = manifest.SessionPath(folder)
+	session, unread = ReadSession(folder)
+	missed = ("{}: lab.sync.labTime isn't in it, so the lab's database won't have this result if the recording is set up "
+		"for it. The result is in " + OUT + ": close what holds session.json, or mend it, and run campy-labsync again.")
+	if unread:
+		return missed.format(unread), False
+	if session is None:
+		return None, True
+	if not isinstance(session.get("lab"), dict):
+		return ("session.json has no lab block (the recording isn't set up for the lab's database): left as it is; "
+			"the result is in {}.".format(OUT)), True
 	f = manifest.JsonFile(path)
 	f.written = True # adding to it, not making it
-	if not isinstance((f.Read() or {}).get("lab"), dict):
-		return ("session.json has no lab block (the recording isn't set up for the lab's database): left as it is; "
-			"the result is in {}.".format(OUT))
 
 	def add(old):
 		if old is None:
@@ -419,8 +687,11 @@ def WriteSession(folder, entry):
 			sync = lab["sync"] = {}
 		sync["labTime"] = entry
 		return old
-	f.Update(add)
-	return "session.json: lab.sync.labTime {}.".format(entry["status"])
+	try:
+		f.Update(add)
+	except OSError as e:
+		return missed.format("session.json can't be written ({})".format(e.strerror or e)), False
+	return "session.json: lab.sync.labTime {}.".format(entry["status"]), True
 
 
 # ------------------------------------------------------------------ the command
@@ -448,12 +719,12 @@ def Run(argv=None, say=print):
 		raise LabSyncError("{}: no sync.json: the trigger had no sync line (syncPin), so nothing can be put on the "
 			"board's time, nor on lab time".format(folder))
 	from campy import align, manifest
-	session = manifest.JsonFile(manifest.SessionPath(folder)).Read()
-	cf, clock = Clock(folder, sync, session)
+	session, unread = ReadSession(folder)
+	cf, clock = Clock(folder, sync, session, unread)
 	say("Lab clock: {}".format("{} ({}), route {}, residuals {:.1f} us p99{}".format(clock["file"], clock.get("box"),
 		clock["route"], ClockError(cf) or 0, "; " + clock["host_check"]["said"] if clock.get("host_check") else "")
 		if cf is not None else "NONE: " + clock["why"]))
-	streams = []
+	streams, files = [], {} # files: each stream's rows, written once every stream is graded (WriteAll)
 	rule_problem = None
 	try:
 		rule, _ = align.ReadFrameRule(folder)
@@ -461,7 +732,11 @@ def Run(argv=None, say=print):
 		rule, rule_problem = None, str(e)
 	if rule is None and rule_problem is None:
 		rule_problem = "neither sync.json nor campy-box's cameras.json says when the trigger's frames rise"
-	for name, cam in Cameras(folder):
+	cameras = Cameras(folder)
+	todo = [("audio", n, w, ch) for n, w, ch in AudioFiles(folder)]
+	todo += [(k, n, pth, 1) for k, n, pth in (ParseStream(s) for s in args.stream)]
+	CheckNames([name for name, _ in cameras] + [t[1] for t in todo])
+	for name, cam in cameras:
 		if rule is None:
 			streams.append(Finish(dict(name=name, kind="camera", recorder_to_board=dict(problem=rule_problem)), None,
 				[], "no match"))
@@ -469,20 +744,14 @@ def Run(argv=None, say=print):
 		record, rows = CameraStream(folder, name, cam, cf, rule)
 		streams.append(record)
 		if rows:
-			WriteRows(os.path.join(folder, name + SUFFIX), rows)
+			files[name + SUFFIX] = rows
 			record["file"] = name + SUFFIX
-	todo = [("audio", n, w, ch) for n, w, ch in AudioFiles(folder)]
-	todo += [(k, n, pth, 1) for k, n, pth in (ParseStream(s) for s in args.stream)]
-	names = [s["name"] for s in streams] + [t[1] for t in todo]
-	if len(set(names)) != len(names):
-		raise LabSyncError("two streams named alike: {}".format(", ".join(sorted({n for n in names if
-			names.count(n) > 1}))))
 	for kind, name, path, channel in todo:
 		record, rows = RecorderStream(folder, kind, name, path, sync, cf, args.max_rate_error, channel, args.oe_line,
 			args.oe_stream)
 		streams.append(record)
 		if rows:
-			WriteRows(os.path.join(folder, name + SUFFIX), rows)
+			files[name + SUFFIX] = rows
 			record["file"] = name + SUFFIX
 	if not streams:
 		say("No streams: no camera folder with an aligned.csv (run campy-align), no audio, no --stream.")
@@ -491,12 +760,16 @@ def Run(argv=None, say=print):
 		file="sync.json"), clock=clock, streams=streams, status=status)
 	from campy.iobox.clockfile import _CampyVersion
 	out["campy"] = _CampyVersion()
-	path = os.path.join(folder, OUT)
-	temp = "{}.{}.partial".format(path, os.getpid())
-	with open(temp, "w", encoding="utf-8") as f:
-		strictjson.dump(out, f, indent=1)
-		f.write("\n")
-	os.replace(temp, path)
+	stale, others = Earlier(folder, streams)
+	try:
+		WriteAll(folder, files, out, stale)
+	except OSError:
+		# Stopped once the earlier labclock.json was gone: session.json must not go on giving that run's verdicts
+		if not args.no_session and not os.path.exists(os.path.join(folder, OUT)):
+			line, _ = WriteSession(folder, dict(status="problem", file=OUT, at=out["written"], hostCheck=None, streams={}))
+			if line:
+				say(line)
+		raise
 	for s in streams:
 		err = (s.get("error_p99_us") or {}).get("total")
 		say("  {:<16} {:<9} {:<13} {}{}{}".format(s["name"], s["kind"], s["verdict"].upper(),
@@ -505,12 +778,19 @@ def Run(argv=None, say=print):
 			else (s.get("recorder_to_board") or {}).get("problem", ""), "".join("\n      not verified: " + w["why"]
 			for w in s["not_verified"]) + "".join("\n      " + n for n in s.get("notes", []))))
 	say("Wrote {}{}.".format(OUT, "".join(", " + s["file"] for s in streams if s.get("file"))))
+	if stale:
+		say("Removed {}: from an earlier run, and this one gives {} no lab time.".format(", ".join(stale),
+			"that stream" if len(stale) == 1 else "those streams"))
+	if others:
+		say("Left as before: {}, from an earlier run, of no stream in this one.{}".format(", ".join(others), "" if cf is
+			not None else " This run has no lab time for the recording: don't use the lab times there."))
 	if not args.no_session:
 		entry = dict(status=status, file=OUT, at=out["written"], hostCheck=((out.get("clock") or {}).get("host_check")
 			or {}).get("status"), streams={s["name"]: s["verdict"] for s in streams})
-		line = WriteSession(folder, entry)
+		line, well = WriteSession(folder, entry)
 		if line:
 			say(line)
+		out["session_missed"] = not well # for Main's exit status; labclock.json is written by now
 	say("Lab time: {}.".format(status.upper()))
 	return out
 
@@ -521,7 +801,11 @@ def Main(argv=None):
 	except LabSyncError as e:
 		print(e, file=sys.stderr)
 		return 1
-	return 0 if out["status"] == "ok" else 1
+	except OSError as e:
+		print("campy-labsync stopped: {}. {} is only there if it describes the files beside it: free the disk, or close "
+			"the program that holds the file, and run it again.".format(e, OUT), file=sys.stderr)
+		return 1
+	return 0 if out["status"] == "ok" and not out.get("session_missed") else 1
 
 
 if __name__ == "__main__":
