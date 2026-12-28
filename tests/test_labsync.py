@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 
-from campy import align, configurator, labsync, manifest, syncmatch
+from campy import align, box, configurator, labsync, manifest, syncmatch
 from campy.iobox import clockfile
 from campy.trigger import arduino, trigger
 from labclock_sim import Board, DAY_NS, LAB0_NS
@@ -30,14 +30,22 @@ GOOD = dict(tai_offset_s=37, tai_offset_valid=True, time_source={"kind": "ptp", 
 EST = timezone(timedelta(hours=-5)) # Princeton in winter: session.json's times carry their offset
 
 
-def start(folder, seed=987654321, ready=("CamA",)):
-	"""sync.json and trigger.json from campy-acquire's own writer, with CamA grabbing before the trigger."""
+T0 = 7_204_113_902 # where the board's own counter stood at the recording's time 0: it had been on for 2 hours
+
+
+def start(folder, seed=987654321, ready=("CamA",), t0=T0):
+	"""
+	trigger.json from campy-acquire's own writer, with CamA grabbing before the trigger, and sync.json as campy-box writes
+	it, whose board makes the trigger on a rig with an I/O box.
+	"""
 	os.makedirs(str(folder), exist_ok=True)
 	params = dict(videoFolder=str(folder), startArduino=True, triggerController="arduino", syncPin=7, syncSeed=seed)
 	trigger.SaveStart(params, ready=list(ready), missing={}, startedNs=HOST0 - 2_000_000,
 		sync=arduino.SyncRecord(configurator.SyncSettings(params), 60))
-	with open(os.path.join(str(folder), "sync.json")) as f:
-		return json.load(f)
+	sync = box.Cameras(60, 0, [12], sync_pin=7, sync_seed=seed).SyncRecord(t0, HOST0 - 2_000_000)
+	with open(os.path.join(str(folder), "sync.json"), "w") as f:
+		json.dump(sync, f)
+	return sync
 
 
 def session(folder, board, pc_off_s=0.0, lab=True):
@@ -55,12 +63,13 @@ def session(folder, board, pc_off_s=0.0, lab=True):
 	manifest.AddNote(str(folder), "a note campy-labsync must keep")
 
 
-def clock(folder, sync, board, seconds=SECONDS, jitter_ns=800, drop=(), holdover=(), seed=None, use_writer=True):
+def clock(folder, sync, board, seconds=SECONDS, jitter_ns=800, drop=(), holdover=(), seed=None, use_writer=True, t0=None):
 	"""iobox-clock.json from the box's writer: route a, the Pi's stamps of the sync line."""
 	stamps, _ = board.PiStamps(sync, seconds, jitter_ns=jitter_ns, drop=drop)
 	fit = clockfile.FitRouteA(sync, stamps, 37, 2500, holdover=list(holdover))
 	clockfile.Write(str(folder), "rig-box", {"a": fit}, "a", recording={"sync_seed": sync["seed"] if seed is None
-		else seed, "folder": os.path.basename(str(folder))}, holdover=list(holdover), **GOOD)
+		else seed, "t0_board_us": sync["t0_board_us"] if t0 is None else t0, "folder": os.path.basename(str(folder))},
+		holdover=list(holdover), **GOOD)
 	return fit
 
 
@@ -559,6 +568,200 @@ def test_a_recorders_hole_outside_the_boxs_fit_has_no_made_up_lab_time(rec, unpl
 	assert a["verdict"] == "not verified"
 
 
+HOUR = 3600 # long enough that a 30 s stretch is under 1% of the stream, so its 99th percentile can't show one
+
+
+def edges(folder, sync, seconds=HOUR, ppm=40.0, rate=FS, lost=None, bounce=None, late=None, name="edges.npy"):
+	"""
+	A recorder's sync edges as rises and falls in seconds (a .npy), each at the first sample after it: a recorder ppm fast
+	that loses `lost` = (at board s, samples) in a dropout, whose sync line drops out `bounce` = (pulse, from ms, to ms)
+	inside one pulse, or that shows one pulse `late` = (pulse, us) late.
+	"""
+	up, down = (x / 1e6 for x in syncmatch.SyncEdges(sync, seconds * 1e6))
+	pulses = np.stack([up, down], 1)
+	if late:
+		pulses[late[0]] += late[1] / 1e6
+	if bounce:
+		k, a, b = bounce[0], up[bounce[0]] + bounce[1] / 1e3, up[bounce[0]] + bounce[2] / 1e3
+		pulses = np.concatenate([pulses[:k], [[up[k], a], [b, down[k]]], pulses[k + 1:]])
+	t = np.ceil(recorder_board_s(pulses, ppm, 0.0) * rate)
+	if lost:
+		t -= lost[1] * (pulses[:, :1] > lost[0])
+	np.save(folder / name, t / rate)
+	return folder / name
+
+
+def hour(rec, stamps=None, **recorder):
+	"""An hour-long recording with the box's clock and one recorder given by hand: (the board, the sync line's plan)."""
+	sync, board = start(rec), Board()
+	if stamps is None:
+		clock(rec, sync, board, seconds=HOUR)
+	else:
+		fit = clockfile.FitRouteA(sync, stamps(board, sync), 37, 2500)
+		clockfile.Write(str(rec), "rig-box", {"a": fit}, "a", recording={"sync_seed": sync["seed"], "t0_board_us": T0,
+			"folder": rec.name},
+			**GOOD)
+	session(rec, board)
+	return board, sync
+
+
+def worst_us(rec, name, board, rate=FS, ppm=40.0):
+	"""How far a recorder's rows are from true lab time, us, at their worst (a recorder with no lost samples)."""
+	r = rows(rec, name)
+	at = np.array([float(x["recorder_s"]) for x in r])
+	truth = board.Lab(np.rint(at / (1 + ppm * 1e-6) * 1e6).astype(np.int64))
+	return np.abs(np.array([int(x["lab_ns"]) for x in r], np.int64) - truth).max() / 1e3
+
+
+def test_a_dropout_in_an_hour_of_audio_fails_it_and_names_the_stretch(rec):
+	# RECORDER lost 10 samples (0.4 ms) half an hour in: about 30 s of rows up to 0.2 ms off, under 1% of the stream, so
+	# its 99th percentile (22 us) read "meets"
+	board, sync = hour(rec)
+	path = edges(rec, sync, lost=(1805.0, 10))
+	out, text, s = run(rec, "--stream", "audio:mic={}".format(path))
+	mic, worst = s["mic"], s["mic"]["worst_stretch"]
+	assert mic["error_p99_us"]["total"] < 30 # the whole stream's, well within its 100 us
+	assert mic["verdict"] == "fails" and out["status"] == "problem"
+	assert worst["from_board_us"] <= 1805e6 <= worst["to_board_us"] and worst["to_board_us"] - worst["from_board_us"] <= 30e6
+	assert 100 < worst["total"] < 400 and worst["recorder_to_board"] > worst["board_to_lab"]
+	assert 1 <= worst["over"] <= 2 and worst["of"] == pytest.approx(120, abs=2)
+	assert "FAILS" in text and "of about 30 s" in text and worst["from_tai"] in text and "lost samples" in text
+	assert mic["notes"][-1] in text
+
+
+@pytest.mark.parametrize("at_s", [1799.2, 1799.7, 1800.05, 1800.4, 1801.0])
+def test_a_dropout_where_two_pieces_of_the_fit_meet_fails_the_stream(rec, at_s):
+	# Within a second of a join, one pulse or none is left on the wrong side: each piece is a clean line, and only the two
+	# lines no longer meet. Four of 210 simulated faults were missed there, up to 0.5 ms off, before Joins
+	board, sync = hour(rec)
+	_, _, s = run(rec, "--stream", "audio:mic={}".format(edges(rec, sync, lost=(at_s, 10))))
+	worst = s["mic"]["worst_stretch"]
+	assert s["mic"]["verdict"] == "fails" and 100 < worst["total"] < 450 and s["mic"]["error_p99_us"]["total"] < 30
+	assert worst["from_board_us"] - 1e6 <= at_s * 1e6 <= worst["to_board_us"] + 1e6
+
+
+@pytest.mark.parametrize("back_ms", [2, 3])
+def test_a_bounced_sync_pulse_that_bends_its_stretch_fails_the_stream(rec, back_ms):
+	# The sync line drops out 0.5 ms into one pulse and comes back: what is left of the pulse is wide enough to match, 2 to
+	# 3 ms late, and pulls its 30 s piece of the fit up to 0.1 ms off
+	board, sync = hour(rec)
+	path = edges(rec, sync, rate=30_000, bounce=(3000, 0.5, back_ms))
+	out, text, s = run(rec, "--stream", "openephys:probeA={}".format(path))
+	probe = s["probeA"]
+	assert probe["error_p99_us"]["total"] < 25 and probe["verdict"] == "fails"
+	at = syncmatch.SyncEdges(sync, HOUR * 1e6)[0][3000]
+	assert probe["worst_stretch"]["from_board_us"] <= at <= probe["worst_stretch"]["to_board_us"]
+	assert probe["worst_stretch"]["over"] == 1
+
+
+def test_a_box_clock_that_steps_and_comes_back_fails_what_it_moved(rec):
+	# The Pi's clock 2 ms off for 12 s inside one piece of the box's fit: it bends that piece alone, so its neighbours
+	# agree on either side of it, and the cameras' whole-stream figure stays within 20 us
+	def stamps(board, sync):
+		ns, up = board.PiStamps(sync, HOUR)
+		return ns + 2_000_000 * ((up > 1808e6) & (up < 1820e6))
+	board, sync = hour(rec, stamps)
+	cameras(rec, HOUR)
+	out, text, s = run(rec)
+	cam = s["CamA"]
+	assert cam["verdict"] in ("fails", "not verified") and out["status"] != "ok"
+	assert cam["worst_stretch"]["over"] >= 1 and cam["worst_stretch"]["recorder_to_board"] == 0
+	assert cam["worst_stretch"]["from_board_us"] <= 1820e6 and cam["worst_stretch"]["to_board_us"] >= 1808e6
+
+
+def boxed(rec, stamps, seconds=1200, jitter_ns=800, seed=1):
+	"""A recording whose box clock is stamps(ns, up) of the Pi's honest stamps, for the edges at up (board us)."""
+	sync, board = start(rec), Board()
+	ns, up = board.PiStamps(sync, seconds, jitter_ns=jitter_ns, seed=seed)
+	fit = clockfile.FitRouteA(sync, stamps(ns, up), 37, 2500)
+	clockfile.Write(str(rec), "rig-box", {"a": fit}, "a", recording={"sync_seed": sync["seed"], "t0_board_us": T0,
+		"folder": rec.name}, **GOOD)
+	session(rec, board)
+	return board, sync
+
+
+@pytest.mark.parametrize("step_us", [200, 2000, 20_000])
+def test_a_box_clock_that_steps_in_its_first_seconds_never_reads_meets(rec, step_us):
+	# The three edges before the step were rejected as outliers, and what was left lay on a clean line: the whole recording
+	# was off by the step and read "meets" (a red team of this grading, as the next three)
+	board, sync = boxed(rec, lambda ns, up: ns + step_us * 1000 * (up > 3e6))
+	cameras(rec, 1200)
+	_, _, s = run(rec, "--stream", "audio:mic={}".format(edges(rec, sync, seconds=1200)))
+	assert np.abs(camera_errors_ns(rec, board, sync)[0]).min() > 0.9e3 * step_us # every frame is
+	assert s["CamA"]["verdict"] != "meets" and s["mic"]["verdict"] != "meets"
+
+
+@pytest.mark.parametrize("scatter_ns,step_us,at_s", [(5000, 32, 606), (5000, 36, 606), (5000, 28, 603), (3000, 25, 603)])
+def test_a_box_clock_that_steps_by_little_more_than_the_cameras_target_never_reads_meets(rec, scatter_ns, step_us, at_s):
+	# Too small a step for the fit to call one (Steps), and each piece clean enough: half the recording was over 20 us off
+	board, sync = boxed(rec, lambda ns, up: ns + step_us * 1000 * (up > at_s * 1e6), jitter_ns=scatter_ns, seed=2)
+	cameras(rec, 1200)
+	_, _, s = run(rec)
+	assert np.abs(camera_errors_ns(rec, board, sync)[0]).max() > 20_000 and s["CamA"]["verdict"] != "meets"
+	assert s["CamA"]["worst_stretch"]["from_board_us"] <= at_s * 1e6 + 30e6 and s["CamA"]["worst_stretch"]["over"] >= 1
+
+
+@pytest.mark.parametrize("where,samples", [("end, in a full piece", 10), ("end, in a new piece", 10),
+	("end, in a new piece", 1000), ("start", 10)])
+def test_samples_lost_two_pulses_from_either_end_of_a_stream_never_read_meets(rec, where, samples):
+	# Two pulses are outvoted by the three beside them, and at an end there is no next piece to disagree with. In a new
+	# piece of their own they are in no line at all, and a loss of 40 ms passed
+	board, sync = hour(rec)
+	seconds, up = HOUR, syncmatch.SyncEdges(sync, (HOUR + 60) * 1e6)[0] / 1e6
+	if where == "end, in a new piece":
+		first = np.flatnonzero(up >= HOUR - 30)[0]
+		seconds = (up[first + 1] + up[first + 2]) / 2
+	up = up[up < seconds]
+	at_s = (up[1] + up[2]) / 2 if where == "start" else (up[-3] + up[-2]) / 2
+	_, _, s = run(rec, "--stream", "audio:mic={}".format(edges(rec, sync, seconds=seconds, lost=(at_s, samples))))
+	assert s["mic"]["recorder_to_board"]["matched"] == len(up) and s["mic"]["verdict"] == "fails"
+
+
+def test_the_stretch_named_is_the_one_with_the_boxs_fault_in_it(rec):
+	# A recorder started 28 s late: its stretches aren't the box's pieces, two of them touch the bad one, and its own noise
+	# picked between them
+	board, sync = boxed(rec, lambda ns, up: ns + 2_000_000 * ((up > 1808e6) & (up < 1820e6)), seconds=2400)
+	pulses = np.stack(syncmatch.SyncEdges(sync, 2400e6), 1) / 1e6
+	np.save(rec / "probe.npy", np.ceil(recorder_board_s(pulses[pulses[:, 0] > 28], 25.0, 28.0) * 30_000) / 30_000)
+	_, _, s = run(rec, "--stream", "openephys:probeA={}".format(rec / "probe.npy"))
+	worst = s["probeA"]["worst_stretch"]
+	assert s["probeA"]["verdict"] == "fails" and worst["board_to_lab"] > worst["recorder_to_board"]
+	assert worst["from_board_us"] <= 1808e6 and worst["to_board_us"] >= 1820e6
+
+
+def test_one_pulse_late_on_its_own_fails_nothing(rec):
+	# One edge of 6,000 moves its piece's line by about a fiftieth of how late it is, so no row is off by more than the
+	# target: a stamp 45 us late (the box keeps those under 50) and a pulse 150 us late, against targets of 20 and 100
+	def stamps(board, sync):
+		return board.PiStamps(sync, HOUR, outliers={3000: 45_000})[0]
+	board, sync = hour(rec, stamps)
+	cameras(rec, HOUR)
+	out, text, s = run(rec, "--stream", "audio:mic={}".format(edges(rec, sync, late=(4000, 150))))
+	assert s["CamA"]["verdict"] == "meets" and s["mic"]["verdict"] == "meets" and out["status"] == "ok"
+	assert s["CamA"]["worst_stretch"]["over"] == s["mic"]["worst_stretch"]["over"] == 0
+	assert "of about 30 s" not in text
+	assert np.abs(camera_errors_ns(rec, board, sync)[0]).max() < 20_000 # and so it is, against true lab time
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_an_honest_hour_meets_every_target_in_every_stretch(rec, seed):
+	# Sampling, the stamps' scatter and a wandering crystal, at the rates each kind is recorded at: no stretch fails
+	sync, board = start(rec, seed=1000 + seed), Board(wander_ns=3000 + 4000 * seed, wander_s=300 + 300 * seed)
+	stamps, _ = board.PiStamps(sync, HOUR, jitter_ns=3000, seed=seed)
+	fit = clockfile.FitRouteA(sync, stamps, 37, 2500)
+	clockfile.Write(str(rec), "rig-box", {"a": fit}, "a", recording={"sync_seed": sync["seed"], "t0_board_us": T0,
+			"folder": rec.name}, **GOOD)
+	session(rec, board)
+	given = [("audio", FS), ("openephys", 30_000), ("ni", 32_000), ("onebox", 30_300), ("imec", 30_000)]
+	args = [x for kind, rate in given for x in ("--stream", "{0}:{0}={1}".format(kind, edges(rec, sync, rate=rate,
+		ppm=-20.0 + 15 * seed, name=kind + ".npy")))]
+	out, text, s = run(rec, *args)
+	for kind, rate in given:
+		assert s[kind]["verdict"] == "meets", (kind, s[kind]["worst_stretch"])
+		assert s[kind]["worst_stretch"]["total"] < 0.6 * s[kind]["target_us"]
+		assert worst_us(rec, kind, board, rate, -20.0 + 15 * seed) < s[kind]["target_us"]
+
+
 def test_a_clock_file_from_another_recording_is_refused(rec):
 	sync = start(rec)
 	board = Board()
@@ -567,6 +770,47 @@ def test_a_clock_file_from_another_recording_is_refused(rec):
 	session(rec, board)
 	out, _, s = run(rec)
 	assert "for another recording" in out["clock"]["why"] and s["CamA"]["verdict"] == "no lab time"
+
+
+def test_a_clock_file_ten_minutes_later_with_the_same_seed_is_refused(rec):
+	# A rig whose config fixes the sync seed, or whose day has one: every recording's sync line is the same train, and only
+	# the board's counter tells them apart. Taken as this one's, every lab time was 600 s off and read "meets"
+	sync = start(rec)
+	cameras(rec)
+	session(rec, Board())
+	clock(rec, sync, Board(lab0_ns=LAB0_NS + 600 * 10**9), t0=T0 + 600_000_000)
+	out, text, s = run(rec)
+	assert "for another recording" in out["clock"]["why"] and str(T0 + 600_000_000) in out["clock"]["why"]
+	assert s["CamA"]["verdict"] == "no lab time" and out["status"] == "problem" and "file" not in s["CamA"]
+	clock(rec, sync, Board()) # its own
+	out, _, s = run(rec)
+	assert s["CamA"]["verdict"] == "meets"
+
+
+@pytest.mark.parametrize("key,said", [("t0_board_us", "time 0 on the board's counter"), ("sync_seed", "no sync_seed")])
+def test_a_clock_file_that_does_not_name_its_recording_is_refused(rec, key, said):
+	# The writer refuses it (test_iobox_clockfile); one from another program, or from before it did, is refused here
+	sync = start(rec)
+	clock(rec, sync, Board())
+	cameras(rec)
+	session(rec, Board())
+	data = json.loads((rec / clockfile.FILE).read_text())
+	data["recording"][key] = None
+	(rec / clockfile.FILE).write_text(json.dumps(data))
+	out, _, s = run(rec)
+	assert "doesn't say which recording" in out["clock"]["why"] and said in out["clock"]["why"]
+	assert s["CamA"]["verdict"] == "no lab time"
+
+
+def test_a_sync_json_without_the_boards_counter_cannot_vouch_for_a_clock_file(rec):
+	# A trigger that isn't the box's board (trigger.ino) says nothing of the board's counter
+	sync = start(rec)
+	clock(rec, sync, Board())
+	cameras(rec)
+	session(rec, Board())
+	(rec / "sync.json").write_text(json.dumps({k: v for k, v in sync.items() if k != "t0_board_us"}))
+	out, _, s = run(rec)
+	assert "sync.json doesn't say" in out["clock"]["why"] and s["CamA"]["verdict"] == "no lab time"
 
 
 def camera_off_ms(folder, name, true):

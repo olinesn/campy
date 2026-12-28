@@ -14,7 +14,7 @@ Nothing here is built into a box yet: the box, its daemon and the PTP network ar
 The box's daemon writes `iobox-clock.json` into the recording's folder. It holds the fit of lab time on the board's time, in board microseconds from the recording's time 0 (the same board time as `sync.json` and `campy-syncmatch`):
 
 - lab ns = a + b × board µs, one line per **30 s segment** of board time;
-- the residuals, and the edges rejected as outliers, each counted and the first 1,000 listed;
+- the residuals, and the edges rejected as outliers, each counted and the first 1,000 listed; for each segment, also how far its line is from the edges around it at its worst (`residual_local_ns`);
 - the **gaps**: stretches where the box had no edges (a sync line unplugged for a minute) or its time source was in **holdover** (the grandmaster lost). A fit never runs across one. A board time in a gap, however short, is bridged by a straight line between the fits on either side and marked "not verified"; one before or after every fit has no lab time, except within 2 s of the fit's own first or last edge (a recording starts before its first edge and ends after its last) and outside a holdover;
 - any **step** in the clock that stamped the edges. The board's crystal runs steadily, so the lines of neighbouring segments must agree where they meet, and so must those on either side of a segment or a gap. Where they are further apart than an honest clock explains (10 µs, or 8 standard errors when the stamps scatter more, and what a crystal whose rate changes adds), that clock jumped: an NTP step, someone's `date`, a grandmaster that came back on another time. One side of the jump is then on the wrong time, and nothing says which, so nothing on that fit is verified: `campy-labsync` gives every row the status `gap`, still with its lab time, and every stream the verdict "not verified", with where the step is and how large. When the step is inside the fit's first or last segment, how large it is can't be told, and `campy-labsync` says only where. The box can warn when it writes the file, and campy works it out again when it reads one, so a file that says nothing of it is checked too;
 - the box's time source (PTP or NTP) and its holdover windows;
@@ -28,6 +28,8 @@ The fit comes by one of two **routes** (bench test B4 picks one; a box with both
 | **b**, PPS capture | each rise of a PPS on whole lab seconds, from an ESP32-P4 on the PTP network, into box input IN 7 (`PPS`) | the board itself, on its 1 µs timer; the Pi names each second | — |
 
 **The writer refuses** unless the kernel's TAI offset is 37 s and marked valid (ptp4l's `currentUtcOffsetValid`). A box whose offset is unset would stamp UTC and call it lab time: 37 s off.
+
+It also refuses a file that doesn't say **which recording it is for**. Board time counts from each recording's own start, so another recording's file would put every time off by the time between the two. The file names its recording by where the board's own counter stood at the start (`t0_board_us`, which `campy-box` also writes into `sync.json`), and by the sync line's seed. The seed alone isn't enough: a rig whose config fixes `syncSeed` uses one for every recording. Only a recording without a sync line has no seed, and only route b can fit one.
 
 Then the box leaves a **refused note** instead, `iobox-clock.refused.json`, in the same format: why it refused, the TAI offset it saw, the time on its own clock (UTC), and where it keeps the raw stamps, so the fit can be redone once the box is fixed. Writing either file removes the other. If that is stopped halfway (on Windows, by a program that holds the old file open), a refused note can be left beside a clock file, the one it withdraws or a newer one. The note then counts, and the clock file is not used until it is saved again and the note is gone. The box hands either one to campy as text, which campy saves in the recording's folder unchanged.
 
@@ -60,14 +62,21 @@ It writes `labclock.json` (`campy-labclock/1`), with the box's clock (route, hol
 
 | Verdict | Means |
 |---|---|
-| **meets** | the error estimate is within the stream's target over the whole stream |
+| **meets** | the error is within the stream's target, over the whole stream and in every stretch of about 30 s |
 | **not verified** | part of the stream falls in a gap or holdover, the box's or the recorder's own (bridged, not verified), or outside the box's fit (no lab time there); or a camera's first trigger isn't certain |
-| **fails** | the error estimate is over the target |
+| **fails** | the error is over the target, over the whole stream or in any one stretch of about 30 s. `labclock.json` names the worst stretch (`worst_stretch`) and how many are over |
 | **no lab time** | no usable `iobox-clock.json` (see below) |
 | **no match** | the recorder's pulses could not be matched to `sync.json`, or the stream's files could not be read (a copy cut short), or a triggered camera ran slower than the trigger, so that `campy-align` could give none of its frames a trigger (`frames_per_s` in `alignment.json`); the other streams are graded all the same |
 | **reported** | a stream of kind `other`: no target |
 
 The targets, at the 99th percentile: cameras 20 µs (each trigger's lab time), audio 100 µs, Open Ephys, NI and OneBox streams 50 µs, probe streams 75 µs. The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile. A single edge's residual includes its sampling error, which the fit averages over many edges, so the estimate errs high. It leaves out route a's stamp delay, a bias the box measures and subtracts.
+
+**One bad stretch fails the stream.** Thirty seconds is under 1% of an hour, so the whole stream's 99th percentile can't show it: 0.4 ms of samples lost half an hour into an audio file put about 30 s of it up to 0.2 ms off, and that figure stayed at 22 µs. So each stretch of about 30 s, the length of the fits' own pieces, is held to the same target. Its error is the root sum of squares of the recorder's fit's and the box's, and each of those is the larger of two things:
+
+- how far the fitted line is from the pulses around it: the median over 5 pulses, about 3 s, or over the first or last 3 at either end. A line bent by lost samples, or by a pulse at the wrong time, is off by that much, and so is every time read from it;
+- how far the line is from its neighbour's where the two pieces meet. Samples lost within a second or so of there leave both lines clean, and only the two no longer meet. For the box, also how far apart the lines on either side of a piece are, which shows a clock that stepped inside it and stayed.
+
+One pulse that comes a little late on its own doesn't count, since it hardly moves the line; one late by half a millisecond or more can bend its piece by more than a 50 µs target, and then it does. So samples lost between a stream's last two pulses, or its first two, don't show: about its first or last second. In `labclock.json`, each stream's `worst_stretch` has its start and end (lab time and board time), its error (`total`, in µs, from `recorder_to_board` and `board_to_lab`), and how many stretches are over the target (`over`, of `of`). When one is, `campy-labsync` prints it.
 
 **A camera's first trigger isn't certain** when the camera was not grabbing before the trigger started and `campy-align` had to place it. If it is one trigger off, every frame of that camera is one frame period off (16.7 ms at 60 fps), however good the box's clock is. So `campy-labsync` marks each of the camera's rows `unsure` and grades it "not verified", with the reason, unless `alignment.json` says the start is certain: the camera was grabbing before the trigger started, or its arrival times put it, without doubt, against a camera that was. The reason is one of:
 
@@ -81,7 +90,7 @@ When `session.json` has a `lab` block (a recording set up for the lab's database
 **It gives no stream lab time it can't stand behind.** Each stream then reads **no lab time**, with the reason, when:
 
 - there is no `iobox-clock.json` (with the box's reason, when it left `iobox-clock.refused.json` instead);
-- the file is for another recording (its sync seed isn't `sync.json`'s);
+- the file is for another recording (its `t0_board_us` or its sync seed isn't `sync.json`'s), or it doesn't say which recording it is for, or `sync.json` has no `t0_board_us` to compare (the trigger wasn't the box's board);
 - its TAI offset isn't 37 s and valid;
 - its lab time is 37 s off the PC's clock plus 37 s (the trigger's start in `session.json`): a box or grandmaster on UTC, not TAI. The PC's clock is only trusted to tell 37 s from 0: when it is more than 5 s off both, the check says it couldn't tell, and the box's lab time stands.
 
@@ -92,6 +101,17 @@ A recorder whose clock runs far from its stated sample rate (1,000 ppm or more: 
 - within 0.3 µs for each camera frame's trigger;
 - within 1.1 µs at the 99th percentile for audio at 25 kHz and Open Ephys at 30 kHz, and within 2.2 µs for audio that started 2 minutes late;
 - the same across midnight TAI, with no step.
+
+**What the grading by stretches finds** (simulated recordings of an hour, 27 December 2026):
+
+| In the recording | Recordings | Off by more than the target | Of those, passed | Within the target, but failed |
+|---|---|---|---|---|
+| nothing wrong, all five kinds of recorder with a target | 598 | 0 | — | 0 |
+| samples lost once, 30 µs to 1.6 ms | 144 | 129 | 0 | 2 |
+| one bounced sync pulse, up to 4 ms late | 138 | 97 | 0 | 1 |
+| one pulse late by up to 4 ms | 740 | 175 | 6 | 13 |
+
+The six that passed were off by 1.2 times the target at most. The two under "samples lost" lost over 1 ms between two pulses: every row is right, but the samples between those two pulses aren't, so "fails" is the right answer. The other 14 were within a quarter of their target.
 
 **What the step check finds** (22,500 simulated recordings of 2 hours through the real fit, 27 December 2026). In 60 recordings each, a step was found in:
 
@@ -112,12 +132,13 @@ It called no honest recording a step without a gap or with one of a minute (7,50
 
 It doesn't find:
 
-- a clock that steps and is back within about 16 s (for 2 ms; up to about 35 s for 100 µs). The times in between are wrong;
-- many of the steps inside the fit's first or last segment, more than about 2 s from its join. After one in the first segment, everything later is off by the step;
+- a clock that steps and is back within about 16 s (for 2 ms; up to about 35 s for 100 µs). The times in between are wrong. The grading by stretches does find it when it bends the fit by more than a stream's target;
+- many of the steps inside the fit's first or last segment, more than about 2 s from its join. After one in the first segment, everything later is off by the step. The grading finds those too, unless only the fit's very first or last edge is on the other side;
+- a step smaller than about 30 µs. The grading holds the cameras to 20 µs, and finds nearly all of those: of 600 steps of 25 to 40 µs that stayed, with stamps that scattered by up to 5 µs, it missed one. It called none of 480 honest hours over;
 - a small step in a long gap: one of 100 µs in 5 minutes, or 500 µs in half an hour. Everything on one side of the gap is then off by that much;
 - a clock dragged by up to about 3 ppm, which looks like a crystal changing its rate: 2 ppm for 1,000 s puts everything after it 2 ms off. Many small steps through most of a recording can pass the same way.
 
-The first two mostly show in that segment's own residuals (`residual_rms_ns`), but in a long recording not in the 99th percentile the streams are graded on. The other way round, a crystal that swings by 0.4 ppm and back every 2 minutes is taken for a step.
+What the grading finds reads "fails", and the rest passes. The other way round, a crystal that swings by 0.4 ppm and back every 2 minutes is taken for a step.
 
 Each case of the lab clock's bench test B10 is reported as above:
 
