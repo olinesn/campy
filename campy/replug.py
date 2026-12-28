@@ -30,7 +30,8 @@ from campy import triggercheck
 EXACT = 1e-6      # periods: a step this near to campy's own (Unsaid)
 LEAP_S = 0.1      # Unsaid: a step after which the frames come this much later than their times say, and stay so
 STALL_S = 20.0    # for this long: frames that were only held up catch up sooner
-ENOUGH_S = 1.0    # this long a stretch of frames either side has some that came without delay
+BLOCK_S = 0.5     # _Late: two such blocks of frames have to say the same of how late the frames beside a join came
+REACHES_S = 5.0, 20.0, 60.0, 600.0 # looked for this far from it: longer than the computer is held up, and then further
 BESIDE_S = 2.0    # another camera's frames this near the camera's own can say which pulse it was
 WHOLE = 0.3       # periods: a step this far from a whole number of them could be one more or less (as align.UNSURE)
 ROUNDED = 1.5     # periods: pauses of no whole number of them, each rounded, add up to less than this
@@ -62,8 +63,9 @@ def Join(cams):
 			if 0 < row < len(c["frame"]):
 				seconds[row] = seconds.get(row, 0.0) + gone # gone again with no frame saved between
 		c["joins"] = [dict(row=row, seconds=s) for row, s in sorted(seconds.items())]
+		c["begun_late"] = any(1 < first <= c["frame"][0] for _, first, _ in Told(c["meta"])) # unplugged before its first frame: Begin
 	for c in [c for c in cams if not Told(c["meta"]) and "totalFrames" not in c["meta"]]:
-		c["joins"] = [dict(row=row, seconds=None) for row in Unsaid(c)]
+		c["joins"] = [dict(row=row, seconds=None, doubt=doubt) for row, doubt in Unsaid(c)]
 	for c in cams:
 		if c["joins"]:
 			_Stretch(c)
@@ -75,10 +77,11 @@ def _Hosts(cam):
 
 def Unsaid(cam):
 	"""
-	The rows where a camera came back, in a recording that stopped without closing. campy's step there is the frame numbers
+	Where a camera came back, in a recording that stopped without closing: [(row, whether that is in doubt)]. campy's step there is the frame numbers
 	apart x 1/frameRate, exactly, which a camera's own clock never makes it. One in a hundred of a camera's ordinary steps
 	comes that near, so it has to be a step of over a second too, or one from which on the frames come LEAP_S or more later
-	than their times say (the trigger paused while it was gone).
+	than their times say (the trigger paused while it was gone). When campy dropped a frame just before or after, the step isn't
+	exact: then frames that come later from there on may be a camera's that came back, or the computer was held up to the end.
 	"""
 	host = _Hosts(cam)
 	n = min(len(host), len(cam["t"]))
@@ -86,12 +89,13 @@ def Unsaid(cam):
 		return []
 	rate = float(cam["meta"]["frameRate"])
 	step = np.diff(cam["t"][:n])
-	exact = np.abs(step * rate - np.diff(cam["frame"][:n])) < EXACT
+	numbers = np.diff(cam["frame"][:n])
+	exact = np.abs(step * rate - numbers) < EXACT
 	late = np.asarray(host[:n] - host[0], float) / 1e9 - (cam["t"][:n] - cam["t"][0])
 	some, rows = max(1, int(STALL_S * rate)), []
-	for row in (np.flatnonzero(exact & ((step > 1) | (np.diff(late) > LEAP_S))) + 1).tolist():
-		if step[row - 1] > 1 or late[row:row + some].min() - late[max(0, row - some):row].min() > LEAP_S:
-			rows.append(row)
+	for row in (np.flatnonzero(exact & (step > 1) | (exact | (numbers > 1)) & (np.diff(late) > LEAP_S)) + 1).tolist():
+		if exact[row - 1] and step[row - 1] > 1 or late[row:row + some].min() - late[max(0, row - some):row].min() > LEAP_S:
+			rows.append((row, not exact[row - 1]))
 	return rows
 
 
@@ -100,35 +104,64 @@ def _Stretch(cam):
 	host, joins = _Hosts(cam), cam["joins"]
 	n = min(len(host), len(cam["t"]))
 	t = cam["t"] = np.array(cam["t"], float)
+	period = 1 / float(cam["meta"]["frameRate"])
 	edges = [0] + [j["row"] for j in joins] + [len(t)]
 	parts = [(a, min(b, n)) for a, b in zip(edges, edges[1:])]
-	at = [triggercheck.Drift(t[a:b], host[a:b]) if b > a else None for a, b in parts]
 	lasted = [float(t[b - 1] - t[a]) if b > a else 0.0 for a, b in parts]
 	# How fast the camera's clock runs on the computer's, by its longest stretch
-	longest = int(np.argmax(lasted))
+	a, b = parts[int(np.argmax(lasted))]
 	rate, off = 1.0, triggercheck.CLOCKS
-	if ARRIVALS_S < lasted[longest] * off:
-		rate = float(at[longest][-1] - at[longest][0]) / lasted[longest]
-		off = ARRIVALS_S / lasted[longest]
-	for i, j in enumerate(joins):
+	if ARRIVALS_S < max(lasted) * off:
+		at = triggercheck.Drift(t[a:b], host[a:b])
+		rate, off = float(at[-1] - at[0]) / max(lasted), ARRIVALS_S / max(lasted)
+	own = t.copy() # each stretch by the camera's clock, whatever is done to the ones before it
+	for j, (a, b), (c, d) in zip(joins, parts, parts[1:]):
 		row = j["row"]
-		step = float(t[row] - t[row - 1])
-		j.update(last=int(cam["frame"][row - 1]), first=int(cam["frame"][row]), sure=False, by=None, why=None, off_s=None, few=False)
-		if at[i] is not None and at[i + 1] is not None and parts[i][1] == row and at[i + 1][0] > at[i][-1]:
-			j["at"] = float(at[i][-1]), float(at[i + 1][0])
+		step = float(own[row] - own[row - 1])
+		j.update(last=int(cam["frame"][row - 1]), first=int(cam["frame"][row]), sure=False, by=None, why=None, off_s=None,
+			at=None, unplaced=[], alone_s=0.0)
+		if b == row and d > c and host[c] > host[b - 1]:
+			before = _Late(own[a:b][::-1], host[a:b][::-1], rate, off, period)
+			after = _Late(own[c:d], host[c:d], rate, off, period)
+			j["unplaced"] = [part for part, (_, sure) in (((a, b), before), ((c, d), after)) if not sure]
+			j["at"] = host[b - 1] / 1e9 - before[0], host[c] / 1e9 - after[0]
+		if j["at"] is not None and j["at"][1] > j["at"][0]:
 			gone = (j["at"][1] - j["at"][0]) / rate
 			j["off_s"] = off * gone
-			if min(lasted[i], lasted[i + 1]) < ENOUGH_S:
-				j["few"] = True
-				j["why"] = "it has too few frames {} to say when".format("before" if lasted[i] < ENOUGH_S else "after")
+			if j["unplaced"]:
+				j["why"] = "its frames {} are too few, or all reached the computer late, to say when".format("before" if not before[1]
+					else "after")
+			elif j.get("doubt"):
+				j["why"] = "its frames came later from there on, and its metadata.csv doesn't say whether it was unplugged (the " \
+					"recording stopped without closing?)"
 		else:
-			j["at"] = None
+			j["at"], j["unplaced"] = None, [(a, b), (c, d)]
 			j["why"] = "without arrival times (hosttimes.npy) nothing says for how long"
 			# By the seconds campy counted, unless its frame numbers say about the same
-			gone = step if j["seconds"] is None or 0 < step and abs(step - j["seconds"]) < SECONDS_OFF else max(j["seconds"],
-				1 / float(cam["meta"]["frameRate"]))
+			gone = step if j["seconds"] is None or 0 < step and abs(step - j["seconds"]) < SECONDS_OFF else max(j["seconds"], period)
 		j["gone_s"] = gone
-		t[row:] += gone - step
+		t[row:] += gone - (t[row] - t[row - 1])
+
+
+def _Late(t, host, rate, off, period):
+	"""
+	(how much later (s) the first of these frames reached the computer than it would have without delay, whether that is
+	sure). A frame is only ever late, so the ones that came soonest after they were taken say it: two half seconds of them have
+	to say the same. While the computer is held up they don't: it reads all of those frames at once, so each is less late than
+	the one before it. Looked for as far on as the two clocks allow. t, host: from the join outward, either way.
+	"""
+	away = np.abs(t - t[0])
+	late = np.asarray(host - host[0], float) / 1e9 - (t - t[0]) * rate
+	for reach in REACHES_S:
+		some = int(np.searchsorted(away, reach, side="right"))
+		blocks = (away[:some] // BLOCK_S).astype(np.int64)
+		starts = np.flatnonzero(np.concatenate([[True], np.diff(blocks) != 0]))
+		low = np.sort(np.minimum.reduceat(late[:some], starts)[np.diff(np.append(starts, some)) > 1])
+		if len(low) > 1 and low[1] - low[0] < WHOLE / 2 * period and off * away[some - 1] < WHOLE / 2 * period:
+			return -float(low[0]), True
+		if some == len(t):
+			break
+	return -float(late.min()), False
 
 
 def Rows(cam):
@@ -175,11 +208,11 @@ def _Pulses(cam, j, leads, record):
 			return max(1, int(np.rint(x)))
 	for ratcam in (True, False):
 		said = [_By(cam, before, after, *lead) for lead in leads if lead[0] is not cam and lead[0]["ratcam"] == ratcam]
-		said = [n for n in said if n is not None]
 		# Not one its own clock rules out: a camera that ran at a rate of its own
-		near = [n for n in said if abs(n - own) < ROUNDED + j["off_s"] / cam["period"]]
+		near = [x for x in said if x is not None and abs(x[0] - own) < ROUNDED + j["off_s"] / cam["period"]]
 		if near:
-			votes = Counter(near).most_common(2)
+			votes = Counter(n for n, _ in near).most_common(2)
+			j["alone_s"] = min(alone for n, alone in near if n == votes[0][0])
 			if len(votes) == 1 or votes[0][1] > votes[1][1]:
 				Sure("a RatCam's pulses" if ratcam else "the other cameras")
 			else:
@@ -193,14 +226,40 @@ def _Pulses(cam, j, leads, record):
 
 
 def _By(cam, before, after, lead, at, count):
-	"""The pulses between two times by another camera (or a RatCam) that recorded at both and wasn't unplugged between, or None."""
+	"""
+	By another camera (or a RatCam) that recorded at both of two times and wasn't unplugged between: (the pulses between them,
+	the longest time in it that this one had no frame either, so that only its clock says how many pulses that was), or None.
+	"""
 	if not lead["ratcam"] and (not lead["steady"] or abs(lead["period"] / cam["period"] - 1) > triggercheck.NEAR):
 		return None
 	a, b = (int(np.argmin(np.abs(at - x))) for x in (before, after))
 	if abs(at[a] - before) > BESIDE_S or abs(at[b] - after) > BESIDE_S or np.any((Rows(lead) > a) & (Rows(lead) <= b)):
 		return None
 	more = ((after - at[b]) - (before - at[a])) / cam["period"]
-	return int(count[b] - count[a]) + int(np.rint(more)) if abs(more - np.rint(more)) < WHOLE else None
+	if abs(more - np.rint(more)) >= WHOLE:
+		return None
+	return int(count[b] - count[a]) + int(np.rint(more)), float(np.diff(at[a:b + 1]).max(initial=0.0))
+
+
+def Begin(cam, cams, period):
+	"""
+	Where a camera that was unplugged before its first frame begins, for align.Starts: its frame number and the period don't say
+	(a pause, and the two clocks over minutes), the frames that the others had by then do. Its anchor_ns is made as if it had
+	begun with them.
+	"""
+	cam["ready"], cam["ahead"] = False, 0
+	first, places = cam["anchor_ns"] / 1e9, []
+	for o in cams:
+		if o is cam or o.get("begun_late") or "anchor_ns" not in o:
+			continue
+		times, host, count = (o["pulse_t"], o["pulse_host_ns"], o["q"]) if o["ratcam"] else (o["t"], o["host_ns"], o["k"])
+		at = triggercheck.Drift(times, host, triggercheck.EYE_OFF if o["ratcam"] else triggercheck.CAMERA_OFF)
+		b = int(np.argmin(np.abs(at - first)))
+		if abs(at[b] - first) < BESIDE_S and b > 0:
+			places.append((o["ratcam"], o["anchor_ns"] + (o["ahead"] + int(count[b] - count[0])) * period * 1e9 + (first - at[b]) * 1e9))
+	if places:
+		some = sorted(x for ratcam, x in places if ratcam == any(r for r, _ in places))
+		cam["anchor_ns"] = some[len(some) // 2]
 
 
 def Summary(cam):

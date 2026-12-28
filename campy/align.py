@@ -490,7 +490,8 @@ def Starts(cams, period, ready=None):
 
 	Frames campy numbered before the first one it saved (lost in an ffmpeg that
 	stopped, or dropped) had pulses of their own: a camera's start is its frame
-	1's, and its first saved frame is that many pulses later (ahead).
+	1's, and its first saved frame is that many pulses later (ahead). Not those of
+	a camera unplugged before its first frame: replug.Begin.
 	"""
 	ready = ready or set()
 	for c in cams:
@@ -502,8 +503,11 @@ def Starts(cams, period, ready=None):
 			# host_ns can stop short of the frames (LoadCamera): those it has
 			c["anchor_ns"] = 1e9 * float(triggercheck.Drift(c["t"], c["host_ns"])[0])
 		c["ahead"] = 0 if c["ratcam"] or not len(c["frame"]) else max(0, int(c["frame"][0]) - 1)
-		if "anchor_ns" in c:
+		if "anchor_ns" in c and not c.get("begun_late"):
 			c["anchor_ns"] -= c["ahead"] * period * 1e9
+	for c in cams:
+		if c.get("begun_late") and "anchor_ns" in c:
+			replug.Begin(c, cams, period)
 
 	anchored = [c for c in cams if "anchor_ns" in c]
 	armed = [c for c in anchored if c["ready"]]

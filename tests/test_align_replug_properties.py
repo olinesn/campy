@@ -58,8 +58,10 @@ def test_a_replugged_camera_is_on_its_pulses_or_said(data, record, n, twice, say
 			assert worst(root, "Back", pulses[places - 1], pulses) < 0.5, back
 		else:
 			# Another camera was there to count them: with a frame of its last pulse before, and of its first after
-			parts = [p for p in np.split(pulses[places - 1], np.searchsorted(places, [b for _, b in gone])) if len(p)]
 			ends = [(places[places <= a][-1], places[places >= b][0]) for a, b in gone]
+			mine = pulses[places - 1]
+			parts = [p[np.abs(p - end) < 5] for a, b in ends for p, end in ((mine[places <= a], pulses[a - 1]),
+				(mine[places >= b], pulses[b - 1]))] # its frames within 5 s of the time it was gone
 			beside = all(any(k[0][a - 1] and k[0][b - 1] for k, _, _, _ in cams) for a, b in ends)
 			assert not beside or min(p[-1] - p[0] for p in parts) < 1.2 or "unplugged" not in back["trigger_check_why"], back
 		for i, name in enumerate(names):

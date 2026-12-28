@@ -583,6 +583,9 @@ def AgainstCount(cam, s, ref, record):
 
 def _Outside(cam, outside, record):
 	"""A camera with frames from while the trigger made no pulses (outside: which) free-runs, unless they are a few strays."""
+	outside = outside.copy()
+	for a, b in (part for j in cam.get("joins", ()) for part in j["unplaced"]): # nothing says when those frames were (Replugged)
+		outside[a:b] = False
 	at = np.flatnonzero(outside)
 	if not len(at):
 		return
@@ -750,7 +753,7 @@ def AgainstBouts(cams, record, shared):
 				_Counted(c, mine, mine.at, went - (mine.k - mine.k[0]), record, a, CLOCKS if i in unknown else 0.0)
 			moved[a:] = number + late - int(k[a])
 			for j in c.get("joins", ()): # unplugged in one bout and back in another: the log says how many pulses went by
-				if j["row"] == a and j["at"] is not None and not j["few"]:
+				if j["row"] == a and j["at"] is not None and not j["unplaced"]:
 					j.update(sure=True, by="the trigger's count")
 			if a == 0 and settled[i]:
 				c["first_pulse"] = number + late
@@ -866,7 +869,9 @@ def AgainstEachOther(cams, series, nominal, record, shared):
 			int(c["frame"][min(int(np.searchsorted(of(c).at, x[int(np.argmax(d >= min(d.max(), SLIP)))])), len(c["frame"]) - 1)]))
 	for c in left:
 		steps = np.diff(c["t"])
-		steps[[j["row"] - 1 for j in c.get("joins", ()) if j["sure"] and j["by"] != "its own clock"]] = 0 # others counted them
+		for j in c.get("joins", ()):
+			if j["sure"] and j["by"] != "its own clock": # others counted the pulses, but for a pause that they had no frames in either
+				steps[j["row"] - 1] = j["alone_s"]
 		longest = float(np.max(steps))
 		if longest > LONG_PAUSE_S:
 			_Say(c, UNCONFIRMED, "it has no frame for {:.1f} hours, and nothing counted the pulses meanwhile: its clock alone "

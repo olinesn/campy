@@ -313,7 +313,8 @@ def test_frames_that_came_late_are_not_taken_for_a_replug(tmp_path, seconds, mis
 		if seconds == 1e9 else host[at] + int(late), host))
 	summary = align.Run(str(tmp_path), log=lambda *_: None)
 	assert "unplugged" not in summary["cameras"]["CamB"]
-	assert triggers(tmp_path, "CamB", kept + 1) == {p: k for p, k in timeline(pulses).items() if p - 1 in set(kept.tolist())}
+	true = timeline(pulses)
+	assert triggers(tmp_path, "CamB", kept + 1) == {p: true[p] for p in (kept + 1).tolist()}
 
 
 # ------------------------------------------------------------------ the two reports (red team, before campy#828)
