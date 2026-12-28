@@ -14,7 +14,10 @@ The streams: every camera folder with an aligned.csv (run campy-align first); th
 campy-syncmatch reads (an Open Ephys Record Node, a .wav, a .npy or .csv of edge times in seconds).
 
 A sampled line (a .wav, Open Ephys) shows an edge at its first sample on the new level: the edge fell in the sample
-before, so the fit takes each edge half a sample earlier (campy-syncmatch itself takes it at that sample).
+before, half a sample earlier on average. The fit takes that rounding off, as campy-syncmatch's does
+(syncmatch.ReadSync); the rows keep each pulse's own sample. A stream's lab times are its sync input's: how late its
+data (sound, voltage) sits in the file against that input is not measured for any recorder, and is neither taken off nor
+in the verdict (data_delay_us: null). A line under each recorder's verdict says so (SYNC_INPUT_ONLY).
 
 For each stream it writes <recording>/<name>_labtime.csv: cameras, one row per frame (frame, trigger, board_us,
 lab_ns, status); a recorder, one row per matched sync pulse (sample, recorder_s, board_us, lab_ns, status, to_next),
@@ -58,10 +61,10 @@ A recorder clock far off its stated rate (its file's sample rate is wrong) is ma
 
 Last, when session.json has a lab block (lab-session/1, a recording set up for the lab's database), it adds
 lab.sync.labTime to it, under its lock: {"status": "ok" | "not verified" | "problem", "file": "labclock.json", "at",
-"hostCheck": "agrees" | "37 s off" | "not cross-checked" | null, "streams": {name: verdict}}. Without a lab block
-it leaves session.json as it is, as campy-ephyssync does: a lab block marks a recording for the lab's database, so
-campy-labsync never makes one. A session.json that can't be read (another program holds it, or it is cut short) is
-said to be that, never taken for one without a lab block.
+"hostCheck": "agrees" | "37 s off" | "not cross-checked" | null, "streams": {name: verdict}, "dataDelayUs": {a
+recorder's name: null, for not measured}}. Without a lab block it leaves session.json as it is, as campy-ephyssync does:
+a lab block marks a recording for the lab's database, so campy-labsync never makes one. A session.json that can't be
+read (another program holds it, or it is cut short) is said to be that, never taken for one without a lab block.
 
 Exit status: 0 when every stream meets its target (or is only reported), else 1; also 1 when session.json couldn't be
 read, or lab.sync.labTime couldn't be written to it.
@@ -84,6 +87,9 @@ STRETCH_S = 30.0 # a stream is graded by its worst stretch this long (WorstStret
 HOLE_S = 5.0 # a recorder with no matched pulse this long: what falls between is not verified
 AGREE_S = 5.0 # the box's lab time and the PC's clock + 37 s agree within this; 37 s off within this of 37 s
 OFF_RATE_PPM = 1000.0 # a recorder clock this far off its stated rate: its stated rate is wrong (crystals: < 100)
+# Beside each recorder's verdict: what neither it nor the error includes (syncmatch.NO_DATA_DELAY)
+SYNC_INPUT_ONLY = "its sync input's times only: how late its own data (sound, voltage) sits in the file against that " \
+	"input isn't measured, and isn't in the error or the verdict"
 VERDICT_ORDER = ("meets", "reported", "not verified", "fails", "no match", "no lab time")
 
 
@@ -494,7 +500,7 @@ def Finish(record, error_us, windows, problem=None, notes=(), worst=None):
 
 def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_channel=1, oe_line=1, oe_stream=None):
 	"""One recorder's sync line matched to the plan and put on lab time: (record, rows)."""
-	from campy import openephys, syncmatch
+	from campy import syncmatch
 	record = dict(name=name, kind=kind, source=os.path.relpath(path, folder) if os.path.abspath(path).startswith(
 		os.path.abspath(folder) + os.sep) else path)
 	try:
@@ -504,23 +510,16 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 		return Finish(record, None, [], "no match"), None
 	rate = None
 	try:
-		if path.lower().endswith(".wav"):
-			rises, falls, rate = syncmatch.ReadWavBit(path, wav_channel, 0)
-			rises, falls = rises / float(rate), falls / float(rate)
-			record["stated_rate_hz"] = float(rate)
-		elif openephys.IsOpenEphys(path):
-			rises, falls, info = openephys.ReadTtl(path, oe_line, oe_stream)
-			rate = info["sample_rate"]
-			record.update(stated_rate_hz=float(rate), stream=info["stream"], line=oe_line)
-		else:
-			rises, falls = syncmatch.ReadEdges(path)
-		# A sampled line shows an edge at its first sample on the new level: the edge fell somewhere in the sample
-		# before, so on average half a sample earlier. The fit takes the edges there; the rows name the samples.
-		half = 0.0 if rate is None else 0.5 / float(rate)
-		record["edges"] = ("half a sample before each edge's first sample on the new level" if rate else
-			"as given (no sample rate known, so not moved)")
-		result = syncmatch.Match(rises - half, sync, None if falls is None else falls - half,
-			max_rate_error=max_rate_error)
+		# The fit takes off the sync edges' rounding; the rows name the samples as recorded
+		rises, falls, recorder = syncmatch.ReadSync(path, wav_channel=wav_channel, oe_line=oe_line, oe_stream=oe_stream)
+		rate = recorder["sample_rate_hz"]
+		if rate:
+			record["stated_rate_hz"] = rate
+		if "stream" in recorder:
+			record.update(stream=recorder["stream"], line=oe_line)
+		record.update(edge_rounding_us=round(recorder["edge_rounding_s"] * 1e6, 3), edge_rounding_from=recorder[
+			"edge_rounding_from"], data_delay_us=recorder["data_delay_us"], data_delay=syncmatch.NO_DATA_DELAY)
+		result = syncmatch.Match(rises, sync, falls, max_rate_error=max_rate_error, rounding_s=recorder["edge_rounding_s"])
 	except SystemExit as e:
 		why = str(e.code if e.code is not None else e)
 		if "Too few sync pulses" in why or "fits the plan" in why:
@@ -578,6 +577,8 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 	record["error_p99_us"] = dict(recorder_to_board=match["residual_p99_us"], board_to_lab=clock,
 		total=None if err is None else round(err, 2))
 	worst = WorstStretch(kind, cf, board_us, status, res, result["map"])
+	if none < len(rec_s):
+		notes.append(SYNC_INPUT_ONLY)
 	return Finish(record, err, windows, "no lab time" if none == len(rec_s) else None, notes, worst), out
 
 
@@ -773,7 +774,8 @@ def Run(argv=None, say=print):
 	except OSError:
 		# Stopped once the earlier labclock.json was gone: session.json must not go on giving that run's verdicts
 		if not args.no_session and not os.path.exists(os.path.join(folder, OUT)):
-			line, _ = WriteSession(folder, dict(status="problem", file=OUT, at=out["written"], hostCheck=None, streams={}))
+			line, _ = WriteSession(folder, dict(status="problem", file=OUT, at=out["written"], hostCheck=None, streams={},
+				dataDelayUs={}))
 			if line:
 				say(line)
 		raise
@@ -793,7 +795,8 @@ def Run(argv=None, say=print):
 			not None else " This run has no lab time for the recording: don't use the lab times there."))
 	if not args.no_session:
 		entry = dict(status=status, file=OUT, at=out["written"], hostCheck=((out.get("clock") or {}).get("host_check")
-			or {}).get("status"), streams={s["name"]: s["verdict"] for s in streams})
+			or {}).get("status"), streams={s["name"]: s["verdict"] for s in streams}, dataDelayUs={s["name"]: s[
+			"data_delay_us"] for s in streams if "data_delay_us" in s})
 		line, well = WriteSession(folder, entry)
 		if line:
 			say(line)
