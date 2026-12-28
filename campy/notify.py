@@ -39,6 +39,9 @@ Each problem has a key (the computer, the camera and the kind of problem):
   - Resolved(key): one message saying it is over and how long it lasted,
     only for a problem that was sent; the problem's first message is edited
     to say it is resolved too (with a bot token).
+  - A problem several cameras share (Problem's names) is sent again when
+    another camera joins it ("also Camera2: ..."), so none is only in a
+    text that nobody was sent.
   - A problem that keeps coming back (FLAP_TIMES times in FLAP_S) is said
     once as coming and going, and resolved only once it has stayed away for
     FLAP_S.
@@ -52,8 +55,8 @@ ahead of the others waiting. Finish, as a program ends, waits for them a
 while; what it can't send by then is said and logged as not sent. What was
 sent, and what failed to send, is said (say) and written to a log file
 (SetLog: alerts.log in a recording's folder), one JSON object a line: time,
-key, severity, event (problem, worse, flapping, still, resolved, note, ...),
-state (open, resolved), status (queued, sent to ..., FAILED on ..., not
+key, severity, event (problem, worse, joined, flapping, still, resolved, note,
+...), state (open, resolved), status (queued, sent to ..., FAILED on ..., not
 sent: ...), text.
 
 Heartbeat (healthchecks.io)
@@ -94,7 +97,7 @@ SLACK_FINAL = ("not_authed", "invalid_auth", "account_inactive", "token_revoked"
 	"missing_scope", "channel_not_found", "user_not_found", "not_in_channel", "is_archived", "invalid_arguments",
 	"no_service", "no_service_id", "no_team", "team_disabled", "invalid_token")
 
-STATES = {"problem": "open", "worse": "open", "flapping": "open", "still": "open", "resolved": "resolved"}
+STATES = {"problem": "open", "worse": "open", "joined": "open", "flapping": "open", "still": "open", "resolved": "resolved"}
 
 ICONS = {INFO: ":information_source:", WARNING: ":large_orange_circle:", CRITICAL: ":red_circle:",
 	"resolved": ":white_check_mark:"}
@@ -304,6 +307,7 @@ class Alert:
 		self.first = None # its first message, as sent (the edit at its resolution strikes it through)
 		self.flapping = False
 		self.remind = True
+		self.names = set() # who it was about, as last said (Problem's names)
 
 
 class Notifier:
@@ -360,11 +364,13 @@ class Notifier:
 
 	# ------------------------------------------------------------------ what callers say
 
-	def Problem(self, key, text, severity=WARNING, remind=True):
+	def Problem(self, key, text, severity=WARNING, remind=True, names=()):
 		"""
 		A problem, now. Sent once while it lasts (reminders aside); its text may
 		change meanwhile. remind False: no reminders (a camera that has stopped
-		for good: once is enough).
+		for good: once is enough). names: the cameras it is about, when it is
+		about several: said again when one is among them that the last message
+		didn't name (while it comes and goes: that no message named).
 		"""
 		severity = severity if severity in LEVELS else WARNING
 		with self.lock:
@@ -372,9 +378,15 @@ class Notifier:
 			alert = self.alerts.get(key)
 			if alert is not None:
 				alert.text, alert.resolving = text, None
-				if LEVELS[severity] > LEVELS[alert.severity]: # worse: said again, as it is now
+				new = [name for name in names if name not in alert.names]
+				worse = LEVELS[severity] > LEVELS[alert.severity]
+				if worse: # said again, as it is now
 					alert.severity = severity
 					self.Say(alert, "worse", text)
+				elif new:
+					self.Say(alert, "joined", "also {}: {}".format(", ".join(new), text))
+				if worse or new:
+					alert.names = set(names) | (alert.names if alert.flapping else set())
 				self.SaveState()
 				self.Tick()
 				return
@@ -383,7 +395,7 @@ class Notifier:
 			while starts and starts[0] < now - FLAP_S:
 				starts.popleft()
 			alert = self.alerts[key] = Alert(key, text, severity, now)
-			alert.remind = remind
+			alert.remind, alert.names = remind, set(names)
 			if len(starts) >= FLAP_TIMES:
 				alert.flapping = True
 				self.Say(alert, "flapping", text)
@@ -476,10 +488,10 @@ class Notifier:
 	# ------------------------------------------------------------------ sending
 
 	def Say(self, alert, kind, text, now=None):
-		# One of an alert's messages: problem, worse, flapping, still, resolved
+		# One of an alert's messages: problem, worse, joined, flapping, still, resolved
 		now = self.clock() if now is None else now
 		where = self.Where(alert.key)
-		if kind == "problem":
+		if kind in ("problem", "joined"):
 			body = "{} {}{}".format(ICONS[alert.severity], where, text)
 		elif kind == "worse":
 			body = "{} {}worse: {}".format(ICONS[alert.severity], where, text)
@@ -640,7 +652,7 @@ class Notifier:
 		return None
 
 	def Log(self, severity, key, kind, status, body):
-		# One JSON line: time, key, severity, event (problem, worse, flapping, still, resolved, note, ping, ...),
+		# One JSON line: time, key, severity, event (problem, worse, joined, flapping, still, resolved, note, ping, ...),
 		# state (open, resolved; none for a note), status (queued, sent to ..., FAILED on ...), text
 		# False: it could not be written
 		if not self.log:

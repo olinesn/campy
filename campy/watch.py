@@ -106,7 +106,9 @@ Two cameras or more with a problem of the same kind (frames waiting, dropped
 frames, no frames, slow, a recording ended, USB 2), starting in the same check, are
 one message ("3 cameras at once: ...", key cameras/<kind>), and so is their
 resolution, once each camera's is over: a disk that stalls fills every
-camera's queue at once. Each camera's own problem is still said on the
+camera's queue at once. A camera whose problem starts within GROUP_S (5 s) of
+theirs joins them, and the message is sent again, naming it ("also Camera2: 3
+cameras at once: ..."): at most twice, at the two checks in that time. Each camera's own problem is still said on the
 console, and listed in recording.json.
 
 How it ended (Stop) is said last in campy-acquire, after the trigger has
@@ -191,6 +193,7 @@ SENT_WINDOW_S = 10.0
 RESTARTS_PER_HOUR = 3 # as writer.RESTARTS_PER_HOUR (a test checks), which this module does not import
 DiskUsage = shutil.disk_usage # (tests replace it: a disk that fills)
 STATUS_EVERY_S = 4.0 # recording.json, written this often
+STATUS_TRIES, STATUS_WAIT_S = 15, 0.2 # its last write, tried again for ~3 s: Windows refuses it while another program has the file
 STATUS_SCHEMA = 1
 STATUS_ENV = "CAMPY_STATUS_DIR" # where recording.json goes, instead of ~/.campy/status
 GPU_WINDOW_S = 600.0 # firmware stalls counted over this long; each GPU problem resolved after this long without
@@ -223,7 +226,7 @@ GROUPS = {
 }
 
 
-GROUP_S = 5.0 # a camera's problem this soon after a group of its kind began joins it; later, it is its own
+GROUP_S = 5.0 # a camera's problem this soon after a group of its kind began joins it (said again, with it); later, it is its own
 
 
 class Problem:
@@ -241,7 +244,7 @@ class Grouped:
 	def __init__(self, kind, key, began):
 		self.kind, self.key, self.began = kind, key, began
 		self.members = [] # their keys, open
-		self.cleared = [] # what each that is over said
+		self.cleared = {} # their keys, over: what each said
 
 
 class Watch:
@@ -414,7 +417,8 @@ class Watch:
 			self.Ended(failures or {}, error)
 		except Exception as e:
 			self.say("Watch: could not say how the recording ended: {}".format(ErrorText(e)))
-		self.WriteStatus("failed" if failures or error or self.stopped or self.StillOpen(notify.CRITICAL) else "ended")
+		self.WriteStatus("failed" if failures or error or self.stopped or self.StillOpen(notify.CRITICAL) else "ended",
+			tries=STATUS_TRIES)
 		self.notifier.Pause()
 		self.notifier.Finish(timeout, "campy-acquire")
 
@@ -491,7 +495,7 @@ class Watch:
 	def Group(self, now):
 		# The problems raised in this check, of a kind in GROUPS: in two cameras or more, or into a group of that
 		# kind that began within GROUP_S, one message; one camera's, alone. Then each group's message, as its
-		# cameras' problems are now (the notifier sends it again only when it is worse)
+		# cameras' problems are now (the notifier sends it again only when it is worse, or has a camera it hasn't named)
 		pending, self.pending = [k for k in self.pending if k in self.problems], []
 		for kind in GROUPS:
 			new = [k for k in pending if self.Kind(k) == kind]
@@ -511,12 +515,14 @@ class Watch:
 				else:
 					p.sent, p.group = "group", group
 					group.members.append(key)
+					group.cleared.pop(key, None) # it was over, and is back
 		for group in self.groups:
 			cameras = sorted(self.names.index(self.Name(k)) for k in group.members)
 			members = [self.problems["{}/{}".format(self.names[c], group.kind)] for c in cameras]
 			if members:
 				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras),
-					max((p.severity for p in members), key=notify.LEVELS.get), remind=any(p.remind for p in members))
+					max((p.severity for p in members), key=notify.LEVELS.get), remind=any(p.remind for p in members),
+					names=[self.names[c] for c in cameras])
 
 	def Name(self, key):
 		return key.rpartition("/")[0]
@@ -548,11 +554,11 @@ class Watch:
 				elif problem.group is not None:
 					group = problem.group
 					group.members.remove(key)
-					group.cleared.append(text or "{}: over".format(self.Name(key)))
+					group.cleared[key] = text or "{}: over".format(self.Name(key))
 					if not group.members:
 						self.groups.remove(group)
 						self.notifier.Resolved(group.key, "\n".join(["{} cameras:".format(len(group.cleared))] +
-							["- " + t for t in group.cleared]))
+							["- " + t for t in group.cleared.values()]))
 
 	def Open(self):
 		return dict(self.problems)
@@ -1487,17 +1493,26 @@ class Watch:
 				"planned": planned} for pauses, planned in ((self.pauses, False), (self.planned, True))
 				for n, f in pauses], key=lambda p: p["before_frame"])}
 
-	def WriteStatus(self, state):
-		try:
-			path = StatusPath()
-			os.makedirs(os.path.dirname(path), exist_ok=True)
-			with open(path + ".tmp", "w", encoding="utf-8") as f:
-				strictjson.dump(self.Status(state), f, indent=1)
-			os.replace(path + ".tmp", path)
-		except Exception as e:
-			if "status" not in self.errors:
-				self.errors.add("status")
-				self.say("Watch: could not write {}: {}".format(StatusPath(), ErrorText(e)))
+	def WriteStatus(self, state, tries=1):
+		# tries: of the recording's last write, which no later one makes good. Left at "recording", campy-session took a
+		# campy-acquire that ended with an error for killed (session.AcquireEnded)
+		for left in reversed(range(tries)):
+			try:
+				path = StatusPath()
+				os.makedirs(os.path.dirname(path), exist_ok=True)
+				with open(path + ".tmp", "w", encoding="utf-8") as f:
+					strictjson.dump(self.Status(state), f, indent=1)
+				os.replace(path + ".tmp", path)
+				return
+			except Exception as e:
+				if left and isinstance(e, OSError):
+					time.sleep(STATUS_WAIT_S) # another program has it just now
+					continue
+				if tries > 1 or "status" not in self.errors:
+					self.errors.add("status")
+					self.say("Watch: could not write {}{}: {}".format(StatusPath(), " as the recording ended ({}), so it may "
+						"still say that it records".format(state) if tries > 1 else "", ErrorText(e)))
+				return
 
 	# ------------------------------------------------------------------ start and end
 
