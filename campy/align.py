@@ -765,24 +765,25 @@ def Run(folder, log=print):
 	if rule is not None and rule.rule == syncmatch.EXACT:
 		# Only for the exact rule: a recording by the floor rule (every one before it) reads as it always did
 		summary["trigger_period_rule"] = dict(rule.Record(), rises=rule.Describe(), from_file=rule_from)
-	# The old alignment.json goes first, then the old aligned.csv of a camera that is not aligned, and the new
-	# alignment.json comes last: stopped anywhere (a full disk, a file open in another program), no file is left that
-	# vouches for such a camera. What reads an aligned.csv doubts it without an alignment.json that describes it
-	try:
-		os.remove(os.path.join(folder, "alignment.json"))
-	except FileNotFoundError:
-		pass
-	for c in sorted(cams, key=lambda c: c["usable"]):
+	# The old aligned.csv of a camera that is not aligned goes first, then the old alignment.json, and the new one comes
+	# last: stopped anywhere (a full disk, a file open in another program), no files are left that vouch for such a camera.
+	# What reads an aligned.csv doubts it without an alignment.json that describes it, and the other way round
+	for c in cams:
 		path = os.path.join(c["folder"], "aligned.csv")
-		if c["usable"]:
-			WriteAligned(c)
-		elif os.path.exists(path):
+		if not c["usable"] and os.path.exists(path):
 			# An earlier campy-align's, which put it on the timeline: what reads the camera's triggers goes by this file
 			try:
 				os.remove(path)
 				c["warnings"].append("the aligned.csv an earlier campy-align wrote for it is removed")
 			except OSError as e: # open in another program, on Windows
 				c["warnings"].append("its aligned.csv is an earlier campy-align's and wrong: delete it ({})".format(e))
+	try:
+		os.remove(os.path.join(folder, "alignment.json"))
+	except FileNotFoundError:
+		pass
+	for c in cams:
+		if c["usable"]:
+			WriteAligned(c)
 	with open(os.path.join(folder, "alignment.json"), "w") as f:
 		strictjson.dump(summary, f, indent=2)
 

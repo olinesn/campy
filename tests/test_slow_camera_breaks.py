@@ -158,6 +158,26 @@ def test_an_align_stopped_by_a_write_error_does_not_leave_the_slow_camera_vouche
 		text)
 
 
+def test_an_alignment_json_that_can_not_be_removed_does_not_vouch_for_the_slow_camera(rec, monkeypatch): # noqa: F811
+	# Windows removes no file that is read-only, or open in another program: campy-align stops there, with the old
+	# alignment.json still saying that CamB is aligned, and CamB's old aligned.csv gone (GitHub's Windows runner)
+	slow_camera(rec)
+	aligned_before_the_change(rec, monkeypatch)
+	remove = os.remove
+
+	def Held(path):
+		if str(path).endswith("alignment.json"):
+			raise PermissionError(13, "The process cannot access the file because it is being used by another process", path)
+		return remove(path)
+	with monkeypatch.context() as m:
+		m.setattr(align.os, "remove", Held)
+		with pytest.raises(PermissionError):
+			align.Run(str(rec), log=lambda *_: None)
+	out, text, s = run(rec)
+	assert s["CamB"]["verdict"] == "no match" and "its aligned.csv is gone: run campy-align again" in text
+	assert out["status"] == "problem" and not (rec / "CamB_labtime.csv").exists()
+
+
 def test_a_slow_camera_is_not_left_out_when_alignment_json_was_held_for_a_moment(rec, monkeypatch): # noqa: F811
 	slow_camera(rec)
 	align.Run(str(rec), log=lambda *_: None)

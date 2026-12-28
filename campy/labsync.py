@@ -216,9 +216,10 @@ def Cameras(folder):
 
 def SlowCameras(folder):
 	"""
-	{its folder's name: why} of every triggered camera that did not keep to the trigger, as campy-align says (alignment.json's
-	frames_per_s). It has no aligned.csv, so Cameras alone would leave it out, and the recording's status with it.
-	A camera that isn't triggered has no trigger to keep to, and is not one of these.
+	{its folder's name: why} of every triggered camera that did not keep to the trigger, as campy-align says
+	(alignment.json's frames_per_s), and of every camera that it says is aligned but whose aligned.csv is gone (a
+	campy-align stopped midway). Without an aligned.csv, Cameras alone would leave them out, and the recording's status
+	with them. A camera that isn't triggered has no trigger to keep to, and is not one of these.
 	"""
 	try:
 		with open(os.path.join(folder, "alignment.json"), encoding="utf-8") as f:
@@ -226,19 +227,20 @@ def SlowCameras(folder):
 		slow = {name: "campy-align: it ran at {:.2f} frames/s, and the trigger at {:.2f}, so none of its frames has a "
 			"trigger, nor a lab time".format(cam["frames_per_s"], data["trigger_rate_hz"])
 			for name, cam in sorted(data["cameras"].items()) if not cam["aligned"] and "frames_per_s" in cam}
+		aligned = [name for name, cam in sorted(data["cameras"].items()) if cam["aligned"]]
 	except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
 		return {} # no alignment.json, or not one that says: every camera with an aligned.csv is in doubt then (StartDoubt)
 	except OSError as e: # another program holds it: it could name a slow camera
 		raise LabSyncError("{} can't be read ({}), so nothing says which cameras kept to the trigger: close what has it "
 			"open, and run campy-labsync again".format(e.filename or "alignment.json", e.strerror or e))
-	if not slow:
-		return {}
 	from campy import align
 	folders = {} # alignment.json goes by the camera's name, and every other stream by its folder's, which can be renamed
 	for path in glob.glob(os.path.join(glob.escape(folder), "*", "metadata.csv")):
 		at = os.path.basename(os.path.dirname(path))
 		folders[str(align.ReadMetadata(path).get("cameraName", at))] = at
-	return {folders.get(name, name): why for name, why in slow.items()}
+	gone = {folders[name]: "alignment.json says it is aligned, but its aligned.csv is gone: run campy-align again" for name
+		in aligned if name in folders and not os.path.isfile(os.path.join(folder, folders[name], "aligned.csv"))}
+	return dict({folders.get(name, name): why for name, why in slow.items()}, **gone)
 
 
 def AudioFiles(folder):
