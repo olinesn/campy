@@ -3325,6 +3325,9 @@ class Viewer:
 		if covered is None:
 			return []
 		judged = covered[0]
+		if self.board is not None and self.board.failed and not judged["enough"]:
+			return [("The board's coverage stopped ({}): it counts no more. The recording goes on.".format(
+				self.board.failed), WARN)]
 		if judged["enough"]:
 			return [(judged["says"], COVERED)]
 		return [(judged["says"], UNCOVERED)] + [("- " + text, TEXT) for text in judged["missing"]]

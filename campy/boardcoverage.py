@@ -50,6 +50,7 @@ MOVED = 0.02 # of the picture's width: the board moved this far (its corners, on
 SETS_PER_S = 5.0 # sets of frames looked at a second, at most: calibrat3 samples 300 of a 60 s recording
 BUSY = 0.5 # of one CPU core at most: after a set that took t seconds, it rests for at least t (1 / BUSY - 1)
 WRITE_EVERY_S = 1.0 # FILE, while it changes
+LATE_S = 5.0 # the first frame looked at is later than this in the recording: the viewer was opened after its start
 DOUBT_AFTER = 50 # sets looked at (10 s or more) with the board in none: perhaps it is another board
 # Enough, for calibrat3: from past calibration recordings of 3 to 8 cameras, each calibrated again from parts of its
 # detections and scored on all of them (docs/calibration.md gives the numbers). views and shared are what told the good
@@ -319,14 +320,15 @@ class Coverage:
 
 def ReadReport(folder):
 	"""
-	What campy-live-view last wrote of the recording's coverage (FILE), for the panel: {enough, says, missing}. None
-	when there is none (another recording, no viewer open), or it is being replaced.
+	What campy-live-view last wrote of the recording's coverage (FILE), for the panel: {enough, says, missing, partial
+	(why it counted only a part of the recording, or None)}. None when there is none (another recording, no viewer
+	open), or it is being replaced.
 	"""
 	try:
 		with open(os.path.join(str(folder), FILE), encoding="utf-8") as f:
 			report = json.load(f)
 		return {"enough": bool(report["enough"]), "says": str(report["says"]), "missing": [str(m) for m in
-			report["missing"]]}
+			report["missing"]], "partial": str(report["partial"]) if report.get("partial") else None}
 	except (OSError, ValueError, KeyError, TypeError):
 		return None
 
@@ -366,6 +368,8 @@ class Watcher:
 		self.ms = [] # each set's time, all cameras
 		self.wroteAt, self.written = None, None
 		self.failed = None
+		self.late = None # why it saw only the recording's later part, or None
+		self.partial = None # why it saw only a part of the recording: what it misses, the cameras may have seen
 		self.thread = None
 
 	def Open(self):
@@ -400,6 +404,7 @@ class Watcher:
 	def Run(self):
 		try:
 			self.Open()
+			self.partial = "it stopped before the recording ended" # until the recording's end is seen
 			try:
 				while not self.stopping.is_set() and not self.Over():
 					start = self.clock()
@@ -407,6 +412,8 @@ class Watcher:
 					took = self.clock() - start
 					self.Write()
 					self.sleep(max(1.0 / SETS_PER_S - took, took * (1 / BUSY - 1)) if looked else 0.02)
+				if self.Over():
+					self.partial = None
 			finally:
 				self.Write(last=True)
 				self.Close()
@@ -430,16 +437,18 @@ class Watcher:
 		if n <= self.last:
 			return False
 		start = time.perf_counter()
+		rate = float(self.readers[0].Info("frameRate") or 0)
 		frames = {}
 		for c in live: # copied first, all of them, before any is searched: the rings move on
 			frame = self.readers[c].Read(n, self.buffers[c])
 			if frame is not None:
 				frames[c] = frame
+		if not self.last and rate > 0 and n > LATE_S * rate:
+			self.late = "it was opened {:.0f} s into the recording".format(n / rate)
 		self.last = n
 		if not frames:
 			return False
 		# The frames of one trigger pulse reach the computer together; a camera that lost a frame is one behind
-		rate = float(self.readers[0].Info("frameRate") or 0)
 		middle = float(np.median([f.hostTime for f in frames.values()]))
 		apart = [c for c, f in frames.items() if rate > 0 and abs(f.hostTime - middle) > 0.5e9 / rate]
 		found = [None] * len(self.readers)
@@ -471,9 +480,15 @@ class Watcher:
 		self.wroteAt = now
 		with self.lock:
 			report = self.coverage.Judge()
+		# While it goes on, only a late start is worth saying
+		report["partial"] = self.late or (self.partial if last else None)
 		if report == self.written:
 			return
 		path = os.path.join(self.folder, FILE)
+		if self.late and not report["enough"] and self.written is None:
+			earlier = ReadReport(self.folder)
+			if earlier is not None and earlier["enough"]:
+				return # an earlier viewer saw enough of this recording: what this one missed doesn't undo it
 		# The panel may be reading it just as it is replaced (Windows refuses that): the next time does it, and the last
 		# time is tried again a few times, since none comes after it
 		for tries in range(10 if last else 1):

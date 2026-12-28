@@ -450,7 +450,8 @@ function renderCoverage(C, st){
   if(!C) return;
   const on = st=="recording";
   $("coversays").innerHTML = tag(C.enough ? "enough" : on ? "not yet" : "too little", C.enough ? "ok" : "warn")+" "+
-    esc(C.enough || on ? C.says : "This recording did not cover every camera. Record another before using its calibration.");
+    esc(C.enough || on ? C.says : C.partial ? "The viewer counted only a part of this recording ("+C.partial+"), and too little of the board in it. Check before relying on its calibration." :
+      "This recording did not cover every camera. Record another before using its calibration.") + (on && C.partial && !C.enough ? " <span class=muted>"+esc("The viewer counts only from when it was opened: "+C.partial+".")+"</span>" : "");
   $("covermissing").innerHTML = C.missing.map(m => "<li>"+esc(m)+"</li>").join("");
 }
 function render(s){

@@ -208,7 +208,7 @@ def test_the_watcher_follows_the_live_feed_and_writes_its_file(rings, tmp_path, 
 		assert judged["looked"] == 60 and judged["enough"], judged["missing"]
 		assert cells.shape == (2, boardcoverage.GRID, boardcoverage.GRID) and len(corners[0]) >= 6
 		watcher.Write(last=True)
-		assert json.loads((tmp_path / boardcoverage.FILE).read_text()) == json.loads(json.dumps(judged))
+		assert json.loads((tmp_path / boardcoverage.FILE).read_text()) == dict(json.loads(json.dumps(judged)), partial=None)
 		assert [p.name for p in tmp_path.iterdir()] == [boardcoverage.FILE] # no half-written file left
 	finally:
 		watcher.Close()
@@ -337,20 +337,54 @@ def test_it_rests_as_long_as_it_works():
 	assert rests == pytest.approx([0.9] * 5)
 
 
-def test_a_detector_that_fails_ends_only_the_feedback(rings): # noqa: F811
+def test_a_detector_that_fails_ends_only_the_feedback_and_says_it_counted_a_part(rings, tmp_path): # noqa: F811
 	prefix, said = name(), []
 	writers = Feeds(rings, prefix)
-	watcher = boardcoverage.Watcher([livefeed.RingName(prefix, c) for c in range(2)], scene.BOARD, say=said.append)
+	watcher = boardcoverage.Watcher([livefeed.RingName(prefix, c) for c in range(2)], scene.BOARD, str(tmp_path),
+		say=said.append)
 
-	class Broken:
+	class Breaks:
+		found = 0
+
 		def Find(self, gray):
-			raise cv2.error("no")
-	watcher.detector = Broken()
+			self.found += 1
+			if self.found > 2: # the second set
+				raise cv2.error("no")
+			return NONE
+	watcher.detector = Breaks()
 	for w in writers:
 		w.Write(scene.Empty(), 1, 1)
 	watcher.Start()
+	deadline = time.monotonic() + 30
+	while not (watcher.coverage and watcher.coverage.looked) and time.monotonic() < deadline:
+		time.sleep(0.005)
+	for w in writers:
+		w.Write(scene.Empty(), 2, 100_000_001)
 	watcher.thread.join(30)
 	assert not watcher.thread.is_alive() and "coverage stopped" in said[0] and "recording" in said[0]
+	report = boardcoverage.ReadReport(tmp_path)
+	assert not report["enough"] and report["partial"] == "it stopped before the recording ended"
+
+
+def test_a_viewer_opened_late_says_so_and_does_not_undo_what_an_earlier_one_saw(rings, tmp_path): # noqa: F811
+	prefix = name()
+	writers = Feeds(rings, prefix) # 10 frames a second
+	names = [livefeed.RingName(prefix, c) for c in range(2)]
+	for w in writers:
+		w.Write(scene.Empty(), 300, 1)
+	for earlier, kept in ((None, False), ({"enough": False, "says": "a", "missing": ["b"]}, False),
+			({"enough": True, "says": "a", "missing": []}, True)):
+		if earlier is not None:
+			(tmp_path / boardcoverage.FILE).write_text(json.dumps(earlier))
+		watcher = boardcoverage.Watcher(names, scene.BOARD, str(tmp_path)).Open()
+		try:
+			assert watcher.Look()
+			watcher.Write()
+			report = boardcoverage.ReadReport(tmp_path)
+			assert report["enough"] == kept and (report["partial"] is None if kept else
+				report["partial"] == "it was opened 30 s into the recording")
+		finally:
+			watcher.Close()
 
 
 def test_a_board_no_camera_finds_is_said_once_and_then_doubted():
@@ -426,7 +460,8 @@ def test_the_view_shows_a_calibrations_coverage_and_keeps_it_after_the_end(rings
 		viewer.Check()
 		assert viewer.board is None and viewer.readers is None
 		assert "enough for calibrat3" in viewer.PanelText(None)[0][0] # what the recording came to stays
-		assert boardcoverage.ReadReport(tmp_path / "rec") == {"enough": True, "says": text, "missing": []}
+		assert boardcoverage.ReadReport(tmp_path / "rec") == {"enough": True, "says": text, "missing": [],
+			"partial": None} # it saw the recording to its end
 	finally:
 		viewer.Close()
 
@@ -467,10 +502,12 @@ def test_a_zoomed_tile_tints_the_same_part_of_the_picture():
 
 # -- a whole recording, by campy-acquire
 
-def test_a_calibration_recording_loses_no_frame_to_the_coverage(tmp_path, picture):
+def test_a_whole_calibration_recording_with_the_coverage_on_and_off(tmp_path, picture):
 	# Two emulated cameras play a board shown around; the second never sees it. campy-acquire writes board.toml, its own
 	# campy-live-view finds the board in the live feed and writes what it covered, naming the second camera. The same
-	# recording with the coverage off has the same frames
+	# recording with the coverage off has the same frames. (An emulated camera waits for whoever reads it late, so equal
+	# counts don't show that a real one would lose none: test_a_detector_that_falls_behind_costs_the_cameras_nothing
+	# has what that rests on)
 	import imageio, os, subprocess, sys
 	from campy import manifest
 	import imageio_ffmpeg

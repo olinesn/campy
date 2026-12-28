@@ -599,13 +599,16 @@ def test_the_page_says_what_a_calibrations_coverage_lacks():
 const seen = (C, st) => { renderCoverage(C, st); return [$("coverage").hidden, $("coversays").innerHTML, $("covermissing").innerHTML]; };
 const less = {enough: false, says: "Not enough of the board yet: keep moving it.", missing: ["Camera1 <has> not seen the board at all."]};
 console.log(JSON.stringify([seen(null, "recording"), seen(less, "recording"), seen(less, "done"),
-  seen({enough: true, says: "Covered.", missing: []}, "done")]));
+  seen({enough: true, says: "Covered.", missing: []}, "done"),
+  seen(Object.assign({partial: "it stopped before the recording ended"}, less), "done")]));
 """)
 	assert out[0][0] is True
 	assert out[1][0] is False and "not yet" in out[1][1] and "keep moving it" in out[1][1]
 	assert out[1][2] == "<li>Camera1 &lt;has&gt; not seen the board at all.</li>"
 	assert "too little" in out[2][1] and "Record another" in out[2][1] and "keep moving" not in out[2][1]
 	assert "enough" in out[3][1] and "Covered." in out[3][1] and out[3][2] == ""
+	# A viewer that saw only a part can't say the recording fell short
+	assert "only a part" in out[4][1] and "it stopped before" in out[4][1] and "Record another" not in out[4][1]
 
 
 def test_the_after_card_points_at_the_start_form_only_when_it_shows():
