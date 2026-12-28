@@ -111,7 +111,8 @@ def config(tmp_path, settings, name="rec"):
 	path.write_text("\n".join(["numCams: 1", 'cameraMake: "basler"', 'cameraNames: ["Camera0"]', "cameraSelection: [0]",
 		"cameraSettings: '{}'".format(settings), 'cameraTrigger: "None"', "frameRate: 50", "recTimeInSec: 2",
 		"videoFolder: '{}'".format(tmp_path / name), 'pixelFormatInput: "gray"', "frameWidth: 64", "frameHeight: 48",
-		"gpuID: -1", 'codec: "h264"', "statusLine: False", ""]))
+		"gpuID: -1", 'codec: "h264"', "sessionFolder: False",
+		"liveFeed: False", "displayFrameRate: 0", ""]))
 	return path
 
 
