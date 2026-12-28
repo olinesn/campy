@@ -522,14 +522,18 @@ class Watch:
 			cameras = sorted(self.names.index(self.Name(k)) for k in group.members)
 			members = [self.problems["{}/{}".format(self.names[c], group.kind)] for c in cameras]
 			if members:
-				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras),
+				# A camera of the group that is over already is still in it: one that joined and came back before the message
+				# went was named nowhere
+				over = [self.Name(k) for k in group.cleared]
+				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras, group.cleared.values()),
 					max((p.severity for p in members), key=notify.LEVELS.get), remind=any(p.remind for p in members),
-					names=[self.names[c] for c in cameras], wait=now - group.began <= GROUP_S and not final)
+					names=[self.names[c] for c in cameras] + over, wait=now - group.began <= GROUP_S and not final)
 
 	def Name(self, key):
 		return key.rpartition("/")[0]
 
-	def GroupText(self, kind, members, cameras):
+	def GroupText(self, kind, members, cameras, over=()):
+		# over: what each camera of the group that is over said
 		if kind == "queue":
 			what = GROUPS[kind].format(": frames are dropped once it reaches 100 %" if any(self.queueLimits[c] for c in
 				cameras) else ", and memory fills")
@@ -537,7 +541,8 @@ class Watch:
 			what = GROUPS[kind].format(self.QueueLimitText(cameras))
 		else:
 			what = GROUPS[kind]
-		return "\n".join(["{} cameras at once: {}".format(len(members), what)] + ["- " + p.line for p in members])
+		return "\n".join(["{} cameras at once: {}".format(len(members) + len(over), what)] + ["- " + p.line for p in members] +
+			["- Over already: " + text for text in over])
 
 	def Clear(self, key, text=None, now=None):
 		problem = self.problems.get(key)

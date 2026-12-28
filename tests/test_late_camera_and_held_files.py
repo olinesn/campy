@@ -108,7 +108,8 @@ def test_two_that_join_at_one_check_are_one_message(monkeypatch, tmp_path):
 
 
 def test_a_camera_back_while_its_group_is_open(monkeypatch, tmp_path):
-	# Camera0 is plugged back in as Camera2 goes, and goes again once the message about Camera2 has gone, without it
+	# Camera0 is plugged back in as Camera2 goes, and goes again once the message about Camera2 has gone, which says
+	# that Camera0 is back
 	rig = Rig(monkeypatch, tmp_path, names=NAMES[:4], cameraMake="flir").Start()
 	rig.Run(20)
 	lose(rig, 0, 1)
@@ -116,8 +117,9 @@ def test_a_camera_back_while_its_group_is_open(monkeypatch, tmp_path):
 	back(rig, 0)
 	lose(rig, 2)
 	rig.Run(6, cameras=[0, 3])
-	assert firsts(rig)[1:] == ["also Camera2: 2 cameras at once: their recordings have ended."]
-	assert "Camera0" not in rig.Sent()[-1] and "- Camera1: " in rig.Sent()[-1] and "- Camera2: " in rig.Sent()[-1]
+	assert firsts(rig)[1:] == ["also Camera2: 3 cameras at once: their recordings have ended."]
+	assert [line[:43] for line in rig.Sent()[-1].split("\n")[1:]] == ["- Camera1: the camera is gone (unplugged, o",
+		"- Camera2: the camera is gone (unplugged, o", "- Over already: Camera0: back, plugged in a"]
 	lose(rig, 0)
 	rig.Run(30, cameras=[3])
 	assert len(rig.Sent()) == 4 and firsts(rig)[2].startswith("Camera0: the camera is gone")
@@ -150,6 +152,22 @@ def test_a_camera_back_and_gone_again_as_another_joins(monkeypatch, tmp_path):
 	rig.Run(10)
 	assert len(rig.Sent()) == 4 and [line.split(":")[0] for line in sorted(rig.Sent()[-1].split("\n")[1:])] == [
 		"- Camera0", "- Camera1", "- Camera2"] and ": 3 cameras:\n" in rig.Sent()[-1]
+
+
+def test_a_camera_that_joins_and_is_back_before_the_message_goes_is_named(monkeypatch, tmp_path):
+	# Found by the architect's review: gone from the group by the time its message went, it was in none
+	rig = Rig(monkeypatch, tmp_path, names=NAMES[:4], cameraMake="flir").Start()
+	rig.Run(20)
+	lose(rig, 0, 1)
+	rig.Run(2, cameras=[2, 3])
+	lose(rig, 2)
+	rig.Run(2, cameras=[3])
+	back(rig, 2)
+	rig.Run(3600, cameras=[2, 3])
+	assert firsts(rig)[1:] == ["also Camera2: 3 cameras at once: their recordings have ended."]
+	assert rig.Sent()[-1].split("\n")[-1].startswith("- Over already: Camera2: back, plugged in again: recording again")
+	assert "also Camera2" in logged(rig, "joined")[0]["text"]
+	assert sorted(p["key"] for p in rig.watch.Status("recording")["open"]) == ["Camera0/ended", "Camera1/ended"]
 
 
 def test_a_camera_that_joins_as_the_recording_ends_is_named(monkeypatch, tmp_path):
