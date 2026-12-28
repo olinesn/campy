@@ -731,6 +731,25 @@ def test_a_bounced_sync_pulse_that_bends_its_stretch_fails_the_stream(rec, back_
 	assert probe["worst_stretch"]["over"] == 1
 
 
+@pytest.mark.parametrize("seed,step_us,seconds,edge,jitter_seed", [(1025, 33.7, 132.04, 204, 666266),
+	(1010, 33.0, 221.95, 353, 879180), (1017, -32.2, 131.73, 200, 706016)])
+def test_a_step_two_edges_into_the_boxs_last_piece_fails_the_cameras(rec, seed, step_us, seconds, edge, jitter_seed):
+	# Only two of the last piece's edges are before the step: too few for StepInside, and frames up to 41.7 us off read
+	# "meets" (red team, redteam-4). The piece before it has plenty more
+	sync, board = start(rec, seed=seed), Board()
+	ns, up = board.PiStamps(sync, seconds, seed=jitter_seed)
+	ns[edge:] += int(step_us * 1000)
+	fit = clockfile.FitRouteA(sync, ns, 37, 2500)
+	clockfile.Write(str(rec), "rig-box", {"a": fit}, "a", recording={"sync_seed": sync["seed"], "t0_board_us": T0,
+		"folder": rec.name}, **GOOD)
+	session(rec, board)
+	cameras(rec, seconds)
+	_, _, s = run(rec)
+	last = fit["segments"][-1]["from_board_us"]
+	assert ((up >= last) & (up < up[edge])).sum() == 2
+	assert np.abs(camera_errors_ns(rec, board, sync)[0]).max() > 30_000 and s["CamA"]["verdict"] == "fails"
+
+
 def test_a_box_clock_that_steps_and_comes_back_fails_what_it_moved(rec):
 	# The Pi's clock 2 ms off for 12 s inside one piece of the box's fit: it bends that piece alone, so its neighbours
 	# agree on either side of it, and the cameras' whole-stream figure stays within 20 us
