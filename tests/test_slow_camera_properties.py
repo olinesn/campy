@@ -82,6 +82,10 @@ def Stamps(data, times, jitters=(0.0, 1e-6, 1e-5)):
 
 # ------------------------------------------------------------------ the recording watch
 
+def Failed(name, e):
+	raise e # an error in a check fails the test: the watch itself only says it, and goes on
+
+
 class Recording:
 	"""
 	A recording of made-up cameras, watched: cameras is [(own(t): seconds from frame to frame, or None: as fast as the
@@ -113,6 +117,7 @@ class Recording:
 		check = data.draw(st.floats(0.1, 2))
 		with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as patch:
 			rig = Rig(patch, pathlib.Path(folder), names=names, cams=cams, cameraTrigger="Line3", frameRate=rate).Start()
+			rig.watch.Failed = Failed
 			start = rig.clock.now
 			for t, c, stamp in events:
 				while t > check:

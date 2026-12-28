@@ -311,12 +311,15 @@ class Watch:
 		self.planned = [] # its planned pauses (alertTriggerPauseSec), the same way: logged, not sent
 		self.missedAlone = collections.defaultdict(int) # camera: pulses without a frame that every camera didn't share
 		self.missedSince = {} # camera: (ns, frame) of its pulses without a frame not yet said, as first seen, and the check
-		# before that (ns): none of them came before it
+		# before that (ns): none of them came before it; and its last frame at that check (ns)
 		self.missedAt = 0 # the last check (ns)
+		self.framesAt = {} # camera: its last frame then (ns)
 		self.pulsesSaid = {} # camera: its frames and its pulses without one, when there was last nothing left to say of these
 		self.awayAt = {} # camera: when it was last seen gone, or not started (ns)
 		self.missedGot = collections.defaultdict(int) # camera: those of them that another camera on the trigger got. The
 			# rest could be the trigger's pause: there was no other camera to tell
+		self.missedLately = collections.defaultdict(lambda: collections.deque(maxlen=8)) # camera: (its last frame at the check
+			# before them, the last of them: ns, how many) of its pulses without a frame, each time some were said
 		self.owed = {} # camera: (pulses, its frames then) of the pauses said while it had no frame yet since they began
 		self.paceLast = None # (now, {triggered camera: (its frames, seconds since its last, its row)}) at the last check
 		self.pace = collections.deque() # (seconds, {triggered camera: its new frames}, those of them that recorded all
@@ -716,9 +719,9 @@ class Watch:
 		# camera's row has only its latest, and one that missed a pulse more within the second it settles in was
 		# taken for not paused with the others: each camera's pause said as its own (GitHub's Windows runner, 29
 		# November 2026, a camera's frame read late 1 s after a planned pause)
-		self.missedSince = {c: self.missedSince.get(c, (rows[c]["missedNs"], rows[c]["missedFrame"], self.missedAt)) for c
-			in new}
-		self.missedAt = ns
+		self.missedSince = {c: self.missedSince.get(c, (rows[c]["missedNs"], rows[c]["missedFrame"], self.missedAt,
+			self.framesAt.get(c, 0))) for c in new}
+		self.missedAt, self.framesAt = ns, {c: rows[c]["frameNs"] for c in triggered}
 		if self.pauses and not (steady and all(c in new for c in steady)):
 			self.Clear("trigger/paused", "Trigger: no pause for {} ({} in all)".format(
 				notify.Duration(MISSED_CLEAR_S), len(self.pauses)), now)
@@ -742,6 +745,7 @@ class Watch:
 		since, self.missedSince, self.pulsesSaid = self.missedSince, {}, pulses
 		for c in new:
 			self.missedSaid[c] = rows[c]["missed"]
+			self.missedLately[c].append((since[c][3], rows[c]["missedNs"], new[c]))
 		# Every camera that keeps up with the trigger, and how many pulses by their count. With only one of those, the
 		# slower cameras' gaps at the same time say that the trigger paused, too
 		mine = {c: n for c, n in new.items() if c in steady}
@@ -768,13 +772,15 @@ class Watch:
 				mine[c] = n # only this once, maybe: said as any other camera's
 		for c, n in sorted(mine.items()):
 			name = self.names[c]
-			if steady == [c] and self.Planned(n): # one camera: a pause this long is the trigger's, planned
+			# By another camera on the trigger: not by one that missed as many just then. A camera can look slow for a moment
+			# and still have had them: a stop of its own, or the others' frames held up
+			got = any(s != c and not (s in new and abs(new[s] - new[c]) <= CLOCKS * new[c] and
+				camstatus.Together((rows[s]["missedNs"], rows[c]["missedNs"]))) for s in steady) or any(s != c and
+				self.HadFrames(rows, s, n, since[c][3], rows[c]["missedNs"]) for s in slow)
+			if steady == [c] and self.Planned(n) and not got: # one camera: a pause this long is the trigger's, planned
 				self.LogPlanned(None, n, rows[c]["missedFrame"], now)
 				continue
 			self.missedAlone[c] += n
-			got = any(s != c and not (s in new and abs(new[s] - new[c]) <= CLOCKS * new[c] and
-				camstatus.Together((rows[s]["missedNs"], rows[c]["missedNs"]))) for s in steady) # by another camera on the
-			# trigger: not by one that missed as many just then
 			if got:
 				self.missedGot[c] += n
 				text = "{}: no frame for {} trigger pulse{} ({:.2f} s) that the other cameras got, {}just before its " \
@@ -789,6 +795,14 @@ class Watch:
 					"frametimes.npy has each one's time.".format(name, n, "" if n == 1 else "s", n / self.frameRate,
 					rows[c]["missedFrame"], self.InAll(self.missedAlone[c], n))
 			self.Raise("{}/missed".format(name), notify.WARNING, text, hold=MISSED_CLEAR_S)
+
+	def HadFrames(self, rows, c, n, last, at):
+		# Whether camera c, slow just now or taken for it, shows that the trigger ran through n pulses that another camera
+		# had no frame for, from after its frame at `last` to `at` (ns): it has had a frame since, and missed nowhere near as
+		# many at once around then. (Its last frame before a pause can come late, so its count of one can be some pulses less.
+		# From each one's last frame: a late frame after a pause of some seconds has the time it came, not its pulse's)
+		most = max([k for a, b, k in self.missedLately[c] if a <= at and b >= last], default=0)
+		return rows[c]["frameNs"] >= at - 0.5e9 / self.frameRate and 2 * most < n - 3
 
 	def WasThere(self, rows, ns, c, new):
 		# Whether camera c, gone or not started a moment ago, was back (or started) before the pulses that these missed (new):
@@ -813,12 +827,10 @@ class Watch:
 		# frame since, after it was said without this camera: those pulses are said already. One that was gone counts none;
 		# one that counts fewer had frames meanwhile, and missed its own
 		for c, (n, grabbed) in list(self.owed.items()):
-			new = rows[c]["missed"] - self.missedSaid[c]
-			if c in triggered and new > 0:
-				own = new - n
-				self.missedSaid[c] += 0 if own < -max(1, CLOCKS * n) else new if own <= int(CLOCKS * n) else n
-			elif c in triggered and rows[c]["grabbed"] <= grabbed + frametimes.TriggerGaps.LEARN:
-				continue # (its pulses are counted once its period is known)
+			if c in triggered and rows[c]["grabbed"] <= grabbed:
+				continue # none yet
+			own = rows[c]["missed"] - self.missedSaid[c] - n
+			self.missedSaid[c] += 0 if own < -max(1, CLOCKS * n) else n + own if own <= int(CLOCKS * n) else n
 			del self.owed[c]
 
 	def PausedTogether(self, rows, since, mine, late, short, group):
@@ -835,9 +847,9 @@ class Watch:
 			at, frame = max(latest.values()), min(rows[c]["missedFrame"] for c in mine)
 		elif camstatus.Together(first.values()):
 			at, frame = max(first.values()), min(since[c][1] for c in mine)
-		elif len(group) >= 2 and max(mine.values()) - n <= int(CLOCKS * n) and (max(latest.values()) -
-				min(latest.values())) / 1e9 <= n / self.frameRate + TOGETHER_S and all((latest[c] - first[c]) / 1e9 <=
-				TOGETHER_S for c in group):
+		elif len(group) >= 2 and max(group.values()) - n <= int(CLOCKS * n) and (max(latest.values()) -
+				min(latest.values())) / 1e9 <= n / self.frameRate and all((latest[c] - first[c]) / 1e9 <= TOGETHER_S for c in
+				group): # (a camera slower from its first frames counts fewer, in its own longer period)
 			# Or by the same count in each one, once, of pulses that go on for longer than their next frames are apart: one
 			# camera's frames came late as the trigger resumed
 			at, frame = min(latest.values()), min(rows[c]["missedFrame"] for c in mine)
