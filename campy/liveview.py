@@ -3352,7 +3352,7 @@ class Viewer:
 
 	def PanelText(self, row):
 		# The panel's lines, (text, colour): the rig, the row drawn, campy-live, and the keys
-		lines = self.CoverageText() + self.CageText()
+		lines = (self.CoverageText() if self.panel else []) + self.CageText() # Qt's window has it at its panel's top
 		rig = self.RigText()
 		if rig is not None:
 			lines.append(rig)

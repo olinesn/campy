@@ -36,11 +36,11 @@ Judge says what is missing, and "enough" when nothing is. Its limits are
 in LIMITS, with where they come from.
 """
 
-import json, math, os, threading, time
+import math, os, threading, time
 
 import numpy as np
 
-from campy import livefeed
+from campy import livefeed, strictjson
 
 FILE = "calibration_coverage.json" # in the recording's folder: the panel reads it, and it stays with the videos
 GRID = 8 # cells a side, as calibrat3's coverageFraction
@@ -187,6 +187,7 @@ class Coverage:
 		self.cells = np.zeros((n, GRID, GRID), int) # usable views with a corner in each cell
 		self.tilts = [[] for _ in range(n)] # each counted view's, degrees
 		self.nearness = [[] for _ in range(n)] # and px per mm
+		self.apart = [0] * n # sets in which its frame wasn't of the others' moment
 		self.pairs = np.zeros((n, n), int) # moved views each pair shares
 		self.last = [None] * n # each camera's last counted view
 		self.lastPair = {} # each pair's, in its first camera
@@ -207,6 +208,8 @@ class Coverage:
 		whose frame isn't of the same moment as the others': they share no view in this set.
 		"""
 		self.looked += 1
+		for c in apart:
+			self.apart[c] += 1
 		views = [None if f is None else View(f[0], f[1], self.board, self.sizes[c]) for c, f in enumerate(found)]
 		self.now = views
 		for c, view in enumerate(views):
@@ -293,6 +296,13 @@ class Coverage:
 				a, b = max(((a, b) for a in group for b in others), key=lambda p: self.pairs[p])
 				k = int(self.pairs[a, b])
 				who = " and ".join(self.names[c] for c in group)
+				if any(2 * self.apart[c] > self.looked for c in (a, b)):
+					# Nothing to do with the board: cameras running free, or one that lost a frame
+					missing.append("{} share{} too few views with the others: the cameras' pictures aren't taken at the "
+						"same moments. Are they all on one trigger?".format(who, "s" if len(group) == 1 else ""))
+					for c in group:
+						cameras[c]["needs"].append("the others' trigger")
+					continue
 				missing.append("{} share{} {} with {}: hold the board where {} and {} both see it ({} of {} views)."
 					.format(who, "s" if len(group) == 1 else "", "no view" if not k else "too few views",
 					"any other camera" if len(group) == 1 else "the others", self.names[a], self.names[b], k,
@@ -326,7 +336,7 @@ def ReadReport(folder):
 	"""
 	try:
 		with open(os.path.join(str(folder), FILE), encoding="utf-8") as f:
-			report = json.load(f)
+			report = strictjson.load(f)
 		return {"enough": bool(report["enough"]), "says": str(report["says"]), "missing": [str(m) for m in
 			report["missing"]], "partial": str(report["partial"]) if report.get("partial") else None}
 	except (OSError, ValueError, KeyError, TypeError):
@@ -494,7 +504,7 @@ class Watcher:
 		for tries in range(10 if last else 1):
 			try:
 				with open(path + ".tmp", "w", encoding="utf-8") as f:
-					json.dump(report, f, indent=1)
+					strictjson.dump(report, f, indent=1)
 				os.replace(path + ".tmp", path)
 				self.written = report
 				return

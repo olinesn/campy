@@ -147,6 +147,9 @@ def test_a_board_that_never_leans_is_not_enough(picture, detector):
 def test_frames_of_another_moment_share_no_view(tour):
 	judged = Over(["Camera0", "Camera1"], [[f, f] for f in tour], apart=[1]).Judge()
 	assert judged["pairs"][0][1] == 0 and judged["cameras"][1]["views"] > 20 and not judged["enough"]
+	# and moving the board can't help: it asks about the trigger, not for the board
+	assert len(judged["missing"]) == 1 and "one trigger" in judged["missing"][0] and "hold the board" not in \
+		judged["missing"][0]
 
 
 # -- the board's description
