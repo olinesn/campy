@@ -874,14 +874,13 @@ def test_two_slow_cameras_that_agree_on_half_the_trigger_do_not_outvote_a_good_o
 
 
 def test_pauses_that_are_no_whole_periods_do_not_take_a_good_camera_off(tmp_path):
-	# Eight pauses of 40.45 pulses in 16 s of frames, and the first frames of CamA and CamB come after seven of them: their
-	# counts and CamC's are rounded differently, by about half a pulse each
-	at = np.arange(960) / 60 + np.searchsorted([60, 120, 180, 240, 300, 360, 420, 700], np.arange(960), side="right") * \
-		40.45 / 60
-	for name, first in (("CamA", 450), ("CamB", 450), ("CamC", 0)):
+	# Seven pauses of 40.55 pulses in the first 8 s of frames, each counted as 41, and seven of 40.45 in the next, each
+	# counted as 40: CamA and CamB recorded the first half, and CamC the second
+	half = np.arange(480) / 60 + np.searchsorted(np.arange(60, 480, 60), np.arange(480), side="right") * 40.55 / 60
+	rest = np.arange(480) / 60 + np.searchsorted(np.arange(60, 480, 60), np.arange(480), side="right") * 40.45 / 60
+	for name, t in (("CamA", half), ("CamB", half), ("CamC", half[-1] + 1 / 60 + rest)):
 		folder = tmp_path / name
 		folder.mkdir()
-		t = at[first:]
 		np.save(folder / "frametimes.npy", np.array([np.arange(1, len(t) + 1), t - t[0]]))
 		np.save(folder / "hosttimes.npy", (HOST0 + t * 1e9 + 6e6).astype(np.int64))
 		write_meta(folder, cameraName=name, cameraMake="flir", frameRate=60, cameraTrigger="Line0")
