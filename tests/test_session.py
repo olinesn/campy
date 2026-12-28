@@ -22,6 +22,7 @@ import pytest
 import yaml
 
 from campy import defaults, keepawake, session
+from simboard import SimBoard
 from test_emu import write_clip
 from test_post import FakeAwake, held_in
 
@@ -1138,37 +1139,22 @@ def test_the_box_section_is_checked(tmp_path):
 
 def box_board(tmp_path, outputs_sim):
 	# The board's sketch in real time on a pseudo-terminal: a 60 Hz camera trigger, a poke on A0 every 0.3 s
-	import tty
-	master, slave = os.openpty()
-	tty.setraw(slave)
-	log = tmp_path / "sim.log"
-	env = dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000;30:400000:300000:30000:1000")
-	with open(str(log), "w") as f:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=f, env=env)
-	t0 = time.monotonic()
-	while "ready campy_outputs" not in log.read_text() and time.monotonic() - t0 < 60 and sim.poll() is None:
-		time.sleep(0.05)
-	return sim, master, slave
+	return SimBoard(outputs_sim, tmp_path / "sim.log", "ready campy_outputs",
+		env=dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000;30:400000:300000:30000:1000"))
 
 
 @POSIX
 def test_a_recording_with_an_operant_box(tmp_path, home, outputs_sim):
 	# campy-box starts before the cameras, its task with the first frame; it ends with the recording, its logs in
 	# the recording's folder, its state in launcher.json
-	sim, master, slave = box_board(tmp_path, outputs_sim)
-	try:
+	with box_board(tmp_path, outputs_sim) as board:
 		task = tmp_path / "task.yaml"
 		task.write_text(BOX_TASK.replace("TRIALS", "1000"))
 		config, clips = emu_session(tmp_path, home, 3)
 		with open(str(config), "a") as f:
-			f.write(yaml.safe_dump({"box": {"task": str(task), "port": os.ttyname(slave)}}))
+			f.write(yaml.safe_dump({"box": {"task": str(task), "port": board.port}}))
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=180)
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	assert "campy-box is ready." in out and "[box]" in out
@@ -1191,22 +1177,16 @@ def test_a_recording_with_an_operant_box(tmp_path, home, outputs_sim):
 
 @POSIX
 def test_a_task_that_ends_can_end_the_recording(tmp_path, home, outputs_sim):
-	sim, master, slave = box_board(tmp_path, outputs_sim)
-	try:
+	with box_board(tmp_path, outputs_sim) as board:
 		task = tmp_path / "task.yaml"
 		# 20 trials, a poke every 0.3 s: about 6 s, once the cameras record (the simulated board's trigger runs from
 		# before they start, unlike a rig's, so the task starts as soon as the board is set up)
 		task.write_text(BOX_TASK.replace("TRIALS", "20"))
 		config, clips = emu_session(tmp_path, home, 60)
 		with open(str(config), "a") as f:
-			f.write(yaml.safe_dump({"box": {"task": str(task), "port": os.ttyname(slave), "end_recording": True}}))
+			f.write(yaml.safe_dump({"box": {"task": str(task), "port": board.port, "end_recording": True}}))
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=180)
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	assert "campy-box: the task ended after its 20 trials. Stopping the recording (box.end_recording)." in out
@@ -1266,31 +1246,17 @@ def test_a_recording_whose_box_board_makes_the_camera_pulses(tmp_path, home, out
 	# campy-session with triggerController: box: campy-acquire opens no trigger port, campy-box starts the board's
 	# pulses once every camera is ready (as many as campy-acquire takes frames), and sync.json goes into the recording.
 	# (The emulated cameras don't take the simulated board's pulses: their frames run on their own clock.)
-	import tty
-	master, slave = os.openpty()
-	tty.setraw(slave)
-	log = tmp_path / "sim.log"
-	with open(str(log), "w") as f:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=f,
-			env=dict(os.environ, SIM_INPUT="30:400000:300000:30000:1000"))
-	try:
-		t0 = time.monotonic()
-		while "ready campy_outputs" not in log.read_text() and time.monotonic() - t0 < 60 and sim.poll() is None:
-			time.sleep(0.05)
+	with SimBoard(outputs_sim, tmp_path / "sim.log", "ready campy_outputs",
+			env=dict(os.environ, SIM_INPUT="30:400000:300000:30000:1000")) as board:
 		task = tmp_path / "task.yaml"
 		task.write_text(BOX_TASK.replace("TRIALS", "1000"))
 		config, clips = emu_session(tmp_path, home, 3)
 		with open(str(config), "a") as f:
 			f.write(yaml.safe_dump({"triggerController": "box", "startArduino": False, "digitalPins": [12, 13],
 				"syncPin": 9, "syncSeed": 77, "syncGapMs": [100, 300], "box": {"task": str(task),
-				"port": os.ttyname(slave)}}))
+				"port": board.port}}))
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=180)
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	folder = the_folder(clips)

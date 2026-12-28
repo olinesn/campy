@@ -15,6 +15,7 @@ import pytest
 from campy import clock, live, livefeed, liveresults, rules
 from campy.trigger import outputs
 
+from simboard import SimBoard
 from test_livefeed import name
 
 NODES = ["nose", "head", "tail"]
@@ -454,24 +455,6 @@ def pause(process, seconds):
 		os.kill(process.pid, signal.SIGCONT)
 
 
-def live_sim(outputs_sim, master, sim_log, env):
-	"""
-	The board's sketch in real time on the pty, once it is up: it said "ready"
-	(its power-up line, in sim_log). campy-rules gives a board 2 s to answer
-	"id", as a real one is running before campy-rules opens it; the first start
-	of a just-compiled simulator, on a busy computer (4 tests at once), took
-	longer now and then, and campy-rules rightly said the board didn't answer.
-	"""
-	with open(str(sim_log), "w") as log:
-		board_sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=log, env=env)
-	up = until(lambda: board_sim.poll() is not None or "ready campy_outputs" in sim_log.read_text(), 60)
-	if not up or board_sim.poll() is not None:
-		board_sim.kill()
-		board_sim.wait()
-		raise AssertionError("the simulated board didn't start: {}".format(sim_log.read_text()[-2000:]))
-	return board_sim
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
 def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, outputs_sim):
 	"""
@@ -481,7 +464,6 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 	after that frame's trigger its pin rose, and campy-rules logs it.
 	"""
 	period_us = 16667
-	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
 	# SIM_CLOCK=host: the simulated board's clock is the computer's, as a real board's crystal. By default it stands
 	# still while the computer holds the simulator up, and on a busy CI runner it fell tens of ms behind between
@@ -489,7 +471,7 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 	# before their triggers once the map caught up (campy-rules matched frame 48 to trigger 47), or 60 ms old (refused
 	# as late). A real board's clock doesn't stop; the pauses below check the test with the simulator held up
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
 	prefix = name()
 	feed = Feed(prefix)
 	out = str(tmp_path / "live")
@@ -497,7 +479,7 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 		"outputs": {"mark": {"channel": 3, "pin": 5, "pulse_ms": 2}},
 		"rules": [{"name": "every6", "when": {"test": {"every": 6}}, "do": {"output": "mark", "action": "pulse"}}]}
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -531,16 +513,13 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 				# The simulator held up for 30 ms, as a busy computer does, 3 times in 0.3 s (before
 				# campy-rules' next round trip), between pulses (every 6th frame): with the simulator's default clock,
 				# which leaves the 30 ms out, the clock map is 90 ms behind and every pulse after is refused as late
-				pause(board_sim, 0.03)
+				pause(board_sim.proc, 0.03)
 		time.sleep(0.3)
 	finally:
 		runner.stop.set()
 		thread.join(10)
 		feed.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
 	commands = [e for e in events if e["kind"] == "command"]
@@ -1338,17 +1317,16 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 	# 600 ms behind the computer's, campy-rules' clock map put each trigger that much too early, and every "on" was
 	# rightly refused as late (bound_ms 60) and sent again with the next set: ['on', 'on', 'on', ...] (CI, 5, 10 and
 	# 17 December 2026). The simulator is held up below before each run of sets, so every run checks that case
-	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
 	env = dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000", SIM_CLOCK="host")
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
 	prefix = name()
 	cams = CameraRings(prefix)
 	feed = Feed(prefix, rings=cams.names)
 	out = str(tmp_path / "live")
 	config = dict(LASER_RULE, board={"trigger_pin": 10, "bound_ms": 60, "watchdog_ms": 500})
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -1368,7 +1346,7 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 		# the 90 ms out, every set after is refused as late
 		for _ in range(3):
 			time.sleep(0.07)
-			pause(board_sim, 0.03)
+			pause(board_sim.proc, 0.03)
 	try:
 		assert until(lambda: runner.board is not None and len(runner.board.rises) >= 5 and
 			runner.board.clock.Ready(), 30)
@@ -1391,10 +1369,7 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 		thread.join(10)
 		feed.Close()
 		cams.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	# What campy-rules sent the board through the gap, on its own clock: the heartbeat at its usual pace
 	# (HEARTBEAT_S, 50 ms), quiet for 200 ms or more at most once (a busy runner), never for 500. This is what
@@ -1500,10 +1475,9 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 	rules see it with the next set, and the reward pulse follows.
 	"""
 	period_us = 16667
-	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000;30:500000:250000:40000:1000".format(period_us))
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
 	prefix = name()
 	feed = Feed(prefix)
 	out = str(tmp_path / "live")
@@ -1511,7 +1485,7 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 		"outputs": {"reward": {"channel": 3, "pin": 5, "pulse_ms": 2}}, "inputs": POKE,
 		"rules": [{"name": "poke", "when": {"input": "poke"}, "do": {"output": "reward", "action": "pulse"}}]}
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -1533,10 +1507,7 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 		runner.stop.set()
 		thread.join(10)
 		feed.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
 	pokes = [e for e in events if e["kind"] == "input" and e["active"] == 1]
@@ -1917,10 +1888,9 @@ def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_
 	frames being replaced before them.
 	"""
 	period_us = 16667
-	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
 	prefix = name()
 	cams = light_cams(prefix, slots=16)
 	feed = Feed(prefix, rings=cams.names)
@@ -1929,7 +1899,7 @@ def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_
 	config["rules"][0]["do"]["action"] = "pulse"
 	config["board"] = {"trigger_pin": 10, "bound_ms": 200, "watchdog_ms": 250}
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -1963,10 +1933,7 @@ def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_
 		runner.stop.set()
 		thread.join(10)
 		feed.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
 	commands = [e for e in events if e["kind"] == "command"]

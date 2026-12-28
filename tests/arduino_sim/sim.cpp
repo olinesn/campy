@@ -29,6 +29,8 @@
 // Its clock is the computer's, but for the time the computer keeps it waiting on
 // its own input and output (its log, the pseudo-terminal) or oversleeping (Waited):
 // a real board has no log and no other programs, and neither holds it up.
+// The programs talking to it run on through such a wait, so a test starts it with tests/simboard.py, which keeps the
+// log off the disk while it runs.
 // SIM_CLOCK=host keeps the computer's clock instead, through those waits too, as a real board's crystal goes on
 // whatever holds the sketch up. For a test that maps the board's clock to the computer's from round trips once a
 // second (campy-rules' ClockMap, as for a real board): the default clock fell behind the computer's under load (53 ms
