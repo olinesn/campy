@@ -701,6 +701,20 @@ def test_a_box_clock_that_steps_by_little_more_than_the_cameras_target_never_rea
 	assert s["CamA"]["worst_stretch"]["from_board_us"] <= at_s * 1e6 + 30e6 and s["CamA"]["worst_stretch"]["over"] >= 1
 
 
+@pytest.mark.parametrize("at_s,step_us", [(24.5, 30), (24.5, -37), (20, 30), (1176, 30), (1179, -37)])
+def test_a_small_step_in_the_first_or_last_piece_of_the_boxs_fit_never_reads_meets(rec, at_s, step_us):
+	# No piece beyond an end one to compare it with, and its own line bends to the step, so it lay within 20 us of every edge:
+	# the frames on one side of the step were 30 us or more off, all of the recording's but the first or last seconds', and
+	# read "meets" (found by the property tests of this grading)
+	board, sync = boxed(rec, lambda ns, up: ns + step_us * 1000 * (up > at_s * 1e6))
+	cameras(rec, 1200)
+	_, _, s = run(rec)
+	worst = s["CamA"]["worst_stretch"]
+	assert np.abs(camera_errors_ns(rec, board, sync)[0]).max() > 24_000 and s["CamA"]["verdict"] == "fails"
+	assert worst["from_board_us"] <= at_s * 1e6 <= worst["to_board_us"] and worst["over"] == 1
+	assert worst["total"] == pytest.approx(abs(step_us), abs=3)
+
+
 @pytest.mark.parametrize("where,samples", [("end, in a full piece", 10), ("end, in a new piece", 10),
 	("end, in a new piece", 1000), ("start", 10)])
 def test_samples_lost_two_pulses_from_either_end_of_a_stream_never_read_meets(rec, where, samples):

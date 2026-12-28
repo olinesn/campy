@@ -585,6 +585,35 @@ def test_half_an_hour_without_edges_and_a_crystal_that_wandered_is_not_a_step(sy
 		assert len(fit["gaps"]) == 1 and fit["steps"] == []
 
 
+def test_a_step_inside_a_piece_with_no_neighbour_on_one_side_counts_whole():
+	# A line through a step bends to it: off its own edges by half the step or so, though one side is off by all of it
+	x = np.arange(0, 30_000_000, 600_000)
+	for at in (3, 10, 25, 40, len(x) - 3):
+		y = 25_000.0 * (np.arange(len(x)) >= at)
+		slope, start = np.polyfit(x, y, 1)
+		res = y - (start + slope * x)
+		assert clockfile.StepInside(x, res) == pytest.approx(25_000, abs=1), at
+		assert np.abs(clockfile.LocalOffset(res)).max() < 24_000
+	assert clockfile.StepInside(x[:5], [0, 0, 9, 9, 9]) == clockfile.StepInside([], []) == 0.0 # too few to say
+	board = np.arange(0, 180_000_000, 500_000)
+
+	def off(at_s, gap=False):
+		keep = np.ones(len(board), bool) if not gap else (board < 60e6) | (board > 90e6)
+		fit = clockfile.FitEdges(board[keep], (LAB0_NS + board * 1000 + 25_000 * (board > at_s * 1e6))[keep], "a")
+		return [s["residual_step_ns"] for s in fit["segments"]], clockfile.PiecesOff(fit)
+	for at_s, gap, piece in ((24, False, 0), (174, False, 5), (50, True, 1), (110, True, 2)):
+		steps, pieces = off(at_s, gap)
+		assert steps[piece] == pytest.approx(25_000, abs=10) and pieces.max() == pieces[piece] == pytest.approx(25_000, abs=10)
+	# One late edge isn't a step, and nor is an honest clock's scatter
+	rng = np.random.default_rng(3)
+	fit = clockfile.FitEdges(board, LAB0_NS + board * 1000 + np.rint(rng.normal(0, 3000, len(board))).astype(np.int64) +
+		40_000 * (board == 15_000_000), "a")
+	assert clockfile.PiecesOff(fit).max() < 10_000
+	# A file from before residual_step_ns is graded as it was
+	old = dict(segments=[{k: v for k, v in s.items() if k != "residual_step_ns"} for s in fit["segments"]])
+	assert (clockfile.PiecesOff(old) <= clockfile.PiecesOff(fit)).all()
+
+
 def test_each_piece_says_how_far_its_line_is_from_the_edges_around_it():
 	# One late edge on its own is not a bent line; a run of them is
 	r = np.zeros(50)

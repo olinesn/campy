@@ -55,7 +55,8 @@ A fit:
   segment_s       30
   segments        [{"from_board_us", "to_board_us", "board0_us", "lab0_ns", "ns_per_us", "n", "rejected",
                   "residual_rms_ns", "residual_max_ns", "residual_local_ns" (how far the line is from the edges around
-                  it, at its worst: LocalOffset)}]: lab ns = lab0_ns + ns_per_us x (board us - board0_us)
+                  it, at its worst: LocalOffset), "residual_step_ns" (the size of the one step inside it that would
+                  best explain its residuals: StepInside)}]: lab ns = lab0_ns + ns_per_us x (board us - board0_us)
                   from from_board_us to to_board_us; the segments of one stretch between gaps meet end to end
   gaps            [{"from_board_us", "to_board_us", "from_tai_ns", "to_tai_ns", "why", "verified": false}]: between
                   two stretches of the fit (what falls in one is bridged, not verified), or before or after every
@@ -109,6 +110,7 @@ GAP_S = {"a": 5.0, "b": 3.5}
 # (B4's bar is 50 us at most); route b's are the board's own, to its 1 us tick (B4's bar: 5 us at most)
 REJECT_FLOOR_NS = {"a": 50_000, "b": 5_000}
 MIN_EDGES = 5 # edges a stretch needs for a fit
+STEP_EDGES = 3 # StepInside: the edges a step needs on either side of it, in its piece
 LOCAL_EDGES = 5 # LocalOffset: the edges, about 3 s of the sync line, whose median says how far a line is from them there
 # Two lines of a fit further apart than this where they should agree are a step in the clock (Steps): half the cameras'
 # 20 us target, or this many standard errors of their difference if that is more, plus what the board's crystal can do. In
@@ -177,12 +179,36 @@ def LocalOffset(residuals):
 	return out
 
 
+def StepInside(board_us, residuals):
+	"""
+	The size, ns, of the one step in the clock that would best explain a line's residuals (from a least-squares line
+	through these edges, in time order): of a line and a step fitted together, at the place that leaves the least, with
+	STEP_EDGES edges or more on either side. A line drawn through a step bends to it, so it is off its own edges by only
+	about half the step (LocalOffset), while everything on one side of the step is off lab time by the whole. 0 for too
+	few edges.
+	"""
+	x, r = np.asarray(board_us, np.float64), np.asarray(residuals, np.float64)
+	n = len(x)
+	if n < 2 * STEP_EDGES or x[-1] <= x[0]:
+		return 0.0
+	x = x - x.mean()
+	first = np.arange(STEP_EDGES, n - STEP_EDGES + 1) # the first edge after the step
+	after = n - first
+	# The part of "1 after the step, 0 before" that no line explains: its square, and its product with the residuals
+	own = after * (1 - after / n) - np.cumsum(x[::-1])[after - 1] ** 2 / (x @ x)
+	with_r = np.cumsum(r[::-1])[after - 1]
+	best = np.argmax(with_r ** 2 / own)
+	return float(abs(with_r[best] / own[best]))
+
+
 def PiecesOff(fit):
 	"""
 	How far off lab time each piece of a fit may be, ns: (per segment) its line's worst offset from its own edges
 	(residual_local_ns; residual_max_ns, never less, in a file from before it), or how far apart the lines on either side
 	are, if that is more: neighbours where they meet, and the two beside a piece in its middle, which a clock that steps
-	and stays leaves the whole step apart. What two neighbours are apart by is put down to the less clean one. Steps calls
+	and stays leaves the whole step apart. What two neighbours are apart by is put down to the less clean one. A piece with
+	no neighbour on one side (the fit's first and last, and those beside a gap) has no two lines around it to compare: there
+	the step its own residuals would show counts (residual_step_ns: StepInside; not in a file from before it). Steps calls
 	only what no honest clock explains a step; this is for grading, against a target that can be smaller.
 	"""
 	segs = fit.get("segments") or []
@@ -201,6 +227,9 @@ def PiecesOff(fit):
 			if i + 1 < len(meets) and meets[i + 1]:
 				mid = (int(segs[i + 1]["from_board_us"]) + int(segs[i + 1]["to_board_us"])) // 2
 				out[i + 1] = max(out[i + 1], Apart(segs[i], segs[i + 2], mid))
+	for i, s in enumerate(segs):
+		if not (0 < i < len(segs) - 1 and meets[i - 1] and meets[i]):
+			out[i] = max(out[i], float(s.get("residual_step_ns") or 0.0))
 	return out
 
 
@@ -317,7 +346,8 @@ def FitEdges(board_us, lab_ns, route, holdover=(), segment_s=SEGMENT_S, gap_s=No
 				residual_rms_ns=round(float(np.sqrt(np.mean(res[keep] ** 2))), 1) if keep.any() else None,
 				residual_max_ns=round(float(np.abs(res[keep]).max()), 1) if keep.any() else None,
 				# Of the rejected ones too: several in a row are the clock on another time there, not late stamps
-				residual_local_ns=round(float(np.abs(LocalOffset(res)).max()), 1) if keep.any() else None))
+				residual_local_ns=round(float(np.abs(LocalOffset(res)).max()), 1) if keep.any() else None,
+				residual_step_ns=round(StepInside(x[keep], res[keep]), 1) if keep.any() else None))
 		seg_here[0]["from_board_us"] = int(x_all[0])
 		for s, nxt in zip(seg_here, seg_here[1:]):
 			s["to_board_us"] = nxt["from_board_us"]
