@@ -398,12 +398,14 @@ def Unsteadiness(t, period):
 class Series:
 	"""
 	One count of the pulses as time goes on: at times (s), the count k. own: the same times on the camera's own clock,
-	which no arrival can shift. steady: its timestamps can be counted by.
+	which no arrival can shift. steady: its timestamps can be counted by. away: from when to when (at) the camera was
+	unplugged, in which it counted nothing.
 	"""
 
-	def __init__(self, at, k, period, steady=True, own=None):
+	def __init__(self, at, k, period, steady=True, own=None, away=()):
 		self.at, self.k, self.period, self.steady = np.asarray(at, float), np.asarray(k, float), period, steady
 		self.own = self.at if own is None else own
+		self.away = away
 
 
 def SeriesOf(cam, shared):
@@ -414,7 +416,8 @@ def SeriesOf(cam, shared):
 	period = cam["period"]
 	if cam["ratcam"] and shared: # on the computer's clock, as the cameras' nearly are
 		period *= (at[-1] - at[0]) / (t[-1] - t[0])
-	return Series(at, k, period, cam["steady"], np.asarray(t, float))
+	away = [(at[j["row"] - 1], at[j["row"]]) for j in cam.get("joins", ())]
+	return Series(at, k, period, cam["steady"], np.asarray(t, float), away)
 
 
 def AtTheEnd(d):
@@ -431,6 +434,11 @@ def Apart(a, b):
 		return None, None
 	x = np.concatenate([s.at[(s.at >= first) & (s.at <= last)] for s in ((a, b) if len(b.at) > 2 else (a,))])
 	x.sort()
+	away = (*a.away, *b.away)
+	for start, end in away: # the trigger may have paused meanwhile, and only one of the two saw when
+		x = x[(x <= start) | (x >= end)]
+	if away and len(x) < 10:
+		return None, None
 	d = np.interp(x, b.at, b.k) - np.interp(x, a.at, a.k)
 	return x, d - np.median(d[:3])
 
@@ -485,6 +493,17 @@ def _Say(cam, check, why, first=None):
 		cam["check"], cam["check_why"], cam["check_from"] = check, why, first
 
 
+def Replugged(cam):
+	"""What is to be said of a camera that was unplugged as it recorded (campy/replug.py), when nothing says for how many pulses."""
+	for j in cam.get("joins", ()):
+		if not j["sure"]:
+			_Say(cam, UNCONFIRMED, "it was unplugged and plugged back in, and how many pulses went by meanwhile can't be told for "
+				"sure: {}".format(j["why"]), j["first"])
+		elif not j["said"]:
+			_Say(cam, UNCONFIRMED, "it seems to have been unplugged and plugged back in, by when its frames came: its metadata.csv "
+				"doesn't say so (the recording stopped without closing?)", j["first"])
+
+
 def FramesPerSecond(cam):
 	return 1 / float(np.median(np.diff(cam["t"])))
 
@@ -522,6 +541,8 @@ def Judge(cams, nominal, record=None):
 			_Say(c, UNCONFIRMED, "no camera's frames fit the bouts in the log of {} ({}), so nothing says whether it kept to the "
 				"trigger".format(record.by, record.file))
 		record = Record(RATE, record.by, record.file, record.period_s, note="its count doesn't fit the cameras' frames")
+	for c in triggered: # (after the Pico's log has placed each bout)
+		Replugged(c)
 	series = {id(c): SeriesOf(c, shared) for c in triggered}
 	if record.evidence != COUNT:
 		return record, AgainstEachOther(triggered, series, nominal, record, shared)
@@ -728,6 +749,9 @@ def AgainstBouts(cams, record, shared):
 				went = (mine.own - mine.own[0]) * (real / own) / period
 				_Counted(c, mine, mine.at, went - (mine.k - mine.k[0]), record, a, CLOCKS if i in unknown else 0.0)
 			moved[a:] = number + late - int(k[a])
+			for j in c.get("joins", ()): # unplugged in one bout and back in another: the log says how many pulses went by
+				if j["row"] == a and j["at"] is not None:
+					j.update(sure=True, by="the trigger's count")
 			if a == 0 and settled[i]:
 				c["first_pulse"] = number + late
 		c["k"] = k + moved - (k[0] + moved[0])
@@ -800,7 +824,9 @@ def AgainstEachOther(cams, series, nominal, record, shared):
 	if not left:
 		return set_s
 	near = lambda c, limit: abs(of(c).period / (set_s or nominal) - 1) <= limit
-	pool = [c for c in left if c["usual"] == 1] or left # a slow camera's step can look like every other pulse of a trigger
+	unsure = [c for c in left if any(not j["sure"] for j in c.get("joins", ()))] # said (Replugged): its count can be off since
+	pool = [c for c in left if c not in unsure] or left
+	pool = [c for c in pool if c["usual"] == 1] or pool # a slow camera's step can look like every other pulse of a trigger
 	pool = [c for c in pool if near(c, NEAR)] or [c for c in pool if near(c, SLOW)] or pool
 	apart = {}
 	for i, a in enumerate(left):
@@ -810,7 +836,7 @@ def AgainstEachOther(cams, series, nominal, record, shared):
 	clocks = lambda c: 0 if shared else CLOCKS * float(of(c).k[-1] - of(c).k[0])
 
 	def parted(a, b):
-		if a is b or apart[id(a), id(b)] is None:
+		if a is b or apart[id(a), id(b)] is None or a in unsure or b in unsure:
 			return False
 		d, more = apart[id(a), id(b)][1], max(clocks(a), clocks(b))
 		return AtTheEnd(d) >= SLIP + more or float(d.max()) >= BRIEF + more
@@ -839,7 +865,9 @@ def AgainstEachOther(cams, series, nominal, record, shared):
 			"this one's is not the others'" if doubt is other else "nothing says which are right"),
 			int(c["frame"][min(int(np.searchsorted(of(c).at, x[int(np.argmax(d >= min(d.max(), SLIP)))])), len(c["frame"]) - 1)]))
 	for c in left:
-		longest = float(np.max(np.diff(c["t"])))
+		steps = np.diff(c["t"])
+		steps[[j["row"] - 1 for j in c.get("joins", ()) if j["sure"] and j["by"] != "its own clock"]] = 0 # others counted them
+		longest = float(np.max(steps))
 		if longest > LONG_PAUSE_S:
 			_Say(c, UNCONFIRMED, "it has no frame for {:.1f} hours, and nothing counted the pulses meanwhile: its clock alone "
 				"doesn't say to the pulse how many there were".format(longest / 3600))
