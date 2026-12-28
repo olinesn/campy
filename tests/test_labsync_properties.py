@@ -57,6 +57,56 @@ def box(board, seconds, jitter_ns, seed, off=None, from_s=0.0):
 	return read(clockfile.FitEdges(up[came], stamps[came] + 37 * 10**9 - DELAY_NS, "a"))
 
 
+def camera(folder, cf, seconds, fps=2):
+	"""A camera's frames, fps a second for seconds, by campy-labsync: (its record, its rows)."""
+	rule_ = syncmatch.FrameRule.Floor(16_666)
+	trig = np.arange(1, seconds * 60 - 1, 60 // fps)
+	os.makedirs(os.path.join(folder, "CamA"), exist_ok=True)
+	with open(os.path.join(folder, "CamA", "aligned.csv"), "w", newline="") as f:
+		w = csv.writer(f)
+		w.writerow(["frame", "trigger"])
+		w.writerows(zip(range(len(trig)), trig))
+	with open(os.path.join(folder, "alignment.json"), "w") as f:
+		json.dump(dict(ready_before_trigger=["CamA"], starts_from="CamA", cameras=dict(CamA=dict(frames=len(trig),
+			first_trigger=float(trig[0]), last_trigger=float(trig[-1]), start_from="ready before the trigger",
+			start_unsure=False))), f)
+	return labsync.CameraStream(folder, "CamA", os.path.join(folder, "CamA"), cf, rule_)
+
+
+def frames_off_us(rows, board):
+	"""How far a camera's rows are from true lab time, us, at their worst."""
+	return np.abs(np.array([r["lab_ns"] for r in rows]) - board.Lab(np.array([r["board_us"] for r in rows]))).max() / 1e3
+
+
+def recorder(folder, kind, cf, board, seconds, ppm, start_s=0.0, lost=None, late=None, missing=()):
+	"""
+	A recorder's stream by campy-labsync, its edges at the first sample after each, its clock ppm fast, started start_s in:
+	it loses lost = (board s, samples), or has that many twice when they are below 0, one pulse comes late = (pulse, us) late, and the missing pulses never came.
+	(the record, how far each row is from its sample's true lab time, us, the rows' board s)
+	"""
+	rate = RATES[kind]
+	pulses = np.stack(syncmatch.SyncEdges(sync(), seconds * 1e6), 1) / 1e6
+	pulses = pulses[pulses[:, 0] > start_s]
+	if late:
+		pulses[late[0]] += late[1] / 1e6
+	pulses = np.delete(pulses, [m for m in missing if m < len(pulses)], axis=0)
+	n = np.ceil((pulses - start_s) * (1 + ppm * 1e-6) * rate)
+	true = n / rate / (1 + ppm * 1e-6) + start_s # each edge's sample, in true board s
+	if lost:
+		n -= lost[1] * (pulses[:, :1] > lost[0])
+	path = os.path.join(folder, "edges.npy")
+	np.save(path, n / rate)
+	record, rows = labsync.RecorderStream(folder, kind, "mic", path, sync(), cf, 0.03)
+	if rows is None:
+		return record, None, None
+	at = {"{:.7f}".format(r): t for r, t in zip(n[:, 0] / rate, true[:, 0])}
+	board_s = np.array([at[r["recorder_s"]] for r in rows])
+	have = np.array([r["status"] != "none" for r in rows])
+	lab = np.array([int(r["lab_ns"] or 0) for r in rows], np.int64)
+	off = (lab - board.Lab(np.rint(board_s * 1e6).astype(np.int64)))[have] / 1e3
+	return record, off, board_s[have]
+
+
 # ------------------------------------------------------------------ faults found by these properties, while they are open
 #
 # Each has a pinned test below, expected to fail while the fault is there (these functions ask the code once, when this
@@ -101,7 +151,21 @@ def fuzz_6():
 	return True
 
 
-OPEN = {f.__name__ for f in (fuzz_3, fuzz_4, fuzz_5, fuzz_6) if f()}
+def short_piece(late_us=-600, pulses=4, which=3, join_s=150):
+	"""A recorder's stream that ends pulses into the 30 s piece of its fit from join_s, one of them late, us."""
+	up = syncmatch.SyncEdges(sync(), (join_s + 30) * 1e6)[0] / 1e6
+	first = int(np.searchsorted(up, join_s))
+	seconds = (up[first + pulses - 1] + up[first + pulses]) / 2
+	with tempfile.TemporaryDirectory() as folder:
+		return recorder(folder, "audio", box(Board(), seconds, 800, 1), Board(), seconds, 40.0, late=(first + which, late_us))
+
+
+def fuzz_7():
+	"""One late pulse of the few in a short last piece of a recorder's fit moves its last rows unseen."""
+	return short_piece()[0]["verdict"] == "meets"
+
+
+OPEN = {f.__name__ for f in (fuzz_3, fuzz_4, fuzz_5, fuzz_6, fuzz_7) if f()}
 
 
 def known(name):
@@ -138,6 +202,13 @@ def test_fuzz_6_two_names_that_are_one_file_here_are_refused(tmp_path):
 	if len(list(tmp_path.iterdir())) == 2:
 		pytest.skip("this disk keeps them as two files (Linux, Windows)")
 	assert not fuzz_6()
+
+
+@known("fuzz_7")
+@pytest.mark.parametrize("late_us,pulses,which,join_s", [(-600, 4, 3, 150), (600, 5, 3, 210), (-600, 5, 3, 240), (300, 5, 4, 270)])
+def test_fuzz_7_one_late_pulse_in_a_short_last_piece_never_reads_meets(late_us, pulses, which, join_s):
+	record, off, _ = short_piece(late_us, pulses, which, join_s)
+	assert np.abs(off).max() > 1.2 * 100 + 40 and record["verdict"] != "meets"
 
 
 # ------------------------------------------------------------------ Grade, Combine
@@ -221,10 +292,12 @@ COUNTS = st.sampled_from([None, 0, 1, T0, T0 + 1, 987654321])
 
 
 @given(t0=COUNTS, seed=COUNTS, here=COUNTS, plan=st.sampled_from([0, 1, 987654321]), routes=st.sampled_from(["a", "b",
-	"ab"]), named=st.sampled_from([True, True, True, False]), same=st.sampled_from(["both", "time 0", "seed", "neither"]))
+	"ab"]), named=st.sampled_from([True, True, True, False]), same=st.sampled_from(["both", "time 0", "time 0, no seed",
+	"seed", "neither"]))
 def test_a_clock_file_is_used_only_when_its_time_0_and_its_seed_are_the_recordings(t0, seed, here, plan, routes, named,
 		same):
-	t0, seed = here if same in ("both", "time 0") else t0, plan if same in ("both", "seed") else seed
+	t0, seed = here if same in ("both", "time 0", "time 0, no seed") else t0, plan if same in ("both", "seed") else seed
+	seed = None if same == "time 0, no seed" else seed
 	clock = dict(fits={r: {} for r in routes}, recording=dict(t0_board_us=t0, sync_seed=seed, folder="x") if named else None)
 	plan_sync = dict(seed=plan) if here is None else dict(seed=plan, t0_board_us=here)
 	why = labsync.NotThisRecordings(clock, plan_sync)
@@ -341,56 +414,6 @@ def test_a_camera_whose_start_alignment_json_does_not_vouch_for_is_always_doubte
 
 # ------------------------------------------------------------------ a stream's worst stretch
 
-def camera(folder, cf, seconds, fps=2):
-	"""A camera's frames, fps a second for seconds, by campy-labsync: (its record, its rows)."""
-	rule_ = syncmatch.FrameRule.Floor(16_666)
-	trig = np.arange(1, seconds * 60 - 1, 60 // fps)
-	os.makedirs(os.path.join(folder, "CamA"), exist_ok=True)
-	with open(os.path.join(folder, "CamA", "aligned.csv"), "w", newline="") as f:
-		w = csv.writer(f)
-		w.writerow(["frame", "trigger"])
-		w.writerows(zip(range(len(trig)), trig))
-	with open(os.path.join(folder, "alignment.json"), "w") as f:
-		json.dump(dict(ready_before_trigger=["CamA"], starts_from="CamA", cameras=dict(CamA=dict(frames=len(trig),
-			first_trigger=float(trig[0]), last_trigger=float(trig[-1]), start_from="ready before the trigger",
-			start_unsure=False))), f)
-	return labsync.CameraStream(folder, "CamA", os.path.join(folder, "CamA"), cf, rule_)
-
-
-def frames_off_us(rows, board):
-	"""How far a camera's rows are from true lab time, us, at their worst."""
-	return np.abs(np.array([r["lab_ns"] for r in rows]) - board.Lab(np.array([r["board_us"] for r in rows]))).max() / 1e3
-
-
-def recorder(folder, kind, cf, board, seconds, ppm, start_s=0.0, lost=None, late=None, missing=()):
-	"""
-	A recorder's stream by campy-labsync, its edges at the first sample after each, its clock ppm fast, started start_s in:
-	it loses lost = (board s, samples), or has that many twice when they are below 0, one pulse comes late = (pulse, us) late, and the missing pulses never came.
-	(the record, how far each row is from its sample's true lab time, us, the rows' board s)
-	"""
-	rate = RATES[kind]
-	pulses = np.stack(syncmatch.SyncEdges(sync(), seconds * 1e6), 1) / 1e6
-	pulses = pulses[pulses[:, 0] > start_s]
-	if late:
-		pulses[late[0]] += late[1] / 1e6
-	pulses = np.delete(pulses, [m for m in missing if m < len(pulses)], axis=0)
-	n = np.ceil((pulses - start_s) * (1 + ppm * 1e-6) * rate)
-	true = n / rate / (1 + ppm * 1e-6) + start_s # each edge's sample, in true board s
-	if lost:
-		n -= lost[1] * (pulses[:, :1] > lost[0])
-	path = os.path.join(folder, "edges.npy")
-	np.save(path, n / rate)
-	record, rows = labsync.RecorderStream(folder, kind, "mic", path, sync(), cf, 0.03)
-	if rows is None:
-		return record, None, None
-	at = {"{:.7f}".format(r): t for r, t in zip(n[:, 0] / rate, true[:, 0])}
-	board_s = np.array([at[r["recorder_s"]] for r in rows])
-	have = np.array([r["status"] != "none" for r in rows])
-	lab = np.array([int(r["lab_ns"] or 0) for r in rows], np.int64)
-	off = (lab - board.Lab(np.rint(board_s * 1e6).astype(np.int64)))[have] / 1e3
-	return record, off, board_s[have]
-
-
 def well_formed(worst, cf, board_us):
 	"""What must hold of every worst_stretch, whatever the stream, whose rows with lab time are at board_us."""
 	pieces, on = clockfile.PiecesOff(cf.fit) / 1000, np.clip(np.searchsorted(cf.lo, board_us, "right") - 1, 0, None)
@@ -486,10 +509,14 @@ def test_a_late_pulse_or_missing_ones_never_leave_a_recorder_meeting_with_rows_o
 	cf = box(board, seconds, jitter, seed)
 	n = len(board.SyncRises(sync(), seconds))
 	missing = {int(a * (n - 4)) + 2 + i for a, count in holes for i in range(count)}
+	pulse = int(at * (n - 1))
 	with tempfile.TemporaryDirectory() as folder:
-		rec, off, board_s = recorder(folder, kind, cf, board, seconds, 40.0, late=(int(at * (n - 1)), late), missing=missing)
+		rec, off, board_s = recorder(folder, kind, cf, board, seconds, 40.0, late=(pulse, late), missing=missing)
 	assume(off is not None)
 	well_formed(rec["worst_stretch"], cf, board_s * 1e6)
+	in_piece = np.floor(board_s / 30) == np.floor(board.SyncRises(sync(), seconds)[pulse] / 30e6)
+	if "fuzz_7" in OPEN and in_piece.sum() < 12:
+		return
 	if np.abs(off).max() > 1.2 * labsync.TARGETS_US[kind] + 1e6 / RATES[kind]:
 		assert rec["verdict"] != "meets"
 	if (np.diff(board_s) >= labsync.HOLE_S + 0.01).any(): # what falls between is not verified
