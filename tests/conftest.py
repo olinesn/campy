@@ -131,9 +131,11 @@ def copies_end_with_their_test(monkeypatch):
 
 
 # The files whose tests CI runs in the CPU-heavy job, once the heavy tests are done, so that a platform's two jobs take about
-# as long as each other: the main job took 9 minutes, the heavy one 4 (28 December 2026). Most of them wait more than they
-# compute, as the main job's do; the random-input ones are here for Windows, where they take five times as long as on Linux. Nothing here may need ffprobe or nireyecam, which only the main job installs. When tools/ci_time.py's
-# weekly look says the jobs have grown apart, move a file: each job's log ends with its tests of 1 s or more
+# as long as each other: on Windows, the slowest, the main job took 10:52 and the heavy one 4:17; with these moved, 7:44 and
+# 7:14 (28 December 2026). Most of them wait more than they compute, as the main job's do; the random-input ones are here for
+# Windows, where they take five times as long as on Linux. Nothing here may need ffprobe or nireyecam, which only the main job
+# installs. When tools/ci_time.py's weekly look says a job has grown, move a file: each job's log ends with its tests of 1 s
+# or more
 LATER = {"test_avisoft.py", "test_chronic_control.py", "test_copycheck.py", "test_ffmpeg_restart.py", "test_labsync.py",
 	"test_labsync_properties.py", "test_recorderkeep.py", "test_triggercheck_properties.py", "test_watch_acquire.py"}
 

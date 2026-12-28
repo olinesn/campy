@@ -23,4 +23,4 @@ jobs:
       - name: The slowest job of dev's middle run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/ci_time.py --repo "${{ github.repository }}" --limit-min 10
+        run: python3 tools/ci_time.py --repo "${{ github.repository }}" --limit-min 9

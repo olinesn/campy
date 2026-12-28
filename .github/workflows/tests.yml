@@ -192,7 +192,7 @@ jobs:
         run: python -m pytest -q -rs -n 3 --dist worksteal --durations=10 -m "heavy and not alone" tests
       - name: Test (the rest of the main job's, once the heavy ones are done)
         # The files named in tests/conftest.py's LATER, so that a platform's two jobs finish together: the main job took
-        # twice the heavy one's time. After the heavy tests, never beside them. As many at once as in the main job
+        # over twice the heavy one's time. After the heavy tests, never beside them. As many at once as in the main job
         # (tests/test_ci_parts.py checks that every test is in exactly one of these steps)
         if: matrix.part == 'heavy' && (success() || failure()) && needs.changes.outputs.code == 'true'
         run: |

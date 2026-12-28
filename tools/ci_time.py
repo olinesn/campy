@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-How long CI's test runs on dev take, and which jobs hold them up: python tools/ci_time.py [--limit-min 10] [--runs 10]
+How long CI's test runs on dev take, and which jobs hold them up: python tools/ci_time.py [--limit-min 9] [--runs 10]
 
 Exits 1 when the slowest job of a run takes longer than --limit-min, in the middle (median) run of the latest --runs that
 passed. The workflow ci-time.yml runs it every Monday, so that tests growing slower is seen when it starts: each time CI was
@@ -51,7 +51,7 @@ def Report(runs, limit):
 def main():
 	parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 	parser.add_argument("--repo", default="olinesn/campy")
-	parser.add_argument("--limit-min", type=float, default=10)
+	parser.add_argument("--limit-min", type=float, default=9)
 	parser.add_argument("--runs", type=int, default=10)
 	args = parser.parse_args()
 	base = "repos/{}/actions".format(args.repo)
