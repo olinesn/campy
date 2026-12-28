@@ -86,6 +86,9 @@ TARGETS_US = {"camera": 20.0, "audio": 100.0, "openephys": 50.0, "ni": 50.0, "on
 KINDS = ("camera", "audio", "openephys", "ni", "onebox", "imec", "other")
 STRETCH_S = 30.0 # a stream is graded by its worst stretch this long (WorstStretch), the length of the fits' own pieces
 HOLE_S = 5.0 # a recorder with no matched pulse this long: what falls between is not verified
+BAD_MATCH_US = 100.0 # a pulse beside those that far from the fit was matched by chance (syncmatch takes up to 50 ms)
+STRAY_PULSES = 3 # this many of its pulses in a row that match nothing in the plan: its file isn't on the fit's time there
+PAUSED_S = 0.1 # a hole this much longer on the board's clock than on the recorder's: the recorder stopped sampling in it
 AGREE_S = 5.0 # the box's lab time and the PC's clock + 37 s agree within this; 37 s off within this of 37 s
 OFF_RATE_PPM = 1000.0 # a recorder clock this far off its stated rate: its stated rate is wrong (crystals: < 100)
 # Beside each recorder's verdict: what neither it nor the error includes (syncmatch.NO_DATA_DELAY)
@@ -523,6 +526,34 @@ def Finish(record, error_us, windows, problem=None, notes=(), worst=None):
 	return record
 
 
+def Strays(rises, result):
+	"""
+	The runs of STRAY_PULSES or more of a recorder's sync pulses, one after the other, that match nothing in the plan though
+	the pulses on either side do, or though a pulse beside them matches one badly (by chance): the file lost or gained time
+	there. [(the matched rises just before and just after, None where there is none; how many; the badly matched ones)].
+	Not the pulses on one side only of all that match: a file can hold another recording's too.
+	"""
+	at = np.flatnonzero(result["good"])
+	at = at[np.argsort(rises[at])]
+	hit, out = result["pulse"][at] >= 0, []
+	for run in Runs(~hit):
+		if len(run) < STRAY_PULSES:
+			continue
+		a, b = run[0], run[-1]
+		beside = np.r_[at[max(a - STRAY_PULSES + 1, 0):a], at[b + 1:b + STRAY_PULSES]]
+		beside = beside[result["pulse"][beside] >= 0]
+		bad = beside[np.abs(result["residual_us"][beside]) > BAD_MATCH_US]
+		if (a > 0 and b < len(at) - 1) or len(bad):
+			out.append((at[a - 1] if a else None, at[b + 1] if b < len(at) - 1 else None, len(run), bad))
+	return out
+
+
+def Runs(which):
+	"""The runs of neighbouring rows that which (a mask) marks: their indices, a list for each run."""
+	idx = np.flatnonzero(which)
+	return np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1) if len(idx) else []
+
+
 def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_channel=1, oe_line=1, oe_stream=None):
 	"""One recorder's sync line matched to the plan and put on lab time: (record, rows)."""
 	from campy import syncmatch
@@ -570,27 +601,48 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 			"fit uses the pulses, so its times are right".format(result["drift_ppm"], "" if true is None else
 			" (it says {:g} Hz, it ran at {:.1f} Hz)".format(rate, true)))
 	record["recorder_to_board"] = match
-	# The recorder's own holes: no matched pulse for HOLE_S or more
+	# The recorder's own holes: no matched pulse for HOLE_S or more, by its clock or by the board's. By the board's alone,
+	# the recorder stopped sampling and its file goes straight on: no time between those two pulses is right
 	order = np.argsort(rec_s)
 	rec_s, res = rec_s[order], res[order]
-	holes = np.flatnonzero(np.diff(rec_s) >= HOLE_S)
 	board = result["map"].ToBoard(rec_s) * 1e6
 	board_us = np.rint(board).astype(np.int64)
+	apart, on_board = np.diff(rec_s), np.diff(board) / 1e6
+	holes = np.flatnonzero((apart >= HOLE_S) | (on_board >= HOLE_S))
+
+	def HoleWhy(i):
+		lost = on_board[i] - apart[i] / result["rate"]
+		if lost < PAUSED_S:
+			return "the recorder's sync line: no pulse for {:.1f} s (unplugged?)".format(apart[i])
+		return "the recorder stopped sampling for about {:.1f} s and its file goes straight on: no time in the {:.1f} s of it " \
+			"between these two pulses is right".format(lost, apart[i])
 	windows = []
 	if cf is None:
 		for i in holes:
 			windows.append(dict(from_recorder_s=round(float(rec_s[i]), 6), to_recorder_s=round(float(rec_s[i + 1]), 6),
-				why="the recorder's sync line: no pulse for {:.1f} s (unplugged?)".format(rec_s[i + 1] - rec_s[i])))
+				why=HoleWhy(i)))
 		return Finish(record, None, windows, "no lab time", notes), None
 	lab, status = cf.Lab(board_us)
 	windows = ClockWindows(cf, board_us, status, lab)
 	for i in holes: # a hole's end outside the box's fit has no lab time: None, as ClockWindows has it
 		start, end = (int(lab[j]) if status[j] != "none" else None for j in (i, i + 1))
 		windows.append(dict(from_lab_ns=start, to_lab_ns=end, from_recorder_s=round(float(rec_s[i]), 6),
-			to_recorder_s=round(float(rec_s[i + 1]), 6), why="the recorder's sync line: no pulse for {:.1f} s "
-			"(unplugged?)".format(rec_s[i + 1] - rec_s[i])))
+			to_recorder_s=round(float(rec_s[i + 1]), 6), why=HoleWhy(i)))
 	to_next = np.full(len(rec_s), "fit", object)
 	to_next[holes] = "gap"
+	row = {int(r): i for i, r in enumerate(np.flatnonzero(matched)[order])}
+	for before, after, n, bad in Strays(rises, result):
+		ends = [None if r is None else row[int(r)] for r in (before, after)]
+		times = [None if i is None or status[i] == "none" else int(lab[i]) for i in ends]
+		windows.append(dict(from_lab_ns=times[0], to_lab_ns=times[1], from_recorder_s=None if ends[0] is None else round(float(
+			rec_s[ends[0]]), 6), to_recorder_s=None if ends[1] is None else round(float(rec_s[ends[1]]), 6), why="{} of the "
+			"recorder's sync pulses in a row match nothing in the plan: its file lost or gained time there".format(n)))
+		if ends[0] is not None:
+			to_next[ends[0]] = "gap"
+		for r in bad:
+			i = row[int(r)]
+			to_next[max(i - 1, 0):i + 1] = "gap"
+			status[i] = "gap" if status[i] == "fit" else status[i]
 	to_next[-1:] = ""
 	out = [dict(sample="" if rate is None else int(round(r * rate)), recorder_s="{:.7f}".format(r), board_us=int(b),
 		lab_ns=int(l) if s != "none" else "", status=s, to_next=t) for r, b, l, s, t in zip(rec_s, board_us, lab, status,

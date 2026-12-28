@@ -564,6 +564,23 @@ def test_a_late_pulse_or_missing_ones_never_leave_a_recorder_meeting_with_rows_o
 		assert rec["verdict"] != "meets" and rec["not_verified"]
 
 
+@given(board=BOARDS, seconds=st.integers(120, 900), jitter=JITTER, seed=SEEDS, kind=st.sampled_from(sorted(RATES)),
+	at=st.floats(0.02, 0.98), pause_s=st.floats(0.5, 8) | st.floats(0.5, 90), past_join_s=st.none() | st.floats(0, 3))
+def test_a_recorder_that_stopped_sampling_for_a_while_never_meets(board, seconds, jitter, seed, kind, at, pause_s,
+		past_join_s):
+	# Its file goes straight on over the pause, so a sample between the pulses on either side is off by up to all of it.
+	# past_join_s: the pause ends this long after a join of the recorder's fit, which leaves each of its pieces a clean line
+	cf, up, at_s = box(board, seconds, jitter, seed), board.SyncRises(sync(), seconds) / 1e6, at * seconds
+	if past_join_s is not None:
+		at_s = (at_s + pause_s) // 30 * 30 + past_join_s - pause_s
+	assume((up < at_s).sum() >= 8 and (up > at_s + pause_s).sum() >= 8) # fewer can match a wrong pulse each, by chance
+	gone = np.flatnonzero((up >= at_s) & (up <= at_s + pause_s))
+	with tempfile.TemporaryDirectory() as folder:
+		rec, off, board_s = recorder(folder, kind, cf, board, seconds, 40.0, lost=(at_s, int(pause_s * RATES[kind])), missing=gone)
+	assume(off is not None and board_s[0] < at_s < board_s[-1]) # else its few pulses on one side match nothing, and get no row
+	assert rec["verdict"] != "meets"
+
+
 # ------------------------------------------------------------------ the files a run leaves
 
 class Killed(BaseException):
