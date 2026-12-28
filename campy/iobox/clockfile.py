@@ -126,6 +126,9 @@ CRYSTAL_WANDER_PPM, CRYSTAL_WANDER_S = 1.0, 100.0
 BENT = 3.0 # a piece whose residuals are this many times the median piece's isn't one line: a step may be inside it
 ROUTES = ("a", "b")
 SOURCES = ("ptp", "ntp", "none")
+# The Pi's time sources that a fit can be verified on. Route a's lab times are the Pi's own clock, so only PTP will do; route
+# b's are the PPS source's, and the Pi only names the second, which NTP does well within the half second it needs
+LAB_SOURCES = {"a": ("ptp",), "b": ("ptp", "ntp")}
 NONE_NS = np.iinfo(np.int64).min # lab ns where there is none (status "none")
 
 
@@ -656,7 +659,8 @@ class ClockFile:
 	A read iobox-clock.json: Lab(board_us) puts board times (us from the recording's time 0) on lab time through the
 	route it names (or route=, either fit). When that fit's lines step apart (Steps, worked out here whatever the file
 	says of it), its steps are in .steps, nothing on it is "fit", and .fit's gaps end with one over all of it that says
-	why.
+	why. The same goes for a fit on a time source that isn't lab time (LAB_SOURCES), and, on route a, for what falls in a
+	holdover window the file lists but the fit wasn't cut at (.held).
 	"""
 
 	def __init__(self, data, path=None, route=None):
@@ -673,16 +677,41 @@ class ClockFile:
 		self.slope = np.array([s["ns_per_us"] for s in segs], np.float64)
 		self.gaps = list(self.fit.get("gaps") or [])
 		self.steps = Steps(self.fit)
+		self.unverified = []
+		self.held = []
 		if self.steps:
 			worst = max(self.steps, key=lambda s: abs(s["step_ns"] or 0) / s["limit_ns"])
 			size = "" if worst["step_ns"] is None else " by {:+,.1f} us".format(worst["step_ns"] / 1e3)
+			self.unverified.append("its clock steps{} near board time {:.1f} s ({}; an "
+				"honest clock's lines agree to {:,.1f} us there). One side of the step is on the wrong lab time and nothing says "
+				"which, so none of this fit is verified".format(size, worst["at_board_us"] / 1e6, worst["where"],
+				worst["limit_ns"] / 1e3))
+		source = data.get("time_source")
+		kind = source.get("kind") if isinstance(source, dict) else None
+		if len(segs) and "time_source" in data and not (isinstance(kind, str) and kind in LAB_SOURCES[self.route]): # a file always has it: Read refuses one without
+			self.unverified.append("the box's clock wasn't on lab time: its time source was {}, not PTP, so none of this fit is "
+				"verified".format("NTP" if kind == "ntp" else "none" if kind == "none" else ascii(kind)))
+		if self.unverified:
 			ends = np.array([self.lo[0] - int(REACH_S * 1e6), self.hi[-1] + int(REACH_S * 1e6)])
 			tai = self._On(np.array([0, len(segs) - 1]), ends)
 			self.gaps.append(dict(from_board_us=int(ends[0]), to_board_us=int(ends[1]), from_tai_ns=int(tai[0]),
-				to_tai_ns=int(tai[1]), verified=False, why="its clock steps{} near board time {:.1f} s ({}; an "
-				"honest clock's lines agree to {:,.1f} us there). One side of the step is on the wrong lab time and nothing says "
-				"which, so none of this fit is verified".format(size, worst["at_board_us"] / 1e6, worst["where"],
-				worst["limit_ns"] / 1e3)))
+				to_tai_ns=int(tai[1]), verified=False, why="; ".join(self.unverified)))
+		if len(segs) and self.route == "a": # the file's own windows are route a's: the Pi's lock
+			try:
+				cut, listed = (CheckHoldover(h) for h in (self.fit.get("holdover"), data.get("holdover")))
+				if any(abs(w[k]) >= 2 ** 63 for w in cut + listed for k in ("from_tai_ns", "to_tai_ns")):
+					raise ValueError("a time no lab clock reads")
+			except (ClockFileError, TypeError, ValueError, OverflowError) as e:
+				raise ClockFileError("{}: its holdover windows can't be read, so nothing says when the box's clock was locked "
+					"({})".format(path, e))
+			cut = {(w["from_tai_ns"], w["to_tai_ns"]) for w in cut}
+			for w in listed:
+				if (w["from_tai_ns"], w["to_tai_ns"]) not in cut:
+					self.held.append(w)
+					self.gaps.append(dict(from_board_us=self._Board(w["from_tai_ns"]), to_board_us=self._Board(w["to_tai_ns"]),
+						from_tai_ns=w["from_tai_ns"], to_tai_ns=w["to_tai_ns"], verified=False, why="the time source in {} from {} to "
+						"{} TAI ns, though the fit runs through it".format(w["state"], w["from_tai_ns"], w["to_tai_ns"])))
+		if self.unverified or self.held:
 			self.fit = dict(self.fit, gaps=self.gaps, steps=self.steps)
 
 	@property
@@ -693,13 +722,19 @@ class ClockFile:
 	def _On(self, i, board):
 		return self.lab0[i] + np.rint(self.slope[i] * (board - self.board0[i]).astype(np.float64)).astype(np.int64)
 
+	def _Board(self, tai_ns):
+		"""About when the board's clock read tai_ns, board us: on the line of the piece nearest to it."""
+		i = int(np.argmin(np.abs(self.lab0 - int(tai_ns))))
+		return int(self.board0[i]) + int(round((int(tai_ns) - int(self.lab0[i])) / float(self.slope[i])))
+
 	def Lab(self, board_us, reach_s=REACH_S):
 		"""
 		(lab ns, status) for each board us: status "fit" on a segment's line (or within reach_s before the whole fit's
 		first edge or after its last, outside any holdover: a recording starts before its first edge and ends after its
 		last), "gap" bridged between two stretches (a straight line from one's last edge to the next's first: not
 		verified, however short the gap), or "none" (no lab time: NONE_NS). On a fit whose clock steps (.steps), what
-		would be "fit" is "gap" too: its lab time is the line's, not verified.
+		would be "fit" is "gap" too: its lab time is the line's, not verified. So it is on a time source that isn't lab time,
+		and inside a holdover the fit runs through (.held).
 		"""
 		board = np.atleast_1d(np.asarray(board_us, np.int64))
 		lab = np.full(board.shape, NONE_NS, np.int64)
@@ -728,8 +763,9 @@ class ClockFile:
 				frac = (board[between] - x0).astype(np.float64) / (x1 - x0)
 				lab[between] = y0 + np.rint(frac * (y1 - y0)).astype(np.int64)
 				status[between] = "gap"
-		if self.steps:
+		if self.unverified:
 			status[status == "fit"] = "gap"
+		status[(status == "fit") & _InHoldover(lab, self.held)] = "gap"
 		return lab, status
 
 	def Span(self):

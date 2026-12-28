@@ -636,3 +636,20 @@ def test_each_piece_says_how_far_its_line_is_from_the_edges_around_it():
 	stayed = clockfile.FitEdges(board, lab + 8_000 * (board >= 60e6), "a")
 	assert max(s["residual_local_ns"] for s in stayed["segments"]) < 1 and stayed["steps"] == []
 	assert clockfile.PiecesOff(stayed).max() == pytest.approx(8_000, abs=10)
+
+
+@pytest.mark.parametrize("key,value", [("holdover", 5), ("holdover", [{"from_tai_ns": None, "to_tai_ns": 1}]),
+	("holdover", [{"from_tai_ns": "x", "to_tai_ns": 1}]), ("holdover", [{"from_tai_ns": 10**30, "to_tai_ns": 10**30}]),
+	("holdover", [{"from_tai_ns": 0, "to_tai_ns": 1e300}]), ("holdover", [{"from_tai_ns": 0, "to_tai_ns": float("nan")}]),
+	("time_source", {"kind": ["ptp"]}), ("time_source", {"kind": "\ud800"}), ("time_source", None), ("time_source", "ptp")])
+def test_a_time_source_or_a_holdover_that_makes_no_sense_verifies_nothing_and_ends_no_run(key, value):
+	# campy-labsync takes a ClockFileError as "no lab time", with its reason; any other error ended the whole run
+	board = np.arange(0, 60_000_000, 500_000)
+	fit = clockfile.FitEdges(board, LAB0_NS + board * 1000, "a")
+	data = json.loads(clockfile.Text(clockfile.Record("b", {"a": fit}, "a", **GOOD)))
+	if key == "holdover":
+		with pytest.raises(clockfile.ClockFileError, match="its holdover windows can't be read"):
+			clockfile.ClockFile(dict(data, holdover=value))
+		return
+	cf = clockfile.ClockFile(dict(data, time_source=value))
+	assert set(cf.Lab(board)[1]) == {"gap"} and "wasn't on lab time" in cf.gaps[-1]["why"].encode().decode()

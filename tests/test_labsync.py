@@ -907,6 +907,43 @@ def test_a_clock_file_from_another_recording_is_refused(rec):
 	assert "for another recording" in out["clock"]["why"] and s["CamA"]["verdict"] == "no lab time"
 
 
+@pytest.mark.parametrize("route,kind,verified", [("a", "ptp", True), ("a", "ntp", False), ("a", "none", False),
+	("b", "ptp", True), ("b", "ntp", True), ("b", "none", False)])
+def test_a_box_whose_clock_was_not_on_lab_time_verifies_nothing(rec, route, kind, verified):
+	# Route a's lab times are the Pi's own clock: on NTP, or on nothing, it can be ms off, and its file says so. Every camera
+	# read "meets", 8 ms off (red team, redteam-3). On route b the Pi only names the second, which NTP does well enough
+	sync, board = start(rec), Board()
+	if route == "a":
+		fit = clockfile.FitRouteA(sync, board.PiStamps(sync, SECONDS)[0] + (0 if verified else 8_000_000), 37, 2500)
+	else:
+		fit = clockfile.FitRouteB(*board.Pps(SECONDS, t0_board_us=T0), t0_board_us=T0)
+	clockfile.Write(str(rec), "rig-box", {route: fit}, route, 37, True, {"kind": kind}, recording={"sync_seed": sync["seed"],
+		"t0_board_us": T0, "folder": rec.name})
+	session(rec, board)
+	cameras(rec)
+	out, text, s = run(rec)
+	assert s["CamA"]["verdict"] == ("meets" if verified else "not verified")
+	assert {r["status"] for r in rows(rec, "CamA")} == {"fit" if verified else "gap"} # with its lab time all the same
+	assert ("wasn't on lab time: its time source was" in text) is not verified
+
+
+def test_a_holdover_the_fit_runs_through_is_not_verified(rec):
+	# The file lists when the Pi's clock wasn't locked, and its fit wasn't cut there: the window stood in labclock.json
+	# beside "meets" (red team, redteam-3)
+	sync, board = start(rec), Board()
+	lo, hi = (int(t) for t in board.Lab([60_000_000, 100_000_000]))
+	window = {"from_tai_ns": lo, "to_tai_ns": hi, "state": "holdover", "source": "ptp4l"}
+	fit = clockfile.FitRouteA(sync, board.PiStamps(sync, SECONDS)[0], 37, 2500)
+	clockfile.Write(str(rec), "rig-box", {"a": fit}, "a", recording={"sync_seed": sync["seed"], "t0_board_us": T0,
+		"folder": rec.name}, holdover=[window], **GOOD)
+	session(rec, board)
+	cameras(rec)
+	_, text, s = run(rec)
+	assert s["CamA"]["verdict"] == "not verified" and len(s["CamA"]["not_verified"]) == 1
+	assert "in holdover from {} to {} TAI ns, though the fit runs through it".format(lo, hi) in text
+	assert all((r["status"] == "gap") == (lo <= int(r["lab_ns"]) <= hi) for r in rows(rec, "CamA"))
+
+
 def test_a_clock_file_ten_minutes_later_with_the_same_seed_is_refused(rec):
 	# A rig whose config fixes the sync seed, or whose day has one: every recording's sync line is the same train, and only
 	# the board's counter tells them apart. Taken as this one's, every lab time was 600 s off and read "meets"
