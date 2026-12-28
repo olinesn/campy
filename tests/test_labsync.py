@@ -1145,11 +1145,13 @@ def test_a_recording_without_sync_json_is_refused(tmp_path):
 		labsync.Run([str(tmp_path)], say=lambda *_: None)
 
 
-@pytest.mark.parametrize("start_s,last_s", [(0.1, SECONDS), (0.1, 60), (-1.0, SECONDS), (-1.0, 60)], ids=["every frame "
-	"between pulses", "cable off after a minute", "grabbing before the trigger", "both"])
-def test_a_ratcams_frames_outside_its_sync_pulses_are_not_verified(rec, start_s, last_s):
+@pytest.mark.parametrize("start_s,last_s,verdict", [(0.1, SECONDS, "meets"), (-1.0, SECONDS - 2, "meets"), (0.1, 60,
+	"not verified"), (-1.0, 60, "not verified")], ids=["every frame between pulses", "an ordinary recording", "cable off after a "
+	"minute", "both"])
+def test_a_ratcams_frames_far_from_its_sync_pulses_are_not_verified(rec, start_s, last_s, verdict):
 	# campy-align carries them on by the camera's own clock and says so (between_pulses 0). They read "fit" and the camera
-	# "meets", 5.4 ms off three minutes after its last pulse (red team, redteam-2)
+	# "meets", 5.4 ms off three minutes after its last pulse (red team, redteam-2). An ordinary RatCam grabs a second or two
+	# before the trigger starts and after it stops: those frames are on lab time, and don't cost it its verdict
 	sync, board = start(rec, ready=("Eye",)), Board()
 	clock(rec, sync, board)
 	session(rec, board)
@@ -1157,19 +1159,20 @@ def test_a_ratcams_frames_outside_its_sync_pulses_are_not_verified(rec, start_s,
 	ratcam(rec, "Eye", 0, 0, start_s=start_s, duration_s=SECONDS - 0.4 - start_s, pulse_times=list(rise[rise < last_s]))
 	align.Run(str(rec), log=lambda *_: None)
 	_, text, s = run(rec)
+	r = rows(rec, "Eye")
+	true_us = (start_s + np.arange(len(r)) / 20) * 1e6
+	off_us = np.abs(np.array([int(x["lab_ns"]) for x in r], np.int64) - board.Lab(np.rint(true_us).astype(np.int64))) / 1e3
+	assert off_us.max() < 20 # all of them, on a camera whose clock runs steadily
 	with open(rec / "Eye" / "aligned.csv", newline="") as f:
-		between = [r["between_pulses"] == "1" for r in csv.DictReader(f)]
-	assert [r["status"] == "fit" for r in rows(rec, "Eye")] == between
-	assert [r["status"] == "unsure" for r in rows(rec, "Eye")] == [not b for b in between]
-	said = [w["why"] for w in s["Eye"]["not_verified"]]
-	if all(between):
-		assert start_s > 0 and last_s == SECONDS and s["Eye"]["verdict"] == "meets" and not said
-		return
-	n = [0, 0] # frames before the first pulse, and after the last
-	n[0], n[1] = between.index(True), between[::-1].index(True)
-	assert s["Eye"]["verdict"] == "not verified" and s["Eye"]["frames_outside_pulses"] == sum(n)
-	assert [w.split(" its SYNC pulses")[0] for w in said] == ["{} frames {}".format(k, where) for k, where in zip(n, ("before",
-		"after")) if k] and all(w in text for w in said)
+		pulsed = [x["between_pulses"] == "1" for x in csv.DictReader(f)]
+	far = true_us > true_us[pulsed].max() + 2e6
+	assert [x["status"] for x in r] == ["unsure" if f else "fit" for f in far] and s["Eye"]["verdict"] == verdict
+	if far.any():
+		w, = s["Eye"]["not_verified"]
+		assert s["Eye"]["frames_far_from_pulses"] == far.sum() and w["why"] in text
+		assert w["why"].startswith("{} frames more than 2 s after its SYNC pulses".format(far.sum()))
+	else:
+		assert not s["Eye"]["not_verified"] and "frames_far_from_pulses" not in s["Eye"]
 
 
 def test_tai_text_counts_days_from_1970_tai():

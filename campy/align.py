@@ -50,6 +50,7 @@ from campy import newfiles, segments, strictjson, syncmatch
 
 
 IRREGULAR = 0.25   # a step this far from a whole number of periods is not a clean trigger step
+END_S = 30.0 # EndPeriod: the pulses at either end that a RatCam's frames outside them are carried on from
 NOT_PERIODIC = 0.2 # more irregular steps than this share: not a periodic trigger
 UNSURE = 0.3       # a start offset this far from a whole number of triggers could be off by one
 FRAME_LAG = 0.2    # see Starts: frames reach the computer after their trigger's pulse does
@@ -271,6 +272,19 @@ def OwnPeriod(t, nominal):
 	return float(np.median(single)) if len(single) else nominal
 
 
+def EndPeriod(p, q, last):
+	"""
+	The trigger period by a RatCam's clock at the end of its pulses (p, s; q, their triggers), or, last False, at their start:
+	a line through those of the nearest END_S. Its stamps are whole microseconds, so one step (OwnPeriod) can be half of one
+	off: 30 us a second at 60 triggers a second, which carried a frame 5.4 ms off in three minutes.
+	"""
+	near = p >= p[-1] - END_S if last else p <= p[0] + END_S
+	if near.sum() < 3:
+		near = np.arange(len(p)) >= len(p) - 3 if last else np.arange(len(p)) < 3
+	x, y = np.asarray(q, np.float64)[near], p[near]
+	return float(np.polyfit(x - x.mean(), y - y.mean(), 1)[0])
+
+
 def Steps(t, period):
 	"""
 	Trigger number of each timestamp, 0 for the first, and how many steps
@@ -468,8 +482,10 @@ def Align(cams, ready=None, rule=None):
 			f, p = c["frame_t"], c["pulse_t"]
 			trigger = np.interp(f, p, pulse_trigger)
 			before, after = f < p[0], f > p[-1]
-			trigger[before] = pulse_trigger[0] - (p[0] - f[before]) / c["period"]
-			trigger[after] = pulse_trigger[-1] + (f[after] - p[-1]) / c["period"]
+			if before.any():
+				trigger[before] = pulse_trigger[0] - (p[0] - f[before]) / EndPeriod(p, c["q"], False)
+			if after.any():
+				trigger[after] = pulse_trigger[-1] + (f[after] - p[-1]) / EndPeriod(p, c["q"], True)
 			c["trigger"] = trigger
 			c["between_pulses"] = ~(before | after)
 		else:
