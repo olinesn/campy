@@ -205,12 +205,17 @@ class Writer:
 		self.name, self.what = name, what # what: said with an error ("the frame times in <folder>")
 		self.writes = queue.Queue() # (function, args); None stops the thread
 		self.thread = None
+		self.starting = threading.Lock() # the thread is started once, whichever thread hands over the first write
 		self.error = None
 
 	def Do(self, write, *args):
-		if self.thread is None:
-			self.thread = threading.Thread(target=self.Run, daemon=True, name=self.name)
-			self.thread.start()
+		# From any thread. campy-rules and campy-box hand over the board's log from two, the one that sends its
+		# commands and the one that hears its answers: when both came first at once, each started a writer
+		# thread, and Close, which stops one, could wait for the other forever
+		with self.starting:
+			if self.thread is None:
+				self.thread = threading.Thread(target=self.Run, daemon=True, name=self.name)
+				self.thread.start()
 		self.writes.put((write, args))
 
 	def Run(self):
