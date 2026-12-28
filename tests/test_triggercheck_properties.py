@@ -124,17 +124,18 @@ def worst(root, name, times, pulses):
 	return float(np.abs((got - got[0]) - (at - at[0])).max()) - int(uneven.sum())
 
 
-def blind(bouts, kept):
+def blind(bouts, kept, cam):
 	"""
-	Whether nothing can tell to the pulse where a camera's bouts begin, which is then said: a Pico's, far apart, and one that
-	the camera lacks a frame of is far from any that it, or another camera, has whole.
+	Whether nothing can tell to the pulse where one of a camera's bouts begins, which is then said: a Pico's, that it lacks a
+	frame of, far from any that it has whole itself, or (when it has none) that the one other camera has that it goes by.
 	"""
 	if bouts is None:
 		return False
 	first = np.cumsum([0] + [n for n, _ in bouts])
 	whole = [[bool(keep[0][a:a + n].all()) for a, (n, _) in zip(first, bouts)] for keep in kept]
-	tied = [start for i, (_, start) in enumerate(bouts) if any(w[i] for w in whole)]
-	return any(min([abs(start - s) for s in tied], default=1e9) > 60 for _, start in bouts)
+	by = [whole[cam]] if any(whole[cam]) else [w for w in whole if any(w)] or [whole[cam]]
+	return any(min([abs(start - s) for (_, s), w in zip(bouts, one) if w], default=1e9) > 60 for one in by for i, (_, start) in
+		enumerate(bouts) if not whole[cam][i])
 
 
 def said_blind(cam):
@@ -158,7 +159,7 @@ def test_a_good_camera_is_never_refused_nor_doubted(data, record, n):
 		write_record(root, record, pulses, bouts, names, pc)
 		said = run(root)
 		for i, name in enumerate(names):
-			if blind(bouts, [keep for keep, _, _, _ in cams]) and said_blind(said[name]):
+			if blind(bouts, [keep for keep, _, _, _ in cams], i) and said_blind(said[name]):
 				continue
 			assert said[name]["trigger_check"] == "passed", (name, said[name])
 			assert worst(root, name, pulses[cams[i][0][0]], pulses) < 0.5
@@ -194,7 +195,7 @@ def test_a_slow_camera_never_passes_with_wrong_numbers(data, record, n_good, n_s
 			c = said[name]
 			if name.startswith("Good"):
 				assert c["trigger_check"] != "refused", (name, c)
-				assert not count or c["trigger_check"] == "passed" or blind(bouts, kept) and said_blind(c), (name, c)
+				assert not count or c["trigger_check"] == "passed" or blind(bouts, kept, int(name[4:])) and said_blind(c), (name, c)
 			# Without a count, more cameras have to have kept to the trigger than not
 			if c["trigger_check"] == "passed" and (count or n_good > n_slow) and len(t) > 2:
 				assert worst(root, name, t, pulses) < 2, (name, c)
