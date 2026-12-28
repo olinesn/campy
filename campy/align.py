@@ -277,9 +277,15 @@ def LoadRecording(folder):
 
 
 def ExposureUs(meta):
-	"""The exposure a FLIR camera was set to (metadata.csv's exposureTimeInUs, us), or None: no other kind says its own."""
+	"""
+	The exposure a FLIR camera was set to (metadata.csv's exposureTimeInUs, us), or None: no other kind says its own. Through
+	Aravis, campy 2.14.0 and older wrote only the config's (cameraExposureTimeInUs), which is what it asked the camera for.
+	"""
+	us = meta.get("exposureTimeInUs")
+	if us is None and meta.get("cameraBackend") == "aravis":
+		us = meta.get("cameraExposureTimeInUs")
 	try:
-		us = float(meta.get("exposureTimeInUs"))
+		us = float(us)
 	except (TypeError, ValueError, OverflowError):
 		return None
 	return us if meta.get("cameraMake") == "flir" and 0 < us < 60e6 else None # not NaN either; a minute: the longest a camera has

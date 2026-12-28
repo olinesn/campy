@@ -614,6 +614,17 @@ def test_a_long_exposure_hides_no_missed_pulse_and_makes_none(tmp_path, start_re
 	assert {int(r["frame"]): int(r["trigger"]) for r in aligned(tmp_path, "CamB")} == b
 
 
+@pytest.mark.parametrize("backend, start", [("aravis", 1), ("spinnaker", 2)])
+def test_an_older_aravis_recording_goes_by_the_exposure_in_the_config(tmp_path, start_record, backend, start):
+	# campy 2.14.0 and older wrote no exposureTimeInUs through Aravis, only what the config asked for. Spinnaker always
+	# wrote its own: without it, nothing says the exposure was set
+	triggered_camera(tmp_path, "CamA", 1, 600, cameraBackend=backend, cameraExposureTimeInUs=2000)
+	triggered_camera(tmp_path, "CamB", 1, 600, lag_ms=20, seed=6, cameraBackend=backend, cameraExposureTimeInUs=16000)
+	start_record(tmp_path, {"CamA", "CamB"})
+	summary, _ = run(tmp_path)
+	assert summary["cameras"]["CamB"]["start_trigger"] == start
+
+
 def test_a_long_exposure_beside_a_ratcam(tmp_path):
 	# No camera known to have been ready: the RatCam's pulses place them. What is reported of how long its frames take after
 	# their pulse is still all of it, the exposure with it

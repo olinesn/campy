@@ -1,6 +1,5 @@
 """
-Where campy-align starts each camera (align.Starts), whatever the cameras' exposures: never at a pulse it didn't take while calling
-it sure. Made-up cameras at 60 Hz, each with a clock of its own; a frame arrives once it is exposed, read out and sent.
+Where campy-align starts each camera (align.Starts), whatever the cameras' exposures: at the first pulse it took. Made-up cameras at 60 Hz, each with a clock of its own; a frame arrives once it is exposed, read out and sent.
 """
 
 import json, math, pathlib, tempfile
@@ -41,7 +40,7 @@ def write(root, name, exposure_ms, missed, lag_ms, ppm, seed):
 
 
 @given(cams=cameras(), all_ready=st.booleans())
-def test_a_camera_is_never_surely_at_a_pulse_it_did_not_take(cams, all_ready):
+def test_every_camera_starts_at_the_first_pulse_it_took(cams, all_ready):
 	with tempfile.TemporaryDirectory() as folder:
 		root = pathlib.Path(folder)
 		names = ["Cam{}".format(i) for i in range(len(cams))]
@@ -54,6 +53,5 @@ def test_a_camera_is_never_surely_at_a_pulse_it_did_not_take(cams, all_ready):
 		first = min(cam[1] for cam in cams)
 		for name, cam in zip(names, cams):
 			s = said[name]
-			if s["aligned"] and not s["start_unsure"]:
-				assert s["start_trigger"] == cam[1] - first + 1, (name, cam, s)
+			assert (s["aligned"], s.get("start_trigger"), s.get("start_unsure")) == (True, cam[1] - first + 1, False), (name, cam, s)
 		assert json.loads((root / "alignment.json").read_text())["cameras"].keys() == said.keys()
