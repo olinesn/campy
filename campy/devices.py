@@ -265,8 +265,12 @@ class Devices:
 
 	# ---------------------------------------------------------- the session's steps (its main thread)
 
-	def Step(self, name, state, text=""):
+	def Step(self, name, state, text="", **also):
+		"""also: attributes of this object that say the same as the step, set with it, so that no page read has one without
+		the other (Status reads them together too)."""
 		with self.lock:
+			for key, value in also.items():
+				setattr(self, key, value)
 			for step in self.steps:
 				if step["name"] == name:
 					step.update(state=state, text=text, at=sessionmod.Stamp(time.time()))
@@ -534,11 +538,10 @@ class Devices:
 		elif self.folder and self.cameras_ready is None or self.cameras_ready and self.cameras_ready[0] < self.cameras_ready[1]:
 			ready = self.Ready() if self.folder else None
 			if ready and ready != self.cameras_ready:
-				self.cameras_ready = ready
 				if ready[0] >= ready[1]:
-					self.Step("Cameras", "done", "all {} cameras are ready".format(ready[1]))
+					self.Step("Cameras", "done", "all {} cameras are ready".format(ready[1]), cameras_ready=ready)
 				else:
-					self.Step("Cameras", "running", "{} of {} ready".format(*ready))
+					self.Step("Cameras", "running", "{} of {} ready".format(*ready), cameras_ready=ready)
 		while self.wanted:
 			with self.lock:
 				ask = self.wanted.pop(0)
@@ -733,7 +736,7 @@ class Devices:
 				pico["ends_at"] = Clock(pico["started"] + pico["ends_s"])
 			pico["port"] = self.pico.section["port"] or "the one Pico"
 		with self.lock:
-			steps = [dict(step) for step in self.steps]
+			steps, cameras_ready = [dict(step) for step in self.steps], self.cameras_ready
 		audio = None
 		if self.avisoft is not None:
 			# For the devices' watch's alerts: RECORDER's end during the recording, a time it writes nothing
@@ -744,7 +747,7 @@ class Devices:
 			"start_at": Clock(self.start_at) if self.start_at else None,
 			"pico_started": sessionmod.Stamp(self.pico_started) if self.pico_started else None,
 			"can_start_pico": self.CanStartPico() if self.pico is not None and self.folder else "Not recording.",
-			"cameras_ready": list(self.cameras_ready) if self.cameras_ready else None,
+			"cameras_ready": list(cameras_ready) if cameras_ready else None,
 			"stop_mode": self.stop_mode, "left_running": self.left_running}
 
 

@@ -335,6 +335,62 @@ def test_the_watch_reads_spikeglx_again_once_its_run_starts(tmp_path, sglx_state
 
 
 
+class LockWithALook:
+	"""A lock that calls look("before") each time it is to be taken and look("after") once it is let go: another thread's
+	turn."""
+
+	def __init__(self, look):
+		self.lock, self.look, self.looking = threading.Lock(), look, False
+
+	def Look(self, when):
+		if not self.looking:
+			self.looking = True
+			try:
+				self.look(when)
+			finally:
+				self.looking = False
+
+	def __enter__(self):
+		self.Look("before")
+		self.lock.acquire()
+
+	def __exit__(self, *_):
+		self.lock.release()
+		self.Look("after")
+
+
+@pytest.mark.parametrize("between", ["the page reads as the cameras get ready", "the cameras get ready as the page reads"])
+def test_the_page_never_shows_every_camera_ready_and_their_step_still_running(tmp_path, between):
+	# How many cameras are ready was set just before their step, and read just after it: a page read in between showed "All 2
+	# cameras are ready" beside a step still running (once on a CI runner, 28 December 2026)
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 2, "videoFolder": str(tmp_path / "v"),
+		"frameRate": 60}, spikeglx={"sdk": FAKE_SDK, "run_prefix": "chronic_"})))
+	d = devices.Devices(config, say=lambda text: None)
+	d.cached_at = time.monotonic() + 3600 # nothing asks SpikeGLX
+	d.folder = str(tmp_path)
+	seen = []
+
+	def look(when):
+		if between.startswith("the page"):
+			seen.append(d.Status())
+		elif when == "after": # the steps are copied: what the cameras do now belongs to the next read
+			d.Watch(None)
+	d.Step("Cameras", "running", "campy is starting them")
+	d.lock = LockWithALook(look)
+	for ready in (1, 2):
+		(tmp_path / "session.json").write_text(json.dumps({"recording": {"cameras": [{"ready": i < ready} for i in range(2)]}}))
+		if between.startswith("the page"):
+			d.Watch(None)
+		seen.append(d.Status())
+	d.lock = threading.Lock()
+	seen.append(d.Status())
+	for status in seen:
+		said = {None: "campy is starting them", (1, 2): "1 of 2 ready", (2, 2): "all 2 cameras are ready"}[
+			status["cameras_ready"] and tuple(status["cameras_ready"])]
+		assert [(s["state"], s["text"]) for s in status["steps"]] == [("done" if said.startswith("all") else "running", said)]
+	assert seen[-1]["cameras_ready"] == [2, 2]
+
+
 def test_start_selects_the_configs_devices(tmp_path, sglx_state):
 	# SpikeGLX last verified with the probe and the OneBox; the experiment's config wants the OneBox alone (fiber
 	# photometry with no probe implanted): the page's check says so, and Start selects them before the run
