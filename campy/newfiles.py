@@ -84,6 +84,9 @@ CALIBRATION_SUFFIX = "_calibration"
 TRIGGER_FILE = "trigger.json" # trigger.SaveStart
 SYNC_FILE = "sync.json" # the trigger's sync output: trigger.SaveStart, read by campy-syncmatch
 SESSION_FILE = "session.json" # how the recording was made: manifest.Session
+# In the folder of a recording that did not start (requireAllCameras: manifest.MarkNotStarted), for a person who opens it.
+# One of the recording's files, so that one left from an earlier start is never found beside a real recording
+NOT_A_RECORDING = "NOT_A_RECORDING.txt"
 ALERTS_FILE = "alerts.log" # what the recording watch found: watch.Watch. Its alone: campy-session's devices' watch writes
 # alerts-devices.log (devicewatch.LOG) and campy-watch alerts-live.log, which are no files of the recording's
 RATCAM_FILES = ("ratcam_frames.csv", "ratcam_sync.csv") # ratcam.Logs
@@ -175,9 +178,9 @@ def LaterFiles(cam_params):
 
 def RecordingFiles(params):
 	# Every file a recording with these params writes, as (path, n_cam), n_cam
-	# None for trigger.json, session.json, alerts.log and sync.json (with syncPin)
+	# None for trigger.json, session.json, alerts.log, NOT_A_RECORDING.txt and sync.json (with syncPin)
 	from campy import configurator # it imports the camera modules, which import this one
-	names = (TRIGGER_FILE, SESSION_FILE, ALERTS_FILE) + ((SYNC_FILE,) if str(params.get("syncPin", "None")) != "None" else ())
+	names = (TRIGGER_FILE, SESSION_FILE, ALERTS_FILE, NOT_A_RECORDING) + ((SYNC_FILE,) if str(params.get("syncPin", "None")) != "None" else ())
 	files = [(os.path.join(params["videoFolder"], name), None) for name in names]
 	for n in range(params["numCams"]):
 		files += [(path, n) for path in CameraFiles(configurator.CameraParams(params, n))]

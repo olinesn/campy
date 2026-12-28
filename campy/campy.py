@@ -281,6 +281,39 @@ def Main():
 		EndNow(0)
 
 
+class NotStarted(Exception):
+	# requireAllCameras: a camera was not ready, so Record goes straight to its end
+	pass
+
+
+def NotStartedText(params, missing):
+	# Why the recording did not start, for the console, session.json, the alert and campy-session. About pulses only when
+	# they are campy's own to send
+	return "The recording did not start: {} of {} cameras {} not ready, and requireAllCameras is on. {}.{}".format(
+		len(missing), params["numCams"], "was" if len(missing) == 1 else "were",
+		"; ".join("{}: {}".format(name, str(why).rstrip(".")) for name, why in missing.items()),
+		" No trigger pulse was sent." if trigger.DrivesTrigger(params) else "")
+
+
+def EndNotStarted(notStarted, folder, guard):
+	# The last of a recording that did not start: its folder says so to whoever opens it, and an alert goes out
+	try:
+		frames = (manifest.NotStarted(folder) or {}).get("frames") or 0
+		manifest.MarkNotStarted(folder, notStarted, frames)
+		if frames:
+			Say("{} frames came while campy waited, from cameras that its own trigger does not drive: kept in {}.".format(
+				frames, folder))
+	except Exception as e:
+		Say("Could not write {}: {}".format(newfiles.NOT_A_RECORDING, ErrorText(e)))
+	if guard is not None:
+		try:
+			guard.NotStarted(notStarted["why"])
+		except Exception as e:
+			Say("Could not send the alert: {}".format(ErrorText(e)))
+	Say("{} is not a recording ({} in it says why). To record without a camera that is not ready, set "
+		"requireAllCameras: False.".format(folder, newfiles.NOT_A_RECORDING))
+
+
 def Record():
 	global systems
 	# Ctrl-C stops every camera, each closing its video, and Main waits for
@@ -342,6 +375,7 @@ def Record():
 			probe, say=Say)
 		session.Start(configured)
 		failures, error = None, None
+		notStarted = None # requireAllCameras: {"why", "missing"}, when a camera was not ready (manifest.NotStarted)
 
 		# The computer stays awake until the cameras have finished: a PC with
 		# Modern Standby would otherwise go into standby when its screen times
@@ -371,8 +405,13 @@ timeouts to Never, or it may go into standby mid-recording.".format(awake.proble
 		cameras = unicam.CameraProcesses(ctx, RunCamera, params, readyQueue, start=start, stop=stop,
 			counters=counters)
 
+		def RecordingWatch():
+			return watch.Watch(params, systems, cameras, counters, folder=SessionFolder(params),
+				cams=preflight.CameraList(systems, params), stopping=lambda: interrupts.count > 0,
+				request_stop=lambda why: StopRequested(1, why))
+
 		# The trigger stops and the systems close whatever happens here
-		guard = line = None
+		guard = line = refused = None
 		try:
 			view.Start() # it waits for the feed; whatever happens to it, the recording goes on
 			# Start the trigger only once every camera is grabbing, so that every
@@ -380,20 +419,35 @@ timeouts to Never, or it may go into standby mid-recording.".format(awake.proble
 			# Arduino is done with the check's command (a few seconds after it)
 			ready, missing = unicam.WaitForCameras(readyQueue, params, cameras,
 				interrupted=lambda: interrupts.count > 0)
-			if ready and trigger.WaitToStart(systems, params, interrupted=lambda: interrupts.count > 0) \
-				and not cameras.ready() and not interrupts.count: # not if the cameras are stopping (Ctrl-C)
+			go = ready and not (missing and params["requireAllCameras"]) and \
+				trigger.WaitToStart(systems, params, interrupted=lambda: interrupts.count > 0)
+			if params["requireAllCameras"] and not interrupts.count: # Ctrl-C is a stop, as ever, not a refusal
+				# Looked at again: a camera can go while the Arduino gets ready to start (WaitToStart)
+				ready, missing = unicam.StillReady(ready, missing, cameras, counters)
+				if missing:
+					notStarted = {"why": NotStartedText(params, missing), "missing": missing}
+			if go and notStarted is None and not cameras.ready() and not interrupts.count:
+				# (not if the cameras are stopping: Ctrl-C)
 				systems = trigger.StartTriggers(systems, params)
 				emu.StartClock(start)
 			trigger.SaveStart(params, ready, missing, systems.get("triggerStartedNs"), systems.get("triggerStartError"),
 				systems.get("triggerSync"))
 			# Stopping (Ctrl-C, or the camera processes ended): no trigger, nor one from outside (campy-box's pulses)
-			session.Recording(ready, missing, stopping=bool(interrupts.count) or cameras.ready())
+			# Nor for a recording that does not start (requireAllCameras)
+			session.Recording(ready, missing, stopping=bool(interrupts.count) or cameras.ready() or notStarted is not None)
+			if notStarted is not None:
+				Say(notStarted["why"])
+				try:
+					refused = RecordingWatch() # for its alert, once all is closed; made while the camera systems are open
+				except Exception as e:
+					Say("No alert about it: {}.".format(ErrorText(e)))
+				stop.value = max(stop.value, 1) # each camera closes, as at Ctrl-C
+				cameras.Close(interrupts)
+				raise NotStarted
 			# The recording watch: alerts (Slack, the console) while it records, and a clean stop before the
 			# disk is full (watch.py). Whatever goes wrong in it, the recording goes on.
 			try:
-				guard = watch.Watch(params, systems, cameras, counters, folder=SessionFolder(params),
-					cams=preflight.CameraList(systems, params), stopping=lambda: interrupts.count > 0,
-					request_stop=lambda why: StopRequested(1, why)).Start()
+				guard = RecordingWatch().Start()
 			except Exception as e:
 				Say("The recording watch did not start: {}. Recording without it.".format(ErrorText(e)))
 			if lineMode is not None:
@@ -405,6 +459,8 @@ timeouts to Never, or it may go into standby mid-recording.".format(awake.proble
 			if guard is not None and guard.stopped:
 				for name in cameras.names:
 					failures.setdefault(name, []).append("stopped early: {}".format(guard.stopped))
+		except NotStarted:
+			pass # said; what follows closes everything, and the exit code is below
 		except BaseException as e:
 			error = ErrorText(e)
 			raise
@@ -417,11 +473,15 @@ timeouts to Never, or it may go into standby mid-recording.".format(awake.proble
 				guard.Halt() # its checks end before the trigger's port closes (no "the trigger is gone")
 			try:
 				CloseSystems(systems, params)
-				session.End(failures, interrupted=interrupts.count > 0, error=error)
+				session.End(failures, interrupted=interrupts.count > 0, error=error, not_started=notStarted)
 				# The files still empty go: a camera that saved no frames leaves
 				# what it always left. Not a stopped camera's, whose ffmpeg may still
 				# be finishing its video.
-				newfiles.Release([(path, n) for path, n in claimed if n is None or n in cameras.done])
+				# (nor, of a recording that did not start, only one's whose ffmpeg runs: a camera stopped as it opened has none)
+				newfiles.Release([(path, n) for path, n in claimed if n is None or n in cameras.done or
+					notStarted is not None and not cameras.ffmpeg.get(n)])
+				if notStarted is not None:
+					EndNotStarted(notStarted, SessionFolder(params), refused)
 			except BaseException as e:
 				error = error or ErrorText(e)
 				raise
@@ -434,6 +494,9 @@ timeouts to Never, or it may go into standby mid-recording.".format(awake.proble
 						guard.Stop(failures, error=error)
 				finally:
 					awake.Stop()
+
+	if notStarted is not None:
+		sys.exit(manifest.NOT_STARTED_CODE)
 
 	# A camera that did not record to the end makes campy's exit code 1
 	if failures:

@@ -29,6 +29,8 @@ camera a camera index or * (every camera), from its frame-th frame on:
 	        again, cameraReconnect), its clock started again at 0 as a
 	        FLIR camera's is, its next frame on the next pulse, and its
 	        own pulses from there, whatever numbers campy gives its frames
+	late    the camera takes <seconds> more to open, so it is ready late (its frame: 0, not used). One that fails to
+	        open needs no fault: leave its clip out
 "*:stall@60+5" pauses every camera after 60 frames for 5 s; "1:lost@20+5"
 unplugs camera 1 at its frame 20, and plugs it back in 5 s later.
 """
@@ -349,6 +351,10 @@ def ClipFrames(path, timeout=30):
 
 
 def OpenCamera(cam_params):
+	for kind, _, seconds in Faults(cam_params.get("n_cam", 0)):
+		if kind == "late":
+			time.sleep(seconds)
+
 	# Open video reader for emulation
 	full_file_name = ClipPath(cam_params)
 	# pixelFormatInput "gray": one channel, as a Mono8 camera's frames (imageio read them as RGB)

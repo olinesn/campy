@@ -30,7 +30,7 @@ be checked.
 
 import collections, os, re
 
-from campy import notify, post, strictjson
+from campy import manifest, notify, post, strictjson
 
 # The recording watch's (campy/watch.py), the devices' watch's (devicewatch.LOG) and campy-watch's (campy/livewatch.py)
 ALERT_LOGS = ("alerts.log", "alerts-devices.log", "alerts-live.log")
@@ -288,6 +288,9 @@ def Summary(folder):
 	"""The recording's summary (the module's doc), or None without a folder."""
 	if not folder or not os.path.isdir(folder):
 		return None
+	refused = manifest.NotStarted(folder)
+	if refused: # requireAllCameras: no camera lines (those that were ready "saved no frames"), nor its alert, which says the same
+		return {"level": "bad", "lines": [{"level": "bad", "text": refused["why"]}], "cameras": 0}
 	cams = Cameras(folder)
 	alerts, totals = read = Alerts(folder)
 	unread = any("unread" in a for a in alerts)
@@ -307,7 +310,7 @@ def Summary(folder):
 
 def Signature(folder):
 	# What Summary reads, by size and time: a summary is made again only when one of them changed
-	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json")]
+	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json", manifest.SESSION_FILE)]
 	paths += list(post.Cameras(folder).values())
 	sig = [folder]
 	for path in paths:

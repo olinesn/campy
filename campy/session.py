@@ -31,7 +31,10 @@ together:
    campy-acquire it starts opens no window of its own (CAMPY_LAUNCHER in its
    environment: campy/acquireview.py).
 5. The recording ends at recTimeInSec, at Ctrl-C, or with campy-acquire's
-   stop file (stopFile), which campy-session writes at Ctrl-C too.
+   stop file (stopFile), which campy-session writes at Ctrl-C too. With
+   requireAllCameras, it does not start unless every camera is ready:
+   campy-session then ends what it had started, says which camera and why,
+   and ends with campy-acquire's exit code (3).
    campy-live then ends by itself, once the feed has, with every frame
    tracked; the view is closed (unless view.keep_open).
 
@@ -90,7 +93,7 @@ from datetime import datetime
 
 import yaml
 
-from campy import children, defaults, keepawake, newfiles, stopfile, strictjson
+from campy import children, defaults, keepawake, manifest, newfiles, stopfile, strictjson
 from campy.utils.utils import ExitCodeText
 
 SCHEMA = 1 # launcher.json's: bumped when a field changes meaning
@@ -234,7 +237,9 @@ BOX = {
 		"state), stop the recording too; false: the recording goes on to its own end"),
 	"all_cameras": ((bool,), False, "with triggerController: box: true: the board's camera pulses start only if every "
 		"camera is ready, else the recording gets no frames (and an alert says so); false: once campy-acquire stops "
-		"waiting for the cameras (readyTimeoutSec), with those that are ready, the others named in a critical alert"),
+		"waiting for the cameras (readyTimeoutSec), with those that are ready, the others named in a critical alert. "
+		"requireAllCameras, campy's setting for any trigger, ends such a recording at once instead of leaving it without "
+		"frames; where the config says it (True or False), it decides, and this is not read"),
 	"args": ((list,), [], "more campy-box options, as a list"),
 	}
 VIEW["python"] = ((str,), "", "the python that runs campy-live-view (default: campy-live's, when the config has a "
@@ -543,6 +548,19 @@ class Config:
 	def Value(self, key, default=None):
 		# What campy-acquire will use: the command line's, the config's (or its profile's), or campy's default
 		return self.acquire.get(key, default)
+
+	def AllCameras(self):
+		"""
+		Whether a recording gets pulses only with every camera ready. One answer
+		from two settings: requireAllCameras where the config, its profile or the
+		command line says it, True or False; else box.all_cameras, the older one,
+		for a box's board alone. So the two can't contradict each other.
+		"""
+		from campy import configurator
+		if self.resolved.sources["requireAllCameras"].kind != "default":
+			return bool(self.Value("requireAllCameras"))
+		return self.box is not None and bool(self.box["all_cameras"]) and \
+			configurator.Board(self.Value("triggerController", "arduino")) == "box"
 
 	def DisplayRate(self):
 		# displayFrameRate: the view's frames per second without tracking; 0, no view unless view: says so
@@ -1043,6 +1061,7 @@ class Session:
 		self.state = "checking"
 		self.parts = {}
 		self.acquire = None # campy-acquire, from before it is started: whether it runs (Recording)
+		self.refused = None # requireAllCameras: why campy-acquire did not start the recording (manifest.NotStarted)
 		self.record = None # video off: session.json's writer (NoVideo)
 		self.live_parts = [] # campy-live, and each time it was started again
 		self.restarts = collections.deque() # when campy-live was started again
@@ -1276,6 +1295,8 @@ class Session:
 		code = acquire.code
 		if code == 0:
 			Say("campy-acquire ended: every camera recorded to the end.")
+		elif code == manifest.NOT_STARTED_CODE:
+			self.NotStarted(acquire)
 		else:
 			self.Problem("campy-acquire ended with exit code {}: see {}.".format(code, acquire.log))
 			self.AcquireEnded(acquire)
@@ -1289,11 +1310,12 @@ class Session:
 		self.EndWatch()
 		view = self.parts.get("view")
 		if view is not None:
-			if config.view["keep_open"] and view.Running():
+			if config.view["keep_open"] and view.Running() and not self.refused:
 				Say("The view stays open (view.keep_open): close it when you are done.")
 			else:
 				view.End()
-		self.Post()
+		if not self.refused:
+			self.Post()
 		self.state = "done" if code == 0 else "failed"
 		self.Status()
 		return code
@@ -1312,7 +1334,6 @@ class Session:
 		devices = self.devices
 		if devices is None or devices.pico is None or devices.sglx is None:
 			raise SessionError("Video off needs a Pico and SpikeGLX in the config: with no cameras, they are the recording.")
-		from campy import manifest
 		self.MakeFolder()
 		Say("Recording into {} (video off: the Pico's bouts and SpikeGLX, no cameras)".format(self.folder))
 		Say("Logs: {}".format(self.logs))
@@ -1439,6 +1460,24 @@ class Session:
 			watch.Ended(why, took)
 		except Exception as e:
 			Say("The devices' alerts didn't end well: {}".format(e))
+
+	def NotStarted(self, acquire):
+		"""
+		campy-acquire did not start the recording (requireAllCameras): said
+		with the cameras and why, on the page's Steps too. What campy-session had
+		started (campy-box, SpikeGLX's run, RECORDER, campy-live, the view) then
+		ends as after any recording, but campy-live isn't waited for, the view
+		doesn't stay open, and no steps run: there is no recording.
+		campy-acquire has sent the alert; it is sent here if it could not.
+		"""
+		self.refused = manifest.NotStarted(self.folder) or {"why": "The recording did not start: a camera was not ready, "
+			"and requireAllCameras is on. See {}.".format(acquire.log), "missing": {}, "frames": 0}
+		self.Problem(self.refused["why"])
+		if self.devices is not None:
+			self.devices.Step("Cameras", "failed", "; ".join("{}: {}".format(name, why) for name, why in
+				self.refused["missing"].items()) or self.refused["why"])
+		if WatchState(self.folder, acquire.started) is None:
+			Alert("session/campy-acquire", self.refused["why"])
 
 	def AcquireEnded(self, acquire):
 		"""
@@ -1670,7 +1709,7 @@ class Session:
 		campy-box's options when its board makes the camera pulses (triggerController: box): the settings
 		campy-acquire would give its Arduino. As many pulses as campy-acquire takes frames (recTimeInSec x frameRate,
 		rounded as campy/cameras/unicam.py does), started once campy-acquire has stopped waiting for the cameras: with
-		those that are ready, as it starts its own trigger, or only with every one (box.all_cameras).
+		those that are ready, as it starts its own trigger, or only with every one (Config.AllCameras).
 		"""
 		from campy import configurator
 		v = self.config.Value
@@ -1681,7 +1720,7 @@ class Session:
 		args = ["--camera-fps", str(float(v("frameRate"))), "--camera-frames",
 			str(int(round(float(v("recTimeInSec")) * float(v("frameRate"))))),
 			"--camera-pins", ",".join(str(p) for p in pins), "--cameras-when-ready"]
-		if self.config.box["all_cameras"]:
+		if self.config.AllCameras():
 			args.append("--all-cameras")
 		if str(v("syncPin", "None")) != "None":
 			gaps = v("syncGapMs", [200, 1000])
@@ -1831,7 +1870,7 @@ class Session:
 		# campy-acquire never started, nor when it recorded no frame (a Ctrl-C as it started, a crash as it opened the
 		# cameras) and part's log doesn't say it found the feed (attached). It then waits for a feed that never comes
 		# (it doesn't take one that has ended), until campy-session ends; campy-session gave it LIVE_END_S (60 s)
-		if not self.parts.get("acquire"):
+		if not self.parts.get("acquire") or self.refused:
 			return False
 		if AnyFrames(self.folder):
 			return True

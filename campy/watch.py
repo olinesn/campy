@@ -1620,6 +1620,18 @@ class Watch:
 		self.LogTotals(slow, self.NotChecked(rows, slow))
 		self.notifier.Note("\n".join([head] + lines), severity, urgent=True) # ahead of the messages still waiting
 
+	def NotStarted(self, why, timeout=FINISH_S):
+		"""
+		In place of Start and Stop, for a recording that did not start
+		(requireAllCameras): a critical alert, recording.json "failed" (what waits
+		for this recording's end, campy-box, then ends), and the alert waited for.
+		"""
+		self.startedAt = Wall()
+		self.notifier.Note("No recording: {} did not start. {}".format(self.Session(), why), notify.CRITICAL, urgent=True)
+		self.lastError = {"time": Wall(), "text": why}
+		self.WriteStatus("failed")
+		self.notifier.Finish(timeout, "campy-acquire")
+
 	def LogTotals(self, slow, unchecked=""):
 		# Into alerts.log, for the After the recording card (endsummary.Alerts): the slow cameras, the pulses each camera
 		# missed that the others got, and the cameras that nothing could tell to be slow (NotChecked's text). None shows in
