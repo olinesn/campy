@@ -38,7 +38,11 @@ the tests read and change. Its SpikeGLX:
   refuses_ahead  fetch fails a read that starts at or past the newest sample
               (none has come yet), for both streams, instead of answering it
               with no samples (default false). It models a SpikeGLX that says
-              "nothing yet" with an error; the real one isn't known to
+              "nothing yet" with an error; by its source (CmdServer.cpp's
+              fetch, AIQ.cpp's getNSampsFromCt) the real one gives no samples
+  t_run       when the run's first sample came; null in a run (running true):
+              still starting, its count 0 and each fetch without samples, as
+              SpikeGLX's is while it sets its probes up
   camera      the OneBox's camera pulses (js 1: XA0-11, XD0, SY0, at 30,303 a
               second), on XD0's bit "bit": {"fps": 60, "bit": 2, "bouts":
               [[start s from the run's start, pulses], ...]}, each pulse 3 ms
