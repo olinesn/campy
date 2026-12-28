@@ -364,13 +364,14 @@ class Notifier:
 
 	# ------------------------------------------------------------------ what callers say
 
-	def Problem(self, key, text, severity=WARNING, remind=True, names=()):
+	def Problem(self, key, text, severity=WARNING, remind=True, names=(), wait=False):
 		"""
 		A problem, now. Sent once while it lasts (reminders aside); its text may
 		change meanwhile. remind False: no reminders (a camera that has stopped
 		for good: once is enough). names: the cameras it is about, when it is
 		about several: said again when one is among them that the last message
-		didn't name (while it comes and goes: that no message named).
+		didn't name (while it comes and goes: that no message named). wait: not
+		yet, as more may come: a later call says it (worse: at once all the same).
 		"""
 		severity = severity if severity in LEVELS else WARNING
 		with self.lock:
@@ -383,9 +384,9 @@ class Notifier:
 				if worse: # said again, as it is now
 					alert.severity = severity
 					self.Say(alert, "worse", text)
-				elif new:
+				elif new and not wait:
 					self.Say(alert, "joined", "also {}: {}".format(", ".join(new), text))
-				if worse or new:
+				if worse or new and not wait:
 					alert.names = set(names) | (alert.names if alert.flapping else set())
 				self.SaveState()
 				self.Tick()

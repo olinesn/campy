@@ -409,12 +409,13 @@ def Stall(rig, seconds, stalled=None):
 def test_a_disk_stall_in_every_camera_is_one_message(monkeypatch, tmp_path):
 	# The EVO-X2's SSD stopped taking writes for 10-16 s: every camera's queue fills, then frames are dropped. Each
 	# camera's warning, worse, dropped frames and both resolutions were 15 messages for 3 cameras (40 for 8): now 5,
-	# each saying every camera. Camera2's stall shows a second after the others': within GROUP_S, it joins them
+	# each saying every camera. Camera2's stall shows a second after the others': within GROUP_S, it joins them, and the
+	# message about dropped frames is sent once more, with it (the other one became worse, which names it)
 	rig = Rig(monkeypatch, tmp_path).Start()
 	rig.Run(30)
 	Stall(rig, 13, {0: 0, 1: 0, 2: 1})
 	sent = rig.Sent()[1:]
-	assert len(sent) == 3, sent
+	assert len(sent) == 4, sent
 	assert sent[0].startswith(":large_orange_circle: *Test rig*: 2 cameras at once: frames waiting for ffmpeg. The "
 		"disk or the encoder has stalled: frames are dropped once it reaches 100 %.\n- Camera0: 3.0 s of frames "
 		"waiting for ffmpeg (30% of writeQueueMaxSec 10 s); it took ")
@@ -423,12 +424,13 @@ def test_a_disk_stall_in_every_camera_is_one_message(monkeypatch, tmp_path):
 	assert "\n- Camera2: 7.0 s of frames waiting" in sent[1]
 	assert sent[2].startswith(":red_circle: *Test rig*: 2 cameras at once: frames dropped: more than "
 		"writeQueueMaxSec (10 s) of frames were waiting for ffmpeg.\n- Camera0: dropped 30 frames in the last ")
+	assert sent[3].startswith(":red_circle: *Test rig*: also Camera2: 3 cameras at once: frames dropped: more than ")
 	# Each camera's own problems: on the console, and in recording.json
 	assert len([t for t in rig.said if t.startswith("Alert: Camera") and "of frames waiting for ffmpeg (" in t]) == 3
 	assert sorted(p["key"] for p in rig.watch.Status("recording")["open"]) == ["Camera0/drops", "Camera0/queue",
 		"Camera1/drops", "Camera1/queue", "Camera2/drops", "Camera2/queue"]
 	Stall(rig, int(watch.DROPS_CLEAR_S) + 10) # the disk takes writes again: caught up
-	resolved = rig.Sent()[4:]
+	resolved = rig.Sent()[5:]
 	assert len(resolved) == 2, resolved
 	assert resolved[0].startswith(":white_check_mark: *Test rig*: resolved, after ") and resolved[0].endswith(
 		": 3 cameras:\n- Camera0: caught up (0.0 s of frames waiting for ffmpeg)\n- Camera1: caught up (0.0 s of "
@@ -439,7 +441,7 @@ def test_a_disk_stall_in_every_camera_is_one_message(monkeypatch, tmp_path):
 	# The same stall again, 20 min on: 3 messages again, not "coming and going"
 	rig.Run(1200)
 	Stall(rig, 13, {0: 0, 1: 0, 2: 0})
-	assert len(rig.Sent()) == 6 + 3 and rig.Sent()[6].startswith(":large_orange_circle: *Test rig*: 3 cameras at once")
+	assert len(rig.Sent()) == 7 + 3 and rig.Sent()[7].startswith(":large_orange_circle: *Test rig*: 3 cameras at once")
 
 
 def test_one_cameras_stall_while_the_others_record_is_its_own(monkeypatch, tmp_path):

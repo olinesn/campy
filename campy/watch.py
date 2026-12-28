@@ -107,8 +107,9 @@ frames, no frames, slow, a recording ended, USB 2), starting in the same check, 
 one message ("3 cameras at once: ...", key cameras/<kind>), and so is their
 resolution, once each camera's is over: a disk that stalls fills every
 camera's queue at once. A camera whose problem starts within GROUP_S (5 s) of
-theirs joins them, and the message is sent again, naming it ("also Camera2: 3
-cameras at once: ..."): at most twice, at the two checks in that time. Each camera's own problem is still said on the
+theirs joins them, and once those 5 s are over the message is sent again, naming
+every such camera ("also Camera2: 3 cameras at once: ..."), unless it was sent
+again meanwhile because it became worse. Each camera's own problem is still said on the
 console, and listed in recording.json.
 
 How it ended (Stop) is said last in campy-acquire, after the trigger has
@@ -412,7 +413,7 @@ class Watch:
 		then holds up no more.
 		"""
 		self.Halt()
-		self.Step("grouping", self.Group, self.clock())
+		self.Step("grouping", lambda now: self.Group(now, final=True), self.clock())
 		try:
 			self.Ended(failures or {}, error)
 		except Exception as e:
@@ -492,10 +493,11 @@ class Watch:
 		name, _, kind = key.rpartition("/")
 		return kind if kind in GROUPS and name in self.names else None
 
-	def Group(self, now):
+	def Group(self, now, final=False):
 		# The problems raised in this check, of a kind in GROUPS: in two cameras or more, or into a group of that
 		# kind that began within GROUP_S, one message; one camera's, alone. Then each group's message, as its
-		# cameras' problems are now (the notifier sends it again only when it is worse, or has a camera it hasn't named)
+		# cameras' problems are now (the notifier sends it again only when it is worse, or, once no
+		# more can join it (final: the recording has ended), for the cameras it hasn't named)
 		pending, self.pending = [k for k in self.pending if k in self.problems], []
 		for kind in GROUPS:
 			new = [k for k in pending if self.Kind(k) == kind]
@@ -522,7 +524,7 @@ class Watch:
 			if members:
 				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras),
 					max((p.severity for p in members), key=notify.LEVELS.get), remind=any(p.remind for p in members),
-					names=[self.names[c] for c in cameras])
+					names=[self.names[c] for c in cameras], wait=now - group.began <= GROUP_S and not final)
 
 	def Name(self, key):
 		return key.rpartition("/")[0]

@@ -92,7 +92,8 @@ def test_cameras_lost_one_after_another_are_each_named_without_a_flood(monkeypat
 	for name in NAMES:
 		assert any("- {}: the camera is gone".format(name) in t or "*: {}: the camera is gone".format(name) in t for t in
 			sent), (name, sent)
-	assert len(sent) == 7 # one at each check, at most
+	assert len(sent) == 6 # the two; the two that joined them, in one; and one each for the four after
+	assert "*: also Camera2, Camera3: 4 cameras at once: " in sent[1] or "*: also Camera2, Camera3: 4 cameras at once: " in sent[2]
 
 
 def test_two_that_join_at_one_check_are_one_message(monkeypatch, tmp_path):
@@ -107,7 +108,32 @@ def test_two_that_join_at_one_check_are_one_message(monkeypatch, tmp_path):
 
 
 def test_a_camera_back_while_its_group_is_open(monkeypatch, tmp_path):
-	# Camera0 is plugged back in as Camera2 goes, and then goes again: the message sent in between says neither
+	# Camera0 is plugged back in as Camera2 goes, and goes again once the message about Camera2 has gone, without it
+	rig = Rig(monkeypatch, tmp_path, names=NAMES[:4], cameraMake="flir").Start()
+	rig.Run(20)
+	lose(rig, 0, 1)
+	rig.Run(2, cameras=[2, 3])
+	back(rig, 0)
+	lose(rig, 2)
+	rig.Run(4, cameras=[0, 3])
+	assert firsts(rig)[1:] == ["also Camera2: 2 cameras at once: their recordings have ended."]
+	assert "Camera0" not in rig.Sent()[-1] and "- Camera1: " in rig.Sent()[-1] and "- Camera2: " in rig.Sent()[-1]
+	lose(rig, 0)
+	rig.Run(30, cameras=[3])
+	assert len(rig.Sent()) == 4 and firsts(rig)[2].startswith("Camera0: the camera is gone")
+	for c in range(3):
+		back(rig, c)
+	rig.Run(10)
+	assert rig.watch.groups == [] and rig.notifier.Open() == []
+	over = [t.split("resolved, after ")[1].split("\n") for t in rig.Sent()[4:]]
+	assert sorted(len(t) for t in over) == [1, 4] # Camera0's own, and the group's
+	(group,) = [t for t in over if len(t) == 4]
+	assert group[0].endswith(": 3 cameras:") and sorted(line.split(":")[0] for line in group[1:]) == ["- Camera0", "- Camera1",
+		"- Camera2"]
+
+
+def test_a_camera_back_and_gone_again_as_another_joins(monkeypatch, tmp_path):
+	# All within the group's 5 s: one more message, with every camera that is gone; and each is over once in the last one
 	rig = Rig(monkeypatch, tmp_path, names=NAMES[:4], cameraMake="flir").Start()
 	rig.Run(20)
 	lose(rig, 0, 1)
@@ -115,18 +141,28 @@ def test_a_camera_back_while_its_group_is_open(monkeypatch, tmp_path):
 	back(rig, 0)
 	lose(rig, 2)
 	rig.Run(2, cameras=[0, 3])
-	assert firsts(rig)[1:] == ["also Camera2: 2 cameras at once: their recordings have ended."]
-	assert "Camera0" not in rig.Sent()[-1] and "- Camera1: " in rig.Sent()[-1] and "- Camera2: " in rig.Sent()[-1]
 	lose(rig, 0)
 	rig.Run(30, cameras=[3])
-	assert firsts(rig)[2:] == ["also Camera0: 3 cameras at once: their recordings have ended."]
+	assert firsts(rig)[1:] == ["also Camera2: 3 cameras at once: their recordings have ended."]
+	assert [line.split(":")[0] for line in rig.Sent()[-1].split("\n")[1:]] == ["- Camera0", "- Camera1", "- Camera2"]
 	for c in range(3):
 		back(rig, c)
 	rig.Run(10)
-	assert len(rig.Sent()) == 5 and rig.watch.groups == [] and rig.notifier.Open() == []
-	over = rig.Sent()[-1].split("\n")
-	assert over[0].endswith(": 3 cameras:") and [line.split(":")[0] for line in over[1:]] == ["- Camera1", "- Camera2",
-		"- Camera0"] or [line.split(":")[0] for line in over[1:]] == ["- Camera0", "- Camera1", "- Camera2"], over
+	assert len(rig.Sent()) == 4 and [line.split(":")[0] for line in sorted(rig.Sent()[-1].split("\n")[1:])] == [
+		"- Camera0", "- Camera1", "- Camera2"] and ": 3 cameras:\n" in rig.Sent()[-1]
+
+
+def test_a_camera_that_joins_as_the_recording_ends_is_named(monkeypatch, tmp_path):
+	# The recording ends within the group's 5 s: said then, not left waiting
+	rig = Rig(monkeypatch, tmp_path, names=NAMES[:4]).Start()
+	rig.Run(20)
+	lose(rig, 0, 1)
+	rig.Run(2, cameras=[2, 3])
+	lose(rig, 2)
+	rig.Run(2, cameras=[3])
+	assert len(rig.Sent()) == 2
+	rig.watch.Stop({})
+	assert "also Camera2: 3 cameras at once: " in rig.Sent()[2] and "also Camera2" in logged(rig, "joined")[0]["text"]
 
 
 def test_a_camera_back_and_gone_again_with_nothing_said_between_is_not_said_twice(monkeypatch, tmp_path):
@@ -143,7 +179,7 @@ def test_a_camera_back_and_gone_again_with_nothing_said_between_is_not_said_twic
 
 
 @pytest.mark.parametrize("severity", [notify.WARNING, notify.CRITICAL])
-def test_a_late_camera_of_another_kind_is_named_at_once(monkeypatch, tmp_path, severity):
+def test_a_late_camera_of_another_kind_is_named(monkeypatch, tmp_path, severity):
 	# Frames waiting for ffmpeg: a warning that a third camera joined was named 30 min later, by the reminder
 	rig = Rig(monkeypatch, tmp_path, names=NAMES[:4], writeQueueMaxSec="None").Start()
 	rig.Run(20)
@@ -158,6 +194,8 @@ def test_a_late_camera_of_another_kind_is_named_at_once(monkeypatch, tmp_path, s
 			for k in range(4):
 				rig.Frame(k, 30, queued=waits if k in held else 0)
 		rig.watch.Check()
+	rig.clock.now += 4
+	rig.watch.Check()
 	assert [t.split(". ")[0] for t in firsts(rig)] == ["2 cameras at once: frames waiting for ffmpeg",
 		"also Camera2: 3 cameras at once: frames waiting for ffmpeg"]
 
@@ -185,7 +223,7 @@ def test_other_cameras_in_a_problem_that_comes_and_goes_are_named_once(monkeypat
 	for _ in range(4):
 		once("C", "D")
 		once("A", "B")
-	assert [t.split(": ", 1)[1] for t in sent[before:]] == ["also C, D: gone: C D"]
+	assert [t.split("*Rig*: ", 1)[1] for t in sent[before:]] == ["also C, D: gone: C D"]
 
 
 def test_a_worse_message_names_the_camera_that_joined(monkeypatch):
@@ -219,8 +257,7 @@ class Held:
 
 def saved(folder, name, **totals):
 	# metadata.csv as campy's cameras write it
-	params = dict(configurator.DefaultParams(), cameraName=name, videoFolder=os.path.join(folder, name), frameRate=60)
-	os.makedirs(params["videoFolder"], exist_ok=True)
+	params = dict(configurator.DefaultParams(), cameraName=name, videoFolder=folder, frameRate=60)
 	unicam.WriteMetadata(dict(params, **dict({"totalFrames": 3285, "framesWritten": 3285, "framesDropped": 0}, **totals)))
 
 
@@ -269,8 +306,7 @@ def test_a_held_metadata_leaves_what_the_log_says(folder, monkeypatch):
 def test_the_card_reads_a_held_log_and_launcher_again(tmp_path, monkeypatch):
 	# The other files the card is made from: the end line of a camera without totals, and a recording with Video off
 	one = str(tmp_path / "one")
-	params = dict(configurator.DefaultParams(), cameraName="Camera0", videoFolder=os.path.join(one, "Camera0"))
-	os.makedirs(params["videoFolder"])
+	params = dict(configurator.DefaultParams(), cameraName="Camera0", videoFolder=one)
 	unicam.WriteMetadata(params) # as the camera opened: no totals
 	os.makedirs(os.path.join(one, "logs"))
 	with open(os.path.join(one, endsummary.ACQUIRE_LOG), "w") as f:
@@ -289,7 +325,7 @@ def test_the_card_reads_a_held_log_and_launcher_again(tmp_path, monkeypatch):
 
 
 def test_a_camera_that_never_closed_is_still_said(folder):
-	params = dict(configurator.DefaultParams(), cameraName="Camera1", videoFolder=os.path.join(folder, "Camera1"))
+	params = dict(configurator.DefaultParams(), cameraName="Camera1", videoFolder=folder)
 	unicam.WriteMetadata(params)
 	assert texts(endsummary.Summary(folder)) == ["Camera1 stopped without closing (no totals in its metadata.csv)"]
 	assert post.CleanStop(folder) == (False, "Camera1 stopped without closing (no totals in its metadata.csv)")
