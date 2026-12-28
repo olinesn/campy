@@ -31,6 +31,8 @@ camera a camera index or * (every camera), from its frame-th frame on:
 	        own pulses from there, whatever numbers campy gives its frames
 	late    the camera takes <seconds> more to open, so it is ready late (its frame: 0, not used). One that fails to
 	        open needs no fault: leave its clip out
+	free    the camera runs free: its frames come from when it is ready,
+	        not from campy's start (its frame: 0, not used)
 "*:stall@60+5" pauses every camera after 60 frames for 5 s; "1:lost@20+5"
 unplugs camera 1 at its frame 20, and plugs it back in 5 s later.
 """
@@ -351,15 +353,15 @@ def ClipFrames(path, timeout=30):
 
 
 def OpenCamera(cam_params):
-	for kind, _, seconds in Faults(cam_params.get("n_cam", 0)):
-		if kind == "late":
-			time.sleep(seconds)
+	faults = Faults(cam_params.get("n_cam", 0))
+	time.sleep(sum(seconds for kind, _, seconds in faults if kind == "late"))
 
 	# Open video reader for emulation
 	full_file_name = ClipPath(cam_params)
 	# pixelFormatInput "gray": one channel, as a Mono8 camera's frames (imageio read them as RGB)
 	clip = Clip(full_file_name, gray=str(cam_params.get("pixelFormatInput")) == "gray")
-	camera = EmulatedCamera(clip, cam_params["frameRate"], _start, Faults(cam_params.get("n_cam", 0)))
+	camera = EmulatedCamera(clip, cam_params["frameRate"],
+		None if any(kind == "free" for kind, _, _ in faults) else _start, faults)
 	try:
 		camera.baseGain = camera.gain = float(cam_params.get("cameraGain", 0) or 0)
 	except (TypeError, ValueError):

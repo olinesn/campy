@@ -180,6 +180,20 @@ def test_a_camera_ready_too_late_refuses_the_recording(tmp_path):
 	assert data["end"]["notStarted"]["missing"] == {"Camera1": "not ready after 10 s (readyTimeoutSec)"}
 
 
+def test_a_free_running_cameras_frames_are_kept_in_a_folder_that_is_no_recording(tmp_path):
+	# Camera0 sends frames from the moment it is ready, whatever campy's trigger does; Camera1 is ready too late
+	proc, out, folder = record(tmp_path, seconds=60, extra=[ON], environ={"CAMPY_EMU_FAULTS": "0:free@0;1:late@0+16"})
+	assert proc.returncode == 3, out
+	data = Json(folder / "session.json")
+	n = len(np.load(str(folder / "Camera0" / "hosttimes.npy")))
+	assert data["status"] == "not_started" and data["end"]["cameras"][0]["framesWritten"] == n > 20
+	assert frames(folder, "Camera0") == n and not (folder / "Camera1").exists() # its video whole and closed
+	assert "hold only the {} frames".format(n) in (folder / newfiles.NOT_A_RECORDING).read_text(encoding="utf-8")
+	assert "{} frames came while campy waited".format(n) in out
+	assert post.CleanStop(str(folder)) == (False, post.NothingRecorded(str(folder)))
+	assert post.NothingRecorded(str(folder)).startswith("no recording was made: ")
+
+
 def test_with_every_camera_ready_it_records_as_ever(tmp_path):
 	proc, out, folder = record(tmp_path, extra=[ON])
 	assert proc.returncode == 0, out
