@@ -183,6 +183,43 @@ def test_a_clean_recording_puts_cameras_and_audio_on_lab_time_within_their_targe
 	assert isinstance(s["CamA"]["start_lab_ns"], int) and s["CamA"]["start_lab_ns"] > 1.79e18
 
 
+def test_a_recorders_verdict_says_beside_it_that_the_datas_own_delay_is_not_in_it(rec, capsys):
+	# A recorder is graded on its sync input. How late its sound or voltage sits in the file against that input is not
+	# measured, and could be over the target: "MEETS" stood alone on the screen and in the lab's database, and only
+	# labclock.json said so
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	assert labsync.Main([str(rec)]) == 0 # the verdict itself is as before: the sync input meets the target
+	lines = capsys.readouterr().out.splitlines()
+	s = {x["name"]: x for x in json.loads((rec / "labclock.json").read_text())["streams"]}
+	assert s["audio"]["verdict"] == "meets" and "error_p99_us" in s["audio"]
+	at = next(i for i, x in enumerate(lines) if x.split()[:1] == ["audio"])
+	assert "MEETS" in lines[at] and "its sync input's times only" in lines[at + 1] and "isn't measured" in lines[at + 1]
+	assert lines[at + 1].strip() == s["audio"]["notes"][-1]
+	assert sum("sync input's times only" in x for x in lines) == 1 and s["CamA"]["notes"] == [] # not of a camera
+	written = (rec / "session.json").read_text()
+	lab_time = json.loads(written)["lab"]["sync"]["labTime"]
+	assert lab_time["streams"]["audio"] == "meets" and lab_time["dataDelayUs"] == {"audio": None} # null, never 0
+
+
+@pytest.mark.parametrize("case", ["no match", "no lab time"])
+def test_a_recorder_with_no_lab_time_has_no_note_on_what_its_times_leave_out(rec, case):
+	sync = start(rec)
+	board = Board()
+	if case == "no match": # another recording's sync line in the .wav
+		clock(rec, sync, board)
+		audio(rec, dict(sync, seed=sync["seed"] + 1))
+	else: # no iobox-clock.json
+		audio(rec, sync)
+	session(rec, board)
+	_, text, s = run(rec)
+	assert s["audio"]["verdict"] == case and "sync input's times only" not in text
+
+
 def test_a_recording_with_no_lab_block_keeps_its_session_json_as_it_was(rec):
 	# A lab block marks a recording for the lab's database: campy-labsync adds to one, never makes one
 	sync = start(rec)

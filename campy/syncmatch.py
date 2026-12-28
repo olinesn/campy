@@ -364,8 +364,8 @@ def ReadSync(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_str
 	(rises, falls or None, recorder): ReadEdges's edges, as recorded, and what is known of the recorder:
 	{"sample_rate_hz": its own rate (a .wav's, an Open Ephys stream's), else None; "edge_rounding_s": how late its samples
 	show an edge on average, for Match to take off; "edge_rounding_from": where that comes from, in words; "data_delay_us":
-	None, since no recorder's is measured (NO_DATA_DELAY); and for Open Ephys
-	"stream"}. campy-syncmatch and campy-labsync both read a recorder here, so both take off the same delay.
+	None, since no recorder's is measured (NO_DATA_DELAY); and for Open Ephys "stream"}. campy-syncmatch and
+	campy-labsync both read a recorder here, so both take off the same rounding.
 
 	A sampled line (a .wav's bit, an Open Ephys TTL line) is read once per sample, so it shows each edge at its first
 	sample on the new level: the edge itself fell somewhere in the sample period before, half a sample earlier on average.

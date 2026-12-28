@@ -434,7 +434,7 @@ def test_a_sampled_recorders_half_sample_is_taken_off_the_frame_times_and_never_
 	first_samples, _, _ = syncmatch.ReadWavBit(str(tmp_path / "audio.wav"), 1, 0)
 	assert [round(float(r["recorder_s"]) * hz) for r in seen] == [int(s) for s in first_samples]
 	assert all(abs(float(r["recorder_s"]) * hz - round(float(r["recorder_s"]) * hz)) < 0.01 for r in seen)
-	# ...and less the delay the .json states, it lands on the .json's fit, its residual away
+	# ...and less the rounding the .json states, it lands on the .json's fit, its residual away
 	a, b = summary["lines"][0]["a"], summary["lines"][0]["b"]
 	assert summary["fit"] == "line" and len(seen) > 150
 	for r in seen:
