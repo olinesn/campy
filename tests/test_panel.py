@@ -1138,6 +1138,18 @@ console.log(JSON.stringify({
 	assert out["post"] == "After the recording"
 
 
+def test_what_could_not_be_checked_is_neither_green_nor_a_problem_on_the_page():
+	# How it went: each line's label and colour, by the levels of endsummary.Summary
+	script, fns = page_functions("tag", "summaryLine")
+	out = run_node("const esc = t => String(t).replace(/</g, '&lt;');\n" + fns + """
+console.log(JSON.stringify(Object.fromEntries(["ok", "note", "warn", "bad"].map(l => [l, summaryLine({level: l, text: "a <b"})]))));
+""")
+	assert out == {level: '<li><span class="tag {}">{}</span> a &lt;b</li>'.format(kind, label) for level, kind, label in (
+		("ok", "ok", "ok"), ("note", "calib", "not checked"), ("warn", "warn", "warning"), ("bad", "bad", "problem"))}
+	# Alone, it doesn't make the title "with problems"; the note on where the lines come from is there
+	assert 'hurt = SM && ["warn","bad"].includes(SM.level)' in script and '.hidden = !SM || SM.level == "ok"' in script
+
+
 def test_a_failed_start_shows_a_red_banner_and_sounds_an_alarm_until_stopped():
 	# After a start that recorded nothing, a red banner over the page, the tab's title and an alarm: at once, then every
 	# 10 s, until "Stop the alarm", kept over a reload; gone at the next Start. A trial was run on 2026-12-17 after a

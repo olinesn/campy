@@ -25,7 +25,13 @@ ephys or photometry system, a DAQ), then give this the recorder's rise times:
 
 Times are seconds, or samples with --sample-rate (a WAV's own rate is used).
 Only the sync line's edges: pulses of the wrong width (with falls given) are
-set aside as extra.
+set aside as extra. A .wav or Open Ephys line is sampled: each edge shows at
+its first sample on the new level, on average half a sample after the edge
+itself. That rounding is taken off the fit and the frame times (ReadSync), never
+off the pulses' own times, which stay as recorded. Edges given in seconds, or
+as sample numbers with --sample-rate, are taken as given. How late the
+recorder's own data sits in its file against its sync input is another matter,
+not measured for any recorder and not in these times (data_delay_us: null).
 
 What it does:
 - works out every planned rise from the seed: board microseconds from the
@@ -68,6 +74,13 @@ SEGMENT_S = 30.0 # a line per this many board seconds, when one line does not fi
 HOLD_GUARD_US = 50
 HOLD_AFTER_US = 10
 WAV_CHUNK_FRAMES = 1 << 22 # a WAV is read this many samples (per channel) at a time
+# A sync edge's rounding, in samples: an input read once per sample shows the edge at the next sample, so half a sample
+# late on average (ReadSync). Not the recorder's data's own delay against its sync input: NO_DATA_DELAY
+EDGE_ROUNDING_SAMPLES = 0.5
+SAID_ROUNDING = "half a sample: an input read once per sample shows an edge at the next sample"
+SAID_NO_ROUNDING = "none taken off: edges given as times or sample numbers"
+NO_DATA_DELAY = "how late the recorder's own data (sound, voltage) sits in its file against its sync input: not measured, and " \
+	"nothing is taken off for it"
 
 
 def SplitMix64(seed, j):
@@ -341,16 +354,43 @@ def ReadWavBit(path, channel=1, bit=0):
 
 def ReadEdges(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream=None):
 	"""(rises, falls or None), in seconds, sorted: from a .npy array, a csv/txt file, a .wav file's bit or an Open Ephys
-	recording's TTL line (see the top of this file)."""
+	recording's TTL line (see the top of this file). A sampled line's edges are its first samples on the new level."""
+	rises, falls, _, _ = _Read(path, sample_rate, wav_channel, wav_bit, oe_line, oe_stream)
+	return rises, falls
+
+
+def ReadSync(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream=None):
+	"""
+	(rises, falls or None, recorder): ReadEdges's edges, as recorded, and what is known of the recorder:
+	{"sample_rate_hz": its own rate (a .wav's, an Open Ephys stream's), else None; "edge_rounding_s": how late its samples
+	show an edge on average, for Match to take off; "edge_rounding_from": where that comes from, in words; "data_delay_us":
+	None, since no recorder's is measured (NO_DATA_DELAY); and for Open Ephys "stream"}. campy-syncmatch and
+	campy-labsync both read a recorder here, so both take off the same rounding.
+
+	A sampled line (a .wav's bit, an Open Ephys TTL line) is read once per sample, so it shows each edge at its first
+	sample on the new level: the edge itself fell somewhere in the sample period before, half a sample earlier on average.
+	Edges given in seconds, or as sample numbers with --sample-rate, get none: campy can't tell first samples from times
+	already corrected.
+	"""
+	rises, falls, rate, stream = _Read(path, sample_rate, wav_channel, wav_bit, oe_line, oe_stream)
+	recorder = dict(sample_rate_hz=float(rate) if rate else None, edge_rounding_s=EDGE_ROUNDING_SAMPLES / float(rate) if
+		rate else 0.0, edge_rounding_from=SAID_ROUNDING if rate else SAID_NO_ROUNDING, data_delay_us=None)
+	if stream is not None:
+		recorder["stream"] = stream
+	return rises, falls, recorder
+
+
+def _Read(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream=None):
+	"""(rises, falls or None, the recorder's own sample rate or None, an Open Ephys stream's name or None)."""
 	from campy import openephys
 	if openephys.IsOpenEphys(path):
-		rises, falls, _ = openephys.ReadTtl(path, oe_line, oe_stream, sample_rate)
-		return rises, falls
+		rises, falls, info = openephys.ReadTtl(path, oe_line, oe_stream, sample_rate)
+		return rises, falls, info["sample_rate"], info["stream"]
 	if path.lower().endswith(".wav"):
 		rises, falls, rate = ReadWavBit(path, wav_channel, wav_bit)
 		if sample_rate and float(sample_rate) != rate:
 			raise SystemExit("{}: its samples are {:g} a second, not --sample-rate {:g}".format(path, rate, sample_rate))
-		return rises / float(rate), falls / float(rate)
+		return rises / float(rate), falls / float(rate), rate, None
 	if path.lower().endswith(".npy"):
 		data = np.asarray(np.load(path), np.float64)
 	else:
@@ -382,7 +422,7 @@ def ReadEdges(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_st
 		rises = rises / float(sample_rate)
 		falls = None if falls is None else falls / float(sample_rate)
 	order = np.argsort(rises, kind="stable")
-	return rises[order], (None if falls is None else falls[order])
+	return rises[order], (None if falls is None else falls[order]), None, None
 
 
 # ------------------------------------------------------------------ matching
@@ -532,15 +572,19 @@ def Nearest(planned, board):
 	return k, board - planned[k]
 
 
-def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line_us=None, until_s=None):
+def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line_us=None, until_s=None, rounding_s=0.0):
 	"""
 	The recorder's rises (seconds) matched to the board's plan. segment_s: None
 	= one line if it fits to line_us (default 100 us), else SEGMENT_S segments; 0 =
 	one line always; a number = segments that long. Returns a dict: the map
 	(ClockMap), "pulse" (each rise's planned pulse, -1 for none), "good" (rises
 	of the right width), the planned rises (board us), and the summary numbers.
+	rounding_s: how late the recorder's samples show an edge (ReadSync's edge_rounding_s):
+	the map is from board time to when the edge itself fell on the recorder's
+	clock, so the residuals are of rises_s less rounding_s.
 	"""
-	rises = np.asarray(rises_s, np.float64)
+	rises = np.asarray(rises_s, np.float64) - rounding_s
+	falls_s = None if falls_s is None else np.asarray(falls_s, np.float64) - rounding_s
 	width_us = float(sync["width_us"])
 	if falls_s is not None:
 		width = (np.asarray(falls_s, np.float64) - rises) * 1e6
@@ -607,7 +651,7 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	rate = cmap.Rate()
 	return dict(map=cmap, pulse=all_pulse, good=good, residual_us=residual, planned_us=planned, missing=missing,
 		mode=mode, segment_s=seg, rates_found=rates,
-		offset_s=float(cmap.ToRecorder(0.0)), rate=rate, drift_ppm=(rate - 1) * 1e6)
+		offset_s=float(cmap.ToRecorder(0.0)), rate=rate, drift_ppm=(rate - 1) * 1e6, rounding_s=float(rounding_s))
 
 
 def FrameTimes(result, rule, frames):
@@ -627,6 +671,7 @@ def FrameTimes(result, rule, frames):
 # ------------------------------------------------------------------ the command
 
 def Rows(rises, falls, result):
+	"""One row per pulse, at the time it was recorded; a missing one, at the time the recorder would have shown it."""
 	planned, pulse, residual = result["planned_us"], result["pulse"], result["residual_us"]
 	cmap = result["map"]
 	rows = []
@@ -639,7 +684,7 @@ def Rows(rises, falls, result):
 			row["note"] = "extra: {}".format("a pulse the board didn't plan" if result["good"][i] else "not the sync pulse's width")
 		rows.append(row)
 	for j in result["missing"]:
-		rows.append(dict(recorder_s=round(float(cmap.ToRecorder(planned[j] / 1e6)), 7), pulse=int(j),
+		rows.append(dict(recorder_s=round(float(cmap.ToRecorder(planned[j] / 1e6)) + result["rounding_s"], 7), pulse=int(j),
 			board_s=round(planned[j] / 1e6, 6), note="missing: planned, not on the recorder"))
 	rows.sort(key=lambda r: r["recorder_s"])
 	return rows
@@ -676,8 +721,10 @@ def Run(argv=None):
 		sync = json.load(f)
 	if "sync" in sync and isinstance(sync["sync"], dict): # a trigger.json-style record holding it
 		sync = sync["sync"]
-	rises, falls = ReadEdges(args.edges, args.sample_rate, args.wav_channel, args.wav_bit, args.oe_line, args.oe_stream)
-	result = Match(rises, sync, falls, args.max_rate_error, args.segment_s, args.line_us, args.until_s)
+	rises, falls, recorder = ReadSync(args.edges, args.sample_rate, args.wav_channel, args.wav_bit, args.oe_line,
+		args.oe_stream)
+	rounding_s = recorder["edge_rounding_s"]
+	result = Match(rises, sync, falls, args.max_rate_error, args.segment_s, args.line_us, args.until_s, rounding_s)
 	rows = Rows(rises, falls, result)
 	res = result["residual_us"][result["pulse"] >= 0]
 	extra = int((result["pulse"] < 0).sum())
@@ -686,10 +733,16 @@ def Run(argv=None):
 		fit=result["mode"], segment_s=result["segment_s"], recorder_s_at_board_0=result["offset_s"],
 		recorder_s_per_board_s=result["rate"], drift_ppm=result["drift_ppm"],
 		residual_us_max=float(np.abs(res).max()), residual_us_rms=float(np.sqrt((res ** 2).mean())),
+		sample_rate_hz=recorder["sample_rate_hz"], edge_rounding_us=round(rounding_s * 1e6, 3),
+		edge_rounding_from=recorder["edge_rounding_from"], data_delay_us=recorder["data_delay_us"], data_delay=NO_DATA_DELAY,
 		lines=[dict(from_board_s=None if np.isinf(lo) else float(lo), a=a, b=b)
 			for (a, b), lo in zip(result["map"].lines, result["map"].bounds)])
 	print("{} rises, {} matched to the board's plan (seed {}), {} missing, {} extra.".format(len(rises), summary["matched"],
 		sync["seed"], summary["missing"], extra))
+	if rounding_s:
+		print("Taken off the fit and the frame times: {:.1f} us, the sync edges' rounding ({}). The pulses' own times stay as "
+			"recorded.".format(rounding_s * 1e6, recorder["edge_rounding_from"]))
+	print("Not in these times: {}.".format(NO_DATA_DELAY))
 	print("Board time 0 is recorder time {:.6f} s.".format(result["offset_s"]))
 	print("The recorder counts {:.9f} s per second of the board's clock: {:+.1f} ppm ({:+.1f} ms an hour).".format(
 		result["rate"], result["drift_ppm"], result["drift_ppm"] * 3.6))

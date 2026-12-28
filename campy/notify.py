@@ -263,6 +263,18 @@ def Channels(settings, say=None):
 	return out, heartbeat
 
 
+def CutShort(path):
+	# Whether this file's last line has no end: a disk full for a moment took only its first part. The next one goes on a
+	# line of its own, or neither can be read
+	try:
+		with open(path, "rb") as f:
+			size = f.seek(0, os.SEEK_END)
+			f.seek(max(0, size - 1))
+			return f.read() not in (b"", b"\n")
+	except OSError:
+		return False # it may be written, but not read: as before
+
+
 def Duration(seconds):
 	s = int(round(max(0, seconds)))
 	if s < 60:
@@ -629,16 +641,18 @@ class Notifier:
 	def Log(self, severity, key, kind, status, body):
 		# One JSON line: time, key, severity, event (problem, worse, flapping, still, resolved, note, ping, ...),
 		# state (open, resolved; none for a note), status (queued, sent to ..., FAILED on ...), text
+		# False: it could not be written
 		if not self.log:
-			return
+			return True
 		line = {"time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "key": key,
 			"severity": severity, "event": kind, "state": STATES.get(kind), "status": status,
 			"text": re.sub(r"^:[a-z_]+: (\*[^*]*\*: )?", "", body) if body else None}
 		try:
 			with open(self.log, "a", encoding="utf-8") as f:
-				f.write(strictjson.dumps(line) + "\n")
+				f.write(("\n" if CutShort(self.log) else "") + strictjson.dumps(line) + "\n")
 		except OSError:
-			pass
+			return False
+		return True
 
 	# ------------------------------------------------------------------ state, between runs
 

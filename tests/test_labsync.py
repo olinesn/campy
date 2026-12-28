@@ -183,6 +183,43 @@ def test_a_clean_recording_puts_cameras_and_audio_on_lab_time_within_their_targe
 	assert isinstance(s["CamA"]["start_lab_ns"], int) and s["CamA"]["start_lab_ns"] > 1.79e18
 
 
+def test_a_recorders_verdict_says_beside_it_that_the_datas_own_delay_is_not_in_it(rec, capsys):
+	# A recorder is graded on its sync input. How late its sound or voltage sits in the file against that input is not
+	# measured, and could be over the target: "MEETS" stood alone on the screen and in the lab's database, and only
+	# labclock.json said so
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	audio(rec, sync)
+	session(rec, board)
+	assert labsync.Main([str(rec)]) == 0 # the verdict itself is as before: the sync input meets the target
+	lines = capsys.readouterr().out.splitlines()
+	s = {x["name"]: x for x in json.loads((rec / "labclock.json").read_text())["streams"]}
+	assert s["audio"]["verdict"] == "meets" and "error_p99_us" in s["audio"]
+	at = next(i for i, x in enumerate(lines) if x.split()[:1] == ["audio"])
+	assert "MEETS" in lines[at] and "its sync input's times only" in lines[at + 1] and "isn't measured" in lines[at + 1]
+	assert lines[at + 1].strip() == s["audio"]["notes"][-1]
+	assert sum("sync input's times only" in x for x in lines) == 1 and s["CamA"]["notes"] == [] # not of a camera
+	written = (rec / "session.json").read_text()
+	lab_time = json.loads(written)["lab"]["sync"]["labTime"]
+	assert lab_time["streams"]["audio"] == "meets" and lab_time["dataDelayUs"] == {"audio": None} # null, never 0
+
+
+@pytest.mark.parametrize("case", ["no match", "no lab time"])
+def test_a_recorder_with_no_lab_time_has_no_note_on_what_its_times_leave_out(rec, case):
+	sync = start(rec)
+	board = Board()
+	if case == "no match": # another recording's sync line in the .wav
+		clock(rec, sync, board)
+		audio(rec, dict(sync, seed=sync["seed"] + 1))
+	else: # no iobox-clock.json
+		audio(rec, sync)
+	session(rec, board)
+	_, text, s = run(rec)
+	assert s["audio"]["verdict"] == case and "sync input's times only" not in text
+
+
 def test_a_recording_with_no_lab_block_keeps_its_session_json_as_it_was(rec):
 	# A lab block marks a recording for the lab's database: campy-labsync adds to one, never makes one
 	sync = start(rec)
@@ -918,6 +955,37 @@ def test_an_open_ephys_stream_given_by_hand_is_put_on_lab_time(rec):
 	truth = board.Lab(np.rint(board_us).astype(np.int64))
 	lab = np.array([int(x["lab_ns"]) for x in pr], np.int64)
 	assert np.percentile(np.abs(lab - truth), 99) < 5_000 # 30 kHz samples (33 us), fitted through ~400 pulses
+
+
+def test_both_tools_take_off_the_one_shared_rounding_and_neither_moves_what_was_recorded(rec, monkeypatch):
+	# The sync edges' rounding is one value (syncmatch.EDGE_ROUNDING_SAMPLES): another one put there
+	# moves campy-syncmatch's fit and campy-labsync's lab times by the same time, and no pulse's own sample
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	path = audio(rec, sync)
+	session(rec, board)
+
+	def both():
+		_, _, s = run(rec, "--no-session")
+		summary, pulses = syncmatch.Run([str(path), "--sync", str(rec / "sync.json"), "--out", str(rec.parent / "alone")])
+		r = rows(rec, "audio")
+		return (s["audio"], summary, [x["sample"] for x in r], [p["recorder_s"] for p in pulses],
+			np.array([int(x["lab_ns"]) for x in r], np.int64))
+	stream, summary, sample, recorded, lab = both()
+	assert stream["edge_rounding_us"] == summary["edge_rounding_us"] == pytest.approx(0.5e6 / FS, abs=1e-3)
+	assert stream["edge_rounding_from"] == summary["edge_rounding_from"]
+	# The data's own delay is neither tool's to know: null, not 0, and said in words
+	assert stream["data_delay_us"] is None and summary["data_delay_us"] is None
+	assert stream["data_delay"] == summary["data_delay"] and "not measured" in stream["data_delay"]
+	assert '"data_delay_us": null' in (rec / "labclock.json").read_text()
+	monkeypatch.setattr(syncmatch, "EDGE_ROUNDING_SAMPLES", 2.5)
+	stream_, summary_, sample_, recorded_, lab_ = both()
+	assert stream_["edge_rounding_us"] == summary_["edge_rounding_us"] == pytest.approx(2.5e6 / FS, abs=1e-3)
+	assert sample_ == sample and recorded_ == recorded # as the recorder saw them
+	more_us = 2e6 / FS
+	assert (summary["recorder_s_at_board_0"] - summary_["recorder_s_at_board_0"]) * 1e6 == pytest.approx(more_us, abs=0.1)
+	assert np.abs((lab_ - lab) / 1e3 - more_us).max() < 1.5 # a sample is later on lab time by as much; board us are whole
 
 
 @pytest.mark.parametrize("change,said", [(dict(frame0_ns=None), "frame0_ns as a whole number, not None"),

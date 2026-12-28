@@ -1855,3 +1855,14 @@ def test_the_3d_thread_logs_a_sets_poses_before_what_only_the_next_set_needs(tmp
 		log.AddFinish(ms * 1e6)
 	log.Close()
 	assert log.Summary()["pose3d_after_ms"]["p50"] == 2.0 and "pose3d_ms" in log.Summary()
+
+
+def test_a_cameras_feed_says_whether_it_is_triggered():
+	# campy-watch leaves a triggered camera's rate to campy-acquire's own watch
+	def said(**params):
+		feed = livefeed.Feed(dict({"liveFeed": True, "cameraName": "Camera0", "n_cam": 0, "liveFeedName": name()}, **params))
+		return livefeed.Triggered(types.SimpleNamespace(Description=feed.Description))
+	assert said(cameraTrigger="Line3", cameraMake="flir") is True
+	assert said(cameraTrigger="None", cameraMake="flir") is False and said() is False
+	assert said(cameraTrigger="Line3", cameraMake="ratcam") is False # on its own clock
+	assert livefeed.Triggered(types.SimpleNamespace(Description=lambda: "")) is False # a campy from before

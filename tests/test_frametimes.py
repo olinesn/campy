@@ -898,3 +898,23 @@ def test_a_camera_back_is_numbered_on_its_pulse_whatever_the_delays(tmp_path, mo
 	assert number[j - 1] == trigger.lostAt and j == trigger.firstBack
 	pulses = np.array(trigger.pulses[j:j + len(number) - j])
 	assert len(number) - j > 30 and np.array_equal(number[j:], pulses + 1), (number[j:j + 4], pulses[:4] + 1)
+
+
+def test_trigger_gaps_learns_the_period_again_of_a_camera_slow_at_first():
+	# 27 frames a second for its first second and a half, and then at every pulse of a 40 Hz trigger: from 30 such steps
+	# in a row on, its pulses are counted in the trigger's period
+	gaps = frametimes.TriggerGaps()
+	t = [k / 27 for k in range(40)] + [1.475 + k / 40 for k in range(40)]
+	assert [gaps.Add(s, n) for n, s in enumerate(t, 1)] == [0] * 80 and gaps.period == pytest.approx(1 / 40)
+	assert gaps.Add(t[-1] + 5, 81) == 199
+
+
+def test_trigger_gaps_keeps_the_period_through_short_steps_now_and_then():
+	# A stray edge on the trigger line every second pulse: 50 short steps, never 30 in a row
+	gaps = frametimes.TriggerGaps()
+	t = [k / 40 for k in range(40)]
+	for k in range(40, 140, 2):
+		t += [k / 40, (k + 0.3) / 40, (k + 1) / 40]
+	for n, s in enumerate(t, 1):
+		gaps.Add(s, n)
+	assert gaps.period == pytest.approx(1 / 40) and gaps.missed == 0

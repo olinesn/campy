@@ -182,3 +182,50 @@ def test_copies_still_to_do_show_at_the_top_of_the_page_in_every_state():
 	assert page.index('id="bgcopy"') < page.index('id="typebox"') < page.index('id="during"')
 	assert '$("bgcopy").hidden = !now.length && !queued.length' in page
 	assert "You can start a new recording now" in page # and it says so
+
+
+def test_slow_and_missed_from_the_watchs_totals(tmp_path):
+	# The recording watch's totals, once each, in place of its alerts (whose counts are as they were then)
+	log = (alert("Camera2_mid/missed", "warning", "problem", "open", "Camera2_mid: no frame for 3 trigger pulses") +
+		alert("Camera2_mid/missed", "warning", "resolved", "resolved", "Camera2_mid: none missed for 2 min") +
+		alert("Camera1_topC/slow", "warning", "problem", "open", "Camera1_topC: 27.1 frames/s for the last 6 s") +
+		alert("cameras/slow", "warning", "total", None, "1 of 8 cameras slower than the trigger: Camera1_topC 27.1 of 60.0 "
+			"frames/s") +
+		alert("cameras/missed", "warning", "total", None, "1 of 8 cameras missed trigger pulses that the others got: "
+			"Camera2_mid 12"))
+	s = endsummary.Summary(recording(tmp_path, dropped={}, alerts=log))
+	assert s["level"] == "warn" and texts(s) == ["All 8 cameras: every frame that came was saved (3,285 frames each)",
+		"1 of 8 cameras slower than the trigger: Camera1_topC 27.1 of 60.0 frames/s",
+		"1 of 8 cameras missed trigger pulses that the others got: Camera2_mid 12"]
+
+
+def test_missed_pulses_from_the_alert_without_the_watchs_totals(tmp_path):
+	# A campy from before the totals, or one that was killed: the alert itself, though it was over by the end
+	log = (alert("Camera2_mid/missed", "warning", "problem", "open", "Camera2_mid: no frame for 3 trigger pulses (0.05 s) "
+		"that the other cameras got", time="2026-11-09T14:34:40-05:00") +
+		alert("Camera2_mid/missed", "warning", "resolved", "resolved", "Camera2_mid: none missed for 2 min",
+			time="2026-11-09T14:36:52-05:00"))
+	s = endsummary.Summary(recording(tmp_path, dropped={}, alerts=log))
+	assert s["level"] == "warn" and texts(s) == ["All 8 cameras: every frame that came was saved (3,285 frames each)",
+		"Warning at 2:34:40 PM, resolved at 2:36:52 PM: Camera2_mid: no frame for 3 trigger pulses (0.05 s) that the other "
+		"cameras got"]
+
+
+def test_dropped_frames_beside_a_slow_camera_are_both_said(tmp_path):
+	log = alert("cameras/slow", "warning", "total", None, "1 of 8 cameras slower than the trigger: Camera0_topB 27.1 of 60.0 "
+		"frames/s")
+	s = endsummary.Summary(recording(tmp_path, dropped={"Camera2_mid": 5}, alerts=log))
+	assert s["level"] == "bad" and texts(s, "warn") == ["1 of 8 cameras slower than the trigger: Camera0_topB 27.1 of 60.0 "
+		"frames/s"]
+	assert "saved" not in "\n".join(texts(s))
+
+
+def test_a_slow_alert_of_campy_watchs_that_was_over_changes_nothing(tmp_path):
+	# alerts-live.log: a camera that isn't triggered has no pulses to be out of step with. (Found missing by mutation
+	# testing, 27 December 2026)
+	folder = recording(tmp_path, dropped={})
+	with open(os.path.join(folder, "alerts-live.log"), "w") as f:
+		f.write(alert("live/Camera1_topC/slow", "warning", "problem", "open", "Camera1_topC: 27.1 frames/s, behind") +
+			alert("live/Camera1_topC/slow", "warning", "resolved", "resolved", "Camera1_topC: up to speed again"))
+	s = endsummary.Summary(folder)
+	assert s["level"] == "ok" and texts(s) == ["All 8 cameras: every frame saved (3,285 frames each)"]

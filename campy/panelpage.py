@@ -565,13 +565,13 @@ function render(s){
   const P = L.post || {};
   $("after").hidden = !(st=="post" || (["done","failed","ready","finishing"].includes(st) && L.folder));
   // What went wrong in it, from the files in its folder: until the next recording starts, and after the page or the panel is opened again
-  const SM = s.summary, hurt = SM && SM.level != "ok";
+  const SM = s.summary, hurt = SM && ["warn","bad"].includes(SM.level);
   const AQ = (L.parts||{}).acquire || {};
   $("afterwhen").textContent = AQ.ended ? "Ended at "+when(AQ.ended)+(rec.elapsed_s!=null ? ", after "+mins(rec.elapsed_s) : "") : "";
   $("summaryhead").hidden = !SM;
   $("aftertitle").textContent = afterTitle(st, L, hurt);
-  $("summary").innerHTML = SM ? SM.lines.map(x => "<li>"+tag(x.level=="ok"?"ok":x.level=="bad"?"problem":"warning", x.level)+" "+esc(x.text)+"</li>").join("") : "";
-  $("summarynote").hidden = !hurt;
+  $("summary").innerHTML = SM ? SM.lines.map(summaryLine).join("") : "";
+  $("summarynote").hidden = !SM || SM.level == "ok";
   const CJ = ((s.copies||{}).jobs||[]).find(j => L.folder && j.folder == L.folder);
   // The panel's own copy, in the background: copying (with how far it has got), waiting behind another, done or failed
   if(CJ) P.copy = {state: ["done","failed","copying"].includes(CJ.state) ? CJ.state : "waiting", message: copyText(CJ), bar: copyBar(CJ)};
@@ -662,6 +662,11 @@ function formShown(st){ return st=="ready" || st=="done" || st=="failed"; } // t
 function afterNext(st){
   // The after-recording card's last sentence: while the steps run, the start form is hidden and Start is refused
   return formShown(st) ? "You can start the next recording above at any time." : "You can start the next recording once these steps are done.";
+}
+function summaryLine(x){
+  // A line of How it went (endsummary.Summary). note: what couldn't be checked, in no colour: neither fine nor a problem
+  const [text, kind] = {ok: ["ok", "ok"], note: ["not checked", "calib"], bad: ["problem", "bad"]}[x.level] || ["warning", "warn"];
+  return "<li>"+tag(text, kind)+" "+esc(x.text)+"</li>";
 }
 function afterTitle(st, L, hurt){
   // The after-recording card's title. A start that failed before the cameras opened (L.clean.nothing, post.NothingRecorded)
