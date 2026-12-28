@@ -175,8 +175,8 @@ jobs:
         # came late) failed in 3 of 9 jobs (24-29 November 2026), against 3 of 50 at 4; Linux and ARM failed none of
         # 36 at 6. At 4 its suite takes about as long as the others' at 6.
         # --dist worksteal: a worker that has run out of tests takes some queued on another, so none waits behind
-        # a long test while others idle. --durations lists the 25 slowest, to see where the time goes when the job
-        # grows. The 'alone' test (campy-live-view's 100 fps frame-writer test, which the other workers' load holds
+        # a long test while others idle. --durations lists each test of 1 s or more, to see where the time goes when the job
+        # grows (tools/ci_time.py looks at that each week). The 'alone' test (campy-live-view's 100 fps frame-writer test, which the other workers' load holds
         # up) is skipped there, and runs on its own in the last step. The 'heavy' tests run in a job of their own
         # (part: heavy, above): beside them, tests timed against the clock (emulated cameras' frames, the simulated
         # boards, campy-acquire starting its ffmpegs) missed their deadlines now and then. With every test's CPU time
@@ -184,7 +184,7 @@ jobs:
         # keep more than one core busy (numba's threads); with test_ephystemplates.py and test_cagegrid.py, 62%. The
         # other tests mostly wait
         run: |
-          python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=25 -m "not alone and not heavy" tests
+          python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=0 --durations-min=1 -m "not alone and not heavy" tests
       - name: Test (CPU-heavy, apart)
         # The tests marked heavy (tests/conftest.py), on 3 workers among themselves, in a job of their own: they are
         # bound by the CPU, so more workers than the runner's 4 threads would only take turns
