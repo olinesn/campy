@@ -209,11 +209,29 @@ def test_a_step_it_says_it_finds_is_found_where_it_is_and_leaves_nothing_fit(mad
 	assert last["from_board_us"] <= far[:-2].min() and last["to_board_us"] >= far[:-2].max()
 
 
-@given(seconds=st.integers(170, 600), at=st.floats(0, 1), apart=st.floats(12, 75), size=st.integers(100_000, 2_000_000),
+@given(n=st.integers(3, 10), where=st.integers(0, 7), size=st.integers(60_000, 2_000_000), sign=st.sampled_from([-1, 1]),
+	scatter=st.integers(800, 5000), more=st.floats(1, 2.9), ppm=st.floats(-60, 60))
+def test_a_step_that_only_bends_its_piece_is_found_from_the_pieces_on_either_side(n, where, size, sign, scatter, more, ppm):
+	# Its line runs from the clock before the step to the clock after it, so it meets both neighbours, and scatters too little
+	# more than the others to be called bent: only the pieces on either side of it disagree
+	step, k, length, rate = sign * size, 1 + where % (n - 2), 30_000_000, 1000 * (1 + ppm * 1e-6)
+	segs = [dict(from_board_us=i * length, to_board_us=(i + 1) * length, board0_us=i * length + length // 2, lab0_ns=LAB0_NS +
+		int(round(rate * (i + 0.5) * length)) + (0 if i < k else step // 2 if i == k else step), ns_per_us=rate + (step / length
+		if i == k else 0), n=50, rejected=0, residual_rms_ns=scatter * (more if i == k else 1.0)) for i in range(n)]
+	found = clockfile.Steps(dict(segments=segs))
+	assert found and all(abs(abs(s["step_ns"]) - size) <= 10 for s in found)
+	assert any(s["at_board_us"] // length == k for s in found)
+	cf = clockfile.ClockFile(dict(route="a", fits=dict(a=dict(segments=segs))))
+	assert "fit" not in cf.Lab(np.arange(0, n * length, 1_000_000))[1]
+
+
+@given(more=st.just(0) | st.integers(0, 60) | st.integers(0, 400), at=st.floats(0, 1), apart=st.floats(12, 75), size=st.integers(100_000, 2_000_000),
 	jitter=st.sampled_from([0, 800, 5000]), sign=st.sampled_from([-1, 1]), seed=SEEDS)
-def test_two_steps_close_together_do_not_hide_each_other(seconds, at, apart, size, jitter, sign, seed):
+def test_two_steps_close_together_do_not_hide_each_other(more, at, apart, size, jitter, sign, seed):
 	# 100 us each, the same way, 12 to 75 s apart (campy pull request 824's table): each piece they bend swells the scatter
-	# the other is judged by. Neither is in the fit's first or last piece
+	# the other is judged by, most of all in a recording so short that these are most of its pieces. Neither step is in the
+	# fit's first or last piece
+	seconds = 93 + int(np.ceil(apart)) + more
 	first = 31 + at * (seconds - 92 - apart)
 	fit, up = stamped(Board(), seconds, jitter, seed, off=lambda up: sign * size * ((up > first * 1e6) + 1.0 * (up > (first +
 		apart) * 1e6)))

@@ -343,7 +343,7 @@ def vouches(text, name, rows):
 		same = cam["frames"] == len(rows) and all(abs(float(x) - float(r["trigger"])) <= 0.0011 for x, r in zip(ends,
 			(rows[0], rows[-1]))) # NaN is not
 		ready = data.get("ready_before_trigger")
-		against = isinstance(ready, list) and isinstance(data.get("starts_from"), str) and data["starts_from"] in ready
+		against = isinstance(ready, list) and data.get("starts_from") is not None and data["starts_from"] in ready
 		return same and cam["start_unsure"] is False and (cam["start_from"] == "ready before the trigger" or
 			cam["start_from"] == "arrival times" and against)
 	except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
@@ -397,10 +397,7 @@ def odd(text, name):
 		list) or None in ready) or any(number(x) for x in ends)
 
 
-@given(alignments())
-def test_a_camera_whose_start_alignment_json_does_not_vouch_for_is_always_doubted(made):
-	text, name, rows = made
-	assume(not ("fuzz_4" in OPEN and odd(text, name)))
+def doubted_unless_vouched_for(text, name, rows):
 	with tempfile.TemporaryDirectory() as folder:
 		os.mkdir(os.path.join(folder, name))
 		with open(os.path.join(folder, "alignment.json"), "w", encoding="utf-8") as f:
@@ -411,6 +408,38 @@ def test_a_camera_whose_start_alignment_json_does_not_vouch_for_is_always_doubte
 	else:
 		assert isinstance(doubt, str) and ("off" in doubt)
 		assert not (text == strictjson.dumps(json.loads(aligned()[0])) and vouches(text, name, rows))
+
+
+@given(alignments())
+def test_a_camera_whose_start_alignment_json_does_not_vouch_for_is_always_doubted(made):
+	text, name, rows = made
+	assume(not ("fuzz_4" in OPEN and odd(text, name)))
+	doubted_unless_vouched_for(text, name, rows)
+
+
+@pytest.mark.parametrize("name", ["CamA", "CamB", "CamC"])
+def test_no_single_change_to_alignment_json_or_aligned_csv_vouches_for_a_camera(name):
+	# Each key gone, and each value it might hold instead, one at a time; and another run's aligned.csv
+	text, rows = aligned()
+	rows, texts = rows[name], []
+	for key, values in ODD.items():
+		for value in ["gone", *values]:
+			data = json.loads(text)
+			at = data if key in data else data["cameras"][name]
+			if value == "gone":
+				del at[key]
+			else:
+				at[key] = value
+			texts.append(strictjson.dumps(data))
+	for changed in texts:
+		if not ("fuzz_4" in OPEN and odd(changed, name)):
+			doubted_unless_vouched_for(changed, name, rows)
+	text = strictjson.dumps(json.loads(text))
+	doubted_unless_vouched_for(text, name, rows)
+	for by in (-5, -1, 1, 5):
+		for part in (rows[:1], rows[-1:], rows): # its first trigger, its last, or all of them
+			doubted_unless_vouched_for(text, name, [dict(r, trigger=str(float(r["trigger"]) + (by if r in part else 0)))
+				for r in (rows[0], *rows[1:-1], rows[-1])])
 
 
 # ------------------------------------------------------------------ a stream's worst stretch
