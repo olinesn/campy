@@ -442,6 +442,20 @@ def test_an_alert_after_a_line_cut_short_can_be_read(tmp_path):
 	assert endsummary.Alerts(str(tmp_path))[1] == {"slow": "1 of 4 cameras slower than the trigger: Camera1"}
 
 
+def test_an_alerts_log_that_may_only_be_written_still_gets_its_lines(tmp_path, monkeypatch):
+	log = notify.Notifier("Test rig", channels=[], background=False, say=lambda t: None)
+	log.log, real = str(tmp_path / "alerts.log"), builtins.open
+
+	def WriteOnly(path, mode="r", *a, **k):
+		if str(path) == log.log and "r" in mode:
+			raise PermissionError(13, "Permission denied", path)
+		return real(path, mode, *a, **k)
+	with monkeypatch.context() as m:
+		m.setattr(builtins, "open", WriteOnly)
+		assert log.Log("info", None, "note", "logged only", "one") and log.Log("info", None, "note", "logged only", "two")
+	assert [json.loads(x)["text"] for x in (tmp_path / "alerts.log").read_text(encoding="utf-8").splitlines()] == ["one", "two"]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="needs a file-size limit (RLIMIT_FSIZE), which cuts a write as a full disk does")
 def test_the_slow_cameras_total_is_read_after_a_full_disk_cut_it_short(monkeypatch, tmp_path):
 	import resource

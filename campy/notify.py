@@ -266,10 +266,13 @@ def Channels(settings, say=None):
 def CutShort(path):
 	# Whether this file's last line has no end: a disk full for a moment took only its first part. The next one goes on a
 	# line of its own, or neither can be read
-	with open(path, "rb") as f:
-		size = f.seek(0, os.SEEK_END)
-		f.seek(max(0, size - 1))
-		return f.read() not in (b"", b"\n")
+	try:
+		with open(path, "rb") as f:
+			size = f.seek(0, os.SEEK_END)
+			f.seek(max(0, size - 1))
+			return f.read() not in (b"", b"\n")
+	except OSError:
+		return False # it may be written, but not read: as before
 
 
 def Duration(seconds):
