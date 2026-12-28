@@ -188,7 +188,7 @@ What it does:
 
 What says that these inputs are read once per sample:
 
-- **Avisoft 416H:** in a 20-minute recording at 250 kHz (December 2026), the 2,013 pulses lay 1.2 µs rms from the fit. Rounding to a 4 µs sample alone gives 1.15 µs.
+- **Avisoft 416H:** in a 20-minute recording at 250 kHz (December 2026), fitted in 30 s pieces, the 2,013 pulses lay 1.2 µs rms from the fit. Rounding to a 4 µs sample alone gives 1.15 µs. Two others scattered more (7.5 and 72 µs rms), so they neither support this nor speak against it.
 - **Open Ephys:** the acquisition board's gateware ([open-ephys/rhythm](https://github.com/open-ephys/rhythm), `main.v`) copies its TTL inputs once per sample, with no filter before that in the file. The newer boards' gateware wasn't read.
 
 **The data's own delay is another matter, and isn't measured.** The sound or voltage in a file has come through a converter and its filters, which can be slower than the sync input beside it. The frame times go by the sync input, so they don't include that. campy takes nothing off for it and says so: `data_delay_us` is `null` in the `.json`, never 0. The residuals can't show it, since it moves every edge by the same amount. Measuring it takes the sync line on an analog input and on the sync input of the same recorder at once. Its direction, for when it is known: if the audio path is slower than the sync input by *D*, a sound sits *D* **later** in the file than the frame time of the moment it was made. The sound made at a frame's trigger is then at that frame's time **plus** *D*.
