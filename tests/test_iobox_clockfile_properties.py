@@ -268,6 +268,24 @@ def test_a_clock_file_with_both_routes_reads_through_the_one_asked_for(use, shif
 			assert [list(x) for x in c.Lab(probe)] == [list(x) for x in want]
 
 
+@given(route=st.sampled_from(cf.ROUTES), kind=st.sampled_from(cf.SOURCES), windows=st.lists(st.tuples(st.integers(-10, 90),
+	st.integers(0, 40)), max_size=3))
+def test_nothing_a_file_says_was_off_lab_time_reads_fit(route, kind, windows):
+	# A file's own time source and its holdover windows are gone by, also where its fit wasn't cut at them. The windows are
+	# route a's, the Pi's own lock: route b's fit has its own
+	board = np.arange(0, 80_000_000, 1_000_000, dtype=np.int64)
+	lab = 1_797_786_000_000_000_000 + board * 1000
+	held = [dict(from_tai_ns=int(lab[0]) + a * 10**9, to_tai_ns=int(lab[0]) + (a + n) * 10**9) for a, n in windows]
+	with tempfile.TemporaryDirectory() as tmp:
+		cf.Write(tmp, "box", {route: cf.FitEdges(board, lab, route)}, route, 37, True, {"kind": kind}, recording=RECORDING,
+			holdover=held)
+		got, status = cf.Read(tmp).Lab(board)
+	inside = np.array([any(w["from_tai_ns"] <= t <= w["to_tai_ns"] for w in held) for t in got])
+	sound = kind == "ptp" or (route == "b" and kind == "ntp")
+	assert np.array_equal(status == "fit", ~inside if sound and route == "a" else np.full(len(board), sound))
+	assert set(status) <= {"fit", "gap"} and np.abs(got - lab).max() <= 2 # with its lab time all the same
+
+
 @given(version=st.sampled_from(["iobox-clock/0", "iobox-clock/2", "iobox-clock/10", "iobox-clock/1.0", "iobox-clock/1.1",
 	"iobox-clock/11"]))
 def test_a_clock_file_of_another_version_is_refused_not_misread(version):
