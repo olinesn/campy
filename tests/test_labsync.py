@@ -303,7 +303,8 @@ def test_a_60_s_unplugged_sync_line_is_not_verified_never_fitted_across(rec):
 	assert "not verified: the box's fit" in text and "not verified: the recorder's sync line" in text
 
 
-@pytest.mark.parametrize("at_s,pause_s", [(121.35, 26.72), (142.94, 5.74), (155.88, 55.63)])
+@pytest.mark.parametrize("at_s,pause_s", [(121.35, 26.72), (142.94, 5.74), (155.88, 55.63), (178.5, 4.0), (147.9, 2.6),
+	(149.2, 1.1)])
 def test_a_recorder_that_stopped_sampling_for_seconds_is_not_verified_there(rec, at_s, pause_s):
 	# Its file goes straight on, so two neighbouring rows are 2 s apart in it and up to a minute on the board. Where the pause
 	# ended just past a join of the fit, each piece was a clean line, and the stream read "meets" (red team, redteam-1)
@@ -317,7 +318,7 @@ def test_a_recorder_that_stopped_sampling_for_seconds_is_not_verified_there(rec,
 	_, text, s = run(rec, "--stream", "audio:mic={}".format(rec / "mic.npy"))
 	r = rows(rec, "mic")
 	i = int(np.argmax(np.diff([int(x["lab_ns"]) for x in r]) / 1e9 - np.diff([float(x["recorder_s"]) for x in r])))
-	assert s["mic"]["verdict"] == "not verified" and r[i]["to_next"] == "gap"
+	assert s["mic"]["verdict"] == ("not verified" if pause_s > 5 else "fails") and r[i]["to_next"] == "gap"
 	w, = [w for w in s["mic"]["not_verified"] if "match nothing in the plan" not in w["why"]] # those near it, by the wrong line
 	assert "stopped sampling for about {:.1f} s".format(pause_s) in w["why"] and w["why"] in text and "unplugged" not in text
 	assert (w["from_lab_ns"], w["to_lab_ns"]) == (int(r[i]["lab_ns"]), int(r[i + 1]["lab_ns"]))

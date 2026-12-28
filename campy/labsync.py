@@ -88,7 +88,7 @@ STRETCH_S = 30.0 # a stream is graded by its worst stretch this long (WorstStret
 HOLE_S = 5.0 # a recorder with no matched pulse this long: what falls between is not verified
 BAD_MATCH_US = 100.0 # a pulse beside those that far from the fit was matched by chance (syncmatch takes up to 50 ms)
 STRAY_PULSES = 3 # this many of its pulses in a row that match nothing in the plan: its file isn't on the fit's time there
-PAUSED_S = 0.1 # a hole this much longer on the board's clock than on the recorder's: the recorder stopped sampling in it
+PAUSED_S = 0.1 # two pulses this much further apart on the board's clock than on the recorder's: it stopped sampling there
 AGREE_S = 5.0 # the box's lab time and the PC's clock + 37 s agree within this; 37 s off within this of 37 s
 OFF_RATE_PPM = 1000.0 # a recorder clock this far off its stated rate: its stated rate is wrong (crystals: < 100)
 # Beside each recorder's verdict: what neither it nor the error includes (syncmatch.NO_DATA_DELAY)
@@ -601,21 +601,22 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 			"fit uses the pulses, so its times are right".format(result["drift_ppm"], "" if true is None else
 			" (it says {:g} Hz, it ran at {:.1f} Hz)".format(rate, true)))
 	record["recorder_to_board"] = match
-	# The recorder's own holes: no matched pulse for HOLE_S or more, by its clock or by the board's. By the board's alone,
-	# the recorder stopped sampling and its file goes straight on: no time between those two pulses is right
+	# The recorder's own holes: no matched pulse for HOLE_S or more, by its clock or by the board's; or two pulses further
+	# apart on the board's than on its own, however close: it stopped sampling, its file goes straight on, and no time between
+	# those two is right
 	order = np.argsort(rec_s)
 	rec_s, res = rec_s[order], res[order]
 	board = result["map"].ToBoard(rec_s) * 1e6
 	board_us = np.rint(board).astype(np.int64)
 	apart, on_board = np.diff(rec_s), np.diff(board) / 1e6
-	holes = np.flatnonzero((apart >= HOLE_S) | (on_board >= HOLE_S))
+	lost = on_board - apart / result["rate"]
+	holes = np.flatnonzero((apart >= HOLE_S) | (on_board >= HOLE_S) | (lost >= PAUSED_S))
 
 	def HoleWhy(i):
-		lost = on_board[i] - apart[i] / result["rate"]
-		if lost < PAUSED_S:
+		if lost[i] < PAUSED_S:
 			return "the recorder's sync line: no pulse for {:.1f} s (unplugged?)".format(apart[i])
 		return "the recorder stopped sampling for about {:.1f} s and its file goes straight on: no time in the {:.1f} s of it " \
-			"between these two pulses is right".format(lost, apart[i])
+			"between these two pulses is right".format(lost[i], apart[i])
 	windows = []
 	if cf is None:
 		for i in holes:
