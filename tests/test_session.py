@@ -1246,7 +1246,8 @@ def test_a_recording_whose_box_board_makes_the_camera_pulses(tmp_path, home, out
 	# campy-session with triggerController: box: campy-acquire opens no trigger port, campy-box starts the board's
 	# pulses once every camera is ready (as many as campy-acquire takes frames), and sync.json goes into the recording.
 	# (The emulated cameras don't take the simulated board's pulses: their frames run on their own clock.)
-	with SimBoard(outputs_sim, tmp_path / "sim.log", "ready campy_outputs",
+	log = tmp_path / "sim.log"
+	with SimBoard(outputs_sim, log, "ready campy_outputs",
 			env=dict(os.environ, SIM_INPUT="30:400000:300000:30000:1000")) as board:
 		task = tmp_path / "task.yaml"
 		task.write_text(BOX_TASK.replace("TRIALS", "1000"))
