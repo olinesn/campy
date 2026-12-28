@@ -2014,7 +2014,7 @@ class Session:
 				live.End()
 				break
 			time.sleep(0.2)
-		if live.code not in (0, None):
+		if live.code not in (0, None) and not self.refused: # (refused: told to stop before it had any feed, it ends with 1)
 			self.Problem("campy-live ended with exit code {}: see {}.".format(live.code, live.log))
 
 	def EndWatch(self):
