@@ -10,7 +10,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from campy import endsummary, frametimes, livehealth, watch
@@ -28,6 +28,7 @@ SLOW = st.sampled_from([2 / 3, 0.4, 0.5, 0.45, 0.677, 0.75, 0.9]) | st.floats(0.
 def test_slower_is_by_3_percent_and_half_a_frame_a_second(than, by, off):
 	# Rates near each of the two limits, against exact arithmetic
 	fps = than * 0.97 * (1 + off / 100) if by == "share" else than - 0.5 + off / 10
+	assume(abs(fps - 0.97 * than) > 1e-9 * than and abs(than - fps - 0.5) > 1e-9 * than) # at a limit, the last digit decides
 	a, b = Fraction(fps), Fraction(than)
 	assert livehealth.Slower(fps, than) == (100 * a < 97 * b and b - a > Fraction(1, 2))
 

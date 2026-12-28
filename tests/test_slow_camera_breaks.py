@@ -298,6 +298,29 @@ def test_one_stop_near_the_end_is_missed_pulses_not_a_slow_camera(monkeypatch, t
 	assert not alerts(rig, "cameras/slow") and not [k for k, _, _ in alerts(rig) if k.endswith("/slow")]
 
 
+@pytest.mark.parametrize("fps", [36.0, 27.1, 24.0])
+@pytest.mark.parametrize("pause_s", [0.7, 3, 12])
+def test_a_camera_slow_as_it_ended_is_named_with_a_pause_in_that_time(monkeypatch, tmp_path, fps, pause_s):
+	# The pause's pulses are the trigger's: taken for the camera's own, they were as many as it was short of
+	rig = forty(monkeypatch, tmp_path, 3)
+	good = np.arange(0, 24, 1 / 40) + 0.1
+	slow = turned(good, 6, fps, 24)
+	record(rig, [np.where(t >= 15, t + pause_s, t) for t in (good, slow, good)])
+	rig.watch.Stop()
+	named(rig, "Camera1", len(slow))
+
+
+@pytest.mark.parametrize("first", [0.3, 1.1, 1.7])
+def test_a_few_missed_pulses_and_pauses_near_the_end_are_not_a_slow_camera(monkeypatch, tmp_path, first):
+	# Camera1 misses 8 and 10 pulses some seconds apart, and the trigger pauses twice: pulses missed, not a slow camera
+	rig = forty(monkeypatch, tmp_path, 3, frameRate=20)
+	good = np.arange(0, 24, 1 / 20) + 0.1
+	its = np.delete(good, np.r_[240:248, 330:340, 425:432])
+	record(rig, [np.where(t >= 21, t + 5.7, np.where(t >= 19.6, t + 2, t)) for t in (good, its, good)], first=first)
+	rig.watch.Stop()
+	assert "slower than the trigger" not in rig.Sent()[-1] and rig.watch.missedAlone[1] == 25
+
+
 def test_two_slow_cameras_in_a_short_recording_are_named_though_the_good_ones_end_first(monkeypatch, tmp_path):
 	# 280 frames each. The slow two are left alone before there was enough to compare: next to each other they keep up
 	rig = forty(monkeypatch, tmp_path, recTimeInSec=7)
@@ -420,6 +443,50 @@ def test_a_late_camera_shares_a_pause_that_only_one_other_could_tell(monkeypatch
 		for _, _, t in alerts(rig))
 	totals = [t for _, event, t in alerts(rig, "cameras/missed") if event == "total"]
 	assert [x for t in totals for x in t.split(": ")[1].split(", ") if not x.startswith("Camera0")] == said
+
+
+@pytest.mark.parametrize("starts", [0.1, 0.5, 1.9])
+@pytest.mark.parametrize("missed", [(1, 1), (6, 8)])
+def test_pulses_that_two_cameras_miss_in_the_first_second_are_no_pause(monkeypatch, tmp_path, missed, starts):
+	# The other two got them. Not yet started at the check before, they were left out, and "the trigger paused"
+	rig = forty(monkeypatch, tmp_path)
+	good = np.arange(0, 30, 1 / 40) + starts
+	record(rig, [np.delete(good, slice(8, 8 + missed[0])), good, good, np.delete(good, slice(14, 14 + missed[1]))], first=0.05)
+	rig.watch.Stop()
+	assert rig.watch.pauses == [] and {c: k for c, k in rig.watch.missedGot.items() if k} == {0: missed[0], 3: missed[1]}
+
+
+@pytest.mark.parametrize("first", [0.3, 0.7, 1.1, 1.5, 1.9])
+def test_the_rates_said_leave_out_a_pause_that_began_just_before_a_check(monkeypatch, tmp_path, first):
+	# Up to half a second of it was counted as time that the trigger ran: 23.3 frames a second were said of a 25 Hz trigger
+	rig = forty(monkeypatch, tmp_path, 3, frameRate=25)
+	pulses = np.arange(0, 14, 1 / 25) + 0.1
+	own = np.arange(0, 14, 1 / 10) + 0.1
+	good, slow = np.where(pulses > 6.7, pulses + 11.6, pulses), np.where(own > 6.7, own + 11.6, own)
+	record(rig, [good, slow, good], first=first)
+	rig.watch.Stop()
+	fps, of = re.search(r"slower than the trigger for [^:]*: ([\d.]+) frames/s, not ([\d.]+)", rig.Sent()[-1]).groups()
+	assert float(of) == pytest.approx(25, rel=0.02) and float(fps) == pytest.approx(10, rel=0.03)
+
+
+def test_a_pause_waits_for_a_camera_that_can_not_count_it_yet(monkeypatch, tmp_path):
+	# 20 frames a second: the pulses among a camera's first 30 frames are counted at its 31st. Camera3 missed 8 of its own
+	# first, and gets there last: the pause was said without it, and its count of it then as its own
+	rig = forty(monkeypatch, tmp_path, frameRate=20)
+	good = np.arange(0, 30, 1 / 20)
+	good = np.where(good >= 1.4, good + 1.25, good) + 0.1 # paused for 25 pulses
+	record(rig, [good, good, good, np.delete(good, slice(5, 13))], first=0.85)
+	rig.watch.Stop()
+	assert [n for n, _ in rig.watch.pauses] == [25] and {c: k for c, k in rig.watch.missedAlone.items() if k} == {3: 8}
+
+
+def test_a_camera_that_starts_later_is_not_asked_of_a_pause_before(monkeypatch, tmp_path):
+	# Camera3 starts 3 s after the others, just after the trigger has paused for 2 s: they shared the pause, all three
+	rig = forty(monkeypatch, tmp_path)
+	good = np.concatenate([np.arange(0, 1, 1 / 40), np.arange(3, 30, 1 / 40)]) + 0.1
+	record(rig, [good, good, good, good[good > 3.2]], first=0.9)
+	rig.watch.Stop()
+	assert [n for n, _ in rig.watch.pauses] == [80] and not any(rig.watch.missedAlone.values())
 
 
 def test_two_cameras_with_the_same_gap_at_the_same_time_do_not_blame_each_other(monkeypatch, tmp_path):
