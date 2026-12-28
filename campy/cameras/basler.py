@@ -118,6 +118,7 @@ def FrameRateLimits(device, cam_params):
 	  exposureUnsure: why the exposure can be longer than that, or None
 	  frameBytes, throughputLimit, frameRateCap: as flir.FrameRateLimits
 	  linkAdvice: how to raise throughputLimit, in words
+	  tooSlow: what a triggered camera does when that is too slow, in words
 	A camera campy lets run free (cameraTrigger "Software") is read without
 	the cap campy gives it (AcquisitionFrameRate at frameRate).
 	"""
@@ -135,7 +136,7 @@ def FrameRateLimits(device, cam_params):
 			settings = os.path.basename(str(cam_params["cameraSettings"]))
 			exposure, unsure = ReadExposure(nodemap, rate)
 			fps = ReadFeature(nodemap, *RESULTING_FRAME_RATE)
-			if exposure and (1e6 / exposure < rate if fps is None else 1e6 / exposure < fps):
+			if exposure and 1e6 / exposure < (rate if fps is None else fps):
 				fps = 1e6 / exposure
 			# A model without AcquisitionFrameRateEnable always has the cap (dart, pulse)
 			capped = not free and ReadFeature(nodemap, "AcquisitionFrameRateEnable") is not False
@@ -149,6 +150,7 @@ def FrameRateLimits(device, cam_params):
 				"exposureSetting": "ExposureTime in {}".format(settings),
 				"exposureUnsure": unsure,
 				"frameRateCap": ReadFeature(nodemap, *FRAME_RATE) if capped else None,
+				"tooSlow": None if free else " It ignores a trigger that comes before it is ready for the next frame.",
 				}
 		finally:
 			if free:

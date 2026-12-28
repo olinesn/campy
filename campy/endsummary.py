@@ -108,9 +108,8 @@ def Cameras(folder):
 	Each camera's end, in the order of its folder's name: {name, closed (its
 	totals found), grabbed, held, dropped, lost (in stopped ffmpegs),
 	camera_lost (before reaching campy, by metadata.csv's camera_lost_key),
-	gone and gone_s (the frames, and
-	seconds, it was unplugged for before it came back), incomplete, errors,
-	queue_s (writeQueueMaxSec)}.
+	gone and gone_s (the frames, and seconds, it was unplugged for before it
+	came back), incomplete, errors, queue_s (writeQueueMaxSec)}.
 	"""
 	cams, log = [], None
 	for name, meta in post.Cameras(folder).items():
