@@ -11,7 +11,7 @@ fit's first or last piece away from its join, one below its limit, and a crystal
 import functools, json, tempfile
 
 import numpy as np
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from campy.iobox import clockfile
@@ -207,6 +207,18 @@ def test_a_step_it_says_it_finds_is_found_where_it_is_and_leaves_nothing_fit(mad
 	last = cf.fit["gaps"][-1]
 	assert "its clock steps" in last["why"] and last["verified"] is False
 	assert last["from_board_us"] <= far[:-2].min() and last["to_board_us"] >= far[:-2].max()
+
+
+@given(seconds=st.integers(120, 600), at=st.floats(0, 1), apart=st.floats(12, 75), size=st.integers(100_000, 2_000_000),
+	jitter=st.sampled_from([0, 800, 5000]), sign=st.sampled_from([-1, 1]), seed=SEEDS)
+def test_two_steps_close_together_do_not_hide_each_other(seconds, at, apart, size, jitter, sign, seed):
+	# 100 us each, the same way, 12 to 75 s apart (campy pull request 824's table): each piece they bend swells the scatter
+	# the other is judged by
+	first = 31 + at * (seconds - 62 - apart)
+	assume(first >= 31)
+	fit, up = stamped(Board(), seconds, jitter, seed, off=lambda up: sign * size * ((up > first * 1e6) + 1.0 * (up > (first +
+		apart) * 1e6)))
+	assert fit["steps"] and "fit" not in read(fit).Lab(up)[1]
 
 
 @given(made=st.one_of(stepped().map(lambda m: m[0]), honest().map(lambda m: m[0])), board_us=st.integers(0, 10**9),
