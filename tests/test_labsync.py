@@ -780,6 +780,50 @@ def test_the_stretch_named_is_the_one_with_the_boxs_fault_in_it(rec):
 	assert worst["from_board_us"] <= 1808e6 and worst["to_board_us"] >= 1820e6
 
 
+@pytest.mark.parametrize("join_s,pulses,which,late_us", [(120, 6, 4, 600), (210, 4, 2, 600), (240, 4, 2, -600),
+	(270, 5, 3, 600), (300, 4, 3, 300)])
+def test_one_late_pulse_in_a_streams_short_last_piece_never_reads_meets(rec, join_s, pulses, which, late_us):
+	# The recorder stopped a few seconds into a new 30 s piece of its fit: one late pulse of 4 to 6 tilts the line, and the
+	# median of the three at the end hardly shows it. The last rows were up to 0.28 ms off and read "meets" (found by the
+	# property tests of this grading)
+	sync, board = start(rec), Board()
+	up = syncmatch.SyncEdges(sync, 400e6)[0] / 1e6
+	first = np.searchsorted(up, join_s)
+	seconds = (up[first + pulses - 1] + up[first + pulses]) / 2
+	clock(rec, sync, board, seconds=seconds)
+	session(rec, board)
+	_, _, s = run(rec, "--stream", "audio:mic={}".format(edges(rec, sync, seconds=seconds, late=(first + which, late_us))))
+	assert worst_us(rec, "mic", board) > 160 and s["mic"]["verdict"] == "fails"
+	assert s["mic"]["worst_stretch"]["from_board_us"] >= join_s * 1e6 - 1e6 and s["mic"]["worst_stretch"]["over"] == 1
+	# With no pulse late, a last piece as short is as good as any other
+	_, _, s = run(rec, "--stream", "audio:mic={}".format(edges(rec, sync, seconds=seconds)))
+	assert s["mic"]["verdict"] == "meets"
+
+
+@pytest.mark.parametrize("join_s,pulses", [(120, 1), (150, 2), (210, 1), (240, 2)])
+def test_a_late_pulse_after_the_last_line_was_fitted_moves_nothing(rec, join_s, pulses):
+	# One or two pulses into a new 30 s piece are too few for a line, so the one before goes on through them: a late one is
+	# in no fit, and every row is right
+	sync, board = start(rec), Board()
+	up = syncmatch.SyncEdges(sync, 400e6)[0] / 1e6
+	last = np.searchsorted(up, join_s) + pulses - 1
+	seconds = (up[last] + up[last + 1]) / 2
+	clock(rec, sync, board, seconds=seconds)
+	session(rec, board)
+	_, _, s = run(rec, "--stream", "openephys:probeA={}".format(edges(rec, sync, seconds=seconds, rate=30_000,
+		late=(last, 1000))))
+	assert worst_us(rec, "probeA", board, rate=30_000) < 34 and s["probeA"]["verdict"] == "meets"
+
+
+def test_one_pulse_moves_a_line_by_what_leaving_it_out_changes():
+	x = np.array([0.0, 0.6, 1.1, 2.0, 2.7, 3.1]) * 1e6
+	y = np.array([3.0, -2.0, 5.0, 1.0, 613.0, -4.0])
+	line = np.polyval(np.polyfit(x, y, 1), x)
+	want = max(np.abs(np.polyval(np.polyfit(np.delete(x, i), np.delete(y, i), 1), x) - line).max() for i in range(len(x)))
+	assert labsync.OnePulseMoves(x, y - line, x[[0, -1]]) == pytest.approx(want, rel=1e-6) and want > 200
+	assert labsync.OnePulseMoves(x[:2], [0.0, 0.0], x[:2]) == labsync.OnePulseMoves([], [], []) == 0.0
+
+
 def test_one_pulse_late_on_its_own_fails_nothing(rec):
 	# One edge of 6,000 moves its piece's line by about a fiftieth of how late it is, so no row is off by more than the
 	# target: a stamp 45 us late (the box keeps those under 50) and a pulse 150 us late, against targets of 20 and 100
