@@ -318,6 +318,7 @@ def CountTriggers(cam, nominal):
 	cam["period"], cam["usual"], cam["period_error"] = OwnPeriod(cam["t"], nominal)
 	unsteady = triggercheck.Unsteadiness(cam["t"], cam["period"])
 	cam["steady"], cam["clean"] = unsteady <= triggercheck.UNSTEADY, triggercheck.Clean(unsteady)
+	cam["even"] = max(0.03, 2 * unsteady) # a pause this near to whole is one, by this camera (SharedBy)
 	cam["k"], _, cam["irregular"] = Steps(cam["t"], cam["period"], cam["clean"])
 	if cam["irregular"]:
 		cam["warnings"].append("{} steps between frames are not a whole number of trigger periods"\
@@ -394,7 +395,9 @@ def SharedBy(lead, cam, lead_t, cam_t, theirs, mine, lead_settled, settled):
 	alone = np.convolve(uneven, np.ones(9))[4:4 + len(x)] <= 3 # many in a row are a rate of its own, not pauses
 	pauses = np.flatnonzero((x > 1.5) & uneven & alone)
 	lead_settled[pauses] = True # by itself, unless a better one did
-	gaps = np.flatnonzero((np.diff(cam_t) > 1.5 * cam["period"]) & ~settled)
+	own = np.diff(cam_t) / cam["period"]
+	# A pause that this camera itself saw to be of whole periods is: the other one's last frame before it was off the beat
+	gaps = np.flatnonzero((own > 1.5) & ~settled & (lead["ratcam"] | (np.abs(own - np.rint(own)) > cam["even"])))
 	if not len(gaps) or not len(pauses) and not lead["ratcam"]:
 		return
 

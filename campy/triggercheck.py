@@ -654,8 +654,9 @@ def AgainstBouts(cams, record, shared):
 	# the clocks' rates by the cameras' own periods. Then each bout is found from the one before
 	begin = min(float(at[0]) for at in times)
 	rates = [c["period"] / period * (at[-1] - at[0]) / (c["t"][-1] - c["t"][0]) - 1 for c, at in zip(cams, times)]
-	near = [(c["period_error"], r) for c, r in zip(cams, rates) if abs(r) < CAMERA_OFF]
+	near = [(c["period_error"], r) for c, r in zip(cams, rates) if abs(r) < CLOCKS]
 	rate_error, rate = min(near, default=(CLOCKS, 0.0)) # the camera's that says it best
+	rate_error = max(rate_error, abs(rate)) # but it can be a clock's, or a camera's that ran that much slower
 	best = None
 	for skip in range(min(len(runs), 5)):
 		clock = BoutClock([(runs[skip][1], begin - runs[skip][1])], rate)
@@ -681,7 +682,12 @@ def AgainstBouts(cams, record, shared):
 	longest = max(whole, key=lambda w: w[-1][0] - w[0][0] if w else -1.0)
 	settled = [bool(w) for w in whole] # whose first pulse is known
 	if longest:
-		if longest[-1][0] - longest[0][0] > APART_S: # over less, the period says it better than two frames' times
+		# A camera with a whole bout kept to the pulses, so its period says how the clocks run; two of its frames far apart
+		# say it better still
+		rate_error, rate = min(((c["period_error"], r) for c, r, w in zip(cams, rates, whole) if w and abs(r) < CAMERA_OFF),
+			default=(CLOCKS, 0.0))
+		if longest[-1][0] - longest[0][0] > APART_S:
+			rate_error = 2e-4 / (longest[-1][0] - longest[0][0])
 			rate = (longest[-1][1] - longest[0][1]) / (longest[-1][0] - longest[0][0])
 		for i, at in enumerate(times):
 			theirs = whole[i] or (longest if shared else None)
@@ -695,10 +701,16 @@ def AgainstBouts(cams, record, shared):
 		_Within([(found[i], times[i]) for i in some], record)
 	numbers = record.Numbers()
 	for i, (c, bouts, at) in enumerate(zip(cams, found, times)):
-		there = [runs[j][1] for j, (a, b, _) in enumerate(bouts) if b > a]
-		if i in unknown and len(there) > 1 and max(np.diff(there)) * max(rate_error, 1e-7) > UNSURE * period:
-			_Say(c, UNCONFIRMED, "no camera has a frame for every pulse of any bout, and after a pause of {:.0f} min nothing says to "
-				"the pulse where the next one begins".format(max(np.diff(there)) / 60))
+		# How far each bout is from one that ties the two clocks together, or (with none) from the bout before it
+		known = np.array([s for s, _ in whole[i] or (longest if shared else ())])
+		there = [(j, runs[j][1]) for j, (a, b, _) in enumerate(bouts) if b > a]
+		far = [np.abs(known - s).min() if len(known) else s - before for (j, s), (_, before) in zip(there, there[:1] + there) if
+			bouts[j][1] - bouts[j][0] != runs[j][0]]
+		if max(far, default=0) * max(rate_error, 1e-7) > UNSURE * period:
+			_Say(c, UNCONFIRMED, "it lacks a frame in a bout {:.0f} min from the nearest one that some camera has every pulse of, so "
+				"nothing says to the pulse where it begins".format(max(far) / 60) if len(known) else "no camera has a frame for every "
+				"pulse of any bout, and after a pause of {:.0f} min nothing says to the pulse where the next one begins".format(
+				max(far) / 60))
 		outside = np.ones(len(at), bool)
 		for a, b, _ in bouts:
 			outside[a:b] = False

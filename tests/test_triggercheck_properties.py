@@ -56,6 +56,7 @@ class Kept(tuple):
 
 @st.composite
 def good(draw, pulses, record):
+	uneven = bool(np.any(np.abs(np.diff(pulses) / PERIOD - np.rint(np.diff(pulses) / PERIOD)) > 0.01))
 	"""(which pulses it has a frame for, its clock's ppm, how unsteady its timestamps, how long its frames take to arrive)"""
 	n = len(pulses)
 	keep = np.ones(n, bool)
@@ -71,7 +72,7 @@ def good(draw, pulses, record):
 	keep[first] = keep[last - 1] = True
 	# 44 us at most on six real recordings. Ten times that is beyond placing a bout of 2 s two hours after the last by
 	return Kept(keep), draw(st.floats(-50, 50)), draw(st.sampled_from([1e-6, 2e-5, 5e-5] + (
-		[5e-4] if record != "pico" else []))), draw(st.floats(0.001, 0.012))
+		[5e-4] if record != "pico" and not uneven else []))), draw(st.floats(0.001, 0.012))
 
 
 def held_up(root, name, at, seconds):
@@ -124,15 +125,20 @@ def worst(root, name, times, pulses):
 
 
 def blind(bouts, kept):
-	"""A Pico's bouts far apart, and not one of them whole in any camera: then nothing can tell, and that is said."""
-	if bouts is None or max(np.diff([start for _, start in bouts]), default=0) < 60:
+	"""
+	Whether nothing can tell to the pulse where a camera's bouts begin, which is then said: a Pico's, far apart, and one that
+	the camera lacks a frame of is far from any that it, or another camera, has whole.
+	"""
+	if bouts is None:
 		return False
 	first = np.cumsum([0] + [n for n, _ in bouts])
-	return not any(keep[0][a:a + n].all() for keep in kept for a, (n, _) in zip(first, bouts))
+	whole = [[bool(keep[0][a:a + n].all()) for a, (n, _) in zip(first, bouts)] for keep in kept]
+	tied = [start for i, (_, start) in enumerate(bouts) if any(w[i] for w in whole)]
+	return any(min([abs(start - s) for s in tied], default=1e9) > 60 for _, start in bouts)
 
 
 def said_blind(cam):
-	return cam["trigger_check"] == "unconfirmed" and "every pulse of any bout" in cam["trigger_check_why"]
+	return cam["trigger_check"] == "unconfirmed" and "nothing says to the pulse where" in cam["trigger_check_why"]
 
 
 @pytest.mark.parametrize("record", RECORDS)

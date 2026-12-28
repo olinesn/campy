@@ -708,6 +708,58 @@ def test_a_few_frames_an_hour_later_still_tell_the_clock(tmp_path):
 	assert [int(r["trigger"]) for r in aligned(tmp_path, "CamB")] == (np.rint(pulses[:190] * FPS).astype(int) + 1).tolist()
 
 
+def test_a_camera_at_two_and_a_half_pulses_a_frame_never_passes_two_off(tmp_path):
+	# For a second: each step is counted as 2 or as 3, and the count can go two pulses off and come back
+	bouts = [(656, 5.0)]
+	pulses = bout_pulses(bouts)
+	t, off = frames_of(pulses, [(0.0, 1.0, 24.0)]), {}
+	for seed in range(12):
+		root = tmp_path / str(seed)
+		root.mkdir()
+		camera(root, "CamA", t, seed=seed)
+		pico_record(root, bouts)
+		said = align.Run(str(root), log=lambda *_: None)["cameras"]["CamA"]["trigger_check"]
+		got = np.array([int(r["trigger"]) for r in aligned(root, "CamA")])
+		off.setdefault(said, []).append(float(np.abs(got - 1 - np.interp(t, pulses, np.arange(len(pulses)))).max()))
+	assert max(off["passed"]) < 1.6 and max(off["unconfirmed"]) > 1.9, off
+
+
+def test_a_bout_far_from_any_whole_one_is_said(tmp_path):
+	# Two hours apart, bouts of 2 s: how fast the clocks run can't be told so well from 2 s of frames
+	bouts = [(120, 5.0), (120, 7207.0)]
+	pulses = bout_pulses(bouts)
+	camera(tmp_path, "CamA", np.delete(pulses, [50, 170]), jitter_s=5e-5)
+	camera(tmp_path, "CamB", pulses[:239], jitter_s=5e-5, seed=1)
+	pico_record(tmp_path, bouts)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert {c["trigger_check"] for c in cams.values()} == {"unconfirmed"}
+	assert "120 min from the nearest one" in cams["CamA"]["trigger_check_why"]
+
+
+def test_a_camera_a_little_slow_without_a_whole_bout_does_not_say_how_the_clocks_run(tmp_path):
+	# Alone, at every other pulse but 0.015 % slow: 3 pulses in the 5 minutes between two bouts
+	bouts = [(120, 5.0), (120, 297.0)]
+	pulses = bout_pulses(bouts)
+	t = np.concatenate([pulses[a] + np.arange(60) * 2 / FPS / 0.99985 for a in (0, 120)])
+	t[60:] += 292 * 1.5e-4
+	camera(tmp_path, "CamA", t)
+	pico_record(tmp_path, bouts)
+	assert align.Run(str(tmp_path), log=lambda *_: None)["cameras"]["CamA"]["trigger_check"] != "passed"
+
+
+def test_a_slow_camera_settles_no_pause_for_the_good_ones(tmp_path):
+	# Its last frame before the pause was off the beat, so its pause wasn't of whole periods; theirs was 63
+	gaps = np.ones(600)
+	gaps[90] = 63.0
+	pulses = np.concatenate([[0], np.cumsum(gaps)]) * PERIOD
+	for i in range(3):
+		camera(tmp_path, "Good{}".format(i), pulses, ppm=10.0 * i, seed=i)
+	for i, fps in enumerate((30.7, 61.4, 58.8, 44.1)):
+		camera(tmp_path, "Slow{}".format(i), frames_of(pulses, [(0.0, 3.0, fps)]), seed=10 + i)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert [cams["Good{}".format(i)]["last_trigger"] for i in range(3)] == [663] * 3 # (four slow ones: none can be sure)
+
+
 def test_a_steady_and_an_unsteady_camera_agree_how_long_the_pauses_were(tmp_path):
 	# 3.56 and 3.87 periods: 7 pulses in all, though each alone is nearer to 4
 	gaps = np.ones(600)
