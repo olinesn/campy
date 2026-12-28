@@ -156,6 +156,44 @@ def test_close_waits_for_the_batches_still_queued_before_it_cuts(tmp_path, monke
 	assert list(frames[0]) == list(range(1, 24)) and list(hosts) == list(range(1001, 1024))
 
 
+def test_two_threads_with_the_first_write_at_once_start_one_writer_thread(monkeypatch):
+	# campy-rules and campy-box write the board's log from the thread that sends its commands and the one that
+	# hears its answers. Two writer threads: Close stops one, and the other stays, or Close waits for it forever
+	both = threading.Barrier(2)
+	made = []
+
+	class Thread(threading.Thread):
+		# A writer thread is held as it is made until the other caller makes one too. With one made, as it should
+		# be, nobody else comes, and it goes on after the wait: the test's result doesn't depend on its length
+		def __init__(self, *args, **kwargs):
+			super().__init__(*args, **kwargs)
+			made.append(self)
+			try:
+				both.wait(1.0)
+			except threading.BrokenBarrierError:
+				pass
+
+	writer = frametimes.Writer("test writer", "the test's log")
+	written = []
+	callers = [threading.Thread(target=writer.Do, args=(written.append, k), daemon=True) for k in range(2)]
+	closer = threading.Thread(target=writer.Close, daemon=True)
+	with monkeypatch.context() as m:
+		m.setattr(frametimes.threading, "Thread", Thread)
+		for caller in callers:
+			caller.start()
+		for caller in callers:
+			caller.join(30)
+	assert not any(caller.is_alive() for caller in callers)
+	closer.start()
+	closer.join(5)
+	left = [thread for thread in made if thread.is_alive()]
+	hung = closer.is_alive()
+	for _ in left:
+		writer.writes.put(None) # so that a failed test leaves no thread behind
+	assert sorted(written) == [0, 1]
+	assert (len(made), len(left), hung) == (1, 0, False) # writer threads started, left after Close; Close hung
+
+
 class FlakyDisk:
 	"""
 	GrowingNpy.Append raising OSError for the writes `fails` says: fails(file
