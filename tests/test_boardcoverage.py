@@ -214,6 +214,27 @@ def test_the_watcher_follows_the_live_feed_and_writes_its_file(rings, tmp_path, 
 		watcher.Close()
 
 
+def test_the_last_report_is_written_though_the_panel_was_reading_it(rings, tmp_path, monkeypatch): # noqa: F811
+	# Windows refuses to replace a file another program has open: no later write comes to make up for the last one
+	prefix = name()
+	Feeds(rings, prefix)
+	watcher = boardcoverage.Watcher([livefeed.RingName(prefix, c) for c in range(2)], scene.BOARD, str(tmp_path)).Open()
+	replace, refused = boardcoverage.os.replace, []
+
+	def Refuse(a, b):
+		if len(refused) < 3:
+			refused.append(b)
+			raise PermissionError("in use")
+		replace(a, b)
+	monkeypatch.setattr(boardcoverage.os, "replace", Refuse)
+	try:
+		watcher.coverage.Add([NONE, NONE])
+		watcher.Write(last=True)
+		assert len(refused) == 3 and boardcoverage.ReadReport(tmp_path)["enough"] is False
+	finally:
+		watcher.Close()
+
+
 def test_a_camera_a_frame_behind_shares_no_views(rings, picture): # noqa: F811
 	prefix = name()
 	writers = Feeds(rings, prefix, 3)

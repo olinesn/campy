@@ -474,11 +474,18 @@ class Watcher:
 		if report == self.written:
 			return
 		path = os.path.join(self.folder, FILE)
-		try:
-			with open(path + ".tmp", "w", encoding="utf-8") as f:
-				json.dump(report, f, indent=1)
-			os.replace(path + ".tmp", path)
-			self.written = report
-		except OSError as e: # the panel reads it as it is replaced (Windows), or the disk: tried again the next time
-			if last:
-				self.say("{} couldn't be written: {}".format(path, e))
+		# The panel may be reading it just as it is replaced (Windows refuses that): the next time does it, and the last
+		# time is tried again a few times, since none comes after it
+		for tries in range(10 if last else 1):
+			try:
+				with open(path + ".tmp", "w", encoding="utf-8") as f:
+					json.dump(report, f, indent=1)
+				os.replace(path + ".tmp", path)
+				self.written = report
+				return
+			except OSError as e:
+				problem = e
+				if last:
+					time.sleep(0.05)
+		if last:
+			self.say("{} couldn't be written: {}".format(path, problem))
