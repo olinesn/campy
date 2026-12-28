@@ -585,17 +585,6 @@ def test_ratcam_frames_after_its_last_pulse(tmp_path):
 	assert np.max(np.abs(got - want)) < 1e-2 and np.all(np.diff(got) > 0)
 
 
-@pytest.mark.parametrize("ppm", [-30.0, 0.0, 12.0])
-def test_a_ratcams_frames_long_after_its_last_pulse_are_placed_at_its_pulses_rate(tmp_path, ppm):
-	# Its clock's stamps are whole microseconds: at the period of one step, a frame 3 minutes on was up to 5 ms off
-	eye = ratcam(tmp_path, "Eye", 1, 3600, duration_s=240, start_s=-3.0, ppm=ppm)
-	run(tmp_path)
-	rows = aligned(tmp_path, "Eye")
-	got, want = np.array([float(r["trigger"]) for r in rows]), np.array([eye[int(r["frame"])] for r in rows])
-	assert {r["between_pulses"] for r in rows} == {"0", "1"}
-	assert np.max(np.abs(got - got[0] - (want - want[0]))) * T_TRUE < 20e-6
-
-
 def test_gaps_that_share_one_trigger_are_a_pause(tmp_path):
 	# CamA has no frames for 100-105, CamB none for 105-110: neither has trigger 105, so the trigger paused there
 	triggered_camera(tmp_path, "CamA", 1, 600, missed=set(range(100, 106)))

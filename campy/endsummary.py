@@ -6,8 +6,8 @@ the same for a page opened again, or a panel started again, later:
 
   - each camera's metadata.csv: its totals as it closed (totalFrames, the
     frames grabbed; framesWritten, the video's; framesDropped,
-    framesLostInEncoder, flirFramesLost, ...) and its errors (cameraError,
-    videoError, frameTimesError);
+    framesLostInEncoder, flirFramesLost, ...; framesWhileGone, while it was
+    unplugged) and its errors (cameraError, videoError, frameTimesError);
   - logs/campy-acquire.log's end line for a camera whose metadata.csv has no
     totals ("Camera2 grabbed 3285 frames at 60 fps; its video holds 2784
     (501 dropped).");
@@ -30,7 +30,7 @@ be checked.
 
 import collections, os, re
 
-from campy import post, strictjson
+from campy import notify, post, strictjson
 
 # The recording watch's (campy/watch.py), the devices' watch's (devicewatch.LOG) and campy-watch's (campy/livewatch.py)
 ALERT_LOGS = ("alerts.log", "alerts-devices.log", "alerts-live.log")
@@ -45,6 +45,8 @@ TEXT_MAX = 240 # an alert's first line, at most, on the page
 GRABBED = re.compile(r"(\S+) grabbed ([\d,]+) frames at [^;]*; (?:its video holds|its \d+ video files hold) "
 	r"(all of them|[\d,]+)(?: \(([^)]*)\))?")
 SAVED = re.compile(r"(\S+) saved ([\d,]+) frames at ")
+UNPLUGGED = re.compile(r"; unplugged \d+ times?, (\d+) s and (\d+) frames in all") # in it, for a camera that came back
+STOPPED = re.compile(r"([\d,]+) after its ffmpeg stopped") # among the first's reasons
 ORDER = {"bad": 0, "warn": 1, "note": 2, "ok": 3}
 
 
@@ -66,7 +68,7 @@ def Plural(n, one, many=None):
 # ------------------------------------------------------------------ the cameras
 
 def LogTotals(folder):
-	"""{camera: {grabbed, held, dropped, lost}} from campy-acquire.log's end lines (the last line for each)."""
+	"""{camera: {grabbed, held, dropped, lost, ...}} from campy-acquire.log's end lines (the last line for each)."""
 	out = {}
 	try:
 		f = open(os.path.join(folder, ACQUIRE_LOG), encoding="utf-8", errors="replace")
@@ -82,11 +84,18 @@ def LogTotals(folder):
 				dropped, lost = re.search(r"([\d,]+) dropped", why), re.search(r"([\d,]+) lost in", why)
 				out[m.group(1)] = {"grabbed": grabbed, "held": grabbed if m.group(3) == "all of them" else Int(m.group(3)),
 					"dropped": Int(dropped.group(1)) if dropped else 0, "lost": Int(lost.group(1)) if lost else 0}
+				after = STOPPED.search(why)
+				if after or "but its ffmpeg stopped" in line[m.end():]: # its videoError, which metadata.csv then lacks too
+					out[m.group(1)]["errors"] = ["its ffmpeg stopped" + (", and {} of its {} frames came after that, so they are "
+						"not in its video".format(Thousands(Int(after.group(1))), Thousands(grabbed)) if after else "")]
 				continue
 			m = SAVED.search(line)
 			if m:
 				grabbed = Int(m.group(2))
 				out[m.group(1)] = {"grabbed": grabbed, "held": grabbed, "dropped": 0, "lost": 0}
+				gone = UNPLUGGED.search(line)
+				if gone:
+					out[m.group(1)].update(gone_s=Int(gone.group(1)), gone=Int(gone.group(2)))
 	return out
 
 
@@ -94,8 +103,9 @@ def Cameras(folder):
 	"""
 	Each camera's end, in the order of its folder's name: {name, closed (its
 	totals found), grabbed, held, dropped, lost (in stopped ffmpegs),
-	camera_lost (before reaching campy), incomplete, errors, queue_s
-	(writeQueueMaxSec)}.
+	camera_lost (before reaching campy), gone and gone_s (the frames, and
+	seconds, it was unplugged for before it came back), incomplete, errors,
+	queue_s (writeQueueMaxSec)}.
 	"""
 	cams, log = [], None
 	for name, meta in post.Cameras(folder).items():
@@ -104,6 +114,7 @@ def Cameras(folder):
 			"held": Int(v.get("framesWritten")), "dropped": Int(v.get("framesDropped")) or 0,
 			"lost": Int(v.get("framesLostInEncoder")) or 0,
 			"camera_lost": (Int(v.get("flirFramesLost")) or 0) + (Int(v.get("ratcamFramesLost")) or 0),
+			"gone": Int(v.get("framesWhileGone")) or 0, "gone_s": Int(v.get("secondsGone")) or 0,
 			"incomplete": Int(v.get("flirFramesIncomplete")) or 0,
 			"errors": [v[k] for k in ("cameraError", "videoError", "frameTimesError") if v.get(k)],
 			"queue_s": v.get("writeQueueMaxSec")}
@@ -153,6 +164,11 @@ def CameraLines(cams, apart=False):
 	if early:
 		lines.append(("bad", "{} of {} lost frames before they reached campy (flirFramesLost): {}".format(len(early),
 			Plural(n, "camera"), listing(early, "camera_lost", of=False))))
+	gone = [c for c in closed if c["gone"]]
+	if gone:
+		lines.append(("bad", "{} of {} lost frames while unplugged, before being plugged back in: {}".format(len(gone),
+			Plural(n, "camera"), ", ".join("{} {} in {}".format(c["name"], Thousands(c["gone"]), notify.Duration(c["gone_s"]))
+			for c in gone))))
 	incomplete = [c for c in closed if c["incomplete"]]
 	if incomplete:
 		lines.append(("warn", "{} of {} had frames that arrived incomplete, left out: {}".format(len(incomplete),
