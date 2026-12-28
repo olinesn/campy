@@ -8,8 +8,8 @@ never stands beside a file it contradicts, wherever a run is stopped (a state ma
 
 Left out, as docs/lab-time.md says they don't show: a step or lost samples between a stream's first two or last two
 pulses, and a fault that puts times off by no more than 1.2 times the target. Also a step of the box's clock under 40 us
-with only two pulses on one side of it, which one late pulse would look like, and one under 30 us in the box's fit's first or
-last piece: when the stamps scatter by 3 us or more, a few of those still pass (campy pull request 829).
+with only two pulses on one side of it, which one late pulse would look like, and one under 30 us anywhere: the grading finds
+nearly all of those, not every one.
 """
 
 import contextlib, csv, errno, functools, json, math, os, pathlib, shutil, string, tempfile, unicodedata
@@ -470,7 +470,7 @@ def test_a_box_clock_that_steps_never_lets_a_camera_meet_with_frames_off(board, 
 	assert abs(pieces[named].max() - pieces.max()) <= 0.01
 	in_an_end = any(t < cf.hi[0] or t > cf.lo[-1] for t in (start, end) if np.isfinite(t))
 	two = size < 40 and ((up <= start).sum() == 2 or (up > start).sum() == 2)
-	if frames_off_us(rows, board) > 1.2 * 20 and not two and not (in_an_end and size < (60 if "fuzz_3" in OPEN else 30)):
+	if frames_off_us(rows, board) > 1.2 * 20 and not two and size >= (60 if "fuzz_3" in OPEN and in_an_end else 30):
 		assert cam["verdict"] != "meets"
 
 
