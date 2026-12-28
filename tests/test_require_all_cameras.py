@@ -295,10 +295,13 @@ def test_only_the_frameless_files_of_this_run_are_removed(tmp_path):
 	for path, n in claimed:
 		with open(path, "w") as f:
 			f.write("header")
-	newfiles.Discard([(path, n) for path, n in claimed if n == 0])
+	names = params["cameraNames"]
+	# None of a camera's whose ffmpeg still runs, nor of one whose files another program wrote into
+	assert newfiles.Frameless(claimed, names, lambda n: 0, {0: 1234}, {"Camera1": newfiles.FILES_TAKEN}) == []
+	newfiles.Discard(newfiles.Frameless(claimed, names, lambda n: [0, 7][n], {0: None}, {"Camera0": "failed to open"}))
 	assert [p.name for p in (tmp_path / "Camera0").iterdir()] == ["mine.txt"] # the folder stays while it holds anything
 	assert (tmp_path / "Camera1" / "calibration_images" / "0-calibration.mp4").read_text() == "header" # it saved frames
-	newfiles.Discard([(path, n) for path, n in claimed if n == 1])
+	newfiles.Discard(newfiles.Frameless(claimed, names, lambda n: 0, {}, {}))
 	assert not (tmp_path / "Camera1").exists() and (tmp_path / "session.json").exists()
 
 
@@ -446,6 +449,32 @@ def test_the_pages_box_starts_from_the_config_and_holds_for_one_recording(tmp_pa
 	assert p.Status()["fields"]["all_cameras"] is bool(written) # not remembered
 
 
+def test_a_config_with_box_all_cameras_alone_is_left_as_it_was_unless_the_page_changes_it(tmp_path, home): # noqa: F811
+	# The older setting still does what it did from the panel too, and the note says so: no pulses, stopped by hand
+	(tmp_path / "t.yaml").write_text("x: 1\n")
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "videoFolder": str(tmp_path / "data"), "triggerController": "box",
+		"startArduino": False, "digitalPins": [12]}, box={"task": "t.yaml", "all_cameras": True})
+	p = panel.Panel(str(config), browser=False)
+	fields = p.Status()["fields"]
+	assert (fields["all_cameras"], fields["all_cameras_held"]) == (True, True)
+	assert p.Args({"all_cameras": True}) == [] and p.Args({"all_cameras": False}) == ["--requireAllCameras", "False"]
+
+
+def test_the_pages_note_and_banner_fit_the_rig():
+	_, fns = page_functions("allCamsNote", "failedStart", "when")
+	failed = {"folder": "f", "state": "failed", "clean": {"clean": False, "nothing": "nothing was recorded: requireAllCameras "
+		"is on, and not every camera was ready (Camera1: x)"}}
+	out = run_node(fns + """
+const L = %s, P = Object.assign({devices: {pico: {}}}, L);
+console.log(JSON.stringify({plain: allCamsNote(false, false), held: allCamsNote(true, false), pico: allCamsNote(false, true),
+  banner: failedStart("ready", L).text, picoBanner: failedStart("ready", P).text}));
+""" % json.dumps(failed))
+	assert "Not ticked: the cameras that are ready record" in out["plain"] and "press Stop then" not in out["plain"]
+	assert "box.all_cameras" in out["held"] and "press Stop then" in out["held"]
+	assert "the Pico starts only once every camera is ready" in out["pico"] and "without the others" not in out["pico"]
+	assert "untick" in out["banner"] and "untick" not in out["picoBanner"] # with a Pico, unticking wouldn't help
+
+
 @POSIX
 def test_the_panel_shows_the_refusal_and_can_record_without_the_camera(tmp_path, home): # noqa: F811
 	config, clips = emu_session(tmp_path, home, 2, feed="campy-test-panel-all")
@@ -465,7 +494,7 @@ def test_the_panel_shows_the_refusal_and_can_record_without_the_camera(tmp_path,
 		_, fns = page_functions("failedStart", "when")
 		banner = run_node(fns + "\nconsole.log(JSON.stringify(failedStart('ready', {})));".format(json.dumps(s["launcher"])))
 		assert banner["title"] == "NOT RECORDING: the last start failed" and NOT_OPENED in banner["text"]
-		assert 'untick "Start only if every camera is ready" to record without it.' in banner["text"]
+		assert 'To record without it, untick "Start only if every camera is ready" first.' in banner["text"]
 		# Again without it: the other camera records
 		assert call(url, "/start", {"all_cameras": False}) == (200, {"ok": True})
 		s = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["folder"] != folder, timeout=120)

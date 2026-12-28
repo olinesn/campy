@@ -223,7 +223,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
       <ul id="checks"></ul>
       <div id="allcamsbox" style="margin-bottom:.625rem" hidden><label class="tick" style="display:flex;gap:8px;align-items:flex-start;font-weight:500"><input type="checkbox" id="allcams" style="width:auto;margin-top:3px">
         <span>Start only if every camera is ready</span></label>
-        <div class="muted note">On: if a camera isn't ready, nothing is recorded, and this page says which one and why. Off: the cameras that are ready record, without the others. For the next recording only: the config's requireAllCameras sets where this starts.</div></div>
+        <div class="muted note" id="allcamsnote"></div></div>
       <button id="start" class="go">Start recording</button>
       <div id="aimbox" class="row" style="margin-top:.5rem"><button id="aim" title="Open campy-aim's window on this computer's screen: every camera live, without recording, to aim, focus and set the gains">Aim cameras</button>
         <button id="aimclose" class="stop" hidden title="Close campy-aim's window, as its close button does: its cameras are let go of for the next recording">Close campy-aim</button>
@@ -494,6 +494,7 @@ function render(s){
     c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':c.action=="linux-setup"?' <button onclick="linuxSetup(this)">Fix</button>':"")+"</li>").join("");
   renderSwitches(s.switches); renderModels(s.models); renderAnimals(s.animals);
   $("allcamsbox").hidden = s.video === false; if(!allCamsPicked) $("allcams").checked = !!s.fields.all_cameras; // the config's, until it is clicked
+  $("allcamsnote").textContent = allCamsNote(!!s.fields.all_cameras_held, !!(s.devices && s.devices.pico));
   // Video off: no cameras record (the next recording's, or the one recording now)
   const L0v = s.launcher; $("cams").hidden = (L0v && L0v.video === false) || (!L0v || ["done","failed"].includes(L0v.state)) && s.video === false;
   const LP = s.led_power; ledPower = LP; $("ledlast").hidden = !LP;
@@ -708,6 +709,14 @@ function stopText(st, D){
   return on ? (P.bout ? "After this bout: the Pico finishes bout "+P.bout+" (its gate falls on time, so SpikeGLX's file closes as planned), then campy and SpikeGLX stop." : "After this bout: the Pico is between bouts, so it stops at once, before the next bout starts, then campy and SpikeGLX stop.")+" Now: the Pico stops at once, then campy, then SpikeGLX." :
     "campy stops (each camera closes its video)"+(D.spikeglx?", then SpikeGLX's run":"")+".";
 }
+function allCamsNote(held, pico){
+  // What "Start only if every camera is ready" does here. held: the config's older box.all_cameras ticks it, which gives
+  // no camera pulse but doesn't end the recording. A Pico starts only once every camera is ready, ticked or not
+  return (held ? "Ticked by this rig's box.all_cameras: if a camera isn't ready, the cameras get no pulses, so nothing is recorded, and an alert says which one: press Stop then." :
+    "Ticked: if a camera isn't ready, nothing is recorded, and this page says which one and why.")+" "+
+    (pico ? "Not ticked: the recording waits, but the Pico starts only once every camera is ready." : "Not ticked: the cameras that are ready record, without the others.")+
+    " A change is for the next recording only.";
+}
 function failedStart(st, L){
   // The red banner over the page after a start that recorded nothing (L.clean.nothing, post.NothingRecorded), until the
   // next Start. The after-recording card alone was easy to miss: on 2026-12-17 a trial was run after a start that had
@@ -718,7 +727,7 @@ function failedStart(st, L){
   const P = (L.problems||[])[0], t = P && P.time ? when(P.time) : "";
   return {key: L.folder, title: "NOT RECORDING: the last start failed",
     text: "The start"+(t ? " at "+t : "")+" "+String(C.nothing).replace(/^nothing was recorded/, "recorded nothing").replace(/^no recording was made/, "made no recording")+
-      ". "+(String(C.nothing).includes("requireAllCameras") ? "Fix the camera and press Start again, or untick \"Start only if every camera is ready\" to record without it." :
+      ". "+(String(C.nothing).includes("requireAllCameras") ? "Have the camera fixed, then press Start recording again."+((L.devices||{}).pico ? "" : " To record without it, untick \"Start only if every camera is ready\" first.") :
       "No camera recorded and live tracking never ran. Press Start to try again.")};
 }
 function alarmDue(key, off, at, now){

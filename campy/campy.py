@@ -170,9 +170,6 @@ def EndNow(code):
 		os._exit(code)
 
 
-FILES_TAKEN = "its files are already there" # a camera that is not ready, as another program wrote into its files
-
-
 def AcquireOneCamera(n_cam):
 	# Initialize param dictionary for this camera stream
 	cam_params = configurator.ConfigureCamParams(systems, params, n_cam)
@@ -189,7 +186,7 @@ def AcquireOneCamera(n_cam):
 	except newfiles.WouldOverwrite as e:
 		recording.cameraError = str(e)
 		Say("{}: {}".format(cam_params["cameraName"], e))
-		unicam.SignalReady(cam_params, False, FILES_TAKEN)
+		unicam.SignalReady(cam_params, False, newfiles.FILES_TAKEN)
 		return recording
 
 	writeQueue = deque()
@@ -482,12 +479,9 @@ timeouts to Never, or it may go into standby mid-recording.".format(awake.proble
 				# be finishing its video.
 				newfiles.Release([(path, n) for path, n in claimed if n is None or n in cameras.done])
 				if notStarted is not None:
-					# A camera's files go when they hold no frame: not one's that saved any, or whose ffmpeg still runs,
-					# nor files that another program wrote into
-					frames = status.Reader(counters, params["numCams"])
-					newfiles.Discard([(path, n) for path, n in claimed if n is not None and
-						not frames.Get(n, status.GRABBED) and not cameras.ffmpeg.get(n) and
-						notStarted["missing"].get(cameras.names[n]) != FILES_TAKEN])
+					rows = status.Reader(counters, params["numCams"])
+					newfiles.Discard(newfiles.Frameless(claimed, cameras.names, lambda n: rows.Get(n, status.GRABBED),
+						cameras.ffmpeg, notStarted["missing"]))
 					EndNotStarted(notStarted, SessionFolder(params), refused)
 			except BaseException as e:
 				error = error or ErrorText(e)

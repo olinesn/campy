@@ -333,13 +333,27 @@ def Release(files):
 			pass
 
 
+FILES_TAKEN = "its files are already there" # why a camera is not ready when another program wrote into its files
+
+
+def Frameless(files, names, grabbed, ffmpegs, missing):
+	"""
+	Of Claim's files, those Discard may remove: a camera's, when it saved no
+	frame. Not when it grabbed any (grabbed(n): how many), nor while its ffmpeg
+	may still write (ffmpegs: {n: pid}), nor files that another program wrote
+	into (missing: {name: why it was not ready}, FILES_TAKEN).
+	"""
+	return [(path, n) for path, n in files if n is not None and not grabbed(n) and not ffmpegs.get(n) and
+		missing.get(names[n]) != FILES_TAKEN]
+
+
 def Discard(files):
 	"""
 	Removes a recording's files of the cameras that saved no frame, when the
 	recording did not start (requireAllCameras): each camera's video is opened
 	before the trigger starts, so it is there with no frame in it, beside its
-	settings, and would look like a recording's. files: Claim's, of those
-	cameras alone, so only files this run made. Their folders too, once empty.
+	settings, and would look like a recording's. files: Frameless's, so only
+	files this run made. Their folders too, once empty.
 	"""
 	folders = set()
 	for path, n in files:
