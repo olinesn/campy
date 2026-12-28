@@ -1157,6 +1157,16 @@ def test_an_alignment_from_before_the_check_vouches_for_no_camera(rec):
 	assert "didn't check whether the cameras kept to the trigger" in s["CamA"]["not_verified"][0]["why"]
 
 
+def test_a_camera_whose_folder_is_gone_is_said(rec):
+	slow_recording(rec, {}, ("CamA", "CamB"))
+	align.Run(str(rec), log=lambda *_: None)
+	for p in list((rec / "CamB").iterdir()):
+		p.unlink()
+	(rec / "CamB").rmdir()
+	out, _, s = run(rec)
+	assert s["CamB"]["verdict"] == "no match" and out["status"] == "problem"
+
+
 @pytest.mark.parametrize("case", ["campy-align hasn't run", "its aligned.csv is gone", "alignment.json is gone",
 	"alignment.json can't be read", "an old aligned.csv is still there", "its folder was renamed"])
 def test_a_slow_camera_is_never_left_out(rec, monkeypatch, case):

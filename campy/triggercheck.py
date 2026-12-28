@@ -82,6 +82,7 @@ WINDOW = 50         # arrivals per window when fitting a clock to the computer's
 APART_S = 300.0     # AgainstBouts: two frames this long apart tell two clocks' rates to under a millionth
 DRIFT_S = 60.0      # Drift: the earliest arrival in each stretch this long
 EARLY = 0.05        # periods: a frame can seem to come this much before its pulse, by the two clocks' noise
+LONG_PAUSE_S = 2.5 * 3600 # a camera's clock can wander by a millionth or two: half a pulse of 60 a second in so long
 PAUSE = 20          # periods: a longer step is not counted by the middle step alone (OwnPeriod)
 SPELL = 512         # frames: a rate of its own shows as APART pulses within this many (a trigger's own clock never does)
 LEFT_OVER = 0.02    # a larger share of frames from while the trigger made no pulses: not a few stray edges
@@ -281,7 +282,8 @@ def Drift(t, host_ns, most=CAMERA_OFF):
 
 def OwnPeriod(t, nominal):
 	"""
-	(the pulses' period on one camera's clock, how many of them its usual step is). A camera that takes every other pulse
+	(the pulses' period on one camera's clock, how many of them its usual step is, how far the period can be off, as a
+	share of it). A camera that takes every other pulse
 	has a usual step of two. One whose usual step is near no whole number of periods runs at a rate of its own, and its
 	step is its period. By a straight line through each unbroken stretch: the middle step alone is rounded to the
 	timestamps' microseconds, and a millionth too long, times the periods of a long pause, is a whole one too many.
@@ -289,7 +291,7 @@ def OwnPeriod(t, nominal):
 	steps = np.diff(np.asarray(t, float))
 	usual = float(np.median(steps)) if len(steps) else 0.0
 	if usual <= 0:
-		return nominal, 1
+		return nominal, 1, 1.0
 	ratio = usual / nominal
 	pulses = int(np.rint(ratio))
 	if pulses < 1 or abs(ratio - pulses) > UNEVEN:
@@ -298,7 +300,7 @@ def OwnPeriod(t, nominal):
 		# Steps that don't say how many pulses they are: the middle one of 64 steps' times
 		n = max(1, len(steps) // 64)
 		size = min(64, len(steps))
-		return float(np.median(steps[:n * size].reshape(n, size).mean(1))) / pulses, pulses
+		return float(np.median(steps[:n * size].reshape(n, size).mean(1))) / pulses, pulses, 0.01
 	ratio = steps * pulses / usual
 	count = np.rint(ratio)
 	broken = (np.abs(ratio - count) > UNEVEN) | (count > PAUSE) # a missed pulse breaks nothing: its step is two, for sure
@@ -308,7 +310,10 @@ def OwnPeriod(t, nominal):
 	x = k - (np.bincount(stretch, k) / size)[stretch]
 	y = t - (np.bincount(stretch, t) / size)[stretch]
 	spread = float(x @ x)
-	return float(x @ y) / spread if spread > 0 else usual / pulses, pulses
+	if not spread > 0:
+		return usual / pulses, pulses, 1.0
+	period = float(x @ y) / spread
+	return period, pulses, 3 * float(np.std(y - period * x)) / spread ** 0.5 / period
 
 
 def Unsteadiness(t, period):
@@ -581,8 +586,8 @@ def AgainstBouts(cams, record, shared):
 	# the clocks' rates by the cameras' own periods. Then each bout is found from the one before
 	begin = min(float(at[0]) for at in times)
 	rates = [c["period"] / period * (at[-1] - at[0]) / (c["t"][-1] - c["t"][0]) - 1 for c, at in zip(cams, times)]
-	near = [r for r in rates if abs(r) < CAMERA_OFF]
-	rate = float(np.median(near)) if near else 0.0
+	near = [(c["period_error"], r) for c, r in zip(cams, rates) if abs(r) < CAMERA_OFF]
+	rate_error, rate = min(near, default=(CLOCKS, 0.0)) # the camera's that says it best
 	best = None
 	for skip in range(min(len(runs), 5)):
 		clock = BoutClock([(runs[skip][1], begin - runs[skip][1])], rate)
@@ -597,9 +602,14 @@ def AgainstBouts(cams, record, shared):
 		return False
 
 	# Then by the bouts with a frame for every pulse, each camera's own first: they compare the two clocks to the pulse
-	whole = [[x for (a, b, _), (n, start) in zip(bouts, runs) if b - a == n and c["k"][b - 1] - c["k"][a] == n - 1 for x in (
-		(start, at[a] - start), (start + (n - 1) * period, at[b - 1] - start - (n - 1) * period))] for c, bouts, at in zip(cams,
-		found, times)]
+	def Ends(c, at, a, b, n, start):
+		# A bout with a frame for every pulse, no more and no longer: its two ends, by both clocks
+		seconds = (n - 1) * period
+		if b - a != n or c["k"][b - 1] - c["k"][a] != n - 1 or abs(at[b - 1] - at[a] - seconds) > (0.5 + CLOCKS * n) * period:
+			return ()
+		return (start, at[a] - start), (start + seconds, at[b - 1] - start - seconds)
+	whole = [[x for (a, b, _), (n, start) in zip(bouts, runs) for x in Ends(c, at, a, b, n, start)] for c, bouts, at in zip(
+		cams, found, times)]
 	longest = max(whole, key=lambda w: w[-1][0] - w[0][0] if w else -1.0)
 	settled = [bool(w) for w in whole] # whose first pulse is known
 	if longest:
@@ -617,6 +627,10 @@ def AgainstBouts(cams, record, shared):
 		_Within([(found[i], times[i]) for i in some], record)
 	numbers = record.Numbers()
 	for i, (c, bouts, at) in enumerate(zip(cams, found, times)):
+		there = [runs[j][1] for j, (a, b, _) in enumerate(bouts) if b > a]
+		if i in unknown and len(there) > 1 and max(np.diff(there)) * max(rate_error, 1e-7) > UNSURE * period:
+			_Say(c, UNCONFIRMED, "no camera has a frame for every pulse of any bout, and after a pause of {:.0f} min nothing says to "
+				"the pulse where the next one begins".format(max(np.diff(there)) / 60))
 		outside = np.ones(len(at), bool)
 		for a, b, _ in bouts:
 			outside[a:b] = False
@@ -742,6 +756,10 @@ def AgainstEachOther(cams, series, nominal, record, shared):
 			"this one's is not the others'" if doubt is other else "nothing says which are right"),
 			int(c["frame"][min(int(np.searchsorted(of(c).at, x[int(np.argmax(d >= min(d.max(), SLIP)))])), len(c["frame"]) - 1)]))
 	for c in left:
+		longest = float(np.max(np.diff(c["t"])))
+		if longest > LONG_PAUSE_S:
+			_Say(c, UNCONFIRMED, "it has no frame for {:.1f} hours, and nothing counted the pulses meanwhile: its clock alone "
+				"doesn't say to the pulse how many there were".format(longest / 3600))
 		spell = Spell(c) if c["steady"] else None
 		if spell is not None:
 			_Say(c, UNCONFIRMED, "its frames came at another rate for a while, and its time and its count of the pulses {:.0f} "

@@ -61,6 +61,7 @@ from campy.triggercheck import ClockMap, OwnPeriod
 IRREGULAR = 0.25   # a step this far from a whole number of periods is not a clean trigger step
 NOT_PERIODIC = 0.2 # more irregular steps than this share: not a periodic trigger
 UNSURE = 0.3       # a start offset this far from a whole number of triggers could be off by one
+PAUSED = 2.25      # a step longer than this can be the trigger's pause; a shorter one, a frame that came late
 UNSETTLED = 0.2    # a gap this far from a whole number of periods: two clocks can round it apart (SharePauses)
 FRAME_LAG = 0.2    # see Starts: frames reach the computer after their trigger's pulse does
 EARLY = 0.05       # a frame that seems this much earlier than its pulse took most of a period to arrive, or its pulse was late
@@ -279,11 +280,18 @@ def LoadRecording(folder):
 def Steps(t, period):
 	"""
 	Trigger number of each timestamp, 0 for the first, and how many steps
-	between timestamps were not a whole number of periods.
+	between timestamps were not a whole number of periods. What a pause of no
+	whole number of periods is rounded by is carried to the next one, so that
+	two of 3.5 are 7 in all, as for a camera with no frame between them.
 	"""
 	ratio = np.diff(t) / period
 	steps = np.rint(ratio).astype(np.int64)
 	irregular = int(np.sum((np.abs(ratio - steps) > IRREGULAR) | (steps < 1)))
+	uneven = np.abs(ratio - steps) > UNSETTLED
+	pauses = np.flatnonzero(uneven & (ratio > PAUSED) & (np.convolve(uneven, np.ones(9))[4:4 + len(ratio)] <= 3))
+	if len(pauses) > 1: # (more in a row are a camera's own rate)
+		total = np.cumsum(ratio[pauses])
+		steps[pauses] = np.diff(np.rint(total), prepend=0).astype(np.int64)
 	return np.concatenate([[0], np.cumsum(steps)]), steps, irregular
 
 
@@ -306,7 +314,7 @@ def CountTriggers(cam, nominal):
 	if len(cam["t"]) < 3:
 		cam["warnings"].append("only {} frames".format(len(cam["t"])))
 		return False
-	cam["period"], cam["usual"] = OwnPeriod(cam["t"], nominal)
+	cam["period"], cam["usual"], cam["period_error"] = OwnPeriod(cam["t"], nominal)
 	cam["steady"] = triggercheck.Unsteadiness(cam["t"], cam["period"]) <= triggercheck.UNSTEADY
 	cam["k"], _, cam["irregular"] = Steps(cam["t"], cam["period"])
 	if cam["irregular"]:
@@ -334,7 +342,7 @@ def CountPulses(cam, nominal):
 	if len(p) < 3:
 		cam["warnings"].append("only {} SYNC pulses: is the trigger line wired to its SYNC input?".format(len(p)))
 		return False
-	cam["period"], cam["usual"] = OwnPeriod(p, nominal)
+	cam["period"], cam["usual"], cam["period_error"] = OwnPeriod(p, nominal)
 	cam["steady"] = True
 	cam["q"], steps, irregular = Steps(p, cam["period"])
 	cam["irregular"] = irregular
@@ -521,7 +529,7 @@ def Align(cams, ready=None, rule=None, record=None):
 	counted = [c for c in cams if c["usable"]]
 	if record is None or record.evidence != triggercheck.COUNT: # a count says itself how long a pause was
 		SharePauses(counted, nominal)
-	record, _ = triggercheck.Judge(counted, nominal, record)
+	record, judged = triggercheck.Judge(counted, nominal, record)
 	for c in counted:
 		if c["check"] == triggercheck.REFUSED:
 			c["usable"] = False
@@ -530,10 +538,10 @@ def Align(cams, ready=None, rule=None, record=None):
 		if not c["ratcam"]:
 			CountGaps(c)
 
-	# The trigger's period: of the cameras that kept to it, else of those that may have
+	# The trigger's period: of the cameras that kept to it, else as the check took it to be
 	usable = [c for c in cams if c["usable"]]
-	kept = [c for c in usable if c["check"] == triggercheck.PASSED and c["steady"]] or usable
-	period = float(np.median([c["period"] for c in kept])) if kept else nominal
+	kept = [c["period"] for c in usable if c["check"] == triggercheck.PASSED and c["steady"]]
+	period = float(np.median(kept)) if kept else judged or float(np.median([c["period"] for c in usable] or [nominal]))
 	ref = Starts(usable, period, ready)
 	triggercheck.CheckStart(usable, record, FRAME_LAG)
 	for c in usable:
