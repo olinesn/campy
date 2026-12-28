@@ -115,6 +115,11 @@ jobs:
         if: (matrix.os != 'ubuntu-24.04-arm') && needs.changes.outputs.code == 'true'
         with:
           python-version: ${{ matrix.python }}
+      - name: The version of the runner's image
+        # In the saved packages' name, below: GitHub never writes over a saved copy, and a new image can bring newer packages, or
+        # lack one the copies count on. So each image's first run downloads its own
+        id: image
+        run: echo "version=${ImageOS:-}-${ImageVersion:-}" >> "$GITHUB_OUTPUT"
       - name: Ubuntu's packages, saved by an earlier run
         # A run downloads them once (.github/apt_install.sh); the later ones take them from here. GitHub forgets a copy
         # nothing has used for 7 days. A pull request can read dev's copies; what it saves itself, only it can
@@ -122,7 +127,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/apt-saved
-          key: apt-${{ matrix.os == 'ubuntu-24.04-arm' && 'arm-pyqt5' || 'x64-ffmpeg' }}-${{ hashFiles('.github/apt_install.sh') }}
+          key: apt-${{ matrix.os == 'ubuntu-24.04-arm' && 'arm-pyqt5' || 'x64-ffmpeg' }}-${{ steps.image.outputs.version }}-${{ hashFiles('.github/apt_install.sh') }}
       - name: PyQt5 from Ubuntu (ARM)
         # PyPI has no PyQt5 wheel for ARM Linux, and building one takes too long. As on
         # a Jetson: Ubuntu's PyQt5, for its own Python 3.12, in a venv that
@@ -213,12 +218,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: The version of the runner's image
+        # As in the Python jobs, above
+        id: image
+        run: echo "version=${ImageOS:-}-${ImageVersion:-}" >> "$GITHUB_OUTPUT"
       - name: Ubuntu's packages, saved by an earlier run
         if: needs.changes.outputs.code == 'true'
         uses: actions/cache@v4
         with:
           path: ~/apt-saved
-          key: apt-x64-aravis-${{ hashFiles('.github/apt_install.sh') }}
+          key: apt-x64-aravis-${{ steps.image.outputs.version }}-${{ hashFiles('.github/apt_install.sh') }}
       - name: Aravis and PyGObject from Ubuntu
         if: needs.changes.outputs.code == 'true'
         run: |

@@ -22,6 +22,12 @@ install() { sudo dpkg -E -G -i "$folder"/*.deb > /dev/null; }
 if saved; then
 	if install; then echo "apt_install: from the saved copies, nothing downloaded"; exit 0; fi
 	echo "apt_install: the saved copies don't install here any more: downloading"
+	# dpkg unpacks them all before it finds that a dependency is missing, and leaves them so. apt then refuses whatever it is
+	# asked for ("Unmet dependencies"), so those go first
+	half=$(dpkg-query -W -f '${db:Status-Status} ${binary:Package}\n' |
+		awk '$1 != "installed" && $1 != "config-files" && $1 != "not-installed" { print $2 }')
+	# shellcheck disable=SC2086 (several names)
+	[ -z "$half" ] || sudo dpkg --purge --force-depends $half > /dev/null
 	rm -f "$folder"/*.deb
 fi
 for try in 1 2 3; do
