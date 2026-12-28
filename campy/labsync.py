@@ -433,7 +433,7 @@ def StartDoubt(folder, cam_folder, rows, period_us):
 	try:
 		with open(path, encoding="utf-8") as f:
 			data = strictjson.load(f)
-		cams, ready, ref = data["cameras"], data.get("ready_before_trigger") or [], data.get("starts_from")
+		cams, ready, ref = data["cameras"], data.get("ready_before_trigger"), data.get("starts_from")
 		name = os.path.basename(cam_folder)
 		try: # alignment.json goes by the camera's name, which its folder has too unless someone renamed it
 			name = str(align.ReadMetadata(os.path.join(cam_folder, "metadata.csv")).get("cameraName", name))
@@ -442,10 +442,14 @@ def StartDoubt(folder, cam_folder, rows, period_us):
 		cam = cams[name]
 		how, unsure, frames = cam["start_from"], cam["start_unsure"], cam["frames"]
 		ends = [None if x is None else float(x) for x in (cam["first_trigger"], cam["last_trigger"])]
+		# Only what campy-align writes counts as saying so: a null start_unsure isn't "sure", nor NaN any trigger's number
+		if not isinstance(unsure, bool) or not isinstance(ready, (list, type(None))) or not all(x is None or np.isfinite(x)
+				for x in ends):
+			raise ValueError("not as campy-align writes it")
 	except OSError as e:
 		return "alignment.json can't be read ({}), so nothing says how sure its first frame's trigger is: {}. Run " \
 			"campy-align again".format(e.strerror or e, any_number)
-	except (ValueError, KeyError, TypeError, AttributeError):
+	except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
 		return "alignment.json doesn't say how sure its first frame's trigger is: {}. Run campy-align again".format(
 			any_number)
 	mine = [float(rows[0]["trigger"]), float(rows[-1]["trigger"])] if rows else [None, None]
@@ -458,7 +462,8 @@ def StartDoubt(folder, cam_folder, rows, period_us):
 		return "campy-align placed its first frame by arrival times, and that could be off by one trigger " \
 			"(alignment.json's start_unsure): every frame's lab time could be one frame period ({:.1f} ms) off".format(
 			period_us / 1e3)
-	if how == "ready before the trigger" or (how == "arrival times" and ref in ready):
+	if how == "ready before the trigger" or (how == "arrival times" and ref is not None and
+			ref in (ready or [])):
 		return None
 	if how == "arrival times":
 		return "campy-align placed its first frame by arrival times, but against no camera known to have been grabbing " \

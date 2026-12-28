@@ -981,6 +981,31 @@ def test_a_camera_whose_start_nothing_vouches_for_is_not_verified(rec, case, sai
 	assert s["CamA"]["verdict"] == "not verified" and said in w["why"] and said in text
 
 
+@pytest.mark.parametrize("change", [dict(start_unsure=None), dict(start_unsure=0), dict(ready_before_trigger=5),
+	dict(ready_before_trigger="CamA, CamC"), dict(first_trigger="NaN", last_trigger="NaN"), dict(first_trigger=10**400),
+	dict(ready_before_trigger=[None], starts_from=None)], ids=lambda c: ", ".join(c) + " " + repr(list(c.values())[0])[:8])
+def test_an_alignment_json_with_an_odd_value_vouches_for_nothing_and_ends_no_run(rec, change):
+	# campy-align writes none of these, but an edited file or another program's might hold them. A null start_unsure read as
+	# "sure", a NaN trigger as any aligned.csv's, and a ready_before_trigger that is no list ended the run in a traceback
+	sync = start(rec, ready=("CamA",))
+	board = Board()
+	clock(rec, sync, board)
+	last = SECONDS * 60 - 1
+	triggered_camera(rec, "CamA", 1, last)
+	triggered_camera(rec, "CamB", 31, last, seed=5)
+	align.Run(str(rec), log=lambda *_: None)
+	session(rec, board)
+	data = json.loads((rec / "alignment.json").read_text())
+	for key, value in change.items():
+		(data if key in data else data["cameras"]["CamB"])[key] = value
+	(rec / "alignment.json").write_text(json.dumps(data))
+	out, _, s = run(rec)
+	assert s["CamB"]["verdict"] == "not verified" and s["CamB"]["not_verified"] and out["status"] == "not verified"
+	assert {r["status"] for r in rows(rec, "CamB")} == {"unsure"}
+	if "ready_before_trigger" not in change: # what CamB's entry holds says nothing of CamA
+		assert s["CamA"]["verdict"] == "meets"
+
+
 def test_a_box_fit_too_loose_for_the_cameras_fails_them(rec):
 	# Stamps scattered by 15 us sd: the box's residuals p99 ~ 39 us, over the cameras' 20 us, under the audio's 100 us
 	sync = start(rec)
