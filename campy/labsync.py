@@ -563,6 +563,7 @@ def StartDoubt(cam_folder, alignment, unread, rows, period_us):
 
 def CameraStream(folder, name, cam_folder, cf, rule, alignment, unread):
 	"""One camera's frames on lab time: (record, rows)."""
+	from campy.iobox import clockfile
 	source = os.path.relpath(os.path.join(cam_folder, "aligned.csv"), folder)
 	try:
 		with open(os.path.join(cam_folder, "aligned.csv"), newline="") as f:
@@ -591,10 +592,27 @@ def CameraStream(folder, name, cam_folder, cf, rule, alignment, unread):
 		windows[:0] = [dict(from_lab_ns=int(lab[have[0]]), to_lab_ns=int(lab[have[-1]]),
 			from_board_us=int(board_us[have[0]]), to_board_us=int(board_us[have[-1]]), why=d) for d in doubts]
 		status = np.where(status == "fit", "unsure", status)
+	# A RatCam's frames before its first SYNC pulse or after its last: campy-align carries those on at the rate of its pulses
+	# on the camera's own clock. For REACH_S that is as good as the box's own fit past its ends; further off, nothing verifies it
+	outside = np.array([r.get("between_pulses", "1") != "1" for r in rows], bool)
+	if outside.any():
+		pulsed = board_us[~outside]
+		near = np.zeros(len(rows), bool) if not len(pulsed) else (board_us >= pulsed.min() - clockfile.REACH_S * 1e6) & (
+			board_us <= pulsed.max() + clockfile.REACH_S * 1e6)
+		outside &= ~near
+	idx = np.flatnonzero(outside & (status != "none"))
+	for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1) if len(idx) else ():
+		windows.append(dict(from_lab_ns=int(lab[run[0]]), to_lab_ns=int(lab[run[-1]]), from_board_us=int(board_us[run[0]]),
+			to_board_us=int(board_us[run[-1]]), why="{} frames more than {:g} s {} its SYNC pulses: placed by the camera's own "
+			"clock, with no pulse to check it".format(len(run), clockfile.REACH_S, "before" if not (~outside[:run[0]]).any() else
+			"after")))
+	status = np.where(outside & (status == "fit"), "unsure", status)
 	out = [dict(frame=int(f), trigger=t, board_us=int(b), lab_ns=int(l) if s != "none" else "", status=s)
 		for f, t, b, l, s in zip(frames, (r["trigger"] for r in rows), board_us, lab, status)]
 	none = int((status == "none").sum())
 	record.update(Span(lab, status), frames_without_lab_time=none)
+	if outside.any():
+		record["frames_far_from_pulses"] = int(outside.sum())
 	err = ClockError(cf)
 	# With its triggers in doubt, the camera's own part has no estimate, nor has the total
 	record["error_p99_us"] = dict(recorder_to_board=0.0, board_to_lab=err, total=err) if not doubts else dict(

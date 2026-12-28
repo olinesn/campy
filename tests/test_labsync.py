@@ -21,7 +21,7 @@ from campy import align, box, configurator, labsync, manifest, syncmatch
 from campy.iobox import clockfile
 from campy.trigger import arduino, trigger
 from labclock_sim import Board, DAY_NS, LAB0_NS
-from test_align import HOST0, triggered_camera
+from test_align import HOST0, ratcam, triggered_camera
 from test_openephys import record_node
 
 FS = 25_000 # the audio's samples a second (RECORDER's stand-in's rate)
@@ -1337,6 +1337,36 @@ def test_a_file_left_under_a_name_like_a_streams_is_that_streams_only_where_the_
 def test_a_recording_without_sync_json_is_refused(tmp_path):
 	with pytest.raises(labsync.LabSyncError, match="no sync.json"):
 		labsync.Run([str(tmp_path)], say=lambda *_: None)
+
+
+@pytest.mark.parametrize("start_s,last_s,verdict", [(0.1, SECONDS, "meets"), (-1.0, SECONDS - 2, "meets"), (0.1, 60,
+	"not verified"), (-1.0, 60, "not verified")], ids=["every frame between pulses", "an ordinary recording", "cable off after a "
+	"minute", "both"])
+def test_a_ratcams_frames_far_from_its_sync_pulses_are_not_verified(rec, start_s, last_s, verdict):
+	# campy-align carries them on by the camera's own clock and says so (between_pulses 0). They read "fit" and the camera
+	# "meets", however far on, with no pulse to check that clock (red team, redteam-2). An ordinary RatCam grabs a second or two
+	# before the trigger starts and after it stops: those frames are on lab time, and don't cost it its verdict
+	sync, board = start(rec, ready=("Eye",)), Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	rise = syncmatch.FrameRule.Read(sync).RiseUs(np.arange(SECONDS * 60)) / 1e6
+	ratcam(rec, "Eye", 0, 0, start_s=start_s, duration_s=SECONDS - 0.4 - start_s, pulse_times=list(rise[rise < last_s]))
+	align.Run(str(rec), log=lambda *_: None)
+	_, text, s = run(rec)
+	r = rows(rec, "Eye")
+	true_us = (start_s + np.arange(len(r)) / 20) * 1e6
+	off_us = np.abs(np.array([int(x["lab_ns"]) for x in r], np.int64) - board.Lab(np.rint(true_us).astype(np.int64))) / 1e3
+	assert off_us.max() < 20 # all of them, on a camera whose clock runs steadily
+	with open(rec / "Eye" / "aligned.csv", newline="") as f:
+		pulsed = [x["between_pulses"] == "1" for x in csv.DictReader(f)]
+	far = true_us > true_us[pulsed].max() + 2e6
+	assert [x["status"] for x in r] == ["unsure" if f else "fit" for f in far] and s["Eye"]["verdict"] == verdict
+	if far.any():
+		w, = s["Eye"]["not_verified"]
+		assert s["Eye"]["frames_far_from_pulses"] == far.sum() and w["why"] in text
+		assert w["why"].startswith("{} frames more than 2 s after its SYNC pulses".format(far.sum()))
+	else:
+		assert not s["Eye"]["not_verified"] and "frames_far_from_pulses" not in s["Eye"]
 
 
 def test_tai_text_counts_days_from_1970_tai():
