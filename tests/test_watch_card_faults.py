@@ -278,6 +278,16 @@ def test_a_camera_that_dies_just_after_the_trigger_is_back_is_named(monkeypatch,
 	assert list(critical(rig)) == ["Camera1/no-frames"]
 
 
+def test_a_camera_that_dies_just_after_the_trigger_is_back_is_named_beside_a_dead_one(monkeypatch, tmp_path):
+	# Camera1 never comes back; Camera2 does for a second, and its last frame is then as old as the trigger's return
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	rig.Run(20)
+	rig.Run(16, cameras=[])
+	rig.Run(1, cameras=[0, 2])
+	rig.Run(20, cameras=[0])
+	assert sorted(critical(rig)) == ["Camera1/no-frames", "Camera2/no-frames"]
+
+
 def test_cameras_back_one_after_the_other_name_none(monkeypatch, tmp_path):
 	# Twice, so that the second return isn't timed from the first
 	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
