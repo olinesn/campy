@@ -126,12 +126,13 @@ def _Stretch(cam):
 	for i, j in enumerate(joins):
 		row = j["row"]
 		step = float(t[row] - t[row - 1])
-		j.update(last=int(cam["frame"][row - 1]), first=int(cam["frame"][row]), sure=False, by=None, why=None, off_s=None)
+		j.update(last=int(cam["frame"][row - 1]), first=int(cam["frame"][row]), sure=False, by=None, why=None, off_s=None, few=False)
 		if at[i] is not None and at[i + 1] is not None and parts[i][1] == row and at[i + 1][0] > at[i][-1]:
 			j["at"] = float(at[i][-1]), float(at[i + 1][0])
 			gone = (j["at"][1] - j["at"][0]) / rate
 			j["off_s"] = off * gone
 			if min(lasted[i], lasted[i + 1]) < ENOUGH_S:
+				j["few"] = True
 				j["why"] = "it has too few frames {} to say when".format("before" if lasted[i] < ENOUGH_S else "after")
 		else:
 			j["at"] = None

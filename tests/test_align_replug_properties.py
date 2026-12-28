@@ -10,7 +10,7 @@ import pathlib, tempfile
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from test_align_replug import replugged
@@ -30,6 +30,9 @@ def test_a_replugged_camera_is_on_its_pulses_or_said(data, record, n, twice, say
 	ends = sorted(data.draw(st.lists(st.integers(1, len(pulses) - 1), min_size=4 if twice else 2, max_size=4 if twice else 2,
 		unique=True)))
 	gone = [(a, b + 1) for a, b in zip(ends[::2], ends[1::2])]
+	frames = [int(keep[0][a:b].sum()) for a, b in zip([0] + [b - 1 for _, b in gone], [a for a, _ in gone] + [None])]
+	assume((sum if say else min)(frames) >= 60)
+	assume(all(pulses[b - 1] - pulses[a - 1] > 1 for a, b in gone)) # campy looks for it once a second, and it takes some to start
 
 	def number(place): # the first other camera's that had this pulse
 		return next((int(k[0][:place].sum()) for k, _, _, _ in cams if k[0][place - 1]), None)
@@ -46,7 +49,7 @@ def test_a_replugged_camera_is_on_its_pulses_or_said(data, record, n, twice, say
 		kept = [k for k, _, _, _ in cams] + [(mine,)]
 		for i, name in enumerate(names):
 			c = said[name]
-			assert c["trigger_check"] == "passed" or blind(bouts, kept, i) and said_blind(c), (name, c)
+			assert c["trigger_check"] == "passed" or blind(bouts, kept, i) and said_blind(c), (name, c["trigger_check_why"], c)
 			assert c["trigger_check"] != "passed" or worst(root, name, pulses[cams[i][0][0]], pulses) < 0.5, (name, c)
 		back = said["Back"]
 		assert back["trigger_check"] != "refused", back

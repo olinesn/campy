@@ -750,7 +750,7 @@ def AgainstBouts(cams, record, shared):
 				_Counted(c, mine, mine.at, went - (mine.k - mine.k[0]), record, a, CLOCKS if i in unknown else 0.0)
 			moved[a:] = number + late - int(k[a])
 			for j in c.get("joins", ()): # unplugged in one bout and back in another: the log says how many pulses went by
-				if j["row"] == a and j["at"] is not None:
+				if j["row"] == a and j["at"] is not None and not j["few"]:
 					j.update(sure=True, by="the trigger's count")
 			if a == 0 and settled[i]:
 				c["first_pulse"] = number + late
