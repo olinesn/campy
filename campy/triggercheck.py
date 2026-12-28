@@ -18,8 +18,8 @@ clock with the computer's (BoutClock), and places the other cameras' frames in e
 
 What the pulses are held to (Read), best first:
 
-  count   the trigger's own count of its pulses: the operant box's board (box/campy-box.cameras.json and
-          .events.jsonl), the Pico's log (pico/<date>/timestamps.txt), or a RatCam on the trigger line (ratcam_sync.csv).
+  count   the trigger's own count of its pulses: the operant box's board (box/campy-box.cameras.json and .events.jsonl,
+          its clock by .board.txt), the Pico's log (pico/<date>/timestamps.txt), or a RatCam on the trigger line (ratcam_sync.csv).
           It needs no other camera, and tells when every camera was slow. What a RatCam didn't see (it stopped before the
           cameras, or began after them) is left to the cameras to say of each other.
   rate    the rate the trigger was set to, when campy's Arduino, the box's board or the Pico made the pulses. It is as
@@ -82,6 +82,7 @@ WINDOW = 50         # arrivals per window when fitting a clock to the computer's
 APART_S = 300.0     # AgainstBouts: two frames this long apart tell two clocks' rates to under a millionth
 DRIFT_S = 60.0      # Drift: the earliest arrival in each stretch this long
 EARLY = 0.05        # periods: a frame can seem to come this much before its pulse, by the two clocks' noise
+HOST_ERROR_S = 0.1  # campy-box's own times on the computer's clock, on a busy one
 LONG_PAUSE_S = 2.5 * 3600 # a camera's clock can wander by a millionth or two: half a pulse of 60 a second in so long
 PAUSE = 20          # periods: a longer step is not counted by the middle step alone (OwnPeriod)
 SPELL = 512         # frames: a rate of its own shows as APART pulses within this many (a trigger's own clock never does)
@@ -89,6 +90,7 @@ LEFT_OVER = 0.02    # a larger share of frames from while the trigger made no pu
 RUNNING = 10        # nor are this many of them in a second: the camera free-runs
 
 BOX_RECORD = (newfiles.BOX_LOGS + ".cameras.json").replace(os.sep, "/")
+BOX_LOG = (newfiles.BOX_LOGS + ".board.txt").replace(os.sep, "/")
 BOX_EVENTS = (newfiles.BOX_LOGS + ".events.jsonl").replace(os.sep, "/")
 
 
@@ -100,7 +102,8 @@ class Record:
 	evidence: COUNT, RATE or NONE. by: who says so, in words. file: where (relative to the recording's folder, with "/").
 	period_s: the pulses' period, by the count or as set; None without either.
 	runs: a count's unbroken runs of pulses, [(pulses, its first pulse's time in s)], on the record's own clock.
-	host: that clock is the computer's (hosttimes.npy's), not the board's.
+	host: that clock is the computer's (hosttimes.npy's), not the board's. slack: by how many pulses the two can be apart
+	for how well the board's clock is known on the computer's.
 	note: why a better record that is there isn't used.
 	"""
 
@@ -108,6 +111,7 @@ class Record:
 		self.evidence, self.by, self.file, self.period_s = evidence, by, file, period_s
 		self.runs, self.host, self.note = runs or [], host, note
 		self.eye = None # the RatCam whose pulses it is
+		self.slack = 0.0
 
 	def Pulses(self):
 		return sum(n for n, _ in self.runs) if self.runs else None
@@ -158,14 +162,63 @@ def BoxRecord(folder):
 		pass
 	why = "campy-box didn't write how many pulses the board made (did it stop first?)"
 	try:
-		n, t0, t1 = int(end["frames"]), int(record["t0_host_ns"]), int(end["host_ns"])
-		measured = (t1 - t0) / n / 1e9 if n > 1 else 0.0 # camend's time is the end of the last pulse's period
-		if abs(measured / period - 1) <= BOARD_OFF:
-			return Record(COUNT, by, BOX_EVENTS, measured, [(n, t0 / 1e9 + measured / 2)], host=True)
+		n, b0, b1 = int(end["frames"]), int(record["t0_board_us"]), int(end["board_us"])
+		t0, t1 = int(record["t0_host_ns"]) / 1e9, int(end["host_ns"]) / 1e9
+		t0, t1, error = BoardTimes(folder, (b0, b1)) or (t0, t1, HOST_ERROR_S)
+		measured = (t1 - t0) / n if n > 1 else 0.0 # camend's time is the end of the last pulse's period
+		if abs(measured / period - 1) <= BOARD_OFF + 2 * error / (n * period):
+			out = Record(COUNT, by, BOX_EVENTS, measured, [(n, t0 + measured / 2)], host=True)
+			out.slack = 2 * error / period
+			return out
 		why = "the board's count ({} pulses) doesn't fit the time it took".format(n)
 	except (TypeError, KeyError, ValueError, OverflowError):
 		pass
 	return Record(RATE, by, BOX_RECORD, period, note=why)
+
+
+def BoardTimes(folder, board_us):
+	"""
+	Two of the box's board's times on the computer's clock (s), and how far off they can be: from campy-box's log of all it
+	said to the board and heard. The board tells its time about once a second, at some moment between the question and the
+	answer: the quickest answers within a minute say it best. (campy-box's own t0_host_ns goes by the few it had by then, on
+	a busy computer tens of ms off.) None without such answers near both times.
+	"""
+	asked, heard = [], []
+	try:
+		with open(os.path.join(folder, *BOX_LOG.split("/")), encoding="utf-8", errors="replace") as f:
+			for line in f: # "<host ns> > time", and "<host ns> ok time <board us> ...": a quick answer can be logged first
+				words = line.split()
+				try:
+					if words[1:] == [">", "time"]:
+						asked.append(int(words[0]))
+					elif words[1:3] == ["ok", "time"]:
+						heard.append((int(words[0]), int(words[3])))
+				except (IndexError, ValueError):
+					pass # cut short
+	except OSError:
+		return None
+	trips, asked = [], np.sort(np.array(asked, np.int64))
+	for (before, _), (at, us) in zip([(0, 0)] + heard, heard):
+		mine = asked[np.searchsorted(asked, before, side="right"):np.searchsorted(asked, at, side="right")]
+		if len(mine) == 1: # else whose answer is whose isn't sure
+			trips.append((us, (int(mine[0]) + at) / 2e9, (at - int(mine[0])) / 1e9))
+	if len(trips) < 3:
+		return None
+	board, host, took = (np.array(x) for x in zip(*trips))
+	out, error = [], 0.0
+	for us in board_us:
+		near = np.flatnonzero(np.abs(board - us) <= max(60e6, 2 * np.abs(board - us).min()))
+		if np.abs(board - us).min() > 120e6:
+			return None
+		quick = near[took[near] <= max(1.5 * took[near].min(), took[near].min() + 2e-4)]
+		slope = 1e-6
+		if len(quick) > 2 and np.ptp(board[quick]) > 20e6: # far enough apart to tell the board's rate
+			slope = float(np.polyfit(board[quick] - us, host[quick] - host[quick[0]], 1)[0])
+		if abs(slope * 1e6 - 1) > BOARD_OFF:
+			return None
+		out.append(float(np.median(host[quick] - (board[quick] - us) * slope)))
+		error = max(error, float(took[near].min()) / 2)
+	return out[0], out[1], error + 5e-4
 
 
 # The Pico's log (chronicrecord/chronic_control.py, Session.OnReport and Start)
@@ -483,7 +536,7 @@ def Judge(cams, nominal, record=None):
 		s = series[id(c)]
 		if ref is not None:
 			AgainstCount(c, s, ref, record)
-		if FarStretches(s, record.period_s, SLOW) >= WHOLE:
+		if FarStretches(s, record.period_s, SLOW + record.slack / max(1, record.Pulses())) >= WHOLE:
 			_Say(c, REFUSED, _Rates(c, record.period_s, record.by), int(c["frame"][0]))
 	if eye is not None:
 		# A RatCam can stop before the cameras do, or start after them. For what it didn't see, they have only each other
@@ -507,7 +560,7 @@ def AgainstCount(cam, s, ref, record):
 		return
 	if record.host:
 		_Outside(cam, (s.at < ref.at[0] - 0.5) | (s.at > ref.at[-1] + 1), record)
-	_Counted(cam, s, x, d, record, 0)
+	_Counted(cam, s, x, d, record, 0, slack=record.slack)
 
 
 def _Outside(cam, outside, record):
@@ -525,21 +578,21 @@ def _Outside(cam, outside, record):
 		_Say(cam, UNCONFIRMED, "its first frame is from before {} made its first pulse".format(record.by))
 
 
-def _Counted(cam, s, x, d, record, row, clocks=0.0):
+def _Counted(cam, s, x, d, record, row, clocks=0.0, slack=0.0):
 	"""
 	What is to be said when the record has d pulses more than the camera counted, at times x; s starts at the camera's frame
 	in row. clocks: the share by which the two could be apart for their clocks alone, when nothing in the recording compares
-	those.
+	those. slack: the pulses by which they could be, for how well one clock is known on the other.
 	"""
 	counted = s.k[-1] - s.k[0]
-	end, most = AtTheEnd(d), float(np.abs(d).max())
-	if abs(end) < SLIP + clocks * counted and most < BRIEF + clocks * counted:
+	end, most, more = AtTheEnd(d), float(np.abs(d).max()), clocks * counted + slack
+	if abs(end) < SLIP + more and most < BRIEF + more:
 		return
-	at = int(np.searchsorted(s.at, x[int(np.argmax(np.abs(d) >= min(most, SLIP + clocks * counted)))]))
+	at = int(np.searchsorted(s.at, x[int(np.argmax(np.abs(d) >= min(most, SLIP + more)))]))
 	first = int(cam["frame"][min(row + at, len(cam["frame"]) - 1)])
 	what = "its own count of the pulses and that of {} come {:.0f} apart".format(record.by, max(abs(end), most))
 	by_itself = (s.own[-1] - s.own[0]) / record.period_s - counted # by its own clock alone, arrivals aside
-	if min(abs(end), abs(by_itself)) >= APART + CLOCKS * counted and s.steady:
+	if min(abs(end), abs(by_itself)) >= APART + CLOCKS * counted + slack and s.steady:
 		_Say(cam, REFUSED, "{}: {}".format(_Rates(cam, record.period_s, record.by), what), first)
 	else:
 		_Say(cam, UNCONFIRMED, what, first)
@@ -553,7 +606,7 @@ def CheckStart(cams, record, frame_lag):
 	"""
 	cams = [c for c in cams if "first_at" in c]
 	first = record.eye["start"] if record.eye is not None else 0
-	if record.host and cams:
+	if record.host and cams and record.slack < UNSURE:
 		least = min(c["first_at"] - c["start"] for c in cams)
 		ready = any(c["ready"] for c in cams) # then trigger 1 is known, unless their frames say otherwise beyond doubt
 		all_late = int(np.floor(least if ready else least + frame_lag))
@@ -567,7 +620,7 @@ def CheckStart(cams, record, frame_lag):
 				c["start"], c["start_how"], c["unsure"] = pulse, "the trigger's count", c["first_at"] - pulse > 1 - UNSURE
 	for c in cams:
 		late = c["first_at"] - (c["start"] - first)
-		if not -0.6 < late < 2:
+		if not -0.6 - record.slack < late < 2 + record.slack:
 			_Say(c, UNCONFIRMED, "its first frame came {:.0f} pulses {} than trigger {}, where it was placed".format(abs(late),
 				"later" if late > 0 else "earlier", c["start"] + 1), int(c["frame"][0]))
 

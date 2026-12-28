@@ -84,16 +84,29 @@ def arduino_record(root, pulses, names):
 		sync=arduino.SyncRecord(configurator.SyncSettings(params), FPS))
 
 
-def box_record(root, pulses, names, end=True, pc_ppm=0.0):
+def box_record(root, pulses, names, end=True, pc_ppm=0.0, trip_ns=400_000, said_off_ns=0, log=True):
+	"""
+	campy-box's files. Its log (.board.txt) has the board's time asked once a second, as outputs.Board writes it: trip_ns, how
+	long the quickest answers take. said_off_ns: how wrong its own t0_host_ns is, from the few answers it had by then.
+	"""
 	(root / "box").mkdir(exist_ok=True)
 	t0 = HOST0 - int(16666e3 / 2)
 	(root / "box" / "campy-box.cameras.json").write_text(json.dumps(dict(board="campy_outputs", fps=FPS, period_us=16666,
-		frames=0, pins=[12], t0_board_us=5_000_000, t0_host_ns=t0, ready_before_pulses=sorted(names), not_ready={})))
+		frames=0, pins=[12], t0_board_us=5_000_000, t0_host_ns=t0 + said_off_ns, ready_before_pulses=sorted(names), not_ready={})))
 	events = [dict(kind="cameras_start", frames=0), dict(kind="state", state="wait")]
 	if end:
 		n = len(pulses)
 		events.append(dict(kind="cameras_end", frames=n, board_us=5_000_000 + n * 16666, host_ns=t0 + int(n * 16_666_000 *
 			(1 + pc_ppm * 1e-6)), heard_ns=0))
+	if log:
+		rng, lines = np.random.default_rng(1), ["{} ready campy_outputs 5".format(t0 - 5_000_000_000)]
+		for s in np.concatenate([np.linspace(-3, -2.9, 5), np.arange(-1, len(pulses) * 0.016666 + 1)]):
+			trip = int(trip_ns * (1 + rng.exponential(1.0)))
+			early = int(trip * rng.uniform(0.3, 0.7)) # when in between the board looked at its clock
+			at = t0 + int(s * 1e9 * (1 + pc_ppm * 1e-6))
+			lines += ["{} > time".format(at - early), "{} ok time {} 0".format(at - early + trip, 5_000_000 + int(s * 1e6)),
+				"{} > hb".format(at + trip)]
+		(root / "box" / "campy-box.board.txt").write_text("\n".join(lines) + "\n")
 	(root / "box" / "campy-box.events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
 
 
@@ -210,6 +223,28 @@ def test_a_good_camera_passes_whatever_happened_to_it(tmp_path, record, what):
 	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
 	assert [cams[n]["trigger_check"] for n in ("CamA", "CamB")] == ["passed", "passed"], cams
 	assert pulses_apart(tmp_path, "CamB", t, pulses) == 0
+
+
+@pytest.mark.parametrize("log", [True, False])
+@pytest.mark.parametrize("seconds", [4, 30, 600])
+def test_a_box_on_a_busy_computer_gets_no_good_camera_refused(tmp_path, seconds, log):
+	# campy-box's own time of the first pulse was 60 ms off (GitHub's Python 3.13 job, 28 December 2026: a good camera of
+	# 240 frames was refused): its log's quickest answers say it to 5 ms, and without a log it is allowed for
+	pulses = np.arange(seconds * 60) * 16666e-6
+	camera(tmp_path, "CamA", pulses)
+	camera(tmp_path, "CamB", pulses[60:], seed=1)
+	box_record(tmp_path, pulses, ["CamA"], trip_ns=10_000_000, said_off_ns=60_000_000, log=log)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert [c["trigger_check"] for c in cams.values()] == ["passed", "passed"], cams
+	assert [c["first_trigger"] for c in cams.values()] == [1, 61]
+
+
+def test_a_box_says_a_slow_camera_on_a_busy_computer_too(tmp_path):
+	pulses = np.arange(36000) * 16666e-6
+	for i, n in enumerate(("CamA", "CamB")):
+		camera(tmp_path, n, frames_of(pulses, [(0, 1e9, 59.7)]), seed=i)
+	box_record(tmp_path, pulses, ["CamA", "CamB"], trip_ns=10_000_000, said_off_ns=60_000_000)
+	assert {c["trigger_check"] for c in align.Run(str(tmp_path), log=lambda *_: None)["cameras"].values()} == {"refused"}
 
 
 # ------------------------------------------------------------------ records that are not whole
