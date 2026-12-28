@@ -10,7 +10,7 @@ camera was gone, whatever its clock did.
 
 Join, as campy-align reads a recording: where each camera was gone (metadata.csv's cameraReconnects), and its times (t) moved
 	so that the step there is as long as it was. A recording that stopped without closing (no totalFrames) has no
-	cameraReconnects: then its arrival times have to show where (Unsaid), and the camera is unconfirmed.
+	cameraReconnects: then campy's own step shows where (Unsaid).
 Settle, once each camera's pulses are counted: the pulses in that step. By the box's board's count of them; else by a
 	RatCam's, or by the other cameras that recorded all through it, from their frame of the same pulse before it and after
 	it; else by the camera's own clock. The Pico's log places every bout itself (triggercheck.AgainstBouts), so what is
@@ -27,12 +27,13 @@ import numpy as np
 from campy import triggercheck
 
 
-LEAP_S = 0.1      # Unsaid: a step whose frames come this much later than their times say, and stay so
-LEAP = 3          # and this many periods
-OFF_S, OFF = 3e-3, 0.4 # Unsaid: after a second or more without frames, this much and this many periods later or earlier
+EXACT = 1e-6      # periods: a step this near to campy's own (Unsaid)
+LEAP_S = 0.1      # Unsaid: a step after which the frames come this much later than their times say, and stay so
+STALL_S = 20.0    # for this long: frames that were only held up catch up sooner
 ENOUGH_S = 1.0    # this long a stretch of frames either side has some that came without delay
 BESIDE_S = 2.0    # another camera's frames this near the camera's own can say which pulse it was
 WHOLE = 0.3       # periods: a step this far from a whole number of them could be one more or less (as align.UNSURE)
+ROUNDED = 1.5     # periods: pauses of no whole number of them, each rounded, add up to less than this
 ARRIVALS_S = 2e-3 # how well the earliest arrivals place a stretch of frames (0.2 ms on a quiet computer)
 SECONDS_OFF = 2.0 # cameraReconnects' seconds are from when campy saw the camera go
 
@@ -60,9 +61,9 @@ def Join(cams):
 			row = int(np.searchsorted(c["frame"], first)) # the first frames back can be ones campy dropped
 			if 0 < row < len(c["frame"]):
 				seconds[row] = seconds.get(row, 0.0) + gone # gone again with no frame saved between
-		c["joins"] = [dict(row=row, seconds=s, said=True) for row, s in sorted(seconds.items())]
+		c["joins"] = [dict(row=row, seconds=s) for row, s in sorted(seconds.items())]
 	for c in [c for c in cams if not Told(c["meta"]) and "totalFrames" not in c["meta"]]:
-		c["joins"] = [dict(row=row, seconds=None, said=False) for row in Unsaid(c, [o for o in cams if o is not c])]
+		c["joins"] = [dict(row=row, seconds=None) for row in Unsaid(c)]
 	for c in cams:
 		if c["joins"]:
 			_Stretch(c)
@@ -72,40 +73,26 @@ def _Hosts(cam):
 	return np.zeros(0, np.int64) if cam.get("host_ns") is None else cam["host_ns"]
 
 
-def Unsaid(cam, others):
+def Unsaid(cam):
 	"""
-	The rows where a camera came back, in a recording that stopped without closing: where its frames come later than its times
-	say from there on, though its frame numbers go on as another camera's, which had been counting (the trigger paused while
-	it was gone); or where they come a part of a period or more later or earlier, after a second without frames.
+	The rows where a camera came back, in a recording that stopped without closing. campy's step there is the frame numbers
+	apart x 1/frameRate, exactly, which a camera's own clock never makes it. One in a hundred of a camera's ordinary steps
+	comes that near, so it has to be a step of over a second too, or one from which on the frames come LEAP_S or more later
+	than their times say (the trigger paused while it was gone).
 	"""
 	host = _Hosts(cam)
 	n = min(len(host), len(cam["t"]))
-	if n < 3:
+	if n < 2:
 		return []
-	period = 1 / float(cam["meta"]["frameRate"])
-	leap, off = max(LEAP_S, LEAP * period), max(OFF_S, OFF * period)
+	rate = float(cam["meta"]["frameRate"])
+	step = np.diff(cam["t"][:n])
+	exact = np.abs(step * rate - np.diff(cam["frame"][:n])) < EXACT
 	late = np.asarray(host[:n] - host[0], float) / 1e9 - (cam["t"][:n] - cam["t"][0])
-	gap = (np.diff(cam["t"][:n]) > 1) & (np.diff(cam["frame"][:n]) > 1)
-	rows, begin = [], 0
-	for row in (np.flatnonzero((np.diff(late) > leap) | gap) + 1).tolist():
-		by = late[row:row + 50].min() - late[max(begin, row - 50):row].min()
-		clocks = triggercheck.CAMERA_OFF * (cam["t"][row] - cam["t"][row - 1]) # over a pause of hours they part as well
-		if by > leap + clocks and any(_CountedOn(cam, row, o) for o in others) or gap[row - 1] and abs(by) > off + clocks:
+	some, rows = max(1, int(STALL_S * rate)), []
+	for row in (np.flatnonzero(exact & ((step > 1) | (np.diff(late) > LEAP_S))) + 1).tolist():
+		if step[row - 1] > 1 or late[row:row + some].min() - late[max(0, row - some):row].min() > LEAP_S:
 			rows.append(row)
-			begin = row
 	return rows
-
-
-def _CountedOn(cam, row, other):
-	"""
-	Whether a camera's frame numbers go on at row as another's of the same time, as campy numbers a camera that came back. Frames
-	that only reached the computer late had their pulses all along, so their numbers are behind the other camera's.
-	"""
-	host = _Hosts(other)
-	if not len(host):
-		return False
-	at = int(np.argmin(np.abs(host - cam["host_ns"][row])))
-	return abs(int(host[at]) - int(cam["host_ns"][row])) < 0.5e9 and abs(int(other["frame"][at]) - int(cam["frame"][row])) <= 1
 
 
 def _Stretch(cam):
@@ -190,7 +177,7 @@ def _Pulses(cam, j, leads, record):
 		said = [_By(cam, before, after, *lead) for lead in leads if lead[0] is not cam and lead[0]["ratcam"] == ratcam]
 		said = [n for n in said if n is not None]
 		# Not one its own clock rules out: a camera that ran at a rate of its own
-		near = [n for n in said if abs(n - own) < 0.75 + j["off_s"] / cam["period"]]
+		near = [n for n in said if abs(n - own) < ROUNDED + j["off_s"] / cam["period"]]
 		if near:
 			votes = Counter(near).most_common(2)
 			if len(votes) == 1 or votes[0][1] > votes[1][1]:

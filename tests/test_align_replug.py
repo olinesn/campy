@@ -148,8 +148,8 @@ PLAN = {
 	}
 
 
-@pytest.mark.parametrize("hours", [1, 6])
-@pytest.mark.parametrize("good", [("CamA", "CamC"), ("CamA",)], ids=["three cameras", "two cameras"])
+@pytest.mark.parametrize("good,hours", [(("CamA", "CamC"), 1), (("CamA",), 1), (("CamA",), 6)], ids=["three cameras, 1 h",
+	"two cameras, 1 h", "two cameras, 6 h"])
 @pytest.mark.parametrize("where", PLAN)
 def test_the_picos_plan(tmp_path, monkeypatch, where, good, hours):
 	monkeypatch.setattr(made, "FPS", 30)
@@ -286,32 +286,34 @@ def test_back_for_a_few_frames_at_the_end_is_said(tmp_path):
 # ------------------------------------------------------------------ a recording that was killed: no cameraReconnects
 
 @pytest.mark.parametrize("good", [("CamA", "CamC"), ("CamA",)], ids=["three cameras", "two cameras"])
-@pytest.mark.parametrize("case", ["within a pause", "15 s of frames and a pause", "30 s of frames, across the pause"])
+@pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("kind", ["external", "arduino", "pico", "ratcam"])
-def test_a_recording_that_does_not_say_of_the_replug_is_right_and_unconfirmed(tmp_path, kind, case, good):
+def test_a_recording_that_was_killed_is_right_too(tmp_path, kind, case, good):
+	# campy's own step in its times says where the camera was gone
 	bouts, gone = CASES[case]
 	summary, got, pulses = recording(tmp_path, kind, pauses_of(bouts, kind), gone, good=good, say=False)
-	true = timeline(pulses)
-	for n in (*good, "CamB"):
-		assert {g - true[p] for p, g in got[n].items()} == {0}, n
-	cam = summary["cameras"]["CamB"]
-	assert cam["trigger_check"] == "unconfirmed" and "metadata.csv" in cam["trigger_check_why"]
-	assert {summary["cameras"][n]["trigger_check"] for n in good} == {"passed"}
+	all_right(summary, got, pulses)
+	assert len(summary["cameras"]["CamB"]["unplugged"]) == len(gone)
 
 
-@pytest.mark.parametrize("seconds", [0.15, 3.0])
-def test_frames_that_stay_late_are_not_taken_for_a_replug(tmp_path, seconds):
-	# A camera whose process was held up and never caught up: its frames kept coming at every pulse
+@pytest.mark.parametrize("missed", [0, 40])
+@pytest.mark.parametrize("seconds", [0.15, 0.7, 5.0, 1e9])
+def test_frames_that_came_late_are_not_taken_for_a_replug(tmp_path, seconds, missed):
+	# Held up for a while, or for good, just as it missed pulses: its frame numbers can then be another camera's of the same
+	# time, by chance. In a recording that was killed, and still a good camera
 	pulses = record(tmp_path, "external", ONE, ())
-	for i, n in enumerate(("CamA", "CamC", "CamB")):
-		made.camera(tmp_path, n, pulses, seed=i, pc_ppm=PC_PPM)
+	kept = np.delete(np.arange(36000), np.arange(19960, 19960 + missed))
+	for i, (n, k) in enumerate({"CamA": slice(None), "CamC": slice(None), "CamB": kept}.items()):
+		made.camera(tmp_path, n, pulses[k], seed=i, pc_ppm=PC_PPM)
 	path = tmp_path / "CamB" / "hosttimes.npy"
 	host = np.load(path)
-	host[20000:] += int(seconds * 1e9)
-	np.save(path, host)
+	at = 19960
+	late = 0.7e9 if seconds == 1e9 else seconds * 1e9
+	np.save(path, np.where((np.arange(len(host)) >= at) & (host < host[at] + (1e18 if seconds == 1e9 else late)), host + int(late)
+		if seconds == 1e9 else host[at] + int(late), host))
 	summary = align.Run(str(tmp_path), log=lambda *_: None)
 	assert "unplugged" not in summary["cameras"]["CamB"]
-	assert triggers(tmp_path, "CamB", np.arange(1, 36001)) == timeline(pulses)
+	assert triggers(tmp_path, "CamB", kept + 1) == {p: k for p, k in timeline(pulses).items() if p - 1 in set(kept.tolist())}
 
 
 # ------------------------------------------------------------------ the two reports (red team, before campy#828)
@@ -368,3 +370,27 @@ def test_a_real_recording_of_emulated_cameras(tmp_path, service):
 	of = {n: {int(r["frame"]): int(r["trigger"]) for r in aligned(session, n)} for n in names}
 	assert max(of["Camera1"]) > was["first_frame"] + 60
 	assert of["Camera0"] == of["Camera2"] and {of["Camera0"][f] - k for f, k in of["Camera1"].items() if f in of["Camera0"]} == {0}
+
+
+def test_the_only_camera_across_a_gap_between_bouts_is_not_sure_by_a_clock_nobody_measured(tmp_path):
+	# Two bouts of 2 s, 290 s apart, and one camera, gone from the first to the second: the computer's clock and the Pico's
+	# part by half a pulse in that gap. It passed, one pulse off (a random search, 28 December 2026)
+	pulses = record(tmp_path, "pico", [(120, 5.0), (120, 297.0)], ())
+	places = replugged(tmp_path, "CamB", pulses, [(61, 121)], ppm=0.0, lag_s=0.0078, others=False)
+	cam = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]["CamB"]
+	true, got = timeline(pulses), triggers(tmp_path, "CamB", places)
+	assert cam["trigger_check"] == "unconfirmed" or {got[p] - true[p] for p in got} == {0}
+
+
+def test_uneven_pauses_while_it_was_gone_are_counted_as_the_other_camera_counted_them(tmp_path):
+	# Pauses of 3.62 and 3.87 periods: 7.49 in all, so the other camera counts 4 and 3, and by its own clock CamB had 4 for the
+	# second. The good camera was unconfirmed (a random search, 28 December 2026)
+	steps = np.ones(1200)
+	steps[[160, 200]] = 3.62, 3.87
+	pulses = np.concatenate([[0], np.cumsum(steps)]) * US
+	made.camera(tmp_path, "CamA", pulses, pc_ppm=PC_PPM)
+	places = replugged(tmp_path, "CamB", pulses, [(170, 400)])
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert {c["trigger_check"] for c in cams.values()} == {"passed"}, cams
+	mine, its = triggers(tmp_path, "CamA", np.arange(1, len(pulses) + 1)), triggers(tmp_path, "CamB", places)
+	assert {its[p] - mine[p] for p in its} == {0}

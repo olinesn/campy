@@ -349,7 +349,7 @@ Each camera that was unplugged has `unplugged` in `alignment.json`, one entry fo
 
 The camera is `unconfirmed` when none can say: there are no arrival times, it has less than a second of frames before or after, or every camera was gone at once while the trigger paused for no whole number of periods. The other cameras are not held against it then.
 
-A recording that stopped without closing (a power cut) doesn't say in `metadata.csv` that a camera was unplugged. `campy-align` still sees it when the trigger paused meanwhile, by the camera's arrival times and another camera's frame numbers. It puts the frames where those say, and marks the camera `unconfirmed`.
+A recording that stopped without closing (a power cut) doesn't say in `metadata.csv` that a camera was unplugged. `campy-align` still sees it: the step that campy put into the camera's timestamps is a whole number of 1/`frameRate`, exactly, and a camera's own clock never makes one that exact. It misses one where campy also dropped the camera's last frames before it was gone or its first ones after.
 
 A recording aligned by campy 2.14.0 or older, with a camera that was unplugged while the trigger paused or for minutes: run `campy-align` on it again.
 

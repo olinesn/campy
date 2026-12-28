@@ -499,9 +499,6 @@ def Replugged(cam):
 		if not j["sure"]:
 			_Say(cam, UNCONFIRMED, "it was unplugged and plugged back in, and how many pulses went by meanwhile can't be told for "
 				"sure: {}".format(j["why"]), j["first"])
-		elif not j["said"]:
-			_Say(cam, UNCONFIRMED, "it seems to have been unplugged and plugged back in, by when its frames came: its metadata.csv "
-				"doesn't say so (the recording stopped without closing?)", j["first"])
 
 
 def FramesPerSecond(cam):
@@ -675,7 +672,10 @@ def AgainstBouts(cams, record, shared):
 	# the clocks' rates by the cameras' own periods. Then each bout is found from the one before
 	begin = min(float(at[0]) for at in times)
 	rates = [c["period"] / period * (at[-1] - at[0]) / (c["t"][-1] - c["t"][0]) - 1 for c, at in zip(cams, times)]
-	near = [(c["period_error"], r) for c, r in zip(cams, rates) if abs(r) < CLOCKS]
+	# How well each says so. Over the time a camera was unplugged, its times are the computer's, and say nothing of its clock
+	errors = [max(c["period_error"], sum(j["off_s"] or CLOCKS * j["gone_s"] for j in c.get("joins", ())) / max(at[-1] - at[0],
+		period)) for c, at in zip(cams, times)]
+	near = [(e, r) for e, r in zip(errors, rates) if abs(r) < CLOCKS]
 	rate_error, rate = min(near, default=(CLOCKS, 0.0)) # the camera's that says it best
 	rate_error = max(rate_error, abs(rate)) # but it can be a clock's, or a camera's that ran that much slower
 	best = None
@@ -705,7 +705,7 @@ def AgainstBouts(cams, record, shared):
 	if longest:
 		# A camera with a whole bout kept to the pulses, so its period says how the clocks run; two of its frames far apart
 		# say it better still
-		rate_error, rate = min(((c["period_error"], r) for c, r, w in zip(cams, rates, whole) if w and abs(r) < CAMERA_OFF),
+		rate_error, rate = min(((e, r) for e, r, w in zip(errors, rates, whole) if w and abs(r) < CAMERA_OFF),
 			default=(CLOCKS, 0.0))
 		if longest[-1][0] - longest[0][0] > APART_S:
 			rate_error = 2e-4 / (longest[-1][0] - longest[0][0])
