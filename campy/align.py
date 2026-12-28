@@ -272,7 +272,34 @@ def LoadRecording(folder):
 			cams.append(LoadCamera(path))
 	if not cams:
 		raise AlignError("no camera folders (with metadata.csv and frametimes.npy) in {}".format(folder))
+	LessExposure(cams)
 	return cams
+
+
+def ExposureUs(meta):
+	"""The exposure a FLIR camera was set to (metadata.csv's exposureTimeInUs, us), or None: no other kind says its own."""
+	try:
+		us = float(meta.get("exposureTimeInUs"))
+	except (TypeError, ValueError, OverflowError):
+		return None
+	return us if meta.get("cameraMake") == "flir" and 0 < us < 60e6 else None # not NaN either; a minute: the longest a camera has
+
+
+def LessExposure(cams):
+	"""
+	A camera sends a frame once it is exposed. One that exposes longer than the others sends every frame that much later
+	after its pulse, and by arrival times alone that can look like a pulse missed: at 60 Hz, a ready camera exposing for 20 ms
+	beside others at 2 ms was put one trigger late, all of its frames, and called sure (8 real cameras, 28 December 2026). So
+	what its exposure has more than the shortest is taken off its arrival times (over_ns). Triggered cameras of one exposure,
+	or with none known, keep theirs as they are.
+	"""
+	known = [(c, us) for c in cams if c["triggered"] and c.get("host_ns") is not None for us in [ExposureUs(c["meta"])] if
+		us is not None]
+	shortest = min((us for _, us in known), default=0)
+	for c, us in known:
+		if us > shortest:
+			c["over_ns"] = int(round((us - shortest) * 1e3))
+			c["host_ns"] = c["host_ns"] - c["over_ns"]
 
 
 # ------------------------------------------------------------------ triggers
@@ -425,7 +452,8 @@ def Starts(cams, period, ready=None):
 
 	A RatCam's pulse arrives a moment after its trigger; a triggered camera's
 	frame arrives after its exposure, readout and transfer, a good part of a
-	period later. So against a RatCam, a camera's start is rounded down after
+	period later (its exposure beyond the shortest one's is taken off: LessExposure).
+	So against a RatCam, a camera's start is rounded down after
 	allowing FRAME_LAG periods early; between cameras of one kind, to nearest.
 	A RatCam placed against a triggered camera (the RatCam was not ready, and
 	that camera was) is the same pair the other way round: rounded up after
@@ -502,7 +530,7 @@ def ArrivalStarts(anchored, period, candidates):
 			# RatCam's first pulse its first frame arrived
 			triggered, after = (c, delta) if ref["ratcam"] else (ref, -delta)
 			apart = int(np.floor(after + FRAME_LAG)) # triggers from the RatCam's start to the camera's
-			triggered["lag_ms"] = round((after - apart) * period * 1e3, 2)
+			triggered["lag_ms"] = round((after - apart) * period * 1e3 + triggered.get("over_ns", 0) / 1e6, 2)
 			c["unsure"] = after - apart > 1 - UNSURE or after - apart < -EARLY
 			start = apart if ref["ratcam"] else -apart
 		else:
@@ -686,6 +714,8 @@ def CameraSummary(c):
 			})
 		if "lag_ms" in c:
 			s["frame_lag_after_pulse_ms"] = c["lag_ms"]
+		if "over_ns" in c:
+			s["exposure_over_shortest_ms"] = round(c["over_ns"] / 1e6, 3)
 	return s
 
 
