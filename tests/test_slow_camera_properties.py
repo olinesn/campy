@@ -305,7 +305,7 @@ def test_pulses_three_cameras_missed_together_while_a_fourth_got_them_are_no_pau
 
 
 def test_a_pause_while_another_camera_has_just_missed_pulses_is_the_triggers():
-	# Two cameras miss 4 pulses and one misses 10, a second before the trigger pauses for 9: each its own, and the pause
-	r = Recording(Drawn(), 30.0, 32, {20.4: (9, 0.0)}, [(None, {19.9: 4}), (None, {18.9: 10}), (None, {19.9: 4})])
-	assert sum(k for k, _ in r.watch.pauses) + r.watch.missedAlone[1] == 19 and not r.slow
-	assert sum(k for k, _ in r.watch.pauses) + r.watch.missedAlone[0] == 13
+	# One camera missed 10 pulses, said at the check at 20 s of running, just as the two others are missing 4, not counted
+	# yet; then the trigger pauses for 9: a pause of 9, and each camera's own
+	r = Recording(Drawn(), 30.0, 32, {20.5: (9, 0.0)}, [(None, {19.87: 4}), (None, {17.2: 10}), (None, {19.87: 4})])
+	assert [k for k, _ in r.watch.pauses] == [9] and r.watch.missedAlone == {0: 4, 1: 10, 2: 4} and not r.slow

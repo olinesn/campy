@@ -362,8 +362,9 @@ def OffTrigger(cams, nominal):
 	pulse further and further from its own. Its steps alone can't say so: at 36 of
 	40 fps they are regular, of a period of its own. Three ways to tell, each
 	against the other cameras:
-	- its count of the pulses (Steps: pauses and missed ones in) over the time
-	  they took is not the trigger's rate, 27 a second where the others count 40.
+	- its count of the pulses (Steps) over the time they took is not the trigger's
+	  rate, 27 a second where the others count 40. Counted while it had frames: a
+	  pause need not last a whole number of periods, and rounds the count.
 	  Cameras on the trigger agree to about 0.01 % (their clocks), so OFF_TRIGGER
 	  is much tighter than the 3 % they are watched by as they record
 	  (livehealth.Slower), which counts a few seconds' frames;
@@ -374,36 +375,47 @@ def OffTrigger(cams, nominal):
 	- it was so for a while only (Spells): the pulses it missed then are not
 	  known, nor which pulse any later frame is of.
 	The trigger's rate is one that most cameras keep to by both of the first two,
-	at about frameRate if there is one near it. Without one, nothing says which
-	camera is off.
+	at about frameRate if there is one near it, and best one at which a camera
+	takes a frame at every pulse: two slow ones can agree on another, each counted
+	as taking every second pulse of it. Without one, nothing says which camera is
+	off.
 	"""
-	counted = []
+	counted, each = [], {} # each: whether a camera takes a frame at each pulse, or most
 	for c in cams:
 		k, t = (c["q"], c["pulse_t"]) if c["ratcam"] else (c["k"], c["t"])
 		if t[-1] > t[0]:
-			rate = k[-1] / float(t[-1] - t[0])
-			counted.append((c, t, rate, rate > 0 and OnBeat(t, 1 / rate) >= STEADY)) # steady: by a beat of its own
+			# Its pulses a second while it had frames, over how long, and whether its timestamps are steady: by the beat of
+			# its own usual step, or of the pulses in it (two, for a camera that takes every other one)
+			steps = np.diff(t)
+			step = float(np.median(steps))
+			ran = steps <= 1.5 * step
+			span = float(steps[ran].sum())
+			pulses = max(1, int(np.rint(step / nominal)))
+			if span > 0:
+				counted.append((c, t, float(np.diff(k)[ran].sum()) / span, span, step > 0 and
+					OnBeat(t, step / pulses) >= STEADY))
+				each[id(c)] = pulses == 1
 
-	def Keeps(t, rate, steady, trigger):
+	def Keeps(t, rate, span, steady, trigger):
 		# Whether a camera's times are of this trigger's pulses, by its own count of them (rate) and by the beat
-		span = float(t[-1] - t[0])
 		return abs(rate - trigger) * span <= max(2, OFF_TRIGGER[0 if steady else 1] * trigger * span) and \
 			OnBeat(t, 1 / trigger) >= OFF_BEAT
-	rates = [rate for _, _, rate, _ in counted if rate > 0]
+	rates = [x[2] for x in counted if x[2] > 0]
 	near = [rate for rate in rates if not livehealth.Slower(rate, 1 / nominal) and not livehealth.Slower(1 / nominal, rate)]
-	votes = {trigger: sum(Keeps(*x[1:], trigger) for x in counted) for trigger in near or rates}
-	if not votes or not max(votes.values()):
+	kept = {trigger: [each[id(x[0])] for x in counted if Keeps(*x[1:], trigger)] for trigger in near or rates}
+	votes = {trigger: (any(by), len(by)) for trigger, by in kept.items()}
+	if not any(kept.values()):
 		return # the trigger keeps no beat (random), or not this one (frameRate is wrong)
 	trigger = max(votes, key=lambda rate: (votes[rate], -abs(rate - 1 / nominal) if near else rate))
 	trigger = float(np.median([x[2] for x in counted if Keeps(*x[1:], trigger)]))
-	spells = {id(c): Spells(t, 1 / trigger) for c, t, _, steady in counted if steady}
+	spells = {id(c): Spells(t, 1 / trigger) for c, t, _, _, steady in counted if steady}
 	if all(spell.any() for spell in spells.values()):
 		spells = {} # every camera's: the trigger's own
-	for c, t, rate, steady in counted:
+	for c, t, *x in counted:
 		step, spell = np.diff(t), spells.get(id(c), np.zeros(0, bool))
 		if spell.sum() > len(step) / 2:
 			spell = np.zeros(0, bool) # not for a while: a rate of its own
-		elif not spell.any() and Keeps(t, rate, steady, trigger):
+		elif not spell.any() and Keeps(t, *x, trigger):
 			continue
 		if c["ratcam"]:
 			continue
