@@ -688,17 +688,24 @@ class ClockFile:
 				worst["limit_ns"] / 1e3))
 		source = data.get("time_source")
 		kind = source.get("kind") if isinstance(source, dict) else None
-		if len(segs) and "time_source" in data and kind not in LAB_SOURCES[self.route]: # a file always has it: Read refuses one without
+		if len(segs) and "time_source" in data and not (isinstance(kind, str) and kind in LAB_SOURCES[self.route]): # a file always has it: Read refuses one without
 			self.unverified.append("the box's clock wasn't on lab time: its time source was {}, not PTP, so none of this fit is "
-				"verified".format({"ntp": "NTP", "none": "none"}.get(kind, repr(kind))))
+				"verified".format("NTP" if kind == "ntp" else "none" if kind == "none" else ascii(kind)))
 		if self.unverified:
 			ends = np.array([self.lo[0] - int(REACH_S * 1e6), self.hi[-1] + int(REACH_S * 1e6)])
 			tai = self._On(np.array([0, len(segs) - 1]), ends)
 			self.gaps.append(dict(from_board_us=int(ends[0]), to_board_us=int(ends[1]), from_tai_ns=int(tai[0]),
 				to_tai_ns=int(tai[1]), verified=False, why="; ".join(self.unverified)))
 		if len(segs) and self.route == "a": # the file's own windows are route a's: the Pi's lock
-			cut = {(w["from_tai_ns"], w["to_tai_ns"]) for w in CheckHoldover(self.fit.get("holdover"))}
-			for w in CheckHoldover(data.get("holdover")):
+			try:
+				cut, listed = (CheckHoldover(h) for h in (self.fit.get("holdover"), data.get("holdover")))
+				if any(abs(w[k]) >= 2 ** 63 for w in cut + listed for k in ("from_tai_ns", "to_tai_ns")):
+					raise ValueError("a time no lab clock reads")
+			except (ClockFileError, TypeError, ValueError, OverflowError) as e:
+				raise ClockFileError("{}: its holdover windows can't be read, so nothing says when the box's clock was locked "
+					"({})".format(path, e))
+			cut = {(w["from_tai_ns"], w["to_tai_ns"]) for w in cut}
+			for w in listed:
 				if (w["from_tai_ns"], w["to_tai_ns"]) not in cut:
 					self.held.append(w)
 					self.gaps.append(dict(from_board_us=self._Board(w["from_tai_ns"]), to_board_us=self._Board(w["to_tai_ns"]),
