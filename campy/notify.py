@@ -427,8 +427,9 @@ class Notifier:
 					hold = FLAP_S if alert.flapping else self.hold
 					if now - at >= hold:
 						del self.alerts[key]
-						if alert.said is not None:
-							self.Say(alert, "resolved", text, now=at)
+						# One that no channel took too (there is none, or it was below their level): into the log, whose reader
+						# (endsummary.Alerts) took it for still open. That sends nothing, unless it had become worse and was sent
+						self.Say(alert, "resolved", text, now=at)
 						self.SaveState()
 			# Reminders: of the problems still there, said REMIND_S ago or longer; several in one message
 			due = [a for a in self.alerts.values() if a.resolving is None and a.said is not None and a.remind

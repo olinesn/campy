@@ -345,8 +345,7 @@ class SpikeGLXSource:
 				self.state, self.stream, self.next = "SpikeGLX runs no run", None, None
 				return None
 			count = self.Count()
-			if count < self.next: # a new run: its count starts again
-				self.stream, self.next = None, None
+			if self.NewRun(count):
 				return None
 			# SpikeGLX refuses a read that starts before the oldest sample it still has ("FETCH: Too late."): it keeps
 			# a stream's last 8 s (2 s at the least, on a computer short of memory), its filtered AP band's 0.5 s
@@ -358,7 +357,8 @@ class SpikeGLXSource:
 				self.SkipTo(count)
 			return None
 		samples = nd.value // nc
-		if samples == 0:
+		if samples == 0: # nothing new, or a new run that hasn't come as far as the last one was read
+			self.NewRun(self.Count())
 			return None
 		if head > self.next: # SpikeGLX's fetch answers from the sample asked for (or fails), but one that didn't: counted
 			self.skipped += head - self.next
@@ -373,6 +373,18 @@ class SpikeGLXSource:
 			if self.lag > self.max_lag_s: # behind: on from the newest samples
 				self.SkipTo(count)
 		return int(head), block
+
+	def NewRun(self, count=None):
+		"""Whether SpikeGLX's sample count is below where this run has been read to: a new run, its count started again
+		(the stream is then opened again at the next read). A run stopped and started while the reader was held up isn't
+		seen to stop: SpikeGLX answers a read past its newest sample with no samples, not an error, all through the new
+		run's start (its count 0) and until it has come as far as the old one. Asked only when a read brings nothing,
+		so it costs a reader that keeps up no call. A run newly opened, before its first sample (count 0, next 1), isn't
+		taken for another."""
+		if self.next is None or self.next <= max(1, self.Count() if count is None else count):
+			return False
+		self.stream, self.next = None, None
+		return True
 
 	def SkipTo(self, count):
 		"""On from SpikeGLX's newest samples (50 ms before its count), each one skipped counted once."""
@@ -522,6 +534,7 @@ class CameraFrames:
 		sglx, h, ip = self.source.sdk, self.source.conn.h, self.source.ip
 		at = sglx.c_sglx_mapSample(h, 1, self.obx_ip, int(probe_first), 2, ip)
 		if at == 0:
+			self.RunEnded()
 			return none
 		self.anchor = (int(probe_first), int(at))
 		# The start, or a new run (Engine.Start resets this for one). Never guessed from the samples' numbers: a reader
@@ -544,8 +557,11 @@ class CameraFrames:
 			count = int(sglx.c_sglx_getStreamSampleCount(h, 1, self.obx_ip))
 			if "too late" in error.lower() or count - self.next > self.KEPT_S * self.rate:
 				self.SkipTo(count)
+			else:
+				self.RunEnded()
 			return none
 		if nd.value == 0:
+			self.RunEnded()
 			return none
 		if head > self.next: # samples gone (SpikeGLX's fetch answers from the sample asked for, but one that didn't)
 			self.Lost(int(head))
@@ -576,6 +592,13 @@ class CameraFrames:
 		frames = self.frames[start:].copy()
 		self.rises, self.frames = self.rises[-4000:], self.frames[-4000:]
 		return self.ToProbe(rises), frames
+
+	def RunEnded(self):
+		"""When the OneBox gives nothing for a piece of the probe's: if SpikeGLX has started a new run since that piece was
+		read, the piece's camera pulses can't be read any more, so its spikes get no frame (-1), rather than the frame of
+		the last pulse read. The probe's count says so, not the OneBox's: without its OneBox, the probe's view goes on."""
+		if self.source.NewRun():
+			self.Reset()
 
 	def SkipTo(self, count):
 		"""On from the OneBox's newest samples (50 ms before its count), each one skipped counted once."""
@@ -1127,6 +1150,8 @@ class Engine:
 			except Exception as e: # the frames are extra: the probe's view goes on without them
 				self.frames.state = "{}: {}".format(type(e).__name__, e)
 		self.live.Add(first, filtered, spikes, camera)
+		if getattr(self.source, "stream", self.stream) is None: # CameraFrames saw a new run: start again on it
+			self.stream = None
 		self.stats["process_s"] += time.perf_counter() - t1
 		self.stats["reads"] += 1
 		self.stats["samples"] += len(raw)

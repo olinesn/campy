@@ -1046,6 +1046,142 @@ def test_a_read_refused_with_no_new_sample_keeps_the_stream(tmp_path, monkeypatc
 	assert 1 <= first < first + len(raw) <= int(0.5 * RATE) + 1
 
 
+def test_a_restart_the_reader_never_sees_is_a_new_run(tmp_path, monkeypatch, recording):
+	# SpikeGLX stops its run and starts another while the reader is held up: the reader never sees it stopped. SpikeGLX
+	# then answers a read past its newest sample with no samples, not an error: while the new run starts (its count 0
+	# for 3 s here), and until it has come as far as the old one, which the reader took for "nothing new" (the new run's
+	# first 6 s never read here, then read on as the old run's). It is a new run: opened once, not at each read of
+	# its start, and read from its first sample on
+	data = recording[0]
+	clock, path = SimulatedSpikeGLX(tmp_path, monkeypatch, data[:, :8], run_s=6.0)
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
+	calls = {"Open": 0, "Count": 0}
+
+	def Counted(name):
+		call = getattr(source, name)
+
+		def Call():
+			calls[name] += 1
+			return call()
+		monkeypatch.setattr(source, name, Call)
+	Counted("Open")
+	Counted("Count")
+
+	def ReadFor(seconds):
+		pieces, end = [], clock() + seconds
+		while clock() < end:
+			piece = source.Read()
+			if piece is not None:
+				pieces.append((piece[0], len(piece[1])))
+			clock.sleep(0.02)
+		return pieces
+
+	def SpikeGLX(**changes):
+		path.write_text(json.dumps(dict(json.loads(path.read_text()), **changes)))
+	assert ReadFor(3.0) and calls["Open"] == 1
+	assert calls["Count"] <= 5 # the start's, and the lag's once a second: a reader that keeps up asks no more often
+	clock.sleep(2.2) # held up while SpikeGLX stops (2 s at the least) and starts
+	SpikeGLX(t_run=None)
+	assert ReadFor(3.0) == [] and calls["Open"] == 2
+	SpikeGLX(t_run=clock())
+	pieces = ReadFor(3.0)
+	source.Close()
+	assert calls["Open"] == 2 and source.skipped == 0
+	assert pieces and pieces[0][0] == 1 # from the new run's first samples (sample 0 can't be asked for)
+	assert all(a + n == b for (a, n), (b, _) in zip(pieces, pieces[1:])) and sum(pieces[-1]) > 2.8 * RATE
+
+
+@pytest.mark.parametrize("start_s", [0.0, 3.0], ids=["samples-at-once", "a-start-of-3-s"])
+@pytest.mark.parametrize("in_read", [False, True], ids=["between-two-reads", "between-the-probe-s-and-the-OneBox-s"])
+def test_a_restart_the_reader_never_sees_gives_no_wrong_frame(tmp_path, monkeypatch, recording, in_read, start_s):
+	# As above, in a bout, the reader with CameraFrames held up 2.2 s between two reads, or between the probe's read and
+	# the OneBox's of the same moment. The new run's samples come start_s after the hold-up. Its bout is under way when
+	# the new run has come as far as the old one: the camera pulses before that were never read, and the rest were
+	# numbered on from the old run's bout, for the rest of the bout. And the piece read before the hold-up, whose
+	# OneBox samples went with the old run, had the last pulse's frame for up to 8 ms after the next pulse. Every
+	# sample of the probe's now has its own frame or -1, and the new run's bout is numbered from its first pulse
+	stop, held = 8.0, 2.2 # s on the first run's clock
+	new = stop + held + start_s # the new run's first sample
+	old_bouts = [[0.5, 210], [6.5, 300]] # the second ends at 11.5 s
+	left = max(0, int(np.ceil((11.5 - new) * FPS))) # its pulses still to come in the new run
+	new_bouts = ([[11.5 - left / FPS - new, left]] if left else []) + [[7.5, 120]]
+	clock, path = SimulatedSpikeGLX(tmp_path, monkeypatch, recording[0][:, :8], run_s=1.5,
+		camera={"fps": FPS, "bit": 2, "bouts": old_bouts})
+	start = clock() - 1.5
+	pico = StandInPico(tmp_path, [[4.7, 210], [12.3, 300]])
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
+	frames = el.CameraFrames(source, obx_ip=0, camera_bit=2, pico_status=pico.path)
+	engine = el.Engine(source, frames=frames)
+	Update, restarted, seen = frames.Update, [], []
+
+	def SpikeGLX(**changes):
+		path.write_text(json.dumps(dict(json.loads(path.read_text()), **changes)))
+
+	def Restart():
+		restarted.append(True)
+		clock.sleep(held)
+		SpikeGLX(t_run=None if start_s else clock(), camera={"fps": FPS, "bit": 2, "bouts": new_bouts})
+
+	def Watched(first, n):
+		run = len(restarted) # the run this piece was read from
+		clock.sleep(0.015) # the filter and spike finder
+		if in_read and not restarted and clock() - start >= stop:
+			Restart()
+		ticks = Update(first, n)
+		samples = np.arange(first, first + n)
+		seen.append((run, samples, frames.Frame(samples)))
+		return ticks
+	frames.Update = Watched
+	while clock() - start < new + 10.5:
+		engine.Step()
+		if not in_read and not restarted and clock() - start >= stop:
+			Restart()
+		if start_s and restarted and clock() - start >= new and json.loads(path.read_text())["t_run"] is None:
+			SpikeGLX(t_run=start + new)
+		clock.sleep(0.02)
+		pico.At(clock() - start)
+	source.Close()
+	assert restarted
+	assert engine.stats["gaps"] == 0 # the view, filter and spike finder started again with the new run, not gone on with
+	for run, bouts, numbered, first_frame in ((0, old_bouts, (6.5, 7.9), 0), (1, new_bouts, (7.5, 9.4), 510 - left)):
+		sample = np.concatenate([x for k, x, _ in seen if k == run])
+		frame = np.concatenate([f for k, _, f in seen if k == run])
+		true, since = TrueFrames(bouts, np.round(sample * OBX_RATE / RATE).astype(np.int64))
+		true = np.where(true >= 0, true + first_frame, -1)
+		clear = since > 2 # not within 2 samples of a pulse's first
+		wrong = clear & (frame != true) & (frame != -1)
+		assert not wrong.any(), "run {}: {:.1f} ms of samples with a wrong frame, {} for {} first".format(run + 1,
+			wrong.sum() / RATE * 1000, frame[wrong][0], true[wrong][0])
+		there = clear & (sample / RATE >= numbered[0]) & (sample / RATE < numbered[1])
+		assert there.sum() > RATE and (frame[there] == true[there]).all(), "run {}: a bout not numbered".format(run + 1)
+	planted = PlantedRises(new_bouts[-1:])
+	assert np.array_equal(frames.rises[-120:], planted) and frames.frames[-120:].tolist() == list(range(510, 630))
+
+
+def test_without_its_onebox_the_probe_s_view_goes_on(tmp_path, monkeypatch, recording):
+	# The OneBox's stream gone while the probe's goes on (each read of it refused, its count 0): that is no new run. The
+	# probe's view goes on, on the same stream, without a gap; its spikes have no frame
+	from campy import spikeglx
+	clock, _ = SimulatedSpikeGLX(tmp_path, monkeypatch, recording[0][:, :8], camera={"fps": FPS, "bit": 2, "bouts": []})
+	source = el.SpikeGLXSource(FAKE_SDK, clock=clock)
+	engine = el.Engine(source, frames=el.CameraFrames(source, obx_ip=0, camera_bit=2))
+
+	def StepFor(seconds):
+		end = clock() + seconds
+		while clock() < end:
+			engine.Step()
+			clock.sleep(0.02)
+	StepFor(0.5)
+	sdk, stream, samples = spikeglx.Sdk(FAKE_SDK), engine.stream, engine.stats["samples"]
+	Fetch, Count = sdk.c_sglx_fetch, sdk.c_sglx_getStreamSampleCount
+	monkeypatch.setattr(sdk, "c_sglx_fetch", lambda data, n, h, js, *a: 0 if js == 1 else Fetch(data, n, h, js, *a))
+	monkeypatch.setattr(sdk, "c_sglx_getStreamSampleCount", lambda h, js, ip: 0 if js == 1 else Count(h, js, ip))
+	StepFor(1.0)
+	source.Close()
+	assert stream is not None and engine.stream is stream and source.stream is stream
+	assert engine.stats["gaps"] == 0 and engine.stats["samples"] - samples > 0.9 * RATE
+
+
 def test_the_lag_is_measured_while_the_reader_keeps_up(tmp_path, monkeypatch, recording):
 	# Lag() (the panel's "behind by") is measured about once a second however much each read brings: while the reader
 	# keeps up, and after a hold-up it caught up from in reads under max_s (measured only after a full read, it was

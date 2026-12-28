@@ -45,6 +45,8 @@ Run `ruff check .` from the repository's folder: it must pass (bugs only, no sty
 
 A pull request gets a red-team pass before it is marked ready when it adds a tool that promises never to be silently wrong, or changes how such a tool decides that a result is good. Today those are `campy-labsync`, the I/O box's clock file (`campy/iobox/clockfile.py`) and the copy check that comes before a delete. Other timing or recording code doesn't need one, and neither does a fix for a fault that a red team found: its own fail-before test covers it.
 
+A tool that judges a recording is held to something other than the recording. Before writing one, list every file that says what it should have been, apart from what is being judged (for the cameras: `campy/triggercheck.py`'s `Read`), and test the case where every input is wrong together: eight cameras at 27 of 40 frames a second agreed with each other, and passed. A change to which cameras `campy-align` puts on the trigger is also run on each rig's longest recordings with `tools/align_compare.py`; a good camera refused or doubted there blocks the merge.
+
 - **The pass is one attacker:** a `redteam:red-team` agent on the `contract` lens, given the tool's promises (from its docstring and `docs/`) and a worktree of the branch. Confirm each fault it reports by running its test, then fix it in the same pull request or list it under "Not checked".
 - **The full `/redteam:attack`** (four attackers, a verifier, and a pull request per fault) is only for when the owner asks: it needs a spending limit from them, and suits code that is already merged.
 - "Checks run" says what the pass found and what became of each fault. The author's own tests on the author's own simulator don't count as a pass.

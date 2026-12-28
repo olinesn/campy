@@ -25,6 +25,8 @@ from campy.iobox import clockfile
 from campy.trigger import trigger
 from labclock_sim import LAB0_NS, Board, RealSyncJson
 from test_align import HOST0, triggered_camera
+from test_triggercheck import STEADY, box_record
+from test_triggercheck import camera as camera_on
 
 T0 = 7_204_113_902
 DELAY_NS = 2500
@@ -70,8 +72,8 @@ def camera(folder, cf, seconds, fps=2):
 	with open(os.path.join(folder, "alignment.json"), "w") as f:
 		json.dump(dict(ready_before_trigger=["CamA"], starts_from="CamA", cameras=dict(CamA=dict(frames=len(trig),
 			first_trigger=float(trig[0]), last_trigger=float(trig[-1]), start_from="ready before the trigger",
-			start_unsure=False))), f)
-	return labsync.CameraStream(folder, "CamA", os.path.join(folder, "CamA"), cf, rule_)
+			start_unsure=False, trigger_check="passed"))), f)
+	return labsync.CameraStream(folder, "CamA", os.path.join(folder, "CamA"), cf, rule_, *labsync.Alignment(folder))
 
 
 def frames_off_us(rows, board):
@@ -116,7 +118,7 @@ def one_camera(change=(), ready=("CamA",)):
 	with tempfile.TemporaryDirectory() as folder:
 		with open(os.path.join(folder, "alignment.json"), "w") as f:
 			json.dump(dict(ready_before_trigger=ready, starts_from="CamA", cameras=dict(CamB=cam)), f)
-		return labsync.StartDoubt(folder, os.path.join(folder, "CamB"), [dict(trigger="1")], 16_666.0)
+		return labsync.StartDoubt(os.path.join(folder, "CamB"), *labsync.Alignment(folder), [dict(trigger="1")], 16_666.0)
 
 
 ACCENTS = [unicodedata.normalize(form, "Rat\u00f3n") for form in ("NFC", "NFD")]
@@ -269,18 +271,25 @@ def test_a_clock_file_is_used_only_when_its_time_0_and_its_seed_are_the_recordin
 # ------------------------------------------------------------------ how sure a camera's first trigger is
 
 @functools.lru_cache(None)
-def aligned():
+def aligned(by="arrival times"):
 	"""
-	campy-align's own files for three cameras: CamA grabbing before the trigger, CamB later and placed without doubt, CamC
-	placed one way or the other. (alignment.json's text, {camera: its aligned.csv's rows}, the folder's files)
+	campy-align's own files for three cameras: CamA grabbing before the trigger, CamB and CamC later. By arrival times
+	(campy's Arduino, which counts no pulses), CamB is placed without doubt and CamC one way or the other. By the trigger's
+	count (the box's), so are they, their frames taking too long after CamA's for arrival times to say.
+	(alignment.json's text, {camera: its aligned.csv's rows})
 	"""
 	folder = pathlib.Path(tempfile.mkdtemp())
 	try:
-		triggered_camera(folder, "CamA", 1, 600)
-		triggered_camera(folder, "CamB", 31, 600, seed=5)
-		triggered_camera(folder, "CamC", 31, 600, lag_ms=15, seed=6)
-		trigger.SaveStart(dict(videoFolder=str(folder), startArduino=True, triggerController="arduino"), ready=["CamA"],
-			missing={}, startedNs=HOST0 - 2_000_000, sync=None)
+		if by == "the trigger's count":
+			for name, first, lag_s, seed in (("CamA", 0, 0.003, 1), ("CamB", 30, 0.0095, 5), ("CamC", 30, 0.013, 6)):
+				camera_on(folder, name, STEADY[first:600], lag_s=lag_s, seed=seed)
+			box_record(folder, STEADY[:600], ["CamA"])
+		else:
+			triggered_camera(folder, "CamA", 1, 600)
+			triggered_camera(folder, "CamB", 31, 600, seed=5)
+			triggered_camera(folder, "CamC", 31, 600, lag_ms=15, seed=6)
+			trigger.SaveStart(dict(videoFolder=str(folder), startArduino=True, triggerController="arduino"), ready=["CamA"],
+				missing={}, startedNs=HOST0 - 2_000_000, sync=None)
 		align.Run(str(folder), log=lambda *_: None)
 		rows = {}
 		for name in ("CamA", "CamB", "CamC"):
@@ -301,8 +310,8 @@ def vouches(text, name, rows):
 			(rows[0], rows[-1]))) # NaN is not
 		ready = data.get("ready_before_trigger")
 		against = isinstance(ready, list) and data.get("starts_from") is not None and data["starts_from"] in ready
-		return same and cam["start_unsure"] is False and (cam["start_from"] == "ready before the trigger" or
-			cam["start_from"] == "arrival times" and against)
+		return same and cam["start_unsure"] is False and (cam["start_from"] in ("ready before the trigger",
+			"the trigger's count") or cam["start_from"] == "arrival times" and against)
 	except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
 		return False
 
@@ -311,19 +320,24 @@ def vouches(text, name, rows):
 NUMBERS = [None, "1.0", "NaN", float("nan"), float("inf"), 0, 1.0, 2.0, 31.0, 32.0, 600.0, 599.0, True, 10**400, [1.0]]
 ODD = dict(ready_before_trigger=[None, [], ["CamB"], ["CamA", "CamB"], [None], "CamA", "CamAB", {"CamA": 1}, 5, True],
 	starts_from=[None, "CamB", "Cam", "", ["CamA"], 1], start_from=["ready before the trigger", "arrival times",
-	"assumed", None, 1], start_unsure=[True, True, None, 0, 1, "", "false", []],
+	"the trigger's count", "assumed", None, 1], trigger_check=["passed", "unconfirmed", "refused", None, "", "Passed", True, 1,
+	["passed"]], start_unsure=[True, True, None, 0, 1, "", "false", []],
 	frames=[570, 600, 599, 0, None, "600", 600.0, "\ud800"], first_trigger=NUMBERS, last_trigger=NUMBERS, cameras=[None, [], {}, 5])
+
+
+STARTS = st.sampled_from(["arrival times", "the trigger's count"])
 
 
 @st.composite
 def alignments(draw):
 	"""alignment.json as campy-align wrote it, changed in up to two places or cut short, and a camera's rows of it or fewer."""
-	text, rows = aligned()
+	text, rows = aligned(draw(STARTS))
 	name = draw(st.sampled_from(["CamA", "CamB", "CamC"]))
 	data, rows = json.loads(text), rows[name]
 	for _ in range(draw(st.integers(0, 2))):
 		where, key = draw(st.sampled_from([(c, k) for c in ("top",) for k in ("ready_before_trigger", "starts_from", "cameras")]
-			+ [("cam", k) for k in ("start_from", "start_unsure", "frames", "first_trigger", "last_trigger")] + [("cameras", name)]))
+			+ [("cam", k) for k in ("start_from", "start_unsure", "trigger_check", "frames", "first_trigger", "last_trigger")]
+			+ [("cameras", name)]))
 		at = data if where == "top" else data.get("cameras")
 		at = at.get(name) if where == "cam" and isinstance(at, dict) else at
 		if not isinstance(at, dict):
@@ -347,12 +361,18 @@ def doubted_unless_vouched_for(text, name, rows):
 		os.mkdir(os.path.join(folder, name))
 		with open(os.path.join(folder, "alignment.json"), "w", encoding="utf-8") as f:
 			f.write(text)
-		doubt = labsync.StartDoubt(folder, os.path.join(folder, name), rows, 16_666.0)
+		alignment, unread = labsync.Alignment(folder)
+		doubt = labsync.StartDoubt(os.path.join(folder, name), alignment, unread, rows, 16_666.0)
+		slow = labsync.TriggerDoubt(os.path.join(folder, name), alignment, 16_666.0)
 	if doubt is None:
 		assert vouches(text, name, rows)
+		# And only campy-align's own "passed" says that the camera kept to the trigger
+		assert (slow is None) == (json.loads(text)["cameras"][name].get("trigger_check") == "passed")
 	else:
 		assert isinstance(doubt, str) and "off" in doubt and doubt.encode() # it can be printed
-		assert not (text == strictjson.dumps(json.loads(aligned()[0])) and vouches(text, name, rows))
+		assert not (text in [strictjson.dumps(json.loads(aligned(by)[0])) for by in ("arrival times", "the trigger's count")]
+			and vouches(text, name, rows))
+	assert slow is None or isinstance(slow, str) and "off" in slow and slow.encode()
 
 
 @given(alignments())
@@ -361,10 +381,19 @@ def test_a_camera_whose_start_alignment_json_does_not_vouch_for_is_always_doubte
 	doubted_unless_vouched_for(text, name, rows)
 
 
+def test_the_two_alignments_hold_a_camera_placed_in_each_way():
+	# What the properties around this start from: were one of these gone, they would test less without saying so
+	ways = {by: {n: (c["start_from"], c["start_unsure"], c["trigger_check"]) for n, c in json.loads(aligned(by)[0])[
+		"cameras"].items()} for by in ("arrival times", "the trigger's count")}
+	assert ways == {by: dict(CamA=("ready before the trigger", False, "passed"), CamB=(by, False, "passed"), CamC=(by, True,
+		"passed")) for by in ways}
+
+
+@pytest.mark.parametrize("by", ["arrival times", "the trigger's count"])
 @pytest.mark.parametrize("name", ["CamA", "CamB", "CamC"])
-def test_no_single_change_to_alignment_json_or_aligned_csv_vouches_for_a_camera(name):
+def test_no_single_change_to_alignment_json_or_aligned_csv_vouches_for_a_camera(name, by):
 	# Each key gone, and each value it might hold instead, one at a time; and another run's aligned.csv
-	text, rows = aligned()
+	text, rows = aligned(by)
 	rows, texts = rows[name], []
 	for key, values in ODD.items():
 		for value in ["gone", *values]:
