@@ -80,13 +80,28 @@ What it asks for:
 
 A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: hold the board where Camera2 and Camera0 both see it`. If no camera has found the board after 10 s or more, it says which board it looks for.
 
-**calibrat3's own error doesn't show a poor coverage, so go by this too.** On 28 December 2026, 6 past recordings (3, 4 and 8 cameras) were calibrated again by calibrat3 from parts of what it had found in them: the first or middle seconds, one camera with few views, or few shared views, or the board only in the middle or never tilted. Each result was then checked against the whole recording. Of 188, 48 came out bad (a camera's error over 1.25 times the whole recording's, up to 2,400 times, or a camera not placed at all). calibrat3's own median for those was 0.03–0.11 px, no different from the good ones, because it checks a calibration only against the views it was made from. The limits above refused 47 of the 48. The one they passed was at 0.11 px. They also refused 56 of the 140 good ones: they ask for some margin. Every whole recording passed.
+**calibrat3's own error doesn't show a poor coverage, so go by this too.** It checks a calibration only against the views it was made from. When a camera saw the board from a few places only, the calibration fits those few and is wrong elsewhere.
 
-**What it can't see.** It counts views of the board, nothing else. Another past recording was covered well (the board in every sampled frame of all 8 cameras) and still came out at 7.2 px: something else was wrong with it. So check the error after the recording as well.
+This was tested on 28 December 2026 with 9 past recordings (3, 4, 5 and 8 cameras). From each, 38 poorer copies were made by leaving out most of what calibrat3 had found: only the first seconds, one camera with few views, few shared views, the board only in the middle or never tilted. calibrat3 calibrated every copy, and each result was checked against its whole recording. A copy counted as poor when a camera's error was over 1.25 times the whole recording's, or a camera couldn't be placed.
+
+| | Poor copies | Of them, refused | Good copies | Of them, refused |
+|---|---|---|---|---|
+| The 5 recordings the limits were set on | 48 | 47 | 142 | 61 |
+| 4 other recordings | 61 | 54 | 91 | 23 |
+
+- **Every copy more than 1.5 times off was refused** (75 of 75; the worst were off by hundreds of pixels). The 8 poor ones it passed were 1.27 to 1.48 times off.
+- **calibrat3's own error was small for the poor ones too**: 0.03 to 0.11 px on the first five recordings, the same as for the good ones.
+- **It is on the careful side**: about a third of the good copies were refused as well. A whole recording passes easily (all 9 did), so when it says "not yet", go on for a few more seconds.
+
+**What it can't see.** It counts views of the board, nothing else. A tenth past recording, of 18 May 2026, was covered well (the board in at least 290 of 300 sampled frames on each of its 8 cameras) and still came out at 7.2 px: something else was wrong with it. So check the error after the recording as well.
 
 **The board** is the one in the recording's `board.toml`, which campy writes as the recording starts from the `calibrate` step's `board:` settings, and which calibrat3 reads afterwards: both look for the same board. Without that step (`post: calibrate:`), there is no `board.toml` and no coverage. `campy-live-view --board <board.toml>` looks for a board in any recording, and `--no-coverage` turns it off (`view: {args: [--no-coverage]}` in a config).
 
-**It never costs the recording a frame.** The viewer, a program of its own at a low priority, takes the newest frames from the live feed and passes over the ones it has no time for. It looks at 5 sets of frames a second at most, and uses at most half of one CPU core for it. Finding the board takes about 8 ms a 1280 × 1024 picture on a recent desktop CPU. Past calibrations of 3, 4 and 8 cameras, played again through emulated cameras for 55 s at 10 frames a second, kept all 550 frames on every camera with it on and with it off, and were enough after 11, 18 and 23 s. It only gives feedback: calibrat3 makes the calibration from the videos as before. The viewer must be open: closed, or with `view: false`, nothing is counted, and a viewer opened again during the recording starts its count again (the panel then says that it counted only a part). What it counted is kept in the recording's folder as `calibration_coverage.json`.
+**It keeps out of the recording's way.** The viewer, a program of its own at a low priority, only reads the live feed: it takes the newest frames and passes over the ones it has no time for, and the cameras never wait for it. It looks at 5 sets of frames a second at most, and uses at most half of one CPU core for it. Finding the board takes about 8 ms a 1280 × 1024 picture on a recent desktop CPU. Past calibrations of 4 and 8 cameras were played again through emulated cameras at 10 frames a second, twice with it on and twice with it off (28 December 2026): no frame was taken more than 6.2 ms late, of the 100 ms between frames, and with it on they were no later than with it off. It hasn't been checked with real cameras yet.
+
+Played again like that, recordings of 3, 4 and 8 cameras were enough after 11, 18 and 23 s of their 55.
+
+It only gives feedback: calibrat3 makes the calibration from the videos as before. The viewer must be open: closed, or with `view: false`, nothing is counted, and a viewer opened again during the recording starts its count again (the panel then says that it counted only a part). What it counted is kept in the recording's folder as `calibration_coverage.json`.
 
 ### On every rig: once, in the rig profile
 

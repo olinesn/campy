@@ -54,7 +54,7 @@ LATE_S = 5.0 # the first frame looked at is later than this in the recording: th
 DOUBT_AFTER = 50 # sets looked at (10 s or more) with the board in none: perhaps it is another board
 # Enough, for calibrat3: from past calibration recordings of 3 to 8 cameras, each calibrated again from parts of its
 # detections and scored on all of them (docs/calibration.md gives the numbers). views and shared are what told the good
-# from the bad; area and tilt are floors under every good recording (the least were 0.28 and 36 degrees)
+# from the bad; area and tilt are floors under every good recording (the least were 0.31 and 37 degrees)
 LIMITS = {"views": 20, "area": 0.2, "tilt": 15.0, "shared": 10}
 
 

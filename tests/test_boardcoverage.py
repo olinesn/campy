@@ -1,6 +1,6 @@
 """
 How well a calibration recording has covered its cameras with the board (campy/boardcoverage.py): what it counts, what it
-says is missing, and that it never slows the cameras. The board is drawn (board_scene.py).
+says is missing, and that the cameras never wait for it. The board is drawn (board_scene.py).
 """
 
 import json, threading, time
