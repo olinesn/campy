@@ -1,6 +1,6 @@
 """chronicrecord/photometry_snapshots.py: the photometry readout from made-up OneBox files."""
 
-import os, sys
+import json, os, sys
 
 import numpy as np
 import pytest
@@ -263,3 +263,28 @@ def test_a_video_off_session_is_read_without_frames(tmp_path, capsys):
 	said = capsys.readouterr().out
 	assert "No camera pulses in any bout (the Video switch off)" in said
 	assert "bout 1: no camera pulses (video off), yellow first" in said and "2 bouts; written to" in said
+
+
+@pytest.mark.parametrize("who", ["one", "every"])
+def test_a_camera_off_the_picos_pulses_is_left_out_and_said(tmp_path, capsys, who):
+	# campy-align refused it: its frames are of no pulse. When it refused every camera there was no aligned.csv at all, and
+	# the frames were counted from frametimes.npy, as for a session campy-align never ran on: the wrong ones
+	three_bouts(tmp_path)
+	bout = lambda first: list(range(first, first + 600))
+	cams = {"Camera0": {"trigger_check": "refused", "trigger_check_why": "ran at 40.60 frames/s"}}
+	(tmp_path / "Camera0").mkdir()
+	np.save(str(tmp_path / "Camera0" / "frametimes.npy"), np.vstack([np.arange(1200), np.arange(1200) / 40.6]))
+	if who == "one":
+		write_aligned(tmp_path, "Camera0", bout(1)) # an earlier campy-align's, still there
+		write_aligned(tmp_path, "Camera1", bout(1) + bout(18001) + bout(36001))
+		cams["Camera1"] = {"trigger_check": "unconfirmed", "trigger_check_why": "it took a pulse to be 0.20 % longer"}
+	(tmp_path / "alignment.json").write_text(json.dumps({"cameras": cams}))
+	rows = ps.Main([str(tmp_path), "--campy", str(tmp_path), "--csv", str(tmp_path / "out.csv")])
+	b = [r for r in rows if r.get("bout")]
+	out = capsys.readouterr().out
+	assert "Camera0: campy-align says that it did not keep to the trigger (ran at 40.60 frames/s): its frames are left out" in out
+	if who == "one":
+		assert [r["yellow_campy_frames"] for r in b] == ["300-302", "900-902", "1500-1502"] and "Camera0_frames" not in b[0]
+		assert "Camera1: campy-align says that it may not have kept to the trigger" in out
+	else:
+		assert not any(r.get("yellow_campy_frames") for r in b) and "No camera kept to the trigger" in out

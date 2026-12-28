@@ -353,7 +353,7 @@ def frame_times(folder, missed=(), frames=12, rate=20):
 	# frametimes.npy for frames triggers apart from the missed ones, and arrival times, as campy writes them
 	k = np.array([k for k in range(1, frames + 1 + len(missed)) if k not in missed])
 	np.save(str(folder / "frametimes.npy"), np.array([np.arange(1, len(k) + 1), (k - 1) / rate]))
-	np.save(str(folder / "hosttimes.npy"), (10 ** 12 + (k - 1) * 10 ** 9 // rate + 5 * 10 ** 6).astype(np.int64))
+	np.save(str(folder / "hosttimes.npy"), (10 ** 12 + (k - 1) * 10 ** 9 / rate + 5 * 10 ** 6).astype(np.int64))
 
 
 def test_align_says_where_the_trigger_paused(tmp_path):
@@ -369,6 +369,25 @@ def test_align_says_where_the_trigger_paused(tmp_path):
 	assert summary["trigger_pauses"] == [{"first_trigger": 20, "triggers": 5, "seconds": 0.25, "at_s": 0.95}]
 	assert (folder / "Camera0" / "aligned.csv").is_file()
 	assert "The trigger paused 1 time" in (folder / "logs" / "post.log").read_text()
+
+
+def test_align_names_the_cameras_that_did_not_keep_to_the_trigger(tmp_path):
+	# A 20 Hz trigger that campy set, a camera at 13.5 frames a second and one 1 % slow; then only the first
+	folder = recording(tmp_path)
+	(folder / "Camera2").mkdir(exist_ok=True)
+	for name, rate in (("Camera0", 20), ("Camera1", 13.5), ("Camera2", 19.8)):
+		write_metadata(folder / name / "metadata.csv", framesWritten=400, cameraTrigger="Line3", cameraMake="flir",
+			cameraName=name)
+		frame_times(folder / name, frames=int(20 * rate), rate=rate)
+	(folder / "trigger.json").write_text(json.dumps({"triggerStarted": True, "readyBeforeTrigger": CAMERAS}))
+	state, text = post.Run(str(folder), {}, only=["align"])["align"]
+	assert state == "done" and "2 of 3 cameras on the trigger's timeline" in text
+	assert "did not keep to the trigger, so not aligned: Camera1 (13.50 frames/s)" in text
+	assert "may not have kept to the trigger (alignment.json says why): " in text and "Camera2" in text.split("says why): ")[1]
+	for name in ("Camera0", "Camera2"):
+		(folder / name / "metadata.csv").unlink()
+	assert post.Run(str(folder), {}, only=["align"], force=True)["align"] == ("failed", "no camera could be put on the "
+		"trigger's timeline; not aligned, as it did not keep to the trigger: Camera1 (13.50 frames/s)")
 
 
 def test_align_with_nothing_wrong_and_with_nothing_to_align(tmp_path):
