@@ -303,6 +303,46 @@ def test_a_60_s_unplugged_sync_line_is_not_verified_never_fitted_across(rec):
 	assert "not verified: the box's fit" in text and "not verified: the recorder's sync line" in text
 
 
+@pytest.mark.parametrize("at_s,pause_s", [(121.35, 26.72), (142.94, 5.74), (155.88, 55.63), (178.5, 4.0), (147.9, 2.6),
+	(149.2, 1.1)])
+def test_a_recorder_that_stopped_sampling_for_seconds_is_not_verified_there(rec, at_s, pause_s):
+	# Its file goes straight on, so two neighbouring rows are 2 s apart in it and up to a minute on the board. Where the pause
+	# ended just past a join of the fit, each piece was a clean line, and the stream read "meets" (red team, redteam-1)
+	sync, board = start(rec), Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	edges = np.stack(syncmatch.SyncEdges(sync, SECONDS * 1e6), 1) / 1e6
+	t = np.ceil(recorder_board_s(edges, 40.0, 0.0) * FS) / FS
+	there = (edges[:, 0] < at_s) | (edges[:, 0] > at_s + pause_s)
+	np.save(rec / "mic.npy", (t - pause_s * (edges[:, :1] > at_s))[there])
+	_, text, s = run(rec, "--stream", "audio:mic={}".format(rec / "mic.npy"))
+	r = rows(rec, "mic")
+	i = int(np.argmax(np.diff([int(x["lab_ns"]) for x in r]) / 1e9 - np.diff([float(x["recorder_s"]) for x in r])))
+	assert s["mic"]["verdict"] == ("not verified" if pause_s > 5 else "fails") and r[i]["to_next"] == "gap"
+	w, = [w for w in s["mic"]["not_verified"] if "match nothing in the plan" not in w["why"]] # those near it, by the wrong line
+	assert "stopped sampling for about {:.1f} s".format(pause_s) in w["why"] and w["why"] in text and "unplugged" not in text
+	assert (w["from_lab_ns"], w["to_lab_ns"]) == (int(r[i]["lab_ns"]), int(r[i + 1]["lab_ns"]))
+
+
+def test_pulses_that_match_nothing_in_the_plan_are_not_verified_and_another_recordings_are_let_be(rec):
+	# A few pulses before a pause can each match a wrong pulse of the plan by chance: one of six did, and the stream read
+	# "meets" with that row 26 s off. The five beside it, that matched nothing, are what tells
+	sync, board = start(rec), Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	edges = np.stack(syncmatch.SyncEdges(sync, SECONDS * 1e6), 1) / 1e6
+	other = 0.003 + np.arange(6)[:, None] * 0.7231 + [0, 0.01] # six pulses of no plan of this recording
+	def verdict(*parts):
+		np.save(rec / "mic.npy", np.ceil(np.concatenate(parts) * FS) / FS)
+		return run(rec, "--stream", "audio:mic={}".format(rec / "mic.npy"))[2]["mic"], [r["to_next"] for r in rows(rec, "mic")]
+	early, late = edges[edges[:, 0] < 100], edges[edges[:, 0] > 106]
+	mic, to_next = verdict(early, other + 100.5, late)
+	why = [w["why"] for w in mic["not_verified"]]
+	assert mic["verdict"] == "not verified" and "gap" in to_next and any("in a row match nothing in the plan" in w for w in why)
+	mic, to_next = verdict(other, edges + 20) # an earlier recording's pulses in the same file, before all of this one's
+	assert mic["verdict"] == "meets" and mic["recorder_to_board"]["extra"] >= 5 and "gap" not in to_next
+
+
 def test_box_holdover_is_named_and_what_falls_in_it_is_not_verified(rec):
 	sync = start(rec)
 	board = Board()
