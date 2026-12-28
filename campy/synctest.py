@@ -31,7 +31,7 @@ to tie each frame to its trigger, and so writes that tool's files too.
 import argparse, json, os, sys
 import numpy as np
 
-from campy import align, newfiles, segments, strictjson
+from campy import align, newfiles, segments, strictjson, triggercheck
 
 BLOCK_S = 2.0              # seconds per sine fit
 MIN_BLOCKS = 3
@@ -171,7 +171,7 @@ def ReadBlinkHz(folder):
 def Analyze(folder, blink_hz=None, reference=None, rois=None, tolerance_us=TOLERANCE_US, block_s=BLOCK_S):
 	cams = align.LoadRecording(folder)
 	# Paired as campy-align pairs them: the cameras trigger.json or campy-box's list says were ready start at trigger 1
-	period, _ = align.Align(cams, align.ReadStart(folder)[0])
+	period, _, _ = align.Align(cams, align.ReadStart(folder)[0], record=triggercheck.Read(folder, align.FrameRate(cams)))
 	warnings = []
 	triggered = [c for c in cams if c["usable"] and not c["ratcam"]]
 	for c in cams:

@@ -1148,3 +1148,122 @@ def test_a_recording_without_sync_json_is_refused(tmp_path):
 def test_tai_text_counts_days_from_1970_tai():
 	assert labsync.TaiText(LAB0_NS) == "2026-12-20 17:00:00.000000 TAI"
 	assert labsync.TaiText(20_808 * DAY_NS - 1_000) == "2026-12-20 23:59:59.999999 TAI"
+
+
+# ------------------------------------------------------------------ cameras that did not keep to the trigger
+
+def own_rate(folder, name, fps, seconds=SECONDS, seed=0):
+	"""A triggered camera whose frames come at a rate of its own, evenly, from the trigger's first pulse on."""
+	t = np.arange(int(seconds * fps)) / fps
+	cam = folder / name
+	cam.mkdir()
+	np.save(cam / "frametimes.npy", np.array([np.arange(1, len(t) + 1), t]))
+	np.save(cam / "hosttimes.npy", (HOST0 + t * 1e9 + 6e6 + np.random.default_rng(seed).exponential(2e5, len(t))).astype(np.int64))
+	with open(cam / "metadata.csv", "w") as f:
+		for row in (("cameraName", name), ("cameraMake", "flir"), ("frameRate", 60), ("cameraTrigger", "Line0")):
+			f.write('"{}","{}"\n'.format(*row))
+
+
+def slow_recording(folder, slow, good=()):
+	"""slow: {camera: frames a second}. The trigger is campy's own at 60, with its sync.json; an earlier labtime of each."""
+	sync = start(folder, ready=(*slow, *good))
+	board = Board()
+	clock(folder, sync, board)
+	for i, name in enumerate(good):
+		triggered_camera(folder, name, 1, SECONDS * 60 - 1, seed=10 + i)
+	for i, (name, fps) in enumerate(slow.items()):
+		own_rate(folder, name, fps, seed=i)
+		(folder / (name + "_labtime.csv")).write_text("frame\n")
+	session(folder, board)
+
+
+@pytest.mark.parametrize("slow,good", [({"CamA": 40.6}, ()), ({"CamA": 40.6, "CamB": 40.6}, ()), ({"CamB": 40.6}, ("CamA",))])
+def test_a_camera_slower_than_the_trigger_has_no_lab_time(rec, slow, good):
+	# One alone and all together were "meets" (27 December 2026: 40.6 of 60 frames a second, the last frame 77.6 s off)
+	slow_recording(rec, slow, good)
+	align.Run(str(rec), log=lambda *_: None)
+	out, text, s = run(rec)
+	assert {n: s[n]["verdict"] for n in slow} == dict.fromkeys(slow, "no match") and out["status"] == "problem"
+	assert all(s[n]["verdict"] == "meets" for n in good)
+	assert "ran at 40.60 frames/s, and the trigger at 60.00" in s["CamB" if good else "CamA"]["recorder_to_board"]["problem"]
+	assert not any((rec / (n + "_labtime.csv")).exists() for n in slow) and "Removed" in text
+	assert json.loads((rec / "session.json").read_text())["lab"]["sync"]["labTime"]["status"] == "problem"
+
+
+@pytest.mark.parametrize("slow,good", [({"CamA": 59.4}, ()), ({"CamA": 59.4, "CamB": 59.4}, ()), ({"CamB": 59.4}, ("CamA",))])
+def test_a_camera_that_may_have_been_slow_is_not_verified(rec, slow, good):
+	# 1 % slow: the board could be that far off, so nothing says which it was
+	slow_recording(rec, slow, good)
+	align.Run(str(rec), log=lambda *_: None)
+	out, text, s = run(rec)
+	assert {s[n]["verdict"] for n in slow} == {"not verified"} and out["status"] == "not verified"
+	for n in slow:
+		assert "can't say that it kept to the trigger" in s[n]["not_verified"][0]["why"]
+		assert s[n]["error_p99_us"]["total"] is None and {r["status"] for r in rows(rec, n)} == {"unsure"}
+	assert "not verified: campy-align can't say" in text
+
+
+def test_an_alignment_from_before_the_check_vouches_for_no_camera(rec):
+	slow_recording(rec, {}, ("CamA",))
+	align.Run(str(rec), log=lambda *_: None)
+	path = rec / "alignment.json"
+	data = json.loads(path.read_text())
+	del data["cameras"]["CamA"]["trigger_check"]
+	path.write_text(json.dumps(data))
+	out, _, s = run(rec)
+	assert s["CamA"]["verdict"] == "not verified" and out["status"] == "not verified"
+	assert "didn't check whether the cameras kept to the trigger" in s["CamA"]["not_verified"][0]["why"]
+
+
+def test_a_camera_whose_folder_is_gone_is_said(rec):
+	slow_recording(rec, {}, ("CamA", "CamB"))
+	align.Run(str(rec), log=lambda *_: None)
+	for p in list((rec / "CamB").iterdir()):
+		p.unlink()
+	(rec / "CamB").rmdir()
+	out, _, s = run(rec)
+	assert s["CamB"]["verdict"] == "no match" and out["status"] == "problem"
+
+
+@pytest.mark.parametrize("case", ["campy-align hasn't run", "its aligned.csv is gone", "alignment.json is gone",
+	"alignment.json can't be read", "an old aligned.csv is still there", "its folder was renamed"])
+def test_a_slow_camera_is_never_left_out(rec, monkeypatch, case):
+	# Without an aligned.csv, the slow camera was in no stream, and the recording's status was "ok" without it
+	slow_recording(rec, {"CamB": 40.6}, ("CamA",))
+	name = "CamB"
+	if case == "its folder was renamed":
+		(rec / "CamB").rename(rec / "CamB_side")
+		(rec / "CamB_labtime.csv").rename(rec / "CamB_side_labtime.csv")
+		name = "CamB_side"
+	if case != "campy-align hasn't run":
+		align.Run(str(rec), log=lambda *_: None)
+	if case == "its aligned.csv is gone":
+		data = json.loads((rec / "alignment.json").read_text())
+		data["cameras"]["CamB"] = dict(data["cameras"]["CamA"])
+		(rec / "alignment.json").write_text(json.dumps(data))
+	elif case == "alignment.json is gone":
+		(rec / "alignment.json").unlink()
+	elif case == "alignment.json can't be read":
+		real, held = builtins.open, []
+
+		def Open(path, *a, **k): # held by another program as it is first opened, and free a moment later
+			if os.path.basename(str(path)) == "alignment.json" and not held:
+				held.append(path)
+				raise PermissionError(13, "held", str(path))
+			return real(path, *a, **k)
+		monkeypatch.setattr(builtins, "open", Open)
+	elif case == "an old aligned.csv is still there":
+		(rec / "CamB" / "aligned.csv").write_text((rec / "CamA" / "aligned.csv").read_text())
+	out, text, s = run(rec)
+	assert s[name]["verdict"] == "no match" and out["status"] == "problem", text
+	assert not (rec / (name + "_labtime.csv")).exists()
+
+
+def test_a_free_running_camera_is_left_out_without_a_word(rec):
+	slow_recording(rec, {}, ("CamA",))
+	own_rate(rec, "Side", 30)
+	path = rec / "Side" / "metadata.csv"
+	path.write_text(path.read_text().replace("Line0", "None"))
+	align.Run(str(rec), log=lambda *_: None)
+	out, _, s = run(rec)
+	assert list(s) == ["CamA"] and out["status"] == "ok"

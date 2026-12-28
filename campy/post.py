@@ -681,8 +681,11 @@ def StepAlign(folder, settings, log, stop=None):
 		return "skipped", "nothing to align: {}".format(e)
 	cams = summary["cameras"]
 	aligned = [name for name, c in cams.items() if c.get("aligned")]
+	off = ["{} ({:.2f} frames/s)".format(name, c["frames_per_s"]) for name, c in cams.items() if "frames_per_s" in c]
+	doubt = [name for name, c in cams.items() if c.get("trigger_check") == "unconfirmed"]
 	if not aligned:
-		return "failed", "no camera could be put on the trigger's timeline"
+		return "failed", "no camera could be put on the trigger's timeline" + ("; not aligned, as {} did not keep to the "
+			"trigger: {}".format("it" if len(off) == 1 else "they", ", ".join(off)) if off else "")
 	pauses = summary.get("trigger_pauses") or []
 	missed = {name: c["missed_by_camera"] for name, c in cams.items() if c.get("missed_by_camera")}
 	text = "{} of {} cameras on the trigger's timeline (alignment.json, aligned.csv)".format(len(aligned), len(cams))
@@ -694,6 +697,10 @@ def StepAlign(folder, settings, log, stop=None):
 		text += "; pulses missed by one camera: {}".format(", ".join("{} {}".format(k, v) for k, v in missed.items()))
 	if not pauses and not missed:
 		text += "; no trigger pulse without a frame"
+	if off:
+		text += "; did not keep to the trigger, so not aligned: {}".format(", ".join(off))
+	if doubt:
+		text += "; may not have kept to the trigger (alignment.json says why): {}".format(", ".join(doubt))
 	return "done", text
 
 

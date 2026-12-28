@@ -14,15 +14,21 @@ times that a whole-us board tick rounds, so the periods are not all alike
 (16,666 and 16,667 us at 60 fps): each trigger's t_s then also has the plan's
 sub-us offset from evenly spaced, and alignment.json names the rule.
 
+Which cameras kept to the trigger is asked first (campy/triggercheck.py): each camera's count of the pulses is held
+against the trigger's own record, where the recording has one, else against the other cameras'. A camera that ran at a
+rate of its own is not aligned: each of its frames would be put on a pulse further from its own. One that nothing here
+can clear is aligned and marked unconfirmed. alignment.json says which record was used (trigger_record) and what it said
+of each camera (trigger_check).
+
 What it works out, for every camera:
 - the trigger behind each frame, from the camera's own timestamps. A step of
   n periods between two frames means n - 1 triggers left no frame: campy
   dropped some itself (a gap in frametimes.npy's frame numbers, when the
   encoder fell behind) and the camera missed the rest;
 - where the trigger paused: triggers that no triggered camera has a frame
-  for, with two cameras or more. No frame is lost there, but every frame
-  after is later than its number says. A camera's "missed" triggers leave
-  those out;
+  for, of those recording then, with two of them or more. No frame is lost
+  there, but every frame after is later than its number says. A camera's
+  "missed" triggers leave those out;
 - for a RatCam, each frame's fractional trigger, between the pulses around it;
 - where the camera started. When campy starts the trigger itself
   (startArduino), it waits until every camera is grabbing, and trigger.json
@@ -39,25 +45,31 @@ What it works out, for every camera:
   many triggers later each camera began. Without either file, the earliest
   camera's first trigger is trigger 1.
 
-Writes aligned.csv in each camera folder, alignment.json in the recording
-folder, and prints a summary.
+Writes aligned.csv in each aligned camera's folder, alignment.json in the
+recording folder, and prints a summary. An aligned.csv that an earlier
+campy-align wrote for a camera this one doesn't align is set aside
+(aligned.old.csv), so that nothing reads it.
 """
 
 import argparse, ast, csv, json, os, sys
 import numpy as np
 
-from campy import newfiles, segments, strictjson, syncmatch
+from campy import newfiles, segments, strictjson, syncmatch, triggercheck
+from campy.triggercheck import ClockMap, OwnPeriod
 
 
 IRREGULAR = 0.25   # a step this far from a whole number of periods is not a clean trigger step
 NOT_PERIODIC = 0.2 # more irregular steps than this share: not a periodic trigger
 UNSURE = 0.3       # a start offset this far from a whole number of triggers could be off by one
+PAUSED = 2.25      # a step longer than this can be the trigger's pause; a shorter one, a frame that came late
+UNSETTLED = 0.2    # a gap this far from a whole number of periods: two clocks can round it apart (SharePauses)
 FRAME_LAG = 0.2    # see Starts: frames reach the computer after their trigger's pulse does
-WINDOW = 50        # arrivals per window when fitting a clock to the computer's (ClockMap)
+EARLY = 0.05       # a frame that seems this much earlier than its pulse took most of a period to arrive, or its pulse was late
 # The files that say which cameras were grabbing before the trigger's first pulse (ReadStart): in the recording's
 # folder, with "/" as alignment.json's ready_before_trigger_from names them
 TRIGGER_RECORD = newfiles.TRIGGER_FILE # campy started the trigger (ReadTriggerStart)
-BOX_RECORD = (newfiles.BOX_LOGS + ".cameras.json").replace(os.sep, "/") # campy-box, the box's board's (ReadBoxStart)
+BOX_RECORD = triggercheck.BOX_RECORD # campy-box, the box's board's (ReadBoxStart)
+ALIGNED, SET_ASIDE = "aligned.csv", "aligned.old.csv" # in a camera's folder
 
 
 class AlignError(Exception):
@@ -182,9 +194,10 @@ def ReadTriggerStart(folder):
 			record = strictjson.load(f)
 	except (OSError, ValueError):
 		return None
-	if not record.get("triggerStarted"):
+	if not isinstance(record, dict) or not record.get("triggerStarted"):
 		return None
-	return set(record.get("readyBeforeTrigger") or [])
+	ready = record.get("readyBeforeTrigger")
+	return set(str(name) for name in ready) if isinstance(ready, list) else set()
 
 
 def ReadBoxStart(folder):
@@ -264,21 +277,22 @@ def LoadRecording(folder):
 
 # ------------------------------------------------------------------ triggers
 
-def OwnPeriod(t, nominal):
-	# The trigger period on one camera's clock: the median single step
-	dt = np.diff(t)
-	single = dt[np.abs(dt / nominal - 1) < IRREGULAR]
-	return float(np.median(single)) if len(single) else nominal
-
-
-def Steps(t, period):
+def Steps(t, period, clean=IRREGULAR):
 	"""
 	Trigger number of each timestamp, 0 for the first, and how many steps
-	between timestamps were not a whole number of periods.
+	between timestamps were not a whole number of periods. What a pause of no
+	whole number of periods is rounded by is carried to the next one, so that
+	two of 3.5 are 7 in all, as for a camera with no frame between them. clean:
+	how far from whole a step can be for the timestamps alone.
 	"""
 	ratio = np.diff(t) / period
 	steps = np.rint(ratio).astype(np.int64)
 	irregular = int(np.sum((np.abs(ratio - steps) > IRREGULAR) | (steps < 1)))
+	uneven = np.abs(ratio - steps) > clean
+	pauses = np.flatnonzero(uneven & (ratio > PAUSED) & (np.convolve(uneven, np.ones(9))[4:4 + len(ratio)] <= 3))
+	if len(pauses) > 1: # (more in a row are a camera's own rate)
+		total = np.cumsum(ratio[pauses])
+		steps[pauses] = np.diff(np.rint(total), prepend=0).astype(np.int64)
 	return np.concatenate([[0], np.cumsum(steps)]), steps, irregular
 
 
@@ -301,8 +315,20 @@ def CountTriggers(cam, nominal):
 	if len(cam["t"]) < 3:
 		cam["warnings"].append("only {} frames".format(len(cam["t"])))
 		return False
-	cam["period"] = OwnPeriod(cam["t"], nominal)
-	cam["k"], steps, cam["irregular"] = Steps(cam["t"], cam["period"])
+	cam["period"], cam["usual"], cam["period_error"] = OwnPeriod(cam["t"], nominal)
+	unsteady = triggercheck.Unsteadiness(cam["t"], cam["period"])
+	cam["steady"], cam["clean"] = unsteady <= triggercheck.UNSTEADY, triggercheck.Clean(unsteady)
+	cam["even"] = max(0.03, 2 * unsteady) # a pause this near to whole is one, by this camera (SharedBy)
+	cam["k"], _, cam["irregular"] = Steps(cam["t"], cam["period"], cam["clean"])
+	if cam["irregular"]:
+		cam["warnings"].append("{} steps between frames are not a whole number of trigger periods"\
+			.format(cam["irregular"]))
+	return True
+
+
+def CountGaps(cam):
+	# The triggers a camera has no frame for, once its count (k) is settled
+	steps = np.diff(cam["k"])
 	cam["without_frame"] = int(np.sum(steps[steps > 1] - 1))
 	numbers = np.diff(cam["frame"])
 	cam["dropped"] = int(np.sum(numbers - 1))
@@ -311,10 +337,6 @@ def CountTriggers(cam, nominal):
 	# 0 as k. Campy's own drops alone are none of them; a gap with both is taken whole.
 	at = np.nonzero(steps > numbers)[0]
 	cam["gaps"] = [(int(cam["k"][i]) + 1, int(cam["k"][i + 1]) - 1) for i in at]
-	if cam["irregular"]:
-		cam["warnings"].append("{} steps between frames are not a whole number of trigger periods"\
-			.format(cam["irregular"]))
-	return True
 
 
 def CountPulses(cam, nominal):
@@ -323,8 +345,10 @@ def CountPulses(cam, nominal):
 	if len(p) < 3:
 		cam["warnings"].append("only {} SYNC pulses: is the trigger line wired to its SYNC input?".format(len(p)))
 		return False
-	cam["period"] = OwnPeriod(p, nominal)
-	cam["q"], steps, irregular = Steps(p, cam["period"])
+	cam["period"], cam["usual"], cam["period_error"] = OwnPeriod(p, nominal)
+	cam["steady"], cam["clean"] = True, triggercheck.Clean(triggercheck.Unsteadiness(p, cam["period"]))
+	cam["q"], steps, irregular = Steps(p, cam["period"], cam["clean"])
+	cam["irregular"] = irregular
 	if irregular > NOT_PERIODIC * len(steps):
 		cam["warnings"].append("its SYNC pulses are not periodic ({} of {} steps irregular): a random sync "
 			"train? campy-align needs the trigger line".format(irregular, len(steps)))
@@ -337,30 +361,61 @@ def CountPulses(cam, nominal):
 	return True
 
 
+def SharePauses(cams, nominal):
+	"""
+	One pause, one length: a pause of an external trigger need not last a whole number of periods, and one of 40.5 is 40
+	for one camera's clock and 41 for the next one's. Each camera in turn settles it for the others, in every gap of theirs
+	in which it saw such a pause: a RatCam that has the pulses first (and for any gap), then the cameras nearest to the rate
+	set (one that ran at a rate of its own may have frames all through a pause), the steadiest first. A gap is settled
+	once: the next ones settle what those before them had no frames for. A camera that was held up on its own, or slow for a while, keeps its own
+	count, and settles nothing for the others.
+	"""
+	def Times(c):
+		return np.asarray(c["pulse_t"] if c["ratcam"] else c["t"], float)
+	if len(cams) < 2:
+		return
+	known = all(len(c["pulse_host_ns"]) == len(c["pulse_t"]) if c["ratcam"] else c.get("host_ns") is not None and
+		len(c["host_ns"]) for c in cams)
+	at = {id(c): (triggercheck.Drift(Times(c), c["pulse_host_ns"], triggercheck.EYE_OFF) if c["ratcam"] else
+		triggercheck.Drift(Times(c), c["host_ns"])) if known else Times(c) - Times(c)[0] for c in cams}
+	clean = [c for c in cams if c["irregular"] <= 0.1 * len(Times(c))]
+	settled = {id(c): np.zeros(len(Times(c)) - 1, bool) for c in cams}
+	for lead in sorted(clean, key=lambda c: (not c["ratcam"], round(abs(c["period"] / nominal - 1), 3), round(c["clean"], 2),
+			-len(Times(c)))):
+		for c in cams:
+			if c is not lead and not c["ratcam"] and (lead["ratcam"] or abs(c["period"] / lead["period"] - 1) <
+					triggercheck.NEAR):
+				SharedBy(lead, c, Times(lead), Times(c), at[id(lead)], at[id(c)], settled[id(lead)], settled[id(c)])
+
+
+def SharedBy(lead, cam, lead_t, cam_t, theirs, mine, lead_settled, settled):
+	# SharePauses, for one camera's gaps by another one's count. theirs, mine: their times on one clock
+	x = np.diff(lead_t) / lead["period"]
+	uneven = np.abs(x - np.rint(x)) > lead["clean"]
+	alone = np.convolve(uneven, np.ones(9))[4:4 + len(x)] <= 3 # many in a row are a rate of its own, not pauses
+	pauses = np.flatnonzero((x > 1.5) & uneven & alone)
+	lead_settled[pauses] = True # by itself, unless a better one did
+	own = np.diff(cam_t) / cam["period"]
+	# A pause that this camera itself saw to be of whole periods is: the other one's last frame before it was off the beat
+	gaps = np.flatnonzero((own > 1.5) & ~settled & (lead["ratcam"] | (np.abs(own - np.rint(own)) > cam["even"])))
+	if not len(gaps) or not len(pauses) and not lead["ratcam"]:
+		return
+
+	def Nearest(times):
+		i = np.clip(np.searchsorted(theirs, times), 1, len(theirs) - 1)
+		return i - (times - theirs[i - 1] < theirs[i] - times)
+	count = lead["q" if lead["ratcam"] else "k"]
+	before, after = Nearest(mine[gaps]), Nearest(mine[gaps + 1])
+	seen = (after > before) & (lead["ratcam"] | (np.searchsorted(pauses, after) > np.searchsorted(pauses, before)))
+	more = ((mine[gaps + 1] - theirs[after]) - (mine[gaps] - theirs[before])) / lead["period"]
+	seen &= np.abs(more - np.rint(more)) < UNSETTLED
+	settled[gaps[seen]] = True
+	steps = np.diff(cam["k"])
+	steps[gaps[seen]] = (count[after] - count[before] + np.rint(more).astype(np.int64))[seen]
+	cam["k"] = np.concatenate([[0], np.cumsum(steps)])
+
+
 # ------------------------------------------------------------------ starts
-
-def ClockMap(dev_s, host_ns):
-	"""
-	The computer's clock (ns) for a time on a camera's clock (s). Arrivals are
-	only ever delayed (USB, queues, a busy process), so the fit goes through
-	the earliest arrival in each window of WINDOW: the delay that is always
-	there, without the ones that come and go. It is a line, for clock drift.
-	A last window shorter than WINDOW joins the one before: a few arrivals
-	need not include one that came without delay, and one 100 ms late, at the
-	end of the line, tilts it by milliseconds at the start.
-	"""
-	d = np.asarray(dev_s, float)
-	lag = np.asarray(host_ns, float) - d * 1e9
-	edges = list(range(0, len(d), WINDOW))
-	if len(edges) > 1 and len(d) - edges[-1] < WINDOW:
-		edges.pop()
-	low = [a + int(np.argmin(lag[a:b])) for a, b in zip(edges, edges[1:] + [len(d)])]
-	if len(low) >= 2 and np.ptp(d[low]) > 0:
-		slope, offset = np.polyfit(d[low], lag[low], 1)
-	else:
-		slope, offset = 0.0, float(np.min(lag))
-	return lambda x: np.asarray(x, float) * (1e9 + slope) + offset
-
 
 def Starts(cams, period, ready=None):
 	"""
@@ -386,16 +441,23 @@ def Starts(cams, period, ready=None):
 	arrival, so a whole period later there means pulses it missed. Across kinds
 	that delay is unknown (a frame can take most of a period, more than
 	FRAME_LAG allows), so arrival times there cannot overrule the record.
+
+	Frames campy numbered before the first one it saved (lost in an ffmpeg that
+	stopped, or dropped) had pulses of their own: a camera's start is its frame
+	1's, and its first saved frame is that many pulses later (ahead).
 	"""
 	ready = ready or set()
 	for c in cams:
 		c["start"], c["start_how"], c["unsure"] = 0, "assumed", False
 		c["ready"] = c["name"] in ready
 		if c["ratcam"] and "q" in c and len(c["pulse_host_ns"]) == len(c["pulse_t"]):
-			c["anchor_ns"] = float(ClockMap(c["pulse_t"], c["pulse_host_ns"])(c["pulse_t"][0]))
+			c["anchor_ns"] = 1e9 * float(triggercheck.Drift(c["pulse_t"], c["pulse_host_ns"], triggercheck.EYE_OFF)[0])
 		elif not c["ratcam"] and c.get("host_ns") is not None and len(c["host_ns"]):
 			# host_ns can stop short of the frames (LoadCamera): those it has
-			c["anchor_ns"] = float(ClockMap(c["t"][:len(c["host_ns"])], c["host_ns"])(c["t"][0]))
+			c["anchor_ns"] = 1e9 * float(triggercheck.Drift(c["t"], c["host_ns"])[0])
+		c["ahead"] = 0 if c["ratcam"] or not len(c["frame"]) else max(0, int(c["frame"][0]) - 1)
+		if "anchor_ns" in c:
+			c["anchor_ns"] -= c["ahead"] * period * 1e9
 
 	anchored = [c for c in cams if "anchor_ns" in c]
 	armed = [c for c in anchored if c["ready"]]
@@ -416,6 +478,16 @@ def Starts(cams, period, ready=None):
 				c["start"], c["start_how"] = missed, "arrival times"
 				c["warnings"].append("was grabbing before the trigger started, but its first frame came at "
 					"trigger {}: it missed its first {}".format(missed + 1, missed))
+			elif delta >= 1:
+				# A period late or more is a pulse missed, or frames that take that much longer than the others'
+				c["unsure"] = True
+				c["warnings"].append("was grabbing before the trigger started, but its first frame came {:.1f} periods after "
+					"the first camera's: it may have missed its first {}".format(delta, missed))
+	for c in cams:
+		c["start"] += c["ahead"]
+		if c.get("first_pulse") is not None and (c["start"] != c["first_pulse"] or c["unsure"] or not c["ready"]):
+			# The trigger's own count says (triggercheck.Judge)
+			c["start"], c["start_how"], c["unsure"] = c["first_pulse"], "the trigger's count", False
 	return ref
 
 
@@ -431,7 +503,7 @@ def ArrivalStarts(anchored, period, candidates):
 			triggered, after = (c, delta) if ref["ratcam"] else (ref, -delta)
 			apart = int(np.floor(after + FRAME_LAG)) # triggers from the RatCam's start to the camera's
 			triggered["lag_ms"] = round((after - apart) * period * 1e3, 2)
-			c["unsure"] = after - apart > 1 - UNSURE
+			c["unsure"] = after - apart > 1 - UNSURE or after - apart < -EARLY
 			start = apart if ref["ratcam"] else -apart
 		else:
 			start = int(np.rint(delta))
@@ -446,7 +518,16 @@ def ArrivalStarts(anchored, period, candidates):
 
 # ------------------------------------------------------------------ align
 
-def Align(cams, ready=None, rule=None):
+def FrameRate(cams):
+	# frameRate of the triggered cameras (NominalPeriod has made sure they share one), or None
+	return next((float(c["meta"]["frameRate"]) for c in cams if c["triggered"]), None)
+
+
+def Align(cams, ready=None, rule=None, record=None):
+	"""
+	Each camera's triggers (trigger, t_s), for those that kept to them. record: the trigger's own
+	(triggercheck.Read). Returns (the trigger's period, the camera the starts were placed by, the record used).
+	"""
 	nominal = NominalPeriod(cams)
 	for c in cams:
 		if c["ratcam"]:
@@ -456,9 +537,27 @@ def Align(cams, ready=None, rule=None):
 			if not c["triggered"]:
 				c["warnings"].append("not triggered, and not a RatCam: nothing ties it to the trigger")
 
-	periods = [c["period"] for c in cams if c["usable"] and "period" in c]
-	period = float(np.median(periods)) if periods else nominal
-	ref = Starts([c for c in cams if c["usable"]], period, ready)
+	counted = [c for c in cams if c["usable"]]
+	if record is None or record.evidence != triggercheck.COUNT: # a count says itself how long a pause was
+		SharePauses(counted, nominal)
+	record, judged = triggercheck.Judge(counted, nominal, record)
+	for c in counted:
+		if c["check"] == triggercheck.REFUSED:
+			c["usable"] = False
+			c["frames_per_s"] = triggercheck.FramesPerSecond(c)
+			c["warnings"].append("{}{}: not aligned (no {})".format(c["check_why"], From(c), ALIGNED))
+		if not c["ratcam"]:
+			CountGaps(c)
+
+	# The trigger's period: of the cameras that kept to it, else as the check took it to be
+	usable = [c for c in cams if c["usable"]]
+	kept = [c["period"] for c in usable if c["check"] == triggercheck.PASSED and c["steady"]]
+	period = float(np.median(kept)) if kept else judged or float(np.median([c["period"] for c in usable] or [nominal]))
+	ref = Starts(usable, period, ready)
+	triggercheck.CheckStart(usable, record, FRAME_LAG)
+	for c in usable:
+		if c["check"] == triggercheck.UNCONFIRMED:
+			c["warnings"].append("unconfirmed: {}{}. Its trigger numbers may be wrong".format(c["check_why"], From(c)))
 
 	for c in cams:
 		if not c["usable"]:
@@ -477,30 +576,65 @@ def Align(cams, ready=None, rule=None):
 		c["t_s"] = (c["trigger"] - 1) * period
 		if rule is not None and rule.rule == syncmatch.EXACT:
 			c["t_s"] = c["t_s"] + PlanOffsetS(rule, c["trigger"])
-	return period, ref
+	return period, ref, record
+
+
+def From(c):
+	# Where a camera's trigger numbers go wrong, for its warning
+	return "" if c["check_from"] is None or len(c["frame"]) and c["check_from"] == int(c["frame"][0]) else \
+		", from about frame {} on".format(c["check_from"])
 
 
 def Pauses(cams):
 	"""
 	Where the trigger paused: [(first, last)] triggers (on the timeline, from
-	1) that no triggered camera has a frame for, each camera's gaps
-	overlapped. Needs two triggered cameras: one camera alone can't tell a
-	pause from pulses it missed. Each camera's in_pauses: how many of its
-	triggers without a frame were in them.
+	1) that no triggered camera recording then has a frame for. Needs two of
+	them: one camera alone can't tell a pause from pulses it missed. A camera
+	that has ended, or not begun, is not asked. Each camera's in_pauses: how
+	many of its triggers without a frame were in them.
 	"""
 	cams = [c for c in cams if c["usable"] and not c["ratcam"]]
 	for c in cams:
 		c["in_pauses"] = 0
-	if len(cams) < 2:
+	sure = [c for c in cams if c["check"] == triggercheck.PASSED]
+	asked = sure if len(sure) > 1 else cams # one whose numbers may be wrong would place a pause elsewhere
+	if len(asked) < 2:
 		return []
-	common = [(a + c0["start"] + 1, b + c0["start"] + 1) for c0 in cams[:1] for a, b in c0["gaps"]]
-	for c in cams[1:]:
-		gaps = [(a + c["start"] + 1, b + c["start"] + 1) for a, b in c["gaps"]]
-		common = [(max(a, x), min(b, y)) for a, b in common for x, y in gaps if max(a, x) <= min(b, y)]
+	# Along the timeline: how many cameras are recording (between their first frame and last), and how many have a gap
+	at, recording, gap = [], [], []
+	for c in asked:
+		first, last = int(c["trigger"][0]), int(c["trigger"][-1])
+		at += [first, last + 1]
+		recording += [1, -1]
+		gap += [0, 0]
+		for a, b in c["gaps"]:
+			at += [a + c["start"] + 1, b + c["start"] + 2]
+			recording += [0, 0]
+			gap += [1, -1]
+	where, index = np.unique(np.array(at, np.int64), return_inverse=True)
+	recording = np.cumsum(np.bincount(index, recording)).astype(int)
+	gap = np.cumsum(np.bincount(index, gap)).astype(int)
+	paused = (recording > 1) & (gap == recording)
+	edges = np.flatnonzero(np.diff(np.concatenate([[False], paused, [False]]).astype(int)))
+	pauses = [(int(where[a]), int(where[b]) - 1) for a, b in zip(edges[::2], edges[1::2])]
 	for c in cams:
-		c["in_pauses"] = sum(b - a + 1 for a, b in common)
+		mine = [(a + c["start"] + 1, b + c["start"] + 1) for a, b in c["gaps"]]
+		c["in_pauses"] = Shared(mine, pauses)
 		c["missed"] = max(0, c["missed"] - c["in_pauses"])
-	return common
+	return pauses
+
+
+def Shared(gaps, pauses):
+	# How many triggers of these gaps are in the pauses: both in order, none overlapping its neighbour
+	total = i = 0
+	for a, b in gaps:
+		while i < len(pauses) and pauses[i][1] < a:
+			i += 1
+		j = i
+		while j < len(pauses) and pauses[j][0] <= b:
+			total += min(b, pauses[j][1]) - max(a, pauses[j][0]) + 1
+			j += 1
+	return total
 
 
 def PausesText(pauses, period):
@@ -518,8 +652,15 @@ def PausesText(pauses, period):
 
 def CameraSummary(c):
 	s = {"make": c["make"], "frames": int(len(c["frame"])), "warnings": c["warnings"]}
+	if "check" in c:
+		s["trigger_check"] = c["check"]
+		if c["check_why"]:
+			s["trigger_check_why"] = c["check_why"]
+			s["trigger_check_from_frame"] = c["check_from"]
 	if not c["usable"]:
 		s["aligned"] = False
+		if "frames_per_s" in c:
+			s["frames_per_s"] = c["frames_per_s"]
 		return s
 	s.update({
 		"aligned": True,
@@ -549,7 +690,7 @@ def CameraSummary(c):
 
 
 def WriteAligned(c):
-	path = os.path.join(c["folder"], "aligned.csv")
+	path = os.path.join(c["folder"], ALIGNED)
 	with open(path, "w", newline="") as f:
 		w = csv.writer(f)
 		if c["ratcam"]:
@@ -563,9 +704,22 @@ def WriteAligned(c):
 	return path
 
 
+def SetAside(c):
+	# An earlier campy-align's aligned.csv for a camera this one doesn't align: what reads triggers goes by that file
+	path = os.path.join(c["folder"], ALIGNED)
+	if not os.path.exists(path):
+		return
+	try:
+		os.replace(path, os.path.join(c["folder"], SET_ASIDE))
+		c["warnings"].append("the {} an earlier campy-align wrote for it is now {}: don't use it".format(ALIGNED, SET_ASIDE))
+	except OSError as e: # open in another program, on Windows
+		c["warnings"].append("its {} is an earlier campy-align's and wrong, and couldn't be set aside: delete it ({})".format(
+			ALIGNED, e))
+
+
 def Describe(c):
 	if not c["usable"]:
-		return "not aligned"
+		return "not aligned" + (": it did not keep to the trigger" if c.get("check") == triggercheck.REFUSED else "")
 	if c["ratcam"] and not len(c["frame"]):
 		text = "no frames; {} pulses".format(len(c["pulse_t"]))
 	elif c["ratcam"]:
@@ -579,6 +733,8 @@ def Describe(c):
 				if c.get("in_pauses") else "", c["missed"])
 	if c["start_how"] == "assumed":
 		text += "; started at trigger {} (assumed: no arrival times)".format(c["start"] + 1)
+	elif c["start_how"] == "the trigger's count":
+		text += "; started at trigger {} (by the trigger's own count)".format(c["start"] + 1)
 	elif c["start_how"] == "ready before the trigger":
 		text += "; started at trigger 1 (grabbing before the trigger started)"
 	else:
@@ -590,11 +746,12 @@ def Run(folder, log=print):
 	cams = LoadRecording(folder)
 	ready, ready_from = ReadStart(folder)
 	rule, rule_from = ReadFrameRule(folder)
-	period, ref = Align(cams, ready, rule)
+	period, ref, record = Align(cams, ready, rule, triggercheck.Read(folder, FrameRate(cams)))
 	pauses = Pauses(cams)
 	summary = {
 		"trigger_period_s": period,
 		"trigger_rate_hz": 1.0 / period,
+		"trigger_record": record.Json(),
 		"ready_before_trigger": sorted(ready) if ready is not None else None,
 		"ready_before_trigger_from": ready_from,
 		"starts_from": ref["name"] if ref else None,
@@ -605,6 +762,16 @@ def Run(folder, log=print):
 	if rule is not None and rule.rule == syncmatch.EXACT:
 		# Only for the exact rule: a recording by the floor rule (every one before it) reads as it always did
 		summary["trigger_period_rule"] = dict(rule.Record(), rises=rule.Describe(), from_file=rule_from)
+	# The old aligned.csv of a camera that is not aligned goes first, then the old alignment.json, and the new one comes
+	# last: stopped anywhere (a full disk, a file open in another program), no files are left that vouch for such a
+	# camera. What reads an aligned.csv doubts it without an alignment.json that describes it
+	for c in cams:
+		if not c["usable"]:
+			SetAside(c)
+	try:
+		os.remove(os.path.join(folder, "alignment.json"))
+	except FileNotFoundError:
+		pass
 	for c in cams:
 		if c["usable"]:
 			WriteAligned(c)
@@ -620,6 +787,9 @@ def Run(folder, log=print):
 			.format(period * 1e3, 1.0 / period, ", by arrival times" if ref else " (assumed: no arrival times)"))
 	else:
 		log("No camera could be put on a trigger timeline:")
+	if record.evidence != triggercheck.NONE:
+		log("The trigger's own record: {} by {} ({}).".format("a count of {} pulses".format(record.Pulses()) if
+			record.evidence == triggercheck.COUNT else "the rate set, {:.4f} Hz,".format(1 / record.period_s), record.by, record.file))
 	if "trigger_period_rule" in summary:
 		log("The trigger's frames are on the exact rule ({}, from {}): each trigger's t_s has the plan's offset from "
 			"evenly spaced, under {} us.".format(rule.Describe(), rule_from, rule.tick_ns / 1000))

@@ -37,13 +37,14 @@ For each bout it gives:
   the Pico pulse behind it: a frame the Pico didn't send (a stray edge on the
   trigger line) or a missing frame shifts nothing else, and frames outside
   the bouts are listed. Without aligned.csv, from frametimes.npy split where
-  frames stop for more than 1 s, which such a frame does shift.
+  frames stop for more than 1 s, which such a frame does shift. A camera that
+  campy-align refused (it did not keep to the trigger) is left out, and said.
 
 Needs numpy only. Run it on a copy of the session, not on the rig while it
 records (any python there counts against the rig lock).
 """
 
-import argparse, csv, glob, os, re, sys
+import argparse, csv, glob, json, os, re, sys
 
 import numpy as np
 
@@ -223,6 +224,17 @@ def CampyAligned(folder):
 	return out
 
 
+def CampyOffTrigger(folder):
+	"""{camera's folder: (refused or unconfirmed, why)} of those campy-align couldn't clear (alignment.json)."""
+	try:
+		with open(os.path.join(folder, "alignment.json")) as f:
+			cams = json.load(f)["cameras"]
+		return {cam: (c["trigger_check"], c.get("trigger_check_why")) for cam, c in cams.items() if c.get("trigger_check") in (
+			"refused", "unconfirmed")}
+	except (OSError, ValueError, KeyError, TypeError, AttributeError):
+		return {}
+
+
 SNAP_TRIGGERS = 5 # a bout's first frame within this many triggers of where the OneBox puts it is its first pulse's
 
 
@@ -262,8 +274,18 @@ def AddCampyFrames(bouts, folder):
 	frametimes.npy, split where frames stop for more than 1 s, as before.
 	Returns lines to print.
 	"""
-	said = []
-	aligned = CampyAligned(folder)
+	said, off = [], CampyOffTrigger(folder)
+	for cam, (check, why) in off.items():
+		said.append("{}: campy-align says that it {} the trigger ({}){}".format(cam, "did not keep to" if check == "refused"
+			else "may not have kept to", why, ": its frames are left out" if check == "refused" else ""))
+	refused = [cam for cam, (check, _) in off.items() if check == "refused"]
+	aligned = {cam: k for cam, k in CampyAligned(folder).items() if cam not in refused}
+	if not aligned and refused: # counted from frametimes.npy, a slow camera's frames would be put with the wrong pulses
+		for r in bouts:
+			for cam in refused:
+				r[cam + "_frames"] = ""
+		said.append("No camera kept to the trigger, so no flash is given its frames in the videos.")
+		return said
 	if not aligned:
 		said.append("No aligned.csv in {}: campy's frames counted from frametimes.npy, which an extra or missing frame "
 			"shifts (run campy-align on the recording for the exact frames).".format(folder))
