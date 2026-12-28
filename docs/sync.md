@@ -347,9 +347,18 @@ A FLIR camera plugged back in while it records rejoins the recording ([`cameraRe
 
 Each camera that was unplugged has `unplugged` in `alignment.json`, one entry for each time: `last_frame`, `first_frame`, `seconds`, `triggers_between` and `placed_by` (which of these it was; empty when none could say).
 
-The camera is `unconfirmed` when none can say: there are no arrival times, it has less than a second of frames before or after, or every camera was gone at once while the trigger paused for no whole number of periods. The other cameras are not held against it then.
+The camera is `unconfirmed` when none can say. The other cameras are not held against it then. That is so when:
 
-A recording that stopped without closing (a power cut) doesn't say in `metadata.csv` that a camera was unplugged. `campy-align` still sees it: the step that campy put into the camera's timestamps is a whole number of 1/`frameRate`, exactly, and a camera's own clock never makes one that exact. It misses one where campy also dropped the camera's last frames before it was gone or its first ones after.
+- there are no arrival times;
+- its frames just before or just after are too few (about a second is needed), or all of them reached the computer late (it was held up just then);
+- every camera was gone at once, while the trigger paused for no whole number of periods;
+- the only cameras left had no frame for more than 2.5 hours of that time themselves.
+
+A camera that was unplugged before its first frame is placed the same way, by the frames the other cameras had when it came back.
+
+**What it can't see:** frames that take longer to arrive once the camera is back, by about a whole period (16.7 ms at 60 fps, 5 ms at 200), as from a slower USB port. They look like frames of the next pulse, and the camera passes one trigger off. Plug it back into the port it came from.
+
+A recording that stopped without closing (a power cut) doesn't say in `metadata.csv` that a camera was unplugged. `campy-align` still sees it: the step that campy put into the camera's timestamps is a whole number of 1/`frameRate`, exactly, and a camera's own clock never makes one that exact. When campy also dropped the camera's last frames before it was gone or its first ones after, that sign is lost. The camera's frames then come later from there on if the trigger paused meanwhile, and it is marked `unconfirmed`.
 
 A recording aligned by campy 2.14.0 or older, with a camera that was unplugged while the trigger paused or for minutes: run `campy-align` on it again.
 
