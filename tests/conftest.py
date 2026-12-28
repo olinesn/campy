@@ -130,15 +130,28 @@ def copies_end_with_their_test(monkeypatch):
 		"empty)".format(", ".join(left))
 
 
+# The files whose tests CI runs in the CPU-heavy job, once the heavy tests are done, so that a platform's two jobs take about
+# as long as each other: the main job took 9 minutes, the heavy one 4 (28 December 2026). Most of them wait more than they
+# compute, as the main job's do; the random-input ones are here for Windows, where they take five times as long as on Linux. Nothing here may need ffprobe or nireyecam, which only the main job installs. When tools/ci_time.py's
+# weekly look says the jobs have grown apart, move a file: each job's log ends with its tests of 1 s or more
+LATER = {"test_avisoft.py", "test_chronic_control.py", "test_copycheck.py", "test_ffmpeg_restart.py", "test_labsync.py",
+	"test_labsync_properties.py", "test_recorderkeep.py", "test_triggercheck_properties.py", "test_watch_acquire.py"}
+
+
 def pytest_configure(config):
 	config.addinivalue_line("markers", "alone: needs the machine to itself (a frame writer kept to 100 fps needs a "
 		"free core), so it runs with no other test beside it: not on pytest-xdist's workers")
 	config.addinivalue_line("markers", "heavy: keeps one or more cores busy for many seconds (numba's spike sorting, "
 		"OpenCV's cage pictures). CI runs these in jobs of their own, on runners apart from the rest, so they don't "
 		"hold up the tests timed against the clock (emulated cameras, the simulated boards)")
+	config.addinivalue_line("markers", "later: CI runs it in the CPU-heavy job, after the heavy tests (LATER, above)")
 
 
+@pytest.hookimpl(tryfirst=True) # before -m picks among the marks
 def pytest_collection_modifyitems(config, items):
+	for item in items:
+		if item.path.name in LATER:
+			item.add_marker("later")
 	# Run in parallel (pytest -n, pytest-xdist), the other workers are Python processes, some with ffmpegs, that hold
 	# up the viewer test's 100 fps frame writer. There it is skipped, and runs on its own after: pytest -m alone tests
 	# (.github/workflows/tests.yml, docs/development.md)
