@@ -110,7 +110,8 @@ GAP_S = {"a": 5.0, "b": 3.5}
 # (B4's bar is 50 us at most); route b's are the board's own, to its 1 us tick (B4's bar: 5 us at most)
 REJECT_FLOOR_NS = {"a": 50_000, "b": 5_000}
 MIN_EDGES = 5 # edges a stretch needs for a fit
-STEP_EDGES = 3 # StepInside: the edges a step needs on either side of it, in its piece
+STEP_EDGES = 3 # StepInside: the edges a step needs on either side of it, in its piece. With 2, one late edge near an
+# end looks like a step: a fifth of them did, in simulation, by enough to fail the cameras
 LOCAL_EDGES = 5 # LocalOffset: the edges, about 3 s of the sync line, whose median says how far a line is from them there
 # Two lines of a fit further apart than this where they should agree are a step in the clock (Steps): half the cameras'
 # 20 us target, or this many standard errors of their difference if that is more, plus what the board's crystal can do. In
