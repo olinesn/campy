@@ -404,6 +404,51 @@ def test_pulses_of_its_own_are_said_of_a_camera_whose_frames_came_late(monkeypat
 	assert [t.rpartition(": ")[2] for _, _, t in alerts(rig, "cameras/missed")] == (["Camera3 60"] if own else [])
 
 
+@pytest.mark.parametrize("own, said", [(63, []), (20, ["Camera2 20"])])
+def test_a_late_camera_shares_a_pause_that_only_one_other_could_tell(monkeypatch, tmp_path, own, said):
+	# Camera0 is slow and misses pulses all the time, so Camera1's gap can be the trigger's pause or its own, and is said as
+	# either. Camera2's frames come late: with as many pulses missing, that was the pause; with fewer, it missed its own
+	rig = forty(monkeypatch, tmp_path, 3)
+	good = np.arange(0, 90, 1 / 40) + 0.1
+	paused = np.where(good >= 60, good + 63 / 40, good)
+	its = paused if own == 63 else np.delete(np.arange(0, 91.5, 1 / 40) + 0.1, slice(2400, 2400 + own))
+	slow = turned(good, 20, 24, 90)
+	record(rig, [np.where(slow >= 60, slow + 63 / 40, slow), paused, its], arrive=[np.where(slow >= 60, slow + 63 / 40, slow),
+		paused, np.maximum(its, np.where(its > 60, 67.0, 0))])
+	rig.watch.Stop()
+	assert any("Camera1: no frame for 63 trigger pulses" in t and "the trigger paused, or the camera missed them" in t
+		for _, _, t in alerts(rig))
+	totals = [t for _, event, t in alerts(rig, "cameras/missed") if event == "total"]
+	assert [x for t in totals for x in t.split(": ")[1].split(", ") if not x.startswith("Camera0")] == said
+
+
+def test_two_cameras_with_the_same_gap_at_the_same_time_do_not_blame_each_other(monkeypatch, tmp_path):
+	# Camera0 misses pulses all the time, so it can't tell a pause. Camera2's frames come late as the trigger resumes: for a
+	# moment it looks slow, and was said to have missed the 5 pulses of the pause "that the other cameras got", Camera1's too
+	rig = forty(monkeypatch, tmp_path, 3)
+	good = np.arange(0, 80, 1 / 40) + 0.1
+	slow = turned(good, 16.6, 18.4, 80)
+	good, slow = np.where(good >= 62.1, good + 0.125, good), np.where(slow >= 62.1, slow + 0.125, slow)
+	record(rig, [slow, good, good], arrive=[slow, good, np.where((good > 62.1) & (good < 64.4), 64.4, good)], first=0.5)
+	rig.watch.Stop()
+	said = [t for key, event, t in alerts(rig) if event == "problem" and key in ("Camera1/missed", "Camera2/missed")]
+	assert not [t for t in said if "that the other cameras got" in t]
+	assert not [t for _, event, t in alerts(rig, "cameras/missed") if event == "total" and re.search("Camera[12]", t)]
+
+
+def test_a_pause_is_not_shortened_by_pulses_a_slow_camera_missed_before_it(monkeypatch, tmp_path):
+	# Camera0 misses pulses all the time, and those since 30 s are said just as the trigger has paused: the other two are
+	# silent then for the pause, not for those
+	rig = forty(monkeypatch, tmp_path, 3)
+	good = np.arange(0, 80, 1 / 40) + 0.1
+	at = good[np.searchsorted(good, 27.75)]
+	later = [np.where(t >= at, t + 27, t) for t in (turned(good, 14.2, 26.6, 80), good)]
+	record(rig, [later[0], later[1], later[1]], arrive=[later[0], np.where((later[1] > at + 26) & (later[1] < at + 35.8),
+		at + 35.8, later[1]), later[1]], first=0.89)
+	rig.watch.Stop()
+	assert [n for n, _ in rig.watch.pauses] == [27 * 40]
+
+
 def test_a_camera_back_from_a_pause_it_was_unplugged_in_owes_nothing(monkeypatch, tmp_path):
 	# Its frames stop, the trigger pauses, and only then is it found gone; back, it counts nothing for that time
 	# (TriggerGaps.Restart). Pulses it misses later are its own, all of them
@@ -482,6 +527,109 @@ def test_the_slow_cameras_total_is_read_after_a_full_disk_cut_it_short(monkeypat
 		closed(rig.watch.folder, name, rig.grabbed[c])
 	s = endsummary.Summary(rig.watch.folder)
 	assert s["level"] != "ok" and "every frame saved" not in "\n".join(texts(s))
+
+
+# ------------------------------------------------------------------ a camera with none to compare it with
+
+
+def card(rig):
+	# The After the recording card, and its lines on what couldn't be checked
+	for c, name in enumerate(rig.names):
+		if rig.grabbed[c]:
+			closed(rig.watch.folder, name, rig.grabbed[c])
+	s = endsummary.Summary(rig.watch.folder)
+	return s, texts(s, "note")
+
+
+ALONE = "no other camera on the trigger was recording to compare it with"
+
+
+@pytest.mark.parametrize("fps", [40, 27.1], ids=["keeps up", "slow once alone"])
+def test_the_card_says_that_a_camera_left_alone_was_not_checked(monkeypatch, tmp_path, fps):
+	# One of two cameras is unplugged. Nothing can tell whether the other keeps up from there on, and the card says that, in
+	# the same words whether it does or not
+	rig = forty(monkeypatch, tmp_path, 2)
+	for row in rig.rows:
+		row.Period(1 / 40)
+	paced(rig, 30, 40, 40)
+	rig.rows[0].State(status.LOST)
+	paced(rig, 120, 0, fps)
+	rig.watch.Stop()
+	s, notes = card(rig)
+	assert notes == ["Camera1's rate couldn't be checked for 2 min: " + ALONE]
+	assert s["level"] != "ok"
+
+
+def test_the_card_says_that_the_only_triggered_camera_was_not_checked(monkeypatch, tmp_path):
+	rig = forty(monkeypatch, tmp_path, 1)
+	paced(rig, 3, 40) # a short recording too
+	rig.watch.Stop()
+	s, notes = card(rig)
+	assert notes == ["Camera0's rate couldn't be checked: there was no other camera on the trigger to compare it with"]
+	assert s["level"] == "note" and texts(s, "ok") == ["Camera0: every frame saved (120 frames)"] and len(s["lines"]) == 2
+
+
+def test_the_only_triggered_camera_beside_a_free_running_one_was_not_checked(monkeypatch, tmp_path):
+	rig = forty(monkeypatch, tmp_path, 2, cams=[{"cameraTrigger": "Line3"}, {"cameraTrigger": "None"}])
+	paced(rig, 30, 40, 40)
+	rig.watch.Stop()
+	assert card(rig)[1] == ["Camera0's rate couldn't be checked: there was no other camera on the trigger to compare it with"]
+
+
+def test_the_card_says_that_a_camera_left_with_slow_ones_was_not_checked(monkeypatch, tmp_path):
+	# Camera3 turns slow 3 s before the good two have their frames, too late to say so. The other one left is slow all along
+	rig = forty(monkeypatch, tmp_path, recTimeInSec=40)
+	good = np.arange(1600) / 40 + 0.1
+	record(rig, [good, good, np.arange(0, 80, 1 / 27.1) + 0.1, turned(good, 37, 27.1, 80)], ends=True)
+	rig.watch.Stop()
+	notes = card(rig)[1]
+	assert len(notes) == 1 and re.fullmatch(r"Camera3's rate couldn't be checked for \d\d s: only cameras slower than the "
+		r"trigger were left to compare it with", notes[0]), notes
+
+
+@pytest.mark.parametrize("gone_s, said", [(2, None), (20, "22 s")])
+def test_the_time_that_a_camera_was_not_checked_is_what_no_comparison_covers(monkeypatch, tmp_path, gone_s, said):
+	# The other one is unplugged, and back (counted by the watch's checks, 2 s apart). A few seconds are too few to say
+	rig = forty(monkeypatch, tmp_path, 2)
+	for row in rig.rows:
+		row.Period(1 / 40)
+	paced(rig, 30, 40, 40)
+	rig.rows[0].State(status.LOST)
+	paced(rig, gone_s, 0, 40)
+	rig.rows[0].State(status.GRABBING)
+	paced(rig, 30, 40, 40)
+	rig.watch.Stop()
+	assert card(rig)[1] == (["Camera1's rate couldn't be checked for {}: {}".format(said, ALONE)] if said else [])
+
+
+@pytest.mark.parametrize("fps", [(40, 40), (40, 27.1), (40, 40, 40)])
+def test_cameras_that_were_compared_get_no_such_line(monkeypatch, tmp_path, fps):
+	# Through a pause of 10 minutes, too, and with the cameras' ends some seconds apart
+	rig = forty(monkeypatch, tmp_path, len(fps))
+	bout = [np.arange(0, 30, 1 / f) + 0.1 for f in fps]
+	record(rig, [np.concatenate([b, b + 630]) for b in bout], ends=True, after=30)
+	rig.watch.Stop()
+	s, notes = card(rig)
+	assert notes == [] and (s["level"] == "ok") == (27.1 not in fps and not rig.watch.pauses)
+
+
+def test_free_running_cameras_have_no_trigger_to_be_checked_against(monkeypatch, tmp_path):
+	rig = forty(monkeypatch, tmp_path, 1, cameraTrigger="None")
+	paced(rig, 60, 40)
+	rig.watch.Stop()
+	s, notes = card(rig)
+	assert notes == [] and s["level"] == "ok"
+
+
+@pytest.mark.parametrize("stops_at", [4, 30])
+def test_a_camera_that_stopped_is_none_to_compare_with(monkeypatch, tmp_path, stops_at):
+	# Camera0's frames stop. Camera1, slow from its first frames, was then compared with no one but itself, and "kept up"
+	rig = forty(monkeypatch, tmp_path, 2)
+	record(rig, [np.arange(0, stops_at, 1 / 40) + 0.1, np.arange(0, stops_at + 9, 1 / 27.1) + 0.1])
+	assert 1 not in rig.watch.keptUp
+	rig.watch.Stop()
+	assert "Camera1: {} frames, slower than the trigger".format(rig.grabbed[1]) in rig.Sent()[-1]
+
 
 # ------------------------------------------------------------------ the After the recording card
 
@@ -564,7 +712,8 @@ def test_one_cameras_card_after_a_short_trigger_pause_is_as_it_was(monkeypatch, 
 	folder = rig.watch.folder
 	with open(os.path.join(folder, "alerts.log"), encoding="utf-8") as f:
 		events = [json.loads(line) for line in f]
-	assert [(e["key"], e["event"]) for e in events if e["key"]] == [("Camera0/missed", "problem"), ("Camera0/missed", "resolved")]
+	assert [(e["key"], e["event"]) for e in events if e["key"]] == [("Camera0/missed", "problem"), ("Camera0/missed", "resolved"),
+		("cameras/unchecked", "total")]
 	assert not any("other cameras got" in (e["text"] or "") or "others got" in (e["text"] or "") for e in events)
 	os.makedirs(os.path.join(folder, "Camera0"))
 	n = rig.grabbed[0]
@@ -572,5 +721,6 @@ def test_one_cameras_card_after_a_short_trigger_pause_is_as_it_was(monkeypatch, 
 		csv.writer(f).writerows(dict(cameraName="Camera0", frameRate=30, writeQueueMaxSec=10.0, totalFrames=n,
 			framesWritten=n, framesDropped=0).items())
 	card = endsummary.Summary(folder)
-	assert card == {"level": "ok", "cameras": 1, "lines": [{"level": "ok", "text":
-		"Camera0: every frame saved ({:,} frames)".format(n)}]}, "every other recording's card is as it was"
+	assert card == {"level": "note", "cameras": 1, "lines": [{"level": "ok", "text":
+		"Camera0: every frame saved ({:,} frames)".format(n)}, {"level": "note", "text": "Camera0's rate couldn't be checked: "
+		"there was no other camera on the trigger to compare it with"}]}, "no warning of the pause"

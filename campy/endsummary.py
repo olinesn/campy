@@ -18,11 +18,14 @@ the same for a page opened again, or a panel started again, later:
     still open at the end; and the cameras slower than the trigger, and
     those that missed trigger pulses the others got (KEPT), resolved or not:
     their videos are out of step with the others' from there on, and every
-    frame that came was saved, so no total of a camera's own shows it.
+    frame that came was saved, so no total of a camera's own shows it. And
+    the cameras whose rate nothing could be compared with (UNCHECKED): not a
+    problem, but not the same as none.
 
-Summary(folder) gives {"level": ok, warn or bad, "lines": [{"level", "text"}],
-"cameras": how many}. A recording without a problem is one line: "All 8
-cameras: every frame saved (3,285 frames each)."
+Summary(folder) gives {"level": ok, note, warn or bad, "lines": [{"level",
+"text"}], "cameras": how many}. A recording without a problem is one line:
+"All 8 cameras: every frame saved (3,285 frames each)." note: what couldn't
+be checked.
 """
 
 import collections, os, re
@@ -34,6 +37,7 @@ ALERT_LOGS = ("alerts.log", "alerts-devices.log", "alerts-live.log")
 # Warnings said even when they were over by the end (the last part of their key), from the recording watch's totals as it
 # ended (its "total" events), or, from a campy before those or killed, from the alerts themselves
 KEPT = ("slow", "missed")
+UNCHECKED = "unchecked" # the recording watch's total of what it couldn't check: a line, not a warning
 ACQUIRE_LOG = os.path.join("logs", "campy-acquire.log")
 TEXT_MAX = 240 # an alert's first line, at most, on the page
 
@@ -41,7 +45,7 @@ TEXT_MAX = 240 # an alert's first line, at most, on the page
 GRABBED = re.compile(r"(\S+) grabbed ([\d,]+) frames at [^;]*; (?:its video holds|its \d+ video files hold) "
 	r"(all of them|[\d,]+)(?: \(([^)]*)\))?")
 SAVED = re.compile(r"(\S+) saved ([\d,]+) frames at ")
-ORDER = {"bad": 0, "warn": 1, "ok": 2}
+ORDER = {"bad": 0, "warn": 1, "note": 2, "ok": 3}
 
 
 def Int(value):
@@ -191,7 +195,7 @@ def Alerts(folder):
 	(alerts, totals). alerts: each alert's {kept (its kind in KEPT, the recording watch's; else None), critical (ever),
 	text and at (its last critical event's, else its last open one's), resolved, state}; and {unread: text} for a log that
 	is there and can't be read. An alert's text is as it was then: its counts are not the recording's totals. totals:
-	the recording watch's of those kinds, {kind: text}.
+	the recording watch's of those kinds, and UNCHECKED, {kind: text}.
 	"""
 	alerts, totals = collections.OrderedDict(), {}
 	for name in ALERT_LOGS:
@@ -211,7 +215,7 @@ def Alerts(folder):
 				continue
 			key, state = event.get("key"), event.get("state")
 			kind = str(key or "").rpartition("/")[2] if name == ALERT_LOGS[0] else None
-			if event.get("event") == "total" and kind in KEPT:
+			if event.get("event") == "total" and kind in KEPT + (UNCHECKED,):
 				totals[kind] = event.get("text")
 			if not key or state not in ("open", "resolved"):
 				continue # a note, a ping, a send that failed: not an alert's state
@@ -246,6 +250,8 @@ def AlertLines(folder, read=None):
 			lines.append(("bad", "Critical at {}, {}: {}".format(Clock(a["at"]), when, First(a["text"]))))
 		elif a["kept"] not in totals and (a["state"] == "open" or a["kept"]):
 			lines.append(("warn", "Warning at {}, {}: {}".format(Clock(a["at"]), when, First(a["text"]))))
+	if totals.get(UNCHECKED):
+		lines.append(("note", totals[UNCHECKED]))
 	return lines
 
 
@@ -275,7 +281,7 @@ def Summary(folder):
 		lines = [("ok", end.get("text") or "Video off: no cameras")] if end.get("clean") else \
 			[("bad", "Video off: {}".format(end.get("why")))]
 	else:
-		apart = unread or any(totals.values()) or any(a["kept"] for a in alerts)
+		apart = unread or any(totals.get(kind) for kind in KEPT) or any(a["kept"] for a in alerts)
 		lines = CameraLines(cams, apart) if cams else [("bad", "No camera saved anything: no camera folder with a metadata.csv")]
 	lines += AlertLines(folder, read)
 	level = min((level for level, _ in lines), key=ORDER.get)
