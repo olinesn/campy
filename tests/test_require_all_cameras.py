@@ -139,7 +139,7 @@ def Json(path):
 def refused(folder, *named):
 	"""A folder whose recording did not start: every record says so, nothing in it is a recording's. Its session.json."""
 	data = Json(folder / "session.json")
-	assert data["status"] == "not_started" and data["end"]["exitCode"] == manifest.NOT_STARTED_CODE == 3
+	assert data["status"] == "not_started" and data["end"]["exitCode"] == manifest.NOT_STARTED_CODE == 4
 	assert data["recording"]["stopping"] is True # campy-box then starts no pulses
 	why = data["end"]["notStarted"]["why"]
 	assert list(data["end"]["notStarted"]["missing"]) == list(named)
@@ -161,7 +161,7 @@ def refused(folder, *named):
 def test_a_camera_that_fails_to_open_refuses_the_recording(tmp_path):
 	# readyTimeoutSec 300: ended at once, or record's own limit (120 s) ends it
 	proc, out, folder = record(tmp_path, clips=["Camera0"], extra=[ON], argv=["--readyTimeoutSec", "300"])
-	assert proc.returncode == 3, out
+	assert proc.returncode == manifest.NOT_STARTED_CODE, out
 	data = refused(folder, "Camera1")
 	why = data["end"]["notStarted"]["why"]
 	assert why.startswith("The recording did not start: 1 of 2 cameras was not ready, and requireAllCameras is on. " +
@@ -175,7 +175,7 @@ def test_a_camera_that_fails_to_open_refuses_the_recording(tmp_path):
 
 def test_a_camera_ready_too_late_refuses_the_recording(tmp_path):
 	proc, out, folder = record(tmp_path, extra=[ON], environ={"CAMPY_EMU_FAULTS": "1:late@0+16"})
-	assert proc.returncode == 3, out
+	assert proc.returncode == manifest.NOT_STARTED_CODE, out
 	data = refused(folder, "Camera1")
 	assert data["end"]["notStarted"]["missing"] == {"Camera1": "not ready after 10 s (readyTimeoutSec)"}
 
@@ -183,7 +183,7 @@ def test_a_camera_ready_too_late_refuses_the_recording(tmp_path):
 def test_a_free_running_cameras_frames_are_kept_in_a_folder_that_is_no_recording(tmp_path):
 	# Camera0 sends frames from the moment it is ready, whatever campy's trigger does; Camera1 is ready too late
 	proc, out, folder = record(tmp_path, seconds=60, extra=[ON], environ={"CAMPY_EMU_FAULTS": "0:free@0;1:late@0+16"})
-	assert proc.returncode == 3, out
+	assert proc.returncode == manifest.NOT_STARTED_CODE, out
 	data = Json(folder / "session.json")
 	n = len(np.load(str(folder / "Camera0" / "hosttimes.npy")))
 	assert data["status"] == "not_started" and data["end"]["cameras"][0]["framesWritten"] == n > 20
@@ -278,7 +278,7 @@ def test_the_arduino_gets_no_start_command_when_a_camera_is_not_ready(tmp_path, 
 	started = [rest for kind, _, rest in lines if kind == "rx" and rest.startswith("!2,2,3,20")]
 	pulses = [kind for kind, pin, level in lines if kind.isdigit() and pin == "2" and level == "1"]
 	if required:
-		assert proc.returncode == 3, proc.stdout + proc.stderr
+		assert proc.returncode == manifest.NOT_STARTED_CODE, proc.stdout + proc.stderr
 		assert not started and not pulses
 		folder, = sessions(tmp_path)
 		assert "No trigger pulse was sent." in refused(folder, "Camera1")["end"]["notStarted"]["why"]
@@ -346,12 +346,12 @@ def test_campy_session_ends_what_it_started_and_says_which_camera(tmp_path, home
 	finally:
 		proc.kill()
 	out = "".join(lines)
-	assert proc.returncode == 3, out
+	assert proc.returncode == manifest.NOT_STARTED_CODE, out
 	folder = the_folder(clips)
 	why = refused(folder, "Camera1")["end"]["notStarted"]["why"]
 	launcher = Json(folder / "launcher.json")
 	assert launcher["state"] == "failed" and [p["text"] for p in launcher["problems"]] == [why]
-	assert launcher["parts"]["acquire"]["exit_code"] == 3
+	assert launcher["parts"]["acquire"]["exit_code"] == 4
 	assert launcher["live"][0]["state"] == "ended" and launcher["parts"]["watch"]["state"] == "ended"
 	assert launcher["post"] == {} and not (folder / "logs" / "post.json").exists() # nothing to remux
 
@@ -415,7 +415,7 @@ def test_a_boxs_board_sends_no_camera_pulse_and_the_session_ends(tmp_path, home,
 		sim.wait()
 		os.close(slave)
 		os.close(master)
-	assert proc.returncode == 3, "".join(lines)
+	assert proc.returncode == manifest.NOT_STARTED_CODE, "".join(lines)
 	folder = the_folder(clips)
 	refused(folder, "Camera1")
 	assert not [w for w in map(str.split, log.read_text().splitlines()) if len(w) == 3 and w[1] in ("12", "13") and

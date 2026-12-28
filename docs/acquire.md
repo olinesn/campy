@@ -23,7 +23,7 @@ campy waits up to `readyTimeoutSec` (30 s) for every camera. What it does when o
 - **`requireAllCameras: False`, the default:** campy starts the trigger and records with the cameras that are ready, and names the others. That saves a session nobody is watching.
 - **`requireAllCameras: True`:** there is no recording. For a session someone attends, where a missing view would spoil it: fix the camera and start again.
 
-With it on, campy says which camera and why, closes every camera and the trigger's port, and ends with exit code 3:
+With it on, campy says which camera and why, closes every camera and the trigger's port, and ends with exit code 4:
 ```
 The recording did not start: 1 of 4 cameras was not ready, and requireAllCameras is on. Camera2: failed to open: ... No trigger pulse was sent.
 ```
@@ -34,7 +34,7 @@ The recording did not start: 1 of 4 cameras was not ready, and requireAllCameras
 - **An alert goes out** if [alerts](alerts.md) are set up.
 - **Ctrl-C while campy waits** is a stop, as without the setting.
 - **Cameras whose frames campy doesn't start:** free-running cameras (`cameraTrigger: None`), or a trigger campy doesn't run. Their frames can come while campy waits for the others. With the setting on, such a recording stops too. The frames that came are kept, since campy deletes no frame it recorded, and the folder is marked in the same way. campy can't stop pulses from a board it doesn't run. The ChronicRecord Pico and an operant box's board send none before every camera is ready.
-- **`campy-session`** ends what it had started (`campy-live`, `campy-box`, SpikeGLX's run, Avisoft RECORDER, the view), runs no steps after the recording, and ends with exit code 3 too. SpikeGLX and RECORDER were already recording by then, so their short files are in the folder. On the panel, **Start only if every camera is ready** sets it for the next recording ([From a page in the browser](live-tracking.md#from-a-page-in-the-browser-campy-session-panel)).
+- **`campy-session`** ends what it had started (`campy-live`, `campy-box`, SpikeGLX's run, Avisoft RECORDER, the view), runs no steps after the recording, and ends with exit code 4 too. SpikeGLX and RECORDER were already recording by then, so their short files are in the folder. On the panel, **Start only if every camera is ready** sets it for the next recording ([From a page in the browser](live-tracking.md#from-a-page-in-the-browser-campy-session-panel)).
 - **`sessionFolder: False`** records into `videoFolder` itself, so the refused start's files are in the way of the next one: campy names them, to move or delete first.
 
 ### Seeing the cameras (displayFrameRate)

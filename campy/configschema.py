@@ -383,7 +383,7 @@ SETTINGS = [
 	Setting("requireAllCameras", False, bool, section=TRIGGER, per_camera=ONE,
 		help="True: no recording unless every camera is ready. When one fails to open, or is not ready within \
 			readyTimeoutSec, campy sends no trigger pulse, names each camera that was not ready and why, closes \
-			every camera and ends with exit code 3; the folder says it is not a recording \
+			every camera and ends with exit code 4; the folder says it is not a recording \
 			(NOT_A_RECORDING.txt). For a session someone attends, where a missing view would spoil it. False \
 			(default): campy records with the cameras that are ready and names the others, which saves an \
 			unattended session. See docs/acquire.md."),

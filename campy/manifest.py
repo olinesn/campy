@@ -85,7 +85,8 @@ LIVE_FILE = "campy-live-session.json"
 
 STATUS_RECORDING, STATUS_COMPLETE, STATUS_INTERRUPTED, STATUS_FAILED = "recording", "complete", "interrupted", "failed"
 STATUS_NOT_STARTED = "not_started" # requireAllCameras: campy did not start the recording (NotStarted)
-NOT_STARTED_CODE = 3 # campy-acquire's exit code then, and campy-session's (1: it failed, or stopped before that)
+NOT_STARTED_CODE = 4 # campy-acquire's exit code then, and campy-session's (1: it failed, or stopped before that). Not 3,
+# which a program that aborts on Windows ends with (a camera driver's abort())
 
 # The packages whose versions say how a recording was made, by program
 ACQUIRE_PACKAGES = ("numpy", "imageio", "imageio-ffmpeg", "PyYAML", "scipy", "pyserial", "psutil", "PyQt5",

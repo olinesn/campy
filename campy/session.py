@@ -34,7 +34,7 @@ together:
    stop file (stopFile), which campy-session writes at Ctrl-C too. With
    requireAllCameras, it does not start unless every camera is ready:
    campy-session then ends what it had started, says which camera and why,
-   and ends with campy-acquire's exit code (3).
+   and ends with campy-acquire's exit code (4).
    campy-live then ends by itself, once the feed has, with every frame
    tracked; the view is closed (unless view.keep_open).
 
@@ -1295,7 +1295,7 @@ class Session:
 		code = acquire.code
 		if code == 0:
 			Say("campy-acquire ended: every camera recorded to the end.")
-		elif code == manifest.NOT_STARTED_CODE:
+		elif code == manifest.NOT_STARTED_CODE and manifest.NotStarted(self.folder):
 			self.NotStarted(acquire)
 		else:
 			self.Problem("campy-acquire ended with exit code {}: see {}.".format(code, acquire.log))
@@ -1470,8 +1470,7 @@ class Session:
 		doesn't stay open, and no steps run: there is no recording.
 		campy-acquire has sent the alert; it is sent here if it could not.
 		"""
-		self.refused = manifest.NotStarted(self.folder) or {"why": "The recording did not start: a camera was not ready, "
-			"and requireAllCameras is on. See {}.".format(acquire.log), "missing": {}, "frames": 0}
+		self.refused = manifest.NotStarted(self.folder)
 		self.Problem(self.refused["why"])
 		if self.devices is not None:
 			self.devices.Step("Cameras", "failed", "; ".join("{}: {}".format(name, why) for name, why in
