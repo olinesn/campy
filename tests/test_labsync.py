@@ -11,7 +11,7 @@ of its samples, from the real sync.json's plan, and campy-labsync reads it with 
 simulated time: nothing waits.
 """
 
-import builtins, csv, errno, json, os, wave
+import builtins, csv, errno, json, os, unicodedata, wave
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -897,6 +897,23 @@ def test_a_clock_file_that_does_not_name_its_recording_is_refused(rec, key, said
 	assert s["CamA"]["verdict"] == "no lab time"
 
 
+def test_a_route_b_file_with_no_seed_is_for_a_recording_with_no_sync_line_not_this_one(rec):
+	# Only route b can fit a recording with no sync line, so its file may have no seed; but every recording read here has a
+	# sync line. It was taken on its time 0 alone
+	sync = start(rec)
+	board = Board()
+	pps, heard = board.Pps(SECONDS, t0_board_us=T0)
+	fit = clockfile.FitRouteB(pps, heard, t0_board_us=T0)
+	cameras(rec)
+	session(rec, board)
+	for seed, verdict in ((None, "no lab time"), (sync["seed"], "meets")):
+		clockfile.Write(str(rec), "rig-box", {"b": fit}, "b", recording={"sync_seed": seed, "t0_board_us": T0,
+			"folder": rec.name}, **GOOD)
+		out, _, s = run(rec)
+		assert s["CamA"]["verdict"] == verdict, out["clock"]
+		assert ("no sync_seed" in out["clock"].get("why", "")) == (seed is None)
+
+
 def test_a_sync_json_without_the_boards_counter_cannot_vouch_for_a_clock_file(rec):
 	# A trigger that isn't the box's board (trigger.ino) says nothing of the board's counter
 	sync = start(rec)
@@ -979,6 +996,56 @@ def test_a_camera_whose_start_nothing_vouches_for_is_not_verified(rec, case, sai
 	assert camera_off_ms(rec, "CamA", true) == ({-83.3}, {"unsure"})
 	(w,) = s["CamA"]["not_verified"]
 	assert s["CamA"]["verdict"] == "not verified" and said in w["why"] and said in text
+
+
+@pytest.mark.parametrize("change", [dict(start_unsure=None), dict(start_unsure=0), dict(ready_before_trigger=5),
+	dict(ready_before_trigger="CamA, CamC"), dict(first_trigger="NaN", last_trigger="NaN"), dict(first_trigger=10**400),
+	dict(ready_before_trigger=[None], starts_from=None), dict(frames="\ud800"), "[" * 200_000], ids=lambda c: "nested too deep" if isinstance(c, str)
+	else ", ".join(c) + " " + ascii(list(c.values())[0])[:8])
+def test_an_alignment_json_with_an_odd_value_vouches_for_nothing_and_ends_no_run(rec, change):
+	# campy-align writes none of these, but an edited file or another program's might hold them. A null start_unsure read as
+	# "sure", a NaN trigger as any aligned.csv's, and a ready_before_trigger that is no list ended the run in a traceback
+	sync = start(rec, ready=("CamA",))
+	board = Board()
+	clock(rec, sync, board)
+	last = SECONDS * 60 - 1
+	triggered_camera(rec, "CamA", 1, last)
+	triggered_camera(rec, "CamB", 31, last, seed=5)
+	align.Run(str(rec), log=lambda *_: None)
+	session(rec, board)
+	data = json.loads((rec / "alignment.json").read_text())
+	for key, value in ({} if isinstance(change, str) else change).items():
+		(data if key in data else data["cameras"]["CamB"])[key] = value
+	(rec / "alignment.json").write_text(change if isinstance(change, str) else json.dumps(data))
+	out, text, s = run(rec)
+	text.encode() # printed: half of a character pair, quoted from the file, ended the run there
+	assert s["CamB"]["verdict"] == "not verified" and s["CamB"]["not_verified"] and out["status"] == "not verified"
+	assert {r["status"] for r in rows(rec, "CamB")} == {"unsure"}
+	if "ready_before_trigger" not in change and not isinstance(change, str): # what CamB's entry holds says nothing of CamA
+		assert s["CamA"]["verdict"] == "meets"
+
+
+@pytest.mark.parametrize("change,aligned", [(dict(trigger_check="refused", trigger_check_why="\ud800"), True),
+	(dict(trigger_check="unconfirmed", trigger_check_why="\ud800"), True), (dict(aligned=False, warnings=["\ud800"]), False),
+	(dict(aligned=False, warnings=5), False), ("a camera with no folder", True)], ids=lambda c: "" if isinstance(c, bool) else
+	ascii(c)[:60])
+def test_nothing_a_cameras_entry_says_of_it_ends_the_run(rec, change, aligned):
+	# What campy-labsync quotes from alignment.json is printed, and half of a character pair can't be
+	sync = start(rec)
+	clock(rec, sync, Board())
+	cameras(rec)
+	session(rec, Board())
+	data = json.loads((rec / "alignment.json").read_text())
+	if isinstance(change, str):
+		data["cameras"]["\ud800"] = dict(trigger_check="passed")
+	else:
+		data["cameras"]["CamA"].update(change)
+	(rec / "alignment.json").write_text(json.dumps(data))
+	if not aligned:
+		(rec / "CamA" / "aligned.csv").unlink()
+	out, text, s = run(rec)
+	assert text.encode() and out["status"] != "ok" and len(s) == (2 if isinstance(change, str) else 1)
+	assert (s["CamA"]["verdict"] == "meets") == isinstance(change, str)
 
 
 def test_a_box_fit_too_loose_for_the_cameras_fails_them(rec):
@@ -1138,6 +1205,37 @@ def test_streams_whose_files_would_be_one_are_refused_before_anything_is_written
 		run(rec, *more)
 	assert name in str(e.value)
 	assert not list(rec.glob("*_labtime.csv")) and not (rec / "labclock.json").exists()
+
+
+ACCENTS = [unicodedata.normalize(form, "Rat\u00f3n") for form in ("NFD", "NFC")] # one name, encoded in two ways
+
+
+def test_two_names_whose_accents_are_encoded_differently_are_refused_before_anything_is_written(rec):
+	# A camera's folder named with a letter and its accent apart, and --stream as typed: one file on a Mac. The run stopped halfway
+	# with "a full disk, or a file open elsewhere?", the camera's file holding the recorder's rows
+	folder, typed = ACCENTS
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	(rec / "CamA").rename(rec / folder)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=60)
+	with pytest.raises(labsync.LabSyncError, match="two streams named alike: .*how an accent is encoded"):
+		run(rec, "--stream", "openephys:{}={}".format(typed, node))
+	assert not list(rec.glob("*_labtime.csv")) and not (rec / "labclock.json").exists()
+
+
+@pytest.mark.parametrize("left,name", [ACCENTS, ACCENTS[::-1], ("CamA", "cama")], ids=["NFD", "NFC", "case"])
+def test_a_file_left_under_a_name_like_a_streams_is_that_streams_only_where_the_disk_keeps_one(tmp_path, left, name):
+	# Called another stream's on a Mac, the file stayed beside a labclock.json that says the stream has none. On Linux the
+	# two are two files: the one left is not this stream's to remove, and the run names it
+	left, name = left + labsync.SUFFIX, name + labsync.SUFFIX
+	(tmp_path / left).write_text("an earlier run's")
+	one = (tmp_path / name).exists()
+	there = os.listdir(tmp_path)
+	stream = dict(name=name[:-len(labsync.SUFFIX)])
+	assert labsync.Earlier(str(tmp_path), [stream]) == ((there, []) if one else ([], there))
+	assert labsync.Earlier(str(tmp_path), [dict(stream, file=name)]) == ([], [] if one else there)
 
 
 def test_a_recording_without_sync_json_is_refused(tmp_path):

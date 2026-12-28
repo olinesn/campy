@@ -110,17 +110,7 @@ def recorder(folder, kind, cf, board, seconds, ppm, start_s=0.0, lost=None, late
 	return record, off, board_s[have]
 
 
-# ------------------------------------------------------------------ faults found by these properties, while they are open
-#
-# Each has a pinned test below, expected to fail while the fault is there (these functions ask the code once, when this
-# file loads) and an ordinary test once it is fixed, so its fix can merge before this file or after it. Until then the
-# property that found it leaves out only that fault's own inputs.
-
-def fuzz_3():
-	"""A step of up to about 45 us in the box's fit's first or last piece still counts as half of it (PiecesOff)."""
-	at = np.arange(0, 120_000_000, 500_000)
-	return clockfile.PiecesOff(clockfile.FitEdges(at, LAB0_NS + at * 1000 + 30_000 * (at > 24e6), "a")).max() < 24_000
-
+# ------------------------------------------------------------------ faults these properties found, each now fixed
 
 def one_camera(change=(), ready=("CamA",)):
 	"""StartDoubt of a one-frame camera placed by arrival times, its alignment.json as campy-align writes it but for change."""
@@ -131,27 +121,7 @@ def one_camera(change=(), ready=("CamA",)):
 		return labsync.StartDoubt(os.path.join(folder, "CamB"), *labsync.Alignment(folder), [dict(trigger="1")], 16_666.0)
 
 
-def fuzz_4():
-	"""An alignment.json with a value campy-align never writes can vouch for a start, or end the run in a traceback."""
-	return one_camera(dict(start_unsure=None)) is None
-
-
-def fuzz_5():
-	"""A route b clock file with no sync seed is taken for a recording that has one."""
-	return not labsync.NotThisRecordings(dict(fits=dict(b={}), recording=dict(t0_board_us=T0, sync_seed=None)), dict(seed=1,
-		t0_board_us=T0))
-
-
 ACCENTS = [unicodedata.normalize(form, "Rat\u00f3n") for form in ("NFC", "NFD")]
-
-
-def fuzz_6():
-	"""Two names whose accents are only encoded differently are one file on a Mac, and aren't refused."""
-	try:
-		labsync.CheckNames(ACCENTS)
-	except labsync.LabSyncError:
-		return False
-	return True
 
 
 def short_piece(late_us=-600, pulses=4, which=3, join_s=150):
@@ -163,19 +133,6 @@ def short_piece(late_us=-600, pulses=4, which=3, join_s=150):
 		return recorder(folder, "audio", box(Board(), seconds, 800, 1), Board(), seconds, 40.0, late=(first + which, late_us))
 
 
-def fuzz_7():
-	"""One late pulse of the few in a short last piece of a recorder's fit moves its last rows unseen."""
-	return short_piece()[0]["verdict"] == "meets"
-
-
-OPEN = {f.__name__ for f in (fuzz_3, fuzz_4, fuzz_5, fuzz_6, fuzz_7) if f()}
-
-
-def known(name):
-	return pytest.mark.xfail(name in OPEN, strict=True, reason="{}: {}".format(name.replace("_", "-"), globals()[name].__doc__))
-
-
-@known("fuzz_3")
 @pytest.mark.parametrize("at_s,step_us", [(24.5, 37), (20.5, 30), (576, 30)])
 def test_fuzz_3_a_small_step_in_the_first_or_last_piece_never_reads_meets(at_s, step_us):
 	board, seconds = Board(), 600
@@ -185,7 +142,6 @@ def test_fuzz_3_a_small_step_in_the_first_or_last_piece_never_reads_meets(at_s, 
 	assert frames_off_us(rows, board) > 24 and cam["verdict"] != "meets"
 
 
-@known("fuzz_4")
 @pytest.mark.parametrize("change,ready", [(dict(start_unsure=None), ["CamA"]), ({}, 5), ({}, "CamAB"), ({}, {"CamA": 1}),
 	(dict(first_trigger=math.nan, last_trigger=math.nan), ["CamA"]), (dict(first_trigger=10**400), ["CamA"])])
 def test_fuzz_4_an_alignment_json_with_an_odd_value_vouches_for_nothing(change, ready):
@@ -193,21 +149,18 @@ def test_fuzz_4_an_alignment_json_with_an_odd_value_vouches_for_nothing(change, 
 	assert isinstance(one_camera(change, ready), str)
 
 
-@known("fuzz_5")
 def test_fuzz_5_a_clock_file_of_a_recording_with_no_sync_line_is_not_used_for_one_that_has():
-	assert not fuzz_5()
+	said = dict(t0_board_us=T0, sync_seed=None)
+	for fits in (dict(b={}), dict(a={}), dict(a={}, b={})):
+		assert labsync.NotThisRecordings(dict(fits=fits, recording=said), dict(seed=1, t0_board_us=T0))
+		assert not labsync.NotThisRecordings(dict(fits=fits, recording=dict(said, sync_seed=1)), dict(seed=1, t0_board_us=T0))
 
 
-@known("fuzz_6")
-def test_fuzz_6_two_names_that_are_one_file_here_are_refused(tmp_path):
-	for name in ACCENTS:
-		(tmp_path / name).write_text("")
-	if len(list(tmp_path.iterdir())) == 2:
-		pytest.skip("this disk keeps them as two files (Linux, Windows)")
-	assert not fuzz_6()
+def test_fuzz_6_two_names_that_are_one_file_on_a_mac_are_refused():
+	with pytest.raises(labsync.LabSyncError, match="two streams named alike: "):
+		labsync.CheckNames(ACCENTS)
 
 
-@known("fuzz_7")
 @pytest.mark.parametrize("late_us,pulses,which,join_s", [(-600, 4, 3, 150), (600, 5, 3, 210), (-600, 5, 3, 240), (300, 5, 4, 270)])
 def test_fuzz_7_one_late_pulse_in_a_short_last_piece_never_reads_meets(late_us, pulses, which, join_s):
 	record, off, _ = short_piece(late_us, pulses, which, join_s)
@@ -277,17 +230,20 @@ def test_a_stream_given_by_hand_is_read_as_given_or_refused_with_what_was_wrong(
 	assert text == "{}:{}={}".format(kind, name, path) or (kind == "other" and text == "{}={}".format(name, path))
 
 
-@given(st.lists(st.text(st.sampled_from("aAbB1_-éÉßσΣς"), min_size=1, max_size=3), max_size=5))
+@given(st.lists(st.lists(st.sampled_from([*"aAbB1_-éÉßσΣς", "e\u0301", "E\u0301"]), min_size=1, max_size=3).map("".join),
+	max_size=5))
 @example(["audio", "Audio"])
 @example(["CamA", "probeA", "cama", "mic", "MIC"])
 @example(["audio", "audio_1", "Probe"])
-def test_streams_are_refused_exactly_when_two_names_differ_at_most_in_case(names):
-	alike = len({n.casefold() for n in names}) < len(names)
+@example(["audio", *ACCENTS])
+def test_streams_are_refused_exactly_when_two_names_differ_at_most_in_case_and_how_an_accent_is_encoded(names):
+	plain = [n.replace("e\u0301", "é").replace("E\u0301", "É").replace("o\u0301", "ó").casefold() for n in names]
+	alike = len(set(plain)) < len(names)
 	try:
 		labsync.CheckNames(names)
 	except labsync.LabSyncError as e:
 		assert alike and "nothing was written" in str(e)
-		assert all(n in str(e) for n in names if [m.casefold() for m in names].count(n.casefold()) > 1)
+		assert all(n in str(e) for n, same in zip(names, plain) if plain.count(same) > 1)
 	else:
 		assert not alike
 
@@ -309,8 +265,6 @@ def test_a_clock_file_is_used_only_when_its_time_0_and_its_seed_are_the_recordin
 	why = labsync.NotThisRecordings(clock, plan_sync)
 	assert all(isinstance(w, str) and w for w in why)
 	its_own = named and t0 is not None and t0 == here and seed == plan
-	if "fuzz_5" in OPEN and named and t0 is not None and t0 == here and seed is None and routes == "b":
-		return
 	assert (why == []) == its_own
 
 
@@ -368,7 +322,7 @@ ODD = dict(ready_before_trigger=[None, [], ["CamB"], ["CamA", "CamB"], [None], "
 	starts_from=[None, "CamB", "Cam", "", ["CamA"], 1], start_from=["ready before the trigger", "arrival times",
 	"the trigger's count", "assumed", None, 1], trigger_check=["passed", "unconfirmed", "refused", None, "", "Passed", True, 1,
 	["passed"]], start_unsure=[True, True, None, 0, 1, "", "false", []],
-	frames=[570, 600, 599, 0, None, "600", 600.0], first_trigger=NUMBERS, last_trigger=NUMBERS, cameras=[None, [], {}, 5])
+	frames=[570, 600, 599, 0, None, "600", 600.0, "\ud800"], first_trigger=NUMBERS, last_trigger=NUMBERS, cameras=[None, [], {}, 5])
 
 
 STARTS = st.sampled_from(["arrival times", "the trigger's count"])
@@ -402,19 +356,6 @@ def alignments(draw):
 	return text, name, [dict(r, trigger=str(float(r["trigger"]) + by)) for r in rows] if by else rows
 
 
-def odd(text, name):
-	"""Whether an alignment.json holds a value of the kinds fuzz-4 is about."""
-	try:
-		data = strictjson.loads(text)
-		cam = data["cameras"][name]
-		ready, ends = data.get("ready_before_trigger"), [cam["first_trigger"], cam["last_trigger"]]
-	except (ValueError, KeyError, TypeError, AttributeError):
-		return False
-	number = lambda x: isinstance(x, (int, float)) and not abs(x) < 1e9
-	return "start_unsure" in cam and not isinstance(cam["start_unsure"], bool) or ready is not None and (not isinstance(ready,
-		list) or None in ready) or any(number(x) for x in ends)
-
-
 def doubted_unless_vouched_for(text, name, rows):
 	with tempfile.TemporaryDirectory() as folder:
 		os.mkdir(os.path.join(folder, name))
@@ -428,16 +369,15 @@ def doubted_unless_vouched_for(text, name, rows):
 		# And only campy-align's own "passed" says that the camera kept to the trigger
 		assert (slow is None) == (json.loads(text)["cameras"][name].get("trigger_check") == "passed")
 	else:
-		assert isinstance(doubt, str) and ("off" in doubt)
+		assert isinstance(doubt, str) and "off" in doubt and doubt.encode() # it can be printed
 		assert not (text in [strictjson.dumps(json.loads(aligned(by)[0])) for by in ("arrival times", "the trigger's count")]
 			and vouches(text, name, rows))
-	assert slow is None or isinstance(slow, str) and "off" in slow
+	assert slow is None or isinstance(slow, str) and "off" in slow and slow.encode()
 
 
 @given(alignments())
 def test_a_camera_whose_start_alignment_json_does_not_vouch_for_is_always_doubted(made):
 	text, name, rows = made
-	assume(not ("fuzz_4" in OPEN and odd(text, name)))
 	doubted_unless_vouched_for(text, name, rows)
 
 
@@ -465,8 +405,7 @@ def test_no_single_change_to_alignment_json_or_aligned_csv_vouches_for_a_camera(
 				at[key] = value
 			texts.append(strictjson.dumps(data))
 	for changed in texts:
-		if not ("fuzz_4" in OPEN and odd(changed, name)):
-			doubted_unless_vouched_for(changed, name, rows)
+		doubted_unless_vouched_for(changed, name, rows)
 	text = strictjson.dumps(json.loads(text))
 	doubted_unless_vouched_for(text, name, rows)
 	for by in (-5, -1, 1, 5):
@@ -530,9 +469,8 @@ def test_a_box_clock_that_steps_never_lets_a_camera_meet_with_frames_off(board, 
 	assert worst["over"] == (pieces > 20).sum()
 	named = np.flatnonzero((cf.lo <= worst["from_board_us"] + 2) & (cf.hi >= worst["to_board_us"] - 2))
 	assert abs(pieces[named].max() - pieces.max()) <= 0.01
-	in_an_end = any(t < cf.hi[0] or t > cf.lo[-1] for t in (start, end) if np.isfinite(t))
 	two = size < 40 and ((up <= start).sum() == 2 or (up > start).sum() == 2)
-	if frames_off_us(rows, board) > 1.2 * 20 and not two and size >= (60 if "fuzz_3" in OPEN and in_an_end else 30):
+	if frames_off_us(rows, board) > 1.2 * 20 and not two and size >= 30:
 		assert cam["verdict"] != "meets"
 
 
@@ -584,9 +522,6 @@ def test_a_late_pulse_or_missing_ones_never_leave_a_recorder_meeting_with_rows_o
 		rec, off, board_s = recorder(folder, kind, cf, board, seconds, 40.0, late=(pulse, late), missing=missing)
 	assume(off is not None)
 	well_formed(rec["worst_stretch"], cf, board_s * 1e6)
-	in_piece = np.floor(board_s / 30) == np.floor(board.SyncRises(sync(), seconds)[pulse] / 30e6)
-	if "fuzz_7" in OPEN and in_piece.sum() < 12:
-		return
 	if np.abs(off).max() > 1.2 * labsync.TARGETS_US[kind] + 1e6 / RATES[kind]:
 		assert rec["verdict"] != "meets"
 	if (np.diff(board_s) >= labsync.HOLE_S + 0.01).any(): # what falls between is not verified

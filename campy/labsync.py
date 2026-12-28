@@ -73,7 +73,7 @@ Exit status: 0 when every stream meets its target (or is only reported), else 1;
 read, or lab.sync.labTime couldn't be written to it.
 """
 
-import argparse, csv, glob, os, sys
+import argparse, csv, glob, os, sys, unicodedata
 from datetime import datetime, timezone
 
 import numpy as np
@@ -126,7 +126,7 @@ def NotThisRecordings(clock, sync):
 	other = "it is for another recording: "
 	if seed is not None and seed != sync["seed"]:
 		return [other + "its sync seed is {}, sync.json's is {}".format(seed, sync["seed"])]
-	if t0 is None or (seed is None and "a" in clock["fits"]):
+	if t0 is None or seed is None: # no seed: a recording with no sync line, and this one has one
 		return ["it doesn't say which recording it is for (no {}), so its lab times may be another's".format("t0_board_us, "
 			"the recording's time 0 on the board's counter" if t0 is None else "sync_seed")]
 	if here is None:
@@ -222,6 +222,11 @@ def Cameras(folder):
 		for p in glob.glob(os.path.join(glob.escape(folder), "*", "aligned.csv")))
 
 
+def Quoted(text):
+	"""Text of a file's own as it can be printed and written: half of a character pair (\\ud800) can't be."""
+	return str(text).encode("utf-8", "replace").decode()
+
+
 def Alignment(folder):
 	"""
 	(alignment.json, why it can't be gone by). Read once, for every camera: campy-align can be writing it again
@@ -232,7 +237,7 @@ def Alignment(folder):
 			data = strictjson.load(f)
 	except OSError as e:
 		return None, "alignment.json can't be read ({})".format(e.strerror or e)
-	except ValueError:
+	except (ValueError, RecursionError): # the second: nested too deep
 		return None, "alignment.json was cut short"
 	return (data, None) if isinstance(data, dict) and isinstance(data.get("cameras"), dict) else (None,
 		"alignment.json doesn't describe the cameras")
@@ -262,15 +267,15 @@ def Unplaced(folder, alignment):
 		if meta is None and not cam and not os.path.isfile(os.path.join(cam_folder, "frametimes.npy")):
 			continue # no camera's folder
 		if cam.get("trigger_check") == "refused": # even with an aligned.csv still there: an earlier campy-align's
-			why[at] = "campy-align: {}. None of its frames has a trigger, nor a lab time".format(cam.get("trigger_check_why"))
+			why[at] = "campy-align: {}. None of its frames has a trigger, nor a lab time".format(Quoted(cam.get("trigger_check_why")))
 		elif not os.path.isfile(os.path.join(cam_folder, "aligned.csv")):
 			why[at] = "alignment.json says it is aligned, but its aligned.csv is gone: run campy-align again" if \
-				cam.get("aligned") else "campy-align could not align it: {}".format("; ".join(map(str, cam["warnings"]))) if \
-				cam.get("warnings") else "it has no frametimes.npy, so campy-align can't align it" if not os.path.isfile(
-				os.path.join(cam_folder, "frametimes.npy")) else "it has no aligned.csv: run campy-align"
+				cam.get("aligned") else "campy-align could not align it: {}".format("; ".join(map(Quoted, cam["warnings"]))) if \
+				cam.get("warnings") and isinstance(cam["warnings"], list) else "it has no frametimes.npy, so campy-align can't align " \
+				"it" if not os.path.isfile(os.path.join(cam_folder, "frametimes.npy")) else "it has no aligned.csv: run campy-align"
 	for name, cam in aligned.items(): # one whose folder is gone
 		if name not in names and cam.get("trigger_check") is not None and cam.get("make") != "ratcam":
-			why[name] = "alignment.json names it, and its folder isn't in the recording"
+			why[Quoted(name)] = "alignment.json names it, and its folder isn't in the recording"
 	return dict(sorted(why.items()))
 
 
@@ -302,18 +307,26 @@ def ParseStream(text):
 	return kind, name, path
 
 
+def Alike(name):
+	"""
+	The same text for every name a disk may take for this one: Windows and macOS ignore case, and macOS how an accent is
+	encoded too (one character, or a letter and its accent: a folder's name and a typed one can differ in that).
+	"""
+	return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
 def CheckNames(names):
 	"""
-	Refuses two streams whose <name>_labtime.csv would be one file. Windows' and macOS's disks take names that differ
-	only in case as one name: the second stream would write over the first.
+	Refuses two streams whose <name>_labtime.csv would be one file on some disk (Alike): the second stream would write
+	over the first.
 	"""
 	alike = {}
 	for name in names:
-		alike.setdefault(name.casefold(), []).append(name)
+		alike.setdefault(Alike(name), []).append(name)
 	said = [", ".join(same) for same in alike.values() if len(same) > 1]
 	if said:
 		raise LabSyncError("two streams named alike: {} (each writes <name>{}, which is one file for names that differ "
-			"only in case, on Windows and macOS). Give one another name; nothing was written.".format("; ".join(said), SUFFIX))
+			"only in case, on Windows and macOS, or only in how an accent is encoded, on macOS). Give one another name; nothing was written.".format("; ".join(said), SUFFIX))
 
 
 def Grade(kind, error_us, not_verified, problem=None, worst=None):
@@ -485,7 +498,7 @@ def TriggerDoubt(cam_folder, alignment, period_us):
 	if cam.get("trigger_check") == "passed":
 		return None
 	if cam.get("trigger_check") == "unconfirmed":
-		return "campy-align can't say that it kept to the trigger: {}. If it didn't, {}".format(cam.get("trigger_check_why"),
+		return "campy-align can't say that it kept to the trigger: {}. If it didn't, {}".format(Quoted(cam.get("trigger_check_why")),
 			off)
 	return "alignment.json is from a campy-align that didn't check whether the cameras kept to the trigger. If this one " \
 		"didn't, {}. Run campy-align again".format(off)
@@ -514,11 +527,15 @@ def StartDoubt(cam_folder, alignment, unread, rows, period_us):
 		return "{}, so nothing says how sure its first frame's trigger is: {}. Run campy-align again".format(unread,
 			any_number)
 	try:
-		ready, ref = alignment.get("ready_before_trigger") or [], alignment.get("starts_from")
+		ready, ref = alignment.get("ready_before_trigger"), alignment.get("starts_from")
 		cam = alignment["cameras"][CameraName(cam_folder)]
 		how, unsure, frames = cam["start_from"], cam["start_unsure"], cam["frames"]
 		ends = [None if x is None else float(x) for x in (cam["first_trigger"], cam["last_trigger"])]
-	except (ValueError, KeyError, TypeError, AttributeError):
+		# Only what campy-align writes counts as saying so: a null start_unsure isn't "sure", nor NaN any trigger's number
+		if not isinstance(unsure, bool) or not isinstance(frames, int) or not isinstance(ready, (list, type(None))) or \
+				not all(x is None or np.isfinite(x) for x in ends):
+			raise ValueError("not as campy-align writes it")
+	except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
 		return "alignment.json doesn't say how sure its first frame's trigger is: {}. Run campy-align again".format(
 			any_number)
 	mine = [float(rows[0]["trigger"]), float(rows[-1]["trigger"])] if rows else [None, None]
@@ -531,7 +548,8 @@ def StartDoubt(cam_folder, alignment, unread, rows, period_us):
 		return "campy-align placed its first frame by arrival times, and that could be off by one trigger " \
 			"(alignment.json's start_unsure): every frame's lab time could be one frame period ({:.1f} ms) off".format(
 			period_us / 1e3)
-	if how in ("ready before the trigger", "the trigger's count") or (how == "arrival times" and ref in ready):
+	if how in ("ready before the trigger", "the trigger's count") or (how == "arrival times" and ref is not None and
+			ref in (ready or [])):
 		return None
 	if how == "arrival times":
 		return "campy-align placed its first frame by arrival times, but against no camera known to have been grabbing " \
@@ -695,11 +713,22 @@ def WriteRows(path, rows):
 def Earlier(folder, streams):
 	"""
 	The <name>_labtime.csv files already in the folder that this run doesn't write again: (those of its own streams,
-	which got no lab time this time: to be removed; the others, of streams it wasn't given).
+	which got no lab time this time: to be removed; the others, of streams it wasn't given). A name that is only like a
+	stream's is that stream's file where the disk says so, and another's on a disk that keeps the two apart (Linux).
 	"""
-	mine = {(s["name"] + SUFFIX).casefold(): "file" in s for s in streams}
+	mine = {Alike(s["name"] + SUFFIX): (s["name"] + SUFFIX, "file" in s) for s in streams}
+
+	def Mine(there): # whether this run writes the file, or None for another stream's
+		name, writes = mine.get(Alike(there), (None, None))
+		if name is None or name == there:
+			return writes
+		try:
+			return writes if os.path.samefile(os.path.join(folder, name), os.path.join(folder, there)) else None
+		except OSError: # there is no file by the stream's own name
+			return None
+
 	there = sorted(os.path.basename(p) for p in glob.glob(os.path.join(glob.escape(folder), "*" + SUFFIX)))
-	return ([n for n in there if mine.get(n.casefold()) is False], [n for n in there if n.casefold() not in mine])
+	return [n for n in there if Mine(n) is False], [n for n in there if Mine(n) is None]
 
 
 def WriteAll(folder, files, out, stale=()):
