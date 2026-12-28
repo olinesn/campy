@@ -23,7 +23,7 @@ RATCAM = {"cameraMake": "ratcam", "cameraTrigger": "None"}
 
 
 def made(monkeypatch, tmp_path, *cams, **values):
-	# A recording of these cameras, on an external trigger unless systems says otherwise
+	# A recording of these cameras, on an external trigger unless systems says otherwise. What cams doesn't say is the config's
 	rig = Rig(monkeypatch, tmp_path, names=["Camera{}".format(c) for c in range(len(cams))], cams=[dict(cam, cameraName=
 		"Camera{}".format(c)) for c, cam in enumerate(cams)], **dict({"systems": {}}, **values))
 
@@ -71,6 +71,15 @@ def test_the_ratcam_example_config_gets_a_watch_at_the_triggers_rate(monkeypatch
 	assert frames == 60 and "for the same 60 pulses (1.00 s)" in rig.watch.problems["trigger/paused"].text
 
 
+@pytest.mark.parametrize("systems, cams", [({}, (FREE, FLIR, FLIR)), (None, (RATCAM, FREE, FREE))], ids=["external",
+	"Arduino, no cameraTrigger set"])
+def test_pauses_are_in_the_triggers_time_beside_a_faster_camera(monkeypatch, tmp_path, systems, cams):
+	# The camera that free-runs is the fast one: a pause of 60 pulses is 2 s of the trigger's 30 Hz, not 0.67 s of its 90 fps
+	rig = made(monkeypatch, tmp_path, *cams, systems=systems, frameRate=[90, 30, 30], alertTriggerPauseSec=1.5)
+	assert rig.watch.frameRate == 30 and "at 30 fps, Camera0 at 90, for 1 h 0 min" in rig.Sent()[0]
+	assert rig.watch.Planned(60) and not rig.watch.Planned(44)
+
+
 def test_each_cameras_queue_is_judged_by_its_own_rate_and_limit(monkeypatch, tmp_path):
 	# 60 frames waiting: 2 s of a camera at 30 fps, 40 % of its 5 s; 1 s of one at 60 fps, 10 % of its 10 s
 	rig = made(monkeypatch, tmp_path, dict(RATCAM, frameRate=30, writeQueueMaxSec=5), dict(FLIR, frameRate=60,
@@ -84,8 +93,18 @@ def test_each_cameras_queue_is_judged_by_its_own_rate_and_limit(monkeypatch, tmp
 		rig.watch.Check()
 	Waiting(60, 60, 60)
 	assert [k for k in rig.watch.Open() if k.endswith("/queue")] == ["Camera0/queue"]
-	assert "2.0 s of frames waiting for ffmpeg (40% of writeQueueMaxSec 5 s)" in rig.watch.Open()["Camera0/queue"].text
+	text = rig.watch.Open()["Camera0/queue"].text
+	assert "2.0 s of frames waiting for ffmpeg (40% of writeQueueMaxSec 5 s)" in text and " a second, of 30)" in text
 	assert [c["write_queue_s"] for c in rig.watch.Status("recording")["cameras"]] == [2.0, 1.0, 1.0]
+
+
+@pytest.mark.parametrize("limits, end", [(("None", 5), ": frames are dropped once it reaches 100 %."), (("None", "None"),
+	", and memory fills.")])
+def test_a_stall_of_cameras_with_different_limits_says_what_comes_of_it(monkeypatch, tmp_path, limits, end):
+	rig = made(monkeypatch, tmp_path, *(dict(FLIR, writeQueueMaxSec=limit) for limit in limits))
+	rig.Run(20)
+	rig.Run(watch.EVERY_S, queued=450) # 15 s of frames
+	assert "2 cameras at once: frames waiting for ffmpeg. The disk or the encoder has stalled" + end in rig.Sent()[-1]
 
 
 def test_cameras_that_drop_frames_at_once_say_each_ones_limit(monkeypatch, tmp_path):
