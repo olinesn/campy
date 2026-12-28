@@ -325,7 +325,7 @@ def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service):
 	# camera's after it powers up). It rejoins the recording on the pulse it comes back on: its frame numbers skip the
 	# time it was gone, numbered as the other cameras', its timestamps carried on across the gap, and campy-align
 	# puts every frame of it on the same trigger pulse as the other cameras' frame of that number
-	from campy import align
+	from campy import align, endsummary
 	names = ("Camera0", "Camera1", "Camera2")
 	code, out = Finish(Start(tmp_path, service, names=names, rec=8, faults="1:lost@60+2", cameraTrigger='"Line0"'))
 	assert code == 0, out
@@ -369,6 +369,10 @@ def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service):
 	reconnects = json.loads(meta["cameraReconnects"])
 	assert [r[:2] for r in reconnects] == [[before, after]] and int(meta["framesWhileGone"]) == after - before - 1
 	assert int(meta["totalFrames"]) == len(number)
+	# The After the recording card says so, from the metadata.csv that campy-acquire wrote
+	card = [line["text"] for line in endsummary.Summary(str(session))["lines"]]
+	assert any("lost frames while unplugged" in text and "Camera1 {} in ".format(after - before - 1) in text for text in
+		card) and not any("every frame saved" in text for text in card), card
 	# campy-align: the frame numbers' gap as triggers without a frame, every frame on its pulse as camera 0's
 	summary = align.Run(str(session), log=lambda *a: None)
 	aligned = {n: np.loadtxt(str(session / n / "aligned.csv"), delimiter=",", skiprows=1) for n in ("Camera0", "Camera1")}

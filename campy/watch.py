@@ -12,7 +12,9 @@ and checks:
                    alertNoFramesSec (10 s): critical. Every camera at once
                    (their last frames within a second of each other): one
                    alert, the trigger has stopped (free-running cameras:
-                   one alert too, which doesn't blame a trigger)
+                   one alert too, which doesn't blame a trigger). Once it is
+                   back, a camera without frames alertNoFramesSec after the
+                   others' first is said by its name
   trigger pause    a triggered camera's own timestamps show trigger pulses
                    it got no frame for (status.Camera.Missed, counted by
                    frametimes.TriggerGaps). Every camera missing the same
@@ -40,11 +42,15 @@ and checks:
                    frames. While it is open, the pulses that camera misses are
                    counted, not said apart. Resolved after 2 min at the
                    others' rate
-  first frame      no frame 10 s after the trigger Arduino started, or
-                   after the start when every camera free-runs
-                   (cameraTrigger "None"): critical (an external trigger:
-                   a warning after alertExternalWaitSec, 10 min, of
-                   waiting; None: never)
+  first frame      no camera on the trigger has had a frame 10 s after the
+                   trigger Arduino started, or no camera 10 s after the start
+                   when every one free-runs (cameraTrigger "None"): critical
+                   (an external trigger: a warning after
+                   alertExternalWaitSec, 10 min, of waiting; None: never).
+                   One camera with none 10 s after the first of the others on
+                   the trigger: critical. A RatCam or a camera that free-runs
+                   beside them says nothing of the trigger; it has 10 s from
+                   the start itself
   dropped frames   frames dropped in the last minute, because more than
                    writeQueueMaxSec of frames waited for ffmpeg: a warning,
                    critical above 1 % of them; resolved after 2 min without
@@ -274,23 +280,34 @@ class Watch:
 		self.notifier = notifier
 		if folder:
 			self.notifier.SetLog(os.path.join(folder, "alerts.log"))
-		self.frameRate = float(params["frameRate"])
+		self.cams = cams
+		# frameRate and writeQueueMaxSec can be a list, one for each camera: a RatCam at 30 fps beside FLIR cameras on a 60 Hz
+		# trigger (self.frameRate, below, is the trigger's)
+		cameras = range(len(self.names))
+		self.rates = [float(self.Own(c, "frameRate")) for c in cameras]
+		self.queueLimits = [None if limit is None or str(limit) == "None" else float(limit) for limit in
+			(self.Own(c, "writeQueueMaxSec", "None") for c in cameras)]
 		self.noFramesSec = float(params.get("alertNoFramesSec", 10))
 		self.diskFree = float(params.get("alertDiskFreeGB", 20)) * 1e9
 		self.stopAt = float(params.get("stopAtFreeGB", 2)) * 1e9
-		limit = params.get("writeQueueMaxSec", "None")
-		self.queueLimit = None if limit is None or str(limit) == "None" else float(limit)
 		self.recTime = float(params.get("recTimeInSec", 0))
 		planned = params.get("alertTriggerPauseSec", "None")
 		self.plannedPause = None if planned is None or str(planned) == "None" else float(planned)
 		wait = params.get("alertExternalWaitSec", EXTERNAL_WAIT_S)
 		self.externalWait = None if wait is None or str(wait) == "None" else float(wait) # None: never said
-		self.cams = cams
 		# What makes the frames: the trigger Arduino campy starts (systems' "serial"), else a trigger campy doesn't
 		# control (a camera with cameraTrigger set: the Pico, another board), else nothing: the cameras free-run
 		self.board = "serial" in systems
-		self.freeRunning = not self.board and not any(self.Triggered(c) for c in range(len(self.names)))
+		self.freeRunning = not self.board and not any(self.Triggered(c) for c in cameras)
 		self.external = not self.board and not self.freeRunning
+		# The cameras whose frames tell whether the trigger runs: those on it (with the Arduino and no cameraTrigger set, all
+		# but a RatCam: configurator.TriggerFrameRate), or every camera, when all free-run
+		self.pulsed = [c for c in cameras if self.Triggered(c)] or [c for c in cameras if self.freeRunning or
+			self.Own(c, "cameraMake") != "ratcam"] or list(cameras)
+		self.frameRate = max(self.rates[c] for c in self.pulsed) # the trigger's: they have one rate (or it is the fastest's)
+		self.firstAt = {} # camera: when its frames were first seen
+		self.waitsFrom = {} # camera: when it was first seen grabbing, with no frame yet
+		self.backAt = None # when a camera was first seen with frames again after they all stopped (trigger/stopped)
 		self.problems = {} # key: Problem, open
 		self.history = collections.defaultdict(collections.deque) # camera: (t, grabbed, dropped, sent)
 		self.disks = collections.defaultdict(collections.deque) # folder: (t, free, frames grabbed by its cameras)
@@ -493,20 +510,22 @@ class Watch:
 					p.sent, p.group = "group", group
 					group.members.append(key)
 		for group in self.groups:
-			members = [self.problems[k] for k in sorted(group.members, key=lambda k: self.names.index(self.Name(k)))]
+			keys = sorted(group.members, key=lambda k: self.names.index(self.Name(k)))
+			members = [self.problems[k] for k in keys]
 			if members:
-				self.notifier.Problem(group.key, self.GroupText(group.kind, members),
+				self.notifier.Problem(group.key, self.GroupText(group.kind, members, [self.names.index(self.Name(k)) for k in
+					keys]),
 					max((p.severity for p in members), key=notify.LEVELS.get), remind=any(p.remind for p in members))
 
 	def Name(self, key):
 		return key.rpartition("/")[0]
 
-	def GroupText(self, kind, members):
+	def GroupText(self, kind, members, cameras):
 		if kind == "queue":
-			what = GROUPS[kind].format(": frames are dropped once it reaches 100 %" if self.queueLimit else
-				", and memory fills")
+			what = GROUPS[kind].format(": frames are dropped once it reaches 100 %" if any(self.queueLimits[c] for c in
+				cameras) else ", and memory fills")
 		elif kind == "drops":
-			what = GROUPS[kind].format(self.QueueLimitText())
+			what = GROUPS[kind].format(self.QueueLimitText(cameras))
 		else:
 			what = GROUPS[kind]
 		return "\n".join(["{} cameras at once: {}".format(len(members), what)] + ["- " + p.line for p in members])
@@ -652,6 +671,7 @@ class Watch:
 				why = "They free-run, with no trigger: is the computer, or their USB, stuck?"
 			else:
 				why = "so the trigger has stopped ({}).".format(self.TriggerText())
+			self.backAt = None
 			self.Raise("trigger/stopped", notify.CRITICAL, "No camera has had a frame for {:.0f} s: all {} stopped "
 				"together{}{}".format(min(gaps[c][0] for c in quiet), len(gaps), ". " if self.freeRunning else ", ",
 				why))
@@ -660,29 +680,31 @@ class Watch:
 			return # the others are about to be quiet too
 		if not quiet:
 			self.Clear("trigger/stopped", "Frames again", now)
-		if "trigger/stopped" in self.problems:
-			return # some cameras have frames again, not all: still that
+		elif "trigger/stopped" in self.problems:
+			# Some cameras have frames again, not all. The others get as long as any camera, from then; one that still has none
+			# is dead, not waiting for a trigger. (A free-running camera's frames don't say that the trigger is back)
+			if self.backAt is None and any(c in self.pulsed for c in gaps if c not in quiet):
+				self.backAt = now
+			if self.backAt is None or now - self.backAt < self.noFramesSec:
+				return
+			self.Clear("trigger/stopped", "Frames again, but none from {}".format(", ".join(self.names[c] for c in quiet)), now)
 		for c in quiet:
 			self.Raise("{}/no-frames".format(self.names[c]), notify.CRITICAL, "{}: no frame for {:.0f} s, since frame "
 				"{}".format(self.names[c], gaps[c][0], rows[c]["grabbed"]))
 
+	def Own(self, c, key, default=None):
+		# Camera c's own value of a setting: its parameters' (cams), or without those (tests) the config's, which can be a list
+		cam = self.cams[c] if self.cams and c < len(self.cams) else {}
+		return cam[key] if key in cam else PerCamera(self.params.get(key, default), c)
+
 	def Reconnects(self, c):
 		# Whether camera c is waited for when it is unplugged (as unicam.Reconnects: cameraReconnect, FLIR or emulated)
-		cam = self.cams[c] if self.cams and c < len(self.cams) else {}
-		make = cam.get("cameraMake", PerCamera(self.params.get("cameraMake"), c))
-		on = cam.get("cameraReconnect", self.params.get("cameraReconnect", True))
+		make, on = self.Own(c, "cameraMake"), self.Own(c, "cameraReconnect", True)
 		return str(on) not in ("False", "false", "0", "None") and str(make).lower() in ("flir", "emu")
 
 	def Triggered(self, c):
 		# Whether camera c takes a frame at each trigger pulse (as unicam.Triggered): its pulses without a frame count
-		if self.cams and c < len(self.cams):
-			cam = self.cams[c]
-			trigger = cam.get("cameraTrigger", self.params.get("cameraTrigger", "None"))
-			make = cam.get("cameraMake", self.params.get("cameraMake"))
-		else: # no camera list (tests): the config's own, one a camera where it gives a list
-			trigger, make = (PerCamera(self.params.get(key, default), c) for key, default in
-				(("cameraTrigger", "None"), ("cameraMake", None)))
-		return str(trigger) != "None" and make != "ratcam"
+		return str(self.Own(c, "cameraTrigger", "None")) != "None" and self.Own(c, "cameraMake") != "ratcam"
 
 	def CheckMissed(self, rows, ns, now, final=False):
 		# Trigger pulses without a frame, new since the last check, once every camera that missed them has had its
@@ -1084,27 +1106,44 @@ class Watch:
 		return "the trigger Arduino on {}: unplugged, or it reset?".format(self.params.get("serialPort"))
 
 	def CheckFirst(self, rows, now):
-		waited = now - self.started if self.started is not None else 0
+		# Cameras grabbing with no frame yet. While none of those that tell of the trigger (self.pulsed) has had one, the
+		# trigger is what is missing, whatever a camera that free-runs beside them has. Then each has FIRST_FRAME_S from the
+		# first of the others' frames (seen at a check: up to EVERY_S late), not from the start: an external trigger can
+		# start long after campy, and at a check between two cameras' first frames the second was said to be that late
+		started = self.started if self.started is not None else now
 		waiting = [c for c, row in enumerate(rows) if row["state"] == camstatus.GRABBING and row["grabbed"] == 0]
-		if not waiting:
+		for c, row in enumerate(rows):
+			if row["grabbed"] > 0:
+				self.firstAt.setdefault(c, now)
+		for c in waiting:
+			self.waitsFrom.setdefault(c, now)
+		first = min((self.firstAt[c] for c in self.pulsed if c in self.firstAt), default=None)
+		if first is not None:
 			self.Clear("trigger/first", "The first frames came", now)
-			return
-		if len(waiting) == len(self.names):
-			if self.external:
-				if self.externalWait is not None and waited >= self.externalWait:
-					self.Raise("trigger/first", notify.WARNING, "No frame yet, {} after campy started waiting for the "
-						"external trigger: is it running?".format(notify.Duration(waited)))
-			elif waited >= FIRST_FRAME_S and self.freeRunning:
-				self.Raise("trigger/first", notify.CRITICAL, "No camera has had a frame {:.0f} s after the recording "
-					"started. They free-run, with no trigger, so their frames should have come at once.".format(waited))
-			elif waited >= FIRST_FRAME_S:
-				self.Raise("trigger/first", notify.CRITICAL, "No camera has had a frame {:.0f} s after the trigger "
-					"Arduino on {} started.".format(waited, self.params.get("serialPort")))
+		elif any(c in self.pulsed for c in waiting):
+			self.NoFirstFrame(now - started)
+		for c in waiting:
+			key, name = "{}/no-frames".format(self.names[c]), self.names[c]
+			if c not in self.pulsed:
+				if now - self.waitsFrom[c] >= FIRST_FRAME_S:
+					self.Raise(key, notify.CRITICAL, "{}: no frame yet, {:.0f} s after the recording started. It free-runs, with "
+						"no trigger, so its frames should have come at once.".format(name, now - started))
+			elif first is not None and now - max(first, self.waitsFrom[c]) >= FIRST_FRAME_S:
+				self.Raise(key, notify.CRITICAL, "{}: no frame yet, {:.0f} s after the others' first".format(name, now - first))
+
+	def NoFirstFrame(self, waited):
+		# No camera that tells of the trigger has had a frame, this many seconds after the recording started
+		beside = len(self.pulsed) < len(self.names) # a camera that free-runs beside them can have had some
+		if self.external:
+			if self.externalWait is not None and waited >= self.externalWait:
+				self.Raise("trigger/first", notify.WARNING, "No frame yet{}, {} after campy started waiting for the external "
+					"trigger: is it running?".format(" from a camera on the trigger" if beside else "", notify.Duration(waited)))
+		elif waited >= FIRST_FRAME_S and self.freeRunning:
+			self.Raise("trigger/first", notify.CRITICAL, "No camera has had a frame {:.0f} s after the recording "
+				"started. They free-run, with no trigger, so their frames should have come at once.".format(waited))
 		elif waited >= FIRST_FRAME_S:
-			self.Clear("trigger/first", None, now)
-			for c in waiting:
-				self.Raise("{}/no-frames".format(self.names[c]), notify.CRITICAL, "{}: no frame yet, {:.0f} s after the "
-					"others' first".format(self.names[c], waited))
+			self.Raise("trigger/first", notify.CRITICAL, "No camera{} has had a frame {:.0f} s after the trigger Arduino on {} "
+				"started.".format(" on the trigger" if beside else "", waited, self.params.get("serialPort")))
 
 	def Since(self, c, seconds, now):
 		# This camera's sample from about seconds ago, or its oldest
@@ -1128,17 +1167,19 @@ class Watch:
 			line = "{}: dropped {} frames in the last {} ({} since the start)".format(name, dropped,
 				notify.Duration(now - then[0]), row["dropped"])
 			self.Raise(key, severity, "{}: more than writeQueueMaxSec ({}) of frames were waiting for ffmpeg.".format(
-				line, self.QueueLimitText()), hold=DROPS_CLEAR_S, line=line)
+				line, self.QueueLimitText([c])), hold=DROPS_CLEAR_S, line=line)
 		elif row["dropped"]:
 			self.Clear(key, "{}: no frame dropped for {} ({} in all)".format(name, notify.Duration(DROPS_CLEAR_S),
 				row["dropped"]), now)
 
-	def QueueLimitText(self):
-		return "{:g} s".format(self.queueLimit) if self.queueLimit is not None else "unbounded"
+	def QueueLimitText(self, cameras):
+		# "5 s"; "5 s or 10 s" where these cameras' differ
+		limits = sorted({self.queueLimits[c] for c in cameras if self.queueLimits[c] is not None})
+		return " or ".join("{:g} s".format(limit) for limit in limits) or "unbounded"
 
 	def CheckQueue(self, c, name, row, now, quiet):
 		key = "{}/queue".format(name)
-		waiting = row["queued"] / self.frameRate # seconds of frames waiting for ffmpeg
+		waiting, limit = row["queued"] / self.rates[c], self.queueLimits[c] # seconds of frames waiting for ffmpeg; the most
 		# ffmpeg opens its encoder only once its first frame comes: four Quick Sync encoders opening at once let
 		# about a second of frames pile up (the Dell Pro Max Slim FCS1250, 60 fps), and then catch up. So for its first
 		# STALL_START_S of frames, a camera's ffmpeg (its first, or a new one after a restart) gets no warning;
@@ -1149,8 +1190,8 @@ class Watch:
 		starting = begun is not None and now - begun[0] < STALL_START_S
 		if quiet:
 			return # no frame lately: its count of frames waiting is old
-		if self.queueLimit:
-			share = waiting / self.queueLimit
+		if limit:
+			share = waiting / limit
 			warn, critical, clear = share >= STALL_WARNING, share >= STALL_CRITICAL, share < STALL_CLEAR
 		else:
 			warn, critical = waiting >= STALL_UNBOUNDED_S[0], waiting >= STALL_UNBOUNDED_S[1]
@@ -1163,10 +1204,10 @@ class Watch:
 			span = now - then[0] if then is not None else 0
 			line = "{}: {:.1f} s of frames waiting for ffmpeg{}; it took {} frames in the last {} ({:.0f} a second, of "\
 				"{:g})".format(name, waiting,
-				" ({:.0%} of writeQueueMaxSec {:g} s)".format(share, self.queueLimit) if self.queueLimit else "",
-				taken, notify.Duration(span), taken / span if span > 0 else 0, self.frameRate)
+				" ({:.0%} of writeQueueMaxSec {:g} s)".format(share, limit) if limit else "",
+				taken, notify.Duration(span), taken / span if span > 0 else 0, self.rates[c])
 			text = "{}. The disk or the encoder has stalled{}.".format(line,
-				": frames are dropped once it reaches 100 %" if self.queueLimit else ", and memory fills")
+				": frames are dropped once it reaches 100 %" if limit else ", and memory fills")
 			severity = notify.CRITICAL if critical else notify.WARNING if warn else self.problems[key].severity
 			self.Raise(key, severity, text, hold=STALL_CLEAR_S, line=line)
 		elif clear:
@@ -1204,7 +1245,7 @@ class Watch:
 			cameras = self.FolderCameras(folder, folders)
 			grabbed = [self.counters.Row(c)["grabbed"] for c in cameras]
 			frames = sum(grabbed)
-			left = sum(max(0.0, self.recTime * self.frameRate - g) for g in grabbed) if self.recTime else 0.0
+			left = sum(max(0.0, self.recTime * self.rates[c] - g) for c, g in zip(cameras, grabbed)) if self.recTime else 0.0
 			path = folder
 			while path and not os.path.isdir(path) and os.path.dirname(path) != path:
 				path = os.path.dirname(path)
@@ -1244,7 +1285,7 @@ class Watch:
 			if rate is None or not left or frames <= n0 or not cameras:
 				continue # (no frame in the window: between bouts, the rate per frame is not known)
 			perFrame = (f0 - free) / (frames - n0)
-			perSecond = self.frameRate * len(cameras) # frames a second of recording, every camera on this disk
+			perSecond = sum(self.rates[c] for c in cameras) # frames a second of recording, every camera on this disk
 			toStop = (free - self.stopAt) / perFrame / perSecond if perFrame > 0 else float("inf") # seconds of recording
 			left /= perSecond
 			if toStop < left:
@@ -1410,8 +1451,8 @@ class Watch:
 					fps = round((history[-1][1] - then[1]) / (history[-1][0] - then[0]), 2)
 			cam = cams.get(name, {})
 			cameras.append({"name": name, "serial": cam.get("cameraSerialNo"), "make": cam.get("cameraMake"),
-				"fps_target": self.frameRate, "fps_measured": fps, "frames": Frames(row), "dropped": row["dropped"],
-				"write_queue_s": round(row["queued"] / self.frameRate, 2), "usb_speed": self.usbSpeed.get(name),
+				"fps_target": self.rates[c], "fps_measured": fps, "frames": Frames(row), "dropped": row["dropped"],
+				"write_queue_s": round(row["queued"] / self.rates[c], 2), "usb_speed": self.usbSpeed.get(name),
 				"state": STATE_NAMES.get(row["state"], str(row["state"])), "ffmpeg_restarts": row["restarts"],
 				"frames_lost_in_encoder": row["lost"], "trigger_pulses_without_frame": row["missed"],
 				"reconnects": row["reconnects"], "frames_while_unplugged": row["goneFrames"]})
@@ -1454,8 +1495,9 @@ class Watch:
 				frees.append(DiskText(self.disk_usage(path).free))
 			except Exception:
 				pass
-		self.notifier.Note("Recording {} started: {} camera{} ({}) at {:g} fps, for {}{}. {} free.".format(
+		self.notifier.Note("Recording {} started: {} camera{} ({}) at {:g} fps{}, for {}{}. {} free.".format(
 			self.Session(), len(self.names), "" if len(self.names) == 1 else "s", ", ".join(self.names), self.frameRate,
+			"".join(", {} at {:g}".format(name, rate) for name, rate in zip(self.names, self.rates) if rate != self.frameRate),
 			notify.Duration(self.recTime), self.TriggerNote(),
 			" and ".join(frees) or "Unknown space"))
 		self.notifier.Heartbeat()
