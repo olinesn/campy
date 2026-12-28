@@ -1,6 +1,6 @@
 """
-What a Basler camera loses before its frames reach campy (failed grabs, frames its block ID skipped), and the launch
-check of its exposure against the trigger period, against a stand-in for pypylon. The stand-in does what pypylon's own
+What a Basler camera loses before its frames reach campy (failed grabs, frames its block ID skipped), the launch check
+of its exposure against the trigger period, and its frames' times, against a stand-in for pypylon. The stand-in does what pypylon's own
 documentation and pylon's emulated camera say; tests/test_basler_emulator.py runs the same module on that camera.
 """
 
@@ -38,6 +38,10 @@ class Grab:
 		self.Array = np.full((4, 4), pulse % 251 if ok else 255, dtype=np.uint8)
 		self.TimeStamp = 1_000_000_000 + pulse * 25_000_000 # ns
 		self.released = 0
+		self.context = 0 # the camera's, attached as pylon hands the result over
+
+	def GetCameraContext(self):
+		return self.context
 
 	def GrabSucceeded(self):
 		return self.ok
@@ -79,6 +83,7 @@ class Basler:
 	"""An ace U over USB: it gives the grab results in grabs, then times out. features: what its nodes read."""
 	def __init__(self, grabs=(), removed=False, **features):
 		self.grabs, self.removed, self.calls, self.set = list(grabs), removed, [], []
+		self.context = 0
 		self.features = {"Width": 1152, "Height": 1024, "TriggerMode": "On", "ExposureAuto": "Off", "ExposureMode": "Timed",
 			"ExposureTime": 2000.0, "ResultingFrameRate": 170.0, "AcquisitionFrameRateEnable": True,
 			"AcquisitionFrameRate": 1000000.0, "PayloadSize": 1152 * 1024, "DeviceLinkThroughputLimitMode": "On",
@@ -94,6 +99,9 @@ class Basler:
 
 	def GetNode(self, name):
 		return Feature(self, name)
+
+	def SetCameraContext(self, context):
+		self.context = context
 
 	def Open(self):
 		self.calls.append("Open")
@@ -113,7 +121,9 @@ class Basler:
 	def RetrieveResult(self, timeout, handling):
 		if not self.grabs:
 			raise RuntimeError("Grab timed out")
-		return self.grabs.pop(0)
+		grab = self.grabs.pop(0)
+		grab.context = self.context
+		return grab
 
 	def IsCameraDeviceRemoved(self):
 		return self.removed
@@ -367,3 +377,43 @@ def test_a_free_running_camera_is_read_without_campys_cap(basler, tmp_path):
 	camera = Capped()
 	assert check(tmp_path, camera, cameraTrigger="Software")[0] == OK
 	assert camera.features["AcquisitionFrameRateEnable"] is True # as campy left it
+
+
+# ------------------------------------------------------------------ frame times
+
+def ticks(frequency, *pulses):
+	"""Grabs whose timestamps count this many ticks per second, one per pulse at 40 fps."""
+	grabs = [Grab(n + 1, pulse=n) for n in pulses]
+	for grab, n in zip(grabs, pulses):
+		grab.TimeStamp = frequency + n * frequency // 40
+	return grabs
+
+
+@pytest.mark.parametrize("frequency", [125_000_000, 1_000_000_000])
+def test_a_gige_cameras_frame_times_are_in_seconds(basler, tmp_path, capsys, frequency):
+	# An ace GigE camera's clock ticks every 8 ns, and every 1 ns with PTP. Read as ns, 8 ns ticks gave frames 3.1 ms
+	# apart at 40 fps, and an end line that said 320 fps
+	camera = Basler(ticks(frequency, *range(12)), GevTimestampTickFrequency=frequency)
+	_, times, meta = record(tmp_path, camera, 12)
+	assert np.allclose(times[1], np.arange(12) / 40, rtol=0, atol=1e-9)
+	assert float(meta["totalTime"]) == pytest.approx(11 / 40) and meta["timestampTickFrequency"] == str(frequency)
+	assert "Camera0 saved 12 frames at 40 fps." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("says", [None, 0])
+def test_a_camera_that_does_not_give_its_tick_counts_ns(basler, tmp_path, says):
+	# A USB camera has no such feature: its times are what they were, to the last bit
+	grabs = ticks(1_000_000_000, *range(12))
+	stamps = np.array([grab.TimeStamp * 1e-9 for grab in grabs])
+	_, times, meta = record(tmp_path, Basler(grabs, GevTimestampTickFrequency=says), 12)
+	assert np.array_equal(times[1], stamps - stamps[0]) and "timestampTickFrequency" not in meta
+
+
+def test_two_open_cameras_keep_their_own_ticks(basler, tmp_path):
+	# campy-aim opens every camera in one process
+	stamps = []
+	for frequency in (125_000_000, 1_000_000_000):
+		camera = Basler(ticks(frequency, 4), GevTimestampTickFrequency=frequency)
+		opened, _ = basler.OpenCamera(params(tmp_path, camera=camera))
+		stamps.append(opened)
+	assert [basler.GetTimeStamp(basler.GrabFrame(camera, 0)) for camera in stamps] == pytest.approx([1.1, 1.1])

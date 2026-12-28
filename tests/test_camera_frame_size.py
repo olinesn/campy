@@ -103,6 +103,9 @@ class Grab:
 	def GrabSucceeded(self):
 		return True
 
+	def GetCameraContext(self):
+		return 0
+
 	def GetBlockID(self):
 		return self.TimeStamp // 25_000_000 - 1
 

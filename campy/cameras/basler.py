@@ -59,6 +59,7 @@ def OpenCamera(cam_params):
 	cam_params['cameraModel'] = GetModelName(camera)
 	cam_params['cameraFirmware'] = GetFirmwareVersion(camera)
 	cam_params = LoadSettings(cam_params, camera)
+	ReadTickFrequency(camera, cam_params) # after the settings: a GigE camera's changes with PTP
 	# What the ready line says (campy/startup.py)
 	startup.Setting("settings", "settings from {}".format(os.path.basename(str(cam_params["cameraSettings"]))))
 	startup.Setting("buffers", "{} buffers".format(cam_params["bufferSize"]))
@@ -330,9 +331,30 @@ def GetImageArray(grabResult):
 	return grabResult.Array
 
 
-def GetTimeStamp(grabResult):
+# A timestamp counts the camera's clock ticks (pypylon: "the camera specific tick
+# count"): 1 GHz, so ns, on every USB camera and most others, but 125 MHz (8 ns)
+# on ace GigE cameras without PTP. A GigE camera says which in this feature
+# (Basler's product documentation, Timestamp)
+TICK_FREQUENCY = "GevTimestampTickFrequency"
+TICK_FREQUENCY_DEFAULT = 1_000_000_000
 
-	return grabResult.TimeStamp*1e-9
+
+def ReadTickFrequency(camera, cam_params):
+	"""
+	The camera's timestamp ticks per second, into metadata.csv
+	(timestampTickFrequency), and into its context, which pylon attaches to
+	each of its grab results: GetTimeStamp is given only the grab result. A
+	camera that doesn't say keeps the context 0, for TICK_FREQUENCY_DEFAULT.
+	"""
+	frequency = int(ReadFeature(camera.GetNodeMap(), TICK_FREQUENCY) or 0)
+	if frequency > 0:
+		camera.SetCameraContext(frequency)
+		cam_params["timestampTickFrequency"] = frequency
+
+
+def GetTimeStamp(grabResult):
+	# In seconds, by the camera's clock (ReadTickFrequency)
+	return grabResult.TimeStamp * (1 / (grabResult.GetCameraContext() or TICK_FREQUENCY_DEFAULT))
 
 
 def ReleaseFrame(grabResult):
