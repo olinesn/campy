@@ -263,6 +263,15 @@ def Channels(settings, say=None):
 	return out, heartbeat
 
 
+def CutShort(path):
+	# Whether this file's last line has no end: a disk full for a moment took only its first part. The next one goes on a
+	# line of its own, or neither can be read
+	with open(path, "rb") as f:
+		size = f.seek(0, os.SEEK_END)
+		f.seek(max(0, size - 1))
+		return f.read() not in (b"", b"\n")
+
+
 def Duration(seconds):
 	s = int(round(max(0, seconds)))
 	if s < 60:
@@ -637,7 +646,7 @@ class Notifier:
 			"text": re.sub(r"^:[a-z_]+: (\*[^*]*\*: )?", "", body) if body else None}
 		try:
 			with open(self.log, "a", encoding="utf-8") as f:
-				f.write(strictjson.dumps(line) + "\n")
+				f.write(("\n" if CutShort(self.log) else "") + strictjson.dumps(line) + "\n")
 		except OSError:
 			return False
 		return True
