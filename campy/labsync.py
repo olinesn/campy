@@ -44,7 +44,8 @@ estimate and the verdict against its target (the lab clock design's accuracy tar
 The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile: what the edges
 say of the fits, not a measurement against true time (the lab clock's bench tests measure that). It leaves out
 route a's stamp delay, a bias the box measures and subtracts. A stretch's error is how far the two fits' lines are from
-the edges around them there, at its worst, or the recorder's line from its neighbour's where they meet (WorstStretch).
+the edges around them there, at its worst, or the recorder's line from its neighbour's where they meet, or how far one
+pulse may have moved it (WorstStretch).
 
 It never gives a stream lab time it can't stand behind. It refuses lab time, and says why, when:
   - there is no iobox-clock.json (and says the box's reason when it left iobox-clock.refused.json instead);
@@ -284,6 +285,23 @@ def BoxStretches(cf):
 		clockfile.PiecesOff(cf.fit) / 1000)
 
 
+def OnePulseMoves(board_us, res_us, at_us):
+	"""
+	How far, us, one pulse on its own may have moved a fitted line at the board times at_us, at its worst: the most the line
+	there changes when any one of its pulses (board_us, with their residuals res_us from it) is left out. One of fifty that
+	came late moves its line by about a fiftieth of how late it is, up to a twelfth at the ends; one of five or six, as in a
+	stream's short last piece, by up to half, and the pulses beside it hardly show it.
+	"""
+	x, r = np.asarray(board_us, np.float64), np.asarray(res_us, np.float64)
+	if len(x) < 3 or x[-1] <= x[0]:
+		return 0.0
+	mean = x.mean()
+	x, at = x - mean, np.asarray(at_us, np.float64) - mean
+	own = 1 / len(x) + x ** 2 / (x @ x) # each pulse's weight in the line at its own time
+	there = 1 / len(x) + np.outer(at, x) / (x @ x) # and at each of at_us
+	return float(np.abs(there * (r / np.maximum(1 - own, 1e-9))).max())
+
+
 def Joins(cmap, board_us, runs, local):
 	"""
 	How far off each piece of the recorder's fit (runs: its pulses) is, us: local, its line's worst offset from its own
@@ -309,8 +327,9 @@ def WorstStretch(kind, cf, board_us, status, res_us=None, cmap=None):
 	The stretch of about STRETCH_S of a stream that is worst off lab time, for labclock.json, or None when none can be
 	told: board_us and status, the stream's rows in time order; res_us, their residuals from the recorder's own fit, and
 	cmap, that fit (None for a camera, which has none of its own). A stretch's error is how far the two fits are from the
-	edges around them, at its worst (clockfile.LocalOffset), or the recorder's from its neighbours' where they meet
-	(Joins), as a root sum of squares. "over": how many of the "of" stretches are over the stream's target.
+	edges around them, at its worst (clockfile.LocalOffset), or how far one pulse may have moved the recorder's
+	(OnePulseMoves), or the recorder's from its neighbours' where they meet (Joins), as a root sum of squares. "over": how
+	many of the "of" stretches are over the stream's target.
 	"""
 	from campy.iobox import clockfile
 	lo, hi, box = BoxStretches(cf)
@@ -329,7 +348,9 @@ def WorstStretch(kind, cf, board_us, status, res_us=None, cmap=None):
 		cut = np.flatnonzero(np.diff(piece)) + 1
 		runs = np.split(np.arange(len(b)), cut)
 		starts, ends = np.array([b[r[0]] for r in runs]), np.array([b[r[-1]] for r in runs])
-		own = Joins(cmap, b, runs, [np.abs(clockfile.LocalOffset(res_us[on][r])).max() for r in runs])
+		line = cmap.Segment(board_us / 1e6) # each row's line, those with no lab time included: they are in its fit too
+		own = Joins(cmap, b, runs, [max(np.abs(clockfile.LocalOffset(res_us[on][r])).max(), OnePulseMoves(*(x[line ==
+			line[on[r[0]]]] for x in (board_us, res_us)), b[r[[0, -1]]])) for r in runs])
 		off = np.array([box[(hi >= s) & (lo <= e)].max(initial=0.0) for s, e in zip(starts, ends)])
 	if not len(starts):
 		return None
