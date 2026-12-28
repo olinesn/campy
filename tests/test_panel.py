@@ -547,6 +547,7 @@ def test_a_calibration_recording_is_shown_as_one_while_it_records_and_after(tmp_
 		assert re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_calibration", os.path.basename(during["launcher"]["folder"]))
 		after = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done", timeout=120)
 		assert after["launcher"]["calibrationRecording"] is True and after["launcher"]["clean"]["clean"], after["launcher"]
+		assert after["coverage"] is None # no viewer was open: nothing is said of it
 		config.write_text(config.read_text().replace("videoFilename: emucalibration.mp4", "videoFilename: emuclip.mp4"))
 		assert call(url, "/start", {}) == (200, {"ok": True})
 		plain = wait(url, lambda s: s["launcher"] and s["launcher"]["folder"] != after["launcher"]["folder"] and
@@ -586,6 +587,25 @@ console.log(JSON.stringify({
 	assert out["after"] == ["After the calibration recording",
 		"Previous calibration recording: every camera recorded to the end",
 		"Previous recording: every camera recorded to the end"]
+
+
+def test_the_page_says_what_a_calibrations_coverage_lacks():
+	# The card from calibration_coverage.json: hidden without one, what to do next while it records, and that the
+	# recording fell short once it has ended
+	from campy import panelpage
+	assert 'id="coverage"' in panelpage.PAGE and "renderCoverage(s.coverage, st);" in panelpage.PAGE
+	_, fns = page_functions("esc", "tag", "renderCoverage")
+	out = run_node("const els = {}; const $ = id => els[id] = els[id] || {};" + fns + """
+const seen = (C, st) => { renderCoverage(C, st); return [$("coverage").hidden, $("coversays").innerHTML, $("covermissing").innerHTML]; };
+const less = {enough: false, says: "Not enough of the board yet: keep moving it.", missing: ["Camera1 <has> not seen the board at all."]};
+console.log(JSON.stringify([seen(null, "recording"), seen(less, "recording"), seen(less, "done"),
+  seen({enough: true, says: "Covered.", missing: []}, "done")]));
+""")
+	assert out[0][0] is True
+	assert out[1][0] is False and "not yet" in out[1][1] and "keep moving it" in out[1][1]
+	assert out[1][2] == "<li>Camera1 &lt;has&gt; not seen the board at all.</li>"
+	assert "too little" in out[2][1] and "Record another" in out[2][1] and "keep moving" not in out[2][1]
+	assert "enough" in out[3][1] and "Covered." in out[3][1] and out[3][2] == ""
 
 
 def test_the_after_card_points_at_the_start_form_only_when_it_shows():

@@ -79,7 +79,7 @@ def test_the_boards_lean_and_size_are_read_without_a_calibration(picture, detect
 	far = boardcoverage.Pose(*detector.Find(scene.Film(picture, (0, 0, 600.0), (lean, 0, 25))), scene.BOARD)
 	assert near[0] == pytest.approx(lean, abs=4 if lean else 8) # facing the camera, a fraction of a pixel is degrees
 	assert near[1] / far[1] == pytest.approx(600 / 450, rel=0.04)
-	assert near[1] == pytest.approx(480 / 450, rel=0.05) # px per mm: the focal length over the distance
+	assert near[1] == pytest.approx(960 / 450, rel=0.05) # px per mm: the focal length over the distance
 
 
 def test_coverage_grows_as_the_board_is_shown_around_until_it_is_enough(tour):
@@ -130,12 +130,18 @@ def test_a_board_held_still_is_one_view_however_long(tour):
 def test_a_board_only_in_the_middle_is_not_enough(picture, detector):
 	sets = []
 	for i in range(80):
-		at, turn = (25 * np.sin(i), 20 * np.cos(1.3 * i), 900.0 + 5 * i), (38 * np.sin(1.7 * i), 38 * np.cos(2.3 * i), 0)
+		at, turn = (25 * np.sin(i), 20 * np.cos(1.3 * i), 760.0 + 2 * i), (38 * np.sin(1.7 * i), 38 * np.cos(2.3 * i), 0)
 		sets.append([detector.Find(scene.Film(picture, at, turn))] * 2)
 	judged = Over(["Camera0", "Camera1"], sets).Judge()
 	assert not judged["enough"]
 	assert judged["cameras"][0]["views"] >= LIMITS["views"] and judged["cameras"][0]["area"] < LIMITS["area"]
 	assert "of its picture" in judged["missing"][0] and "of the picture" in judged["cameras"][0]["needs"][0]
+
+
+def test_a_board_that_never_leans_is_not_enough(picture, detector):
+	sets = [[detector.Find(scene.Film(picture, at, (0, 0, turn[2])))] * 2 for at, turn in scene.Tour(40)]
+	judged = Over(["Camera0", "Camera1"], sets).Judge()
+	assert not judged["enough"] and "tilt" in judged["cameras"][0]["needs"] and "leaned at most" in judged["missing"][0]
 
 
 def test_frames_of_another_moment_share_no_view(tour):
@@ -146,23 +152,21 @@ def test_frames_of_another_moment_share_no_view(tour):
 # -- the board's description
 
 def test_calibrat3_and_the_view_read_the_same_board_file(tmp_path):
-	params = {"videoFilename": "calibration.mp4", "post": {"calibrate": {"calibrat3": "/somewhere", "board": {
-		"board_x": 12, "square_length": 30}}}}
-	path = calibrate.WriteBoard(str(tmp_path), params)
+	path = calibrate.WriteBoard(str(tmp_path), "calibration.mp4", {"calibrate": {"calibrat3": "/somewhere", "board": {
+		"board_x": 12, "square_length": 30}}})
 	board = boardcoverage.ReadBoard(path)
 	assert (board["board_x"], board["board_y"], board["square_length"], board["dict_size"]) == (12, 9, 30.0, 1000)
 	assert calibrate.UsedBoard(str(tmp_path), {"board_x": 5})["board_x"] == 12 # the file, not the settings
 	before = (tmp_path / "board.toml").read_text()
-	calibrate.WriteBoard(str(tmp_path), dict(params, post={"calibrate": {"calibrat3": "/somewhere"}}))
+	calibrate.WriteBoard(str(tmp_path), "calibration.mp4", {"calibrate": {"calibrat3": "/somewhere"}})
 	assert (tmp_path / "board.toml").read_text() == before # one already there is kept
 
 
-@pytest.mark.parametrize("params", [
-	{"videoFilename": "video.mp4", "post": {"calibrate": {"calibrat3": "/somewhere"}}}, # not a calibration
-	{"videoFilename": "calibration.mp4"}, {"videoFilename": "calibration.mp4", "post": None},
-	{"videoFilename": "calibration.mp4", "post": {"calibrate": {}}}]) # calibrated by hand, with whatever board
-def test_no_board_file_where_calibrat3_will_not_calibrate(tmp_path, params):
-	assert calibrate.WriteBoard(str(tmp_path), params) is None and not list(tmp_path.iterdir())
+@pytest.mark.parametrize("video, post", [
+	("video.mp4", {"calibrate": {"calibrat3": "/somewhere"}}), # not a calibration
+	("calibration.mp4", None), ("calibration.mp4", {"calibrate": {}})]) # calibrated by hand, with whatever board
+def test_no_board_file_where_calibrat3_will_not_calibrate(tmp_path, video, post):
+	assert calibrate.WriteBoard(str(tmp_path), video, post) is None and not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("text", ["", "board_x = 14\n", scene.TOML.replace("14", "'wide'"), "not toml ["])
@@ -326,3 +330,171 @@ def test_a_detector_that_fails_ends_only_the_feedback(rings): # noqa: F811
 	watcher.Start()
 	watcher.thread.join(30)
 	assert not watcher.thread.is_alive() and "coverage stopped" in said[0] and "recording" in said[0]
+
+
+def test_a_board_no_camera_finds_is_said_once_and_then_doubted():
+	coverage = Over(["Camera0", "Camera1"], [[NONE, NONE]])
+	assert coverage.Judge()["missing"] == ["No camera has seen the board yet."]
+	for _ in range(boardcoverage.DOUBT_AFTER):
+		coverage.Add([NONE, NONE])
+	missing, = coverage.Judge()["missing"]
+	assert "14 x 9 squares of 20 mm" in missing and "DICT_5X5_1000" in missing
+
+
+# -- in campy-live-view
+
+def Calibrating(rings, recording, prefix, n=2, toml=scene.TOML): # noqa: F811
+	# A calibration recording's feeds, as campy-acquire's cameras make them, its board.toml in its folder
+	recording.mkdir(exist_ok=True)
+	if toml is not None:
+		(recording / "board.toml").write_text(toml)
+	return [rings(livefeed.RingName(prefix, c), scene.SIZE, np.uint8, slots=8, frameRate=10.0, camera=c,
+		cameraName="Camera{}".format(c), description=json.dumps({"kind": livefeed.CAMERA_KIND,
+		"folder": str(recording / "Camera{}".format(c))})) for c in range(n)]
+
+
+def Args(prefix, *extra):
+	from campy import liveview
+	return liveview.ParseArgs(["--name", prefix, "--cameras", "2", "--no-window", "--priority", "normal"] + list(extra))
+
+
+def Shown(viewer, writers, images, start=1):
+	# Each image set through the feed, the view's own watcher looking at every one; the last view drawn
+	for n, frames in enumerate(images, start):
+		for c, w in enumerate(writers):
+			w.Write(frames[c], n, n * 100_000_000)
+		deadline = time.monotonic() + 30
+		while (viewer.board.coverage is None or viewer.board.coverage.looked < n) and time.monotonic() < deadline:
+			time.sleep(0.002)
+	viewer.lastRow = viewer.lastRaw = 0.0
+	viewer.lastRow = time.monotonic() - 1
+	return viewer.Step()[0]
+
+
+def Green(image, cell, tile):
+	# How much greener than red the tile's picture is, there
+	y, x, h, w = tile[1:]
+	part = image[y + int(h * cell[0]):y + int(h * cell[0]) + 6, x + int(w * cell[1]):x + int(w * cell[1]) + 6].astype(int)
+	return (part[..., 1] - part[..., 2]).mean()
+
+
+def test_the_view_shows_a_calibrations_coverage_and_keeps_it_after_the_end(rings, tmp_path, picture, monkeypatch): # noqa: F811
+	from campy import liveview
+	monkeypatch.setattr(boardcoverage, "SETS_PER_S", 1e6) # every set: the test paces it
+	monkeypatch.setattr(boardcoverage, "BUSY", 1.0)
+	prefix = name()
+	writers = Calibrating(rings, tmp_path / "rec", prefix)
+	viewer = liveview.Viewer(Args(prefix))
+	try:
+		viewer.Check()
+		assert viewer.board is not None
+		left = scene.Film(picture, (-110, 0, 520.0), (10, 0, 0))
+		image = Shown(viewer, writers, [[left, scene.Empty()]])
+		tiles = viewer.cells
+		assert Green(image, (0.5, 0.2), tiles[0]) > 30 and abs(Green(image, (0.5, 0.95), tiles[0])) < 5
+		assert abs(Green(image, (0.5, 0.2), tiles[1])) < 5 # the other camera saw none
+		said = [text for text, _ in viewer.PanelText(None)]
+		assert "Not enough" in said[0] and any("Camera1 has not seen the board" in s for s in said)
+		tour = [[scene.Film(picture, at, turn)] * 2 for at, turn in scene.Tour(60)]
+		image = Shown(viewer, writers, tour, start=2)
+		text, colour = viewer.PanelText(None)[0]
+		assert "enough for calibrat3" in text and colour == liveview.COVERED, viewer.PanelText(None)[:4]
+		assert viewer.Strips(300).shape[1] == 300 # the pairs' table
+		for w in writers:
+			w.Close()
+		viewer.Check()
+		assert viewer.board is None and viewer.readers is None
+		assert "enough for calibrat3" in viewer.PanelText(None)[0][0] # what the recording came to stays
+		assert boardcoverage.ReadReport(tmp_path / "rec") == {"enough": True, "says": text, "missing": []}
+	finally:
+		viewer.Close()
+
+
+@pytest.mark.parametrize("toml, extra, started", [(None, [], False), (scene.TOML, ["--no-coverage"], False),
+	("nonsense", [], False), (scene.TOML, [], True)])
+def test_only_a_calibration_recording_is_searched_for_a_board(rings, tmp_path, toml, extra, started): # noqa: F811
+	from campy import liveview
+	prefix = name()
+	writers = Calibrating(rings, tmp_path / "rec", prefix, toml=toml)
+	viewer = liveview.Viewer(Args(prefix, *extra))
+	try:
+		viewer.Check()
+		assert (viewer.board is not None) == started and viewer.readers is not None
+		for w in writers:
+			w.Write(scene.Empty(), 1, 1)
+		viewer.lastRow = time.monotonic() - 1
+		assert viewer.Step() is not None # the view goes on either way
+	finally:
+		viewer.Close()
+
+
+def test_a_zoomed_tile_tints_the_same_part_of_the_picture():
+	# The tint goes with the picture, whatever the tile's zoom: cell (row 2, column 5) of 8
+	from campy import liveview
+	coverage = boardcoverage.Coverage(["Camera0"], [scene.SIZE], scene.BOARD)
+	coverage.cells[0, 2, 5] = 1
+	covered = (coverage.Judge(), coverage.cells, [None])
+	h, w = scene.SIZE
+	for scale, origin in ((0.25, (0.0, 0.0)), (1.0, (700.0, 200.0))):
+		tile = np.zeros((256, 320, 3), np.uint8)
+		liveview.DrawCoverage(tile, covered, 0, scene.SIZE, np.array([scale, scale]), np.array(origin))
+		ys, xs = np.nonzero(tile[:200, :, 1] == 70) # above the text at its foot
+		left, top = (5 * w / 8 - origin[0]) * scale, (2 * h / 8 - origin[1]) * scale
+		assert abs(xs.min() - left) <= 1 and abs(ys.min() - top) <= 1
+		assert abs(xs.max() + 1 - min(320, left + w / 8 * scale)) <= 1
+
+
+# -- a whole recording, by campy-acquire
+
+def test_a_calibration_recording_loses_no_frame_to_the_coverage(tmp_path, picture):
+	# Two emulated cameras play a board shown around; the second never sees it. campy-acquire writes board.toml, its own
+	# campy-live-view finds the board in the live feed and writes what it covered, naming the second camera. The same
+	# recording with the coverage off has the same frames
+	import imageio, os, subprocess, sys
+	from campy import manifest
+	import imageio_ffmpeg
+	for camera, sees in (("Camera0", True), ("Camera1", False)):
+		(tmp_path / camera).mkdir()
+		w = imageio_ffmpeg.write_frames(str(tmp_path / camera / "calibration.mp4"), scene.SIZE[::-1], pix_fmt_in="gray",
+			fps=20, macro_block_size=16, ffmpeg_log_level="error", output_params=["-crf", "15"])
+		w.send(None)
+		for at, turn in scene.Tour(60):
+			w.send(np.ascontiguousarray(scene.Film(picture, at, turn) if sees else scene.Empty()))
+		w.close()
+	env = dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), PYTHONUNBUFFERED="1")
+	for key in (manifest.LAUNCHER_ENV, livefeed.FEED_ENV, "IMAGEIO_FFMPEG_EXE"):
+		env.pop(key, None)
+	counts = {}
+	for coverage in ("--coverage", "--no-coverage"):
+		config = tmp_path / "config.yaml"
+		config.write_text("\n".join(["numCams: 2", 'cameraMake: "emu"', 'videoFolder: "{}"'.format(tmp_path.as_posix()),
+			'videoFilename: "emucalibration.mp4"', "frameRate: 20", "recTimeInSec: 6", "chunkLengthInSec: 1",
+			"displayFrameRate: 5", 'pixelFormatInput: "gray"', 'pixelFormatOutput: "yuv420p"', "gpuID: -1",
+			'codec: "h264"', 'preflight: "off"', 'liveFeedName: "{}"'.format(name()),
+			"post:", "  calibrate: {calibrat3: '/not/here'}", ""]))
+		code = ("import sys; option = sys.argv.pop()\n"
+			"from campy import acquireview\n"
+			"args = acquireview.Args\n"
+			"acquireview.Args = lambda p: args(p) + ['--no-window', '--priority', 'normal', option]\n"
+			"from campy.campy import Main; Main()")
+		before = set(tmp_path.iterdir())
+		proc = subprocess.run([sys.executable, "-c", code, str(config), coverage], cwd=str(tmp_path), env=env,
+			capture_output=True, text=True, timeout=120)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		folder, = [d for d in set(tmp_path.iterdir()) - before if d.is_dir()]
+		assert boardcoverage.ReadBoard(folder / "board.toml")["board_x"] == 14
+		counts[coverage] = []
+		for camera in ("Camera0", "Camera1"):
+			video = imageio.get_reader(str(folder / camera / "calibration_images" / "emucalibration.mp4"))
+			try:
+				counts[coverage].append(video.count_frames())
+			finally:
+				video.close()
+		log = (folder / "campy-live-view.log").read_text()
+		if coverage == "--no-coverage":
+			assert not (folder / boardcoverage.FILE).exists()
+			continue
+		report = json.loads((folder / boardcoverage.FILE).read_text())
+		assert report["cameras"][0]["views"] >= 5 and report["cameras"][0]["area"] > 0.4, log
+		assert not report["enough"] and "Camera1 has not seen the board at all." in report["missing"], log
+	assert counts["--coverage"] == counts["--no-coverage"] == [120, 120]

@@ -329,7 +329,7 @@ def Record():
 			if folder:
 				# The board calibrat3 will look for, which campy-live-view looks for too as it records
 				try:
-					calibrate.WriteBoard(folder, params)
+					calibrate.WriteBoard(folder, params.get("videoFilename", ""), configurator.Sections().get("post"))
 				except OSError as e:
 					Say("board.toml couldn't be written into {} ({}): campy-live-view won't show the board's coverage."
 						.format(folder, ErrorText(e)))

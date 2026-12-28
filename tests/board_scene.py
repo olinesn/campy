@@ -9,9 +9,9 @@ import numpy as np
 
 BOARD = {"board_x": 14, "board_y": 9, "square_length": 20.0, "marker_length": 15.0, "marker_bits": 5, "dict_size": 1000}
 TOML = "".join("{} = {}\n".format(k, v) for k, v in BOARD.items())
-SIZE = (512, 640) # the rigs' 1024 x 1280, halved
-K = np.array([[480.0, 0, 320], [0, 480.0, 256], [0, 0, 1]])
-PX = 4.0 # px per mm of the board's picture
+SIZE = (1024, 1280) # the rigs' (at half of it a marker's bits are 2 px, too few to read)
+K = np.array([[960.0, 0, 640], [0, 960.0, 512], [0, 0, 1]])
+PX = 3.0 # px per mm of the board's picture
 
 
 def Picture(board=BOARD):
@@ -41,7 +41,7 @@ def Film(picture, at, turn=(0, 0, 0), camera=None, board=BOARD, size=SIZE):
 	B = R @ (np.asarray(at, float) - T[:, 0] * middle[0] - T[:, 1] * middle[1]) + t
 	H = K @ np.stack([A[:, 0], A[:, 1], B], 1)
 	toMm = np.array([[1 / PX, 0, 0.5 / PX], [0, 1 / PX, 0.5 / PX], [0, 0, 1.0]])
-	image = cv2.warpPerspective(picture, H @ toMm, size[::-1], flags=cv2.INTER_AREA, borderValue=40)
+	image = cv2.warpPerspective(picture, H @ toMm, size[::-1], flags=cv2.INTER_LINEAR, borderValue=40)
 	return cv2.GaussianBlur(image, (3, 3), 0)
 
 

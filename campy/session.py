@@ -1105,6 +1105,12 @@ class Session:
 		self.acquireConfig = os.path.join(self.logs, "campy-acquire.yaml")
 		if not self.config.video:
 			return folder # no campy-acquire
+		from campy import calibrate
+		try:
+			calibrate.WriteBoard(folder, self.config.Value("videoFilename", ""), self.config.post)
+		except OSError as e:
+			self.Problem("board.toml couldn't be written into {} ({}): campy-live-view won't show the board's coverage."
+				.format(folder, e))
 		with open(self.acquireConfig, "w", encoding="utf-8") as f:
 			f.write("# What campy-acquire ran{}.\n".format(" (liveFeed on: campy-session reads it)" if self.config.Feed()
 				and not self.config.Value("liveFeed") else ""))

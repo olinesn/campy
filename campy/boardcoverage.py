@@ -50,7 +50,11 @@ MOVED = 0.02 # of the picture's width: the board moved this far (its corners, on
 SETS_PER_S = 5.0 # sets of frames looked at a second, at most: calibrat3 samples 300 of a 60 s recording
 BUSY = 0.5 # of one CPU core at most: after a set that took t seconds, it rests for at least t (1 / BUSY - 1)
 WRITE_EVERY_S = 1.0 # FILE, while it changes
-LIMITS = {"views": 20, "area": 0.4, "tilt": 25.0, "shared": 10}
+DOUBT_AFTER = 50 # sets looked at (10 s or more) with the board in none: perhaps it is another board
+# Enough, for calibrat3: from past calibration recordings of 3 to 8 cameras, each calibrated again from parts of its
+# detections and scored on all of them (docs/calibration.md gives the numbers). views and shared are what told the good
+# from the bad; area and tilt are floors under every good recording (the least were 0.28 and 36 degrees)
+LIMITS = {"views": 20, "area": 0.2, "tilt": 15.0, "shared": 10}
 
 
 class BoardError(Exception):
@@ -295,6 +299,9 @@ class Coverage:
 				for c in group:
 					if self.seen[c]:
 						cameras[c]["needs"].append("views shared with " + self.names[b if c == a else home[0]])
+		if not any(self.seen):
+			missing = ["No camera has seen the board yet." + (" Is it the one looked for: {}?".format(DescribeBoard(
+				self.board)) if self.looked >= DOUBT_AFTER else "")]
 		enough = not missing
 		return {"schema": 1, "enough": enough, "says": "The board has covered every camera: enough for calibrat3." if
 			enough else "Not enough of the board yet: keep moving it.", "missing": missing, "looked": self.looked,

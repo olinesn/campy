@@ -128,16 +128,16 @@ def UsedBoard(folder, board=None):
 	return {k: found[k] for k in DEFAULT_BOARD}
 
 
-def WriteBoard(folder, params):
+def WriteBoard(folder, videoFilename, post):
 	"""
 	board.toml, written into a calibration recording's folder as it starts, when the calibrate step will calibrate it
 	(post: calibrate: {calibrat3: ...}): the board of that step's settings. calibrat3 then reads this file, and
 	campy-live-view's coverage of the board (campy/boardcoverage.py) too, so the two look for the same board. A
-	board.toml already there is kept. Its path, or None when there is none to write.
+	board.toml already there is kept. Its path, or None when there is none to write. campy-session writes it, whose
+	section post: is; a campy-acquire run by itself, from the same config, does too.
 	"""
-	options = (params.get("post") or {}) if isinstance(params.get("post"), dict) else {}
-	options = options.get("calibrate")
-	if not isinstance(options, dict) or not options.get("calibrat3") or not newfiles.CalibrationRecording(params):
+	options = (post or {}).get("calibrate")
+	if not isinstance(options, dict) or not options.get("calibrat3") or not newfiles.CalibrationNames(videoFilename):
 		return None
 	path = os.path.join(folder, BOARD)
 	if not os.path.exists(path):
