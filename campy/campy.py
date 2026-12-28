@@ -23,7 +23,7 @@ from campy import writer, configurator, preflight, newfiles, keepawake, stopfile
 	acquireview
 from campy.trigger import trigger
 from campy.cameras import unicam, emu
-from campy import cameranames
+from campy import calibrate, cameranames
 from campy.utils.utils import HandleKeyboardInterrupt, Say, ErrorText, StartPrinter, StopPrinter
 
 # What session.json is made from, in the main process (OpenSystems): the
@@ -326,6 +326,13 @@ def Record():
 		if calibration:
 			Say("Calibration video (\"{}\" in videoFilename) for {}: each goes into <camera>{}{}{}.".format(
 				newfiles.CALIBRATION_WORD, ", ".join(calibration), os.sep, newfiles.CALIBRATION_FOLDER, os.sep))
+			if folder:
+				# The board calibrat3 will look for, which campy-live-view looks for too as it records
+				try:
+					calibrate.WriteBoard(folder, params)
+				except OSError as e:
+					Say("board.toml couldn't be written into {} ({}): campy-live-view won't show the board's coverage."
+						.format(folder, ErrorText(e)))
 
 		# Every file of the recording, made empty now, each only if it is not
 		# there: of two campys started into one folder, only one records
