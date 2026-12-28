@@ -115,7 +115,7 @@ def test_a_camera_back_while_its_group_is_open(monkeypatch, tmp_path):
 	rig.Run(2, cameras=[2, 3])
 	back(rig, 0)
 	lose(rig, 2)
-	rig.Run(4, cameras=[0, 3])
+	rig.Run(6, cameras=[0, 3])
 	assert firsts(rig)[1:] == ["also Camera2: 2 cameras at once: their recordings have ended."]
 	assert "Camera0" not in rig.Sent()[-1] and "- Camera1: " in rig.Sent()[-1] and "- Camera2: " in rig.Sent()[-1]
 	lose(rig, 0)

@@ -415,7 +415,7 @@ def test_a_disk_stall_in_every_camera_is_one_message(monkeypatch, tmp_path):
 	rig.Run(30)
 	Stall(rig, 13, {0: 0, 1: 0, 2: 1})
 	sent = rig.Sent()[1:]
-	assert len(sent) == 4, sent
+	assert len(sent) == 3, sent
 	assert sent[0].startswith(":large_orange_circle: *Test rig*: 2 cameras at once: frames waiting for ffmpeg. The "
 		"disk or the encoder has stalled: frames are dropped once it reaches 100 %.\n- Camera0: 3.0 s of frames "
 		"waiting for ffmpeg (30% of writeQueueMaxSec 10 s); it took ")
@@ -424,12 +424,12 @@ def test_a_disk_stall_in_every_camera_is_one_message(monkeypatch, tmp_path):
 	assert "\n- Camera2: 7.0 s of frames waiting" in sent[1]
 	assert sent[2].startswith(":red_circle: *Test rig*: 2 cameras at once: frames dropped: more than "
 		"writeQueueMaxSec (10 s) of frames were waiting for ffmpeg.\n- Camera0: dropped 30 frames in the last ")
-	assert sent[3].startswith(":red_circle: *Test rig*: also Camera2: 3 cameras at once: frames dropped: more than ")
 	# Each camera's own problems: on the console, and in recording.json
 	assert len([t for t in rig.said if t.startswith("Alert: Camera") and "of frames waiting for ffmpeg (" in t]) == 3
 	assert sorted(p["key"] for p in rig.watch.Status("recording")["open"]) == ["Camera0/drops", "Camera0/queue",
 		"Camera1/drops", "Camera1/queue", "Camera2/drops", "Camera2/queue"]
 	Stall(rig, int(watch.DROPS_CLEAR_S) + 10) # the disk takes writes again: caught up
+	assert rig.Sent()[4].startswith(":red_circle: *Test rig*: also Camera2: 3 cameras at once: frames dropped: more than ")
 	resolved = rig.Sent()[5:]
 	assert len(resolved) == 2, resolved
 	assert resolved[0].startswith(":white_check_mark: *Test rig*: resolved, after ") and resolved[0].endswith(
