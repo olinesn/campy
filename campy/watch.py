@@ -510,11 +510,10 @@ class Watch:
 					p.sent, p.group = "group", group
 					group.members.append(key)
 		for group in self.groups:
-			keys = sorted(group.members, key=lambda k: self.names.index(self.Name(k)))
-			members = [self.problems[k] for k in keys]
+			cameras = sorted(self.names.index(self.Name(k)) for k in group.members)
+			members = [self.problems["{}/{}".format(self.names[c], group.kind)] for c in cameras]
 			if members:
-				self.notifier.Problem(group.key, self.GroupText(group.kind, members, [self.names.index(self.Name(k)) for k in
-					keys]),
+				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras),
 					max((p.severity for p in members), key=notify.LEVELS.get), remind=any(p.remind for p in members))
 
 	def Name(self, key):
