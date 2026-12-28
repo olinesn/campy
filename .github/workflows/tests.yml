@@ -115,43 +115,51 @@ jobs:
         if: (matrix.os != 'ubuntu-24.04-arm') && needs.changes.outputs.code == 'true'
         with:
           python-version: ${{ matrix.python }}
-          cache: pip
-          cache-dependency-path: setup.py
+      - name: Ubuntu's packages, saved by an earlier run
+        # A run downloads them once (.github/apt_install.sh); the later ones take them from here. GitHub forgets a copy
+        # nothing has used for 7 days. A pull request can read dev's copies; what it saves itself, only it can
+        if: (matrix.os == 'ubuntu-24.04-arm' || (matrix.os == 'ubuntu-24.04' && matrix.part == 'main')) && needs.changes.outputs.code == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-saved
+          key: apt-${{ matrix.os == 'ubuntu-24.04-arm' && 'arm-pyqt5' || 'x64-ffmpeg' }}-${{ hashFiles('.github/apt_install.sh') }}
       - name: PyQt5 from Ubuntu (ARM)
         # PyPI has no PyQt5 wheel for ARM Linux, and building one takes too long. As on
         # a Jetson: Ubuntu's PyQt5, for its own Python 3.12, in a venv that
         # sees it
         if: (matrix.os == 'ubuntu-24.04-arm') && needs.changes.outputs.code == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-pyqt5 python3-venv
+          .github/apt_install.sh ~/apt-saved python3-pyqt5 python3-venv
           python3 -m venv --system-site-packages "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      - name: Install campy
+      - name: Install campy and what its tests use
         if: needs.changes.outputs.code == 'true'
         # OpenCV (opencv-python-headless) comes with campy (setup.py): campy-acquire shows its
         # cameras in campy-live-view, which draws with it in Qt's window
         # pytest-xdist: the tests run on 6 workers at once (4 on Windows; -n, below)
         # Hypothesis (the property tests, tests/test_*_properties.py) pinned: a new one can generate other inputs,
         # and the newest for Python 3.9 is older
-        run: python -m pip install -e . pytest pytest-xdist hypothesis==6.170.24
-      - name: Install sleap-io (campy-live-export's tests)
-        if: needs.changes.outputs.code == 'true'
-        # Also campy-live's environment's, with sleap-nn
-        run: python -m pip install sleap-io
-      - name: Install numba (the 3D step's compiled loops, campy[fast3d])
-        if: needs.changes.outputs.code == 'true'
-        # So the tests run campy/pose3d.py both ways: numba's loops, which must give numpy's
-        # numbers to the last bit, and numpy alone
-        run: python -m pip install numba
+        # sleap-io: campy-live-export's tests; also in campy-live's environment, with sleap-nn
+        # numba: so the tests run campy/pose3d.py both ways, numba's loops, which must give numpy's numbers to the last
+        # bit, and numpy alone (campy[fast3d])
+        # With uv, which installs the same packages in a fraction of pip's time (pip took about 30 s here, 70 s on
+        # Windows). Not on ARM: uv doesn't count the venv's view of Ubuntu's PyQt5 as installed. That job and the Aravis
+        # one install campy with pip, as docs/install.md does
+        run: |
+          packages=(-e . pytest pytest-xdist hypothesis==6.170.24 sleap-io numba)
+          if [ "${{ matrix.os }}" = ubuntu-24.04-arm ]; then
+            python -m pip install "${packages[@]}"
+          else
+            python -m pip install "uv>=0.10"
+            python -m uv pip install --python "$(python -c 'import sys; print(sys.executable)')" "${packages[@]}"
+          fi
       - name: Install ffprobe (the colour tags' test)
         # tests/test_colour_tags.py reads each test video's colour tags with ffprobe, a reader apart from the
         # ffmpeg that wrote it (imageio-ffmpeg's, which has no ffprobe): Ubuntu 24.04's, 6.1, the EVO-X2's.
         # CAMPY_TEST_FFPROBE makes the test fail, not skip, if it is missing
         if: (matrix.os == 'ubuntu-24.04') && matrix.part == 'main' && needs.changes.outputs.code == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          .github/apt_install.sh ~/apt-saved ffmpeg
           echo "CAMPY_TEST_FFPROBE=1" >> "$GITHUB_ENV"
       - name: Install nireyecam (RatCam support)
         if: (env.NIREYECAM_TOKEN != '') && matrix.part == 'main' && needs.changes.outputs.code == 'true'
@@ -198,11 +206,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Ubuntu's packages, saved by an earlier run
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-saved
+          key: apt-x64-aravis-${{ hashFiles('.github/apt_install.sh') }}
       - name: Aravis and PyGObject from Ubuntu
         if: needs.changes.outputs.code == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gir1.2-aravis-0.8 python3-gi python3-venv
+          .github/apt_install.sh ~/apt-saved gir1.2-aravis-0.8 python3-gi python3-venv
           python3 -m venv --system-site-packages "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - name: Install campy
