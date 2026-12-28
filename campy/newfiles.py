@@ -180,7 +180,8 @@ def RecordingFiles(params):
 	# Every file a recording with these params writes, as (path, n_cam), n_cam
 	# None for trigger.json, session.json, alerts.log, NOT_A_RECORDING.txt and sync.json (with syncPin)
 	from campy import configurator # it imports the camera modules, which import this one
-	names = (TRIGGER_FILE, SESSION_FILE, ALERTS_FILE, NOT_A_RECORDING) + ((SYNC_FILE,) if str(params.get("syncPin", "None")) != "None" else ())
+	names = (TRIGGER_FILE, SESSION_FILE, ALERTS_FILE, NOT_A_RECORDING)
+	names += (SYNC_FILE,) if str(params.get("syncPin", "None")) != "None" else ()
 	files = [(os.path.join(params["videoFolder"], name), None) for name in names]
 	for n in range(params["numCams"]):
 		files += [(path, n) for path in CameraFiles(configurator.CameraParams(params, n))]
