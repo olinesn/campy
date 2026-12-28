@@ -366,6 +366,7 @@ Each camera's `trigger_check` in `alignment.json` is one of:
 - **A camera with very uneven frame times** (12 % of a period or more from even; 0.3 % at most on the real cameras measured) can't be counted by. It is refused only when it is 10 % slower, in place of the 3 %, and otherwise `unconfirmed` where it doesn't fit.
 - **A pause of more than 2.5 hours that nothing counted** makes the cameras `unconfirmed`: a camera's own clock doesn't say to the pulse how long it was. The Pico's log does, when some camera has every pulse of at least one bout.
 - **What it can't see:** every camera slow by less than 0.1 % with only a rate; and with no record at all, every camera (or the only one) slower than the trigger by less than 3 %; and in a Pico session of which no camera has one whole bout, a camera slow by less than 0.01 %.
+- **What it can doubt for nothing:** good cameras on an external trigger that stops several times within ten pulses, each time for no whole number of periods.
 - **What to do about a refused camera:** check its exposure time and, for a FLIR camera, its USB limit ([alerts](alerts.md)). Its video plays, but don't match its frames with the other cameras'.
 
 A recording aligned by an earlier campy has no `trigger_check`: run `campy-align` on it again.

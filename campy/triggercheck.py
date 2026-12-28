@@ -277,9 +277,13 @@ def Drift(t, host_ns, most=CAMERA_OFF):
 	starts = np.flatnonzero(np.concatenate([[True], np.diff(minute) != 0]))
 	least = np.minimum.reduceat(late, starts)
 	at = np.array([a + int(np.argmin(late[a:b])) for a, b in zip(starts, list(starts[1:]) + [n])])
-	many = np.diff(np.append(starts, n)) >= WINDOW # of a few frames, all can have come late
+	many = np.diff(np.append(starts, n)) >= WINDOW
 	if many.any():
-		at, least = at[many], least[many]
+		# Of a minute's few frames, all can have come late: then the minute beside it says it better, if there is one
+		good = np.concatenate([[-np.inf], t[at[many]], [np.inf]])
+		i = np.searchsorted(good, t[at])
+		beside = np.minimum(t[at] - good[i - 1], good[i] - t[at]) <= 2 * DRIFT_S
+		at, least = at[many | ~beside], least[many | ~beside]
 	return (line(t) + np.interp(t, t[at], least)) / 1e9
 
 
@@ -309,7 +313,7 @@ def OwnPeriod(t, nominal):
 	count = np.rint(ratio)
 	# A step that isn't clean for this camera breaks a stretch: two pauses of 3.25 periods, taken for 3, made the period 0.12 %
 	# too long. A missed pulse breaks nothing: its step is two, for sure
-	broken = (np.abs(ratio - count) > min(UNEVEN, max(0.03, 5 * unsteady))) | (count > PAUSE)
+	broken = (np.abs(ratio - count) > Clean(unsteady)) | (count > PAUSE)
 	stretch = np.concatenate([[0], np.cumsum(broken)])
 	size = np.bincount(stretch)
 	k = np.concatenate([[0], np.cumsum(count)])
@@ -320,6 +324,11 @@ def OwnPeriod(t, nominal):
 		return usual / pulses, pulses, 1.0
 	period = float(x @ y) / spread
 	return period, pulses, 3 * float(np.std(y - period * x)) / spread ** 0.5 / period
+
+
+def Clean(unsteady):
+	"""How far from a whole number of periods a camera's step can be for its timestamps alone (Unsteadiness)."""
+	return min(UNEVEN, max(0.03, 5 * unsteady))
 
 
 def Unsteadiness(t, period):

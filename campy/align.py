@@ -277,17 +277,18 @@ def LoadRecording(folder):
 
 # ------------------------------------------------------------------ triggers
 
-def Steps(t, period):
+def Steps(t, period, clean=IRREGULAR):
 	"""
 	Trigger number of each timestamp, 0 for the first, and how many steps
 	between timestamps were not a whole number of periods. What a pause of no
 	whole number of periods is rounded by is carried to the next one, so that
-	two of 3.5 are 7 in all, as for a camera with no frame between them.
+	two of 3.5 are 7 in all, as for a camera with no frame between them. clean:
+	how far from whole a step can be for the timestamps alone.
 	"""
 	ratio = np.diff(t) / period
 	steps = np.rint(ratio).astype(np.int64)
 	irregular = int(np.sum((np.abs(ratio - steps) > IRREGULAR) | (steps < 1)))
-	uneven = np.abs(ratio - steps) > UNSETTLED
+	uneven = np.abs(ratio - steps) > clean
 	pauses = np.flatnonzero(uneven & (ratio > PAUSED) & (np.convolve(uneven, np.ones(9))[4:4 + len(ratio)] <= 3))
 	if len(pauses) > 1: # (more in a row are a camera's own rate)
 		total = np.cumsum(ratio[pauses])
@@ -315,8 +316,9 @@ def CountTriggers(cam, nominal):
 		cam["warnings"].append("only {} frames".format(len(cam["t"])))
 		return False
 	cam["period"], cam["usual"], cam["period_error"] = OwnPeriod(cam["t"], nominal)
-	cam["steady"] = triggercheck.Unsteadiness(cam["t"], cam["period"]) <= triggercheck.UNSTEADY
-	cam["k"], _, cam["irregular"] = Steps(cam["t"], cam["period"])
+	unsteady = triggercheck.Unsteadiness(cam["t"], cam["period"])
+	cam["steady"], cam["clean"] = unsteady <= triggercheck.UNSTEADY, triggercheck.Clean(unsteady)
+	cam["k"], _, cam["irregular"] = Steps(cam["t"], cam["period"], cam["clean"])
 	if cam["irregular"]:
 		cam["warnings"].append("{} steps between frames are not a whole number of trigger periods"\
 			.format(cam["irregular"]))
@@ -343,8 +345,8 @@ def CountPulses(cam, nominal):
 		cam["warnings"].append("only {} SYNC pulses: is the trigger line wired to its SYNC input?".format(len(p)))
 		return False
 	cam["period"], cam["usual"], cam["period_error"] = OwnPeriod(p, nominal)
-	cam["steady"] = True
-	cam["q"], steps, irregular = Steps(p, cam["period"])
+	cam["steady"], cam["clean"] = True, triggercheck.Clean(triggercheck.Unsteadiness(p, cam["period"]))
+	cam["q"], steps, irregular = Steps(p, cam["period"], cam["clean"])
 	cam["irregular"] = irregular
 	if irregular > NOT_PERIODIC * len(steps):
 		cam["warnings"].append("its SYNC pulses are not periodic ({} of {} steps irregular): a random sync "
@@ -361,47 +363,53 @@ def CountPulses(cam, nominal):
 def SharePauses(cams, nominal):
 	"""
 	One pause, one length: a pause of an external trigger need not last a whole number of periods, and one of 40.5 is 40
-	for one camera's clock and 41 for the next one's. A RatCam that has the pulses, else the camera nearest to the rate
-	set (one that ran at a rate of its own may have frames all through a pause), and of those the one with the most frames,
-	settles it for the others, in every gap of theirs in which it has such a pause (a RatCam), or in which both have one. A
-	camera that was held up on its own, or slow for a while, keeps its own count, and settles nothing for the others.
+	for one camera's clock and 41 for the next one's. Each camera in turn settles it for the others, in every gap of theirs
+	in which it saw such a pause: a RatCam that has the pulses first (and for any gap), then the cameras nearest to the rate
+	set (one that ran at a rate of its own may have frames all through a pause), the steadiest first. A gap is settled
+	once: the next ones settle what those before them had no frames for. A camera that was held up on its own, or slow for a while, keeps its own
+	count, and settles nothing for the others.
 	"""
 	def Times(c):
 		return np.asarray(c["pulse_t"] if c["ratcam"] else c["t"], float)
-	clean = [c for c in cams if c["irregular"] <= 0.1 * len(Times(c))]
-	if len(cams) < 2 or not clean:
+	if len(cams) < 2:
 		return
-	lead = max(clean, key=lambda c: (c["ratcam"], -round(abs(c["period"] / nominal - 1), 3), len(Times(c))))
 	known = all(len(c["pulse_host_ns"]) == len(c["pulse_t"]) if c["ratcam"] else c.get("host_ns") is not None and
 		len(c["host_ns"]) for c in cams)
 	at = {id(c): (triggercheck.Drift(Times(c), c["pulse_host_ns"], triggercheck.EYE_OFF) if c["ratcam"] else
 		triggercheck.Drift(Times(c), c["host_ns"])) if known else Times(c) - Times(c)[0] for c in cams}
+	clean = [c for c in cams if c["irregular"] <= 0.1 * len(Times(c))]
+	settled = {id(c): np.zeros(len(Times(c)) - 1, bool) for c in cams}
+	for lead in sorted(clean, key=lambda c: (not c["ratcam"], round(abs(c["period"] / nominal - 1), 3), round(c["clean"], 2),
+			-len(Times(c)))):
+		for c in cams:
+			if c is not lead and not c["ratcam"] and (lead["ratcam"] or abs(c["period"] / lead["period"] - 1) <
+					triggercheck.NEAR):
+				SharedBy(lead, c, Times(lead), Times(c), at[id(lead)], at[id(c)], settled[id(lead)], settled[id(c)])
 
-	theirs, count = at[id(lead)], lead["q" if lead["ratcam"] else "k"]
-	Uneven = lambda x: np.abs(x - np.rint(x)) > UNSETTLED
-	x = np.diff(Times(lead)) / lead["period"]
-	alone = np.convolve(Uneven(x), np.ones(9))[4:4 + len(x)] <= 3 # many in a row are a rate of its own, not pauses
-	gaps = np.flatnonzero((x > 1.5) & Uneven(x) & (alone | lead["ratcam"]))
+
+def SharedBy(lead, cam, lead_t, cam_t, theirs, mine, lead_settled, settled):
+	# SharePauses, for one camera's gaps by another one's count. theirs, mine: their times on one clock
+	x = np.diff(lead_t) / lead["period"]
+	uneven = np.abs(x - np.rint(x)) > lead["clean"]
+	alone = np.convolve(uneven, np.ones(9))[4:4 + len(x)] <= 3 # many in a row are a rate of its own, not pauses
+	pauses = np.flatnonzero((x > 1.5) & uneven & alone)
+	lead_settled[pauses] = True # by itself, unless a better one did
+	gaps = np.flatnonzero((np.diff(cam_t) > 1.5 * cam["period"]) & ~settled)
+	if not len(gaps) or not len(pauses) and not lead["ratcam"]:
+		return
 
 	def Nearest(times):
 		i = np.clip(np.searchsorted(theirs, times), 1, len(theirs) - 1)
 		return i - (times - theirs[i - 1] < theirs[i] - times)
-	for c in cams:
-		if c is lead or not lead["ratcam"] and not len(gaps) or not lead["ratcam"] and abs(c["period"] / lead["period"] - 1) > triggercheck.NEAR:
-			continue
-		x = np.diff(Times(c)) / c["period"]
-		mine = np.flatnonzero((x > 1.5) & (Uneven(x) | lead["ratcam"]))
-		if not len(mine):
-			continue
-		key = "q" if c["ratcam"] else "k"
-		before, after = Nearest(at[id(c)][mine]), Nearest(at[id(c)][mine + 1])
-		# The lead has such a pause in this one; a RatCam's count goes for any
-		both = (after > before) & (lead["ratcam"] | (np.searchsorted(gaps, after) > np.searchsorted(gaps, before)))
-		more = ((at[id(c)][mine + 1] - theirs[after]) - (at[id(c)][mine] - theirs[before])) / lead["period"]
-		steps = np.diff(c[key])
-		inside = both & (np.abs(more - np.rint(more)) < UNSETTLED)
-		steps[mine[inside]] = (count[after] - count[before] + np.rint(more).astype(np.int64))[inside]
-		c[key] = np.concatenate([[0], np.cumsum(steps)])
+	count = lead["q" if lead["ratcam"] else "k"]
+	before, after = Nearest(mine[gaps]), Nearest(mine[gaps + 1])
+	seen = (after > before) & (lead["ratcam"] | (np.searchsorted(pauses, after) > np.searchsorted(pauses, before)))
+	more = ((mine[gaps + 1] - theirs[after]) - (mine[gaps] - theirs[before])) / lead["period"]
+	seen &= np.abs(more - np.rint(more)) < UNSETTLED
+	settled[gaps[seen]] = True
+	steps = np.diff(cam["k"])
+	steps[gaps[seen]] = (count[after] - count[before] + np.rint(more).astype(np.int64))[seen]
+	cam["k"] = np.concatenate([[0], np.cumsum(steps)])
 
 
 # ------------------------------------------------------------------ starts

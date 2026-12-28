@@ -658,6 +658,32 @@ def test_late_arrivals_at_the_end_of_a_bout_move_no_clock(tmp_path, at):
 	assert align.Run(str(tmp_path), log=lambda *_: None)["cameras"]["CamA"]["trigger_check"] == "passed"
 
 
+def test_a_few_frames_an_hour_later_still_tell_the_clock(tmp_path):
+	# CamB ends 49 frames into the second bout, and some of its frames in the first came late
+	bouts = [(141, 5.0), (143, 3607.35)]
+	pulses = bout_pulses(bouts)
+	camera(tmp_path, "CamA", pulses)
+	camera(tmp_path, "CamB", pulses[:190], jitter_s=2e-5, seed=1)
+	path = tmp_path / "CamB" / "hosttimes.npy"
+	h = np.load(path)
+	np.save(path, np.where((h >= h[118]) & (h < h[118] + 1e9), h[118] + int(1e9), h))
+	pico_record(tmp_path, bouts)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert [c["trigger_check"] for c in cams.values()] == ["passed", "passed"]
+	assert [int(r["trigger"]) for r in aligned(tmp_path, "CamB")] == (np.rint(pulses[:190] * FPS).astype(int) + 1).tolist()
+
+
+def test_a_steady_and_an_unsteady_camera_agree_how_long_the_pauses_were(tmp_path):
+	# 3.56 and 3.87 periods: 7 pulses in all, though each alone is nearer to 4
+	gaps = np.ones(600)
+	gaps[60], gaps[70] = 3.56, 3.87
+	pulses = np.concatenate([[0], np.cumsum(gaps)]) * PERIOD
+	camera(tmp_path, "CamA", pulses, jitter_s=5e-4)
+	camera(tmp_path, "CamB", pulses, seed=1)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert [(c["trigger_check"], c["last_trigger"]) for c in cams.values()] == [("passed", 606.0)] * 2
+
+
 @pytest.mark.parametrize("at", [255, 264, 273, 291, 300])
 def test_pauses_of_quarter_periods_part_no_cameras(tmp_path, at):
 	gaps = np.ones(600)

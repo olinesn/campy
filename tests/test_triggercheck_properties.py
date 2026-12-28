@@ -40,8 +40,8 @@ def pulses_of(draw, record):
 		return Pulses((bout_pulses(bouts), bouts))
 	steps = np.ones(draw(st.integers(600, 3000)))
 	if record in ("external", "ratcam"): # it can stop and start again, not on the beat
-		for i in draw(st.lists(st.integers(60, len(steps) - 60), max_size=5, unique=True)):
-			steps[i] = draw(st.floats(3, 900))
+		for i in draw(st.lists(st.integers(6, len(steps) // 10 - 6), max_size=5, unique=True)):
+			steps[10 * i] = draw(st.floats(3, 900)) # ten pulses apart at least (docs/sync.md: What it can't see)
 	return Pulses((np.concatenate([[0], np.cumsum(steps)]) * PERIOD, None))
 
 
