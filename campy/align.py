@@ -336,6 +336,7 @@ def CountPulses(cam, nominal):
 	cam["period"], cam["usual"] = OwnPeriod(p, nominal)
 	cam["steady"] = True
 	cam["q"], steps, irregular = Steps(p, cam["period"])
+	cam["irregular"] = irregular
 	if irregular > NOT_PERIODIC * len(steps):
 		cam["warnings"].append("its SYNC pulses are not periodic ({} of {} steps irregular): a random sync "
 			"train? campy-align needs the trigger line".format(irregular, len(steps)))
@@ -348,41 +349,45 @@ def CountPulses(cam, nominal):
 	return True
 
 
-def SharePauses(cams):
+def SharePauses(cams, nominal):
 	"""
 	One pause, one length: a pause of an external trigger need not last a whole number of periods, and one of 40.5 is 40
-	for one camera's clock and 41 for the next one's. The camera with the longest recording settles it for the others,
-	which can have a whole number of pulses more or less in the same gap. Only for gaps that are no whole number of
-	periods in both: a camera that was held up on its own keeps its own count.
+	for one camera's clock and 41 for the next one's. A RatCam that has the pulses, else the camera nearest to the rate
+	set (one that ran at a rate of its own may have frames all through a pause), and of those the one with the most frames,
+	settles it for the others, in every gap of theirs in which it has such a pause. A camera that was held up on its own
+	keeps its own count.
 	"""
 	def Times(c):
-		return c["pulse_t"] if c["ratcam"] else c["t"]
-	clean = [c for c in cams if not c["ratcam"] and c["irregular"] <= 0.1 * len(c["t"])]
+		return np.asarray(c["pulse_t"] if c["ratcam"] else c["t"], float)
+	clean = [c for c in cams if c["irregular"] <= 0.1 * len(Times(c))]
 	if len(cams) < 2 or not clean:
 		return
-	lead = max(clean, key=lambda c: len(c["t"]))
+	lead = max(clean, key=lambda c: (c["ratcam"], -round(abs(c["period"] / nominal - 1), 3), len(Times(c))))
 	known = all(len(c["pulse_host_ns"]) == len(c["pulse_t"]) if c["ratcam"] else c.get("host_ns") is not None and
 		len(c["host_ns"]) for c in cams)
-	at = {id(c): triggercheck.Drift(Times(c), c["pulse_host_ns"] if c["ratcam"] else c["host_ns"]) if known else
-		np.asarray(Times(c), float) - Times(c)[0] for c in cams}
-	x = np.diff(lead["t"]) / lead["period"]
-	steps = np.diff(lead["k"])
-	uneven = np.flatnonzero((x > 1.5) & (np.abs(x - np.rint(x)) > UNSETTLED))
-	middle = (at[id(lead)][uneven] + at[id(lead)][uneven + 1]) / 2
+	at = {id(c): (triggercheck.Drift(Times(c), c["pulse_host_ns"], triggercheck.EYE_OFF) if c["ratcam"] else
+		triggercheck.Drift(Times(c), c["host_ns"])) if known else Times(c) - Times(c)[0] for c in cams}
+
+	theirs, count = at[id(lead)], lead["q" if lead["ratcam"] else "k"]
+	x = np.diff(Times(lead)) / lead["period"]
+	gaps = np.flatnonzero((x > 1.5) & (np.abs(x - np.rint(x)) > UNSETTLED))
+
+	def Nearest(times):
+		i = np.clip(np.searchsorted(theirs, times), 1, len(theirs) - 1)
+		return i - (times - theirs[i - 1] < theirs[i] - times)
 	for c in cams:
-		if c is lead or not len(uneven):
+		mine = np.flatnonzero(np.diff(Times(c)) > 1.5 * c["period"]) if c is not lead and len(gaps) and (
+			lead["ratcam"] or abs(c["period"] / lead["period"] - 1) < triggercheck.NEAR) else ()
+		if not len(mine):
 			continue
 		key = "q" if c["ratcam"] else "k"
-		own = np.diff(Times(c)) / c["period"]
-		mine = np.diff(c[key])
-		for i, m in zip(uneven, middle):
-			j = int(np.searchsorted(at[id(c)], m)) - 1
-			if not 0 <= j < len(own) or abs(own[j] - np.rint(own[j])) <= UNSETTLED:
-				continue
-			more = own[j] - x[i]
-			if abs(more - np.rint(more)) < 0.1:
-				mine[j] = steps[i] + int(np.rint(more))
-		c[key] = np.concatenate([[0], np.cumsum(mine)])
+		before, after = Nearest(at[id(c)][mine]), Nearest(at[id(c)][mine + 1])
+		both = np.searchsorted(gaps, after) > np.searchsorted(gaps, before) # the lead has such a pause in this one
+		more = ((at[id(c)][mine + 1] - theirs[after]) - (at[id(c)][mine] - theirs[before])) / lead["period"]
+		steps = np.diff(c[key])
+		inside = both & (np.abs(more - np.rint(more)) < UNSETTLED)
+		steps[mine[inside]] = (count[after] - count[before] + np.rint(more).astype(np.int64))[inside]
+		c[key] = np.concatenate([[0], np.cumsum(steps)])
 
 
 # ------------------------------------------------------------------ starts
@@ -421,10 +426,10 @@ def Starts(cams, period, ready=None):
 		c["start"], c["start_how"], c["unsure"] = 0, "assumed", False
 		c["ready"] = c["name"] in ready
 		if c["ratcam"] and "q" in c and len(c["pulse_host_ns"]) == len(c["pulse_t"]):
-			c["anchor_ns"] = float(ClockMap(c["pulse_t"], c["pulse_host_ns"])(c["pulse_t"][0]))
+			c["anchor_ns"] = 1e9 * float(triggercheck.Drift(c["pulse_t"], c["pulse_host_ns"], triggercheck.EYE_OFF)[0])
 		elif not c["ratcam"] and c.get("host_ns") is not None and len(c["host_ns"]):
 			# host_ns can stop short of the frames (LoadCamera): those it has
-			c["anchor_ns"] = float(ClockMap(c["t"][:len(c["host_ns"])], c["host_ns"])(c["t"][0]))
+			c["anchor_ns"] = 1e9 * float(triggercheck.Drift(c["t"], c["host_ns"])[0])
 		c["ahead"] = 0 if c["ratcam"] or not len(c["frame"]) else max(0, int(c["frame"][0]) - 1)
 		if "anchor_ns" in c:
 			c["anchor_ns"] -= c["ahead"] * period * 1e9
@@ -455,6 +460,9 @@ def Starts(cams, period, ready=None):
 					"the first camera's: it may have missed its first {}".format(delta, missed))
 	for c in cams:
 		c["start"] += c["ahead"]
+		if c.get("first_pulse") is not None and (c["start"] != c["first_pulse"] or c["unsure"] or not c["ready"]):
+			# The trigger's own count says (triggercheck.Judge)
+			c["start"], c["start_how"], c["unsure"] = c["first_pulse"], "the trigger's count", False
 	return ref
 
 
@@ -505,7 +513,7 @@ def Align(cams, ready=None, rule=None, record=None):
 				c["warnings"].append("not triggered, and not a RatCam: nothing ties it to the trigger")
 
 	counted = [c for c in cams if c["usable"]]
-	SharePauses(counted)
+	SharePauses(counted, nominal)
 	record, _ = triggercheck.Judge(counted, nominal, record)
 	for c in counted:
 		if c["check"] == triggercheck.REFUSED:
@@ -544,6 +552,7 @@ def Align(cams, ready=None, rule=None, record=None):
 
 
 def From(c):
+	# Where a camera's trigger numbers go wrong, for its warning
 	return "" if c["check_from"] is None or len(c["frame"]) and c["check_from"] == int(c["frame"][0]) else \
 		", from about frame {} on".format(c["check_from"])
 
@@ -696,6 +705,8 @@ def Describe(c):
 				if c.get("in_pauses") else "", c["missed"])
 	if c["start_how"] == "assumed":
 		text += "; started at trigger {} (assumed: no arrival times)".format(c["start"] + 1)
+	elif c["start_how"] == "the trigger's count":
+		text += "; started at trigger {} (by the trigger's own count)".format(c["start"] + 1)
 	elif c["start_how"] == "ready before the trigger":
 		text += "; started at trigger 1 (grabbing before the trigger started)"
 	else:

@@ -500,7 +500,7 @@ def StartDoubt(cam_folder, alignment, unread, rows, period_us):
 		return "campy-align placed its first frame by arrival times, and that could be off by one trigger " \
 			"(alignment.json's start_unsure): every frame's lab time could be one frame period ({:.1f} ms) off".format(
 			period_us / 1e3)
-	if how == "ready before the trigger" or (how == "arrival times" and ref in ready):
+	if how in ("ready before the trigger", "the trigger's count") or (how == "arrival times" and ref in ready):
 		return None
 	if how == "arrival times":
 		return "campy-align placed its first frame by arrival times, but against no camera known to have been grabbing " \

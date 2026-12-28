@@ -8,7 +8,7 @@ box/campy-box.cameras.json and .events.jsonl as test_box.py's end-to-end run wri
 chronic_control.py's own Session.
 """
 
-import csv, json, os, sys
+import contextlib, csv, io, json, os, sys
 
 import numpy as np
 import pytest
@@ -92,15 +92,11 @@ def box_record(root, pulses, names, end=True):
 	(root / "box" / "campy-box.events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
 
 
-class PicoBoard:
-	version = 3
-
-
 def pico_record(root, bouts, lost=(), done=True, seconds=None):
 	"""timestamps.txt from chronic_control.py's Session, told what the board says of each bout [(pulses, start s)]."""
 	s = chronic_control.Settings(["CAMERA_FPS={}".format(FPS), "INTERVAL=300", "TOTAL_DURATION={}".format(300 * len(bouts))])
 	session = chronic_control.Session(s, None, str(root / "state"), str(root / "pico"))
-	try:
+	with contextlib.redirect_stdout(io.StringIO()): # it prints its log too
 		session.Log("=== NEW SESSION (chronic_control.py, timing by the board) ===")
 		for i, (n, start) in enumerate(bouts):
 			session.bouts[i]["pulses"] = n
@@ -111,10 +107,9 @@ def pico_record(root, bouts, lost=(), done=True, seconds=None):
 		if done:
 			session.OnReport("done {} pulses={} late_max=0 lost=0 stalls=0 rises={}".format(last, sum(n for n, _ in bouts),
 				sum(n for n, _ in bouts)))
-	finally:
-		for f in vars(session).values():
-			if hasattr(f, "close") and hasattr(f, "write"):
-				f.close()
+	for f in vars(session).values():
+		if hasattr(f, "close") and hasattr(f, "write"):
+			f.close()
 
 
 def bout_pulses(bouts):
