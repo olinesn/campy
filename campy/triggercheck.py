@@ -35,9 +35,10 @@ What comes of it (Judge), each camera's "check":
           recording. Every camera, if need be. Unconfirmed: apart, but not that surely.
   rate    refused: for the whole recording, 3 % and half a frame a second slower than the cameras that kept up (at least
           as many as the slow ones), or over 6 % slower than the rate set (the 3 %, and the 3 % a board can be off).
-          Unconfirmed: over 0.1 % off the rate set, or 2 pulses apart from the other cameras.
+          Unconfirmed: over 0.1 % off the rate set, or 2 pulses apart from the other cameras; or its frames came at
+          another rate for a while (every camera's at once, say).
   none    refused: slower than the cameras that kept up, as above. Unconfirmed: 2 pulses apart from the other cameras,
-          or every camera slower than frameRate.
+          every camera slower than frameRate, or at another rate for a while.
 
 "The whole recording" is nine in ten of its 6 s stretches. A camera too fast for the trigger (its trigger mode didn't
 take, and it free-runs) is treated as one too slow.
@@ -66,6 +67,7 @@ UNEVEN = 0.25       # a step this far from a whole number of periods is not a cl
 UNSTEADY = 0.12     # timestamps this far from even (in periods) miscount pulses: only the 3 % rule judges such a camera
 WINDOW = 50         # arrivals per window when fitting a clock to the computer's (ClockMap)
 DRIFT_S = 60.0      # Drift: the earliest arrival in each stretch this long
+SPELL = 512         # frames: a rate of its own shows as APART pulses within this many (a trigger's own clock never does)
 LEFT_OVER = 0.02    # a larger share of frames outside the trigger's bouts: not a few stray edges
 
 BOX_RECORD = (newfiles.BOX_LOGS + ".cameras.json").replace(os.sep, "/")
@@ -214,7 +216,10 @@ def ClockMap(dev_s, host_ns):
 	there, without the ones that come and go. It is a line, for clock drift.
 	A last window shorter than WINDOW joins the one before: a few arrivals
 	need not include one that came without delay, and one 100 ms late, at the
-	end of the line, tilts it by milliseconds at the start.
+	end of the line, tilts it by milliseconds at the start. A camera held up
+	for seconds makes whole windows late, and a least-squares line would lean
+	towards them (3 s in a minute put a camera's start 3 triggers off): the
+	line goes by the middle slope of windows half the recording apart.
 	"""
 	d = np.asarray(dev_s, float)
 	lag = np.asarray(host_ns, float) - d * 1e9
@@ -222,7 +227,11 @@ def ClockMap(dev_s, host_ns):
 	if len(edges) > 1 and len(d) - edges[-1] < WINDOW:
 		edges.pop()
 	low = [a + int(np.argmin(lag[a:b])) for a, b in zip(edges, edges[1:] + [len(d)])]
-	if len(low) >= 2 and np.ptp(d[low]) > 0:
+	if len(low) >= 8 and np.ptp(d[low]) > 0:
+		x, y, half = d[low], lag[low], len(low) // 2
+		slope = float(np.median((y[half:] - y[:-half]) / (x[half:] - x[:-half])))
+		offset = float(np.median(y - slope * x))
+	elif len(low) >= 2 and np.ptp(d[low]) > 0:
 		slope, offset = np.polyfit(d[low], lag[low], 1)
 	else:
 		slope, offset = 0.0, float(np.min(lag))
@@ -316,6 +325,25 @@ def Apart(a, b):
 	x = np.linspace(first, last, max(12, int(last - first) + 1))
 	d = np.interp(x, b.at, b.k) - np.interp(x, a.at, a.k)
 	return x, d - d[0]
+
+
+def Spell(cam):
+	"""
+	Where a camera's frames came at another rate than the rest of its own for a while: (its first frame, how many pulses its
+	time and its count came apart), or None. One uneven step among even ones is a pause or a late frame, not a rate.
+	"""
+	x = np.diff(np.asarray(cam["t"], float)) / cam["period"]
+	off = x - np.rint(x)
+	uneven = np.abs(off) > UNEVEN
+	alone = uneven & (np.convolve(uneven, np.ones(9))[4:4 + len(x)] <= 3)
+	total = np.concatenate([[0], np.cumsum(np.where(alone, 0, off))])
+	lag = min(SPELL, len(x))
+	apart = np.abs(total[lag:] - total[:-lag]) if lag else np.zeros(1)
+	if apart.max() < APART:
+		return None
+	at = int(np.argmax(apart >= APART))
+	inside = np.abs(total[at:at + lag + 1] - total[at]) # from where the two begin to part
+	return int(cam["frame"][at + int(np.argmax(inside >= 1))]), float(apart.max())
 
 
 def FarStretches(s, period, limit):
@@ -532,6 +560,11 @@ def AgainstEachOther(cams, series, nominal, record, shared):
 		_Say(c, UNCONFIRMED, "the cameras' counts of the pulses come {:.0f} apart, and {}".format(float(d.max()),
 			"this one's is not the others'" if doubt is other else "nothing says which are right"),
 			int(c["frame"][min(int(np.searchsorted(of(c).at, x[int(np.argmax(d >= min(d.max(), SLIP)))])), len(c["frame"]) - 1)]))
+	for c in left:
+		spell = Spell(c) if c["steady"] else None
+		if spell is not None:
+			_Say(c, UNCONFIRMED, "its frames came at another rate for a while, and its time and its count of the pulses {:.0f} "
+				"apart: the trigger changed its rate, or the camera did, and nothing here says which".format(spell[1]), spell[0])
 	steady = [c for c in left if c["steady"]] or left
 	if set_s:
 		for c in steady:
