@@ -312,7 +312,7 @@ NUMBERS = [None, "1.0", "NaN", float("nan"), float("inf"), 0, 1.0, 2.0, 31.0, 32
 ODD = dict(ready_before_trigger=[None, [], ["CamB"], ["CamA", "CamB"], [None], "CamA", "CamAB", {"CamA": 1}, 5, True],
 	starts_from=[None, "CamB", "Cam", "", ["CamA"], 1], start_from=["ready before the trigger", "arrival times",
 	"assumed", None, 1], start_unsure=[True, True, None, 0, 1, "", "false", []],
-	frames=[570, 600, 599, 0, None, "600", 600.0], first_trigger=NUMBERS, last_trigger=NUMBERS, cameras=[None, [], {}, 5])
+	frames=[570, 600, 599, 0, None, "600", 600.0, "\ud800"], first_trigger=NUMBERS, last_trigger=NUMBERS, cameras=[None, [], {}, 5])
 
 
 @st.composite
@@ -351,7 +351,7 @@ def doubted_unless_vouched_for(text, name, rows):
 	if doubt is None:
 		assert vouches(text, name, rows)
 	else:
-		assert isinstance(doubt, str) and ("off" in doubt)
+		assert isinstance(doubt, str) and "off" in doubt and doubt.encode() # it can be printed
 		assert not (text == strictjson.dumps(json.loads(aligned()[0])) and vouches(text, name, rows))
 
 

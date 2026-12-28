@@ -1000,7 +1000,8 @@ def test_a_camera_whose_start_nothing_vouches_for_is_not_verified(rec, case, sai
 
 @pytest.mark.parametrize("change", [dict(start_unsure=None), dict(start_unsure=0), dict(ready_before_trigger=5),
 	dict(ready_before_trigger="CamA, CamC"), dict(first_trigger="NaN", last_trigger="NaN"), dict(first_trigger=10**400),
-	dict(ready_before_trigger=[None], starts_from=None)], ids=lambda c: ", ".join(c) + " " + repr(list(c.values())[0])[:8])
+	dict(ready_before_trigger=[None], starts_from=None), dict(frames="\ud800"), "[" * 200_000], ids=lambda c: "nested too deep" if isinstance(c, str)
+	else ", ".join(c) + " " + ascii(list(c.values())[0])[:8])
 def test_an_alignment_json_with_an_odd_value_vouches_for_nothing_and_ends_no_run(rec, change):
 	# campy-align writes none of these, but an edited file or another program's might hold them. A null start_unsure read as
 	# "sure", a NaN trigger as any aligned.csv's, and a ready_before_trigger that is no list ended the run in a traceback
@@ -1013,13 +1014,14 @@ def test_an_alignment_json_with_an_odd_value_vouches_for_nothing_and_ends_no_run
 	align.Run(str(rec), log=lambda *_: None)
 	session(rec, board)
 	data = json.loads((rec / "alignment.json").read_text())
-	for key, value in change.items():
+	for key, value in ({} if isinstance(change, str) else change).items():
 		(data if key in data else data["cameras"]["CamB"])[key] = value
-	(rec / "alignment.json").write_text(json.dumps(data))
-	out, _, s = run(rec)
+	(rec / "alignment.json").write_text(change if isinstance(change, str) else json.dumps(data))
+	out, text, s = run(rec)
+	text.encode() # printed: half of a character pair, quoted from the file, ended the run there
 	assert s["CamB"]["verdict"] == "not verified" and s["CamB"]["not_verified"] and out["status"] == "not verified"
 	assert {r["status"] for r in rows(rec, "CamB")} == {"unsure"}
-	if "ready_before_trigger" not in change: # what CamB's entry holds says nothing of CamA
+	if "ready_before_trigger" not in change and not isinstance(change, str): # what CamB's entry holds says nothing of CamA
 		assert s["CamA"]["verdict"] == "meets"
 
 

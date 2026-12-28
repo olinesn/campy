@@ -451,13 +451,13 @@ def StartDoubt(folder, cam_folder, rows, period_us):
 		how, unsure, frames = cam["start_from"], cam["start_unsure"], cam["frames"]
 		ends = [None if x is None else float(x) for x in (cam["first_trigger"], cam["last_trigger"])]
 		# Only what campy-align writes counts as saying so: a null start_unsure isn't "sure", nor NaN any trigger's number
-		if not isinstance(unsure, bool) or not isinstance(ready, (list, type(None))) or not all(x is None or np.isfinite(x)
-				for x in ends):
+		if not isinstance(unsure, bool) or not isinstance(frames, int) or not isinstance(ready, (list, type(None))) or \
+				not all(x is None or np.isfinite(x) for x in ends):
 			raise ValueError("not as campy-align writes it")
 	except OSError as e:
 		return "alignment.json can't be read ({}), so nothing says how sure its first frame's trigger is: {}. Run " \
 			"campy-align again".format(e.strerror or e, any_number)
-	except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+	except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError): # the last: nested too deep
 		return "alignment.json doesn't say how sure its first frame's trigger is: {}. Run campy-align again".format(
 			any_number)
 	mine = [float(rows[0]["trigger"]), float(rows[-1]["trigger"])] if rows else [None, None]
