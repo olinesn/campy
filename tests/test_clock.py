@@ -106,7 +106,9 @@ def test_ratcam_stamps_on_the_host_clock(tmp_path, monkeypatch):
 	from nireyecam import device
 	import test_ratcam
 	from campy.cameras import ratcam
-	monkeypatch.setattr(device, "time", device.time) # put back after
+	# The time module itself, put back after: on Windows up to Python 3.12, an earlier RatCam test in this process leaves
+	# device.time on the real host clock, and StampOnHostClock then keeps that one
+	monkeypatch.setattr(device, "time", time)
 	offset = 7 * 10**15
 	monkeypatch.setattr(clock, "HostNs", lambda: time.perf_counter_ns() + offset)
 	ratcam.StampOnHostClock()

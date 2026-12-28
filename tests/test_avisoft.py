@@ -340,6 +340,53 @@ def test_a_killed_recorders_wav_files_get_the_header_they_lack(tmp_path, ring, c
 	assert not (audio / "ring.wav").exists() # removed only once its header had been read
 
 
+@pytest.mark.parametrize("crashed", [False, True], ids=["killed by campy", "crashed"])
+def test_a_recorder_that_has_ended_but_is_still_listed_gets_its_header(tmp_path, monkeypatch, crashed):
+	# Windows can list a program as running for some ms after it has ended (below). campy took it for one that outlived its
+	# kill: its file kept no header, and nothing was said of it (seen once, in CI on Windows, on 27 December 2026)
+	class Listed:
+		def __init__(self, pid):
+			self.pid = pid
+
+		def status(self):
+			return psutil.STATUS_RUNNING
+	monkeypatch.setattr(psutil, "Process", Listed)
+	a = recorder(tmp_path, name="stubborn.ini", stop_timeout_s=0.5)
+	(tmp_path / "stubborn.ini").write_bytes(RATED.encode())
+	a.Start(str(tmp_path / "rec"))
+	if crashed:
+		a.proc.kill()
+		a.proc.wait(10)
+	said = a.Stop()
+	name = os.path.join("ch1", "campystubborn_00001.wav")
+	assert "RECORDER hadn't finished {} (25 kHz, as campystubborn.ini says)".format(name) in said, said
+	opens(tmp_path / "rec" / "audio" / name)
+	assert [m["file"] for m in avisoft.Recorded(str(tmp_path / "rec"))["mended"]] == [name]
+
+
+@pytest.mark.skipif(not WINDOWS, reason="only Windows lists a program that has ended")
+def test_a_recorder_that_has_just_ended_gets_its_header_on_windows(tmp_path):
+	# As it happens, with nothing made up. campy and RECORDER share one processor, and campy comes first on it, so it goes
+	# on the moment Windows says RECORDER has ended: Windows still listed the ended program 614 times of 614, for 5 ms
+	a, me = recorder(tmp_path), psutil.Process()
+	(tmp_path / "lab416.ini").write_bytes(RATED.encode())
+	a.Start(str(tmp_path / "rec"))
+	processors, priority = me.cpu_affinity(), me.nice()
+	try:
+		psutil.Process(a.proc.pid).cpu_affinity(processors[:1])
+		me.cpu_affinity(processors[:1])
+		me.nice(psutil.HIGH_PRIORITY_CLASS)
+		a.proc.kill()
+		a.proc.wait(10)
+		said = a.Stop()
+	finally:
+		me.nice(priority)
+		me.cpu_affinity(processors)
+	name = os.path.join("ch1", "campylab416_00001.wav")
+	assert "RECORDER hadn't finished {} (25 kHz, as campylab416.ini says)".format(name) in said, said
+	opens(tmp_path / "rec" / "audio" / name)
+
+
 def test_a_killed_recorders_last_file_gets_the_header_of_the_one_before_it(tmp_path):
 	# RECORDER splits a long recording: the files before the last are closed, and say the format when nothing else does
 	audio, said = killed(tmp_path, "splitsstubborn.ini")

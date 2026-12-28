@@ -245,6 +245,67 @@ def test_columns_come_whatever_the_chunks():
 	assert np.isfinite(channel.columns[:, 0]).sum() == 10 and len(channel.carry) == 1250
 
 
+def test_the_level_is_the_last_level_s_whatever_the_pieces_it_came_in():
+	# RECORDER's ring moves on 8,192 samples (33 ms at 250 kHz) at a time, less than LEVEL_S (0.1 s): the level is the
+	# RMS of the last LEVEL_S of samples, over the pieces they came in, however loud each was
+	channel = liveaudio.Channel("ch1", RATE)
+	keep = int(liveaudio.LEVEL_S * RATE)
+	fed = np.zeros(0, np.float32)
+	for k, amplitude in enumerate([0.5, 0.05, 0.2, 0.01, 0.3, 0.02, 0.02, 0.4]):
+		piece = (pcm(tone(STEP / RATE, 40, amplitude, start=len(fed))) / 32768).astype(np.float32)
+		channel.Add(piece, now=k * STEP / RATE)
+		fed = np.concatenate([fed, piece])
+		want = 10 * np.log10(np.mean(fed[-keep:].astype(np.float64) ** 2))
+		assert channel.Level() == pytest.approx(want, abs=0.05), k
+	# The last piece alone (0.4) would be -11 dBFS; the last 0.1 s (0.3, 0.02, 0.02 and 0.4) is about -13
+	assert channel.Level() < 20 * np.log10(0.4 / np.sqrt(2)) - 1
+
+
+def test_after_a_hold_up_the_newest_columns_hold_the_newest_sound(tmp_path):
+	# A view held up while RECORDER's file grows: WavTail then gives up to 2 x back_s (10 s) at once, more than the
+	# columns a channel keeps (the picture's SECONDS and TAPE_EXTRA_S: 6 s). Of them, the newest are kept, in order: the
+	# picture's right end, and the newest column, the newest sound. The file is grown by the tests' stand-in RECORDER,
+	# read by WavTail, as the section reads a channel's file
+	rec = Recorder(str(tmp_path / "ch1" / "audio_1.wav"))
+	rec.Write(tone(0.1, 30, 0.2))
+	tail = liveaudio.WavTail(rec.path)
+	channel = liveaudio.Channel("ch1", RATE)
+	channel.Add(tail.Read(now=0.0)[:, 0], now=0.0)
+	assert channel.made == 10
+	rec.Write(tone(7.0, 30, 0.2, start=int(0.1 * RATE))) # the hold-up: 7 s at 30 kHz, then 1 s at 90 kHz
+	rec.Write(tone(1.0, 90, 0.2, start=int(7.1 * RATE)))
+	x = tail.Read(now=8.0)[:, 0]
+	assert len(x) == 8 * RATE and len(x) > len(channel.columns) * channel.column # more than it keeps
+	channel.Add(x, now=8.0)
+	assert channel.made == 810
+	assert abs(channel.Strongest() - 90e3) < 500
+	picture = channel.Picture() # columns 310 to 809, oldest first; 710 on: 90 kHz
+	assert picture.shape[1] == 500 and np.isfinite(picture).all()
+	hz = channel.bins[::-1][np.argmax(picture, axis=0)] * RATE / channel.nfft
+	bin_hz = RATE / channel.nfft
+	assert np.all(np.abs(hz[-99:] - 90e3) <= bin_hz) and np.all(np.abs(hz[:-101] - 30e3) <= bin_hz)
+
+
+def test_the_colours_floor_follows_a_change_of_loudness_over_about_floor_s():
+	# The colours' floor is the median of the columns, followed over about FLOOR_S (0.25 s): sound 40 dB louder all
+	# at once moves it a third of the way in 0.1 s, about 63% in FLOOR_S, nearly all in four times that
+	rng = np.random.default_rng(5)
+	quiet, loud = rng.normal(0, 0.001, 6 * RATE), rng.normal(0, 0.1, 6 * RATE)
+	channel = liveaudio.Channel("ch1", RATE)
+	channel.Add(quiet, now=0.0)
+	low = channel.Floor(0.0)
+	alone = liveaudio.Channel("ch1", RATE) # the floor of the loud sound alone
+	alone.Add(loud, now=0.0)
+	high = alone.Floor(0.0)
+	assert high - low == pytest.approx(40, abs=1)
+	channel.Add(loud, now=0.0) # the whole picture loud
+	t = np.arange(1, 21) * liveaudio.FLOOR_EVERY_S
+	gone = np.array([(channel.Floor(now) - low) / (high - low) for now in t])
+	assert 0.2 < gone[0] < 0.5 # 1 - exp(-0.4): 0.33
+	assert 0.5 < np.interp(liveaudio.FLOOR_S, t, gone) < 0.75 # 1 - exp(-1): 0.63
+	assert np.all(np.diff(gone) > 0) and gone[9] > 0.95 and gone[-1] == pytest.approx(1, abs=0.01)
+
+
 # -------------------------------------------------------------- the section
 
 def section_at(folder, **kw):
@@ -707,6 +768,42 @@ def test_the_pace_lag_is_the_longest_wait_and_changes_slowly():
 	middle = np.median([w for at, w in waits if at >= late - liveaudio.LAG_WINDOW_S] + [late - 199 * step])
 	assert pace.anchor[2] == pytest.approx(middle + liveaudio.LAG_ABOVE_S + liveaudio.LAG_MARGIN_S, abs=1e-9)
 	assert liveaudio.Lag(pace.anchor, late + 0.1) - pace.anchor[1] == pytest.approx(liveaudio.LAG_SLEW * 0.1)
+
+
+def test_the_strip_starts_lag_start_s_behind_the_first_sound_whenever_the_clock_began(tmp_path, monkeypatch):
+	# The section's clock (Now: time.perf_counter) counts from whenever it began (the PC's start, say), the sound from
+	# its first sample: the strip's first right edge is the first sound's end less LAG_START_S, whatever the clock read
+	# then, and it goes on from there as the clock does
+	clock = Clock(monkeypatch)
+	start = 1234.5 # the clock when RECORDER recorded the first sample
+	audio = tmp_path / "audio"
+	audio.mkdir()
+	recorder = Steps(str(audio / "ring.wav"), lambda k: start + (k + 1) * STEP / RATE + 0.02)
+	section = section_at(str(audio))
+	section.Want(1500, section.Height(2))
+	ps = liveaudio.SECONDS / (1500 - liveaudio.LEFT - 4)
+	edges, first = [], None
+	for ms in range(int(start * 1000), int(start * 1000) + 300):
+		clock.now = ms / 1000
+		recorder.Write(clock.now)
+		if ms % 10 == 0:
+			section.Look(now=clock.now)
+			if first is None and section.shown: # the first look that found sound: shown at once
+				channel = section.channels["ch1"]
+				first = channel.made * channel.Seconds()
+				section.Picture(now=clock.now)
+				edges.append((clock.now, section.Edge(), section.shown[0].end * section.shown[0].tape.ps))
+		if ms % 16 == 0 and section.shown:
+			section.Picture(now=clock.now)
+			edges.append((clock.now, section.Edge(), section.shown[0].end * section.shown[0].tape.ps))
+	t, edge, newest = (np.array(x) for x in zip(*edges))
+	assert first > 0 and t[0] - start < 0.1 and len(t) > 10
+	# Its middle (half a pixel left of the edge) at the first sound's end less LAG_START_S
+	assert edge[0] == pytest.approx(first - liveaudio.LAG_START_S - ps, abs=ps)
+	# From there on as the clock goes (within LAG_SLEW), never past the newest sound drawn, never back
+	elapsed = t[-1] - t[0]
+	assert abs(edge[-1] - edge[0] - elapsed) <= liveaudio.LAG_SLEW * elapsed + 2 * ps
+	assert np.all(edge <= newest + 1e-9) and np.all(np.diff(edge) >= 0)
 
 
 @pytest.mark.parametrize("w", [1318, 200]) # a pixel 3.8 ms (less than a column) or 25 ms (two and a half)

@@ -122,6 +122,40 @@ def test_a_probe_with_two_streams_needs_one_named(tmp_path):
 		openephys.ReadTtl(str(node), stream="ProbeB")
 
 
+def test_each_stream_of_a_record_node_keeps_its_own_results(tmp_path):
+	# Two probes, each on its own sample clock, matched one after the other (--oe-stream): both runs wrote
+	# openephys_ttl1_*, so the second replaced the first's frame times, and nothing said whose the files left were
+	sync = real_sync_json(tmp_path)
+	names = ["Neuropix-PXI-100.ProbeA-AP", "Neuropix-PXI-100.ProbeB-AP"]
+	node, _ = record_node(tmp_path, sync, streams=[(n, 30000.0) for n in names])
+	ttl = node / "experiment1" / "recording1" / "events" / names[1] / "TTL"
+	np.save(ttl / "sample_numbers.npy", np.load(ttl / "sample_numbers.npy") + 9_000_000) # ProbeB's counter, 300 s on
+	first, _ = syncmatch.Run([str(node), "--sync", sync, "--oe-stream", "ProbeA", "--frames", "500"])
+	written = {p.name: p.read_bytes() for p in node.glob("openephys_ttl1_*")}
+	assert sorted(written) == sorted("openephys_ttl1_{}{}".format(names[0], end) for end in ("_syncmatch.csv",
+		"_syncmatch.json", "_frames.csv"))
+	second, _ = syncmatch.Run([str(node), "--sync", sync, "--oe-stream", "ProbeB", "--frames", "500"])
+	assert second["recorder_s_at_board_0"] - first["recorder_s_at_board_0"] == pytest.approx(300, abs=1e-3)
+	assert {n: (node / n).read_bytes() for n in written} == written # ProbeA's, untouched
+	assert len(list(node.glob("openephys_ttl1_*"))) == 6
+	for name, summary in zip(names, (first, second)): # each summary names the stream whose clock its times are on
+		said = json.loads((node / "openephys_ttl1_{}_syncmatch.json".format(name)).read_text())
+		assert said["stream"] == name and said["line"] == 1
+		assert said["recorder_s_at_board_0"] == summary["recorder_s_at_board_0"]
+
+
+def test_a_recording_with_one_stream_keeps_its_file_names_and_out_still_decides(tmp_path):
+	sync = real_sync_json(tmp_path)
+	node, _ = record_node(tmp_path, sync)
+	syncmatch.Run([str(node), "--sync", sync, "--frames", "100"])
+	assert sorted(p.name for p in node.glob("openephys_*")) == ["openephys_ttl1_frames.csv",
+		"openephys_ttl1_syncmatch.csv", "openephys_ttl1_syncmatch.json"]
+	assert json.loads((node / "openephys_ttl1_syncmatch.json").read_text())["stream"] == STREAM
+	syncmatch.Run([str(node), "--sync", sync, "--out", str(tmp_path / "mine")])
+	assert json.loads((tmp_path / "mine_syncmatch.json").read_text())["stream"] == STREAM
+	assert len(list(node.glob("openephys_*"))) == 3
+
+
 def test_the_older_binary_format(tmp_path):
 	# GUI 0.5.x: channel_states.npy, and sample numbers in timestamps.npy, in TTL_1
 	sync = real_sync_json(tmp_path)
