@@ -14,7 +14,8 @@ and checks:
                    alert, the trigger has stopped (free-running cameras:
                    one alert too, which doesn't blame a trigger). Once it is
                    back, a camera without frames alertNoFramesSec after the
-                   others' first is said by its name
+                   others' first is said by its name, and left out of "at
+                   once" from then on
   trigger pause    a triggered camera's own timestamps show trigger pulses
                    it got no frame for (status.Camera.Missed, counted by
                    frametimes.TriggerGaps). Every camera missing the same
@@ -661,35 +662,49 @@ class Watch:
 	def CheckQuiet(self, rows, gaps, now):
 		# Cameras with no frame for noFramesSec. When every camera stopped together (their last frames within
 		# TOGETHER_S), one alert: the trigger. Until the last of them is quiet too, none is said on its own.
-		quiet = [c for c, (gap, _) in gaps.items() if gap > self.noFramesSec]
-		nearly = [c for c, (gap, _) in gaps.items() if gap > self.noFramesSec - TOGETHER_S - EVERY_S]
-		lasts = [gaps[c][1] for c in nearly]
-		together = len(gaps) >= 2 and len(nearly) == len(gaps) and camstatus.Together(lasts)
-		if together and len(quiet) == len(gaps):
+		def Quiet(c):
+			self.Raise("{}/no-frames".format(self.names[c]), notify.CRITICAL, "{}: no frame for {:.0f} s, since frame "
+				"{}".format(self.names[c], gaps[c][0], rows[c]["grabbed"]))
+		# After they all stopped, one that gets frames again shows that the trigger is back (not one that free-runs beside
+		# it). The others then have as long as any camera; one without a frame since is dead, not waiting for the trigger
+		stopped = "trigger/stopped" in self.problems
+		if stopped and self.backAt is None and any(c in self.pulsed and gap <= self.noFramesSec for c, (gap, _) in gaps.items()):
+			self.backAt = now
+		back = now - self.backAt if stopped and self.backAt is not None else None # seconds
+		over = back is not None and back >= self.noFramesSec
+		# One already said to be without frames, or dead as above, says nothing of the trigger: its last frame is an older one
+		# than the others', which would never stop "together" again, and each be said on its own when the trigger stops
+		dead = [c for c, (gap, _) in gaps.items() if self.SaidQuiet(c) or over and gap > back + EVERY_S]
+		for c in dead:
+			Quiet(c)
+		rest = {c: gap for c, gap in gaps.items() if c not in dead}
+		quiet = [c for c, (gap, _) in rest.items() if gap > self.noFramesSec]
+		nearly = [c for c, (gap, _) in rest.items() if gap > self.noFramesSec - TOGETHER_S - EVERY_S]
+		together = len(rest) >= 2 and len(nearly) == len(rest) and camstatus.Together(rest[c][1] for c in nearly)
+		if together and len(quiet) == len(rest):
 			if self.freeRunning: # no trigger to blame: the cameras time their own frames
 				why = "They free-run, with no trigger: is the computer, or their USB, stuck?"
 			else:
 				why = "so the trigger has stopped ({}).".format(self.TriggerText())
 			self.backAt = None
-			self.Raise("trigger/stopped", notify.CRITICAL, "No camera has had a frame for {:.0f} s: all {} stopped "
-				"together{}{}".format(min(gaps[c][0] for c in quiet), len(gaps), ". " if self.freeRunning else ", ",
-				why))
+			self.Raise("trigger/stopped", notify.CRITICAL, "No camera has had a frame for {:.0f} s: {} {} stopped "
+				"together{}{}".format(min(gaps[c][0] for c in quiet), "the other" if dead else "all", len(rest),
+				". " if self.freeRunning else ", ", why))
 			return
 		if together:
 			return # the others are about to be quiet too
-		if not quiet:
-			self.Clear("trigger/stopped", "Frames again", now)
-		elif "trigger/stopped" in self.problems:
-			# Some cameras have frames again, not all. The others get as long as any camera, from then; one that still has none
-			# is dead, not waiting for a trigger. (A free-running camera's frames don't say that the trigger is back)
-			if self.backAt is None and any(c in self.pulsed for c in gaps if c not in quiet):
-				self.backAt = now
-			if self.backAt is None or now - self.backAt < self.noFramesSec:
-				return
-			self.Clear("trigger/stopped", "Frames again, but none from {}".format(", ".join(self.names[c] for c in quiet)), now)
+		if not quiet or over:
+			self.Clear("trigger/stopped", "Frames again" + (", but none from {}".format(", ".join(self.names[c] for c in dead)) if
+				dead else ""), now)
+		elif stopped:
+			return # some cameras have frames again, not all: still that
 		for c in quiet:
-			self.Raise("{}/no-frames".format(self.names[c]), notify.CRITICAL, "{}: no frame for {:.0f} s, since frame "
-				"{}".format(self.names[c], gaps[c][0], rows[c]["grabbed"]))
+			Quiet(c)
+
+	def SaidQuiet(self, c):
+		# Whether camera c is said to have no frames, and still has none
+		problem = self.problems.get("{}/no-frames".format(self.names[c]))
+		return problem is not None and problem.clearSince is None
 
 	def Own(self, c, key, default=None):
 		# Camera c's own value of a setting: its parameters' (cams), or without those (tests) the config's, which can be a list
