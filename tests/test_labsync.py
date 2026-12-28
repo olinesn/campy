@@ -843,7 +843,11 @@ def test_a_slow_camera_is_never_graded_from_an_old_aligned_csv(rec, monkeypatch)
 	old = "frame,trigger,t_s\n" + "".join("{},{},{:.6f}\n".format(n, n, (n - 1) / 60) for n in range(1, 101))
 	(rec / "CamB" / "aligned.csv").write_text(old)
 
+	remove = os.remove
+
 	def Held(path):
+		if not str(path).endswith("aligned.csv"):
+			return remove(path)
 		raise PermissionError(13, "The process cannot access the file because it is being used by another process", path)
 	with monkeypatch.context() as m:
 		m.setattr(align.os, "remove", Held)

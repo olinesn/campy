@@ -124,6 +124,38 @@ def test_campy_align_takes_off_just_the_cameras_at_a_rate_of_their_own(data, rat
 	assert not any(c["usable"] for c in cams if c["name"] in off)
 
 
+@given(data=st.data(), rate=FRAME_RATES, seconds=st.floats(60, 300), n=st.integers(1, 3), m=st.integers(1, 3))
+def test_campy_align_takes_off_just_the_cameras_slow_for_a_while(data, rate, seconds, n, m):
+	# However mild and however short beside the recording, one camera or several, at once or not: off when its count puts a
+	# frame a pulse or more from where it was, and only then (at some rates the count stays right). And the cameras on the
+	# trigger stay, with timestamps up to 35 % of a period off
+	pauses = {data.draw(st.floats(1, seconds)): (data.draw(st.integers(1, 200)), data.draw(st.floats(0, 0.99)))
+		for _ in range(data.draw(st.integers(0, 4)))}
+	pulses, cams, slow = Pulses(rate, seconds, pauses), [], []
+
+	def Camera(name, times, jitters):
+		cams.append(dict(name=name, ratcam=False, triggered=True, warnings=[], meta={"frameRate": rate}, frame=np.arange(1,
+			len(times) + 1), t=np.sort(Stamps(data, times, [j / rate for j in jitters]))))
+
+	for i in range(n):
+		Camera("on{}".format(i), pulses[data.draw(st.integers(0, 50)):], (0.0, 6e-4, 0.05, 0.1) if i == 0 else
+			(0.0, 6e-4, 0.05, 0.1, 0.2, 0.35))
+	for i in range(m):
+		share = data.draw(st.sampled_from([0.95, 0.975, 2 / 3, 0.677, 0.9]) | st.floats(0.52, 0.985))
+		length = max(data.draw(st.floats(0.5, 30)), 3 / (rate * (1 - share))) # three pulses lost, or more
+		start = data.draw(st.floats(1, max(1, seconds - length - 3)))
+		slow.append(Frames(pulses, lambda t: 1 / (share * rate) if start <= t < start + length else 0.0))
+		Camera("slow{}".format(i), slow[-1], (0.0, 6e-4, 0.02))
+	for c in cams:
+		c["usable"] = align.CountTriggers(c, 1 / rate)
+	align.OffTrigger(cams, 1 / rate)
+	assert all(c["usable"] for c in cams[:n])
+	count = np.concatenate([[0], np.cumsum(np.rint(np.diff(pulses) * rate))]) # each pulse's number, through the pauses
+	for times, c in zip(slow, cams[n:]):
+		wrong = np.abs(c["k"] - np.interp(times, pulses, count)).max()
+		assert not (c["usable"] and wrong > 1.2) and (c["usable"] or wrong > 0.4), (wrong, c["warnings"])
+
+
 # ------------------------------------------------------------------ the recording watch
 
 class Recording:

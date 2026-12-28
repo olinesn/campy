@@ -1735,3 +1735,16 @@ def test_a_camera_faster_than_the_trigger_is_not_called_slower_at_the_end(monkey
 	paced(rig, 5, 60, 40, 40, 40)
 	rig.watch.Stop()
 	assert len(rig.Sent()) == 2 and "slower" not in rig.Sent()[-1] and not alerts(rig, "cameras/slow")
+
+
+def test_one_stop_as_a_recording_ends_is_not_a_slow_camera(monkeypatch, tmp_path):
+	# 4 s without a frame, and a few seconds later the end: its missed pulses are said, and are all there is to say
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	paced(rig, 20, 40, 40, 40, 40)
+	paced(rig, 4, 40, 0, 40, 40)
+	rig.Pause(1, 159)
+	paced(rig, 4, 40, 40, 40, 40)
+	rig.watch.Stop()
+	assert ", no frame for 159 trigger pulses the other cameras got" in rig.Sent()[-1] and "slower" not in rig.Sent()[-1]

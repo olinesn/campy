@@ -803,9 +803,10 @@ def test_a_camera_slow_for_a_while_is_not_aligned(tmp_path, rate, lost, seconds)
 	summary, text = run(tmp_path)
 	b = summary["cameras"]["CamB"]
 	assert b["aligned"] is False and b["frames_per_s"] == pytest.approx(rate, abs=0.05)
-	n = int(b["warnings"][-1].split(" frames/s for ")[1].split(" of its ")[0])
-	assert n == pytest.approx(rate * seconds, abs=3)
-	assert " from frame 400" in b["warnings"][-1] and "and the trigger at 40.00: " in b["warnings"][-1]
+	n = int(b["warnings"][-1].split(" frames/s for about ")[1].split(" of its ")[0])
+	assert n == pytest.approx(rate * seconds, rel=0.02, abs=16)
+	assert int(b["warnings"][-1].split(" from frame ")[1].split(" on,")[0]) == pytest.approx(4000, abs=8)
+	assert "and the trigger at 40.00: " in b["warnings"][-1]
 	assert summary["cameras"]["CamA"]["aligned"] and summary["cameras"]["CamC"]["aligned"]
 
 
@@ -894,3 +895,59 @@ def test_of_two_cameras_near_the_rate_set_the_nearer_is_on_the_trigger(tmp_path)
 	triggered_camera(tmp_path, "CamB", 1, 600)
 	summary, _ = run(tmp_path)
 	assert [summary["cameras"][n]["aligned"] for n in ("CamA", "CamB")] == [False, True]
+
+
+def off_trigger(tmp_path, *cameras, frame_rate=60):
+	# Which of these cameras are not aligned: (rate, how unsteady) each
+	for i, (fps, jitter) in enumerate(cameras):
+		own_rate_camera(tmp_path, "Cam{}".format(i), fps, seconds=30, jitter_s=jitter / fps, frame_rate=frame_rate, seed=i)
+	return [i for i, c in enumerate(run(tmp_path)[0]["cameras"].values()) if not c["aligned"]]
+
+
+def test_a_trigger_a_little_fast_beside_a_slow_camera(tmp_path):
+	# Two cameras at 60.6 say so; the third, at 59.9, is nearer to the rate set
+	assert off_trigger(tmp_path, (60.6, 0), (60.6, 0), (59.9, 0)) == [2]
+
+
+def test_two_cameras_that_free_run_alike_do_not_take_the_one_on_the_trigger_off(tmp_path):
+	assert off_trigger(tmp_path, (66, 0), (66, 0), (60, 0)) == [0, 1]
+
+
+def test_a_slow_camera_beside_one_with_unsteady_timestamps(tmp_path):
+	# Its timestamps are a quarter of a period off, but they keep to a beat of about 60, and nothing keeps to 40.6
+	assert off_trigger(tmp_path, (40.6, 0), (60, 0.25)) == [0]
+
+
+def test_cameras_at_one_and_a_half_pulses_a_step_do_not_say_what_the_trigger_is(tmp_path):
+	# Two at 40 of 60, whose steps are rounded to one pulse or two at random: with these seeds both count 60.6 a second, and
+	# would seem to agree on a trigger a little faster than there is
+	triggered_camera(tmp_path, "CamA", 1, 3600)
+	for name, seed in (("CamB", 129), ("CamC", 183)):
+		own_rate_camera(tmp_path, name, 40, seconds=60, jitter_s=5e-6, seed=seed)
+		assert align.OwnRate(align.LoadCamera(str(tmp_path / name))["t"], 1 / 60) == pytest.approx(60.63, abs=0.02)
+	summary, _ = run(tmp_path)
+	assert [summary["cameras"][n]["aligned"] for n in ("CamA", "CamB", "CamC")] == [True, False, False]
+
+
+def test_a_trigger_that_changed_its_rate_with_a_camera_that_started_late(tmp_path):
+	# CamB's first frame comes 20 s after CamA's: the change is at the same moment, by when the frames reached the computer
+	for name in ("CamA", "CamB"):
+		spell_camera(tmp_path, name, [(100, 105, 27.1)])
+	for name in ("frametimes.npy", "hosttimes.npy"):
+		a = np.load(tmp_path / "CamB" / name)
+		np.save(tmp_path / "CamB" / name, a[..., 800:] if a.ndim == 1 else np.array([np.arange(1, a.shape[1] - 799),
+			a[1, 800:] - a[1, 800]]))
+	assert [c["aligned"] for c in run(tmp_path)[0]["cameras"].values()] == [True, True]
+
+
+def test_two_pauses_with_one_frame_between_them(tmp_path):
+	# Neither lasts a whole number of periods (100.45 and 60.43): together they put the count almost a pulse off, once
+	t = np.arange(400) / 60 + np.where(np.arange(400) > 177, 100.45 / 60, 0) + np.where(np.arange(400) > 178, 60.43 / 60, 0)
+	folder = tmp_path / "CamA"
+	folder.mkdir()
+	np.save(folder / "frametimes.npy", np.array([np.arange(1, 401), t]))
+	np.save(folder / "hosttimes.npy", (HOST0 + t * 1e9 + 6e6).astype(np.int64))
+	write_meta(folder, cameraName="CamA", cameraMake="flir", frameRate=60, cameraTrigger="Line0")
+	own_rate_camera(tmp_path, "CamB", 50)
+	summary, _ = run(tmp_path)
+	assert [summary["cameras"][n]["aligned"] for n in ("CamA", "CamB")] == [True, False]
