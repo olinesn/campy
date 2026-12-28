@@ -14,8 +14,8 @@ Each step below is one section, so you can skip the ones you've done.
 
 **Tested on.** The steps below were run, as this page said at the time (each line says what wasn't), on a computer with a newly installed Miniforge (step 1 installs it) and campy's released version (`master`, which step 1's `git clone -b master` downloads):
 
-- **Linux** (Ubuntu 24.04), on a GMKtec EVO-X2 with an AMD Radeon 8060S GPU, on 2026-12-27, with campy 2.13.1 and the AMD GPU's install lines. [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export and drew the cage in 3D. The NVIDIA and no-GPU install line was installed and imported there too on 2026-12-20, with campy 2.12.0, but not run.
-- **Windows 11**, on a virtual machine with an NVIDIA RTX 4000 Ada, on 2026-12-27, with campy 2.13.1 and the NVIDIA GPU's install lines, typed into Miniforge Prompt. Every step passed, and luc3d.sleap.ai opened the export and drew the cage in 3D. The no-GPU install line ran there too on 2026-12-20, with campy 2.12.0, on the processor alone, through step 5, and luc3d.sleap.ai opened its export.
+- **Linux** (Ubuntu 24.04), on a GMKtec EVO-X2 with an AMD Radeon 8060S GPU, on 2026-12-28, with campy 2.14.0 and the AMD GPU's install lines. [luc3d.sleap.ai](https://luc3d.sleap.ai) opened the export and drew the cage in 3D. The NVIDIA and no-GPU install line was installed and imported there too on 2026-12-20, with campy 2.12.0, but not run.
+- **Windows 11**, on a virtual machine with an NVIDIA RTX 4000 Ada, on 2026-12-28, with campy 2.14.0 and the NVIDIA GPU's install lines, typed into Miniforge Prompt. Every step passed, and luc3d.sleap.ai opened the export and drew the cage in 3D. The no-GPU install line ran there too on 2026-12-20, with campy 2.12.0, on the processor alone, through step 5, and luc3d.sleap.ai opened its export.
 - **Mac** with Apple silicon (an M2 Pro, macOS 26), on 2026-12-20, with campy 2.12.0 and the page's Mac lines. luc3d.sleap.ai opened the export, without the cage, as with any 2.12.0 export (step 5).
 
 The runs were made by [scripts](../tools/quickstart_retest/README.md) that type the page's lines in one at a time, so they can be repeated whenever the page changes. They are for the people who keep this page up to date: you don't need them.
@@ -49,7 +49,7 @@ cd campy
 conda create -n campy-live python=3.12 -c conda-forge
 conda activate campy-live
 ```
-Then install PyTorch for your computer, sleap-nn and the viewer's packages. (PyQt5 draws campy's windows. `"PyQt5!=5.15.12"` means any version of it except 5.15.12, which crashed campy's camera-aiming window on Linux and Windows.) Not sure which GPU your computer has? On Windows, open Task Manager (Ctrl+Shift+Esc), click **Performance** on the left (if only icons show there, click ☰ at the top left to show their names), and read the name under each **GPU** (GPU 0, GPU 1 …). On Linux, `lspci | grep -i -E "vga|3d|display"` prints a line for each. A GPU with NVIDIA in its name takes your system's NVIDIA line; on Linux, one from AMD (`[AMD/ATI]`) takes the AMD line, which was tested only on the Radeon 8060S: if the check below prints `False` with it, make the tracking environment again (its `conda env remove` line is under [When something goes wrong](#when-something-goes-wrong)) and use the **No GPU** line this time. Anything else, or no GPU, takes the **No GPU** line.
+Then install PyTorch for your computer, sleap-nn and the viewer's packages. (PyQt5 draws campy's windows. `"PyQt5!=5.15.12"` means any version of it except 5.15.12, which crashed campy's camera-aiming window on Linux and Windows.) Not sure which GPU your computer has? On Windows, open Task Manager (Ctrl+Shift+Esc), click **Performance** on the left (if only icons show there, click ☰ at the top left to show their names), and read the name under each **GPU** (GPU 0, GPU 1 …). On Linux, `lspci | grep -i -E "vga|3d|display"` prints a line for each. A GPU with NVIDIA in its name takes your system's NVIDIA line; on Linux, one from AMD (`[AMD/ATI]`) takes the AMD line, which was tested only on the Radeon 8060S: if the check below still prints `False` with it after what is said there, make the tracking environment again (its `conda env remove` line is under [When something goes wrong](#when-something-goes-wrong)) and use the **No GPU** line this time. Anything else, or no GPU, takes the **No GPU** line.
 
 - **Mac** with Apple silicon (PyTorch uses the Mac's GPU). Apple menu ▸ **About This Mac** says which: **Chip** Apple M1, M2 … is Apple silicon; **Processor** … Intel is not. The line below doesn't work on an Intel Mac (PyPI's last PyTorch for it is 2.2, older than sleap-nn needs), and the Quickstart hasn't been tried on one. On Apple silicon:
   ```
@@ -69,7 +69,7 @@ Then install PyTorch for your computer, sleap-nn and the viewer's packages. (PyQ
   pip install "torch==2.14.*" "torchvision==0.29.*" --index-url https://download.pytorch.org/whl/rocm7.14
   pip install "sleap-nn>=0.3.5" opencv-python "PyQt5!=5.15.12"
   ```
-  These are the versions that were tested, on the EVO-X2's Radeon 8060S. The first line downloads about 9 GB, so allow for that on a slow connection and on the disk. Install torchvision in the same command as torch: pytorch.org's own ROCm command installs torch alone, and sleap-nn then brings PyPI's torchvision, which is built for CUDA. `campy-live` then stops at its start with `operator torchvision::nms does not exist`.
+  These are the versions that were tested, on the EVO-X2's Radeon 8060S. The first line downloads about 9 GB, so allow for that on a slow connection. On the disk, everything in this guide took 31 GB there (11.5 GB on Windows with an NVIDIA GPU). Install torchvision in the same command as torch: pytorch.org's own ROCm command installs torch alone, and sleap-nn then brings PyPI's torchvision, which is built for CUDA. `campy-live` then stops at its start with `operator torchvision::nms does not exist`.
 - **No GPU**, or a GPU that no line above is for (such as an AMD or Intel GPU on Windows), on Windows or Linux. It is the same line as Linux with an NVIDIA GPU: on Windows it installs PyTorch's build for the processor, and on Linux its CUDA build, a few GB, which runs on the processor too:
   ```
   pip install torch "sleap-nn>=0.3.5" opencv-python "PyQt5!=5.15.12"
@@ -87,13 +87,13 @@ To check PyTorch:
 ```
 python -c "import torch, torchvision; print(torch.__version__, torch.cuda.is_available())"
 ```
-It prints PyTorch's version, then `True` with an NVIDIA or AMD GPU (`False` on a Mac, which campy-live checks differently, with no GPU, and with an AMD GPU on Windows; on Windows, the No GPU line's version ends in `+cpu`). `False` with an NVIDIA GPU, or with an AMD GPU on Linux, means PyTorch can't use it, and campy-live would track on the processor, slowly: check that you picked your computer's line above, and the GPU's driver. With an NVIDIA GPU, type `nvidia-smi`: it should print the GPU's name and its driver's version. If it isn't found, install the driver ([NVIDIA's drivers](https://www.nvidia.com/en-us/drivers/) on Windows, `sudo ubuntu-drivers install` on Ubuntu) and restart the computer. Then open a terminal, `conda activate campy-live`, and type the check line again. An error here means torch and torchvision don't match ([When something goes wrong](#when-something-goes-wrong)).
+It prints PyTorch's version, then `True` with an NVIDIA or AMD GPU (`False` on a Mac, which campy-live checks differently, with no GPU, and with an AMD GPU on Windows; on Windows, the No GPU line's version ends in `+cpu`). `False` with an NVIDIA GPU, or with an AMD GPU on Linux, means PyTorch can't use it, and campy-live would track on the processor, slowly: check that you picked your computer's line above, and the GPU's driver. With an NVIDIA GPU, type `nvidia-smi`: it should print the GPU's name and its driver's version. If it isn't found, install the driver ([NVIDIA's drivers](https://www.nvidia.com/en-us/drivers/) on Windows, `sudo ubuntu-drivers install` on Ubuntu) and restart the computer. With an AMD GPU on Linux, the usual reason is that Ubuntu doesn't let your user use the GPU yet: type `sudo usermod -aG render,video $USER` (it asks for your password, which stays invisible as you type it), and restart the computer. A restart closes both terminals. Open one, type `conda activate campy-live` and then the check line again. For the other one, open a second terminal and type `conda activate campy`. An error here means torch and torchvision don't match ([When something goes wrong](#when-something-goes-wrong)).
 
 On the Mac, installing both took 2–4 minutes, most of it downloading PyTorch. On the EVO-X2, with the AMD lines, it took 2½ minutes, 1½ of them downloading PyTorch, on the lab's fast network. On the Windows machine, with the NVIDIA lines, it took 5 minutes on a fast network, 3½ of them for PyTorch's line and sleap-nn's: PyTorch's CUDA build is a 2.8 GB download. On a slower connection the download takes longer.
 
 ## 2. Get the quickstart data (80 MB)
 
-From the folder that holds your `campy` folder (not inside it: `cd ..` first), in either terminal:
+From the folder that holds your `campy` folder (not inside it: `cd ..` first), in either terminal (one opened anew after a restart is there already):
 
 - **Mac and Linux**:
   ```
@@ -121,7 +121,7 @@ The folder holds:
 
 ![The three quickstart videos at the same moment, 10 seconds in: five white mice in a dark box with a grid on its floor and walls, seen from the same side at three heights: from high up, looking down on the floor; from halfway up; and from low down, through a longer lens that shows the box's back wall nearly straight on. The two wider lenses bend the box's edges. In Camera0's view, the shiny surface in front of the box mirrors the mice, so they seem to be more than five.](images/quickstart-cameras.jpg)
 
-Run everything below from inside `campy-quickstart`, in both terminals: in the other one, `cd ../campy-quickstart`.
+Run everything below from inside `campy-quickstart`, in both terminals: in the other one, `cd ../campy-quickstart`. (In a terminal you opened anew since step 1, after a restart say, type its `conda activate` line first, then `cd campy-quickstart`.)
 
 ## 3. Start campy-live
 
@@ -133,7 +133,7 @@ It loads the model, warms it up, lists a few defaults that changed in earlier ve
 ```
 Waiting for the live feed of campy-live-0, campy-live-1, campy-live-2 (campy-acquire with liveFeed True)...
 ```
-Leave it waiting. It took 12 s on the Mac. On Linux with an NVIDIA or AMD GPU, the first start also builds a faster, compiled copy of the model, which takes up to about 40 s once ([Live tracking](live-tracking.md#compiled-networks---engine-on-by-default-with-a-gpu)): 25 s in all on the EVO-X2. On Windows, the install lines above leave out the packages that build it, so campy-live says `--engine auto: neither TensorRT ... nor Triton ... is installed; so the networks run in torch`. That is expected here, and it still tracked every set; the same Live tracking section shows how to add them. On the Windows machine's first start it took 43 s in the first run, 19 s of it before campy-live printed its first line, and 25 s and 23 s in two later runs. On an AMD GPU, a `MIOpen(HIP): Warning` line and a few `xnack 'Off' was requested` lines come first; they are harmless.
+Leave it waiting. It took 12 s on the Mac. On Linux with an NVIDIA or AMD GPU, the first start also builds a faster, compiled copy of the model, which takes up to about 40 s once ([Live tracking](live-tracking.md#compiled-networks---engine-on-by-default-with-a-gpu)): 25 s in all on the EVO-X2. On Windows, the install lines above leave out the packages that build it, so campy-live says `--engine auto: neither TensorRT ... nor Triton ... is installed; so the networks run in torch`. That is expected here, and it still tracked every set of frames (one from each camera); the same Live tracking section shows how to add them. On the Windows machine's first start it took 43 s in the first run, 19 s of it before campy-live printed its first line, and 25 s and 23 s in two later runs. On an AMD GPU, a `MIOpen(HIP): Warning` line and a few `xnack 'Off' was requested` lines come first; they are harmless.
 
 Starting it first means it tracks the recording from its first frame.
 
@@ -168,7 +168,7 @@ In the `campy-live` terminal, export the results into the recording's folder (pu
 ```
 campy-live-export 2026-10-23_14-05-09 --log campy-live_2026-10-23_14-05-11.npy
 ```
-It takes a few seconds, writes `campy-live.slp` into the recording's folder, and prints that folder's full path: it is the folder to pick in LUC3D below.
+It takes a few seconds, writes `campy-live.slp` into the recording's folder, and prints that folder's full path: it is the folder to pick in LUC3D below. (Its last line names another way, `Load Session Folder`, which opens the 2D alone. Use the steps below, which bring the 3D too.)
 
 Then open [luc3d.sleap.ai](https://luc3d.sleap.ai) in Chrome or Edge (LUC3D needs their file access; in Brave it says how to turn it on). Ubuntu comes with Firefox only: install [Google Chrome](https://www.google.com/chrome/) first, by typing these two lines into one terminal: `curl -LO https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb`, then `sudo apt install ./google-chrome-stable_current_amd64.deb` (it asks for your password, which stays invisible as you type it).
 
@@ -203,6 +203,6 @@ The quickstart model was trained on about 1,000 frames of three mice from severa
 - **`campy-live` keeps waiting** after the recording started: `liveFeed: True` must be in the config (or `--liveFeed True` on the command line), and both programs must run on the same computer.
 - **Every set "misaligned"**: the cameras' frames came at different moments. With emulated cameras this means a very busy computer; close other programs.
 - **`campy-live-export` says "the log's frames are not this recording's"**: the log is from another recording. Use the `.npy` that campy-live wrote during this one.
-- **`campy-live` stops at its start with `RuntimeError: operator torchvision::nms does not exist`**: torch and torchvision don't match, usually because torch came from PyTorch's own site and torchvision from PyPI. Make the tracking environment again: `conda deactivate`, then `conda env remove -n campy-live`. Then open a new terminal and type step 1's tracking-environment lines for your computer again, from the first one, `cd campy`.
+- **`campy-live` stops at its start with `RuntimeError: operator torchvision::nms does not exist`**: torch and torchvision don't match, usually because torch came from PyTorch's own site and torchvision from PyPI. Make the tracking environment again: `conda deactivate`, then `conda env remove -n campy-live`, and answer each of its questions with `y` and Enter (Enter alone means no to one of them). Then open a new terminal and type step 1's tracking-environment lines for your computer again, from the first one, `cd campy`.
 
 [Troubleshooting](troubleshooting.md) covers more.

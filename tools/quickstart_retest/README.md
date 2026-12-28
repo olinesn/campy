@@ -31,6 +31,8 @@ On 21 December 2026, with campy 2.13.0 just released, the same two runs from `ma
 
 On 27 December 2026, with campy 2.13.1 just released, again from `master`: the GMKtec EVO-X2 took 207 s (PyTorch's ROCm build 121 s, 25 s for campy-live to start), and the Windows 11 virtual machine 444 s (PyTorch's CUDA build 99 s, sleap-nn 107 s, 27 s for campy-live to start; other programs' load ran beside it, so take these as rough). Both tracked all 600 sets, and pip chose PyQt5 5.15.13. `luc3d_check.mjs` passed on both exports, and its screenshots show the cage in 3D.
 
+On 28 December 2026, with campy 2.14.0 just released, again from `master`: the GMKtec EVO-X2 took 195 s (PyTorch's ROCm build 112 s, 25 s for campy-live to start), and the Windows 11 virtual machine 429 s (PyTorch's CUDA build 106 s, sleap-nn 108 s, 25 s for campy-live to start; other programs' load ran beside it, so take these as rough). Both tracked all 600 sets. `luc3d_check.mjs` passed on both exports, and its screenshot of the EVO-X2's shows the cage in 3D.
+
 **On a shared computer** that runs timing tests, set `QS_GUARD` to a script that, when sourced, takes the computer's lock and runs `run.sh` under it. rig-lock's `rig_guard.sh` does this ([Timing tests on a shared machine](../../docs/development.md#timing-tests-on-a-shared-machine)):
 ```
 QS_GUARD=~/sleap-bench/rig_guard.sh RIG_OWNER=<you> RIG_TAG=qs tools/quickstart_retest/run.sh --platform linux-amd --scratch ...

@@ -1200,6 +1200,24 @@ Notes on the measurements:
 
   To 3D at p99, the Pro Max Slim gained 0.9 ms in both three-camera checks, and the Pro Tower Plus 0.9 ms with three cameras and 0.7 ms in the replay. The two Linux machines, where `--spin-ms` is off, didn't change. The locks ended `RIG_CLEAN` on the EVO-X2 and the Jetson, and `RIG_CLEAN_BACKGROUND` on the two Windows machines (mostly their security software). The Pro Max Slim's times at 2.13.0 are those of its clean rerun. None of the first checks after the update was contaminated this time, after the 2-minute wait. Each check was one run.
 
+- At 1:00 PM on 28 December the lab machines moved on to campy 2.14.0, the release (the tag `v2.14.0`, `4f0dc2e`, pull request 844), from the tag `v2.13.1`, each under its lock: the two Dells and the Jetson at 1:00 PM, the Windows virtual machine at 1:05 PM and the EVO-X2 at 1:07 PM, once their locks were free. The cluster's campy copy moved with them. The two Dells were not in use that day, so the owner had them updated in the daytime, the Pro Tower Plus with a daytime override of its lock that was ended straight after. campy was reinstalled (`--no-deps -e`) in each machine's environments, and every one now reports 2.14.0. For these machines it brings:
+  - **A camera slower than its trigger is said** as it records and on the panel's card (828, 832), and `campy-align` refuses it (833). Recordings aligned by an older campy need `campy-align` again before `campy-labsync`.
+  - **`campy-live` goes on when a stalled camera comes back** (840). In 2.10.0 to 2.13.1 it crashed.
+  - **The Live ephys card** finds a SpikeGLX run that was restarted while its reader was held up (835).
+
+  On each machine every module that imported before still imports, and every config still loads, with the old code and the new: the Pro Max Slim's sixteen, the Pro Tower Plus's seven, the EVO-X2's five and the Jetson's two (the VM has none). Each launch check's colour-range line reads OK.
+
+  The camera machines then ran their rig checks, the same scripts as at 2.13.1, each under its lock: the two Dells and the Jetson at 1:03–1:06 PM, the EVO-X2 at 1:35–1:38 PM. Every frame was recorded, no set was skipped or misaligned, and every run tracked from frame 1. The times are those of 2.13.1. Latency p50 / inference p50 / to 3D p50 / to 3D p99, in ms:
+
+  | Machine | One camera | Three cameras | Three-camera replay | Against 2.13.1 at p50 |
+  |---|---|---|---|---|
+  | Pro Max Slim | 2.6 / 2.3 | 6.1 / 5.6 / 6.8 / 7.3 | 6.9 / 5.6 / 7.6 / 8.3 | within 0.04 ms |
+  | Pro Tower Plus | 3.0 / 2.7 | 7.4 / 6.9 / 8.2 / 9.1 | 9.6 / 6.9 / 10.3 / 11.4 | within 0.04 ms |
+  | EVO-X2 | 3.5 / 3.1 | 6.6 / 5.7 / 7.4 / 8.2 | 6.2 / 5.6 / 6.9 / 7.6 | within 0.02 ms |
+  | Jetson AGX Orin | 4.7 / 4.0 | 11.3 / 10.1 / 13.4 / 14.8 | 11.4 / 10.1 / 13.4 / 14.3 | within 0.08 ms |
+
+  The locks ended `RIG_CLEAN` on the Pro Tower Plus, the EVO-X2 and the Jetson, and `RIG_CLEAN_BACKGROUND` on the Pro Max Slim (its security software). Each check was one run. They use emulated cameras and a recorded replay, so no slow or stalled camera, no Pico and no SpikeGLX was part of them.
+
 ## Four cameras on the Pro Max Slim (26 October 2026)
 
 A fourth FLIR camera joined the Pro Max Slim's three, on the same trigger. `campy-session` recorded the four at 30 fps for 10 minutes, twice with 3 mice in the cage and four times with 5, while `campy-live` tracked them in 3D with a new 4-camera calibration and `campy-live-view` showed it. Defaults of 2.2.0rc1 (fixed crops, CUDA graphs, TensorRT); every camera kept all 18,000 of its frames each time. Times in ms, median / p99:
