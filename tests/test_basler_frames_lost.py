@@ -1,7 +1,8 @@
 """
 What a Basler camera loses before its frames reach campy (failed grabs, frames its block ID skipped), the launch check
-of its exposure against the trigger period, and its frames' times, against a stand-in for pypylon. The stand-in does what pypylon's own
-documentation and pylon's emulated camera say; tests/test_basler_emulator.py runs the same module on that camera.
+of its exposure against the trigger period, and its frames' times, against a stand-in for pypylon. The stand-in does
+what pypylon's own documentation and pylon's emulated camera say; tests/test_basler_emulator.py runs the same module
+on that camera.
 """
 
 import csv
@@ -391,8 +392,8 @@ def ticks(frequency, *pulses):
 
 @pytest.mark.parametrize("frequency", [125_000_000, 1_000_000_000])
 def test_a_gige_cameras_frame_times_are_in_seconds(basler, tmp_path, capsys, frequency):
-	# An ace GigE camera's clock ticks every 8 ns, and every 1 ns with PTP. Read as ns, 8 ns ticks gave frames 3.1 ms
-	# apart at 40 fps, and an end line that said 320 fps
+	# A first-generation ace GigE camera's clock ticks every 8 ns, and every 1 ns with PTP. Read as ns, 8 ns ticks gave
+	# frames 3.1 ms apart at 40 fps, and an end line that said 320 fps
 	camera = Basler(ticks(frequency, *range(12)), GevTimestampTickFrequency=frequency)
 	_, times, meta = record(tmp_path, camera, 12)
 	assert np.allclose(times[1], np.arange(12) / 40, rtol=0, atol=1e-9)

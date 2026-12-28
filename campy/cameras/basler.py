@@ -332,8 +332,9 @@ def GetImageArray(grabResult):
 
 
 # A timestamp counts the camera's clock ticks (pypylon: "the camera specific tick
-# count"): 1 GHz, so ns, on every USB camera and most others, but 125 MHz (8 ns)
-# on ace GigE cameras without PTP. A GigE camera says which in this feature
+# count"): 1 GHz, so ns, on USB cameras and ace 2 GigE cameras (a2A), but 125 MHz
+# (8 ns) on first-generation ace GigE cameras (acA) without PTP. A GigE camera
+# says which in this feature
 # (Basler's product documentation, Timestamp)
 TICK_FREQUENCY = "GevTimestampTickFrequency"
 TICK_FREQUENCY_DEFAULT = 1_000_000_000
