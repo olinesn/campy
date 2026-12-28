@@ -1,0 +1,26 @@
+# How long dev's test runs take, looked at each week (tools/ci_time.py). It fails when the slowest job of dev's middle run
+# passes the limit, and GitHub then mails the one who last changed the schedule. Each time CI was made faster in November
+# and December 2026, new tests used it up again within weeks, and the owner was the first to notice, by waiting.
+# It doesn't run on pull requests, and nothing requires it: one slow run says little, and must not hold up a merge.
+name: CI time
+
+on:
+  schedule:
+    - cron: "37 6 * * 1"   # Mondays, 06:37 UTC
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  time:
+    name: How long dev's test runs take
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: The slowest job of dev's middle run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci_time.py --repo "${{ github.repository }}" --limit-min 10
