@@ -288,6 +288,25 @@ def test_a_free_running_camera_left_alone_is_said_by_its_name(monkeypatch, tmp_p
 	assert sorted(critical(rig)) == ["Camera0/no-frames", "Camera1/no-frames", "Camera2/no-frames"]
 
 
+def test_the_last_of_several_free_running_cameras_is_said_by_its_name_too(monkeypatch, tmp_path):
+	rig = made(monkeypatch, tmp_path, FREE, FREE)
+	rig.Run(20)
+	rig.Run(30, cameras=[0])
+	rig.Run(16, cameras=[])
+	assert sorted(critical(rig)) == ["Camera0/no-frames", "Camera1/no-frames"]
+
+
+def test_a_ratcams_frames_are_no_frames_again_from_the_trigger(monkeypatch, tmp_path):
+	# Every camera stopped; the RatCam is back for good, the trigger for 6 s only, and Camera2 never
+	rig = made(monkeypatch, tmp_path, RATCAM, FLIR, FLIR)
+	rig.Run(20)
+	rig.Run(16, cameras=[])
+	rig.Run(6, cameras=[0, 1])
+	rig.Run(20, cameras=[0])
+	assert sorted(critical(rig)) == ["Camera2/no-frames", "trigger/stopped"]
+	assert [event for key, event, _ in alerts(rig) if key == "trigger/stopped"] == ["problem"]
+
+
 def test_the_only_camera_of_a_recording_is_said_as_before(monkeypatch, tmp_path):
 	rig = made(monkeypatch, tmp_path, FLIR)
 	rig.Run(20)
