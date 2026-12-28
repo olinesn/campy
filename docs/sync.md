@@ -363,12 +363,19 @@ Each camera's `trigger_check` in `alignment.json` is one of:
 - **6 %** is the 3 % and the 3 % that a trigger board without a crystal can itself be off. With such a board, every recording's cameras are `unconfirmed` (one Uno R4 Minima ran about 1 % off): use a board with a crystal.
 - **Most cameras slow, without a count:** nothing is refused when more cameras are slow than kept up. All are `unconfirmed`. So are both of two cameras that are apart from each other, unless more of the others agree with one of them.
 - **A RatCam that stopped before the cameras did** (or began after them) counts only what it saw. For the rest, the cameras are held against each other, and one alone is `unconfirmed`.
+- **A pause of more than 2.5 hours that nothing counted** makes the cameras `unconfirmed`: a camera's own clock doesn't say to the pulse how long it was. The Pico's log does, when some camera has every pulse of at least one bout.
 - **What it can't see:** every camera slow by less than 0.1 % with only a rate; and with no record at all, every camera (or the only one) slower than the trigger by less than 3 %; and in a Pico session of which no camera has one whole bout, a camera slow by less than 0.01 %.
 - **What to do about a refused camera:** check its exposure time and, for a FLIR camera, its USB limit ([alerts](alerts.md)). Its video plays, but don't match its frames with the other cameras'.
 
 A recording aligned by an earlier campy has no `trigger_check`: run `campy-align` on it again.
 
-**Tested** on made-up recordings (`tests/test_triggercheck.py`, `tests/test_triggercheck_properties.py`), and on six real ones of up to 22 minutes (28 December 2026; 31 FLIR cameras; a Pico on the Dell Pro Max Slim FCS1250, and Nano ESP32 boards on a Dell Pro Tower Plus and a GMKtec EVO-X2). Every camera passed, its frames on the same triggers as before. Made slow afterwards, one camera and then every camera, each was refused or `unconfirmed` as the table says. `tools/align_compare.py` repeats that on any recording. Not tested on a real recording: a box's count, a RatCam's, and one with every camera really slow.
+**Tested** on made-up recordings (`tests/test_triggercheck.py`, `tests/test_triggercheck_properties.py`), and on real ones (28 December 2026):
+
+- **27 recordings with good cameras** (147 FLIR cameras in all): 16 with a Pico on the Dell Pro Max Slim FCS1250, one of them of 24 hours and 288 bouts, and 11 with a Nano ESP32 on a Dell Pro Tower Plus and a GMKtec EVO-X2, up to 28 minutes. Every camera passed, its frames on the same triggers as before.
+- **The same, with cameras made slow afterwards,** one and then all: each was refused or `unconfirmed`, as the tables say.
+- **20 recordings of June 2026 with one camera really slow** (27.09 of 40 frames a second, an external trigger): that camera was refused in every one, and the other seven passed.
+
+`tools/align_compare.py` does the first two on any recording. Not tested on a real recording: a box's count, a RatCam's, and one with every camera really slow.
 
 ## Checking that cameras expose together
 `campy-synctest` checks from a recording that triggered cameras really expose at the same moment, and says how far apart they are, by filming one LED that the trigger controller blinks from the same clock as the trigger.
