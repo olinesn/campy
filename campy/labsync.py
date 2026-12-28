@@ -494,10 +494,20 @@ def CameraStream(folder, name, cam_folder, cf, rule):
 		windows.insert(0, dict(from_lab_ns=int(lab[have[0]]), to_lab_ns=int(lab[have[-1]]),
 			from_board_us=int(board_us[have[0]]), to_board_us=int(board_us[have[-1]]), why=doubt))
 		status = np.where(status == "fit", "unsure", status)
+	# A RatCam's frames before its first SYNC pulse or after its last: campy-align carries those on by the camera's own clock
+	outside = np.array([r.get("between_pulses", "1") != "1" for r in rows], bool)
+	idx = np.flatnonzero(outside & (status != "none"))
+	for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1) if len(idx) else ():
+		windows.append(dict(from_lab_ns=int(lab[run[0]]), to_lab_ns=int(lab[run[-1]]), from_board_us=int(board_us[run[0]]),
+			to_board_us=int(board_us[run[-1]]), why="{} frames {} its SYNC pulses: placed by the camera's own clock, which drifts "
+			"from the trigger's".format(len(run), "before" if run[0] == 0 or not (~outside[:run[0]]).any() else "after")))
+	status = np.where(outside & (status == "fit"), "unsure", status)
 	out = [dict(frame=int(f), trigger=t, board_us=int(b), lab_ns=int(l) if s != "none" else "", status=s)
 		for f, t, b, l, s in zip(frames, (r["trigger"] for r in rows), board_us, lab, status)]
 	none = int((status == "none").sum())
 	record.update(Span(lab, status), frames_without_lab_time=none)
+	if outside.any():
+		record["frames_outside_pulses"] = int(outside.sum())
 	err = ClockError(cf)
 	# With its start in doubt, the camera's own part has no estimate, nor has the total
 	record["error_p99_us"] = dict(recorder_to_board=0.0, board_to_lab=err, total=err) if doubt is None else dict(

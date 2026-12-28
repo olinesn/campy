@@ -21,7 +21,7 @@ from campy import align, box, configurator, labsync, manifest, syncmatch
 from campy.iobox import clockfile
 from campy.trigger import arduino, trigger
 from labclock_sim import Board, DAY_NS, LAB0_NS
-from test_align import HOST0, triggered_camera
+from test_align import HOST0, ratcam, triggered_camera
 from test_openephys import record_node
 
 FS = 25_000 # the audio's samples a second (RECORDER's stand-in's rate)
@@ -1143,6 +1143,33 @@ def test_streams_whose_files_would_be_one_are_refused_before_anything_is_written
 def test_a_recording_without_sync_json_is_refused(tmp_path):
 	with pytest.raises(labsync.LabSyncError, match="no sync.json"):
 		labsync.Run([str(tmp_path)], say=lambda *_: None)
+
+
+@pytest.mark.parametrize("start_s,last_s", [(0.1, SECONDS), (0.1, 60), (-1.0, SECONDS), (-1.0, 60)], ids=["every frame "
+	"between pulses", "cable off after a minute", "grabbing before the trigger", "both"])
+def test_a_ratcams_frames_outside_its_sync_pulses_are_not_verified(rec, start_s, last_s):
+	# campy-align carries them on by the camera's own clock and says so (between_pulses 0). They read "fit" and the camera
+	# "meets", 5.4 ms off three minutes after its last pulse (red team, redteam-2)
+	sync, board = start(rec, ready=("Eye",)), Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	rise = syncmatch.FrameRule.Read(sync).RiseUs(np.arange(SECONDS * 60)) / 1e6
+	ratcam(rec, "Eye", 0, 0, start_s=start_s, duration_s=SECONDS - 0.4 - start_s, pulse_times=list(rise[rise < last_s]))
+	align.Run(str(rec), log=lambda *_: None)
+	_, text, s = run(rec)
+	with open(rec / "Eye" / "aligned.csv", newline="") as f:
+		between = [r["between_pulses"] == "1" for r in csv.DictReader(f)]
+	assert [r["status"] == "fit" for r in rows(rec, "Eye")] == between
+	assert [r["status"] == "unsure" for r in rows(rec, "Eye")] == [not b for b in between]
+	said = [w["why"] for w in s["Eye"]["not_verified"]]
+	if all(between):
+		assert start_s > 0 and last_s == SECONDS and s["Eye"]["verdict"] == "meets" and not said
+		return
+	n = [0, 0] # frames before the first pulse, and after the last
+	n[0], n[1] = between.index(True), between[::-1].index(True)
+	assert s["Eye"]["verdict"] == "not verified" and s["Eye"]["frames_outside_pulses"] == sum(n)
+	assert [w.split(" its SYNC pulses")[0] for w in said] == ["{} frames {}".format(k, where) for k, where in zip(n, ("before",
+		"after")) if k] and all(w in text for w in said)
 
 
 def test_tai_text_counts_days_from_1970_tai():
