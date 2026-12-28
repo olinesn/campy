@@ -749,6 +749,21 @@ def test_one_late_pulse_in_a_streams_short_last_piece_never_reads_meets(rec, joi
 	assert s["mic"]["verdict"] == "meets"
 
 
+@pytest.mark.parametrize("join_s,pulses", [(120, 1), (150, 2), (210, 1), (240, 2)])
+def test_a_late_pulse_after_the_last_line_was_fitted_moves_nothing(rec, join_s, pulses):
+	# One or two pulses into a new 30 s piece are too few for a line, so the one before goes on through them: a late one is
+	# in no fit, and every row is right
+	sync, board = start(rec), Board()
+	up = syncmatch.SyncEdges(sync, 400e6)[0] / 1e6
+	last = np.searchsorted(up, join_s) + pulses - 1
+	seconds = (up[last] + up[last + 1]) / 2
+	clock(rec, sync, board, seconds=seconds)
+	session(rec, board)
+	_, _, s = run(rec, "--stream", "openephys:probeA={}".format(edges(rec, sync, seconds=seconds, rate=30_000,
+		late=(last, 1000))))
+	assert worst_us(rec, "probeA", board, rate=30_000) < 34 and s["probeA"]["verdict"] == "meets"
+
+
 def test_one_pulse_moves_a_line_by_what_leaving_it_out_changes():
 	x = np.array([0.0, 0.6, 1.1, 2.0, 2.7, 3.1]) * 1e6
 	y = np.array([3.0, -2.0, 5.0, 1.0, 613.0, -4.0])

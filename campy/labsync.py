@@ -349,8 +349,12 @@ def WorstStretch(kind, cf, board_us, status, res_us=None, cmap=None):
 		runs = np.split(np.arange(len(b)), cut)
 		starts, ends = np.array([b[r[0]] for r in runs]), np.array([b[r[-1]] for r in runs])
 		line = cmap.Segment(board_us / 1e6) # each row's line, those with no lab time included: they are in its fit too
+		if len(cmap.lines) > 1: # but not the 1 or 2 of a piece too short for a line: the one before goes on through them
+			window = np.unique(board_us // int(STRETCH_S * 1e6), return_inverse=True, return_counts=True)
+			line = np.where(window[2][window[1]] >= 3, line, -1)
+		at = cmap.Segment(b / 1e6)
 		own = Joins(cmap, b, runs, [max(np.abs(clockfile.LocalOffset(res_us[on][r])).max(), OnePulseMoves(*(x[line ==
-			line[on[r[0]]]] for x in (board_us, res_us)), b[r[[0, -1]]])) for r in runs])
+			at[r[0]]] for x in (board_us, res_us)), b[r[[0, -1]]])) for r in runs])
 		off = np.array([box[(hi >= s) & (lo <= e)].max(initial=0.0) for s, e in zip(starts, ends)])
 	if not len(starts):
 		return None
