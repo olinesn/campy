@@ -192,18 +192,29 @@ def Cameras(folder):
 
 def SlowCameras(folder):
 	"""
-	{name: why} of every triggered camera that did not keep to the trigger, as campy-align says (alignment.json's
+	{its folder's name: why} of every triggered camera that did not keep to the trigger, as campy-align says (alignment.json's
 	frames_per_s). It has no aligned.csv, so Cameras alone would leave it out, and the recording's status with it.
 	A camera that isn't triggered has no trigger to keep to, and is not one of these.
 	"""
 	try:
 		with open(os.path.join(folder, "alignment.json"), encoding="utf-8") as f:
 			data = strictjson.load(f)
-		return {name: "campy-align: it ran at {:.2f} frames/s, and the trigger at {:.2f}, so none of its frames has a "
+		slow = {name: "campy-align: it ran at {:.2f} frames/s, and the trigger at {:.2f}, so none of its frames has a "
 			"trigger, nor a lab time".format(cam["frames_per_s"], data["trigger_rate_hz"])
 			for name, cam in sorted(data["cameras"].items()) if not cam["aligned"] and "frames_per_s" in cam}
-	except (OSError, ValueError, KeyError, TypeError, AttributeError):
+	except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
 		return {} # no alignment.json, or not one that says: every camera with an aligned.csv is in doubt then (StartDoubt)
+	except OSError as e: # another program holds it: it could name a slow camera
+		raise LabSyncError("{} can't be read ({}), so nothing says which cameras kept to the trigger: close what has it "
+			"open, and run campy-labsync again".format(e.filename or "alignment.json", e.strerror or e))
+	if not slow:
+		return {}
+	from campy import align
+	folders = {} # alignment.json goes by the camera's name, and every other stream by its folder's, which can be renamed
+	for path in glob.glob(os.path.join(glob.escape(folder), "*", "metadata.csv")):
+		at = os.path.basename(os.path.dirname(path))
+		folders[str(align.ReadMetadata(path).get("cameraName", at))] = at
+	return {folders.get(name, name): why for name, why in slow.items()}
 
 
 def AudioFiles(folder):

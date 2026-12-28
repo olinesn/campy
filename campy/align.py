@@ -55,12 +55,12 @@ from campy import livehealth, newfiles, segments, strictjson, syncmatch
 
 IRREGULAR = 0.25   # a step this far from a whole number of periods is not a clean trigger step
 NOT_PERIODIC = 0.2 # more irregular steps than this share: not a periodic trigger
-OFF_TRIGGER = 0.002, 0.03 # a camera's count of the pulses this share (and 2) off the others': it did not keep to the
-                   # trigger. The second for unsteady timestamps, whose steps are themselves miscounted now and then
-OFF_BEAT = 0.25    # below this, frames keep to no beat (OnBeat: 1 for steady ones, 0.37 for 35 % of a period off at random)
-BEAT_FRAMES = 16   # OnBeat and Spells look at this many frames at a time
-STEADY = 0.9       # OnBeat of a camera whose steps are worth looking at one by one (Spells)
-UNEVEN = 0.1       # Spells: a step this far from a whole number of periods is not from one pulse to another
+LAGS = 8, 16, 64, 256, 512 # Adrift: a camera's time and its count of the pulses are compared over this many steps
+DRIFT = 0.75       # and are this many periods apart, for a camera that doesn't keep to the trigger: 0.15 % of 512
+SAME_RATE = 0.002  # two cameras' rates this near are of one trigger (their clocks differ by about 0.01 %)
+STEADY = 0.12      # Unsteadiness of a camera whose timestamps can be followed step by step, of a period
+OFF_BEAT = 0.25    # below this, frames keep to no beat (OnBeat: 0.37 for timestamps up to 35 % of a period off at random)
+BEAT_FRAMES = 16   # OnBeat looks at this many frames at a time
 UNSURE = 0.3       # a start offset this far from a whole number of triggers could be off by one
 FRAME_LAG = 0.2    # see Starts: frames reach the computer after their trigger's pulse does
 WINDOW = 50        # arrivals per window when fitting a clock to the computer's (ClockMap)
@@ -340,18 +340,81 @@ def OnBeat(t, period):
 	return float(np.median(np.abs(np.exp(2j * np.pi * (runs / period)).mean(1))))
 
 
-def Spells(t, period):
+def Unsteadiness(t, period):
 	"""
-	Where a camera whose timestamps are steady did not keep to the trigger for a while: which of its steps are in a
-	stretch of BEAT_FRAMES of which most are not a whole number of periods (one is at the end of a pause).
+	How far from even a camera's timestamps are, in periods: how much each step differs from the one before, but for
+	whole periods (missed pulses). About how far off the timestamps are, at whatever rate the camera ran, or changed to.
 	"""
-	ratio = np.diff(t) / period
-	uneven = (np.abs(ratio - np.rint(ratio)) > UNEVEN) | (ratio < 0.5)
-	many = np.convolve(uneven, np.ones(BEAT_FRAMES), "valid") > BEAT_FRAMES / 2 if len(uneven) >= BEAT_FRAMES else np.zeros(0)
-	within = np.zeros(len(uneven) + 1, np.int64) # +1 where such a stretch begins, -1 after its end
-	np.add.at(within, np.nonzero(many)[0], 1)
-	np.add.at(within, np.nonzero(many)[0] + BEAT_FRAMES, -1)
-	return uneven & (np.cumsum(within)[:-1] > 0)
+	change = np.diff(t, 2) / period
+	return float(np.median(np.abs(change - np.rint(change)))) if len(change) else 0.0
+
+
+def Adrift(t, period):
+	"""
+	Where a camera whose timestamps are steady doesn't keep to a trigger of this period: (which of its steps, over which
+	the time and its count of the pulses (each step rounded to whole ones) come more than DRIFT apart within LAGS steps;
+	and which of those in the shortest such stretches). On the trigger the two stay together: a missed pulse is a step
+	of two, and a frame timed late makes one step longer and the next one shorter. At any other rate, however near, each
+	step adds to the difference. A step over a pause of the trigger, which need not last a whole number of periods, is
+	taken as one that does.
+	"""
+	x = np.diff(t) / period
+	off = x - np.rint(x)
+	even = np.abs(off) <= np.clip(4 * np.median(np.abs(off)), 0.02, 0.25)
+	few = np.convolve(~even, np.ones(9))[4:4 + len(x)] <= 3 # at another rate, most steps nearby are uneven
+	pause = ~even & (x > 1.5 * max(1, np.median(x))) & few
+	apart = np.concatenate([[0], np.cumsum(np.where(pause, 0, off))])
+	adrift, shortest = np.zeros(len(x), bool), np.zeros(len(x), bool)
+	for lag in LAGS:
+		far = np.nonzero(np.abs(apart[lag:] - apart[:-lag]) > DRIFT)[0] if lag < len(apart) else ()
+		if len(far):
+			ends = np.zeros(len(x) + 1, np.int64) # +1 where such a stretch begins, -1 after its end
+			np.add.at(ends, far, 1)
+			np.add.at(ends, far + lag, -1)
+			within = np.cumsum(ends)[:-1] > 0
+			shortest = shortest if adrift.any() else within
+			adrift |= within
+	return adrift, shortest
+
+
+def OwnRate(t, nominal):
+	"""
+	The pulses a second that a camera's frames say, or None: over stretches of 64 of its usual steps, and the middle one
+	of those, so that no pause, missed pulse or while at another rate counts.
+	"""
+	steps = np.diff(t)
+	steps = steps[steps <= 1.5 * np.median(steps)]
+	n = max(1, len(steps) // 64)
+	size = min(64, len(steps))
+	seconds = steps[:n * size].reshape(n, size).sum(1)
+	pulses = np.rint(steps[:n * size] / nominal).reshape(n, size).sum(1)
+	some = (seconds > 0) & (pulses > 0)
+	return float(np.median(pulses[some] / seconds[some])) if some.any() else None
+
+
+def TriggerPace(cams, nominal):
+	"""
+	The trigger's pulses a second, from the cameras' own (OffTrigger's), or None when no camera keeps to one: the
+	fastest, since a camera can only be slower than its trigger. But one alone that is faster than frameRate may
+	free-run, and is passed over. Near frameRate if any is, and best of a camera with a frame at every pulse (at just
+	under every other one, two slow cameras can agree on a faster trigger than there is).
+	"""
+	def Near(rate):
+		return not livehealth.Slower(rate, 1 / nominal) and not livehealth.Slower(1 / nominal, rate)
+	own = [(x["rate"], x["every"]) for x in cams if x["steady"] and x["rate"] and not
+		Adrift(x["t"], 1 / x["rate"])[0].mean() > 0.5] # (at one and a half pulses a step it keeps to none)
+	near = [(rate, every) for rate, every in own if Near(rate)]
+	if not near and any(not x["steady"] and OnBeat(x["t"], nominal) >= OFF_BEAT for x in cams):
+		return 1 / nominal # as near as unsteady timestamps tell
+	best = near or own
+	rates = sorted((rate for rate, every in best if every or not any(e for _, e in best)), reverse=True)
+
+	def Shared(rate):
+		return sum(abs(other / rate - 1) <= SAME_RATE for other in rates) > 1
+	for rate in rates:
+		if Shared(rate) or (near and rate * nominal <= 1 + SAME_RATE):
+			return rate
+	return min(rates, key=lambda rate: abs(rate * nominal - 1)) if near else max(rates, default=None)
 
 
 def OffTrigger(cams, nominal):
@@ -359,72 +422,56 @@ def OffTrigger(cams, nominal):
 	Takes the triggered cameras that did not keep to the trigger off its
 	timeline (usable False, with a warning). One that ran slower takes a frame
 	when it is done with the last, not at a pulse, and each would be put on a
-	pulse further and further from its own. Its steps alone can't say so: at 36 of
-	40 fps they are regular, of a period of its own. Three ways to tell, each
-	against the other cameras:
-	- its count of the pulses (Steps) over the time they took is not the trigger's
-	  rate, 27 a second where the others count 40. Counted while it had frames: a
-	  pause need not last a whole number of periods, and rounds the count.
-	  Cameras on the trigger agree to about 0.01 % (their clocks), so OFF_TRIGGER
-	  is much tighter than the 3 % they are watched by as they record
-	  (livehealth.Slower), which counts a few seconds' frames;
-	- its frames keep to no beat of the trigger's (OnBeat). At 40 of 60 fps, a
-	  few us of unsteady timestamps round each step of 1.5 pulses to 1 or to 2 at
-	  random, and the count comes out right. A camera on the trigger keeps to the
-	  beat however unsteady its timestamps are;
-	- it was so for a while only (Spells): the pulses it missed then are not
-	  known, nor which pulse any later frame is of.
-	The trigger's rate is one that most cameras keep to by both of the first two,
-	at about frameRate if there is one near it, and best one at which a camera
-	takes a frame at every pulse: two slow ones can agree on another, each counted
-	as taking every second pulse of it. Without one, nothing says which camera is
-	off.
-	"""
-	counted, each = [], {} # each: whether a camera takes a frame at each pulse, or most
-	for c in cams:
-		k, t = (c["q"], c["pulse_t"]) if c["ratcam"] else (c["k"], c["t"])
-		if t[-1] > t[0]:
-			# Its pulses a second while it had frames, over how long, and whether its timestamps are steady: by the beat of
-			# its own usual step, or of the pulses in it (two, for a camera that takes every other one)
-			steps = np.diff(t)
-			step = float(np.median(steps))
-			ran = steps <= 1.5 * step
-			span = float(steps[ran].sum())
-			pulses = max(1, int(np.rint(step / nominal)))
-			if span > 0:
-				counted.append((c, t, float(np.diff(k)[ran].sum()) / span, span, step > 0 and
-					OnBeat(t, step / pulses) >= STEADY))
-				each[id(c)] = pulses == 1
+	pulse further and further from its own; so would every later frame of one that
+	was slow for a while. Each camera is followed step by step against the trigger
+	(Adrift), so it makes no difference how long the recording is, how slow the
+	camera was, or for how long. A camera with unsteady timestamps can't be: it is
+	off when its frames keep to no beat of the trigger's (OnBeat).
 
-	def Keeps(t, rate, span, steady, trigger):
-		# Whether a camera's times are of this trigger's pulses, by its own count of them (rate) and by the beat
-		return abs(rate - trigger) * span <= max(2, OFF_TRIGGER[0 if steady else 1] * trigger * span) and \
-			OnBeat(t, 1 / trigger) >= OFF_BEAT
-	rates = [x[2] for x in counted if x[2] > 0]
-	near = [rate for rate in rates if not livehealth.Slower(rate, 1 / nominal) and not livehealth.Slower(1 / nominal, rate)]
-	kept = {trigger: [each[id(x[0])] for x in counted if Keeps(*x[1:], trigger)] for trigger in near or rates}
-	votes = {trigger: (any(by), len(by)) for trigger, by in kept.items()}
-	if not any(kept.values()):
-		return # the trigger keeps no beat (random), or not this one (frameRate is wrong)
-	trigger = max(votes, key=lambda rate: (votes[rate], -abs(rate - 1 / nominal) if near else rate))
-	trigger = float(np.median([x[2] for x in counted if Keeps(*x[1:], trigger)]))
-	spells = {id(c): Spells(t, 1 / trigger) for c, t, _, _, steady in counted if steady}
-	if all(spell.any() for spell in spells.values()):
-		spells = {} # every camera's: the trigger's own
-	for c, t, *x in counted:
-		step, spell = np.diff(t), spells.get(id(c), np.zeros(0, bool))
-		if spell.sum() > len(step) / 2:
-			spell = np.zeros(0, bool) # not for a while: a rate of its own
-		elif not spell.any() and Keeps(t, *x, trigger):
+	Another camera (or a RatCam, by its pulses) has to have kept to the trigger at
+	that moment to say so. What every camera has at once is the trigger's own: its
+	rate changed, it keeps no beat, or frameRate is wrong.
+	"""
+	seen = []
+	started = [c["pulse_host_ns"] if c["ratcam"] else c.get("host_ns") for c in cams if not c["ratcam"] or "pulse_host_ns" in c]
+	known = len(started) == len(cams) and all(ns is not None and len(ns) for ns in started) # when each one's first came
+	for i, c in enumerate(cams):
+		t = np.asarray(c["pulse_t"] if c["ratcam"] else c["t"], float)
+		usual = float(np.median(np.diff(t)))
+		if usual > 0:
+			pulses = max(1, int(np.rint(usual / nominal))) # two, for a camera that takes every other one
+			seen.append({"cam": c, "t": t, "at": started[i][0] / 1e9 if known else 0.0, "every": pulses == 1,
+				"steady": Unsteadiness(t, nominal) <= STEADY, "rate": OwnRate(t, nominal)})
+	trigger = TriggerPace(seen, nominal)
+	if trigger is None:
+		return
+	for x in seen:
+		if x["steady"]:
+			x["off"], x["shortest"] = Adrift(x["t"], 1 / trigger)
+		else:
+			x["off"] = x["shortest"] = np.full(len(x["t"]) - 1, OnBeat(x["t"], 1 / trigger) < OFF_BEAT)
+	for x in seen:
+		if x["cam"]["ratcam"]:
 			continue
-		if c["ratcam"]:
+		times = x["at"] + x["t"][1:] - x["t"][0]
+		kept = np.zeros(len(times), bool) # whether another camera kept to the trigger just then, and a second around it
+		for y in seen:
+			if y is not x:
+				ends = y["at"] + y["t"] - y["t"][0]
+				count = np.concatenate([[0], np.cumsum(y["off"])])
+				first, last = (np.clip(np.searchsorted(ends, times + s), 0, len(count) - 1) for s in (-1, 1))
+				kept |= (times > ends[0]) & (times <= ends[-1]) & (count[last] == count[np.maximum(first - 1, 0)])
+		if not (x["off"] & kept).any():
 			continue
+		c, steps = x["cam"], np.diff(x["t"])
+		slow = x["shortest"] & kept if (x["shortest"] & kept).any() else x["off"] & kept
+		part = slow.sum() < 0.9 * kept.sum()
 		c["usable"] = False
-		c["frames_per_s"] = 1 / float(np.median(step[spell] if spell.any() else step)) # (the trigger may have paused)
+		c["frames_per_s"] = 1 / float(np.median(steps[slow]))
 		c["warnings"].append("ran at {:.2f} frames/s{}, and the trigger at {:.2f}: its frames are not of the trigger's "
-			"pulses{}, so it is not aligned (no aligned.csv)".format(c["frames_per_s"], " for {} of its {} frames".format(
-			int(spell.sum()), len(t)) if spell.any() else "", trigger, " from frame {} on".format(
-			int(c["frame"][np.argmax(spell)])) if spell.any() else ""))
+			"pulses{}, so it is not aligned (no aligned.csv)".format(c["frames_per_s"], " for about {} of its {} frames".format(
+			int(slow.sum()), len(steps) + 1) if part else "", trigger, " from frame {} on".format(
+			int(c["frame"][np.argmax(slow)])) if part else ""))
 
 
 def CountPulses(cam, nominal):
@@ -718,7 +765,14 @@ def Run(folder, log=print):
 	if rule is not None and rule.rule == syncmatch.EXACT:
 		# Only for the exact rule: a recording by the floor rule (every one before it) reads as it always did
 		summary["trigger_period_rule"] = dict(rule.Record(), rises=rule.Describe(), from_file=rule_from)
-	for c in cams:
+	# The old alignment.json goes first, then the old aligned.csv of a camera that is not aligned, and the new
+	# alignment.json comes last: stopped anywhere (a full disk, a file open in another program), no file is left that
+	# vouches for such a camera. What reads an aligned.csv doubts it without an alignment.json that describes it
+	try:
+		os.remove(os.path.join(folder, "alignment.json"))
+	except FileNotFoundError:
+		pass
+	for c in sorted(cams, key=lambda c: c["usable"]):
 		path = os.path.join(c["folder"], "aligned.csv")
 		if c["usable"]:
 			WriteAligned(c)

@@ -189,47 +189,58 @@ def First(text):
 def Alerts(folder):
 	"""
 	(alerts, totals). alerts: each alert's {kept (its kind in KEPT, the recording watch's; else None), critical (ever),
-	text and at (its last critical event's, else its last open one's), resolved, state}. An alert's text is as it was
-	then: its counts are not the recording's totals. totals: the recording watch's of those kinds, {kind: text}.
+	text and at (its last critical event's, else its last open one's), resolved, state}; and {unread: text} for a log that
+	is there and can't be read. An alert's text is as it was then: its counts are not the recording's totals. totals:
+	the recording watch's of those kinds, {kind: text}.
 	"""
 	alerts, totals = collections.OrderedDict(), {}
 	for name in ALERT_LOGS:
 		try:
-			f = open(os.path.join(folder, name), encoding="utf-8", errors="replace")
-		except OSError:
+			with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
+				events = f.readlines()
+		except FileNotFoundError:
 			continue
-		with f:
-			for line in f:
-				try:
-					event = strictjson.loads(line)
-				except ValueError:
-					continue
-				key, state = event.get("key"), event.get("state")
-				kind = str(key or "").rpartition("/")[2] if name == ALERT_LOGS[0] else None
-				if event.get("event") == "total" and kind in KEPT and event.get("text"):
-					totals[kind] = event["text"]
-				if not key or state not in ("open", "resolved"):
-					continue # a note, a ping, a send that failed: not an alert's state
-				a = alerts.setdefault((name, key), {"kept": kind if kind in KEPT else None, "critical": False, "text": None, "at": None,
-					"resolved": None, "state": None})
-				if state == "open":
-					if a["state"] != "open":
-						a["resolved"] = None # open again
-					critical = event.get("severity") == "critical"
-					if critical or not a["critical"]:
-						a["text"], a["at"] = event.get("text"), event.get("time")
-					a["critical"] = a["critical"] or critical
-				else:
-					a["resolved"] = event.get("time")
-				a["state"] = state
+		except OSError as e: # another program holds it, or this user may not read it: not the same as no alerts
+			alerts[name] = {"unread": "{} can't be read just now ({}): what went wrong may be missing here".format(name,
+				e.strerror or e)}
+			continue
+		for line in events:
+			try:
+				event = strictjson.loads(line)
+			except ValueError:
+				continue
+			key, state = event.get("key"), event.get("state")
+			kind = str(key or "").rpartition("/")[2] if name == ALERT_LOGS[0] else None
+			if event.get("event") == "total" and kind in KEPT:
+				totals[kind] = event.get("text")
+			if not key or state not in ("open", "resolved"):
+				continue # a note, a ping, a send that failed: not an alert's state
+			a = alerts.setdefault((name, key), {"kept": kind if kind in KEPT else None, "critical": False, "text": None,
+				"at": None, "resolved": None, "state": None})
+			if state == "open":
+				if a["state"] != "open":
+					a["resolved"] = None # open again
+				critical = event.get("severity") == "critical"
+				if critical or not a["critical"]:
+					a["text"], a["at"] = event.get("text"), event.get("time")
+				a["critical"] = a["critical"] or critical
+			else:
+				a["resolved"] = event.get("time")
+			a["state"] = state
+	for a in alerts.values():
+		if a.get("kept") == "missed" and "the other cameras got" not in str(a["text"]):
+			a["kept"] = None # with no other camera to say, it can as well be the trigger's pause
 	return list(alerts.values()), totals
 
 
 def AlertLines(folder, read=None):
 	# read: Alerts(folder), already read
 	alerts, totals = read or Alerts(folder)
-	lines = [("warn", totals[kind]) for kind in KEPT if kind in totals]
+	lines = [("warn", totals[kind]) for kind in KEPT if totals.get(kind)]
 	for a in alerts:
+		if "unread" in a:
+			lines.append(("warn", a["unread"]))
+			continue
 		when = "still open at the end" if a["state"] == "open" else "resolved at {}".format(Clock(a["resolved"]))
 		if a["critical"]:
 			lines.append(("bad", "Critical at {}, {}: {}".format(Clock(a["at"]), when, First(a["text"]))))
@@ -256,17 +267,20 @@ def Summary(folder):
 	if not folder or not os.path.isdir(folder):
 		return None
 	cams = Cameras(folder)
-	alerts, totals = Alerts(folder)
+	alerts, totals = read = Alerts(folder)
+	unread = any("unread" in a for a in alerts)
 	end = NoVideo(folder)
 	if end is not None:
 		# The panel's Video switch off: the Pico and SpikeGLX, no cameras
 		lines = [("ok", end.get("text") or "Video off: no cameras")] if end.get("clean") else \
 			[("bad", "Video off: {}".format(end.get("why")))]
 	else:
-		lines = CameraLines(cams, bool(totals) or any(a["kept"] for a in alerts)) if cams else [("bad", "No camera saved anything: no camera folder with a metadata.csv")]
-	lines += AlertLines(folder, (alerts, totals))
+		apart = unread or any(totals.values()) or any(a["kept"] for a in alerts)
+		lines = CameraLines(cams, apart) if cams else [("bad", "No camera saved anything: no camera folder with a metadata.csv")]
+	lines += AlertLines(folder, read)
 	level = min((level for level, _ in lines), key=ORDER.get)
-	return {"level": level, "lines": [{"level": level_, "text": text} for level_, text in lines], "cameras": len(cams)}
+	summary = {"level": level, "lines": [{"level": level_, "text": text} for level_, text in lines], "cameras": len(cams)}
+	return dict(summary, again=True) if unread else summary # (again: to be made again, though no file changes)
 
 
 def Signature(folder):
@@ -295,7 +309,8 @@ class Cache:
 		try:
 			sig = Signature(folder)
 			if sig != self.sig:
-				self.summary, self.sig = Summary(folder), sig
+				self.summary = Summary(folder)
+				self.sig = None if self.summary.get("again") else sig
 		except Exception as e: # never the page's status for it
 			self.summary, self.sig = {"level": "warn", "lines": [{"level": "warn", "text":
 				"Could not read what went wrong in this recording: {}".format(e)}], "cameras": 0}, None
