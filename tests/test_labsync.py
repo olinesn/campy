@@ -11,7 +11,7 @@ of its samples, from the real sync.json's plan, and campy-labsync reads it with 
 simulated time: nothing waits.
 """
 
-import builtins, csv, errno, json, os, wave
+import builtins, csv, errno, json, os, unicodedata, wave
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -897,6 +897,23 @@ def test_a_clock_file_that_does_not_name_its_recording_is_refused(rec, key, said
 	assert s["CamA"]["verdict"] == "no lab time"
 
 
+def test_a_route_b_file_with_no_seed_is_for_a_recording_with_no_sync_line_not_this_one(rec):
+	# Only route b can fit a recording with no sync line, so its file may have no seed; but every recording read here has a
+	# sync line. It was taken on its time 0 alone
+	sync = start(rec)
+	board = Board()
+	pps, heard = board.Pps(SECONDS, t0_board_us=T0)
+	fit = clockfile.FitRouteB(pps, heard, t0_board_us=T0)
+	cameras(rec)
+	session(rec, board)
+	for seed, verdict in ((None, "no lab time"), (sync["seed"], "meets")):
+		clockfile.Write(str(rec), "rig-box", {"b": fit}, "b", recording={"sync_seed": seed, "t0_board_us": T0,
+			"folder": rec.name}, **GOOD)
+		out, _, s = run(rec)
+		assert s["CamA"]["verdict"] == verdict, out["clock"]
+		assert ("no sync_seed" in out["clock"].get("why", "")) == (seed is None)
+
+
 def test_a_sync_json_without_the_boards_counter_cannot_vouch_for_a_clock_file(rec):
 	# A trigger that isn't the box's board (trigger.ino) says nothing of the board's counter
 	sync = start(rec)
@@ -1163,6 +1180,37 @@ def test_streams_whose_files_would_be_one_are_refused_before_anything_is_written
 		run(rec, *more)
 	assert name in str(e.value)
 	assert not list(rec.glob("*_labtime.csv")) and not (rec / "labclock.json").exists()
+
+
+ACCENTS = [unicodedata.normalize(form, "Rat\u00f3n") for form in ("NFD", "NFC")] # one name, encoded in two ways
+
+
+def test_two_names_whose_accents_are_encoded_differently_are_refused_before_anything_is_written(rec):
+	# A camera's folder named with a letter and its accent apart, and --stream as typed: one file on a Mac. The run stopped halfway
+	# with "a full disk, or a file open elsewhere?", the camera's file holding the recorder's rows
+	folder, typed = ACCENTS
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	(rec / "CamA").rename(rec / folder)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=60)
+	with pytest.raises(labsync.LabSyncError, match="two streams named alike: .*how an accent is encoded"):
+		run(rec, "--stream", "openephys:{}={}".format(typed, node))
+	assert not list(rec.glob("*_labtime.csv")) and not (rec / "labclock.json").exists()
+
+
+@pytest.mark.parametrize("left,name", [ACCENTS, ACCENTS[::-1], ("CamA", "cama")], ids=["NFD", "NFC", "case"])
+def test_a_file_left_under_a_name_like_a_streams_is_that_streams_only_where_the_disk_keeps_one(tmp_path, left, name):
+	# Called another stream's on a Mac, the file stayed beside a labclock.json that says the stream has none. On Linux the
+	# two are two files: the one left is not this stream's to remove, and the run names it
+	left, name = left + labsync.SUFFIX, name + labsync.SUFFIX
+	(tmp_path / left).write_text("an earlier run's")
+	one = (tmp_path / name).exists()
+	there = os.listdir(tmp_path)
+	stream = dict(name=name[:-len(labsync.SUFFIX)])
+	assert labsync.Earlier(str(tmp_path), [stream]) == ((there, []) if one else ([], there))
+	assert labsync.Earlier(str(tmp_path), [dict(stream, file=name)]) == ([], [] if one else there)
 
 
 def test_a_recording_without_sync_json_is_refused(tmp_path):
