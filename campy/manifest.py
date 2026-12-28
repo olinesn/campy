@@ -618,7 +618,8 @@ OPENED_KEYS = ("cameraModel", "cameraFirmware", "cameraSerialNo", "frameWidth", 
 	"pixelFormatInput", "exposureTimeInUs", "gain", "gamma", "resultingFrameRate", "ratcamFirmware")
 TOTAL_KEYS = (("framesGrabbed", "totalFrames"), ("seconds", "totalTime"), ("framesWritten", "framesWritten"),
 	("framesDropped", "framesDropped"), ("framesLost", "flirFramesLost"), ("framesLost", "ratcamFramesLost"),
-	("framesIncomplete", "flirFramesIncomplete"),
+	("framesLost", "baslerFramesLost"),
+	("framesIncomplete", "flirFramesIncomplete"), ("framesIncomplete", "baslerFramesIncomplete"),
 	("cameraError", "cameraError"), ("videoError", "videoError"), ("frameTimesError", "frameTimesError"),
 	# restartFfmpeg: the video in several files (campy/segments.py), and the frames lost in stopped ffmpegs
 	("ffmpegRestarts", "ffmpegRestarts"), ("videoFiles", "videoFiles"), ("framesLostInEncoder", "framesLostInEncoder"),
