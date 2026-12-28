@@ -38,8 +38,7 @@ estimate and the verdict against its target (the lab clock design's accuracy tar
   fails         the error is over the target, over the whole stream or in any one stretch of about 30 s (worst_stretch
                 says which: 30 s is under 1% of an hour, so the whole stream's 99th percentile can't show it)
   no lab time   no usable iobox-clock.json (missing, refused by the box, for another recording, or 37 s off)
-  no match      the recorder's pulses could not be matched to sync.json, or its files could not be read; or a triggered
-                camera slower than the trigger (campy-align): none of its frames has a trigger
+  no match      the recorder's pulses could not be matched to sync.json, or its files could not be read
   reported      no target for this kind
 
 The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile: what the edges
@@ -212,35 +211,6 @@ def Cameras(folder):
 	"""[(name, its folder)] for every camera folder with an aligned.csv."""
 	return sorted((os.path.basename(os.path.dirname(p)), os.path.dirname(p))
 		for p in glob.glob(os.path.join(glob.escape(folder), "*", "aligned.csv")))
-
-
-def SlowCameras(folder):
-	"""
-	{its folder's name: why} of every triggered camera that did not keep to the trigger, as campy-align says
-	(alignment.json's frames_per_s), and of every camera that it says is aligned but whose aligned.csv is gone (a
-	campy-align stopped midway). Without an aligned.csv, Cameras alone would leave them out, and the recording's status
-	with them. A camera that isn't triggered has no trigger to keep to, and is not one of these.
-	"""
-	try:
-		with open(os.path.join(folder, "alignment.json"), encoding="utf-8") as f:
-			data = strictjson.load(f)
-		slow = {name: "campy-align: it ran at {:.2f} frames/s, and the trigger at {:.2f}, so none of its frames has a "
-			"trigger, nor a lab time".format(cam["frames_per_s"], data["trigger_rate_hz"])
-			for name, cam in sorted(data["cameras"].items()) if not cam["aligned"] and "frames_per_s" in cam}
-		aligned = [name for name, cam in sorted(data["cameras"].items()) if cam["aligned"]]
-	except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
-		return {} # no alignment.json, or not one that says: every camera with an aligned.csv is in doubt then (StartDoubt)
-	except OSError as e: # another program holds it: it could name a slow camera
-		raise LabSyncError("{} can't be read ({}), so nothing says which cameras kept to the trigger: close what has it "
-			"open, and run campy-labsync again".format(e.filename or "alignment.json", e.strerror or e))
-	from campy import align
-	folders = {} # alignment.json goes by the camera's name, and every other stream by its folder's, which can be renamed
-	for path in glob.glob(os.path.join(glob.escape(folder), "*", "metadata.csv")):
-		at = os.path.basename(os.path.dirname(path))
-		folders[str(align.ReadMetadata(path).get("cameraName", at))] = at
-	gone = {folders[name]: "alignment.json says it is aligned, but its aligned.csv is gone: run campy-align again" for name
-		in aligned if name in folders and not os.path.isfile(os.path.join(folder, folders[name], "aligned.csv"))}
-	return dict({folders.get(name, name): why for name, why in slow.items()}, **gone)
 
 
 def AudioFiles(folder):
@@ -769,11 +739,10 @@ def Run(argv=None, say=print):
 		rule, rule_problem = None, str(e)
 	if rule is None and rule_problem is None:
 		rule_problem = "neither sync.json nor campy-box's cameras.json says when the trigger's frames rise"
-	slow = SlowCameras(folder)
-	cameras = [(name, cam) for name, cam in Cameras(folder) if name not in slow]
+	cameras = Cameras(folder)
 	todo = [("audio", n, w, ch) for n, w, ch in AudioFiles(folder)]
 	todo += [(k, n, pth, 1) for k, n, pth in (ParseStream(s) for s in args.stream)]
-	CheckNames([name for name, _ in cameras] + list(slow) + [t[1] for t in todo])
+	CheckNames([name for name, _ in cameras] + [t[1] for t in todo])
 	for name, cam in cameras:
 		if rule is None:
 			streams.append(Finish(dict(name=name, kind="camera", recorder_to_board=dict(problem=rule_problem)), None,
@@ -784,8 +753,6 @@ def Run(argv=None, say=print):
 		if rows:
 			files[name + SUFFIX] = rows
 			record["file"] = name + SUFFIX
-	streams += [Finish(dict(name=name, kind="camera", recorder_to_board=dict(problem=why)), None, [], "no match")
-		for name, why in slow.items()]
 	for kind, name, path, channel in todo:
 		record, rows = RecorderStream(folder, kind, name, path, sync, cf, args.max_rate_error, channel, args.oe_line,
 			args.oe_stream)

@@ -1,6 +1,5 @@
 """Property tests (Hypothesis) for a camera slower than the trigger: what slower means and which rate is the trigger's
-(livehealth.Slower, TriggerRate), which cameras campy-align takes off the trigger's timeline (align.OffTrigger), and whom
-campy-acquire's recording watch blames (watch.Watch, with frametimes.TriggerGaps counting each camera's pulses as it does
+(livehealth.Slower, TriggerRate), and whom campy-acquire's recording watch blames (watch.Watch, with frametimes.TriggerGaps counting each camera's pulses as it does
 in a recording). Cameras and trigger are made up here, on simulated time, so whose fault it was is known: run with
 HYPOTHESIS_PROFILE=explore for many more random recordings (docs/development.md)."""
 
@@ -11,10 +10,10 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from hypothesis import assume, given
+from hypothesis import given
 from hypothesis import strategies as st
 
-from campy import align, endsummary, frametimes, livehealth, watch
+from campy import endsummary, frametimes, livehealth, watch
 
 from test_watch import Rig
 
@@ -78,82 +77,6 @@ def Stamps(data, times, jitters=(0.0, 1e-6, 1e-5)):
 	rng = np.random.default_rng(data.draw(st.integers(0, 2 ** 16)))
 	t = np.asarray(times) * (1 + data.draw(st.floats(-1e-4, 1e-4))) + rng.uniform(-jitter, jitter, len(times))
 	return t - t[0]
-
-
-# ------------------------------------------------------------------ campy-align
-
-@given(data=st.data(), rate=FRAME_RATES, seconds=st.floats(8, 60), n=st.integers(1, 4))
-def test_campy_align_takes_off_just_the_cameras_at_a_rate_of_their_own(data, rate, seconds, n):
-	pauses = {data.draw(st.floats(1, seconds)): (data.draw(st.integers(1, 200)), data.draw(st.floats(0, 0.99)))
-		for _ in range(data.draw(st.integers(0, 4)))}
-	pulses = Pulses(rate, seconds, pauses)
-	cams, off = [], []
-
-	def Camera(name, times):
-		frame = np.arange(1, len(times) + 1)
-		keep = np.ones(len(times), bool)
-		for _ in range(data.draw(st.integers(0, 2))): # frames campy dropped: their numbers are missing
-			keep[data.draw(st.integers(1, len(times) - 1))] = False
-		cams.append(dict(name=name, ratcam=False, triggered=True, warnings=[], meta={"frameRate": rate}, frame=frame[keep],
-			t=Stamps(data, times, (0.0, 1e-6, 1e-5, 0.02 / rate))[keep]))
-
-	for i in range(n): # on the trigger, some of its pulses missed, and started up to 50 pulses late
-		mine = pulses[data.draw(st.integers(0, 50)):]
-		for _ in range(data.draw(st.integers(0, 3))):
-			at = data.draw(st.integers(1, len(mine) - 2))
-			del mine[at:min(at + data.draw(st.integers(1, 10)), len(mine) - 1)]
-		Camera("on{}".format(i), mine)
-	for i in range(data.draw(st.integers(0, 2))):
-		share = data.draw(SLOW)
-		assume(all(abs(k * share - 1) > 0.03 for k in (2, 3))) # every 2nd or 3rd pulse: on the trigger, as it says
-		Camera("slow{}".format(i), Frames(pulses, lambda t: 1 / (share * rate)))
-		off.append(cams[-1]["name"])
-	if data.draw(st.booleans()): # one that free-runs, faster than the trigger
-		share = data.draw(st.sampled_from([4 / 3, 1.5, 1.25, 2, 2.5]) | st.floats(1.05, 3))
-		Camera("fast", np.arange(pulses[0], pulses[-1], 1 / (share * rate)))
-		off.append("fast")
-	for c in cams:
-		c["usable"] = align.CountTriggers(c, 1 / rate)
-	if data.draw(st.booleans()): # a RatCam on the same trigger, up to a tenth of its pulses electrical noise
-		noise = data.draw(st.lists(st.floats(pulses[0], pulses[-1]), max_size=len(pulses) // 10))
-		p = np.sort(np.concatenate([pulses, noise]))
-		cams.append(dict(name="eye", ratcam=True, triggered=False, warnings=[], pulse=np.arange(len(p)), pulse_t=p))
-		cams[-1]["usable"] = align.CountPulses(cams[-1], 1 / rate)
-	align.OffTrigger([c for c in cams if c["usable"]], 1 / rate)
-	assert sorted(c["name"] for c in cams if "frames_per_s" in c) == sorted(off)
-	assert not any(c["usable"] for c in cams if c["name"] in off)
-
-
-@given(data=st.data(), rate=FRAME_RATES, seconds=st.floats(60, 300), n=st.integers(1, 3), m=st.integers(1, 3))
-def test_campy_align_takes_off_just_the_cameras_slow_for_a_while(data, rate, seconds, n, m):
-	# However mild and however short beside the recording, one camera or several, at once or not: off when its count puts a
-	# frame a pulse or more from where it was, and only then (at some rates the count stays right). And the cameras on the
-	# trigger stay, with timestamps up to 35 % of a period off
-	pauses = {data.draw(st.floats(1, seconds)): (data.draw(st.integers(1, 200)), data.draw(st.floats(0, 0.99)))
-		for _ in range(data.draw(st.integers(0, 4)))}
-	pulses, cams, slow = Pulses(rate, seconds, pauses), [], []
-
-	def Camera(name, times, jitters):
-		cams.append(dict(name=name, ratcam=False, triggered=True, warnings=[], meta={"frameRate": rate}, frame=np.arange(1,
-			len(times) + 1), t=np.sort(Stamps(data, times, [j / rate for j in jitters]))))
-
-	for i in range(n):
-		Camera("on{}".format(i), pulses[data.draw(st.integers(0, 50)):], (0.0, 6e-4, 0.05, 0.1) if i == 0 else
-			(0.0, 6e-4, 0.05, 0.1, 0.2, 0.35))
-	for i in range(m):
-		share = data.draw(st.sampled_from([0.95, 0.975, 2 / 3, 0.677, 0.9]) | st.floats(0.52, 0.985))
-		length = max(data.draw(st.floats(0.5, 30)), 3 / (rate * (1 - share))) # three pulses lost, or more
-		start = data.draw(st.floats(1, max(1, seconds - length - 3)))
-		slow.append(Frames(pulses, lambda t: 1 / (share * rate) if start <= t < start + length else 0.0))
-		Camera("slow{}".format(i), slow[-1], (0.0, 6e-4, 0.02))
-	for c in cams:
-		c["usable"] = align.CountTriggers(c, 1 / rate)
-	align.OffTrigger(cams, 1 / rate)
-	assert all(c["usable"] for c in cams[:n])
-	count = np.concatenate([[0], np.cumsum(np.rint(np.diff(pulses) * rate))]) # each pulse's number, through the pauses
-	for times, c in zip(slow, cams[n:]):
-		wrong = np.abs(c["k"] - np.interp(times, pulses, count)).max()
-		assert not (c["usable"] and wrong > 1.2) and (c["usable"] or wrong > 0.4), (wrong, c["warnings"])
 
 
 # ------------------------------------------------------------------ the recording watch
@@ -297,20 +220,6 @@ class Drawn:
 
 	def kind(self, name):
 		return "late" if "0.02)" in name else "check" if "0.1" in name else None
-
-
-@pytest.mark.parametrize("rate, fps", [(60, 40), (60, 24), (50, 20), (60, 120)])
-def test_fuzz_1_a_camera_half_way_between_two_pulses_is_not_aligned(rate, fps):
-	# 10 us, the steps of a FLIR camera's timestamps, is enough: each step of 1.5 pulses is rounded to 1 or to 2 at random,
-	# and the count comes out right
-	pulses = np.arange(0, 60, 1 / rate)
-	own = np.arange(0, 60, 1 / fps) + np.random.default_rng(0).uniform(-5e-6, 5e-6, 60 * fps)
-	cams = [dict(name=name, ratcam=False, triggered=True, usable=True, warnings=[], frame=np.arange(1, len(t) + 1), t=t - t[0])
-		for name, t in (("on", pulses), ("own", own))]
-	for c in cams:
-		align.CountTriggers(c, 1 / rate)
-	align.OffTrigger(cams, 1 / rate)
-	assert [c["usable"] for c in cams] == [True, False]
 
 
 def test_fuzz_2_a_short_pause_is_not_in_the_rates_said_of_a_slow_camera():

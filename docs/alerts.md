@@ -126,7 +126,7 @@ A camera that can't keep up takes its next frame when it is done with the last, 
 - **What it needs:** two triggered cameras. One alone has none to be slower than: compare its rate on the panel or in campy-live-view with `frameRate`.
 - **One alert, not two.** The pulses a slow camera misses are counted in the end message, not sent as "misses trigger pulses" too, and `campy-watch` leaves the triggered cameras' rates to this alert.
 - **A pause of the trigger** goes by the cameras that keep up. A slow camera counts a pause in its own, longer time between frames (32 where the others count 48), and before, the cameras that keep up were each said to have missed the other 16 "that the other cameras got".
-- **Afterwards:** the panel's **How it went** says it, and [`campy-align`](sync.md#aligning-cameras-after-recording) doesn't put that camera on the trigger's timeline.
+- **Afterwards:** the panel's **How it went** says it. [`campy-align`](sync.md#aligning-cameras-after-recording) doesn't yet: it still calls such a camera aligned, each frame on a pulse further from its own, so don't use that camera's `aligned.csv` or its lab times.
 
 Checked on 27 December 2026 with the timestamps of 20 real recordings from June 2026 (their first 40 s), played through the watch: eight FLIR cameras on one 40 Hz trigger, one of them at 27.1 frames/s in every recording. It was named 8 s in, in all 20, and no other camera was blamed; with a camera that keeps up in its place, nothing was said. No camera was attached, and when each frame reached the computer was made up (6 ms after its time).
 

@@ -2,13 +2,12 @@
 A triggered camera slower than the trigger, end to end on simulated time: each camera's frames through campy's own
 grab loop (unicam.GrabFrames: its frametimes.npy, hosttimes.npy, metadata.csv and counters), those counters through the
 recording watch (watch.Watch: its alerts and alerts.log), and the folder they leave through the After the recording card
-(endsummary), campy-align, the post step and campy-labsync. Made-up timestamps, at the rates of one real case: 27.09
+(endsummary). Made-up timestamps, at the rates of one real case: 27.09
 frames a second beside a 39.96 Hz trigger. tests/test_watch.py has the watch's rules one by one.
 """
 
 import csv
 import ctypes
-import json
 import re
 import types
 from collections import deque
@@ -16,7 +15,7 @@ from collections import deque
 import numpy as np
 import pytest
 
-from campy import align, clock, configurator, endsummary, notify, post, status, watch
+from campy import clock, configurator, endsummary, notify, status, watch
 from campy.cameras import unicam
 
 from test_watch import Capture
@@ -134,17 +133,6 @@ def test_a_slow_camera_from_its_frames_to_the_card(tmp_path, monkeypatch):
 	assert s["level"] == "warn" and [x["text"] for x in s["lines"]] == [
 		"All 4 cameras: every frame that came was saved (1,625 to 2,397 frames)",
 		"1 of 4 cameras slower than the trigger: Camera1 27.1 of 40.0 frames/s"]
-	# campy-align, as the post step runs it: the three on the trigger's timeline, and not Camera1
-	state, text = post.Run(str(folder), {}, only=["align"])["align"]
-	assert (state, text) == ("done", "3 of 4 cameras on the trigger's timeline (alignment.json, aligned.csv); not on it, "
-		"at a rate of its own: Camera1 (27.1 frames/s, the trigger 40.0)")
-	cameras = json.loads((folder / "alignment.json").read_text())["cameras"]
-	assert [cameras["Camera{}".format(c)]["aligned"] for c in range(4)] == [True, False, True, True]
-	assert cameras["Camera1"]["warnings"] == ["1624 steps between frames are not a whole number of trigger periods",
-		"ran at 27.09 frames/s, and the trigger at 39.96: its frames are not of the trigger's pulses, so it is not "
-		"aligned (no aligned.csv)"]
-	assert cameras["Camera1"]["frames_per_s"] == 27.09 and cameras["Camera1"]["frames"] == 1625
-	assert not (folder / "Camera1" / "aligned.csv").exists() and (folder / "Camera0" / "aligned.csv").exists()
 
 
 def test_a_pause_after_the_first_frame_blames_no_camera(tmp_path, monkeypatch):
@@ -155,10 +143,6 @@ def test_a_pause_after_the_first_frame_blames_no_camera(tmp_path, monkeypatch):
 	assert sent[1].startswith("The trigger paused: all 4 cameras got no frame for the same 47 pulses ("), sent[1]
 	assert sent[2].startswith("Camera1: 2") and "slower than the trigger" in sent[2] and len(sent) == 4
 	assert "that the other cameras got" not in "\n".join(sent) and "the other cameras got" not in sent[3]
-	# campy-align goes by the cameras that keep up, too
-	summary = align.Run(str(folder), log=lambda t: None)
-	assert [(p["first_trigger"], p["triggers"]) for p in summary["trigger_pauses"]] == [(2, 47)]
-	assert [summary["cameras"][n].get("missed_by_camera") for n in ("Camera0", "Camera1", "Camera2")] == [0, None, 0]
 
 
 def test_pulses_missed_early_are_still_on_the_card(tmp_path, monkeypatch):
@@ -179,7 +163,6 @@ def test_cameras_that_keep_up_say_nothing(tmp_path, monkeypatch):
 	assert len(sent) == 2 and sent[1].split("\n")[0].endswith("ended after 1 min:")
 	assert endsummary.Summary(str(folder)) == {"level": "ok", "cameras": 3, "lines": [{"level": "ok",
 		"text": "All 3 cameras: every frame saved (2,397 frames each)"}]}
-	assert all(c["aligned"] for c in align.Run(str(folder), log=lambda t: None)["cameras"].values())
 
 
 @pytest.mark.parametrize("hz", [40.0, 36.0])

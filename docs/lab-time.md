@@ -66,7 +66,7 @@ It writes `labclock.json` (`campy-labclock/1`), with the box's clock (route, hol
 | **not verified** | part of the stream falls in a gap or holdover, the box's or the recorder's own (bridged, not verified), or outside the box's fit (no lab time there); or a camera's first trigger isn't certain |
 | **fails** | the error is over the target, over the whole stream or in any one stretch of about 30 s. `labclock.json` names the worst stretch (`worst_stretch`) and how many are over |
 | **no lab time** | no usable `iobox-clock.json` (see below) |
-| **no match** | the recorder's pulses could not be matched to `sync.json`, or the stream's files could not be read (a copy cut short), or a triggered camera ran slower than the trigger, so that `campy-align` could give none of its frames a trigger (`frames_per_s` in `alignment.json`); the other streams are graded all the same |
+| **no match** | the recorder's pulses could not be matched to `sync.json`, or the stream's files could not be read (a copy cut short); the other streams are graded all the same |
 | **reported** | a stream of kind `other`: no target |
 
 The targets, at the 99th percentile: cameras 20 µs (each trigger's lab time), audio 100 µs, Open Ephys, NI and OneBox streams 50 µs, probe streams 75 µs. The error estimate is the root sum of squares of the two fits' residuals at the 99th percentile. A single edge's residual includes its sampling error, which the fit averages over many edges, so the estimate errs high. It leaves out route a's stamp delay, a bias the box measures and subtracts.
