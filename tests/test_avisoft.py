@@ -1355,8 +1355,11 @@ def test_a_recorder_that_writes_nothing_while_it_runs_is_said(tmp_path, home, ri
 	# still_s 3 s: the stand-in writes every 0.1 s, so only the hang file holds it up that long, even on a busy CI runner
 	d, s, problems = the_devices(tmp_path, name="hangs.ini", ring=ring, still_s=3)
 	d.Before(s)
-	assert watch_until(d, s, 5, lambda: d.audio_written is not None), d.steps
-	assert d.audio_written[0][0] == ("ring" if ring else "wav")
+	# Not by its first look alone: while the ring buffer fills for the first time (1 s, here), each write covers the old
+	# pointer with samples before the new one is written, and a look in between goes by the .wav files
+	source = "ring" if ring else "wav"
+	assert watch_until(d, s, 10, lambda: d.audio_written is not None and d.audio_written[0][0] == source), (d.audio_written,
+		d.steps)
 	hang = tmp_path / "rec" / "audio" / "hang"
 	hang.write_text("") # the stand-in writes nothing while it is there
 	assert watch_until(d, s, 10, lambda: audio_step(d)["state"] == "failed"), d.steps
