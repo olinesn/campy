@@ -11,6 +11,7 @@ fit's first or last piece away from its join, one below its limit, and a crystal
 import functools, json, tempfile
 
 import numpy as np
+import pytest
 from hypothesis import assume, given
 from hypothesis import strategies as st
 
@@ -259,6 +260,17 @@ def test_a_step_hidden_in_a_gap_of_up_to_a_minute_is_found(made, gap_s, before):
 	fit = clockfile.FitEdges(up[keep], board.Lab(up[keep]) + step * (up[keep] > at), "a")
 	cf = read(fit)
 	assert cf.steps and "fit" not in cf.Lab(up)[1]
+
+
+@pytest.mark.parametrize("first,by", [(True, -1), (True, -2), (False, 1), (False, 2)], ids=["a pulse before the first join",
+	"two before the first join", "a pulse past the last join", "two past the last join"])
+def test_a_step_a_pulse_or_two_from_an_end_pieces_join_is_measured_whole(first, by):
+	# Too few of the end piece's own pulses are on its far side for StepInside: it measures the step from the piece beside
+	at = Board().SyncRises(sync(), 125)
+	lab = Board().Lab(at)
+	edge = int(np.searchsorted(at, clockfile.FitEdges(at, lab, "a")["segments"][1 if first else -1]["from_board_us"])) + by
+	segs = clockfile.FitEdges(at, lab + np.where(np.arange(len(at)) >= edge, 30_000, 0), "a")["segments"]
+	assert abs(segs[0 if first else -1]["residual_step_ns"] - 30_000) < 1_000
 
 
 @given(board=st.builds(Board, ppm=st.floats(-60, 60), wander_ns=st.floats(0, 4000), wander_s=st.floats(600, 3000)),
