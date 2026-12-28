@@ -15,7 +15,8 @@ and checks:
                    one alert too, which doesn't blame a trigger). Once it is
                    back, a camera without frames alertNoFramesSec after the
                    others' first is said by its name, and left out of "at
-                   once" from then on
+                   once" from then on. The last camera left on the trigger:
+                   the same alert, which says that it is the one or the other
   trigger pause    a triggered camera's own timestamps show trigger pulses
                    it got no frame for (status.Camera.Missed, counted by
                    frametimes.TriggerGaps). Every camera missing the same
@@ -680,24 +681,28 @@ class Watch:
 		rest = {c: gap for c, gap in gaps.items() if c not in dead}
 		quiet = [c for c, (gap, _) in rest.items() if gap > self.noFramesSec]
 		nearly = [c for c, (gap, _) in rest.items() if gap > self.noFramesSec - TOGETHER_S - EVERY_S]
-		together = len(rest) >= 2 and len(nearly) == len(rest) and camstatus.Together(rest[c][1] for c in nearly)
+		# The last one left on the trigger, of two or more: nothing can tell its stop from the trigger's
+		last = len(rest) == 1 and len(self.pulsed) >= 2 and not self.freeRunning and all(c in self.pulsed for c in rest)
+		together = len(nearly) == len(rest) and (last or camstatus.Together(rest[c][1] for c in nearly))
 		if together and len(quiet) == len(rest):
 			if self.freeRunning: # no trigger to blame: the cameras time their own frames
 				why = "They free-run, with no trigger: is the computer, or their USB, stuck?"
 			else:
 				why = "so the trigger has stopped ({}).".format(self.TriggerText())
 			self.backAt = None
-			self.Raise("trigger/stopped", notify.CRITICAL, "No camera has had a frame for {:.0f} s: {} {} stopped "
-				"together{}{}".format(min(gaps[c][0] for c in quiet), "the other" if dead else "all", len(rest),
-				". " if self.freeRunning else ", ", why))
+			since = "No camera has had a frame for {:.0f} s: ".format(min(gaps[c][0] for c in quiet))
+			self.Raise("trigger/stopped", notify.CRITICAL, since + ("{}, the last one with frames, has stopped too. The trigger "
+				"has stopped ({}), or that camera has.".format(self.names[quiet[0]], self.TriggerText()) if last else
+				"{} {} stopped together{}{}".format("the other" if dead else "all", len(rest), ". " if self.freeRunning else
+				", ", why)))
 			return
 		if together:
 			return # the others are about to be quiet too
-		if not quiet or over:
-			self.Clear("trigger/stopped", "Frames again" + (", but none from {}".format(", ".join(self.names[c] for c in dead)) if
-				dead else ""), now)
-		elif stopped:
-			return # some cameras have frames again, not all: still that
+		tell = [gap for c, (gap, _) in rest.items() if c in self.pulsed]
+		if stopped and (quiet and not over or tell and min(tell) > max(EVERY_S, 2 / self.frameRate)):
+			return # some cameras have frames again, not all; or they had, for a moment, and none has now: still that
+		self.Clear("trigger/stopped", "Frames again" + (", but none from {}".format(", ".join(self.names[c] for c in dead)) if
+			dead else ""), now)
 		for c in quiet:
 			Quiet(c)
 

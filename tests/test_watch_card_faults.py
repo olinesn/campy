@@ -258,6 +258,43 @@ def test_the_trigger_stopping_again_beside_a_dead_camera_blames_no_other(monkeyp
 	assert {k for k, _, _ in alerts(rig)} == {"Camera1/no-frames", "trigger/stopped"}
 
 
+@pytest.mark.parametrize("cams, gone", [((FLIR, FLIR), "dead"), ((FLIR, FLIR, FLIR), "dead"), ((FLIR, FLIR), "no first frame"),
+	((FLIR, FLIR), "unplugged"), ((FLIR, FLIR, FREE), "dead")], ids=["2", "3", "2, one never had a frame", "2, one unplugged",
+	"2 and a free-running one, dead too"])
+def test_the_trigger_stopping_with_one_camera_left_is_not_said_as_that_cameras(monkeypatch, tmp_path, cams, gone):
+	# Nothing can tell the trigger's stop from the camera's then, and the alert says so
+	rig = made(monkeypatch, tmp_path, *cams)
+	rig.Run(20, cameras=[0] if gone == "no first frame" else None)
+	if gone == "unplugged":
+		for row in rig.rows[1:]:
+			row.State(status.LOST)
+	rig.Run(30, cameras=[0])
+	before = set(critical(rig))
+	assert len(before) == len(cams) - 1 and not any(key.startswith("Camera0/") for key in before)
+	rig.Run(16, cameras=[])
+	assert set(critical(rig)) == before | {"trigger/stopped"}
+	assert critical(rig)["trigger/stopped"] == "No camera has had a frame for 16 s: Camera0, the last one with frames, has " \
+		"stopped too. The trigger has stopped (an external trigger: is it still running?), or that camera has."
+	rig.Run(watch.EVERY_S, cameras=[0])
+	assert set(critical(rig)) == before
+
+
+def test_a_free_running_camera_left_alone_is_said_by_its_name(monkeypatch, tmp_path):
+	# A trigger's stop has nothing to do with it
+	rig = made(monkeypatch, tmp_path, RATCAM, FLIR, FLIR)
+	rig.Run(20)
+	rig.Run(16, cameras=[0])
+	rig.Run(16, cameras=[])
+	assert sorted(critical(rig)) == ["Camera0/no-frames", "Camera1/no-frames", "Camera2/no-frames"]
+
+
+def test_the_only_camera_of_a_recording_is_said_as_before(monkeypatch, tmp_path):
+	rig = made(monkeypatch, tmp_path, FLIR)
+	rig.Run(20)
+	rig.Run(12, cameras=[])
+	assert critical(rig) == {"Camera0/no-frames": "Camera0: no frame for 12 s, since frame 600"}
+
+
 @pytest.mark.parametrize("ran_s", [1, 2, 4, 6, 8, 12])
 def test_a_trigger_that_comes_back_for_a_moment_names_only_the_dead_camera(monkeypatch, tmp_path, ran_s):
 	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
@@ -267,6 +304,9 @@ def test_a_trigger_that_comes_back_for_a_moment_names_only_the_dead_camera(monke
 	rig.Run(40, cameras=[])
 	assert sorted(critical(rig)) == ["Camera1/no-frames", "trigger/stopped"]
 	assert {k for k, _, _ in alerts(rig)} == {"Camera1/no-frames", "trigger/stopped"}
+	# No "Frames again" while none come: said to be over only if it ran for as long as Camera1 was given
+	events = [event for key, event, _ in alerts(rig) if key == "trigger/stopped"]
+	assert events == (["problem"] if ran_s < 10 else ["problem", "resolved", "problem"])
 
 
 def test_a_camera_that_dies_just_after_the_trigger_is_back_is_named(monkeypatch, tmp_path):
@@ -402,13 +442,15 @@ def test_an_alert_first_sent_when_it_became_worse_is_said_to_be_over(monkeypatch
 
 @settings(suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow])
 @given(wait_s=st.integers(0, 40), runs=st.lists(st.tuples(st.integers(1, 30), st.integers(1, 30)), min_size=1, max_size=5),
-	deaths=st.lists(st.integers(0, 150), max_size=2), ratcam=st.booleans())
-def test_only_dead_cameras_are_ever_named_and_every_dead_one_is(monkeypatch, tmp_path_factory, wait_s, runs, deaths, ratcam):
-	# The external trigger starts after wait_s, then runs and stops for these seconds in turn, and runs on; Camera0 and Camera1
-	# never miss a frame, and the others die at these seconds. A RatCam beside them counts for the first frames only: when the
-	# trigger stops while it goes on, each camera on the trigger is said to have no frames (as before)
-	runs = runs[:1] if ratcam else runs
-	rig = made(monkeypatch, tmp_path_factory.mktemp("rig"), FLIR, FLIR, *[FLIR] * len(deaths), *[RATCAM] * ratcam,
+	deaths=st.lists(st.integers(0, 150), max_size=3), good=st.integers(1, 2), ratcam=st.booleans())
+def test_only_dead_cameras_are_ever_named_and_every_dead_one_is(monkeypatch, tmp_path_factory, wait_s, runs, deaths, good,
+		ratcam):
+	# The external trigger starts after wait_s, then runs and stops for these seconds in turn, and runs on; the first cameras
+	# never miss a frame, and the others die at these seconds. (One alone on the trigger from the start can't tell a stop
+	# from its own.) A RatCam beside them counts for the first frames only: when the trigger stops while it goes on, each camera
+	# on the trigger is said to have no frames (as before)
+	runs, good = runs[:1] if ratcam else runs, good if deaths else 2
+	rig = made(monkeypatch, tmp_path_factory.mktemp("rig"), *[FLIR] * (good + len(deaths)), *[RATCAM] * ratcam,
 		alertExternalWaitSec="None")
 	on = [False] * wait_s
 	for ran, stopped in runs:
@@ -417,13 +459,13 @@ def test_only_dead_cameras_are_ever_named_and_every_dead_one_is(monkeypatch, tmp
 	named = set()
 	for second, runs_now in enumerate(on):
 		rig.clock.now += 1
-		alive = [0, 1] + [c + 2 for c, at in enumerate(deaths) if second < at]
+		alive = list(range(good)) + [c + good for c, at in enumerate(deaths) if second < at]
 		for c in (alive if runs_now else []) + [len(rig.names) - 1] * ratcam:
 			rig.Frame(c, 30)
 		if second % 2:
 			rig.watch.Check()
 			named |= {key for key in rig.watch.Open() if key.endswith("/no-frames")}
-	dead = {"Camera{}/no-frames".format(c + 2) for c, at in enumerate(deaths) if at < len(on) - 15}
+	dead = {"Camera{}/no-frames".format(c + good) for c, at in enumerate(deaths) if at < len(on) - 15}
 	assert dead <= {k for k in rig.watch.Open() if k.endswith("/no-frames")}, "a dead camera isn't named"
-	assert not named & {"Camera0/no-frames", "Camera1/no-frames"}, "a good camera is said to have no frames"
+	assert not named & {"Camera{}/no-frames".format(c) for c in range(good)}, "a good camera is said to have no frames"
 	assert "trigger/stopped" not in rig.watch.Open() and "trigger/first" not in rig.watch.Open()
