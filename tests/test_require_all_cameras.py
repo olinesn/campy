@@ -148,7 +148,8 @@ def refused(folder, *named):
 	assert list(trigger["notReady"]) == list(named)
 	note = (folder / newfiles.NOT_A_RECORDING).read_text(encoding="utf-8")
 	assert note.startswith("This is not a recording. " + why)
-	assert not list(folder.glob("*/*.mp4")) and not session.AnyFrames(str(folder))
+	# No camera's folder: each video is opened before the trigger starts, so one was there with no frame in it
+	assert not [p for p in folder.iterdir() if p.name in NAMES] and not list(folder.glob("**/*.mp4"))
 	# What campy's own programs read from it
 	nothing = post.NothingRecorded(str(folder))
 	assert nothing.startswith("nothing was recorded: requireAllCameras is on") and all(name in nothing for name in named)
@@ -159,7 +160,7 @@ def refused(folder, *named):
 
 def test_a_camera_that_fails_to_open_refuses_the_recording(tmp_path):
 	# readyTimeoutSec 300: ended at once, or record's own limit (120 s) ends it
-	proc, out, folder = record(tmp_path, clips=["Camera0"], extra=[ON, "readyTimeoutSec: 300"])
+	proc, out, folder = record(tmp_path, clips=["Camera0"], extra=[ON], argv=["--readyTimeoutSec", "300"])
 	assert proc.returncode == 3, out
 	data = refused(folder, "Camera1")
 	why = data["end"]["notStarted"]["why"]
@@ -269,6 +270,22 @@ def test_the_arduino_gets_no_start_command_when_a_camera_is_not_ready(tmp_path, 
 		assert "No trigger pulse was sent." in refused(folder, "Camera1")["end"]["notStarted"]["why"]
 	else:
 		assert proc.returncode == 1 and len(started) == 1 and pulses # as ever
+
+
+def test_only_the_frameless_files_of_this_run_are_removed(tmp_path):
+	params = dict(configurator.FillCameraLists(dict(configurator.DefaultParams(), numCams=2, videoFolder=str(tmp_path),
+		videoFilename="0-calibration.mp4")))
+	(tmp_path / "Camera0").mkdir()
+	(tmp_path / "Camera0" / "mine.txt").write_text("somebody's own")
+	claimed = newfiles.Claim(params)
+	for path, n in claimed:
+		with open(path, "w") as f:
+			f.write("header")
+	newfiles.Discard([(path, n) for path, n in claimed if n == 0])
+	assert [p.name for p in (tmp_path / "Camera0").iterdir()] == ["mine.txt"] # the folder stays while it holds anything
+	assert (tmp_path / "Camera1" / "calibration_images" / "0-calibration.mp4").read_text() == "header" # it saved frames
+	newfiles.Discard([(path, n) for path, n in claimed if n == 1])
+	assert not (tmp_path / "Camera1").exists() and (tmp_path / "session.json").exists()
 
 
 def test_frames_from_a_trigger_that_is_not_campys_are_kept_but_not_a_recording(tmp_path):

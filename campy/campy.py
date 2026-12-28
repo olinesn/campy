@@ -477,10 +477,11 @@ timeouts to Never, or it may go into standby mid-recording.".format(awake.proble
 				# The files still empty go: a camera that saved no frames leaves
 				# what it always left. Not a stopped camera's, whose ffmpeg may still
 				# be finishing its video.
-				# (nor, of a recording that did not start, only one's whose ffmpeg runs: a camera stopped as it opened has none)
-				newfiles.Release([(path, n) for path, n in claimed if n is None or n in cameras.done or
-					notStarted is not None and not cameras.ffmpeg.get(n)])
+				newfiles.Release([(path, n) for path, n in claimed if n is None or n in cameras.done])
 				if notStarted is not None:
+					frames = status.Reader(counters, params["numCams"])
+					newfiles.Discard([(path, n) for path, n in claimed if n is not None and
+						not frames.Get(n, status.GRABBED) and not cameras.ffmpeg.get(n)])
 					EndNotStarted(notStarted, SessionFolder(params), refused)
 			except BaseException as e:
 				error = error or ErrorText(e)

@@ -332,6 +332,28 @@ def Release(files):
 			pass
 
 
+def Discard(files):
+	"""
+	Removes a recording's files of the cameras that saved no frame, when the
+	recording did not start (requireAllCameras): each camera's video is opened
+	before the trigger starts, so it is there with no frame in it, beside its
+	settings, and would look like a recording's. files: Claim's, of those
+	cameras alone, so only files this run made. Their folders too, once empty.
+	"""
+	folders = set()
+	for path, n in files:
+		try:
+			os.remove(path)
+		except OSError:
+			pass
+		folders.add(os.path.dirname(path))
+	for folder in sorted(folders, key=len, reverse=True): # calibration_images before the camera's folder it is in
+		try:
+			os.rmdir(folder) # only when it is empty
+		except OSError:
+			pass
+
+
 # The files this process has written: it may write them again (metadata.csv
 # is written as the camera starts, and again with the totals)
 _written = set()
