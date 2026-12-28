@@ -155,11 +155,13 @@ class Camera:
 			self.a[self.o + LOST_FRAMES] = lost
 			self.a[self.o + COUNTED] = counted # last: the watch reads lost once counted has changed
 
-	def Missed(self, missed, frame):
-		# Trigger pulses without a frame so far (frametimes.TriggerGaps), the latest just before this frame
+	def Missed(self, missed, frame, pulseNs=0):
+		# Trigger pulses without a frame so far (frametimes.TriggerGaps), the latest just before this frame. pulseNs: when
+		# that frame's own pulse came (as for Frame), so that cameras which had the same pause are seen to, though the
+		# frames of one come late as the trigger resumes
 		if self.a is not None:
 			o = self.o
-			self.a[o + MISSED_NS] = Now()
+			self.a[o + MISSED_NS] = pulseNs or Now()
 			self.a[o + MISSED_FRAME] = frame
 			self.a[o + MISSED] = missed # last: the watch reads the others once missed has changed
 

@@ -175,7 +175,7 @@ SLOW_WINDOW_S = 6.0 # a camera's rate against the other triggered cameras': thei
 SLOW_HOLD_S = 18.0 # slow at every check for this long: one stop of under alertNoFramesSec (10 s) has left the window by then
 SLOW_CLEAR_S = 120.0
 OFTEN, OFTEN_CHECKS = 4, 3 # a camera misses pulses all the time: one for every 4 frames or fewer, at this many checks (one
-	# stop is in two at most)
+	# stop's are all counted at one)
 CLOCKS = 5e-4 # of a pause: how far apart cameras' own counts of its pulses can be, by their clocks and first timestamps
 LOG_TRIES, LOG_WAIT_S = 5, 0.2 # the totals the end card needs are written again when alerts.log is held just then
 SENT_WINDOW_S = 10.0

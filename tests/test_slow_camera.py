@@ -26,10 +26,13 @@ START_S = 5000.0 # the simulated clock at the first pulse
 
 
 class FromStamps:
-	"""A camera module for unicam.GrabFrames: a frame at each of these times (s), the simulated clock moving to each."""
+	"""
+	A camera module for unicam.GrabFrames: a frame at each of these times (s), the simulated clock moving to each. held:
+	(from, until): the frames of this time reach campy only then.
+	"""
 
-	def __init__(self, stamps, sim, stop, tick):
-		self.stamps, self.sim, self.stop, self.tick = stamps, sim, stop, tick
+	def __init__(self, stamps, sim, stop, tick, held=(0, 0)):
+		self.stamps, self.sim, self.stop, self.tick, self.held = stamps, sim, stop, tick, held
 
 	def OpenCamera(self, cam_params):
 		cam_params.update(cameraModel="fake", cameraSerialNo="0")
@@ -42,8 +45,9 @@ class FromStamps:
 		if n >= len(self.stamps):
 			self.stop.append("STOP") # the recording ends, as at Ctrl-C
 			raise TimeoutError("no more frames")
-		self.tick(self.stamps[n] + ARRIVES_S)
-		self.sim.now = START_S + self.stamps[n] + ARRIVES_S
+		at = self.stamps[n] if not self.held[0] <= self.stamps[n] < self.held[1] else self.held[1]
+		self.tick(at + ARRIVES_S)
+		self.sim.now = START_S + at + ARRIVES_S
 		return n
 
 	def GetImageArray(self, n):
@@ -59,10 +63,10 @@ class FromStamps:
 		pass
 
 
-def record(tmp_path, monkeypatch, cameras, seconds, frame_rate=40):
+def record(tmp_path, monkeypatch, cameras, seconds, frame_rate=40, held=None):
 	"""
 	A recording of these cameras ({name: its frames' times, s}): each one through GrabFrames, one after another, its
-	counters kept as they were every EVERY_S; then the watch over them all, check by check. Returns (the folder, the
+	counters kept as they were every EVERY_S; then the watch over them all, check by check. held: {name: FromStamps'}. Returns (the folder, the
 	watch, the messages it sent).
 	"""
 	folder = tmp_path / "2026-12-27_10-00-00"
@@ -86,7 +90,8 @@ def record(tmp_path, monkeypatch, cameras, seconds, frame_rate=40):
 				rows[done[0], at] = counters[at]
 				done[0] += 1
 		stop = deque([], 1)
-		monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None, cam=FromStamps(stamps, sim, stop, Tick): cam)
+		monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None, cam=FromStamps(stamps, sim, stop, Tick,
+			(held or {}).get(name, (0, 0))): cam)
 		unicam.GrabFrames(dict(params, cameraName=name, n_cam=c), deque([], 1), stop, deque([], 1))
 		Tick(np.inf)
 
@@ -118,6 +123,17 @@ def slow(seconds, pause=(0, 0)):
 	before = np.arange(int(pause[0] * SLOW_HZ) + 1) / SLOW_HZ
 	return np.concatenate([before, np.arange(pause[1], seconds, 1 / SLOW_HZ)]) if pause[1] else \
 		np.arange(int(seconds * SLOW_HZ)) / SLOW_HZ
+
+
+@pytest.mark.parametrize("pause_s, held_s", [(0.5, 2.5), (2, 1.5), (2, 5), (8, 2)])
+def test_a_camera_whose_frames_come_late_as_the_trigger_resumes(tmp_path, monkeypatch, pause_s, held_s):
+	# Its process is held up just then: its frames all come, some seconds late, and the pause is every camera's
+	good = pulses(60, pause=(20, 20 + pause_s))
+	back = good[good > 20][0]
+	_, w, sent = record(tmp_path, monkeypatch, {"Camera0": good, "Camera1": good, "Camera2": good}, 60,
+		held={"Camera2": (back, back + held_s)})
+	assert len(w.pauses) == 1 and "that the other cameras got" not in "\n".join(sent)
+	assert not any(w.missedAlone.values()) and sent[-1].split("\n")[0].endswith("with the trigger paused:")
 
 
 def test_a_slow_camera_from_its_frames_to_the_card(tmp_path, monkeypatch):

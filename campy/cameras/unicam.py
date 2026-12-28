@@ -1113,7 +1113,7 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 					new = gaps.Add(timeStamp, frameNumber)
 					mine.Period(gaps.period) # before the pulses counted in it: the recording watch reads both
 					if new:
-						mine.Missed(gaps.missed, gaps.frame)
+						mine.Missed(gaps.missed, gaps.frame, lastPulseNs)
 
 				# Queue the frame for the writer, with its frameNumber and timeStamp,
 				# unless the writer is writeQueueMaxSec behind

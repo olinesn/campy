@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from campy import endsummary, frametimes, notify, status, watch
+from campy.cameras import unicam
 
 from test_endsummary import alert, closed, recording, texts
 from test_watch import Rig, alerts, paced, slow_rig
@@ -23,11 +24,11 @@ from test_watch import Rig, alerts, paced, slow_rig
 
 
 def record(rig, stamps, arrive=None, ends=False, after=0.0, first=watch.EVERY_S):
-	# Each camera's frames at these times, counted as its camera process does (unicam.GrabFrames: TriggerGaps, then
-	# Period, then Missed), with the watch checking every EVERY_S of simulated time, from `first` on. arrive: when each
+	# Each camera's frames at these times, counted as its camera process does (unicam.GrabFrames: PulseClock, TriggerGaps,
+	# then Period, then Missed), with the watch checking every EVERY_S of simulated time, from `first` on. arrive: when each
 	# frame reaches campy, if not at once. ends: each camera has ENDED after its last frame. after: the checks go on for
 	# this many seconds after the last frame
-	gaps = [frametimes.TriggerGaps() for _ in stamps]
+	gaps, pulses = [frametimes.TriggerGaps() for _ in stamps], [unicam.PulseClock() for _ in stamps]
 	arrive = stamps if arrive is None else arrive
 	events = [(at, 0, c, t) for c in range(len(stamps)) for at, t in zip(arrive[c], stamps[c])]
 	last = max(at for at, _, _, _ in events)
@@ -39,10 +40,11 @@ def record(rig, stamps, arrive=None, ends=False, after=0.0, first=watch.EVERY_S)
 		rig.clock.now = start + at
 		if what == 0:
 			rig.Frame(c)
+			came = pulses[c].Add(status.Now(), t)
 			new = gaps[c].Add(t, rig.grabbed[c])
 			rig.rows[c].Period(gaps[c].period)
 			if new:
-				rig.rows[c].Missed(gaps[c].missed, gaps[c].frame)
+				rig.rows[c].Missed(gaps[c].missed, gaps[c].frame, came)
 		elif what == 1:
 			rig.rows[c].State(status.ENDED)
 		else:
@@ -363,7 +365,7 @@ def test_pulses_the_others_got_stay_on_the_card_beside_one_missed_alone(monkeypa
 
 @pytest.mark.parametrize("first", [0.3, 0.9, 1.4, 2.0])
 @pytest.mark.parametrize("pause_s, held_s", [(2, 0), (2, 0.5), (2, 1), (2, 1.5), (2, 2.5), (2, 3), (2, 9), (0.5, 3), (0.5, 1.2),
-	(1, 1.8), (20, 1.5), (20, 4), (600, 2.2)])
+	(0.1, 1.3), (0.1, 2.5), (0.025, 1.6), (1, 1.8), (20, 1.5), (20, 4), (600, 2.2)])
 def test_a_camera_whose_frames_come_late_as_the_trigger_resumes_shares_the_pause(monkeypatch, tmp_path, pause_s, held_s,
 		first):
 	# Its process is held up (a busy computer or disk): all of its frames come, with their right timestamps
@@ -373,10 +375,20 @@ def test_a_camera_whose_frames_come_late_as_the_trigger_resumes_shares_the_pause
 	good = np.concatenate([bout, bout - bout[0] + resumes])
 	late = np.where((good >= resumes - 0.01) & (good < resumes + held_s), resumes + held_s, good)
 	gaps = record(rig, [good] * 4, arrive=[good, good, good, late], first=first)
-	assert {g.missed for g in gaps} == {int(pause_s * 40)}
+	assert {g.missed for g in gaps} == {int(round(pause_s * 40))}
 	rig.watch.Stop()
 	assert [(k, t) for k, _, t in alerts(rig) if k.endswith("/missed")] == [], "no camera missed what the others got"
-	assert [n for n, _ in rig.watch.pauses] == [int(pause_s * 40)], "one pause, counted once"
+	assert [n for n, _ in rig.watch.pauses] == [int(round(pause_s * 40))], "one pause, counted once"
+
+
+def test_a_pause_in_the_first_second_is_shared_by_a_camera_whose_frames_come_late(monkeypatch, tmp_path):
+	# After 20 frames, too few to know its period by: it counts the pause's pulses only 10 frames after it is back
+	rig = forty(monkeypatch, tmp_path)
+	good = np.concatenate([np.arange(20) / 40 + 0.1, np.arange(1200) / 40 + 3])
+	record(rig, [good] * 4, arrive=[good] * 3 + [np.concatenate([good[:20], np.maximum(good[20:], 6.95 + np.arange(1200) / 100)])],
+		first=1.99)
+	rig.watch.Stop()
+	assert [(k, t) for k, _, t in alerts(rig) if k.endswith("/missed")] == [] and len(rig.watch.pauses) == 1
 
 
 @pytest.mark.parametrize("own", [0, 60])
