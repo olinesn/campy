@@ -15,8 +15,9 @@ sources=${APT_SOURCES:-/etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/s
 mkdir -p "$folder/partial"
 
 saved() { ls "$folder"/*.deb > /dev/null 2>&1; }
-# With every package's file at hand, apt needs neither its lists nor the network (--no-download: it may not try)
-install() { sudo apt-get install -y --no-install-recommends --no-download "$folder"/*.deb; }
+# dpkg, not apt: it installs these files and never looks at a server. A package the runner has already, as new or newer, is
+# left alone (-E, -G); one whose dependencies are neither here nor on the runner makes it fail
+install() { sudo dpkg -E -G -i "$folder"/*.deb > /dev/null; }
 
 if saved; then
 	if install; then echo "apt_install: from the saved copies, nothing downloaded"; exit 0; fi
