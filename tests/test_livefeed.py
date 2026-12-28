@@ -1257,6 +1257,51 @@ def test_a_camera_that_stalls_is_left_out_and_taken_back_when_it_resumes(rings, 
 	assert cams.offset == [0, -60, 0]
 
 
+@pytest.mark.parametrize("why", ["stalled", "lost"])
+def test_a_camera_taken_back_is_read_into_its_place_in_campy_lives_buffer(rings, monkeypatch, why):
+	# campy-live's run reads each set into a list of the cameras' views of one buffer (HostViews), where the
+	# tests around this one pass one array. Leaving a camera out put the number 0 in the list in place of its
+	# view: its last frame stayed in the buffer the model reads, where a blank one belongs, and taking it back
+	# ended campy-live (copyto() argument 1 must be a numpy.ndarray, not int). Two of three cameras stop, for
+	# 1.5 s (stalled) or unplugged (lost). On simulated time: each wait for a set brings the next pulse's frames
+	writers, cams, said = three(rings)
+	host = live.HostBuffer(False, (3, 16, 20, 1), np.uint8)
+	host.array[:] = 7
+	views = live.HostViews(host, [(16, 20, 1)] * 3)
+	now, pulsed = [1000.0], [0]
+
+	def Sleep(seconds):
+		now[0] += PERIOD / 1e9
+		p = pulsed[0] = pulsed[0] + 1
+		away = 60 < p <= 150
+		if why == "lost" and p == 61: # campy says so in the feed, until the camera's next frame
+			for w in writers[1:]:
+				w.Lost()
+		pulse(writers, p, skip=(1, 2) if away else ())
+
+	monkeypatch.setattr(live.time, "monotonic", lambda: now[0])
+	cams.sleep, cams.spin = Sleep, 0
+	without, back = [], []
+	try:
+		while pulsed[0] < 240: # 4 s at 60 fps
+			frames, _ = cams.NextSet(views)
+			n = frames.number
+			assert all(np.shares_memory(v, host.array[k]) for k, v in enumerate(views)), n
+			if frames.own[1] == -1:
+				without.append(n)
+				assert frames.own == [n, -1, -1] and pulses(host.array) == [n, 0, 0] and not host.array[1:].any()
+			else:
+				assert frames.own == [n] * 3 and pulses(host.array) == [n] * 3
+				if without:
+					back.append(n)
+	finally:
+		cams.Close()
+	assert without and 60 < without[0] and without[-1] < 175, without # taken back within 0.4 s of its frames
+	assert back == list(range(back[0], 241)), back # and in every set from then on
+	assert [e["event"] for e in cams.events] == ["left out"] * 2 + ["back"] * 2, cams.events
+	assert {e["why"] for e in cams.events[:2]} == {why}
+
+
 def test_a_dropped_frame_is_paired_again_by_host_time(rings):
 	# Camera 2 loses pulse 10's frame and numbers every later frame one lower: its frame of each number is
 	# of the next pulse. After MISALIGNED_SETS sets in a row more than half a frame apart, its frames are
