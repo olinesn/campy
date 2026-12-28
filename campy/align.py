@@ -193,9 +193,10 @@ def ReadTriggerStart(folder):
 			record = strictjson.load(f)
 	except (OSError, ValueError):
 		return None
-	if not record.get("triggerStarted"):
+	if not isinstance(record, dict) or not record.get("triggerStarted"):
 		return None
-	return set(record.get("readyBeforeTrigger") or [])
+	ready = record.get("readyBeforeTrigger")
+	return set(str(name) for name in ready) if isinstance(ready, list) else set()
 
 
 def ReadBoxStart(folder):
@@ -354,8 +355,8 @@ def SharePauses(cams, nominal):
 	One pause, one length: a pause of an external trigger need not last a whole number of periods, and one of 40.5 is 40
 	for one camera's clock and 41 for the next one's. A RatCam that has the pulses, else the camera nearest to the rate
 	set (one that ran at a rate of its own may have frames all through a pause), and of those the one with the most frames,
-	settles it for the others, in every gap of theirs in which it has such a pause. A camera that was held up on its own
-	keeps its own count.
+	settles it for the others, in every gap of theirs in which it has such a pause (a RatCam), or in which both have one. A
+	camera that was held up on its own, or slow for a while, keeps its own count, and settles nothing for the others.
 	"""
 	def Times(c):
 		return np.asarray(c["pulse_t"] if c["ratcam"] else c["t"], float)
@@ -369,20 +370,25 @@ def SharePauses(cams, nominal):
 		triggercheck.Drift(Times(c), c["host_ns"])) if known else Times(c) - Times(c)[0] for c in cams}
 
 	theirs, count = at[id(lead)], lead["q" if lead["ratcam"] else "k"]
+	Uneven = lambda x: np.abs(x - np.rint(x)) > UNSETTLED
 	x = np.diff(Times(lead)) / lead["period"]
-	gaps = np.flatnonzero((x > 1.5) & (np.abs(x - np.rint(x)) > UNSETTLED))
+	alone = np.convolve(Uneven(x), np.ones(9))[4:4 + len(x)] <= 3 # many in a row are a rate of its own, not pauses
+	gaps = np.flatnonzero((x > 1.5) & Uneven(x) & (alone | lead["ratcam"]))
 
 	def Nearest(times):
 		i = np.clip(np.searchsorted(theirs, times), 1, len(theirs) - 1)
 		return i - (times - theirs[i - 1] < theirs[i] - times)
 	for c in cams:
-		mine = np.flatnonzero(np.diff(Times(c)) > 1.5 * c["period"]) if c is not lead and len(gaps) and (
-			lead["ratcam"] or abs(c["period"] / lead["period"] - 1) < triggercheck.NEAR) else ()
+		if c is lead or not lead["ratcam"] and not len(gaps) or not lead["ratcam"] and abs(c["period"] / lead["period"] - 1) > triggercheck.NEAR:
+			continue
+		x = np.diff(Times(c)) / c["period"]
+		mine = np.flatnonzero((x > 1.5) & (Uneven(x) | lead["ratcam"]))
 		if not len(mine):
 			continue
 		key = "q" if c["ratcam"] else "k"
 		before, after = Nearest(at[id(c)][mine]), Nearest(at[id(c)][mine + 1])
-		both = np.searchsorted(gaps, after) > np.searchsorted(gaps, before) # the lead has such a pause in this one
+		# The lead has such a pause in this one; a RatCam's count goes for any
+		both = (after > before) & (lead["ratcam"] | (np.searchsorted(gaps, after) > np.searchsorted(gaps, before)))
 		more = ((at[id(c)][mine + 1] - theirs[after]) - (at[id(c)][mine] - theirs[before])) / lead["period"]
 		steps = np.diff(c[key])
 		inside = both & (np.abs(more - np.rint(more)) < UNSETTLED)
@@ -513,15 +519,14 @@ def Align(cams, ready=None, rule=None, record=None):
 				c["warnings"].append("not triggered, and not a RatCam: nothing ties it to the trigger")
 
 	counted = [c for c in cams if c["usable"]]
-	SharePauses(counted, nominal)
+	if record is None or record.evidence != triggercheck.COUNT: # a count says itself how long a pause was
+		SharePauses(counted, nominal)
 	record, _ = triggercheck.Judge(counted, nominal, record)
 	for c in counted:
 		if c["check"] == triggercheck.REFUSED:
 			c["usable"] = False
 			c["frames_per_s"] = triggercheck.FramesPerSecond(c)
 			c["warnings"].append("{}{}: not aligned (no {})".format(c["check_why"], From(c), ALIGNED))
-		elif c["check"] == triggercheck.UNCONFIRMED:
-			c["warnings"].append("unconfirmed: {}{}. Its trigger numbers may be wrong".format(c["check_why"], From(c)))
 		if not c["ratcam"]:
 			CountGaps(c)
 
@@ -530,6 +535,10 @@ def Align(cams, ready=None, rule=None, record=None):
 	kept = [c for c in usable if c["check"] == triggercheck.PASSED and c["steady"]] or usable
 	period = float(np.median([c["period"] for c in kept])) if kept else nominal
 	ref = Starts(usable, period, ready)
+	triggercheck.CheckStart(usable, record, FRAME_LAG)
+	for c in usable:
+		if c["check"] == triggercheck.UNCONFIRMED:
+			c["warnings"].append("unconfirmed: {}{}. Its trigger numbers may be wrong".format(c["check_why"], From(c)))
 
 	for c in cams:
 		if not c["usable"]:

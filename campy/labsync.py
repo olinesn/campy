@@ -244,26 +244,32 @@ def Unplaced(folder, alignment):
 	it. A camera that isn't triggered (a RatCam, one that free-runs) has no trigger to keep to, and is not one of these.
 	"""
 	from campy import align
-	why = {}
-	for path in glob.glob(os.path.join(glob.escape(folder), "*", "metadata.csv")):
-		cam_folder = os.path.dirname(path)
-		at = os.path.basename(cam_folder)
-		if not os.path.isfile(os.path.join(cam_folder, "frametimes.npy")):
-			continue
+	why, aligned = {}, {str(k): c for k, c in (alignment or {}).get("cameras", {}).items() if isinstance(c, dict)}
+	folders = {os.path.basename(os.path.dirname(p)) for name in ("metadata.csv", "frametimes.npy", "aligned.csv") for p in
+		glob.glob(os.path.join(glob.escape(folder), "*", name))}
+	names = {}
+	for at in sorted(folders):
+		cam_folder = os.path.join(folder, at)
 		try:
-			meta = align.ReadMetadata(path)
-		except OSError:
-			meta = {}
-		if str(meta.get("cameraMake", "")) == "ratcam" or str(meta.get("cameraTrigger", "None")) == "None":
+			meta = align.ReadMetadata(os.path.join(cam_folder, "metadata.csv"))
+		except (OSError, ValueError, csv.Error):
+			meta = None # a copy that stopped, say: it may be a triggered camera's
+		names[str((meta or {}).get("cameraName", at))] = at
+		if meta is not None and (str(meta.get("cameraMake", "")) == "ratcam" or str(meta.get("cameraTrigger", "None")) == "None"):
 			continue
-		cam = (alignment or {}).get("cameras", {}).get(str(meta.get("cameraName", at))) # by its name, not its folder's
-		cam = cam if isinstance(cam, dict) else {}
+		cam = aligned.get(str((meta or {}).get("cameraName", at)), {}) # by its name, not its folder's
+		if meta is None and not cam and not os.path.isfile(os.path.join(cam_folder, "frametimes.npy")):
+			continue # no camera's folder
 		if cam.get("trigger_check") == "refused": # even with an aligned.csv still there: an earlier campy-align's
 			why[at] = "campy-align: {}. None of its frames has a trigger, nor a lab time".format(cam.get("trigger_check_why"))
 		elif not os.path.isfile(os.path.join(cam_folder, "aligned.csv")):
 			why[at] = "alignment.json says it is aligned, but its aligned.csv is gone: run campy-align again" if \
 				cam.get("aligned") else "campy-align could not align it: {}".format("; ".join(map(str, cam["warnings"]))) if \
-				cam.get("warnings") else "it has no aligned.csv: run campy-align"
+				cam.get("warnings") else "it has no frametimes.npy, so campy-align can't align it" if not os.path.isfile(
+				os.path.join(cam_folder, "frametimes.npy")) else "it has no aligned.csv: run campy-align"
+	for name, cam in aligned.items(): # one whose folder is gone
+		if name not in names and cam.get("trigger_check") is not None and cam.get("make") != "ratcam":
+			why[name] = "alignment.json names it, and its folder isn't in the recording"
 	return dict(sorted(why.items()))
 
 

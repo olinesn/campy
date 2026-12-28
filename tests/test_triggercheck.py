@@ -50,8 +50,11 @@ def frames_of(pulses, slow=(), fps=FPS):
 	return np.array(out)
 
 
-def camera(root, name, times, ppm=20.0, lag_s=0.006, host=True, jitter_s=2e-6, fps=FPS, first=1, seed=0):
-	"""A triggered camera's folder, from when it took each frame (s from the first pulse). first: its first frame's number."""
+def camera(root, name, times, ppm=20.0, lag_s=0.006, host=True, jitter_s=2e-6, fps=FPS, first=1, seed=0, pc_ppm=0.0):
+	"""
+	A triggered camera's folder, from when it took each frame (s from the first pulse). first: its first frame's number.
+	ppm, pc_ppm: how far its clock, and the computer's, are off the trigger board's.
+	"""
 	rng = np.random.default_rng(seed)
 	folder = root / name
 	folder.mkdir()
@@ -59,7 +62,8 @@ def camera(root, name, times, ppm=20.0, lag_s=0.006, host=True, jitter_s=2e-6, f
 	own = t * (1 + ppm * 1e-6) + rng.uniform(-jitter_s, jitter_s, len(t))
 	np.save(folder / "frametimes.npy", np.array([np.arange(first, first + len(t)), own - own[0]]))
 	if host:
-		np.save(folder / "hosttimes.npy", (HOST0 + t * 1e9 + lag_s * 1e9 + rng.exponential(2e5, len(t))).astype(np.int64))
+		np.save(folder / "hosttimes.npy", (HOST0 + t * (1 + pc_ppm * 1e-6) * 1e9 + lag_s * 1e9 + rng.exponential(2e5,
+			len(t))).astype(np.int64))
 	write_meta(folder, cameraName=name, cameraMake="flir", frameRate=fps, cameraTrigger="Line0")
 	return t
 
@@ -80,7 +84,7 @@ def arduino_record(root, pulses, names):
 		sync=arduino.SyncRecord(configurator.SyncSettings(params), FPS))
 
 
-def box_record(root, pulses, names, end=True):
+def box_record(root, pulses, names, end=True, pc_ppm=0.0):
 	(root / "box").mkdir(exist_ok=True)
 	t0 = HOST0 - int(16666e3 / 2)
 	(root / "box" / "campy-box.cameras.json").write_text(json.dumps(dict(board="campy_outputs", fps=FPS, period_us=16666,
@@ -88,7 +92,8 @@ def box_record(root, pulses, names, end=True):
 	events = [dict(kind="cameras_start", frames=0), dict(kind="state", state="wait")]
 	if end:
 		n = len(pulses)
-		events.append(dict(kind="cameras_end", frames=n, board_us=5_000_000 + n * 16666, host_ns=t0 + n * 16_666_000, heard_ns=0))
+		events.append(dict(kind="cameras_end", frames=n, board_us=5_000_000 + n * 16666, host_ns=t0 + int(n * 16_666_000 *
+			(1 + pc_ppm * 1e-6)), heard_ns=0))
 	(root / "box" / "campy-box.events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
 
 
@@ -437,6 +442,141 @@ def test_pauses_of_no_whole_number_of_periods_part_no_cameras(tmp_path):
 	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
 	assert {c["trigger_check"] for c in cams.values()} == {"passed"}, cams
 	assert len({c["last_trigger"] for c in cams.values()}) == 1
+
+
+# ------------------------------------------------------------------ the limits themselves (found missing by planting bugs)
+
+def slip(pulses, at, frames, periods):
+	"""A camera held up at a pulse: its next frames each need so many periods, then it is on the pulses again."""
+	t, i = list(pulses[:at + 1]), at
+	for n in range(frames):
+		t.append(pulses[at] + (n + 1) * periods * PERIOD)
+	i = int(np.searchsorted(pulses, t[-1] + 1e-6, side="right"))
+	return np.concatenate([t, pulses[i:]])
+
+
+PERIOD = 16666e-6
+
+
+@pytest.mark.parametrize("frames,said", [(1, "passed"), (3, "unconfirmed"), (9, "refused")])
+def test_how_far_a_count_may_be_from_the_boxes(tmp_path, frames, said):
+	# Each frame of 1.34 periods is counted as one: 9 of them are 3 pulses too few, 3 are one, and one is a late frame
+	camera(tmp_path, "CamA", slip(STEADY, 1000, frames, 1.34))
+	box_record(tmp_path, STEADY, ["CamA"])
+	c = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]["CamA"]
+	assert c["trigger_check"] == said, c
+	if said != "passed":
+		assert c["trigger_check_from_frame"] == pytest.approx(1002, abs=75)
+
+
+@pytest.mark.parametrize("share", [0.998, 0.9995])
+def test_a_count_tells_a_camera_a_little_slow(tmp_path, share):
+	camera(tmp_path, "CamA", frames_of(np.arange(36000) * PERIOD, [(0, 1e9, share / PERIOD)]))
+	box_record(tmp_path, np.arange(36000), ["CamA"])
+	assert align.Run(str(tmp_path), log=lambda *_: None)["cameras"]["CamA"]["trigger_check"] == "refused"
+
+
+def test_a_camera_whose_frames_all_come_later_from_some_moment_on_is_not_refused(tmp_path):
+	# A queue that never empties again: 0.1 s behind to the end. By its own clock it kept every pulse
+	camera(tmp_path, "CamA", np.arange(12000) * PERIOD)
+	path = tmp_path / "CamA" / "hosttimes.npy"
+	h = np.load(path)
+	h[6000:] += 100_000_000
+	np.save(path, h)
+	box_record(tmp_path, np.arange(12000), ["CamA"])
+	assert align.Run(str(tmp_path), log=lambda *_: None)["cameras"]["CamA"]["aligned"]
+
+
+@pytest.mark.parametrize("off,most", [(0.0, triggercheck.CAMERA_OFF), (0.015, triggercheck.EYE_OFF)])
+def test_a_hold_up_of_a_third_of_a_short_recording_moves_no_clock(off, most):
+	t = np.arange(480) / 60
+	h = HOST0 + t * (1 + off) * 1e9 + 5e6
+	late = (h > h[150]) & (h < h[150] + 2.6e9)
+	at = triggercheck.Drift(t, np.where(late, h[150] + 2.6e9, h).astype(np.int64), most)
+	assert np.abs(at - h / 1e9).max() < (0.004 if not off else 0.5 * 8 * triggercheck.EYE_OFF)
+
+
+def test_an_unsteady_camera_that_misses_pulses_is_not_refused(tmp_path):
+	# 10 % fewer frames, and steps that don't say how many pulses they are
+	camera(tmp_path, "CamA", np.delete(STEADY, np.arange(5, 3595, 10)), jitter_s=0.35 / FPS)
+	box_record(tmp_path, STEADY, ["CamA"])
+	assert align.Run(str(tmp_path), log=lambda *_: None)["cameras"]["CamA"]["aligned"]
+
+
+def test_a_refused_camera_stays_refused(tmp_path):
+	# It free-runs through the Pico's pauses, 0.2 % slow: inside a bout, that alone is a doubt
+	camera(tmp_path, "CamA", bout_pulses(BOUTS))
+	camera(tmp_path, "CamB", np.arange(int(110 * FPS)) / (FPS * 0.998), seed=2)
+	pico_record(tmp_path, BOUTS)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert cams["CamB"]["trigger_check"] == "refused" and "made no pulses" in cams["CamB"]["trigger_check_why"]
+
+
+def test_a_pico_log_that_also_holds_an_earlier_session(tmp_path):
+	camera(tmp_path, "CamA", bout_pulses(BOUTS))
+	pico_record(tmp_path, BOUTS)
+	log, = (tmp_path / "pico").glob("*/timestamps.txt")
+	text = log.read_text()
+	log.write_text(text.replace("2400 pulses", "2399 pulses").replace("pulses=4200", "pulses=4199") + text)
+	s = align.Run(str(tmp_path), log=lambda *_: None)
+	assert (s["trigger_record"]["evidence"], s["trigger_record"]["pulses"]) == ("count", 4200)
+
+
+def test_more_slow_cameras_than_good_ones_without_a_record_are_none_of_them_refused(tmp_path):
+	for i, n in enumerate(("CamA", "CamB", "CamC")):
+		camera(tmp_path, n, frames_of(STEADY, [(0, 99, 40.6)]), seed=i)
+	camera(tmp_path, "CamD", STEADY, seed=9)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert {c["trigger_check"] for c in cams.values()} == {"unconfirmed"}
+
+
+def test_one_good_camera_and_one_a_little_slow_are_both_said(tmp_path):
+	camera(tmp_path, "CamA", STEADY)
+	camera(tmp_path, "CamB", frames_of(STEADY, [(0, 99, 59.4)]), seed=1)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert {c["trigger_check"] for c in cams.values()} == {"unconfirmed"}
+
+
+def test_a_slow_camera_that_looks_like_every_other_pulse_is_not_taken_for_the_trigger(tmp_path):
+	# Two cameras on a trigger 1 % slow, and one at 30.0, whose steps are two pulses of the 60 set
+	for i, (n, fps) in enumerate((("CamA", 59.4), ("CamB", 59.4), ("CamC", 30.0))):
+		camera(tmp_path, n, np.arange(int(60 * fps)) / fps, seed=i)
+	s = align.Run(str(tmp_path), log=lambda *_: None)
+	assert s["trigger_rate_hz"] == pytest.approx(59.4, rel=1e-3) and s["cameras"]["CamC"]["trigger_check"] != "passed"
+	assert s["cameras"]["CamA"]["aligned"] and s["cameras"]["CamB"]["aligned"]
+
+
+def test_pulses_the_last_camera_recording_missed_are_no_pause(tmp_path):
+	camera(tmp_path, "CamA", STEADY[:100])
+	camera(tmp_path, "CamB", np.delete(STEADY, np.arange(200, 250)), seed=2)
+	s = align.Run(str(tmp_path), log=lambda *_: None)
+	assert s["trigger_pauses"] == [] and s["cameras"]["CamB"]["missed_by_camera"] == 50
+
+
+def test_a_pause_is_placed_by_the_cameras_that_kept_to_the_trigger(tmp_path):
+	pulses = np.delete(STEADY, np.arange(3000, 3050))
+	for i, n in enumerate(("CamA", "CamB")):
+		camera(tmp_path, n, pulses, seed=i)
+	camera(tmp_path, "CamC", frames_of(pulses, [(0, 99, 59.4)]), seed=2) # 30 pulses behind by then
+	s = align.Run(str(tmp_path), log=lambda *_: None)
+	assert s["cameras"]["CamC"]["trigger_check"] == "unconfirmed"
+	assert [(p["first_trigger"], p["triggers"]) for p in s["trigger_pauses"]] == [(3001, 50)]
+
+
+def test_a_box_whose_first_pulses_no_camera_was_there_for(tmp_path):
+	# Nothing says they were waiting, and the first frame of all is the 6th pulse's: trigger 1 is still the first pulse
+	for i, n in enumerate(("CamA", "CamB")):
+		camera(tmp_path, n, STEADY[5:], seed=i)
+	for n in ("CamA", "CamB"): # camera() takes its first time for the first pulse's
+		h = np.load(tmp_path / n / "hosttimes.npy")
+		assert h[0] > HOST0 + 5 * 16e6
+	box_record(tmp_path, STEADY, ["CamA"])
+	path = tmp_path / "box" / "campy-box.cameras.json"
+	record = json.loads(path.read_text())
+	record["ready_before_pulses"] = None
+	path.write_text(json.dumps(record))
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert [(c["first_trigger"], c["trigger_check"]) for c in cams.values()] == [(6, "passed")] * 2
 
 
 # ------------------------------------------------------------------ the files

@@ -1,11 +1,12 @@
 """
 Property tests (Hypothesis) for which cameras kept to the trigger (campy/triggercheck.py), through campy-align on made-up
-recordings whose true pulse for every frame is known: a good camera is never refused, nor doubted, whatever happened to
+recordings whose true pulse for every frame is known, with the camera's, the computer's and the trigger's clocks each off
+the others by as much as crystals are: a good camera is never refused, nor doubted, whatever happened to
 it; and a camera whose count can be held against the trigger's own never passes with a frame two pulses from its own. Run
 with HYPOTHESIS_PROFILE=explore for many more (docs/development.md).
 """
 
-import pathlib, tempfile
+import csv, pathlib, tempfile
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from campy import align
+from test_align import HOST0
 from test_triggercheck import FPS, aligned, arduino_record, bout_pulses, box_record, camera, frames_of, pico_record, ratcam
 
 RECORDS = ("box", "pico", "ratcam", "arduino", "external")
@@ -34,7 +36,7 @@ def pulses_of(draw, record):
 		for _ in range(draw(st.integers(1, 4))):
 			n = draw(st.integers(120, 1500))
 			bouts.append((n, at))
-			at = round(at + n / FPS + draw(st.floats(3, 200)), 6)
+			at = round(at + n / FPS + draw(st.floats(3, 200) | st.sampled_from([290.0, 3600.0, 7200.0])), 6)
 		return Pulses((bout_pulses(bouts), bouts))
 	steps = np.ones(draw(st.integers(600, 3000)))
 	if record in ("external", "ratcam"): # it can stop and start again, not on the beat
@@ -53,7 +55,7 @@ class Kept(tuple):
 
 
 @st.composite
-def good(draw, pulses):
+def good(draw, pulses, record):
 	"""(which pulses it has a frame for, its clock's ppm, how unsteady its timestamps, how long its frames take to arrive)"""
 	n = len(pulses)
 	keep = np.ones(n, bool)
@@ -67,7 +69,9 @@ def good(draw, pulses):
 		at = draw(st.integers(first + 50, last - hole - 50))
 		keep[at:at + hole] = False
 	keep[first] = keep[last - 1] = True
-	return Kept(keep), draw(st.floats(-50, 50)), draw(st.sampled_from([1e-6, 2e-5, 5e-4])), draw(st.floats(0.001, 0.012))
+	# 44 us at most on six real recordings. Ten times that is beyond placing a bout of 2 s two hours after the last by
+	return Kept(keep), draw(st.floats(-50, 50)), draw(st.sampled_from([1e-6, 2e-5, 5e-5] + (
+		[5e-4] if record != "pico" else []))), draw(st.floats(0.001, 0.012))
 
 
 def held_up(root, name, at, seconds):
@@ -78,15 +82,28 @@ def held_up(root, name, at, seconds):
 	np.save(path, np.where((h >= h[i]) & (h < h[i] + seconds * 1e9), h[i] + int(seconds * 1e9), h))
 
 
-def write_record(root, record, pulses, bouts, names):
+PPM = st.sampled_from([0.0, 30.0, -30.0]) | st.floats(-60, 60) # the computer's clock against the trigger's
+
+
+def write_record(root, record, pulses, bouts, names, pc_ppm):
 	if record == "pico":
 		pico_record(root, bouts)
 	elif record == "box":
-		box_record(root, pulses, names)
+		box_record(root, pulses, names, pc_ppm=pc_ppm)
 	elif record == "arduino":
 		arduino_record(root, pulses, names)
 	elif record == "ratcam":
 		ratcam(root, "Eye", 1, len(pulses), duration_s=10.0, pulse_times=list(pulses))
+		slew(root / "Eye", pc_ppm)
+
+
+def slew(folder, pc_ppm):
+	# A RatCam's pulses as they reached a computer whose clock is off
+	path = folder / "ratcam_sync.csv"
+	with open(path, newline="") as f:
+		rows = list(csv.reader(f))
+	with open(path, "w", newline="") as f:
+		csv.writer(f).writerows([rows[0]] + [[k, t, HOST0 + int((int(h) - HOST0) * (1 + pc_ppm * 1e-6))] for k, t, h in rows[1:]])
 
 
 def run(root):
@@ -110,16 +127,17 @@ def worst(root, name, times, pulses):
 @given(data=st.data(), n=st.integers(1, 4))
 def test_a_good_camera_is_never_refused_nor_doubted(data, record, n):
 	pulses, bouts = data.draw(pulses_of(record))
-	cams = [data.draw(good(pulses)) for _ in range(n)]
+	cams = [data.draw(good(pulses, record)) for _ in range(n)]
+	pc = data.draw(PPM)
 	late = data.draw(st.none() | st.tuples(st.integers(0, n - 1), st.floats(0.2, 0.8), st.floats(0.05, 1.5)))
 	with tempfile.TemporaryDirectory() as folder:
 		root = pathlib.Path(folder)
 		names = ["Cam{}".format(i) for i in range(n)]
 		for i, (keep, ppm, jitter, lag) in enumerate(cams):
-			camera(root, names[i], pulses[keep[0]], ppm=ppm, jitter_s=jitter, lag_s=lag, seed=i)
+			camera(root, names[i], pulses[keep[0]], ppm=ppm, jitter_s=jitter, lag_s=lag, seed=i, pc_ppm=pc)
 		if late is not None:
 			held_up(root, names[late[0]], late[1], late[2])
-		write_record(root, record, pulses, bouts, names)
+		write_record(root, record, pulses, bouts, names, pc)
 		said = run(root)
 		for i, name in enumerate(names):
 			assert said[name]["trigger_check"] == "passed", (name, said[name])
@@ -133,7 +151,7 @@ SLOW = st.floats(0.35, 0.985) | st.sampled_from([2 / 3, 0.4, 0.677, 0.75, 0.9]) 
 @given(data=st.data(), n_good=st.integers(0, 3), n_slow=st.integers(1, 3))
 def test_a_slow_camera_never_passes_with_wrong_numbers(data, record, n_good, n_slow):
 	pulses, bouts = data.draw(pulses_of(record))
-	spells = []
+	spells, pc = [], data.draw(PPM)
 	for _ in range(n_slow):
 		rate, whole = FPS * data.draw(SLOW), data.draw(st.booleans())
 		a = 0.0 if whole else data.draw(st.floats(0, 0.7)) * pulses[-1]
@@ -142,13 +160,13 @@ def test_a_slow_camera_never_passes_with_wrong_numbers(data, record, n_good, n_s
 		root = pathlib.Path(folder)
 		times = {}
 		for i in range(n_good):
-			keep, ppm, jitter, lag = data.draw(good(pulses))
+			keep, ppm, jitter, lag = data.draw(good(pulses, record))
 			times["Good{}".format(i)] = pulses[keep[0]]
-			camera(root, "Good{}".format(i), pulses[keep[0]], ppm=ppm, jitter_s=jitter, lag_s=lag, seed=i)
+			camera(root, "Good{}".format(i), pulses[keep[0]], ppm=ppm, jitter_s=jitter, lag_s=lag, seed=i, pc_ppm=pc)
 		for i, s in enumerate(spells):
 			times["Slow{}".format(i)] = t = frames_of(pulses, s)
-			camera(root, "Slow{}".format(i), t, ppm=10.0 * i, seed=10 + i)
-		write_record(root, record, pulses, bouts, list(times))
+			camera(root, "Slow{}".format(i), t, ppm=10.0 * i, seed=10 + i, pc_ppm=pc)
+		write_record(root, record, pulses, bouts, list(times), pc)
 		said = run(root)
 		count = record in ("box", "pico", "ratcam")
 		for name, t in times.items():

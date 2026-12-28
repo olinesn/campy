@@ -65,13 +65,19 @@ SLOW, SLOW_FPS = livehealth.SLOW_SHARE, livehealth.SLOW_FPS # the live alert's r
 NEAR = 0.005        # cameras this near the rate set are asked first which rate is the trigger's (a resonator's 0.5 %)
 STRETCH_S = 6.0     # the live alert's stretch
 WHOLE = 0.9         # slow in this share of the stretches: slow for the whole recording
+BRIEF = 1.5         # this far apart for a while and back again: a doubt (a frame late on its own is not one)
 UNEVEN = 0.25       # a step this far from a whole number of periods is not a clean step
-UNSTEADY = 0.12     # timestamps this far from even (in periods) miscount pulses: only the 3 % rule judges such a camera
+UNSTEADY = 0.12     # timestamps this far from even (in periods) can miscount pulses
+UNSTEADY_SLOW = 0.1 # so a camera with such timestamps is refused only when it is this much slower, never for its count
+UNSURE = 0.3        # periods: a start this far from a whole number of pulses could be off by one (as align.UNSURE)
 WINDOW = 50         # arrivals per window when fitting a clock to the computer's (ClockMap)
+APART_S = 300.0     # AgainstBouts: two frames this long apart tell two clocks' rates to under a millionth
 DRIFT_S = 60.0      # Drift: the earliest arrival in each stretch this long
+EARLY = 0.05        # periods: a frame can seem to come this much before its pulse, by the two clocks' noise
 PAUSE = 20          # periods: a longer step is not counted by the middle step alone (OwnPeriod)
 SPELL = 512         # frames: a rate of its own shows as APART pulses within this many (a trigger's own clock never does)
-LEFT_OVER = 0.02    # a larger share of frames outside the trigger's bouts: not a few stray edges
+LEFT_OVER = 0.02    # a larger share of frames from while the trigger made no pulses: not a few stray edges
+RUNNING = 10        # nor are this many of them in a second: the camera free-runs
 
 BOX_RECORD = (newfiles.BOX_LOGS + ".cameras.json").replace(os.sep, "/")
 BOX_EVENTS = (newfiles.BOX_LOGS + ".events.jsonl").replace(os.sep, "/")
@@ -92,6 +98,7 @@ class Record:
 	def __init__(self, evidence=NONE, by=None, file=None, period_s=None, runs=None, host=False, note=None):
 		self.evidence, self.by, self.file, self.period_s = evidence, by, file, period_s
 		self.runs, self.host, self.note = runs or [], host, note
+		self.eye = None # the RatCam whose pulses it is
 
 	def Pulses(self):
 		return sum(n for n, _ in self.runs) if self.runs else None
@@ -124,15 +131,15 @@ def BoxRecord(folder):
 		return None
 	try:
 		rule = syncmatch.FrameRule.Read(record, "period_us")
-	except ValueError:
+	except (ValueError, TypeError, OverflowError):
 		rule = None # said by campy-align (ReadFrameRule)
 	if rule is None:
 		return None
 	by, period = "the operant box's board", rule.MeanPeriodUs() / 1e6
 	end = None
 	try:
-		with open(os.path.join(folder, *BOX_EVENTS.split("/")), encoding="utf-8") as f:
-			for line in f:
+		with open(os.path.join(folder, *BOX_EVENTS.split("/")), encoding="utf-8", errors="replace") as f:
+			for line in f: # its last line can be cut short, or be what a power cut left there
 				if '"cameras_end"' in line:
 					try:
 						end = strictjson.loads(line)
@@ -147,7 +154,7 @@ def BoxRecord(folder):
 		if abs(measured / period - 1) <= BOARD_OFF:
 			return Record(COUNT, by, BOX_EVENTS, measured, [(n, t0 / 1e9 + measured / 2)], host=True)
 		why = "the board's count ({} pulses) doesn't fit the time it took".format(n)
-	except (TypeError, KeyError, ValueError):
+	except (TypeError, KeyError, ValueError, OverflowError):
 		pass
 	return Record(RATE, by, BOX_RECORD, period, note=why)
 
@@ -198,7 +205,7 @@ def SetRecord(folder, frame_rate=None):
 			rule = syncmatch.FrameRule.Read(sync)
 			if rule is not None:
 				return Record(RATE, "campy's trigger board", newfiles.SYNC_FILE, rule.MeanPeriodUs() / 1e6)
-		except ValueError:
+		except (ValueError, TypeError, OverflowError):
 			pass
 	us = syncmatch.TriggerPeriodUs(frame_rate) if frame_rate else None
 	return Record(RATE, "campy's trigger board", newfiles.TRIGGER_FILE, us / 1e6) if us else None
@@ -329,17 +336,22 @@ def SeriesOf(cam, shared):
 	return Series(at, k, period, cam["steady"], np.asarray(t, float))
 
 
+def AtTheEnd(d):
+	"""How far two counts are apart at the end: the middle of their last frames' differences, a second or so of them."""
+	return float(np.median(d[-min(60, max(3, len(d) // 10)):]))
+
+
 def Apart(a, b):
 	"""
-	(times, how many pulses more b counted than a by then), from where both had begun to where one ended, a second at a
-	time; (None, None) when they hardly recorded at the same time.
+	(their frames' times, how many pulses more b counted than a by then), from where both had begun to where one ended; (None, None) when they hardly recorded at the same time.
 	"""
 	first, last = max(a.at[0], b.at[0]), min(a.at[-1], b.at[-1])
 	if last - first < 10 * b.period:
 		return None, None
-	x = np.linspace(first, last, max(12, int(last - first) + 1))
+	x = np.concatenate([s.at[(s.at >= first) & (s.at <= last)] for s in ((a, b) if len(b.at) > 2 else (a,))])
+	x.sort()
 	d = np.interp(x, b.at, b.k) - np.interp(x, a.at, a.k)
-	return x, d - d[0]
+	return x, d - np.median(d[:3])
 
 
 def Spell(cam):
@@ -369,6 +381,7 @@ def FarStretches(s, period, limit):
 	seconds = np.diff(edges)
 	if not seconds.min() > 0:
 		return 0.0
+	limit = limit if s.steady else max(limit, UNSTEADY_SLOW)
 	far = _Far(np.diff(np.interp(edges, t, s.k)) / seconds, 1 / period, limit)
 	if not s.steady:
 		# Its steps miscount: its frames themselves have to be too few (or many) as well
@@ -414,10 +427,12 @@ def Judge(cams, nominal, record=None):
 	eyes = [c for c in cams if c["ratcam"] and len(c["pulse_host_ns"]) == len(c["q"]) > 2]
 	shared = all(c.get("host_ns") is not None and len(c["host_ns"]) for c in triggered) # on the computer's clock
 	eye = max(eyes, key=lambda c: len(c["q"])) if eyes and shared and record.evidence != COUNT else None
+	set_s, set_by = record.period_s, record.by # as the board was set, if one is known
 	if eye is not None:
 		seen = SeriesOf(eye, True)
 		record = Record(COUNT, "the SYNC pulses of {}".format(eye["name"]), "{}/ratcam_sync.csv".format(os.path.basename(
 			eye["folder"])), seen.period, [(len(eye["q"]), float(seen.at[0]))], note=record.note)
+		record.eye = eye
 	if record.evidence == COUNT and record.host and not shared:
 		record = Record(RATE, record.by, record.file, record.period_s, note="a camera has no arrival times (hosttimes.npy), "
 			"so the board's count can't be put beside its frames")
@@ -442,40 +457,59 @@ def Judge(cams, nominal, record=None):
 			AgainstCount(c, s, ref, record)
 		if FarStretches(s, record.period_s, SLOW) >= WHOLE:
 			_Say(c, REFUSED, _Rates(c, record.period_s, record.by), int(c["frame"][0]))
+	if eye is not None:
+		# A RatCam can stop before the cameras do, or start after them. For what it didn't see, they have only each other
+		past = [c for c in triggered if c["check"] == PASSED and (series[id(c)].at[-1] > ref.at[-1] + 1 or series[id(c)].at[0] <
+			ref.at[0] - 1)]
+		left = [c for c in triggered if c["check"] != REFUSED]
+		if past:
+			AgainstEachOther(left, series, nominal, Record(period_s=set_s, by=set_by), shared)
+		for c in past if sum(c["check"] == PASSED for c in left) < 2 else ():
+			_Say(c, UNCONFIRMED, "{} saw only part of its recording, and no other camera vouches for the rest".format(eye["name"]))
 	return record, record.period_s
 
 
 def AgainstCount(cam, s, ref, record):
 	"""One camera against a count that goes on through the recording, on the computer's clock: the box's, or a RatCam's."""
+	cam["first_at"] = (s.at[0] - ref.at[0]) / record.period_s # which pulse its first frame came after (CheckStart)
 	x, d = Apart(s, ref)
 	if x is None:
 		_Say(cam, UNCONFIRMED, "it has hardly a frame from while {} counted the trigger's pulses, so nothing says whether it "
 			"kept to them".format(record.by))
 		return
 	if record.host:
-		_Outside(cam, int(np.sum((s.at < ref.at[0] - 1) | (s.at > ref.at[-1] + 1))), record)
-	# As many pulses counted as were made: the camera was there from the first to the last, and missed none unsaid
-	if record.host and int(s.k[-1] - s.k[0]) == int(ref.k[-1] - ref.k[0]):
-		cam["first_pulse"] = 0
-	else:
-		_Counted(cam, s, x, d, record, 0)
+		_Outside(cam, (s.at < ref.at[0] - 0.5) | (s.at > ref.at[-1] + 1), record)
+	_Counted(cam, s, x, d, record, 0)
 
 
-def _Outside(cam, frames, record):
-	if frames > max(10, LEFT_OVER * len(cam["t"])):
-		_Say(cam, REFUSED, "has {} frames from while {} made no pulses, so its frames are not of the trigger's pulses".format(
-			frames, record.by), int(cam["frame"][0]))
-
-
-def _Counted(cam, s, x, d, record, row):
-	# d: how many pulses more the record has than the camera counted, at times x; s starts at the camera's frame in row
-	end, most = float(np.median(d[-3:])), float(np.abs(d).max())
-	if abs(end) < SLIP and most < APART:
+def _Outside(cam, outside, record):
+	"""A camera with frames from while the trigger made no pulses (outside: which) free-runs, unless they are a few strays."""
+	at = np.flatnonzero(outside)
+	if not len(at):
 		return
-	at = int(np.searchsorted(s.at, x[int(np.argmax(np.abs(d) >= min(most, SLIP)))]))
+	t = np.asarray(cam["t"], float)
+	running = len(at) >= RUNNING and np.any(t[at[RUNNING - 1:]] - t[at[:len(at) - RUNNING + 1]] <= max(1.0, 1.5 * RUNNING *
+		cam["period"]))
+	if running or len(at) > max(RUNNING, LEFT_OVER * len(t)):
+		_Say(cam, REFUSED, "has {} frames from while {} made no pulses, so its frames are not of the trigger's pulses".format(
+			len(at), record.by), int(cam["frame"][0]))
+	elif at[0] == 0:
+		_Say(cam, UNCONFIRMED, "its first frame is from before {} made its first pulse".format(record.by))
+
+
+def _Counted(cam, s, x, d, record, row, clocks=0.0):
+	"""
+	What is to be said when the record has d pulses more than the camera counted, at times x; s starts at the camera's frame
+	in row. clocks: the share by which the two could be apart for their clocks alone, when nothing in the recording compares
+	those.
+	"""
+	counted = s.k[-1] - s.k[0]
+	end, most = AtTheEnd(d), float(np.abs(d).max())
+	if abs(end) < SLIP + clocks * counted and most < BRIEF + clocks * counted:
+		return
+	at = int(np.searchsorted(s.at, x[int(np.argmax(np.abs(d) >= min(most, SLIP + clocks * counted)))]))
 	first = int(cam["frame"][min(row + at, len(cam["frame"]) - 1)])
 	what = "its own count of the pulses and that of {} come {:.0f} apart".format(record.by, max(abs(end), most))
-	counted = s.k[-1] - s.k[0]
 	by_itself = (s.own[-1] - s.own[0]) / record.period_s - counted # by its own clock alone, arrivals aside
 	if min(abs(end), abs(by_itself)) >= APART + CLOCKS * counted and s.steady:
 		_Say(cam, REFUSED, "{}: {}".format(_Rates(cam, record.period_s, record.by), what), first)
@@ -483,92 +517,169 @@ def _Counted(cam, s, x, d, record, row):
 		_Say(cam, UNCONFIRMED, what, first)
 
 
+def CheckStart(cams, record, frame_lag):
+	"""
+	After campy-align has placed each camera's first frame (start): against the pulse it came after by the count itself. A
+	frame reaches the computer up to about a period after its pulse. When every camera began after the box's first pulse,
+	trigger 1 is that pulse, not the first that a camera recorded.
+	"""
+	cams = [c for c in cams if "first_at" in c]
+	first = record.eye["start"] if record.eye is not None else 0
+	if record.host and cams:
+		least = min(c["first_at"] - c["start"] for c in cams)
+		ready = any(c["ready"] for c in cams) # then trigger 1 is known, unless their frames say otherwise beyond doubt
+		all_late = int(np.floor(least if ready else least + frame_lag))
+		if all_late >= (2 if ready else 1):
+			for c in cams:
+				c["start"], c["start_how"] = c["start"] + all_late, "the trigger's count"
+				c["unsure"] = c["unsure"] or ready
+		for c in cams:
+			pulse = int(np.floor(c["first_at"] + EARLY))
+			if c["unsure"] and pulse >= 0: # arrival times beside another camera's didn't say; beside the pulses' own, they do
+				c["start"], c["start_how"], c["unsure"] = pulse, "the trigger's count", c["first_at"] - pulse > 1 - UNSURE
+	for c in cams:
+		late = c["first_at"] - (c["start"] - first)
+		if not -0.6 < late < 2:
+			_Say(c, UNCONFIRMED, "its first frame came {:.0f} pulses {} than trigger {}, where it was placed".format(abs(late),
+				"later" if late > 0 else "earlier", c["start"] + 1), int(c["frame"][0]))
+
+
+class BoutClock:
+	"""
+	A clock beside the Pico's: offset(s) is what it reads more at the Pico's time s. From bouts that a camera has every pulse
+	of (whole): their first and last frames are the first and last pulses. Between two of them it is interpolated, and past
+	them it goes on at the clocks' own rates, which differ by some millionths: 7 pulses in an hour, so a bout is never placed
+	by the one before it alone.
+	"""
+
+	def __init__(self, whole, rate):
+		self.s, self.o = (np.array(x, float) for x in zip(*sorted(whole)))
+		self.rate = rate
+
+	def Offset(self, s):
+		o = np.interp(s, self.s, self.o)
+		return o + self.rate * (np.minimum(s - self.s[0], 0) + np.maximum(s - self.s[-1], 0))
+
+
 def AgainstBouts(cams, record, shared):
 	"""
 	Each camera against a count in bouts, on the board's own clock (the Pico's log): inside each bout, its count against
-	its time. Nothing ties the two clocks together, so the first frame of any camera is taken for a bout's first pulse,
-	the first bout's unless the frames fit a later one better; then each bout is found from the one before. Sets each
-	camera's count at each bout's start to the bout's own place on the timeline. False: no camera's frames fit the bouts.
+	its time. Sets each camera's count at each bout's start to the bout's own place on the timeline. False: no camera's
+	frames fit the bouts.
 	"""
+	period, runs = record.period_s, record.runs
 	times = [Drift(c["t"], c["host_ns"]) if shared else np.asarray(c["t"], float) - c["t"][0] for c in cams]
-	begin = min(float(t[0]) for t in times)
+	# First guess: the first frame of any camera is a bout's first pulse, the first bout's unless a later one fits better;
+	# the clocks' rates by the cameras' own periods. Then each bout is found from the one before
+	begin = min(float(at[0]) for at in times)
+	rates = [c["period"] / period * (at[-1] - at[0]) / (c["t"][-1] - c["t"][0]) - 1 for c, at in zip(cams, times)]
+	near = [r for r in rates if abs(r) < CAMERA_OFF]
+	rate = float(np.median(near)) if near else 0.0
 	best = None
-	for skip in range(min(len(record.runs), 5)):
-		found = [_Bouts(t, 0, begin - record.runs[skip][1], record) for t in times]
-		inside = sum(b - a for bouts in found for a, b, _ in bouts) / sum(len(t) for t in times)
-		same = sum(b - a == n for bouts in found for (a, b, _), (n, _) in zip(bouts, record.runs))
+	for skip in range(min(len(runs), 5)):
+		clock = BoutClock([(runs[skip][1], begin - runs[skip][1])], rate)
+		found = [_Bouts(at, clock, record, follow=True) for at in times]
+		inside = sum(b - a for bouts in found for a, b, _ in bouts) / sum(len(at) for at in times)
+		same = sum(b - a == n for bouts in found for (a, b, _), (n, _) in zip(bouts, runs))
 		if best is None or (round(inside, 2), same) > best[0]:
 			best = ((round(inside, 2), same), found)
-	left_out = [len(t) - sum(b - a for a, b, _ in bouts) for bouts, t in zip(best[1], times)]
-	if all(out > max(10, LEFT_OVER * len(t)) for out, t in zip(left_out, times)):
+	found = best[1]
+	left_out = [len(at) - sum(b - a for a, b, _ in bouts) for bouts, at in zip(found, times)]
+	if all(out > max(RUNNING, LEFT_OVER * len(at)) for out, at in zip(left_out, times)):
 		return False
+
+	# Then by the bouts with a frame for every pulse, each camera's own first: they compare the two clocks to the pulse
+	whole = [[x for (a, b, _), (n, start) in zip(bouts, runs) if b - a == n and c["k"][b - 1] - c["k"][a] == n - 1 for x in (
+		(start, at[a] - start), (start + (n - 1) * period, at[b - 1] - start - (n - 1) * period))] for c, bouts, at in zip(cams,
+		found, times)]
+	longest = max(whole, key=lambda w: w[-1][0] - w[0][0] if w else -1.0)
+	settled = [bool(w) for w in whole] # whose first pulse is known
+	if longest:
+		if longest[-1][0] - longest[0][0] > APART_S: # over less, the period says it better than two frames' times
+			rate = (longest[-1][1] - longest[0][1]) / (longest[-1][0] - longest[0][0])
+		for i, at in enumerate(times):
+			theirs = whole[i] or (longest if shared else None)
+			if theirs:
+				found[i] = _Bouts(at, BoutClock(theirs, rate), record)
+			if theirs and not whole[i]:
+				settled[i] = _Phase(found[i], at, BoutClock(theirs, rate), record)
+				_Within([(found[i], at)], record)
+	unknown = [i for i in range(len(cams)) if not (whole[i] or (longest and shared))]
+	for some in ([unknown] if shared else [[i] for i in unknown]) if unknown else ():
+		_Within([(found[i], times[i]) for i in some], record)
 	numbers = record.Numbers()
-	# A bout with a frame for every pulse says where the clocks meet: from the first such one, the bouts before it and
-	# after it are found again. Until then, a camera that missed a bout's first pulse looks like one that missed its last
-	full = [next(((i, float(t[a]) - record.runs[i][1]) for i, (a, b, _) in enumerate(bouts) if b - a == record.runs[i][0]),
-		None) for bouts, t in zip(best[1], times)]
-	any_full = min((f for f in full if f is not None), default=None) if shared else None
-	found = []
-	for bouts, t, meet in zip(best[1], times, full):
-		meet = meet or any_full
-		found.append(bouts if meet is None else _Bouts(t, *meet, record))
-	if any_full is None: # else what is known of one bout's end can say it: no frame can be from outside its bout
-		_Within([(bouts, t) for bouts, t in zip(found, times)] if shared else [], record)
-		for bouts, t, meet in zip(found, times, full):
-			if not shared and meet is None:
-				_Within([(bouts, t)], record)
-	for c, bouts, out, meet in zip(cams, found, left_out, full):
-		_Outside(c, out, record)
-		k, t = np.asarray(c["k"]), np.asarray(c["t"], float)
+	for i, (c, bouts, at) in enumerate(zip(cams, found, times)):
+		outside = np.ones(len(at), bool)
+		for a, b, _ in bouts:
+			outside[a:b] = False
+		_Outside(c, outside, record)
+		k = np.asarray(c["k"])
 		moved = np.zeros(len(k), k.dtype)
-		for (a, b, late), (n, _), number in zip(bouts, record.runs, numbers):
+		for (a, b, late), (n, start), number in zip(bouts, runs, numbers):
 			if b <= a:
 				continue
-			mine = Series(t[a:b], k[a:b], c["period"], c["steady"])
-			if b - a > 2 and int(k[b - 1] - k[a]) + 1 != n: # else every pulse is counted
-				x = np.linspace(t[a], t[b - 1], max(12, int(t[b - 1] - t[a]) + 1))
-				_Counted(c, mine, x, (x - t[a]) / record.period_s - np.interp(x, mine.at, mine.k - mine.k[0]), record, a)
+			if b - a > 2:
+				mine = Series(at[a:b], k[a:b], c["period"], c["steady"], np.asarray(c["t"], float)[a:b])
+				went = (mine.at - at[a]) / (1 + rate) / period
+				_Counted(c, mine, mine.at, went - (mine.k - mine.k[0]), record, a, CLOCKS if i in unknown else 0.0)
 			moved[a:] = number + late - int(k[a])
-			if a == 0 and (meet or any_full):
+			if a == 0 and settled[i]:
 				c["first_pulse"] = number + late
 		c["k"] = k + moved - (k[0] + moved[0])
 	return True
 
 
+def _Phase(bouts, at, clock, record):
+	"""
+	A camera without a whole bout, by another one's clock: its frames can take longer to arrive than that one's, or less, by
+	a part of a period that is the same in every bout. That part is taken off before the pulses are counted. True when it is
+	small enough to say which pulse is which.
+	"""
+	late = {i: (float(at[a]) - float(clock.Offset(start)) - start) / record.period_s for i, ((a, b, _), (_, start)) in enumerate(
+		zip(bouts, record.runs)) if b > a}
+	if not late:
+		return False
+	part = float(np.angle(np.mean(np.exp(2j * np.pi * np.array(list(late.values()))))) / (2 * np.pi))
+	for i, x in late.items():
+		bouts[i] = (bouts[i][0], bouts[i][1], int(np.rint(x - part)))
+	return abs(part) <= UNSURE
+
+
 def _Within(found, record):
 	# Moves every bout of these cameras (one clock's) by as few whole pulses as put each frame inside its bout
 	least, most = -10 ** 9, 10 ** 9
-	for bouts, t in found:
+	for bouts, at in found:
 		for (a, b, late), (n, _) in zip(bouts, record.runs):
 			if b > a:
 				least = max(least, -late)
-				most = min(most, n - 1 - late - int(np.rint((t[b - 1] - t[a]) / record.period_s)))
+				most = min(most, n - 1 - late - int(np.rint((at[b - 1] - at[a]) / record.period_s)))
 	move = min(max(0, least), most) if least <= most else 0
 	for bouts, _ in found if move else ():
 		bouts[:] = [(a, b, late + move) if b > a else (a, b, late) for a, b, late in bouts]
 
 
-def _Bouts(at, first, offset, record):
-	# Each bout's frames in at, [(first, end, pulses of the bout before its first frame)]. offset: at's clock less the
-	# record's, at the bout numbered first; followed from there to the last bout and to the first, as the two clocks drift
+def _Bouts(at, clock, record, follow=False):
+	"""
+	Each bout's frames in at, [(first, end, pulses of the bout before its first frame)], by a BoutClock. follow: the clock is
+	a guess, so each bout is looked for where the one before it says.
+	"""
 	period, runs = record.period_s, record.runs
 	ends = [start + (n - 1) * period for n, start in runs]
-	bouts = [(0, 0, 0)] * len(runs)
-	for order in (range(first, len(runs)), range(first - 1, -1, -1)):
-		here = offset
-		for i in order:
-			n, start = runs[i]
-			before = start - ends[i - 1] if i else 4.0
-			after = runs[i + 1][1] - ends[i] if i + 1 < len(ends) else 4.0
-			a = int(np.searchsorted(at, start + here - min(2.0, before / 2)))
-			b = max(a, int(np.searchsorted(at, ends[i] + here + min(2.0, after / 2))))
-			late = 0
-			if b - a == n: # every pulse has a frame: the two clocks meet at its first
-				here = float(at[a]) - start
-			elif b > a:
-				late = int(np.rint((at[a] - here - start) / period))
-				here = float(at[a]) - start - late * period
-			bouts[i] = (a, b, late)
+	bouts, more = [], 0.0
+	for i, (n, start) in enumerate(runs):
+		before = start - ends[i - 1] if i else 4.0
+		after = runs[i + 1][1] - ends[i] if i + 1 < len(ends) else 4.0
+		first, last = float(clock.Offset(start)) + more, float(clock.Offset(ends[i])) + more
+		a = int(np.searchsorted(at, start + first - min(2.0, before / 2)))
+		b = max(a, int(np.searchsorted(at, ends[i] + last + min(2.0, after / 2))))
+		late = 0
+		if b > a:
+			late = 0 if b - a == n else int(np.rint((at[a] - first - start) / period))
+			if follow:
+				more += float(at[a]) - start - first - late * period
+			else:
+				late = max(late, 0)
+		bouts.append((a, b, late))
 	return bouts
 
 
@@ -597,9 +708,13 @@ def AgainstEachOther(cams, series, nominal, record, shared):
 		if a is b or apart[id(a), id(b)] is None:
 			return False
 		d, more = apart[id(a), id(b)][1], max(clocks(a), clocks(b))
-		return float(np.median(d[-3:])) >= SLIP + more or float(d.max()) >= APART + more
-	lead = max(pool, key=lambda r: (sum(not parted(r, c) for c in left), -round(abs(of(r).period / (set_s or nominal) - 1), 6),
-		len(r["t"])))
+		return AtTheEnd(d) >= SLIP + more or float(d.max()) >= BRIEF + more
+
+	def together(r):
+		# For how long the others' counts agreed with this one's. One that ended early agrees with everybody
+		return sum(apart[id(r), id(c)][0][-1] - apart[id(r), id(c)][0][0] for c in left if c is not r and apart[id(r), id(c)] is
+			not None and not parted(r, c))
+	lead = max(pool, key=lambda r: (round(together(r)), -round(abs(of(r).period / (set_s or nominal) - 1), 6), len(r["t"])))
 	period = of(lead).period
 	slow = [c for c in left if c is not lead and FarStretches(of(c), period, SLOW) >= WHOLE]
 	if len(slow) <= len(left) - len(slow):
@@ -607,9 +722,14 @@ def AgainstEachOther(cams, series, nominal, record, shared):
 			_Say(c, REFUSED, _Rates(c, period, "by the cameras that kept up"), int(c["frame"][0]))
 		left = [c for c in left if c not in slow]
 	other = [c for c in left if parted(lead, c)]
+	for i, a in enumerate(left): # two that are not apart from the lead can be from each other, once it had ended
+		other += [c for b in left[i + 1:] if a not in other and b not in other and parted(a, b) for c in (a, b) if c is not lead]
 	doubt = other if len(other) < len(left) - len(other) else left if other else []
 	for c in doubt:
-		x, d = apart[id(lead), id(c if c in other else other[0])]
+		x, d = max((apart[id(a), id(c)] for a in left if parted(a, c)), key=lambda xd: xd[1].max(), default=(None, None))
+		if x is None: # not apart from anyone itself, but those that are, are as many as it and its like
+			_Say(c, UNCONFIRMED, "the cameras' counts of the pulses come apart, and nothing says which are right")
+			continue
 		_Say(c, UNCONFIRMED, "the cameras' counts of the pulses come {:.0f} apart, and {}".format(float(d.max()),
 			"this one's is not the others'" if doubt is other else "nothing says which are right"),
 			int(c["frame"][min(int(np.searchsorted(of(c).at, x[int(np.argmax(d >= min(d.max(), SLIP)))])), len(c["frame"]) - 1)]))
