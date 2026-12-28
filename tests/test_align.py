@@ -874,10 +874,11 @@ def test_two_slow_cameras_that_agree_on_half_the_trigger_do_not_outvote_a_good_o
 
 
 def test_pauses_that_are_no_whole_periods_do_not_take_a_good_camera_off(tmp_path):
-	# Four pauses of 40.45 pulses in 16 s, and CamC's first frame comes after three of them: its count and the others' are
-	# rounded differently, by up to half a pulse each
-	at = np.arange(960) / 60 + np.searchsorted([200, 300, 400, 700], np.arange(960), side="right") * 40.45 / 60
-	for name, first in (("CamA", 0), ("CamB", 0), ("CamC", 450)):
+	# Eight pauses of 40.45 pulses in 16 s of frames, and the first frames of CamA and CamB come after seven of them: their
+	# counts and CamC's are rounded differently, by about half a pulse each
+	at = np.arange(960) / 60 + np.searchsorted([60, 120, 180, 240, 300, 360, 420, 700], np.arange(960), side="right") * \
+		40.45 / 60
+	for name, first in (("CamA", 450), ("CamB", 450), ("CamC", 0)):
 		folder = tmp_path / name
 		folder.mkdir()
 		t = at[first:]
@@ -886,3 +887,11 @@ def test_pauses_that_are_no_whole_periods_do_not_take_a_good_camera_off(tmp_path
 		write_meta(folder, cameraName=name, cameraMake="flir", frameRate=60, cameraTrigger="Line0")
 	summary, _ = run(tmp_path)
 	assert [c["aligned"] for c in summary["cameras"].values()] == [True, True, True]
+
+
+def test_of_two_cameras_near_the_rate_set_the_nearer_is_on_the_trigger(tmp_path):
+	# One free-runs at 61, and one is on the 60 Hz trigger that campy set
+	own_rate_camera(tmp_path, "CamA", 61)
+	triggered_camera(tmp_path, "CamB", 1, 600)
+	summary, _ = run(tmp_path)
+	assert [summary["cameras"][n]["aligned"] for n in ("CamA", "CamB")] == [False, True]
