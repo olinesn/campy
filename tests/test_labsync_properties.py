@@ -12,11 +12,11 @@ with only two pulses on one side of it, which one late pulse would look like, an
 nearly all of those, not every one.
 """
 
-import contextlib, csv, errno, functools, json, math, os, pathlib, shutil, string, tempfile, unicodedata
+import contextlib, copy, csv, errno, functools, json, math, os, pathlib, shutil, string, tempfile, unicodedata
 
 import numpy as np
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
 
@@ -276,6 +276,9 @@ def test_a_stream_given_by_hand_is_read_as_given_or_refused_with_what_was_wrong(
 
 
 @given(st.lists(st.text(st.sampled_from("aAbB1_-éÉßσΣς"), min_size=1, max_size=3), max_size=5))
+@example(["audio", "Audio"])
+@example(["CamA", "probeA", "cama", "mic", "MIC"])
+@example(["audio", "audio_1", "Probe"])
 def test_streams_are_refused_exactly_when_two_names_differ_at_most_in_case(names):
 	alike = len({n.casefold() for n in names}) < len(names)
 	try:
@@ -374,7 +377,8 @@ def alignments(draw):
 		if draw(st.booleans()):
 			at.pop(key, None)
 		else:
-			at[key] = draw(st.one_of(st.sampled_from(ODD[key]), JSON_VALUES) if key in ODD else JSON_VALUES)
+			value = draw(st.one_of(st.sampled_from(ODD[key]), JSON_VALUES) if key in ODD else JSON_VALUES)
+			at[key] = copy.deepcopy(value) # the next change may write into it
 	text = strictjson.dumps(data)
 	if draw(st.integers(0, 9)) == 0:
 		text = text[:draw(st.integers(0, len(text) - 1))]
@@ -505,18 +509,25 @@ def test_a_box_clock_that_steps_never_lets_a_camera_meet_with_frames_off(board, 
 
 @given(board=BOARDS, seconds=st.integers(120, 1200), jitter=JITTER, seed=SEEDS, kind=st.sampled_from(sorted(RATES)),
 	ppm=st.floats(-80, 80), at=st.floats(0, 1), samples=st.integers(3, 30) | st.integers(1, 1000), sign=st.sampled_from([1, 1, -1]),
-	where=st.sampled_from(["anywhere", "a join", "a dark start"]), data=st.data())
+	where=st.sampled_from(["anywhere", "a join", "a dark start"]), before=st.integers(0, 3), between=st.floats(0.05, 0.95))
+@example(Board(), 600, 800, 1, "audio", 40.0, 0.45, 60, 1, "a dark start", 0, 0.5) # the first rows have no lab time
+@example(Board(), 300, 800, 1, "openephys", 40.0, 0.8, 20, 1, "a dark start", 0, 0.5)
+@example(Board(), 300, 800, 1, "imec", 40.0, 0.45, 200, 1, "a dark start", 0, 0.5)
+@example(Board(), 600, 800, 1, "audio", 40.0, 0.5, 10, 1, "a join", 0, 0.5) # a few samples lost beside a join,
+@example(Board(), 600, 800, 1, "audio", 40.0, 0.5, 10, 1, "a join", 2, 0.5) # on either side of it,
+@example(Board(), 600, 800, 1, "audio", 40.0, 0.5, 10, -1, "a join", 0, 0.5) # and had twice
+@example(Board(), 600, 800, 1, "audio", 40.0, 0.5, 10, -1, "a join", 2, 0.5)
 def test_samples_a_recorder_lost_or_has_twice_never_leave_it_meeting_with_rows_off(board, seconds, jitter, seed, kind, ppm,
-		at, samples, sign, where, data):
+		at, samples, sign, where, before, between):
 	up = board.SyncRises(sync(), seconds) / 1e6
 	k = 1 + int(at * (len(up) - 4)) # lost after pulse k: not between the first two pulses, nor the last two
 	if where == "a join": # within a second or two of where two 30 s pieces of the recorder's fit meet
 		join = 30 * (1 + int(at * (seconds // 30 - 2)))
-		k = int(np.clip(np.searchsorted(up, join) - data.draw(st.integers(0, 3)), 1, len(up) - 3))
+		k = int(np.clip(np.searchsorted(up, join) - before, 1, len(up) - 3))
 	# The box's stamps may only begin a while in: the rows before have no lab time, and what comes after is graded all the same
 	cf = box(board, seconds, jitter, seed, from_s=max(0.0, up[k] - 40) if where == "a dark start" else 0.0)
 	samples *= sign
-	at_s = data.draw(st.floats(0.05, 0.95)) * (up[k + 1] - up[k] - 0.03) + up[k] + 0.02
+	at_s = between * (up[k + 1] - up[k] - 0.03) + up[k] + 0.02
 	with tempfile.TemporaryDirectory() as folder:
 		rec, off, board_s = recorder(folder, kind, cf, board, seconds, ppm, lost=(at_s, samples))
 	assume(off is not None)
