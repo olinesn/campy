@@ -60,7 +60,7 @@ def replugged(root, name, pulses, gone, ppm=-15.0, seed=1, lag_s=0.006, fps=60, 
 			resume = unicam.Resume(number - 1, newest, stamp, 1.0 / fps, 0.0)
 			known = theirs(place)
 			number, matched = resume.Number(h, None if known is None else lambda: [(known, pulse_ns(place))])
-			assert matched == (known is not None) and (number == max(known, resume.lastFrame + 1) or not matched or late)
+			assert matched == (known is not None) and (not matched or late or number == max(known, resume.lastFrame + 1))
 			offset = resume.Offset(number, own - zero)
 			away = at[place - 1] - at[backs[place] - 1]
 			resumed.append([resume.lastFrame, number, round(float(away) - 0.4, 3), round(float(offset), 9)])

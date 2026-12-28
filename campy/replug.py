@@ -89,8 +89,8 @@ def Unsaid(cam, others):
 	rows, begin = [], 0
 	for row in (np.flatnonzero((np.diff(late) > leap) | gap) + 1).tolist():
 		by = late[row:row + 50].min() - late[max(begin, row - 50):row].min()
-		clocks = triggercheck.CLOCKS * (cam["t"][row] - cam["t"][row - 1])
-		if by > leap and any(_CountedOn(cam, row, o) for o in others) or gap[row - 1] and abs(by) > off + clocks:
+		clocks = triggercheck.CAMERA_OFF * (cam["t"][row] - cam["t"][row - 1]) # over a pause of hours they part as well
+		if by > leap + clocks and any(_CountedOn(cam, row, o) for o in others) or gap[row - 1] and abs(by) > off + clocks:
 			rows.append(row)
 			begin = row
 	return rows
