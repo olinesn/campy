@@ -129,7 +129,7 @@ def acquire(fake, tmp_path, *lines, timeout=180):
 def test_a_campy_acquire_recording_from_it(fake, tmp_path):
 	# campy-acquire itself: the main process lists the fake camera and hands its list to the camera process
 	# (CAMPY_ARAVIS_DEVICES), which opens it, records 3 s and writes every frame to the video
-	done, said = acquire(fake, tmp_path, 'cameraTrigger: "None"', "cameraGain: 0")
+	done, said = acquire(fake, tmp_path, 'cameraTrigger: "None"', "cameraGain: 0", "cameraExposureTimeInUs: 2000")
 	assert done.returncode == 0, said
 	assert "Camera0 ready to trigger: flir Fake serial 1, 320x240 at 25 fps, Mono8" in said, said
 	assert "gain left as it was (no gain in dB)" in said, said
@@ -143,6 +143,11 @@ def test_a_campy_acquire_recording_from_it(fake, tmp_path):
 		assert video.count_frames() == 75, said # 3 s at 25 fps, every frame
 	finally:
 		video.close()
+	# What the camera was set to is in the recording, where campy-align reads it
+	from campy import align
+	metadata, = session_dir.rglob("metadata.csv")
+	meta = align.ReadMetadata(str(metadata))
+	assert float(meta["exposureTimeInUs"]) == align.ExposureUs(meta) == 2000
 
 
 def test_a_camera_it_cant_set_up_stops_the_recording_and_says_why(fake, tmp_path):
