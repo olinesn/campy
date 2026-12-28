@@ -356,13 +356,14 @@ Each camera's `trigger_check` in `alignment.json` is one of:
 
 | Record | Refused | Unconfirmed |
 |---|---|---|
-| **count** | two pulses or more apart at the end, more than the two clocks explain (0.01 %); every camera, if need be | apart, but not that surely |
-| **rate** | 3 % and half a frame a second slower than the cameras that kept up, for the whole recording; or 6 % slower than the rate set, even if every camera is | over 0.1 % off the rate set; apart from the other cameras; or at another rate for a while |
-| **none** | slower than the cameras that kept up, as above | apart from the other cameras; at another rate for a while; or every camera slower than `frameRate` |
+| **count** | two pulses or more apart at the end, more than the two clocks explain (0.01 %); or frames that keep coming while the trigger made no pulses; every camera, if need be | one pulse apart at the end, or more for a while; or a first frame that isn't where it was placed |
+| **rate** | 3 % and half a frame a second slower than the cameras that kept up, for the whole recording; or 6 % slower than the rate set, even if every camera is | over 0.1 % off the rate set; a pulse or more apart from another camera; or at another rate for a while |
+| **none** | slower than the cameras that kept up, as above | a pulse or more apart from another camera; at another rate for a while; or every camera slower than `frameRate` |
 
 - **6 %** is the 3 % and the 3 % that a trigger board without a crystal can itself be off. With such a board, every recording's cameras are `unconfirmed` (one Uno R4 Minima ran about 1 % off): use a board with a crystal.
-- **Most cameras slow, without a count:** nothing is refused when more cameras are slow than kept up. All are `unconfirmed`.
-- **What it can't see:** every camera slow by less than 0.1 % with only a rate; and with no record at all, every camera (or the only one) slower than the trigger by less than 3 %.
+- **Most cameras slow, without a count:** nothing is refused when more cameras are slow than kept up. All are `unconfirmed`. So are both of two cameras that are apart from each other, unless more of the others agree with one of them.
+- **A RatCam that stopped before the cameras did** (or began after them) counts only what it saw. For the rest, the cameras are held against each other, and one alone is `unconfirmed`.
+- **What it can't see:** every camera slow by less than 0.1 % with only a rate; and with no record at all, every camera (or the only one) slower than the trigger by less than 3 %; and in a Pico session of which no camera has one whole bout, a camera slow by less than 0.01 %.
 - **What to do about a refused camera:** check its exposure time and, for a FLIR camera, its USB limit ([alerts](alerts.md)). Its video plays, but don't match its frames with the other cameras'.
 
 A recording aligned by an earlier campy has no `trigger_check`: run `campy-align` on it again.

@@ -9,17 +9,19 @@ The test
 --------
 Each camera's own steps between frames say how many pulses went by (missed and dropped frames included). That count is
 held against the pulses that did go by in the same time. A good camera's two counts stay together for as long as it
-records; a slow camera's part, further and further. Two pulses apart (APART) is too far.
+records; a slow camera's part, further and further. Two pulses apart (APART) is too far, and one (SLIP) is a doubt.
 
 Time is the camera's own timestamps, put on the computer's clock by the earliest arrivals (Drift): a frame that reached
 the computer late moves nothing. Over hours the clocks themselves differ (CLOCKS), so a camera is only refused for more
-than they explain.
+than they explain. The Pico's log has the board's time only: a bout that some camera has every pulse of compares that
+clock with the computer's (BoutClock), and places the other cameras' frames in every bout.
 
 What the pulses are held to (Read), best first:
 
   count   the trigger's own count of its pulses: the operant box's board (box/campy-box.cameras.json and
           .events.jsonl), the Pico's log (pico/<date>/timestamps.txt), or a RatCam on the trigger line (ratcam_sync.csv).
-          It needs no other camera, and tells when every camera was slow.
+          It needs no other camera, and tells when every camera was slow. What a RatCam didn't see (it stopped before the
+          cameras, or began after them) is left to the cameras to say of each other.
   rate    the rate the trigger was set to, when campy's Arduino, the box's board or the Pico made the pulses. It is as
           good as the board's clock: within 0.01 % for a crystal, up to 3 % off without one (docs/sync.md).
   none    an external trigger: frameRate is only what the config says. The cameras are held against each other.
@@ -32,16 +34,22 @@ What comes of it (Judge), each camera's "check":
   refused       its frames are not of the trigger's pulses: no aligned.csv.
 
   count   refused: 2 pulses or more apart, still so at the end, and more than the clocks explain; or slow for the whole
-          recording. Every camera, if need be. Unconfirmed: apart, but not that surely.
+          recording; or with frames that keep coming while the trigger made no pulses. Every camera, if need be.
+          Unconfirmed: a pulse apart at the end, or more for a while; or a first frame that isn't where it was placed.
   rate    refused: for the whole recording, 3 % and half a frame a second slower than the cameras that kept up (at least
           as many as the slow ones), or over 6 % slower than the rate set (the 3 %, and the 3 % a board can be off).
-          Unconfirmed: over 0.1 % off the rate set, or 2 pulses apart from the other cameras; or its frames came at
-          another rate for a while (every camera's at once, say).
-  none    refused: slower than the cameras that kept up, as above. Unconfirmed: 2 pulses apart from the other cameras,
-          every camera slower than frameRate, or at another rate for a while.
+          Unconfirmed: over 0.1 % off the rate set, or a pulse apart from another camera; or its frames came at another
+          rate for a while (every camera's at once, say).
+  none    refused: slower than the cameras that kept up, as above. Unconfirmed: a pulse apart from another camera, every
+          camera slower than frameRate, or at another rate for a while.
 
 "The whole recording" is nine in ten of its 6 s stretches. A camera too fast for the trigger (its trigger mode didn't
-take, and it free-runs) is treated as one too slow.
+take, and it free-runs) is treated as one too slow. Without a count, two cameras apart from each other are both
+unconfirmed, unless more of the others agree with one of them. Timestamps too unsteady to count by (UNSTEADY; 0.3 % of a
+period at most on real cameras) refuse a camera only when it is 10 % slower.
+
+Not seen: every camera slow by less than 0.1 % with only a rate; every camera (or the only one) slow by less than 3 % with
+no record; and, with a Pico, a camera slow by less than 0.01 % in a session of which no camera has one whole bout.
 """
 
 import glob, os, re
