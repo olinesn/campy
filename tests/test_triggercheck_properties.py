@@ -123,6 +123,18 @@ def worst(root, name, times, pulses):
 	return float(np.abs((got - got[0]) - (at - at[0])).max()) - int(uneven.sum())
 
 
+def blind(bouts, kept):
+	"""A Pico's bouts far apart, and not one of them whole in any camera: then nothing can tell, and that is said."""
+	if bouts is None or max(np.diff([start for _, start in bouts]), default=0) < 60:
+		return False
+	first = np.cumsum([0] + [n for n, _ in bouts])
+	return not any(keep[0][a:a + n].all() for keep in kept for a, (n, _) in zip(first, bouts))
+
+
+def said_blind(cam):
+	return cam["trigger_check"] == "unconfirmed" and "every pulse of any bout" in cam["trigger_check_why"]
+
+
 @pytest.mark.parametrize("record", RECORDS)
 @given(data=st.data(), n=st.integers(1, 4))
 def test_a_good_camera_is_never_refused_nor_doubted(data, record, n):
@@ -139,11 +151,8 @@ def test_a_good_camera_is_never_refused_nor_doubted(data, record, n):
 			held_up(root, names[late[0]], late[1], late[2])
 		write_record(root, record, pulses, bouts, names, pc)
 		said = run(root)
-		# A Pico's bouts far apart, not one of them whole in any camera: then nothing can tell, and that is said
-		blind = bouts is not None and max(np.diff([b[1] for b in bouts]), default=0) > 60 and not any(keep[0][a:a + m].all() for
-			keep, _, _, _ in cams for a, m in zip(np.cumsum([0] + [m for m, _ in bouts]), [m for m, _ in bouts]))
 		for i, name in enumerate(names):
-			if blind and said[name]["trigger_check"] == "unconfirmed" and "every pulse of any bout" in said[name]["trigger_check_why"]:
+			if blind(bouts, [keep for keep, _, _, _ in cams]) and said_blind(said[name]):
 				continue
 			assert said[name]["trigger_check"] == "passed", (name, said[name])
 			assert worst(root, name, pulses[cams[i][0][0]], pulses) < 0.5
@@ -163,10 +172,11 @@ def test_a_slow_camera_never_passes_with_wrong_numbers(data, record, n_good, n_s
 		spells.append([(a, 1e9 if whole else a + data.draw(st.floats(1, 20)), rate)])
 	with tempfile.TemporaryDirectory() as folder:
 		root = pathlib.Path(folder)
-		times = {}
+		times, kept = {}, []
 		for i in range(n_good):
 			keep, ppm, jitter, lag = data.draw(good(pulses, record))
 			times["Good{}".format(i)] = pulses[keep[0]]
+			kept.append(keep)
 			camera(root, "Good{}".format(i), pulses[keep[0]], ppm=ppm, jitter_s=jitter, lag_s=lag, seed=i, pc_ppm=pc)
 		for i, s in enumerate(spells):
 			times["Slow{}".format(i)] = t = frames_of(pulses, s)
@@ -178,7 +188,7 @@ def test_a_slow_camera_never_passes_with_wrong_numbers(data, record, n_good, n_s
 			c = said[name]
 			if name.startswith("Good"):
 				assert c["trigger_check"] != "refused", (name, c)
-				assert not count or c["trigger_check"] == "passed", (name, c)
+				assert not count or c["trigger_check"] == "passed" or blind(bouts, kept) and said_blind(c), (name, c)
 			# Without a count, more cameras have to have kept to the trigger than not
 			if c["trigger_check"] == "passed" and (count or n_good > n_slow) and len(t) > 2:
 				assert worst(root, name, t, pulses) < 2, (name, c)

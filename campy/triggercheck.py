@@ -277,6 +277,9 @@ def Drift(t, host_ns, most=CAMERA_OFF):
 	starts = np.flatnonzero(np.concatenate([[True], np.diff(minute) != 0]))
 	least = np.minimum.reduceat(late, starts)
 	at = np.array([a + int(np.argmin(late[a:b])) for a, b in zip(starts, list(starts[1:]) + [n])])
+	many = np.diff(np.append(starts, n)) >= WINDOW # of a few frames, all can have come late
+	if many.any():
+		at, least = at[many], least[many]
 	return (line(t) + np.interp(t, t[at], least)) / 1e9
 
 
@@ -296,14 +299,17 @@ def OwnPeriod(t, nominal):
 	pulses = int(np.rint(ratio))
 	if pulses < 1 or abs(ratio - pulses) > UNEVEN:
 		pulses = 1
-	if Unsteadiness(t, usual / pulses) > UNSTEADY:
+	unsteady = Unsteadiness(t, usual / pulses)
+	if unsteady > UNSTEADY:
 		# Steps that don't say how many pulses they are: the middle one of 64 steps' times
 		n = max(1, len(steps) // 64)
 		size = min(64, len(steps))
 		return float(np.median(steps[:n * size].reshape(n, size).mean(1))) / pulses, pulses, 0.01
 	ratio = steps * pulses / usual
 	count = np.rint(ratio)
-	broken = (np.abs(ratio - count) > UNEVEN) | (count > PAUSE) # a missed pulse breaks nothing: its step is two, for sure
+	# A step that isn't clean for this camera breaks a stretch: two pauses of 3.25 periods, taken for 3, made the period 0.12 %
+	# too long. A missed pulse breaks nothing: its step is two, for sure
+	broken = (np.abs(ratio - count) > min(UNEVEN, max(0.03, 5 * unsteady))) | (count > PAUSE)
 	stretch = np.concatenate([[0], np.cumsum(broken)])
 	size = np.bincount(stretch)
 	k = np.concatenate([[0], np.cumsum(count)])
@@ -642,7 +648,10 @@ def AgainstBouts(cams, record, shared):
 				continue
 			if b - a > 2:
 				mine = Series(at[a:b], k[a:b], c["period"], c["steady"], np.asarray(c["t"], float)[a:b])
-				went = (mine.at - at[a]) / (1 + rate) / period
+				# By the camera's own clock, which no late arrival moves, as the computer's and the Pico's say how fast it goes
+				own = (mine.own[-1] - mine.own[0]) if len(bouts) == 1 else c["t"][-1] - c["t"][0]
+				real = (at[b - 1] - at[a] if len(bouts) == 1 else at[-1] - at[0]) / (1 + rate)
+				went = (mine.own - mine.own[0]) * (real / own) / period
 				_Counted(c, mine, mine.at, went - (mine.k - mine.k[0]), record, a, CLOCKS if i in unknown else 0.0)
 			moved[a:] = number + late - int(k[a])
 			if a == 0 and settled[i]:

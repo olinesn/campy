@@ -645,6 +645,31 @@ def test_a_camera_whose_frames_take_half_a_period_longer_than_the_whole_ones(tmp
 	assert len(set(off.tolist())) == 1 and abs(off[0]) <= 1 and c["start_unsure"], (set(off.tolist()), c)
 
 
+@pytest.mark.parametrize("at", [0.75, 0.8])
+def test_late_arrivals_at_the_end_of_a_bout_move_no_clock(tmp_path, at):
+	# The bout ends just into a minute of its own, and those few frames all came 1.5 s late: a good camera was 67 pulses "off"
+	bouts = [(120, 5.0), (482, 297.0), (122, 595.033333)]
+	camera(tmp_path, "CamA", bout_pulses(bouts))
+	path = tmp_path / "CamA" / "hosttimes.npy"
+	h = np.load(path)
+	i = int(at * (len(h) - 1))
+	np.save(path, np.where((h >= h[i]) & (h < h[i] + 1.5e9), h[i] + int(1.5e9), h))
+	pico_record(tmp_path, bouts)
+	assert align.Run(str(tmp_path), log=lambda *_: None)["cameras"]["CamA"]["trigger_check"] == "passed"
+
+
+@pytest.mark.parametrize("at", [255, 264, 273, 291, 300])
+def test_pauses_of_quarter_periods_part_no_cameras(tmp_path, at):
+	gaps = np.ones(600)
+	gaps[60], gaps[282], gaps[300] = 3.0, 3.25, 3.25
+	pulses = np.concatenate([[0], np.cumsum(gaps)]) * PERIOD
+	camera(tmp_path, "CamA", pulses)
+	camera(tmp_path, "CamB", np.delete(pulses, np.arange(at, at + 30)), seed=1)
+	s = align.Run(str(tmp_path), log=lambda *_: None)
+	assert [c["trigger_check"] for c in s["cameras"].values()] == ["passed", "passed"]
+	assert [c["period_ms_own_clock"] for c in s["cameras"].values()] == [pytest.approx(PERIOD * 1e3 * (1 + 20e-6), rel=2e-6)] * 2
+
+
 def test_the_picos_record_says_how_long_a_pause_was(tmp_path):
 	# 3 hours, in which the camera's clock went 1 ppm faster than before and after: 0.65 of a pulse
 	bouts = [(600, 5.0), (600, 5.0 + 3 * 3600)]
