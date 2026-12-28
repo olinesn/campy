@@ -174,7 +174,7 @@ def ReadExposure(nodemap, rate):
 	mode = ReadFeature(nodemap, "ExposureMode")
 	if mode not in (None, "Timed"):
 		return None, "its exposure is as long as the trigger's pulse makes it (ExposureMode {}), which campy can't "\
-			"check: it must end, with the frame's readout, before the next pulse".format(mode)
+			"check: it must be ready for its next frame before the next pulse".format(mode)
 	exposure = ReadFeature(nodemap, *EXPOSURE)
 	auto = ReadFeature(nodemap, "ExposureAuto")
 	if auto not in (None, "Off"):
