@@ -875,10 +875,12 @@ def test_a_campy_live_that_hangs_is_stopped_to_be_started_again(tmp_path, monkey
 
 
 # A campy-live stand-in: ready at once, with the feed found when {feed}; ends with the exit code that the file {go} holds
-# once it is there, or with 0 at its stop file (each at most 60 s: then 9, a failure)
+# once it is there, or with 0 at its stop file, or with at_stop when it is given ("never": it doesn't stop at it). Each at
+# most 60 s: then 9, a failure
 LIVE_STANDIN = """
 import os, sys, time
 ready, stop, go = sys.argv[1:4]
+at_stop = sys.argv[4] if len(sys.argv) > 4 else '0'
 print('[12:00:00] Live feed: stand-in.' if {feed!r} else '[12:00:00] Waiting.', flush=True)
 open(ready, 'w').close()
 t0 = time.monotonic()
@@ -888,10 +890,20 @@ while time.monotonic() - t0 < 60:
 			text = f.read()
 		if text.endswith('.'): # whole
 			os._exit(int(text[:-1]))
-	if os.path.exists(stop):
-		os._exit(0)
+	if at_stop != 'never' and os.path.exists(stop):
+		os._exit(int(at_stop))
 	time.sleep(0.01)
 os._exit(9)
+"""
+
+
+# A campy-acquire stand-in that records until a file is there (at most 60 s), then ends as a whole recording does
+ACQUIRE_UNTIL = """
+import os, time
+t0 = time.monotonic()
+while not os.path.exists({!r}) and time.monotonic() - t0 < 60:
+	time.sleep(0.01)
+os._exit(0)
 """
 
 
@@ -912,13 +924,7 @@ def test_how_campy_live_ended_is_said_once_whenever_it_ends(tmp_path, home, monk
 	# 28 December 2026. Here each order is made to happen: the stand-ins wait for each other, not for a time
 	go, acquired = tmp_path / "go", tmp_path / "acquired"
 	hung = ends == "at its stop file, hung"
-	s = stand_in_session(tmp_path, monkeypatch, """
-import os, time
-t0 = time.monotonic()
-while not os.path.exists({!r}) and time.monotonic() - t0 < 60:
-	time.sleep(0.01)
-os._exit(0)
-""".format(str(acquired)), live={"model": "none", "restart": False, "python": sys.executable})
+	s = stand_in_session(tmp_path, monkeypatch, ACQUIRE_UNTIL.format(str(acquired)), live={"model": "none", "restart": False, "python": sys.executable})
 	said = []
 
 	def Say(text):
@@ -956,6 +962,105 @@ os._exit(0)
 	about_its_end = [text for text in said if re.match("campy-live (finished|ended|stopped)", text)]
 	assert len(about_its_end) == 1 and about_its_end[0].startswith(says), said
 	assert [text for _, text in s.problems] == (about_its_end if code else []) # a failure is one of the page's problems
+
+
+BOX_FAILED = "campy-box stopped as the recording ended ("
+WATCH_FAILED = "campy-watch stopped as the recording ended (exit code 3): see "
+AFTER_LAST_LOOK, WHILE_RECORDING, AT_STOP = "after Watch's last look", "while the cameras record", "at its stop file"
+
+
+@pytest.mark.parametrize("name, ends, code, summary, says", [
+	("box", AFTER_LAST_LOOK, 1, None, BOX_FAILED + "exit code 1): see "),
+	("box", AFTER_LAST_LOOK, 0, {"ended": "board lost"}, BOX_FAILED + "exit code 0, board lost): see "),
+	("box", AT_STOP, 3, {"ended": "stop file"}, BOX_FAILED + "exit code 3, stop file): see "),
+	("box", WHILE_RECORDING, 1, None, "campy-box stopped during the recording (exit code 1): see "),
+	("box", AT_STOP, "never", None, "campy-box did not end within 0 s of its stop file: ended."),
+	("box", AFTER_LAST_LOOK, 0, {"ended": "the recording ended"}, None),
+	("box", AFTER_LAST_LOOK, 0, {"ended": "5 trials", "task_ended": True}, None),
+	("box", AT_STOP, 0, {"ended": "stop file"}, None),
+	("watch", AFTER_LAST_LOOK, 3, None, WATCH_FAILED),
+	("watch", AT_STOP, 3, None, WATCH_FAILED),
+	("watch", WHILE_RECORDING, 3, None, "campy-watch stopped (exit code 3): see "),
+	("watch", AT_STOP, "never", None, "campy-watch did not stop within 0 s of its stop file: ended."),
+	("watch", AFTER_LAST_LOOK, 0, None, None),
+	("watch", AT_STOP, 0, None, None),
+])
+def test_a_campy_box_or_campy_watch_that_fails_is_said_once_whenever_it_fails(tmp_path, home, monkeypatch, name, ends,
+		code, summary, says):
+	# Watch, which looks only while campy-acquire runs, said when campy-box or campy-watch failed. One that failed after
+	# its last look, or as it ended, was never said to have: no problem on the page and no alert. As for campy-live
+	# above, each order is made to happen, and one that ends as it should is no problem
+	go, acquired = tmp_path / "go", tmp_path / "acquired"
+	s = stand_in_session(tmp_path, monkeypatch, ACQUIRE_UNTIL.format(str(acquired)))
+	said, sent = [], []
+
+	def Say(text):
+		said.append(text)
+		if text.startswith("campy-acquire ended") and ends == AFTER_LAST_LOOK: # said before EndBox and EndWatch look
+			go.write_text("{}.".format(code))
+			s.parts[name].process.wait(60)
+		if "stopped" in text and ends == WHILE_RECORDING:
+			acquired.write_text("") # Watch said it: the cameras may end
+
+	def Before(s): # the stand-in, started before the cameras
+		s.watchStop = os.path.join(s.logs, "campy-watch.stop")
+		stop = s.watchStop if name == "watch" else s.BoxPaths()["stop"]
+		s.parts[name] = session.Part(name, [sys.executable, "-c", LIVE_STANDIN.format(feed=False), str(tmp_path / "ready"),
+			stop, str(go), str(code if ends == AT_STOP else 0)], os.path.join(s.logs, "campy-{}.log".format(name))).Start()
+		if summary is not None:
+			out = s.BoxPaths()["out"] + ".json"
+			os.makedirs(os.path.dirname(out), exist_ok=True)
+			with open(out, "w") as f:
+				json.dump(dict({"trials": 5, "task_ended": False}, **summary), f)
+	monkeypatch.setattr(session, "Say", Say)
+	monkeypatch.setattr(session, "Alert", lambda key, text, severity="critical": sent.append((key, severity, text)))
+	monkeypatch.setattr(session, "AnyFrames", lambda folder: False) # campy-watch's stop file at once
+	if code == "never":
+		monkeypatch.setattr(session, "BOX_END_S", 0)
+		monkeypatch.setattr(session, "LIVE_STOP_S", 0)
+	s.devices = types.SimpleNamespace(Before=Before, After=lambda s, code: None, Status=lambda: None,
+		Watch=lambda s: None, WatchStarting=lambda s: None, pico=None, sglx=None, plan=None)
+	if ends == WHILE_RECORDING:
+		go.write_text("{}.".format(code))
+	else:
+		acquired.write_text("")
+	assert s.Run() == 0, said
+	assert not s.parts[name].Running()
+	problems = [text for _, text in s.problems]
+	if says is None:
+		assert problems == [] and sent == [], said
+		return
+	assert len(problems) == 1 and problems[0].startswith(says) and said.count(problems[0]) == 1, said
+	# A failure is an alert too; one that had to be ended is only said, as campy-live is
+	assert sent == ([] if code == "never" else [("session/campy-" + name, "critical" if name == "box" else "warning",
+		problems[0])])
+
+
+@POSIX
+def test_a_real_campy_box_ended_from_outside_as_the_recording_ends_is_said(tmp_path, home, outputs_sim, monkeypatch):
+	# campy-box itself, on a simulated board, ended by a signal after Watch's last look: what it wrote is read here
+	acquired = tmp_path / "acquired"
+	monkeypatch.setenv("PYTHONPATH", REPO)
+	said, sent = [], []
+	with box_board(tmp_path, outputs_sim) as board:
+		task = tmp_path / "task.yaml"
+		task.write_text(BOX_TASK.replace("TRIALS", "1000"))
+		s = stand_in_session(tmp_path, monkeypatch, ACQUIRE_UNTIL.format(str(acquired)),
+			box={"task": str(task), "port": board.port})
+
+		def Say(text):
+			said.append(text)
+			if text.startswith("campy-acquire ended"):
+				s.parts["box"].process.terminate()
+				s.parts["box"].process.wait(60)
+		monkeypatch.setattr(session, "Say", Say)
+		monkeypatch.setattr(session, "Alert", lambda key, text, severity="critical": sent.append((key, severity)))
+		acquired.write_text("")
+		assert s.Run() == 0, said
+	assert "campy-box is ready." in said
+	((_, problem),) = s.problems
+	assert problem.startswith(BOX_FAILED + "exit code 0, stopped): see "), problem
+	assert sent == [("session/campy-box", "critical")]
 
 
 def test_giving_up_on_campy_live_sends_an_alert(tmp_path, monkeypatch):
