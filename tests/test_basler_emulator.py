@@ -103,6 +103,22 @@ def test_pylons_own_failed_buffers_are_left_out(run):
 	assert "a frame arrived incomplete (pylon error 0x" in done.stdout
 
 
+# The tick frequency's way from the camera to each grab result, through pylon's own camera context. The emulated camera
+# has no GevTimestampTickFrequency, and timestamps of 0: another whole number of its own stands in for the feature
+CONTEXT = MODULE[:MODULE.index("images, failed")].replace("system = ", 'basler.TICK_FREQUENCY = "PayloadSize"\nsystem = ', 1) + """\
+grab = basler.GrabFrame(camera, 0)
+print("RESULT", params["timestampTickFrequency"], grab.GetCameraContext(), basler.GetTimeStamp(grab))
+basler.ReleaseFrame(grab)
+basler.CloseCamera(params, camera)
+"""
+
+
+def test_pylon_hands_the_tick_frequency_on_with_each_grab(run):
+	done, _ = run(CONTEXT)
+	assert done.returncode == 0, done.stdout + done.stderr
+	assert "RESULT 3072 3072 0.0" in done.stdout, done.stdout # 64 x 48 bytes
+
+
 ACQUIRE = "import sys; sys.argv = ['campy-acquire', sys.argv[1]]; from campy.campy import Main; Main()"
 
 
