@@ -9,6 +9,8 @@ Tested by running campy's 3D tracking on every possible 3 of the 8 cameras in tw
 
 ## Before calibrating: lens and exposure
 
+**On a rig that someone has set up, don't touch the cameras or the lenses: go on to [Calibrating](#calibrating).** This section is for setting a rig up.
+
 Calibration holds only as long as focus and zoom stay put, so set the lenses first.
 
 1. **Point and focus** every camera on the arena. `campy-aim` shows every camera live without recording, with lines through each frame's centre, a focus score whose best is held, and a 1:1 view of a camera's centre ([Aiming and focusing the cameras](aim.md)).
@@ -18,7 +20,7 @@ Calibration holds only as long as focus and zoom stay put, so set the lenses fir
 ## Calibrating
 
 There are two ways:
-- **On a rig with the recording panel** (the **campy recording** icon, [Recording a session](recording-a-session.md)): pick its calibration experiment and move the board. The panel makes the `calibration.toml` by itself after the recording. Go to [A calibration every day, made by itself](#a-calibration-every-day-made-by-itself-calibrat3), which also says how to set that up.
+- **On a rig with the recording panel** (the **campy recording** icon, [Recording a session](recording-a-session.md)): double-click the icon, pick *Calibration recording* (or your rig's name for it) under **Experiment**, press **Start recording** (and **Start the Pico**, on a rig with one, once the cameras are ready), and move the board through the whole arena, turning and tilting it, until the recording stops by itself. [Is it enough?](#is-it-enough-the-boards-coverage-live) says what to watch for meanwhile. The panel makes the `calibration.toml` by itself afterwards. To set a rig up for this, see [A calibration every day, made by itself](#a-calibration-every-day-made-by-itself-calibrat3).
 - **By hand**, with `campy-acquire`: the steps below. `campy-acquire` only records. It never makes the `calibration.toml`: you do, in step 2.
 
 Either way, the cameras must take their pictures at the same moments, so put them all on one trigger ([Triggering](sync.md#camera-triggering)).
@@ -38,9 +40,9 @@ Either way, the cameras must take their pictures at the same moments, so put the
 
 ## A calibration every day, made by itself (calibrat3)
 
-Cameras get bumped. On 9 November 2026 the Dell Pro Tower Plus's 8-camera box was tracked live with a calibration from July. The overall reprojection error looked fine, about 7 px, but one camera was 75 px off and another 18 px: they had moved since. The overall figure, averaged over 8 cameras, hid both. So that box now records a calibration each day, and campy makes the `calibration.toml` from it by itself, with [calibrat3](https://github.com/talmolab/calibrat3) running headless in the computer's own Chrome.
+Cameras get bumped. On 9 November 2026 the Dell Pro Tower Plus's 8-camera box was tracked live with a calibration from July. The overall reprojection error, about 7 px, didn't look alarming (a good one is about 0.1 px), but one camera was 75 px off and another 18 px: they had moved since. The overall figure, averaged over 8 cameras, hid both. So that box now records a calibration each day, and campy makes the `calibration.toml` from it by itself, with [calibrat3](https://github.com/talmolab/calibrat3) running headless in the computer's own Chrome.
 
-1. **A calibration experiment** on the recording panel: a config with the rig's cameras and trigger, `videoFilename: "calibration.mp4"`, `frameRate: 10`, `recTimeInSec: 60`, its own `videoFolder` (for example `C:\campy_data\calibrations`), and the `calibrate` step on:
+1. **A calibration experiment** on the recording panel, once, by the person who sets the rig up: a config with the rig's cameras and trigger, `videoFilename: "calibration.mp4"`, `frameRate: 10`, `recTimeInSec: 60`, its own `videoFolder` (for example `C:\campy_data\calibrations`), and the `calibrate` step on:
    ```yaml
    post:
      calibrate:
@@ -62,29 +64,52 @@ It needs Playwright's Python package in campy's environment (`pip install playwr
 
 ### Is it enough? The board's coverage, live
 
-While a calibration records, `campy-live-view` (the window with the cameras' pictures) looks for the board in them and shows how well each camera has seen it, so that a poor calibration is noticed while you still hold the board. The recording panel (the page in the browser) says the same under **The board's coverage**, while it records and after. It needs the `calibrate` step to be set (`post: calibrate:`, [below](#on-every-rig-once-in-the-rig-profile)), which is also what says which board to look for.
+While a calibration records, `campy-live-view` (the window with the cameras' pictures) looks for the board in them and shows how well each camera has seen it, so that a poor calibration is noticed while you still hold the board. The recording panel (the page in the browser) says the same under **The board's coverage**, while it records and after.
+
+**Keep the window open until the recording ends**: closed, it counts nothing. If someone closed it, press **Open the viewer again** on the panel; it then starts its count again. If nothing turns green as you move the board, and the panel has no box **The board's coverage**, ask the person in charge of the rig: the rig has to be [set up for it](#on-every-rig-once-in-the-rig-profile).
 
 ![campy-live-view during a calibration, with a drawn board: two cameras covered, and one that has not seen the board](images/calibration-coverage.jpg)
 
-- **On each camera's picture**, the parts the board has been in are tinted green, and dots mark the corners found now. At its foot: how many views it has, how much of the picture they cover, how far the board leaned, how much nearer its nearest view was than its farthest, and in yellow what that camera still **needs**. It says **covered** in green once it needs nothing.
-- **At the top of the column beside the pictures**: `Not enough of the board yet: keep moving it`, with a line for each thing missing, or in green `The board has covered every camera: enough for calibrat3`. Below, a table of the views each pair of cameras shares.
+- **On each camera's picture**, the parts the board has been in are tinted green, and dots mark the corners found now. At its foot: how many views it has, how much of the picture they cover, how far the board was tilted, how much nearer its nearest view was than its farthest, and in yellow what that camera still **needs**. It says **covered** in green once it needs nothing.
+- **At the top of the column beside the pictures**: whether it is enough, with a line for each thing missing. Below, a table of the views each pair of cameras shares: green for enough, yellow for some, red for none.
 
-What it asks for:
+**What to do when it says:**
+
+| In the window | On the panel | What to do |
+|---|---|---|
+| `Not enough of the board yet: keep moving it` | `not yet` | Do what the lines under it ask (below). If the recording ends first, the panel says `too little`: record again |
+| `The board has covered every camera: enough for calibrat3` (green) | `enough` | Nothing more. Let the recording stop by itself |
+| `Record this calibration again: Camera2 lost frames` (red) | `record again` | Moving the board can't mend it. Record again (below). If it happens twice, tell the person in charge of the rig |
+| `Record this calibration again: Camera2 ran out of step with the others` (red), or a line that asks `Are they all on one trigger?` | `record again`, or `not yet` | Don't change any wiring. Tell the person in charge of the rig which camera it names, and record again once it is put right |
+| A line that says a camera's pictures `come 50 ms after the others'` | the same line | Tell the person in charge of the rig. It is fine if that camera is exposed for longer than the others |
+| | `The viewer counted only a part of this recording` | Record again, with the window open from the start |
+
+**To record again**, let the recording end, or press **Stop**. Once the page lets you start the next one, press **Start recording** (and **Start the Pico**, on a rig with one). **Don't rely on the calibration from the bad recording**: calibrat3 makes one from it all the same, the panel shows it in green, and live tracking uses the newest calibration there is. So don't record live tracking until a good one has replaced it.
+
+**What it asks for:**
 
 | | Enough | What to do |
 |---|---|---|
 | Views, each camera | 20 | Keep moving the board. A view counts only once the board has moved by 2% of the picture's width since the last, so a board held still is one view, however long |
-| Views shared by two cameras | 10. Every camera must be linked to the others by such pairs, directly or through other cameras | Hold the board where the two cameras the message names both see it. calibrat3 places each camera from another one that saw the board at the same moment. If it asks about the trigger instead, the cameras' pictures aren't taken together, and moving the board won't help: check that every camera is on the trigger, and if they are, record again |
+| Views shared by two cameras | 10. Every camera must be linked to the others by such pairs, directly or through other cameras | Hold the board where the two cameras the message names both see it: calibrat3 places each camera from another one that saw the board at the same moment |
 | Area, each camera | 20% of the picture | Take the board to the part of the picture it names |
-| Lean, each camera | 20° | Tilt the board, away from flat to the camera. A lens draws a flat board in at the picture's edges as if it leaned; that is worked out from how the board's rows bend, and left out |
+| Tilt, each camera | 20° | Tilt the board, away from flat to the camera |
 
 A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: hold the board where Camera2 and Camera0 both see it`. If no camera has found the board after 10 s or more, it says which board it looks for.
 
-**If a camera loses a frame, record the calibration again.** The window then says so in red, even if it had said "enough" before: `Record this calibration again: Camera2 lost frames`. campy puts nothing in a lost frame's place, so that camera's video is a frame shorter than the others, and calibrat3 pairs the videos by frame number: from there on it would pair that camera's pictures with the wrong ones of the others. Showing more of the board doesn't mend that. The same goes for a camera that was unplugged and came back, even before the window was opened. If it keeps happening, look for the cause first ([lost and dropped frames](troubleshooting.md#what-a-recording-holds)).
+**After the recording**, look at two more things on the panel:
+- **How it went**: if it says that a camera dropped or lost frames, or missed trigger pulses, record the calibration again, whatever the coverage said. The window can't see every lost frame.
+- **Steps after the recording**, the line `Calibration (calibrat3)`: the good ones here read about 0.1 px. One that reads several px is wrong: tell the person in charge of the rig.
 
-It says to record again too when a camera drifts away from the others because it isn't on their trigger: `Record this calibration again: Camera2 ran out of step with the others`. That camera takes its pictures at moments of its own, further from the others' as the recording goes on. Put every camera on one trigger first ([Triggering](sync.md#camera-triggering)), or the next recording comes out the same. Now and then it says that such a camera "lost frames" instead, so check the trigger if you see that again. A camera whose pictures come the same time after the others' each time may only be exposed for longer: the window and the panel then note how much later they come, and what to check.
+**A small error there doesn't show that the coverage was good, so go by both.** calibrat3 checks a calibration only against the views it was made from. When a camera saw the board from a few places only, the calibration fits those few and is wrong elsewhere. The coverage is strict on purpose: when it says "not enough", believe it.
 
-**calibrat3's own error doesn't show a poor coverage, so go by this too.** It checks a calibration only against the views it was made from. When a camera saw the board from a few places only, the calibration fits those few and is wrong elsewhere.
+#### Why a lost frame spoils a calibration
+
+campy puts nothing in a lost frame's place, so that camera's video is a frame shorter than the others, and calibrat3 pairs the videos by frame number: from there on it would pair that camera's pictures with the wrong ones of the others. The same goes for a camera that was unplugged and came back, even before the window was opened. For the causes, see [lost and dropped frames](troubleshooting.md#what-a-recording-holds).
+
+A camera that isn't on the others' trigger takes its pictures at moments of its own, further from the others' as the recording goes on. Put every camera on one trigger ([Triggering](sync.md#camera-triggering)), or the next recording comes out the same. Now and then the window says that such a camera "lost frames" instead, so check the trigger if you see that again.
+
+#### How the coverage was tested
 
 This was tested on 28 December 2026 with 9 past recordings (3, 4, 5 and 8 cameras). From each, 38 poorer copies were made by leaving out most of what calibrat3 had found: only the first seconds, one camera with few views, few shared views, the board only in the middle or never tilted. calibrat3 calibrated every copy, and each result was checked against its whole recording. A copy counted as poor when a camera's error was over 1.25 times the whole recording's, or a camera couldn't be placed.
 
@@ -97,17 +122,26 @@ This was tested on 28 December 2026 with 9 past recordings (3, 4, 5 and 8 camera
 - **calibrat3's own error was small for the poor ones too**: 0.03 to 0.11 px on the first five recordings, the same as for the good ones.
 - **It is on the careful side**: about a third of the good copies were refused as well. A whole recording passes easily (all 9 did), so when it says "not yet", go on for a few more seconds.
 
-On 29 December 2026 the lean's measure was corrected (the lens's own bend is left out) and its limit raised from 15° to 20°. 351 of these copies, from 9 of the 10 recordings, were made and judged again with both: 350 got the same verdict, and one good copy that was refused before now passes. In 9,506 views of the board from 52 cameras in those recordings, the lean it reads was within 1° of the calibration's own in 98%.
+The table is from before 29 December 2026, when the lean's measure was corrected (the lens's own bend is left out) and its limit raised from 15° to 20°. The copies of 8 of these 9 recordings, and of the tenth below, were made and judged again with both. They came out nearly the same, not exactly (their number of views differs by 3 at the median). Of 351, 350 got the same verdict, and one good copy that was refused before now passes. In 9,506 views of the board from 52 cameras in those recordings, the lean it reads was within 1° of the calibration's own in 98%.
 
-**What it can't see.** It counts views of the board, and notices lost frames, nothing else. A tenth past recording, of 18 May 2026, was covered well (the board in at least 290 of 300 sampled frames on each of its 8 cameras) and still came out at 7.2 px: something else was wrong with it. So check the error after the recording as well. It can't tell a camera on its own clock at the trigger's very rate from one that is on the trigger, beyond that note. With a wide lens whose centre is far from the picture's middle, a flat board can still read as leaning: 17° at 40 of 1280 px in a test, where the real lenses measured were at most 24 px off. Nor does it see every lost frame: not one lost in the recording's last second or two, not one lost while the window was closed or after its watch stopped (unless the camera was unplugged), and not one that campy itself left out because the video encoder fell too far behind. After the recording, `alignment.json` in its folder (from the `align` step, [`campy-align`](sync.md)) counts them all: `missed_by_camera` and `dropped_by_campy`, for each camera. If one isn't 0, record the calibration again.
+#### What the coverage can't see
+
+It counts views of the board, and notices lost frames, nothing else.
+
+- **Another fault.** A tenth past recording, of 18 May 2026, was covered well (the board in at least 290 of 300 sampled frames on each of its 8 cameras) and still came out at 7.2 px.
+- **Every lost frame.** Not one lost in the recording's last second or two, not one lost while the window was closed or after its watch stopped (unless the camera was unplugged), and not one that campy itself left out because the video encoder fell too far behind. The recording's `alignment.json` (from the `align` step, [`campy-align`](sync.md)) counts them all: `missed_by_camera` and `dropped_by_campy`, for each camera. Neither may be over 0 in a calibration recording.
+- **A camera on its own clock at the trigger's very rate.** It looks like one exposed for longer, so there is only the line that says how much later its pictures come.
+- **A flat board through a wide lens whose centre is far from the picture's middle.** A lens draws a flat board in at the picture's edges as if it were tilted. That is worked out from how the board's rows bend, and left out, but such a lens leaves some: a flat board read 17° with the centre 40 of 1280 px off, in a test. The real lenses measured were at most 24 px off.
+
+#### How the coverage works
+
+It needs the `calibrate` step to be set (`post: calibrate:`, [below](#on-every-rig-once-in-the-rig-profile)), which is also what says which board to look for. It only gives feedback: calibrat3 makes the calibration from the videos as before. What it counted is kept in the recording's folder as `calibration_coverage.json`. With `view: false` there is no window, and nothing is counted.
 
 **The board** is the one in the recording's `board.toml`, which campy writes as the recording starts from the `calibrate` step's `board:` settings, and which calibrat3 reads afterwards: both look for the same board. Without that step (`post: calibrate:`), there is no `board.toml` and no coverage. `campy-live-view --board <board.toml>` looks for a board in any recording, and `--no-coverage` turns it off (`view: {args: [--no-coverage]}` in a config).
 
 **It keeps out of the recording's way.** The viewer, a program of its own at a low priority, only reads the live feed: it takes the newest frames and passes over the ones it has no time for, and the cameras never wait for it. It looks at 5 sets of frames a second at most, and uses at most half of one CPU core for it. Finding the board takes about 8 ms a 1280 × 1024 picture on a recent desktop CPU, and about 40 ms on a slower computer (a Windows 11 virtual machine): with 8 cameras it then looks at 1 to 2 sets a second, and "enough" comes a little later. Past calibrations of 4 and 8 cameras were played again through emulated cameras at 10 frames a second, twice with it on and twice with it off (28 December 2026): no frame was taken more than 6.2 ms late, of the 100 ms between frames, and with it on they were no later than with it off. It hasn't been checked with real cameras yet.
 
 Played again like that, recordings of 3, 4 and 8 cameras were enough after 11, 18 and 23 s of their 55.
-
-It only gives feedback: calibrat3 makes the calibration from the videos as before. The viewer must be open: closed, or with `view: false`, nothing is counted, and a viewer opened again during the recording starts its count again (the panel then says that it counted only a part). What it counted is kept in the recording's folder as `calibration_coverage.json`.
 
 ### On every rig: once, in the rig profile
 
