@@ -602,7 +602,9 @@ console.log(JSON.stringify([seen(null, "recording"), seen(less, "recording"), se
   seen({enough: true, says: "Covered.", missing: []}, "done"),
   seen(Object.assign({partial: "it stopped before the recording ended"}, less), "done"),
   ...["recording", "done"].map(st => seen({enough: false, again: true, partial: "it was opened 30 s into the recording",
-    says: "Record this calibration again: Camera1 lost frames.", missing: ["Camera1 lost a frame."]}, st))]));
+    says: "Record this calibration again: Camera1 lost frames.", missing: ["Camera1 lost a frame."]}, st)),
+  seen(Object.assign({open: true}, less), "stopping"), seen(Object.assign({open: true}, less), "done"),
+  seen({enough: true, says: "Covered.", missing: [], open: true}, "done")]));
 """)
 	assert out[0][0] is True
 	assert out[1][0] is False and "not yet" in out[1][1] and "keep moving it" in out[1][1]
@@ -612,9 +614,13 @@ console.log(JSON.stringify([seen(null, "recording"), seen(less, "recording"), se
 	# A viewer that saw only a part can't say the recording fell short
 	assert "only a part" in out[4][1] and "it stopped before" in out[4][1] and "Record another" not in out[4][1]
 	# A camera that lost frames: the same words while it records and after, and in red, whatever the viewer missed
-	for shown in out[5:]:
+	for shown in out[5:7]:
 		assert "record again" in shown[1] and "Camera1 lost frames." in shown[1] and "bad" in shown[1]
 		assert "only" not in shown[1] and shown[2] == "<li>Camera1 lost a frame.</li>"
+	# The viewer's last word comes a moment after the recording's end. Without one, it was ended before the recording
+	assert "keep moving it" in out[7][1] and "Record another" not in out[7][1]
+	assert "only a part" in out[8][1] and "ended before the recording" in out[8][1] and "Record another" not in out[8][1]
+	assert "Covered." in out[9][1] and "can't tell of a frame lost in the rest" in out[9][1]
 
 
 def test_the_after_card_points_at_the_start_form_only_when_it_shows():

@@ -75,8 +75,9 @@ def test_only_the_boards_own_markers_are_searched_and_nothing_found_changes(pict
 
 @pytest.mark.parametrize("lean", [0, 15, 35, 50])
 def test_the_boards_lean_and_size_are_read_without_a_calibration(picture, detector, lean):
-	near = boardcoverage.Pose(*detector.Find(scene.Film(picture, (0, 0, 450.0), (lean, 0, 25))), scene.BOARD)
-	far = boardcoverage.Pose(*detector.Find(scene.Film(picture, (0, 0, 600.0), (lean, 0, 25))), scene.BOARD)
+	straight = int(np.flatnonzero(boardcoverage.BENDS == 0)[0]) # the drawn camera's lens bends nothing
+	near, far = ([k[straight] for k in boardcoverage.Poses(*detector.Find(scene.Film(picture, (0, 0, away), (lean, 0, 25))),
+		scene.BOARD, scene.SIZE)[1:]] for away in (450.0, 600.0))
 	assert near[0] == pytest.approx(lean, abs=4 if lean else 8) # facing the camera, a fraction of a pixel is degrees
 	assert near[1] / far[1] == pytest.approx(600 / 450, rel=0.04)
 	assert near[1] == pytest.approx(960 / 450, rel=0.05) # px per mm: the focal length over the distance
@@ -211,7 +212,7 @@ def test_the_watcher_follows_the_live_feed_and_writes_its_file(rings, tmp_path, 
 		assert judged["looked"] == 60 and judged["enough"], judged["missing"]
 		assert cells.shape == (2, boardcoverage.GRID, boardcoverage.GRID) and len(corners[0]) >= 6
 		watcher.Write(last=True)
-		assert json.loads((tmp_path / boardcoverage.FILE).read_text()) == dict(json.loads(json.dumps(judged)), partial=None)
+		assert json.loads((tmp_path / boardcoverage.FILE).read_text()) == dict(json.loads(json.dumps(judged)), partial=None, open=False)
 		assert [p.name for p in tmp_path.iterdir()] == [boardcoverage.FILE] # no half-written file left
 	finally:
 		watcher.Close()
@@ -329,9 +330,12 @@ def test_a_frame_that_is_only_late_is_not_a_lost_one(rings, tour, tmp_path, what
 
 
 def test_a_camera_that_runs_free_did_not_lose_a_frame(rings, tour, tmp_path): # noqa: F811
-	# 3 % slower than the trigger: recording again wouldn't help, so it asks about the trigger
+	# 3 % slower than the trigger: recording again as it is wouldn't help, so it says to put the cameras on one trigger first
 	judged, _ = Fed(rings, tour, tmp_path, lambda c: [(n, n * (1.03 if c == 1 else 1), 0.0) for n in range(1, 201)])
-	assert not judged["enough"] and not judged["again"] and "one trigger" in judged["missing"][0], judged["missing"]
+	assert not judged["enough"] and judged["lost"] == [] and judged["adrift"][0]["camera"] == "Camera1", judged
+	assert judged["says"] == "Record this calibration again: Camera1 ran out of step with the others."
+	assert "Put every camera on one trigger, then record again" in judged["missing"][0]
+	assert boardcoverage.ReadReport(tmp_path)["adrift"] == judged["adrift"]
 
 
 @pytest.mark.parametrize("rate, looks, at", [(10.0, 2, 6), (60.0, 12, 1)])
@@ -582,7 +586,7 @@ def test_the_view_shows_a_calibrations_coverage_and_keeps_it_after_the_end(rings
 		assert viewer.board is None and viewer.readers is None
 		assert "enough for calibrat3" in viewer.PanelText(None)[0][0] # what the recording came to stays
 		assert boardcoverage.ReadReport(tmp_path / "rec") == {"enough": True, "says": text, "missing": [],
-			"partial": None, "again": False, "lost": []} # it saw the recording to its end
+			"partial": None, "again": False, "lost": [], "adrift": [], "open": False} # it saw the recording to its end
 	finally:
 		viewer.Close()
 

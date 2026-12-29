@@ -3332,7 +3332,8 @@ class Viewer:
 			return [("The board's coverage stopped ({}): it counts no more. The recording goes on.".format(
 				self.board.failed), WARN)]
 		if judged["enough"]:
-			return [(judged["says"], COVERED)]
+			return [(judged["says"], COVERED)] + ([("Its watch over the cameras stopped then ({}): a frame lost since isn't "
+				"seen.".format(self.board.failed), WARN)] if self.board is not None and self.board.failed else [])
 		return [(judged["says"], UNCOVERED)] + [("- " + text, TEXT) for text in judged["missing"]]
 
 	def RigText(self):

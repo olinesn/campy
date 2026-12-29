@@ -141,8 +141,13 @@ def WriteBoard(folder, videoFilename, post):
 		return None
 	path = os.path.join(folder, BOARD)
 	if not os.path.exists(path):
+		board = options.get("board")
+		if board is not None and not isinstance(board, dict):
+			raise CalibrateError("the calibrate step's board: is {!r}, not settings such as {{board_x: 14, board_y: 9}}".format(
+				board))
+		text = BoardToml(board) # before the file is made: none is left empty
 		with open(path, "w", encoding="utf-8") as f:
-			f.write(BoardToml(options.get("board")))
+			f.write(text)
 	return path
 
 

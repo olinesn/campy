@@ -1131,7 +1131,7 @@ class Session:
 		from campy import calibrate
 		try:
 			calibrate.WriteBoard(folder, self.config.Value("videoFilename", ""), self.config.post)
-		except OSError as e:
+		except Exception as e: # whatever is wrong with it, the recording goes on
 			self.Problem("board.toml couldn't be written into {} ({}): campy-live-view won't show the board's coverage."
 				.format(folder, e))
 		with open(self.acquireConfig, "w", encoding="utf-8") as f:
