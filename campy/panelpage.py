@@ -713,7 +713,7 @@ function renderUpdate(P, E, st){
   $("updhow").hidden = !(P && P.state=="refused"); if(P && P.help) $("updhow").href = P.help;
   for(const b of ["updyes","updno","updback"]) $(b).disabled = false;
 }
-let updating = 0; // when this tab last knew that campy is being updated (ms): the panel is closed meanwhile, and not gone
+// TAB.updating: when this tab last knew that campy is being updated (ms): the panel is closed meanwhile, and not gone
 function renderUpdating(U){ // campy/updater.py's own answers, while the panel is closed
   document.body.classList.add("updating"); $("state").textContent = "Updating";
   $("updtitle").textContent = (U.kind=="back" ? "Taking campy back to " : "Updating campy to ") + (U.to || "another version");
@@ -1098,10 +1098,10 @@ async function tick(){
   if(TAB.out) return;
   if(r && r.ok){
     const s = await r.json().catch(() => null);
-    if(s && s.updating){ updating = Date.now(); tabAlive(true); gone(null); renderUpdating(s.updating); return; }
+    if(s && s.updating){ TAB.updating = Date.now(); TAB.shows = "update"; tabAlive(true); gone(null); renderUpdating(s.updating); return; }
     if(s){
-      if(document.body.classList.contains("updating")){ location.reload(); return; } // the panel again, after the update
-      if(s.update_page && s.update_page.state=="closing") updating = Date.now();
+      if(TAB.shows == "update"){ location.reload(); return; } // the panel again, after the update
+      if(s.update_page && s.update_page.state=="closing") TAB.updating = Date.now();
       // The panel open again after this page's Close (its page was cleared), or as another campy (its page may differ):
       // the page afresh
       const v = JSON.stringify(s.version || null);
@@ -1114,7 +1114,7 @@ async function tick(){
   tabAlive(false); // and it looks for its panel on the other ports
   if(closeAsked && !closed) closedPage(); // closed once its copies were done, as this page's Close asked
   if(closed){ closedGone = true; return; }
-  if(updating && Date.now() - updating < 180000) return; // between the panel and the update, and the update and the panel
+  if(TAB.updating && Date.now() - TAB.updating < 180000) return; // between the panel and the update, and the update and the panel
   if(r && r.status==403){ $("state").textContent = "Old tab"; $("state").className = "tag bad";
     gone("This tab belongs to a panel that was closed", "It can't show the panel open now. It closes itself once that panel's "+
       "tab is open; if it doesn't, close it. To open the panel, double-click the campy recording icon."); return; }

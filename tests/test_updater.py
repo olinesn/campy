@@ -801,6 +801,30 @@ def test_the_update_answers_only_the_panels_page(tmp_path):
 		page.Close()
 
 
+def test_an_open_tab_goes_through_the_update_with_the_panel():
+	# The panel says it closes; nobody answers; the update does; nobody; then the panel again, as before (it went back): the
+	# page afresh, and never "The panel is closed" on the way. An update that never answers again: said after three minutes
+	from test_panel_tabs import page_tick
+	got = page_tick(r"""
+const said = [], real = Date.now; let at = real();
+Date.now = () => at;
+gone = title => { if(title) said.push(title); };
+globalThis.renderUpdating = U => said.push("update " + U.to);
+const v = {version: {text: "v2.15.0"}}, step = async a => { answer = a; at += 1000; await tick(); };
+await step(v);
+await step({...v, update_page: {state: "closing"}});
+await step("down"); await step("down");
+await step({updating: {to: "2.16.0"}}); await step({updating: {to: "2.16.0"}});
+await step("down");
+const quiet = said.slice(), early = reloads;
+await step(v);
+const back = reloads;
+TAB.shows = null; at += 200000; await step("down"); // much later, with nobody there
+console.log(JSON.stringify([quiet, early, back, said.slice(quiet.length)]));
+""")
+	assert got == [["update 2.16.0", "update 2.16.0"], 0, 1, ["The panel is closed"]]
+
+
 def test_what_the_page_says_of_an_update():
 	script, fns = page_functions("esc", "tag", "updText")
 	cases = {
