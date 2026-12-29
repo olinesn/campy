@@ -94,6 +94,13 @@ def camera_names_of_its_own(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_update_check(monkeypatch):
+	# No test's panel asks GitHub whether a newer campy is out (campy/update.py), nor any program a test starts: a test
+	# of it takes this away, and asks a server of its own
+	monkeypatch.setenv("CAMPY_UPDATE_CHECK", "off")
+
+
+@pytest.fixture(autouse=True)
 def std_streams_kept(request):
 	# Each test leaves sys.stdout and sys.stderr as it found them: one that replaced them (or a library it imported)
 	# would hand the next test on its worker a stream that may be closed. Put back, and the test that did it is said

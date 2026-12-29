@@ -84,11 +84,12 @@ conda activate campy
 cd campy
 ```
 
-**Updating campy** to the newest release, from inside the `campy` folder with the environment active:
+**Updating campy** to the newest release, from inside the `campy` folder with the environment active, while nothing records and the panel is closed:
 ```
 git pull
 pip install -e .
 ```
+[Updating campy](install.md#updating-campy) says how you hear of a new release, what to do if `git pull` stops, and how to update the environment for live tracking, if you have one.
 
 ## 3. Camera basics
 

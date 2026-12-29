@@ -62,8 +62,9 @@ pip install -e .
 ```
 On Linux with FLIR cameras, then run `campy-linux-setup` once (above, in step 3): it asks for your password, says what it did, and `campy-linux-setup --check` says what is missing without changing anything. If it added you to a group, log out and back in.
 They include OpenCV (`opencv-python-headless`), which draws the one window that shows the cameras while campy records ([Seeing the cameras](acquire.md#seeing-the-cameras-displayframerate)); the window itself is Qt's (PyQt5). An environment set up before campy 2.5.2 doesn't have it yet: after updating campy, run `pip install opencv-python-headless`, or `pip install -e .` again. An environment that already has `opencv-python` (with OpenCV's own windows) works as it is: both are the same `cv2`, so don't add the headless one beside it.
-8. On Windows, keep Windows Search out of the conda environments and the recording folder. It indexes the user folder, where conda keeps its environments, and installing or updating one keeps its indexer busy for hours, during recordings too ([Troubleshooting](troubleshooting.md#timing-tests)). In a PowerShell window opened with "Run as administrator", from the campy folder:
+8. On Windows, keep Windows Search out of the conda environments and the recording folder. It indexes the user folder, where conda keeps its environments, and installing or updating one keeps its indexer busy for hours, during recordings too ([Troubleshooting](troubleshooting.md#timing-tests)). In a PowerShell window opened with "Run as administrator" (it opens in another folder, so its first line goes to the campy folder of step 6; change it if yours is elsewhere):
 ```
+cd $env:USERPROFILE\Documents\campy\campy
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\windows\exclude_from_search_index.ps1 -AlsoSoftware
 ```
 It excludes `C:\campy_data`, `C:\data` and `D:\data` (where ChronicRecord sessions on the Dell Pro Max Slim FCS1250 put each session's folder: `D:\data` since 10 November 2026, `C:\data` before) and your `miniconda3`, `anaconda3`, `venvs` and `sleap-bench` folders, where they exist, and changes nothing else; `-Undo` takes the exclusions back. If you record somewhere else, name that folder instead: `-Folder D:\videos`. Do it while nothing is recording: Windows then spends several minutes removing those folders from its index.
@@ -100,6 +101,63 @@ That turns the agent off now if it is on, and adds the scheduled task "campy kee
 campy-encode-check --config <your config>.yaml
 ```
 For each encoder the config's cameras use, it records a short test ramp of every gray level 0-255 (and colour patches for a colour camera) with campy's own command, in full and in limited range, and reads it back: OK when every level comes back, with neutral gray and the colour tags campy writes. It takes under a minute and saves its results beside the encoder capacity table (`~/.campy/encodecheck.json`). From then on, the launch check WARNs a camera set to full range whose encoder and ffmpeg this computer hasn't checked, and FAILs one whose check failed. Run it again after updating ffmpeg or a graphics driver: each result is kept with the ffmpeg and driver it was made with, so the launch check WARNs until you do. campy's default, limited range (16-235), needs no check. Full range (0-255) keeps every gray level of the camera and saves ffmpeg CPU, but some encoders, ffmpeg versions and readers get it wrong, and a video whose levels came out wrong can't be put right afterwards ([Full-range video](encoding.md#full-range-video-colorrange)).
+
+## Updating campy
+
+campy never updates itself: it stays at the version you installed until you type the commands below.
+
+**How you hear of a new version.** On campy newer than 2.14.0, the [panel](recording-a-session.md) says `campy 2.15.0 is out` (with the new version's number) near the top of its page, while nothing records. **What changed** opens the release's page and **How to update** this one. **Skip this version** says nothing more until the next version.
+
+![The line on the panel's page: campy 2.15.0 is out, this computer has 2.14.0, with What changed, How to update and Skip this version](images/panel-newer-release.png)
+
+You can also ask at any time, in a terminal with campy's environment active (campy 2.14.0 and older don't have this command yet: there, just update, below):
+```
+campy-update --check
+```
+After a check has found a newer version, `campy-acquire` also says so in one line, once a recording has ended well.
+
+**Before you update,** read what changed, on the [releases page](https://github.com/olinesn/campy/releases): at least the settings whose default changed, since those change your recordings when your config doesn't set them. Update between experiments, not during one.
+
+**To update,** close the panel, with nothing recording. Open a new terminal (on Windows, Miniforge Prompt) and go into your `campy` folder, the one `git clone` made:
+
+- if you followed [Getting started](getting-started.md) or the [Quickstart](quickstart.md): `cd campy`
+- if you followed step 4 at the top of this page: `cd %USERPROFILE%\Documents\campy\campy`
+
+Then type these, one line at a time:
+```
+conda activate campy
+git pull
+pip install -e .
+```
+`git pull` downloads the new version. `pip install -e .` installs any package it newly needs, and its last line says `Successfully installed campy-2.15.0` (with the new number). If you also have an environment for [live tracking](live-tracking.md#two-python-environments), it runs campy from the same folder, so update it too, in the same terminal (`campy-live` is the name the Quickstart gives it; its last line says the same):
+```
+conda activate campy-live
+pip install --no-deps -e .
+```
+
+**Check:** go back to campy's environment and ask again. The second line prints `campy 2.15.0 is the newest release.` (with the number you updated to):
+```
+conda activate campy
+campy-update --check
+```
+Then, for each config you record with (here Getting started's, `my_camera.yaml`), see that the new version takes it, and make a short test recording:
+```
+campy-config check my_camera.yaml
+campy-acquire my_camera.yaml
+```
+
+**If `git pull` stops** with `Your local changes to the following files would be overwritten by merge`, a file that came with campy was edited, often one of the example configs. Nothing was changed. For each file it names, keep your version under a new name, then put the original back. For `configs/campy_config_1cam_flir.yaml`, say, on Windows (type `\` where git printed `/`):
+```
+copy configs\campy_config_1cam_flir.yaml my_flir.yaml
+git checkout -- configs\campy_config_1cam_flir.yaml
+```
+(On a Mac or Linux, `cp` instead of `copy`, and `/` as git printed it.) Then run `git pull` again, go on from there, and record with your copy from now on, `my_flir.yaml` here: the original has the example's settings again.
+
+**What the panel's check sends.** Once a day, while it is open and not recording, the panel asks `https://github.com/olinesn/campy/releases/latest` for the newest version's number. It sends nothing about you, the computer or your recordings, not even which campy you have; as with any web page, GitHub sees the network address the request comes from. Without internet it says nothing, and recording doesn't wait for it. To switch it and the notices off, on this computer for your user account:
+```
+campy-update --alerts off
+```
+(`campy-update --alerts on` switches them back, for a skipped version too.) To switch them off for everyone who uses the computer, its administrator sets a Windows (or Linux) environment variable: on Windows, `setx CAMPY_UPDATE_CHECK off /M` in a terminal opened with "Run as administrator"; on Linux, the line `CAMPY_UPDATE_CHECK=off` in `/etc/environment`. Both count from the next sign-in.
 
 ## Ubuntu 20.04 with FLIR cameras
 campy records FLIR cameras on Ubuntu 20.04, but only through the open-source Aravis library (`flirBackend: "aravis"`, [FLIR cameras](flir.md#aravis-instead-of-spinnaker-flirbackend)), not through Spinnaker and PySpin, and Aravis has to be built from its source code first. Updating the computer to Ubuntu 24.04 is the simpler way, if that's possible (Ubuntu updates one release at a time, so 20.04 goes to 22.04 first): there, the steps above work as written, with Spinnaker or with Ubuntu's own Aravis, and it's what campy's rigs run. On Ubuntu 20.04, the steps below take the place of steps 2 to 7 above.
