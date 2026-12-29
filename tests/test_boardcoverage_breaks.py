@@ -57,9 +57,11 @@ def test_a_frame_lost_while_the_computer_was_held_up_is_seen(rings, tour, tmp_pa
 # camera from another one that saw the board at the same moment". A camera left on its own clock, 0.8 % off the trigger, is
 # near enough for the first seconds, in which it is "enough", and ends 5 frames off. Nothing is ever said of it, though
 # most of its looks were out of step. (The fix withdraws the "enough" too: calibrat3 would pair those frames)
-def test_a_camera_that_drifts_off_the_trigger_after_enough_is_told(rings, tour, tmp_path): # noqa: F811
-	judged, enough = Fed(rings, tour, tmp_path, lambda c: [(n, n * (1.008 if c == 1 else 1), 0.0) for n in range(1, 601)])
-	assert any(enough[:40])
+@pytest.mark.parametrize("since", [0, 300]) # from the start, and from 30 s on, as when its trigger wire comes loose
+def test_a_camera_that_drifts_off_the_trigger_after_enough_is_told(rings, tour, tmp_path, since): # noqa: F811
+	judged, enough = Fed(rings, tour, tmp_path, lambda c: [(n, n + max(0, n - since) * (0.008 if c == 1 else 0), 0.0) for n in
+		range(1, 601)])
+	assert any(enough) == bool(since) # now it is told before "enough", when it drifts from the start
 	assert "Camera1" in Said(judged), "Camera1 is 5 frames off the others by the end, and it says: " + judged["says"]
 	assert not judged["enough"] and judged["again"] and "trigger" in judged["missing"][0] and judged["lost"] == []
 
