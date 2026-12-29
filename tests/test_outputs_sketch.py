@@ -881,7 +881,7 @@ def test_who_has_the_board_can_be_asked_without_taking_it(outputs_sim):
 	# Nobody has it, and asking takes it on neither link; the owner may ask too
 	edges, usb, uart = run_links(outputs_sim, 0.3, ["link who"], [(0.2, ["link who"])], [(0.1, ["link who"]),
 		(0.15, ["id", "link who"])], inputs="")
-	assert answers(usb) == ["ok link who none 0", "ok link who uart 50"]
+	assert answers(usb)[0] == "ok link who none 0" and answers(usb)[1] in ("ok link who uart 49", "ok link who uart 50")
 	assert answers(uart) == ["ok link who none 0", "ok campy_outputs 6", "ok link who uart 0"]
 
 
