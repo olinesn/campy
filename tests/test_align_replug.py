@@ -395,3 +395,19 @@ def test_uneven_pauses_while_it_was_gone_are_counted_as_the_other_camera_counted
 	assert {c["trigger_check"] for c in cams.values()} == {"passed"}, cams
 	mine, its = triggers(tmp_path, "CamA", np.arange(1, len(pulses) + 1)), triggers(tmp_path, "CamB", places)
 	assert {its[p] - mine[p] for p in its} == {0}
+
+
+def test_an_uneven_pause_that_a_good_camera_missed_pulses_around_is_still_one_length(tmp_path):
+	# 3.5 periods, minutes after the replug: CamA lost 30 pulses across it and took 33.4999 for 33, where CamB had 4 for the
+	# pause itself. CamB, with fewer frames for having been gone, lost its turn to settle it (CI's fixed random recordings, 28
+	# December 2026)
+	steps = np.ones(1100)
+	steps[550] = 3.4999
+	pulses = np.concatenate([[0], np.cumsum(steps)]) * US
+	kept = np.delete(np.arange(1, 1102), np.arange(545, 575))
+	made.camera(tmp_path, "CamA", pulses[kept - 1], pc_ppm=PC_PPM, jitter_s=1e-7)
+	places = replugged(tmp_path, "CamB", pulses, [(33, 180)])
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert {c["trigger_check"] for c in cams.values()} == {"passed"}, cams
+	mine, its = triggers(tmp_path, "CamA", kept), triggers(tmp_path, "CamB", places)
+	assert {its[p] - mine[p] for p in its if p in mine} == {0}

@@ -406,7 +406,8 @@ def SharePauses(cams, nominal):
 	One pause, one length: a pause of an external trigger need not last a whole number of periods, and one of 40.5 is 40
 	for one camera's clock and 41 for the next one's. Each camera in turn settles it for the others, in every gap of theirs
 	in which it saw such a pause: a RatCam that has the pulses first (and for any gap), then the cameras nearest to the rate
-	set (one that ran at a rate of its own may have frames all through a pause), the steadiest first. A gap is settled
+	set (one that ran at a rate of its own may have frames all through a pause), the steadiest first, then the one with the
+	most frames (those of the time it was unplugged too: its turn is as it would have been). A gap is settled
 	once: the next ones settle what those before them had no frames for. A camera that was held up on its own, or slow for a while, keeps its own
 	count, and settles nothing for the others.
 	"""
@@ -423,7 +424,7 @@ def SharePauses(cams, nominal):
 	for c in cams: # the time a camera was unplugged is no pause: settled apart (replug.Settle)
 		settled[id(c)][replug.Rows(c) - 1] = True
 	for lead in sorted(clean, key=lambda c: (not c["ratcam"], round(abs(c["period"] / nominal - 1), 3), round(c["clean"], 2),
-			-len(Times(c)))):
+			-len(Times(c)) - replug.Gone(c))):
 		for c in cams:
 			if c is not lead and not c["ratcam"] and (lead["ratcam"] or abs(c["period"] / lead["period"] - 1) <
 					triggercheck.NEAR):
