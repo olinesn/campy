@@ -767,7 +767,8 @@ def test_after_a_clean_stop_the_post_steps_run(tmp_path, home):
 	status = json.loads((folder / "launcher.json").read_text())
 	assert status["state"] == "done"
 	assert {k: v["state"] for k, v in status["post"].items()} == {"remux": "done", "join": "done", "align": "skipped",
-		"calibrate": "skipped", "cage": "skipped", "audio": "skipped", "export": "skipped", "copy": "done", "run": "done"}
+		"calibrate": "skipped", "cage": "skipped", "audio": "skipped", "export": "skipped", "match": "skipped",
+		"copy": "done", "run": "done"}
 
 
 def test_a_calibration_recordings_folder_says_so_and_keeps_it_in_its_copy(tmp_path, home):
@@ -834,7 +835,7 @@ def test_the_post_section_is_checked(tmp_path):
 		).post["cage"] == {"size": [18, 10]}
 	c = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1})))
 	assert c.post == {"remux": True, "join": True, "align": True, "calibrate": {}, "cage": {}, "audio": True, "export": True,
-		"copy": {}, "run": [], "ffmpeg": ""}
+		"match": False, "copy": {}, "run": [], "ffmpeg": ""}
 
 
 def test_a_campy_live_that_hangs_is_stopped_to_be_started_again(tmp_path, monkeypatch):

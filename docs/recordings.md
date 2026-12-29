@@ -37,6 +37,65 @@ A camera whose ffmpeg was restarted during the recording (`restartFfmpeg`, see [
 
 `campy-live-export` later adds `campy-live.slp`, `skeleton.json`, `calibration.toml` and `points3d.h5`, and `calibration.cage.json` when the calibration has a cage that fits it, which also goes into `campy-live.slp` ([The cage file](cage-file.md)) (see [Live tracking](live-tracking.md)).
 
+## Copies whose frames match: campy-match
+
+campy keeps every good frame of every camera, and puts nothing in a missing one's place. When one camera misses a trigger pulse, its video is one frame shorter than the others', and from there on frame *i* shows a different moment in it. `aligned.csv` has the right trigger for each frame, but a tool that pairs the videos by frame number doesn't read it that way. `campy-match` makes copies that such a tool can use:
+
+```bash
+campy-align ./test/2026-10-18_17-30-05
+campy-match ./test/2026-10-18_17-30-05
+```
+
+```
+  matched/
+    Camera0/0.matched.mp4     a copy: as many frames in each camera's, frame i the same trigger pulse in all
+    Camera1/0.matched.mp4
+    frames.csv                which trigger and time each copied frame is, and which frame of each recorded video
+    matched.json              how each copy was made, which triggers are in none, which cameras were left out and why
+```
+
+`campy-session` runs it after a recording with `match: true` in the config's `post:` section (off by default). **The panel can't start the next recording, and copies nothing, until it is done.** With 8 cameras and one missed trigger that is more than an hour for each hour recorded, so on a rig that records one session after another, leave it off and run `campy-match` by hand later, on the recording or on its copy. **The recording's own files are only read.** The copies take at least as much disk again as the videos, also when no frame was missed.
+
+**Do you need it?** Which tools pair the videos by frame number (read in their code, 28 December 2026):
+
+| Tool | After one missed trigger |
+|---|---|
+| LUC3D | pairs by frame number. It warns that the views are out of step (from `aligned.csv` or `frametimes.npy`), but doesn't shift them |
+| calibrat3 | pairs by frame number. It only notes when the videos differ in length |
+| `campy-live-export`, `campy-label-pack` | put each camera's tracking on its own right frame. LUC3D still shows the project's videos by frame number |
+| `campy-infer`, `campy-cage` | take one video at a time |
+
+The `calibrate` step after a calibration recording also uses the recorded videos, not the copies. After a missed trigger in a calibration recording, open its `matched` folder in calibrat3 by hand, or record the calibration again.
+
+In LUC3D, open the `matched` folder itself. Don't mix the copies with the recording's tracking files or labels: those count the recorded videos' frames, and `frames.csv` translates between the two.
+
+**What the copies hold.** Only the triggers that every matched camera has a frame for, so every picture is real. One trigger missed by one camera is left out of all the copies. The copies then play straight across the gap: use `t_s` in `frames.csv` for times and speeds, not the frame number. `frames.csv` counts a video's frames from 0 (`matched_frame`, `video_frame:<camera>`), and campy's own frame numbers (`frame:<camera>`) from 1, as in `aligned.csv`. `matched.json` counts the triggers left out because some camera has no frame for them (`triggers_left_out`) apart from those that no camera has a frame for (`triggers_no_camera_has`: a pause of the trigger, usually).
+
+**Quality and time.** A camera with nothing taken out, or only frames at its end, is copied without re-encoding, and checked packet by packet. (A video with B-frames, from the CPU encoder, sometimes can't be cut at that frame, and is re-encoded.) A frame inside a video can't be taken out without re-encoding the whole video. That is done with libx264 (`veryfast`, CRF 14; `--crf` sets another). So a single trigger missed by one of 8 cameras re-encodes the other 7. Measured on 1280x1024 noisy gray frames, with 16 threads:
+
+| Setting | Speed | Size, against the recorded video | PSNR against the recorded video |
+|---|---|---|---|
+| CRF 10 | 312 frames/s | 1.9 times | 47.7 dB |
+| **CRF 14** (the default) | 329 frames/s | 1.1 times | 45.4 dB |
+| CRF 18 | 407 frames/s | 0.35 times | 42.1 dB |
+
+A video that was recorded strongly compressed grows more: in two short AV1 recordings, videos of 2 to 3 MB became 8 to 10 MB (GMKtec EVO-X2, 28 December 2026). `campy-match` always leaves 3 GB free on the disk, and stops, keeping nothing, when the copies would take more.
+
+At CRF 14 an hour at 60 fps is about 11 minutes for each camera, plus reading the copy back to check it. It runs at low priority.
+
+**When it refuses.** `campy-match` goes by `campy-align` alone, and writes nothing when that isn't sure which trigger each frame is. It says which camera and why:
+
+- a camera that did not keep to the trigger, or may not have ([Which cameras kept to the trigger](sync.md#which-cameras-kept-to-the-trigger)); one whose first trigger could be off by one, or was only assumed; or one with frames off the trigger's beat (`irregular_steps` in `alignment.json`);
+- a camera that took no frame, or never opened;
+- an `alignment.json` from an earlier campy, or from an earlier recording in the same folder: run `campy-align` again;
+- a camera that did not close its recording, or whose video has other frames than `aligned.csv`;
+- a camera whose video is in several files that aren't joined yet: it gives the command that joins them;
+- more than 1 % of the triggers left out, and more than 5 s of them. A camera unplugged for ten minutes would cost every other camera those ten minutes. `--max-lost 20` allows 20 %.
+
+`--leave-out Camera3` matches the other cameras without that one. A RatCam is always left out, since it runs on its own clock and has no frame per trigger (its `aligned.csv` places its frames), and so is a camera that wasn't triggered.
+
+**Checks.** The copies are written to `matched.being-written`, and get the name `matched` only when every camera's has passed: as many frames as it should have, evenly timed, and in a re-encoded one every frame decoded again and compared with the frame it came from, by 64 of its pixels. `matched` is in the recording's folder, so the copy step copies, checks and (when you ask for that) deletes it with the rest. To make the copies again, use `--force`. It refuses when `matched` also holds files that `campy-match` didn't make, such as a project saved there, and names them: move them first. One `campy-match` at a time writes in a recording. If it says that `matched.being-written` is there and none is running, delete that folder.
+
 ## Calibration recordings are marked
 
 A calibration recording (a `videoFilename` with "calibration" in it, so each camera's video goes into `<camera>/calibration_images/`) is marked as one, so it isn't taken for an ordinary recording beside them, on a share or in LUC3D:

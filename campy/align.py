@@ -51,7 +51,7 @@ campy-align wrote for a camera this one doesn't align is set aside
 (aligned.old.csv), so that nothing reads it.
 """
 
-import argparse, ast, csv, json, os, sys
+import argparse, ast, csv, hashlib, json, os, sys
 import numpy as np
 
 from campy import newfiles, segments, strictjson, syncmatch, triggercheck
@@ -88,6 +88,23 @@ def ReadMetadata(path):
 				except (ValueError, SyntaxError):
 					meta[row[0]] = row[1]
 	return meta
+
+
+def TimesSha256(folder):
+	"""
+	A camera's frame times, as a SHA-256 of frametimes.npy and hosttimes.npy: alignment.json keeps it, so that what reads an
+	aligned.csv can tell it from another recording's, whose frames are numbered 1, 2, 3, ... too.
+	"""
+	h = hashlib.sha256()
+	for name in ("frametimes.npy", "hosttimes.npy"):
+		h.update(name.encode())
+		try:
+			with open(os.path.join(folder, name), "rb") as f:
+				for block in iter(lambda: f.read(1 << 20), b""):
+					h.update(block)
+		except FileNotFoundError:
+			pass
+	return h.hexdigest()
 
 
 def ReadColumns(path):
@@ -658,6 +675,16 @@ def Pauses(cams):
 	return pauses
 
 
+def Uneven(c, pauses):
+	"""
+	How many of a camera's steps between frames are not a whole number of periods (Steps' irregular), those across a pause of
+	the trigger aside: a pause need not last whole periods. There, which trigger a frame is may be off.
+	"""
+	ratio = np.diff(c["t"]) / c["period"]
+	at = np.flatnonzero((np.abs(ratio - np.rint(ratio)) > IRREGULAR) | (np.rint(ratio) < 1))
+	return sum(1 for i in at if not Shared([(int(c["trigger"][i]) + 1, int(c["trigger"][i + 1]) - 1)], pauses))
+
+
 def Shared(gaps, pauses):
 	# How many triggers of these gaps are in the pauses: both in order, none overlapping its neighbour
 	total = i = 0
@@ -704,6 +731,7 @@ def CameraSummary(c):
 		"start_from": c["start_how"],
 		"start_unsure": bool(c["unsure"]),
 		"period_ms_own_clock": round(c["period"] * 1e3, 5),
+		"frame_times_sha256": TimesSha256(c["folder"]),
 		})
 	if c["ratcam"]:
 		s.update({
@@ -717,6 +745,7 @@ def CameraSummary(c):
 			"dropped_by_campy": c["dropped"],
 			"in_trigger_pauses": c.get("in_pauses", 0),
 			"missed_by_camera": c["missed"],
+			"irregular_steps": c.get("uneven", c["irregular"]), # outside the trigger's pauses
 			})
 		if "lag_ms" in c:
 			s["frame_lag_after_pulse_ms"] = c["lag_ms"]
@@ -784,6 +813,9 @@ def Run(folder, log=print):
 	rule, rule_from = ReadFrameRule(folder)
 	period, ref, record = Align(cams, ready, rule, triggercheck.Read(folder, FrameRate(cams)))
 	pauses = Pauses(cams)
+	for c in cams:
+		if c["usable"] and not c["ratcam"]:
+			c["uneven"] = Uneven(c, pauses)
 	summary = {
 		"trigger_period_s": period,
 		"trigger_rate_hz": 1.0 / period,
