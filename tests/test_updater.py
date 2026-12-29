@@ -682,10 +682,9 @@ def close(world, url, proc):
 		call(url, "/close", {})
 	except (AssertionError, OSError):
 		pass
-	found = updater.Read(str(world.home / ".campy" / "status" / "panel.json"))
-	t0 = time.monotonic()
-	while found and os.path.exists(str(world.home / ".campy" / "status" / "panel.json")) and time.monotonic() - t0 < 30:
-		time.sleep(0.1)
+	found = updater.Read(str(world.home / ".campy" / "status" / "panel.json")) # after an update, not this test's child
+	if found:
+		updater.Gone(found["pid"], timeout=30)
 	if proc.poll() is None:
 		try:
 			proc.wait(timeout=20)
