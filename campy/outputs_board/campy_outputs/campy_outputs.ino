@@ -74,7 +74,8 @@
 //   Then every output goes low, as alloff, the camera and sync pulses go on, and the link that lost it is told (link
 //   ... taken): at once if it can take the line, and again before the answer to each id it says once it has the board
 //   back, until it says something else. The other one may have set the board up differently meanwhile.
-//   "link release" gives it up at once.
+//   "link release" gives it up at once. "link who" asks who has it, on either link, and takes nothing: a program that
+//   waits for the board asks that, not id, which would take it in a pause of the owner's (a computer held up for 0.3 s).
 // - A line on the UART that came with a framing error (or a break), or with bytes no command has, is dropped whole: a
 //   number that lost a digit is another command. linkwatch is USB's only: over the UART it answers "ok linkwatch 0".
 // - D0 and D1 are the UART's from power-up. A host on USB may still use them as pins, as before version 6: the UART
@@ -87,6 +88,8 @@
 // <ch> <k> <t_us>":
 //   id                                -> ok campy_outputs <version>; on the link that doesn't have the board,
 //                                     err busy <usb|uart> while the other one does
+//   link who                          who has the board, on either link, taking nothing
+//                                     -> ok link who <usb|uart|none> <ms since its last line>
 //   link release                      gives the board up: everything low, camera and sync pulses go on
 //                                     -> ok link release
 //   pin <ch> <pin>                    channel ch on Arduino pin pin; -1 = none
@@ -193,6 +196,7 @@
 #define UART_LINK 1
 #elif defined(ESP32) && defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
 #include "driver/gpio.h"
+#include "esp_log.h"
 #include "soc/uart_reg.h"
 #define UART_LINK 1
 #else
@@ -291,6 +295,7 @@ bool Heard(int link, char* text);
 void Claim(int link);
 void SayAside(int link, const char* text);
 void TakenLine(int link, char* text, size_t size);
+void WhoLine(char* text, size_t size);
 void Say(const char* line);
 void Queue(const char* line);
 bool SendSome();
@@ -420,6 +425,9 @@ void setup() {
   Serial.setTxTimeoutMs(0); // never wait for a host that isn't reading
 #endif
 #if UART_LINK
+#if defined(ESP32)
+  esp_log_level_set("*", ESP_LOG_NONE); // ESP-IDF says its own errors on this UART: not among the board's lines
+#endif
   Serial0.setRxBufferSize(UART_BUFFER); // before begin: not changed after it
   Serial0.setTxBufferSize(UART_BUFFER);
   Serial0.begin(UART_BAUD);
@@ -1408,6 +1416,11 @@ void Command(char* text) {
     owner = NOBODY;
     return;
   }
+  if (strcmp(text, "link who") == 0) {
+    WhoLine(reply, sizeof reply);
+    Say(reply);
+    return;
+  }
   char* word = strtok(text, " \t,");
   if (word == NULL) { return; }
   long long a[6];
@@ -1930,6 +1943,12 @@ void TakenLine(int link, char* text, size_t size) {
 }
 
 
+void WhoLine(char* text, size_t size) {
+  snprintf(text, size, "ok link who %s %lld", owner == NOBODY ? "none" : LinkName(owner),
+    (long long) (owner == NOBODY ? 0 : (Now() - last_heard) / 1000));
+}
+
+
 void Claim(int link) {
   // The board is link's now. Taken from the other one (silent for longer than the watchdog's time): everything low
   // first, as alloff; the camera and sync pulses go on
@@ -1962,6 +1981,12 @@ bool Heard(int link, char* text) {
   int64_t now = Now();
   bool id = strcmp(text, "id") == 0;
   if (owner != link) {
+    if (strcmp(text, "link who") == 0) {
+      char said[48];
+      WhoLine(said, sizeof said);
+      SayAside(link, said);
+      return false;
+    }
     if (owner == NOBODY ? !(id || link == ON_USB) : !(id && now - last_heard > watchdog_us)) {
       if (id) { SayAside(link, owner == ON_UART ? "err busy uart" : "err busy usb"); }
       return false;

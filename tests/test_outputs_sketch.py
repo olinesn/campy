@@ -863,6 +863,28 @@ def test_the_new_owner_finds_everything_low(outputs_sim):
 	assert answers(uart) == ["err busy usb"] and [level for _, level in edges[2]] == [1]
 
 
+def test_who_has_the_board_can_be_asked_without_taking_it(outputs_sim):
+	# campy on USB held up for 300 ms, as computers are, with the watchdog at 250. A Pi that asked for the board with
+	# id every 100 ms would take it in that pause, and campy would stop: that is the rule, for a dead owner's sake. So a
+	# daemon that waits asks "link who" (campy/iobox/daemon.py), which takes nothing, whatever the pause
+	pause = beats(0.05, 0.2) + [(0.5, ["time"])]
+	asks = [(0.1 * i, ["id"]) for i in range(1, 6)]
+	edges, usb, uart = run_links(outputs_sim, 0.6, ["id"], pause, asks, inputs="")
+	assert answers(uart)[:3] == ["err busy usb"] * 3 and answers(uart)[3] == "ok campy_outputs 6"
+	assert answers(usb) == ["ok campy_outputs 6"] and lines(usb, "link")
+	asks = [(0.1 * i, ["link who"]) for i in range(1, 6)]
+	edges, usb, uart = run_links(outputs_sim, 0.6, ["id"], pause, asks, inputs="")
+	said = [a.split() for a in answers(uart)]
+	assert [w[:4] for w in said] == [["ok", "link", "who", "usb"]] * 5
+	assert [int(w[4]) for w in said] == [0, 50, 150, 250, 0]
+	assert [a.split()[1] for a in answers(usb)] == ["campy_outputs", "time"] and not lines(usb, "link")
+	# Nobody has it, and asking takes it on neither link; the owner may ask too
+	edges, usb, uart = run_links(outputs_sim, 0.3, ["link who"], [(0.2, ["link who"])], [(0.1, ["link who"]),
+		(0.15, ["id", "link who"])], inputs="")
+	assert answers(usb) == ["ok link who none 0", "ok link who uart 50"]
+	assert answers(uart) == ["ok link who none 0", "ok campy_outputs 6", "ok link who uart 0"]
+
+
 def test_a_board_held_up_itself_reads_its_owner_first(outputs_sim):
 	# The board's own loop held up for 300 ms: the owner's heartbeats wait in the UART's buffer, the other link's id
 	# in USB's. The owner wasn't silent, the board was deaf: it keeps the board
