@@ -417,7 +417,7 @@ def test_no_single_change_to_alignment_json_or_aligned_csv_vouches_for_a_camera(
 	for by in (-5, -1, 1, 5):
 		for part in (rows[:1], rows[-1:], rows): # its first trigger, its last, or all of them
 			doubted_unless_vouched_for(text, name, [dict(r, trigger=str(float(r["trigger"]) + (by if r in part else 0)))
-				for r in (rows[0], *rows[1:-1], rows[-1])])
+				for r in (rows[0], *rows[1:-1], rows[-1])], times)
 
 
 # ------------------------------------------------------------------ a stream's worst stretch
