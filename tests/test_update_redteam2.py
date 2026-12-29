@@ -244,7 +244,7 @@ def package(world, name, says): # noqa: F811
 
 @pytest.mark.parametrize("how", ["campy-update --back", "a step that failed"])
 def test_a_package_that_shares_files_with_a_new_one_comes_back_as_it_was(world, how): # noqa: F811
-	python = world.Env()
+	python = world.Env(packages=True) # all of campy's list, so that the new package is installed here
 	package(world, "campycv", "the user's")
 	run(python, "-m", "pip", "install", "-q", "campycv")
 	ask = "import campycv2; print(campycv2.whose)"
@@ -255,7 +255,9 @@ def test_a_package_that_shares_files_with_a_new_one_comes_back_as_it_was(world, 
 		if how == "a step that failed":
 			broken_once_installed(folder)
 	world.Release("99.1.0", change)
-	code, last = world.Run(world.Prepare("99.1.0"))
+	job = world.Prepare("99.1.0")
+	assert job["envs"][0]["to"]["packages"] == {"campycvheadless": "1.0"} # else nothing is written over
+	code, last = world.Run(job)
 	if how == "campy-update --back":
 		assert last["ok"], world.out
 		code, last = world.Run(updater.Back())
@@ -496,7 +498,8 @@ def test_campy_update_is_refused_while_a_recording_runs(world, options, monkeypa
 	config = world.tmp / "c.yaml"
 	config.write_text("numCams: 1\ncameraMake: emu\nvideoFilename: emuclip.mp4\nframeRate: 20\nrecTimeInSec: 600\ngpuID: -1\n"
 		"displayFrameRate: 0\npreflight: \"off\"\nvideoFolder: {}\n".format((world.tmp / "videos").as_posix()))
-	pid = int(run(sys.executable, "-c", STARTER, python, *options, os.path.join(os.path.dirname(python), "campy-acquire"), config, cwd=world.tmp).split()[-1])
+	program = os.path.join(os.path.dirname(python), "campy-acquire" + (".exe" if os.name == "nt" else "")) # which Python runs on Windows too
+	pid = int(run(sys.executable, "-c", STARTER, python, *options, program, config, cwd=world.tmp).split()[-1])
 	recording = psutil.Process(pid)
 	try:
 		t0 = time.monotonic()
