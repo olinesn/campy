@@ -996,6 +996,9 @@ def test_the_task_ending_leaves_the_cameras_running_to_the_recording_s_end(tmp_p
 		assert until(lambda: "camgo 600" in port.Sent())
 		port.Say("t 1 {}".format(port.t0 + 8333))
 		assert until(lambda: runner.state == "ready")
+		# And the reward's arm at the board: campy-box is in ready a moment before it sends it, and a poke the board
+		# hears first is rightly not rewarded and moves nothing (before_arm)
+		assert until(lambda: "arm 1 1" in port.Sent()), said
 		port.Say("i 0 1 {} 1 100".format(port.t0 + 9000))
 		assert until(lambda: runner.task_done), (runner.state, runner.counts["before_arm"], said) # its trials: the end
 		time.sleep(0.5)
