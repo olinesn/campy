@@ -15,7 +15,7 @@ import pytest
 from campy import clock, live, livefeed, liveresults, rules
 from campy.trigger import outputs
 
-from simboard import SimBoard
+from simboard import VIA, SimBoard, through
 from test_livefeed import name
 
 NODES = ["nose", "head", "tail"]
@@ -455,8 +455,9 @@ def pause(process, seconds):
 		os.kill(process.pid, signal.SIGCONT)
 
 
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, outputs_sim):
+def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, via, outputs_sim):
 	"""
 	The whole path: rows into the results feed, campy-rules, the board's
 	sketch in real time on a pty, with a 60 Hz trigger. A test rule pulses
@@ -471,7 +472,7 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 	# before their triggers once the map caught up (campy-rules matched frame 48 to trigger 47), or 60 ms old (refused
 	# as late). A real board's clock doesn't stop; the pauses below check the test with the simulator held up
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
-	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env, iobox=through(via, tmp_path))
 	prefix = name()
 	feed = Feed(prefix)
 	out = str(tmp_path / "live")
@@ -1404,8 +1405,9 @@ def test_refractory_counts_from_the_last_start_across_a_release():
 	assert [c[3] for c in r.Step(make_row(4), 110 * ms)[1]] == ["pulse 3 50000"]
 
 
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_while_campy_live_is_gone(tmp_path,
+def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_while_campy_live_is_gone(tmp_path, via,
 		outputs_sim):
 	# The sketch itself, in real time with a 60 Hz trigger: campy-live gone for 2 s (4 x watchdog_ms) while the
 	# cameras record. The session train's pin keeps pulsing on its frames, the laser goes off, the board's watchdog
@@ -1421,7 +1423,7 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 	# 17 December 2026). The simulator is held up below before each run of sets, so every run checks that case
 	sim_log = tmp_path / "sim.log"
 	env = dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000", SIM_CLOCK="host")
-	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env, iobox=through(via, tmp_path))
 	prefix = name()
 	cams = CameraRings(prefix)
 	feed = Feed(prefix, rings=cams.names)
@@ -1569,8 +1571,9 @@ def test_inputs_are_set_up_on_the_board():
 		build({"outputs": OUT, "inputs": POKE, "rules": [{"when": {"input": "nose_poke"}, "do": {"output": "laser"}}]})
 
 
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
+def test_live_rules_reward_pokes_from_the_board(tmp_path, via, outputs_sim):
 	"""
 	The whole path with an input: the sketch in real time, a 60 Hz trigger, a poke on A0 (pulled low) every 0.25 s,
 	rows into the results feed. A rule rewards each poke: the board says each edge (logged, with its frame), the
@@ -1579,7 +1582,7 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 	period_us = 16667
 	sim_log = tmp_path / "sim.log"
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000;30:500000:250000:40000:1000".format(period_us))
-	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env, iobox=through(via, tmp_path))
 	prefix = name()
 	feed = Feed(prefix)
 	out = str(tmp_path / "live")
@@ -1975,8 +1978,10 @@ def test_reading_a_light_region_takes_microseconds(light_cams):
 	r.Close()
 
 
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_3d(tmp_path, outputs_sim, light_cams):
+def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_3d(tmp_path, via, outputs_sim,
+		light_cams):
 	"""
 	The whole path with an LED in cam1's view: the sketch in real time with a
 	60 Hz trigger; at each trigger the cameras' frames into their live feeds,
@@ -1992,7 +1997,7 @@ def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_
 	period_us = 16667
 	sim_log = tmp_path / "sim.log"
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
-	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env, iobox=through(via, tmp_path))
 	prefix = name()
 	cams = light_cams(prefix, slots=16)
 	feed = Feed(prefix, rings=cams.names)

@@ -3,7 +3,17 @@ tests that let campy open the other end as the board's serial port. Not on Windo
 
 import os, re, select, socket, subprocess, sys, threading, time
 
+import pytest
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# A live test through each way to a board: its USB port, and a rig I/O box's daemon and the network
+VIA = pytest.mark.parametrize("via", ["usb", "iobox"])
+
+
+def through(via, tmp_path):
+	# SimBoard's iobox for a test marked VIA
+	return tmp_path / "iobox" if via == "iobox" else None
 
 
 class SimBoard:
