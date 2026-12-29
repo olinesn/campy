@@ -130,6 +130,10 @@ crash, a restart with the browser bringing its tabs back):
 - the page's Close closes its tab too; where the browser won't let it, the
   tab says the panel is closed and shows the next panel once it is open.
 
+While nothing records, the page also says when a newer campy has been
+released (campy/update.py's Watch): GitHub is asked once a day, in a thread
+of its own, never during a recording, and sent nothing about this computer.
+
 Only the standard library and numpy (campy's recording environment): the
 page is one file of HTML and JavaScript (campy/panelpage.py), no build step.
 """
@@ -142,7 +146,7 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 
 from campy import bookmarks, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
-	liveresults, pico, session, stopfile, strictjson
+	liveresults, pico, session, stopfile, strictjson, update
 from campy.panelpage import PORTS, TAB_SIGN # the ports the panel may take, and the size of its sign (/tab.png)
 
 PORT = 8765
@@ -907,7 +911,7 @@ def VersionLabel():
 		from campy import manifest
 		info = manifest.CampyInfo()
 	except Exception as e: # never the panel's start for it
-		return {"text": "version unknown", "title": "Could not tell which campy this is: {}".format(e)}
+		return {"text": "version unknown", "title": "Could not tell which campy this is: {}".format(e), "release": False}
 	version, commit, branch = info.get("version"), info.get("commit"), info.get("branch")
 	parts = ["v{}".format(version) if version else "version unknown"]
 	after = SinceRelease(info.get("describe"), version)
@@ -929,7 +933,9 @@ def VersionLabel():
 	if info.get("dirty"):
 		title += ", with files changed since that commit"
 	title += ", from " + str(info.get("path"))
-	return {"text": " \u00b7 ".join(parts), "title": title}
+	# release: a release as it is, so its version says it all (master, or a checkout of its tag)
+	release = not after and not info.get("dirty") and branch in (None, "HEAD", "master")
+	return {"text": " \u00b7 ".join(parts), "title": title, "release": release}
 
 
 def Ended(status):
@@ -1363,6 +1369,8 @@ class Panel:
 		self.last = None # the last recording's launcher status, after it
 		self.summaries = endsummary.Cache() # what went wrong in it, for the page's After the recording
 		self.version = VersionLabel() # which campy this panel runs, for the page's top right corner
+		# Whether a newer one is out (campy/update.py), looked for while the panel is open
+		self.updates = update.Watch(busy=lambda: self.Busy() is not None, runs=None if self.version["release"] else self.version["text"])
 		self.error = None # why the last start failed, before it recorded
 		self.wanted = None # the Start button's fields, for the main thread
 		self.lock = threading.Lock()
@@ -2253,6 +2261,7 @@ class Panel:
 		# statuses (the Pico's time from its started, a copy's time left), so they tick every second
 		return {"state": state, "now": round(now, 3), "rig": platform.node(), "config": self.config.path,
 			"error": self.error, "version": getattr(self, "version", None),
+			"update": self.updates.notice if getattr(self, "updates", None) is not None else None,
 			"types": self.types.Status(self.config.path) if getattr(self, "types", None) is not None else None,
 			"orphan": Orphan() if s is None else None,
 			"checks": [{"level": c[0], "text": c[1], "action": c[2] if len(c) > 2 else None} for c in self.checks],
@@ -2480,6 +2489,8 @@ class Panel:
 					error = panel.StartPico(body.get("at"))
 				elif url.path == "/stop-left":
 					error = panel.StopLeft(str(body.get("what")))
+				elif url.path == "/update-skip":
+					error = panel.updates.Skip()
 				elif url.path == "/pause-updates":
 					error = panel.PauseUpdates()
 				elif url.path == "/linux-setup":
@@ -2566,6 +2577,7 @@ class Panel:
 		try:
 			self.health.Start()
 			url = self.Serve()
+			self.updates.Start()
 			try:
 				session.WriteJson(PanelFile(), {"pid": os.getpid(), "url": url, "config": self.opened, "started": datetime.now().astimezone().isoformat(timespec="seconds")}, private=True)
 			except OSError as e:
@@ -2600,6 +2612,7 @@ class Panel:
 				finally:
 					self.recording = False
 		finally:
+			self.updates.Stop()
 			self.AimEnd()
 			self.health.Stop()
 			if getattr(self, "ephys", None) is not None:
