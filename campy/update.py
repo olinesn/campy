@@ -49,6 +49,7 @@ FIRST_S = 5 # the panel opens first
 TIMEOUT_S = 10
 HOPS = 4 # redirects followed: a repository that was renamed sends one more
 OFF_ENV = "CAMPY_UPDATE_CHECK"
+MOST_CONFIGS = 40 # tried with a new version: each takes a second
 NEWER, NO_ANSWER = 10, 1 # --check's exit codes, beside 0: this computer has the newest release (or a newer copy)
 
 
@@ -354,7 +355,7 @@ def Preparing(request):
 			configs=request["configs"], say=lambda text: out(say=text))
 		out(job=os.path.join(job["folder"], "job.json"))
 	except (updater.Refused, updater.Failed) as e:
-		out(refused=str(e))
+		out(refused=str(e), unfit=isinstance(e, updater.Unfit))
 	except Exception as e:
 		out(refused="{}: {}. Nothing was changed.".format(type(e).__name__, e))
 	return 0
@@ -420,7 +421,7 @@ class FromPage:
 			self.process = None
 			job = updater.Read(end["job"]) if end and "job" in end else None
 			if job is None:
-				self.state = {"state": "refused", "to": version, "text": (end or {}).get("refused") or
+				self.state = {"state": "refused", "to": version, "unfit": bool((end or {}).get("unfit")), "text": (end or {}).get("refused") or
 					"The preparation ended without a word (exit code {}). Nothing was changed.".format(process.returncode)}
 				return
 			self.job = job
@@ -488,6 +489,18 @@ def Quiet(version):
 		pass
 
 
+def ConfigsNear():
+	"""The configs campy-update tries the new version with: those in the folder it is typed in, and the rig profiles'."""
+	from campy import configurator
+	found = []
+	for folder in (os.getcwd(), configurator.ProfileFolder()):
+		try:
+			found += [os.path.join(folder, name) for name in sorted(os.listdir(folder)) if name.lower().endswith((".yaml", ".yml"))]
+		except OSError:
+			pass
+	return found[:MOST_CONFIGS]
+
+
 def Summary(job):
 	"""What an update will do, for a person to say yes to."""
 	return {"from": job["from"]["version"], "to": job["to"]["version"], "defaults": job.get("defaults"), "notes": job.get("notes") or [],
@@ -543,7 +556,7 @@ def Update(yes=False, back=False):
 			if not Newer(latest, installed):
 				print("campy {} is on this computer, and the newest release is {}: nothing to update.".format(installed, latest))
 				return 0
-			job = updater.Prepare(manifest.CampyRoot(), latest, live=LivePython(), say=lambda text: print(text + " ...", flush=True))
+			job = updater.Prepare(manifest.CampyRoot(), latest, live=LivePython(), configs=ConfigsNear(), say=lambda text: print(text + " ...", flush=True))
 	except (updater.Refused, updater.Failed) as e:
 		print("campy-update: {}".format(e), file=sys.stderr)
 		return 1

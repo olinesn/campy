@@ -216,6 +216,18 @@ def writable(function, path, error):
 	function(path)
 
 
+def test_the_live_tracking_environment_is_told_from_one_made_with_the_same_python(world):
+	# conda hard-links one python.exe into every environment, and venvs link to the python they were made with: by the file
+	# alone, the recording environment was the live-tracking one too (a Windows 11 virtual machine with conda, 29 December 2026)
+	rec, live = world.Env(), world.Env("live", packages=False)
+	if WINDOWS: # a venv there has a small python.exe of its own: linked, as conda's are
+		os.remove(str(live))
+		os.link(str(rec), str(live))
+	assert os.path.samefile(str(rec), str(live))
+	envs, notes = updater.Environments(str(world.clone), live=[str(live)], others=[str(rec)])
+	assert sorted(e["label"] for e in envs) == ["the environment recording", "the live-tracking environment, live"] and notes == []
+
+
 @pytest.mark.parametrize("copy", ["dev", "a tag"])
 def test_a_copy_on_another_branch_or_at_a_tag_that_is_simply_older_is_updated(world, copy):
 	world.Env()
@@ -342,7 +354,7 @@ def test_a_release_that_cant_work_here_is_refused_before_anything_changes(world,
 	world.Release("99.1.0", change)
 	with pytest.raises(updater.Refused) as e:
 		world.Prepare("99.1.0", configs=[str(config)])
-	assert why.format(config) in str(e.value)
+	assert why.format(config) in str(e.value) and isinstance(e.value, updater.Unfit)
 	assert everything(world.clone) == before and world.Versions() == [OLD]
 
 
@@ -709,6 +721,7 @@ def test_what_the_page_says_of_an_update():
 		"no defaults": [{"state": "ready", "from": "2.15.0", "to": "2.16.0", "defaults": [], "envs": [], "notes": []}, None],
 		"unread": [{"state": "ready", "from": "2.15.0", "to": "2.16.0", "defaults": None, "envs": [], "notes": []}, None],
 		"refused": [{"state": "refused", "to": "2.16.0", "text": "a <file> was changed"}, None],
+		"unfit": [{"state": "refused", "to": "2.16.0", "text": "x", "unfit": True}, None],
 		"done": [None, {"kind": "update", "ok": True, "from": "2.15.0", "to": "2.16.0", "at": "2.16.0", "log": "l"}],
 		"failed": [None, {"kind": "update", "ok": False, "sure": True, "from": "2.15.0", "to": "2.16.0", "at": "2.15.0", "why": "pip", "log": "l"}],
 		"cut off": [None, {"kind": "update", "ok": None, "sure": False, "from": "2.15.0", "to": "2.16.0", "at": None, "why": "w", "back": "2.15.0", "log": "l"}],
@@ -718,7 +731,8 @@ def test_what_the_page_says_of_an_update():
 	title, body = out["ready"]
 	assert title == "Update campy from 2.15.0 to 2.16.0" and "h264, now &lt;b&gt;hevc" in body and "with aravis-cameras 0.1.5" in body and "x can't" in body
 	assert "Your recordings are made as before" in out["no defaults"][1] and "could not be read" in out["unread"][1]
-	assert "a &lt;file&gt; was changed" in out["refused"][1]
+	assert "a &lt;file&gt; was changed" in out["refused"][1] and "by hand" not in out["refused"][1]
+	assert "Don't update by hand" in out["unfit"][1]
 	assert out["done"][0] == "campy is updated to 2.16.0" and out["back"][0] == "campy is back at 2.15.0"
 	assert out["failed"][0] == "campy was not updated: it is still 2.15.0"
 	assert out["cut off"][0] == "The update to 2.16.0 didn't finish" and "Go back to 2.15.0 before you record" in out["cut off"][1]

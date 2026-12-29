@@ -53,6 +53,10 @@ class Refused(Exception):
 	"""This copy can't be updated, and nothing was changed: why, and what to do."""
 
 
+class Unfit(Refused):
+	"""The release itself doesn't work on this computer: updating by hand would only break campy here."""
+
+
 class Failed(Exception):
 	"""A step of the update failed."""
 
@@ -192,9 +196,11 @@ def Copy(clone):
 			clone, Plain(urls[0]) if urls else "nowhere", OFFICIAL))
 	changed = [line[3:] for line in Git(clone, "status", "--porcelain", "--untracked-files=no").splitlines()]
 	if changed:
-		raise Refused("These files that came with campy were changed: {}. Nothing of yours is overwritten: keep each one's "
-			"text under another name, put the original back (git checkout -- <file>, in {}), then update.".format(
-			Listed(changed), clone))
+		first = changed[0].replace("/", os.sep)
+		raise Refused("These files that came with campy were changed: {}. Nothing of yours is overwritten. To keep your changes "
+			"and update: in a terminal, go to {}; copy each of those files to a new name ({} {} my_{}); put the original back (git "
+			"checkout -- {}); then update again, and use your copy from then on.".format(Listed(changed), clone, "copy" if
+			sys.platform == "win32" else "cp", first, os.path.basename(first), first))
 	for probe in (clone, Git(clone, "rev-parse", "--absolute-git-dir").strip()):
 		if not Writable(probe):
 			raise Refused("You can't write to {}: someone who can must update campy.".format(probe))
@@ -365,6 +371,12 @@ def Same(a, b):
 		return False
 
 
+def SamePython(a, b):
+	"""Whether two pythons are one environment's: by their folder. The file itself can be shared: conda hard-links one
+	python.exe into every environment, and venvs link to the python they were made with."""
+	return Same(os.path.dirname(a), os.path.dirname(b))
+
+
 def Uses(asked, clone):
 	"""Whether an environment's campy is this folder: pip install -e (its direct_url.json), or an older pip's egg-link."""
 	campy = (asked or {}).get("campy")
@@ -427,7 +439,7 @@ def Label(asked, live=()):
 	name = os.path.basename(asked["prefix"])
 	if name in (".venv", "venv", "env"):
 		name = os.path.join(os.path.basename(os.path.dirname(asked["prefix"])), name)
-	return ("the live-tracking environment, {}" if any(Same(asked["exe"], p) for p in live) else "the environment {}").format(name)
+	return ("the live-tracking environment, {}" if any(SamePython(asked["exe"], p) for p in live) else "the environment {}").format(name)
 
 
 def Environments(clone, live=(), others=()):
@@ -437,7 +449,7 @@ def Environments(clone, live=(), others=()):
 	"""
 	found, notes, seen = [], [], []
 	for python in [sys.executable] + list(live) + list(others) + Pythons(clone):
-		if not python or any(Same(python, s) and os.path.dirname(python) == os.path.dirname(s) for s in seen):
+		if not python or any(SamePython(python, s) for s in seen):
 			continue
 		seen.append(python)
 		asked = Ask(python)
@@ -607,7 +619,7 @@ def Fill(clone, here, to, envs, notes, configs, folder, say):
 		try:
 			Pip(asked["run"], "install", "--dry-run", *offline, "-e", tree, log=log) # its Python version, and that it builds at all
 		except Failed as e:
-			raise Refused("campy {} can't be installed in {} (Python {}), and nothing was changed. {}".format(to["version"],
+			raise Unfit("campy {} can't be installed in {} (Python {}), and nothing was changed. {}".format(to["version"],
 				asked["label"], asked["python"], e)) from None
 		env = {"python": asked["exe"], "label": asked["label"], "pip": asked["run"], "to": {"wheels": [], "remove": []},
 			"from": {"wheels": [], "remove": []}}
@@ -621,7 +633,7 @@ def Fill(clone, here, to, envs, notes, configs, folder, say):
 		if lines:
 			Packages(asked, lines, env, os.path.join(folder, "packages-{}".format(n + 1)), log)
 		if lost and not env["to"]["wheels"]: # with new packages, what it lost may be theirs: told once they are installed
-			raise Refused("campy {} doesn't work in {}, so nothing was changed. This works now and wouldn't: {}".format(to["version"],
+			raise Unfit("campy {} doesn't work in {}, so nothing was changed. This works now and wouldn't: {}".format(to["version"],
 				asked["label"], Listed(lost, 3)))
 		job["envs"].append(env)
 	say("Checking your configs")
@@ -629,7 +641,7 @@ def Fill(clone, here, to, envs, notes, configs, folder, say):
 	if not job["envs"][0]["to"]["wheels"]:
 		refused = {path: why for path, why in Takes(envs[0]["exe"], job["configs"], tree).items() if why}
 		if refused:
-			raise Refused("campy {} doesn't take a config that works now, so nothing was changed. {}: {}".format(to["version"],
+			raise Unfit("campy {} doesn't take a config that works now, so nothing was changed. {}: {}".format(to["version"],
 				*next(iter(refused.items()))))
 	shutil.rmtree(tree, ignore_errors=True)
 	job["defaults"] = Changes(Git(clone, "show", to["commit"] + ":campy/defaults.py"), here["version"], to["version"])
@@ -1017,6 +1029,7 @@ def Main(argv):
 		Record(job, result)
 		print("Done: campy {}.".format(result["at"]) if result["ok"] else "campy was not {}. {}".format("updated" if job["kind"] ==
 			"update" else "taken back", result["why"]), flush=True)
+		print("Its log: {}".format(work.logged), flush=True)
 		if job["panel"]:
 			work = Work(job)
 			work.back = None if result["ok"] else result["why"]

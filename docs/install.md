@@ -118,32 +118,49 @@ After a check has found a newer version, `campy-acquire` also says so in one lin
 
 **Before you update,** read what changed, on the [releases page](https://github.com/olinesn/campy/releases), for every release newer than yours (`pip show campy` says which you have), including what a release asks you to do after installing it. Update between experiments, not during one.
 
-### With the panel's button, or one command
+### With the panel's button
 
-Press **Update** on the panel's page. (Without the panel: type `campy-update` in a terminal with campy's environment active.) Nothing changes yet. campy downloads the new version, tries it in a folder of its own, and then says what the update will do:
+Open the panel (the **campy recording** icon, or `campy-session panel my_camera.yaml` in a terminal with campy's environment active), and press **Update**. Nothing changes yet: campy downloads the new version, tries it in a folder of its own, and then says what the update will do.
 
 ![The panel's page before an update: the settings whose default changes, the environments it updates, and the buttons Update now and Not now](images/panel-update-ready.png)
+
+(An example: the setting and the package in this picture are made up.)
 
 - **Settings whose default changes:** these change your recordings when your config doesn't set them. To keep the old behaviour, set the old value in your config.
 - **What it updates:** every Python environment on this computer that runs this copy of campy, the one for live tracking too. An environment it can't update is named, with the command to type.
 
 Press **Update now**. The panel closes, the page shows each step, and the panel opens again by itself, usually within a few minutes. On Windows, a second black window opens for the update: leave it open, since the panel runs in it afterwards. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are.
 
-**If a step fails,** campy puts back the version you had, checks that it works as before, and the page says what went wrong and where the log is. **Go back to 2.15.0**, on the page after an update, takes a finished update back; so does `campy-update --back`. Neither needs the internet.
+### With one command
 
-**When it says it can't.** It changes nothing, and says why, when:
+Without the panel, or with the panel closed, in a terminal: go to the folder that holds your configs (after [Getting started](getting-started.md), `cd campy`), so that the new version is tried with them too, then:
+```
+conda activate campy
+campy-update
+```
+It says the same as the page does, then asks `Go on? [y/N]`: type `y` and press Enter (Enter alone changes nothing). Wait for `Done: campy 2.16.0.`
 
-- a recording, a step after one, a copy, or any other program of campy's is running: wait for it, or stop it;
-- a file that came with campy was changed (often an example config), or your copy has changes of its own that were committed: see [If `git pull` stops](#updating-by-hand) below;
-- campy's folder didn't come from `https://github.com/olinesn/campy`, isn't a git clone, or can't be written to by you: update it the way it was installed, or ask who installed it;
-- the new version doesn't work on this computer, needs a newer Python, or no longer takes one of your configs: stay with your version, and [say so](https://github.com/olinesn/campy/issues);
-- GitHub can't be reached.
+### If it fails, and going back
 
-It moves any copy of campy that is simply older than the release, whatever branch it is on, and nothing further than the release.
+**If a step fails,** campy puts back the version you had, checks that it works as before, and says what went wrong and where the log is.
+
+**To take a finished update back:** press **Go back to 2.15.0** on the panel's page, which is there after an update until someone presses **OK**. Later, close the panel, and in a terminal with campy's environment active type `campy-update --back`, then `y`. Neither needs the internet. The panel then says nothing more about the version you went back from; `campy-update` still installs it when you want it.
+
+### When it says it can't
+
+It changes nothing, and says why:
+
+- **A program of campy's is running,** a recording, a step after one, a copy, or (for the command) the panel: let it finish, or close it, and try again.
+- **A file that came with campy was changed,** often an example config. Keep your version under a new name, then put the original back: [Files of campy's that you changed](#files-of-campys-that-you-changed), below. Then press **Update** again.
+- **The new version doesn't work on this computer,** needs a newer Python, or no longer takes one of your configs. Stay with the version you have, and don't update by hand: campy would stop working. For a config, the message says what to change; otherwise please [say so](https://github.com/olinesn/campy/issues), with the message.
+- **GitHub can't be reached.** Try again later.
+- **campy's folder didn't come from `https://github.com/olinesn/campy`,** isn't a git clone, has changes of its own that were committed, or can't be written to by you: ask whoever installed it.
+
+It moves any copy of campy that is simply older than the release, whatever branch it is on, to the release and no further.
 
 ### Updating by hand
 
-You need this once on campy 2.14.0 or older, which has no **Update** button, and where the button says it can't.
+You need this once, on campy 2.14.0 or older, which has no **Update** button.
 
 **To update,** close the panel, with nothing recording. Open a new terminal (on Windows, Miniforge Prompt) and go into your `campy` folder, the one `git clone` made:
 
@@ -173,12 +190,7 @@ campy-config check my_camera.yaml
 campy-acquire my_camera.yaml
 ```
 
-**If `git pull` stops** with `Your local changes to the following files would be overwritten by merge`, a file that came with campy was edited, often one of the example configs. Nothing was changed. For each file it names, keep your version under a new name, then put the original back. For `configs/campy_config_1cam_flir.yaml`, say, on Windows (type `\` where git printed `/`):
-```
-copy configs\campy_config_1cam_flir.yaml my_flir.yaml
-git checkout -- configs\campy_config_1cam_flir.yaml
-```
-(On a Mac or Linux, `cp` instead of `copy`, and `/` as git printed it.) Then run `git pull` again, go on from there, and record with your copy from now on, `my_flir.yaml` here: the original has the example's settings again. If a config or a desktop icon names a file you did this to, point it at your copy: with a Basler camera, `cameraSettings:` names a `.pfs` file.
+**If `git pull` stops** with `Your local changes to the following files would be overwritten by merge`, nothing was changed: do what [Files of campy's that you changed](#files-of-campys-that-you-changed) says, run `git pull` again, and go on from there.
 
 **If the version in the panel's top right corner says `dev`, or `git pull` says `You are not currently on a branch`,** this copy of campy follows its development, or was set to one version, not to the released `master`. If someone else set it up, ask them. To move it to the release and no further, type these two lines in place of `git pull`, with the new version's number, then go on with `pip install -e .`:
 ```
@@ -187,7 +199,18 @@ git merge --ff-only v2.16.0
 ```
 (On `dev`, `git pull` would install work that isn't released yet. If the second line stops with `Not possible to fast-forward`, the copy has changes of its own: ask whoever made them.)
 
-**What the panel's check sends.** Once a day, while it is open and not recording, the panel asks `https://github.com/olinesn/campy/releases/latest` for the newest version's number. It sends nothing about you, the computer or your recordings, not even which campy you have; as with any web page, GitHub sees the network address the request comes from. Without internet it says nothing, and recording doesn't wait for it. To switch it and the notices off, on this computer for your user account:
+### Files of campy's that you changed
+
+campy's own files, such as the example configs, are replaced by an update, so it stops when one was edited, rather than lose your edit. For each file it names, keep your version under a new name, then put the original back. Open a terminal (on Windows, Miniforge Prompt) and go into your `campy` folder, as under [Updating by hand](#updating-by-hand). For `configs/campy_config_1cam_flir.yaml`, say, on Windows (type `\` where the message has `/`):
+```
+copy configs\campy_config_1cam_flir.yaml my_flir.yaml
+git checkout -- configs\campy_config_1cam_flir.yaml
+```
+(On a Mac or Linux, `cp` instead of `copy`, and `/` as printed.) Then update again, and record with your copy from now on, `my_flir.yaml` here: the original has the example's settings again. If a config or a desktop icon names a file you did this to, point it at your copy: with a Basler camera, `cameraSettings:` names a `.pfs` file.
+
+### What the panel's check sends
+
+Once a day, while it is open and not recording, the panel asks `https://github.com/olinesn/campy/releases/latest` for the newest version's number. It sends nothing about you, the computer or your recordings, not even which campy you have; as with any web page, GitHub sees the network address the request comes from. Without internet it says nothing, and recording doesn't wait for it. To switch it and the notices off, on this computer for your user account:
 ```
 campy-update --alerts off
 ```

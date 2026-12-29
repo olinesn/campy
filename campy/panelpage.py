@@ -688,7 +688,7 @@ function renderNewer(U, st, left){ // a newer campy is out (campy/update.py): sa
 const RELEASES = "https://github.com/olinesn/campy/releases/tag/v";
 function updText(P, E){ // the card's title and its body (HTML), for an update being asked for (P) or one that ended (E)
   if(P && P.state=="preparing") return ["Getting campy "+P.to+" ready", "<p>"+esc(P.text)+"…</p><p class='muted'>Nothing is changed yet. You can start a recording: that stops this.</p>"];
-  if(P && P.state=="refused") return ["campy "+P.to+" can't be installed from here", "<p>"+esc(P.text)+"</p>"];
+  if(P && P.state=="refused") return ["campy "+P.to+" can't be installed from here", "<p>"+esc(P.text)+"</p>"+(P.unfit ? "<p>Stay with the version you have, and tell campy's developers. Don't update by hand: campy would stop working here.</p>" : "")];
   if(P && P.state=="closing") return ["Updating campy", "<p>The panel closes for the update…</p>"];
   if(P) return ["Update campy from "+P.from+" to "+P.to, "<p class='muted'>The panel closes for the update, a few minutes, and opens again by itself. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are. If a step fails, campy goes back to "+esc(P.from)+".</p>"+
     "<h3>Settings whose default changes</h3><ul>"+(P.defaults==null ? "<li>"+tag("read","warn")+" They could not be read: see What changed.</li>" : P.defaults.length ? P.defaults.map(d => "<li>"+tag("read","warn")+" <b>"+esc(d.key)+"</b>: "+esc(d.was)+", now "+esc(d.now)+", where a config doesn't set it. "+esc(d.effect)+"</li>").join("") : "<li>"+tag("none","ok")+" Your recordings are made as before.</li>")+"</ul>"+
@@ -709,7 +709,7 @@ function renderUpdate(P, E, U, st){
   $("updno").hidden = !!P && P.state=="closing"; $("updno").textContent = done || P.state=="refused" ? "OK" : P.state=="preparing" ? "Cancel" : "Not now";
   $("updback").hidden = !(done && E.back); $("updback").textContent = done ? "Go back to "+E.back : "";
   const to = done ? (E.kind=="back" ? null : E.to) : P.to; $("updwhat").hidden = !to; if(to) $("updwhat").href = RELEASES + to;
-  $("updhow").hidden = !(P && P.state=="refused" && U); if(U) $("updhow").href = U.how;
+  $("updhow").hidden = !(P && P.state=="refused" && !P.unfit && U); if(U) $("updhow").href = U.how;
   for(const b of ["updyes","updno","updback"]) $(b).disabled = false;
 }
 let updating = 0; // when this tab last knew that campy is being updated (ms): the panel is closed meanwhile, and not gone
