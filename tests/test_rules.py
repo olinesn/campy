@@ -671,9 +671,60 @@ def test_board_refuses_an_older_or_newer_sketch():
 		outputs.Board(connection=FakePort(version=3), port="fake", heartbeat=0, sync=0)
 	with pytest.raises(outputs.BoardError, match=r"older campy_outputs \(version 4\).*needs version 5.*USB link.*Upload"):
 		outputs.Board(connection=FakePort(version=4), port="fake", heartbeat=0, sync=0)
-	with pytest.raises(outputs.BoardError, match=r"newer campy_outputs \(version 6\).*Update campy"):
-		outputs.Board(connection=FakePort(version=6), port="fake", heartbeat=0, sync=0)
+	with pytest.raises(outputs.BoardError, match=r"newer campy_outputs \(version 7\).*Update campy"):
+		outputs.Board(connection=FakePort(version=7), port="fake", heartbeat=0, sync=0)
 	assert "not campy_outputs version 5" in outputs.Mismatch("fake", "ok something 2")
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_board_works_with_a_version_5_and_a_version_6_sketch(version):
+	# A rig's campy moves on before its board gets the new sketch: at the first connect, and when a link that failed is
+	# opened again (relink), which asks the version too
+	class Port(FakePort):
+		stalled = False
+
+		def write(self, data):
+			if self.stalled:
+				raise OSError("Write timeout")
+			super().write(data)
+
+	first, second, said = Port(version), Port(version), []
+	board = outputs.Board(connection=first, port="fake", sync=0, relink=5.0, opener=lambda: second,
+		listener=lambda kind, fields, heard_ns, line: said.append((kind, fields)))
+	try:
+		assert board.version == version
+		first.stalled = True # the next heartbeat fails
+		assert until(lambda: any(k == "relink" and f[0] == "back" for k, f in said), 5), said
+		assert not board.lost and board.connection is second
+	finally:
+		board.Close(off=False)
+
+
+def test_a_board_another_link_has_is_said_and_one_taken_over_is_asked_for_again():
+	# campy_outputs 6 answers "err busy <link>" to the id of the link that doesn't have the board: that is what is said,
+	# not that the sketch is missing. And a board the other link took tells the one that lost it ("link <t> taken
+	# <link>"): nothing it says is heard any more, so it is a link that failed, not one that is quiet
+	class BusyPort(FakePort):
+		def write(self, data):
+			with self.lock:
+				self.written.append(data.decode().strip())
+				self.incoming.append(b"err busy uart\r\n")
+
+	opened = []
+	with pytest.raises(outputs.BoardBusy, match=r"is in use from its UART .*link release"):
+		outputs.Board(port="fake", opener=lambda: opened.append(BusyPort()) or opened[-1], heartbeat=0, sync=0)
+	assert len(opened) == outputs.OPEN_TRIES + 1 # asked a few times: the other side may just have gone quiet
+
+	first, second, said = FakePort(), FakePort(), []
+	board = outputs.Board(connection=first, port="fake", heartbeat=0, sync=0, relink=5.0, opener=lambda: second,
+		listener=lambda kind, fields, heard_ns, line: said.append((kind, fields)))
+	try:
+		first.Say("link 123456 taken uart")
+		assert until(lambda: any(k == "relink" and f[0] == "back" for k, f in said), 5), said
+		assert "taken over from its UART" in [f[1] for k, f in said if k == "relink"][0], said
+		assert board.connection is second
+	finally:
+		board.Close(off=False)
 
 
 def test_a_lost_answer_never_goes_to_the_wrong_command():

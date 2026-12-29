@@ -64,12 +64,29 @@
 // do it again. quiet makes the board say less: a frame's line only every n frames (and the first), and no line for
 // each train pulse.
 //
+// Two links (version 6). Beside USB, the board listens on its UART (Serial0: D0 receives, D1 sends, 921600 baud), so
+// that a Raspberry Pi can own it. One link has the board at a time, and only that link's lines run, keep the watchdog
+// quiet and are answered; what the board says goes to it alone (the power-up "ready" goes to both).
+// - After a reset neither has it. On USB the first command, any command, takes it and runs, as in version 5. On the
+//   UART only id takes it: noise on D0 (a Pi starting up) can look like a command, so all else there is dropped.
+// - The owner keeps it through its own watchdog. The other link's id takes it only once the owner has said nothing for
+//   longer than the watchdog's time, whatever is on; before that it is answered "err busy usb" or "err busy uart".
+//   Then every output goes low, as alloff, the camera and sync pulses go on, and the link that lost it is told (link).
+//   "link release" gives it up at once.
+// - A line on the UART that came with a framing error (or a break), or with bytes no command has, is dropped whole: a
+//   number that lost a digit is another command. linkwatch is USB's only: over the UART it answers "ok linkwatch 0".
+// - D0 and D1 are the UART's from power-up. A host on USB may still use them as pins, as before version 6: the UART
+//   then hears nothing until the next reset.
+//
 // Commands, one per line (\n or \r), each answered at once with a line
 // starting "ok" or "err" (k: a frame number, optional; ch: channel 0-7). A
 // command refused because its frame was too long ago is answered
 // "err late <ch> <k> <after_us>"; one that would break its group, "err clash
 // <ch> <k> <t_us>":
-//   id                                -> ok campy_outputs <version>
+//   id                                -> ok campy_outputs <version>; on the link that doesn't have the board,
+//                                     err busy <usb|uart> while the other one does
+//   link release                      gives the board up: everything low, camera and sync pulses go on
+//                                     -> ok link release
 //   pin <ch> <pin>                    channel ch on Arduino pin pin; -1 = none
 //   trig <pin>                        the camera trigger's input pin; -1 = none
 //   group <ch> <g>                    channels of the same group g (1-255) are never
@@ -138,6 +155,7 @@
 //   camwd <t_us>                      camwatch stopped them (the host said nothing for that long)
 //   camerr hw=<n> frames=<n>          the timer's count and the frames said differ
 //   link <t_us> reattached <n>        the USB link was dropped and attached again (n: how many times since power-up)
+//   link <t_us> taken <usb|uart>      said to the link that had the board: the other one has it now
 // Every line waits its turn in a queue and goes out as USB takes it, in pieces if need be, between the board's
 // timed changes: never waited for. The Nano ESP32's USB serial buffer holds 64 bytes, so a line that didn't fit
 // at once used to be dropped (status, about 110 characters, always was). Lines are dropped, and counted in
@@ -167,9 +185,25 @@
 #define CAM_TIMER 0
 #endif
 
-#define VERSION 5           // 2: counts on through trigger pauses, says gap, takes reset (pull request 304);
+// The UART beside USB (version 6): Serial0 on a board whose Serial is its USB (the Nano ESP32), or the simulated
+// board's. On other boards Serial is all there is
+#if defined(ARDUINO_SIM)
+#define UART_LINK 1
+#elif defined(ESP32) && defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+#include "driver/gpio.h"
+#include "soc/uart_reg.h"
+#define UART_LINK 1
+#else
+#define UART_LINK 0
+#endif
+#if defined(ARDUINO_NANO_ESP32) && !UART_LINK
+#error "campy_outputs: no UART link on the Nano ESP32: this core doesn't say that Serial is USB (ARDUINO_USB_CDC_ON_BOOT)"
+#endif
+
+#define VERSION 6           // 2: counts on through trigger pauses, says gap, takes reset (pull request 304);
                             // 3: inputs, servos and links, for operant boxes; 4: the camera pulses themselves;
-                            // 5: linkwatch (its USB link re-attached when it goes quiet) and quiet (fewer lines)
+                            // 5: linkwatch (its USB link re-attached when it goes quiet) and quiet (fewer lines);
+                            // 6: a second link, the UART on D0/D1, and which link has the board
 #define MAX_CH 8
 #define MAX_IN 8
 #define MAX_SERVO 4
@@ -187,6 +221,13 @@
 #define CRITICAL_US 300     // interrupts off this long before a change
 #define SERIAL_US 1500      // serial only when the next change is further off
 #define TRIG_SLACK_US 300   // how long past its expected time a trigger is waited for
+#define NOBODY -1
+#define ON_USB 0
+#define ON_UART 1
+#define UART_BAUD 921600
+#define UART_BUFFER 2048    // each way: the default 256 bytes in fill in 2.8 ms, and with none out a print would wait
+#define UART_BAD_US 20000   // lines read this long after a framing error on the UART was seen are dropped: the error
+                            // is known at once, the byte it belongs to is read later
 #define GAP_US 500000       // a trigger after this long is after a pause: said (gap), the rate learnt again
 #ifndef INPUT_PULLDOWN
 #define INPUT_PULLDOWN INPUT
@@ -243,6 +284,10 @@ uint64_t Micros64();
 int64_t Now();
 void Command(char* line);
 void ReadSerial(int64_t until);
+bool ReadLink(int link, int64_t until);
+bool Heard(int link, char* text);
+void Claim(int link);
+void SayAside(int link, const char* text);
 void Say(const char* line);
 void Queue(const char* line);
 bool SendSome();
@@ -329,12 +374,22 @@ int64_t late_max = 0;
 // The head line may be partly sent (q_sent of its characters).
 #define QUEUE 128
 #define LINE_BYTES 128
+// They are the owner's (said_to): another link that takes the board hears none of them.
 char queue[QUEUE][LINE_BYTES];
 int q_head = 0, q_len = 0, q_sent = 0;
 uint32_t lost = 0;
 
-char line[128];
-int line_len = 0;
+// The two links to a host: which has the board, where the queue goes (the owner, or the last one that was: its answer
+// to link release), and the line each is receiving
+int owner = NOBODY;
+int said_to = ON_USB;
+struct HostLine {
+  char text[128];
+  int len;
+  bool bad;                 // to be dropped whole (the UART's)
+};
+HostLine heard[2];
+int64_t uart_bad_at = -UART_BAD_US; // when the UART's last framing error was seen
 
 
 uint64_t Micros64() {
@@ -357,6 +412,14 @@ void setup() {
   Serial.begin(115200);
 #if defined(ESP32)
   Serial.setTxTimeoutMs(0); // never wait for a host that isn't reading
+#endif
+#if UART_LINK
+  Serial0.setRxBufferSize(UART_BUFFER); // before begin: not changed after it
+  Serial0.setTxBufferSize(UART_BUFFER);
+  Serial0.begin(UART_BAUD);
+#if defined(ESP32)
+  gpio_set_pull_mode(SOC_RX0, GPIO_PULLUP_ONLY); // idle with nothing wired to D0 (begin doesn't set it on these pins)
+#endif
 #endif
   for (int ch = 0; ch < MAX_CH; ch++) {
     Channel& c = chans[ch];
@@ -382,7 +445,10 @@ void setup() {
   last_heard = Now();
   char text[40];
   snprintf(text, sizeof text, "ready campy_outputs %d", VERSION);
+  SayAside(ON_UART, text);
+  owner = ON_USB; // for this line only: it waits in the queue until USB takes it
   Say(text);
+  owner = NOBODY;
 }
 
 
@@ -463,6 +529,7 @@ void Say(const char* text) {
 
 
 void Queue(const char* text) {
+  if (owner == NOBODY) { return; } // no one to say it to
   if (q_len == QUEUE) { lost++; return; }
   char* slot = queue[(q_head + q_len) % QUEUE];
   size_t n = strlen(text);
@@ -473,19 +540,49 @@ void Queue(const char* text) {
 }
 
 
+int Room(int link) {
+  // What a link takes now without waiting
+#if UART_LINK
+  if (link == ON_UART) { return Serial0.availableForWrite(); }
+#endif
+  (void) link;
+  return Serial.availableForWrite();
+}
+
+
+void Put(int link, const char* text) {
+#if UART_LINK
+  if (link == ON_UART) { Serial0.print(text); return; }
+#endif
+  (void) link;
+  Serial.print(text);
+}
+
+
+void SayAside(int link, const char* text) {
+  // A line to a link that doesn't have the board, beside the queue: whole or not at all, never waited for
+  if (link == ON_UART && !UART_LINK) { return; }
+  if (link == ON_USB && !Serial) { return; }
+  char piece[LINE_BYTES];
+  snprintf(piece, sizeof piece, "%s\r\n", text);
+  if (Room(link) >= (int) strlen(piece)) { Put(link, piece); }
+}
+
+
 bool SendSome() {
-  // As much of what's waiting as USB takes now, without waiting for it. True once nothing is left.
-  if (!Serial) { q_len = 0; q_sent = 0; return true; } // the host closed the port: the next one hears none of it
+  // As much of what's waiting as its link takes now, without waiting for it. True once nothing is left.
+  // (USB: the host closed the port: the next one hears none of it)
+  if (said_to == ON_USB && !Serial) { q_len = 0; q_sent = 0; return true; }
   char piece[LINE_BYTES];
   while (q_len > 0) {
     const char* text = queue[q_head] + q_sent;
     int len = (int) strlen(text);
-    int room = Serial.availableForWrite();
+    int room = Room(said_to);
     if (room <= 0) { return false; }
     int n = len < room ? len : room;
     memcpy(piece, text, n);
     piece[n] = 0;
-    Serial.print(piece);
+    Put(said_to, piece);
     if (n < len) { q_sent += n; return false; }
     q_head = (q_head + 1) % QUEUE;
     q_len--;
@@ -733,7 +830,9 @@ void WaitTrigger(int64_t until) {
 int PinOf(long long value) {
   // A command's pin: 0-48, or 100-107 for A0-A7; -2 if neither. A0-A7 are constants on the Nano ESP32's core (and on
   // most cores), not macros: #if defined(A7) was false on the real board, which then refused every A0-A7 input
-  // (found on the board, 14 November 2026); the simulated board declares them as the cores do
+  // (found on the board, 14 November 2026); the simulated board declares them as the cores do. D0 and D1 carry the
+  // UART: not to be had while the host is at its other end
+  if (owner == ON_UART && (value == 0 || value == 1)) { return -2; }
 #if defined(ESP32) || defined(ARDUINO_SIM)
   static const int analog[8] = {A0, A1, A2, A3, A4, A5, A6, A7};
   if (value >= 100 && value <= 107) { return analog[value - 100]; }
@@ -1214,7 +1313,8 @@ bool UsbAttach() { return false; }
 
 void LinkCheck(int64_t now) {
   // linkwatch: nothing from the host for that long, the link is dropped and attached again 200 ms later; once per
-  // silence (a byte re-arms it). Never in the timing loops: from the serial branch only
+  // silence (a byte re-arms it). Never in the timing loops: from the serial branch only. Only while USB has the board:
+  // it is off again once USB loses it (Claim) or gives it up (but a link already dropped is attached again)
   if (link_down) {
     if (now < link_at) { return; }
     link_down = false;
@@ -1222,7 +1322,7 @@ void LinkCheck(int64_t now) {
     last_rx = now;
     char text[48];
     snprintf(text, sizeof text, "link %lld reattached %lu", (long long) now, (unsigned long) reattaches);
-    Queue(text);
+    if (owner == ON_USB) { Queue(text); }
     return;
   }
   if (linkwatch_us > 0 && link_armed && now - last_rx > linkwatch_us) {
@@ -1291,6 +1391,15 @@ bool Late(int ch, long long k, int n, int64_t now, int64_t* after) {
 
 void Command(char* text) {
   char reply[128];
+  if (strcmp(text, "link release") == 0) {
+    // As when the host says no more: nothing stays on with nobody there
+    AllOff();
+    SafeBox();
+    linkwatch_us = 0;
+    Say("ok link release");
+    owner = NOBODY;
+    return;
+  }
   char* word = strtok(text, " \t,");
   if (word == NULL) { return; }
   long long a[6];
@@ -1593,6 +1702,7 @@ void Command(char* text) {
 #endif
   else if (strcmp(word, "linkwatch") == 0) {
     if (n != 1 || (a[0] != 0 && (a[0] < 200 || a[0] > 60000))) { Say("err linkwatch <ms 200-60000, 0 off>"); return; }
+    if (owner == ON_UART) { Say("ok linkwatch 0"); return; } // no USB link to attach again
     linkwatch_us = a[0] * 1000;
     last_rx = now;
     link_armed = true;
@@ -1766,25 +1876,125 @@ void Command(char* text) {
 }
 
 
-void ReadSerial(int64_t until) {
-  // A command, if it came; reading stops when it's time for the next change
-  int64_t t;
-  while ((t = Now()) < until && Serial.available() > 0) {
-    int c = Serial.read();
-    if (c < 0) { return; }
-    last_rx = t; // (the loop's own clock read: one more would move the simulated board's timing)
-    link_armed = true;
-    if (c == '\n' || c == '\r') {
-      line[line_len] = 0;
-      bool empty = line_len == 0;
-      line_len = 0;
-      if (empty) { continue; }
-      last_heard = Now();
-      Command(line);
-      return; // one command a turn: loop() checks the time between them
-    }
-    if (line_len < (int) sizeof line - 1) { line[line_len++] = (char) c; }
+// ---------------------------------------------------------------- the two links: which one has the board
+
+#if !UART_LINK
+bool UartError() { return false; }
+#elif defined(ESP32)
+bool UartError() {
+  // A framing error on the UART since the last look (a break is one too). The core never enables its interrupt, so
+  // nothing else clears the raw bit, which is set as the byte comes in: always before the end of its line is read
+  if ((REG_READ(UART_INT_RAW_REG(0)) & UART_FRM_ERR_INT_RAW) == 0) { return false; }
+  REG_WRITE(UART_INT_CLR_REG(0), UART_FRM_ERR_INT_CLR);
+  return true;
+}
+#else
+bool UartError() { return SimUartError(); }
+#endif
+
+
+int Waiting(int link) {
+#if UART_LINK
+  if (link == ON_UART) { return Serial0.available(); }
+#else
+  if (link == ON_UART) { return 0; }
+#endif
+  return Serial.available();
+}
+
+
+int ReadByte(int link) {
+#if UART_LINK
+  if (link == ON_UART) { return Serial0.read(); }
+#endif
+  (void) link;
+  return Serial.read();
+}
+
+
+const char* LinkName(int link) {
+  return link == ON_UART ? "uart" : "usb";
+}
+
+
+void Claim(int link) {
+  // The board is link's now. Taken from the other one (silent for longer than the watchdog's time): everything low
+  // first, as alloff; the camera and sync pulses go on
+  int from = owner;
+  if (from != NOBODY) {
+    AllOff();
+    SafeBox();
+    linkwatch_us = 0;
   }
+  if (said_to != link) {
+    if (q_sent > 0) { SayAside(said_to, ""); } // the end of a line half said
+    q_len = 0;
+    q_sent = 0;
+  }
+  if (from != NOBODY) {
+    char text[40];
+    snprintf(text, sizeof text, "link %lld taken %s", (long long) Now(), LinkName(link));
+    SayAside(from, text);
+  }
+  owner = link;
+  said_to = link;
+}
+
+
+bool Heard(int link, char* text) {
+  // A whole line from a link: run, if the link has the board or takes it with this line. False: dropped
+  int64_t now = Now();
+  if (owner != link) {
+    bool id = strcmp(text, "id") == 0;
+    if (owner == NOBODY ? !(id || link == ON_USB) : !(id && now - last_heard > watchdog_us)) {
+      if (id) { SayAside(link, owner == ON_UART ? "err busy uart" : "err busy usb"); }
+      return false;
+    }
+    Claim(link);
+  }
+  last_heard = now;
+  Command(text);
+  return true;
+}
+
+
+bool ReadLink(int link, int64_t until) {
+  // A command from a link, if it came (true: it ran); reading stops when it's time for the next change
+  HostLine& h = heard[link];
+  int64_t t;
+  if (link == ON_UART) {
+    if (UartError()) { uart_bad_at = Now(); h.bad = true; }
+    if (Waiting(link) <= 0) { return false; } // (without reading the clock: a quiet UART leaves version 5's timing be)
+  }
+  while ((t = Now()) < until && Waiting(link) > 0) {
+    int c = ReadByte(link);
+    if (c < 0) { return false; }
+    if (link == ON_USB) {
+      last_rx = t; // (the loop's own clock read: one more would move the simulated board's timing)
+      link_armed = true;
+    }
+    if (c == '\n' || c == '\r') {
+      if (link == ON_UART && UartError()) { uart_bad_at = t; }
+      bool drop = h.len == 0 || h.bad || (link == ON_UART && t - uart_bad_at < UART_BAD_US);
+      h.text[h.len] = 0;
+      h.len = 0;
+      h.bad = false;
+      if (!drop && Heard(link, h.text)) { return true; }
+      continue;
+    }
+    if (link == ON_UART && ((c < ' ' && c != '\t') || c > '~')) { h.bad = true; }
+    if (h.len < (int) sizeof h.text - 1) { h.text[h.len++] = (char) c; }
+    else if (link == ON_UART) { h.bad = true; }
+  }
+  return false;
+}
+
+
+void ReadSerial(int64_t until) {
+  // One command a turn: loop() checks the time between them. The owner's first: the other link's id finds it silent
+  // only if nothing of the owner's is waiting to be read
+  int first = owner == ON_UART ? ON_UART : ON_USB;
+  if (!ReadLink(first, until)) { ReadLink(first == ON_UART ? ON_USB : ON_UART, until); }
 }
 
 

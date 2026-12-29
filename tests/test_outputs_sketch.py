@@ -5,6 +5,7 @@ sketch reads it, so an edge's time here is when the sketch wrote it, to the
 microsecond. The camera trigger is a simulated input (SIM_INPUT) on pin 10,
 the sketch's default: 60 Hz, 3 ms high, from 0.1 s. Channels 0-7 are on pins 2-9. The serial port's
 transmit buffer is 64 bytes, emptied in 100 us, as a Nano ESP32's USB (SIM_USB_TX), unless a test says otherwise.
+The board's second link, its UART (Serial0), is there only in the tests that ask for it (run_links).
 """
 
 import os, subprocess
@@ -27,21 +28,36 @@ def run(sim, end_s, commands, *later, inputs=None, start_us=0, usb=USB):
 	commands), arrive then. Returns each pin's changes [(us, level)] (power-up's
 	lows left out; a servo's PWM under ("pwm", pin): [(us, duty)], -1 once stopped) and what it said [(us, line)].
 	"""
+	edges, said, _ = run_links(sim, end_s, commands, later, inputs=inputs, start_us=start_us, usb=usb)
+	return edges, said
+
+
+def run_links(sim, end_s, commands, later=(), uart=None, inputs=None, start_us=0, usb=USB):
+	"""
+	run, on a board with both its links when uart is given: what arrives on its UART, as later [(seconds, commands)]
+	("~XX" in one: a byte XX with a framing error). Returns the pins' changes, what it said on USB and on the UART.
+	"""
 	env = dict(os.environ, SIM_START_US=str(start_us), SIM_INPUT=inputs if inputs is not None else trigger(),
 		SIM_USB_TX=usb)
+	if uart is not None:
+		env["SIM_UART"] = "1"
 	argv = [sim, str(start_us + int(end_s * 1e6)), "\n".join(commands) + "\n"]
-	argv += ["{}:{}".format(start_us + int(t * 1e6), "\n".join(c) + "\n") for t, c in sorted(later)] # in order
+	for link, lines_later in (("", later), ("u", uart or [])):
+		argv += ["{}{}:{}".format(start_us + int(t * 1e6), link, "\n".join(c) + "\n") for t, c in sorted(lines_later)]
 	out = subprocess.run(argv, capture_output=True, text=True, check=True, timeout=120, env=env).stdout
-	edges, said, text, text_t = {}, [], "", None
+	edges, heard, texts, times = {}, {"serial": [], "uart": []}, {"serial": "", "uart": ""}, {}
 	for line in out.splitlines():
-		if line.startswith("serial "):
+		link = line.split(" ", 1)[0]
+		if link in heard:
 			_, t, chunk = line.split(" ", 2)
-			text_t = int(t) if text_t is None else text_t
-			text += chunk
+			times.setdefault(link, int(t))
+			text = texts[link] + chunk
 			while "\\r\\n" in text:
 				first, text = text.split("\\r\\n", 1)
-				said.append((text_t, first))
-				text_t = None if not text else int(t)
+				heard[link].append((times.pop(link), first))
+				if text:
+					times[link] = int(t)
+			texts[link] = text
 			continue
 		if line.startswith("usb "):
 			_, t, what = line.split()
@@ -55,7 +71,7 @@ def run(sim, end_s, commands, *later, inputs=None, start_us=0, usb=USB):
 		if t == start_us and level == 0 and not edges.get(pin):
 			continue # power-up
 		edges.setdefault(pin, []).append((t, level))
-	return edges, said
+	return edges, heard["serial"], heard["uart"]
 
 
 def pulses(edges, pin):
@@ -87,8 +103,8 @@ def heartbeats(until_s, every_s=0.1):
 
 def test_frames_are_counted_from_the_trigger(outputs_sim):
 	edges, said = run(outputs_sim, 0.6, ["id"])
-	assert said[0][1] == "ready campy_outputs 5"
-	assert ("ok campy_outputs 5" in [line for _, line in said])
+	assert said[0][1] == "ready campy_outputs 6"
+	assert ("ok campy_outputs 6" in [line for _, line in said])
 	rises = [(int(l.split()[1]), int(l.split()[2])) for _, l in lines(said, "t")]
 	assert [k for k, _ in rises] == list(range(1, 31))
 	for k, t in rises:
@@ -711,3 +727,161 @@ def test_quiet_says_fewer_lines_and_pulses_the_same(outputs_sim):
 	p = [l.split() for _, l in lines(said, "p")]
 	assert [w[1] for w in p] == ["3"] # only the asked-for pulse
 	assert [l for _, l in said if l.startswith("ok quiet")] == ["ok quiet 10 0"]
+
+
+# ---------------------------------------------------------------- two links (version 6): USB, and the UART on D0/D1
+
+def answers(said):
+	return [line for _, line in said if line.split()[0] in ("ok", "err")]
+
+
+def beats(start_s, end_s, every_s=0.05):
+	# Heartbeats every 50 ms, as campy's Board sends them, from start_s to before end_s
+	return [(start_s + i * every_s, HB) for i in range(int(round((end_s - start_s) / every_s)))]
+
+
+def test_usb_has_the_board_from_its_first_command_and_the_uart_is_told_so(outputs_sim):
+	# Any first command on USB takes the board and runs, with no id, as in version 5. From then the UART's id is
+	# answered "err busy usb", and nothing else it says is run or answered
+	edges, usb, uart = run_links(outputs_sim, 0.3, ["on 0"], beats(0.05, 0.3), [(0.1, ["id", "on 1", "alloff", "id"])],
+		inputs="")
+	assert usb[0][1] == uart[0][1] == "ready campy_outputs 6" # power-up is said on both
+	assert answers(usb)[0].startswith("ok on 0 ") and len(answers(usb)) == 1
+	assert [line for _, line in uart[1:]] == ["err busy usb"] * 2
+	assert [level for _, level in edges[2]] == [1] and 3 not in edges
+
+
+def test_the_uart_has_the_board_from_its_id_and_everything_said_goes_to_it_alone(outputs_sim):
+	# The camera trigger's frames and the answers follow the claim; before it, nobody hears the frames
+	edges, usb, uart = run_links(outputs_sim, 0.6, [], [(0.4, ["id", "on 3", "status"])],
+		[(0.29, ["id", "on 1"])] + beats(0.35, 0.6))
+	assert answers(uart)[0] == "ok campy_outputs 6" and answers(uart)[1].startswith("ok on 1 ")
+	frames = [int(line.split()[1]) for _, line in lines(uart, "t")]
+	assert frames == list(range(frames[0], 31)) and frames[0] == 13 # rise_of(13) is the first after 0.29 s
+	assert [line for _, line in usb] == ["ready campy_outputs 6", "err busy uart"]
+	assert [level for _, level in edges[3]] == [1] and 5 not in edges
+
+
+def test_noise_on_the_uart_never_takes_the_board_and_never_runs(outputs_sim):
+	# Before anyone has the board: whole commands but id, junk, half an id. Then USB takes it as if nothing had come
+	noise = ["alloff", "on 0", "pulse 1 5000", "xid", "id 1", "\x01\x02id", "campy login:", "x" * 200, ""]
+	edges, usb, uart = run_links(outputs_sim, 0.3, [], [(0.2, ["on 2"])], [(0.05, noise), (0.1, ["id~69", "~00", "id"])],
+		inputs="") # the last id: too soon after the framing errors for a line to be trusted
+	assert [line for _, line in uart] == ["ready campy_outputs 6"]
+	assert answers(usb)[0].startswith("ok on 2 ") # nobody had it: no "err busy"
+	assert sorted(p for p in edges if isinstance(p, int)) == [4]
+
+
+@pytest.mark.parametrize("spoilt", ["pulse 0 1~300000", "pulse 0 10000~30", "~00pulse 0 10000", "pulse 0 1\x020000"])
+def test_a_uart_line_with_a_framing_error_is_dropped_whole(outputs_sim, spoilt):
+	# The byte it spoilt may be gone or be another: a pulse of 1 s could become one of 100 s. The owner's lines
+	# after it run as before (20 ms on: which line the error was in isn't known to the byte)
+	edges, usb, uart = run_links(outputs_sim, 0.3, [], [], [(0.05, ["id"]), (0.1, [spoilt]), (0.13, ["pulse 1 5000"])],
+		inputs="")
+	assert 2 not in edges and len(pulses(edges, 3)) == 1
+	assert [a.split()[1] for a in answers(uart)] == ["campy_outputs", "pulse"]
+
+
+@pytest.mark.parametrize("owner", ["usb", "uart"])
+def test_an_owner_held_up_past_the_watchdog_keeps_the_board(outputs_sim, owner):
+	# Link-failure test 2, the direct link: quiet for 300 ms with the watchdog at 250 and an output on. The board makes
+	# itself safe (wd), and the owner's next commands run with no new id. (campy-box sends its setup again after a wd,
+	# never an id: version 6's first design gave the board up with the watchdog, and would have dropped all of it)
+	mine = [(0.02, ["id", "on 0"])] + beats(0.05, 0.2) + [(0.5, ["on 1"])]
+	links = dict(later=mine, uart=[]) if owner == "usb" else dict(later=[], uart=mine)
+	edges, usb, uart = run_links(outputs_sim, 0.6, [], inputs="", **links)
+	said = usb if owner == "usb" else uart
+	assert [level for _, level in edges[2]] == [1, 0]
+	assert 400000 <= edges[2][1][0] <= 400100 # 250 ms after the last heartbeat, at 0.15 s
+	assert len(lines(said, "wd")) == 1
+	assert [a.split()[:2] for a in answers(said)] == [["ok", "campy_outputs"], ["ok", "on"], ["ok", "on"]]
+	assert [level for _, level in edges[3]] == [1]
+
+
+@pytest.mark.parametrize("dead", ["usb", "uart"])
+def test_a_dead_owner_s_board_goes_to_the_other_link_and_the_camera_pulses_go_on(outputs_sim, dead):
+	# Link-failure test 4: the owner dies with only camera and sync pulses running, so no output is on and the watchdog
+	# never fires. The other link's id is refused while the owner is quiet for less than the watchdog's time, and takes
+	# the board after it. Every camera pulse to the planned count is made, and the sync output's as planned
+	from campy import syncmatch
+	first = [(0.02, ["id", "cam {} {}".format(CAM_P, CAMS[0]), "camsync 13 4242 5000 100 200", "camgo 60"])] + \
+		beats(0.05, 0.3)
+	other = [(0.45, ["id"]), (0.6, ["id", "camstatus"])] + beats(0.65, 1.4)
+	links = dict(later=first, uart=other) if dead == "usb" else dict(later=other, uart=first)
+	edges, usb, uart = run_links(outputs_sim, 1.4, [], inputs="", **links)
+	lost, new = (usb, uart) if dead == "usb" else (uart, usb)
+	assert answers(new)[:2] == ["err busy {}".format(dead), "ok campy_outputs 6"]
+	assert "running=1" in answers(new)[2] and not lines(lost, "wd")
+	t0, _ = camgo(lost)
+	check_camera_pulses(edges, t0, 60, pins=CAMS[:1])
+	assert lines(new, "camend")[0][1].split()[1] == "60" and not lines(new, "camerr")
+	sync = dict(seed=4242, width_us=5000, min_gap_ms=100, max_gap_ms=200, frame_period_us=CAM_P, hold_guard_us=0,
+		hold_after_us=0)
+	planned, _ = syncmatch.SyncEdges(sync, 60 * CAM_P)
+	assert [r - t0 - w for (r, _), w in zip(pulses(edges, 13), planned)] == pytest.approx([0] * len(planned), abs=1)
+	# The one that lost it is told, once; nothing the board says goes to it any more
+	assert [line.split()[2:] for _, line in lines(lost, "link")] == [["taken", "uart" if dead == "usb" else "usb"]]
+	assert lost[-1][1].split()[0] == "link"
+
+
+def test_the_new_owner_finds_everything_low(outputs_sim):
+	# The owner dies with an output on, a train running and a link armed. The other link's id is refused until the
+	# watchdog's time is over, and by its answer all of that is off: a poke fires nothing, no train pulse follows. The
+	# time is the owner's own: with a watchdog of 10 s, 0.3 s of silence isn't enough, and the output stays on
+	first = ["watchdog 50", "in 0 100 2 1 0", "link 0 0 1 2 1 0", "arm 0 -1", "train 2 1 0 0 1000", "run 2 -1", "on 0"]
+	edges, usb, uart = run_links(outputs_sim, 0.4, first, [], [(0.045, ["id"]), (0.055, ["id"]), (0.3, ["box", "status"])],
+		inputs=pulse(A[0], 200000, 20000) + ";" + trigger())
+	assert answers(uart)[:2] == ["err busy usb", "ok campy_outputs 6"]
+	assert [level for _, level in edges[2]] == [1, 0] and edges[2][1][0] <= uart[2][0]
+	assert 3 not in edges and 4 not in edges
+	assert "armed=0" in answers(uart)[2] and "high=0 running=0" in answers(uart)[3]
+	edges, usb, uart = run_links(outputs_sim, 0.4, ["watchdog 10000", "on 0"], [], [(0.3, ["id"])], inputs="")
+	assert answers(uart) == ["err busy usb"] and [level for _, level in edges[2]] == [1]
+
+
+def test_a_board_held_up_itself_reads_its_owner_first(outputs_sim):
+	# The board's own loop held up for 300 ms: the owner's heartbeats wait in the UART's buffer, the other link's id
+	# in USB's. The owner wasn't silent, the board was deaf: it keeps the board
+	owner = [(0.02, ["id"])] + beats(0.05, 0.1) + [(0.1, ["simstall 300000"])] + beats(0.15, 0.6)
+	edges, usb, uart = run_links(outputs_sim, 0.6, [], [(0.2, ["id"])], owner + [(0.55, ["time"])], inputs="")
+	assert answers(usb) == ["err busy uart"]
+	assert [a.split()[1] for a in answers(uart)] == ["campy_outputs", "simstall", "time"]
+
+
+def test_link_release_gives_the_board_up_at_once(outputs_sim):
+	# The daemon's clean end: everything low, camera pulses on, and the other link needn't wait for the silence
+	first = [(0.02, ["id", "cam {} {}".format(CAM_P, CAMS[0]), "camgo 20", "on 0"]), (0.1, ["link release"])]
+	edges, usb, uart = run_links(outputs_sim, 0.5, [], [(0.101, ["id", "on 1"])] + beats(0.15, 0.5), first, inputs="")
+	assert answers(uart)[-1] == "ok link release" and uart[-1][1] == "ok link release" # nothing after it
+	assert [a.split()[1] for a in answers(usb)] == ["campy_outputs", "on"]
+	assert [level for _, level in edges[2]] == [1, 0] and edges[2][1][0] < 100100
+	check_camera_pulses(edges, camgo(uart)[0], 20, pins=CAMS[:1])
+
+
+def test_the_usb_self_heal_acts_only_while_usb_has_the_board(outputs_sim):
+	# linkwatch over the UART: answered 0, whatever is asked, and USB is never dropped for the UART's silence. A USB
+	# host that asked for it and died: once the UART has the board, USB is left alone
+	edges, usb, uart = run_links(outputs_sim, 1.5, [], [], [(0.02, ["id", "linkwatch 500", "linkwatch 5"])], inputs="")
+	assert answers(uart)[1:] == ["ok linkwatch 0", "err linkwatch <ms 200-60000, 0 off>"]
+	assert "usb" not in edges
+	edges, usb, uart = run_links(outputs_sim, 1.5, ["linkwatch 500"], [], [(0.3, ["id"])], inputs="")
+	assert answers(uart) == ["ok campy_outputs 6"] and "usb" not in edges
+
+
+def test_d0_and_d1_are_the_uarts_while_it_has_the_board(outputs_sim):
+	# Over the UART they'd cut the link the command came by. Over USB they are pins as before version 6
+	commands = ["pin 0 0", "servo 0 1 1000 2000 1000 0", "in 0 1 0 1 0", "pin 0 2"]
+	edges, usb, uart = run_links(outputs_sim, 0.1, [], [], [(0.02, ["id"] + commands)], inputs="")
+	assert [a.split()[0] for a in answers(uart)] == ["ok", "err", "err", "err", "ok"]
+	edges, usb, uart = run_links(outputs_sim, 0.1, commands[:2], uart=[], inputs="")
+	assert [a.split()[0] for a in answers(usb)] == ["ok"] * 2
+
+
+def test_a_half_said_line_never_joins_the_next_ones(outputs_sim):
+	# USB so slow that a line is half said (10 bytes a ms) when the UART takes the board: the rest of it, and what
+	# waited behind it, are the old owner's, and never reach the new one
+	edges, usb, uart = run_links(outputs_sim, 0.4, ["watchdog 50"] + ["status"] * 20, [], [(0.06, ["id", "time"])],
+		inputs="", usb="10:1000")
+	assert [a.split()[1] for a in answers(uart)] == ["campy_outputs", "time"]
+	assert all(line.startswith(("ok status t=", "ok watchdog", "ready ", "link ", "wd ")) or line == "" or
+		"ok status t=".startswith(line[:12]) for _, line in usb), usb

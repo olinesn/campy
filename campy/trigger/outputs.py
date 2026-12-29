@@ -47,8 +47,11 @@ OPEN_TRIES = 3
 OPEN_ANSWER_S = 1.0
 ANSWER_TIMEOUT_S = 2.0
 SKETCH = "campy_outputs"
-VERSION = 5 # the sketch's VERSION: 2 counts on through trigger pauses (pull request 304); 3 inputs, servos and links;
-# 4 the camera pulses themselves (one board for the cameras and the box); 5 linkwatch and quiet (its USB link)
+VERSION = 6 # the sketch's VERSION: 2 counts on through trigger pauses (pull request 304); 3 inputs, servos and links;
+# 4 the camera pulses themselves (one board for the cameras and the box); 5 linkwatch and quiet (its USB link); 6 a
+# second link, its UART, for a Raspberry Pi that owns the board
+WORKS_WITH = (5, 6) # the versions campy works with: over USB, version 6 says and does all that 5 does, so a board needs no
+# upload when its campy moves on to 6
 # What each older version lacks, for the message that refuses it
 OLDER = {
 	1: "it counts the camera's frames from 1 again after a pause in the trigger, as between two bouts, while campy "
@@ -66,6 +69,11 @@ USBDEVFS_RESET = 21780 # Linux's _IO('U', 20)
 
 
 class BoardError(Exception):
+	pass
+
+
+class BoardBusy(BoardError):
+	# Another link has the board, or another program (campy_outputs 6): "err busy <who>"
 	pass
 
 
@@ -121,19 +129,39 @@ def ResetUsbPort(usb, dev_root="/dev/bus/usb", ioctl=None):
 	return node
 
 
+def VersionOf(text):
+	# The version in the last whole "ok campy_outputs <version>" line of text, None if there's none
+	version = None
+	for line in text.splitlines():
+		words = line.split()
+		if len(words) >= 3 and words[:2] == ["ok", SKETCH] and words[2].isdigit():
+			version = int(words[2])
+	return version
+
+
+def Busy(port, line):
+	# What to say when the board answered id with line, "err busy <who>"
+	who = line.split()[2] if len(line.split()) > 2 else "another link"
+	name = {"usb": "its USB port", "uart": "its UART (D0 and D1), where a Raspberry Pi has it"}.get(who, who)
+	return ("The outputs board on {} is in use from {}. It is free again once that side has said nothing for longer "
+		"than its watchdog's time (a quarter of a second, unless it was set longer), or gives it up (link release).".format(
+		port, name))
+
+
 def Mismatch(port, line):
-	"""What to say when the board answered id with line, not campy_outputs VERSION."""
+	"""What to say when the board answered id with line, not a campy_outputs of WORKS_WITH."""
 	words = line.split()
+	needs = " or ".join(str(v) for v in WORKS_WITH)
 	upload = ("Upload campy/outputs_board/campy_outputs from this campy to it (docs/closed-loop.md, "
 		"\"Uploading the sketch\").")
 	if len(words) >= 3 and words[1] == SKETCH and words[2].isdigit():
-		if int(words[2]) < VERSION:
+		if int(words[2]) < min(WORKS_WITH):
 			why = OLDER.get(int(words[2]), OLDER[1])
 			return ("The outputs board on {} runs an older campy_outputs (version {}); this campy needs version {}: "
-				"{}. {}".format(port, words[2], VERSION, why, upload))
+				"{}. {}".format(port, words[2], needs, why, upload))
 		return ("The outputs board on {} runs a newer campy_outputs (version {}) than this campy knows (version {}). "
 			"Update campy, or {}".format(port, words[2], VERSION, upload[0].lower() + upload[1:]))
-	return "The board on {} answered {!r}: not campy_outputs version {}. {}".format(port, line, VERSION, upload)
+	return "The board on {} answered {!r}: not campy_outputs version {}. {}".format(port, line, needs, upload)
 
 
 def Expected(command):
@@ -241,19 +269,23 @@ class Board:
 		self.rises = collections.OrderedDict() # frame k -> board us, the newest RISES
 		self.last_sent = 0.0
 		self.lost = False
+		self.taken = None # the link that took the board from this one (campy_outputs 6's "link <t> taken <link>")
 		self.error = None
 		self.stopping = threading.Event()
 		self.thread = threading.Thread(target=self.Run, name="campy-outputs", daemon=True)
 		self.thread.start()
 		try:
-			line = self.Command("id").Ok()
+			answer = self.Command("id")
+			line = answer.Ok()
 		except BoardError as e:
 			self.Close(off=False)
+			if (answer.line or "").startswith("err busy"):
+				raise BoardBusy(Busy(port, answer.line))
 			raise BoardError("The outputs board on {} did not answer as campy_outputs ({}). Is the sketch "
 				"campy/outputs_board/campy_outputs uploaded? Unplug its USB cable and plug it back in, then try "
 				"again.".format(port, e))
-		words = line.split()
-		if len(words) < 3 or words[1] != SKETCH or words[2] != str(VERSION):
+		self.version = VersionOf(line)
+		if self.version not in WORKS_WITH:
 			self.Close(off=False)
 			raise BoardError(Mismatch(port, line))
 		self.Sync()
@@ -355,6 +387,11 @@ class Board:
 						self.Heard(line, heard_ns)
 			now = time.monotonic()
 			try:
+				if self.taken is not None:
+					# Nothing this program says is heard any more: as a link that failed (Relink asks for the board again)
+					who, self.taken = self.taken, None
+					raise BoardError("the board was taken over from {} after this program had said nothing for longer "
+						"than the watchdog's time".format(who))
 				if self.alive is not None and not self.alive():
 					continue # stuck: no heartbeat, no clock question either (a command too keeps the watchdog quiet)
 				if self.heartbeat and now - self.last_sent >= self.heartbeat:
@@ -365,7 +402,8 @@ class Board:
 			except Exception as e:
 				if self.stopping.is_set():
 					return
-				self.error = "could not write to the outputs board: {}".format(e)
+				self.error = str(e) if isinstance(e, BoardError) else \
+					"could not write to the outputs board: {}".format(e)
 				if self.relink and self.Relink():
 					buffer = b""
 					continue
@@ -407,7 +445,7 @@ class Board:
 				continue
 			try:
 				got = self.Ask(conn, "id")
-				if "ok {} {}".format(SKETCH, VERSION) not in got:
+				if VersionOf(got) not in WORKS_WITH:
 					raise BoardError("answered {!r}".format(got[-100:]))
 				got = self.Ask(conn, "time")
 				t = int(got.split("ok time ")[1].split()[0])
@@ -472,7 +510,8 @@ class Board:
 
 	@staticmethod
 	def Ask(conn, command, timeout=2.0):
-		# A command on a connection of its own (relink): what came, up to its "ok <command>" line
+		# A command on a connection of its own (relink): what came, up to its "ok <command>" line. BoardBusy at once if
+		# another link has the board
 		conn.write((command + "\n").encode("ascii"))
 		got, end = "", time.monotonic() + timeout
 		want = "ok {}".format(SKETCH if command == "id" else command)
@@ -482,6 +521,8 @@ class Board:
 				got += data.decode("ascii", "replace")
 				if want in got and got.endswith("\n"):
 					return got
+				if any(line.startswith("err busy") for line in got[:got.rfind("\n") + 1].splitlines()):
+					raise BoardBusy("answered {!r}".format(got[-100:]))
 		raise BoardError("no answer to {!r}".format(command))
 
 	def SafeSync(self):
@@ -535,6 +576,9 @@ class Board:
 			self.rises[k] = t
 			while len(self.rises) > RISES:
 				self.rises.popitem(last=False)
+		if kind == "link" and len(words) == 4 and words[2] == "taken":
+			self.taken = {"uart": "its UART", "usb": "its USB port"}.get(words[3], words[3]) # the reading thread acts on it
+			return
 		if self.listener is not None:
 			self.listener(kind, words[1:], heard_ns, line)
 
