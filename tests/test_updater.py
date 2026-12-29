@@ -318,7 +318,7 @@ def test_a_release_that_needs_a_newer_python_is_refused_before_anything_changes(
 	("https://github.com/someone/campy", False), ("https://github.com.evil.example/olinesn/campy", False),
 	("https://evil.example/github.com/olinesn/campy", False), ("https://evil.example/?github.com/olinesn/campy", False),
 	("https://github.com@evil.example/olinesn/campy", False), ("/home/me/campy.bundle", False), ("C:\\campy", False), ("", False),
-	("https://github.com/olinesn/campy-tools", False), ("file:///github.com/olinesn/campy", False),
+	("https://github.com/olinesn/campy-tools", False), ("http://github.com/olinesn/campy", False), ("file:///github.com/olinesn/campy", False),
 ])
 def test_only_campys_own_address_is_official(url, ours):
 	assert updater.Official(url) is ours

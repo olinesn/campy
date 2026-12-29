@@ -380,14 +380,15 @@ class FromPage:
 		with self.lock:
 			if self.watch.notice is None:
 				return "There is no newer release to update to."
-			why = self.busy() or updater.Updating()
+			running = Running()
+			why = self.busy() or updater.Updating() or Halfway() or (Wait(running) if running else None)
 			if why:
 				return why
 			if self.process is not None:
 				return None
 			version = self.watch.notice["latest"]
 			self.job, self.state = None, {"state": "preparing", "to": version, "text": "Starting"}
-			self.process = subprocess.Popen([sys.executable, "-m", "campy.update", "--preparing"], stdin=subprocess.PIPE,
+			self.process = subprocess.Popen([sys.executable, "-P", "-m", "campy.update", "--preparing"], stdin=subprocess.PIPE,
 				stdout=subprocess.PIPE, creationflags=updater.NO_WINDOW, cwd=tempfile.gettempdir())
 			threading.Thread(target=self.Read, args=(self.process, version), name="campy update", daemon=True).start()
 		return None
@@ -412,6 +413,11 @@ class FromPage:
 					break # cancelled
 				if "say" in said:
 					self.state = dict(self.state, text=said["say"])
+					running = Running()
+					if running: # a recording started in a terminal, say: it comes first
+						self.process, self.state = None, {"state": "refused", "to": version, "unfit": False, "text": Wait(running)}
+						End(process)
+						return
 				else:
 					end = said
 		process.wait()
@@ -458,7 +464,7 @@ class FromPage:
 				running = Running()
 			if running:
 				self.command = None
-				updater.Free()
+				updater.Free(job["clone"])
 				return Wait(running)
 			self.state = dict(Summary(job), state="closing")
 			if back:
@@ -501,6 +507,31 @@ def ConfigsNear():
 	return found[:MOST_CONFIGS]
 
 
+def PythonsNamed(configs, args=()):
+	"""The pythons that configs name for their live: and view: sections: environments of campy's, then."""
+	from campy import session
+	pythons = []
+	for path in configs:
+		try:
+			config = session.Config(path, args)
+		except Exception: # one that can't be used: nothing to name
+			continue
+		for section in (config.live, config.view):
+			python = section.get("python") if isinstance(section, dict) else None
+			if python and python not in pythons:
+				pythons.append(python)
+	return pythons
+
+
+def Halfway():
+	"""Why nothing else can be done first: the last update, or way back, didn't finish. None when it did."""
+	last = updater.Last()
+	if last is None or last.get("sure") or updater.CanGoBack(last) is None:
+		return None
+	return "The last update of campy didn't finish, and campy may be left half changed. Go back to {} first: campy-update --back.".format(
+		updater.CanGoBack(last))
+
+
 def Summary(job):
 	"""What an update will do, for a person to say yes to."""
 	return {"from": job["from"]["version"], "to": job["to"]["version"], "defaults": job.get("defaults"), "notes": job.get("notes") or [],
@@ -540,11 +571,11 @@ def Apart(argv):
 	folder = tempfile.mkdtemp(prefix="campy-update-")
 	hand = os.path.join(folder, "command.json")
 	try:
-		code = subprocess.call([sys.executable, "-m", "campy.update"] + list(argv) + ["--hand", hand])
+		code = subprocess.call([sys.executable, "-P", "-m", "campy.update"] + list(argv) + ["--hand", hand])
 		command = (updater.Read(hand) or {}).get("command")
 	finally:
 		shutil.rmtree(folder, ignore_errors=True)
-	return code if command is None else subprocess.call(command)
+	return code if command is None else updater.WaitFor(command)
 
 
 def Update(yes=False, back=False, hand=None):
@@ -559,15 +590,20 @@ def Update(yes=False, back=False, hand=None):
 		if back:
 			job = updater.Back()
 		else:
+			if Halfway():
+				raise updater.Refused(Halfway())
 			installed = Installed()
 			try:
 				latest = Newest()
 			except CheckError as e:
 				raise updater.Refused("Nothing was changed. {}".format(e)) from None
 			if not Newer(latest, installed):
+				if NotFinished():
+					raise updater.Refused(NotFinished())
 				print("campy {} is on this computer, and the newest release is {}: nothing to update.".format(installed, latest))
 				return 0
-			job = updater.Prepare(manifest.CampyRoot(), latest, live=LivePython(), configs=ConfigsNear(), say=lambda text: print(text + " ...", flush=True))
+			configs = ConfigsNear()
+			job = updater.Prepare(manifest.CampyRoot(), latest, live=LivePython(), others=PythonsNamed(configs), configs=configs, say=lambda text: print(text + " ...", flush=True))
 	except (updater.Refused, updater.Failed) as e:
 		print("campy-update: {}".format(e), file=sys.stderr)
 		return 1
@@ -593,7 +629,7 @@ def Update(yes=False, back=False, hand=None):
 	command = updater.Launch(job)
 	running = Running()
 	if running:
-		updater.Free()
+		updater.Free(job["clone"])
 		print("campy-update: {}".format(Wait(running)), file=sys.stderr)
 		return 1
 	if back:
@@ -601,7 +637,7 @@ def Update(yes=False, back=False, hand=None):
 	if hand:
 		updater.Write(hand, {"command": command})
 		return 0
-	return subprocess.call(command)
+	return updater.WaitFor(command)
 
 
 def Check():

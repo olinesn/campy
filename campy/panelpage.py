@@ -706,7 +706,8 @@ function renderUpdate(P, E, U, st){
   $("updtitle").textContent = title; $("updbody").innerHTML = body; $("upderr").textContent = "";
   $("upd").classList.toggle("bad", done ? !E.ok : P.state=="refused");
   $("updyes").hidden = !(P && P.state=="ready");
-  $("updno").hidden = !!P && P.state=="closing"; $("updno").textContent = done || P.state=="refused" ? "OK" : P.state=="preparing" ? "Cancel" : "Not now";
+  // (An update that didn't finish has no OK: it stays said until campy is whole again)
+  $("updno").hidden = P ? P.state=="closing" : !E.sure; $("updno").textContent = done || P.state=="refused" ? "OK" : P.state=="preparing" ? "Cancel" : "Not now";
   $("updback").hidden = !(done && E.back); $("updback").textContent = done ? "Go back to "+E.back : "";
   const to = done ? (E.kind=="back" ? null : E.to) : P.to; $("updwhat").hidden = !to; if(to) $("updwhat").href = RELEASES + to;
   $("updhow").hidden = !(P && P.state=="refused" && !P.unfit && U); if(U) $("updhow").href = U.how;

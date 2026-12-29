@@ -13,7 +13,9 @@ campy-update (campy/update.py) and campy-session's panel are the ways in. The wo
 
 Which copies (Copy): a clone whose origin is github.com/olinesn/campy, with no changed files and no commits of its own,
 whose commit is an ancestor of the release's, and the release's an ancestor of the official master: git merge --ff-only,
-on whatever branch it is. Nobody's change is ever discarded, stashed or merged.
+on whatever branch it is. Nobody's change is ever discarded, stashed or merged: of the files the two versions differ in,
+one is replaced or deleted only when it is exactly campy's own of one of the two (Repair), or not there; anything else
+there, tracked, ignored or not, stops the update, and the way back (InTheWay).
 
 Which environments (Environments): those whose installed campy is this folder (pip install -e), among this one, the
 registered live-tracking one (~/.campy/envs.json), those the configs name, conda's, and the usual places of venvs. One it
@@ -30,6 +32,8 @@ once it is installed. "import campy" alone proves nothing: its __init__ imports 
 
 ~/.campy/updates/ holds a folder for each update (job.json, status.json, log.txt, the packages it kept), history.json, and
 updating.json while one runs: its age says so (Updating), and campy-acquire, campy-live and campy-session then don't start.
+A second one is in the clone's .git, for the computer's other users of the same copy. The folder is its user's alone: the
+panel's key is in it.
 """
 
 import ast, http.server, os, re, secrets, shutil, signal, socket, subprocess, sys, tarfile, tempfile, threading, time
@@ -76,9 +80,9 @@ def Read(path, default=None):
 
 
 def Write(path, value):
-	# In one step, and tried again a moment on Windows, where a reader has it open
+	# In one step, readable by its user only, and tried again a moment on Windows, where a reader has it open
 	tmp = "{}.{}.{}.tmp".format(path, os.getpid(), threading.get_ident())
-	with open(tmp, "w", encoding="utf-8") as f:
+	with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
 		strictjson.dump(value, f, indent=1)
 	for attempt in range(40):
 		try:
@@ -90,6 +94,13 @@ def Write(path, value):
 	raise PermissionError("could not write {}".format(path))
 
 
+def Home():
+	# ~/.campy/updates, made: its user's alone (on Windows the user's folder already is)
+	os.makedirs(Folder(), exist_ok=True)
+	os.chmod(Folder(), 0o700)
+	return Folder()
+
+
 def Stamp():
 	return datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -98,56 +109,78 @@ def UpdatingFile():
 	return os.path.join(Folder(), "updating.json")
 
 
+def Marks(clone):
+	"""The files that say an update runs: this user's, and one in the clone's own git folder, for others who use the copy."""
+	dot = os.path.join(clone, ".git")
+	if os.path.isfile(dot): # a worktree's: it names its folder
+		try:
+			with open(dot, encoding="utf-8") as f:
+				dot = os.path.join(clone, f.read().strip().partition("gitdir:")[2].strip())
+		except OSError:
+			pass
+	return [UpdatingFile()] + ([os.path.join(dot, "campy-updating.json")] if os.path.isdir(dot) else [])
+
+
 def Updating():
 	"""Why campy can't start now: it is being updated. None when it isn't. Every program of campy's that records asks."""
-	try:
-		age = time.time() - os.stat(UpdatingFile()).st_mtime
-	except OSError:
-		return None
-	if not -FRESH_S < age < FRESH_S:
-		return None # its update ended without a word (a power cut): Unfinished says so, and doesn't keep anyone from recording
-	info = Read(UpdatingFile(), {})
-	return "campy is being updated on this computer (to {}): start it again once that has finished, in a few minutes.".format(
-		info.get("to") or "another version")
+	for mark in Marks(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))):
+		try:
+			age = time.time() - os.stat(mark).st_mtime
+		except OSError:
+			continue
+		if -FRESH_S < age < FRESH_S: # older: it ended without a word (a power cut), which keeps nobody from recording
+			return "campy is being updated on this computer (to {}): start it again once that has finished, in a few minutes.".format(
+				(Read(mark) or {}).get("to") or "another version")
+	return None
 
 
-def Free():
-	"""Lets campy's programs start again: an update that Launch announced doesn't happen."""
-	try:
-		os.remove(UpdatingFile())
-	except OSError:
-		pass
+def Announce(clone, to):
+	"""Nothing of campy's starts from now on."""
+	Home()
+	for mark in Marks(clone):
+		Write(mark, {"to": to, "pid": os.getpid(), "started": Stamp()})
+		os.chmod(mark, 0o644) # the other users' programs read it
+
+
+def Free(clone):
+	"""Lets campy's programs start again."""
+	for mark in Marks(clone):
+		try:
+			os.remove(mark)
+		except OSError:
+			pass
 
 
 class Beat:
-	"""updating.json, kept fresh for as long as the update runs, by a thread."""
+	"""What Announce wrote, kept fresh for as long as the update runs, by a thread."""
 
-	def __init__(self, to):
-		self.to, self.done = to, threading.Event()
+	def __init__(self, clone, to):
+		self.clone, self.to, self.done, self.thread = clone, to, threading.Event(), None
 
 	def Start(self):
-		os.makedirs(Folder(), exist_ok=True)
-		Write(UpdatingFile(), {"to": self.to, "pid": os.getpid(), "started": Stamp()})
+		Announce(self.clone, self.to)
 		self.thread = threading.Thread(target=self.Run, daemon=True)
 		self.thread.start()
 		return self
 
 	def Run(self):
 		while not self.done.wait(BEAT_S):
-			try:
-				os.utime(UpdatingFile())
-			except OSError:
-				pass
+			for mark in Marks(self.clone):
+				try:
+					os.utime(mark)
+				except OSError:
+					pass
 
 	def Stop(self):
 		self.done.set()
-		self.thread.join()
-		Free()
+		if self.thread is not None:
+			self.thread.join()
+		Free(self.clone)
 
 
 # ------------------------------------------------------------------ git
 
-def Git(clone, *args, timeout=60, check=True):
+def Git(clone, *args, timeout=60, check=True, given=None):
 	"""git's output in the clone, never asking for a password. check: Failed when it fails, else (code, output)."""
 	git = shutil.which("git")
 	if git is None:
@@ -155,8 +188,9 @@ def Git(clone, *args, timeout=60, check=True):
 	env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", LC_ALL="C", LANGUAGE="C")
 	env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
 	try:
-		r = subprocess.run([git, "-C", clone, "-c", "core.quotepath=off"] + list(args), env=env, stdin=subprocess.DEVNULL,
-			stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, creationflags=NO_WINDOW)
+		r = subprocess.run([git, "-C", clone, "-c", "core.quotepath=off"] + list(args), env=env,
+			**({"stdin": subprocess.DEVNULL} if given is None else {"input": given.encode("utf-8")}), stdout=subprocess.PIPE,
+			stderr=subprocess.PIPE, timeout=timeout, creationflags=NO_WINDOW)
 	except subprocess.TimeoutExpired:
 		raise Failed("git {} took longer than {} s.".format(args[0], timeout)) from None
 	out, err = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace").strip()
@@ -170,7 +204,7 @@ def Git(clone, *args, timeout=60, check=True):
 def Official(url):
 	"""Whether a remote's address is campy's own repository."""
 	url = url.strip()
-	m = re.fullmatch(r"(?:https?://|ssh://)(?:[^/@]+@)?([^/:]+)(?::\d+)?/(.+?)", url) or \
+	m = re.fullmatch(r"(?:https://|ssh://)(?:[^/@]+@)?([^/:]+)(?::\d+)?/(.+?)", url) or \
 		re.fullmatch(r"(?:[^/@:]+@)([^/:]+):(.+?)", url)
 	if not m:
 		return False
@@ -182,8 +216,11 @@ def Listed(names, most=5):
 	return ", ".join(names[:most]) + (" and {} more".format(len(names) - most) if len(names) > most else "")
 
 
-def Copy(clone):
-	"""What this copy is, {commit, branch, version}; Refused when it isn't an official, unchanged clone."""
+def Copy(clone, cut_off=()):
+	"""
+	What this copy is, {commit, branch, version}; Refused when it isn't an official, unchanged clone. cut_off: the two
+	commits of an update that was cut off, whose half-moved files are no change of anybody's.
+	"""
 	if not os.path.exists(os.path.join(clone, ".git")):
 		raise Refused("campy isn't a git clone here ({}): it was installed another way, and is updated that way.".format(clone))
 	code, commit = Git(clone, "rev-parse", "HEAD", check=False)
@@ -194,19 +231,151 @@ def Copy(clone):
 	if len(urls) != 1 or not Official(urls[0]):
 		raise Refused("campy's folder {} was cloned from {}, not from https://{}: update it from there, with git.".format(
 			clone, Plain(urls[0]) if urls else "nowhere", OFFICIAL))
-	changed = [line[3:] for line in Git(clone, "status", "--porcelain", "--untracked-files=no").splitlines()]
+	changed = Changed(clone)
+	if cut_off:
+		changed = Others(clone, *cut_off, only=changed)
 	if changed:
 		first = changed[0].replace("/", os.sep)
 		raise Refused("These files that came with campy were changed: {}. Nothing of yours is overwritten. To keep your changes "
 			"and update: in a terminal, go to {}; copy each of those files to a new name ({} {} my_{}); put the original back (git "
 			"checkout -- {}); then update again, and use your copy from then on.".format(Listed(changed), clone, "copy" if
 			sys.platform == "win32" else "cp", first, os.path.basename(first), first))
-	for probe in (clone, Git(clone, "rev-parse", "--absolute-git-dir").strip()):
-		if not Writable(probe):
+	for probe in (clone, Git(clone, "rev-parse", "--absolute-git-dir").strip(), os.path.join(clone, "campy.egg-info")):
+		if not Writable(probe) and (os.path.exists(probe) or not probe.endswith("egg-info")): # pip writes there too
 			raise Refused("You can't write to {}: someone who can must update campy.".format(probe))
 	branch = Git(clone, "rev-parse", "--abbrev-ref", "HEAD").strip()
 	return {"commit": commit.strip(), "branch": None if branch == "HEAD" else branch,
 		"version": SetupVersion(Git(clone, "show", "HEAD:setup.py"))}
+
+
+def Changed(clone):
+	"""The tracked files that differ from the commit (or are staged so)."""
+	return [part[3:] for part in Git(clone, "status", "--porcelain", "-z", "--untracked-files=no", "--no-renames").split("\0") if part]
+
+
+def Tree(clone, commit):
+	"""{path: (mode, blob)} of a commit's files."""
+	out = {}
+	for line in Git(clone, "ls-tree", "-r", "-z", commit).split("\0"):
+		if line:
+			what, path = line.split("\t", 1)
+			mode, kind, blob = what.split()
+			out[path] = (mode, blob)
+	return out
+
+
+def At(clone, path):
+	return os.path.join(clone, *path.split("/"))
+
+
+def Blobs(clone, paths):
+	"""
+	What git would call each file there (its line endings and filters taken into account): {path: a blob, "" for no file,
+	None for what is no plain file}.
+	"""
+	out, plain = {}, []
+	for path in paths:
+		where = At(clone, path)
+		out[path] = None if os.path.lexists(where) else ""
+		if os.path.isfile(where) and not os.path.islink(where):
+			plain.append(path)
+	if plain:
+		blobs = Git(clone, "hash-object", "--stdin-paths", given="".join(path + "\n" for path in plain)).split()
+		out.update(zip(plain, blobs, strict=True))
+	return out
+
+
+def Others(clone, a, b, only=None):
+	"""
+	Of the files that commits a and b differ in (only: of these), and any other in only: those that are neither a's, nor
+	b's, nor gone, nor the beginning of one of the two (git was stopped as it wrote it): somebody's own.
+	"""
+	old, new, out = Tree(clone, a), Tree(clone, b), []
+	paths = only if only is not None else sorted(p for p in set(old) | set(new) if old.get(p) != new.get(p))
+	blobs = Blobs(clone, paths)
+	for path in paths:
+		if old.get(path) == new.get(path):
+			out.append(path) # changed, and not by the update
+		elif blobs[path] is None or blobs[path] not in ("", old.get(path, ("", ""))[1], new.get(path, ("", ""))[1]) and \
+				not any(Begins(clone, path, side[path][1]) for side in (old, new) if path in side):
+			out.append(path)
+	return out
+
+
+def Begins(clone, path, blob):
+	with open(At(clone, path), "rb") as f:
+		there = f.read()
+	git = subprocess.run([shutil.which("git"), "-C", clone, "cat-file", "--filters", "--path=" + path, blob], stdout=subprocess.PIPE,
+		stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+	return git.returncode == 0 and git.stdout.startswith(there)
+
+
+def Repair(clone, a, b):
+	"""
+	Puts the files back to the commit the clone is at, a or b, after a move from one to the other that was cut off or
+	failed: only files that are the move's own (Others). Failed when somebody's own is among them: it is left.
+	"""
+	gitdir = Git(clone, "rev-parse", "--absolute-git-dir").strip()
+	for name in ("index.lock", "HEAD.lock"): # left by a git that was stopped: this program runs one at a time
+		path = os.path.join(gitdir, name)
+		if os.path.exists(path):
+			time.sleep(1)
+			try:
+				os.remove(path)
+			except OSError:
+				pass
+	head = Git(clone, "rev-parse", "HEAD").strip()
+	want, other = Tree(clone, head), Tree(clone, b if head == a else a)
+	mine = Others(clone, a, b)
+	if any(path in want for path in mine):
+		raise Failed("these files were changed meanwhile, and are left as they are: {}".format(Listed([p for p in mine if p in want])))
+	Git(clone, "reset", "-q") # the index only
+	differ = [path for path in want if want[path] != other.get(path)]
+	blobs = Blobs(clone, differ)
+	back = [path for path in differ if blobs[path] != want[path][1]]
+	for path in other:
+		if path not in want and path not in mine and os.path.isfile(At(clone, path)):
+			os.remove(At(clone, path))
+	for n in range(0, len(back), 50):
+		Git(clone, "checkout", "-q", "HEAD", "--", *back[n:n + 50], timeout=300)
+
+
+def InTheWay(clone, a, b):
+	"""What stands where commit b has a file, and a has none: a file, a folder or a link that isn't campy's, ignored or not."""
+	old, new, out = Tree(clone, a), Tree(clone, b), []
+	going = {path.casefold() for path in old if path not in new} # a name that only changes its capitals is no one's
+	for path in new:
+		if path in old or path.casefold() in going:
+			continue
+		if os.path.lexists(At(clone, path)):
+			out.append(path)
+			continue
+		parts = path.split("/")
+		for n in range(1, len(parts)):
+			parent = "/".join(parts[:n])
+			there = At(clone, parent)
+			if os.path.islink(there) or os.path.lexists(there) and not os.path.isdir(there):
+				if parent not in old: # campy's own, gone in b: git takes it away
+					out.append(parent)
+				break
+	return sorted(set(out))
+
+
+def Move(clone, a, b, begins=lambda: None):
+	"""
+	campy's files, and the branch it is on, from commit a to b. git itself stops at a file it would have to overwrite.
+	begins: called when nothing is in the way, before the first file is touched: Repair has something to do only after it.
+	"""
+	there = InTheWay(clone, a, b)
+	if there:
+		raise Failed("these files of yours are where that version puts its own, and are left as they are: {} (in {}). Move them "
+			"somewhere else".format(Listed(there), clone))
+	branch = Git(clone, "rev-parse", "--abbrev-ref", "HEAD").strip()
+	begins()
+	if Git(clone, "merge-base", "--is-ancestor", a, b, check=False)[0] == 0:
+		Git(clone, "merge", "--ff-only", "--no-overwrite-ignore", "-q", b, timeout=300)
+	else:
+		Git(clone, "checkout", "-q", "--no-overwrite-ignore", *(["--detach", b] if branch == "HEAD" else ["-B", branch, b]), timeout=300)
 
 
 def Plain(url):
@@ -264,8 +433,7 @@ def Target(clone, here, version):
 		own = Git(clone, "rev-list", "--count", "{}..HEAD".format(commit)).strip()
 		raise Refused("This copy{} has {} commit{} that {} doesn't have: it can't simply move forward. Update it with git, "
 			"by hand.".format(" (branch {})".format(here["branch"]) if here["branch"] else "", own, "" if own == "1" else "s", tag))
-	new = Git(clone, "diff", "--name-only", "--no-renames", "--diff-filter=A", "HEAD", commit).splitlines()
-	there = [name for name in new if os.path.lexists(os.path.join(clone, *name.split("/")))]
+	there = InTheWay(clone, here["commit"], commit)
 	if there:
 		raise Refused("These files of yours are where {} puts its own: {} (in {}). Move them somewhere else, then update.".format(
 			tag, Listed(there), clone))
@@ -315,7 +483,8 @@ for d in metadata.distributions():
 	if key and key not in have:
 		have[key] = d.version
 		if key == "campy":
-			campy = {"version": d.version, "url": json.loads(d.read_text("direct_url.json") or "{}").get("url"), "beside": str(getattr(d, "_path", "")), "requires": d.requires or []}
+			url = json.loads(d.read_text("direct_url.json") or "{}")
+			campy = {"version": d.version, "url": url.get("url"), "editable": bool(url.get("dir_info", {}).get("editable")), "beside": str(getattr(d, "_path", "")), "requires": d.requires or []}
 print("campy-ask:" + json.dumps({"prefix": sys.prefix, "site": sysconfig.get_paths()["purelib"], "scripts": sysconfig.get_paths()["scripts"],
 	"python": "%d.%d.%d" % sys.version_info[:3], "pip": util.find_spec("pip") is not None, "have": have, "campy": campy}))
 """
@@ -344,7 +513,8 @@ def Python(python, code, *args, timeout=300, tree=None):
 		code = "import sys; sys.path.insert(0, {!r})\n".format(tree) + code
 	env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")}
 	try:
-		r = subprocess.run([python, "-W", "ignore", "-c", code] + list(args), cwd=tempfile.gettempdir(), env=env,
+		# -P: nothing of the folder it runs in is imported: the temporary one is everybody's
+		r = subprocess.run([python, "-P", "-W", "ignore", "-c", code] + list(args), cwd=tempfile.gettempdir(), env=env,
 			stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, creationflags=NO_WINDOW)
 		return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 	except subprocess.TimeoutExpired as e:
@@ -381,8 +551,14 @@ def Uses(asked, clone):
 		return False
 	url = campy.get("url") or ""
 	if url.startswith("file:"):
-		return Same(url2pathname(urlparse(url).path), clone)
+		return campy["editable"] and Same(url2pathname(urlparse(url).path), clone)
 	return bool(campy.get("beside")) and Same(os.path.dirname(campy["beside"]), clone)
+
+
+def Copied(asked, clone):
+	"""Whether its campy was installed from this folder, but as a copy (pip install without -e), which stays as it is."""
+	campy = (asked or {}).get("campy") or {}
+	return (campy.get("url") or "").startswith("file:") and not campy["editable"] and Same(url2pathname(urlparse(campy["url"]).path), clone)
 
 
 def Pythons(clone, home=None):
@@ -456,6 +632,10 @@ def Environments(clone, live=(), others=()):
 			continue
 		if any(Same(asked["prefix"], f["prefix"]) for f in found):
 			continue
+		if Copied(asked, clone):
+			notes.append("{} has a copy of its own, made by pip install without -e: not updated. Once this is done, type  \"{}\" -m pip "
+				"install --no-deps \"{}\"".format(Label(asked, live), asked["exe"], clone))
+			continue
 		if not Uses(asked, clone):
 			if python in live or python in others:
 				notes.append("{} runs {}, not this one: not updated.".format(python, "another copy of campy" if asked["campy"]
@@ -478,14 +658,18 @@ def Modules(clone, commit):
 
 def Probe(python, modules, tree=None):
 	"""What works in an environment: {module, or "campy-acquire --help": None, or why it doesn't}. tree: as for Python."""
-	found = {}
-	code, out, err = Python(python, PROBE, *modules, timeout=600, tree=tree)
-	for line in out.splitlines():
-		if line.startswith("campy-probe:"):
-			what, name, *why = line[12:].split("\t")
-			found[name] = {"ok": None, "no": (why or ["?"])[0], "try": "it ended Python (exit code {})".format(code)}[what]
-	for name in modules:
-		found.setdefault(name, "not tried: a module before it ended Python")
+	found, left = {}, list(modules)
+	while left:
+		code, out, err = Python(python, PROBE, *left, timeout=600, tree=tree)
+		for line in out.splitlines():
+			if line.startswith("campy-probe:"):
+				what, name, *why = line[12:].split("\t")
+				found[name] = {"ok": None, "no": (why or ["?"])[0], "try": "it ended Python (exit code {})".format(code)}[what]
+		after = [name for name in left if name not in found] # one that ends Python is told, and the others tried without it
+		if len(after) == len(left):
+			found.update({name: "Python didn't start: {}".format(err.strip()[-200:]) for name in after})
+			break
+		left = after
 	code, out, err = Python(python, STARTS, timeout=300, tree=tree)
 	found["campy-acquire --help"] = None if code == 0 else (err.strip().splitlines() or ["exit code {}".format(code)])[-1][:300]
 	return found
@@ -542,9 +726,9 @@ def Pip(pip, *args, log=None, timeout=1800):
 def FindPip(asked, envs):
 	"""How to run pip for an environment: its own, or another's with --python (uv makes environments without one); None: neither."""
 	if asked["pip"]:
-		return [asked["exe"], "-m", "pip"]
+		return [asked["exe"], "-P", "-m", "pip"]
 	for python in [e["exe"] for e in envs if e["pip"]] + [p for p in (shutil.which("python3"), shutil.which("python")) if p]:
-		pip = [python, "-m", "pip", "--python", asked["exe"]]
+		pip = [python, "-P", "-m", "pip", "--python", asked["exe"]]
 		try:
 			Pip(pip, "list", timeout=120)
 			return pip
@@ -659,8 +843,8 @@ def CanGoBack(last=None):
 		return None
 	if last["kind"] == "update" and (last.get("ok") or not last.get("sure")):
 		return last["from"]["version"]
-	if last["kind"] == "back" and not last.get("ok") and not last.get("sure"):
-		return last["to"]["version"] # a way back that didn't finish: again
+	if last["kind"] == "back" and not last.get("ok"):
+		return last["to"]["version"] # a way back that didn't happen, or didn't finish: again
 	return None
 
 
@@ -672,12 +856,20 @@ def Back():
 	job = Read(last["job"])
 	if job is None:
 		raise Refused("The update's own folder is gone ({}): go back by hand, with git.".format(os.path.dirname(last["job"])))
+	commits = (job["from"]["commit"], job["to"]["commit"])
+	# Whether files may lie there half moved: that update, or an earlier way back from it, stopped while it moved them
+	cut_off = bool(not last.get("sure") and (job.get("cut_off") or os.path.exists(os.path.join(os.path.dirname(last["job"]), "moving"))))
+	here = Copy(job["clone"], cut_off=commits if cut_off else ())
 	if job["kind"] == "update":
 		job = dict(job, kind="back", **{"from": job["to"], "to": job["from"]},
 			envs=[dict(env, **{"from": env["to"], "to": env["from"]}) for env in job["envs"]], defaults=None)
-	here = Copy(job["clone"])
+	job["cut_off"] = cut_off
 	if here["commit"] not in (job["from"]["commit"], job["to"]["commit"]):
 		raise Refused("campy's folder {} has moved on since that update: go back by hand, with git.".format(job["clone"]))
+	there = InTheWay(job["clone"], here["commit"], job["to"]["commit"])
+	if there:
+		raise Refused("These files of yours are where campy {} has its own: {} (in {}). Move them somewhere else, then go back.".format(
+			job["to"]["version"], Listed(there), job["clone"]))
 	job["folder"] = NewFolder("{}-back-to-{}".format(job["from"]["version"], job["to"]["version"]))
 	Write(os.path.join(job["folder"], "job.json"), job)
 	return job
@@ -685,11 +877,12 @@ def Back():
 
 def NewFolder(name):
 	# A folder for this update; the oldest ones go (their packages are the way back of updates long past)
-	os.makedirs(Folder(), exist_ok=True)
+	Home()
 	old = sorted(n for n in os.listdir(Folder()) if re.match(r"\d{8}-\d{6}-", n))
-	last = Last()
+	last = Last() or {}
+	needed = strictjson.dumps([last, Read(last.get("job", ""))]) # the last one's way back is in its folder, or in one before it
 	for n in old[:-KEEP]:
-		if last is None or os.path.dirname(last.get("job", "")) != os.path.join(Folder(), n):
+		if n not in needed:
 			shutil.rmtree(os.path.join(Folder(), n), ignore_errors=True)
 	folder = os.path.join(Folder(), "{}-{}".format(datetime.now().strftime("%Y%m%d-%H%M%S"), name))
 	os.makedirs(folder)
@@ -779,8 +972,7 @@ def Launch(job, panel=None, rig=None):
 		shutil.copyfile(os.path.join(here, name), os.path.join(run, name))
 	path = os.path.join(run, "job.json")
 	Write(path, dict(job, panel=panel, rig=rig))
-	os.makedirs(Folder(), exist_ok=True)
-	Write(UpdatingFile(), {"to": job["to"]["version"], "pid": os.getpid(), "started": Stamp()}) # nothing starts from now on
+	Announce(job["clone"], job["to"]["version"])
 	return [sys.executable, os.path.join(run, "updater.py"), path]
 
 
@@ -829,13 +1021,18 @@ class Work:
 		self.state = {name: "" for name, _ in self.steps}
 		self.back = None
 
+	# None of these three may stop the work, least of all the way back: a full disk, a terminal that is gone
+
 	def Log(self, text):
-		with open(self.logged, "a", encoding="utf-8") as f:
-			f.write(text + "\n")
+		try:
+			with open(self.logged, "a", encoding="utf-8") as f:
+				f.write(text + "\n")
+		except OSError:
+			pass
 
 	def Say(self, text):
 		self.Log("{} {}".format(datetime.now().strftime("%-I:%M:%S %p" if sys.platform != "win32" else "%#I:%M:%S %p"), text))
-		print(text, flush=True)
+		Print(text)
 
 	def Show(self, name=None, state=None):
 		# What the page shows
@@ -843,9 +1040,12 @@ class Work:
 			self.state[name] = state
 			if state == "now":
 				self.Say(dict(self.steps)[name] + " ...")
-		Write(os.path.join(self.job["folder"], "status.json"), {"from": self.job["from"]["version"], "to": self.job["to"]["version"],
-			"kind": self.job["kind"], "back": self.back, "log": self.logged,
-			"steps": [{"text": text, "state": self.state[key]} for key, text in self.steps]})
+		try:
+			Write(os.path.join(self.job["folder"], "status.json"), {"from": self.job["from"]["version"], "to": self.job["to"]["version"],
+				"kind": self.job["kind"], "back": self.back, "log": self.logged,
+				"steps": [{"text": text, "state": self.state[key]} for key, text in self.steps]})
+		except OSError:
+			pass
 
 	def Run(self):
 		"""The result: {ok, why, at (the version campy is at now), sure (whether that was checked)}."""
@@ -853,8 +1053,13 @@ class Work:
 		self.Show()
 		try:
 			at = Git(self.clone, "rev-parse", "HEAD").strip()
-			if at not in (job["from"]["commit"], job["to"]["commit"]) or Git(self.clone, "status", "--porcelain", "--untracked-files=no").strip():
-				raise Failed("campy's folder was changed meanwhile")
+			if at not in (job["from"]["commit"], job["to"]["commit"]):
+				raise Failed("campy's folder was moved to another version meanwhile")
+			changed = Changed(self.clone)
+			if job.get("cut_off"): # what an update that was cut off left isn't
+				changed = Others(self.clone, job["from"]["commit"], job["to"]["commit"], only=changed)
+			if changed:
+				raise Failed("these files were changed meanwhile: {}".format(Listed(changed)))
 			touched = True
 			self.Go("to")
 			return {"ok": True, "why": None, "at": job["to"]["version"], "sure": True}
@@ -880,15 +1085,18 @@ class Work:
 		def show(name, state):
 			if not quiet:
 				self.Show(name, state)
-		want = self.job[side]
+		want, a, b = self.job[side], self.job["from"]["commit"], self.job["to"]["commit"]
 		show("move", "now")
-		if Git(self.clone, "rev-parse", "HEAD").strip() != want["commit"]:
-			if Git(self.clone, "merge-base", "--is-ancestor", "HEAD", want["commit"], check=False)[0] == 0:
-				Git(self.clone, "merge", "--ff-only", "-q", want["commit"], timeout=300)
-			else: # back: --keep stops at a changed file rather than lose the change
-				Git(self.clone, "reset", "--keep", "-q", want["commit"], timeout=300)
-		if Git(self.clone, "rev-parse", "HEAD").strip() != want["commit"]:
-			raise Failed("campy's folder isn't at {}".format(want["version"]))
+		moving = os.path.join(self.job["folder"], "moving")
+		if self.job.get("cut_off") or os.path.exists(moving):
+			Repair(self.clone, a, b)
+		at = Git(self.clone, "rev-parse", "HEAD").strip()
+		if at != want["commit"]:
+			Move(self.clone, at, want["commit"], begins=lambda: Write(moving, {}))
+		tree, other = Tree(self.clone, a), Tree(self.clone, b)
+		wrong = [path for path in Changed(self.clone) if tree.get(path) != other.get(path)]
+		if Git(self.clone, "rev-parse", "HEAD").strip() != want["commit"] or wrong:
+			raise Failed("campy's folder isn't at {}{}".format(want["version"], ": " + Listed(wrong) if wrong else ""))
 		show("move", "done")
 		offline = ["--no-deps", "--no-index", "--find-links", self.job["tools"]]
 		for n, env in enumerate(self.job["envs"]):
@@ -1024,11 +1232,30 @@ def UnderRig(job, path):
 		result = Read(os.path.join(job["folder"], "result.json"))
 		if result is not None:
 			return result
+		if os.path.exists(os.path.join(job["folder"], "begun")):
+			return dict(CUT_OFF, why="The rig's lock ended the update before it was done (exit code {}).".format(code))
 		if code != 75: # EX_TEMPFAIL: busy
 			break
 		time.sleep(5)
 	return {"ok": False, "why": "The rig's lock didn't let the update run ({}), so nothing was changed.".format("someone else uses "
 		"the rig" if code == 75 else "exit code {}".format(code)), "at": job["from"]["version"], "sure": True}
+
+
+def Print(text):
+	# On a terminal that may be gone (a closed window, | head)
+	try:
+		print(text, flush=True)
+	except (OSError, ValueError):
+		sys.stdout = open(os.devnull, "w")
+
+
+def WaitFor(command):
+	"""Runs the second half, and waits for it: Ctrl-C ends neither (subprocess.call would kill it, half way)."""
+	before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+	try:
+		return subprocess.call(command)
+	finally:
+		signal.signal(signal.SIGINT, before)
 
 
 def Gone(pid, timeout=60):
@@ -1059,28 +1286,36 @@ def Aside(scripts):
 
 def Main(argv):
 	path = argv[0]
+	signal.signal(signal.SIGINT, signal.SIG_IGN) # Ctrl-C would leave campy half updated
 	job = Read(path)
 	work = Work(job)
 	if "--inside" in argv:
+		Write(os.path.join(job["folder"], "begun"), {}) # from here on, no result means that it was cut off
 		Write(os.path.join(job["folder"], "result.json"), work.Run())
 		return 0
-	signal.signal(signal.SIGINT, signal.SIG_IGN) # Ctrl-C would leave campy half updated
-	print("campy {} is being {} {}. Don't close this window: it takes a few minutes.".format(job["from"]["version"],
-		"updated to" if job["kind"] == "update" else "taken back to", job["to"]["version"]), flush=True)
-	beat = Beat(job["to"]["version"]).Start()
-	page = None
+	Print("campy {} is being {} {}. Don't close this window: it takes a few minutes.".format(job["from"]["version"],
+		"updated to" if job["kind"] == "update" else "taken back to", job["to"]["version"]))
+	beat, page = Beat(job["clone"], job["to"]["version"]), None
 	try:
 		if "--after" in argv:
 			Gone(int(argv[argv.index("--after") + 1]))
 		work.Show()
 		if job["panel"]:
 			page = Page(job["panel"]["port"], job["panel"]["key"], os.path.join(job["folder"], "status.json"))
-		Record(job, CUT_OFF) # what is left to read when nothing more is written
-		result = UnderRig(job, path) if job["rig"] else work.Run()
-		Record(job, result)
-		print("Done: campy {}.".format(result["at"]) if result["ok"] else "campy was not {}. {}".format("updated" if job["kind"] ==
-			"update" else "taken back", result["why"]), flush=True)
-		print("Its log: {}".format(work.logged), flush=True)
+		try:
+			beat.Start()
+			Record(job, CUT_OFF) # what is left to read when nothing more is written
+		except OSError as e:
+			result = {"ok": False, "why": "Nothing was changed: {}.".format(e), "at": job["from"]["version"], "sure": True}
+		else:
+			result = UnderRig(job, path) if job["rig"] else work.Run() # which never raises
+		try:
+			Record(job, result)
+		except OSError as e:
+			Print("The result could not be written: {}.".format(e))
+		Print("Done: campy {}.".format(result["at"]) if result["ok"] else "campy was not {}. {}".format("updated" if job["kind"] ==
+			"update" else "taken back", result["why"]))
+		Print("Its log: {}".format(work.logged))
 		if job["panel"]:
 			work = Work(job)
 			work.back = None if result["ok"] else result["why"]

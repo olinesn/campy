@@ -1573,20 +1573,8 @@ class Panel:
 	def ConfigsHere(self):
 		# The panel's configs, which the new version must take as this one does, and the pythons they name
 		paths = [self.config.path] + ([c["path"] for c in self.types.configs] if self.types is not None else [])
-		configs, pythons = [], []
-		for path in paths:
-			if any(Same(path, c) for c in configs):
-				continue
-			configs.append(path)
-			try:
-				config = session.Config(path, self.args)
-			except Exception: # one that can't be used: nothing to name
-				continue
-			for section in (config.live, config.view):
-				python = section.get("python") if isinstance(section, dict) else None
-				if python and python not in pythons:
-					pythons.append(python)
-		return configs, pythons
+		configs = [path for n, path in enumerate(paths) if not any(Same(path, p) for p in paths[:n])]
+		return configs, update.PythonsNamed(configs, self.args)
 
 	def UpdateNow(self, back=False):
 		# The page's Update now, or Go back: the panel closes, and Main hands over to the update
