@@ -4,6 +4,10 @@
 //   sim <end_us> <command> [<at_us>:<command> ...]
 // The first command is waiting at power-up; the others arrive at their times.
 // A command "@<path>" is that file's contents (Windows limits a command line's length).
+// SIM_UART=1 in the environment gives the board its second link, Serial0 (the UART on D0/D1): "<at_us>u:<command>"
+// arrives there, and what the sketch says on it is printed as "uart <microseconds> <text>". In such a command "~XX"
+// is a byte XX (hex) that came with a framing error (SimUartError). Unset: nothing comes on it, and what the sketch
+// says there is gone.
 // SIM_START_US in the environment starts the clock there instead of at 0 (to
 // run a sketch across micros()'s 32-bit wrap); all times printed are the clock's.
 // SIM_USB_TX="<bytes>:<us>" gives the serial port a transmit buffer of that many bytes, which USB empties at that
@@ -26,6 +30,8 @@
 // so that campy can open the other end as the Arduino's port), and logs to
 // stderr every pin change, "rx <microseconds> <text>" for what it received
 // and "serial <microseconds> <text>" for what it said. Not on Windows.
+// SIM_UART_FD=<n> gives it Serial0 too: the file descriptor n, another pseudo-terminal's master end, logged as "urx"
+// and "uart". Unset: one link, as before.
 // Its clock is the computer's, but for the time the computer keeps it waiting on
 // its own input and output (its log, the pseudo-terminal) or oversleeping (Waited):
 // a real board has no log and no other programs, and neither holds it up.
@@ -60,13 +66,23 @@ void loop();
 static bool live = false;
 static std::chrono::steady_clock::time_point started;
 static unsigned long long now_us = 0;
-static std::string input;
-static size_t pos = 0;
-static std::vector<std::pair<unsigned long long, std::string> > later;
+// The board's links to a host: what came on each, how far the sketch has read it, and what comes later (simulated
+// clock); live, the file descriptors it reads and writes
+struct HostLink {
+	const char* said; // what its lines are called in the log: what the sketch said, what it received
+	const char* received;
+	bool there;
+	int in, out;
+	std::string input;
+	size_t pos;
+	std::vector<std::pair<unsigned long long, std::string> > later;
+};
+static HostLink links[2] = {{"serial", "rx", true, 0, 1, "", 0, {}}, {"uart", "urx", false, -1, -1, "", 0, {}}};
+static bool uart_error = false;
 static std::map<int, int> level;
 struct Pulses { int pin; unsigned long long start, period, high, count; };
 static std::vector<Pulses> inputs;
-SimSerial Serial;
+SimSerial Serial = {0}, Serial0 = {1};
 
 // Live: the clock held (SIGUSR1) at held_at until the next byte comes. The signal's handler notes the time itself:
 // an idle sketch may not read its clock again until that byte (it waits in poll), and a hold first taken then holds
@@ -367,7 +383,7 @@ static void TxDrain() {
 }
 
 int SimSerial::availableForWrite() {
-	if (live || tx_size == 0) return 4096;
+	if (live || tx_size == 0 || link != 0) return 4096;
 	TxDrain();
 	return (int) (tx_size - tx_fill);
 }
@@ -393,88 +409,115 @@ static std::string Escaped(const std::string& text) {
 	return out;
 }
 
-static void Say(const std::string& text) {
+static void Say(int link, const std::string& text) {
+	const HostLink& to = links[link];
+	if (!to.there) return;
 #ifndef _WIN32
 	if (live) {
 		std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
-		if (write(1, text.data(), text.size()) < 0) std::exit(0);
+		if (write(to.out, text.data(), text.size()) < 0) std::exit(0);
 		Waited(since, 0); // the program on the other end not reading: a real board's USB doesn't wait for it
-		Log("serial %llu %s\n", Now(), Escaped(text).c_str());
+		Log("%s %llu %s\n", to.said, Now(), Escaped(text).c_str());
 		return;
 	}
 #endif
-	TxWait(text.size());
-	std::printf("serial %llu %s\n", Now(), Escaped(text).c_str());
+	if (link == 0) TxWait(text.size());
+	std::printf("%s %llu %s\n", to.said, Now(), Escaped(text).c_str());
 }
 
-void SimSerial::print(const char* text) { Say(text); }
-void SimSerial::print(int value) { Say(std::to_string(value)); }
-void SimSerial::print(unsigned int value) { Say(std::to_string(value)); }
-void SimSerial::print(long value) { Say(std::to_string(value)); }
-void SimSerial::print(unsigned long value) { Say(std::to_string(value)); }
+void SimSerial::print(const char* text) { Say(link, text); }
+void SimSerial::print(int value) { Say(link, std::to_string(value)); }
+void SimSerial::print(unsigned int value) { Say(link, std::to_string(value)); }
+void SimSerial::print(long value) { Say(link, std::to_string(value)); }
+void SimSerial::print(unsigned long value) { Say(link, std::to_string(value)); }
 void SimSerial::print(double value) {
 	char text[64];
 	std::snprintf(text, sizeof text, "%.2f", value);
-	Say(text);
+	Say(link, text);
 }
 
-static void Receive(int wait_ms) {
-	// Live: what came on stdin, waiting up to wait_ms for it. Ends at its end.
+static void Receive(int link, int wait_ms) {
+	// Live: what came on a link (stdin, or the UART's), waiting up to wait_ms for it. Ends at its end.
 #ifndef _WIN32
-	struct pollfd in = {0, POLLIN, 0};
+	HostLink& from = links[link];
+	struct pollfd in = {from.in, POLLIN, 0};
 	std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
 	int ready = poll(&in, 1, wait_ms);
 	Waited(since, 1000LL * wait_ms); // a look included: the computer can hold a process up in any call
 	if (ready <= 0) {
 		// A look (wait_ms 0) that found nothing: a short sleep. A sketch waiting for a command looks again and
 		// again, and without it every idle simulated board kept a whole core busy on Linux (18% of one on a Mac),
-		// on a CI runner already short of them. With it: 1%
-		if (wait_ms == 0) Sleep(50);
+		// on a CI runner already short of them. With it: 1%. Once a turn: USB's look, not the UART's too
+		if (wait_ms == 0 && link == 0) Sleep(50);
 		return;
 	}
 	char data[256];
-	ssize_t n = read(0, data, sizeof data);
+	ssize_t n = read(from.in, data, sizeof data);
 	if (n <= 0) std::exit(0);
 	Release();
 	std::string text(data, (size_t) n);
-	Log("rx %llu %s\n", Now(), Escaped(text).c_str());
-	input += text;
+	Log("%s %llu %s\n", from.received, Now(), Escaped(text).c_str());
+	from.input += text;
 #else
 	std::exit(2);
 #endif
 }
 
-int SimSerial::available() {
-	if (live) Receive(0); // a look, not a wait: the sketch's loop runs on (micros() paces it)
-	while (!later.empty() && later.front().first <= now_us) {
-		input += later.front().second;
-		later.erase(later.begin());
+static std::string WithErrors(const std::string& text) {
+	// The UART's: each "~XX" the byte it stands for, and its framing error raised as it arrives (the hardware's bit
+	// is set then too, before the sketch reads the byte)
+	std::string out;
+	for (size_t i = 0; i < text.size(); i++) {
+		if (text[i] == '~' && i + 2 < text.size()) {
+			out += (char) std::strtol(text.substr(i + 1, 2).c_str(), 0, 16);
+			uart_error = true;
+			i += 2;
+		}
+		else out += text[i];
 	}
-	return (int) (input.size() - pos);
+	return out;
+}
+
+bool SimUartError() {
+	bool had = uart_error;
+	uart_error = false;
+	return had;
+}
+
+int SimSerial::available() {
+	HostLink& from = links[link];
+	if (!from.there) return 0;
+	if (live) Receive(link, 0); // a look, not a wait: the sketch's loop runs on (micros() paces it)
+	while (!from.later.empty() && from.later.front().first <= now_us) {
+		from.input += link == 1 ? WithErrors(from.later.front().second) : from.later.front().second;
+		from.later.erase(from.later.begin());
+	}
+	return (int) (from.input.size() - from.pos);
 }
 
 int SimSerial::read() {
 	if (available() <= 0) return -1;
-	return (unsigned char) input[pos++];
+	return (unsigned char) links[link].input[links[link].pos++];
 }
 
 static int TimedPeek() {
 	// Stream::timedPeek: the next character, waiting up to the 1 s default
-	// timeout for it; -1 if none came
+	// timeout for it; -1 if none came. USB's only: no sketch parses numbers from the UART
+	HostLink& from = links[0];
 	unsigned long long deadline = Now() + 1000000;
 	while (true) {
 		Serial.available();
-		if (pos < input.size()) return (unsigned char) input[pos];
+		if (from.pos < from.input.size()) return (unsigned char) from.input[from.pos];
 		if (live) {
 			unsigned long long now = Now();
 			if (now >= deadline) return -1;
-			Receive((int) ((deadline - now + 999) / 1000));
+			Receive(0, (int) ((deadline - now + 999) / 1000));
 		}
-		else if (later.empty() || later.front().first > deadline) {
+		else if (from.later.empty() || from.later.front().first > deadline) {
 			now_us = deadline;
 			return -1;
 		}
-		else now_us = later.front().first;
+		else now_us = from.later.front().first;
 	}
 }
 
@@ -487,12 +530,12 @@ float SimSerial::parseFloat() {
 	// timeout for each character, so a number at the end of what came is read
 	// only once the timeout is up. Nothing there: 0, after the timeout.
 	int c;
-	while ((c = TimedPeek()) >= 0 && !Numeric(c)) pos++;
+	while ((c = TimedPeek()) >= 0 && !Numeric(c)) links[0].pos++;
 	if (c < 0) return 0;
 	std::string number;
 	while ((c = TimedPeek()) >= 0 && Numeric(c)) {
 		number += (char) c;
-		pos++;
+		links[0].pos++;
 	}
 	return std::strtof(number.c_str(), 0);
 }
@@ -500,12 +543,12 @@ float SimSerial::parseFloat() {
 long SimSerial::parseInt() {
 	// Like Stream::parseInt: skip to a digit or '-', then read the digits, with the timeout as parseFloat
 	int c;
-	while ((c = TimedPeek()) >= 0 && !std::isdigit(c) && c != '-') pos++;
+	while ((c = TimedPeek()) >= 0 && !std::isdigit(c) && c != '-') links[0].pos++;
 	if (c < 0) return 0;
 	std::string number;
 	while ((c = TimedPeek()) >= 0 && (std::isdigit(c) || (c == '-' && number.empty()))) {
 		number += (char) c;
-		pos++;
+		links[0].pos++;
 	}
 	return std::strtol(number.c_str(), 0, 10);
 }
@@ -513,7 +556,7 @@ long SimSerial::parseInt() {
 int SimSerial::peek() {
 	// The next character without taking it, or -1: no waiting
 	if (available() <= 0) return -1;
-	return (unsigned char) input[pos];
+	return (unsigned char) links[link].input[links[link].pos];
 }
 
 static std::string Command(const std::string& arg) {
@@ -537,6 +580,10 @@ int main(int argc, char** argv) {
 		started = std::chrono::steady_clock::now();
 #ifndef _WIN32
 		signal(SIGUSR1, OnHold);
+		if (const char* fd = std::getenv("SIM_UART_FD")) {
+			links[1].there = true;
+			links[1].in = links[1].out = std::atoi(fd);
+		}
 #endif
 		setup();
 		while (true) loop();
@@ -544,11 +591,13 @@ int main(int argc, char** argv) {
 	if (argc < 3) return 2;
 	if (std::getenv("SIM_START_US")) now_us = std::strtoull(std::getenv("SIM_START_US"), 0, 10);
 	unsigned long long end = std::strtoull(argv[1], 0, 10);
-	input = Command(argv[2]);
+	links[1].there = std::getenv("SIM_UART") != 0;
+	links[0].input = Command(argv[2]);
 	for (int i = 3; i < argc; i++) {
 		std::string arg = argv[i];
 		size_t colon = arg.find(':');
-		later.push_back(std::make_pair(std::strtoull(arg.substr(0, colon).c_str(), 0, 10), Command(arg.substr(colon + 1))));
+		int to = colon != std::string::npos && colon > 0 && arg[colon - 1] == 'u' ? 1 : 0;
+		links[to].later.push_back(std::make_pair(std::strtoull(arg.substr(0, colon).c_str(), 0, 10), Command(arg.substr(colon + 1))));
 	}
 	setup();
 	while (now_us < end) {
