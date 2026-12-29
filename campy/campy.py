@@ -277,8 +277,22 @@ def Main():
 			traceback.print_exc()
 			EndNow(130 if isinstance(e, KeyboardInterrupt) else 1)
 		raise
+	SayNewer()
 	if systemsLeftOpen:
 		EndNow(0)
+
+
+def SayNewer():
+	# Last, after a recording that ended well, in a terminal (campy-session's panel says it on its page): a newer campy
+	# is out, when this computer already knows so. campy-acquire asks nothing of the internet
+	try:
+		if sys.stdout.isatty():
+			from campy import update # here, not in each camera's process
+			line = update.Known()
+			if line:
+				Say(line)
+	except Exception: # never the recording's trouble
+		pass
 
 
 class NotStarted(Exception):

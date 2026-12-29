@@ -1,0 +1,339 @@
+"""
+campy-update: whether a newer campy has been released.
+
+  campy-update --check            asks GitHub now, and says
+  campy-update --alerts off       this computer isn't told of newer releases any more (on: told again, of a skipped one too)
+
+campy-session's panel tells people too (Watch): a line on its page while nothing records, "campy 2.15.0 is out", with
+a link to what changed. campy-acquire, run in a terminal, says it once its recording has ended well (Known), from
+what this computer already knows: it never goes online itself.
+
+What is asked, and what is sent. One address, https://github.com/olinesn/campy/releases/latest, which answers with a
+redirect to the newest release's page: its last part is the version. It is GitHub's web address for this, not its API,
+whose limit of 60 requests an hour is for all of an institution's computers behind one address together. The request says
+"campy-update-check" as its program's name, and nothing about the user, the computer or its campy: no version, no
+number that would tell two computers apart. (GitHub sees the network address it comes from, as any web site does.)
+A pre-release is never the newest release there, so nobody is told of one.
+
+How often. The panel asks once a day (EVERY_S), in a thread of its own, never while it records or starts to; the
+answer is kept in ~/.campy/updates.json, so opening the panel again doesn't ask again. When there is no answer (no
+internet, a proxy, GitHub down) it says nothing and asks again an hour later (RETRY_S) at the earliest. --check says why.
+
+Who is told. A copy whose version (setup.py's) is older than the newest release's: so a pre-release, 2.15.0rc1, is told
+of 2.15.0 and not of 2.14.0, and a copy on dev only once a release holds what it lacks, since dev takes a release's
+version before that release is made. "Skip this version", on the page, is kept in updates.json too: the next version is told.
+
+Off, for a computer: --alerts off (kept in updates.json), or CAMPY_UPDATE_CHECK=off in the environment. Then the panel
+and campy-acquire neither ask nor tell. --check still does: it was asked to.
+
+Nothing here changes campy itself.
+"""
+
+import argparse, os, re, sys, threading, time
+import urllib.error, urllib.parse, urllib.request
+
+from campy import defaults, strictjson
+
+REPO = "https://github.com/olinesn/campy"
+LATEST = REPO + "/releases/latest"
+HOW = REPO + "/blob/dev/docs/install.md#updating-campy" # how to update, by hand
+AGENT = "campy-update-check"
+EVERY_S = 24 * 3600 # the panel asks GitHub once a day
+RETRY_S = 3600 # and after no answer, not before this long
+LOOK_S = 60 # the panel's thread looks this often whether it is time to ask (and whether --alerts has changed)
+FIRST_S = 5 # the panel opens first
+TIMEOUT_S = 10
+HOPS = 4 # redirects followed: a repository that was renamed sends one more
+OFF_ENV = "CAMPY_UPDATE_CHECK"
+NEWER, NO_ANSWER = 10, 1 # --check's exit codes, beside 0: this computer has the newest release (or a newer copy)
+
+
+class CheckError(Exception):
+	"""The newest release could not be told: why, in words for --check."""
+
+
+# ------------------------------------------------------------------ asking GitHub
+
+class _Stay(urllib.request.HTTPRedirectHandler):
+	# A redirect is the answer: not followed
+	def redirect_request(self, *args, **kwargs):
+		return None
+
+
+def Newest(url=None, timeout=TIMEOUT_S):
+	"""
+	The newest release's version, "2.15.0", from GitHub; CheckError when it can't be told. Only the version is taken from
+	the answer, and only when it is one: what the page shows and links to is made from it here.
+	"""
+	url = url or LATEST
+	home = urllib.parse.urlparse(url)
+	opener = urllib.request.build_opener(_Stay) # with the computer's own proxy settings
+	for _ in range(HOPS):
+		request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": AGENT})
+		try:
+			with opener.open(request, timeout=timeout) as r:
+				where = None
+				said = "GitHub named no release ({} answered {}).".format(url, r.status)
+		except urllib.error.HTTPError as e:
+			where = e.headers.get("Location") if e.code in (301, 302, 303, 307, 308) else None
+			said = "GitHub answered {} ({}).".format(e.code, e.reason)
+			e.close()
+		except (OSError, ValueError) as e: # URLError (no internet, no such host, a certificate), a timeout, a broken answer
+			raise CheckError("GitHub could not be reached: {}.".format(getattr(e, "reason", None) or e)) from None
+		except Exception as e: # http.client's own errors
+			raise CheckError("GitHub's answer could not be read: {}: {}.".format(type(e).__name__, e)) from None
+		if where is None:
+			raise CheckError(said)
+		url = urllib.parse.urljoin(url, where)
+		at = urllib.parse.urlparse(url)
+		if (at.scheme, at.netloc) != (home.scheme, home.netloc): # a network's sign-in page, say
+			raise CheckError("GitHub's address answered from {} (a network's sign-in page?).".format(at.netloc or url))
+		m = re.search(r"/releases/tag/([^/]+)$", at.path)
+		if m:
+			version = Final(urllib.parse.unquote(m.group(1)))
+			if version is None:
+				raise CheckError("GitHub's newest release isn't a version of campy's: {!r}.".format(m.group(1)[:40]))
+			return version
+	raise CheckError("GitHub sent the request on more than {} times.".format(HOPS))
+
+
+def Final(tag):
+	# "v2.15.0" -> "2.15.0"; None for a pre-release, or what is no version
+	m = re.fullmatch(r"v?(\d{1,6}(?:\.\d{1,6}){1,3})", str(tag), re.ASCII)
+	return m.group(1) if m else None
+
+
+def Newer(version, than):
+	"""Whether version is newer than than; False when either can't be read as one."""
+	a, b = defaults.VersionKey(version), defaults.VersionKey(than)
+	return a is not None and b is not None and a > b
+
+
+def Page(version):
+	# What changed: the release's page
+	return "{}/releases/tag/v{}".format(REPO, version)
+
+
+# ------------------------------------------------------------------ what this computer knows
+
+def File():
+	return os.path.join(os.path.expanduser("~"), ".campy", "updates.json")
+
+
+def Load():
+	"""
+	updates.json: {alerts (false: off), skip (a version not to be told of), latest (the newest release, as last answered),
+	checked (when it was answered), tried (when it was last asked), in seconds since 1970}. {} without one, or with a damaged one.
+	"""
+	try:
+		with open(File(), encoding="utf-8") as f:
+			known = strictjson.load(f)
+	except (OSError, ValueError):
+		return {}
+	return known if isinstance(known, dict) else {}
+
+
+def Save(**change):
+	# These keys changed, the others kept as they are in the file now (campy-update may have changed them)
+	from campy import session
+	os.makedirs(os.path.dirname(File()), exist_ok=True)
+	session.WriteJson(File(), dict(Load(), **change))
+
+
+def Off(known=None):
+	"""Why this computer isn't told of newer releases, or None."""
+	if os.environ.get(OFF_ENV, "").strip().lower() in ("off", "0", "false", "no"):
+		return "{} is {} in this computer's environment".format(OFF_ENV, os.environ[OFF_ENV].strip())
+	if (Load() if known is None else known).get("alerts") is False:
+		return "switched off with campy-update --alerts off"
+	return None
+
+
+def Ago(t, now):
+	# Seconds since t; None when t is no time, or is still to come (the clock was set back)
+	return now - t if isinstance(t, (int, float)) and not isinstance(t, bool) and t <= now else None
+
+
+def Due(known, now):
+	"""Whether it is time to ask GitHub again."""
+	checked, tried = Ago(known.get("checked"), now), Ago(known.get("tried"), now)
+	return (checked is None or checked >= EVERY_S) and (tried is None or tried >= RETRY_S)
+
+
+def Installed():
+	"""This copy's version, as it is on the disk now: setup.py's, or an installed package's."""
+	from campy import manifest
+	return manifest.SetupVersion(manifest.CampyRoot()) or manifest.PackageVersion("campy")
+
+
+def NotFinished():
+	"""
+	What is left of an update by hand, or None: this environment runs campy from a folder (pip install -e) that has moved
+	on to another version since, as after a git pull alone. A package the new version needs may then be missing.
+	"""
+	from importlib import metadata
+	from campy import manifest
+	root = manifest.CampyRoot()
+	try:
+		dist = metadata.distribution("campy")
+		url = strictjson.loads(dist.read_text("direct_url.json") or "{}").get("url", "")
+	except (metadata.PackageNotFoundError, OSError, ValueError, AttributeError):
+		return None
+	folder = urllib.request.url2pathname(urllib.parse.urlparse(url).path) if url.startswith("file:") else None
+	now = manifest.SetupVersion(root)
+	if not folder or not now or dist.version == now or not os.path.exists(folder) or not os.path.samefile(folder, root):
+		return None
+	return "This environment was last installed as campy {}, and its folder now holds {}: finish the update with pip " \
+		"install -e . in {} (pip install --no-deps -e . in the environment for live tracking).".format(dist.version, now, root)
+
+
+def ToTell(known, installed):
+	"""The newer release this computer should be told of, from what it knows; or None."""
+	latest = Final(known.get("latest"))
+	if latest is None or Off(known) or not Newer(latest, installed) or known.get("skip") == latest:
+		return None
+	return latest
+
+
+def Known():
+	"""campy-acquire's line, once its recording has ended: what this computer already knows, or None."""
+	installed = Installed()
+	latest = ToTell(Load(), installed)
+	return latest and "campy {} is out (this computer has {}). What changed: {}".format(latest, installed, Page(latest))
+
+
+# ------------------------------------------------------------------ the panel's
+
+class Watch:
+	"""
+	The panel's look for a newer release: a thread of its own, so that neither the page nor a recording waits for the
+	internet. notice is what the page shows, {latest, text, url, how}, or None.
+
+	busy: whether the panel records, starts to, or has anything still running: GitHub is not asked then. runs: which
+	campy this is, for a copy that isn't simply a release (a branch, commits after it, changed files): the page says it.
+	"""
+
+	def __init__(self, busy=lambda: False, runs=None, now=time.time):
+		self.busy, self.runs, self.now = busy, runs, now
+		self.notice = None
+		self.asked = None # when this panel last asked: updates.json may not be writable
+		self.lock = threading.Lock()
+		self.thread, self.stopped = None, threading.Event()
+
+	def Start(self):
+		self.Look() # what is known already: at once
+		self.thread = threading.Thread(target=self.Run, name="campy update check", daemon=True)
+		self.thread.start()
+		return self
+
+	def Stop(self):
+		self.stopped.set() # not waited for: a request still out ends with the program
+
+	def Run(self):
+		wait = FIRST_S
+		while not self.stopped.wait(wait):
+			wait = LOOK_S
+			try:
+				self.Step()
+			except Exception: # never the panel's trouble
+				pass
+
+	def Step(self):
+		known = Load()
+		mine = Ago(self.asked, self.now())
+		if not Off(known) and Due(known, self.now()) and (mine is None or mine >= RETRY_S) and not self.busy():
+			self.asked = self.now()
+			Ask(self.now)
+		self.Look()
+
+	def Look(self):
+		with self.lock:
+			installed = Installed()
+			latest = ToTell(Load(), installed)
+			self.notice = None if latest is None else {"latest": latest, "url": Page(latest), "how": HOW,
+				"text": "This computer has {}.".format(self.runs or installed)}
+
+	def Skip(self):
+		"""The page's "Skip this version": an error text, or None."""
+		notice = self.notice
+		if notice is None:
+			return None # gone already: a second press, or updated meanwhile
+		try:
+			Save(skip=notice["latest"])
+		except OSError as e:
+			return "Could not write {}: {}.".format(File(), e)
+		self.Look()
+		return None
+
+
+def Ask(now=time.time):
+	"""Asks GitHub, and keeps the answer in updates.json. Without one, only that it was asked: why isn't said."""
+	try:
+		change = {"latest": Newest(), "checked": now()}
+	except CheckError:
+		change = {}
+	try:
+		Save(tried=now(), **change)
+	except OSError:
+		pass
+
+
+# ------------------------------------------------------------------ campy-update
+
+def Check():
+	installed = Installed()
+	try:
+		latest = Newest()
+	except CheckError as e:
+		print("campy {} is on this computer. Whether a newer one is out could not be told: {}".format(installed, e))
+		return NO_ANSWER
+	try:
+		Save(latest=latest, checked=time.time(), tried=time.time())
+	except OSError as e:
+		print("(Not kept: {} could not be written: {}.)".format(File(), e))
+	off = Off()
+	if installed is None:
+		print("The newest campy release is {}. Which one this computer has could not be told.".format(latest))
+	elif Newer(latest, installed):
+		print("campy {} is out; this computer has {}.\n  What changed:  {}\n  How to update: {}".format(latest, installed,
+			Page(latest), HOW))
+	elif Newer(installed, latest):
+		print("This computer's campy, {}, is newer than the newest release, {}.".format(installed, latest))
+	else:
+		print("campy {} is the newest release.".format(installed))
+	left = NotFinished()
+	if left:
+		print(left)
+	if off:
+		print("The panel and campy-acquire don't say when a newer one is out: {}.".format(off))
+	return NEWER if Newer(latest, installed) else 0
+
+
+def Main(argv=None):
+	p = argparse.ArgumentParser(prog="campy-update", description="Whether a newer campy has been released (python -m "
+		"pydoc campy.update). It changes nothing in campy.")
+	p.add_argument("--check", action="store_true", help="ask GitHub now, and say. Exit code {}: a newer one is out; 0: "
+		"none is; {}: GitHub gave no answer".format(NEWER, NO_ANSWER))
+	p.add_argument("--alerts", choices=("on", "off"), help="whether campy-session's panel and campy-acquire say, on this "
+		"computer and for this user, that a newer release is out (on unless switched off). Off, the panel doesn't ask GitHub either")
+	args = p.parse_args(argv)
+	if not args.check and args.alerts is None:
+		p.print_help()
+		return 2
+	if args.alerts is not None:
+		try:
+			Save(**({"alerts": True, "skip": None} if args.alerts == "on" else {"alerts": False}))
+		except OSError as e:
+			print("campy-update: could not write {}: {}".format(File(), e), file=sys.stderr)
+			return NO_ANSWER
+		if args.alerts == "off":
+			print("This computer's panel and campy-acquire no longer say when a newer campy is out, nor ask GitHub. "
+				"campy-update --check still does.")
+		else:
+			print("This computer's panel and campy-acquire say when a newer campy is out." + (" But {}: that still "
+				"keeps them quiet.".format(Off()) if Off() else ""))
+	return Check() if args.check else 0
+
+
+if __name__ == "__main__":
+	sys.exit(Main())
