@@ -36,7 +36,9 @@ What the page shows, once a second:
   the LEDs, and no LED power asked for; Probe, with SpikeGLX's devices a
   probe and a OneBox: the OneBox alone, and no Live ephys card), each remembered for the config's next panel and kept in the
   recording's session.json (sessionFields.switches); the experiment's
-  fields (experiment, animal IDs, notes, for session.json); with live
+  fields (experiment, animal IDs, notes, for session.json); whether the
+  recording starts only if every camera is ready (requireAllCameras: the
+  config's, for the next recording as the page says); with live
   tracking (a live: section, not switched off), the number of
   animals to track (AnimalCount): campy-live's --animals, the 3D identities
   0 ... n-1, and its --max-instances unless live.args gives one (one more
@@ -1856,6 +1858,11 @@ class Panel:
 		notes = " ".join(str(fields.get("notes") or "").split())
 		if notes:
 			args += ["--notes", notes]
+		every = fields.get("all_cameras")
+		if isinstance(every, bool) and self.Video() and every != self.config.AllCameras():
+			# The page's "Start only if every camera is ready", when it was changed: left as the config has it, the
+			# recording is the config's own, an older box.all_cameras' included
+			args += ["--requireAllCameras", str(every)]
 		# Into session.json's fields, with the config's own (sessionFields): the LED powers, the animal count, the switches
 		more = {}
 		if isinstance(fields.get("led_power"), dict):
@@ -2269,7 +2276,9 @@ class Panel:
 			"copies": dict(self.copies.Status(), close_when_copied=self.close_when_copied),
 			"fields": {"experiment": str(self.config.Value("experiment", "") or "").replace("None", ""),
 				"animal_ids": ", ".join(str(a) for a in (self.config.Value("animalIds", []) or [])),
-				"copy_to": self.CopyTo(), "copy_delete": self.CopyDelete(), "copy_box": self.copy_box},
+				"copy_to": self.CopyTo(), "copy_delete": self.CopyDelete(), "copy_box": self.copy_box,
+				"all_cameras": self.config.AllCameras(), "all_cameras_held": self.config.AllCameras() and
+				not self.config.Value("requireAllCameras")}, # by box.all_cameras: the page says what that does
 			"led_power": {"leds": self.LedNames(), "last": LedRemembered(LedPowerFile(), self.config.path)}
 				if self.LedNames() else None,
 			"ephys": self.Ephys().Status() if self.Ephys() is not None else None,

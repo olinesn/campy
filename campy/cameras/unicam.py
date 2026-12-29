@@ -68,7 +68,12 @@ def SignalReady(cam_params, ok=True, error=""):
 		_readyQueue.put((cam_params["n_cam"], cam_params["cameraName"], ok, error))
 
 
-def WaitForCameras(readyQueue, params, result=None, log=Say, interrupted=None):
+# With requireAllCameras, once one camera has failed: how long the others still have to report, so that every camera that
+# is not ready is named at once and not one start after another
+OTHERS_REPORT_S = 5.0
+
+
+def WaitForCameras(readyQueue, params, result=None, log=Say, interrupted=None, now=time.monotonic):
 	"""
 	Waits until every camera has reported ready for triggers, or failed, for at
 	most readyTimeoutSec, and stops early if the camera processes end (result:
@@ -76,14 +81,21 @@ def WaitForCameras(readyQueue, params, result=None, log=Say, interrupted=None):
 	(interrupted(): Ctrl-C). A camera whose process ends before it is ready
 	(killed, or crashed as it opened) is not waited for. Returns the cameras
 	that are ready, and a reason for each that is not.
+
+	With requireAllCameras, one camera that fails settles it: the others get
+	at most OTHERS_REPORT_S more, not the rest of readyTimeoutSec.
 	"""
 	names = params["cameraNames"]
 	pending = {n: names[n] for n in range(params["numCams"])}
 	ready, missing = [], {}
 	timeout = float(params["readyTimeoutSec"])
-	deadline = time.monotonic() + timeout
+	deadline = now() + timeout
+	settled = None # requireAllCameras: when the first camera failed
 	ended = getattr(result, "Ended", lambda n_cam: False)
 	while pending:
+		if missing and settled is None and params.get("requireAllCameras"):
+			settled = now()
+			deadline = min(deadline, settled + OTHERS_REPORT_S)
 		# Which processes had ended before this read: whatever they sent is in
 		# the queue by then, so once it is empty they have nothing more to say
 		gone = [n for n in pending if ended(n)]
@@ -104,7 +116,7 @@ def WaitForCameras(readyQueue, params, result=None, log=Say, interrupted=None):
 				break
 			if interrupted is not None and interrupted():
 				break
-			if time.monotonic() > deadline:
+			if now() > deadline:
 				break
 			continue
 		pending.pop(n_cam, None)
@@ -118,6 +130,8 @@ def WaitForCameras(readyQueue, params, result=None, log=Say, interrupted=None):
 			missing[name] = "not ready when campy was stopped (Ctrl-C)"
 		elif stopped:
 			missing[name] = "stopped before it was ready"
+		elif settled is not None:
+			missing[name] = "still opening when campy stopped waiting, as another camera had failed"
 		else:
 			missing[name] = "not ready after {:g} s (readyTimeoutSec)".format(timeout)
 
@@ -127,6 +141,30 @@ def WaitForCameras(readyQueue, params, result=None, log=Say, interrupted=None):
 		log("{} of {} cameras are ready. Not ready: {}.".format(len(ready), params["numCams"],
 			"; ".join("{} ({})".format(name, why) for name, why in missing.items())))
 	return ready, missing
+
+
+def StillReady(ready, missing, processes, counters):
+	"""
+	With requireAllCameras, just before the trigger starts: ready and missing
+	(WaitForCameras) again, with a camera that was ready and has gone since (its
+	process died, or it was unplugged) moved to missing. Not one that recorded
+	to its end already, which a camera that campy's trigger doesn't drive can.
+	processes: CameraProcesses; counters: every camera's (status.Make).
+	"""
+	reader = status.Reader(counters, len(processes.names))
+	still, missing = [], dict(missing)
+	for name in ready:
+		n = processes.names.index(name)
+		ended = processes.Ended(n)
+		if ended:
+			processes.Read(n)
+		if ended and processes.done.get(n) != []:
+			missing[name] = "; ".join(processes.done.get(n) or ["its camera process stopped after it was ready"])
+		elif reader.Get(n, status.STATE) in (status.LOST, status.CAMERA_FAILED, status.VIDEO_FAILED):
+			missing[name] = "it was ready, then it stopped (unplugged?)"
+		else:
+			still.append(name)
+	return still, missing
 
 
 class CameraProcesses:
@@ -155,7 +193,8 @@ class CameraProcesses:
 		self.ended = set() # the cameras whose process has ended, and been reported
 		self.done = {} # camera: what went wrong, as its process said when it ended
 		self.ffmpeg = {} # camera: the pid of its ffmpeg while it runs
-		self.stopped = set() # the cameras stopped at a second Ctrl-C (Stop)
+		self.stopped = set() # the cameras stopped at a second Ctrl-C (Stop), or as they took too long to close (Close)
+		self.stoppedWhy = "at the second Ctrl-C"
 		self.interrupted = False # Ctrl-C was pressed
 		self.grace = 3.0 # how long a stopped process has to end before it is killed
 		for n in range(params["numCams"]):
@@ -207,7 +246,7 @@ class CameraProcesses:
 			reasons = self.done.get(n)
 			if reasons is None:
 				if n in self.stopped:
-					why = "stopped at the second Ctrl-C, before it had closed"
+					why = "stopped {}, before it had closed".format(self.stoppedWhy)
 				elif self.interrupted:
 					why = "its camera process stopped, with {}, after Ctrl-C".format(ExitCodeText(process.exitcode))
 				else:
@@ -225,7 +264,7 @@ class CameraProcesses:
 			if reasons:
 				self.failures[self.names[n]] = reasons
 
-	def Stop(self):
+	def Stop(self, why="Ctrl-C again"):
 		"""
 		Ends the camera processes still running, at once: for a second Ctrl-C,
 		when one hangs as it closes (in a camera driver, or waiting for an
@@ -236,7 +275,7 @@ class CameraProcesses:
 		alive = [n for n, p in enumerate(self.processes) if p.is_alive() and n not in self.stopped]
 		if not alive:
 			return
-		self.log("Ctrl-C again: stopping {} now, without closing {}.".format(
+		self.log("{}: stopping {} now, without closing {}.".format(why,
 			", ".join(self.names[n] for n in alive), "it" if len(alive) == 1 else "them"))
 		for n in alive:
 			self.stopped.add(n)
@@ -249,14 +288,28 @@ class CameraProcesses:
 				self.processes[n].kill() # SIGKILL, for one that ignores SIGTERM
 				self.processes[n].join(self.grace)
 
-	def Wait(self, interrupts=None, every=0.5):
+	def Close(self, interrupts=None, within=15.0, every=0.5, now=time.monotonic):
+		"""
+		For a recording that does not start (requireAllCameras), its cameras
+		told to stop already: waits for every camera process to end, and ends
+		the ones that have not within that many seconds (one still opening, or
+		stuck in its driver), so that no camera stays open.
+		"""
+		self.stoppedWhy = "as it had not closed after {:g} s".format(within)
+		return self.Wait(interrupts, every, until=now() + within, now=now)
+
+	def Wait(self, interrupts=None, every=0.5, until=None, now=time.monotonic):
 		"""
 		Waits for every camera process to end, and says when one dies, as it
 		does. A second Ctrl-C (interrupts.count, utils.HandleKeyboardInterrupt)
 		stops the ones still running (Stop). Returns {camera name: [what went
-		wrong]} for each camera that did not record to the end.
+		wrong]} for each camera that did not record to the end. until: when
+		(now's clock) the ones still running are stopped (Close).
 		"""
 		while True:
+			if until is not None and now() >= until:
+				until = None
+				self.Stop("Not closed in time")
 			if interrupts is not None:
 				self.interrupted = interrupts.count >= 1
 				if interrupts.count >= 2:
@@ -851,8 +904,8 @@ class Resume:
 	camera's clock starts again at 0 as it powers up): its first frame's
 	timestamp becomes the last frame's plus the pulses between them, so the
 	camera's timestamps in frametimes.npy step over the time it was gone as
-	over frames campy dropped, and campy-align puts every later frame on its
-	trigger pulse.
+	over frames campy dropped. A pause of the trigger meanwhile isn't in that
+	step: campy-align takes how long it was from hosttimes.npy (campy/replug.py).
 	"""
 
 	def __init__(self, lastFrame, lastHostNs, lastStamp, period, lostAt):

@@ -27,7 +27,10 @@ three times, each time adding to it, never changing what it said before
   end        when the cameras have stopped: "end": how each camera ended
              (frames grabbed, written, dropped, lost, seconds, errors; after
              an ffmpeg restart its video files, the restarts and the frames
-             lost in the stopped ffmpegs), the exit code. status "complete", "interrupted" (Ctrl-C) or "failed".
+             lost in the stopped ffmpegs), the exit code. status "complete",
+             "interrupted" (Ctrl-C), "failed", or "not_started"
+             (requireAllCameras: a camera was not ready, so there is no
+             recording; end.notStarted says which and why).
 
 A campy that is killed, or a computer that loses power, leaves status
 "recording": the recording did not end as campy meant it to.
@@ -81,6 +84,9 @@ SESSION_FILE = "session.json"
 LIVE_FILE = "campy-live-session.json"
 
 STATUS_RECORDING, STATUS_COMPLETE, STATUS_INTERRUPTED, STATUS_FAILED = "recording", "complete", "interrupted", "failed"
+STATUS_NOT_STARTED = "not_started" # requireAllCameras: campy did not start the recording (NotStarted)
+NOT_STARTED_CODE = 4 # campy-acquire's exit code then, and campy-session's (1: it failed, or stopped before that). Not 3,
+# which a program that aborts on Windows ends with (a camera driver's abort())
 
 # The packages whose versions say how a recording was made, by program
 ACQUIRE_PACKAGES = ("numpy", "imageio", "imageio-ffmpeg", "PyYAML", "scipy", "pyserial", "psutil", "PyQt5",
@@ -618,7 +624,8 @@ OPENED_KEYS = ("cameraModel", "cameraFirmware", "cameraSerialNo", "frameWidth", 
 	"pixelFormatInput", "exposureTimeInUs", "gain", "gamma", "resultingFrameRate", "ratcamFirmware")
 TOTAL_KEYS = (("framesGrabbed", "totalFrames"), ("seconds", "totalTime"), ("framesWritten", "framesWritten"),
 	("framesDropped", "framesDropped"), ("framesLost", "flirFramesLost"), ("framesLost", "ratcamFramesLost"),
-	("framesIncomplete", "flirFramesIncomplete"),
+	("framesLost", "baslerFramesLost"),
+	("framesIncomplete", "flirFramesIncomplete"), ("framesIncomplete", "baslerFramesIncomplete"),
 	("cameraError", "cameraError"), ("videoError", "videoError"), ("frameTimesError", "frameTimesError"),
 	# restartFfmpeg: the video in several files (campy/segments.py), and the frames lost in stopped ffmpegs
 	("ffmpegRestarts", "ffmpegRestarts"), ("videoFiles", "videoFiles"), ("framesLostInEncoder", "framesLostInEncoder"),
@@ -803,9 +810,12 @@ class Session:
 			return data
 		self.Write(recording)
 
-	def End(self, failures=None, interrupted=False, error=None, exit_code=None):
+	def End(self, failures=None, interrupted=False, error=None, exit_code=None, not_started=None):
+		# not_started: {"why": text, "missing": {camera: why}}, when requireAllCameras kept the recording from starting
 		failures = failures or {}
-		if error is not None:
+		if not_started:
+			status, exit_code = STATUS_NOT_STARTED, NOT_STARTED_CODE
+		elif error is not None:
 			status = STATUS_FAILED
 		elif interrupted:
 			status = STATUS_INTERRUPTED
@@ -817,6 +827,8 @@ class Session:
 				"failures": failures}
 			if error is not None:
 				record["error"] = error
+			if not_started:
+				record["notStarted"] = not_started
 			cams = []
 			for n, cam in enumerate(self.cams):
 				meta = self.CameraMetadata(n)
@@ -894,6 +906,43 @@ def NoteMain(argv=None):
 		return 1
 	print("Added to {}: {} {}".format(SessionPath(args.folder), note["at"], note["text"]))
 	return 0
+
+
+def NotStarted(folder, held=False):
+	"""
+	Why the recording in folder never started, when requireAllCameras kept it
+	from starting (session.json's end.notStarted): {"why": text, "missing":
+	{camera: why}, "frames": those that came meanwhile (cameras campy's own
+	trigger doesn't drive)}. None for any other folder. A session.json that is
+	there and can't be opened just now is None too; with held, OSError, so that
+	who judges the recording by it can tell (post.Refused).
+	"""
+	try:
+		with open(SessionPath(folder), encoding="utf-8") as f:
+			data = json.load(f)
+	except OSError as e:
+		if held and not isinstance(e, FileNotFoundError):
+			raise
+		return None
+	except ValueError:
+		return None
+	if not isinstance(data, dict) or data.get("status") != STATUS_NOT_STARTED:
+		return None
+	end = data.get("end") if isinstance(data.get("end"), dict) else {}
+	record = end.get("notStarted") if isinstance(end.get("notStarted"), dict) else {}
+	return {"why": str(record.get("why") or "a camera was not ready"), "missing": dict(record.get("missing") or {}),
+		"frames": sum(int(c.get("framesWritten") or 0) for c in end.get("cameras") or [] if isinstance(c, dict))}
+
+
+def MarkNotStarted(folder, not_started, frames=0):
+	# NOT_A_RECORDING.txt, for a person who opens the folder: what it is, and why
+	from campy import newfiles
+	with newfiles.Open(os.path.join(folder, newfiles.NOT_A_RECORDING), "w", encoding="utf-8") as f:
+		f.write("This is not a recording. {}\n\n{}".format(not_started["why"], "".join("{}: {}\n".format(name, why)
+			for name, why in not_started["missing"].items())))
+		if frames:
+			f.write("\nThe videos hold only the {} frames that came while campy waited for its cameras.\n".format(frames))
+		f.write("\nsession.json has the details.\n")
 
 
 def Read(folder):

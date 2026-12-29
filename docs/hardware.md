@@ -180,4 +180,6 @@ campy's disk stop (`stopAtFreeGB`, [Alerts](alerts.md#the-one-thing-it-does-a-cl
 ### Other cameras
 
 - **Basler** cameras record through Pylon and pypylon ([Installation](install.md)). The lab's rigs are FLIR, so what this page says about FLIR settings, USB limits and triggering was measured on FLIR cameras only.
+  - campy leaves out a frame that arrived damaged (a failed grab), and counts the frames the camera made that never reached campy ([Stop Recording](acquire.md#stop-recording)). Before it records, it checks that each camera's exposure and readout fit between two trigger pulses at `frameRate`, because a Basler camera ignores a trigger that comes too soon ([The launch check](encoding.md#scaling-the-number-of-cameras)).
+  - **No real Basler camera was used to test these three checks.** They were tested with a stand-in, and with the emulated camera that comes with pylon, which can make damaged frames but can't skip frames or show how exposure limits the frame rate. If you have a Basler camera, make a short recording first and compare each video's number of frames with the number of trigger pulses.
 - **RatCam** ([nir-eye-cam](https://github.com/olinesn/nir-eye-cam)) NIR eye cameras record alongside the others ([RatCam cameras](ratcam.md)). They are prototypes: their parts are listed in that repository, not here.

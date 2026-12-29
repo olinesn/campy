@@ -220,7 +220,11 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
     <div><div id="orphan" class="err" hidden></div><button id="stoporphan" class="stop" hidden>Stop that recording</button>
       <h3 style="margin-top:4px">Checks</h3>
       <div class="muted note">Green: fine. Yellow: you can record, but read it. Red: it stops the start until it is fixed.</div>
-      <ul id="checks"></ul><button id="start" class="go">Start recording</button>
+      <ul id="checks"></ul>
+      <div id="allcamsbox" style="margin-bottom:.625rem" hidden><label class="tick" style="display:flex;gap:8px;align-items:flex-start;font-weight:500"><input type="checkbox" id="allcams" style="width:auto;margin-top:3px">
+        <span>Start only if every camera is ready</span></label>
+        <div class="muted note" id="allcamsnote"></div></div>
+      <button id="start" class="go">Start recording</button>
       <div id="aimbox" class="row" style="margin-top:.5rem"><button id="aim" title="Open campy-aim's window on this computer's screen: every camera live, without recording, to aim, focus and set the gains">Aim cameras</button>
         <button id="aimclose" class="stop" hidden title="Close campy-aim's window, as its close button does: its cameras are let go of for the next recording">Close campy-aim</button>
         <span id="aimtext" class="muted note grow"></span></div>
@@ -503,6 +507,8 @@ function render(s){
   $("checks").innerHTML = s.checks.map(c => "<li>"+tag(c.level=="block"?"stops the start":c.level=="warn"?"warning":"ok",
     c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':c.action=="linux-setup"?' <button onclick="linuxSetup(this)">Fix</button>':"")+"</li>").join("");
   renderSwitches(s.switches); renderModels(s.models); renderAnimals(s.animals);
+  $("allcamsbox").hidden = s.video === false; if(!allCamsPicked) $("allcams").checked = !!s.fields.all_cameras; // the config's, until it is clicked
+  $("allcamsnote").textContent = allCamsNote(!!s.fields.all_cameras_held, !!(s.devices && s.devices.pico));
   // Video off: no cameras record (the next recording's, or the one recording now)
   const L0v = s.launcher; $("cams").hidden = (L0v && L0v.video === false) || (!L0v || ["done","failed"].includes(L0v.state)) && s.video === false;
   const LP = s.led_power; ledPower = LP; $("ledlast").hidden = !LP;
@@ -610,12 +616,13 @@ const PROGRAMS = {acquire: "Cameras and video files (campy-acquire)", view: "Vie
   box: "Operant box (campy-box)",
   "campy-live": "Live tracking (campy-live)"};
 const STEPS = {remux: "Video files", join: "Joined video files", align: "Cameras on the trigger's timeline", calibrate: "Calibration (calibrat3)",
-  cage: "Cage from the box's grid", audio: "Audio on the frames' clock", export: "Tracking files for LUC3D", copy: "Copy", run: "Extra commands"};
-const STEP_ORDER = ["remux","join","align","calibrate","cage","audio","export","copy","run"];
+  cage: "Cage from the box's grid", audio: "Audio on the frames' clock", export: "Tracking files for LUC3D",
+  match: "Matched copies of the videos", copy: "Copy", run: "Extra commands"};
+const STEP_ORDER = ["remux","join","align","calibrate","cage","audio","export","match","copy","run"];
 const FINISHED = ["done","skipped","failed"];
 function since(iso){ const t = Date.parse(iso); return isNaN(t) ? null : Math.max(0, (Date.now() - t) / 1000); }
 // Steps with nothing to do: shown greyed, with why
-const NOTHING = /not a calibration recording|no camera's video is in more than one file|campy-live did not run|no commands|no copy\.to|calibrate is off|cage is off|has a cage already|^a calibration recording|tracked in 2D only|with --cage off/;
+const NOTHING = /not a calibration recording|no camera's video is in more than one file|campy-live did not run|no commands|no copy\.to|calibrate is off|cage is off|match is off|nothing to match|has a cage already|^a calibration recording|tracked in 2D only|with --cage off/;
 function postProgress(P, plan){
   // How far the steps after the recording have got: finished steps, plus the running one's own progress (half way
   // when it doesn't say). {n, i (1-based, the running one), running, fraction}
@@ -660,7 +667,7 @@ function renderTypes(T, st, s){
 async function chooseType(path){
   choosing = true; $("type").disabled = true; $("typetext").textContent = "Loading the experiment's config and its checks…";
   const e = await post("/type", {path}); choosing = false; $("typeerr").textContent = e || "";
-  if(!e){ refill = true; modelSig = ""; switchSig = ""; boutSig = ""; typeSig = ""; listSig = ""; $("length").innerHTML = ""; $("starterr").textContent = ""; }
+  if(!e){ refill = true; allCamsPicked = false; modelSig = ""; switchSig = ""; boutSig = ""; typeSig = ""; listSig = ""; $("length").innerHTML = ""; $("starterr").textContent = ""; }
   typeSig = ""; tick();
 }
 function base(p){ return String(p||"").split(/[\\/]/).filter(x => x).pop() || ""; }
@@ -717,6 +724,14 @@ function stopText(st, D){
   return on ? (P.bout ? "After this bout: the Pico finishes bout "+P.bout+" (its gate falls on time, so SpikeGLX's file closes as planned), then campy and SpikeGLX stop." : "After this bout: the Pico is between bouts, so it stops at once, before the next bout starts, then campy and SpikeGLX stop.")+" Now: the Pico stops at once, then campy, then SpikeGLX." :
     "campy stops (each camera closes its video)"+(D.spikeglx?", then SpikeGLX's run":"")+".";
 }
+function allCamsNote(held, pico){
+  // What "Start only if every camera is ready" does here. held: the config's older box.all_cameras ticks it, which gives
+  // no camera pulse but doesn't end the recording. A Pico starts only once every camera is ready, ticked or not
+  return (held ? "Ticked by this rig's box.all_cameras: if a camera isn't ready, the cameras get no pulses, so nothing is recorded, and an alert says which one: press Stop then." :
+    "Ticked: if a camera isn't ready, nothing is recorded, and this page says which one and why.")+" "+
+    (pico ? "Not ticked: the recording waits, but the Pico starts only once every camera is ready." : "Not ticked: the cameras that are ready record, without the others.")+
+    " A change is for the next recording only.";
+}
 function failedStart(st, L){
   // The red banner over the page after a start that recorded nothing (L.clean.nothing, post.NothingRecorded), until the
   // next Start. The after-recording card alone was easy to miss: on 2026-12-17 a trial was run after a start that had
@@ -726,8 +741,9 @@ function failedStart(st, L){
   if(st != "ready" || !C || !C.nothing || !L.folder || L.state == "stopped") return null;
   const P = (L.problems||[])[0], t = P && P.time ? when(P.time) : "";
   return {key: L.folder, title: "NOT RECORDING: the last start failed",
-    text: "The start"+(t ? " at "+t : "")+" "+String(C.nothing).replace(/^nothing was recorded/, "recorded nothing")+
-      ". No camera recorded and live tracking never ran. Press Start to try again."};
+    text: "The start"+(t ? " at "+t : "")+" "+String(C.nothing).replace(/^nothing was recorded/, "recorded nothing").replace(/^no recording was made/, "made no recording")+
+      ". "+(String(C.nothing).includes("requireAllCameras") ? "Have the camera fixed, then press Start recording again."+((L.devices||{}).pico ? "" : " To record without it, untick \"Start only if every camera is ready\" first.") :
+      "No camera recorded and live tracking never ran. Press Start to try again.")};
 }
 function alarmDue(key, off, at, now){
   // Whether a failed start's alarm sounds now: at once, then every ALARM_EVERY_MS, until "Stop the alarm" is pressed for
@@ -1093,12 +1109,15 @@ $("start").onclick = async () => { $("starterr").textContent = "";
   const start = {experiment:$("experiment").value, animal_ids:$("ids").value, notes:$("notes").value, copy_to:$("copyto").value.trim(),
     animals: $("animalbox").hidden ? null : $("animals").value.trim(),
     copy_delete: !!$("copyto").value.trim() && $("copydelete").checked,
+    all_cameras: $("allcamsbox").hidden ? null : $("allcams").checked,
     length: $("length").value || null, pico_at: $("picoat").value.trim() || null, disk_override: override};
   // With panel.led_power: each LED's driver current and power at the fiber tip, entered or confirmed first
   if((last||{}).led_power) return askLeds(start);
   startWith(start); };
+let allCamsPicked = false; // "Start only if every camera is ready" was clicked for the next recording (then the config's again)
+$("allcams").onchange = () => { allCamsPicked = true; };
 async function startWith(start){
-  const j = await postFull("/start", start);
+  const j = await postFull("/start", start); if(!j.error) allCamsPicked = false;
   $("starterr").textContent = j.error || ""; if(j.create) offerCreate(j.create); tick(); }
 let ledStart = null;
 // An LED's colour from the wavelength in its name ("Blue LED (465 nm)"): the visible spectrum as a screen shows it (465 nm

@@ -23,14 +23,17 @@ the same for a page opened again, or a panel started again, later:
     problem, but not the same as none.
 
 Summary(folder) gives {"level": ok, note, warn or bad, "lines": [{"level",
-"text"}], "cameras": how many}. A recording without a problem is one line:
+"text"}], "cameras": how many}. A file that is there and can't be opened just
+now (another program holds it) is said as that, and read again the next time
+the page asks: it is not a camera without totals, nor a recording without
+alerts. A recording without a problem is one line:
 "All 8 cameras: every frame saved (3,285 frames each)." note: what couldn't
 be checked.
 """
 
 import collections, os, re
 
-from campy import notify, post, strictjson
+from campy import manifest, notify, post, strictjson
 
 # The recording watch's (campy/watch.py), the devices' watch's (devicewatch.LOG) and campy-watch's (campy/livewatch.py)
 ALERT_LOGS = ("alerts.log", "alerts-devices.log", "alerts-live.log")
@@ -65,6 +68,11 @@ def Plural(n, one, many=None):
 	return "{} {}".format(n, one if n == 1 else many or one + "s")
 
 
+def Unread(what, e):
+	# The line for a file that is there and can't be opened (e: the OSError)
+	return "{} can't be read just now ({}): what went wrong may be missing here".format(what, e.strerror or e)
+
+
 # ------------------------------------------------------------------ the cameras
 
 def LogTotals(folder):
@@ -72,7 +80,7 @@ def LogTotals(folder):
 	out = {}
 	try:
 		f = open(os.path.join(folder, ACQUIRE_LOG), encoding="utf-8", errors="replace")
-	except OSError:
+	except FileNotFoundError:
 		return out
 	with f:
 		for line in f:
@@ -99,32 +107,47 @@ def LogTotals(folder):
 	return out
 
 
+# Each make's count, in metadata.csv, of the frames a camera lost before they reached campy
+CAMERA_LOST = ("flirFramesLost", "baslerFramesLost", "ratcamFramesLost")
+
+
 def Cameras(folder):
 	"""
 	Each camera's end, in the order of its folder's name: {name, closed (its
 	totals found), grabbed, held, dropped, lost (in stopped ffmpegs),
-	camera_lost (before reaching campy), gone and gone_s (the frames, and
-	seconds, it was unplugged for before it came back), incomplete, errors,
-	queue_s (writeQueueMaxSec)}.
+	camera_lost (before reaching campy, by metadata.csv's camera_lost_key),
+	gone and gone_s (the frames, and seconds, it was unplugged for before it
+	came back), incomplete, errors, queue_s (writeQueueMaxSec), unread ((the
+	file, the error) of one of its files that can't be opened just now, else
+	None)}.
 	"""
-	cams, log = [], None
+	cams, log, held = [], None, None
 	for name, meta in post.Cameras(folder).items():
-		v = post.Metadata(meta)
+		unread = None
+		try:
+			v = post.Metadata(meta)
+		except OSError as e:
+			v, unread = {}, ("metadata.csv", e)
 		cam = {"name": name, "closed": "framesWritten" in v, "grabbed": Int(v.get("totalFrames")),
 			"held": Int(v.get("framesWritten")), "dropped": Int(v.get("framesDropped")) or 0,
 			"lost": Int(v.get("framesLostInEncoder")) or 0,
-			"camera_lost": (Int(v.get("flirFramesLost")) or 0) + (Int(v.get("ratcamFramesLost")) or 0),
+			"camera_lost": sum(Int(v.get(k)) or 0 for k in CAMERA_LOST),
+			"camera_lost_key": next((k for k in CAMERA_LOST if Int(v.get(k))), None),
 			"gone": Int(v.get("framesWhileGone")) or 0, "gone_s": Int(v.get("secondsGone")) or 0,
-			"incomplete": Int(v.get("flirFramesIncomplete")) or 0,
+			"incomplete": (Int(v.get("flirFramesIncomplete")) or 0) + (Int(v.get("baslerFramesIncomplete")) or 0),
 			"errors": [v[k] for k in ("cameraError", "videoError", "frameTimesError") if v.get(k)],
-			"queue_s": v.get("writeQueueMaxSec")}
+			"queue_s": v.get("writeQueueMaxSec"), "unread": unread}
 		if not cam["closed"]:
 			# No totals in metadata.csv (it could not be written, or the camera never closed): its end line, if it said one
 			if log is None:
-				log = LogTotals(folder)
+				try:
+					log = LogTotals(folder)
+				except OSError as e:
+					log, held = {}, (ACQUIRE_LOG, e)
 			said = log.get(name) or log.get(v.get("cameraName"))
 			if said:
 				cam.update(said, closed=True)
+			cam["unread"] = unread or held
 		cams.append(cam)
 	return cams
 
@@ -162,8 +185,9 @@ def CameraLines(cams, apart=False):
 			listing(lost, "lost"))))
 	early = [c for c in closed if c["camera_lost"]]
 	if early:
-		lines.append(("bad", "{} of {} lost frames before they reached campy (flirFramesLost): {}".format(len(early),
-			Plural(n, "camera"), listing(early, "camera_lost", of=False))))
+		keys = ", ".join(k for k in CAMERA_LOST if any(c.get("camera_lost_key") == k for c in early))
+		lines.append(("bad", "{} of {} lost frames before they reached campy ({}): {}".format(len(early),
+			Plural(n, "camera"), keys, listing(early, "camera_lost", of=False))))
 	gone = [c for c in closed if c["gone"]]
 	if gone:
 		lines.append(("bad", "{} of {} lost frames while unplugged, before being plugged back in: {}".format(len(gone),
@@ -173,10 +197,19 @@ def CameraLines(cams, apart=False):
 	if incomplete:
 		lines.append(("warn", "{} of {} had frames that arrived incomplete, left out: {}".format(len(incomplete),
 			Plural(n, "camera"), listing(incomplete, "incomplete", of=False))))
+	unread = collections.OrderedDict() # the line's words: its cameras
+	for c in cams:
+		if c["unread"]:
+			what, e = c["unread"]
+			unread.setdefault((what, e.strerror or str(e)), (e, []))[1].append(c["name"])
+	for (what, _), (e, names) in unread.items():
+		lines.append(("warn", Unread("{}: {}".format(", ".join(names), what), e)))
 	for c in cams:
 		for error in c["errors"]:
 			lines.append(("bad", "{}: {}".format(c["name"], error)))
 		if not c["closed"]:
+			if c["unread"]:
+				continue # it may well have closed
 			lines.append(("bad", "{} stopped without closing (no totals in its metadata.csv)".format(c["name"])))
 		elif not c["held"] and not c["errors"]:
 			lines.append(("bad", "{} saved no frames".format(c["name"])))
@@ -201,17 +234,18 @@ def Clock(stamp):
 
 
 def First(text):
-	# An alert's first line, without its "worse: " or "still: " (the full text stays in its alerts log)
-	line = re.sub(r"^(worse|still|flapping|coming and going): ", "", str(text or "").strip().split("\n")[0])
+	# An alert's first line, without its "worse: " or "also Camera2: " (the full text stays in its alerts log)
+	line = re.sub(r"^(worse|still|flapping|coming and going|also [^:]+): ", "", str(text or "").strip().split("\n")[0])
 	return line if len(line) <= TEXT_MAX else line[:TEXT_MAX - 1].rstrip() + "…"
 
 
 def Alerts(folder):
 	"""
 	(alerts, totals). alerts: each alert's {kept (its kind in KEPT, the recording watch's; else None), critical (ever),
-	text and at (its last critical event's, else its last open one's), resolved, state}; and {unread: text} for a log that
-	is there and can't be read. An alert's text is as it was then: its counts are not the recording's totals. totals:
-	the recording watch's of those kinds, and UNCHECKED, {kind: text}.
+	at (when it turned critical, else when it began; the last time, if it was over in between) and text (as last sent while
+	critical, else as last sent, its reminders left out), resolved, state}; and {unread: text} for a log that is there and
+	can't be read. An alert's text is as it was then: its counts are not the recording's totals. totals: the recording
+	watch's of those kinds, and UNCHECKED, {kind: text}.
 	"""
 	alerts, totals = collections.OrderedDict(), {}
 	for name in ALERT_LOGS:
@@ -221,8 +255,7 @@ def Alerts(folder):
 		except FileNotFoundError:
 			continue
 		except OSError as e: # another program holds it, or this user may not read it: not the same as no alerts
-			alerts[name] = {"unread": "{} can't be read just now ({}): what went wrong may be missing here".format(name,
-				e.strerror or e)}
+			alerts[name] = {"unread": Unread(name, e)}
 			continue
 		for line in events:
 			try:
@@ -236,13 +269,19 @@ def Alerts(folder):
 			if not key or state not in ("open", "resolved"):
 				continue # a note, a ping, a send that failed: not an alert's state
 			a = alerts.setdefault((name, key), {"kept": kind if kind in KEPT else None, "critical": False, "text": None,
-				"at": None, "resolved": None, "state": None})
+				"at": None, "resolved": None, "state": None, "level": None})
 			if state == "open":
 				if a["state"] != "open":
-					a["resolved"] = None # open again
+					a["resolved"] = a["level"] = None # open again
 				critical = event.get("severity") == "critical"
 				if critical or not a["critical"]:
-					a["text"], a["at"] = event.get("text"), event.get("time")
+					if a["level"] is None or critical and a["level"] != "critical":
+						a["at"] = event.get("time") # not a later message's: worse, another camera's, a reminder every 30 min
+						a["text"] = None
+					if a["text"] is None or event.get("event") != "still":
+						a["text"] = event.get("text")
+				if a["level"] != "critical":
+					a["level"] = event.get("severity")
 				a["critical"] = a["critical"] or critical
 			else:
 				a["resolved"] = event.get("time")
@@ -274,11 +313,12 @@ def AlertLines(folder, read=None):
 # ------------------------------------------------------------------ the whole
 
 def NoVideo(folder):
-	"""A recording with the panel's Video switch off: launcher.json's no_video_end ({clean, why, text}); else None."""
+	"""A recording with the panel's Video switch off: launcher.json's no_video_end ({clean, why, text}); else None. OSError
+	when launcher.json is there and can't be opened."""
 	try:
 		with open(os.path.join(folder, "launcher.json"), encoding="utf-8") as f:
 			status = strictjson.load(f)
-	except (OSError, ValueError):
+	except (FileNotFoundError, ValueError):
 		return None
 	return (status.get("no_video_end") or {"clean": False, "why": "it hadn't ended"}) if isinstance(status, dict) and \
 		status.get("video") is False else None
@@ -288,26 +328,40 @@ def Summary(folder):
 	"""The recording's summary (the module's doc), or None without a folder."""
 	if not folder or not os.path.isdir(folder):
 		return None
+	try:
+		refused, session = manifest.NotStarted(folder, held=True), None
+	except OSError as e:
+		refused, session = None, Unread(manifest.SESSION_FILE, e)
+	if refused: # requireAllCameras: no camera lines (those that were ready "saved no frames"), nor its alert, which says the same
+		return {"level": "bad", "lines": [{"level": "bad", "text": refused["why"]}], "cameras": 0}
 	cams = Cameras(folder)
 	alerts, totals = read = Alerts(folder)
 	unread = any("unread" in a for a in alerts)
-	end = NoVideo(folder)
-	if end is not None:
+	again = unread or bool(session) or any(c["unread"] for c in cams)
+	try:
+		end, held = NoVideo(folder), None
+	except OSError as e: # cameras' folders say that the switch was on; without them, it can't be told
+		end, held = None, None if cams else Unread("launcher.json", e)
+	if held:
+		lines, again = [("warn", held)], True
+	elif end is not None:
 		# The panel's Video switch off: the Pico and SpikeGLX, no cameras
 		lines = [("ok", end.get("text") or "Video off: no cameras")] if end.get("clean") else \
 			[("bad", "Video off: {}".format(end.get("why")))]
 	else:
 		apart = unread or any(totals.get(kind) for kind in KEPT) or any(a["kept"] for a in alerts)
 		lines = CameraLines(cams, apart) if cams else [("bad", "No camera saved anything: no camera folder with a metadata.csv")]
+	if session:
+		lines.append(("warn", session))
 	lines += AlertLines(folder, read)
 	level = min((level for level, _ in lines), key=ORDER.get)
 	summary = {"level": level, "lines": [{"level": level_, "text": text} for level_, text in lines], "cameras": len(cams)}
-	return dict(summary, again=True) if unread else summary # (again: to be made again, though no file changes)
+	return dict(summary, again=True) if again else summary # (again: to be made again, though no file changes)
 
 
 def Signature(folder):
 	# What Summary reads, by size and time: a summary is made again only when one of them changed
-	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json")]
+	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json", manifest.SESSION_FILE)]
 	paths += list(post.Cameras(folder).values())
 	sig = [folder]
 	for path in paths:

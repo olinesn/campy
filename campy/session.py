@@ -31,7 +31,10 @@ together:
    campy-acquire it starts opens no window of its own (CAMPY_LAUNCHER in its
    environment: campy/acquireview.py).
 5. The recording ends at recTimeInSec, at Ctrl-C, or with campy-acquire's
-   stop file (stopFile), which campy-session writes at Ctrl-C too.
+   stop file (stopFile), which campy-session writes at Ctrl-C too. With
+   requireAllCameras, it does not start unless every camera is ready:
+   campy-session then ends what it had started, says which camera and why,
+   and ends with campy-acquire's exit code (4).
    campy-live then ends by itself, once the feed has, with every frame
    tracked; the view is closed (unless view.keep_open).
 
@@ -90,7 +93,7 @@ from datetime import datetime
 
 import yaml
 
-from campy import children, defaults, keepawake, newfiles, stopfile, strictjson
+from campy import children, defaults, keepawake, manifest, newfiles, stopfile, strictjson
 from campy.utils.utils import ExitCodeText
 
 SCHEMA = 1 # launcher.json's: bumped when a field changes meaning
@@ -198,6 +201,10 @@ POST = {
 		"first recording after each new calibration makes the cage for every later one: {size: [W, D] (the floor, "
 		"inches), height: (mm; default: as high as the walls' grid goes), percentile: 50}, or true; a cage there "
 		"already, clicked or made from the grid, is never replaced; {} (the default): off"),
+	"match": ((bool,), False, "campy-match: copies of the videos in matched/, all equally long, frame i the same trigger in "
+		"every camera (a trigger some camera missed is in none), for tools that pair videos by frame number; the "
+		"recording's own videos stay as they are. After a missed trigger most cameras are re-encoded (about 11 min per camera "
+		"and hour), and the panel's next recording waits for it"),
 	"copy": ((dict, str), {}, "copy the recording to copy.to/<its folder's name> (robocopy or rsync), then every file "
 		"checked byte for byte; copy.delete_after_verify: true ticks the panel's 'Delete each recording from this "
 		"computer once its copy is checked' box by default, and makes campy-session post delete it (default: false; "
@@ -234,7 +241,9 @@ BOX = {
 		"state), stop the recording too; false: the recording goes on to its own end"),
 	"all_cameras": ((bool,), False, "with triggerController: box: true: the board's camera pulses start only if every "
 		"camera is ready, else the recording gets no frames (and an alert says so); false: once campy-acquire stops "
-		"waiting for the cameras (readyTimeoutSec), with those that are ready, the others named in a critical alert"),
+		"waiting for the cameras (readyTimeoutSec), with those that are ready, the others named in a critical alert. "
+		"requireAllCameras, campy's setting for any trigger, ends such a recording at once instead of leaving it without "
+		"frames; where the config says it (True or False), it decides, and this is not read"),
 	"args": ((list,), [], "more campy-box options, as a list"),
 	}
 VIEW["python"] = ((str,), "", "the python that runs campy-live-view (default: campy-live's, when the config has a "
@@ -543,6 +552,19 @@ class Config:
 	def Value(self, key, default=None):
 		# What campy-acquire will use: the command line's, the config's (or its profile's), or campy's default
 		return self.acquire.get(key, default)
+
+	def AllCameras(self):
+		"""
+		Whether a recording gets pulses only with every camera ready. One answer
+		from two settings: requireAllCameras where the config, its profile or the
+		command line says it, True or False; else box.all_cameras, the older one,
+		for a box's board alone. So the two can't contradict each other.
+		"""
+		from campy import configurator
+		if self.resolved.sources["requireAllCameras"].kind != "default":
+			return bool(self.Value("requireAllCameras"))
+		return self.box is not None and bool(self.box["all_cameras"]) and \
+			configurator.Board(self.Value("triggerController", "arduino")) == "box"
 
 	def DisplayRate(self):
 		# displayFrameRate: the view's frames per second without tracking; 0, no view unless view: says so
@@ -1043,6 +1065,7 @@ class Session:
 		self.state = "checking"
 		self.parts = {}
 		self.acquire = None # campy-acquire, from before it is started: whether it runs (Recording)
+		self.refused = None # requireAllCameras: why campy-acquire did not start the recording (manifest.NotStarted)
 		self.record = None # video off: session.json's writer (NoVideo)
 		self.live_parts = [] # campy-live, and each time it was started again
 		self.restarts = collections.deque() # when campy-live was started again
@@ -1282,6 +1305,8 @@ class Session:
 		code = acquire.code
 		if code == 0:
 			Say("campy-acquire ended: every camera recorded to the end.")
+		elif code == manifest.NOT_STARTED_CODE and self.Refused():
+			self.NotStarted(acquire)
 		else:
 			self.Problem("campy-acquire ended with exit code {}: see {}.".format(code, acquire.log))
 			self.AcquireEnded(acquire)
@@ -1295,11 +1320,12 @@ class Session:
 		self.EndWatch()
 		view = self.parts.get("view")
 		if view is not None:
-			if config.view["keep_open"] and view.Running():
+			if config.view["keep_open"] and view.Running() and not self.refused:
 				Say("The view stays open (view.keep_open): close it when you are done.")
 			else:
 				view.End()
-		self.Post()
+		if not self.refused:
+			self.Post()
 		self.state = "done" if code == 0 else "failed"
 		self.Status()
 		return code
@@ -1318,7 +1344,6 @@ class Session:
 		devices = self.devices
 		if devices is None or devices.pico is None or devices.sglx is None:
 			raise SessionError("Video off needs a Pico and SpikeGLX in the config: with no cameras, they are the recording.")
-		from campy import manifest
 		self.MakeFolder()
 		Say("Recording into {} (video off: the Pico's bouts and SpikeGLX, no cameras)".format(self.folder))
 		Say("Logs: {}".format(self.logs))
@@ -1445,6 +1470,31 @@ class Session:
 			watch.Ended(why, took)
 		except Exception as e:
 			Say("The devices' alerts didn't end well: {}".format(e))
+
+	def Refused(self):
+		# Why campy-acquire did not start the recording, kept in self.refused; None when session.json doesn't say so
+		from campy import post
+		try:
+			self.refused = post.Refused(self.folder)
+		except OSError as e:
+			Say("Could not read the recording's session.json: {}".format(e))
+		return self.refused
+
+	def NotStarted(self, acquire):
+		"""
+		campy-acquire did not start the recording (requireAllCameras): said
+		with the cameras and why, on the page's Steps too. What campy-session had
+		started (campy-box, SpikeGLX's run, RECORDER, campy-live, the view) then
+		ends as after any recording, but campy-live isn't waited for, the view
+		doesn't stay open, and no steps run: there is no recording.
+		campy-acquire has sent the alert; it is sent here if it could not.
+		"""
+		self.Problem(self.refused["why"])
+		if self.devices is not None:
+			self.devices.Step("Cameras", "failed", "; ".join("{}: {}".format(name, why) for name, why in
+				self.refused["missing"].items()) or self.refused["why"])
+		if WatchState(self.folder, acquire.started) is None:
+			Alert("session/campy-acquire", self.refused["why"])
 
 	def AcquireEnded(self, acquire):
 		"""
@@ -1676,7 +1726,7 @@ class Session:
 		campy-box's options when its board makes the camera pulses (triggerController: box): the settings
 		campy-acquire would give its Arduino. As many pulses as campy-acquire takes frames (recTimeInSec x frameRate,
 		rounded as campy/cameras/unicam.py does), started once campy-acquire has stopped waiting for the cameras: with
-		those that are ready, as it starts its own trigger, or only with every one (box.all_cameras).
+		those that are ready, as it starts its own trigger, or only with every one (Config.AllCameras).
 		"""
 		from campy import configurator
 		v = self.config.Value
@@ -1687,7 +1737,7 @@ class Session:
 		args = ["--camera-fps", str(float(v("frameRate"))), "--camera-frames",
 			str(int(round(float(v("recTimeInSec")) * float(v("frameRate"))))),
 			"--camera-pins", ",".join(str(p) for p in pins), "--cameras-when-ready"]
-		if self.config.box["all_cameras"]:
+		if self.config.AllCameras():
 			args.append("--all-cameras")
 		if str(v("syncPin", "None")) != "None":
 			gaps = v("syncGapMs", [200, 1000])
@@ -1720,37 +1770,47 @@ class Session:
 			else:
 				Say(text + " The recording goes on to its own end.")
 			return
-		if part.code == 0 and summary.get("ended") in ("stop file", "the recording ended"):
+		self.BoxFailed(part, summary, "during the recording", "; the recording goes on without the task")
+
+	def BoxFailed(self, part, summary, when, then=""):
+		# Says that campy-box failed, on the console, the page and as an alert, unless it ended as it should: the task's
+		# own end, or the recording's
+		if part.code == 0 and (summary.get("task_ended") or summary.get("ended") in ("stop file", "the recording ended")):
 			return
-		text = "campy-box stopped during the recording ({}{}): see {}. The board made the box safe; the recording goes " \
-			"on without the task.".format(ExitCodeText(part.code), ", " + summary["ended"] if summary.get("ended") else "",
-			part.log)
+		text = "campy-box stopped {} ({}{}): see {}. The board made the box safe{}.".format(when,
+			ExitCodeText(part.code), ", " + summary["ended"] if summary.get("ended") else "", part.log, then)
 		self.Problem(text)
 		Alert("session/campy-box", text)
 
 	def EndBox(self):
-		# campy-box's stop file; it ends the task and makes the box safe (alloff), then it is ended
+		# campy-box's stop file; it ends the task and makes the box safe (alloff), then it is ended. One that failed after
+		# Watch's last look, or as it ended, is said to have failed here (until 29 December 2026 nothing said it)
 		box = self.parts.get("box")
 		if box is None:
 			return
-		if not box.Running():
-			box.Check()
-			return
-		try:
-			stopfile.Write(self.BoxPaths()["stop"])
-		except OSError as e:
-			Say("Could not write campy-box's stop file: {}".format(e))
-		deadline = time.monotonic() + BOX_END_S
-		while not box.Check() and time.monotonic() < deadline:
-			box.tail.Read()
-			time.sleep(0.1)
+		stuck = False
 		if box.Running():
-			self.Problem("campy-box did not end within {:g} s of its stop file: ended. Its board makes the box safe "
-				"once it hears nothing (its watchdog).".format(BOX_END_S))
-			box.End()
+			try:
+				stopfile.Write(self.BoxPaths()["stop"])
+			except OSError as e:
+				Say("Could not write campy-box's stop file: {}".format(e))
+			deadline = time.monotonic() + BOX_END_S
+			while not box.Check() and time.monotonic() < deadline:
+				box.tail.Read()
+				time.sleep(0.1)
+			stuck = box.Running()
+			box.Check() # one that ended just now: its exit code
+			if stuck:
+				self.Problem("campy-box did not end within {:g} s of its stop file: ended. Its board makes the box safe "
+					"once it hears nothing (its watchdog).".format(BOX_END_S))
+				box.End()
+		elif not box.Check():
+			return # its end was seen before (BoxEnded, StartBox), and said
 		summary = self.BoxSummary()
 		if summary:
 			Say("campy-box: {} trials; ended: {}.".format(summary.get("trials"), summary.get("ended")))
+		if self.parts.get("acquire") is not None and not stuck: # there was a recording (else the start's end is said)
+			self.BoxFailed(box, summary, "as the recording ended")
 
 	def BoxStatus(self):
 		if self.config.box is None or self.folder is None:
@@ -1808,7 +1868,8 @@ class Session:
 			Say("Could not write campy-live's stop file: {}".format(e))
 
 	def LiveDied(self, part):
-		# campy-live ends by itself, exit code 0, once the feed has: as the cameras close, before campy-acquire ends
+		# campy-live ends by itself, exit code 0, once the feed has: as the cameras close, often before campy-acquire ends
+		# (one that ends after it: EndLive)
 		hung, self.hung = self.hung is part, None
 		if part.code == 0 and not hung:
 			Say("campy-live finished: the feed ended.")
@@ -1837,7 +1898,7 @@ class Session:
 		# campy-acquire never started, nor when it recorded no frame (a Ctrl-C as it started, a crash as it opened the
 		# cameras) and part's log doesn't say it found the feed (attached). It then waits for a feed that never comes
 		# (it doesn't take one that has ended), until campy-session ends; campy-session gave it LIVE_END_S (60 s)
-		if not self.parts.get("acquire"):
+		if not self.parts.get("acquire") or self.refused:
 			return False
 		if AnyFrames(self.folder):
 			return True
@@ -1958,13 +2019,28 @@ class Session:
 			return None
 
 	def EndLive(self):
-		# campy-live ends once the feed has; else its stop file, then it is ended
+		# campy-live ends once the feed has; else its stop file, then it is ended. How it ended is said here unless Watch,
+		# which looks only while campy-acquire runs, saw it end and said so (LiveDied). Before December 2026 nothing said
+		# it for a campy-live that ended well after campy-acquire, nor for one that failed between Watch's last look and
+		# this one (as the devices stop)
 		self.restart_due = None
 		live = self.parts.get("live")
-		if live is None or not live.Running():
-			if live is not None:
-				live.Check()
+		if live is None:
 			return
+		asked = self.hung is live # CheckHung wrote its stop file
+		if live.Running():
+			asked = self.WaitForLive(live) or asked
+		elif not live.Check():
+			return # its end was seen before, and said
+		if live.code == 0:
+			Say("campy-live finished: {}.".format("its stop file asked it to" if asked else "the feed ended"))
+		elif live.code is not None and self.refused: # told to stop before it had any feed, it ends with 1: no second problem
+			Say("campy-live ended with exit code {}, with no recording to track: see {}.".format(live.code, live.log))
+		elif live.code is not None:
+			self.Problem("campy-live ended with exit code {}: see {}.".format(live.code, live.log))
+
+	def WaitForLive(self, live):
+		# EndLive's wait for a campy-live that still runs: whether its stop file was needed
 		Say("Waiting for campy-live to finish (it ends once the feed has)...")
 		deadline = time.monotonic() + (LIVE_END_S if self.Recorded(live, "] Live feed: ") else 0)
 		asked = False
@@ -1981,31 +2057,39 @@ class Session:
 				live.End()
 				break
 			time.sleep(0.2)
-		if live.code not in (0, None):
-			self.Problem("campy-live ended with exit code {}: see {}.".format(live.code, live.log))
+		return asked
 
 	def EndWatch(self):
 		# campy-watch ends once the feed has (or, before any recording, at once); else its stop file, then it is ended.
 		# Once campy-acquire has ended, WATCH_END_S: a campy-watch watching the feed sees it end within a second, and
 		# one that never found it (a recording stopped as it started, before campy-watch looked) never will, as it
-		# doesn't take a feed that has ended; it waited for campy-session to end, which waited LIVE_END_S (60 s) for it
+		# doesn't take a feed that has ended; it waited for campy-session to end, which waited LIVE_END_S (60 s) for it.
+		# One that failed after Watch's last look, or as it ended, is said to have failed here, as Watch says it during the
+		# recording (until 29 December 2026 nothing said it)
 		watch = self.parts.get("watch")
-		if watch is None or not watch.Running():
-			if watch is not None:
-				watch.Check()
+		if watch is None:
 			return
-		deadline = time.monotonic() + (WATCH_END_S if self.Recorded(watch, "campy-watch: watching ") else 0)
-		asked = False
-		while not watch.Check():
-			watch.tail.Read()
-			now = time.monotonic()
-			if not asked and now >= deadline:
-				stopfile.Write(self.watchStop)
-				asked, deadline = True, now + LIVE_STOP_S
-			elif asked and now >= deadline:
-				watch.End()
-				break
-			time.sleep(0.2)
+		if watch.Running():
+			deadline = time.monotonic() + (WATCH_END_S if self.Recorded(watch, "campy-watch: watching ") else 0)
+			asked = False
+			while not watch.Check():
+				watch.tail.Read()
+				now = time.monotonic()
+				if not asked and now >= deadline:
+					stopfile.Write(self.watchStop)
+					asked, deadline = True, now + LIVE_STOP_S
+				elif asked and now >= deadline:
+					self.Problem("campy-watch did not stop within {:g} s of its stop file: ended.".format(LIVE_STOP_S))
+					watch.End()
+					return
+				time.sleep(0.2)
+		elif not watch.Check():
+			return # its end was seen before (Watch), and said
+		if self.parts.get("acquire") is not None and watch.code not in (0, None):
+			text = "campy-watch stopped as the recording ended ({}): see {}. Its last alerts about the live tracking may " \
+				"not have been sent.".format(ExitCodeText(watch.code), watch.log)
+			self.Problem(text)
+			Alert("session/campy-watch", text, "warning")
 
 	def Press(self, sig, frame):
 		# Ctrl-C reached campy-acquire and its cameras too (this console); the stop file says it again, for a

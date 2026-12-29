@@ -15,6 +15,7 @@ import pytest
 from campy import clock, live, livefeed, liveresults, rules
 from campy.trigger import outputs
 
+from simboard import VIA, SimBoard, through
 from test_livefeed import name
 
 NODES = ["nose", "head", "tail"]
@@ -454,26 +455,9 @@ def pause(process, seconds):
 		os.kill(process.pid, signal.SIGCONT)
 
 
-def live_sim(outputs_sim, master, sim_log, env):
-	"""
-	The board's sketch in real time on the pty, once it is up: it said "ready"
-	(its power-up line, in sim_log). campy-rules gives a board 2 s to answer
-	"id", as a real one is running before campy-rules opens it; the first start
-	of a just-compiled simulator, on a busy computer (4 tests at once), took
-	longer now and then, and campy-rules rightly said the board didn't answer.
-	"""
-	with open(str(sim_log), "w") as log:
-		board_sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=log, env=env)
-	up = until(lambda: board_sim.poll() is not None or "ready campy_outputs" in sim_log.read_text(), 60)
-	if not up or board_sim.poll() is not None:
-		board_sim.kill()
-		board_sim.wait()
-		raise AssertionError("the simulated board didn't start: {}".format(sim_log.read_text()[-2000:]))
-	return board_sim
-
-
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, outputs_sim):
+def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, via, outputs_sim):
 	"""
 	The whole path: rows into the results feed, campy-rules, the board's
 	sketch in real time on a pty, with a 60 Hz trigger. A test rule pulses
@@ -481,7 +465,6 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 	after that frame's trigger its pin rose, and campy-rules logs it.
 	"""
 	period_us = 16667
-	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
 	# SIM_CLOCK=host: the simulated board's clock is the computer's, as a real board's crystal. By default it stands
 	# still while the computer holds the simulator up, and on a busy CI runner it fell tens of ms behind between
@@ -489,7 +472,7 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 	# before their triggers once the map caught up (campy-rules matched frame 48 to trigger 47), or 60 ms old (refused
 	# as late). A real board's clock doesn't stop; the pauses below check the test with the simulator held up
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env, iobox=through(via, tmp_path))
 	prefix = name()
 	feed = Feed(prefix)
 	out = str(tmp_path / "live")
@@ -497,7 +480,7 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 		"outputs": {"mark": {"channel": 3, "pin": 5, "pulse_ms": 2}},
 		"rules": [{"name": "every6", "when": {"test": {"every": 6}}, "do": {"output": "mark", "action": "pulse"}}]}
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -531,16 +514,13 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 				# The simulator held up for 30 ms, as a busy computer does, 3 times in 0.3 s (before
 				# campy-rules' next round trip), between pulses (every 6th frame): with the simulator's default clock,
 				# which leaves the 30 ms out, the clock map is 90 ms behind and every pulse after is refused as late
-				pause(board_sim, 0.03)
+				pause(board_sim.proc, 0.03)
 		time.sleep(0.3)
 	finally:
 		runner.stop.set()
 		thread.join(10)
 		feed.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
 	commands = [e for e in events if e["kind"] == "command"]
@@ -692,9 +672,111 @@ def test_board_refuses_an_older_or_newer_sketch():
 		outputs.Board(connection=FakePort(version=3), port="fake", heartbeat=0, sync=0)
 	with pytest.raises(outputs.BoardError, match=r"older campy_outputs \(version 4\).*needs version 5.*USB link.*Upload"):
 		outputs.Board(connection=FakePort(version=4), port="fake", heartbeat=0, sync=0)
-	with pytest.raises(outputs.BoardError, match=r"newer campy_outputs \(version 6\).*Update campy"):
-		outputs.Board(connection=FakePort(version=6), port="fake", heartbeat=0, sync=0)
+	with pytest.raises(outputs.BoardError, match=r"newer campy_outputs \(version 7\).*Update campy"):
+		outputs.Board(connection=FakePort(version=7), port="fake", heartbeat=0, sync=0)
 	assert "not campy_outputs version 5" in outputs.Mismatch("fake", "ok something 2")
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_board_works_with_a_version_5_and_a_version_6_sketch(version):
+	# A rig's campy moves on before its board gets the new sketch: at the first connect, and when a link that failed is
+	# opened again (relink), which asks the version too
+	class Port(FakePort):
+		stalled = False
+
+		def write(self, data):
+			if self.stalled:
+				raise OSError("Write timeout")
+			super().write(data)
+
+	first, second, said = Port(version), Port(version), []
+	board = outputs.Board(connection=first, port="fake", sync=0, relink=5.0, opener=lambda: second,
+		listener=lambda kind, fields, heard_ns, line: said.append((kind, fields)))
+	try:
+		assert board.version == version
+		first.stalled = True # the next heartbeat fails
+		assert until(lambda: any(k == "relink" and f[0] == "back" for k, f in said), 5), said
+		assert not board.lost and board.connection is second
+	finally:
+		board.Close(off=False)
+
+
+def test_a_board_another_link_has_is_said():
+	# campy_outputs 6 answers "err busy <link>" to the id of the link that doesn't have the board: that is what is said,
+	# not that the sketch is missing
+	class BusyPort(FakePort):
+		def write(self, data):
+			with self.lock:
+				self.written.append(data.decode().strip())
+				self.incoming.append(b"err busy uart\r\n")
+
+	opened = []
+	with pytest.raises(outputs.BoardBusy, match=r"is in use from its UART .*link release"):
+		outputs.Board(port="fake", opener=lambda: opened.append(BusyPort()) or opened[-1], heartbeat=0, sync=0)
+	assert len(opened) == outputs.OPEN_TRIES + 1 # asked a few times: the other side may just have gone quiet
+
+
+
+class TakenPort(FakePort):
+	"""A board that says it was taken by the other link before it answers each id, as campy_outputs 6 does until the
+	link that lost it goes on."""
+
+	def write(self, data):
+		if data.decode().strip() == "id":
+			self.Say("link 123456 taken uart")
+		super().write(data)
+
+
+def test_a_board_the_other_link_took_is_lost_even_if_it_can_be_had_back():
+	# The other side may have set other pins, trains and a watchdog, and going on would drive what isn't this program's
+	# setup (found by the review of pull request 857). Told as it happens: no relink is tried
+	first, opened, said = FakePort(), [], []
+	board = outputs.Board(connection=first, port="fake", heartbeat=0, sync=0, relink=5.0,
+		opener=lambda: opened.append(FakePort()) or opened[-1],
+		listener=lambda kind, fields, heard_ns, line: said.append((kind, fields)))
+	try:
+		first.Say("link 123456 taken uart")
+		assert until(lambda: board.lost, 5) and not opened
+		assert "taken over from its UART" in [f for k, f in said if k == "lost"][0][0], said
+	finally:
+		board.Close(off=False)
+
+
+def test_a_board_that_goes_deaf_is_asked_again_and_a_loss_it_never_heard_of_is_found():
+	# The line that says so can be lost (a stalled USB link takes nothing): writes still go, and nothing comes back.
+	# The clock question that gets no answer, with nothing else heard, makes it a link that failed; the board then says
+	# with its id that the other link had it
+	class Deaf(FakePort):
+		deaf = False
+
+		def write(self, data):
+			if self.deaf:
+				with self.lock:
+					self.written.append(data.decode().strip())
+			else:
+				super().write(data)
+
+	first, second, said = Deaf(), TakenPort(), []
+	board = outputs.Board(connection=first, port="fake", sync=0.1, relink=10.0, opener=lambda: second,
+		listener=lambda kind, fields, heard_ns, line: said.append((kind, fields)))
+	try:
+		first.deaf = True
+		assert until(lambda: board.lost, 10), said
+		assert ["down"] == [f[0] for k, f in said if k == "relink"] and "said nothing" in said[-2][1][1], said
+		assert "taken over from its UART" in said[-1][1][0], said
+	finally:
+		board.Close(off=False)
+
+
+def test_a_new_program_isn_t_told_of_an_earlier_one_s_loss():
+	# campy-box started again after its board was taken and given back: the board still says so with each id until it is
+	# told something. This program has everything to say yet
+	board = outputs.Board(connection=TakenPort(), port="fake", heartbeat=0, sync=0, relink=5.0)
+	try:
+		time.sleep(0.1)
+		assert board.version == outputs.VERSION and not board.lost and board.taken is None
+	finally:
+		board.Close(off=False)
 
 
 def test_a_lost_answer_never_goes_to_the_wrong_command():
@@ -1323,8 +1405,9 @@ def test_refractory_counts_from_the_last_start_across_a_release():
 	assert [c[3] for c in r.Step(make_row(4), 110 * ms)[1]] == ["pulse 3 50000"]
 
 
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_while_campy_live_is_gone(tmp_path,
+def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_while_campy_live_is_gone(tmp_path, via,
 		outputs_sim):
 	# The sketch itself, in real time with a 60 Hz trigger: campy-live gone for 2 s (4 x watchdog_ms) while the
 	# cameras record. The session train's pin keeps pulsing on its frames, the laser goes off, the board's watchdog
@@ -1338,17 +1421,16 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 	# 600 ms behind the computer's, campy-rules' clock map put each trigger that much too early, and every "on" was
 	# rightly refused as late (bound_ms 60) and sent again with the next set: ['on', 'on', 'on', ...] (CI, 5, 10 and
 	# 17 December 2026). The simulator is held up below before each run of sets, so every run checks that case
-	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
 	env = dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000", SIM_CLOCK="host")
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env, iobox=through(via, tmp_path))
 	prefix = name()
 	cams = CameraRings(prefix)
 	feed = Feed(prefix, rings=cams.names)
 	out = str(tmp_path / "live")
 	config = dict(LASER_RULE, board={"trigger_pin": 10, "bound_ms": 60, "watchdog_ms": 500})
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -1368,7 +1450,7 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 		# the 90 ms out, every set after is refused as late
 		for _ in range(3):
 			time.sleep(0.07)
-			pause(board_sim, 0.03)
+			pause(board_sim.proc, 0.03)
 	try:
 		assert until(lambda: runner.board is not None and len(runner.board.rises) >= 5 and
 			runner.board.clock.Ready(), 30)
@@ -1391,10 +1473,7 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 		thread.join(10)
 		feed.Close()
 		cams.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	# What campy-rules sent the board through the gap, on its own clock: the heartbeat at its usual pace
 	# (HEARTBEAT_S, 50 ms), quiet for 200 ms or more at most once (a busy runner), never for 500. This is what
@@ -1492,18 +1571,18 @@ def test_inputs_are_set_up_on_the_board():
 		build({"outputs": OUT, "inputs": POKE, "rules": [{"when": {"input": "nose_poke"}, "do": {"output": "laser"}}]})
 
 
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
+def test_live_rules_reward_pokes_from_the_board(tmp_path, via, outputs_sim):
 	"""
 	The whole path with an input: the sketch in real time, a 60 Hz trigger, a poke on A0 (pulled low) every 0.25 s,
 	rows into the results feed. A rule rewards each poke: the board says each edge (logged, with its frame), the
 	rules see it with the next set, and the reward pulse follows.
 	"""
 	period_us = 16667
-	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000;30:500000:250000:40000:1000".format(period_us))
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env, iobox=through(via, tmp_path))
 	prefix = name()
 	feed = Feed(prefix)
 	out = str(tmp_path / "live")
@@ -1511,7 +1590,7 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 		"outputs": {"reward": {"channel": 3, "pin": 5, "pulse_ms": 2}}, "inputs": POKE,
 		"rules": [{"name": "poke", "when": {"input": "poke"}, "do": {"output": "reward", "action": "pulse"}}]}
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -1533,10 +1612,7 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 		runner.stop.set()
 		thread.join(10)
 		feed.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
 	pokes = [e for e in events if e["kind"] == "input" and e["active"] == 1]
@@ -1902,8 +1978,10 @@ def test_reading_a_light_region_takes_microseconds(light_cams):
 	r.Close()
 
 
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_3d(tmp_path, outputs_sim, light_cams):
+def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_3d(tmp_path, via, outputs_sim,
+		light_cams):
 	"""
 	The whole path with an LED in cam1's view: the sketch in real time with a
 	60 Hz trigger; at each trigger the cameras' frames into their live feeds,
@@ -1917,10 +1995,9 @@ def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_
 	frames being replaced before them.
 	"""
 	period_us = 16667
-	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env, iobox=through(via, tmp_path))
 	prefix = name()
 	cams = light_cams(prefix, slots=16)
 	feed = Feed(prefix, rings=cams.names)
@@ -1929,7 +2006,7 @@ def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_
 	config["rules"][0]["do"]["action"] = "pulse"
 	config["board"] = {"trigger_pin": 10, "bound_ms": 200, "watchdog_ms": 250}
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -1963,10 +2040,7 @@ def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_
 		runner.stop.set()
 		thread.join(10)
 		feed.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
 	commands = [e for e in events if e["kind"] == "command"]

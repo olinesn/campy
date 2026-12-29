@@ -100,6 +100,15 @@ class Grab:
 		self.Array = np.zeros((height, width), dtype=np.uint8)
 		self.TimeStamp = number * 25_000_000 # ns, 40 fps
 
+	def GrabSucceeded(self):
+		return True
+
+	def GetCameraContext(self):
+		return 0
+
+	def GetBlockID(self):
+		return self.TimeStamp // 25_000_000 - 1
+
 	def Release(self):
 		pass
 

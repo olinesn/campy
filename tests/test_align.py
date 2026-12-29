@@ -2,6 +2,7 @@
 
 import csv
 import json
+import pathlib
 
 import numpy as np
 import pytest
@@ -33,7 +34,7 @@ def write_csv(path, header, rows):
 
 
 def triggered_camera(root, name, first, last, missed=(), dropped=(), ppm=20.0, lag_ms=6.0,
-		host=True, frame_rate=60, seed=0):
+		host=True, frame_rate=60, seed=0, **meta):
 	"""
 	A camera that made a frame for each of triggers first..last, except the
 	missed ones. campy grabbed the dropped ones but did not write them. Returns
@@ -49,7 +50,7 @@ def triggered_camera(root, name, first, last, missed=(), dropped=(), ppm=20.0, l
 	if host:
 		arrive = [HOST0 + trigger_s(k) * 1e9 + lag_ms * 1e6 + rng.exponential(1.5e6) for _, k in written]
 		np.save(folder / "hosttimes.npy", np.array(arrive, dtype=np.int64))
-	write_meta(folder, cameraName=name, cameraMake="flir", frameRate=frame_rate, cameraTrigger="Line0")
+	write_meta(folder, **dict(dict(cameraName=name, cameraMake="flir", frameRate=frame_rate, cameraTrigger="Line0"), **meta))
 	return dict(written)
 
 
@@ -569,6 +570,91 @@ def test_a_ready_camera_one_trigger_late(tmp_path, start_record):
 	assert summary["cameras"]["CamB"]["start_trigger"] == 2
 	assert {int(r["frame"]): int(r["trigger"]) for r in aligned(tmp_path, "CamB")} == b
 	assert "it missed its first 1" in text
+
+
+def real_twins(root, which):
+	"""
+	Two real cameras of a kind, at 60 Hz on a Dell Pro Tower Plus (28 December 2026), 200 frames each: "same", both exposing for
+	2 ms, and "long", CamA for 20 ms, so that it can take only every other pulse. Their first frames came 0.0 ms apart, then
+	17.9: the 18 ms more of exposure, where a pulse missed would have made it 34.7.
+	"""
+	data = np.load(pathlib.Path(__file__).parent / "align_long_exposure.npz")
+	for name, camera, us in (("CamA", "Camera6_sideR", 20000 if which == "long" else 2000), ("CamB", "Camera7_sideL", 2000)):
+		(root / name).mkdir()
+		t = data["{}_{}_t".format(which, camera)]
+		np.save(root / name / "frametimes.npy", np.array([np.arange(1, len(t) + 1), t]))
+		np.save(root / name / "hosttimes.npy", data["{}_{}_host_ns".format(which, camera)])
+		write_meta(root / name, cameraName=name, cameraMake="flir", frameRate=60, cameraTrigger="Line3", exposureTimeInUs=us)
+
+
+@pytest.mark.parametrize("which, steps", [("same", 1), ("long", 2)])
+def test_a_real_camera_with_a_long_exposure_starts_at_the_pulse_it_took(tmp_path, start_record, which, steps):
+	real_twins(tmp_path, which)
+	start_record(tmp_path, {"CamA", "CamB"})
+	summary, text = run(tmp_path)
+	for name, step in (("CamA", steps), ("CamB", 1)):
+		s = summary["cameras"][name]
+		assert (s["start_trigger"], s["start_from"], s["start_unsure"]) == (1, "ready before the trigger", False), (name, s)
+		assert [int(r["trigger"]) for r in aligned(tmp_path, name)] == list(range(1, 1 + 200 * step, step))
+	assert "it missed its first" not in text
+	assert summary["cameras"]["CamA"].get("exposure_over_shortest_ms") == (18.0 if which == "long" else None)
+
+
+@pytest.mark.parametrize("first, ready", [(1, True), (2, True), (3, True), (1, False), (2, False), (40, False)])
+def test_a_long_exposure_hides_no_missed_pulse_and_makes_none(tmp_path, start_record, first, ready):
+	# 14 ms more than the others', within a frame at 60 Hz, so it keeps up: its frames come 0.84 periods later. Whether campy saw
+	# it ready, or it is placed by arrival times alone, it starts at the pulse it took
+	triggered_camera(tmp_path, "CamA", 1, 600, exposureTimeInUs=2000)
+	triggered_camera(tmp_path, "CamC", 1, 600, seed=3, exposureTimeInUs=2000)
+	b = triggered_camera(tmp_path, "CamB", first, 600, lag_ms=20, seed=6, exposureTimeInUs=16000)
+	start_record(tmp_path, {"CamA", "CamB", "CamC"} if ready else {"CamA", "CamC"})
+	summary, _ = run(tmp_path)
+	s = summary["cameras"]["CamB"]
+	assert (s["start_trigger"], s["start_unsure"]) == (first, False)
+	assert {int(r["frame"]): int(r["trigger"]) for r in aligned(tmp_path, "CamB")} == b
+
+
+@pytest.mark.parametrize("backend, start", [("aravis", 1), ("spinnaker", 2)])
+def test_an_older_aravis_recording_goes_by_the_exposure_in_the_config(tmp_path, start_record, backend, start):
+	# campy 2.14.0 and older wrote no exposureTimeInUs through Aravis, only what the config asked for. Spinnaker always
+	# wrote its own: without it, nothing says the exposure was set
+	triggered_camera(tmp_path, "CamA", 1, 600, cameraBackend=backend, cameraExposureTimeInUs=2000)
+	triggered_camera(tmp_path, "CamB", 1, 600, lag_ms=20, seed=6, cameraBackend=backend, cameraExposureTimeInUs=16000)
+	start_record(tmp_path, {"CamA", "CamB"})
+	summary, _ = run(tmp_path)
+	assert summary["cameras"]["CamB"]["start_trigger"] == start
+
+
+def test_a_long_exposure_beside_a_ratcam(tmp_path):
+	# No camera known to have been ready: the RatCam's pulses place them. What is reported of how long its frames take after
+	# their pulse is still all of it, the exposure with it
+	a = triggered_camera(tmp_path, "CamA", 1, 600, lag_ms=6, exposureTimeInUs=2000)
+	b = triggered_camera(tmp_path, "CamB", 1, 600, lag_ms=20, seed=6, exposureTimeInUs=16000)
+	ratcam(tmp_path, "Eye", 1, 600)
+	summary, _ = run(tmp_path)
+	for name, truth, lag_ms in (("CamA", a, 6), ("CamB", b, 20)):
+		s = summary["cameras"][name]
+		assert (s["start_trigger"], s["start_unsure"]) == (1, False), (name, s)
+		assert {int(r["frame"]): int(r["trigger"]) for r in aligned(tmp_path, name)} == truth
+		assert s["frame_lag_after_pulse_ms"] == pytest.approx(lag_ms - 0.3, abs=0.3)
+
+
+@pytest.mark.parametrize("exposures", [(2000, 2000), (20000, 20000), (None, 20000), ("nan", 20000), ("-5", 20000), ("1e999", 20000),
+	("auto", 20000)])
+def test_arrival_times_stay_as_they_are_without_two_exposures_that_differ(tmp_path, exposures):
+	for name, us in zip(("CamA", "CamB"), exposures):
+		triggered_camera(tmp_path, name, 1, 100, **({} if us is None else {"exposureTimeInUs": us}))
+	for c in align.LoadRecording(str(tmp_path)):
+		assert "over_ns" not in c
+		assert (c["host_ns"] == np.load(tmp_path / c["name"] / "hosttimes.npy")).all()
+
+
+@pytest.mark.parametrize("other", [dict(cameraMake="emu"), dict(cameraTrigger="None")])
+def test_only_a_triggered_flir_camera_s_exposure_counts(tmp_path, other):
+	# An emulated camera exposes nothing, whatever its config says, and a free-running one has no pulse to come after
+	triggered_camera(tmp_path, "CamA", 1, 100, exposureTimeInUs=20000)
+	triggered_camera(tmp_path, "CamB", 1, 100, exposureTimeInUs=2000, **other)
+	assert not any("over_ns" in c for c in align.LoadRecording(str(tmp_path)))
 
 
 def test_ratcam_frames_after_its_last_pulse(tmp_path):
