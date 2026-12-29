@@ -84,7 +84,7 @@ conda activate campy
 cd campy
 ```
 
-**Updating campy** to the newest release, from inside the `campy` folder with the environment active, while nothing records and the panel is closed:
+**Updating campy** to the newest release, from inside the `campy` folder with the environment active, while nothing records (and with the panel closed, if you record from [the page in the browser](recording-a-session.md)):
 ```
 git pull
 pip install -e .

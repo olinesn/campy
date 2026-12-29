@@ -62,7 +62,7 @@ pip install -e .
 ```
 On Linux with FLIR cameras, then run `campy-linux-setup` once (above, in step 3): it asks for your password, says what it did, and `campy-linux-setup --check` says what is missing without changing anything. If it added you to a group, log out and back in.
 They include OpenCV (`opencv-python-headless`), which draws the one window that shows the cameras while campy records ([Seeing the cameras](acquire.md#seeing-the-cameras-displayframerate)); the window itself is Qt's (PyQt5). An environment set up before campy 2.5.2 doesn't have it yet: after updating campy, run `pip install opencv-python-headless`, or `pip install -e .` again. An environment that already has `opencv-python` (with OpenCV's own windows) works as it is: both are the same `cv2`, so don't add the headless one beside it.
-8. On Windows, keep Windows Search out of the conda environments and the recording folder. It indexes the user folder, where conda keeps its environments, and installing or updating one keeps its indexer busy for hours, during recordings too ([Troubleshooting](troubleshooting.md#timing-tests)). In a PowerShell window opened with "Run as administrator" (it opens in another folder, so its first line goes to the campy folder of step 6; change it if yours is elsewhere):
+8. On Windows, keep Windows Search out of the conda environments and the recording folder. It indexes the user folder, where conda keeps its environments, and installing or updating one keeps its indexer busy for hours, during recordings too ([Troubleshooting](troubleshooting.md#timing-tests)). In a PowerShell window opened with "Run as administrator" (it opens in another folder, so its first line goes to the campy folder of step 6; after [Getting started](getting-started.md) or the [Quickstart](quickstart.md), that is `cd $env:USERPROFILE\campy` instead):
 ```
 cd $env:USERPROFILE\Documents\campy\campy
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\windows\exclude_from_search_index.ps1 -AlsoSoftware
@@ -106,17 +106,17 @@ For each encoder the config's cameras use, it records a short test ramp of every
 
 campy never updates itself: it stays at the version you installed until you type the commands below.
 
-**How you hear of a new version.** On campy newer than 2.14.0, the [panel](recording-a-session.md) says `campy 2.15.0 is out` (with the new version's number) near the top of its page, while nothing records. **What changed** opens the release's page and **How to update** this one. **Skip this version** says nothing more until the next version.
+**How you hear of a new version.** On campy newer than 2.14.0, the [panel](recording-a-session.md) says `campy 2.16.0 is out` (with the new version's number) near the top of its page, while nothing records. **What changed** opens the release's page and **How to update** this one. **Skip this version** says nothing more until the next version.
 
-![The line on the panel's page: campy 2.15.0 is out, this computer has 2.14.0, with What changed, How to update and Skip this version](images/panel-newer-release.png)
+![The line on the panel's page: campy 2.16.0 is out, this computer has 2.15.0, with What changed, How to update and Skip this version](images/panel-newer-release.png)
 
-You can also ask at any time, in a terminal with campy's environment active (campy 2.14.0 and older don't have this command yet: there, just update, below):
+You can also ask at any time, in a terminal with campy's environment active (campy 2.14.0 and older don't have this command yet: if it is `not recognized`, or `command not found`, though the prompt starts with `(campy)`, yours is one of those: just update, below):
 ```
 campy-update --check
 ```
 After a check has found a newer version, `campy-acquire` also says so in one line, once a recording has ended well.
 
-**Before you update,** read what changed, on the [releases page](https://github.com/olinesn/campy/releases): at least the settings whose default changed, since those change your recordings when your config doesn't set them. Update between experiments, not during one.
+**Before you update,** read what changed, on the [releases page](https://github.com/olinesn/campy/releases), for every release newer than yours (`pip show campy` says which you have): at least the settings whose default changed, since those change your recordings when your config doesn't set them, and what a release asks you to do after installing it. Update between experiments, not during one.
 
 **To update,** close the panel, with nothing recording. Open a new terminal (on Windows, Miniforge Prompt) and go into your `campy` folder, the one `git clone` made:
 
@@ -129,18 +129,18 @@ conda activate campy
 git pull
 pip install -e .
 ```
-`git pull` downloads the new version. `pip install -e .` installs any package it newly needs, and its last line says `Successfully installed campy-2.15.0` (with the new number). If you also have an environment for [live tracking](live-tracking.md#two-python-environments), it runs campy from the same folder, so update it too, in the same terminal (`campy-live` is the name the Quickstart gives it; its last line says the same):
+`git pull` downloads the new version. `pip install -e .` installs any package it newly needs, and its last line says `Successfully installed campy-2.16.0` (with the new number). If you also have an environment for [live tracking](live-tracking.md#two-python-environments), it runs campy from the same folder, so update it too, in the same terminal (`campy-live` is the name the Quickstart gives it; its last line says the same):
 ```
 conda activate campy-live
 pip install --no-deps -e .
 ```
 
-**Check:** go back to campy's environment and ask again. The second line prints `campy 2.15.0 is the newest release.` (with the number you updated to):
+**Check:** go back to campy's environment and ask again. `campy-update --check` prints `campy 2.16.0 is the newest release.` (with the number you updated to):
 ```
 conda activate campy
 campy-update --check
 ```
-Then, for each config you record with (here Getting started's, `my_camera.yaml`), see that the new version takes it, and make a short test recording:
+Then, for each config you record with (here Getting started's, `my_camera.yaml`), see that the new version takes it, and make a short test recording (stop it with Ctrl+C after a few seconds, and wait until campy has closed the videos):
 ```
 campy-config check my_camera.yaml
 campy-acquire my_camera.yaml
@@ -151,7 +151,14 @@ campy-acquire my_camera.yaml
 copy configs\campy_config_1cam_flir.yaml my_flir.yaml
 git checkout -- configs\campy_config_1cam_flir.yaml
 ```
-(On a Mac or Linux, `cp` instead of `copy`, and `/` as git printed it.) Then run `git pull` again, go on from there, and record with your copy from now on, `my_flir.yaml` here: the original has the example's settings again.
+(On a Mac or Linux, `cp` instead of `copy`, and `/` as git printed it.) Then run `git pull` again, go on from there, and record with your copy from now on, `my_flir.yaml` here: the original has the example's settings again. If a config or a desktop icon names a file you did this to, point it at your copy: with a Basler camera, `cameraSettings:` names a `.pfs` file.
+
+**If the version in the panel's top right corner says `dev`, or `git pull` says `You are not currently on a branch`,** this copy of campy follows its development, or was set to one version, not to the released `master`. If someone else set it up, ask them. To move it to the release and no further, type these two lines in place of `git pull`, with the new version's number, then go on with `pip install -e .`:
+```
+git fetch --tags origin
+git merge --ff-only v2.16.0
+```
+(On `dev`, `git pull` would install work that isn't released yet. If the second line stops with `Not possible to fast-forward`, the copy has changes of its own: ask whoever made them.)
 
 **What the panel's check sends.** Once a day, while it is open and not recording, the panel asks `https://github.com/olinesn/campy/releases/latest` for the newest version's number. It sends nothing about you, the computer or your recordings, not even which campy you have; as with any web page, GitHub sees the network address the request comes from. Without internet it says nothing, and recording doesn't wait for it. To switch it and the notices off, on this computer for your user account:
 ```
