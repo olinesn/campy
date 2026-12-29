@@ -53,7 +53,8 @@ GRID = 8 # cells a side, as calibrat3's coverageFraction
 MIN_CORNERS = 6 # in a camera's view, for it to be usable (calibrat3's --min-corners)
 MIN_COMMON = 10 # the same corners in both cameras, for a shared view (calibrat3's --min-covisible)
 MOVED = 0.02 # of the picture's width: the board moved this far (its corners, on average) since the last view counted
-SETS_PER_S = 5.0 # sets of frames looked at a second, at most: calibrat3 samples 300 of a 60 s recording
+# Sets of frames looked at a second, at most: calibrat3 samples 300 of a 60 s recording. 8 cameras on a slow computer: 1 to 2
+SETS_PER_S = 5.0
 BUSY = 0.5 # of one CPU core at most: after a set that took t seconds, it rests for at least t (1 / BUSY - 1)
 WRITE_EVERY_S = 1.0 # FILE, while it changes
 LATE_S = 5.0 # the first frame looked at is later than this in the recording: the viewer was opened after its start
@@ -432,9 +433,10 @@ class Coverage:
 def ReadReport(folder):
 	"""
 	What campy-live-view last wrote of the recording's coverage (FILE), for the panel: {enough, says, missing, partial
-	(why it counted only a part of the recording, or None), again (record it again: a camera lost frames or ran out
-	of step), lost and adrift (which, as Judge says it), notes (what may be wrong), open (the viewer hasn't said its last word: it is counting, or
-	was ended before it could)}. None when there is none (another recording, no viewer open), or it is being replaced.
+	(why it counted only a part of the recording, or None), again (record it again: a camera lost frames or ran out of
+	step), lost and adrift (which, as Judge says it), notes (what may be wrong), open (the viewer hasn't said its last
+	word: it is counting, or was ended before it could)}. None when there is none (another recording, no viewer open), or
+	it is being replaced.
 	"""
 	try:
 		with open(os.path.join(str(folder), FILE), encoding="utf-8") as f:
@@ -487,10 +489,10 @@ class Slips:
 	number}, those on their own clock.
 
 	Not seen here: a camera on its own clock at the trigger's very rate (within CLOCKS_APART), which is only ever late by
-	the same time (Coverage.Judge notes that); a frame that campy dropped itself (the encoder too far behind), which campy-acquire says; one lost in
-	the last SLIPPED_SETS looks; and one never sent before the first look, whose camera is only ever out of step (Judge
-	asks about the trigger then, and says this too). A camera without timestamps goes by when its frames came, and is
-	never called adrift.
+	the same time (Coverage.Notes says that); a frame that campy dropped itself (the encoder too far behind), which
+	campy-acquire says; one lost in the last SLIPPED_SETS looks; and one never sent before the first look, whose camera is
+	only ever out of step (Judge asks about the trigger then, and says this too). A camera without timestamps goes by when
+	its frames came, and is never called adrift.
 	"""
 
 	def __init__(self, cameras, rate=0.0, slots=8):
