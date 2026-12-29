@@ -57,6 +57,21 @@ def test_clean_drawings_pass_and_get_contact_sheets(tmp_path, capsys):
         assert (tmp_path / "sheets" / f"sheet-{theme}.png").stat().st_size > 0
 
 
+def test_chrome_is_started_without_the_macos_keychain(tmp_path, monkeypatch):
+    # Every start (the two contact sheets and the check), with no real Chrome, so that CI runs this
+    started = []
+
+    def run(args, **kwargs):
+        started.append(args)
+        return figcheck.subprocess.CompletedProcess(args, 0, stdout="FIGCHECK\n\nEND", stderr="")
+
+    monkeypatch.setattr(figcheck.subprocess, "run", run)
+    assert figcheck.check("chrome", [("clean", _svg([]))], str(tmp_path / "sheets")) == []
+    assert len(started) == 3
+    for args in started:
+        assert "--use-mock-keychain" in args
+
+
 def test_no_match_is_an_error(tmp_path):
     assert figcheck.main(["--dir", str(tmp_path), "nothing"]) == 2
 

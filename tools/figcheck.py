@@ -100,7 +100,10 @@ def check(chrome, svgs, sheets=None):
     """Problems found (a list of lines), or None if Chrome gave no report. Writes contact sheets to sheets if set."""
     with tempfile.TemporaryDirectory() as tmp:
         prof = os.path.join(tmp, "profile")
-        flags = [chrome, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={prof}"]
+        # --use-mock-keychain: without it, Chrome on macOS asks the login keychain, and where there is none (a test
+        # run with a HOME of its own) macOS puts "Keychain Not Found" on the screen
+        flags = [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--use-mock-keychain",
+                 f"--user-data-dir={prof}"]
         if sheets:
             os.makedirs(sheets, exist_ok=True)
             h = int(sum(_height(s) for _, s in svgs)) + 20
