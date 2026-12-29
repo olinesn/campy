@@ -614,7 +614,7 @@ def open_panel(world, python, config, *more, env=None):
 	port = 18900 + os.getpid() % 90 * 10
 	log = open(str(world.tmp / "panel.txt"), "ab")
 	proc = subprocess.Popen([str(python), "-m", "campy.session", "panel", str(config), "--no-browser", "--port", str(port)] + list(more),
-		cwd=str(world.tmp), env=dict(os.environ, CAMPY_UPDATE_CHECK="", PYTHONUNBUFFERED="1", **(env or {})), stdout=log, stderr=log,
+		cwd=str(world.home), env=dict(os.environ, CAMPY_UPDATE_CHECK="", PYTHONUNBUFFERED="1", **(env or {})), stdout=log, stderr=log,
 		stdin=subprocess.DEVNULL)
 	return proc, address(world, proc)
 
