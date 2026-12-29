@@ -1860,8 +1860,7 @@ class Panel:
 			args += ["--notes", notes]
 		every = fields.get("all_cameras")
 		if isinstance(every, bool) and self.Video() and every != self.config.AllCameras():
-			# The page's "Start only if every camera is ready", when it was changed: left as the config has it, the
-			# recording is the config's own, an older box.all_cameras' included
+			# The page's "Start only if every camera is ready", when it was changed
 			args += ["--requireAllCameras", str(every)]
 		# Into session.json's fields, with the config's own (sessionFields): the LED powers, the animal count, the switches
 		more = {}
@@ -2275,8 +2274,7 @@ class Panel:
 			"fields": {"experiment": str(self.config.Value("experiment", "") or "").replace("None", ""),
 				"animal_ids": ", ".join(str(a) for a in (self.config.Value("animalIds", []) or [])),
 				"copy_to": self.CopyTo(), "copy_delete": self.CopyDelete(), "copy_box": self.copy_box,
-				"all_cameras": self.config.AllCameras(), "all_cameras_held": self.config.AllCameras() and
-				not self.config.Value("requireAllCameras")}, # by box.all_cameras: the page says what that does
+				"all_cameras": self.config.AllCameras()},
 			"led_power": {"leds": self.LedNames(), "last": LedRemembered(LedPowerFile(), self.config.path)}
 				if self.LedNames() else None,
 			"ephys": self.Ephys().Status() if self.Ephys() is not None else None,

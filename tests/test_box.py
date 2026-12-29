@@ -955,7 +955,8 @@ def test_a_camera_not_ready_the_pulses_start_with_the_others(tmp_path, alerts):
 
 
 def test_with_all_cameras_one_not_ready_holds_the_pulses(tmp_path, alerts):
-	# box.all_cameras (--all-cameras): every camera or no pulses, as before; now an alert says why, once
+	# --all-cameras, for a campy-acquire started by hand without requireAllCameras (campy-session gives both, and the
+	# recording ends): every camera or no pulses, and an alert says why, once
 	folder = tmp_path / "rec"
 	folder.mkdir()
 	session_json(folder, [True, False])
@@ -967,7 +968,7 @@ def test_with_all_cameras_one_not_ready_holds_the_pulses(tmp_path, alerts):
 		assert "camgo 600" not in port.Sent() and runner.state is None
 		(key, severity, text), = alerts
 		assert (key, severity) == ("session/campy-box-cameras", "critical")
-		assert text == ("campy-box: no camera pulses for this recording, so no frames: box.all_cameras (--all-cameras) "
+		assert text == ("campy-box: no camera pulses for this recording, so no frames: --all-cameras "
 			"starts them only with every camera, and campy stopped waiting without Camera1 (not ready after 30 s "
 			"(readyTimeoutSec)). Stop, and start again.")
 		assert said.count(text) == 1

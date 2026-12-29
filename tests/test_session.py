@@ -1447,7 +1447,7 @@ def test_a_rig_whose_box_board_makes_the_camera_pulses_needs_its_box(tmp_path):
 	s = session.Session(c, lock=False)
 	assert s.CameraArgs() == ["--camera-fps", "60.0", "--camera-frames", "1800", "--camera-pins", "12,13",
 		"--cameras-when-ready", "--sync-pin", "9", "--sync-pulse-ms", "10", "--sync-gap-ms", "200,1000"]
-	# box.all_cameras: the pulses only with every camera ready
+	# box.all_cameras, requireAllCameras' older name: the pulses only with every camera ready
 	every = session.Config(str(write_config(tmp_path / "c.yaml", rig, box={"task": "t.yaml", "all_cameras": True})))
 	assert session.Session(every, lock=False).CameraArgs()[:8] == ["--camera-fps", "60.0", "--camera-frames", "1800",
 		"--camera-pins", "12,13", "--cameras-when-ready", "--all-cameras"]

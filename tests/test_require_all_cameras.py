@@ -431,7 +431,7 @@ def test_campy_session_without_the_setting_records_with_the_other_camera(tmp_pat
 
 
 @pytest.mark.parametrize("general, old, wanted", [
-	(None, None, False), (None, True, True), (None, False, False), # box.all_cameras alone: as before
+	(None, None, False), (None, True, True), (None, False, False), # box.all_cameras alone: the same setting
 	(True, None, True), (True, False, True), (False, True, False), (False, None, False)]) # else requireAllCameras decides
 def test_the_two_settings_give_one_answer(tmp_path, general, old, wanted):
 	(tmp_path / "t.yaml").write_text("x: 1\n")
@@ -442,27 +442,42 @@ def test_the_two_settings_give_one_answer(tmp_path, general, old, wanted):
 		return session.Config(str(write_config(tmp_path / "c.yaml", dict(rig, **more), box=section)))
 	c = config(**({} if general is None else {"requireAllCameras": general}))
 	assert c.AllCameras() is wanted and ("--all-cameras" in session.Session(c).CameraArgs()) is wanted
+	# What campy-acquire gets: without it, box.all_cameras left a recording without pulses running until it was stopped
+	assert yaml.safe_load(c.AcquireYaml())["requireAllCameras"] is wanted
+	line, = [text for text in c.AcquireYaml().splitlines() if text.startswith("requireAllCameras:")]
+	assert ("c.yaml:" in line and session.BY_BOX in line) is (general is None and wanted), line # and where it came from
 	if general is not None: # the command line says it just as well (the panel's box)
 		c = session.Config(str(write_config(tmp_path / "c.yaml", rig, box=section)), ["--requireAllCameras", str(general)])
-		assert c.AllCameras() is wanted
+		assert c.AllCameras() is wanted and yaml.safe_load(c.AcquireYaml())["requireAllCameras"] is wanted
 	# With another trigger, box.all_cameras has never had a say
 	c = config(triggerController="None", **({} if general is None else {"requireAllCameras": general}))
-	assert c.AllCameras() is bool(general)
+	assert c.AllCameras() is bool(general) and yaml.safe_load(c.AcquireYaml())["requireAllCameras"] is bool(general)
 
 
 @POSIX
-def test_a_boxs_board_sends_no_camera_pulse_and_the_session_ends(tmp_path, home, outputs_sim): # noqa: F811
-	# triggerController: box: campy-acquire refuses, campy-box reads that in its session.json and never starts the pulses
+@pytest.mark.parametrize("by_box", [False, True], ids=["requireAllCameras", "box.all_cameras"])
+def test_a_boxs_board_sends_no_camera_pulse_and_the_session_ends(tmp_path, home, outputs_sim, by_box): # noqa: F811
+	# triggerController: box: campy-acquire refuses, campy-box reads that in its session.json and never starts the pulses.
+	# The same by the older box.all_cameras alone, where the recording ran on without a frame until someone stopped it
 	log = tmp_path / "sim.log"
 	with SimBoard(outputs_sim, log, "ready campy_outputs") as board:
 		(tmp_path / "task.yaml").write_text(BOX_TASK.replace("TRIALS", "1000"))
 		config, clips = emu_session(tmp_path, home, 60)
 		one_camera_gone(clips)
-		set_on(config, triggerController="box", startArduino=False, digitalPins=[12, 13], readyTimeoutSec=300,
-			box={"task": str(tmp_path / "task.yaml"), "port": board.port})
+		rig = dict(triggerController="box", startArduino=False, digitalPins=[12, 13], readyTimeoutSec=300,
+			box=dict({"task": str(tmp_path / "task.yaml"), "port": board.port}, **({"all_cameras": True} if by_box else {})))
+		if by_box:
+			with open(str(config), "a") as f:
+				f.write(yaml.safe_dump(rig))
+		else:
+			set_on(config, **rig)
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=150)
-	assert proc.returncode == manifest.NOT_STARTED_CODE, "".join(lines)
+		proc.reader.join(30)
+	out = "".join(lines)
+	assert proc.returncode == manifest.NOT_STARTED_CODE, out
+	assert ("requireAllCameras is on here by the config's box.all_cameras: true" in out) is by_box
+	assert "Stop, and start again" not in out # campy-box's alert about a recording left without pulses
 	folder = the_folder(clips)
 	refused(folder, "Camera1")
 	assert not [w for w in map(str.split, log.read_text().splitlines()) if len(w) == 3 and w[1] in ("12", "13") and
@@ -496,15 +511,14 @@ def test_the_pages_box_starts_from_the_config_and_holds_for_one_recording(tmp_pa
 	assert p.Status()["fields"]["all_cameras"] is bool(written) # not remembered
 
 
-def test_a_config_with_box_all_cameras_alone_is_left_as_it_was_unless_the_page_changes_it(tmp_path, home): # noqa: F811
-	# The older setting still does what it did from the panel too, and the note says so: no pulses, stopped by hand
+def test_box_all_cameras_ticks_the_pages_box_and_unticking_it_decides(tmp_path, home): # noqa: F811
 	(tmp_path / "t.yaml").write_text("x: 1\n")
 	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "videoFolder": str(tmp_path / "data"), "triggerController": "box",
 		"startArduino": False, "digitalPins": [12]}, box={"task": "t.yaml", "all_cameras": True})
 	p = panel.Panel(str(config), browser=False)
-	fields = p.Status()["fields"]
-	assert (fields["all_cameras"], fields["all_cameras_held"]) == (True, True)
+	assert p.Status()["fields"]["all_cameras"] is True
 	assert p.Args({"all_cameras": True}) == [] and p.Args({"all_cameras": False}) == ["--requireAllCameras", "False"]
+	assert session.Config(str(config), ["--requireAllCameras", "False"]).AllCameras() is False
 
 
 def test_the_pages_note_and_banner_fit_the_rig():
@@ -513,11 +527,10 @@ def test_the_pages_note_and_banner_fit_the_rig():
 		"is on, and not every camera was ready (Camera1: x)"}}
 	out = run_node(fns + """
 const L = %s, P = Object.assign({devices: {pico: {}}}, L);
-console.log(JSON.stringify({plain: allCamsNote(false, false), held: allCamsNote(true, false), pico: allCamsNote(false, true),
+console.log(JSON.stringify({plain: allCamsNote(false), pico: allCamsNote(true),
   banner: failedStart("ready", L).text, picoBanner: failedStart("ready", P).text}));
 """ % json.dumps(failed))
-	assert "Not ticked: the cameras that are ready record" in out["plain"] and "press Stop then" not in out["plain"]
-	assert "box.all_cameras" in out["held"] and "press Stop then" in out["held"]
+	assert "Not ticked: the cameras that are ready record" in out["plain"]
 	assert "the Pico starts only once every camera is ready" in out["pico"] and "without the others" not in out["pico"]
 	assert "untick" in out["banner"] and "untick" not in out["picoBanner"] # with a Pico, unticking wouldn't help
 
