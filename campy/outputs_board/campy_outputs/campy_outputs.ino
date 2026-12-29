@@ -71,7 +71,9 @@
 //   UART only id takes it: noise on D0 (a Pi starting up) can look like a command, so all else there is dropped.
 // - The owner keeps it through its own watchdog. The other link's id takes it only once the owner has said nothing for
 //   longer than the watchdog's time, whatever is on; before that it is answered "err busy usb" or "err busy uart".
-//   Then every output goes low, as alloff, the camera and sync pulses go on, and the link that lost it is told (link).
+//   Then every output goes low, as alloff, the camera and sync pulses go on, and the link that lost it is told (link
+//   ... taken): at once if it can take the line, and again before the answer to each id it says once it has the board
+//   back, until it says something else. The other one may have set the board up differently meanwhile.
 //   "link release" gives it up at once.
 // - A line on the UART that came with a framing error (or a break), or with bytes no command has, is dropped whole: a
 //   number that lost a digit is another command. linkwatch is USB's only: over the UART it answers "ok linkwatch 0".
@@ -155,7 +157,7 @@
 //   camwd <t_us>                      camwatch stopped them (the host said nothing for that long)
 //   camerr hw=<n> frames=<n>          the timer's count and the frames said differ
 //   link <t_us> reattached <n>        the USB link was dropped and attached again (n: how many times since power-up)
-//   link <t_us> taken <usb|uart>      said to the link that had the board: the other one has it now
+//   link <t_us> taken <usb|uart>      said to the link that had the board: the other one took it (at t_us)
 // Every line waits its turn in a queue and goes out as USB takes it, in pieces if need be, between the board's
 // timed changes: never waited for. The Nano ESP32's USB serial buffer holds 64 bytes, so a line that didn't fit
 // at once used to be dropped (status, about 110 characters, always was). Lines are dropped, and counted in
@@ -288,6 +290,7 @@ bool ReadLink(int link, int64_t until);
 bool Heard(int link, char* text);
 void Claim(int link);
 void SayAside(int link, const char* text);
+void TakenLine(int link, char* text, size_t size);
 void Say(const char* line);
 void Queue(const char* line);
 bool SendSome();
@@ -390,6 +393,9 @@ struct HostLine {
 };
 HostLine heard[2];
 int64_t uart_bad_at = -UART_BAD_US; // when the UART's last framing error was seen
+int64_t uart_rx_at = -UART_BAD_US;  // when its last byte was read
+bool half_said[2] = {false, false}; // the last line it was sent has no end yet: whatever comes next starts with one
+int64_t taken_at[2] = {-1, -1};     // when the other link took the board from this one, -1: it knows, or it didn't
 
 
 uint64_t Micros64() {
@@ -564,8 +570,10 @@ void SayAside(int link, const char* text) {
   if (link == ON_UART && !UART_LINK) { return; }
   if (link == ON_USB && !Serial) { return; }
   char piece[LINE_BYTES];
-  snprintf(piece, sizeof piece, "%s\r\n", text);
-  if (Room(link) >= (int) strlen(piece)) { Put(link, piece); }
+  snprintf(piece, sizeof piece, "%s%s\r\n", half_said[link] ? "\r\n" : "", text);
+  if (Room(link) < (int) strlen(piece)) { return; }
+  Put(link, piece);
+  half_said[link] = false;
 }
 
 
@@ -1917,6 +1925,11 @@ const char* LinkName(int link) {
 }
 
 
+void TakenLine(int link, char* text, size_t size) {
+  snprintf(text, size, "link %lld taken %s", (long long) taken_at[link], LinkName(link == ON_UART ? ON_USB : ON_UART));
+}
+
+
 void Claim(int link) {
   // The board is link's now. Taken from the other one (silent for longer than the watchdog's time): everything low
   // first, as alloff; the camera and sync pulses go on
@@ -1927,25 +1940,28 @@ void Claim(int link) {
     linkwatch_us = 0;
   }
   if (said_to != link) {
-    if (q_sent > 0) { SayAside(said_to, ""); } // the end of a line half said
+    if (q_sent > 0) { half_said[said_to] = true; }
     q_len = 0;
     q_sent = 0;
   }
   if (from != NOBODY) {
-    char text[40];
-    snprintf(text, sizeof text, "link %lld taken %s", (long long) Now(), LinkName(link));
-    SayAside(from, text);
+    taken_at[from] = Now();
+    char text[48];
+    TakenLine(from, text, sizeof text);
+    SayAside(from, text); // lost if it can't take it now (a stalled USB link): said again with its next id
   }
   owner = link;
   said_to = link;
+  if (half_said[link]) { Queue(""); }
+  half_said[link] = false;
 }
 
 
 bool Heard(int link, char* text) {
   // A whole line from a link: run, if the link has the board or takes it with this line. False: dropped
   int64_t now = Now();
+  bool id = strcmp(text, "id") == 0;
   if (owner != link) {
-    bool id = strcmp(text, "id") == 0;
     if (owner == NOBODY ? !(id || link == ON_USB) : !(id && now - last_heard > watchdog_us)) {
       if (id) { SayAside(link, owner == ON_UART ? "err busy uart" : "err busy usb"); }
       return false;
@@ -1953,6 +1969,16 @@ bool Heard(int link, char* text) {
     Claim(link);
   }
   last_heard = now;
+  if (taken_at[link] >= 0) {
+    // The other link had the board since this one did: said with every id until this one goes on (hb and time say
+    // nothing of that), so an answer that got lost doesn't hide it
+    if (id) {
+      char said[48];
+      TakenLine(link, said, sizeof said);
+      Say(said);
+    }
+    else if (strcmp(text, "time") != 0 && strcmp(text, "hb") != 0) { taken_at[link] = -1; }
+  }
   Command(text);
   return true;
 }
@@ -1965,6 +1991,13 @@ bool ReadLink(int link, int64_t until) {
   if (link == ON_UART) {
     if (UartError()) { uart_bad_at = Now(); h.bad = true; }
     if (Waiting(link) <= 0) { return false; } // (without reading the clock: a quiet UART leaves version 5's timing be)
+    t = Now();
+    if (h.bad && t - uart_rx_at > UART_BAD_US && t - uart_bad_at > UART_BAD_US) {
+      // Junk and then silence: what comes now is a line of its own, not the end of that one. (A host sends a line in
+      // one piece.) Else a glitch on an idle wire would swallow the next command, however much later it came
+      h.len = 0;
+      h.bad = false;
+    }
   }
   while ((t = Now()) < until && Waiting(link) > 0) {
     int c = ReadByte(link);
@@ -1973,6 +2006,7 @@ bool ReadLink(int link, int64_t until) {
       last_rx = t; // (the loop's own clock read: one more would move the simulated board's timing)
       link_armed = true;
     }
+    else { uart_rx_at = t; }
     if (c == '\n' || c == '\r') {
       if (link == ON_UART && UartError()) { uart_bad_at = t; }
       bool drop = h.len == 0 || h.bad || (link == ON_UART && t - uart_bad_at < UART_BAD_US);

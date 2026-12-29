@@ -824,6 +824,30 @@ def test_a_dead_owner_s_board_goes_to_the_other_link_and_the_camera_pulses_go_on
 	assert lost[-1][1].split()[0] == "link"
 
 
+def test_the_link_that_lost_the_board_hears_of_it_with_its_next_ids_until_it_goes_on(outputs_sim):
+	# USB so slow that it can't take the line when the UART takes the board (10 bytes a ms, 20 lines waiting). When USB
+	# has the board back, each id says it, with the time it happened, until USB says something other than hb and time
+	later = [(0.2, ["id", "time", "hb"]), (0.25, ["id", "on 0", "id"])]
+	edges, usb, uart = run_links(outputs_sim, 0.4, ["watchdog 50"] + ["status"] * 20, later, [(0.06, ["id"])],
+		inputs="", usb="10:1000")
+	after = [line.split()[0] + " " + line.split()[2 if line.startswith("link") else 1] for t, line in usb if t > 200000
+		and line]
+	assert all(line.count("link") + line.count("ok ") <= 1 for _, line in usb), usb # no line glued to a half-said one
+	assert after[:7] == ["link taken", "ok campy_outputs", "ok time", "link taken", "ok campy_outputs", "ok on",
+		"ok campy_outputs"], usb
+	assert len({line for _, line in lines(usb, "link")}) == 1 and abs(int(lines(usb, "link")[0][1].split()[1]) - 60000) < 2000
+
+
+def test_a_glitch_on_an_idle_uart_doesn_t_swallow_the_next_command(outputs_sim):
+	# A Pi that starts up leaves half a byte on the wire, and 0.1 s later says its first line
+	edges, usb, uart = run_links(outputs_sim, 0.3, [], [], [(0.05, ["~00id"]), (0.1, ["id"])], inputs="")
+	assert answers(uart) == ["ok campy_outputs 6"]
+	env = dict(os.environ, SIM_UART="1", SIM_INPUT="", SIM_USB_TX=USB)
+	argv = [outputs_sim, "400000", "", "50000u:id\n", "100000u:~00~f8", "200000u:pulse 0 1000\n"] # no line's end
+	out = subprocess.run(argv, capture_output=True, text=True, check=True, env=env).stdout
+	assert "ok pulse 0" in out
+
+
 def test_the_new_owner_finds_everything_low(outputs_sim):
 	# The owner dies with an output on, a train running and a link armed. The other link's id is refused until the
 	# watchdog's time is over, and by its answer all of that is off: a poke fires nothing, no train pulse follows. The
@@ -883,5 +907,7 @@ def test_a_half_said_line_never_joins_the_next_ones(outputs_sim):
 	edges, usb, uart = run_links(outputs_sim, 0.4, ["watchdog 50"] + ["status"] * 20, [], [(0.06, ["id", "time"])],
 		inputs="", usb="10:1000")
 	assert [a.split()[1] for a in answers(uart)] == ["campy_outputs", "time"]
-	assert all(line.startswith(("ok status t=", "ok watchdog", "ready ", "link ", "wd ")) or line == "" or
-		"ok status t=".startswith(line[:12]) for _, line in usb), usb
+	edges, usb, uart = run_links(outputs_sim, 0.4, ["watchdog 50"] + ["status"] * 20, [(0.2, ["id"])],
+		[(0.06, ["id"])], inputs="", usb="10:1000")
+	assert usb[-1][1] == "ok campy_outputs 6" and usb[-2][1].startswith("link ") and \
+		usb[-3][1].startswith("ok status t=") and not usb[-3][1].endswith("lost=0"), usb # half of it, and its end

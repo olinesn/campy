@@ -700,10 +700,9 @@ def test_board_works_with_a_version_5_and_a_version_6_sketch(version):
 		board.Close(off=False)
 
 
-def test_a_board_another_link_has_is_said_and_one_taken_over_is_asked_for_again():
+def test_a_board_another_link_has_is_said():
 	# campy_outputs 6 answers "err busy <link>" to the id of the link that doesn't have the board: that is what is said,
-	# not that the sketch is missing. And a board the other link took tells the one that lost it ("link <t> taken
-	# <link>"): nothing it says is heard any more, so it is a link that failed, not one that is quiet
+	# not that the sketch is missing
 	class BusyPort(FakePort):
 		def write(self, data):
 			with self.lock:
@@ -715,14 +714,66 @@ def test_a_board_another_link_has_is_said_and_one_taken_over_is_asked_for_again(
 		outputs.Board(port="fake", opener=lambda: opened.append(BusyPort()) or opened[-1], heartbeat=0, sync=0)
 	assert len(opened) == outputs.OPEN_TRIES + 1 # asked a few times: the other side may just have gone quiet
 
-	first, second, said = FakePort(), FakePort(), []
-	board = outputs.Board(connection=first, port="fake", heartbeat=0, sync=0, relink=5.0, opener=lambda: second,
+
+
+class TakenPort(FakePort):
+	"""A board that says it was taken by the other link before it answers each id, as campy_outputs 6 does until the
+	link that lost it goes on."""
+
+	def write(self, data):
+		if data.decode().strip() == "id":
+			self.Say("link 123456 taken uart")
+		super().write(data)
+
+
+def test_a_board_the_other_link_took_is_lost_even_if_it_can_be_had_back():
+	# The other side may have set other pins, trains and a watchdog, and going on would drive what isn't this program's
+	# setup (found by the review of pull request 857). Told as it happens: no relink is tried
+	first, opened, said = FakePort(), [], []
+	board = outputs.Board(connection=first, port="fake", heartbeat=0, sync=0, relink=5.0,
+		opener=lambda: opened.append(FakePort()) or opened[-1],
 		listener=lambda kind, fields, heard_ns, line: said.append((kind, fields)))
 	try:
 		first.Say("link 123456 taken uart")
-		assert until(lambda: any(k == "relink" and f[0] == "back" for k, f in said), 5), said
-		assert "taken over from its UART" in [f[1] for k, f in said if k == "relink"][0], said
-		assert board.connection is second
+		assert until(lambda: board.lost, 5) and not opened
+		assert "taken over from its UART" in [f for k, f in said if k == "lost"][0][0], said
+	finally:
+		board.Close(off=False)
+
+
+def test_a_board_that_goes_deaf_is_asked_again_and_a_loss_it_never_heard_of_is_found():
+	# The line that says so can be lost (a stalled USB link takes nothing): writes still go, and nothing comes back.
+	# The clock question that gets no answer, with nothing else heard, makes it a link that failed; the board then says
+	# with its id that the other link had it
+	class Deaf(FakePort):
+		deaf = False
+
+		def write(self, data):
+			if self.deaf:
+				with self.lock:
+					self.written.append(data.decode().strip())
+			else:
+				super().write(data)
+
+	first, second, said = Deaf(), TakenPort(), []
+	board = outputs.Board(connection=first, port="fake", sync=0.1, relink=10.0, opener=lambda: second,
+		listener=lambda kind, fields, heard_ns, line: said.append((kind, fields)))
+	try:
+		first.deaf = True
+		assert until(lambda: board.lost, 10), said
+		assert ["down"] == [f[0] for k, f in said if k == "relink"] and "said nothing" in said[-2][1][1], said
+		assert "taken over from its UART" in said[-1][1][0], said
+	finally:
+		board.Close(off=False)
+
+
+def test_a_new_program_isn_t_told_of_an_earlier_one_s_loss():
+	# campy-box started again after its board was taken and given back: the board still says so with each id until it is
+	# told something. This program has everything to say yet
+	board = outputs.Board(connection=TakenPort(), port="fake", heartbeat=0, sync=0, relink=5.0)
+	try:
+		time.sleep(0.1)
+		assert board.version == outputs.VERSION and not board.lost and board.taken is None
 	finally:
 		board.Close(off=False)
 

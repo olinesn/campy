@@ -27,7 +27,11 @@ after it failed gets a USB port reset from the computer's side, once (Linux only
 USBDEVFS_RESET on the board's own USB device, as if it had been plugged in again
 while the chip runs on; the listener hears ("relink", ["reset", what happened])):
 on a real Nano ESP32 the board's own re-attach left its USB stuck once in 4
-stalls, and a port reset cleared it.
+stalls, and a port reset cleared it. A board that answers nothing at all for ANSWER_TIMEOUT_S after it was asked the time is a link that
+failed too: the writes still go, and nothing comes back.
+
+A board that the other link took (campy_outputs 6: a Raspberry Pi on its UART, while this program is on its USB, or the
+other way round) is lost, even if it can be had back: the other side may have set it up differently.
 
 Needs pyserial (campy's own requirement) only to open a real port: tests pass
 a connection of their own (and an opener for relink).
@@ -139,13 +143,24 @@ def VersionOf(text):
 	return version
 
 
+LINKS = {"usb": "its USB port", "uart": "its UART (D0 and D1)"} # as the board names them (err busy, link ... taken)
+
+
+def TakenBy(text):
+	# Which link took the board from this one: from its "link <t_us> taken <link>" line in text, None if there's none
+	for line in text.splitlines():
+		words = line.split()
+		if len(words) == 4 and words[0] == "link" and words[2] == "taken":
+			return LINKS.get(words[3], words[3])
+	return None
+
+
 def Busy(port, line):
 	# What to say when the board answered id with line, "err busy <who>"
 	who = line.split()[2] if len(line.split()) > 2 else "another link"
-	name = {"usb": "its USB port", "uart": "its UART (D0 and D1), where a Raspberry Pi has it"}.get(who, who)
 	return ("The outputs board on {} is in use from {}. It is free again once that side has said nothing for longer "
 		"than its watchdog's time (a quarter of a second, unless it was set longer), or gives it up (link release).".format(
-		port, name))
+		port, LINKS.get(who, who)))
 
 
 def Mismatch(port, line):
@@ -269,7 +284,10 @@ class Board:
 		self.rises = collections.OrderedDict() # frame k -> board us, the newest RISES
 		self.last_sent = 0.0
 		self.lost = False
+		self.version = None # the sketch's, once it has answered id
 		self.taken = None # the link that took the board from this one (campy_outputs 6's "link <t> taken <link>")
+		self.last_heard = time.monotonic()
+		self.unanswered = None # when the clock question that got no answer was asked
 		self.error = None
 		self.stopping = threading.Event()
 		self.thread = threading.Thread(target=self.Run, name="campy-outputs", daemon=True)
@@ -379,6 +397,7 @@ class Board:
 				return
 			heard_ns = clock.HostNs()
 			if data:
+				self.last_heard = time.monotonic()
 				buffer += data
 				while b"\n" in buffer:
 					raw, buffer = buffer.split(b"\n", 1)
@@ -388,10 +407,14 @@ class Board:
 			now = time.monotonic()
 			try:
 				if self.taken is not None:
-					# Nothing this program says is heard any more: as a link that failed (Relink asks for the board again)
-					who, self.taken = self.taken, None
-					raise BoardError("the board was taken over from {} after this program had said nothing for longer "
-						"than the watchdog's time".format(who))
+					# Nothing this program says is heard any more, and what it told the board may be gone
+					raise BoardError(self.Taken())
+				if self.relink and not data and self.unanswered is not None:
+					# Judged only after a read that found nothing: a program held up itself finds the answers waiting
+					asked, self.unanswered = self.unanswered, None
+					if self.last_heard < asked:
+						raise BoardError("the outputs board has said nothing for {:.1f} s, asked the time".format(
+							time.monotonic() - asked))
 				if self.alive is not None and not self.alive():
 					continue # stuck: no heartbeat, no clock question either (a command too keeps the watchdog quiet)
 				if self.heartbeat and now - self.last_sent >= self.heartbeat:
@@ -404,7 +427,7 @@ class Board:
 					return
 				self.error = str(e) if isinstance(e, BoardError) else \
 					"could not write to the outputs board: {}".format(e)
-				if self.relink and self.Relink():
+				if self.relink and self.taken is None and self.Relink():
 					buffer = b""
 					continue
 				self.lost = True
@@ -447,6 +470,11 @@ class Board:
 				got = self.Ask(conn, "id")
 				if VersionOf(got) not in WORKS_WITH:
 					raise BoardError("answered {!r}".format(got[-100:]))
+				self.taken = TakenBy(got)
+				if self.taken is not None:
+					self.error = self.Taken()
+					conn.close()
+					return False
 				got = self.Ask(conn, "time")
 				t = int(got.split("ok time ")[1].split()[0])
 				if t < self.board_us:
@@ -462,7 +490,8 @@ class Board:
 			with self.lock:
 				self.connection = conn
 				self.relinking = False
-				self.last_sent = time.monotonic()
+				self.last_sent = self.last_heard = time.monotonic()
+				self.unanswered = None
 			seconds = (clock.HostNs() - down_ns) / 1e9
 			if self.log is not None:
 				self.log.write("{} relink: back after {:.2f} s\n".format(clock.HostNs(), seconds))
@@ -526,10 +555,17 @@ class Board:
 		raise BoardError("no answer to {!r}".format(command))
 
 	def SafeSync(self):
+		asked = time.monotonic()
 		try:
 			self.SyncOnce()
+		except BoardError:
+			self.unanswered = asked # Run judges it: nothing heard since then either, and the link has failed
 		except Exception:
 			pass
+
+	def Taken(self):
+		return ("the board was taken over from {}, after this program had said nothing for longer than the watchdog's "
+			"time: what it was told may be gone".format(self.taken))
 
 	def Fail(self):
 		# Whoever waits for an answer hears that none will come
@@ -576,8 +612,9 @@ class Board:
 			self.rises[k] = t
 			while len(self.rises) > RISES:
 				self.rises.popitem(last=False)
-		if kind == "link" and len(words) == 4 and words[2] == "taken":
-			self.taken = {"uart": "its UART", "usb": "its USB port"}.get(words[3], words[3]) # the reading thread acts on it
+		if TakenBy(line) is not None:
+			if self.version is not None: # else an earlier program's loss, said as this one asks for the board
+				self.taken = TakenBy(line) # the reading thread acts on it
 			return
 		if self.listener is not None:
 			self.listener(kind, words[1:], heard_ns, line)
