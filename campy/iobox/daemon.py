@@ -60,6 +60,7 @@ TAKE_S = 20.0 # taken from USB only once it has been silent this long: campy tri
 WANTED_S = 5.0 # and only for a program that asked for it this lately (refused, campy closes and asks again)
 ALLOFF_TRIES = 3 # then the board is asked who it is again
 CHECK_S = 1.0 # nobody connected: the board's time, asked this often, tells whether it is there and hasn't restarted
+WHO_S = 60.0 # and how many lines it dropped, this often
 ANSWER_S = 1.0 # a command unanswered this long, with nothing else heard from the board: it isn't there
 REPLACE_S = 0.5 # a program silent this long gives way to a new one from its computer: SocketLink has given up by then
 STATUS_S = 1.0
@@ -102,14 +103,16 @@ class Hub:
 		self.pending = collections.deque() # commands the board owes an answer: (who, the answer's word, asked at, line)
 		self.board_heard = now
 		self.board_us = None # the board's clock, the latest seen
+		self.uart_dropped = None # lines the board dropped for a framing error, since its power-up
 		self.ask_at = now
 		self.safe = False # the last alloff since a program was there is answered: the daemon may send hb
 		self.alloff, self.alloff_at, self.alloff_tries = None, now, 0
 		self.wanted_at = None # when a program last asked for a board that USB has
-		self.beat_at = self.check_at = now
+		self.beat_at = self.check_at = self.who_at = now
 		self.beats, self.beats_at = 0, now # the daemon's own hb since the log last said how many
 		self.status_at = now
-		self.counts = dict(clients=0, cut_silent=0, replaced=0, refused=0, board_down=0, board_restarts=0)
+		self.counts = dict(clients=0, cut_silent=0, replaced=0, refused=0, board_down=0, board_restarts=0,
+			lost_answers=0)
 		self.Forget()
 
 	def Forget(self):
@@ -209,7 +212,7 @@ class Hub:
 		if n >= len(self.pending):
 			return # nobody's: asked before the board was asked who it is again
 		for _ in range(n):
-			self.pending.popleft()
+			self.Lost(self.pending.popleft()[3])
 		who, word, _, _ = self.pending.popleft()
 		if word == "time" and words[0] == "ok" and len(words) > 2 and words[2].isdigit():
 			if self.board_us is not None and int(words[2]) < self.board_us:
@@ -235,8 +238,17 @@ class Hub:
 		elif words[1:3] == ["link", "who"] and len(words) > 3:
 			self.HasIt(words, now)
 
+	def Lost(self, line):
+		# On a UART it can be the command that was lost, not only its answer: then the board never did it
+		self.counts["lost_answers"] += 1
+		self.log("iobox: no answer to {!r}: it, or its answer, was lost on the wire".format(line))
+
 	def HasIt(self, words, now):
-		# ok link who <usb|uart|none> <ms since its last line>
+		# ok link who <usb|uart|none> <ms since its last line> <UART lines the board dropped>
+		if len(words) > 5 and words[5].isdigit():
+			self.uart_dropped = int(words[5])
+		if self.state == "up" and words[3] == "uart":
+			return # asked for that number
 		silent_s = int(words[4]) / 1000.0 if len(words) > 4 and words[4].isdigit() else 0.0
 		wanted = self.wanted_at is not None and now - self.wanted_at < WANTED_S
 		if words[3] == "usb" and not (wanted and silent_s >= TAKE_S):
@@ -435,7 +447,8 @@ class Hub:
 			if self.board_heard < asked:
 				self.Down("it doesn't answer {!r}".format(line), now)
 				return
-			self.pending.popleft() # heard since: that answer was lost, the board is there
+			self.pending.popleft()
+			self.Lost(line) # heard since: the board is there
 		if not self.safe:
 			if now - self.alloff_at > ASK_S:
 				self.alloff_tries += 1
@@ -449,12 +462,15 @@ class Hub:
 		if now - self.check_at >= CHECK_S:
 			self.check_at = now
 			self.Send("time", now)
+			if now - self.who_at >= WHO_S:
+				self.who_at = now
+				self.Send("link who", now)
 		elif now - self.beat_at >= min(HEARTBEAT_S, self.watchdog_s / 3):
 			self.Send("hb", now)
 
 	def Status(self):
 		return dict(board=self.state, why=self.why, version=self.version, board_us=self.board_us,
-			client=self.client.host if self.client is not None else None, safe=self.safe,
+			client=self.client.host if self.client is not None else None, safe=self.safe, uart_dropped=self.uart_dropped,
 			watchdog_ms=int(round(1e3 * self.watchdog_s)), camwatch_ms=int(round(1e3 * self.camwatch_s)), **self.counts)
 
 	def Finish(self, now):

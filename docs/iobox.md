@@ -52,7 +52,7 @@ The aim: no failure leaves an output on, and nothing sent during a failure happe
 
 ## Listening, and the log
 
-- **Port 7401** is for listening only, by as many as like: every line the board says as `<ns> <line>`, and each second `<ns> iobox status {...}` (whether the board is there, who has it, its watchdog, and counts of what went wrong).
+- **Port 7401** is for listening only, by as many as like: every line the board says as `<ns> <line>`, and each second `<ns> iobox status {...}` (whether the board is there, who has it, its watchdog, and counts of what went wrong: `lost_answers`, commands that got no answer, and `uart_dropped`, lines the board dropped for a framing error, asked each minute while no program is connected).
 - **The log**, `<log-dir>/<date>/iobox-d.log`, has every line both ways: `<ns> <line>` from the board, `<ns> > <line>` from the program, `<ns> iobox > <line>` from the daemon itself, `<ns> iobox: ...` for what happened. The daemon's own heartbeats are counted, not written.
 - Times are the Pi's clock, in nanoseconds since 1970 (UTC).
 

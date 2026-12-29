@@ -51,6 +51,7 @@ class Bench:
 		self.now, self.sent, self.watched, self.log = 0.0, [], [], []
 		self.answers = True # False: the board hears, and says nothing; or the words it doesn't answer
 		self.owner, self.silent_ms = "none", 0 # who has it, and how long that one has said nothing
+		self.dropped = 0 # lines it dropped for a framing error
 		self.epoch = 0.0
 		self.waiting = [] # what the board has heard and not answered yet
 		self.hub = daemon.Hub(self.Board, self.watched.append, self.log.append, self.now)
@@ -78,7 +79,7 @@ class Bench:
 		if words[0] == "hb" or self.answers is False or (self.answers is not True and words[0] in self.answers):
 			return
 		if line == "link who":
-			self.Says("ok link who {} {}".format(self.owner, self.silent_ms))
+			self.Says("ok link who {} {} {}".format(self.owner, self.silent_ms, self.dropped))
 			return
 		if self.owner == "usb" and words[0] != "id":
 			return
@@ -458,6 +459,28 @@ def test_answers_go_to_whoever_asked():
 	for line in ("ok on 0 5 -1 -1", "t 7 100", "ok box t=1", "ok alloff 6", "err unknown command", "ok stray"):
 		b.Says(line)
 	assert pc.Said() == [] and other.Said() == ["t 7 100", "err unknown command"]
+
+
+def test_what_was_lost_on_the_wire_is_counted():
+	# A command with no answer may never have run. Found when a later command is answered, or after a second in which
+	# the board said something else; and the lines the board itself dropped, asked each minute with nobody connected
+	b = Bench()
+	pc = b.Open()
+	b.answers = {"on", "off"}
+	b.Say(pc, "on 0", "status")
+	b.Run(0.02)
+	assert b.hub.Status()["lost_answers"] == 1 and pc.closed is None
+	assert "iobox: no answer to 'on 0': it, or its answer, was lost on the wire" in b.log
+	b.Say(pc, "off 0")
+	for _ in range(12):
+		b.Beat(pc, 0.1)
+		b.Says("t 1 1000")
+	assert b.hub.Status()["lost_answers"] == 2 and pc.closed is None
+	b.answers, b.dropped = True, 7
+	b.hub.Closed(pc.client, "", b.now)
+	assert b.hub.Status()["uart_dropped"] == 0
+	b.Run(61.0)
+	assert b.hub.Status()["uart_dropped"] == 7 and b.hub.state == "up" and b.hub.counts["board_down"] == 0
 
 
 def test_what_isn_t_a_command_never_reaches_the_board():
