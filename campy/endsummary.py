@@ -107,14 +107,19 @@ def LogTotals(folder):
 	return out
 
 
+# Each make's count, in metadata.csv, of the frames a camera lost before they reached campy
+CAMERA_LOST = ("flirFramesLost", "baslerFramesLost", "ratcamFramesLost")
+
+
 def Cameras(folder):
 	"""
 	Each camera's end, in the order of its folder's name: {name, closed (its
 	totals found), grabbed, held, dropped, lost (in stopped ffmpegs),
-	camera_lost (before reaching campy), gone and gone_s (the frames, and
-	seconds, it was unplugged for before it came back), incomplete, errors,
-	queue_s (writeQueueMaxSec), unread ((the file, the error) of one of its
-	files that can't be opened just now, else None)}.
+	camera_lost (before reaching campy, by metadata.csv's camera_lost_key),
+	gone and gone_s (the frames, and seconds, it was unplugged for before it
+	came back), incomplete, errors, queue_s (writeQueueMaxSec), unread ((the
+	file, the error) of one of its files that can't be opened just now, else
+	None)}.
 	"""
 	cams, log, held = [], None, None
 	for name, meta in post.Cameras(folder).items():
@@ -126,9 +131,10 @@ def Cameras(folder):
 		cam = {"name": name, "closed": "framesWritten" in v, "grabbed": Int(v.get("totalFrames")),
 			"held": Int(v.get("framesWritten")), "dropped": Int(v.get("framesDropped")) or 0,
 			"lost": Int(v.get("framesLostInEncoder")) or 0,
-			"camera_lost": (Int(v.get("flirFramesLost")) or 0) + (Int(v.get("ratcamFramesLost")) or 0),
+			"camera_lost": sum(Int(v.get(k)) or 0 for k in CAMERA_LOST),
+			"camera_lost_key": next((k for k in CAMERA_LOST if Int(v.get(k))), None),
 			"gone": Int(v.get("framesWhileGone")) or 0, "gone_s": Int(v.get("secondsGone")) or 0,
-			"incomplete": Int(v.get("flirFramesIncomplete")) or 0,
+			"incomplete": (Int(v.get("flirFramesIncomplete")) or 0) + (Int(v.get("baslerFramesIncomplete")) or 0),
 			"errors": [v[k] for k in ("cameraError", "videoError", "frameTimesError") if v.get(k)],
 			"queue_s": v.get("writeQueueMaxSec"), "unread": unread}
 		if not cam["closed"]:
@@ -179,8 +185,9 @@ def CameraLines(cams, apart=False):
 			listing(lost, "lost"))))
 	early = [c for c in closed if c["camera_lost"]]
 	if early:
-		lines.append(("bad", "{} of {} lost frames before they reached campy (flirFramesLost): {}".format(len(early),
-			Plural(n, "camera"), listing(early, "camera_lost", of=False))))
+		keys = ", ".join(k for k in CAMERA_LOST if any(c.get("camera_lost_key") == k for c in early))
+		lines.append(("bad", "{} of {} lost frames before they reached campy ({}): {}".format(len(early),
+			Plural(n, "camera"), keys, listing(early, "camera_lost", of=False))))
 	gone = [c for c in closed if c["gone"]]
 	if gone:
 		lines.append(("bad", "{} of {} lost frames while unplugged, before being plugged back in: {}".format(len(gone),

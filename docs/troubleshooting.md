@@ -112,6 +112,10 @@ Before pull request 816, such an error closed the panel (or ended `campy-session
 
 **`the camera's frame ID skipped 99 frames: they were lost before reaching campy`** (`flirFramesLost` in `metadata.csv`). Frames were lost on the camera, its USB link or in Spinnaker: campy took frames too slowly, or the USB link is too slow for this frame size and rate. Such a camera numbers its later frames one lower than the others ([Stop Recording](acquire.md#stop-recording)).
 
+**`the camera's block ID skipped 3 frames: they were lost before reaching campy`** (`baslerFramesLost` in `metadata.csv`). The same, on a Basler camera. When some `arrived incomplete` (`baslerFramesIncomplete`), pylon could not receive them whole, and campy left them out of the video: check the camera's cable and its USB port or network card. pylon's error code is in campy's message as it happens (`a frame arrived incomplete (pylon error 0x...)`).
+
+**The launch check says a Basler camera's exposure `is longer than a frame`, or that its exposure `and the readout and sending of a ... frame take longer than a frame`.** The camera can't be ready for each trigger at `frameRate`, and it ignores a trigger that comes too soon, so the video would miss frames. Shorten `ExposureTime` in pylon Viewer and save the `.pfs` file again (more light makes up for it), make the picture smaller there, or lower `frameRate` and the trigger's rate ([The launch check](encoding.md#scaling-the-number-of-cameras)).
+
 **A video can't be opened after a crash: `moov atom not found`.** It was written as a plain MP4 (`fragmentedVideo: False`), whose index is written only as ffmpeg closes it. Keep the default, `fragmentedVideo: True`, so a video stays readable up to its last second ([Video that survives a crash](acquire.md#video-that-survives-a-crash-fragmentedvideo)).
 
 **A video cut off by a power cut won't open in MATLAB on a Mac.** Copy it into a new file: `ffmpeg -fflags +discardcorrupt -i 0.mp4 -c copy 0-repaired.mp4` ([Video that survives a crash](acquire.md#video-that-survives-a-crash-fragmentedvideo)).

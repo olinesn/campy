@@ -1,7 +1,7 @@
 """
 """
 import sys
-from campy.cameras import unicam
+from campy.cameras import framecount, unicam
 try:
 	import PySpin
 except ImportError as e: # one line, not a traceback, from campy-acquire and campy-aim
@@ -1673,10 +1673,6 @@ STREAM_COUNTERS = (
 	"StreamDroppedFrameCount", # frames it dropped before campy took them (bufferMode NewestOnly, NewestFirst)
 	)
 
-# An incomplete frame is said at most this often, with the count so far (as
-# unicam.DropFrame says the frames it drops)
-INCOMPLETE_REPORT_SEC = 5
-
 # Each open camera and its FrameCount, by id(camera): GrabFrame is given only
 # the camera. The camera is kept with it, so that no other object takes its id
 # while it is here.
@@ -1691,20 +1687,16 @@ def Counts(camera):
 	return entry[1]
 
 
-class FrameCount:
+class FrameCount(framecount.FrameCount):
 	"""
 	What a camera loses before its frames reach campy, counted as it records:
-	the frames its FrameID skipped, the incomplete frames GrabFrame left out,
-	and the camera's and Spinnaker's counters as its acquisition started.
+	the frames its FrameID skipped, the incomplete frames GrabFrame left out
+	(framecount.FrameCount), and the camera's and Spinnaker's counters as its
+	acquisition started.
 	"""
 
 	def __init__(self, name):
-		self.name = name
-		self.frameID = None # the last frame's FrameID: None before the first, or after one it could not read
-		self.counted = False # FrameID has stepped forward once, so lost counts something
-		self.lost = 0 # frames FrameID skipped
-		self.incomplete = 0 # incomplete frames left out
-		self.reported = float("-inf") # when they were last said
+		super().__init__(name)
 		self.started = {} # CAMERA_COUNTERS and STREAM_COUNTERS as the acquisition started
 
 	def Start(self, camera):
@@ -1713,36 +1705,15 @@ class FrameCount:
 		self.started = ReadCounters(camera)
 
 	def Frame(self, image):
-		"""
-		Each frame GrabFrame returns. FrameID goes up by 1 from one frame the
-		camera makes to the next, so a bigger step is frames that never
-		reached campy. A step back, or none, is FrameID starting over (a
-		counter that wraps, or was reset), not frames lost: counting goes on
-		from there. A frame whose FrameID cannot be read breaks the count, so
-		nothing is counted across it. A FrameID that never steps forward (a
-		camera that sends no FrameID chunk, read as 0) counts nothing, and
-		leaves flirFramesLost out.
-		"""
+		# Each frame GrabFrame returns. No FrameID chunk (read as 0, or not at all): flirFramesLost is left out
 		try:
 			frameID = int(GetFrameID(image.GetChunkData()))
 		except Exception:
-			self.frameID = None
-			return
-		if self.frameID is not None and frameID > self.frameID:
-			self.lost += frameID - self.frameID - 1
-			self.counted = True
-		self.frameID = frameID
+			frameID = None
+		self.Step(frameID)
 
 	def Incomplete(self, status, frameNumber):
-		# An incomplete frame left out: counted, and said at most every
-		# INCOMPLETE_REPORT_SEC. Said for every one, a camera on a failing USB
-		# link printed a line per frame.
-		self.incomplete += 1
-		now = time.perf_counter()
-		if now - self.reported >= INCOMPLETE_REPORT_SEC:
-			self.reported = now
-			Say("{}: a frame arrived incomplete (image status {}). Left out {} incomplete frames so far (latest: "
-				"after frame {}).".format(self.name, ImageStatusText(status), self.incomplete, frameNumber))
+		super().Incomplete("image status {}".format(ImageStatusText(status)), frameNumber)
 
 
 def ImageStatusText(status):

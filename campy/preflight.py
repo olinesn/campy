@@ -38,8 +38,8 @@ FAILs; "warn" reports and records anyway; "off" skips the check.
             the other checks use that size
   camera    each camera's cameraSelection picks a device that was found;
             each camera can run at frameRate with campy's settings, and
-            (FLIR) sends frames of frameWidth x frameHeight: each is opened,
-            set up as a recording sets it up, and read
+            (FLIR) sends frames of frameWidth x frameHeight: each FLIR and
+            Basler camera is opened, set up as a recording sets it up, and read
 """
 
 import os, re, sys, json, shlex, shutil, socket, tempfile, subprocess
@@ -1072,7 +1072,7 @@ def CheckDisk(cams, params, table, report):
 # ------------------------------------------------------------------ frame rate
 
 def CameraLimits(systems, cam):
-	# What limits this camera's frame rate (flir.FrameRateLimits), or None for a
+	# What limits this camera's frame rate (FrameRateLimits in flir.py and basler.py), or None for a
 	# make that cannot say. Opens the camera briefly, before its own process does.
 	make = cam["cameraMake"]
 	if "deviceList" not in systems.get(make, {}) or cam["cameraSerialNo"] is None:
@@ -1090,15 +1090,19 @@ def FrameRateReason(cam, limits, rate):
 	causes = []
 	if frame and link and link / frame < rate:
 		causes.append((link / frame, "its USB link is limited to {:.0f} MB/s (DeviceLinkThroughputLimit), "
-			"and {:.1f} MB frames at {:g} fps need {:.0f} MB/s. Set cameraLinkLimitMBps to \"auto\" (the default), "
-			"which raises a limit that is too low, or to a higher number".format(
-			link / 1e6, frame / 1e6, rate, frame * rate / 1e6)))
+			"and {:.1f} MB frames at {:g} fps need {:.0f} MB/s. {}".format(
+			link / 1e6, frame / 1e6, rate, frame * rate / 1e6, limits.get("linkAdvice") or "Set cameraLinkLimitMBps to "
+			"\"auto\" (the default), which raises a limit that is too low, or to a higher number")))
 	if exposure and 1e6 / exposure < rate:
-		causes.append((1e6 / exposure, "its exposure, {:.0f} us (cameraExposureTimeInUs), is longer "
-			"than a frame at {:g} fps ({:.0f} us)".format(exposure, rate, 1e6 / rate)))
+		causes.append((1e6 / exposure, "its exposure, {:.0f} us ({}), is longer than a frame at {:g} fps ({:.0f} us)".format(
+			exposure, limits.get("exposureSetting") or "cameraExposureTimeInUs", rate, 1e6 / rate)))
 	if cap and cap < rate:
 		causes.append((cap, "AcquisitionFrameRate caps it at {:.1f} fps "
 			"(AcquisitionFrameRateEnable is on)".format(cap)))
+	if not causes and exposure and limits.get("exposureSetting"):
+		return "its exposure, {:.0f} us ({}), and the readout and sending of a {}x{} frame take longer than a frame at " \
+			"{:g} fps ({:.0f} us)".format(exposure, limits["exposureSetting"], cam["frameWidth"], cam["frameHeight"],
+			rate, 1e6 / rate)
 	if not causes:
 		return "its sensor reads out {}x{} frames no faster".format(cam["frameWidth"], cam["frameHeight"])
 	return min(causes)[1]
@@ -1109,14 +1113,15 @@ def FrameRateFinding(cam, limits):
 	rate = float(cam["frameRate"])
 	fps = limits.get("fps")
 	who = "{} ({})".format(cam["cameraName"], cam["cameraSerialNo"])
+	unsure = "; {}".format(limits["exposureUnsure"]) if limits.get("exposureUnsure") else ""
 	if not fps:
-		return WARN, "{}: could not read the highest frame rate it can run at".format(who)
+		return WARN, "{}: could not read the highest frame rate it can run at{}".format(who, unsure)
 	if fps < rate:
-		return FAIL, "{} can run at only {:.1f} fps with campy's settings, below frameRate {:g}: {}.".format(
-			who, fps, rate, FrameRateReason(cam, limits, rate))
+		return FAIL, "{} can run at only {:.1f} fps with campy's settings, below frameRate {:g}: {}.{}".format(
+			who, fps, rate, FrameRateReason(cam, limits, rate), limits.get("tooSlow") or "")
 	close = rate > WARN_FRACTION * fps
-	return (WARN if close else OK), "{}: up to {:.1f} fps with campy's settings; frameRate {:g}{}".format(
-		who, fps, rate, " is close to that" if close else "")
+	return (WARN if close or unsure else OK), "{}: up to {:.1f} fps with campy's settings; frameRate {:g}{}{}".format(
+		who, fps, rate, " is close to that" if close else "", unsure)
 
 
 def FrameSizeFinding(cam, limits):
