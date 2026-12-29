@@ -51,7 +51,7 @@ campy-align wrote for a camera this one doesn't align is set aside
 (aligned.old.csv), so that nothing reads it.
 """
 
-import argparse, ast, csv, json, os, sys
+import argparse, ast, csv, hashlib, json, os, sys
 import numpy as np
 
 from campy import newfiles, segments, strictjson, syncmatch, triggercheck
@@ -88,6 +88,23 @@ def ReadMetadata(path):
 				except (ValueError, SyntaxError):
 					meta[row[0]] = row[1]
 	return meta
+
+
+def TimesSha256(folder):
+	"""
+	A camera's frame times, as a SHA-256 of frametimes.npy and hosttimes.npy: alignment.json keeps it, so that what reads an
+	aligned.csv can tell it from another recording's, whose frames are numbered 1, 2, 3, ... too.
+	"""
+	h = hashlib.sha256()
+	for name in ("frametimes.npy", "hosttimes.npy"):
+		h.update(name.encode())
+		try:
+			with open(os.path.join(folder, name), "rb") as f:
+				for block in iter(lambda: f.read(1 << 20), b""):
+					h.update(block)
+		except FileNotFoundError:
+			pass
+	return h.hexdigest()
 
 
 def ReadColumns(path):
@@ -714,6 +731,7 @@ def CameraSummary(c):
 		"start_from": c["start_how"],
 		"start_unsure": bool(c["unsure"]),
 		"period_ms_own_clock": round(c["period"] * 1e3, 5),
+		"frame_times_sha256": TimesSha256(c["folder"]),
 		})
 	if c["ratcam"]:
 		s.update({

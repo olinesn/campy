@@ -67,7 +67,7 @@ campy-match ./test/2026-10-18_17-30-05
 
 In LUC3D, open the `matched` folder itself. Don't mix the copies with the recording's tracking files or labels: those count the recorded videos' frames, and `frames.csv` translates between the two.
 
-**What the copies hold.** Only the triggers that every matched camera has a frame for, so every picture is real. One trigger missed by one camera is left out of all the copies. The copies then play straight across the gap: use `t_s` in `frames.csv` for times and speeds, not the frame number. `frames.csv` counts a video's frames from 0 (`matched_frame`, `<camera>_video_frame`), and campy's own frame numbers (`<camera>_frame`) from 1, as in `aligned.csv`.
+**What the copies hold.** Only the triggers that every matched camera has a frame for, so every picture is real. One trigger missed by one camera is left out of all the copies. The copies then play straight across the gap: use `t_s` in `frames.csv` for times and speeds, not the frame number. `frames.csv` counts a video's frames from 0 (`matched_frame`, `video_frame:<camera>`), and campy's own frame numbers (`frame:<camera>`) from 1, as in `aligned.csv`. `matched.json` counts the triggers left out because some camera has no frame for them (`triggers_left_out`) apart from those that no camera has a frame for (`triggers_no_camera_has`: a pause of the trigger, usually).
 
 **Quality and time.** A camera with nothing taken out, or only frames at its end, is copied without re-encoding, and checked packet by packet. (A video with B-frames, from the CPU encoder, sometimes can't be cut at that frame, and is re-encoded.) A frame inside a video can't be taken out without re-encoding the whole video. That is done with libx264 (`veryfast`, CRF 14; `--crf` sets another). So a single trigger missed by one of 8 cameras re-encodes the other 7. Measured on 1280x1024 noisy gray frames, with 16 threads:
 
@@ -82,14 +82,15 @@ At CRF 14 an hour at 60 fps is about 11 minutes for each camera, plus reading th
 **When it refuses.** `campy-match` goes by `campy-align` alone, and writes nothing when that isn't sure which trigger each frame is. It says which camera and why:
 
 - a camera that did not keep to the trigger, or may not have ([Which cameras kept to the trigger](sync.md#which-cameras-kept-to-the-trigger)); one whose first trigger could be off by one, or was only assumed; or one with frames off the trigger's beat (`irregular_steps` in `alignment.json`);
-- an `alignment.json` from an earlier campy: run `campy-align` again;
+- a camera that took no frame, or never opened;
+- an `alignment.json` from an earlier campy, or from an earlier recording in the same folder: run `campy-align` again;
 - a camera that did not close its recording, or whose video has other frames than `aligned.csv`;
 - a camera whose video is in several files that aren't joined yet: it gives the command that joins them;
 - more than 1 % of the triggers left out, and more than 5 s of them. A camera unplugged for ten minutes would cost every other camera those ten minutes. `--max-lost 20` allows 20 %.
 
 `--leave-out Camera3` matches the other cameras without that one. A RatCam is always left out, since it runs on its own clock and has no frame per trigger (its `aligned.csv` places its frames), and so is a camera that wasn't triggered.
 
-**Checks.** The copies are written to `matched.being-written`, and get the name `matched` only when every camera's has passed: as many frames as it should have, evenly timed, and in a re-encoded one every frame decoded again and compared with the frame it came from, by 64 of its pixels. `matched` is in the recording's folder, so the copy step copies, checks and (when you ask for that) deletes it with the rest. To make the copies again, use `--force`.
+**Checks.** The copies are written to `matched.being-written`, and get the name `matched` only when every camera's has passed: as many frames as it should have, evenly timed, and in a re-encoded one every frame decoded again and compared with the frame it came from, by 64 of its pixels. `matched` is in the recording's folder, so the copy step copies, checks and (when you ask for that) deletes it with the rest. To make the copies again, use `--force`. It refuses when `matched` also holds files that `campy-match` didn't make, such as a project saved there, and names them: move them first. One `campy-match` at a time writes in a recording. If it says that `matched.being-written` is there and none is running, delete that folder.
 
 ## Calibration recordings are marked
 

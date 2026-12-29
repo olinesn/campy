@@ -12,14 +12,14 @@ The recording's own files are only read. The copies go into a folder of their ow
 
   <recording>/matched/<camera>/<the video's name>.matched.mp4
   <recording>/matched/frames.csv     each matched frame's trigger and time (t_s, as in aligned.csv), and for each camera
-                                     campy's number of that frame (<camera>_frame) and its place in the recording's own
-                                     video (<camera>_video_frame). Places count from 0, campy's numbers from 1
+                                     campy's number of that frame (frame:<camera>) and its place in the recording's own
+                                     video (video_frame:<camera>). Places count from 0, campy's numbers from 1
   <recording>/matched/matched.json   how each copy was made, the triggers that are in none, the cameras left out and why
 
 Which frame is which trigger is campy-align's to say, and only its (aligned.csv, alignment.json). Where it isn't sure,
 nothing is matched: a camera that did not keep to the trigger or may not have (trigger_check), one whose first trigger
-could be off by one or was assumed, or whose frames did not come in whole periods. The message names the camera;
---leave-out matches the others without it. A RatCam runs on its own clock, with no frame per trigger, so it is always
+could be off by one or was assumed, or whose frames did not come in whole periods; nor when a camera of the recording took
+no frame at all. The message names the camera; --leave-out matches the others without it. A RatCam runs on its own clock, with no frame per trigger, so it is always
 left out (its aligned.csv still places it), and so is a camera that wasn't triggered.
 
 A camera that was gone for long would cost every other camera those frames: when the matching leaves out more than
@@ -36,18 +36,22 @@ How each copy is made
 
 Checked before anything is kept: the video has a frame for each of aligned.csv's rows; the copy has the frames it should,
 evenly timed; and in a re-encoded one, every frame is decoded again and held against the frame it was made from, by
-SAMPLES of its pixels. The folder gets its name only once every camera's copy has passed: never half a set.
+SAMPLES of its pixels. The folder gets its name only once every camera's copy has passed: never half a set. One run at a time
+writes it (Claim), and --force replaces only what campy-match itself made (Strangers).
 """
 
-import argparse, csv, hashlib, os, shutil, subprocess, sys, tempfile, time
+import argparse, csv, glob, hashlib, os, platform, shutil, subprocess, sys, tempfile, time
 
 import numpy as np
+import psutil
 
-from campy import align, segments, strictjson, triggercheck, videoread
+from campy import align, newfiles, segments, strictjson, triggercheck, videoread
 
 MATCHED = "matched"                # the copies' folder, in the recording's
 WRITING = "matched.being-written"  # its name until every copy has been checked
 REPLACED = "matched.being-removed" # an earlier one's, once --force has a new one to put in its place
+OWNER = "campy-match.json"         # in WRITING: the process that is writing it
+LITTER = (".ds_store", "thumbs.db", "desktop.ini") # what macOS and Windows leave in a folder somebody looked at
 FRAMES_CSV, MATCHED_JSON = "frames.csv", "matched.json"
 SCHEMA = "campy-matched/1"
 MAX_LOST_PERCENT, MAX_LOST_S = 1.0, 5.0
@@ -102,7 +106,9 @@ def Quoted(folder):
 
 def Doubt(said):
 	"""Why campy-align's word on a camera (its part of alignment.json) isn't sure enough to match its frames, or None."""
-	if "trigger_check" not in said or said.get("aligned") and "irregular_steps" not in said:
+	if not said.get("aligned") and "trigger_check" not in said and isinstance(said.get("frames"), int) and said["frames"] < 3:
+		return "it has only {} frames".format(said["frames"])
+	if "trigger_check" not in said or said.get("aligned") and not {"irregular_steps", "frame_times_sha256"} <= set(said):
 		return "alignment.json is from an earlier campy, which didn't check it as this one does: run campy-align again"
 	why = said.get("trigger_check_why")
 	if not said.get("aligned") or said["trigger_check"] == triggercheck.REFUSED:
@@ -122,6 +128,8 @@ def Doubt(said):
 def ReadRows(cam, said):
 	"""cam's rows of aligned.csv, held against alignment.json's word on it and against frametimes.npy."""
 	stale = "{}: its aligned.csv is not of {}: run campy-align again"
+	if align.TimesSha256(cam.folder) != said["frame_times_sha256"]:
+		raise MatchError(stale.format(cam.name, "these frame times (an earlier recording's, in the same folder?)"))
 	try:
 		with open(os.path.join(cam.folder, align.ALIGNED), newline="") as f:
 			rows = list(csv.DictReader(f))
@@ -150,6 +158,8 @@ def FindVideo(cam):
 		raise MatchError("{}: it did not close its recording (campy killed, a power cut), so which of its frames its "
 			"video holds isn't certain".format(cam.name))
 	name = str(cam.meta.get("videoFilename", ""))
+	if name and newfiles.CalibrationNames(name) and not os.path.isfile(os.path.join(cam.folder, name)):
+		name = os.path.join(newfiles.CALIBRATION_FOLDER, name) # where a calibration recording's videos are
 	try:
 		video = os.path.join(cam.folder, segments.VideoFor(cam.folder, name)) if name else ""
 	except segments.NeedsJoin as e:
@@ -168,18 +178,24 @@ def ReadCameras(folder, leave_out=()):
 	found = {}
 	for name in sorted(os.listdir(folder)):
 		path = os.path.join(folder, name)
-		if os.path.isfile(os.path.join(path, "metadata.csv")) and os.path.isfile(os.path.join(path, "frametimes.npy")):
+		if os.path.isfile(os.path.join(path, "metadata.csv")):
 			meta = align.ReadMetadata(os.path.join(path, "metadata.csv"))
 			called = str(meta.get("cameraName", name)) # as campy-align names it
 			if called in found:
 				raise MatchError("two camera folders are named {} in their metadata.csv".format(called))
 			found[called] = Camera(called, path, meta)
 	if not found:
-		raise MatchError("no camera folders (with metadata.csv and frametimes.npy) in {}".format(folder))
-	unknown = sorted(set(leave_out) - set(found))
+		raise MatchError("no camera folders (with metadata.csv) in {}".format(folder))
+	named = SessionCameras(folder)
+	unknown = sorted(set(leave_out) - set(found) - named)
 	if unknown:
 		raise MatchError("--leave-out: no camera {} in the recording (it has {})".format(", ".join(unknown),
-			", ".join(found)))
+			", ".join(sorted(set(found) | named))))
+	for name in sorted(named - set(found)):
+		if name in leave_out:
+			out[name] = "left out as asked (--leave-out)"
+		else:
+			doubts.append("{}: session.json names it, and it recorded nothing".format(name))
 	for name, cam in found.items():
 		if name in leave_out:
 			out[name] = "left out as asked (--leave-out)"
@@ -189,13 +205,16 @@ def ReadCameras(folder, leave_out=()):
 			out[name] = "it wasn't triggered: nothing ties its frames to the others'"
 		else:
 			cams.append(cam)
-	if len(cams) < 2:
+	if len(cams) + len(doubts) < 2:
 		raise NothingToMatch("{} on the trigger, and matching takes two{}".format("no camera" if not cams else
 			"only one camera ({})".format(cams[0].name), "".join("; {}: {}".format(n, why) for n, why in out.items())))
 	alignment = ReadAlignment(folder)
 	for cam in cams:
 		said = alignment["cameras"].get(cam.name)
-		doubt = "alignment.json doesn't have it: run campy-align again" if said is None else Doubt(said)
+		if not os.path.isfile(os.path.join(cam.folder, "frametimes.npy")):
+			doubt = "it has no frame times (no frametimes.npy): it took no frame"
+		else:
+			doubt = "alignment.json doesn't have it: run campy-align again" if said is None else Doubt(said)
 		if doubt:
 			doubts.append("{}: {}".format(cam.name, doubt))
 	if doubts:
@@ -205,6 +224,15 @@ def ReadCameras(folder, leave_out=()):
 		ReadRows(cam, alignment["cameras"][cam.name])
 		cam.video = FindVideo(cam)
 	return cams, out, alignment
+
+
+def SessionCameras(folder):
+	"""The cameras session.json says were to record (none without one): one that never opened leaves no folder."""
+	try:
+		with open(os.path.join(folder, newfiles.SESSION_FILE), encoding="utf-8") as f:
+			return {str(c["name"]) for c in strictjson.load(f)["cameras"] if c.get("name")}
+	except (OSError, ValueError, KeyError, TypeError, AttributeError):
+		return set()
 
 
 # ------------------------------------------------------------------ which frames
@@ -222,6 +250,7 @@ class Plan:
 			some = np.union1d(some, cam.trigger)
 		self.trigger, self.some = common, some
 		self.lost = len(some) - len(common)
+		self.nobodys = int(some[-1] - some[0] + 1 - len(some)) if len(some) else 0 # no camera has a frame: a pause, usually
 		self.without = {cam.name: len(some) - len(cam.trigger) for cam in cams}
 		for cam in cams:
 			cam.keep = np.searchsorted(cam.trigger, common)
@@ -496,7 +525,8 @@ def MadeFrom(cams):
 		out[cam.name] = {"video": os.path.basename(cam.folder) + "/" + os.path.relpath(cam.video, cam.folder).replace(os.sep,
 			"/"), "bytes": stat.st_size, "modified_ns": stat.st_mtime_ns, "frames": len(cam.trigger),
 			"first_trigger": int(cam.trigger[0]), "last_trigger": int(cam.trigger[-1]),
-			"alignment_sha256": hashlib.sha256(np.stack([cam.frame, cam.trigger]).astype("<i8").tobytes()).hexdigest()}
+			"alignment_sha256": hashlib.sha256(np.stack([cam.frame, cam.trigger]).astype("<i8").tobytes() +
+				"\n".join(cam.t_s).encode()).hexdigest()}
 	return out
 
 
@@ -515,11 +545,107 @@ def Existing(folder):
 	return made
 
 
+def Whole(folder, made):
+	"""Whether matched/ still has every copy its matched.json names, each of its size."""
+	try:
+		return all(os.path.getsize(os.path.join(folder, MATCHED, c["file"])) == c["bytes"] for c in made["cameras"].values()) \
+			and os.path.isfile(os.path.join(folder, MATCHED, FRAMES_CSV))
+	except (OSError, KeyError, TypeError, AttributeError):
+		return False
+
+
+def Strangers(folder, made):
+	"""MatchError when matched/ holds anything campy-match didn't make (a project saved there): it is never removed."""
+	matched = os.path.join(folder, MATCHED)
+	ours = {FRAMES_CSV, MATCHED_JSON} | {c.get("file") for c in made.get("cameras", {}).values()}
+	found = []
+	for root, _, names in os.walk(matched):
+		found += [os.path.relpath(os.path.join(root, n), matched).replace(os.sep, "/") for n in names if
+			n.lower() not in LITTER and not n.startswith("._")]
+	others = sorted(set(found) - ours)
+	if others:
+		raise MatchError("matched/ also holds files that campy-match didn't make ({}{}), and making the copies again would "
+			"remove them: move them elsewhere first".format(", ".join(others[:5]), ", and {} more".format(len(others) - 5) if
+			len(others) > 5 else ""))
+
+
+class Claim:
+	"""
+	The folder the copies are written in, made by this run and by no other: two at once (one by hand beside the panel's) would
+	clear each other's. One that a killed run left is moved out of the way and removed; a running one's is refused.
+	"""
+
+	def __init__(self, folder, log):
+		self.path = os.path.join(folder, WRITING)
+		self.placed = False # it has got its name, matched
+		while True:
+			try:
+				os.mkdir(self.path)
+				break
+			except FileExistsError:
+				self.Refuse()
+			aside = Free(self.path + ".left")
+			try:
+				os.replace(self.path, aside)
+			except FileNotFoundError:
+				continue # another run just did
+			Remove(aside, log)
+		try:
+			with open(os.path.join(self.path, OWNER), "w") as f:
+				strictjson.dump({"host": platform.node(), "pid": os.getpid(), "started": psutil.Process().create_time()}, f)
+		except BaseException:
+			self.Leave()
+			raise
+
+	def Refuse(self):
+		# MatchError unless the run that made it is known to have ended
+		try:
+			with open(os.path.join(self.path, OWNER)) as f:
+				owner = strictjson.load(f)
+			host, pid, started = owner["host"], int(owner["pid"]), float(owner["started"])
+		except FileNotFoundError:
+			if not os.path.isdir(self.path):
+				return # gone meanwhile
+			host = None
+		except (OSError, ValueError, KeyError, TypeError):
+			host = None
+		if host != platform.node():
+			raise MatchError("{} is there: another campy-match is writing it{}, or was stopped as it did. If none is running, "
+				"delete that folder".format(self.path, " on another computer" if host else ""))
+		try:
+			running = abs(psutil.Process(pid).create_time() - started) < 2 # (a later process can get the same number)
+		except psutil.NoSuchProcess:
+			running = False
+		except psutil.Error:
+			running = True
+		if running:
+			raise MatchError("another campy-match is making them now (process {})".format(pid))
+
+	def Leave(self):
+		if not self.placed:
+			shutil.rmtree(self.path, ignore_errors=True)
+
+
+def Free(path):
+	# path, or path-2, path-3, ...: the first that isn't there
+	n, free = 1, path
+	while os.path.lexists(free):
+		n += 1
+		free = "{}-{}".format(path, n)
+	return free
+
+
+def Remove(path, log):
+	shutil.rmtree(path, ignore_errors=True)
+	if os.path.lexists(path):
+		log("Could not remove all of {}, copies from before: delete it by hand.".format(path))
+
+
 def WriteFrames(path, cams, plan):
 	with open(path, "w", newline="", encoding="utf-8") as f:
 		w = csv.writer(f)
-		w.writerow(["matched_frame", "trigger", "t_s"] + [cam.name + what for cam in cams for what in ("_frame",
-			"_video_frame")])
+		w.writerow(["matched_frame", "trigger", "t_s"] + [what + cam.name for cam in cams for what in ("frame:",
+			"video_frame:")]) # the camera's name last: cameras "Top" and "Top_video" get columns of their own
 		columns = [c.tolist() for cam in cams for c in (cam.frame[cam.keep], cam.keep)]
 		w.writerows(zip(range(len(plan.trigger)), plan.trigger.tolist(), plan.t_s, *columns))
 
@@ -538,10 +664,12 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 	plan.Check(period, max_lost)
 	made_from = MadeFrom(cams)
 	if before is not None and not force:
-		if before.get("made_from") == made_from and before.get("crf") == crf:
+		if before.get("made_from") == made_from and before.get("crf") == crf and Whole(folder, before):
 			return "matched already ({:,} frames in each of {} cameras)".format(len(plan.trigger), len(cams)), before
-		raise MatchError("matched/ is there already, made from other videos, cameras or settings: --force makes it "
-			"again in its place")
+		raise MatchError("matched/ is there already, made from other videos, cameras or settings, or lacks a copy: --force "
+			"makes it again in its place")
+	if before is not None:
+		Strangers(folder, before)
 	rates = set(float(cam.meta["frameRate"]) for cam in cams)
 	if len(rates) != 1: # campy-align refuses those
 		raise MatchError("the cameras have different frame rates ({})".format(", ".join("{:g}".format(r) for r in rates)))
@@ -550,7 +678,8 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 	n = len(plan.trigger)
 	log("{:,} triggers that all {} cameras have a frame for: the copies' frames.".format(n, len(cams)) + (" {:,} more that "
 		"some camera lacks are in none ({}).".format(plan.lost, ", ".join("{} lacks {:,}".format(c, k) for c, k in
-		plan.without.items() if k)) if plan.lost else ""))
+		plan.without.items() if k)) if plan.lost else "") + (" {:,} more had no frame in any camera (the trigger paused, or "
+		"they all missed it).".format(plan.nobodys) if plan.nobodys else ""))
 	for name, why in out.items():
 		log("{}: not matched: {}.".format(name, why))
 
@@ -561,17 +690,20 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 	if free < need:
 		raise MatchError("not enough free space: up to {:.1f} GB needed, {:.1f} GB free".format(need / 1e9, free / 1e9))
 
-	writing = os.path.join(folder, WRITING)
-	shutil.rmtree(writing, ignore_errors=True) # left by one that was stopped: never anything but copies
 	made = {"schema": SCHEMA, "what": "Copies of the recording's videos, all equally long: frame i is the same trigger in "
 		"every camera (frames.csv). The recording's own videos, with every frame, are in ../<camera>.",
 		"campy": Version(), "frames": n, "frame_rate": rate, "trigger_period_s": period, "crf": crf,
 		"triggers_left_out": plan.lost, "left_out_because_of": {c: k for c, k in plan.without.items() if k},
-		"left_out_ranges": plan.LostRanges(), "cameras": {}, "cameras_not_matched": out, "made_from": made_from}
+		"left_out_ranges": plan.LostRanges(), "triggers_no_camera_has": plan.nobodys, "cameras": {}, "cameras_not_matched": out, "made_from": made_from}
 	whole = sum(len(cam.trigger) + n for cam in cams)
 	did, said = [0], [time.monotonic()]
 	t0 = time.monotonic()
+	claim = None
 	try:
+		claim = Claim(folder, log)
+		writing = claim.path
+		if Existing(folder) != before:
+			raise MatchError("another campy-match has just made matched/")
 		for cam in cams:
 			def tick(done, cam=cam):
 				if stop and stop():
@@ -587,6 +719,7 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 			record = {"file": os.path.basename(cam.folder) + "/" + name, "recorded_frames": len(cam.trigger),
 				"left_out_frames": len(cam.trigger) - n}
 			record.update(MakeCopy(ffmpeg, cam, rate, n, os.path.join(where, name), crf, tick, log))
+			record["bytes"] = os.path.getsize(os.path.join(where, name))
 			made["cameras"][cam.name] = record
 			did[0] += len(cam.trigger) + n
 			log("{}: {}".format(cam.name, "copied without re-encoding" if record["how"] == "copied" else "re-encoded, "
@@ -598,35 +731,43 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 		WriteFrames(os.path.join(writing, FRAMES_CSV), cams, plan)
 		with open(os.path.join(writing, MATCHED_JSON), "w") as f:
 			strictjson.dump(made, f, indent=1)
-		PutInPlace(folder)
+		if before is not None:
+			Strangers(folder, before) # saved there while the copies were made
+		PutInPlace(folder, claim, log)
 	except OSError as e:
 		raise MatchError("{}: {}".format(type(e).__name__, e)) from e
 	finally:
-		shutil.rmtree(writing, ignore_errors=True)
+		if claim is not None:
+			claim.Leave()
 	copied = sum(c["how"] == "copied" for c in made["cameras"].values())
 	return "{} cameras' copies in matched/, {:,} frames in each, frame i the same trigger in all; {} without re-encoding, " \
 		"{} re-encoded{}{}".format(len(cams), n, copied, len(cams) - copied, "; {:,} triggers some camera lacks left out".format(
 		plan.lost) if plan.lost else "", "; not matched: {}".format(", ".join(out)) if out else ""), made
 
 
-def PutInPlace(folder):
+def PutInPlace(folder, claim, log):
 	"""
 	The finished folder takes the name matched. One there already is moved aside first, whole, and removed last, so matched
 	is at every moment one whole set or not there; it is moved back when the new one can't take its name.
 	"""
 	from campy import post
-	matched, writing, replaced = (os.path.join(folder, name) for name in (MATCHED, WRITING, REPLACED))
-	shutil.rmtree(replaced, ignore_errors=True)
+	matched = os.path.join(folder, MATCHED)
+	for left in glob.glob(glob.escape(os.path.join(folder, REPLACED)) + "*"): # by a run killed as it replaced them
+		shutil.rmtree(left, ignore_errors=True)
+	replaced = Free(os.path.join(folder, REPLACED))
+	os.remove(os.path.join(claim.path, OWNER))
 	earlier = os.path.lexists(matched)
 	if earlier:
 		post.ReplaceRetry(matched, replaced) # (refused on Windows while a program has a file in it open)
 	try:
-		post.ReplaceRetry(writing, matched)
+		post.ReplaceRetry(claim.path, matched)
+		claim.placed = True
 	except OSError:
 		if earlier:
 			post.ReplaceRetry(replaced, matched)
 		raise
-	shutil.rmtree(replaced, ignore_errors=True)
+	if earlier:
+		Remove(replaced, log)
 
 
 def MakeCopy(ffmpeg, cam, rate, n, dst, crf, tick, log):

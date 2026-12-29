@@ -127,8 +127,8 @@ def test_every_frame_is_the_same_trigger_in_every_copy(tmp_path, args):
 	assert [int(r["trigger"]) for r in rows] == expected and [int(r["matched_frame"]) for r in rows] == list(range(57))
 	for name in ("Camera0", "Camera1", "Camera2"):
 		shown = Numbers(tmp_path / name / "0.mp4")
-		assert [shown[int(r[name + "_video_frame"])] for r in rows] == expected
-		assert [int(r[name + "_frame"]) for r in rows] == [int(r[name + "_video_frame"]) + 1 for r in rows]
+		assert [shown[int(r["video_frame:" + name])] for r in rows] == expected
+		assert [int(r["frame:" + name]) for r in rows] == [int(r["video_frame:" + name]) + 1 for r in rows]
 	assert float(rows[-1]["t_s"]) == pytest.approx(59 / FPS, abs=1e-5)
 	assert made["triggers_left_out"] == 4 and made["left_out_ranges"] == [[21, 21], [33, 34], [61, 61]]
 	assert made["left_out_because_of"] == {"Camera0": 1, "Camera1": 1, "Camera2": 3}
@@ -198,7 +198,7 @@ def test_frames_campy_dropped_itself_are_taken_out_too(tmp_path):
 	Match(tmp_path)
 	for name in ("Camera0", "Camera1"):
 		assert Numbers(tmp_path / "matched" / name / "0.matched.mp4") == All(40, 15, 16)
-	assert [int(r["Camera0_frame"]) for r in Table(tmp_path)] == All(40, 15, 16)
+	assert [int(r["frame:Camera0"]) for r in Table(tmp_path)] == All(40, 15, 16)
 
 
 def test_a_pause_of_the_trigger_is_no_loss(tmp_path):
@@ -319,9 +319,14 @@ def test_files_that_are_not_of_this_alignment(tmp_path):
 	Aligned(tmp_path)
 	frames = np.load(tmp_path / "Camera1" / "frametimes.npy")
 	np.save(tmp_path / "Camera1" / "frametimes.npy", frames[:, :-1])
-	with pytest.raises(match.MatchError, match="Camera1: its aligned.csv is not of this frametimes.npy"):
+	with pytest.raises(match.MatchError, match="Camera1: its aligned.csv is not of these frame times"):
 		Match(tmp_path)
 	np.save(tmp_path / "Camera1" / "frametimes.npy", frames)
+	table = (tmp_path / "Camera1" / "aligned.csv").read_text()
+	(tmp_path / "Camera1" / "aligned.csv").write_text(table.replace("\n12,", "\n13,", 1))
+	with pytest.raises(match.MatchError, match="Camera1: its aligned.csv is not of this frametimes.npy"):
+		Match(tmp_path)
+	(tmp_path / "Camera1" / "aligned.csv").write_text(table)
 	Encode(tmp_path / "Camera1" / "0.mp4", [Picture(k) for k in All(29)]) # a frame short of its rows
 	with pytest.raises(match.MatchError, match="Camera1: its video has 29 frames, and aligned.csv has 30 rows"):
 		Match(tmp_path)
@@ -337,18 +342,60 @@ def test_a_camera_that_did_not_close_its_recording(tmp_path):
 
 
 def test_a_long_loss_is_refused_until_allowed(tmp_path):
-	gone = range(401, 551) # 7.5 s of 60
-	Camera(tmp_path, "Camera0", All(1200))
-	Camera(tmp_path, "Camera1", All(1200, *gone))
-	Camera(tmp_path, "Camera2", All(1200))
+	gone = range(101, 221) # 6 s of 20
+	Camera(tmp_path, "Camera0", All(400))
+	Camera(tmp_path, "Camera1", All(400, *gone))
+	Camera(tmp_path, "Camera2", All(400))
 	Aligned(tmp_path)
-	with pytest.raises(match.MatchError, match=r"150 of 1,200 triggers \(12.5 %, 8 s\).*Camera1 lacks 150.*--max-lost 13"):
+	with pytest.raises(match.MatchError, match=r"120 of 400 triggers \(30.0 %, 6 s\).*Camera1 lacks 120.*--max-lost 30"):
 		Match(tmp_path)
 	_, made, _ = Match(tmp_path, leave_out=["Camera1"])
-	assert made["frames"] == 1200
-	_, made, _ = Match(tmp_path, max_lost=13, force=True)
-	assert made["frames"] == 1050
-	assert Numbers(tmp_path / "matched/Camera0/0.matched.mp4") == All(1200, *gone)
+	assert made["frames"] == 400
+	_, made, _ = Match(tmp_path, max_lost=30, force=True)
+	assert made["frames"] == 280
+	assert Numbers(tmp_path / "matched/Camera0/0.matched.mp4") == All(400, *gone)
+
+
+@pytest.mark.parametrize("case, why", [("no frame times", "Camera1: it has no frame times"), ("never opened", "Camera1: "
+	"session.json names it, and it recorded nothing"), ("two frames", "Camera1: it has only 2 frames")])
+def test_a_camera_that_took_no_frames_is_said(tmp_path, case, why):
+	# Passed over without a word (red team, 28 December 2026)
+	Camera(tmp_path, "Camera0", All(30))
+	Camera(tmp_path, "Camera2", All(30))
+	if case != "never opened":
+		folder = Camera(tmp_path, "Camera1", All(2) if case == "two frames" else All(30))
+	Aligned(tmp_path)
+	if case == "no frame times":
+		os.remove(folder / "frametimes.npy")
+	(tmp_path / "session.json").write_text(json.dumps({"cameras": [{"name": "Camera{}".format(k)} for k in range(3)]}))
+	with pytest.raises(match.MatchError, match=why):
+		Match(tmp_path)
+	_, made, _ = Match(tmp_path, leave_out=["Camera1"])
+	assert made["cameras_not_matched"] == {"Camera1": "left out as asked (--leave-out)"}
+
+
+def test_a_calibration_recording(tmp_path):
+	# Its videos are in calibration_images/, and calibrat3 pairs them by frame number
+	for name, triggers in (("Camera0", All(30)), ("Camera1", All(30, 11))):
+		folder = Camera(tmp_path, name, triggers, video="0-calibration.mp4")
+		(folder / "calibration_images").mkdir()
+		os.replace(folder / "0-calibration.mp4", folder / "calibration_images" / "0-calibration.mp4")
+	Aligned(tmp_path)
+	Match(tmp_path)
+	for name in ("Camera0", "Camera1"):
+		assert Numbers(tmp_path / "matched" / name / "0-calibration.matched.mp4") == All(30, 11)
+
+
+def test_names_that_could_share_a_column_and_triggers_nobody_has(tmp_path):
+	Camera(tmp_path, "Top", All(30, 11, 12))
+	Camera(tmp_path, "Top_video", All(30, 11, 12, 20))
+	Aligned(tmp_path)
+	_, made, said = Match(tmp_path)
+	assert made["triggers_no_camera_has"] == 2 and made["triggers_left_out"] == 1 and "2 more had no frame in any" in said[0]
+	rows = Table(tmp_path)
+	assert len(rows[0]) == 7 # none lost to another of the same name
+	assert [int(r["video_frame:Top"]) for r in rows] == [i for i in range(28) if i != 17]
+	assert [int(r["video_frame:Top_video"]) for r in rows] == list(range(27))
 
 
 # ------------------------------------------------------------------ never half a set, never the wrong frames
@@ -433,6 +480,120 @@ def test_a_set_that_can_not_be_replaced_stays_whole(tmp_path, monkeypatch, refus
 		Match(tmp_path, leave_out=["Camera2"], force=True)
 	assert {str(p.relative_to(tmp_path)): p.read_bytes() for p in (tmp_path / "matched").rglob("*") if p.is_file()} == whole
 	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json", "matched"]
+
+
+def test_an_earlier_recordings_alignment_is_never_used_for_this_one(tmp_path):
+	# sessionFolder: false records into the same folder again once the first recording's files are moved away, and campy
+	# doesn't name campy-align's among them. Both number their frames 1 to 60; in the second, Camera1 missed a trigger. By
+	# the step after a recording too, where post.json says the earlier one's align is done (red team, 28 December 2026)
+	for name in ("Camera0", "Camera1"):
+		Camera(tmp_path, name, All(60))
+	assert post.Run(str(tmp_path), {}, only=["align"], keep_awake=False)["align"][0] == "done"
+	for name, triggers in (("Camera0", All(60)), ("Camera1", All(61, 21))):
+		old = tmp_path / (name + "-old")
+		os.rename(tmp_path / name, old)
+		Camera(tmp_path, name, triggers)
+		if name == "Camera0": # (a recording's frame times are never those of another to the nanosecond)
+			np.save(tmp_path / name / "hosttimes.npy", np.load(tmp_path / name / "hosttimes.npy") + 12345)
+		shutil.copy(old / "aligned.csv", tmp_path / name)
+		shutil.rmtree(old)
+	with pytest.raises(match.MatchError, match="Camera0: its aligned.csv is not of these frame times"):
+		Match(tmp_path)
+	results = post.Run(str(tmp_path), {"match": True}, only=["align", "match"], keep_awake=False)
+	assert results["match"][0] == "failed" and "run campy-align again" in results["match"][1]
+	Aligned(tmp_path)
+	Match(tmp_path)
+	for name in ("Camera0", "Camera1"):
+		assert Numbers(tmp_path / "matched" / name / "0.matched.mp4") == All(60, 21)
+
+
+@pytest.mark.parametrize("how", ["campy-match", "campy-session post"])
+def test_files_saved_beside_the_copies_are_never_removed(tmp_path, how):
+	# The docs have the user open matched/ in LUC3D, so a project can be saved there (red team, 28 December 2026)
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	(tmp_path / "matched" / "labels.slp").write_bytes(b"a week of labels")
+	(tmp_path / "matched" / ".DS_Store").write_bytes(b"Finder's") # not in the way
+	if how == "campy-match":
+		with pytest.raises(match.MatchError, match="didn't make .labels.slp.*move them"):
+			Match(tmp_path, force=True)
+	else:
+		results = post.Run(str(tmp_path), {"match": True}, only=["match"], force=True, keep_awake=False)
+		assert results["match"][0] == "failed" and "labels.slp" in results["match"][1]
+	assert (tmp_path / "matched" / "labels.slp").read_bytes() == b"a week of labels"
+	os.remove(tmp_path / "matched" / "labels.slp")
+	Match(tmp_path, force=True)
+
+
+def test_a_file_saved_beside_the_copies_while_new_ones_are_made(tmp_path):
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+
+	def log(text):
+		if text.startswith("Camera2: "):
+			(tmp_path / "matched" / "labels.slp").write_bytes(b"labels")
+	with pytest.raises(match.MatchError, match="labels.slp"):
+		match.Run(str(tmp_path), log=log, force=True)
+	assert (tmp_path / "matched" / "labels.slp").read_bytes() == b"labels" and not (tmp_path / match.WRITING).exists()
+
+
+def test_a_second_run_leaves_the_first_ones_copies_alone(tmp_path):
+	# Red team, 28 December 2026: a second run, stopped, took the first one's finished copies away, and the first named
+	# what was left matched
+	Three(tmp_path)
+	Aligned(tmp_path)
+	second = []
+
+	def log(text):
+		if text.startswith("Camera1: "):
+			with pytest.raises(match.MatchError) as e:
+				match.Run(str(tmp_path), log=lambda *a: None, stop=lambda: True)
+			second.append(str(e.value))
+	match.Run(str(tmp_path), log=log)
+	assert "another campy-match is making them now (process {})".format(os.getpid()) in second[0]
+	for name in ("Camera0", "Camera1", "Camera2"):
+		assert Numbers(tmp_path / "matched" / name / "0.matched.mp4") == All(30)
+	assert sorted(os.listdir(tmp_path / "matched")) == ["Camera0", "Camera1", "Camera2", "frames.csv", "matched.json"]
+
+
+@pytest.mark.parametrize("who, refused", [("a killed run", None), ("another computer", "on another computer"),
+	("nobody known", "delete that folder"), ("a number used again", None)])
+def test_what_a_stopped_run_left(tmp_path, who, refused):
+	Three(tmp_path)
+	Aligned(tmp_path)
+	left = tmp_path / match.WRITING
+	(left / "Camera7").mkdir(parents=True)
+	(left / "Camera7" / "0.matched.mp4").write_bytes(b"half a copy")
+	proc = subprocess.Popen([sys.executable, "-c", "pass"])
+	proc.wait()
+	owner = {"host": match.platform.node(), "pid": proc.pid, "started": 1.0}
+	if who == "another computer":
+		owner["host"] = "another"
+	if who == "a number used again":
+		owner["pid"] = os.getpid()
+	if who != "nobody known":
+		(left / match.OWNER).write_text(json.dumps(owner))
+	if refused:
+		with pytest.raises(match.MatchError, match=refused):
+			Match(tmp_path)
+		assert (left / "Camera7" / "0.matched.mp4").exists() and not (tmp_path / "matched").exists()
+	else:
+		Match(tmp_path)
+		assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json", "matched"]
+		assert not (tmp_path / "matched" / "Camera7").exists()
+
+
+def test_a_copy_that_is_gone_is_not_matched_already(tmp_path):
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	os.remove(tmp_path / "matched/Camera1/0.matched.mp4")
+	with pytest.raises(match.MatchError, match="lacks a copy: --force"):
+		Match(tmp_path)
+	Match(tmp_path, force=True)
+	assert (tmp_path / "matched/Camera1/0.matched.mp4").exists()
 
 
 def test_a_folder_of_that_name_that_is_not_ours_is_never_touched(tmp_path):
