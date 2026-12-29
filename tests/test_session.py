@@ -1036,6 +1036,32 @@ def test_a_campy_box_or_campy_watch_that_fails_is_said_once_whenever_it_fails(tm
 		problems[0])])
 
 
+def test_a_campy_box_that_ends_right_at_its_time_limit_is_said_with_its_exit_code(tmp_path, monkeypatch):
+	# Between EndBox's last look for its end and the question whether it still runs: its exit code is read then too, not
+	# said as "no exit code"
+	class EndsJustThen:
+		log, code, over, asked = "campy-box.log", None, False, 0
+		tail = types.SimpleNamespace(Read=lambda: None)
+
+		def Running(self):
+			self.asked += 1
+			self.over = self.asked > 1 # running as EndBox starts, ended by the time it asks again
+			return not self.over
+
+		def Check(self):
+			if not self.over or self.code is not None:
+				return False
+			self.code = 3
+			return True
+	s = stand_in_session(tmp_path, monkeypatch, "")
+	s.folder, s.logs = str(tmp_path), str(tmp_path)
+	monkeypatch.setattr(session, "BOX_END_S", 0)
+	s.parts.update(acquire=object(), box=EndsJustThen())
+	s.EndBox()
+	((_, problem),) = s.problems
+	assert problem.startswith(BOX_FAILED + "exit code 3): see "), problem
+
+
 @POSIX
 def test_a_real_campy_box_ended_from_outside_as_the_recording_ends_is_said(tmp_path, home, outputs_sim, monkeypatch):
 	# campy-box itself, on a simulated board, ended by a signal after Watch's last look: what it wrote is read here
