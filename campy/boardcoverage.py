@@ -198,7 +198,7 @@ class Coverage:
 		self.last = [None] * n # each camera's last counted view
 		self.lastPair = {} # each pair's, in its first camera
 		self.now = [None] * n # each camera's view in the last set, for the drawing
-		self.lost = {} # cameras that lost frames (Slips): {camera: (how many, s into the recording, or None)}
+		self.lost = {} # cameras that lost frames (Slips): {camera: (how many, s into the recording, None: before the view)}
 
 	def Moved(self, before, view, c):
 		# The board's corners moved, on average, by MOVED of camera c's width since before (or it shows others)
@@ -307,7 +307,8 @@ class Coverage:
 				if any(2 * self.apart[c] > self.looked for c in (a, b)):
 					# Nothing to do with the board: cameras running free, or one that lost a frame
 					missing.append("{} share{} too few views with the others: the cameras' pictures aren't taken at the "
-						"same moments. Are they all on one trigger?".format(who, "s" if len(group) == 1 else ""))
+						"same moments. Are they all on one trigger? If they are, one lost a frame before this view was opened: "
+						"record this calibration again.".format(who, "s" if len(group) == 1 else ""))
 					for c in group:
 						cameras[c]["needs"].append("the others' trigger")
 					continue
@@ -331,7 +332,7 @@ class Coverage:
 				cameras[c]["needs"].insert(0, "a new recording: it lost " + count)
 				missing.append("{} lost {}{}. From there on, calibrat3 would pair its pictures with the wrong ones of the "
 					"other cameras. Showing more of the board doesn't mend that.".format(self.names[c], count,
-					"" if at is None else ", {:.0f} s into the recording".format(at)))
+					" before this view was opened" if at is None else ", {:.0f} s into the recording".format(at)))
 			says = "Record this calibration again: {} lost frames.".format(" and ".join(self.names[c] for c in
 				sorted(self.lost)))
 		return {"schema": 1, "enough": enough, "says": says, "missing": missing, "looked": self.looked,
@@ -384,8 +385,8 @@ def Gray(image, pixelFormat=""):
 class Slips:
 	"""
 	Which cameras lost frames while the recording went on, from the live feed: self.lost, {camera: (how many, the last
-	frame number it was in step at)}. campy puts nothing in a lost frame's place, so the camera's video is short from
-	there on, while calibrat3 pairs the videos by frame number.
+	frame number it was in step at, None: before the first look)}. campy puts nothing in a lost frame's place, so the
+	camera's video is short from there on, while calibrat3 pairs the videos by frame number.
 
 	- A frame the camera never sent: its later frames are numbered one lower than the others' (flirFramesLost), so its
 	  frame n comes a whole frame after theirs (Set). By its own clock it is a frame later too, since it was last in
@@ -395,7 +396,9 @@ class Slips:
 	- A frame without a number of its own in the feed: the camera was unplugged for a while, or its timestamp couldn't
 	  be read. Its numbers go on as the others', so it has written fewer frames than their number says (Written).
 
-	A frame that campy dropped itself (the encoder too far behind) can't be seen here: campy-acquire says it.
+	Not seen here: a frame that campy dropped itself (the encoder too far behind), which campy-acquire says; one lost in
+	the last SLIPPED_SETS sets; and one never sent before the first look, whose camera is only ever out of step (Judge asks
+	about the trigger then, and says this too).
 	"""
 
 	def __init__(self, cameras, rate=0.0, slots=8):
@@ -407,7 +410,6 @@ class Slips:
 		self.periods = collections.deque(maxlen=100) # ns from a frame to the next, by the host times
 		self.newest, self.trailing = {}, {} # {camera: its newest number}, {camera: (how far behind, looks in a row)}
 		self.skipped = {} # {camera: the last looks' (its newest number less the frames written, its newest number)}
-		self.earlier = {} # {camera: the least of those: what it had skipped before the viewer was opened}
 
 	def Period(self):
 		# ns: as the frames come (a trigger can run at another rate than frameRate), or frameRate's; None: not known yet
@@ -477,14 +479,14 @@ class Slips:
 	def Written(self, c, written, newest):
 		"""
 		At each look, how many frames camera c's feed has written, and its newest frame's number, read in that order: a
-		frame that comes between the two makes it one more for that look only.
+		frame that comes between the two makes it one more for that look only. Frames count from 1, so this also tells
+		what it lost before the first look.
 		"""
 		looks = self.skipped.setdefault(c, collections.deque(maxlen=SLIPPED_SETS + 1))
 		looks.append((newest - written, newest))
-		self.earlier[c] = min(self.earlier.get(c, newest - written), newest - written)
-		more = min(k for k, _ in list(looks)[-SLIPPED_SETS:]) - self.earlier[c]
-		if len(looks) > SLIPPED_SETS and more > 0:
-			self.Lose(c, more, looks[0][1])
+		lost = min(k for k, _ in list(looks)[-SLIPPED_SETS:])
+		if len(looks) >= SLIPPED_SETS and lost > 0:
+			self.Lose(c, lost, None if looks[0][0] >= lost else looks[0][1])
 
 	def Rings(self, slots):
 		"""
@@ -645,8 +647,8 @@ class Watcher:
 			self.coverage.Add(found, apart)
 			for c, (count, number) in self.slips.lost.items():
 				had, period = self.coverage.lost.get(c), self.slips.Period()
-				self.coverage.lost[c] = count, had[1] if had else None if period is None else max(0, number - 1) * \
-					period / 1e9
+				self.coverage.lost[c] = count, had[1] if had else None if period is None or number is None else \
+					max(0, number - 1) * period / 1e9
 		self.ms.append((time.perf_counter() - start) * 1e3)
 		del self.ms[:-1000]
 		return True

@@ -253,10 +253,11 @@ def test_a_camera_a_frame_behind_shares_no_views(rings, picture): # noqa: F811
 		watcher.Close()
 
 
-def Fed(rings, tour, folder, frames, cameras=2, looks=2, rate=10.0): # noqa: F811
+def Fed(rings, tour, folder, frames, cameras=2, looks=2, rate=10.0, first=None): # noqa: F811
 	# What the watcher says of a recording in which every camera sees the board all over its picture (tour: found once, for
 	# the time). frames(c): camera c's frames, as (number, pulse, how late it came, s). Each frame goes into the feed when
-	# it comes, and the watcher looks once every looks-th pulse. The cameras' clocks each start at their own time
+	# it comes, and the watcher looks once every looks-th pulse, from the first-th on. The cameras' clocks each start at
+	# their own time. Frames numbered from over 1: the ones before were written too
 	prefix = name()
 	writers = Feeds(rings, prefix, cameras, rate=rate)
 	watcher = boardcoverage.Watcher([livefeed.RingName(prefix, c) for c in range(cameras)], scene.BOARD, str(folder)).Open()
@@ -264,7 +265,9 @@ def Fed(rings, tour, folder, frames, cameras=2, looks=2, rate=10.0): # noqa: F81
 	enough = []
 	try:
 		coming = sorted((pulse / rate + late, c, number, pulse) for c in range(cameras) for number, pulse, late in frames(c))
-		at = looks / rate
+		for c, w in enumerate(writers):
+			w.written = frames(c)[0][0] - 1
+		at = (first or looks) / rate
 		for time_s, c, number, pulse in coming:
 			while time_s > at + 0.01:
 				if watcher.Look():
@@ -339,6 +342,23 @@ def test_a_camera_unplugged_for_a_while_lost_those_frames(rings, tour, tmp_path,
 		looks=looks, rate=rate)
 	assert judged["again"] and judged["missing"][0].startswith("Camera1 lost about 30 frames, {} s into".format(at)), \
 		judged["missing"]
+
+
+def test_frames_lost_before_the_viewer_was_opened(rings, tour, tmp_path): # noqa: F811
+	# Unplugged and back by then: its numbers and times are the others' again, but it wrote fewer frames than they say
+	judged, _ = Fed(rings, tour, tmp_path, lambda c: [(n, n, 0.0) for n in range(1, 241) if c == 0 or not 60 <= n < 90],
+		first=120)
+	assert judged["again"] and judged["lost"] == [{"camera": "Camera1", "frames": 30, "at_s": None}]
+	assert judged["missing"][0].startswith("Camera1 lost about 30 frames before this view was opened. ")
+	assert boardcoverage.ReadReport(tmp_path)["lost"] == judged["lost"]
+
+
+def test_a_frame_never_sent_before_the_first_look_is_told_beside_the_trigger(rings, tour, tmp_path): # noqa: F811
+	# Out of step from the start, as a camera on another trigger is: it can't tell which, so it says what to do in each case
+	judged, _ = Fed(rings, tour, tmp_path, lambda c: Pulses(120, [1] if c else ()))
+	line, = judged["missing"]
+	assert not judged["enough"] and not judged["again"] and "Are they all on one trigger?" in line
+	assert "record this calibration again" in line and "hold the board" not in line
 
 
 def test_a_viewer_opened_after_a_frame_was_lost_still_says_so(rings, tour, tmp_path): # noqa: F811
