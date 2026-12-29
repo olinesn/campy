@@ -690,6 +690,20 @@ def test_a_recordings_start_stops_an_update_being_prepared_and_cancel_does_too(w
 		close(world, url, proc)
 
 
+def test_the_update_waits_for_the_panels_end_but_not_for_its_own(monkeypatch):
+	# On Linux and macOS it is the same process: it waited a minute for itself (29 December 2026)
+	looks = []
+	def alive(pid):
+		looks.append(pid)
+		return len(looks) < 3
+	monkeypatch.setattr(updater.children, "Alive", alive)
+	monkeypatch.setattr(updater.time, "sleep", lambda s: None)
+	updater.Gone([os.getpid()])
+	assert looks == []
+	updater.Gone([os.getpid(), 4321])
+	assert looks == [4321] * 3
+
+
 def test_the_update_answers_only_the_panels_page(tmp_path):
 	path = tmp_path / "status.json"
 	updater.Write(str(path), {"to": "99.1.0", "steps": [{"text": "x", "state": "now"}]})

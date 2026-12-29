@@ -1004,6 +1004,13 @@ def UnderRig(job, path):
 		"the rig" if code == 75 else "exit code {}".format(code)), "at": job["from"]["version"], "sure": True}
 
 
+def Gone(pids, timeout=60):
+	"""Waits until these processes have ended. Not this one: where HandOver puts it in the panel's place, it has its number."""
+	t0 = time.monotonic()
+	while any(children.Alive(pid) for pid in pids if pid != os.getpid()) and time.monotonic() - t0 < timeout:
+		time.sleep(0.1)
+
+
 def Main(argv):
 	path = argv[0]
 	job = Read(path)
@@ -1017,10 +1024,7 @@ def Main(argv):
 	beat = Beat(job["to"]["version"]).Start()
 	page = None
 	try:
-		for pid in job["wait"]:
-			t0 = time.monotonic()
-			while children.Alive(pid) and time.monotonic() - t0 < 60:
-				time.sleep(0.1)
+		Gone(job["wait"])
 		work.Show()
 		if job["panel"]:
 			page = Page(job["panel"]["port"], job["panel"]["key"], os.path.join(job["folder"], "status.json"))
