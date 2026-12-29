@@ -30,6 +30,8 @@ The recording did not start: 1 of 4 cameras was not ready, and requireAllCameras
 
 - **A camera that fails at once isn't waited out.** The others get 5 s more to report, so that every camera with a problem is named, then campy stops. One that never reports is waited for until `readyTimeoutSec`.
 - **A camera that is unplugged between being ready and the trigger's start** counts as not ready.
+- **A camera that isn't found at all,** such as one unplugged before you start, stops campy whatever this setting says, when the config names its serial number (`cameraSerials`). campy then opens no camera, makes no recording folder and ends with exit code 1, not 4 ([Troubleshooting](troubleshooting.md)).
+- **A FLIR camera that another program has open** isn't caught on Linux: FLIR's library let campy open and record from it all the same (one Blackfly S, 29 December 2026).
 - **The folder says it isn't a recording.** It holds `NOT_A_RECORDING.txt`, with the reason, and `session.json`'s `status` is `"not_started"` ([Recording folders](recordings.md#sessionjson)). There is no camera folder or video in it, except as below.
 - **An alert goes out** if [alerts](alerts.md) are set up.
 - **Ctrl-C while campy waits** is a stop, as without the setting.
