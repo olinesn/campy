@@ -83,6 +83,13 @@ export   campy-live-export, in campy-live's environment, when campy-live ran
          the recording (campy-session's live.restart) left one log per run
          (campy-live.part2.npy, ...): they are joined into one first, in
          logs/, and that copy removed once exported.
+match    copies of the videos that match frame by frame (campy-match,
+         campy/match.py), only with post: match: true: matched/<camera>/, all
+         equally long, frame i the same trigger in every camera, for tools
+         that pair videos by frame number. A trigger some camera has no
+         frame for is in none of them; the recording's own videos stay as
+         they are. From align's result only: where that isn't sure, nothing
+         is written, and the step fails, said why.
 copy     the whole folder to copy.to/<folder's name>: robocopy on Windows,
          rsync elsewhere (or a plain copy when there is no rsync), then every
          file checked byte for byte: read again on both sides and compared
@@ -157,7 +164,7 @@ from campy import align, avisoft, copycheck, keepawake, newfiles, segments, stri
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
-STEPS = ("remux", "join", "align", "calibrate", "cage", "audio", "export", "copy", "run")
+STEPS = ("remux", "join", "align", "calibrate", "cage", "audio", "export", "match", "copy", "run")
 # A recording with the panel's Video switch off (no cameras: the Pico and SpikeGLX): the steps that don't need videos
 NO_VIDEO_STEPS = ("copy", "run")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov")
@@ -247,11 +254,30 @@ def NothingRecorded(folder):
 
 def CleanStop(folder):
 	"""(clean, why not): whether the recording in folder stopped cleanly."""
+	left = [REPLACE_TRIES]
+
+	def Read(read, path):
+		# A file that can't be opened for a moment (Windows: an antivirus scanner or a copy program holds it) is tried
+		# again, for ~5 s over all the files. The steps after a recording were skipped for one held as it ended
+		while True:
+			try:
+				return read(path)
+			except FileNotFoundError:
+				raise
+			except OSError:
+				left[0] -= 1
+				if left[0] <= 0:
+					raise
+				time.sleep(REPLACE_WAIT_S)
+
+	def Launcher(path):
+		with open(path) as f:
+			return strictjson.load(f)
+
 	launcher = os.path.join(folder, "launcher.json")
 	if os.path.isfile(launcher):
 		try:
-			with open(launcher) as f:
-				status = strictjson.load(f)
+			status = Read(Launcher, launcher)
 		except (OSError, ValueError) as e:
 			return False, "its launcher.json cannot be read ({})".format(e)
 		if status.get("video") is False:
@@ -276,7 +302,12 @@ def CleanStop(folder):
 	if not cameras:
 		return False, "it has no camera folders with a metadata.csv"
 	for name, meta in cameras.items():
-		values = Metadata(meta)
+		try:
+			values = Read(Metadata, meta)
+		except OSError as e:
+			problems.append("whether {} closed its video can't be told: its metadata.csv can't be read ({})".format(name,
+				e.strerror or e))
+			continue
 		if "framesWritten" not in values:
 			problems.append("{} stopped without closing (no totals in its metadata.csv)".format(name))
 		for key in ("cameraError", "videoError", "frameTimesError"):
@@ -294,14 +325,15 @@ def Cameras(folder):
 
 
 def Metadata(path):
-	# metadata.csv's key, value rows (campy writes one per line)
+	# metadata.csv's key, value rows (campy writes one per line); none without the file. OSError when it is there and
+	# can't be opened (another program holds it): that is not a camera without totals
 	values = {}
 	try:
 		with newfiles.ReadMetadataText(path) as f:
 			for row in csv.reader(f):
 				if len(row) >= 2 and row[0]:
 					values[row[0]] = row[1]
-	except (OSError, csv.Error):
+	except (FileNotFoundError, csv.Error):
 		pass
 	return values
 
@@ -1136,6 +1168,22 @@ def StepExport(folder, settings, log, live_python=None, force=False, stop=None):
 	if out.returncode != 0:
 		return "failed", "campy-live-export ended with exit code {}".format(out.returncode)
 	return "done", "LUC3D's files written (campy-live.slp)"
+
+
+# ------------------------------------------------------------------ match
+
+def StepMatch(folder, settings, log, ffmpeg=None, force=False, stop=None):
+	if not settings.get("match"):
+		return "skipped", "match is off"
+	from campy import match
+	try:
+		text, _ = match.Run(folder, force=force, log=log.Say, progress=log.Progress, stop=stop,
+			ffmpeg=Ffmpeg(ffmpeg or settings.get("ffmpeg")))
+	except match.NothingToMatch as e:
+		return "skipped", "nothing to match: {}".format(e)
+	except match.MatchError as e:
+		return "failed", "no matched copies: {}. The recording's own videos are as they were".format(e)
+	return "done", text
 
 
 # ------------------------------------------------------------------ copy
@@ -1980,6 +2028,8 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 				result = StepCage(folder, settings, log, stop=stop)
 			elif step == "export":
 				result = StepExport(folder, settings, log, live_python=live_python, force=force or bool(before), stop=stop)
+			elif step == "match":
+				result = StepMatch(folder, settings, log, ffmpeg=ffmpeg, force=force or bool(before), stop=stop)
 			elif step == "copy":
 				copied.clear()
 				result = StepCopy(folder, settings, log, stop=stop, details=copied,
@@ -2017,7 +2067,7 @@ def Main(argv=None):
 	"""campy-session post <folder>: the post-steps again, by hand."""
 	from campy import session
 	p = argparse.ArgumentParser(prog="campy-session post", description="Run the steps after a recording (remux, "
-		"join, align, calibrate, cage, export, copy, run) on its folder, those not done yet; python -m pydoc campy.post "
+		"join, align, calibrate, cage, audio, export, match, copy, run) on its folder, those not done yet; python -m pydoc campy.post "
 		"says what each does.")
 	p.add_argument("folder", help="the recording's folder")
 	p.add_argument("--config", default="", help="the config whose post: section to use (default: the one "

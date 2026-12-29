@@ -238,6 +238,7 @@ def ConfigureFrameSize(camera, cam_params):
 def ConfigureExposure(camera, cam_params):
 	us = camera.set_exposure(cam_params["cameraExposureTimeInUs"])
 	startup.Setting("exposure", "exposure {:.0f} us".format(us))
+	cam_params["exposureTimeInUs"] = us # as flir.py: into metadata.csv, where campy-align reads it
 
 
 def ConfigureGain(camera, cam_params):

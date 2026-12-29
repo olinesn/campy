@@ -40,6 +40,7 @@ setup(
 			"campy-encode-quality = campy.quality:Main",
 			"campy-encode-check = campy.encodecheck:Main",
 			"campy-align = campy.align:Main",
+			"campy-match = campy.match:Main",
 			"campy-calibrate = campy.calibrate:Main",
 			"campy-cage = campy.cagegrid:Main",
 			"campy-synctest = campy.synctest:Main",
@@ -64,6 +65,7 @@ setup(
 			"campy-train-check = campy.traincheck:Main",
 			"campy-aim = campy.aim:Main",
 			"campy-ephys = campy.ephyslive:Main",
+			"iobox-d = campy.iobox.daemon:Main",
 		]
 	}
 )
