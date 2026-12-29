@@ -703,7 +703,7 @@ def close(world, url, proc):
 	except (AssertionError, OSError):
 		pass
 	found = updater.Read(str(world.home / ".campy" / "status" / "panel.json")) # after an update, not this test's child
-	if found:
+	if found and found["pid"] != proc.pid: # its own child is waited for below: ended, it is still there until then
 		updater.Gone(found["pid"], timeout=30)
 	if proc.poll() is None:
 		try:
