@@ -452,8 +452,8 @@ def test_a_tracked_recording_in_one_command(tmp_path, home):
 		"session-config.yaml"]
 	assert "campy-watch: watching Camera0, Camera1." in (logs / "campy-watch.log").read_text()
 	assert "campy-watch: the recording ended." in (logs / "campy-watch.log").read_text()
-	# Each on its own, with the whole output as its message: pytest shortens "a in out and b in out", so three failures on
-	# CI didn't say which line was missing
+	# Each on its own, with the whole output as its message: pytest shortens the output in "a in out and b in out", so
+	# three failures on CI didn't show what campy-session had said instead
 	for text in ("[acquire] Camera0 saved 60 frames", "[live]", "campy-live is ready",
 			"campy-live finished: the feed ended."):
 		assert text in out, "{!r} is not in what campy-session said:\n{}".format(text, out)
@@ -917,7 +917,7 @@ t0 = time.monotonic()
 while not os.path.exists({!r}) and time.monotonic() - t0 < 60:
 	time.sleep(0.01)
 os._exit(0)
-""".format(str(acquired)), live={"model": "none", "restart": False})
+""".format(str(acquired)), live={"model": "none", "restart": False, "python": sys.executable})
 	said = []
 
 	def Say(text):
