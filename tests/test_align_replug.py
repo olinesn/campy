@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 import test_triggercheck as made
-from campy import align, frametimes
+from campy import align, frametimes, match
 from campy.cameras import unicam
 from test_align import HOST0, aligned, ratcam, write_meta
 from test_watch_acquire import Finish, Session, Start, service # noqa: F401 (service: a fixture)
@@ -124,6 +124,7 @@ def all_right(summary, got, pulses):
 		off = {g - true[p] for p, g in got[n].items()}
 		assert off == {0}, "{} is {} triggers off".format(n, sorted(off))
 		assert cams[n]["start_unsure"] is False and cams[n]["missed_by_camera"] == 0, cams[n]
+	assert match.Doubt(cams["CamB"]) is None, cams["CamB"] # campy-match takes it
 
 
 # ------------------------------------------------------------------ the Pico's plan: a bout every 5 min, 30 fps
@@ -411,3 +412,12 @@ def test_an_uneven_pause_that_a_good_camera_missed_pulses_around_is_still_one_le
 	assert {c["trigger_check"] for c in cams.values()} == {"passed"}, cams
 	mine, its = triggers(tmp_path, "CamA", kept), triggers(tmp_path, "CamB", places)
 	assert {its[p] - mine[p] for p in its if p in mine} == {0}
+
+
+def test_gone_for_minutes_between_short_stretches_is_no_uneven_step(tmp_path):
+	# 160 s away between two stretches of 15 s, too short to measure its clock on: 45 ppm between the two clocks is 0.4 of a period
+	# by then. The other cameras say how many pulses that was, and it passed, but the step counted as one off the trigger's beat,
+	# for which campy-match refuses a camera
+	summary, got, pulses = recording(tmp_path, "external", [(11400, 0.0)], [(900, 10500)])
+	assert summary["trigger_pauses"] == []
+	all_right(summary, got, pulses)
