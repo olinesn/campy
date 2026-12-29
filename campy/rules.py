@@ -1422,7 +1422,7 @@ class Runner:
 		elif kind == "relink":
 			self.Event(dict(kind="relink", what=fields[0], detail=fields[1], heard_ns=heard_ns))
 			if fields[0] == "down":
-				self.say("campy-rules: the board's USB link stalled ({}): opening it again.".format(fields[1]))
+				self.say("campy-rules: the board's link failed ({}): opening it again.".format(fields[1]))
 			elif fields[0] == "reset":
 				self.say("campy-rules: the board's link is still down: a USB port reset from the computer, {}.".format(
 					fields[1]))

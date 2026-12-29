@@ -22,6 +22,7 @@ import pytest
 import yaml
 
 from campy import defaults, keepawake, session
+from simboard import SimBoard
 from test_emu import write_clip
 from test_post import FakeAwake, held_in
 
@@ -393,7 +394,8 @@ def start(tmp_path, home, config, *args, group=False, env=None):
 	proc = subprocess.Popen([sys.executable, "-m", "campy.session", "run", str(config)] + list(args), cwd=str(tmp_path),
 		env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=group)
 	lines = []
-	threading.Thread(target=lambda: lines.extend(proc.stdout), daemon=True).start()
+	proc.reader = threading.Thread(target=lambda: lines.extend(proc.stdout), daemon=True)
+	proc.reader.start()
 	return proc, lines
 
 
@@ -437,6 +439,8 @@ def test_a_tracked_recording_in_one_command(tmp_path, home):
 	config, clips = emu_session(tmp_path, home, 3, live={"model": "none"})
 	proc, lines = start(tmp_path, home, config)
 	proc.wait(timeout=120)
+	proc.reader.join(30) # the process can have ended before its last lines are read
+	assert not proc.reader.is_alive()
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	folder = the_folder(clips)
@@ -448,8 +452,11 @@ def test_a_tracked_recording_in_one_command(tmp_path, home):
 		"session-config.yaml"]
 	assert "campy-watch: watching Camera0, Camera1." in (logs / "campy-watch.log").read_text()
 	assert "campy-watch: the recording ended." in (logs / "campy-watch.log").read_text()
-	assert "[acquire] Camera0 saved 60 frames" in out and "[live]" in out
-	assert "campy-live is ready" in out and "campy-live finished: the feed ended." in out
+	# Each on its own, with the whole output as its message: pytest shortens the output in "a in out and b in out", so
+	# three failures on CI didn't show what campy-session had said instead
+	for text in ("[acquire] Camera0 saved 60 frames", "[live]", "campy-live is ready",
+			"campy-live finished: the feed ended."):
+		assert text in out, "{!r} is not in what campy-session said:\n{}".format(text, out)
 	ran = yaml.safe_load((logs / "campy-acquire.yaml").read_text())
 	assert ran["liveFeed"] is True and ran["recTimeInSec"] == 3
 	assert "live:" in (logs / "session-config.original.yaml").read_text()
@@ -766,7 +773,8 @@ def test_after_a_clean_stop_the_post_steps_run(tmp_path, home):
 	status = json.loads((folder / "launcher.json").read_text())
 	assert status["state"] == "done"
 	assert {k: v["state"] for k, v in status["post"].items()} == {"remux": "done", "join": "done", "align": "skipped",
-		"calibrate": "skipped", "cage": "skipped", "audio": "skipped", "export": "skipped", "copy": "done", "run": "done"}
+		"calibrate": "skipped", "cage": "skipped", "audio": "skipped", "export": "skipped", "match": "skipped",
+		"copy": "done", "run": "done"}
 
 
 def test_a_calibration_recordings_folder_says_so_and_keeps_it_in_its_copy(tmp_path, home):
@@ -833,7 +841,7 @@ def test_the_post_section_is_checked(tmp_path):
 		).post["cage"] == {"size": [18, 10]}
 	c = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1})))
 	assert c.post == {"remux": True, "join": True, "align": True, "calibrate": {}, "cage": {}, "audio": True, "export": True,
-		"copy": {}, "run": [], "ffmpeg": ""}
+		"match": False, "copy": {}, "run": [], "ffmpeg": ""}
 
 
 def test_a_campy_live_that_hangs_is_stopped_to_be_started_again(tmp_path, monkeypatch):
@@ -864,6 +872,221 @@ def test_a_campy_live_that_hangs_is_stopped_to_be_started_again(tmp_path, monkey
 	live.code = 0 # one that stopped at its stop file: started again too
 	s.LiveDied(live)
 	assert s.restart_due is not None and s.hung is None
+
+
+# A campy-live stand-in: ready at once, with the feed found when {feed}; ends with the exit code that the file {go} holds
+# once it is there, or with 0 at its stop file, or with at_stop when it is given ("never": it doesn't stop at it). Each at
+# most 60 s: then 9, a failure
+LIVE_STANDIN = """
+import os, sys, time
+ready, stop, go = sys.argv[1:4]
+at_stop = sys.argv[4] if len(sys.argv) > 4 else '0'
+print('[12:00:00] Live feed: stand-in.' if {feed!r} else '[12:00:00] Waiting.', flush=True)
+open(ready, 'w').close()
+t0 = time.monotonic()
+while time.monotonic() - t0 < 60:
+	if os.path.exists(go):
+		with open(go) as f:
+			text = f.read()
+		if text.endswith('.'): # whole
+			os._exit(int(text[:-1]))
+	if at_stop != 'never' and os.path.exists(stop):
+		os._exit(int(at_stop))
+	time.sleep(0.01)
+os._exit(9)
+"""
+
+
+# A campy-acquire stand-in that records until a file is there (at most 60 s), then ends as a whole recording does
+ACQUIRE_UNTIL = """
+import os, time
+t0 = time.monotonic()
+while not os.path.exists({!r}) and time.monotonic() - t0 < 60:
+	time.sleep(0.01)
+os._exit(0)
+"""
+
+
+@pytest.mark.parametrize("ends, code, says", [
+	("while the cameras record", 0, "campy-live finished: the feed ended."),
+	("after campy-acquire", 0, "campy-live finished: the feed ended."),
+	("between the two looks", 0, "campy-live finished: the feed ended."),
+	("between the two looks", 3, "campy-live ended with exit code 3: see "),
+	("after campy-acquire", 3, "campy-live ended with exit code 3: see "),
+	("at its stop file", 0, "campy-live finished: its stop file asked it to."),
+	("at its stop file, hung", 0, "campy-live finished: its stop file asked it to."),
+])
+def test_how_campy_live_ended_is_said_once_whenever_it_ends(tmp_path, home, monkeypatch, ends, code, says):
+	# campy-live ends as the feed does, and so does campy-acquire: either can be first. Watch, which looks only while
+	# campy-acquire runs, said how campy-live ended; one that ended after it was waited for and never said to have
+	# finished, and one that failed as the devices stopped wasn't said to have failed. On a slow computer campy-live is
+	# the later one: test_a_tracked_recording_in_one_command failed three times on CI's Windows runner, 30 November and
+	# 28 December 2026. Here each order is made to happen: the stand-ins wait for each other, not for a time
+	go, acquired = tmp_path / "go", tmp_path / "acquired"
+	hung = ends == "at its stop file, hung"
+	s = stand_in_session(tmp_path, monkeypatch, ACQUIRE_UNTIL.format(str(acquired)), live={"model": "none", "restart": False, "python": sys.executable})
+	said = []
+
+	def Say(text):
+		said.append(text)
+		if text.startswith("campy-live finished") or text.startswith("campy-live stopped"):
+			acquired.write_text("") # Watch saw its end: the cameras may end
+		if ends == "after campy-acquire" and text.startswith("Waiting for campy-live to finish"):
+			go.write_text("{}.".format(code)) # it still ran when campy-acquire had ended
+
+	def LiveCommand(part):
+		s.liveReady, s.liveStop = os.path.join(s.logs, "campy-live.ready"), os.path.join(s.logs, "campy-live.stop")
+		return [sys.executable, "-c", LIVE_STANDIN.format(feed="stop file" not in ends or hung), s.liveReady, s.liveStop,
+			str(go)]
+
+	def After(s, code_acquire): # the devices stop: after Watch's last look, before EndLive's
+		live = s.parts["live"]
+		assert live.ended is None or ends == "while the cameras record"
+		if ends == "between the two looks":
+			go.write_text("{}.".format(code))
+			live.process.wait(60)
+		if hung: # as CheckHung leaves it
+			s.hung = live
+			open(s.liveStop, "w").close()
+	monkeypatch.setattr(session, "Say", Say)
+	monkeypatch.setattr(session, "AnyFrames", lambda folder: False) # whether to wait for it: its log says so
+	monkeypatch.setattr(s, "LiveCommand", LiveCommand)
+	monkeypatch.setattr(s, "StartWatch", lambda: None)
+	s.devices = types.SimpleNamespace(Before=lambda s: None, After=After, Status=lambda: None, Watch=lambda s: None,
+		WatchStarting=lambda s: None, pico=None, sglx=None, plan=None)
+	if ends == "while the cameras record":
+		go.write_text("{}.".format(code))
+	else:
+		acquired.write_text("")
+	assert s.Run() == 0, said
+	about_its_end = [text for text in said if re.match("campy-live (finished|ended|stopped)", text)]
+	assert len(about_its_end) == 1 and about_its_end[0].startswith(says), said
+	assert [text for _, text in s.problems] == (about_its_end if code else []) # a failure is one of the page's problems
+
+
+BOX_FAILED = "campy-box stopped as the recording ended ("
+WATCH_FAILED = "campy-watch stopped as the recording ended (exit code 3): see "
+AFTER_LAST_LOOK, WHILE_RECORDING, AT_STOP = "after Watch's last look", "while the cameras record", "at its stop file"
+
+
+@pytest.mark.parametrize("name, ends, code, summary, says", [
+	("box", AFTER_LAST_LOOK, 1, None, BOX_FAILED + "exit code 1): see "),
+	("box", AFTER_LAST_LOOK, 0, {"ended": "board lost"}, BOX_FAILED + "exit code 0, board lost): see "),
+	("box", AT_STOP, 3, {"ended": "stop file"}, BOX_FAILED + "exit code 3, stop file): see "),
+	("box", WHILE_RECORDING, 1, None, "campy-box stopped during the recording (exit code 1): see "),
+	("box", AT_STOP, "never", None, "campy-box did not end within 0 s of its stop file: ended."),
+	("box", AFTER_LAST_LOOK, 0, {"ended": "the recording ended"}, None),
+	("box", AFTER_LAST_LOOK, 0, {"ended": "5 trials", "task_ended": True}, None),
+	("box", AT_STOP, 0, {"ended": "stop file"}, None),
+	("watch", AFTER_LAST_LOOK, 3, None, WATCH_FAILED),
+	("watch", AT_STOP, 3, None, WATCH_FAILED),
+	("watch", WHILE_RECORDING, 3, None, "campy-watch stopped (exit code 3): see "),
+	("watch", AT_STOP, "never", None, "campy-watch did not stop within 0 s of its stop file: ended."),
+	("watch", AFTER_LAST_LOOK, 0, None, None),
+	("watch", AT_STOP, 0, None, None),
+])
+def test_a_campy_box_or_campy_watch_that_fails_is_said_once_whenever_it_fails(tmp_path, home, monkeypatch, name, ends,
+		code, summary, says):
+	# Watch, which looks only while campy-acquire runs, said when campy-box or campy-watch failed. One that failed after
+	# its last look, or as it ended, was never said to have: no problem on the page and no alert. As for campy-live
+	# above, each order is made to happen, and one that ends as it should is no problem
+	go, acquired = tmp_path / "go", tmp_path / "acquired"
+	s = stand_in_session(tmp_path, monkeypatch, ACQUIRE_UNTIL.format(str(acquired)))
+	said, sent = [], []
+
+	def Say(text):
+		said.append(text)
+		if text.startswith("campy-acquire ended") and ends == AFTER_LAST_LOOK: # said before EndBox and EndWatch look
+			go.write_text("{}.".format(code))
+			s.parts[name].process.wait(60)
+		if "stopped" in text and ends == WHILE_RECORDING:
+			acquired.write_text("") # Watch said it: the cameras may end
+
+	def Before(s): # the stand-in, started before the cameras
+		s.watchStop = os.path.join(s.logs, "campy-watch.stop")
+		stop = s.watchStop if name == "watch" else s.BoxPaths()["stop"]
+		s.parts[name] = session.Part(name, [sys.executable, "-c", LIVE_STANDIN.format(feed=False), str(tmp_path / "ready"),
+			stop, str(go), str(code if ends == AT_STOP else 0)], os.path.join(s.logs, "campy-{}.log".format(name))).Start()
+		if summary is not None:
+			out = s.BoxPaths()["out"] + ".json"
+			os.makedirs(os.path.dirname(out), exist_ok=True)
+			with open(out, "w") as f:
+				json.dump(dict({"trials": 5, "task_ended": False}, **summary), f)
+	monkeypatch.setattr(session, "Say", Say)
+	monkeypatch.setattr(session, "Alert", lambda key, text, severity="critical": sent.append((key, severity, text)))
+	monkeypatch.setattr(session, "AnyFrames", lambda folder: False) # campy-watch's stop file at once
+	if code == "never":
+		monkeypatch.setattr(session, "BOX_END_S", 0)
+		monkeypatch.setattr(session, "LIVE_STOP_S", 0)
+	s.devices = types.SimpleNamespace(Before=Before, After=lambda s, code: None, Status=lambda: None,
+		Watch=lambda s: None, WatchStarting=lambda s: None, pico=None, sglx=None, plan=None)
+	if ends == WHILE_RECORDING:
+		go.write_text("{}.".format(code))
+	else:
+		acquired.write_text("")
+	assert s.Run() == 0, said
+	assert not s.parts[name].Running()
+	problems = [text for _, text in s.problems]
+	if says is None:
+		assert problems == [] and sent == [], said
+		return
+	assert len(problems) == 1 and problems[0].startswith(says) and said.count(problems[0]) == 1, said
+	# A failure is an alert too; one that had to be ended is only said, as campy-live is
+	assert sent == ([] if code == "never" else [("session/campy-" + name, "critical" if name == "box" else "warning",
+		problems[0])])
+
+
+def test_a_campy_box_that_ends_right_at_its_time_limit_is_said_with_its_exit_code(tmp_path, monkeypatch):
+	# Between EndBox's last look for its end and the question whether it still runs: its exit code is read then too, not
+	# said as "no exit code"
+	class EndsJustThen:
+		log, code, over, asked = "campy-box.log", None, False, 0
+		tail = types.SimpleNamespace(Read=lambda: None)
+
+		def Running(self):
+			self.asked += 1
+			self.over = self.asked > 1 # running as EndBox starts, ended by the time it asks again
+			return not self.over
+
+		def Check(self):
+			if not self.over or self.code is not None:
+				return False
+			self.code = 3
+			return True
+	s = stand_in_session(tmp_path, monkeypatch, "")
+	s.folder, s.logs = str(tmp_path), str(tmp_path)
+	monkeypatch.setattr(session, "BOX_END_S", 0)
+	s.parts.update(acquire=object(), box=EndsJustThen())
+	s.EndBox()
+	((_, problem),) = s.problems
+	assert problem.startswith(BOX_FAILED + "exit code 3): see "), problem
+
+
+@POSIX
+def test_a_real_campy_box_ended_from_outside_as_the_recording_ends_is_said(tmp_path, home, outputs_sim, monkeypatch):
+	# campy-box itself, on a simulated board, ended by a signal after Watch's last look: what it wrote is read here
+	acquired = tmp_path / "acquired"
+	monkeypatch.setenv("PYTHONPATH", REPO)
+	said, sent = [], []
+	with box_board(tmp_path, outputs_sim) as board:
+		task = tmp_path / "task.yaml"
+		task.write_text(BOX_TASK.replace("TRIALS", "1000"))
+		s = stand_in_session(tmp_path, monkeypatch, ACQUIRE_UNTIL.format(str(acquired)),
+			box={"task": str(task), "port": board.port})
+
+		def Say(text):
+			said.append(text)
+			if text.startswith("campy-acquire ended"):
+				s.parts["box"].process.terminate()
+				s.parts["box"].process.wait(60)
+		monkeypatch.setattr(session, "Say", Say)
+		monkeypatch.setattr(session, "Alert", lambda key, text, severity="critical": sent.append((key, severity)))
+		acquired.write_text("")
+		assert s.Run() == 0, said
+	assert "campy-box is ready." in said
+	((_, problem),) = s.problems
+	assert problem.startswith(BOX_FAILED + "exit code 0, stopped): see "), problem
+	assert sent == [("session/campy-box", "critical")]
 
 
 def test_giving_up_on_campy_live_sends_an_alert(tmp_path, monkeypatch):
@@ -902,10 +1125,10 @@ os._exit(0 if os.path.exists(stop) else 7)
 """
 
 
-def stand_in_session(tmp_path, monkeypatch, standin, view=False):
+def stand_in_session(tmp_path, monkeypatch, standin, view=False, **sections):
 	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "cameraMake": "emu", "videoFolder": str(tmp_path /
 		"rec"), "frameRate": 20, "recTimeInSec": 60, "preflight": "off", "liveFeedName": "x"}, view=view,
-		post={"remux": False, "export": False})
+		post={"remux": False, "export": False}, **sections)
 	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
 	monkeypatch.setattr(session, "ACQUIRE", standin)
 	return session.Session(session.Config(str(config)))
@@ -1138,37 +1361,22 @@ def test_the_box_section_is_checked(tmp_path):
 
 def box_board(tmp_path, outputs_sim):
 	# The board's sketch in real time on a pseudo-terminal: a 60 Hz camera trigger, a poke on A0 every 0.3 s
-	import tty
-	master, slave = os.openpty()
-	tty.setraw(slave)
-	log = tmp_path / "sim.log"
-	env = dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000;30:400000:300000:30000:1000")
-	with open(str(log), "w") as f:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=f, env=env)
-	t0 = time.monotonic()
-	while "ready campy_outputs" not in log.read_text() and time.monotonic() - t0 < 60 and sim.poll() is None:
-		time.sleep(0.05)
-	return sim, master, slave
+	return SimBoard(outputs_sim, tmp_path / "sim.log", "ready campy_outputs",
+		env=dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000;30:400000:300000:30000:1000"))
 
 
 @POSIX
 def test_a_recording_with_an_operant_box(tmp_path, home, outputs_sim):
 	# campy-box starts before the cameras, its task with the first frame; it ends with the recording, its logs in
 	# the recording's folder, its state in launcher.json
-	sim, master, slave = box_board(tmp_path, outputs_sim)
-	try:
+	with box_board(tmp_path, outputs_sim) as board:
 		task = tmp_path / "task.yaml"
 		task.write_text(BOX_TASK.replace("TRIALS", "1000"))
 		config, clips = emu_session(tmp_path, home, 3)
 		with open(str(config), "a") as f:
-			f.write(yaml.safe_dump({"box": {"task": str(task), "port": os.ttyname(slave)}}))
+			f.write(yaml.safe_dump({"box": {"task": str(task), "port": board.port}}))
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=180)
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	assert "campy-box is ready." in out and "[box]" in out
@@ -1191,22 +1399,16 @@ def test_a_recording_with_an_operant_box(tmp_path, home, outputs_sim):
 
 @POSIX
 def test_a_task_that_ends_can_end_the_recording(tmp_path, home, outputs_sim):
-	sim, master, slave = box_board(tmp_path, outputs_sim)
-	try:
+	with box_board(tmp_path, outputs_sim) as board:
 		task = tmp_path / "task.yaml"
 		# 20 trials, a poke every 0.3 s: about 6 s, once the cameras record (the simulated board's trigger runs from
 		# before they start, unlike a rig's, so the task starts as soon as the board is set up)
 		task.write_text(BOX_TASK.replace("TRIALS", "20"))
 		config, clips = emu_session(tmp_path, home, 60)
 		with open(str(config), "a") as f:
-			f.write(yaml.safe_dump({"box": {"task": str(task), "port": os.ttyname(slave), "end_recording": True}}))
+			f.write(yaml.safe_dump({"box": {"task": str(task), "port": board.port, "end_recording": True}}))
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=180)
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	assert "campy-box: the task ended after its 20 trials. Stopping the recording (box.end_recording)." in out
@@ -1266,31 +1468,18 @@ def test_a_recording_whose_box_board_makes_the_camera_pulses(tmp_path, home, out
 	# campy-session with triggerController: box: campy-acquire opens no trigger port, campy-box starts the board's
 	# pulses once every camera is ready (as many as campy-acquire takes frames), and sync.json goes into the recording.
 	# (The emulated cameras don't take the simulated board's pulses: their frames run on their own clock.)
-	import tty
-	master, slave = os.openpty()
-	tty.setraw(slave)
 	log = tmp_path / "sim.log"
-	with open(str(log), "w") as f:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=f,
-			env=dict(os.environ, SIM_INPUT="30:400000:300000:30000:1000"))
-	try:
-		t0 = time.monotonic()
-		while "ready campy_outputs" not in log.read_text() and time.monotonic() - t0 < 60 and sim.poll() is None:
-			time.sleep(0.05)
+	with SimBoard(outputs_sim, log, "ready campy_outputs",
+			env=dict(os.environ, SIM_INPUT="30:400000:300000:30000:1000")) as board:
 		task = tmp_path / "task.yaml"
 		task.write_text(BOX_TASK.replace("TRIALS", "1000"))
 		config, clips = emu_session(tmp_path, home, 3)
 		with open(str(config), "a") as f:
 			f.write(yaml.safe_dump({"triggerController": "box", "startArduino": False, "digitalPins": [12, 13],
 				"syncPin": 9, "syncSeed": 77, "syncGapMs": [100, 300], "box": {"task": str(task),
-				"port": os.ttyname(slave)}}))
+				"port": board.port}}))
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=180)
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	folder = the_folder(clips)

@@ -851,8 +851,8 @@ class Resume:
 	camera's clock starts again at 0 as it powers up): its first frame's
 	timestamp becomes the last frame's plus the pulses between them, so the
 	camera's timestamps in frametimes.npy step over the time it was gone as
-	over frames campy dropped, and campy-align puts every later frame on its
-	trigger pulse.
+	over frames campy dropped. A pause of the trigger meanwhile isn't in that
+	step: campy-align takes how long it was from hosttimes.npy (campy/replug.py).
 	"""
 
 	def __init__(self, lastFrame, lastHostNs, lastStamp, period, lostAt):

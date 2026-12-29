@@ -1,0 +1,17 @@
+# A campy-box task that does nothing: for a rig with no operant box, whose outputs board only makes the camera pulses
+# (and the sync output). campy-session needs a task to start campy-box, which starts the pulses once the cameras are
+# ready. In the rig's profile (docs/iobox.md, docs/operant-boxes.md):
+#
+#   triggerController: "box"
+#   startArduino: False
+#   digitalPins: [10]                      # the board's camera pin(s)
+#   syncPin: 13                            # the sync output, if other recorders need one
+#   box:
+#     task: tasks/trigger-only.yaml        # from the folder of the file that says it: copy this file beside the profile
+#     port: "socket://<the box>:7400"      # a rig I/O box; or the board's own USB port (COM7, /dev/ttyACM1)
+board:
+  trigger_pin: none     # the board makes the pulses itself: none come in
+task:
+  start: idle
+  states:
+    idle: {after_s: 86400, next: idle}   # a state must have a way out: once a day, back to itself

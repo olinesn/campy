@@ -198,6 +198,10 @@ POST = {
 		"first recording after each new calibration makes the cage for every later one: {size: [W, D] (the floor, "
 		"inches), height: (mm; default: as high as the walls' grid goes), percentile: 50}, or true; a cage there "
 		"already, clicked or made from the grid, is never replaced; {} (the default): off"),
+	"match": ((bool,), False, "campy-match: copies of the videos in matched/, all equally long, frame i the same trigger in "
+		"every camera (a trigger some camera missed is in none), for tools that pair videos by frame number; the "
+		"recording's own videos stay as they are. After a missed trigger most cameras are re-encoded (about 11 min per camera "
+		"and hour), and the panel's next recording waits for it"),
 	"copy": ((dict, str), {}, "copy the recording to copy.to/<its folder's name> (robocopy or rsync), then every file "
 		"checked byte for byte; copy.delete_after_verify: true ticks the panel's 'Delete each recording from this "
 		"computer once its copy is checked' box by default, and makes campy-session post delete it (default: false; "
@@ -1714,37 +1718,47 @@ class Session:
 			else:
 				Say(text + " The recording goes on to its own end.")
 			return
-		if part.code == 0 and summary.get("ended") in ("stop file", "the recording ended"):
+		self.BoxFailed(part, summary, "during the recording", "; the recording goes on without the task")
+
+	def BoxFailed(self, part, summary, when, then=""):
+		# Says that campy-box failed, on the console, the page and as an alert, unless it ended as it should: the task's
+		# own end, or the recording's
+		if part.code == 0 and (summary.get("task_ended") or summary.get("ended") in ("stop file", "the recording ended")):
 			return
-		text = "campy-box stopped during the recording ({}{}): see {}. The board made the box safe; the recording goes " \
-			"on without the task.".format(ExitCodeText(part.code), ", " + summary["ended"] if summary.get("ended") else "",
-			part.log)
+		text = "campy-box stopped {} ({}{}): see {}. The board made the box safe{}.".format(when,
+			ExitCodeText(part.code), ", " + summary["ended"] if summary.get("ended") else "", part.log, then)
 		self.Problem(text)
 		Alert("session/campy-box", text)
 
 	def EndBox(self):
-		# campy-box's stop file; it ends the task and makes the box safe (alloff), then it is ended
+		# campy-box's stop file; it ends the task and makes the box safe (alloff), then it is ended. One that failed after
+		# Watch's last look, or as it ended, is said to have failed here (until 29 December 2026 nothing said it)
 		box = self.parts.get("box")
 		if box is None:
 			return
-		if not box.Running():
-			box.Check()
-			return
-		try:
-			stopfile.Write(self.BoxPaths()["stop"])
-		except OSError as e:
-			Say("Could not write campy-box's stop file: {}".format(e))
-		deadline = time.monotonic() + BOX_END_S
-		while not box.Check() and time.monotonic() < deadline:
-			box.tail.Read()
-			time.sleep(0.1)
+		stuck = False
 		if box.Running():
-			self.Problem("campy-box did not end within {:g} s of its stop file: ended. Its board makes the box safe "
-				"once it hears nothing (its watchdog).".format(BOX_END_S))
-			box.End()
+			try:
+				stopfile.Write(self.BoxPaths()["stop"])
+			except OSError as e:
+				Say("Could not write campy-box's stop file: {}".format(e))
+			deadline = time.monotonic() + BOX_END_S
+			while not box.Check() and time.monotonic() < deadline:
+				box.tail.Read()
+				time.sleep(0.1)
+			stuck = box.Running()
+			box.Check() # one that ended just now: its exit code
+			if stuck:
+				self.Problem("campy-box did not end within {:g} s of its stop file: ended. Its board makes the box safe "
+					"once it hears nothing (its watchdog).".format(BOX_END_S))
+				box.End()
+		elif not box.Check():
+			return # its end was seen before (BoxEnded, StartBox), and said
 		summary = self.BoxSummary()
 		if summary:
 			Say("campy-box: {} trials; ended: {}.".format(summary.get("trials"), summary.get("ended")))
+		if self.parts.get("acquire") is not None and not stuck: # there was a recording (else the start's end is said)
+			self.BoxFailed(box, summary, "as the recording ended")
 
 	def BoxStatus(self):
 		if self.config.box is None or self.folder is None:
@@ -1802,7 +1816,8 @@ class Session:
 			Say("Could not write campy-live's stop file: {}".format(e))
 
 	def LiveDied(self, part):
-		# campy-live ends by itself, exit code 0, once the feed has: as the cameras close, before campy-acquire ends
+		# campy-live ends by itself, exit code 0, once the feed has: as the cameras close, often before campy-acquire ends
+		# (one that ends after it: EndLive)
 		hung, self.hung = self.hung is part, None
 		if part.code == 0 and not hung:
 			Say("campy-live finished: the feed ended.")
@@ -1952,13 +1967,26 @@ class Session:
 			return None
 
 	def EndLive(self):
-		# campy-live ends once the feed has; else its stop file, then it is ended
+		# campy-live ends once the feed has; else its stop file, then it is ended. How it ended is said here unless Watch,
+		# which looks only while campy-acquire runs, saw it end and said so (LiveDied). Before December 2026 nothing said
+		# it for a campy-live that ended well after campy-acquire, nor for one that failed between Watch's last look and
+		# this one (as the devices stop)
 		self.restart_due = None
 		live = self.parts.get("live")
-		if live is None or not live.Running():
-			if live is not None:
-				live.Check()
+		if live is None:
 			return
+		asked = self.hung is live # CheckHung wrote its stop file
+		if live.Running():
+			asked = self.WaitForLive(live) or asked
+		elif not live.Check():
+			return # its end was seen before, and said
+		if live.code == 0:
+			Say("campy-live finished: {}.".format("its stop file asked it to" if asked else "the feed ended"))
+		elif live.code is not None:
+			self.Problem("campy-live ended with exit code {}: see {}.".format(live.code, live.log))
+
+	def WaitForLive(self, live):
+		# EndLive's wait for a campy-live that still runs: whether its stop file was needed
 		Say("Waiting for campy-live to finish (it ends once the feed has)...")
 		deadline = time.monotonic() + (LIVE_END_S if self.Recorded(live, "] Live feed: ") else 0)
 		asked = False
@@ -1975,31 +2003,39 @@ class Session:
 				live.End()
 				break
 			time.sleep(0.2)
-		if live.code not in (0, None):
-			self.Problem("campy-live ended with exit code {}: see {}.".format(live.code, live.log))
+		return asked
 
 	def EndWatch(self):
 		# campy-watch ends once the feed has (or, before any recording, at once); else its stop file, then it is ended.
 		# Once campy-acquire has ended, WATCH_END_S: a campy-watch watching the feed sees it end within a second, and
 		# one that never found it (a recording stopped as it started, before campy-watch looked) never will, as it
-		# doesn't take a feed that has ended; it waited for campy-session to end, which waited LIVE_END_S (60 s) for it
+		# doesn't take a feed that has ended; it waited for campy-session to end, which waited LIVE_END_S (60 s) for it.
+		# One that failed after Watch's last look, or as it ended, is said to have failed here, as Watch says it during the
+		# recording (until 29 December 2026 nothing said it)
 		watch = self.parts.get("watch")
-		if watch is None or not watch.Running():
-			if watch is not None:
-				watch.Check()
+		if watch is None:
 			return
-		deadline = time.monotonic() + (WATCH_END_S if self.Recorded(watch, "campy-watch: watching ") else 0)
-		asked = False
-		while not watch.Check():
-			watch.tail.Read()
-			now = time.monotonic()
-			if not asked and now >= deadline:
-				stopfile.Write(self.watchStop)
-				asked, deadline = True, now + LIVE_STOP_S
-			elif asked and now >= deadline:
-				watch.End()
-				break
-			time.sleep(0.2)
+		if watch.Running():
+			deadline = time.monotonic() + (WATCH_END_S if self.Recorded(watch, "campy-watch: watching ") else 0)
+			asked = False
+			while not watch.Check():
+				watch.tail.Read()
+				now = time.monotonic()
+				if not asked and now >= deadline:
+					stopfile.Write(self.watchStop)
+					asked, deadline = True, now + LIVE_STOP_S
+				elif asked and now >= deadline:
+					self.Problem("campy-watch did not stop within {:g} s of its stop file: ended.".format(LIVE_STOP_S))
+					watch.End()
+					return
+				time.sleep(0.2)
+		elif not watch.Check():
+			return # its end was seen before (Watch), and said
+		if self.parts.get("acquire") is not None and watch.code not in (0, None):
+			text = "campy-watch stopped as the recording ended ({}): see {}. Its last alerts about the live tracking may " \
+				"not have been sent.".format(ExitCodeText(watch.code), watch.log)
+			self.Problem(text)
+			Alert("session/campy-watch", text, "warning")
 
 	def Press(self, sig, frame):
 		# Ctrl-C reached campy-acquire and its cameras too (this console); the stop file says it again, for a
