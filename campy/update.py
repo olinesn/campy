@@ -50,7 +50,6 @@ FIRST_S = 5 # the panel opens first
 TIMEOUT_S = 10
 HOPS = 4 # redirects followed: a repository that was renamed sends one more
 OFF_ENV = "CAMPY_UPDATE_CHECK"
-MOST_CONFIGS = 40 # tried with a new version: each takes a second
 NEWER, NO_ANSWER = 10, 1 # --check's exit codes, beside 0: this computer has the newest release (or a newer copy)
 
 
@@ -222,7 +221,7 @@ class Watch:
 	def __init__(self, busy=lambda: False, runs=None, now=time.time):
 		self.busy, self.runs, self.now = busy, runs, now
 		self.notice = None
-		self.asked = None # when this panel last asked: updates.json may not be writable
+		self.asked, self.answer = None, {} # when this panel last asked, and what it heard: updates.json may not be writable
 		self.lock = threading.Lock()
 		self.thread, self.stopped = None, threading.Event()
 
@@ -247,15 +246,15 @@ class Watch:
 	def Step(self):
 		known = Load()
 		mine = Ago(self.asked, self.now())
-		if not Off(known) and Due(known, self.now()) and (mine is None or mine >= RETRY_S) and not self.busy():
+		if not Off(known) and Due(known, self.now()) and (mine is None or mine >= (EVERY_S if self.answer else RETRY_S)) and not self.busy():
 			self.asked = self.now()
-			Ask(self.now)
+			self.answer = Ask(self.now)
 		self.Look()
 
 	def Look(self):
 		with self.lock:
 			installed = Installed()
-			latest = ToTell(Load(), installed)
+			latest = ToTell(dict(self.answer, **Load()), installed)
 			self.notice = None if latest is None else {"latest": latest, "url": ReleasePage(latest), "how": HOW,
 				"text": "This computer has {}.".format(self.runs or installed)}
 
@@ -273,7 +272,7 @@ class Watch:
 
 
 def Ask(now=time.time):
-	"""Asks GitHub, and keeps the answer in updates.json. Without one, only that it was asked: why isn't said."""
+	"""Asks GitHub, and keeps the answer in updates.json; it too, {}: none. Why there is none isn't said."""
 	try:
 		change = {"latest": Newest(), "checked": now()}
 	except CheckError:
@@ -282,50 +281,12 @@ def Ask(now=time.time):
 		Save(tried=now(), **change)
 	except OSError:
 		pass
+	return change
 
 
 # ------------------------------------------------------------------ what must have ended first
 
-def Program(line):
-	"""Which of campy's programs a command line is, or None: campy-acquire, python -m campy.live, ..."""
-	if not line:
-		return None
-	own = re.compile(r"(campy-[a-z-]+?|iobox-d)(?:\.exe|-script\.pyw?|\.py)?", re.I)
-	base = lambda path: re.split(r"[\\/]", path)[-1]
-	m = own.fullmatch(base(line[0]))
-	if m:
-		return m.group(1).lower()
-	if not re.match(r"python|pypy", base(line[0]), re.I):
-		return None
-	for n, arg in enumerate(line[1:], 1):
-		if arg == "-m":
-			return line[n + 1] if n + 1 < len(line) and re.match(r"campy\.", line[n + 1]) else None
-		if not arg.startswith("-"):
-			m = own.fullmatch(base(arg))
-			return m.group(1).lower() if m else None
-		if arg == "-c":
-			return None
-		# -W ignore, -X utf8: their value is the next one
-	return None
-
-
-def Running():
-	"""
-	campy's programs running on this computer, whoever started them: ["campy-live (pid 123)"]. Not this program, what
-	started it and what it started itself (the panel's own).
-	"""
-	import psutil
-	me = psutil.Process()
-	try:
-		mine = {me.pid} | {p.pid for p in me.parents()} | {p.pid for p in me.children(recursive=True)}
-	except psutil.Error:
-		mine = {me.pid}
-	found = []
-	for p in psutil.process_iter(["pid", "cmdline"]): # a process that can't be read has cmdline None
-		name = Program(p.info["cmdline"])
-		if name and p.info["pid"] not in mine:
-			found.append("{} (pid {})".format(name, p.info["pid"]))
-	return found
+Program, Running = updater.Program, updater.Running
 
 
 def Wait(running):
@@ -361,7 +322,7 @@ def Preparing(request):
 	from campy import manifest
 	try:
 		job = updater.Prepare(manifest.CampyRoot(), request["version"], live=request["live"], others=request["others"],
-			configs=request["configs"], say=lambda text: out(say=text))
+			configs=request["configs"], opened=request["opened"], say=lambda text: out(say=text))
 		out(job=os.path.join(job["folder"], "job.json"))
 	except (updater.Refused, updater.Failed) as e:
 		out(refused=str(e), unfit=isinstance(e, updater.Unfit))
@@ -374,11 +335,11 @@ class FromPage:
 	"""
 	The update from the panel's page: Ask (prepares it, and says what it will change), Cancel, Now (hands it over: the
 	panel then closes), Back. The page gives no version or address: the version is the one the panel itself was told of by
-	GitHub (Watch). busy: why the panel can't be closed now, or None. configs: the panel's configs, and the pythons they
-	name. state: what the page shows.
+	GitHub (Watch). busy: why the panel can't be closed now, or None. configs: the panel's configs, the pythons they
+	name, and the one config it was opened with (None: a folder of them). state: what the page shows.
 	"""
 
-	def __init__(self, watch, busy, configs=lambda: ([], [])):
+	def __init__(self, watch, busy, configs=lambda: ([], [], None)):
 		self.watch, self.busy, self.configs = watch, busy, configs
 		self.lock = threading.RLock()
 		self.state, self.process, self.job, self.command = None, None, None, None
@@ -405,8 +366,9 @@ class FromPage:
 
 	def Read(self, process, version):
 		live = LivePython()
-		configs, pythons = self.configs()
-		request = {"version": version, "live": live, "others": [p for p in pythons if p not in live], "configs": configs}
+		configs, pythons, opened = self.configs()
+		request = {"version": version, "live": live, "others": [p for p in pythons if p not in live], "configs": configs,
+			"opened": opened}
 		try:
 			process.stdin.write(strictjson.dumps(request).encode("utf-8"))
 			process.stdin.close()
@@ -477,7 +439,7 @@ class FromPage:
 				updater.Free(job["clone"])
 				return Wait(running)
 			self.state = dict(Summary(job), state="closing")
-			if back:
+			if back and not job["half"]: # one that never finished may be tried again: the page says so
 				Quiet(job["from"]["version"])
 		return None
 
@@ -514,7 +476,7 @@ def ConfigsNear():
 			found += [os.path.join(folder, name) for name in sorted(os.listdir(folder)) if name.lower().endswith((".yaml", ".yml"))]
 		except OSError:
 			pass
-	return found[:MOST_CONFIGS]
+	return found
 
 
 def PythonsNamed(configs, args=()):
@@ -534,12 +496,10 @@ def PythonsNamed(configs, args=()):
 
 
 def Halfway():
-	"""Why nothing else can be done first: the last update, or way back, didn't finish. None when it did."""
-	last = updater.Last()
-	if last is None or last.get("sure") or updater.CanGoBack(last) is None:
-		return None
-	return ("The last update of campy didn't finish, and campy may be left half changed. Go back to {} first: campy-update --back (or, in campy's own folder, python -m "
-		"campy.update --back).").format(updater.CanGoBack(last))
+	"""Why nothing else can be done first: the last update, or way back, didn't finish. None when campy is whole."""
+	half = updater.Unfinished()
+	return half and ("The last update of campy didn't finish, and campy may be left half changed. Go back to {} first: campy-update --back, "
+		"or, when that doesn't start:  {}".format(half[0]["from"]["version"], updater.BackCommand()))
 
 
 def Summary(job):
@@ -563,11 +523,22 @@ def Seen():
 
 
 def Ended():
-	"""The last update, until the page's OK: {kind, from, to, ok, why, sure, at, log, notes, back (the version to go back to)}."""
-	last = updater.Last()
-	if last is None or last.get("seen") or updater.Updating():
+	"""
+	What the page says of the last update: {kind, from, to, ok, why, sure, at, log, notes, back (the version to go back to)}.
+	One that didn't finish, for as long as campy isn't whole; else how the last one ended, until the page's OK.
+	"""
+	if updater.Updating():
 		return None
-	return dict({k: last.get(k) for k in ("kind", "ok", "why", "sure", "at", "log", "notes", "ended")}, back=updater.CanGoBack(last),
+	half, last = updater.Unfinished(), updater.Last()
+	if half is not None:
+		job = half[0]
+		mine = last if last is not None and last.get("base") == job["folder"] and not last.get("ok") else {}
+		return {"kind": "update", "ok": None, "sure": False, "at": None, "why": mine.get("why") or updater.CUT_OFF["why"], "notes": [],
+			"log": mine.get("log") or os.path.join(job["folder"], "log.txt"), "from": job["from"]["version"], "to": job["to"]["version"],
+			"back": job["from"]["version"], "command": updater.BackCommand()}
+	if last is None or last.get("seen"):
+		return None
+	return dict({k: last.get(k) for k in ("kind", "ok", "why", "sure", "at", "log", "notes")}, back=updater.CanGoBack(),
 		**{"from": last["from"]["version"], "to": last["to"]["version"]})
 
 
@@ -614,8 +585,12 @@ def Update(yes=False, back=False, hand=None):
 				print("campy {} is on this computer, and the newest release is {}: nothing to update.".format(installed, latest))
 				return 0
 			configs = ConfigsNear()
-			job = updater.Prepare(manifest.CampyRoot(), latest, live=LivePython(), others=PythonsNamed(configs), configs=configs, say=lambda text: print(text + " ...", flush=True))
-	except (updater.Refused, updater.Failed) as e:
+			def say(text):
+				if Running(): # a recording started in another terminal meanwhile: it comes first
+					raise updater.Refused(Wait(Running()))
+				print(text + " ...", flush=True)
+			job = updater.Prepare(manifest.CampyRoot(), latest, live=LivePython(), others=PythonsNamed(configs), configs=configs, say=say)
+	except (updater.Refused, updater.Failed, OSError) as e: # OSError: a full disk, say, as it was prepared
 		print("campy-update: {}".format(e), file=sys.stderr)
 		return 1
 	what = Summary(job)
@@ -643,7 +618,7 @@ def Update(yes=False, back=False, hand=None):
 		updater.Free(job["clone"])
 		print("campy-update: {}".format(Wait(running)), file=sys.stderr)
 		return 1
-	if back:
+	if back and not job["half"]:
 		Quiet(job["from"]["version"])
 	if hand:
 		updater.Write(hand, {"command": command})

@@ -16,7 +16,7 @@ import pytest
 
 from campy import manifest, update, updater
 from test_session import home # noqa: F401 (a fixture)
-from test_updater import OLD, WINDOWS, editable_only, picky, run, source, wheels, world # noqa: F401 (fixtures)
+from test_updater import OLD, WINDOWS, editable_only, picky, run, source, stale, wheels, world # noqa: F401 (fixtures)
 
 pytestmark = pytest.mark.heavy
 POSIX = pytest.mark.skipif(WINDOWS, reason="signals, a shell script or file modes, as on Linux and macOS")
@@ -274,7 +274,7 @@ def test_a_power_cut_as_git_moves_the_files_can_be_taken_back(world): # noqa: F8
 	(world.tmp / "slow").unlink()
 	stop([psutil.Process(p.pid)]) # all of it, git too
 	p.wait()
-	os.utime(updater.UpdatingFile(), (time.time() - 100, time.time() - 100))
+	stale(world.clone)
 	ended = update.Ended()
 	assert ended["back"] == OLD # the page: "Go back to ... before you record"
 	try:
@@ -354,9 +354,9 @@ def test_campy_update_after_a_cut_off_update_doesnt_say_nothing_to_update(world,
 	new = world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
 	updater.Launch(job)
-	updater.Record(job, updater.CUT_OFF)
+	updater.Begin(job, moving=True)
 	world.Git("merge", "-q", "--ff-only", new)
-	os.utime(updater.UpdatingFile(), (time.time() - 100, time.time() - 100))
+	stale(world.clone)
 	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.clone))
 	monkeypatch.setattr(update, "Newest", lambda: "99.1.0")
 	monkeypatch.setattr(update, "Running", lambda: [])
@@ -504,7 +504,7 @@ def test_the_packages_of_a_way_back_that_didnt_finish_are_kept(world): # noqa: F
 	world.Env()
 	world.Release("99.1.0")
 	world.Run(world.Prepare("99.1.0"))
-	updater.Record(updater.Back(), updater.CUT_OFF)
+	updater.Begin(updater.Back())
 	for _ in range(4): # campy-update --back, and n
 		time.sleep(1.1)
 		job = updater.Back()
@@ -524,7 +524,7 @@ def test_a_killed_pip_is_taken_back(world): # noqa: F811
 	stop([psutil.Process(p.pid)])
 	p.wait()
 	assert update.Ended() is None # fresh yet
-	os.utime(updater.UpdatingFile(), (time.time() - 100, time.time() - 100))
+	stale(world.clone)
 	assert update.Ended()["back"] == OLD
 	world.Run(updater.Back())
 	settled(world, new, old)

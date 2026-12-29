@@ -144,13 +144,17 @@ It says the same as the page does, then asks `Go on? [y/N]`: type `y` and press 
 
 **If a step fails,** campy puts back the version you had, checks that it works as before, and says what went wrong and where the log is.
 
-**If an update is cut off,** by a power cut for example, the page and `campy-update` say that it `didn't finish`. Go back before you record: press **Go back** on the page. Or close the panel, and in a terminal, in your `campy` folder and with campy's environment active, type this, then `y`:
+**If an update is cut off,** by a power cut for example, the page and `campy-update` say that it `didn't finish`. Go back before you record: press **Go back** on the page. If the page doesn't open, or that doesn't help, close the panel, open a terminal (on Windows, Miniforge Prompt), type `conda activate campy`, then this line, then `y`. On Windows:
 ```
-python -m campy.update --back
+python "%USERPROFILE%\.campy\updates\back\updater.py" --back
 ```
-(This is `campy-update --back`, and works even when the update was cut off before that command was put back.) Then update again if you like.
+On a Mac or Linux:
+```
+python ~/.campy/updates/back/updater.py --back
+```
+(It is a copy of the way back that each update keeps for this, and works when campy itself doesn't start.) Then update again if you like.
 
-**To take a finished update back:** press **Go back to 2.15.0** on the panel's page, which is there after an update until someone presses **OK**. Later, close the panel, and in a terminal with campy's environment active type `campy-update --back`, then `y`. Neither needs the internet. The panel then says nothing more about the version you went back from; `campy-update` still installs it when you want it.
+**To take a finished update back:** press **Go back to 2.15.0** on the panel's page, which is there after an update until someone presses **OK**. Later, close the panel, and in a terminal with campy's environment active type `campy-update --back`, then `y`. Neither needs the internet. The panel then says nothing more about the version you went back from; `campy-update` still installs it when you want it. (After an update that was cut off, it does offer that version again.)
 
 ### When it says it can't
 

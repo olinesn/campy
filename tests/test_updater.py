@@ -28,6 +28,15 @@ WINDOWS = sys.platform == "win32"
 pytestmark = pytest.mark.heavy # each makes an environment and runs pip several times
 
 
+def stale(clone):
+	"""The signs that an update runs, as they are once it has ended without a word (a power cut) a while ago."""
+	for mark in updater.Marks(str(clone)):
+		said = updater.Read(mark)
+		if said:
+			updater.Write(mark, dict(said, beat=said["beat"] - 100))
+			os.utime(mark, (time.time() - 100, time.time() - 100))
+
+
 def run(*command, cwd=None, env=None, ok=True, timeout=300):
 	r = subprocess.run([str(c) for c in command], cwd=str(cwd) if cwd else None, env=env, stdout=subprocess.PIPE,
 		stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=timeout)
@@ -456,11 +465,10 @@ def test_an_update_cut_off_half_way_is_said_and_taken_back(world):
 	new = world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
 	updater.Launch(job)
-	updater.Record(job, updater.CUT_OFF)
+	updater.Begin(job, moving=True)
 	world.Git("merge", "-q", "--ff-only", new)
 	assert updater.Updating() # its file is fresh: a moment later it isn't
-	for mark in updater.Marks(str(world.clone)):
-		os.utime(mark, (time.time() - 100, time.time() - 100))
+	stale(world.clone)
 	assert updater.Updating() is None
 	ended = update.Ended()
 	assert ended["ok"] is None and not ended["sure"] and ended["back"] == OLD
@@ -477,13 +485,11 @@ def test_the_way_back_works_where_the_update_was_cut_off_with_campy_uninstalled(
 	new = world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
 	updater.Launch(job)
-	updater.Record(job, updater.CUT_OFF)
+	updater.Begin(job, moving=True)
 	world.Git("merge", "-q", "--ff-only", new)
 	run(python, "-m", "pip", "uninstall", "-q", "-y", "campy")
-	os.utime(updater.UpdatingFile(), (time.time() - 100, time.time() - 100))
-	for mark in updater.Marks(str(world.clone)):
-		os.utime(mark, (time.time() - 100, time.time() - 100))
-	out = run(python, "-m", "campy.update", "--back", "--yes", cwd=world.clone, timeout=600) # as docs/install.md says
+	stale(world.clone)
+	out = run(python, updater.BackFile(), "--back", "--yes", cwd=world.home, timeout=600) # as docs/install.md says
 	assert "Done: campy {}.".format(OLD) in out, out
 	assert world.Git("rev-parse", "HEAD") == old and world.Versions() == [OLD]
 
@@ -522,7 +528,9 @@ def test_an_environment_that_cant_be_written_to_is_named_with_its_command(world)
 	(["C:\\env\\Scripts\\campy-live.exe"], "campy-live"),
 	(["C:\\env\\python.exe", "\"C:\\env\\Scripts\\campy-live-script.py\""], None), # not how Windows gives it
 	(["C:\\env\\python.exe", "C:\\env\\Scripts\\campy-live-script.py"], "campy-live"),
-	(["/env/bin/python3.12", "-u", "-W", "ignore", "-m", "campy.live"], None), # -W's value ends the look: campy starts nothing so
+	(["/env/bin/python3.12", "-u", "-W", "ignore", "-m", "campy.live"], "campy.live"), # -W's value isn't the program
+	(["/env/bin/python3.12", "-X", "utf8", "/env/bin/campy-acquire", "rig.yaml"], "campy-acquire"),
+	(["/env/bin/python3.12", "-X"], None),
 	(["/env/bin/python3.12", "-u", "-m", "campy.live", "--model", "none"], "campy.live"),
 	(["/env/bin/python", "-m", "campy.session", "panel", "rig.yaml"], "campy.session"),
 	(["/env/bin/python", "-m", "pytest", "campy.live"], None),
@@ -552,7 +560,7 @@ def test_a_program_of_campys_that_runs_is_found_and_not_this_one(tmp_path):
 
 def test_no_recording_starts_during_an_update(home, tmp_path): # noqa: F811
 	os.makedirs(updater.Folder())
-	updater.Write(updater.UpdatingFile(), {"to": "99.1.0"})
+	updater.Announce(str(tmp_path), "99.1.0")
 	with pytest.raises(session.SessionError, match=r"being updated on this computer \(to 99.1.0\)"):
 		session.Lock().Take()
 	config = tmp_path / "c.yaml"
@@ -563,7 +571,7 @@ def test_no_recording_starts_during_an_update(home, tmp_path): # noqa: F811
 		ended, out = run(sys.executable, "-c", code, config, env=env, ok=False)
 		assert ended == 1 and "campy is being updated" in out, out
 	assert not (tmp_path / "videos").exists()
-	os.utime(updater.UpdatingFile(), (time.time() - 100, time.time() - 100)) # one that ended without a word stops nobody
+	stale(tmp_path) # one that ended without a word stops nobody
 	lock = session.Lock().Take()
 	lock.Release()
 

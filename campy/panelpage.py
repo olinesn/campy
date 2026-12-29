@@ -696,7 +696,7 @@ function updText(P, E){ // the card's title and its body (HTML), for an update b
   const back = E.kind=="back", notes = (E.notes||[]).map(n => "<p>"+esc(n)+"</p>").join(""), log = "<p class='muted note'>Its log: "+esc(E.log)+"</p>";
   if(E.ok) return [back ? "campy is back at "+E.at : "campy is updated to "+E.at, notes+log];
   if(E.sure) return ["campy was not "+(back ? "taken back" : "updated")+": it is still "+E.at, "<p>"+esc(E.why)+"</p><p>It was checked, and works as before.</p>"+log];
-  return ["The "+(back ? "way back to "+E.to : "update to "+E.to)+" didn't finish", "<p>"+esc(E.why)+"</p><p>campy may be left half changed."+(E.back ? " Go back to "+esc(E.back)+" before you record." : " Ask for help before you record, with the log.")+"</p>"+log];
+  return ["The "+(back ? "way back to "+E.to : "update to "+E.to)+" didn't finish", "<p>"+esc(E.why)+"</p><p>campy may be left half changed."+(E.back ? " Go back to "+esc(E.back)+" before you record." : " Ask for help before you record, with the log.")+"</p>"+(E.command ? "<p class='muted'>If going back from here doesn't work, close the panel and type this in a terminal, with campy's environment active: <span class='mono'>"+esc(E.command)+"</span></p>" : "")+log];
 }
 let updSig = "";
 function renderUpdate(P, E, st){

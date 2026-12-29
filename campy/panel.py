@@ -1574,7 +1574,7 @@ class Panel:
 		# The panel's configs, which the new version must take as this one does, and the pythons they name
 		paths = [self.config.path] + ([c["path"] for c in self.types.configs] if self.types is not None else [])
 		configs = [path for n, path in enumerate(paths) if not any(Same(path, p) for p in paths[:n])]
-		return configs, update.PythonsNamed(configs, self.args)
+		return configs, update.PythonsNamed(configs, self.args), None if self.types is not None else self.opened
 
 	def UpdateNow(self, back=False):
 		# The page's Update now, or Go back: the panel closes, and Main hands over to the update
