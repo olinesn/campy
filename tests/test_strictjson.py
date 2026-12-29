@@ -73,6 +73,8 @@ def test_campy_writes_json_only_through_strictjson():
 	allowed = {
 		("campy/session.py", 'print(json.dumps({"python": sys.executable'), # PROBE: paths and True/False
 		("campy/liveexport.py", "return json.dumps(v)"), # a string, quoted for calibration.toml
+		("campy/updater.py", 'print("campy-ask:" + json.dumps({"prefix": sys.prefix'), # ASK, FILES: run by an environment's python,
+		("campy/updater.py", 'print("campy-files:" + json.dumps({name:'), # where campy may not be: names, versions and paths
 		}
 	found = set()
 	for folder, _, names in os.walk(os.path.join(REPO, "campy")):
