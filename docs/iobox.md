@@ -28,7 +28,7 @@ box:
   port: "socket://192.0.2.10:7400"     # the box's name or IP address
 ```
 
-Anything else stays as with a USB port. USB still works as a fallback: with the daemon stopped, or silent for longer than the board's watchdog, the board answers on USB again ([The second link](operant-boxes.md#the-second-link-the-boards-uart)). While a program on USB has the board, the daemon leaves it alone, and takes it back once USB has been silent for 20 s. So to use USB for more than one run, stop the daemon.
+Anything else stays as with a USB port. USB still works as a fallback: with the daemon stopped, or silent for longer than the board's watchdog, the board answers on USB again ([The second link](operant-boxes.md#the-second-link-the-boards-uart)). While USB has the board, the daemon leaves it alone, run after run. It takes the board back when a program asks for it over the network, once USB has been silent for 20 s.
 
 **A rig with no operant task** whose board only makes the camera pulses (`triggerController: box`) still needs a task file: `configs/tasks/trigger-only.yaml`, a single idle state. Copy it beside the rig's profile. Its first lines show the profile's settings.
 

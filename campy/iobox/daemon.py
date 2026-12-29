@@ -27,9 +27,9 @@ lines each way. One program at a time; the daemon's own lines start with "iobox"
   - A program that comes back after another computer's set the board up is told so with its id ("link 0 taken
     <address>", as the board says of its other link): campy then stops, instead of going on with another's setup.
 
-While a program on the board's USB port has the board, the daemon leaves it alone: it asks who has it ("link who", which
-takes nothing), and takes the board once USB has said nothing for 20 s, longer than campy's own recovery from a stalled
-USB link (15 s). Stop the daemon to use USB for longer.
+While USB has the board, the daemon leaves it alone: it only asks who has it ("link who", which takes nothing). It takes
+the board back when a program on 7400 asks for it (id), and only once USB has said nothing for 20 s, longer than campy's
+own recovery from a stalled USB link (15 s). So a rig can go on over USB, run after run, beside a running daemon.
 
 TCP 7401, listening only, for as many as like: every line the board says, "<ns> <line>", and each second "<ns> iobox
 status {...}". Times are this computer's clock, nanoseconds since 1970 (UTC).
@@ -56,7 +56,8 @@ WATCHDOG_MS = 250 # the board's, until it is told another
 HEARTBEAT_S = 0.05 # the daemon's own, or a third of the watchdog's time if that is less
 ASK_S = 0.3 # link who and id, alloff: again after this long without an answer
 ASK_BUSY_S = 1.0 # link who, while USB has the board
-TAKE_S = 20.0 # taken from USB once it has been silent this long: campy tries for 15 s to open a stalled link again
+TAKE_S = 20.0 # taken from USB only once it has been silent this long: campy tries for 15 s to open a stalled link again
+WANTED_S = 5.0 # and only for a program that asked for it this lately (refused, campy closes and asks again)
 ALLOFF_TRIES = 3 # then the board is asked who it is again
 CHECK_S = 1.0 # nobody connected: the board's time, asked this often, tells whether it is there and hasn't restarted
 ANSWER_S = 1.0 # a command unanswered this long, with nothing else heard from the board: it isn't there
@@ -104,6 +105,7 @@ class Hub:
 		self.ask_at = now
 		self.safe = False # the last alloff since a program was there is answered: the daemon may send hb
 		self.alloff, self.alloff_at, self.alloff_tries = None, now, 0
+		self.wanted_at = None # when a program last asked for a board that USB has
 		self.beat_at = self.check_at = now
 		self.beats, self.beats_at = 0, now # the daemon's own hb since the log last said how many
 		self.status_at = now
@@ -233,7 +235,8 @@ class Hub:
 	def HasIt(self, words, now):
 		# ok link who <usb|uart|none> <ms since its last line>
 		silent_s = int(words[4]) / 1000.0 if len(words) > 4 and words[4].isdigit() else 0.0
-		if words[3] == "usb" and silent_s < TAKE_S:
+		wanted = self.wanted_at is not None and now - self.wanted_at < WANTED_S
+		if words[3] == "usb" and not (wanted and silent_s >= TAKE_S):
 			self.Down("in use from its USB port", now, "busy")
 		else:
 			self.Send("id", now)
@@ -355,6 +358,8 @@ class Hub:
 		if words[0] == "hb":
 			client.beats = True
 		if self.state != "up":
+			if words[0] == "id" and self.state == "busy":
+				self.wanted_at = self.ask_at = now # it can have the board by its next try, if USB has gone quiet
 			if words[0] != "hb":
 				self.Tell(client, "err no board: {}".format(self.why), now)
 			return

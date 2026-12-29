@@ -373,10 +373,24 @@ def test_while_usb_has_the_board_the_daemon_asks_without_taking_it():
 	b.Say(pc, "id")
 	assert pc.Said() == ["err no board: in use from its USB port"]
 	assert b.hub.Status()["board"] == "busy"
+	# Silent for long, and nobody on the network wants it: a rig that goes on over USB, run after run, keeps it
+	b.hub.Closed(pc.client, "", b.now)
+	b.Run(10.0)
 	b.silent_ms = 20000
+	b.Run(3.0)
+	assert b.hub.state == "busy" and "id" not in b.Sent(at)
+	# A program asks: told no, it closes and asks again, as campy does (0.2 s later), and has it
+	pc = b.Open()
 	at = b.now
-	b.Run(1.1)
+	b.Say(pc, "id")
+	assert pc.Said() == ["err no board: in use from its USB port"]
+	b.hub.Closed(pc.client, "", b.now)
+	b.Run(0.2)
 	assert b.hub.state == "up" and b.Sent(at)[:3] == ["link who", "id", "alloff"]
+	pc = b.Open()
+	b.Say(pc, "id")
+	b.Run(0.02)
+	assert pc.Said() == ["ok campy_outputs 6"]
 
 
 def test_only_the_boards_own_lines_are_passed_on():
