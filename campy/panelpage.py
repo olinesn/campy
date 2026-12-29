@@ -122,7 +122,8 @@ button:hover{background:var(--soft)}button:disabled{opacity:.45;cursor:default;b
 input{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);width:100%}
 label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500;margin:0 0 .375rem}h3{font-size:1.0625rem;font-weight:600;margin:0 0 .25rem}
 .logo{width:3rem;height:3rem;flex:none;display:block}.okmsg{color:var(--ok);margin-left:.5rem}.gone{border-left:4px solid var(--bad)}
-.newer{border-left:4px solid var(--accent)}.newer a{color:var(--accent)}
+.newer,.upd{border-left:4px solid var(--accent)}.newer a,.upd a{color:var(--accent)}.upd.bad{background:var(--card);color:var(--text);border-left-color:var(--bad)}
+.upd ul{padding-left:0;list-style:none}.upd p{margin:.25rem 0}body.updating main>*{display:none!important}body.updating main>#upd{display:block!important}
 .failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
 .topline{display:flex;gap:.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:-.5rem 2px -.375rem}
 .version{text-align:right;font-size:.9375rem}.textsize{display:flex;gap:.375rem;align-items:center;color:var(--muted);font-size:.9375rem}
@@ -175,7 +176,12 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 <div id="newer" class="card newer row" role="status" hidden><div class="grow"><b id="newertitle"></b><div id="newertext" class="muted note"></div></div>
   <a id="newerwhat" target="_blank" rel="noopener noreferrer">What changed</a>
   <a id="newerhow" target="_blank" rel="noopener noreferrer">How to update</a>
+  <button id="newergo" class="go" title="See first what it will change: nothing is changed before you say yes">Update</button>
   <button id="newerskip" title="Say nothing more about this version on this computer; the next one is said again">Skip this version</button></div>
+<div id="upd" class="card upd" role="status" hidden><h2 id="updtitle"></h2><div id="updbody"></div>
+  <div class="row" style="margin-top:.5rem"><button id="updyes" class="go" hidden>Update now</button><button id="updno" hidden></button><button id="updback" hidden></button>
+    <a id="updwhat" target="_blank" rel="noopener noreferrer" hidden>What changed</a><a id="updhow" target="_blank" rel="noopener noreferrer" hidden>How to update by hand</a></div>
+  <div id="upderr" class="err"></div></div>
 <div id="gone" class="card gone" hidden><h2 id="gonetitle"></h2><p id="gonetext" class="muted"></p></div>
 <div id="bgcopy" class="card bgcopy" hidden><div class="row" style="align-items:flex-start"><div class="grow"><b id="bgcopytitle">Copying in the background</b>
   <div id="bgcopyok" style="font-weight:500"></div>
@@ -476,7 +482,8 @@ function render(s){
   renderEphys(s.ephys);
   renderAim(s.aim);
   renderTypes(TY, st, s);
-  renderNewer(s.update, st, s.orphan || !$("left").hidden);
+  renderNewer(s.update, st, s.orphan || !$("left").hidden || s.update_page || s.updated);
+  renderUpdate(s.update_page, s.updated, s.update, st);
   $("stop").textContent = stopArmed ? "Stop now, without closing" : (stopAsked(s) ? "Stopping…" : "Stop");
   const DP = s.devices && s.devices.plan ? s.devices.pico : null;
   if(DP){ // a Pico's session: its time against its plan (campy's recTimeInSec is camera time, not the clock's)
@@ -677,6 +684,43 @@ function renderNewer(U, st, left){ // a newer campy is out (campy/update.py): sa
   $("newertitle").textContent = "campy " + U.latest + " is out";
   $("newertext").textContent = U.text;
   $("newerwhat").href = U.url; $("newerhow").href = U.how;
+}
+const RELEASES = "https://github.com/olinesn/campy/releases/tag/v";
+function updText(P, E){ // the card's title and its body (HTML), for an update being asked for (P) or one that ended (E)
+  if(P && P.state=="preparing") return ["Getting campy "+P.to+" ready", "<p>"+esc(P.text)+"…</p><p class='muted'>Nothing is changed yet. You can start a recording: that stops this.</p>"];
+  if(P && P.state=="refused") return ["campy "+P.to+" can't be installed from here", "<p>"+esc(P.text)+"</p>"];
+  if(P && P.state=="closing") return ["Updating campy", "<p>The panel closes for the update…</p>"];
+  if(P) return ["Update campy from "+P.from+" to "+P.to, "<p class='muted'>The panel closes for the update, a few minutes, and opens again by itself. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are. If a step fails, campy goes back to "+esc(P.from)+".</p>"+
+    "<h3>Settings whose default changes</h3><ul>"+(P.defaults==null ? "<li>"+tag("read","warn")+" They could not be read: see What changed.</li>" : P.defaults.length ? P.defaults.map(d => "<li>"+tag("read","warn")+" <b>"+esc(d.key)+"</b>: "+esc(d.was)+", now "+esc(d.now)+", where a config doesn't set it. "+esc(d.effect)+"</li>").join("") : "<li>"+tag("none","ok")+" Your recordings are made as before.</li>")+"</ul>"+
+    "<h3>What it updates</h3><ul>"+P.envs.map(e => "<li>"+tag("ok","ok")+" campy in "+esc(e.label)+(e.packages.length ? ", with "+esc(e.packages.join(", ")) : "")+"</li>").join("")+P.notes.map(n => "<li>"+tag("not","warn")+" "+esc(n)+"</li>").join("")+"</ul>"];
+  const back = E.kind=="back", notes = (E.notes||[]).map(n => "<p>"+esc(n)+"</p>").join(""), log = "<p class='muted note'>Its log: "+esc(E.log)+"</p>";
+  if(E.ok) return [back ? "campy is back at "+E.at : "campy is updated to "+E.at, notes+log];
+  if(E.sure) return ["campy was not "+(back ? "taken back" : "updated")+": it is still "+E.at, "<p>"+esc(E.why)+"</p><p>It was checked, and works as before.</p>"+log];
+  return ["The "+(back ? "way back to "+E.to : "update to "+E.to)+" didn't finish", "<p>"+esc(E.why)+"</p><p>campy may be left half changed."+(E.back ? " Go back to "+esc(E.back)+" before you record." : " Ask for help before you record, with the log.")+"</p>"+log];
+}
+let updSig = "";
+function renderUpdate(P, E, U, st){
+  const show = formShown(st) && (P || E); $("upd").hidden = !show; if(!show) return;
+  const sig = JSON.stringify([P, E]); if(sig == updSig) return; updSig = sig;
+  const [title, body] = updText(P, P ? null : E), done = !P;
+  $("updtitle").textContent = title; $("updbody").innerHTML = body; $("upderr").textContent = "";
+  $("upd").classList.toggle("bad", done ? !E.ok : P.state=="refused");
+  $("updyes").hidden = !(P && P.state=="ready");
+  $("updno").hidden = !!P && P.state=="closing"; $("updno").textContent = done || P.state=="refused" ? "OK" : P.state=="preparing" ? "Cancel" : "Not now";
+  $("updback").hidden = !(done && E.back); $("updback").textContent = done ? "Go back to "+E.back : "";
+  const to = done ? (E.kind=="back" ? null : E.to) : P.to; $("updwhat").hidden = !to; if(to) $("updwhat").href = RELEASES + to;
+  $("updhow").hidden = !(P && P.state=="refused" && U); if(U) $("updhow").href = U.how;
+  for(const b of ["updyes","updno","updback"]) $(b).disabled = false;
+}
+let updating = 0; // when this tab last knew that campy is being updated (ms): the panel is closed meanwhile, and not gone
+function renderUpdating(U){ // campy/updater.py's own answers, while the panel is closed
+  document.body.classList.add("updating"); $("state").textContent = "Updating";
+  $("updtitle").textContent = (U.kind=="back" ? "Taking campy back to " : "Updating campy to ") + (U.to || "another version");
+  $("updbody").innerHTML = "<ul>"+(U.steps||[]).map(x => "<li"+(x.state ? "" : " class='muted'")+">"+(x.state ? tag(x.state, x.state=="done" ? "ok" : "warn")+" " : "")+esc(x.text)+"</li>").join("")+"</ul>"+
+    (U.back ? "<p class='err'>That didn't work: "+esc(U.back)+"</p><p>Going back to campy "+esc(U.from)+"…</p>" : "")+
+    "<p class='muted note'>Closing this page doesn't stop it. Its log: "+esc(U.log||"")+"</p>";
+  $("upd").classList.toggle("bad", !!U.back);
+  for(const b of ["updyes","updno","updback","updwhat","updhow"]) $(b).hidden = true;
 }
 function formShown(st){ return st=="ready" || st=="done" || st=="failed"; } // the start form, above
 function afterNext(st){
@@ -1053,7 +1097,10 @@ async function tick(){
   if(TAB.out) return;
   if(r && r.ok){
     const s = await r.json().catch(() => null);
+    if(s && s.updating){ updating = Date.now(); tabAlive(true); gone(null); renderUpdating(s.updating); return; }
     if(s){
+      if(document.body.classList.contains("updating")){ location.reload(); return; } // the panel again, after the update
+      if(s.update_page && s.update_page.state=="closing") updating = Date.now();
       // The panel open again after this page's Close (its page was cleared), or as another campy (its page may differ):
       // the page afresh
       const v = JSON.stringify(s.version || null);
@@ -1066,6 +1113,7 @@ async function tick(){
   tabAlive(false); // and it looks for its panel on the other ports
   if(closeAsked && !closed) closedPage(); // closed once its copies were done, as this page's Close asked
   if(closed){ closedGone = true; return; }
+  if(updating && Date.now() - updating < 180000) return; // between the panel and the update, and the update and the panel
   if(r && r.status==403){ $("state").textContent = "Old tab"; $("state").className = "tag bad";
     gone("This tab belongs to a panel that was closed", "It can't show the panel open now. It closes itself once that panel's "+
       "tab is open; if it doesn't, close it. To open the panel, double-click the campy recording icon."); return; }
@@ -1177,6 +1225,13 @@ $("close").onclick = async () => {
 $("closenow").onclick = async () => {
   if(!confirm("Close the panel now? The recordings not copied yet stay on this computer; each one's post.log says how to copy it by hand.")) return;
   const e = await post("/close", {leave: true}); if(e){ alert(e); return; } closedPage(); };
+async function upd(path, b){ // one of the update's buttons; what the page sends names no version
+  for(const x of ["updyes","updno","updback"]) $(x).disabled = true;
+  const e = await post(path); if(e){ $("upderr").textContent = e; for(const x of ["updyes","updno","updback"]) $(x).disabled = false; } else { updSig = ""; tick(); } }
+$("newergo").onclick = async () => { $("newergo").disabled = true; const e = await post("/update"); $("newergo").disabled = false; if(e) alert(e); tick(); };
+$("updyes").onclick = () => upd("/update-now");
+$("updno").onclick = () => upd((last||{}).update_page ? "/update-cancel" : "/update-seen");
+$("updback").onclick = () => { if(confirm("Close the panel and go back to campy "+(((last||{}).updated||{}).back||"")+"? It opens again by itself.")) upd("/update-back"); };
 $("newerskip").onclick = async () => { const e = await post("/update-skip"); if(e) alert(e); tick(); };
 $("keep").onclick = () => { $("stopdlg").hidden = true; };
 async function stopMode(mode){ $("stopdlg").hidden = true; const e = await post("/stop", {mode}); if(e) alert(e); tick(); }

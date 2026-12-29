@@ -93,7 +93,7 @@ def test_the_newest_release_is_read_from_githubs_redirect_and_nothing_is_sent(gi
 
 def test_the_real_address_is_githubs_own():
 	assert update.LATEST == "https://github.com/olinesn/campy/releases/latest"
-	assert update.Page("2.15.0") == "https://github.com/olinesn/campy/releases/tag/v2.15.0"
+	assert update.ReleasePage("2.15.0") == "https://github.com/olinesn/campy/releases/tag/v2.15.0"
 
 
 def test_a_renamed_repository_is_followed(github):
@@ -325,7 +325,6 @@ def test_check_says_why_when_it_cant_tell(github, monkeypatch, capsys):
 	github.says["/olinesn/campy/releases/latest"] = (429, None)
 	assert update.Main(["--check"]) == update.NO_ANSWER
 	assert "could not be told: GitHub answered 429" in capsys.readouterr().out
-	assert update.Main([]) == 2 # alone, it only says what it can do
 
 
 def test_check_asks_though_the_notices_are_off(github, monkeypatch, capsys):
@@ -373,7 +372,7 @@ def test_the_page_a_message_sends_people_to_has_that_heading():
 
 def test_the_page_says_it_only_while_nothing_records():
 	script, fns = page_functions("renderNewer", "formShown")
-	assert 'renderNewer(s.update, st, s.orphan || !$("left").hidden)' in script
+	assert 'renderNewer(s.update, st, s.orphan || !$("left").hidden || s.update_page || s.updated)' in script
 	assert script.index("renderDevices(s, st);") < script.index("renderNewer(s.update") # which sets "left"
 	out = run_node("""
 const E = {}; const $ = id => E[id] = E[id] || {hidden: false};

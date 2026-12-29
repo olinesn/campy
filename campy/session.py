@@ -801,6 +801,9 @@ class Lock:
 		self.held = False
 
 	def Take(self):
+		from campy import updater
+		if updater.Updating():
+			raise SessionError(updater.Updating())
 		os.makedirs(os.path.dirname(self.path), exist_ok=True)
 		for attempt in range(2):
 			try:

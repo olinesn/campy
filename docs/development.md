@@ -49,6 +49,8 @@ Everything lands on `dev` first. `master` is the released campy, and changes onl
 
   Within a day, the panel on every computer that reaches GitHub says that this version is out, with a link to the release's page ([Updating campy](install.md#updating-campy)): so its notes start with what a user should know before updating, the changed defaults first. A pre-release is announced to nobody.
 
+  Their **Update** button and `campy-update` then install it, from the tag, once `master` holds it. Before anything changes they try the release in each of the computer's environments: every module of campy's that imports there now must import with the release, and every config the panel lists must still be accepted. So a release that drops a setting or a module people use is refused on their computers, with the reason, until they change it: say what to change in the release's notes. A new package in `setup.py`'s `install_requires` is installed with it; campy's own `setup.py` is read there, not run, so its `version` and `install_requires` stay plain lists of text.
+
   It releases whatever `dev` holds at the moment it runs, and doesn't look at CI. So just before running it, check that `dev`'s newest commit is the one you mean to release (the version pull request's merge commit, unless you merged more after it on purpose), that its Tests run passed on that commit itself (the run's `headSha` is the commit `ls-remote` gives), and that `dev`'s log since the last release (here `v2.0.2`) lists the version pull request and the pull requests it names, and no others:
   ```
   git ls-remote origin refs/heads/dev

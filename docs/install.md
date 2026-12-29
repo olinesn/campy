@@ -104,19 +104,46 @@ For each encoder the config's cameras use, it records a short test ramp of every
 
 ## Updating campy
 
-campy never updates itself: it stays at the version you installed until you type the commands below.
+campy never updates itself: it stays at the version you installed until you press **Update** or type the commands below.
 
 **How you hear of a new version.** On campy newer than 2.14.0, the [panel](recording-a-session.md) says `campy 2.16.0 is out` (with the new version's number) near the top of its page, while nothing records. **What changed** opens the release's page and **How to update** this one. **Skip this version** says nothing more until the next version.
 
-![The line on the panel's page: campy 2.16.0 is out, this computer has 2.15.0, with What changed, How to update and Skip this version](images/panel-newer-release.png)
+![The line on the panel's page: campy 2.16.0 is out, this computer has 2.15.0, with What changed, How to update, Update and Skip this version](images/panel-newer-release.png)
 
-You can also ask at any time, in a terminal with campy's environment active (campy 2.14.0 and older don't have this command yet: if it is `not recognized`, or `command not found`, though the prompt starts with `(campy)`, yours is one of those: just update, below):
+You can also ask at any time, in a terminal with campy's environment active (campy 2.14.0 and older don't have this command yet: if it is `not recognized`, or `command not found`, though the prompt starts with `(campy)`, yours is one of those: update it [by hand](#updating-by-hand), this once):
 ```
 campy-update --check
 ```
 After a check has found a newer version, `campy-acquire` also says so in one line, once a recording has ended well.
 
-**Before you update,** read what changed, on the [releases page](https://github.com/olinesn/campy/releases), for every release newer than yours (`pip show campy` says which you have): at least the settings whose default changed, since those change your recordings when your config doesn't set them, and what a release asks you to do after installing it. Update between experiments, not during one.
+**Before you update,** read what changed, on the [releases page](https://github.com/olinesn/campy/releases), for every release newer than yours (`pip show campy` says which you have), including what a release asks you to do after installing it. Update between experiments, not during one.
+
+### With the panel's button, or one command
+
+Press **Update** on the panel's page. (Without the panel: type `campy-update` in a terminal with campy's environment active.) Nothing changes yet. campy downloads the new version, tries it in a folder of its own, and then says what the update will do:
+
+![The panel's page before an update: the settings whose default changes, the environments it updates, and the buttons Update now and Not now](images/panel-update-ready.png)
+
+- **Settings whose default changes:** these change your recordings when your config doesn't set them. To keep the old behaviour, set the old value in your config.
+- **What it updates:** every Python environment on this computer that runs this copy of campy, the one for live tracking too. An environment it can't update is named, with the command to type.
+
+Press **Update now**. The panel closes, the page shows each step, and the panel opens again by itself, usually within a few minutes. On Windows, a second black window opens for the update: leave it open, since the panel runs in it afterwards. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are.
+
+**If a step fails,** campy puts back the version you had, checks that it works as before, and the page says what went wrong and where the log is. **Go back to 2.15.0**, on the page after an update, takes a finished update back; so does `campy-update --back`. Neither needs the internet.
+
+**When it says it can't.** It changes nothing, and says why, when:
+
+- a recording, a step after one, a copy, or any other program of campy's is running: wait for it, or stop it;
+- a file that came with campy was changed (often an example config), or your copy has changes of its own that were committed: see [If `git pull` stops](#updating-by-hand) below;
+- campy's folder didn't come from `https://github.com/olinesn/campy`, isn't a git clone, or can't be written to by you: update it the way it was installed, or ask who installed it;
+- the new version doesn't work on this computer, needs a newer Python, or no longer takes one of your configs: stay with your version, and [say so](https://github.com/olinesn/campy/issues);
+- GitHub can't be reached.
+
+It moves any copy of campy that is simply older than the release, whatever branch it is on, and nothing further than the release.
+
+### Updating by hand
+
+You need this once on campy 2.14.0 or older, which has no **Update** button, and where the button says it can't.
 
 **To update,** close the panel, with nothing recording. Open a new terminal (on Windows, Miniforge Prompt) and go into your `campy` folder, the one `git clone` made:
 

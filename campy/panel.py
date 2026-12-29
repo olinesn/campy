@@ -133,6 +133,10 @@ crash, a restart with the browser bringing its tabs back):
 While nothing records, the page also says when a newer campy has been
 released (campy/update.py's Watch): GitHub is asked once a day, in a thread
 of its own, never during a recording, and sent nothing about this computer.
+Its Update button (update.FromPage) first prepares the update and says what
+it will change; Update now then closes the panel, hands over to a program of
+its own (campy/updater.py), which answers this page's open tab with its steps
+meanwhile, and opens the panel again.
 
 Only the standard library and numpy (campy's recording environment): the
 page is one file of HTML and JavaScript (campy/panelpage.py), no build step.
@@ -146,7 +150,7 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 
 from campy import bookmarks, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
-	liveresults, pico, session, stopfile, strictjson, update
+	liveresults, pico, session, stopfile, strictjson, update, updater
 from campy.panelpage import PORTS, TAB_SIGN # the ports the panel may take, and the size of its sign (/tab.png)
 
 PORT = 8765
@@ -1369,6 +1373,7 @@ class Panel:
 		self.version = VersionLabel() # which campy this panel runs, for the page's top right corner
 		# Whether a newer one is out (campy/update.py), looked for while the panel is open
 		self.updates = update.Watch(busy=lambda: self.Busy() is not None, runs=None if self.version["release"] else self.version["text"])
+		self.from_page = update.FromPage(self.updates, self.CantUpdate, self.ConfigsHere) # the page's Update button
 		self.error = None # why the last start failed, before it recorded
 		self.wanted = None # the Start button's fields, for the main thread
 		self.lock = threading.Lock()
@@ -1555,6 +1560,41 @@ class Panel:
 			if (status.get("pico") or {}).get("alive") or (status.get("spikeglx") or {}).get("running"):
 				return "The Pico or SpikeGLX is still running (Still running, on the page): stop it first."
 		return None
+
+	def CantUpdate(self):
+		# Why campy can't be updated now, or None
+		if self.session is not None or self.wanted is not None:
+			return "A recording is running: update campy once it and the steps after it have ended."
+		if self.copies.Pending():
+			return "Recordings are still being copied: update campy once the copies are done."
+		why = self.Busy()
+		return why and why.replace("pick another experiment", "update campy")
+
+	def ConfigsHere(self):
+		# The panel's configs, which the new version must take as this one does, and the pythons they name
+		paths = [self.config.path] + ([c["path"] for c in self.types.configs] if self.types is not None else [])
+		configs, pythons = [], []
+		for path in paths:
+			if any(Same(path, c) for c in configs):
+				continue
+			configs.append(path)
+			try:
+				config = session.Config(path, self.args)
+			except Exception: # one that can't be used: nothing to name
+				continue
+			for section in (config.live, config.view):
+				python = section.get("python") if isinstance(section, dict) else None
+				if python and python not in pythons:
+					pythons.append(python)
+		return configs, pythons
+
+	def UpdateNow(self, back=False):
+		# The page's Update now, or Go back: the panel closes, and Main hands over to the update
+		with self.lock:
+			error = self.from_page.Now(back=back)
+			if error is None:
+				self.closing = True
+		return error
 
 	def Choose(self, path):
 		# The page's Experiment list: record with another config of the folder; an error text, or None
@@ -1846,6 +1886,10 @@ class Panel:
 				off = [session.SWITCHES[k] for k, v in self.switches.items() if not v]
 				if off:
 					Say("Switched off for this recording: {}.".format(", ".join(off)))
+			if self.closing:
+				return "The panel is closing."
+			if getattr(self, "from_page", None) is not None:
+				self.from_page.Cancel() # an update being prepared, or not said yes to: nothing was changed, and recording comes first
 			self.close_when_copied = False # recording again: the page's earlier Close no longer stands
 			self.wanted = fields
 			self.error = None
@@ -2260,6 +2304,8 @@ class Panel:
 		return {"state": state, "now": round(now, 3), "rig": platform.node(), "config": self.config.path,
 			"error": self.error, "version": getattr(self, "version", None),
 			"update": self.updates.notice if getattr(self, "updates", None) is not None else None,
+			"update_page": self.from_page.state if getattr(self, "from_page", None) is not None else None,
+			"updated": update.Ended() if s is None else None,
 			"types": self.types.Status(self.config.path) if getattr(self, "types", None) is not None else None,
 			"orphan": Orphan() if s is None else None,
 			"checks": [{"level": c[0], "text": c[1], "action": c[2] if len(c) > 2 else None} for c in self.checks],
@@ -2489,6 +2535,16 @@ class Panel:
 					error = panel.StopLeft(str(body.get("what")))
 				elif url.path == "/update-skip":
 					error = panel.updates.Skip()
+				elif url.path == "/update": # what the page sends with any of these is not read: no version, no address
+					error = panel.from_page.Ask()
+				elif url.path == "/update-cancel":
+					error = panel.from_page.Cancel()
+				elif url.path == "/update-now":
+					error = panel.UpdateNow()
+				elif url.path == "/update-back":
+					error = panel.UpdateNow(back=True)
+				elif url.path == "/update-seen":
+					error = update.Seen()
 				elif url.path == "/pause-updates":
 					error = panel.PauseUpdates()
 				elif url.path == "/linux-setup":
@@ -2611,6 +2667,7 @@ class Panel:
 					self.recording = False
 		finally:
 			self.updates.Stop()
+			self.from_page.Cancel()
 			self.AimEnd()
 			self.health.Stop()
 			if getattr(self, "ephys", None) is not None:
@@ -2837,8 +2894,27 @@ def UnderRig(rig_lock, owner, name, argv):
 	# SpikeGLX (or Open Ephys) started by hand beside the panel is part of the recording, not someone
 	# else's: rig.py neither waits for it nor counts it (RIG_ALLOW; a rig.py from before it ignores this)
 	allow = {k for k in os.environ.get("RIG_ALLOW", "").split(",") if k.strip()} | {"ephys"}
-	return subprocess.call([session.Python(), rig, "run", "--log-dir", logs, owner or "panel", tag, "--",
-		session.Python(), "-m", "campy.session", "panel"] + list(argv), env=dict(os.environ, RIG_ALLOW=",".join(sorted(allow))))
+	updater.Left() # one from a panel that never got to it
+	code = subprocess.call([session.Python(), rig, "run", "--log-dir", logs, owner or "panel", tag, "--",
+		session.Python(), "-m", "campy.session", "panel"] + list(argv), env=dict(os.environ, RIG_ALLOW=",".join(sorted(allow)),
+		**{updater.OUTER_ENV: "1"}))
+	command = updater.Left() # the page's Update now: the panel has closed, and the lock is free
+	return code if command is None else updater.HandOver(command)
+
+
+def OpensAgain(p, argv, rig_lock, owner):
+	"""
+	Tells the page's Update how this panel is opened again after it, and, under the rig's lock, the lock's own command: the
+	update is a job of its own there, which doesn't wait in line (--no-wait): nothing is changed when somebody else has it.
+	"""
+	if os.environ.get("RIG_JOB") and not os.environ.get(updater.OUTER_ENV):
+		return # in somebody's own job, which would end with this panel: the page says to update from a terminal
+	cwd = os.getcwd()
+	p.from_page.panel = lambda: {"port": p.port, "key": p.token, "cwd": cwd,
+		"command": [session.Python(), "-m", "campy.session", "panel"] + list(argv)}
+	if rig_lock and os.environ.get("RIG_JOB"):
+		p.from_page.rig = [session.Python(), RigPy(rig_lock), "run", "--no-wait", "--log-dir", os.path.join(session.CampyFolder(),
+			"logs"), owner or "panel", "campy-update-{}".format(datetime.now().strftime("%Y%m%d-%H%M%S"))]
 
 
 def Main(argv=None):
@@ -2879,7 +2955,15 @@ def Main(argv=None):
 		code = UnderRig(rig_lock, owner, name, argv)
 		if code is not None:
 			return code
-		return Panel(args.config, rest, port=args.port, browser=not args.no_browser, new_key=args.new_key).Run()
+		p = Panel(args.config, rest, port=args.port, browser=not args.no_browser, new_key=args.new_key)
+		OpensAgain(p, argv, rig_lock, owner)
+		code, command = p.Run(), p.from_page.command
+		if command is None:
+			return code
+		if os.environ.get(updater.OUTER_ENV):
+			updater.LeaveFor(command)
+			return code
+		return updater.HandOver(command)
 	except session.SessionError as e:
 		print("campy-session panel: {}".format(e), file=sys.stderr)
 		return 1

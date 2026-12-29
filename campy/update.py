@@ -1,7 +1,9 @@
 """
-campy-update: whether a newer campy has been released.
+campy-update: whether a newer campy has been released, and the update to it.
 
-  campy-update --check            asks GitHub now, and says
+  campy-update                    updates campy to the newest release, after saying what will change and asking (--yes: without)
+  campy-update --back             takes the last update back: the version before it, without the internet
+  campy-update --check            asks GitHub now whether there is a newer one, and says
   campy-update --alerts off       this computer isn't told of newer releases any more (on: told again, of a skipped one too)
 
 campy-session's panel tells people too (Watch): a line on its page while nothing records, "campy 2.15.0 is out", with
@@ -26,13 +28,15 @@ version before that release is made. "Skip this version", on the page, is kept i
 Off, for a computer: --alerts off (kept in updates.json), or CAMPY_UPDATE_CHECK=off in the environment. Then the panel
 and campy-acquire neither ask nor tell. --check still does: it was asked to.
 
-Nothing here changes campy itself.
+The update itself is campy/updater.py's: which copies of campy it takes, what it does to them, and how it goes back.
+Nothing is ever updated unless somebody asked for it here or on the panel's page (FromPage), and never while one of campy's
+programs runs (Running): they would be left with half of each version.
 """
 
-import argparse, os, re, sys, threading, time
+import argparse, os, re, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
-from campy import defaults, strictjson
+from campy import defaults, strictjson, updater
 
 REPO = "https://github.com/olinesn/campy"
 LATEST = REPO + "/releases/latest"
@@ -109,7 +113,7 @@ def Newer(version, than):
 	return a is not None and b is not None and a > b
 
 
-def Page(version):
+def ReleasePage(version):
 	# What changed: the release's page
 	return "{}/releases/tag/v{}".format(REPO, version)
 
@@ -199,7 +203,7 @@ def Known():
 	"""campy-acquire's line, once its recording has ended: what this computer already knows, or None."""
 	installed = Installed()
 	latest = ToTell(Load(), installed)
-	return latest and "campy {} is out (this computer has {}). What changed: {}".format(latest, installed, Page(latest))
+	return latest and "campy {} is out (this computer has {}). What changed: {}".format(latest, installed, ReleasePage(latest))
 
 
 # ------------------------------------------------------------------ the panel's
@@ -250,7 +254,7 @@ class Watch:
 		with self.lock:
 			installed = Installed()
 			latest = ToTell(Load(), installed)
-			self.notice = None if latest is None else {"latest": latest, "url": Page(latest), "how": HOW,
+			self.notice = None if latest is None else {"latest": latest, "url": ReleasePage(latest), "how": HOW,
 				"text": "This computer has {}.".format(self.runs or installed)}
 
 	def Skip(self):
@@ -278,7 +282,300 @@ def Ask(now=time.time):
 		pass
 
 
+# ------------------------------------------------------------------ what must have ended first
+
+def Program(line):
+	"""Which of campy's programs a command line is, or None: campy-acquire, python -m campy.live, ..."""
+	if not line:
+		return None
+	own = re.compile(r"(campy-[a-z-]+?|iobox-d)(?:\.exe|-script\.pyw?|\.py)?", re.I)
+	base = lambda path: re.split(r"[\\/]", path)[-1]
+	m = own.fullmatch(base(line[0]))
+	if m:
+		return m.group(1).lower()
+	if not re.match(r"python|pypy", base(line[0]), re.I):
+		return None
+	for n, arg in enumerate(line[1:], 1):
+		if arg == "-m":
+			return line[n + 1] if n + 1 < len(line) and re.match(r"campy\.", line[n + 1]) else None
+		if not arg.startswith("-"):
+			m = own.fullmatch(base(arg))
+			return m.group(1).lower() if m else None
+		if arg == "-c":
+			return None
+		# -W ignore, -X utf8: their value is the next one
+	return None
+
+
+def Running():
+	"""
+	campy's programs running on this computer, whoever started them: ["campy-live (pid 123)"]. Not this program, what
+	started it and what it started itself (the panel's own).
+	"""
+	import psutil
+	me = psutil.Process()
+	try:
+		mine = {me.pid} | {p.pid for p in me.parents()} | {p.pid for p in me.children(recursive=True)}
+	except psutil.Error:
+		mine = {me.pid}
+	found = []
+	for p in psutil.process_iter(["pid", "cmdline"]): # a process that can't be read has cmdline None
+		name = Program(p.info["cmdline"])
+		if name and p.info["pid"] not in mine:
+			found.append("{} (pid {})".format(name, p.info["pid"]))
+	return found
+
+
+def Wait(running):
+	return "These programs of campy's are running: {}. Let them finish, or stop them, then update.".format(updater.Listed(running))
+
+
+def LivePython():
+	# The registered live-tracking environment (campy-session register-live), and the one in the environment's variable
+	from campy import session
+	known = updater.Read(session.EnvsFile(), {})
+	python = (known.get("live") or {}).get("python") if isinstance(known, dict) else None
+	return [p for p in (os.environ.get("CAMPY_LIVE_PYTHON"), python) if p]
+
+
+# ------------------------------------------------------------------ the panel's page
+
+def Preparing(request):
+	"""
+	The panel's preparation (updater.Prepare), in a process of its own, so that a recording's Start can simply end it:
+	request on its standard input, a line of JSON for each thing it does, and {job: path} or {refused: why} at the end.
+	"""
+	def out(**what):
+		sys.stdout.write(strictjson.dumps(what) + "\n")
+		sys.stdout.flush()
+	from campy import manifest
+	try:
+		job = updater.Prepare(manifest.CampyRoot(), request["version"], live=request["live"], others=request["others"],
+			configs=request["configs"], say=lambda text: out(say=text))
+		out(job=os.path.join(job["folder"], "job.json"))
+	except (updater.Refused, updater.Failed) as e:
+		out(refused=str(e))
+	except Exception as e:
+		out(refused="{}: {}. Nothing was changed.".format(type(e).__name__, e))
+	return 0
+
+
+class FromPage:
+	"""
+	The update from the panel's page: Ask (prepares it, and says what it will change), Cancel, Now (hands it over: the
+	panel then closes), Back. The page gives no version or address: the version is the one the panel itself was told of by
+	GitHub (Watch). busy: why the panel can't be closed now, or None. configs: the panel's configs, and the pythons they
+	name. state: what the page shows.
+	"""
+
+	def __init__(self, watch, busy, configs=lambda: ([], [])):
+		self.watch, self.busy, self.configs = watch, busy, configs
+		self.lock = threading.RLock()
+		self.state, self.process, self.job, self.command = None, None, None, None
+		self.panel, self.rig = None, None # how to open the panel again, and the rig's lock (campy/panel.py)
+
+	def Ask(self):
+		"""An error text, or None: it is being prepared."""
+		with self.lock:
+			if self.watch.notice is None:
+				return "There is no newer release to update to."
+			why = self.busy() or updater.Updating()
+			if why:
+				return why
+			if self.process is not None:
+				return None
+			version = self.watch.notice["latest"]
+			self.job, self.state = None, {"state": "preparing", "to": version, "text": "Starting"}
+			self.process = subprocess.Popen([sys.executable, "-m", "campy.update", "--preparing"], stdin=subprocess.PIPE,
+				stdout=subprocess.PIPE, creationflags=updater.NO_WINDOW, cwd=tempfile.gettempdir())
+			threading.Thread(target=self.Read, args=(self.process, version), name="campy update", daemon=True).start()
+		return None
+
+	def Read(self, process, version):
+		live = LivePython()
+		configs, pythons = self.configs()
+		request = {"version": version, "live": live, "others": [p for p in pythons if p not in live], "configs": configs}
+		try:
+			process.stdin.write(strictjson.dumps(request).encode("utf-8"))
+			process.stdin.close()
+		except OSError:
+			pass
+		end = None
+		for line in process.stdout:
+			try:
+				said = strictjson.loads(line.decode("utf-8", "replace"))
+			except ValueError:
+				continue
+			with self.lock:
+				if self.process is not process:
+					break # cancelled
+				if "say" in said:
+					self.state = dict(self.state, text=said["say"])
+				else:
+					end = said
+		process.wait()
+		with self.lock:
+			if self.process is not process:
+				return
+			self.process = None
+			job = updater.Read(end["job"]) if end and "job" in end else None
+			if job is None:
+				self.state = {"state": "refused", "to": version, "text": (end or {}).get("refused") or
+					"The preparation ended without a word (exit code {}). Nothing was changed.".format(process.returncode)}
+				return
+			self.job = job
+			self.state = dict(Summary(job), state="ready")
+
+	def Cancel(self):
+		"""The page's Not now, and a recording's Start: nothing was changed, and nothing goes on."""
+		with self.lock:
+			process, self.process, self.job, self.state = self.process, None, None, None
+		if process is not None and process.poll() is None:
+			End(process)
+		return None
+
+	def Now(self, back=False):
+		"""An error text; or None, and command is what the panel hands over to once it has closed."""
+		with self.lock:
+			why = self.busy()
+			if why:
+				return why
+			if self.panel is None:
+				return "This panel was started inside a job of the rig's lock, so it can't close for an update and open again: " \
+					"close it, and type campy-update in a terminal."
+			if back:
+				try:
+					self.job = updater.Back()
+				except (updater.Refused, updater.Failed) as e:
+					return str(e)
+			if self.job is None:
+				return "There is no update prepared."
+			job = self.job
+			running = Running() # looked for before and after nothing more can start
+			if not running:
+				self.command = updater.Launch(job, panel=self.panel(), rig=self.rig, wait=[os.getpid()])
+				running = Running()
+			if running:
+				self.command = None
+				updater.Free()
+				return Wait(running)
+			self.state = dict(Summary(job), state="closing")
+			if back:
+				Quiet(job["from"]["version"])
+		return None
+
+
+def End(process):
+	# A process and all it started (git, pip)
+	import psutil
+	try:
+		all_of_it = psutil.Process(process.pid).children(recursive=True) + [process]
+	except psutil.Error:
+		all_of_it = [process]
+	for p in all_of_it:
+		try:
+			p.kill()
+		except (OSError, psutil.Error):
+			pass
+	process.wait()
+
+
+def Quiet(version):
+	# A version taken back isn't said again at once
+	try:
+		Save(skip=version)
+	except OSError:
+		pass
+
+
+def Summary(job):
+	"""What an update will do, for a person to say yes to."""
+	return {"from": job["from"]["version"], "to": job["to"]["version"], "defaults": job.get("defaults"), "notes": job.get("notes") or [],
+		"envs": [{"label": env["label"], "packages": [Wheel(path) for path in env["to"]["wheels"]]} for env in job["envs"]]}
+
+
+def Wheel(path):
+	# aravis_cameras-0.1.4-py3-none-any.whl -> "aravis-cameras 0.1.4"
+	name, version = os.path.basename(path).split("-")[:2]
+	return "{} {}".format(name.replace("_", "-"), version)
+
+
+def Seen():
+	"""The page's OK under the last update's end."""
+	path = os.path.join(updater.Folder(), "history.json")
+	history = updater.Read(path, [])
+	if history:
+		history[-1]["seen"] = True
+		try:
+			updater.Write(path, history)
+		except OSError as e:
+			return "Could not write {}: {}.".format(path, e)
+	return None
+
+
+def Ended():
+	"""The last update, until the page's OK: {kind, from, to, ok, why, sure, at, log, notes, back (the version to go back to)}."""
+	last = updater.Last()
+	if last is None or last.get("seen") or updater.Updating():
+		return None
+	return dict({k: last.get(k) for k in ("kind", "ok", "why", "sure", "at", "log", "notes", "ended")}, back=updater.CanGoBack(last),
+		**{"from": last["from"]["version"], "to": last["to"]["version"]})
+
+
 # ------------------------------------------------------------------ campy-update
+
+def Update(yes=False, back=False):
+	from campy import manifest
+	try:
+		running = Running()
+		if running:
+			raise updater.Refused(Wait(running))
+		if updater.Updating():
+			raise updater.Refused(updater.Updating())
+		if back:
+			job = updater.Back()
+		else:
+			installed = Installed()
+			try:
+				latest = Newest()
+			except CheckError as e:
+				raise updater.Refused("Nothing was changed. {}".format(e)) from None
+			if not Newer(latest, installed):
+				print("campy {} is on this computer, and the newest release is {}: nothing to update.".format(installed, latest))
+				return 0
+			job = updater.Prepare(manifest.CampyRoot(), latest, live=LivePython(), say=lambda text: print(text + " ...", flush=True))
+	except (updater.Refused, updater.Failed) as e:
+		print("campy-update: {}".format(e), file=sys.stderr)
+		return 1
+	what = Summary(job)
+	print("\ncampy {} to {}{}".format(what["from"], what["to"], "" if back else ". What changed: " + ReleasePage(what["to"])))
+	for env in what["envs"]:
+		print("  in {}{}".format(env["label"], ", with " + ", ".join(env["packages"]) if env["packages"] else ""))
+	for note in what["notes"]:
+		print("  Not: " + note)
+	if what["defaults"] is None and not back:
+		print("  Which defaults change could not be read: see the release's page.")
+	for d in what["defaults"] or []:
+		print("  A default changes: {}, from {} to {}, for a config that doesn't set it. {}".format(d["key"], d["was"], d["now"], d["effect"]))
+	print("Configs, profiles, calibrations and models stay as they are. If a step fails, campy goes back to {}.".format(what["from"]))
+	if not yes:
+		try:
+			if input("Go on? [y/N] ").strip().lower() not in ("y", "yes"):
+				print("Nothing was changed.")
+				return 1
+		except EOFError:
+			print("\nNothing was changed: there is nobody to ask here (--yes goes on without asking).")
+			return 1
+	command = updater.Launch(job)
+	running = Running()
+	if running:
+		updater.Free()
+		print("campy-update: {}".format(Wait(running)), file=sys.stderr)
+		return 1
+	if back:
+		Quiet(job["from"]["version"])
+	return subprocess.call(command)
+
 
 def Check():
 	installed = Installed()
@@ -296,7 +593,7 @@ def Check():
 		print("The newest campy release is {}. Which one this computer has could not be told.".format(latest))
 	elif Newer(latest, installed):
 		print("campy {} is out; this computer has {}.\n  What changed:  {}\n  How to update: {}".format(latest, installed,
-			Page(latest), HOW))
+			ReleasePage(latest), HOW))
 	elif Newer(installed, latest):
 		print("This computer's campy, {}, is newer than the newest release, {}.".format(installed, latest))
 	else:
@@ -310,16 +607,20 @@ def Check():
 
 
 def Main(argv=None):
-	p = argparse.ArgumentParser(prog="campy-update", description="Whether a newer campy has been released (python -m "
-		"pydoc campy.update). It changes nothing in campy.")
+	p = argparse.ArgumentParser(prog="campy-update", description="Update campy, or say whether a newer one has been released (python -m "
+		"pydoc campy.update). Alone, it updates campy to it: it says what will change, and asks first.")
+	p.add_argument("--yes", action="store_true", help="update without asking")
+	p.add_argument("--back", action="store_true", help="take the last update back: the version before it, without the internet")
+	p.add_argument("--preparing", action="store_true", help=argparse.SUPPRESS) # the panel's (Preparing)
 	p.add_argument("--check", action="store_true", help="ask GitHub now, and say. Exit code {}: a newer one is out; 0: "
 		"none is; {}: GitHub gave no answer".format(NEWER, NO_ANSWER))
 	p.add_argument("--alerts", choices=("on", "off"), help="whether campy-session's panel and campy-acquire say, on this "
 		"computer and for this user, that a newer release is out (on unless switched off). Off, the panel doesn't ask GitHub either")
 	args = p.parse_args(argv)
+	if args.preparing:
+		return Preparing(strictjson.loads(sys.stdin.buffer.read().decode("utf-8")))
 	if not args.check and args.alerts is None:
-		p.print_help()
-		return 2
+		return Update(yes=args.yes, back=args.back)
 	if args.alerts is not None:
 		try:
 			Save(**({"alerts": True, "skip": None} if args.alerts == "on" else {"alerts": False}))
