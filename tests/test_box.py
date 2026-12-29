@@ -468,6 +468,46 @@ def test_pokes_on_the_simulated_board(tmp_path, via, outputs_sim):
 	assert "pwm" in sim_log # the door's PWM
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
+def test_a_poke_before_the_arm_on_the_simulated_board(tmp_path, outputs_sim):
+	"""
+	A poke while the reward's arm is on its way, on the board's own sketch: the first arm is held up until the sketch
+	has said a poke. The board marks that poke (a link always armed) and gives no reward for it, so the task stays in
+	ready, and the next poke is rewarded. The scripted boards' order of lines (HeldArmBoard, LateArmBoard) is the sketch's.
+	"""
+	import serial
+	env = dict(os.environ, SIM_INPUT="30:500000:400000:30000:1000") # A0: a 30 ms poke every 0.4 s
+	with SimBoard(outputs_sim, tmp_path / "sim.log", "ready campy_outputs", env=env) as board:
+		def Pokes():
+			return board.read_text().count("i 0 1 ")
+
+		class HeldArmPort(serial.Serial):
+			held = False
+
+			def write(self, data):
+				if data == b"arm 1 1\n" and not self.held:
+					self.held, before = True, Pokes()
+					assert until(lambda: Pokes() > before, JOIN_S), "the simulated board said no poke"
+				return serial.Serial.write(self, data)
+
+		port = HeldArmPort(port=board.port, baudrate=outputs.BAUD, timeout=0.005, write_timeout=0.5)
+		config = Task(task__end={"trials": 1}, servos__door__speed_us_per_s=0, board__watchdog_ms=10000)
+		args = argparse.Namespace(task=None, port="", out=str(tmp_path / "box"), check=False, duration_s=30)
+		runner = box.Runner(args, box.Box(config), connection=port)
+		said = []
+		runner.say = said.append
+		code = runner.Run()
+	assert code == 0, said
+	ev = events(tmp_path)
+	early = [e["board_us"] for e in ev if e["kind"] == "input" and e.get("before_arm") == ["reward_left"]]
+	links = {name: [e["board_us"] for e in ev if e["kind"] == "link" and e["link"] == name and e["done"]]
+		for name in ("mark_pokes", "reward_left")}
+	moved = [e["board_us"] for e in ev if e["kind"] == "state" and e["state"] == "reward"]
+	assert early and set(early) <= set(links["mark_pokes"]), (early, links, said)
+	assert len(moved) == 1 and moved == links["reward_left"] and moved[0] > max(early), (moved, early, links, said)
+	assert json.load(open(str(tmp_path / "box.json")))["ended"] == "1 trials"
+
+
 @VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
 def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, via, outputs_sim):
