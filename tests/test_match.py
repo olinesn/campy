@@ -48,7 +48,7 @@ def Encode(path, pictures, *args):
 
 # As campy's GPU encoders write: no B-frames; and as its CPU path does, with them
 GPU = ("-c:v", "libx264", "-qp", "18", "-bf", "0", "-g", "10", "-pix_fmt", "yuv420p")
-CPU = ("-c:v", "libx264", "-crf", "18", "-bf", "4", "-b_adapt", "0", "-g", "10", "-pix_fmt", "yuv420p")
+CPU = ("-c:v", "libx264", "-crf", "18", "-bf", "4", "-x264-params", "b-adapt=0", "-g", "10", "-pix_fmt", "yuv420p")
 
 
 def Decode(path):

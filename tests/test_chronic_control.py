@@ -14,6 +14,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONTROL = os.path.join(REPO, "chronicrecord", "chronic_control.py")
 sys.path.insert(0, os.path.join(REPO, "chronicrecord"))
 import chronic_control as cc
+from simboard import SimBoard
 
 # A short session: 2 bouts, 3.5 s apart; the first extended (1.5 s of camera), the second 1 s
 SHORT = ["TOTAL_BASELINE=1", "CAMERA_LEAD_IN=0.5", "STANDARD_STIM_DURATION=1", "EXTENDED_STIM_DURATION=1.5",
@@ -169,76 +170,25 @@ def pty():
 	return master, slave
 
 
-def sim_up(proc, log_path, said, timeout=60):
-	"""
-	Waits until the live simulator has started its sketch: it said said (its
-	first line, in the log). A fixed wait isn't one: the first start of a
-	just-compiled simulator on a busy computer (4 tests at once) can take
-	seconds, and a program that opens the port first gets no answer in time.
-	"""
-	deadline = time.monotonic() + timeout
-	while proc.poll() is None and said not in log_path.read_text() and time.monotonic() < deadline:
-		time.sleep(0.01)
-	if proc.poll() is not None or said not in log_path.read_text():
-		proc.kill()
-		proc.wait()
-		raise AssertionError("the simulated board didn't start: {}".format(log_path.read_text()[-2000:]))
-
-
 class LiveBoard(tuple):
-	# The board fixture's (port, log path), as the tests take it, and Hold
+	# The board fixture's (port, log), as the tests take it, and Hold. The log is the SimBoard, for its read_text: the
+	# tests read it while the board runs
 	def Hold(self):
 		# Its clock held where it is until the next program speaks to it (sim.cpp, SIGUSR1)
-		os.kill(self.proc.pid, signal.SIGUSR1)
+		os.kill(self[1].proc.pid, signal.SIGUSR1)
 
 
 def live_board(tmp_path, timer_sim, slow_log=False):
 	"""
 	chronic_timer.ino live on a pty's master end; its log has every pin change.
 	slow_log: the log goes through a socket with small buffers that the test can
-	stop reading (live.reading, cleared), so that the simulator's writes to it
-	wait, as a write to a disk the computer holds up does.
+	stop reading (its log's reading, cleared), so that the simulator's writes to
+	it wait, as a write to a disk the computer holds up does.
 	"""
 	if sys.platform == "win32":
 		pytest.skip("needs a pseudo-terminal")
-	import socket, threading
-	master, slave = pty()
-	log_path = tmp_path / "board.log"
-	reading = threading.Event()
-	reading.set()
-	if slow_log:
-		ours, theirs = socket.socketpair()
-		theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024)
-		ours.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
-		log_path.write_text("")
-		def Copy():
-			with open(str(log_path), "ab") as log:
-				while True:
-					reading.wait()
-					data = ours.recv(256)
-					if not data:
-						return
-					log.write(data)
-					log.flush()
-		proc = subprocess.Popen([timer_sim, "live"], stdin=master, stdout=master, stderr=theirs)
-		theirs.close()
-		threading.Thread(target=Copy, daemon=True).start()
-	else:
-		with open(str(log_path), "w") as log:
-			proc = subprocess.Popen([timer_sim, "live"], stdin=master, stdout=master, stderr=log)
-	sim_up(proc, log_path, "ready chronic_timer")
-	live = LiveBoard((os.ttyname(slave), log_path))
-	live.proc, live.reading = proc, reading
-	try:
-		yield live
-	finally:
-		reading.set()
-		proc.terminate()
-		proc.wait()
-		os.close(slave)
-		os.close(master)
-		if slow_log:
-			ours.close()
+	with SimBoard(timer_sim, tmp_path / "board.log", "ready chronic_timer", small_pipe=slow_log) as sim:
+		yield LiveBoard((sim.port, sim))
 
 
 @pytest.fixture
@@ -275,10 +225,10 @@ def timestamps(tmp_path):
 	return (day / "timestamps.txt").read_text()
 
 
-def pins(log_path):
+def pins(log):
 	# pin -> [(us, level)] from the live sketch's log
 	out = {}
-	for line in log_path.read_text().splitlines():
+	for line in log.read_text().splitlines():
 		words = line.split()
 		if len(words) == 3 and words[0].isdigit():
 			out.setdefault(int(words[1]), []).append((int(words[0]), int(words[2])))
@@ -286,7 +236,7 @@ def pins(log_path):
 
 
 def test_a_whole_session_started_over_ssh(tmp_path, board):
-	port, log_path = board
+	port, log = board
 	start = control(tmp_path, port, "start")
 	assert start.returncode == 0, start.stdout + start.stderr
 	assert "Session started" in start.stdout and "2 bouts" in start.stdout # it returned: the session runs on
@@ -304,7 +254,7 @@ def test_a_whole_session_started_over_ssh(tmp_path, board):
 	assert text.count("Output B (Camera): ON (60 Hz, 3000 us pulses") == 2
 	assert "Session over: 150 camera pulses\n" in text
 	# The board's own record: 150 camera pulses, and everything low at the end
-	p = pins(log_path)
+	p = pins(log)
 	assert sum(1 for _, level in p[3] if level == 1) == 150
 	for pin in (2, 3, 4, 5):
 		assert p[pin][-1][1] == 0
@@ -314,7 +264,7 @@ def test_a_whole_session_started_over_ssh(tmp_path, board):
 
 
 def test_stop_ends_after_the_current_bout(tmp_path, board):
-	port, log_path = board
+	port, log = board
 	assert control(tmp_path, port, "start").returncode == 0
 	time.sleep(1.0) # in bout 1
 	stop = control(tmp_path, port, "stop")
@@ -382,7 +332,7 @@ def test_stop_now_ends_on_a_whole_pulse(tmp_path, board):
 	# Stop --now mid-bout, as test_stop_now_on_any_computer: in SHORT's bout 1, whose camera runs 1.5 s (0.5 to 2 s),
 	# the stop 1.2 s in plus its Python starting came after the camera's last pulse on a busy CI runner (all 90 made:
 	# "90 < 90", the Nano's sketch, 29 November 2026). ONE_LONG_BOUT's camera runs 10 s
-	port, log_path = board
+	port, log = board
 	assert control(tmp_path, port, "start", settings=ONE_LONG_BOUT).returncode == 0
 	time.sleep(1.2) # the camera running (from 0.5 s): over 20 pulses made, 9 s of its 10 left for the stop to come
 	asked = time.time()
@@ -403,7 +353,7 @@ def test_stop_now_ends_on_a_whole_pulse(tmp_path, board):
 	assert status["end_sent"] and status["ends_s"] < sent - status["started"] + 1.0, (status, sent)
 	first_s, period_s = 0.5, 1 / 60 # ONE_LONG_BOUT's camera: from 0.5 s, at 60 Hz
 	assert n <= (status["ends_s"] - first_s) / period_s + 2, (n, status["ends_s"])
-	p = pins(log_path)
+	p = pins(log)
 	up = np.array([t for t, level in p[3] if level == 1])
 	down = np.array([t for t, level in p[3] if level == 0][1:])
 	assert len(up) == len(down) == n
@@ -418,7 +368,7 @@ def test_stop_now_ends_on_a_whole_pulse(tmp_path, board):
 def test_stop_now_after_a_stop_still_ends_it_at_once(tmp_path, board):
 	# 'stop' (after this bout), then 'stop --now': the second still ends it at once, as README.md says, rather than
 	# being taken as said already (the board's end stayed at the bout's, so all 600 pulses were made)
-	port, log_path = board
+	port, log = board
 	assert control(tmp_path, port, "start", settings=ONE_LONG_BOUT).returncode == 0
 	time.sleep(1.2) # the camera running (from 0.5 s), 9 s of its 10 left
 	after_bout = control(tmp_path, port, "stop", settings=ONE_LONG_BOUT)
@@ -435,7 +385,7 @@ def test_stop_now_after_a_stop_still_ends_it_at_once(tmp_path, board):
 	sent = datetime.strptime(sent, "%Y-%m-%d %H:%M:%S.%f").timestamp()
 	assert status["ends_s"] < sent - status["started"] + 1.0, (status, sent)
 	assert n <= (status["ends_s"] - 0.5) * 60 + 2, (n, status["ends_s"]) # ONE_LONG_BOUT's camera: from 0.5 s, 60 Hz
-	p = pins(log_path)
+	p = pins(log)
 	for pin in (2, 3, 4, 5):
 		assert p[pin][-1][1] == 0
 
@@ -470,7 +420,7 @@ def test_the_wiring_check_blinks_each_output_its_letters_number_of_times():
 
 
 def test_a_wiring_check_runs_until_stopped(tmp_path, board):
-	port, log_path = board
+	port, log = board
 	start = control(tmp_path, port, "wiring", "--channels", "AB")
 	assert start.returncode == 0 and "Wiring check started" in start.stdout, start.stdout + start.stderr
 	assert "A (Record Gate) 1x, B (Camera) 2x" in start.stdout
@@ -478,12 +428,12 @@ def test_a_wiring_check_runs_until_stopped(tmp_path, board):
 	# has each pin change at once), rather than a fixed 18 s
 	ups = lambda p, pin: sum(1 for _, level in p.get(pin, []) if level == 1)
 	deadline = time.monotonic() + 30
-	while time.monotonic() < deadline and not (ups(pins(log_path), 2) >= 2 and ups(pins(log_path), 3) >= 4):
+	while time.monotonic() < deadline and not (ups(pins(log), 2) >= 2 and ups(pins(log), 3) >= 4):
 		time.sleep(0.2)
 	assert "Wiring check: running" in control(tmp_path, port, "status").stdout
 	stop = control(tmp_path, port, "stop")
 	assert stop.returncode == 0 and "stopped" in stop.stdout, stop.stdout
-	p = pins(log_path)
+	p = pins(log)
 	assert sum(1 for _, level in p[2] if level == 1) >= 2 # the gate, a round or more
 	assert sum(1 for _, level in p[3] if level == 1) >= 2 # the camera
 	assert 4 not in p or all(level == 0 for _, level in p[4]) # the LEDs, never
@@ -512,7 +462,7 @@ def test_blink_switches_every_output_together():
 def test_loading_is_fast(board):
 	# Each command's answer is read as soon as it comes: a 6-day session is
 	# 12,000 commands, which at the read timeout (50 ms) each took 10 minutes
-	port, log_path = board
+	port, log = board
 	b = cc.Board(port, lambda line: None)
 	try:
 		b.Check()
@@ -803,11 +753,11 @@ def test_the_fake_boards_clock_holds_until_the_next_command(fake_board_itself):
 def test_the_simulators_clock_holds_until_the_next_byte(board):
 	# The same for the sketch's live simulator (SIGUSR1): its log's receive times are its clock's
 	import serial
-	port_name, log_path = board
+	port_name, log = board
 	port = serial.Serial(port_name, 115200, timeout=5)
 	def Rx():
 		# The clock at each byte received, as the simulator logged it
-		return [int(line.split()[1]) for line in log_path.read_text().splitlines() if line.startswith("rx ")]
+		return [int(line.split()[1]) for line in log.read_text().splitlines() if line.startswith("rx ")]
 	try:
 		port.write(b"id\n")
 		assert port.readline().startswith(b"ok chronic_timer")
@@ -832,14 +782,14 @@ def test_attach_follows_a_session_after_a_restart_on_any_computer(tmp_path, fake
 
 
 def test_attach_follows_the_sketch_after_a_restart(tmp_path, board):
-	port, log_path = board
+	port, log = board
 	text = attach_after_restart(tmp_path, port, board.Hold)
 	assert "=== ATTACHED to the session the board is running" in text
 	assert text.count("=== NEW SESSION") == 1 # the same log
 	# After attaching, every edge from then on, with its plan label
 	assert "Output A (Record Gate): HIGH (SpikeGLX File Recording Started)" in text.split("ATTACHED")[1] # bout 2
 	assert "Session over: 150 camera pulses\n" in text
-	assert sum(1 for _, level in pins(log_path)[3] if level == 1) == 150
+	assert sum(1 for _, level in pins(log)[3] if level == 1) == 150
 
 
 def test_attach_with_nothing_running(tmp_path, fake_board):
@@ -874,16 +824,16 @@ def test_the_sync_settings():
 SYNC_SESSION = SHORT + ["SYNC=1", "SYNC_SEED=4242"]
 
 
-def sync_gaps(tmp_path, log_path):
+def sync_gaps(tmp_path, log):
 	# How far each of the session's sync pulses' gaps (from time 0 to the first, and from each to the next) is from
 	# the seed's, in microseconds, once its log has the session's end
 	import sync_match as sm
 	deadline = time.monotonic() + 10
-	while " done " not in log_path.read_text() and time.monotonic() < deadline:
+	while " done " not in log.read_text() and time.monotonic() < deadline:
 		time.sleep(0.05)
 	bouts, _, _ = cc.Plan(cc.Settings(SYNC_SESSION))
 	want = sm.PlannedRises(4242, 200, 1000, bouts[-1]["gate_off"])
-	p = pins(log_path)
+	p = pins(log)
 	t0 = [t for t, level in p[2] if level == 1][0] # the gate rises at the session's time 0
 	up = np.array([t for t, level in p[6] if level == 1]) - t0
 	assert len(up) == len(want), (up, want)
@@ -896,7 +846,7 @@ def test_a_session_with_the_sync_train(tmp_path, board):
 	# beside timestamps.txt for sync_match.py
 	import json
 	import sync_match as sm
-	port, log_path = board
+	port, log = board
 	settings = SYNC_SESSION
 	start = control(tmp_path, port, "start", settings=settings)
 	assert start.returncode == 0, start.stdout + start.stderr
@@ -917,7 +867,7 @@ def test_a_session_with_the_sync_train(tmp_path, board):
 	# clock. The live simulator's clock is the computer's, but for what the computer holds it up for
 	# (tests/arduino_sim/sim.cpp, Waited): before, a busy runner's disk held a write to its log up, the simulated
 	# Pico's queue ran dry, and every later pulse moved by as much (54.8, 184 and 414 ms, on GitHub's Linux runners)
-	gaps = sync_gaps(tmp_path, log_path)
+	gaps = sync_gaps(tmp_path, log)
 	assert np.abs(gaps).max() <= 100000, gaps
 
 
@@ -925,15 +875,15 @@ def test_a_log_the_computer_holds_up_moves_no_sync_pulse(tmp_path, slow_log_boar
 	# The simulator's log not read for 1.5 s, from 0.5 s into the session: its writes to it wait, as on a disk the
 	# computer holds up. The board's time doesn't count the wait, as a real board would have none. Before, the Pico's
 	# queue ran dry for most of it, and every later sync pulse came about a second late
-	port, log_path = slow_log_board
+	port, log = slow_log_board
 	start = control(tmp_path, port, "start", settings=SYNC_SESSION)
 	assert start.returncode == 0, start.stdout + start.stderr
 	time.sleep(0.5)
-	slow_log_board.reading.clear()
+	log.reading.clear()
 	time.sleep(1.5)
-	slow_log_board.reading.set()
+	log.reading.set()
 	assert wait_done(tmp_path)["state"] == "done"
-	gaps = sync_gaps(tmp_path, log_path)
+	gaps = sync_gaps(tmp_path, log)
 	assert np.abs(gaps).max() <= 100000, gaps
 
 

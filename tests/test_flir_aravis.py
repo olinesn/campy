@@ -395,6 +395,7 @@ def test_it_opens_and_makes_campys_settings(aravis):
 	# Frame size: centred, offsets on multiples of 4
 	assert (f["Width"], f["Height"], f["OffsetX"], f["OffsetY"]) == (1024, 800, 128, 112)
 	assert (f["ExposureAuto"], f["ExposureTime"], f["GainAuto"], f["Gain"]) == ("Off", 2000.0, "Off", 5.0)
+	assert cam["exposureTimeInUs"] == 2000.0 # into metadata.csv, for campy-align
 	assert f["PixelFormat"] == "Mono8"
 	assert camera.arv.chunks == "FrameID,Timestamp"
 	# Triggered: no frame-rate cap, and the trigger set last (TriggerMode On locks the rest)
