@@ -1802,7 +1802,8 @@ class Session:
 			Say("Could not write campy-live's stop file: {}".format(e))
 
 	def LiveDied(self, part):
-		# campy-live ends by itself, exit code 0, once the feed has: as the cameras close, before campy-acquire ends
+		# campy-live ends by itself, exit code 0, once the feed has: as the cameras close, often before campy-acquire ends
+		# (one that ends after it: EndLive)
 		hung, self.hung = self.hung is part, None
 		if part.code == 0 and not hung:
 			Say("campy-live finished: the feed ended.")
@@ -1952,13 +1953,26 @@ class Session:
 			return None
 
 	def EndLive(self):
-		# campy-live ends once the feed has; else its stop file, then it is ended
+		# campy-live ends once the feed has; else its stop file, then it is ended. How it ended is said here unless Watch,
+		# which looks only while campy-acquire runs, saw it end and said so (LiveDied). Before December 2026 nothing said
+		# it for a campy-live that ended well after campy-acquire, nor for one that failed between Watch's last look and
+		# this one (as the devices stop)
 		self.restart_due = None
 		live = self.parts.get("live")
-		if live is None or not live.Running():
-			if live is not None:
-				live.Check()
+		if live is None:
 			return
+		asked = self.hung is live # CheckHung wrote its stop file
+		if live.Running():
+			asked = self.WaitForLive(live) or asked
+		elif not live.Check():
+			return # its end was seen before, and said
+		if live.code == 0:
+			Say("campy-live finished: {}.".format("its stop file asked it to" if asked else "the feed ended"))
+		elif live.code is not None:
+			self.Problem("campy-live ended with exit code {}: see {}.".format(live.code, live.log))
+
+	def WaitForLive(self, live):
+		# EndLive's wait for a campy-live that still runs: whether its stop file was needed
 		Say("Waiting for campy-live to finish (it ends once the feed has)...")
 		deadline = time.monotonic() + (LIVE_END_S if self.Recorded(live, "] Live feed: ") else 0)
 		asked = False
@@ -1975,8 +1989,7 @@ class Session:
 				live.End()
 				break
 			time.sleep(0.2)
-		if live.code not in (0, None):
-			self.Problem("campy-live ended with exit code {}: see {}.".format(live.code, live.log))
+		return asked
 
 	def EndWatch(self):
 		# campy-watch ends once the feed has (or, before any recording, at once); else its stop file, then it is ended.
