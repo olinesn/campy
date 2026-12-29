@@ -12,6 +12,7 @@ import yaml
 
 from campy import box, configurator, endsummary, manifest, newfiles, panel, post, session, status
 from campy.cameras import unicam
+from simboard import SimBoard
 from test_endsummary import texts
 from test_late_camera_and_held_files import Held, Refused, saved, slept # noqa: F401 (slept: a fixture)
 from test_manifest import record
@@ -261,22 +262,13 @@ def test_ctrl_c_while_waiting_is_a_stop_not_a_refusal(tmp_path):
 @pytest.mark.parametrize("required", [True, False])
 def test_the_arduino_gets_no_start_command_when_a_camera_is_not_ready(tmp_path, sim, required):
 	# trigger.ino itself on a pseudo-terminal: what it received, and its pins
-	from test_trigger_start import pty, run_campy, sessions, sim_up, write_clip
-	master, slave = pty()
+	from test_trigger_start import run_campy, sessions, write_clip
 	log = tmp_path / "sim.log"
-	with open(str(log), "w") as f:
-		board = subprocess.Popen([sim, "live"], stdin=master, stdout=master, stderr=f)
-	sim_up(board, log, "Set baudrate to ")
-	try:
+	with SimBoard(sim, log, "Set baudrate to ") as board:
 		(tmp_path / "Camera0").mkdir()
 		write_clip(str(tmp_path / "Camera0" / "clip.mp4"))
-		proc = run_campy(tmp_path, os.ttyname(slave), rec=2, more=["requireAllCameras: {}".format(required)])
+		proc = run_campy(tmp_path, board.port, rec=2, more=["requireAllCameras: {}".format(required)])
 		time.sleep(0.2)
-	finally:
-		board.terminate()
-		board.wait()
-		os.close(slave)
-		os.close(master)
 	lines = [line.split(" ", 2) for line in log.read_text().splitlines()]
 	started = [rest for kind, _, rest in lines if kind == "rx" and rest.startswith("!2,2,3,20")]
 	pulses = [kind for kind, pin, level in lines if kind.isdigit() and pin == "2" and level == "1"]
@@ -461,28 +453,15 @@ def test_the_two_settings_give_one_answer(tmp_path, general, old, wanted):
 @POSIX
 def test_a_boxs_board_sends_no_camera_pulse_and_the_session_ends(tmp_path, home, outputs_sim): # noqa: F811
 	# triggerController: box: campy-acquire refuses, campy-box reads that in its session.json and never starts the pulses
-	import tty
-	master, slave = os.openpty()
-	tty.setraw(slave)
 	log = tmp_path / "sim.log"
-	with open(str(log), "w") as f:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=f)
-	try:
-		t0 = time.monotonic()
-		while "ready campy_outputs" not in log.read_text() and time.monotonic() - t0 < 60 and sim.poll() is None:
-			time.sleep(0.05)
+	with SimBoard(outputs_sim, log, "ready campy_outputs") as board:
 		(tmp_path / "task.yaml").write_text(BOX_TASK.replace("TRIALS", "1000"))
 		config, clips = emu_session(tmp_path, home, 60)
 		one_camera_gone(clips)
 		set_on(config, triggerController="box", startArduino=False, digitalPins=[12, 13], readyTimeoutSec=300,
-			box={"task": str(tmp_path / "task.yaml"), "port": os.ttyname(slave)})
+			box={"task": str(tmp_path / "task.yaml"), "port": board.port})
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=150)
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	assert proc.returncode == manifest.NOT_STARTED_CODE, "".join(lines)
 	folder = the_folder(clips)
 	refused(folder, "Camera1")
