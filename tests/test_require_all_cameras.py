@@ -4,7 +4,7 @@ are, as it always did. The waits on simulated time; then real campy-acquire, cam
 cameras: one whose clip is not there (it fails to open) and one that is ready too late (CAMPY_EMU_FAULTS "1:late@0+16").
 """
 
-import json, multiprocessing, os, queue, signal, subprocess, sys, time
+import json, multiprocessing, os, queue, signal, subprocess, sys, time, types
 
 import numpy as np
 import pytest
@@ -12,9 +12,12 @@ import yaml
 
 from campy import box, configurator, endsummary, manifest, newfiles, panel, post, session, status
 from campy.cameras import unicam
+from test_endsummary import texts
+from test_late_camera_and_held_files import Held, Refused, saved, slept # noqa: F401 (slept: a fixture)
 from test_manifest import record
 from test_panel import call, page_functions, run_node, start_panel, wait
 from test_session import BOX_TASK, NAMES, emu_session, frames, home, start, the_folder, write_config # noqa: F401 (home: a fixture)
+from test_watch import Rig
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal, or a process group to stop the panel")
 ON = "requireAllCameras: True"
@@ -323,6 +326,69 @@ def test_frames_from_a_trigger_that_is_not_campys_are_kept_but_not_a_recording(t
 	assert post.CleanStop(str(tmp_path)) == (False, nothing)
 	manifest.MarkNotStarted(str(tmp_path), why, 600)
 	assert "The videos hold only the 600 frames" in (tmp_path / newfiles.NOT_A_RECORDING).read_text()
+
+
+# ------------------------------------------------------------------ a file that another program holds as it ends (#854)
+
+WHY = {"why": "The recording did not start: x.", "missing": {"Camera1": "failed to open"}}
+
+
+@pytest.fixture
+def frames_came(tmp_path):
+	# A refused start whose free-running camera closed its video cleanly: only session.json says it is no recording
+	folder = tmp_path / "refused"
+	folder.mkdir()
+	saved(str(folder), "Camera0")
+	(folder / "session.json").write_text(json.dumps({"status": "not_started", "end": {"notStarted": WHY,
+		"cameras": [{"framesWritten": 3285}]}}))
+	return str(folder)
+
+
+def test_a_refused_start_is_no_recording_though_its_session_file_was_held(frames_came, monkeypatch, slept): # noqa: F811
+	nothing = post.NothingRecorded(frames_came)
+	assert nothing.startswith("no recording was made: ")
+	held = Held(monkeypatch, os.path.join(frames_came, "session.json"), times=20)
+	assert post.CleanStop(frames_came) == (False, nothing) and held.tried == 20
+	held.tried = 0
+	assert post.NothingRecorded(frames_came) == nothing # else the panel copied the folder to the share
+	held.tried = 0
+	ended = types.SimpleNamespace(folder=frames_came, refused=None)
+	assert session.Session.Refused(ended) == ended.refused == dict(WHY, frames=3285)
+
+
+def test_a_session_file_held_for_good_is_not_taken_for_a_clean_recording(frames_came, monkeypatch, slept): # noqa: F811
+	Held(monkeypatch, os.path.join(frames_came, "session.json"))
+	clean, why = post.CleanStop(frames_came)
+	assert not clean and why.startswith("its session.json cannot be read") # so nothing of it is deleted
+	assert sum(slept) <= post.REPLACE_TRIES * post.REPLACE_WAIT_S
+	assert session.Session.Refused(types.SimpleNamespace(folder=frames_came, refused=None)) is None
+
+
+def test_a_good_recordings_held_session_file_is_waited_for(tmp_path, monkeypatch, slept): # noqa: F811
+	saved(str(tmp_path), "Camera0")
+	assert post.CleanStop(str(tmp_path)) == (True, "") and slept == [] # without one (an older campy's): no wait
+	(tmp_path / "session.json").write_text(json.dumps({"status": "complete"}))
+	Held(monkeypatch, str(tmp_path / "session.json"), times=20)
+	assert post.CleanStop(str(tmp_path)) == (True, "")
+
+
+def test_the_card_reads_a_refused_starts_held_session_file_again(frames_came, monkeypatch):
+	cache = endsummary.Cache()
+	held = Held(monkeypatch, os.path.join(frames_came, "session.json"))
+	for _ in range(2):
+		card = cache.Get(frames_came)
+		assert card["level"] == "warn" and "session.json can't be read just now" in texts(card)[-1]
+	held.LetGo()
+	assert cache.Get(frames_came)["lines"] == [{"level": "bad", "text": WHY["why"]}]
+
+
+def test_a_refused_starts_last_state_is_written_though_the_file_was_held(monkeypatch, tmp_path, slept): # noqa: F811
+	# Left at an older recording's state, campy-session sent a second alert, and campy-box waited on
+	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "status"))
+	rig = Rig(monkeypatch, tmp_path)
+	Refused(monkeypatch, 14)
+	rig.watch.NotStarted(WHY["why"])
+	assert session.WatchState(rig.watch.folder) == "failed" and not [t for t in rig.said if "could not write" in t]
 
 
 # ------------------------------------------------------------------ campy-session

@@ -1299,7 +1299,7 @@ class Session:
 		code = acquire.code
 		if code == 0:
 			Say("campy-acquire ended: every camera recorded to the end.")
-		elif code == manifest.NOT_STARTED_CODE and manifest.NotStarted(self.folder):
+		elif code == manifest.NOT_STARTED_CODE and self.Refused():
 			self.NotStarted(acquire)
 		else:
 			self.Problem("campy-acquire ended with exit code {}: see {}.".format(code, acquire.log))
@@ -1465,6 +1465,15 @@ class Session:
 		except Exception as e:
 			Say("The devices' alerts didn't end well: {}".format(e))
 
+	def Refused(self):
+		# Why campy-acquire did not start the recording, kept in self.refused; None when session.json doesn't say so
+		from campy import post
+		try:
+			self.refused = post.Refused(self.folder)
+		except OSError as e:
+			Say("Could not read the recording's session.json: {}".format(e))
+		return self.refused
+
 	def NotStarted(self, acquire):
 		"""
 		campy-acquire did not start the recording (requireAllCameras): said
@@ -1474,7 +1483,6 @@ class Session:
 		doesn't stay open, and no steps run: there is no recording.
 		campy-acquire has sent the alert; it is sent here if it could not.
 		"""
-		self.refused = manifest.NotStarted(self.folder)
 		self.Problem(self.refused["why"])
 		if self.devices is not None:
 			self.devices.Step("Cameras", "failed", "; ".join("{}: {}".format(name, why) for name, why in

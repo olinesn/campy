@@ -1651,7 +1651,7 @@ class Watch:
 		self.startedAt = Wall()
 		self.notifier.Note("No recording: {} did not start. {}".format(self.Session(), why), notify.CRITICAL, urgent=True)
 		self.lastError = {"time": Wall(), "text": why}
-		self.WriteStatus("failed")
+		self.WriteStatus("failed", tries=STATUS_TRIES)
 		self.notifier.Finish(timeout, "campy-acquire")
 
 	def LogTotals(self, slow, unchecked=""):

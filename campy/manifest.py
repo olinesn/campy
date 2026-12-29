@@ -907,17 +907,23 @@ def NoteMain(argv=None):
 	return 0
 
 
-def NotStarted(folder):
+def NotStarted(folder, held=False):
 	"""
 	Why the recording in folder never started, when requireAllCameras kept it
 	from starting (session.json's end.notStarted): {"why": text, "missing":
 	{camera: why}, "frames": those that came meanwhile (cameras campy's own
-	trigger doesn't drive)}. None for any other folder.
+	trigger doesn't drive)}. None for any other folder. A session.json that is
+	there and can't be opened just now is None too; with held, OSError, so that
+	who judges the recording by it can tell (post.Refused).
 	"""
 	try:
 		with open(SessionPath(folder), encoding="utf-8") as f:
 			data = json.load(f)
-	except (OSError, ValueError):
+	except OSError as e:
+		if held and not isinstance(e, FileNotFoundError):
+			raise
+		return None
+	except ValueError:
 		return None
 	if not isinstance(data, dict) or data.get("status") != STATUS_NOT_STARTED:
 		return None
