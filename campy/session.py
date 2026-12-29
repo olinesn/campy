@@ -681,8 +681,9 @@ def Release(version):
 def Probe(python, env=None, timeout=120):
 	# What campy the environment of python runs, and whether it has torch and sleap-nn
 	try:
-		# From the temp folder: python -c imports from its folder first, and a campy checkout there would win
-		out = subprocess.run([python, "-c", PROBE], capture_output=True, text=True, timeout=timeout, env=env,
+		# From the temp folder: python -c imports from its folder first, and a campy checkout there would win. -P: nor from
+		# the temp folder, which on Linux everyone on the computer can write to
+		out = subprocess.run([python, "-P", "-c", PROBE], capture_output=True, text=True, timeout=timeout, env=env,
 			cwd=tempfile.gettempdir())
 	except (OSError, subprocess.TimeoutExpired) as e:
 		raise SessionError("Could not run campy-live's python {}: {}".format(python, e))
@@ -1270,8 +1271,8 @@ class Session:
 		env = dict(os.environ, PYTHONUNBUFFERED="1")
 		env[LAUNCHER_ENV] = VERSION
 		env.pop(newfiles.SESSION_ENV, None)
-		acquire = self.acquire = Part("acquire", [Python(), "-c", ACQUIRE, self.acquireConfig, "--sessionPath", self.folder,
-			"--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
+		acquire = self.acquire = Part("acquire", [Python()] + children.NotFrom() + ["-c", ACQUIRE, self.acquireConfig,
+			"--sessionPath", self.folder, "--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
 			cwd=os.getcwd(), apart="console" if self.detached else False)
 		acquire.Start()
 		keeper = getattr(self.devices, "keeper", None)
@@ -1525,7 +1526,8 @@ class Session:
 			keep_awake=bool(self.config.Value("keepAwake", True)))
 
 	def StartView(self):
-		view = Part("view", [self.ViewPython(), "-m", "campy.liveview", "--cameras", str(self.config.Cameras()[0]),
+		# In the temporary folder (children.Child); -P: no module is taken from there
+		view = Part("view", [self.ViewPython(), "-P", "-m", "campy.liveview", "--cameras", str(self.config.Cameras()[0]),
 			"--name", str(self.config.Value("liveFeedName", "campy-live"))] + self.RateArgs() + self.PauseArgs() +
 			self.AudioArgs() + [str(a) for a in self.config.view["args"]],
 			os.path.join(self.logs, "campy-live-view.log"), env=self.ViewEnv(), tied=True)

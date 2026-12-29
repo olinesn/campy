@@ -1889,9 +1889,12 @@ def test_the_panel_takes_the_rig_with_ephys_allowed(tmp_path, home, monkeypatch)
 	monkeypatch.setattr(panel, "IgnoreCtrlC", lambda: None)
 	monkeypatch.delenv("RIG_JOB", raising=False)
 	monkeypatch.setenv("RIG_ALLOW", "trigger")
+	monkeypatch.chdir(tmp_path)
 	assert panel.UnderRig(str(rig), "panel-look", "configs", ["--no-browser"]) == 0
 	(cmd, env), = calls
 	assert cmd[1:3] == [str(rig), "run"] and env["RIG_ALLOW"] == "ephys,trigger"
+	# The panel in the rig's job: nothing imported from the folder it starts in (tests/test_start_folder.py)
+	assert cmd[cmd.index("--") + 1:] == [session.Python(), "-P", "-m", "campy.session", "panel", "--no-browser"]
 
 
 @POSIX

@@ -87,7 +87,7 @@ def test_a_windows_shortcut(tmp_path):
 		"CreateShortcut('{}'); $s.TargetPath; $s.Arguments".format(path)], capture_output=True, text=True)
 	target, arguments = out.stdout.strip().splitlines()[:2]
 	assert target.lower().endswith("python.exe")
-	assert arguments == subprocess.list2cmdline(["-m", "campy.session", "panel", str(config)])
+	assert arguments == subprocess.list2cmdline(["-P", "-m", "campy.session", "panel", str(config)])
 
 
 def test_one_icon_for_a_folder_of_configs(tmp_path):

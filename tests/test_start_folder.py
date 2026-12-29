@@ -1,0 +1,142 @@
+"""
+campy started from the folder that holds its clone: the home folder, after docs/getting-started.md. Python's -c and -m
+import from the folder they start in first, and there the clone's folder, campy, was taken for campy itself: campy-session's
+recordings ended at once with "cannot import name 'Main' from 'campy.campy'" (29 December 2026). For real: a copy of this
+campy in a folder named campy, installed from there with pip install -e into an environment made for the test, which has
+no other campy.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from campy import children, session
+from test_panel import call
+from test_session import NAMES, recorded, the_folder, write_config
+from test_emu import write_clip
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WINDOWS = sys.platform == "win32"
+
+
+def run(*command, **kwargs):
+	r = subprocess.run([str(c) for c in command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+		text=True, encoding="utf-8", errors="replace", timeout=300, **kwargs)
+	assert r.returncode == 0, "{}: {}".format(command, r.stdout[-3000:])
+	return r.stdout
+
+
+@pytest.fixture(scope="module")
+def installed(tmp_path_factory):
+	"""(home, scripts): a home folder with campy's clone in it, and the programs of the environment it is installed in."""
+	top = tmp_path_factory.mktemp("newcomer")
+	home, clone, env = top / "home", top / "home" / "campy", top / "env"
+	clone.mkdir(parents=True)
+	shutil.copytree(os.path.join(REPO, "campy"), str(clone / "campy"), ignore=shutil.ignore_patterns("__pycache__"))
+	shutil.copy(os.path.join(REPO, "setup.py"), str(clone))
+	run(sys.executable, "-m", "venv", env)
+	scripts = env / ("Scripts" if WINDOWS else "bin")
+	python = scripts / ("python.exe" if WINDOWS else "python")
+	clean = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+	# pip downloads setuptools, to build with, as it does for a newcomer
+	run(python, "-m", "pip", "install", "-q", "--retries", "10", "--no-deps", "-e", clone, env=clean, cwd=str(clone))
+	# What campy needs is this test's own: its folders alone, not the .pth files in them, which can name another campy
+	site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])", env=clean, cwd=str(top)).strip()
+	with open(os.path.join(site, "the-tests-packages.pth"), "w") as f:
+		f.writelines(p + "\n" for p in sys.path if p.endswith(("site-packages", "dist-packages")))
+	return home, scripts
+
+
+def newcomer(home):
+	env = dict(os.environ, PYTHONUNBUFFERED="1", HOME=str(home), USERPROFILE=str(home), CAMPY_STATUS_DIR=str(home / "status"))
+	for name in ("PYTHONPATH", "PYTHONSAFEPATH", "IMAGEIO_FFMPEG_EXE", "CAMPY_LIVE_PYTHON", "RIG_JOB"):
+		env.pop(name, None)
+	return env
+
+
+def write_camera_config(home, path, videos):
+	# videoFolder as the example configs have it: relative, to the folder campy is started from
+	for name in NAMES:
+		(home / videos / name).mkdir(parents=True)
+		write_clip(str(home / videos / name / "clip.mp4"), frames=7)
+	return write_config(path, {"numCams": len(NAMES), "cameraMake": "emu", "videoFolder": "./" + videos,
+		"videoFilename": "emuclip.mp4", "frameRate": 20, "recTimeInSec": 2, "chunkLengthInSec": 1, "displayFrameRate": 0,
+		"pixelFormatInput": "gray", "pixelFormatOutput": "yuv420p", "gpuID": -1, "codec": "h264", "preflight": "off",
+		"alertDiskFreeGB": 1}, view=False, post={"remux": False, "export": False})
+
+
+@pytest.mark.heavy # it makes an environment
+def test_a_recording_started_from_the_folder_that_holds_the_clone(installed):
+	home, scripts = installed
+	write_camera_config(home, home / "campy" / "my_camera.yaml", "videos")
+	r = subprocess.run([str(scripts / "campy-session"), "run", "campy/my_camera.yaml"], cwd=str(home), env=newcomer(home),
+		stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+	assert r.returncode == 0, r.stdout
+	assert recorded(the_folder(home / "videos")) == [40, 40] # and videoFolder was still from the folder it started in
+
+
+@pytest.mark.heavy
+@pytest.mark.skipif(WINDOWS, reason="a .lnk is binary: tests/test_shortcut.py has Windows read its command")
+def test_a_desktop_icon_for_a_config_beside_the_clone(installed):
+	# The icon starts in its config's folder: here the one that holds the clone. Its own command, a recording from its page
+	home, scripts = installed
+	write_camera_config(home, home / "beside.yaml", "icon-videos")
+	run(scripts / "campy-session", "shortcut", "beside.yaml", "--folder", home / "desk", "--no-browser", "--port",
+		18900 + os.getpid() % 90, cwd=str(home), env=newcomer(home))
+	icon, = (home / "desk").iterdir()
+	text = icon.read_text()
+	if sys.platform == "darwin":
+		command = ["sh", str(icon)]
+	else:
+		command = re.findall(r'"([^"]*)"', re.search(r"^Exec=(.*)$", text, re.M).group(1))
+		assert "Path={}\n".format(home) in text
+	proc = subprocess.Popen(command, cwd=str(home), env=newcomer(home), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+		text=True)
+	lines = []
+	threading.Thread(target=lambda: lines.extend(proc.stdout), daemon=True).start()
+
+	def Wait(what, seconds=60):
+		t0 = time.monotonic()
+		while time.monotonic() - t0 < seconds:
+			found = what()
+			if found:
+				return found
+			assert proc.poll() is None, "".join(lines)
+			time.sleep(0.1)
+		raise AssertionError("".join(lines))
+	try:
+		url = Wait(lambda: next((m.group(1) for m in (re.search(r"The panel: (http://\S+)", s) for s in list(lines)) if m), None))
+		assert call(url, "/start", {})[0] == 200
+		Wait(lambda: list((home / "icon-videos").glob("*/launcher.json")))
+		Wait(lambda: call(url, "/status.json")[1]["state"] == "ready", 90)
+		assert recorded(the_folder(home / "icon-videos")) == [40, 40], "".join(lines)
+		call(url, "/close", {})
+		proc.wait(timeout=30)
+	finally:
+		if proc.poll() is None:
+			proc.kill()
+
+
+def test_the_folder_is_left_out_unless_it_is_this_campys_own(tmp_path, monkeypatch):
+	monkeypatch.chdir(tmp_path)
+	assert children.NotFrom() == ["-P"] and children.NotFrom(REPO) == []
+	# A copy of campy that isn't installed is found only in its own folder: started there, its programs are that copy's
+	monkeypatch.chdir(REPO)
+	assert children.NotFrom() == [] and children.NotFrom(str(tmp_path)) == ["-P"]
+	if not WINDOWS: # a link takes an administrator there
+		(tmp_path / "link").symlink_to(REPO)
+		assert children.NotFrom(str(tmp_path / "link")) == []
+
+
+def test_the_live_environments_check_takes_no_module_from_the_temporary_folder(tmp_path, monkeypatch):
+	# Everyone on a Linux computer can write to it
+	(tmp_path / "json.py").write_text("raise SystemExit('json.py from the temporary folder')\n")
+	monkeypatch.setattr(session.tempfile, "gettempdir", lambda: str(tmp_path))
+	found = session.Probe(sys.executable, dict(os.environ, PYTHONPATH=REPO))
+	assert os.path.samefile(found["campy"], os.path.join(REPO, "campy"))

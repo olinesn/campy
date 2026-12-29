@@ -124,7 +124,7 @@ def test_the_reason_is_campy_aims_not_opened_lines_and_its_last():
 
 
 def test_campy_aim_runs_with_the_config_and_the_panels_options(tmp_path):
-	assert panel.AimCommand("/rig/c.yaml", ["--cameraGain", "3"], "/h/a.stop") == [session.Python(), "-m", "campy.aim",
+	assert panel.AimCommand("/rig/c.yaml", ["--cameraGain", "3"], "/h/a.stop") == [session.Python(), "-P", "-m", "campy.aim",
 		"/rig/c.yaml", "--stop-file", "/h/a.stop", "--cameraGain", "3"]
 
 
