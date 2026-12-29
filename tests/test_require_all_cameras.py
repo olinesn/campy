@@ -4,7 +4,7 @@ are, as it always did. The waits on simulated time; then real campy-acquire, cam
 cameras: one whose clip is not there (it fails to open) and one that is ready too late (CAMPY_EMU_FAULTS "1:late@0+16").
 """
 
-import json, multiprocessing, os, queue, signal, subprocess, sys, time, types
+import json, multiprocessing, os, queue, re, signal, subprocess, sys, time, types
 
 import numpy as np
 import pytest
@@ -411,6 +411,7 @@ def test_campy_session_ends_what_it_started_and_says_which_camera(tmp_path, home
 		proc.wait(timeout=120)
 	finally:
 		proc.kill()
+	proc.reader.join(30)
 	out = "".join(lines)
 	assert proc.returncode == manifest.NOT_STARTED_CODE, out
 	folder = the_folder(clips)
@@ -419,6 +420,7 @@ def test_campy_session_ends_what_it_started_and_says_which_camera(tmp_path, home
 	assert launcher["state"] == "failed" and [p["text"] for p in launcher["problems"]] == [why]
 	assert launcher["parts"]["acquire"]["exit_code"] == 4
 	assert launcher["live"][0]["state"] == "ended" and launcher["parts"]["watch"]["state"] == "ended"
+	assert len(re.findall("^.*campy-live (?:finished: |ended with exit code )", out, re.M)) == 1, out # said once, and no problem
 	assert launcher["post"] == {} and not (folder / "logs" / "post.json").exists() # nothing to remux
 
 
