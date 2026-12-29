@@ -313,12 +313,9 @@ for d in metadata.distributions():
 	name = d.metadata["Name"]
 	key = name.lower().replace("_", "-").replace(".", "-") if name else None
 	if key and key not in have:
-		url = json.loads(d.read_text("direct_url.json") or "{}")
-		vcs = url.get("vcs_info")
-		again = "%s @ %s+%s@%s" % (name, vcs["vcs"], url["url"], vcs["commit_id"]) if vcs else None if url else "%s==%s" % (name, d.version)
-		have[key] = {"version": d.version, "installer": (d.read_text("INSTALLER") or "").strip(), "again": again}
+		have[key] = d.version
 		if key == "campy":
-			campy = {"version": d.version, "url": url.get("url"), "beside": str(getattr(d, "_path", "")), "requires": d.requires or []}
+			campy = {"version": d.version, "url": json.loads(d.read_text("direct_url.json") or "{}").get("url"), "beside": str(getattr(d, "_path", "")), "requires": d.requires or []}
 print("campy-ask:" + json.dumps({"prefix": sys.prefix, "site": sysconfig.get_paths()["purelib"], "scripts": sysconfig.get_paths()["scripts"],
 	"python": "%d.%d.%d" % sys.version_info[:3], "pip": util.find_spec("pip") is not None, "have": have, "campy": campy}))
 """
@@ -621,8 +618,8 @@ def Fill(clone, here, to, envs, notes, configs, folder, say):
 		except Failed as e:
 			raise Unfit("campy {} can't be installed in {} (Python {}), and nothing was changed. {}".format(to["version"],
 				asked["label"], asked["python"], e)) from None
-		env = {"python": asked["exe"], "label": asked["label"], "pip": asked["run"], "to": {"wheels": [], "remove": []},
-			"from": {"wheels": [], "remove": []}}
+		env = {"python": asked["exe"], "label": asked["label"], "pip": asked["run"], "scripts": asked["scripts"],
+			"to": dict(NOTHING), "from": dict(NOTHING)}
 		probe = Probe(asked["exe"], modules)
 		log("{}: works: {} of {}. Not: {}".format(asked["label"], sum(v is None for v in probe.values()), len(probe),
 			{k: v for k, v in probe.items() if v is not None}))
@@ -632,13 +629,13 @@ def Fill(clone, here, to, envs, notes, configs, folder, say):
 		lines = [line for line in changed if lost or all_of_it or Name(line) in asked["have"]]
 		if lines:
 			Packages(asked, lines, env, os.path.join(folder, "packages-{}".format(n + 1)), log)
-		if lost and not env["to"]["wheels"]: # with new packages, what it lost may be theirs: told once they are installed
+		if lost and not env["to"]["packages"]: # with new packages, what it lost may be theirs: told once they are installed
 			raise Unfit("campy {} doesn't work in {}, so nothing was changed. This works now and wouldn't: {}".format(to["version"],
 				asked["label"], Listed(lost, 3)))
 		job["envs"].append(env)
 	say("Checking your configs")
 	job["configs"] = [path for path, why in Takes(envs[0]["exe"], configs).items() if why is None]
-	if not job["envs"][0]["to"]["wheels"]:
+	if not job["envs"][0]["to"]["packages"]:
 		refused = {path: why for path, why in Takes(envs[0]["exe"], job["configs"], tree).items() if why}
 		if refused:
 			raise Unfit("campy {} doesn't take a config that works now, so nothing was changed. {}: {}".format(to["version"],
@@ -708,45 +705,72 @@ def Extract(clone, commit, folder):
 	os.remove(path)
 
 
+NOTHING = {"packages": {}, "wheels": None, "files": None} # a side of an update that changes no other package
+
+
+# The files of installed packages, from their own lists
+FILES = r"""
+import json, sys
+from importlib import metadata
+print("campy-files:" + json.dumps({name: [str(f.locate()) for f in metadata.files(name) or []] for name in sys.argv[1:]}))
+"""
+
+
 def Packages(asked, lines, env, folder, log):
-	"""The other packages an environment needs for the changed lines of setup.py's list, and what they replace, downloaded."""
+	"""
+	The other packages an environment needs for the changed lines of setup.py's list, downloaded; and a copy of each one's
+	files that they replace: the way back, whatever way it was installed, and without the internet.
+	"""
 	os.makedirs(folder)
-	report = os.path.join(folder, "report.json")
+	report, new, old = os.path.join(folder, "report.json"), os.path.join(folder, "new"), os.path.join(folder, "old")
 	try:
 		Pip(asked["run"], "install", "--dry-run", "--report", report, *lines, log=log)
-		needed = Read(report)["install"]
-		new, old = [], []
-		for item in needed:
+		specs, to, back = [], {}, {}
+		for item in Read(report)["install"]:
 			name, version = item["metadata"]["name"], item["metadata"]["version"]
 			vcs = item["download_info"].get("vcs_info")
-			new.append("{} @ {}+{}@{}".format(name, vcs["vcs"], item["download_info"]["url"], vcs["commit_id"]) if vcs else
+			specs.append("{} @ {}+{}@{}".format(name, vcs["vcs"], item["download_info"]["url"], vcs["commit_id"]) if vcs else
 				"{}=={}".format(name, version))
-			have = asked["have"].get(Name(name))
-			if have is None:
-				env["from"]["remove"].append(name)
-			elif have["installer"] == "conda" or have["again"] is None:
-				raise Failed("{} {} there was installed another way ({}), so it couldn't be put back".format(name, have["version"],
-					have["installer"] or "from a file"))
-			else:
-				old.append(have["again"])
-		for specs, side in ((new, "to"), (old, "from")):
-			if specs:
-				where = os.path.join(folder, side)
-				Pip(asked["run"], "wheel", "--no-deps", "-w", where, *specs, log=log)
-				env[side]["wheels"] = sorted(os.path.join(where, name) for name in os.listdir(where) if name.endswith(".whl"))
-	except Failed as e:
+			to[Name(name)], back[Name(name)] = version, asked["have"].get(Name(name))
+		if specs:
+			Pip(asked["run"], "wheel", "--no-deps", "-w", new, *specs, log=log)
+			Keep(asked["exe"], [name for name, version in back.items() if version], old)
+			env["to"] = {"packages": to, "wheels": new, "files": None}
+			env["from"] = {"packages": back, "wheels": None, "files": old}
+	except (Failed, OSError) as e:
 		raise Refused("This release needs other packages in {} ({}), and they can't be prepared: nothing was changed. {}".format(
 			asked["label"], ", ".join(lines), e)) from None
+
+
+def Keep(python, names, folder):
+	# A copy of these packages' files, and where each belongs
+	os.makedirs(folder)
+	code, out, err = Python(python, FILES, *names, timeout=120)
+	found = [strictjson.loads(line[12:]) for line in out.splitlines() if line.startswith("campy-files:")]
+	kept = []
+	for name in names:
+		files = [path for path in (found[0].get(name) if found else None) or [] if os.path.isfile(path)]
+		if not files:
+			raise Failed("{} there doesn't say which files are its own, so it couldn't be put back".format(name))
+		for path in files:
+			kept.append([os.path.abspath(path), str(len(kept))])
+			shutil.copy2(path, os.path.join(folder, kept[-1][1]))
+	Write(os.path.join(folder, "files.json"), kept)
+
+
+def PutBack(folder):
+	for path, name in Read(os.path.join(folder, "files.json")):
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		shutil.copy2(os.path.join(folder, name), path)
 
 
 # ------------------------------------------------------------------ the second half: a program of its own
 
 
-def Launch(job, panel=None, rig=None, wait=()):
+def Launch(job, panel=None, rig=None):
 	"""
 	The command that runs the second half: a copy of this file, and what it needs, in the job's folder. panel: {port, key,
-	command, cwd} to serve its page meanwhile and open it again; rig: the lock's command, when the panel holds one; wait:
-	the processes that must have ended first.
+	command, cwd} to serve its page meanwhile and open it again; rig: the lock's command, when the panel holds one.
 	"""
 	here = os.path.dirname(os.path.abspath(__file__))
 	run = os.path.join(job["folder"], "run")
@@ -754,7 +778,7 @@ def Launch(job, panel=None, rig=None, wait=()):
 	for name in ("updater.py", "strictjson.py", "children.py"):
 		shutil.copyfile(os.path.join(here, name), os.path.join(run, name))
 	path = os.path.join(run, "job.json")
-	Write(path, dict(job, panel=panel, rig=rig, wait=list(wait)))
+	Write(path, dict(job, panel=panel, rig=rig))
 	os.makedirs(Folder(), exist_ok=True)
 	Write(UpdatingFile(), {"to": job["to"]["version"], "pid": os.getpid(), "started": Stamp()}) # nothing starts from now on
 	return [sys.executable, os.path.join(run, "updater.py"), path]
@@ -763,11 +787,11 @@ def Launch(job, panel=None, rig=None, wait=()):
 def HandOver(command):
 	"""
 	This program's end: the second half takes its place. In the same terminal, as the same process, on Linux and macOS; on
-	Windows in a window of its own, as this program (its python's files, its campy-*.exe) has to be gone first.
+	Windows in a window of its own, once this program is gone: the files it has loaded (numpy's, say) can't be replaced before.
 	"""
 	sys.stdout.flush()
 	if sys.platform == "win32":
-		subprocess.Popen(command, creationflags=subprocess.CREATE_NEW_CONSOLE)
+		subprocess.Popen(command + ["--after", str(os.getpid())], creationflags=subprocess.CREATE_NEW_CONSOLE)
 		return 0
 	os.execv(command[0], command)
 
@@ -869,11 +893,15 @@ class Work:
 		offline = ["--no-deps", "--no-index", "--find-links", self.job["tools"]]
 		for n, env in enumerate(self.job["envs"]):
 			show("install {}".format(n), "now")
-			if env[side]["wheels"]:
-				Pip(env["pip"], "install", "--no-deps", "--no-index", "--force-reinstall", *env[side]["wheels"], log=self.Log)
-			gone = [name for name in env[side]["remove"] if self.Has(env, name)]
-			if gone:
-				Pip(env["pip"], "uninstall", "-y", *gone, log=self.Log)
+			if sys.platform == "win32":
+				Aside(env["scripts"])
+			packages = env[side]["packages"]
+			if env[side]["wheels"]: # by name, not by file: they are then as if they came from the index
+				Pip(env["pip"], "install", "--no-deps", "--no-index", "--force-reinstall", "--find-links", env[side]["wheels"],
+					*["{}=={}".format(name, version) for name, version in packages.items()], log=self.Log)
+			elif packages:
+				Pip(env["pip"], "uninstall", "-y", *packages, log=self.Log)
+				PutBack(env[side]["files"])
 			Pip(env["pip"], "install", *offline, "-e", self.clone, log=self.Log)
 			show("install {}".format(n), "done")
 		show("check", "now")
@@ -883,6 +911,9 @@ class Work:
 			if asked is None or not Uses(asked, self.clone) or asked["campy"]["version"] != want["version"]:
 				raise Failed("{} says it has campy {}, not {}".format(env["label"], ((asked or {}).get("campy") or {}).get("version"),
 					want["version"]))
+			other = {name: asked["have"].get(name) for name, version in env[side]["packages"].items() if asked["have"].get(name) != version}
+			if other:
+				raise Failed("{} has {}, not {}".format(env["label"], other, {name: env[side]["packages"][name] for name in other}))
 			works = Probe(env["python"], modules)
 			lost = Lost(env["works"], works)
 			self.Log("{}: works: {} of {}. Not: {}".format(env["label"], sum(v is None for v in works.values()), len(works),
@@ -895,10 +926,6 @@ class Work:
 			path, why = next(iter(refused.items()))
 			raise Failed("campy {} doesn't take a config that worked before, {}: {}".format(want["version"], path, why))
 		show("check", "done")
-
-	def Has(self, env, name):
-		asked = Ask(env["python"])
-		return asked is not None and Name(name) in asked["have"]
 
 
 class Page:
@@ -1004,11 +1031,30 @@ def UnderRig(job, path):
 		"the rig" if code == 75 else "exit code {}".format(code)), "at": job["from"]["version"], "sure": True}
 
 
-def Gone(pids, timeout=60):
-	"""Waits until these processes have ended. Not this one: where HandOver puts it in the panel's place, it has its number."""
+def Gone(pid, timeout=60):
+	"""Waits until a process has ended."""
 	t0 = time.monotonic()
-	while any(children.Alive(pid) for pid in pids if pid != os.getpid()) and time.monotonic() - t0 < timeout:
+	while children.Alive(pid) and time.monotonic() - t0 < timeout:
 		time.sleep(0.1)
+
+
+def Aside(scripts):
+	"""
+	Windows: a program that runs can't be replaced or deleted, but its file can be renamed: campy-update.exe itself, which
+	waits for this, and any other of campy's that still runs. pip then writes a new one. The ones left by an earlier update go.
+	"""
+	for name in os.listdir(scripts) if os.path.isdir(scripts) else []:
+		path = os.path.join(scripts, name)
+		if re.fullmatch(r"(campy-[a-z-]+|iobox-d)\.exe\.old-[0-9a-f]+", name):
+			try:
+				os.remove(path)
+			except OSError:
+				pass # still running
+		elif re.fullmatch(r"(campy-[a-z-]+|iobox-d)\.exe", name):
+			try:
+				open(path, "r+b").close()
+			except OSError:
+				os.replace(path, "{}.old-{}".format(path, secrets.token_hex(4)))
 
 
 def Main(argv):
@@ -1024,7 +1070,8 @@ def Main(argv):
 	beat = Beat(job["to"]["version"]).Start()
 	page = None
 	try:
-		Gone(job["wait"])
+		if "--after" in argv:
+			Gone(int(argv[argv.index("--after") + 1]))
 		work.Show()
 		if job["panel"]:
 			page = Page(job["panel"]["port"], job["panel"]["key"], os.path.join(job["folder"], "status.json"))

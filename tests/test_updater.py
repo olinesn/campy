@@ -416,12 +416,23 @@ def test_packages_that_changed_are_put_back_as_they_were(world):
 	def change(folder):
 		needs("campynewdep>=2")(folder)
 		needs("campyother")(folder)
-		broken(folder)
+		broken_once_installed(folder)
 	world.Release("99.1.0", change)
 	code, last = world.Run(world.Prepare("99.1.0"))
 	assert code == 1 and last["sure"] and last["at"] == OLD, world.out
 	assert run(rec, "-c", "import campynewdep; print(campynewdep.version)").strip() == "1.0"
 	assert run(rec, "-c", "import campyother", ok=False)[0] != 0
+	# As they were, for the next update too: one that had been put back was taken for one "installed another way", and the next
+	# update refused (a Windows 11 virtual machine, 29 December 2026)
+	def mended(folder):
+		path = folder / "campy" / "bookmarks.py"
+		path.write_text(path.read_text(encoding="utf-8").replace(INSTALLED + "import nothing_like_this\n", ""), encoding="utf-8")
+	world.Release("99.2.0", mended)
+	code, last = world.Run(world.Prepare("99.2.0"))
+	assert code == 0 and last["ok"], world.out
+	assert run(rec, "-c", "import campynewdep, campyother; print(campynewdep.version)").strip() == "2.0"
+	code, last = world.Run(updater.Back())
+	assert code == 0 and last["ok"] and run(rec, "-c", "import campynewdep; print(campynewdep.version)").strip() == "1.0", world.out
 
 
 def test_a_package_that_cant_be_had_is_refused_before_anything_changes(world):
@@ -541,17 +552,34 @@ def test_campy_update_says_what_it_will_do_and_asks_first(world, monkeypatch, ca
 	monkeypatch.setattr(update, "Newest", lambda: "99.1.0")
 	monkeypatch.setattr(update, "Running", lambda: [])
 	monkeypatch.setattr("builtins.input", lambda text: "n")
-	assert update.Main([]) == 1
+	assert update.Update() == 1
 	out = capsys.readouterr().out
 	assert "campy {} to 99.1.0".format(OLD) in out and "in the environment recording" in out and "Nothing was changed" in out
 	assert world.Versions() == [OLD] and updater.Updating() is None
-	assert update.Main(["--yes"]) == 0 and world.Versions() == ["99.1.0"]
-	assert update.Main(["--yes"]) == 0 and "nothing to update" in capsys.readouterr().out
-	assert update.Main(["--back", "--yes"]) == 0 and world.Versions() == [OLD]
+	assert update.Update(yes=True) == 0 and world.Versions() == ["99.1.0"]
+	assert update.Update(yes=True) == 0 and "nothing to update" in capsys.readouterr().out
+	assert update.Update(yes=True, back=True) == 0 and world.Versions() == [OLD]
 	assert update.Load()["skip"] == "99.1.0" # taken back: not said again at once
 	monkeypatch.setattr(update, "Running", lambda: ["campy-acquire (pid 5)"])
-	assert update.Main(["--yes"]) == 1
+	assert update.Update(yes=True) == 1
 	assert "campy-acquire (pid 5)" in capsys.readouterr().err and world.Versions() == [OLD]
+
+
+def test_on_windows_the_terminals_process_loads_nothing_that_pip_may_replace(monkeypatch, tmp_path):
+	# What campy-update.exe runs: only Python's own modules and campy's files, while a process of its own does the rest
+	seen = run(sys.executable, "-c", "import sys; from campy import update; print([m for m in sys.modules if m.split('.')[0] in "
+		"('numpy', 'yaml', 'psutil', 'cv2', 'scipy')])", env=dict(os.environ, PYTHONPATH=REPO)).strip()
+	assert seen == "[]"
+	calls = []
+	def call(command):
+		calls.append(command)
+		if "--hand" in command:
+			updater.Write(command[command.index("--hand") + 1], {"command": ["the", "second", "half"]})
+		return 7 if command == ["the", "second", "half"] else 0
+	monkeypatch.setattr(update.subprocess, "call", call)
+	assert update.Apart(["--yes"]) == 7 and calls[0][1:4] == ["-m", "campy.update", "--yes"] and calls[1] == ["the", "second", "half"]
+	monkeypatch.setattr(update.subprocess, "call", lambda command: 1) # said no, or refused
+	assert update.Apart([]) == 1
 
 
 # ------------------------------------------------------------------ the panel's button
@@ -690,18 +718,45 @@ def test_a_recordings_start_stops_an_update_being_prepared_and_cancel_does_too(w
 		close(world, url, proc)
 
 
-def test_the_update_waits_for_the_panels_end_but_not_for_its_own(monkeypatch):
-	# On Linux and macOS it is the same process: it waited a minute for itself (29 December 2026)
+def test_only_windows_waits_for_the_panels_end(monkeypatch):
+	# On Linux and macOS the update takes the panel's place, as the same process: told to wait for the panel's end, it
+	# waited a minute for its own (29 December 2026)
+	did = []
+	monkeypatch.setattr(updater.os, "execv", lambda path, command: did.append(command))
+	monkeypatch.setattr(updater.subprocess, "Popen", lambda command, **more: did.append(command))
+	monkeypatch.setattr(updater.subprocess, "CREATE_NEW_CONSOLE", 16, raising=False)
+	for platform, after in (("linux", []), ("darwin", []), ("win32", ["--after", str(os.getpid())])):
+		monkeypatch.setattr(updater.sys, "platform", platform)
+		updater.HandOver(["python", "updater.py", "job.json"])
+		assert did.pop() == ["python", "updater.py", "job.json"] + after
 	looks = []
-	def alive(pid):
-		looks.append(pid)
-		return len(looks) < 3
-	monkeypatch.setattr(updater.children, "Alive", alive)
+	monkeypatch.setattr(updater.children, "Alive", lambda pid: looks.append(pid) or len(looks) < 3)
 	monkeypatch.setattr(updater.time, "sleep", lambda s: None)
-	updater.Gone([os.getpid()])
-	assert looks == []
-	updater.Gone([os.getpid(), 4321])
+	updater.Gone(4321)
 	assert looks == [4321] * 3
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows locks a running program's file")
+def test_a_program_that_runs_is_put_aside_for_pip(tmp_path):
+	# campy-update.exe waits for the update that replaces it: pip failed on it, and so did the way back (29 December 2026)
+	running, idle = tmp_path / "campy-update.exe", tmp_path / "campy-live.exe"
+	for path in (running, idle):
+		shutil.copy(os.path.join(os.environ["SystemRoot"], "System32", "PING.EXE"), str(path))
+	other = tmp_path / "python.exe"
+	other.write_bytes(b"x")
+	proc = subprocess.Popen([str(running), "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
+	try:
+		updater.Aside(str(tmp_path))
+		assert not running.exists() and idle.exists() and other.exists()
+		old, = tmp_path.glob("campy-update.exe.old-*")
+		running.write_bytes(b"pip's new one")
+		updater.Aside(str(tmp_path)) # the old one still runs: left
+		assert old.exists() and running.read_bytes() == b"pip's new one"
+	finally:
+		proc.kill()
+		proc.wait()
+	updater.Aside(str(tmp_path))
+	assert not old.exists() and running.exists()
 
 
 def test_the_update_answers_only_the_panels_page(tmp_path):

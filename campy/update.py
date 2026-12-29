@@ -33,7 +33,7 @@ Nothing is ever updated unless somebody asked for it here or on the panel's page
 programs runs (Running): they would be left with half of each version.
 """
 
-import argparse, os, re, subprocess, sys, tempfile, threading, time
+import argparse, os, re, shutil, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
 from campy import defaults, strictjson, updater
@@ -454,7 +454,7 @@ class FromPage:
 			job = self.job
 			running = Running() # looked for before and after nothing more can start
 			if not running:
-				self.command = updater.Launch(job, panel=self.panel(), rig=self.rig, wait=[os.getpid()])
+				self.command = updater.Launch(job, panel=self.panel(), rig=self.rig)
 				running = Running()
 			if running:
 				self.command = None
@@ -504,13 +504,8 @@ def ConfigsNear():
 def Summary(job):
 	"""What an update will do, for a person to say yes to."""
 	return {"from": job["from"]["version"], "to": job["to"]["version"], "defaults": job.get("defaults"), "notes": job.get("notes") or [],
-		"envs": [{"label": env["label"], "packages": [Wheel(path) for path in env["to"]["wheels"]]} for env in job["envs"]]}
-
-
-def Wheel(path):
-	# aravis_cameras-0.1.4-py3-none-any.whl -> "aravis-cameras 0.1.4"
-	name, version = os.path.basename(path).split("-")[:2]
-	return "{} {}".format(name.replace("_", "-"), version)
+		"envs": [{"label": env["label"], "packages": ["{} {}".format(name, version) if version else "without " + name
+			for name, version in env["to"]["packages"].items()]} for env in job["envs"]]}
 
 
 def Seen():
@@ -537,7 +532,23 @@ def Ended():
 
 # ------------------------------------------------------------------ campy-update
 
-def Update(yes=False, back=False):
+def Apart(argv):
+	"""
+	campy-update on Windows: all that loads anything pip may have to replace (psutil, yaml) runs in a process of its own,
+	which has ended by the time the update runs. This one waits, in the same terminal, with nothing of theirs loaded.
+	"""
+	folder = tempfile.mkdtemp(prefix="campy-update-")
+	hand = os.path.join(folder, "command.json")
+	try:
+		code = subprocess.call([sys.executable, "-m", "campy.update"] + list(argv) + ["--hand", hand])
+		command = (updater.Read(hand) or {}).get("command")
+	finally:
+		shutil.rmtree(folder, ignore_errors=True)
+	return code if command is None else subprocess.call(command)
+
+
+def Update(yes=False, back=False, hand=None):
+	"""campy-update's, and its exit code. hand: a file to leave the second half's command in, for Apart, instead of running it."""
 	from campy import manifest
 	try:
 		running = Running()
@@ -587,6 +598,9 @@ def Update(yes=False, back=False):
 		return 1
 	if back:
 		Quiet(job["from"]["version"])
+	if hand:
+		updater.Write(hand, {"command": command})
+		return 0
 	return subprocess.call(command)
 
 
@@ -625,6 +639,7 @@ def Main(argv=None):
 	p.add_argument("--yes", action="store_true", help="update without asking")
 	p.add_argument("--back", action="store_true", help="take the last update back: the version before it, without the internet")
 	p.add_argument("--preparing", action="store_true", help=argparse.SUPPRESS) # the panel's (Preparing)
+	p.add_argument("--hand", help=argparse.SUPPRESS) # Apart's
 	p.add_argument("--check", action="store_true", help="ask GitHub now, and say. Exit code {}: a newer one is out; 0: "
 		"none is; {}: GitHub gave no answer".format(NEWER, NO_ANSWER))
 	p.add_argument("--alerts", choices=("on", "off"), help="whether campy-session's panel and campy-acquire say, on this "
@@ -633,7 +648,9 @@ def Main(argv=None):
 	if args.preparing:
 		return Preparing(strictjson.loads(sys.stdin.buffer.read().decode("utf-8")))
 	if not args.check and args.alerts is None:
-		return Update(yes=args.yes, back=args.back)
+		if sys.platform == "win32" and not args.hand:
+			return Apart(sys.argv[1:] if argv is None else argv)
+		return Update(yes=args.yes, back=args.back, hand=args.hand)
 	if args.alerts is not None:
 		try:
 			Save(**({"alerts": True, "skip": None} if args.alerts == "on" else {"alerts": False}))
