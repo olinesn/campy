@@ -40,7 +40,8 @@ from campy import defaults, strictjson, updater
 
 REPO = "https://github.com/olinesn/campy"
 LATEST = REPO + "/releases/latest"
-HOW = REPO + "/blob/dev/docs/install.md#updating-campy" # how to update, by hand
+HOW = REPO + "/blob/dev/docs/install.md#updating-campy" # how to update
+HELP = REPO + "/blob/dev/docs/install.md#when-it-says-it-cant"
 AGENT = "campy-update-check"
 EVERY_S = 24 * 3600 # the panel asks GitHub once a day
 RETRY_S = 3600 # and after no answer, not before this long
@@ -341,6 +342,14 @@ def LivePython():
 
 # ------------------------------------------------------------------ the panel's page
 
+def Itself():
+	"""How this module is started in a process of its own: with this copy of campy, also where it isn't installed (any more)."""
+	from campy import manifest
+	path = os.environ.get("PYTHONPATH")
+	return [sys.executable, "-P", "-m", "campy.update"], dict(os.environ, PYTHONPATH=os.pathsep.join([manifest.CampyRoot()] +
+		([path] if path else [])))
+
+
 def Preparing(request):
 	"""
 	The panel's preparation (updater.Prepare), in a process of its own, so that a recording's Start can simply end it:
@@ -388,7 +397,8 @@ class FromPage:
 				return None
 			version = self.watch.notice["latest"]
 			self.job, self.state = None, {"state": "preparing", "to": version, "text": "Starting"}
-			self.process = subprocess.Popen([sys.executable, "-P", "-m", "campy.update", "--preparing"], stdin=subprocess.PIPE,
+			command, env = Itself()
+			self.process = subprocess.Popen(command + ["--preparing"], env=env, stdin=subprocess.PIPE,
 				stdout=subprocess.PIPE, creationflags=updater.NO_WINDOW, cwd=tempfile.gettempdir())
 			threading.Thread(target=self.Read, args=(self.process, version), name="campy update", daemon=True).start()
 		return None
@@ -415,7 +425,7 @@ class FromPage:
 					self.state = dict(self.state, text=said["say"])
 					running = Running()
 					if running: # a recording started in a terminal, say: it comes first
-						self.process, self.state = None, {"state": "refused", "to": version, "unfit": False, "text": Wait(running)}
+						self.process, self.state = None, {"state": "refused", "to": version, "help": HELP, "unfit": False, "text": Wait(running)}
 						End(process)
 						return
 				else:
@@ -427,7 +437,7 @@ class FromPage:
 			self.process = None
 			job = updater.Read(end["job"]) if end and "job" in end else None
 			if job is None:
-				self.state = {"state": "refused", "to": version, "unfit": bool((end or {}).get("unfit")), "text": (end or {}).get("refused") or
+				self.state = {"state": "refused", "to": version, "help": HELP, "unfit": bool((end or {}).get("unfit")), "text": (end or {}).get("refused") or
 					"The preparation ended without a word (exit code {}). Nothing was changed.".format(process.returncode)}
 				return
 			self.job = job
@@ -528,8 +538,8 @@ def Halfway():
 	last = updater.Last()
 	if last is None or last.get("sure") or updater.CanGoBack(last) is None:
 		return None
-	return "The last update of campy didn't finish, and campy may be left half changed. Go back to {} first: campy-update --back.".format(
-		updater.CanGoBack(last))
+	return ("The last update of campy didn't finish, and campy may be left half changed. Go back to {} first: campy-update --back (or, in campy's own folder, python -m "
+		"campy.update --back).").format(updater.CanGoBack(last))
 
 
 def Summary(job):
@@ -571,7 +581,8 @@ def Apart(argv):
 	folder = tempfile.mkdtemp(prefix="campy-update-")
 	hand = os.path.join(folder, "command.json")
 	try:
-		code = subprocess.call([sys.executable, "-P", "-m", "campy.update"] + list(argv) + ["--hand", hand])
+		command, env = Itself()
+		code = subprocess.call(command + list(argv) + ["--hand", hand], env=env)
 		command = (updater.Read(hand) or {}).get("command")
 	finally:
 		shutil.rmtree(folder, ignore_errors=True)

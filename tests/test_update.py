@@ -360,9 +360,10 @@ def test_check_says_when_a_git_pull_wasnt_followed_by_an_install(github, monkeyp
 	assert update.NotFinished() is None
 
 
-def test_the_page_a_message_sends_people_to_has_that_heading():
-	assert update.HOW.startswith(update.REPO + "/blob/dev/")
-	path, anchor = update.HOW.split("/blob/dev/")[1].split("#")
+@pytest.mark.parametrize("url", [update.HOW, update.HELP])
+def test_the_page_a_message_sends_people_to_has_that_heading(url):
+	assert url.startswith(update.REPO + "/blob/dev/")
+	path, anchor = url.split("/blob/dev/")[1].split("#")
 	with open(os.path.join(REPO, *path.split("/")), encoding="utf-8") as f:
 		headings = [re.sub(r"[^\w -]", "", h).strip().lower().replace(" ", "-") for h in re.findall(r"^#+ (.+)$", f.read(), re.M)]
 	assert anchor in headings

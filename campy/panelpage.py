@@ -180,7 +180,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   <button id="newerskip" title="Say nothing more about this version on this computer; the next one is said again">Skip this version</button></div>
 <div id="upd" class="card upd" role="status" hidden><h2 id="updtitle"></h2><div id="updbody"></div>
   <div class="row" style="margin-top:.5rem"><button id="updyes" class="go" hidden>Update now</button><button id="updno" hidden></button><button id="updback" hidden></button>
-    <a id="updwhat" target="_blank" rel="noopener noreferrer" hidden>What changed</a><a id="updhow" target="_blank" rel="noopener noreferrer" hidden>How to update by hand</a></div>
+    <a id="updwhat" target="_blank" rel="noopener noreferrer" hidden>What changed</a><a id="updhow" target="_blank" rel="noopener noreferrer" hidden>What to do</a></div>
   <div id="upderr" class="err"></div></div>
 <div id="gone" class="card gone" hidden><h2 id="gonetitle"></h2><p id="gonetext" class="muted"></p></div>
 <div id="bgcopy" class="card bgcopy" hidden><div class="row" style="align-items:flex-start"><div class="grow"><b id="bgcopytitle">Copying in the background</b>
@@ -483,7 +483,7 @@ function render(s){
   renderAim(s.aim);
   renderTypes(TY, st, s);
   renderNewer(s.update, st, s.orphan || !$("left").hidden || s.update_page || s.updated);
-  renderUpdate(s.update_page, s.updated, s.update, st);
+  renderUpdate(s.update_page, s.updated, st);
   $("stop").textContent = stopArmed ? "Stop now, without closing" : (stopAsked(s) ? "Stopping…" : "Stop");
   const DP = s.devices && s.devices.plan ? s.devices.pico : null;
   if(DP){ // a Pico's session: its time against its plan (campy's recTimeInSec is camera time, not the clock's)
@@ -688,7 +688,7 @@ function renderNewer(U, st, left){ // a newer campy is out (campy/update.py): sa
 const RELEASES = "https://github.com/olinesn/campy/releases/tag/v";
 function updText(P, E){ // the card's title and its body (HTML), for an update being asked for (P) or one that ended (E)
   if(P && P.state=="preparing") return ["Getting campy "+P.to+" ready", "<p>"+esc(P.text)+"…</p><p class='muted'>Nothing is changed yet. You can start a recording: that stops this.</p>"];
-  if(P && P.state=="refused") return ["campy "+P.to+" can't be installed from here", "<p>"+esc(P.text)+"</p>"+(P.unfit ? "<p>Stay with the version you have, and tell campy's developers. Don't update by hand: campy would stop working here.</p>" : "")];
+  if(P && P.state=="refused") return ["campy "+P.to+" can't be installed from here", "<p>"+esc(P.text)+"</p>"+(P.unfit ? "<p>Stay with the version you have for now, and don't update by hand: campy would stop working here. If it names a config of yours, change what it says, press OK, then Update again. Otherwise tell campy's developers.</p>" : "")];
   if(P && P.state=="closing") return ["Updating campy", "<p>The panel closes for the update…</p>"];
   if(P) return ["Update campy from "+P.from+" to "+P.to, "<p class='muted'>The panel closes for the update, a few minutes, and opens again by itself. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are. If a step fails, campy goes back to "+esc(P.from)+".</p>"+
     "<h3>Settings whose default changes</h3><ul>"+(P.defaults==null ? "<li>"+tag("read","warn")+" They could not be read: see What changed.</li>" : P.defaults.length ? P.defaults.map(d => "<li>"+tag("read","warn")+" <b>"+esc(d.key)+"</b>: "+esc(d.was)+", now "+esc(d.now)+", where a config doesn't set it. "+esc(d.effect)+"</li>").join("") : "<li>"+tag("none","ok")+" Your recordings are made as before.</li>")+"</ul>"+
@@ -699,7 +699,7 @@ function updText(P, E){ // the card's title and its body (HTML), for an update b
   return ["The "+(back ? "way back to "+E.to : "update to "+E.to)+" didn't finish", "<p>"+esc(E.why)+"</p><p>campy may be left half changed."+(E.back ? " Go back to "+esc(E.back)+" before you record." : " Ask for help before you record, with the log.")+"</p>"+log];
 }
 let updSig = "";
-function renderUpdate(P, E, U, st){
+function renderUpdate(P, E, st){
   const show = formShown(st) && (P || E); $("upd").hidden = !show; if(!show) return;
   const sig = JSON.stringify([P, E]); if(sig == updSig) return; updSig = sig;
   const [title, body] = updText(P, P ? null : E), done = !P;
@@ -710,7 +710,7 @@ function renderUpdate(P, E, U, st){
   $("updno").hidden = P ? P.state=="closing" : !E.sure; $("updno").textContent = done || P.state=="refused" ? "OK" : P.state=="preparing" ? "Cancel" : "Not now";
   $("updback").hidden = !(done && E.back); $("updback").textContent = done ? "Go back to "+E.back : "";
   const to = done ? (E.kind=="back" ? null : E.to) : P.to; $("updwhat").hidden = !to; if(to) $("updwhat").href = RELEASES + to;
-  $("updhow").hidden = !(P && P.state=="refused" && !P.unfit && U); if(U) $("updhow").href = U.how;
+  $("updhow").hidden = !(P && P.state=="refused"); if(P && P.help) $("updhow").href = P.help;
   for(const b of ["updyes","updno","updback"]) $(b).disabled = false;
 }
 let updating = 0; // when this tab last knew that campy is being updated (ms): the panel is closed meanwhile, and not gone

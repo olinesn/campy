@@ -454,12 +454,32 @@ def test_an_update_cut_off_half_way_is_said_and_taken_back(world):
 	updater.Record(job, updater.CUT_OFF)
 	world.Git("merge", "-q", "--ff-only", new)
 	assert updater.Updating() # its file is fresh: a moment later it isn't
-	os.utime(updater.UpdatingFile(), (time.time() - 100, time.time() - 100))
+	for mark in updater.Marks(str(world.clone)):
+		os.utime(mark, (time.time() - 100, time.time() - 100))
 	assert updater.Updating() is None
 	ended = update.Ended()
 	assert ended["ok"] is None and not ended["sure"] and ended["back"] == OLD
 	code, last = world.Run(updater.Back())
 	assert code == 0 and last["ok"] and last["at"] == OLD, world.out
+	assert world.Git("rev-parse", "HEAD") == old and world.Versions() == [OLD]
+
+
+@pytest.mark.alone
+def test_the_way_back_works_where_the_update_was_cut_off_with_campy_uninstalled(world):
+	# pip takes the old campy out before it puts the new one in: cut off between the two, there is no campy-update command
+	python = world.Env()
+	old = world.Git("rev-parse", "HEAD")
+	new = world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	updater.Launch(job)
+	updater.Record(job, updater.CUT_OFF)
+	world.Git("merge", "-q", "--ff-only", new)
+	run(python, "-m", "pip", "uninstall", "-q", "-y", "campy")
+	os.utime(updater.UpdatingFile(), (time.time() - 100, time.time() - 100))
+	for mark in updater.Marks(str(world.clone)):
+		os.utime(mark, (time.time() - 100, time.time() - 100))
+	out = run(python, "-m", "campy.update", "--back", "--yes", cwd=world.clone, timeout=600) # as docs/install.md says
+	assert "Done: campy {}.".format(OLD) in out, out
 	assert world.Git("rev-parse", "HEAD") == old and world.Versions() == [OLD]
 
 
@@ -571,14 +591,14 @@ def test_on_windows_the_terminals_process_loads_nothing_that_pip_may_replace(mon
 		"('numpy', 'yaml', 'psutil', 'cv2', 'scipy')])", env=dict(os.environ, PYTHONPATH=REPO)).strip()
 	assert seen == "[]"
 	calls = []
-	def call(command):
+	def call(command, **more):
 		calls.append(command)
 		if "--hand" in command:
 			updater.Write(command[command.index("--hand") + 1], {"command": ["the", "second", "half"]})
 		return 7 if command == ["the", "second", "half"] else 0
 	monkeypatch.setattr(update.subprocess, "call", call)
-	assert update.Apart(["--yes"]) == 7 and calls[0][1:4] == ["-m", "campy.update", "--yes"] and calls[1] == ["the", "second", "half"]
-	monkeypatch.setattr(update.subprocess, "call", lambda command: 1) # said no, or refused
+	assert update.Apart(["--yes"]) == 7 and calls[0][1:5] == ["-P", "-m", "campy.update", "--yes"] and calls[1] == ["the", "second", "half"]
+	monkeypatch.setattr(update.subprocess, "call", lambda command, **more: 1) # said no, or refused
 	assert update.Apart([]) == 1
 
 

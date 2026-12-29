@@ -120,7 +120,7 @@ After a check has found a newer version, `campy-acquire` also says so in one lin
 
 ### With the panel's button
 
-Open the panel (the **campy recording** icon, or `campy-session panel my_camera.yaml` in a terminal with campy's environment active), and press **Update**. Nothing changes yet: campy downloads the new version, tries it in a folder of its own, and then says what the update will do.
+Open the panel (the **campy recording** icon, or, in a terminal with campy's environment active, in the folder that holds your config (after [Getting started](getting-started.md), `cd campy`): `campy-session panel my_camera.yaml`), and press **Update**. Nothing changes yet: campy downloads the new version, tries it in a folder of its own, and then says what the update will do.
 
 ![The panel's page before an update: the settings whose default changes, the environments it updates, and the buttons Update now and Not now](images/panel-update-ready.png)
 
@@ -144,7 +144,11 @@ It says the same as the page does, then asks `Go on? [y/N]`: type `y` and press 
 
 **If a step fails,** campy puts back the version you had, checks that it works as before, and says what went wrong and where the log is.
 
-**If an update is cut off,** by a power cut for example, the page and `campy-update` say that it `didn't finish`. Go back before you record: **Go back** on the page, or `campy-update --back`. Then update again if you like.
+**If an update is cut off,** by a power cut for example, the page and `campy-update` say that it `didn't finish`. Go back before you record: press **Go back** on the page. Or close the panel, and in a terminal, in your `campy` folder and with campy's environment active, type this, then `y`:
+```
+python -m campy.update --back
+```
+(This is `campy-update --back`, and works even when the update was cut off before that command was put back.) Then update again if you like.
 
 **To take a finished update back:** press **Go back to 2.15.0** on the panel's page, which is there after an update until someone presses **OK**. Later, close the panel, and in a terminal with campy's environment active type `campy-update --back`, then `y`. Neither needs the internet. The panel then says nothing more about the version you went back from; `campy-update` still installs it when you want it.
 
@@ -153,8 +157,8 @@ It says the same as the page does, then asks `Go on? [y/N]`: type `y` and press 
 It changes nothing, and says why:
 
 - **A program of campy's is running,** a recording, a step after one, a copy, or (for the command) the panel: let it finish, or close it, and try again.
-- **A file that came with campy was changed,** often an example config. Keep your version under a new name, then put the original back: [Files of campy's that you changed](#files-of-campys-that-you-changed), below. Then press **Update** again.
-- **The new version doesn't work on this computer,** needs a newer Python, or no longer takes one of your configs. Stay with the version you have, and don't update by hand: campy would stop working. For a config, the message says what to change; otherwise please [say so](https://github.com/olinesn/campy/issues), with the message.
+- **A file that came with campy was changed,** often an example config. Keep your version under a new name, then put the original back: [Files of campy's that you changed](#files-of-campys-that-you-changed), below. Then, on the page, press **OK** and **Update** again.
+- **The new version doesn't work on this computer,** needs a newer Python, or no longer takes one of your configs. Stay with the version you have, and don't update by hand: campy would stop working. If it names a config of yours, change the line it names, then try again (on the page, **OK**, then **Update**). Otherwise please [say so](https://github.com/olinesn/campy/issues), with the message.
 - **GitHub can't be reached.** Try again later.
 - **campy's folder didn't come from `https://github.com/olinesn/campy`,** isn't a git clone, has changes of its own that were committed, or can't be written to by you: ask whoever installed it.
 
@@ -201,6 +205,13 @@ git merge --ff-only v2.16.0
 ```
 (On `dev`, `git pull` would install work that isn't released yet. If the second line stops with `Not possible to fast-forward`, the copy has changes of its own: ask whoever made them.)
 
+**If `pip install -e .` fails, or the new version doesn't take a config** and you can't change it: go back to the version you had, 2.15.0 say, in the same folder and environment:
+```
+git checkout v2.15.0
+pip install -e .
+```
+and, if you have it, in the environment for live tracking, `pip install --no-deps -e .` again. To update later, type `git checkout master` before `git pull`.
+
 ### Files of campy's that you changed
 
 campy's own files, such as the example configs, are replaced by an update, so it stops when one was edited, rather than lose your edit. For each file it names, keep your version under a new name, then put the original back. Open a terminal (on Windows, Miniforge Prompt) and go into your `campy` folder, as under [Updating by hand](#updating-by-hand). For `configs/campy_config_1cam_flir.yaml`, say, on Windows (type `\` where the message has `/`):
@@ -208,7 +219,7 @@ campy's own files, such as the example configs, are replaced by an update, so it
 copy configs\campy_config_1cam_flir.yaml my_flir.yaml
 git checkout -- configs\campy_config_1cam_flir.yaml
 ```
-(On a Mac or Linux, `cp` instead of `copy`, and `/` as printed.) Then update again, and record with your copy from now on, `my_flir.yaml` here: the original has the example's settings again. If a config or a desktop icon names a file you did this to, point it at your copy: with a Basler camera, `cameraSettings:` names a `.pfs` file.
+(On a Mac or Linux, `cp` instead of `copy`, and `/` as printed.) Then update again, and record with your copy from now on, `my_flir.yaml` here: the original has the example's settings again. If a config names a file you did this to, change it to your copy's name there: with a Basler camera, `cameraSettings:` names a `.pfs` file. If a desktop icon opens one, make the icon again for your copy ([For the person who sets up the rig](recording-a-session.md#for-the-person-who-sets-up-the-rig)).
 
 ### What the panel's check sends
 
