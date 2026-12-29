@@ -64,6 +64,7 @@ setup(
 			"campy-train-check = campy.traincheck:Main",
 			"campy-aim = campy.aim:Main",
 			"campy-ephys = campy.ephyslive:Main",
+			"iobox-d = campy.iobox.daemon:Main",
 		]
 	}
 )

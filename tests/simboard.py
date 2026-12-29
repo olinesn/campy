@@ -1,7 +1,9 @@
 """A sketch's simulated board (tests/arduino_sim/sim.cpp, `sim live`) in real time behind a pseudo-terminal, for the
 tests that let campy open the other end as the board's serial port. Not on Windows."""
 
-import os, select, socket, subprocess, threading, time
+import os, re, select, socket, subprocess, sys, threading, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class SimBoard:
@@ -19,17 +21,29 @@ class SimBoard:
 	small_pipe: the log through a socket that holds little, for a test of the simulator itself: with reading cleared,
 	nothing takes the log and the simulator's writes to it soon wait, as they would on a stalled disk.
 
+	uart: the board has its second link too, the UART on D0 and D1 (campy_outputs 6): uart_port is its other end.
+
+	iobox: a folder: the board is a rig I/O box's. Its daemon (campy/iobox/daemon.py) runs beside it with its log in
+	that folder, on the UART, and port is the box's address on the network (socket://...), for a program to open in
+	place of the serial port; usb_port is still the board's own.
+
 	ready: text the sketch says once it has started, waited for in the log. A fixed wait isn't one: the first start
 	of a just-compiled simulator on a busy computer (4 tests at once) can take seconds, and a program that opens the
 	port first gets no answer in time.
 	"""
 
-	def __init__(self, exe, log_path, ready=None, env=None, timeout=60, small_pipe=False):
+	def __init__(self, exe, log_path, ready=None, env=None, timeout=60, small_pipe=False, uart=False, iobox=None):
 		import tty
 		self.log_path = log_path
 		self.master, self.slave = os.openpty()
 		tty.setraw(self.slave)
-		self.port = os.ttyname(self.slave)
+		self.port = self.usb_port = os.ttyname(self.slave)
+		self.uart, self.box = (), None
+		if uart or iobox is not None:
+			self.uart = os.openpty() # master, slave
+			tty.setraw(self.uart[1])
+			self.uart_port = os.ttyname(self.uart[1])
+			env = dict(os.environ if env is None else env, SIM_UART_FD=str(self.uart[0]))
 		if small_pipe:
 			ours, theirs = socket.socketpair()
 			theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024)
@@ -39,7 +53,8 @@ class SimBoard:
 			self.log, write_end = os.pipe()
 		os.set_blocking(self.log, False)
 		try:
-			self.proc = subprocess.Popen([exe, "live"], stdin=self.master, stdout=self.master, stderr=write_end, env=env)
+			self.proc = subprocess.Popen([exe, "live"], stdin=self.master, stdout=self.master, stderr=write_end, env=env,
+				pass_fds=self.uart[:1])
 		finally:
 			os.close(write_end) # the simulator's copy only: its exit ends the log
 		self.data, self.ended = bytearray(), False
@@ -55,6 +70,13 @@ class SimBoard:
 			if self.proc.poll() is not None or ready not in self.read_text():
 				self.close()
 				raise AssertionError("the simulated board didn't start: {}".format(self.read_text()[-2000:]))
+		if iobox is not None:
+			try:
+				self.box = IoBox(self.uart_port, iobox, timeout)
+			except BaseException:
+				self.close()
+				raise
+			self.port = self.box.port
 
 	def Take(self):
 		# What waits in the pipe, into data. False once the simulator has ended and all of it is taken
@@ -84,6 +106,8 @@ class SimBoard:
 			return self.data.decode()
 
 	def close(self):
+		if self.box is not None:
+			self.box.close()
 		self.proc.terminate()
 		self.proc.wait()
 		self.reading.set()
@@ -91,11 +115,48 @@ class SimBoard:
 		os.close(self.log)
 		with open(str(self.log_path), "wb") as f:
 			f.write(self.data)
-		os.close(self.slave)
-		os.close(self.master)
+		for fd in (self.slave, self.master, *self.uart):
+			os.close(fd)
 
 	def __enter__(self):
 		return self
 
 	def __exit__(self, *exc):
 		self.close()
+
+
+class IoBox:
+	"""
+	A rig I/O box's daemon (iobox-d) as a process of its own, on a simulated board's UART: port is its control address,
+	watch_port the listening-only one. Returned once it has the board and has made it safe.
+	"""
+
+	def __init__(self, uart_port, folder, timeout=60):
+		self.folder = str(folder)
+		# 115200: a pseudo-terminal has no speed, and macOS refuses to set the real one on it
+		self.proc = subprocess.Popen([sys.executable, "-m", "campy.iobox.daemon", "--uart", uart_port, "--baud", "115200",
+			"--host", "127.0.0.1", "--port", "0", "--watch-port", "0", "--log-dir", self.folder], stdout=subprocess.PIPE,
+			text=True, env=dict(os.environ, PYTHONPATH=os.pathsep.join([ROOT, os.environ.get("PYTHONPATH", "")])))
+		said = self.proc.stdout.readline()
+		ports = re.search(r"control on port (\d+), listening on port (\d+)", said)
+		assert ports, "iobox-d didn't start: {!r}".format(said)
+		self.address = ("127.0.0.1", int(ports.group(1)))
+		self.watch_address = ("127.0.0.1", int(ports.group(2)))
+		self.port = "socket://{}:{}".format(*self.address)
+		deadline = time.monotonic() + timeout
+		while " ok alloff" not in self.read_text():
+			assert self.proc.poll() is None and time.monotonic() < deadline, self.read_text()[-2000:]
+			time.sleep(0.01)
+
+	def read_text(self):
+		# Its log so far (a folder a day: past midnight, two)
+		text = ""
+		for day in sorted(os.listdir(self.folder)) if os.path.isdir(self.folder) else ():
+			with open(os.path.join(self.folder, day, "iobox-d.log")) as f:
+				text += f.read()
+		return text
+
+	def close(self):
+		self.proc.terminate()
+		self.proc.wait(10)
+		self.proc.stdout.close()
