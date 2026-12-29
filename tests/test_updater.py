@@ -131,7 +131,8 @@ class World:
 		return run("git", "rev-parse", "HEAD", cwd=self.work).strip()
 
 	def Versions(self):
-		return [run(p, "-c", "from importlib.metadata import version; print(version('campy'))").strip() for p in self.envs]
+		# -P: not from this folder, where the campy under test may have left its own campy.egg-info (pip install -e .)
+		return [run(p, "-P", "-c", "from importlib.metadata import version; print(version('campy'))").strip() for p in self.envs]
 
 	def Prepare(self, version, **more):
 		self.said = []
