@@ -30,6 +30,8 @@ What it works out, for every camera:
   there, but every frame after is later than its number says. A camera's
   "missed" triggers leave those out;
 - for a RatCam, each frame's fractional trigger, between the pulses around it;
+- where a camera was unplugged and plugged back in: how many triggers went by
+  while it was gone (campy/replug.py). Its own timestamps don't say;
 - where the camera started. When campy starts the trigger itself
   (startArduino), it waits until every camera is grabbing, and trigger.json
   says which were: each of those starts at trigger 1. So does each camera
@@ -54,7 +56,7 @@ campy-align wrote for a camera this one doesn't align is set aside
 import argparse, ast, csv, hashlib, json, os, sys
 import numpy as np
 
-from campy import newfiles, segments, strictjson, syncmatch, triggercheck
+from campy import newfiles, replug, segments, strictjson, syncmatch, triggercheck
 from campy.triggercheck import ClockMap, OwnPeriod
 
 
@@ -290,6 +292,7 @@ def LoadRecording(folder):
 	if not cams:
 		raise AlignError("no camera folders (with metadata.csv and frametimes.npy) in {}".format(folder))
 	LessExposure(cams)
+	replug.Join(cams)
 	return cams
 
 
@@ -327,18 +330,22 @@ def LessExposure(cams):
 
 # ------------------------------------------------------------------ triggers
 
-def Steps(t, period, clean=IRREGULAR):
+def Steps(t, period, clean=IRREGULAR, joins=()):
 	"""
 	Trigger number of each timestamp, 0 for the first, and how many steps
 	between timestamps were not a whole number of periods. What a pause of no
 	whole number of periods is rounded by is carried to the next one, so that
 	two of 3.5 are 7 in all, as for a camera with no frame between them. clean:
-	how far from whole a step can be for the timestamps alone.
+	how far from whole a step can be for the timestamps alone. joins: the rows of
+	the first frames after the camera was plugged back in, whose steps are by
+	arrival times: replug.Settle counts those.
 	"""
 	ratio = np.diff(t) / period
 	steps = np.rint(ratio).astype(np.int64)
-	irregular = int(np.sum((np.abs(ratio - steps) > IRREGULAR) | (steps < 1)))
-	uneven = np.abs(ratio - steps) > clean
+	own = np.ones(len(ratio), bool)
+	own[np.asarray(joins, np.int64) - 1] = False
+	irregular = int(np.sum(own & ((np.abs(ratio - steps) > IRREGULAR) | (steps < 1))))
+	uneven = own & (np.abs(ratio - steps) > clean)
 	pauses = np.flatnonzero(uneven & (ratio > PAUSED) & (np.convolve(uneven, np.ones(9))[4:4 + len(ratio)] <= 3))
 	if len(pauses) > 1: # (more in a row are a camera's own rate)
 		total = np.cumsum(ratio[pauses])
@@ -369,7 +376,7 @@ def CountTriggers(cam, nominal):
 	unsteady = triggercheck.Unsteadiness(cam["t"], cam["period"])
 	cam["steady"], cam["clean"] = unsteady <= triggercheck.UNSTEADY, triggercheck.Clean(unsteady)
 	cam["even"] = max(0.03, 2 * unsteady) # a pause this near to whole is one, by this camera (SharedBy)
-	cam["k"], _, cam["irregular"] = Steps(cam["t"], cam["period"], cam["clean"])
+	cam["k"], _, cam["irregular"] = Steps(cam["t"], cam["period"], cam["clean"], replug.Rows(cam))
 	if cam["irregular"]:
 		cam["warnings"].append("{} steps between frames are not a whole number of trigger periods"\
 			.format(cam["irregular"]))
@@ -416,7 +423,8 @@ def SharePauses(cams, nominal):
 	One pause, one length: a pause of an external trigger need not last a whole number of periods, and one of 40.5 is 40
 	for one camera's clock and 41 for the next one's. Each camera in turn settles it for the others, in every gap of theirs
 	in which it saw such a pause: a RatCam that has the pulses first (and for any gap), then the cameras nearest to the rate
-	set (one that ran at a rate of its own may have frames all through a pause), the steadiest first. A gap is settled
+	set (one that ran at a rate of its own may have frames all through a pause), the steadiest first, then the one with the
+	most frames (those of the time it was unplugged too: its turn is as it would have been). A gap is settled
 	once: the next ones settle what those before them had no frames for. A camera that was held up on its own, or slow for a while, keeps its own
 	count, and settles nothing for the others.
 	"""
@@ -430,8 +438,10 @@ def SharePauses(cams, nominal):
 		triggercheck.Drift(Times(c), c["host_ns"])) if known else Times(c) - Times(c)[0] for c in cams}
 	clean = [c for c in cams if c["irregular"] <= 0.1 * len(Times(c))]
 	settled = {id(c): np.zeros(len(Times(c)) - 1, bool) for c in cams}
+	for c in cams: # the time a camera was unplugged is no pause: settled apart (replug.Settle)
+		settled[id(c)][replug.Rows(c) - 1] = True
 	for lead in sorted(clean, key=lambda c: (not c["ratcam"], round(abs(c["period"] / nominal - 1), 3), round(c["clean"], 2),
-			-len(Times(c)))):
+			-len(Times(c)) - replug.Gone(c))):
 		for c in cams:
 			if c is not lead and not c["ratcam"] and (lead["ratcam"] or abs(c["period"] / lead["period"] - 1) <
 					triggercheck.NEAR):
@@ -442,6 +452,8 @@ def SharedBy(lead, cam, lead_t, cam_t, theirs, mine, lead_settled, settled):
 	# SharePauses, for one camera's gaps by another one's count. theirs, mine: their times on one clock
 	x = np.diff(lead_t) / lead["period"]
 	uneven = np.abs(x - np.rint(x)) > lead["clean"]
+	back = replug.Rows(lead)
+	uneven[back - 1] = False # it was unplugged
 	alone = np.convolve(uneven, np.ones(9))[4:4 + len(x)] <= 3 # many in a row are a rate of its own, not pauses
 	pauses = np.flatnonzero((x > 1.5) & uneven & alone)
 	lead_settled[pauses] = True # by itself, unless a better one did
@@ -459,6 +471,7 @@ def SharedBy(lead, cam, lead_t, cam_t, theirs, mine, lead_settled, settled):
 	seen = (after > before) & (lead["ratcam"] | (np.searchsorted(pauses, after) > np.searchsorted(pauses, before)))
 	more = ((mine[gaps + 1] - theirs[after]) - (mine[gaps] - theirs[before])) / lead["period"]
 	seen &= np.abs(more - np.rint(more)) < UNSETTLED
+	seen &= np.searchsorted(back, after, side="right") == np.searchsorted(back, before, side="right") # there all along
 	settled[gaps[seen]] = True
 	steps = np.diff(cam["k"])
 	steps[gaps[seen]] = (count[after] - count[before] + np.rint(more).astype(np.int64))[seen]
@@ -495,7 +508,8 @@ def Starts(cams, period, ready=None):
 
 	Frames campy numbered before the first one it saved (lost in an ffmpeg that
 	stopped, or dropped) had pulses of their own: a camera's start is its frame
-	1's, and its first saved frame is that many pulses later (ahead).
+	1's, and its first saved frame is that many pulses later (ahead). Not those of
+	a camera unplugged before its first frame: replug.Begin.
 	"""
 	ready = ready or set()
 	for c in cams:
@@ -507,8 +521,11 @@ def Starts(cams, period, ready=None):
 			# host_ns can stop short of the frames (LoadCamera): those it has
 			c["anchor_ns"] = 1e9 * float(triggercheck.Drift(c["t"], c["host_ns"])[0])
 		c["ahead"] = 0 if c["ratcam"] or not len(c["frame"]) else max(0, int(c["frame"][0]) - 1)
-		if "anchor_ns" in c:
+		if "anchor_ns" in c and not c.get("begun_late"):
 			c["anchor_ns"] -= c["ahead"] * period * 1e9
+	for c in cams:
+		if c.get("begun_late") and "anchor_ns" in c:
+			replug.Begin(c, cams, period)
 
 	anchored = [c for c in cams if "anchor_ns" in c]
 	armed = [c for c in anchored if c["ready"]]
@@ -591,6 +608,7 @@ def Align(cams, ready=None, rule=None, record=None):
 	counted = [c for c in cams if c["usable"]]
 	if record is None or record.evidence != triggercheck.COUNT: # a count says itself how long a pause was
 		SharePauses(counted, nominal)
+	replug.Settle(counted, record)
 	record, judged = triggercheck.Judge(counted, nominal, record)
 	for c in counted:
 		if c["check"] == triggercheck.REFUSED:
@@ -641,8 +659,10 @@ def Pauses(cams):
 	Where the trigger paused: [(first, last)] triggers (on the timeline, from
 	1) that no triggered camera recording then has a frame for. Needs two of
 	them: one camera alone can't tell a pause from pulses it missed. A camera
-	that has ended, or not begun, is not asked. Each camera's in_pauses: how
-	many of its triggers without a frame were in them.
+	that has ended, or not begun, is not asked. One that was unplugged then has no
+	frame either, so beside it a single other camera's gap is only a pause when
+	it is longer than a pulse or two missed. Each camera's in_pauses: how many of
+	its triggers without a frame were in them.
 	"""
 	cams = [c for c in cams if c["usable"] and not c["ratcam"]]
 	for c in cams:
@@ -652,22 +672,31 @@ def Pauses(cams):
 	if len(asked) < 2:
 		return []
 	# Along the timeline: how many cameras are recording (between their first frame and last), and how many have a gap
-	at, recording, gap = [], [], []
+	at, recording, gap, away = [], [], [], []
 	for c in asked:
 		first, last = int(c["trigger"][0]), int(c["trigger"][-1])
 		at += [first, last + 1]
 		recording += [1, -1]
 		gap += [0, 0]
+		away += [0, 0]
 		for a, b in c["gaps"]:
 			at += [a + c["start"] + 1, b + c["start"] + 2]
 			recording += [0, 0]
 			gap += [1, -1]
+			away += [0, 0]
+		for row in replug.Rows(c):
+			at += [int(c["trigger"][row - 1]) + 1, int(c["trigger"][row])]
+			recording += [0, 0]
+			gap += [0, 0]
+			away += [1, -1]
 	where, index = np.unique(np.array(at, np.int64), return_inverse=True)
 	recording = np.cumsum(np.bincount(index, recording)).astype(int)
 	gap = np.cumsum(np.bincount(index, gap)).astype(int)
+	there = recording - np.cumsum(np.bincount(index, away)).astype(int)
 	paused = (recording > 1) & (gap == recording)
 	edges = np.flatnonzero(np.diff(np.concatenate([[False], paused, [False]]).astype(int)))
-	pauses = [(int(where[a]), int(where[b]) - 1) for a, b in zip(edges[::2], edges[1::2])]
+	pauses = [(int(where[a]), int(where[b]) - 1) for a, b in zip(edges[::2], edges[1::2]) if there[a:b].max() > 1 or
+		where[b] - where[a] > PAUSED]
 	for c in cams:
 		mine = [(a + c["start"] + 1, b + c["start"] + 1) for a, b in c["gaps"]]
 		c["in_pauses"] = Shared(mine, pauses)
@@ -678,9 +707,11 @@ def Pauses(cams):
 def Uneven(c, pauses):
 	"""
 	How many of a camera's steps between frames are not a whole number of periods (Steps' irregular), those across a pause of
-	the trigger aside: a pause need not last whole periods. There, which trigger a frame is may be off.
+	the trigger aside: a pause need not last whole periods. There, which trigger a frame is may be off. Not the steps in which
+	it was unplugged, as in Steps: replug.Settle counts those, and a camera it isn't sure of doesn't pass.
 	"""
 	ratio = np.diff(c["t"]) / c["period"]
+	ratio[replug.Rows(c) - 1] = 1
 	at = np.flatnonzero((np.abs(ratio - np.rint(ratio)) > IRREGULAR) | (np.rint(ratio) < 1))
 	return sum(1 for i in at if not Shared([(int(c["trigger"][i]) + 1, int(c["trigger"][i + 1]) - 1)], pauses))
 
@@ -718,6 +749,8 @@ def CameraSummary(c):
 		if c["check_why"]:
 			s["trigger_check_why"] = c["check_why"]
 			s["trigger_check_from_frame"] = c["check_from"]
+	if c.get("joins") and "k" in c:
+		s["unplugged"] = replug.Summary(c)
 	if not c["usable"]:
 		s["aligned"] = False
 		if "frames_per_s" in c:
