@@ -102,7 +102,7 @@ A `campy-acquire` that is killed (Task Manager, `kill -9`, Linux's out-of-memory
 
 When the watch did say how it ended, its own end message has gone, and `campy-session` sends nothing more. A `campy-acquire` started by hand has nobody watching it this way, and a computer that loses power or restarts can't send anything at all: only the [healthchecks.io heartbeat](#2-a-healthchecksio-check-optional) catches those.
 
-If `campy-watch` ([below](#beside-campy-live-campy-watch)) stops with an error mid-recording, `campy-session` sends a warning: the recording goes on, but without the live tracking's alerts, and without telling when `campy-live` hangs.
+If `campy-watch` ([below](#beside-campy-live-campy-watch)) stops with an error mid-recording, `campy-session` sends a warning: the recording goes on, but without the live tracking's alerts, and without telling when `campy-live` hangs. If it fails just as the recording ends, the warning says that its last alerts may not have been sent.
 
 ### A trigger started well after campy (`alertExternalWaitSec`)
 
