@@ -176,6 +176,32 @@ def test_not_a_config(tmp_path):
 	assert problems(tmp_path, "numCams: [1\n")[0].startswith("c.yaml:2: campy can't read this YAML")
 
 
+def test_a_config_that_is_not_there_is_one_line(tmp_path, monkeypatch, capsys):
+	# A new user's commonest first mistake: campy-acquire my_camera.yaml in another folder than the config's.
+	# It used to end in a Python traceback (FileNotFoundError), unlike every other problem with a config
+	monkeypatch.setattr(os, "environ", dict(os.environ)) # ffmpegPath sets IMAGEIO_FFMPEG_EXE
+	monkeypatch.chdir(tmp_path)
+	here = os.getcwd()
+	monkeypatch.setattr(sys, "argv", ["campy-acquire", "my_camera.yaml"])
+	with pytest.raises(configurator.ConfigError) as e:
+		configurator.ConfigureParams()
+	assert e.value.problems == ["my_camera.yaml: there is no such file in {}, the folder campy was started in. "
+		"Check the name, go to the config's folder (cd), or give its full path.".format(here)]
+	# A full path: no folder to blame
+	missing = str(tmp_path / "configs" / "my_camera.yaml")
+	with pytest.raises(configurator.ConfigError) as e:
+		configurator.Resolve(missing)
+	assert e.value.problems == ["{}: there is no such file. Check its name and folder.".format(missing)]
+	# A folder given for the config (on Windows, opening one is a PermissionError)
+	with pytest.raises(configurator.ConfigError) as e:
+		configurator.Resolve(here)
+	assert e.value.problems == ["{}: this is a folder. Give the config file in it, the one whose name ends "
+		"in .yaml.".format(here)]
+	# campy-config check says it the same way
+	assert configtool.Main(["check", "my_camera.yaml"]) == 1
+	assert "my_camera.yaml: there is no such file in" in capsys.readouterr().out
+
+
 def old_params(path):
 	# How campy 2.1.0 read a config with nothing out of range: its values, the
 	# defaults for the rest, disableGamma as cameraGamma, then the camera lists

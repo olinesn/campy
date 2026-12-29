@@ -1,0 +1,20 @@
+# The config chronicrecord/switch_check.py runs its four cases with: the ChronicRecord session (chronic_session.yaml,
+# next to which it goes, or give extends: its full path) with one short length, so each case is a 2-minute session of 4
+# bouts (a bout every 30 s: gate high, 2 s, the camera for 10 s with the LEDs 5 s into it, 7 s, gate low). The same
+# photometry pattern as the session's. Its recordings go into their own folder; switch_check.py copies nothing.
+#   python switch_check.py switch_check.yaml --out <a folder for the results>
+extends: chronic_session.yaml
+# The camera's 20 s off between these short bouts is planned: chronic_pico.yaml's 30 would call each one a trigger
+# pause and send a warning (Slack) for it, as it did in the first run on the rig (7 December 2026)
+alertTriggerPauseSec: 15
+
+pico:
+  lengths:
+    - {name: "Switch check (2 min, 4 bouts)", seconds: 120, videoFolder: "D:\\data\\switchcheck"}
+  # chronic_session.yaml's LED pattern, with short bouts
+  set: {YELLOW_FIRST: 1, PULSE_WIDTH_D: 0.05, LED_GAP: 0.15, PULSE_WIDTH_C: 0.05, INTERVAL: 30, TOTAL_BASELINE: 7,
+        STANDARD_STIM_DURATION: 10, EXTENDED_STIM_DURATION: 10, EXTENDED_EVERY: 1}
+  last_gate_s: 30
+
+panel:
+  title: "Switch check (switch_check.py)"

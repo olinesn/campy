@@ -42,7 +42,7 @@ tools read which frames its files hold (HeldRows) and leave the other rows
 out, as campy does itself when a recording ends.
 """
 
-import bisect, csv, os, re, subprocess, sys, time
+import bisect, csv, os, re, subprocess, sys, threading, time
 
 from campy import newfiles
 
@@ -359,6 +359,36 @@ class Uncounted(Exception):
 	"""The frames in a video file could not be told."""
 
 
+def _Lines(proc, deadline):
+	"""
+	proc's stdout, line by line, read in a thread of its own: None once the deadline passes with no line come, so that
+	a timeout holds when ffmpeg says nothing. Read in place (for line in proc.stdout), an ffmpeg that hung without a
+	line kept CountFrames waiting for good: an emulated camera's (ClipFrames, 30 s) held its campy-acquire open for
+	8 hours, its ffmpeg stuck in Windows' file I/O where not even a kill ended it (a Windows 11 VM, 2 December 2026).
+	"""
+	import queue
+	lines = queue.Queue(maxsize=10000) # a few MB at most ahead of the reader
+
+	def read():
+		try:
+			for line in proc.stdout:
+				lines.put(line)
+		except (OSError, ValueError):
+			pass # closed: the end
+		finally:
+			lines.put(b"")
+	threading.Thread(target=read, name="campy ffmpeg lines", daemon=True).start()
+	while True:
+		try:
+			line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+		except queue.Empty:
+			yield None
+			return
+		if not line:
+			return
+		yield line
+
+
 def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, corrupt=None):
 	"""
 	Which of the frames given to a video's ffmpeg are in the file: a
@@ -399,8 +429,8 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 		except Exception as e:
 			raise Uncounted("could not run ffmpeg on {}: {}".format(path, e))
 		try:
-			for line in proc.stdout:
-				if time.monotonic() > deadline:
+			for line in _Lines(proc, deadline):
+				if line is None or time.monotonic() > deadline:
 					proc.kill()
 					raise Uncounted("ffmpeg took over {:g} s to read {}".format(timeout, path))
 				if bad is not None:
@@ -449,7 +479,10 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 		finally:
 			if proc.poll() is None:
 				proc.kill()
-				proc.wait()
+				try:
+					proc.wait(10)
+				except subprocess.TimeoutExpired:
+					pass # one Windows can't end (stuck in its file I/O): left, not waited for
 		errors.seek(0)
 		stderr = errors.read()[-2000:].decode("utf-8", "replace")
 	if code != 0:

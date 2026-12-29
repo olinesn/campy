@@ -601,14 +601,32 @@ def LoadConfig(config_path):
 	return config
 
 
+def NotReadable(path, error):
+	# Why a config file can't be opened, in one line a new user can act on, instead of a traceback. The
+	# commonest: a config named without its folder, by a terminal in another folder than the config's
+	if os.path.isdir(path):
+		# Windows opens a folder with a PermissionError, not IsADirectoryError
+		return "{}: this is a folder. Give the config file in it, the one whose name ends in .yaml.".format(
+			Shown(os.path.abspath(path)))
+	if isinstance(error, FileNotFoundError):
+		if os.path.isabs(path):
+			return "{}: there is no such file. Check its name and folder.".format(Shown(path))
+		return ("{}: there is no such file in {}, the folder campy was started in. Check the name, go to the "
+			"config's folder (cd), or give its full path.").format(path, Shown(os.getcwd()))
+	return "{}: campy can't open it ({}).".format(Shown(path), error.strerror or error)
+
+
 def ReadConfig(config_path):
 	"""
 	A config file's values and the line each key is on. A key given twice is
 	refused (YAML would keep the last one without a word), as is a file that is
 	not a list of key: value lines.
 	"""
-	with open(config_path, "rb") as f:
-		text = f.read()
+	try:
+		with open(config_path, "rb") as f:
+			text = f.read()
+	except OSError as e:
+		raise ConfigError([NotReadable(config_path, e)])
 	name = config_path
 	try:
 		values = yaml.safe_load(text)
@@ -827,6 +845,21 @@ def Sources():
 	from numCams are defaults. Resolved.sources has the file and line too.
 	"""
 	return {key: source.kind for key, source in _last.sources.items()} if _last else {}
+
+
+def DefaultWarnings(params, sources):
+	"""
+	The changed defaults a campy-acquire run of params relies on
+	(campy/defaults.py), as lines; sources: Sources(). Said at its start and
+	kept in session.json.
+	"""
+	from campy import cameranames, defaults
+	cams = [CameraParams(params, n) for n in range(params["numCams"])]
+	# cameraSerials, or a cameraSelection of the config's own, names the cameras: rememberCameraNames has no say
+	named = cameranames.Given(params.get("cameraSerials")) or cameranames.SelectionGiven(params, sources)
+	return defaults.Warnings(params, sources, {"cameras": cams, "camerasNamed": named},
+		known=params.get("defaultsVersion"),
+		enabled=params.get("defaultWarnings", True))
 
 
 def ConfigPath():

@@ -1,27 +1,33 @@
 # campy docs
 
-Guides for recording with campy and tracking animals live while it records. The [main README](../README.md) is the short version, with every command and the page that explains it; the [settings reference](config-reference.md) lists every config key.
+Guides for recording with campy and tracking animals live while it records. The [main README](../README.md) is the front page, for new users. Below are [every guide](#guides) and [every command](#commands), with the page that explains it; the [settings reference](config-reference.md) lists every config key.
+
+## Guides
 
 | Page | What it covers |
 |---|---|
+| [Getting started](getting-started.md) | For anyone new to the terminal or to machine-vision cameras: opening a terminal, installing Miniforge, git and campy, the parts of a camera and the settings that decide the picture, and a first recording with one camera, from the config to the video, with what to do about the most common mistakes |
 | [Quickstart](quickstart.md) | A tracked recording in 15 minutes, with no camera: install, record three emulated cameras, track five mice in 3D with campy-live, open the result in LUC3D |
-| [Installation](install.md) | campy and the camera makers' software (Basler Pylon, FLIR Spinnaker and PySpin), updating Spinnaker on a Windows computer, and Spinnaker 4.4 on Windows when its installer fails |
+| [Installation](install.md) | campy and the camera makers' software (Basler Pylon, FLIR Spinnaker and PySpin), FLIR cameras on Ubuntu 20.04 (through Aravis), updating Spinnaker on a Windows computer, and Spinnaker 4.4 on Windows when its installer fails |
 | [Configs](configs.md) | Rig profiles (`extends:`, kept outside campy), what campy checks before any camera opens, and `campy-config show`, `diff` and `check` |
 | [Settings reference](config-reference.md) | Every config key: its default, what it takes, and what it does (generated from `campy/configschema.py`) |
+| [Aiming and focusing the cameras](aim.md) | `campy-aim`: every camera live without recording, with a focus score whose peak is held, a brightness histogram with the share clipped, lines for aiming, a 1:1 view for fine focus, gain keys, and saving the gains into the config; started from a terminal or from the panel's **Aim cameras** button |
 | [Recording with campy-acquire](acquire.md) | Starting and stopping a recording, what happens when a camera or its encoder fails, video that survives a crash (`fragmentedVideo`), keeping the computer awake (`keepAwake`), and emulated cameras (`cameraMake: "emu"`) |
 | [Recording folders](recordings.md) | What a recording folder holds, `session.json` (how the recording was made), the experiment's details and notes, and the warnings for defaults that changed |
 | [Alerts](alerts.md) | Slack direct messages and a healthchecks.io heartbeat for unattended recordings: setting them up, and how the messages behave |
 | [Video encoding](encoding.md) | NVIDIA NVENC, Intel Quick Sync, VA-API on Linux, full-range video, H.265 on a Mac, denoising (atadenoise: what it does to animals, what it costs), how many cameras an encoder keeps up with (`campy-encode-sweep`, `campy-encode-quality`, the launch check), and building ffmpeg |
-| [FLIR cameras](flir.md) | Cameras left at 43 MB/s by a restart (`campy-flir-reset`), Spinnaker's search for GigE cameras, gamma, and the frame rate, frame size and USB limit campy sets |
+| [FLIR cameras](flir.md) | Aravis instead of Spinnaker (`flirBackend`), cameras left at 43 MB/s by a restart (`campy-flir-reset`), Spinnaker's search for GigE cameras, gamma, and the frame rate, frame size and USB limit campy sets |
 | [Triggering and synchronization](sync.md) | Arduino, Teensy and external triggers, `campy-align` and `campy-synctest` |
+| [Lab time](lab-time.md) | One clock for every rig (TAI over PTP): the rig I/O box's clock file, `iobox-clock.json`, and how a recording's streams reach lab time |
 | [RatCam cameras](ratcam.md) | nir-eye-cam's NIR eye cameras, alongside the others and on the same timeline |
 | [Hardware](hardware.md) | What to buy for a whole rig, with prices (cameras, lenses, USB, trigger, lights, computer, disk, calibration board), and the computer measurements behind it |
 | [Jetson AGX Orin](jetson.md) | The NVIDIA Jetson AGX Orin 64GB Developer Kit, the sixth test machine: what it measured (live tracking with TensorRT, recording on its hardware encoder through GStreamer with `gpuMake: "jetson"`), setting it up (JetPack 7.2.1 and how to flash it, power mode, USB, Spinnaker, the two venvs), checking it (`bench/jetson_setup_check.py`) and its encoder benchmark (`bench/jetson_encode_bench.py`) |
-| [ChronicRecord run book](chronicrecord-run-book.html) ([published copy](https://claude.ai/artifact/NFxr3z2Vvpc9G7gFnK255L)) | Running a multi-day bout session on the ChronicRecord rig, from the day before to the files on disk: the Pico, SpikeGLX, fiber photometry, the panel, copies, troubleshooting and what hasn't been tested, with wiring, bout and light-path drawings |
+| [ChronicRecord run book](chronicrecord-run-book.html) ([published copy](https://claude.ai/artifact/NFxr3z2Vvpc9G7gFnK255L)) | Running a multi-day ChronicRecord bout session on the Dell Pro Max Slim FCS1250, from the day before to the files on disk: the Pico, SpikeGLX, fiber photometry, the panel, copies, troubleshooting and what hasn't been tested, with wiring, bout and light-path drawings |
 | [Recording a session from the desktop](recording-a-session.md) | For labmates who don't use a terminal: the desktop icon, the panel in the browser, Start, bookmarks, Stop, and what the warnings mean (`campy-session shortcut`, `campy-session panel`) |
 | [Live tracking](live-tracking.md) | Setting up and running `campy-acquire`, `campy-live` and `campy-live-view` (in one command with `campy-session`) on Linux (AMD/ROCm) and Windows (NVIDIA/CUDA), and opening the results in LUC3D (`campy-live-export`) |
-| [Watching it live](live-view.md) | `campy-live-view`: the cameras with the tracking drawn on them, a 3D view, warnings at a glance, bookmarks |
+| [Watching it live](live-view.md) | `campy-live-view`: the cameras with the tracking drawn on them, a 3D view, warnings at a glance, bookmarks, the microphones' levels and spectrograms |
 | [3D poses](pose3d.md) | How `campy/pose3d.py` matches animals across cameras, keeps their identities and triangulates them, and how it was validated; the cage, clicked or made from a box's own 1-inch grid (`campy-cage`) |
+| [The cage file](cage-file.md) | `<calibration>.cage.json`, the cage campy and LUC3D both read and write: the box `campy-live` uses, the same cage as named points and planes (LUC3D's Define Planes), the cameras it was measured against and how a moved calibration moves it; a cage drawn in LUC3D (`campy-cage --from-luc3d`) |
 | [Models](models.md) | Training lightweight sleap-nn models for live use, choosing one that keeps up, finding the frames a model gets wrong on a rig (`campy-live-flag`), labelling them in LUC3D for the next model (`campy-label-pack`, `campy-label-merge`), and measuring models against a rig's labelled test sets (`campy-model-eval`, `campy-model-fit`) |
 | [BNC breakout](bnc-breakout.md) | A box for the Nano ESP32 on its screw terminal adapter: ten BNC outputs (OUT 0–7, the camera line, the sync output), each with a 47 Ω series resistor and a 10 kΩ pull-down, and why; eight BNC inputs through a 5 V-tolerant buffer, each switchable to a sensor screw terminal; what a jack can drive or take, the pins to leave empty, a parts list, a lid drilling template, a 3D-printable drill jig and build steps |
 | [Closed-loop outputs](closed-loop.md) | `campy-rules`: TTL outputs from the live poses (regions, distances between animals, identities), photometry pulse trains locked to the frames, the outputs board, safety and latency |
@@ -33,6 +39,35 @@ Guides for recording with campy and tracking animals live while it records. The 
 | [Development](development.md) | Running the tests, timing tests on a shared machine (under a lock such as rig-lock's `rig.py`), branches and releases |
 | [One board for the cameras and the box](design/single-board-box.md) | A design, being built: one Arduino Nano ESP32 that makes the camera pulses in hardware and runs an operant box, owned by `campy-box`, beside today's two-board setup |
 | [Rig fleet design](https://github.com/olinesn/rig-lock/blob/main/docs/rig-fleet.md) | A proposal, on hold and not built: rig checks for pull requests run from a Mac instead of self-hosted GitHub runners (the repository is public), one-command release updates on every rig, a rig dashboard and nightly checks against each rig's baseline, with diagrams. It moved to rig-lock with the lock |
+
+## Commands
+
+campy installs them all. The ones for live tracking run in its second environment, with PyTorch and sleap-nn ([Live tracking](live-tracking.md#two-python-environments)). The link at the end of each line goes to the page that explains it. A test, `tests/test_docs_index.py`, fails when this list and the commands `setup.py` installs differ, so a new command needs a line here.
+
+- `campy-acquire`: record the cameras ([Recording](acquire.md)).
+- `campy-aim`: aim and focus the cameras, and set their aperture and gain, live and without recording; save the gains into the config ([Aiming and focusing](aim.md)).
+- `campy-config`: check, show and compare configs without recording (`check`, `show`, `diff`, `where`, `new`); rig profiles ([Configs](configs.md)).
+- `campy-notify`: send problems as Slack direct messages, and keep a healthchecks.io heartbeat for unattended recordings ([Alerts](alerts.md)).
+- `campy-watch`: beside `campy-live`, send alerts for what only the live view shows: cameras out of step, frames lost before campy got them, and how the tracking is doing ([Alerts](alerts.md#beside-campy-live-campy-watch)).
+- `campy-encode-sweep`, `campy-encode-quality`: measure how many cameras each encoder keeps up with, and what each quality costs ([Video encoding](encoding.md#scaling-the-number-of-cameras)).
+- `campy-encode-check`: check, once per computer, that each encoder records every gray level and colour right, in full and limited range, as `colorRange: "full"` needs ([Installation](install.md), [Full-range video](encoding.md#full-range-video-colorrange)).
+- `campy-flir-reset`: reset FLIR cameras a restart left at USB 2 speed (through Spinnaker or Aravis); turn Spinnaker's GigE search off ([FLIR cameras](flir.md)).
+- `campy-linux-setup`: on Linux, once per computer: give the FLIR cameras to their users and raise USB buffer memory, without Spinnaker's installer ([FLIR cameras](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)).
+- `campy-align`, `campy-synctest`: put every camera on the trigger's timeline; check that cameras expose together ([Triggering and synchronization](sync.md)).
+- `campy-syncmatch`: match the sync line's pulses that another recorder (ephys, photometry, audio) saw to the trigger board's plan, and give each camera frame's time on that recorder's clock ([Triggering and synchronization](sync.md#matching-the-recorders-pulses-campy-syncmatch)).
+- `campy-labsync`: put every stream of a recording (cameras, audio, Open Ephys, any recorder with the sync line) on lab time, the lab's one clock, through the rig I/O box's `iobox-clock.json`, and grade each against its target ([Lab time](lab-time.md#checking-a-recording-campy-labsync)).
+- `campy-session`: a tracked recording in one command (`run`), from a page in the browser (`panel`), and what to do after a clean stop (`post`: remux, export, copy) ([Live tracking](live-tracking.md#in-one-command-campy-session)).
+- `campy-live`: track animals live, in 2D and 3D, while campy records ([Live tracking](live-tracking.md)).
+- `campy-live-view`: watch the cameras and the tracking live ([Watching it live](live-view.md)).
+- `campy-cage`: make the cage that the 3D is kept inside from a box's own 1-inch grid, with no clicking, and check that each camera's picture matches its calibration ([3D poses](pose3d.md#the-cage-from-the-enclosures-grid-campy-cage)).
+- `campy-calibrate`: make a calibration from a recording of the calibration board, through calibrat3, with no clicking; the panel's `calibrate` step runs it after each calibration recording ([Calibration](calibration.md#a-calibration-every-day-made-by-itself-calibrat3)).
+- `campy-live-export`: open a tracked recording in LUC3D ([Live tracking](live-tracking.md#opening-a-tracked-recording-in-luc3d)).
+- `campy-live-flag`, `campy-label-pack`, `campy-label-merge`, `campy-model-eval`, `campy-model-fit`: find the frames a model gets wrong, label them for the next model, and compare models on a rig ([Models](models.md)).
+- `campy-train-check`: read a sleap-nn training config and say which settings will cost hours or change what the model sees, before training starts ([Models](models.md#checking-a-config-before-a-long-run)).
+- `campy-infer`: SLEAP predictions on recorded videos, about 10 times faster than `sleap-nn track`, as ordinary `.slp` files ([Offline inference](offline-inference.md#poses-from-recorded-videos-campy-infer)).
+- `campy-rules`: switch TTL outputs from the live poses (an animal in a region, two animals close), for closed-loop experiments ([Closed-loop outputs](closed-loop.md)).
+- `campy-box`: run an operant box's task (states, timers, trials) on the outputs board: sensors in, servos and valves out, every event stamped with the camera frame ([Operant boxes](operant-boxes.md)).
+- `campy-ephys`: read a Neuropixels probe live from SpikeGLX (read-only), filter it and find its spikes; `bench` measures what that costs; `train` and `evaluate` make and check a live sorter from a Kilosort 4 sort, which can also find spikes with its templates ([Live electrophysiology](live-ephys.md)).
 
 ## Keeping these pages current
 

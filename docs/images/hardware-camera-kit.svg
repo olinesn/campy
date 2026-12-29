@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 330" width="900" height="330" role="img" aria-label="One camera's parts, pulled apart along a line: an infrared-pass filter that screws onto the front of the lens, a C-mount lens, the camera, and under it a tripod adapter and a mount. From the back of the camera a blue USB 3 locking cable goes to the computer, and a trigger cable with a 6-pin plug ends in bare wires. Its Line3 and ground wires are joined to a breakout's two pins, each pair in a lever connector. The breakout is a BNC socket on a short lead, and the middle of a T adapter on the BNC trigger line plugs into it.">
+<style>
+svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;
+--body:#34383e;--bodys:#15171a;--lens:#1b1d21;--ring:#8d949d;--glass:#9fc4d8;--led:#2da44e;
+--usb:#1f6feb;--trig:#d97706;--gnd:#57606a;--usbc:#8c959f;--pcb:#0f766e;--pcbs:#0a4f4a;--nano:#1d4f73;--term:#b7bec7;
+--p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
+--ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
+--mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
+--lever:#f39a45;--levers:#a3590f;--copper:#c8892e;--insul:#ffffff;
+color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
+--panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
+--usb:#6ea8ff;--trig:#f5a524;--gnd:#9aa4ae;--usbc:#7d8590;--pcb:#138a80;--pcbs:#5fc4b8;--nano:#2c6a96;--term:#6b7480;
+--p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
+--ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
+--mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0;
+--lever:#d9822b;--levers:#f6b26b;--copper:#e0a246;--insul:#d9dde2}}
+.bg{fill:var(--bg)}
+.h{fill:var(--fg);font-size:19px;font-weight:650}
+.t{fill:var(--fg);font-size:14px}
+.ts{fill:var(--fg);font-size:12.5px}
+.m{fill:var(--muted);font-size:13px}
+.ms{fill:var(--muted);font-size:11.5px}
+.b{font-weight:650}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.fg{fill:var(--fg)}.muted{fill:var(--muted)}
+.panel{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.panel2{fill:var(--panel2);stroke:var(--edge);stroke-width:1.2}
+.lead{stroke:var(--muted);stroke-width:1;fill:none}
+.axis{stroke:var(--muted);stroke-width:1;fill:none}
+.grid{stroke:var(--line);stroke-width:.8;fill:none;stroke-dasharray:3 3}
+.cam-body{fill:var(--body);stroke:var(--bodys);stroke-width:1.2}
+.cam-lens{fill:var(--lens);stroke:var(--bodys);stroke-width:1.2}
+.cam-ring{fill:var(--ring)}
+.cam-glass{fill:var(--glass)}
+.cam-led{fill:var(--led)}
+.glass{fill:var(--glass);fill-opacity:.14;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.glass-top{fill:var(--glass);fill-opacity:.22;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.bedding{fill:var(--amfill);stroke:none}
+.frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.metal{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.ridge{stroke:var(--metals);stroke-width:.9}
+.boot{fill:var(--body);stroke:var(--bodys);stroke-width:.8}
+.lead-c{stroke:var(--body);stroke-width:4.5;fill:none;stroke-linecap:round}
+.wago{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.lever{fill:var(--lever);stroke:var(--levers);stroke-width:.8}
+.hole{fill:var(--inside)}
+.coax{stroke:var(--body);stroke-width:8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.coax-core{stroke:var(--trig);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.jacket{stroke:var(--body);stroke-width:6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.badge{fill:var(--fg)}.badge-t{fill:var(--bg);font-size:12px;font-weight:700}
+.wood{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.usb{stroke:var(--usb);stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig{stroke:var(--trig);stroke-width:3;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig-thin{stroke:var(--trig);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.gnd{stroke:var(--gnd);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.usbc{stroke:var(--usbc);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.pcb{fill:var(--pcb);stroke:var(--pcbs);stroke-width:1}
+.nano{fill:var(--nano);stroke:var(--bodys);stroke-width:1}
+.term{fill:var(--term);stroke:var(--metals);stroke-width:.8}
+.mA{fill:var(--mA);stroke:var(--mAs);stroke-width:1.1}
+.mB{fill:var(--mB);stroke:var(--mBs);stroke-width:1.1}
+.tailA{stroke:var(--mAs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.tailB{stroke:var(--mBs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.eye{fill:#111}
+.nose{fill:#e58fa0}
+.screen{fill:var(--screen);stroke:var(--bodys);stroke-width:2}
+.inside{fill:var(--inside)}
+.cone{fill:var(--usb);fill-opacity:.06;stroke:none}
+.ray{stroke:var(--ir);stroke-width:1.4;stroke-dasharray:2 5;stroke-linecap:round;fill:none;opacity:.75}
+.p-core{fill:var(--pfill);stroke:var(--p);stroke-width:1.6}
+.e-core{fill:var(--efill);stroke:var(--e);stroke-width:1.4}
+.w-core{fill:var(--wfill);stroke:var(--warn);stroke-width:1.8}
+.good{fill:var(--ok)}.badf{fill:var(--bad)}
+.okline{stroke:var(--ok)}.badline{stroke:var(--bad)}
+.set{fill:var(--usb)}
+.set-slow{fill:var(--warn)}
+.threed{fill:var(--purple)}
+.hatch-line{stroke:var(--muted);stroke-width:1.2;opacity:.6}
+</style>
+<defs>
+<pattern id="hw-camera-kit-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<rect width="6" height="6" fill="none"/><line x1="0" y1="0" x2="0" y2="6" class="hatch-line"/></pattern>
+<pattern id="hw-camera-kit-whatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<line x1="0" y1="0" x2="0" y2="7" style="stroke:var(--warn);stroke-width:1.4;opacity:.55"/></pattern>
+<linearGradient id="hw-camera-kit-spectrum" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7b3fe4"/><stop offset=".17" stop-color="#2f6bff"/><stop offset=".33" stop-color="#19b6c9"/>
+<stop offset=".5" stop-color="#3fbf3f"/><stop offset=".67" stop-color="#f2d22e"/><stop offset=".83" stop-color="#f08a24"/>
+<stop offset="1" stop-color="#d7263d"/></linearGradient>
+<linearGradient id="hw-camera-kit-infrared" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7a1426"/><stop offset="1" stop-color="#2a0a10"/></linearGradient>
+<linearGradient id="hw-camera-kit-fadeR" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".55" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".08"/></linearGradient>
+<linearGradient id="hw-camera-kit-mouseSee" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".28" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset=".45" stop-color="var(--fg)" stop-opacity=".1"/><stop offset=".6" stop-color="var(--fg)" stop-opacity=".03"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".02"/></linearGradient>
+<marker id="hw-camera-kit-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker>
+</defs>
+<rect class="bg" width="900" height="330" rx="10"/>
+<text x="24" y="34" class="h">One camera's parts</text>
+<text x="24" y="58" class="m">Each camera needs all of these; the shopping list below has a row for each.</text>
+<path d="M48,160 L360,160" class="grid"/>
+<ellipse cx="62" cy="160" rx="7" ry="30" style="fill:#3b0d16;stroke:var(--bodys);stroke-width:1.2"/>
+<ellipse cx="62" cy="160" rx="4" ry="25" style="fill:#7a1426;opacity:.85"/>
+<rect x="104" y="128" width="120" height="64" rx="6" class="cam-lens"/>
+<rect x="96" y="124" width="16" height="72" rx="4" class="cam-lens"/>
+<ellipse cx="97" cy="160" rx="3" ry="26" class="cam-glass"/>
+<rect x="128" y="128" width="22" height="64" class="cam-ring"/>
+<line x1="131" y1="128" x2="131" y2="192" style="stroke:var(--lens);stroke-width:1"/>
+<line x1="135" y1="128" x2="135" y2="192" style="stroke:var(--lens);stroke-width:1"/>
+<line x1="139" y1="128" x2="139" y2="192" style="stroke:var(--lens);stroke-width:1"/>
+<line x1="143" y1="128" x2="143" y2="192" style="stroke:var(--lens);stroke-width:1"/>
+<line x1="147" y1="128" x2="147" y2="192" style="stroke:var(--lens);stroke-width:1"/>
+<rect x="172" y="128" width="22" height="64" class="cam-ring"/>
+<line x1="175" y1="128" x2="175" y2="192" style="stroke:var(--lens);stroke-width:1"/>
+<line x1="179" y1="128" x2="179" y2="192" style="stroke:var(--lens);stroke-width:1"/>
+<line x1="183" y1="128" x2="183" y2="192" style="stroke:var(--lens);stroke-width:1"/>
+<line x1="187" y1="128" x2="187" y2="192" style="stroke:var(--lens);stroke-width:1"/>
+<line x1="191" y1="128" x2="191" y2="192" style="stroke:var(--lens);stroke-width:1"/>
+<rect x="146" y="118" width="8" height="10" rx="1.5" class="frame"/>
+<rect x="190" y="118" width="8" height="10" rx="1.5" class="frame"/>
+<rect x="224" y="140" width="12" height="40" class="cam-ring"/>
+<rect x="276" y="118" width="84" height="84" rx="9" class="cam-body"/>
+<rect x="268" y="138" width="8" height="44" rx="2" class="cam-ring"/>
+<circle cx="346" cy="132" r="3" class="cam-led"/>
+<rect x="290" y="130" width="34" height="12" rx="2" style="fill:var(--metal);opacity:.55"/>
+<rect x="282" y="214" width="72" height="10" rx="2" class="frame"/>
+<path d="M318,202 L318,214" class="grid"/>
+<path d="M318,224 L318,240" class="grid"/>
+<circle cx="318" cy="252" r="12" class="frame"/>
+<rect x="314" y="260" width="8" height="24" class="frame"/>
+<rect x="292" y="284" width="52" height="14" rx="4" class="cam-body"/>
+<rect x="360" y="138" width="12" height="12" rx="2" class="frame"/>
+<circle cx="368" cy="178" r="8" class="frame"/>
+<path d="M372,144 C420,144 440,90 520,90 L700,90" class="usb" style="stroke-width:4"/>
+<rect x="700" y="82" width="26" height="16" rx="3" class="frame"/>
+<path d="M376,178 C430,178 440,220 490,220 L536,220" class="jacket"/>
+<path d="M536,218 C546,218 579.3,210.4 579.3,200.4" class="trig-thin"/><path d="M579.3,200.4 L579.3,195.6" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<path d="M536,222 C546,222 579.3,229.6 579.3,239.6" class="gnd"/><path d="M579.3,239.6 L579.3,244.4" style="stroke:var(--copper);stroke-width:1.8;stroke-linecap:round"/>
+<path d="M636.8,220 C628.8,220 588.7,214.4 588.7,206.4" class="trig-thin"/><g transform="translate(588.7,206.4) rotate(-90) scale(1.2)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--trig)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<path d="M636.8,220 C628.8,220 588.7,225.6 588.7,233.6" class="gnd"/><g transform="translate(588.7,233.6) rotate(90) scale(1.2)"><rect x="-1" y="-2.3" width="3.6" height="4.6" rx=".8" style="fill:var(--gnd)"/><rect x="2.6" y="-1.2" width="6.4" height="2.4" rx=".4" class="metal"/></g>
+<g transform="translate(584,186) rotate(0) scale(1.2)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<g transform="translate(584,254) rotate(180) scale(1.2)"><rect x="-8" y="-8" width="16" height="16" rx="2" class="wago"/><rect x="-7" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><rect x="0.8" y="-7" width="6.2" height="10" rx="1.2" class="lever"/><circle cx="-3.9" cy="5.4" r="1.6" class="hole"/><circle cx="3.9" cy="5.4" r="1.6" class="hole"/></g>
+<path d="M536,220 C544,220 548,206 554,201.8" style="stroke:#8b949e;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M536,220 C544,220 548,212 554,209.6" style="stroke:#b08968;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M536,220 C544,220 548,229 554,231.7" style="stroke:#9a7fd1;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M536,220 C544,220 548,235 554,239.5" style="stroke:#6b9bd1;stroke-width:1.5;fill:none;opacity:.7;stroke-linecap:round"/>
+<path d="M715.2,152 L715.2,194.8" class="coax"/><path d="M715.2,152 L715.2,194.8" class="coax-core"/>
+<path d="M715.2,245.2 L715.2,288" class="coax"/><path d="M715.2,245.2 L715.2,288" class="coax-core"/>
+<g transform="translate(715.2,220) rotate(-90) scale(1.4)"><rect x="-5.5" y="-18" width="11" height="14" rx="1" class="metal"/><rect x="-7" y="-18" width="14" height="5" rx="1" class="metal"/><rect x="-18" y="-6" width="36" height="12" rx="2" class="metal"/><rect x="-18" y="-7.5" width="6" height="15" rx="1" class="metal"/><rect x="12" y="-7.5" width="6" height="15" rx="1" class="metal"/><path d="M-15.5,-7.5 L-15.5,7.5 M15.5,-7.5 L15.5,7.5 M-7,-15.5 L7,-15.5" class="ridge"/></g>
+<g transform="translate(690,220) rotate(180) scale(1.4)"><rect x="0" y="-6.5" width="13" height="13" rx="1.5" class="metal"/><circle cx="3.6" cy="-7.4" r="1.5" class="metal"/><circle cx="3.6" cy="7.4" r="1.5" class="metal"/><rect x="13" y="-4.5" width="6" height="9" class="metal"/><path d="M26,0 L38,0" class="lead-c"/><path d="M19,-4.2 L26,-2.8 L26,2.8 L19,4.2 Z" class="boot"/></g>
+<text x="62" y="212" class="ts" text-anchor="middle">IR-pass filter</text>
+<text x="62" y="227" class="ts" text-anchor="middle">(mono camera,</text>
+<text x="62" y="242" class="ts" text-anchor="middle">infrared light):</text>
+<text x="62" y="257" class="ts" text-anchor="middle">screws onto the</text>
+<text x="62" y="272" class="ts" text-anchor="middle">lens's filter thread</text>
+<text x="166" y="212" class="ts" text-anchor="middle">lens, C-mount:</text>
+<text x="166" y="227" class="ts" text-anchor="middle">lock its zoom and</text>
+<text x="166" y="242" class="ts" text-anchor="middle">focus before</text>
+<text x="166" y="257" class="ts" text-anchor="middle">calibrating</text>
+<text x="318" y="108" class="ts b" text-anchor="middle">camera: FLIR Blackfly S</text>
+<text x="370" y="220" class="ts">tripod adapter</text>
+<text x="370" y="235" class="ts">(¼"-20)</text>
+<path d="M356,219 L366,216" class="lead"/>
+<text x="284" y="282" class="ts" text-anchor="end">mount: magnetic,</text>
+<text x="284" y="297" class="ts" text-anchor="end">clamp or rail</text>
+<text x="612" y="80" class="ts" text-anchor="middle">USB 3 locking cable, 3 m</text>
+<text x="736" y="86" class="ts">to the computer's</text>
+<text x="736" y="101" class="ts">USB 3 card</text>
+<text x="380" y="264" class="ts">trigger cable: a 6-pin plug</text>
+<text x="380" y="279" class="ts">to bare wires. Only Line3 and</text>
+<text x="380" y="294" class="ts">ground are used; check FLIR's</text>
+<text x="380" y="309" class="ts">pinout for their colours</text>
+<text x="568" y="160" class="ts" text-anchor="end">lever connectors:</text>
+<text x="568" y="175" class="ts" text-anchor="end">each joins a</text>
+<text x="568" y="190" class="ts" text-anchor="end">wire to a pin</text>
+<text x="704" y="278" class="ts" text-anchor="end">breakout:</text>
+<text x="704" y="293" class="ts" text-anchor="end">a BNC socket</text>
+<text x="704" y="308" class="ts" text-anchor="end">on a short lead</text>
+<text x="737.2" y="216" class="ts">T adapter on the</text>
+<text x="737.2" y="231" class="ts">BNC trigger line</text>
+<text x="727.2" y="156" class="ms">from the trigger board</text>
+<text x="727.2" y="286" class="ms">on to the next camera</text>
+</svg>

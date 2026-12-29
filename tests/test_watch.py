@@ -545,7 +545,7 @@ def test_a_disk_filled_in_bouts_is_counted_in_frames(monkeypatch, tmp_path):
 
 
 def bouts_with_spikeglx(rig, cycles):
-	# The ChronicRecord rig's kind of plan: one long bout then five short ones, one every 300 s. The cameras' videos
+	# ChronicRecord's kind of plan: one long bout then five short ones, one every 300 s. The cameras' videos
 	# fill the disk at 100 MB/s while they record, and SpikeGLX at 25 MB/s while the gate is open around them, frames
 	# or none (5 s before the cameras, 15 s after a short bout's, 5 s after a long one's)
 	def quiet(seconds):
@@ -1179,3 +1179,572 @@ def test_a_lone_camera_planned_pause(monkeypatch, tmp_path):
 	assert len(rig.Sent()) == 1
 	rig.watch.Stop()
 	assert rig.Sent()[-1].split("\n")[1] == "- Camera0: 722 frames" # no "no frame for ... pulses"
+
+
+# ------------------------------------------------------------------ a camera slower than the trigger
+
+def paced(rig, seconds, *fps):
+	# seconds of frames, camera c at fps[c] a second (0: none), the watch checking every EVERY_S; simulated time
+	due = rig.__dict__.setdefault("due", [0.0] * len(rig.names))
+	for step in range(int(round(seconds / 0.5))):
+		rig.clock.now += 0.5
+		for c, rate in enumerate(fps):
+			due[c] += rate * 0.5
+			n = int(due[c] + 1e-9)
+			due[c] -= n
+			if n:
+				rig.Frame(c, n)
+		rig.steps = getattr(rig, "steps", 0) + 1
+		if rig.steps % int(watch.EVERY_S / 0.5) == 0:
+			rig.watch.Check()
+
+
+def slow_rig(monkeypatch, tmp_path, n=4, **values):
+	return Rig(monkeypatch, tmp_path, names=["Camera{}".format(c) for c in range(n)],
+		**dict({"cameraTrigger": "Line3", "frameRate": 40}, **values)).Start()
+
+
+def alerts(rig, key=None):
+	# What alerts.log has of alerts (not notes): [(key, event, text)]
+	with open(os.path.join(rig.watch.folder, "alerts.log"), encoding="utf-8") as f:
+		events = [json.loads(line) for line in f]
+	return [(e["key"], e["event"], e["text"]) for e in events if e["key"] and key in (None, e["key"])]
+
+
+def test_a_camera_slower_than_the_trigger_from_the_start(monkeypatch, tmp_path):
+	# 27 of 40 frames a second, evenly: no gap in its timestamps, so nothing was said, and the end was a plain "ended"
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((40, 27.1, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 6, 40, 27.1, 40, 40)
+	assert len(rig.Sent()) == 1 # not in its first seconds
+	paced(rig, 4, 40, 27.1, 40, 40)
+	assert rig.Sent()[1:] == [":large_orange_circle: *Test rig*: Camera1: 27.0 frames/s for the last 6 s, while the "
+		"triggered cameras that keep up made 40.0. It is slower than the trigger, so its frame numbers are ever later "
+		"moments than the other cameras'. Check its exposure time and, for a FLIR camera, its USB limit "
+		"(cameraLinkLimitMBps)."]
+	paced(rig, 110, 40, 27.1, 40, 40)
+	assert len(rig.Sent()) == 2 # once
+	assert [p["key"] for p in rig.watch.Status("recording")["open"]] == ["Camera1/slow"]
+	rig.watch.Stop()
+	lines = rig.Sent()[-1].split("\n")
+	assert lines[0].startswith(":large_orange_circle: ") and lines[0].endswith(", with a camera slower than the trigger:")
+	assert lines[1:] == ["- Camera0: 4800 frames", "- Camera1: 3252 frames, slower than the trigger for 1 min 58 s: "
+		"27.1 frames/s, not 40.0", "- Camera2: 4800 frames", "- Camera3: 4800 frames"]
+	assert alerts(rig, "cameras/slow") == [("cameras/slow", "total",
+		"1 of 4 cameras slower than the trigger: Camera1 27.1 of 40.0 frames/s")]
+
+
+def test_a_camera_that_becomes_slow_and_recovers(monkeypatch, tmp_path):
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40) # its first frames were on time: only its count says it now
+	paced(rig, 60, 40, 40, 40, 40)
+	paced(rig, watch.SLOW_HOLD_S, 40, 40, 30, 40)
+	assert len(rig.Sent()) == 1 # not yet: it could be one stop
+	paced(rig, 8, 40, 40, 30, 40)
+	assert len(rig.Sent()) == 2 and ": Camera2: 30.0 frames/s for the last 20 s, while the triggered cameras that keep " \
+		"up made 40.0. " in rig.Sent()[1]
+	paced(rig, 20, 40, 40, 40, 40)
+	assert "Camera2/slow" in rig.watch.Open() # over once it has kept up for 2 min
+	paced(rig, watch.SLOW_CLEAR_S, 40, 40, 40, 40)
+	assert "Camera2/slow" not in rig.watch.Open()
+	assert rig.Sent()[-1].endswith("Camera2: as many frames as the other triggered cameras again (40.0 a second)")
+	rig.watch.Stop() # and the end still says it: from there on its video is out of step
+	assert rig.Sent()[-1].split("\n")[0].endswith(", with a camera slower than the trigger:")
+	assert "- Camera2: " in rig.Sent()[-1] and ", slower than the trigger for " in rig.Sent()[-1]
+
+
+def test_a_camera_slow_at_first_waits_like_any_other_once_it_has_kept_up(monkeypatch, tmp_path):
+	# Its first frames' period says nothing about a stop an hour later
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((40, 30, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 20, 40, 30, 40, 40)
+	assert "Camera1/slow" in rig.watch.Open()
+	paced(rig, watch.SLOW_CLEAR_S + 20, 40, 40, 40, 40)
+	assert "Camera1/slow" not in rig.watch.Open()
+	paced(rig, 4, 40, 0, 40, 40)
+	paced(rig, 30, 40, 40, 40, 40)
+	assert "Camera1/slow" not in rig.watch.Open() and len(rig.Sent()) == 3
+
+
+@pytest.mark.parametrize("stop", [1, 4, 9])
+def test_one_stop_is_not_a_slow_camera(monkeypatch, tmp_path, stop):
+	# No frame for up to alertNoFramesSec (10 s), once: its missed pulses are an alert of their own
+	rig = slow_rig(monkeypatch, tmp_path)
+	paced(rig, 30, 40, 40, 40, 40)
+	paced(rig, stop, 40, 0, 40, 40)
+	paced(rig, 60, 40, 40, 40, 40)
+	rig.watch.Stop()
+	assert len(rig.Sent()) == 2 and "slower" not in rig.Sent()[-1]
+
+
+def test_a_camera_that_catches_up_was_not_slow(monkeypatch, tmp_path):
+	# Its process held up for 8 s, then every frame it had waiting at once
+	rig = slow_rig(monkeypatch, tmp_path)
+	paced(rig, 30, 40, 40, 40, 40)
+	paced(rig, 8, 40, 0, 40, 40)
+	rig.Frame(1, 320)
+	paced(rig, 30, 40, 40, 40, 40)
+	rig.watch.Stop()
+	assert len(rig.Sent()) == 2 and "slower" not in rig.Sent()[-1]
+
+
+def test_a_camera_with_no_frames_or_gone_is_not_called_slow(monkeypatch, tmp_path):
+	rig = slow_rig(monkeypatch, tmp_path)
+	paced(rig, 30, 40, 40, 40, 40)
+	paced(rig, 60, 40, 0, 40, 40)
+	assert ["no frame for" in t for t in rig.Sent()[1:]] == [True]
+	paced(rig, 30, 40, 40, 40, 40)
+	rig.rows[2].State(status.LOST)
+	paced(rig, 60, 40, 40, 0, 40)
+	rig.watch.Stop()
+	assert not any("slower" in t for t in rig.Sent()) and "Camera2/ended" in rig.watch.Open()
+
+
+def test_cameras_without_a_trigger_have_rates_of_their_own(monkeypatch, tmp_path):
+	# A RatCam and a free-running camera beside three triggered ones, slower and faster than the trigger
+	cams = [dict(cameraName="Camera{}".format(c), cameraMake=make, cameraTrigger=trigger) for c, (make, trigger) in
+		enumerate([("flir", "Line3")] * 3 + [("ratcam", "Line3"), ("flir", "None")])]
+	rig = slow_rig(monkeypatch, tmp_path, n=5, cams=cams)
+	paced(rig, 60, 40, 40, 40, 20, 60)
+	rig.watch.Stop()
+	assert len(rig.Sent()) == 2 and "slower" not in rig.Sent()[-1]
+
+
+def test_one_camera_too_fast_does_not_make_the_others_slow(monkeypatch, tmp_path):
+	# Camera0's trigger mode didn't take, say, and it free-runs at 60: the other three keep to the trigger
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((60, 40, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 60, 60, 40, 40, 40)
+	rig.watch.Stop()
+	assert len(rig.Sent()) == 2 and "slower" not in rig.Sent()[-1]
+
+
+def test_the_only_triggered_camera_has_none_to_be_slower_than(monkeypatch, tmp_path):
+	rig = slow_rig(monkeypatch, tmp_path, n=1)
+	paced(rig, 60, 27)
+	rig.watch.Stop()
+	assert len(rig.Sent()) == 2 and "slower" not in rig.Sent()[-1]
+
+
+def test_a_trigger_that_runs_in_bouts(monkeypatch, tmp_path):
+	# 10 s of frames, a 50 s pause: no camera is slow in it, and one that is is found all the same, at its real rate
+	rig = slow_rig(monkeypatch, tmp_path, alertTriggerPauseSec=30, alertNoFramesSec=100)
+	for _ in range(4):
+		paced(rig, 10, 40, 40, 40, 40)
+		paced(rig, 50, 0, 0, 0, 0)
+	assert len(rig.Sent()) == 1
+	for _ in range(5):
+		paced(rig, 10, 40, 40, 30, 40)
+		paced(rig, 50, 0, 0, 0, 0)
+	assert len(rig.Sent()) == 2 and ": Camera2: 30.0 frames/s for the last " in rig.Sent()[1]
+	assert "keep up made 40.0" in rig.Sent()[1]
+
+
+def test_a_stop_before_a_long_pause_is_not_a_slow_camera(monkeypatch, tmp_path):
+	# The time the trigger paused says nothing about a camera: it isn't time that it was slow
+	rig = slow_rig(monkeypatch, tmp_path, alertTriggerPauseSec=30, alertNoFramesSec=400)
+	paced(rig, 30, 40, 40, 40, 40)
+	paced(rig, 2, 40, 0, 40, 40)
+	paced(rig, 2, 40, 40, 40, 40)
+	paced(rig, 300, 0, 0, 0, 0)
+	paced(rig, 30, 40, 40, 40, 40)
+	rig.watch.Stop()
+	assert not any("slower" in t for t in rig.Sent())
+
+
+def test_slow_cameras_at_once_are_one_message(monkeypatch, tmp_path):
+	# Two on one USB hub, say
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((40, 27, 27, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 60, 40, 27, 27, 40)
+	assert len(rig.Sent()) == 2
+	assert rig.Sent()[1].split("\n")[0].endswith("2 cameras at once: slower than the trigger, so their frame numbers are "
+		"ever later moments than the other cameras'.")
+	assert rig.Sent()[1].split("\n")[1].startswith("- Camera1: 27.0 frames/s for the last ")
+	rig.watch.Stop()
+	assert rig.Sent()[-1].split("\n")[0].endswith(", with 2 cameras slower than the trigger:")
+
+
+def test_the_slow_camera_records_on_after_the_others(monkeypatch, tmp_path):
+	# Each camera records recTimeInSec x frameRate frames, so a slow one ends later: with as many frames as the others,
+	# and none of them left to compare with. Still slow, to the end
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((40, 30, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 60, 40, 30, 40, 40)
+	for c in (0, 2, 3):
+		rig.rows[c].State(status.ENDED)
+	paced(rig, 20, 0, 30, 0, 0)
+	assert "Camera1/slow" in rig.watch.Open() and len(rig.Sent()) == 2
+	rig.rows[1].State(status.ENDED)
+	rig.watch.Stop()
+	assert "- Camera1: 2400 frames, slower than the trigger for 58 s: 30.0 frames/s, not 40.0" in rig.Sent()[-1]
+	assert "- Camera0: 2400 frames\n" in rig.Sent()[-1]
+
+
+def test_a_recording_too_short_to_say_it_meanwhile(monkeypatch, tmp_path):
+	# 5 s, to try the rig: by its own frame period, at the end
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((40, 27.1, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 5, 40, 27.1, 40, 40)
+	rig.watch.Stop()
+	assert len(rig.Sent()) == 2 and rig.Sent()[-1].split("\n")[0].endswith(", with a camera slower than the trigger:")
+	assert "\n- Camera1: 135 frames, slower than the trigger: 27.1 frames/s, not 40.0\n" in rig.Sent()[-1]
+
+
+def test_a_camera_that_misses_every_third_pulse_is_one_alert(monkeypatch, tmp_path):
+	# Two pulses with a frame, one without: it misses a pulse again before the last has settled, so nothing was said
+	# until the end. Now it is a slow camera; its missed pulses are counted, not a second alert
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	for _ in range(80):
+		rig.Pause(1, 6)
+		paced(rig, 0.5, 40, 26, 40, 40)
+	assert len(rig.Sent()) == 2 and ": Camera1: " in rig.Sent()[1] and "slower than the trigger" in rig.Sent()[1]
+	rig.watch.Stop()
+	assert len(rig.Sent()) == 3 and ", no frame for 480 trigger pulses the other cameras got" in rig.Sent()[-1]
+
+
+def test_a_camera_that_keeps_missing_a_pulse_is_said_while_it_records(monkeypatch, tmp_path):
+	# 1 pulse in 40, too few to be slow: never a second without a new one, so it was only said as the recording ended
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	for _ in range(70):
+		rig.Pause(1, 1)
+		paced(rig, 0.5, 40, 38, 40, 40)
+		rig.clock.now += 0.4
+		rig.Frame(0, 16), rig.Frame(2, 16), rig.Frame(3, 16), rig.Frame(1, 16)
+	assert len(rig.Sent()) == 2 and ": Camera1: no frame for 40 trigger pulses (1.00" in rig.Sent()[1]
+	assert " s) that the other cameras got, the latest just before its frame " in rig.Sent()[1]
+
+
+def test_a_missed_pulse_alert_becomes_the_slow_cameras(monkeypatch, tmp_path):
+	# A camera that first misses a few pulses, and then can't keep up: the first alert ends as the second begins
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	paced(rig, 30, 40, 40, 40, 40)
+	rig.Pause(1, 3)
+	paced(rig, 4, 40, 40, 40, 40)
+	assert list(rig.watch.Open()) == ["Camera1/missed"]
+	paced(rig, 30, 40, 30, 40, 40)
+	assert list(rig.watch.Open()) == ["Camera1/slow"]
+	assert rig.Sent()[-2].endswith("Camera1: it goes on, and is said as a slow camera from now on")
+	assert ": Camera1: 30.0 frames/s for the last " in rig.Sent()[-1]
+
+
+def slow_pause(rig, pulses, slow, by):
+	# The trigger pauses for so many pulses; camera slow counts them in its own, longer period: as `by`
+	for c in range(len(rig.names)):
+		rig.Pause(c, by if c == slow else pulses)
+
+
+def test_a_pause_with_a_slow_camera_blames_no_camera(monkeypatch, tmp_path):
+	# June 2026: the trigger paused for 48 pulses after the first frame. The camera at 27 fps counted 32 of its own
+	# longer periods, which was taken as the pause, and the cameras that keep up were each said to have missed the
+	# other 16 "that the other cameras got"
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((40, 27.1, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	slow_pause(rig, 48, slow=1, by=32)
+	paced(rig, 4, 40, 27.1, 40, 40)
+	assert len(rig.Sent()) == 2 and rig.Sent()[1].startswith(":large_orange_circle: *Test rig*: The trigger paused: all 4 "
+		"cameras got no frame for the same 48 pulses (1.20 s), just before frame 1, ")
+	paced(rig, 60, 40, 27.1, 40, 40)
+	rig.watch.Stop()
+	assert "the other cameras got" not in "\n".join(rig.Sent())
+	assert "- The trigger paused 1 time: 48 pulses without a frame in every camera (1.20 s)" in rig.Sent()[-1]
+
+
+def test_a_pause_a_slow_camera_did_not_count(monkeypatch, tmp_path):
+	# Its first frame came only after the pause
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((40, 27.1, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	for c in (0, 2, 3):
+		rig.Pause(c, 48)
+	paced(rig, 4, 40, 27.1, 40, 40)
+	assert "The trigger paused: all 3 cameras that keep up with the trigger got no frame for the same 48 pulses" in \
+		rig.Sent()[1] and len(rig.Sent()) == 2
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_one_good_camera_and_a_slow_one(monkeypatch, tmp_path, both):
+	# Both without a frame at the same time: the trigger paused. The good one alone: no other camera on the trigger to
+	# say which it was
+	rig = slow_rig(monkeypatch, tmp_path, n=2)
+	for c, fps in enumerate((40, 27.1)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 2, 40, 27.1)
+	rig.Pause(0, 48)
+	if both:
+		rig.Pause(1, 32)
+	paced(rig, 4, 40, 27.1)
+	said = rig.Sent()[1]
+	assert ("The trigger paused: all 2 cameras got no frame for the same 48 pulses (1.20 s), just before frame 81, " in
+		said) == both # (the slow one's next is frame 55)
+	assert ("Camera0: no frame for 48 trigger pulses (1.20 s), just before frame 81: the trigger paused, or the camera "
+		"missed them." in said) == (not both)
+	rig.watch.Stop()
+	assert "the other cameras got" not in "\n".join(rig.Sent()) and not alerts(rig, "cameras/missed")
+
+
+# Found missing by mutation testing (27 December 2026): bugs planted in campy/watch.py that every test above passed with
+
+def test_a_slow_cameras_rates_leave_out_the_checks_a_pause_ends_in(monkeypatch, tmp_path):
+	# The trigger pauses 3.5 s in every 11, so checks fall anywhere in it: the rates said are those while it ran
+	rig = slow_rig(monkeypatch, tmp_path, alertTriggerPauseSec=2, alertNoFramesSec=100)
+	for _ in range(8):
+		paced(rig, 7.5, 40, 30, 40, 40)
+		paced(rig, 3.5, 0, 0, 0, 0)
+	rig.watch.Stop()
+	assert ", slower than the trigger for " in rig.Sent()[-1] and ": 30.0 frames/s, not 40.0" in rig.Sent()[-1]
+
+
+def test_a_camera_slow_twice_is_said_with_both_in_all(monkeypatch, tmp_path):
+	rig = slow_rig(monkeypatch, tmp_path)
+	paced(rig, 30, 40, 40, 40, 40)
+	paced(rig, 40, 40, 30, 40, 40)
+	paced(rig, 200, 40, 40, 40, 40)
+	paced(rig, 40, 40, 20, 40, 40)
+	rig.watch.Stop()
+	assert sum(": Camera1: " in t and "slower than the trigger" in t for t in rig.Sent()[:-1]) == 2
+	assert "- Camera1: 11200 frames, slower than the trigger for 1 min 24 s: 25.7 frames/s, not 40.0" in rig.Sent()[-1]
+
+
+def test_a_camera_back_from_being_gone_starts_afresh(monkeypatch, tmp_path):
+	# Slow for 16 s, too short to say; unplugged, and back: those seconds don't count towards the next ones
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	paced(rig, 30, 40, 40, 40, 40)
+	paced(rig, 16, 40, 30, 40, 40)
+	rig.rows[1].State(status.LOST)
+	paced(rig, 10, 40, 0, 40, 40)
+	rig.rows[1].Reconnected(1, 0)
+	rig.rows[1].State(status.GRABBING)
+	paced(rig, 14, 40, 30, 40, 40)
+	assert "Camera1/slow" not in rig.watch.Open()
+	paced(rig, 16, 40, 30, 40, 40)
+	assert "Camera1/slow" in rig.watch.Open()
+
+
+def test_a_pause_with_a_camera_faster_than_the_trigger_blames_no_camera(monkeypatch, tmp_path):
+	# It free-runs at 60, and counts 72 of its own shorter periods in a pause of 48 pulses
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((60, 40, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 20, 60, 40, 40, 40)
+	slow_pause(rig, 48, slow=0, by=72)
+	paced(rig, 4, 60, 40, 40, 40)
+	assert len(rig.Sent()) == 2 and "The trigger paused: all 4 cameras got no frame for the same 48 pulses" in rig.Sent()[1]
+	rig.watch.Stop()
+	assert "the other cameras got" not in "\n".join(rig.Sent())
+
+
+def recovered(monkeypatch, tmp_path):
+	# Camera1 slow, said, and keeping up again for 20 s: its alert is open for 2 min more
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	paced(rig, 30, 40, 40, 40, 40)
+	paced(rig, 30, 40, 30, 40, 40)
+	paced(rig, 20, 40, 40, 40, 40)
+	assert "Camera1/slow" in rig.watch.Open() and not rig.watch.SlowNow(1)
+	return rig
+
+
+def test_pulses_missed_just_after_a_camera_recovered_are_said(monkeypatch, tmp_path):
+	rig = recovered(monkeypatch, tmp_path)
+	rig.Pause(1, 3)
+	paced(rig, 4, 40, 40, 40, 40)
+	assert "Camera1: no frame for 3 trigger pulses (0.07 s) that the other cameras got, just before its " in rig.Sent()[-1]
+
+
+def test_a_camera_slow_again_just_after_it_recovered_waits_again(monkeypatch, tmp_path):
+	# One stop of a few seconds then doesn't hold its alert open
+	rig = recovered(monkeypatch, tmp_path)
+	paced(rig, 14, 40, 30, 40, 40)
+	assert not rig.watch.SlowNow(1)
+	paced(rig, 10, 40, 30, 40, 40)
+	assert rig.watch.SlowNow(1)
+
+
+def missing_all_the_time(rig, seconds):
+	# Camera1 takes no frame at every third pulse or so, the others at each
+	for _ in range(int(seconds / 0.5)):
+		rig.Pause(1, 6)
+		paced(rig, 0.5, 40, 26, 40, 40)
+
+
+def missing_camera(monkeypatch, tmp_path):
+	# Camera1 said to be slow, by its count: it goes on missing pulses
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	missing_all_the_time(rig, 40)
+	assert list(rig.watch.Open()) == ["Camera1/slow"]
+	return rig
+
+
+def test_a_good_cameras_missed_pulses_do_not_wait_for_the_slow_one(monkeypatch, tmp_path):
+	rig = missing_camera(monkeypatch, tmp_path)
+	rig.Pause(0, 3)
+	missing_all_the_time(rig, 4)
+	assert "Camera0: no frame for 3 trigger pulses (0.07 s) that the other cameras got, just before its " in rig.Sent()[-1]
+	assert "Camera1/missed" not in rig.watch.Open()
+
+
+def test_a_pause_is_over_though_a_slow_camera_goes_on_missing_pulses(monkeypatch, tmp_path):
+	rig = missing_camera(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.Pause(c, 48)
+	missing_all_the_time(rig, 4)
+	assert "The trigger paused: all 4 cameras got no frame for the same 48 pulses" in rig.Sent()[-1]
+	missing_all_the_time(rig, watch.MISSED_CLEAR_S + 4)
+	assert rig.Sent()[-1].endswith("Trigger: no pause for 2 min (1 in all)")
+	rig.watch.Stop() # the pause's 48 are not among those it missed: 6 every half second
+	assert ", no frame for {} trigger pulses the other cameras got".format(int(6 * 2 * (40 + 4 + watch.MISSED_CLEAR_S + 4))) in \
+		rig.Sent()[-1]
+
+
+def test_a_pause_with_a_camera_that_misses_pulses_before_and_after_it(monkeypatch, tmp_path):
+	# Camera1 misses two pulses in the 2 s before the pause and two in the 2 s after it, all before a check says any: the pause is still
+	# every camera's, and Camera1's own four are said
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	paced(rig, 20, 40, 40, 40, 40)
+	rig.Pause(1, 1)
+	rig.watch.Check()
+	rig.clock.now += 0.9
+	rig.Pause(1, 1)
+	rig.watch.Check()
+	rig.clock.now += 0.9
+	for c in range(4):
+		rig.Pause(c, 48)
+	rig.watch.Check()
+	rig.clock.now += 0.9
+	rig.Pause(1, 1)
+	rig.watch.Check()
+	rig.clock.now += 0.9
+	rig.Pause(1, 1)
+	rig.watch.Check()
+	rig.clock.now += 1.1
+	rig.watch.Check()
+	said = "\n".join(rig.Sent())
+	assert "The trigger paused: all 4 cameras got no frame for the same 48 pulses (1.20 s), just before frame 801, " in said
+	assert [k for k in rig.watch.Open() if k.endswith("/missed")] == ["Camera1/missed"]
+	assert rig.watch.missedAlone == {1: 4}
+
+
+def test_pulses_all_the_others_missed_while_one_camera_got_them_are_no_pause(monkeypatch, tmp_path):
+	# Camera1 misses a pulse now and then, and has frames all through the time the three others have none: the trigger ran
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	paced(rig, 20, 40, 40, 40, 40)
+	for t in range(5):
+		rig.Pause(1, 1)
+		if t == 2:
+			for c in (0, 2, 3):
+				rig.Pause(c, 48)
+		rig.watch.Check()
+		rig.clock.now += 0.9
+	rig.clock.now += 0.3
+	rig.watch.Check()
+	assert "trigger/paused" not in rig.watch.Open()
+	assert sorted(k for k in rig.watch.Open()) == ["Camera{}/missed".format(c) for c in range(4)]
+
+
+def test_one_cameras_missed_pulses_are_over_though_anothers_go_on(monkeypatch, tmp_path):
+	# Camera1 misses a pulse every 1.5 s, too few to be slow; Camera0 missed 3, once
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	rig.Pause(0, 3)
+	for _ in range(int((watch.MISSED_CLEAR_S + 10) / 1.5)):
+		rig.Pause(1, 1)
+		paced(rig, 1.5, 40, 39, 40, 40)
+	assert list(rig.watch.Open()) == ["Camera1/missed"]
+	assert any(t.endswith("Camera0: no trigger pulse missed for 2 min (3 in all)") for t in rig.Sent())
+
+
+def test_a_later_pause_is_said_at_the_frame_of_the_cameras_that_keep_up(monkeypatch, tmp_path):
+	# 20 s in, the slow camera is at frame 542, and the others at 800
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((40, 27.1, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 20, 40, 27.1, 40, 40)
+	slow_pause(rig, 48, slow=1, by=32)
+	paced(rig, 4, 40, 27.1, 40, 40)
+	assert "got no frame for the same 48 pulses (1.20 s), just before frame 801, " in rig.Sent()[-1]
+
+
+def test_a_shared_pause_the_slow_camera_comes_late_out_of(monkeypatch, tmp_path):
+	# Its next frame is over a second after the others': whether they paused together is for the others to say
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((40, 27.1, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 4, 40, 27.1, 40, 40)
+	for c in (0, 2, 3):
+		rig.Pause(c, 48)
+	rig.clock.now += 1.3
+	rig.Pause(1, 60)
+	rig.watch.Check()
+	assert len(rig.Sent()) == 2 and "The trigger paused: all 4 cameras got no frame for the same 48 pulses" in rig.Sent()[1]
+
+
+def test_a_shared_pause_with_a_late_slow_camera_and_one_pulse_more_missed(monkeypatch, tmp_path):
+	# Two cameras that keep up, one of which misses a pulse more just after the pause, and the slow one late out of it
+	rig = slow_rig(monkeypatch, tmp_path, n=3)
+	for c, fps in enumerate((40, 27.1, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 4, 40, 27.1, 40)
+	for c in (0, 2):
+		rig.Pause(c, 48)
+	rig.watch.Check()
+	rig.clock.now += 0.9
+	rig.Frame(0, 36), rig.Frame(2, 36)
+	rig.watch.Check()
+	rig.clock.now += 0.4
+	rig.Frame(0, 16), rig.Frame(2, 14)
+	rig.Pause(1, 60)
+	rig.Pause(2, 1)
+	rig.watch.Check()
+	rig.clock.now += 1.1
+	rig.Frame(0, 44), rig.Frame(1, 30), rig.Frame(2, 44)
+	rig.watch.Check()
+	assert "The trigger paused: all 3 cameras got no frame for the same 48 pulses" in rig.Sent()[1]
+	assert list(rig.watch.Open()) == ["trigger/paused", "Camera2/missed"] and rig.watch.missedAlone == {2: 1}
+
+
+def test_a_camera_faster_than_the_trigger_is_not_called_slower_at_the_end(monkeypatch, tmp_path):
+	# 5 s, too short to have seen it keep up
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c, fps in enumerate((60, 40, 40, 40)):
+		rig.rows[c].Period(1 / fps)
+	paced(rig, 5, 60, 40, 40, 40)
+	rig.watch.Stop()
+	assert len(rig.Sent()) == 2 and "slower" not in rig.Sent()[-1] and not alerts(rig, "cameras/slow")
+
+
+def test_one_stop_as_a_recording_ends_is_not_a_slow_camera(monkeypatch, tmp_path):
+	# 4 s without a frame, and a few seconds later the end: its missed pulses are said, and are all there is to say
+	rig = slow_rig(monkeypatch, tmp_path)
+	for c in range(4):
+		rig.rows[c].Period(1 / 40)
+	paced(rig, 20, 40, 40, 40, 40)
+	paced(rig, 4, 40, 0, 40, 40)
+	rig.Pause(1, 159)
+	paced(rig, 4, 40, 40, 40, 40)
+	rig.watch.Stop()
+	assert ", no frame for 159 trigger pulses the other cameras got" in rig.Sent()[-1] and "slower" not in rig.Sent()[-1]

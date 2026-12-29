@@ -38,6 +38,8 @@ void SimCamHold();
 // The USB link dropped and attached again (campy_outputs' linkwatch): printed as "usb <microseconds> detach|attach"
 void SimUsbDetach();
 void SimUsbAttach();
+// Whether the UART (Serial0) has had a framing error since the last look, as the ESP32's raw interrupt bit says it
+bool SimUartError();
 void noInterrupts();
 void interrupts();
 // A PIO state machine's queue (chronic_timer.ino, compiled with SIM_PIO): see sim.cpp
@@ -48,7 +50,10 @@ bool SimPioStalled();
 void SimPioClearStall();
 
 struct SimSerial {
+	int link; // 0: Serial (USB), 1: Serial0 (the UART on D0/D1), there only when sim.cpp is asked for it (SIM_UART)
 	void begin(uint32_t) {}
+	void setRxBufferSize(int) {}
+	void setTxBufferSize(int) {}
 	int available();
 	int read();
 	// What USB takes now without waiting (SIM_USB_TX, see sim.cpp); a large number when it isn't set
@@ -67,4 +72,4 @@ struct SimSerial {
 	void print(double value);
 	template <typename T> void println(T value) { print(value); print("\r\n"); }
 };
-extern SimSerial Serial;
+extern SimSerial Serial, Serial0;

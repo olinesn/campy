@@ -263,6 +263,18 @@ def Channels(settings, say=None):
 	return out, heartbeat
 
 
+def CutShort(path):
+	# Whether this file's last line has no end: a disk full for a moment took only its first part. The next one goes on a
+	# line of its own, or neither can be read
+	try:
+		with open(path, "rb") as f:
+			size = f.seek(0, os.SEEK_END)
+			f.seek(max(0, size - 1))
+			return f.read() not in (b"", b"\n")
+	except OSError:
+		return False # it may be written, but not read: as before
+
+
 def Duration(seconds):
 	s = int(round(max(0, seconds)))
 	if s < 60:
@@ -287,6 +299,7 @@ class Alert:
 		self.said = None # when its first message went out (None: not sent: below the channels' level, or capped)
 		self.reminded = now
 		self.handles = {} # channel index: what its Update needs
+		self.sending = set() # the channels (index) whose first message hasn't gone yet: no handle so far
 		self.resolving = None # (when Resolved was called, its text): sent after hold
 		self.first = None # its first message, as sent (the edit at its resolution strikes it through)
 		self.flapping = False
@@ -414,8 +427,9 @@ class Notifier:
 					hold = FLAP_S if alert.flapping else self.hold
 					if now - at >= hold:
 						del self.alerts[key]
-						if alert.said is not None:
-							self.Say(alert, "resolved", text, now=at)
+						# One that no channel took too (there is none, or it was below their level): into the log, whose reader
+						# (endsummary.Alerts) took it for still open. That sends nothing, unless it had become worse and was sent
+						self.Say(alert, "resolved", text, now=at)
 						self.SaveState()
 			# Reminders: of the problems still there, said REMIND_S ago or longer; several in one message
 			due = [a for a in self.alerts.values() if a.resolving is None and a.said is not None and a.remind
@@ -483,11 +497,17 @@ class Notifier:
 			# (Slack's ~...~ ends at a line's end)
 			original = alert.first or "{} {}{}".format(ICONS[alert.severity], where, alert.text)
 			struck = "\n".join("~{}~".format(line) if line.strip() else line for line in original.split("\n"))
-			for index, handle in list(alert.handles.items()):
-				channel = self.channels[index]
-				edited = "{} {} resolved after {}".format(struck, ICONS["resolved"], Duration(now - alert.since))
-				self.Queue(Job(lambda c=channel, h=handle, t=edited: self.Try(c, "update", lambda: c.Update(h, t)),
-					kind="update", key=alert.key))
+			edited = "{} {} resolved after {}".format(struck, ICONS["resolved"], Duration(now - alert.since))
+			for index in sorted(alert.sending.union(alert.handles)):
+
+				def Edit(c=self.channels[index], i=index):
+					# The handle is read only now: a problem resolved before its first message had gone (queued before
+					# this, so sent by now) had none yet
+					with self.lock:
+						handle = alert.handles.get(i)
+					if handle:
+						self.Try(c, "update", lambda: c.Update(handle, edited))
+				self.Queue(Job(Edit, kind="update", key=alert.key))
 		if first:
 			alert.first = body
 		if self.Deliver(alert.severity, body, alert if first else None, key=alert.key, kind=kind) and first:
@@ -523,13 +543,17 @@ class Notifier:
 		urgent = urgent or critical
 		for i in targets:
 			channel = self.channels[i]
+			if alert is not None:
+				alert.sending.add(i)
 
 			def Send(c=channel, i=i):
 				handle = self.Try(c, kind, lambda: c.Send(body), urgent=urgent)
-				if alert is not None and handle:
+				if alert is not None:
 					with self.lock:
-						alert.handles[i] = handle
-						self.SaveState()
+						alert.sending.discard(i)
+						if handle:
+							alert.handles[i] = handle
+							self.SaveState()
 			self.Queue(Job(Send, urgent, severity, key, kind, body))
 		return True
 
@@ -618,16 +642,18 @@ class Notifier:
 	def Log(self, severity, key, kind, status, body):
 		# One JSON line: time, key, severity, event (problem, worse, flapping, still, resolved, note, ping, ...),
 		# state (open, resolved; none for a note), status (queued, sent to ..., FAILED on ...), text
+		# False: it could not be written
 		if not self.log:
-			return
+			return True
 		line = {"time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "key": key,
 			"severity": severity, "event": kind, "state": STATES.get(kind), "status": status,
 			"text": re.sub(r"^:[a-z_]+: (\*[^*]*\*: )?", "", body) if body else None}
 		try:
 			with open(self.log, "a", encoding="utf-8") as f:
-				f.write(strictjson.dumps(line) + "\n")
+				f.write(("\n" if CutShort(self.log) else "") + strictjson.dumps(line) + "\n")
 		except OSError:
-			pass
+			return False
+		return True
 
 	# ------------------------------------------------------------------ state, between runs
 

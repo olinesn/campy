@@ -14,17 +14,47 @@ the tests read and change. Its SpikeGLX:
               without them); stuck: selectDevices leaves devices as they are
   running     a run started (startRun), its OneBox stream at 30,303 samples a
               second from then; dir, run: its data folder and run name
+  preroll_s   a run's samples counted from this many seconds before its
+              startRun (default 0): with 3.5, campy's Start finds the trigger's
+              margin plus 2 s of samples at once instead of waiting 3 s for them
+              (tests/test_devices.py, where only the start's own test waits)
+  no_stream   its run goes, but its OneBox's stream never comes: its rate and
+              its samples fail with SpikeGLX's own error, as once on a rig
+              (docs/chronicrecord-run-book.html)
+  stop_s      a run goes on this long after stopRun has answered (default 0):
+              SpikeGLX answers first, then stops the run (its CmdServer.cpp)
   enabled     recording enabled; the tests' stand-in Pico writes a .bin file
               into dir at each rise of the gate while it is
   ap_npy      a probe's AP samples (.npy, int16 [samples, channels]), for
               campy/ephyslive.py: its stream (js 2, ip 0) at 30,000 samples
-              a second from the run's start, the file over and over; fetch
-              gives the last BUFFER_S seconds of it
+              a second from the run's start, the file over and over. Like
+              SpikeGLX's, fetch keeps the last BUFFER_S seconds of it
+              (FILTERED_BUFFER_S of the filtered band, js -2), and fails a
+              read that starts before them with too_late's error (default
+              SpikeGLX's own) rather than give the oldest it still has;
+              gives_oldest: answers such a read from the oldest sample it
+              still has instead (a fetch that starts later than asked, as
+              this stand-in once did), for both streams
+  refuses_ahead  fetch fails a read that starts at or past the newest sample
+              (none has come yet), for both streams, instead of answering it
+              with no samples (default false). It models a SpikeGLX that says
+              "nothing yet" with an error; by its source (CmdServer.cpp's
+              fetch, AIQ.cpp's getNSampsFromCt) the real one gives no samples
+  t_run       when the run's first sample came; null in a run (running true):
+              still starting, its count 0 and each fetch without samples, as
+              SpikeGLX's is while it sets its probes up
   camera      the OneBox's camera pulses (js 1: XA0-11, XD0, SY0, at 30,303 a
               second), on XD0's bit "bit": {"fps": 60, "bit": 2, "bouts":
               [[start s from the run's start, pulses], ...]}, each pulse 3 ms
-              from the sample at or after its time; mapSample: the same
-              moment on another stream, both counted from the run's start
+              from the sample at or after its time; fetch keeps its last
+              BUFFER_S seconds and fails an older read as the probe's does;
+              mapSample: the same moment on another stream, both counted from
+              the run's start
+
+Its clock (Now: a run's start, and so its sample counts) is the
+computer's, unless a test puts a simulated one in its place
+(tests/test_ephyslive.py), so that a busy computer can't put a reader
+behind.
 """
 
 import ctypes, json, os, time
@@ -34,9 +64,16 @@ import numpy as np
 RATE = 30303.0
 IMEC_RATE = 30000.0
 UV = 0.62 / 8192 / 80 # volts per count: a Neuropixels 2.0 probe's
-BUFFER_S = 4.0
+BUFFER_S = 4.0 # SpikeGLX keeps a stream's last 8 s (2 s at the least, on a computer short of memory)
+FILTERED_BUFFER_S = 0.5 # and its filtered AP band's (js -2) last 0.5 s, unless set longer (its IM Setup tab)
 DEFAULT = {"open": True, "validated": True, "trigMode": "2", "running": False, "enabled": False, "dir": "", "run": "",
-	"t_run": None, "calls": [], "devices": "(20,1,1)(20,obx)", "no_addrs": False, "stuck": False}
+	"no_stream": False, "stop_s": 0, "t_stop": None,
+	"t_run": None, "calls": [], "devices": "(20,1,1)(20,obx)", "no_addrs": False, "stuck": False, "preroll_s": 0,
+	"too_late": "FETCH: Too late.", "gives_oldest": False, "refuses_ahead": False}
+
+
+def Now():
+	return time.time()
 
 
 def Path():
@@ -97,7 +134,11 @@ def c_sglx_getError(h):
 
 
 def c_sglx_isRunning(ref, h):
-	Set(ref, Load()["running"])
+	state = Load()
+	if state["t_stop"] is not None and Now() >= state["t_stop"]: # stopRun's, stop_s ago
+		state.update(running=False, enabled=False, t_stop=None)
+		Save(state)
+	Set(ref, state["running"])
 	return True
 
 
@@ -165,8 +206,16 @@ def c_sglx_setRunName(h, name):
 	return True
 
 
+def c_sglx_getRunName(ref, h):
+	Set(ref, Load()["run"].encode())
+	return True
+
+
 def c_sglx_startRun(h, name):
-	Call("startRun", running=True, t_run=time.time(), enabled=False)
+	if Load()["running"]:
+		h.error = b"sglx_startRun: ERROR STARTRUN: Already running; stop previous run before starting another."
+		return False
+	Call("startRun", running=True, t_run=Now() - Load()["preroll_s"], enabled=False)
 	return True
 
 
@@ -174,13 +223,24 @@ def Rate(js):
 	return IMEC_RATE if abs(js) == 2 else RATE
 
 
+def NoStream(h, call):
+	if Load()["no_stream"]:
+		h.error = "sglx_{}: ERROR {}: obx stream not enabled.".format(call, call.upper()).encode()
+		return True
+	return False
+
+
 def c_sglx_getStreamSampleRate(h, js, ip):
+	if NoStream(h, "getStreamSampleRate"):
+		return 0.0
 	return Rate(js) if Load()["running"] else 0.0
 
 
 def c_sglx_getStreamSampleCount(h, js, ip):
+	if NoStream(h, "getStreamSampleCount"):
+		return 0
 	state = Load()
-	return int(Rate(js) * (time.time() - state["t_run"])) if state["running"] and state["t_run"] else 0
+	return int(Rate(js) * (Now() - state["t_run"])) if state["running"] and state["t_run"] else 0
 
 
 def Ap(h):
@@ -236,31 +296,31 @@ def c_sglx_fetch(data_ref, n_ref, h, js, ip, start, max_samps, channels, n_cs, d
 	state = Load()
 	state["calls"].append("fetch")
 	Save(state)
-	if abs(js) == 1 and state["running"]: # the OneBox: its XD0 (channel 12) alone
-		count = c_sglx_getStreamSampleCount(h, js, ip)
-		start = max(int(start), count - int(BUFFER_S * RATE))
-		end = min(count, start + max_samps)
-		if end <= start:
-			Set(n_ref, 0)
-			return start
-		samples = np.arange(start, end)
-		cols = [CameraWord(state, samples) if c == 12 else np.zeros(len(samples), np.int16) for c in channels[:n_cs]]
-		h.block = np.ascontiguousarray(np.stack(cols, axis=1), np.int16).ravel()
-		data_ref._obj.contents = ctypes.c_short.from_buffer(h.block)
-		Set(n_ref, len(h.block))
-		return start
 	if not state["running"]:
 		h.error = b"fetch: not running"
 		return 0
 	count = c_sglx_getStreamSampleCount(h, js, ip)
-	start = max(int(start), count - int(BUFFER_S * IMEC_RATE)) # older samples are gone
+	oldest = count - int((FILTERED_BUFFER_S if js == -2 else BUFFER_S) * Rate(js))
+	if int(start) < oldest: # gone
+		if not state["gives_oldest"]:
+			h.error = "sglx_fetch: ERROR {}".format(state["too_late"]).encode() # SpikeGLX's server's error, as its SDK says it
+			return 0
+		start = oldest
+	start = int(start)
 	end = min(count, start + max_samps)
 	if end <= start:
+		if state["refuses_ahead"]:
+			h.error = b"sglx_fetch: ERROR FETCH: No samples yet." # this stand-in's words, not SpikeGLX's
+			return 0
 		Set(n_ref, 0)
 		return start
-	ap = Ap(h)
-	rows = np.arange(start, end) % len(ap)
-	h.block = np.ascontiguousarray(ap[rows][:, list(channels[:n_cs])], np.int16).ravel()
+	samples = np.arange(start, end)
+	if abs(js) == 1: # the OneBox: its XD0 (channel 12) alone
+		cols = [CameraWord(state, samples) if c == 12 else np.zeros(len(samples), np.int16) for c in channels[:n_cs]]
+		h.block = np.ascontiguousarray(np.stack(cols, axis=1), np.int16).ravel()
+	else:
+		ap = Ap(h)
+		h.block = np.ascontiguousarray(ap[samples % len(ap)][:, list(channels[:n_cs])], np.int16).ravel()
 	data_ref._obj.contents = ctypes.c_short.from_buffer(h.block)
 	Set(n_ref, len(h.block))
 	return start
@@ -272,5 +332,6 @@ def c_sglx_setRecordingEnable(h, enable):
 
 
 def c_sglx_stopRun(h):
-	Call("stopRun", running=False, enabled=False)
+	stop_s = Load()["stop_s"]
+	Call("stopRun", **(dict(t_stop=Now() + stop_s) if stop_s else dict(running=False, enabled=False)))
 	return True

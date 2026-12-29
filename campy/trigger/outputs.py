@@ -27,7 +27,11 @@ after it failed gets a USB port reset from the computer's side, once (Linux only
 USBDEVFS_RESET on the board's own USB device, as if it had been plugged in again
 while the chip runs on; the listener hears ("relink", ["reset", what happened])):
 on a real Nano ESP32 the board's own re-attach left its USB stuck once in 4
-stalls, and a port reset cleared it.
+stalls, and a port reset cleared it. A board that answers nothing at all for ANSWER_TIMEOUT_S after it was asked the time is a link that
+failed too: the writes still go, and nothing comes back.
+
+A board that the other link took (campy_outputs 6: a Raspberry Pi on its UART, while this program is on its USB, or the
+other way round) is lost, even if it can be had back: the other side may have set it up differently.
 
 Needs pyserial (campy's own requirement) only to open a real port: tests pass
 a connection of their own (and an opener for relink).
@@ -47,8 +51,11 @@ OPEN_TRIES = 3
 OPEN_ANSWER_S = 1.0
 ANSWER_TIMEOUT_S = 2.0
 SKETCH = "campy_outputs"
-VERSION = 5 # the sketch's VERSION: 2 counts on through trigger pauses (pull request 304); 3 inputs, servos and links;
-# 4 the camera pulses themselves (one board for the cameras and the box); 5 linkwatch and quiet (its USB link)
+VERSION = 6 # the sketch's VERSION: 2 counts on through trigger pauses (pull request 304); 3 inputs, servos and links;
+# 4 the camera pulses themselves (one board for the cameras and the box); 5 linkwatch and quiet (its USB link); 6 a
+# second link, its UART, for a Raspberry Pi that owns the board
+WORKS_WITH = (5, 6) # the versions campy works with: over USB, version 6 says and does all that 5 does, so a board needs no
+# upload when its campy moves on to 6
 # What each older version lacks, for the message that refuses it
 OLDER = {
 	1: "it counts the camera's frames from 1 again after a pause in the trigger, as between two bouts, while campy "
@@ -66,6 +73,11 @@ USBDEVFS_RESET = 21780 # Linux's _IO('U', 20)
 
 
 class BoardError(Exception):
+	pass
+
+
+class BoardBusy(BoardError):
+	# Another link has the board, or another program (campy_outputs 6): "err busy <who>"
 	pass
 
 
@@ -121,19 +133,50 @@ def ResetUsbPort(usb, dev_root="/dev/bus/usb", ioctl=None):
 	return node
 
 
+def VersionOf(text):
+	# The version in the last whole "ok campy_outputs <version>" line of text, None if there's none
+	version = None
+	for line in text.splitlines():
+		words = line.split()
+		if len(words) >= 3 and words[:2] == ["ok", SKETCH] and words[2].isdigit():
+			version = int(words[2])
+	return version
+
+
+LINKS = {"usb": "its USB port", "uart": "its UART (D0 and D1)"} # as the board names them (err busy, link ... taken)
+
+
+def TakenBy(text):
+	# Which link took the board from this one: from its "link <t_us> taken <link>" line in text, None if there's none
+	for line in text.splitlines():
+		words = line.split()
+		if len(words) == 4 and words[0] == "link" and words[2] == "taken":
+			return LINKS.get(words[3], words[3])
+	return None
+
+
+def Busy(port, line):
+	# What to say when the board answered id with line, "err busy <who>"
+	who = line.split()[2] if len(line.split()) > 2 else "another link"
+	return ("The outputs board on {} is in use from {}. It is free again once that side has said nothing for longer "
+		"than its watchdog's time (a quarter of a second, unless it was set longer), or gives it up (link release).".format(
+		port, LINKS.get(who, who)))
+
+
 def Mismatch(port, line):
-	"""What to say when the board answered id with line, not campy_outputs VERSION."""
+	"""What to say when the board answered id with line, not a campy_outputs of WORKS_WITH."""
 	words = line.split()
+	needs = " or ".join(str(v) for v in WORKS_WITH)
 	upload = ("Upload campy/outputs_board/campy_outputs from this campy to it (docs/closed-loop.md, "
 		"\"Uploading the sketch\").")
 	if len(words) >= 3 and words[1] == SKETCH and words[2].isdigit():
-		if int(words[2]) < VERSION:
+		if int(words[2]) < min(WORKS_WITH):
 			why = OLDER.get(int(words[2]), OLDER[1])
 			return ("The outputs board on {} runs an older campy_outputs (version {}); this campy needs version {}: "
-				"{}. {}".format(port, words[2], VERSION, why, upload))
+				"{}. {}".format(port, words[2], needs, why, upload))
 		return ("The outputs board on {} runs a newer campy_outputs (version {}) than this campy knows (version {}). "
 			"Update campy, or {}".format(port, words[2], VERSION, upload[0].lower() + upload[1:]))
-	return "The board on {} answered {!r}: not campy_outputs version {}. {}".format(port, line, VERSION, upload)
+	return "The board on {} answered {!r}: not campy_outputs version {}. {}".format(port, line, needs, upload)
 
 
 def Expected(command):
@@ -241,19 +284,26 @@ class Board:
 		self.rises = collections.OrderedDict() # frame k -> board us, the newest RISES
 		self.last_sent = 0.0
 		self.lost = False
+		self.version = None # the sketch's, once it has answered id
+		self.taken = None # the link that took the board from this one (campy_outputs 6's "link <t> taken <link>")
+		self.last_heard = time.monotonic()
+		self.unanswered = None # when the clock question that got no answer was asked
 		self.error = None
 		self.stopping = threading.Event()
 		self.thread = threading.Thread(target=self.Run, name="campy-outputs", daemon=True)
 		self.thread.start()
 		try:
-			line = self.Command("id").Ok()
+			answer = self.Command("id")
+			line = answer.Ok()
 		except BoardError as e:
 			self.Close(off=False)
+			if (answer.line or "").startswith("err busy"):
+				raise BoardBusy(Busy(port, answer.line))
 			raise BoardError("The outputs board on {} did not answer as campy_outputs ({}). Is the sketch "
 				"campy/outputs_board/campy_outputs uploaded? Unplug its USB cable and plug it back in, then try "
 				"again.".format(port, e))
-		words = line.split()
-		if len(words) < 3 or words[1] != SKETCH or words[2] != str(VERSION):
+		self.version = VersionOf(line)
+		if self.version not in WORKS_WITH:
 			self.Close(off=False)
 			raise BoardError(Mismatch(port, line))
 		self.Sync()
@@ -347,6 +397,7 @@ class Board:
 				return
 			heard_ns = clock.HostNs()
 			if data:
+				self.last_heard = time.monotonic()
 				buffer += data
 				while b"\n" in buffer:
 					raw, buffer = buffer.split(b"\n", 1)
@@ -355,6 +406,15 @@ class Board:
 						self.Heard(line, heard_ns)
 			now = time.monotonic()
 			try:
+				if self.taken is not None:
+					# Nothing this program says is heard any more, and what it told the board may be gone
+					raise BoardError(self.Taken())
+				if self.relink and not data and self.unanswered is not None:
+					# Judged only after a read that found nothing: a program held up itself finds the answers waiting
+					asked, self.unanswered = self.unanswered, None
+					if self.last_heard < asked:
+						raise BoardError("the outputs board has said nothing for {:.1f} s, asked the time".format(
+							time.monotonic() - asked))
 				if self.alive is not None and not self.alive():
 					continue # stuck: no heartbeat, no clock question either (a command too keeps the watchdog quiet)
 				if self.heartbeat and now - self.last_sent >= self.heartbeat:
@@ -365,8 +425,9 @@ class Board:
 			except Exception as e:
 				if self.stopping.is_set():
 					return
-				self.error = "could not write to the outputs board: {}".format(e)
-				if self.relink and self.Relink():
+				self.error = str(e) if isinstance(e, BoardError) else \
+					"could not write to the outputs board: {}".format(e)
+				if self.relink and self.taken is None and self.Relink():
 					buffer = b""
 					continue
 				self.lost = True
@@ -407,8 +468,13 @@ class Board:
 				continue
 			try:
 				got = self.Ask(conn, "id")
-				if "ok {} {}".format(SKETCH, VERSION) not in got:
+				if VersionOf(got) not in WORKS_WITH:
 					raise BoardError("answered {!r}".format(got[-100:]))
+				self.taken = TakenBy(got)
+				if self.taken is not None:
+					self.error = self.Taken()
+					conn.close()
+					return False
 				got = self.Ask(conn, "time")
 				t = int(got.split("ok time ")[1].split()[0])
 				if t < self.board_us:
@@ -424,7 +490,8 @@ class Board:
 			with self.lock:
 				self.connection = conn
 				self.relinking = False
-				self.last_sent = time.monotonic()
+				self.last_sent = self.last_heard = time.monotonic()
+				self.unanswered = None
 			seconds = (clock.HostNs() - down_ns) / 1e9
 			if self.log is not None:
 				self.log.write("{} relink: back after {:.2f} s\n".format(clock.HostNs(), seconds))
@@ -472,7 +539,8 @@ class Board:
 
 	@staticmethod
 	def Ask(conn, command, timeout=2.0):
-		# A command on a connection of its own (relink): what came, up to its "ok <command>" line
+		# A command on a connection of its own (relink): what came, up to its "ok <command>" line. BoardBusy at once if
+		# another link has the board
 		conn.write((command + "\n").encode("ascii"))
 		got, end = "", time.monotonic() + timeout
 		want = "ok {}".format(SKETCH if command == "id" else command)
@@ -482,13 +550,22 @@ class Board:
 				got += data.decode("ascii", "replace")
 				if want in got and got.endswith("\n"):
 					return got
+				if any(line.startswith("err busy") for line in got[:got.rfind("\n") + 1].splitlines()):
+					raise BoardBusy("answered {!r}".format(got[-100:]))
 		raise BoardError("no answer to {!r}".format(command))
 
 	def SafeSync(self):
+		asked = time.monotonic()
 		try:
 			self.SyncOnce()
+		except BoardError:
+			self.unanswered = asked # Run judges it: nothing heard since then either, and the link has failed
 		except Exception:
 			pass
+
+	def Taken(self):
+		return ("the board was taken over from {}, after this program had said nothing for longer than the watchdog's "
+			"time: what it was told may be gone".format(self.taken))
 
 	def Fail(self):
 		# Whoever waits for an answer hears that none will come
@@ -535,6 +612,10 @@ class Board:
 			self.rises[k] = t
 			while len(self.rises) > RISES:
 				self.rises.popitem(last=False)
+		if TakenBy(line) is not None:
+			if self.version is not None: # else an earlier program's loss, said as this one asks for the board
+				self.taken = TakenBy(line) # the reading thread acts on it
+			return
 		if self.listener is not None:
 			self.listener(kind, words[1:], heard_ns, line)
 

@@ -1,0 +1,214 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 428" width="900" height="428" role="img" aria-label="The five machines measured, drawn to rough relative size, with what each tracked live. GMKtec EVO-X2 mini-PC, AMD integrated GPU, Linux: 3 cameras at 60 fps with 5 mice, and 8 cameras with a light model; no slot for a USB card. Dell Pro Max Slim, RTX 2000 Ada, Windows: 3 cameras at 60 fps with 5 mice, 4 at 30 fps with 3 mice. Dell Precision 7875, RTX 6000 Ada, Windows: 8 cameras at 60 fps with every model size. Dell Pro Tower Plus, RTX A2000, Windows: 8 cameras at 30 fps with 5 mice, 8 at 60 fps with 2 mice and lighter models. NVIDIA Jetson AGX Orin, Linux: 3 cameras at 60 fps with 5 mice, 8 at 30 fps.">
+<style>
+svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;
+--body:#34383e;--bodys:#15171a;--lens:#1b1d21;--ring:#8d949d;--glass:#9fc4d8;--led:#2da44e;
+--usb:#1f6feb;--trig:#d97706;--gnd:#57606a;--usbc:#8c959f;--pcb:#0f766e;--pcbs:#0a4f4a;--nano:#1d4f73;--term:#b7bec7;
+--p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--warn:#c2410c;--wfill:#fbe2d3;--ok:#0b8a63;--bad:#c2410c;
+--ir:#be123c;--irfill:#fbd5dd;--purple:#8250df;--pufill:#ebe1fb;--amber:#9a6700;--amfill:#fbefc9;
+--mA:#5e5650;--mAs:#2f2b28;--mB:#efe8dd;--mBs:#7d746a;--screen:#11161c;--inside:#2b2f36;--metal:#c7ccd2;--metals:#6e7681;
+--lever:#f39a45;--levers:#a3590f;--copper:#c8892e;--insul:#ffffff;
+color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
+--panel2:#2a2d34;--edge:#7a818b;--body:#4d535b;--bodys:#b9bfc7;--lens:#30353c;--ring:#8f969f;--glass:#5d8aa3;--led:#3fb950;
+--usb:#6ea8ff;--trig:#f5a524;--gnd:#9aa4ae;--usbc:#7d8590;--pcb:#138a80;--pcbs:#5fc4b8;--nano:#2c6a96;--term:#6b7480;
+--p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--warn:#ff9a66;--wfill:#3b2519;--ok:#3fcf9f;--bad:#ff8a5c;
+--ir:#fb7185;--irfill:#3d1b24;--purple:#b69cff;--pufill:#2a2340;--amber:#d29922;--amfill:#352a12;
+--mA:#6e665f;--mAs:#d3cabe;--mB:#e3dbcf;--mBs:#a39a8f;--screen:#0a0d11;--inside:#0f1115;--metal:#7d848d;--metals:#c3c9d0;
+--lever:#d9822b;--levers:#f6b26b;--copper:#e0a246;--insul:#d9dde2}}
+.bg{fill:var(--bg)}
+.h{fill:var(--fg);font-size:19px;font-weight:650}
+.t{fill:var(--fg);font-size:14px}
+.ts{fill:var(--fg);font-size:12.5px}
+.m{fill:var(--muted);font-size:13px}
+.ms{fill:var(--muted);font-size:11.5px}
+.b{font-weight:650}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.fg{fill:var(--fg)}.muted{fill:var(--muted)}
+.panel{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.panel2{fill:var(--panel2);stroke:var(--edge);stroke-width:1.2}
+.lead{stroke:var(--muted);stroke-width:1;fill:none}
+.axis{stroke:var(--muted);stroke-width:1;fill:none}
+.grid{stroke:var(--line);stroke-width:.8;fill:none;stroke-dasharray:3 3}
+.cam-body{fill:var(--body);stroke:var(--bodys);stroke-width:1.2}
+.cam-lens{fill:var(--lens);stroke:var(--bodys);stroke-width:1.2}
+.cam-ring{fill:var(--ring)}
+.cam-glass{fill:var(--glass)}
+.cam-led{fill:var(--led)}
+.glass{fill:var(--glass);fill-opacity:.14;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.glass-top{fill:var(--glass);fill-opacity:.22;stroke:var(--fg);stroke-opacity:.65;stroke-width:1.2}
+.bedding{fill:var(--amfill);stroke:none}
+.frame{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.metal{fill:var(--metal);stroke:var(--metals);stroke-width:1}
+.ridge{stroke:var(--metals);stroke-width:.9}
+.boot{fill:var(--body);stroke:var(--bodys);stroke-width:.8}
+.lead-c{stroke:var(--body);stroke-width:4.5;fill:none;stroke-linecap:round}
+.wago{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.lever{fill:var(--lever);stroke:var(--levers);stroke-width:.8}
+.hole{fill:var(--inside)}
+.coax{stroke:var(--body);stroke-width:8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.coax-core{stroke:var(--trig);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.jacket{stroke:var(--body);stroke-width:6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.badge{fill:var(--fg)}.badge-t{fill:var(--bg);font-size:12px;font-weight:700}
+.wood{fill:var(--panel2);stroke:var(--edge);stroke-width:1}
+.usb{stroke:var(--usb);stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig{stroke:var(--trig);stroke-width:3;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.trig-thin{stroke:var(--trig);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.gnd{stroke:var(--gnd);stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.usbc{stroke:var(--usbc);stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.pcb{fill:var(--pcb);stroke:var(--pcbs);stroke-width:1}
+.nano{fill:var(--nano);stroke:var(--bodys);stroke-width:1}
+.term{fill:var(--term);stroke:var(--metals);stroke-width:.8}
+.mA{fill:var(--mA);stroke:var(--mAs);stroke-width:1.1}
+.mB{fill:var(--mB);stroke:var(--mBs);stroke-width:1.1}
+.tailA{stroke:var(--mAs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.tailB{stroke:var(--mBs);stroke-width:1.8;fill:none;stroke-linecap:round}
+.eye{fill:#111}
+.nose{fill:#e58fa0}
+.screen{fill:var(--screen);stroke:var(--bodys);stroke-width:2}
+.inside{fill:var(--inside)}
+.cone{fill:var(--usb);fill-opacity:.06;stroke:none}
+.ray{stroke:var(--ir);stroke-width:1.4;stroke-dasharray:2 5;stroke-linecap:round;fill:none;opacity:.75}
+.p-core{fill:var(--pfill);stroke:var(--p);stroke-width:1.6}
+.e-core{fill:var(--efill);stroke:var(--e);stroke-width:1.4}
+.w-core{fill:var(--wfill);stroke:var(--warn);stroke-width:1.8}
+.good{fill:var(--ok)}.badf{fill:var(--bad)}
+.okline{stroke:var(--ok)}.badline{stroke:var(--bad)}
+.set{fill:var(--usb)}
+.set-slow{fill:var(--warn)}
+.threed{fill:var(--purple)}
+.hatch-line{stroke:var(--muted);stroke-width:1.2;opacity:.6}
+</style>
+<defs>
+<pattern id="hw-computers-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<rect width="6" height="6" fill="none"/><line x1="0" y1="0" x2="0" y2="6" class="hatch-line"/></pattern>
+<pattern id="hw-computers-whatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+<line x1="0" y1="0" x2="0" y2="7" style="stroke:var(--warn);stroke-width:1.4;opacity:.55"/></pattern>
+<linearGradient id="hw-computers-spectrum" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7b3fe4"/><stop offset=".17" stop-color="#2f6bff"/><stop offset=".33" stop-color="#19b6c9"/>
+<stop offset=".5" stop-color="#3fbf3f"/><stop offset=".67" stop-color="#f2d22e"/><stop offset=".83" stop-color="#f08a24"/>
+<stop offset="1" stop-color="#d7263d"/></linearGradient>
+<linearGradient id="hw-computers-infrared" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#7a1426"/><stop offset="1" stop-color="#2a0a10"/></linearGradient>
+<linearGradient id="hw-computers-fadeR" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".55" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".08"/></linearGradient>
+<linearGradient id="hw-computers-mouseSee" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="var(--fg)" stop-opacity=".55"/><stop offset=".28" stop-color="var(--fg)" stop-opacity=".45"/>
+<stop offset=".45" stop-color="var(--fg)" stop-opacity=".1"/><stop offset=".6" stop-color="var(--fg)" stop-opacity=".03"/>
+<stop offset="1" stop-color="var(--fg)" stop-opacity=".02"/></linearGradient>
+<marker id="hw-computers-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker>
+</defs>
+<rect class="bg" width="900" height="428" rx="10"/>
+<text x="24" y="34" class="h">The machines measured, and how many cameras each tracked live</text>
+<text x="24" y="58" class="m">Tracking and recording at once. Each machine's parts are in the table below.</text>
+<rect x="56" y="174" width="80" height="62" rx="9" class="cam-body"/>
+<rect x="68" y="186" width="6" height="22" rx="2" style="fill:var(--lens)"/>
+<rect x="80" y="186" width="6" height="22" rx="2" style="fill:var(--lens)"/>
+<rect x="92" y="186" width="6" height="22" rx="2" style="fill:var(--lens)"/>
+<rect x="104" y="186" width="6" height="22" rx="2" style="fill:var(--lens)"/>
+<rect x="116" y="186" width="6" height="22" rx="2" style="fill:var(--lens)"/>
+<circle cx="122" cy="224" r="3" class="cam-led"/>
+<rect x="254" y="116" width="40" height="120" rx="5" class="panel2"/>
+<rect x="262" y="128" width="24" height="6" rx="2" style="fill:var(--edge)"/>
+<circle cx="274" cy="150" r="4" class="cam-led"/>
+<rect x="404" y="86" width="92" height="150" rx="7" class="cam-body"/>
+<rect x="416" y="98" width="68" height="6" rx="2" style="fill:var(--lens)"/>
+<rect x="416" y="112" width="68" height="6" rx="2" style="fill:var(--lens)"/>
+<rect x="416" y="126" width="68" height="6" rx="2" style="fill:var(--lens)"/>
+<rect x="416" y="140" width="68" height="6" rx="2" style="fill:var(--lens)"/>
+<rect x="416" y="154" width="68" height="6" rx="2" style="fill:var(--lens)"/>
+<rect x="416" y="168" width="68" height="6" rx="2" style="fill:var(--lens)"/>
+<rect x="416" y="182" width="68" height="6" rx="2" style="fill:var(--lens)"/>
+<rect x="416" y="196" width="68" height="6" rx="2" style="fill:var(--lens)"/>
+<rect x="416" y="210" width="68" height="6" rx="2" style="fill:var(--lens)"/>
+<rect x="594" y="108" width="68" height="128" rx="6" class="panel2"/>
+<rect x="604" y="120" width="48" height="58" rx="3" style="fill:var(--edge);opacity:.35"/>
+<circle cx="628" cy="206" r="5" class="cam-led"/>
+<rect x="760" y="196" width="92" height="40" rx="6" class="cam-body"/>
+<rect x="766.0" y="170" width="4" height="26" style="fill:var(--metal)"/>
+<rect x="774.6" y="170" width="4" height="26" style="fill:var(--metal)"/>
+<rect x="783.2" y="170" width="4" height="26" style="fill:var(--metal)"/>
+<rect x="791.8" y="170" width="4" height="26" style="fill:var(--metal)"/>
+<rect x="800.4" y="170" width="4" height="26" style="fill:var(--metal)"/>
+<rect x="809.0" y="170" width="4" height="26" style="fill:var(--metal)"/>
+<rect x="817.6" y="170" width="4" height="26" style="fill:var(--metal)"/>
+<rect x="826.2" y="170" width="4" height="26" style="fill:var(--metal)"/>
+<rect x="834.8" y="170" width="4" height="26" style="fill:var(--metal)"/>
+<rect x="843.4" y="170" width="4" height="26" style="fill:var(--metal)"/>
+<path d="M24,237 L876,237" style="stroke:var(--line);stroke-width:1.5"/>
+<text x="96" y="262" class="ts b" text-anchor="middle">GMKtec EVO-X2</text>
+<text x="96" y="279" class="ms" text-anchor="middle">AMD integrated GPU · Linux</text>
+<g transform="translate(81,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(96,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(111,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<text x="96" y="332" class="ms" text-anchor="middle" style="fill:var(--fg)">at 60 fps, 5 mice</text>
+<g transform="translate(43.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(58.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(73.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(88.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(103.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(118.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(133.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(148.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<text x="96" y="382" class="ms" text-anchor="middle" style="fill:var(--fg)">with a light model</text>
+<text x="96" y="408" class="ms b" text-anchor="middle" style="fill:var(--bad)">no slot for a USB card</text>
+<text x="274" y="262" class="ts b" text-anchor="middle">Dell Pro Max Slim</text>
+<text x="274" y="279" class="ms" text-anchor="middle">RTX 2000 Ada · Windows</text>
+<g transform="translate(259,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(274,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(289,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<text x="274" y="332" class="ms" text-anchor="middle" style="fill:var(--fg)">at 60 fps, 5 mice</text>
+<g transform="translate(251.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(266.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(281.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(296.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<text x="274" y="382" class="ms" text-anchor="middle" style="fill:var(--fg)">at 30 fps, 3 mice</text>
+<text x="450" y="262" class="ts b" text-anchor="middle">Dell Precision 7875</text>
+<text x="450" y="279" class="ms" text-anchor="middle">RTX 6000 Ada · Windows</text>
+<g transform="translate(397.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(412.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(427.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(442.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(457.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(472.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(487.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(502.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<text x="450" y="332" class="ms" text-anchor="middle" style="fill:var(--fg)">at 60 fps, every model size</text>
+<text x="450" y="408" class="ms b" text-anchor="middle" style="fill:var(--ok)">room for USB cards</text>
+<text x="628" y="262" class="ts b" text-anchor="middle">Dell Pro Tower Plus</text>
+<text x="628" y="279" class="ms" text-anchor="middle">RTX A2000 · Windows</text>
+<g transform="translate(575.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(590.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(605.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(620.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(635.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(650.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(665.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(680.5,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<text x="628" y="332" class="ms" text-anchor="middle" style="fill:var(--fg)">at 30 fps, 5 mice</text>
+<g transform="translate(575.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(590.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(605.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(620.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(635.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(650.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(665.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(680.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<text x="628" y="382" class="ms" text-anchor="middle" style="fill:var(--fg)">at 60 fps: 2 mice, lighter models</text>
+<text x="806" y="262" class="ts b" text-anchor="middle">NVIDIA Jetson AGX Orin</text>
+<text x="806" y="279" class="ms" text-anchor="middle">its own GPU · Linux</text>
+<g transform="translate(791,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(806,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(821,308) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<text x="806" y="332" class="ms" text-anchor="middle" style="fill:var(--fg)">at 60 fps, 5 mice</text>
+<g transform="translate(753.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(768.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(783.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(798.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(813.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(828.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(843.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<g transform="translate(858.5,358) scale(0.78)"><rect x="-8" y="-7" width="16" height="14" rx="2.5" class="cam-body"/><circle cx="0" cy="0" r="4.6" class="cam-lens"/><circle cx="0" cy="0" r="2" class="cam-glass"/></g>
+<text x="806" y="382" class="ms" text-anchor="middle" style="fill:var(--fg)">at 30 fps</text>
+</svg>

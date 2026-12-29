@@ -51,6 +51,20 @@ align    campy-align (campy/align.py): every camera on the trigger's
          to). Done is done even when the trigger paused: it is said, here
          and in alignment.json, and the recording watch said it as it
          happened.
+audio    with RECORDER's audio (an avisoft: section, campy/avisoft.py: audio/)
+         and the trigger's sync line (syncPin: sync.json): campy-syncmatch
+         reads the sync pulses from bit 0 of each .wav file of the sync
+         channel's folder (avisoft.sync_channel: audio/ch1/), the
+         UltraSoundGate's digital input, and puts every camera frame on the
+         audio's clock: <wav>_frames.csv (frame k, from 0, is aligned.csv's
+         trigger k + 1), with <wav>_syncmatch.csv and .json (each pulse, the
+         fit, the clock's drift). Each .wav file is matched on its own (RECORDER
+         may split a long recording). It says each dropout RECORDER logged
+         (its ch<n>.log): the audio's clock jumps there. Skipped without
+         audio or sync.json. Before all that, with or without sync.json, a
+         .wav file that RECORDER never finished (it was killed or crashed)
+         gets the header it lacks (avisoft.Mended); one that can't fails
+         the step, said why and what to do.
 calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
@@ -123,18 +137,32 @@ cameraError, videoError or frameTimesError. Otherwise each is skipped, with why 
 command that runs them anyway (--force) once the recording has been looked
 at. A crashed recording keeps its fragmented videos, which are readable up to
 their last second.
+
+While they run, the computer is kept out of sleep and standby (keepAwake, as
+campy-acquire keeps it while it records: campy/keepawake.py), and it is let
+go when they end, however they end. campy-acquire's request ends with the
+recording, so a PC whose sleep timeout isn't Never, with nobody touching it,
+would otherwise sleep through them: on a Dell Pro Tower Plus with Modern
+Standby (12 December 2026), the steps after a 20-minute recording went into
+standby 5 s into their audio step and finished 21 hours later, when the PC
+next woke for long enough. The request is the recording's, screen included: Windows
+lists it as "campy is running the steps after a recording" (powercfg
+/requests, as administrator).
 """
 
-import argparse, csv, glob, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, uuid
+import argparse, contextlib, csv, glob, hashlib, io, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, uuid
 from datetime import datetime
 
-from campy import align, copycheck, newfiles, segments, strictjson
+from campy import align, avisoft, copycheck, keepawake, newfiles, segments, strictjson
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
-STEPS = ("remux", "join", "align", "calibrate", "cage", "export", "copy", "run")
+STEPS = ("remux", "join", "align", "calibrate", "cage", "audio", "export", "copy", "run")
+# A recording with the panel's Video switch off (no cameras: the Pico and SpikeGLX): the steps that don't need videos
+NO_VIDEO_STEPS = ("copy", "run")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov")
 SPARE_BYTES = 200 * 1024 ** 2 # left free on the disk besides the remuxed copy
+AWAKE_REASON = "campy is running the steps after a recording" # their keepAwake request, as Windows lists it
 
 
 class PostError(Exception):
@@ -176,6 +204,46 @@ class Log:
 # ------------------------------------------------------------------ clean stop
 
 UNCLEAN_KEPT = "kept here: the recording didn't stop cleanly:" # FinishCopy's why, for a recording never deleted
+# The only files a start that failed before campy-acquire ran leaves (launcher.json, logs/, RECORDER's settings and
+# logs in audio/): a file of any other kind is something recorded (a video, a .wav, SpikeGLX's .bin, campy-live's .npy)
+# .ready and .stop: campy-live's and campy-box's ready files, and the stop files campy-session writes them (campy-box
+# doesn't remove its own)
+SETUP_ONLY = (".json", ".yaml", ".yml", ".log", ".ini", ".txt", ".ready", ".stop")
+
+
+def NothingRecorded(folder):
+	"""
+	Why nothing was recorded in folder, or "": a start that failed before
+	campy-acquire ran (RECORDER didn't start, campy-live didn't when it was
+	required), its launcher.json naming no campy-acquire and the folder holding
+	only what campy-session writes before it (SETUP_ONLY), and campy-box's
+	logs (newfiles.BOX_LOGS: its task starts at the first camera frame, so
+	with no campy-acquire it never ran). Seen on the Dell Pro Tower Plus on
+	2026-12-17: two such folders, copied to the share by the panel, were taken
+	for recordings whose videos had been deleted. Never "" for a folder
+	holding anything else, nor with the Video switch off (the Pico and
+	SpikeGLX record then), nor when launcher.json can't be read. Before
+	December 2026 a start stopped as campy-box set its board up (the page's
+	Stop, Ctrl-C) was taken for a recording: its stop file and campy-box's
+	logs counted as recorded files.
+	"""
+	try:
+		with open(os.path.join(folder, "launcher.json")) as f:
+			status = strictjson.load(f)
+	except (OSError, ValueError):
+		return ""
+	if not isinstance(status, dict) or status.get("video") is False or (status.get("parts") or {}).get("acquire"):
+		return ""
+	box = os.path.normcase(os.path.join(os.path.abspath(folder), os.path.dirname(newfiles.BOX_LOGS)))
+	for root, _, files in os.walk(folder):
+		here = os.path.normcase(os.path.abspath(root))
+		if here == box or here.startswith(box + os.sep):
+			continue
+		if any(os.path.splitext(name)[1].lower() not in SETUP_ONLY for name in files):
+			return ""
+	problems = [p.get("text") for p in status.get("problems") or [] if isinstance(p, dict) and p.get("text")]
+	return "nothing was recorded: campy-acquire never started" + (" ({})".format(problems[0]) if problems else "")
+
 
 def CleanStop(folder):
 	"""(clean, why not): whether the recording in folder stopped cleanly."""
@@ -186,8 +254,18 @@ def CleanStop(folder):
 				status = strictjson.load(f)
 		except (OSError, ValueError) as e:
 			return False, "its launcher.json cannot be read ({})".format(e)
+		if status.get("video") is False:
+			# The panel's Video switch off: no cameras; clean when the Pico finished its session and SpikeGLX stopped
+			end = status.get("no_video_end") or {}
+			if not end:
+				return False, "the Pico's session had not ended when campy-session last wrote launcher.json"
+			return bool(end.get("clean")), end.get("why")
 		acquire = (status.get("parts") or {}).get("acquire") or {}
 		code = acquire.get("exit_code")
+		if not acquire:
+			# Never started: not a recording stopped part way (the text said "campy-session stopped while it
+			# recorded?" for a start RECORDER refused, 2026-12-17)
+			return False, NothingRecorded(folder) or "campy-acquire never started"
 		if acquire.get("state") != "ended":
 			return False, "campy-acquire had not ended when campy-session last wrote launcher.json (campy-session " \
 				"stopped while it recorded?)"
@@ -286,6 +364,7 @@ def Packets(ffmpeg, path):
 
 REPLACE_TRIES = 50 # Windows: a rename an antivirus scanner or an indexer refuses is tried again, for ~5 s
 REPLACE_WAIT_S = 0.1
+READ_RETRY = sys.platform == "win32" # Load: a post.json Windows refuses to open for a moment is tried again
 
 
 def ReplaceRetry(src, dst):
@@ -602,8 +681,11 @@ def StepAlign(folder, settings, log, stop=None):
 		return "skipped", "nothing to align: {}".format(e)
 	cams = summary["cameras"]
 	aligned = [name for name, c in cams.items() if c.get("aligned")]
+	off = ["{} ({:.2f} frames/s)".format(name, c["frames_per_s"]) for name, c in cams.items() if "frames_per_s" in c]
+	doubt = [name for name, c in cams.items() if c.get("trigger_check") == "unconfirmed"]
 	if not aligned:
-		return "failed", "no camera could be put on the trigger's timeline"
+		return "failed", "no camera could be put on the trigger's timeline" + ("; not aligned, as {} did not keep to the "
+			"trigger: {}".format("it" if len(off) == 1 else "they", ", ".join(off)) if off else "")
 	pauses = summary.get("trigger_pauses") or []
 	missed = {name: c["missed_by_camera"] for name, c in cams.items() if c.get("missed_by_camera")}
 	text = "{} of {} cameras on the trigger's timeline (alignment.json, aligned.csv)".format(len(aligned), len(cams))
@@ -615,7 +697,130 @@ def StepAlign(folder, settings, log, stop=None):
 		text += "; pulses missed by one camera: {}".format(", ".join("{} {}".format(k, v) for k, v in missed.items()))
 	if not pauses and not missed:
 		text += "; no trigger pulse without a frame"
+	if off:
+		text += "; did not keep to the trigger, so not aligned: {}".format(", ".join(off))
+	if doubt:
+		text += "; may not have kept to the trigger (alignment.json says why): {}".format(", ".join(doubt))
 	return "done", text
+
+
+def Triggers(folder):
+	"""How many trigger pulses the cameras' frames reach: alignment.json's last trigger, else the most frames."""
+	try:
+		with open(os.path.join(folder, "alignment.json")) as f:
+			cams = json.load(f).get("cameras") or {}
+		last = [c["last_trigger"] for c in cams.values() if c.get("last_trigger") is not None]
+		if last:
+			return int(round(max(last)))
+	except (OSError, ValueError, AttributeError):
+		pass
+	import numpy as np
+	counts = []
+	for meta in Cameras(folder).values():
+		try:
+			counts.append(np.load(os.path.join(os.path.dirname(meta), "frametimes.npy"), mmap_mode="r").shape[-1])
+		except (OSError, ValueError):
+			pass
+	return max(counts) if counts else 0
+
+
+def StepAudio(folder, settings, log, stop=None):
+	audio = os.path.join(folder, avisoft.FOLDER)
+	if not avisoft.Wavs(audio):
+		return "skipped", "no audio in this recording"
+	if settings.get("audio", True) is False:
+		return "skipped", "audio is off"
+	from campy import syncmatch
+	mended, left = MendAudio(folder, audio, log)
+	sync = os.path.join(folder, newfiles.SYNC_FILE)
+	if not os.path.isfile(sync):
+		return "failed" if left else "skipped", "no {}: the trigger had no sync line (syncPin), so the audio can't be put " \
+			"on the frames' clock{}".format(newfiles.SYNC_FILE, "; " + mended if mended else "")
+	channel = int((avisoft.Recorded(folder) or {}).get("sync_channel") or 1)
+	# RECORDER writes each channel into a folder of its own (ch1, ch2, ...), mono; else one file with every channel
+	own = os.path.join(audio, "ch{}".format(channel))
+	wavs = sorted(avisoft.Wavs(own) if os.path.isdir(own) else (p for p in avisoft.Wavs(audio)
+		if os.path.dirname(p) == audio))
+	if not wavs:
+		return "failed", "no .wav file of channel {} (avisoft.sync_channel) in {}".format(channel, audio)
+	triggers = Triggers(folder)
+	done, failed, pulses = [], [], None # pulses: the sync pulses' span on the audio's clock (s), of the last file matched
+	for wav in wavs:
+		if stop and stop():
+			return "failed", "stopped (Ctrl-C)"
+		if os.path.relpath(wav, audio) in left:
+			continue # no program can open it: said in mended
+		name = os.path.relpath(wav, folder)
+		args = [wav, "--sync", sync, "--wav-channel", "1" if os.path.isdir(own) else str(channel)]
+		if triggers:
+			args += ["--frames", str(triggers)]
+		out = io.StringIO()
+		try:
+			with contextlib.redirect_stdout(out):
+				summary, rows = syncmatch.Run(args)
+		except SystemExit as e: # campy-syncmatch's refusals: no pulse in bit 0, no match...
+			for text in out.getvalue().splitlines():
+				log.Say("  " + text)
+			failed.append("{}: {}".format(name, e))
+			continue
+		for text in out.getvalue().splitlines():
+			log.Say("  " + text)
+		matched = [r["recorder_s"] for r in rows if r.get("pulse") is not None and r["pulse"] >= 0]
+		pulses = (min(matched), max(matched)) if matched else None
+		done.append("{}: {} of {} pulses matched, {:+.1f} ppm, residuals {:.1f} us at most".format(name,
+			summary["matched"], summary["rises"], summary["drift_ppm"], summary["residual_us_max"]))
+	text = "; ".join(done + failed)
+	if triggers and done:
+		text += " ({} frames on the audio's clock in each _frames.csv)".format(triggers)
+	dropouts = avisoft.Dropouts(audio)
+	if dropouts:
+		text += ("; " if text else "") + DropoutsSaid(dropouts, pulses if len(done) == 1 else None)
+		log.Say("  RECORDER logged {} dropout{} (its ch<n>.log)".format(len(dropouts), "s" if len(dropouts) > 1 else ""))
+	return ("failed" if failed or left else "done"), "; ".join(t for t in (text, mended) if t)
+
+
+def MendAudio(folder, audio, log):
+	"""The .wav files RECORDER never finished given their header, written into avisoft.json: avisoft.Mended's (what to
+	say, the files left without)."""
+	record = avisoft.Recorded(folder)
+	now = dict(record or {})
+	said, left = avisoft.Mended(audio, now)
+	if record is not None and now != record:
+		path = os.path.join(audio, avisoft.RECORD)
+		try:
+			with open(path + ".tmp", "w") as f:
+				strictjson.dump(now, f, indent=1)
+			ReplaceRetry(path + ".tmp", path)
+		except OSError as e:
+			log.Say("  {} couldn't be written ({}): it doesn't say which .wav files campy mended".format(path, e))
+	return said, left
+
+
+def DropoutsSaid(dropouts, pulses=None):
+	"""
+	What the audio step says of RECORDER's dropouts (avisoft.Dropouts): where
+	its clock jumps, so frames' times near one are off. With the sync pulses'
+	span on the audio's clock (the first and last matched, s; one file matched),
+	each before the first or after the last pulse, by more than a second (the
+	log's clock against the audio's), is said to touch no frame.
+	"""
+	def Where(seconds):
+		if pulses is None or seconds is None:
+			return None
+		if seconds < pulses[0] - 1:
+			return "before the first frame"
+		if seconds > pulses[1] + 1:
+			return "after the last frame"
+		return "during the frames"
+	places = [Where(seconds) for _, _, seconds in dropouts]
+	items = ", ".join("{} ({}{})".format(when, ", ".join(labels), "; " + where if where else "")
+		for (when, labels, _), where in zip(dropouts, places))
+	n = len(dropouts)
+	if all(where in ("before the first frame", "after the last frame") for where in places):
+		return "RECORDER logged {} dropout{}, outside the frames, so no frame's time is affected: {}".format(n,
+			"s" if n > 1 else "", items)
+	return "RECORDER logged {} dropout{}, where the audio's clock jumps, so the frames' times near {} are off: {}".format(
+		n, "s" if n > 1 else "", "them" if n > 1 else "it", items)
 
 
 def StepCalibrate(folder, settings, log, stop=None):
@@ -734,10 +939,10 @@ def HasCage(cage, calibration):
 	try:
 		with open(cage, encoding="utf-8") as f:
 			made = json.load(f).get("made")
-		refused = pose3d.Cage.Load(cage).Check(pose3d.LoadCalibration(calibration))
+		_, refused, _ = pose3d.Cage.LoadFor(cage, pose3d.LoadCalibration(calibration))
 	except Exception as e: # a cage campy-live can't read either
 		made, refused = None, "it can't be read ({})".format(e)
-	how = "made from the grid" if made == "grid" else "drawn by hand"
+	how = pose3d.CageMade(made, grid="made from the grid")
 	if refused:
 		return False, "the calibration's cage {} ({}) isn't used: {}. Not replaced: make a new one by hand " \
 			"(campy-cage, or k in campy-live-view)".format(cage, how, refused)
@@ -1051,10 +1256,23 @@ def Claim(folder, dest):
 COPY_LOCK_AT = 1 << 30 # the byte a copy's lock holds on Windows (msvcrt.locking): past its text, which stays readable
 # A copy waiting for another copy of its recording (CopyLock) says that one seems stalled once it has copied or checked
 # nothing for this long. Far longer than the page's stall (copyqueue.STALL_S, 15 s): the waiter only says so, never
-# ends or takes over the other copy, which may still finish (a copy can take two days: 2.9 TB at 17 MB/s)
+# ends or takes over the other copy, which may still finish (a copy can take hours: 2.9 TB in 7 h at 115 MB/s, and its
+# check after it about as long)
 # campy-session copycheck (campy/copyrigcheck.py) shortens it for the copies it starts on its own fake sessions
 # (CAMPY_TEST_COPY_WAIT_STALL_S, seconds), as tests shorten CopyLock.STALL_S; nothing else sets it
 COPY_WAIT_STALL_S = float(os.environ.get("CAMPY_TEST_COPY_WAIT_STALL_S") or 15 * 60.0)
+# campy-session copycheck's scenario 7 only (two paths to one session): its first copy, once it holds the lock, waits
+# while the file this names is there, with no file of the recording open, so that a copy through the other path
+# starts meanwhile and is seen to wait for it. Suspending that copy instead (as scenario 5 does) could stop it part
+# way through Save's rename, which on Windows left post.json refused to the other copy. Nothing else sets it
+COPY_HOLD_ENV = "CAMPY_TEST_COPY_HOLD"
+
+
+def HeldForCheck(stop=None):
+	"""Waits while the file COPY_HOLD_ENV names is there (stop: True to stop waiting); at once when it is unset."""
+	path = os.environ.get(COPY_HOLD_ENV)
+	while path and os.path.exists(path) and not (stop and stop()):
+		time.sleep(0.02)
 
 
 def CopyLockKey(folder):
@@ -1344,6 +1562,17 @@ def CopiedMeanwhile(folder, to, known):
 		if os.path.isdir(aside) else "")
 
 
+def Robocopy(folder, dest):
+	"""
+	The copy, on Windows: robocopy, every file of folder into dest. /J (unbuffered I/O, robocopy's for large files),
+	not /Z (restartable mode): on the Dell Pro Max Slim FCS1250 (Windows 11, a gigabit link to the lab's share, 30 November
+	2026) one 4 GB file copied at 25.6 MB/s with /Z and at 114.8 MB/s with /J, the link's own speed. A file cut short
+	is copied again from its start (with /Z, from where it got to); unbuffered, the copy doesn't fill this computer's
+	memory with what it read either.
+	"""
+	return ["robocopy", folder, dest, "/E", "/J", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
+
+
 def RunCopier(command, started=None):
 	"""
 	subprocess.run(command, capture_output=True, text=True), with started(the process) called once it runs: the
@@ -1363,11 +1592,17 @@ def RunCopier(command, started=None):
 	return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 
+# What the copy step's details put into logs/post.json's copy step (campy-session post's, and the panel's: copyqueue):
+# its check's result, and how long the copy and its check took (bytes: the files checked, in all), for MB/s
+COPY_DETAILS = ("dest", "verified", "mismatched", "read_back", "files", "bytes", "copy_seconds", "check_seconds")
+
+
 def StepCopy(folder, settings, log, stop=None, details=None, progress=None, started=None):
 	"""
 	The copy (robocopy on Windows, rsync elsewhere), then every file checked byte for byte (copycheck.Check).
 	started(the copy program's process), once it runs: the panel's copies follow how much it has written (copyqueue).
-	details (a dict): filled with the check's dest, files (each one's result), snapshot and read_back, for FinishCopy.
+	details (a dict): filled with the check's dest, files (each one's result), snapshot and read_back, for FinishCopy,
+	and bytes, copy_seconds and check_seconds (how long the copy program ran, and the check after it).
 	progress(bytes checked, in all).
 	"""
 	copy = settings.get("copy")
@@ -1400,7 +1635,7 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 		if details is not None:
 			details["dest"] = dest # its post.json there says the step is running until CopyResult or FinishCopy
 	if sys.platform == "win32" and not remote:
-		command = ["robocopy", folder, dest, "/E", "/Z", "/R:3", "/W:10", "/NP", "/NFL", "/NDL"]
+		command = Robocopy(folder, dest)
 		out = RunCopier(command, started)
 		ok = out.returncode < 8 # robocopy: 0-7 copied (or nothing to copy), 8 and up failed
 	elif shutil.which("rsync"):
@@ -1450,7 +1685,8 @@ def StepCopy(folder, settings, log, stop=None, details=None, progress=None, star
 	how = copycheck.ReadBackText(files)
 	if details is not None:
 		details.update(dest=dest, snapshot=snapshot, read_back=how, verified=len(files) - len(bad) - len(stopped),
-			mismatched=len(bad), files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files])
+			mismatched=len(bad), files=[{k: f[k] for k in ("file", "bytes", "sha256", "result", "why")} for f in files],
+			bytes=total, copy_seconds=round(copied, 3), check_seconds=round(time.monotonic() - t1, 3))
 	if stopped:
 		return "failed", "stopped (Ctrl-C): the check of the copy ({}) was not finished ({} of {} files not checked to " \
 			"their end){}; nothing deleted".format(dest, len(stopped), len(files), "; {} of {} files not the same in " \
@@ -1569,11 +1805,22 @@ def StepRun(folder, settings, log, stop=None):
 # ------------------------------------------------------------------ all of them
 
 def Load(folder):
-	try:
-		with open(os.path.join(folder, "logs", POST_JSON)) as f:
-			return strictjson.load(f)
-	except (OSError, ValueError):
-		return {"schema": 1, "steps": {}}
+	# Windows: a post.json there that can't be opened for a moment (an antivirus scanner or an indexer holding it, as
+	# ReplaceRetry's renames) is tried again for as long, not taken for none. Taken for none, Id gave the recording a
+	# new id and Save tried to write it over the post.json there, steps and all; that refused too, the copy failed
+	# without a word (copy check scenario 7, GitHub's Windows runner, 30 November to 2 December 2026)
+	path = os.path.join(folder, "logs", POST_JSON)
+	for attempt in range(REPLACE_TRIES):
+		try:
+			with open(path) as f:
+				return strictjson.load(f)
+		except PermissionError:
+			if not READ_RETRY or attempt == REPLACE_TRIES - 1 or not os.path.exists(path):
+				break
+			time.sleep(REPLACE_WAIT_S)
+		except (OSError, ValueError):
+			break
+	return {"schema": 1, "steps": {}}
 
 
 def Save(folder, state):
@@ -1583,7 +1830,7 @@ def Save(folder, state):
 	tmp = path + ".tmp"
 	with open(tmp, "w") as f:
 		strictjson.dump(state, f, indent=1)
-	os.replace(tmp, path)
+	ReplaceRetry(tmp, path) # Windows: refused while another program has post.json open
 
 
 def StepLine(step, state, message):
@@ -1592,7 +1839,8 @@ def StepLine(step, state, message):
 	return "{}: {}, {}.".format(step, state, message)
 
 
-def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None, stop=None, out=None, delete=False):
+def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None, stop=None, out=None, delete=False,
+		keep_awake=True):
 	"""
 	Runs the post-steps on folder: those of only (all by default), each
 	unless done already (force: again, and after an unclean stop too).
@@ -1603,17 +1851,25 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 	The copy step, to its delete, holds the recording's CopyLock: another
 	copy of it (the panel's, or one by hand) is waited for first, and found
 	done, or the recording deleted by it (CopiedMeanwhile).
+	keep_awake: the config's keepAwake. While the steps run, the computer is
+	kept out of sleep and standby, as campy-acquire keeps it while it
+	records; the request is let go when they end, fail or are stopped.
 	"""
 	folder = os.path.abspath(folder)
 	lock = CopyLock(folder)
+	awake = keepawake.KeepAwake(keep_awake, reason=AWAKE_REASON) # started by Steps, after a clean stop only
 	try:
-		return Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock)
+		return Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake)
 	finally:
-		lock.Release()
+		try:
+			lock.Release()
+		finally:
+			awake.Stop()
 
 
-def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock):
-	# Run's, the copy step's lock (CopyLock) taken here and let go by Run
+def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake):
+	# Run's, the copy step's lock (CopyLock) taken here and let go by Run, and the keepAwake request started here and
+	# let go by Run
 	log = Log(folder, out)
 	state = Load(folder)
 	results = {}
@@ -1649,6 +1905,16 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 			state["steps"][step] = {"state": "skipped", "message": results[step][1], "time": Stamp()}
 		Save(folder, state)
 		return results
+	# The computer stays awake until the steps have ended (Run lets it go): campy-acquire's request ended with the
+	# recording, and a PC whose sleep timeout isn't Never would otherwise sleep through them (12 December 2026: 21
+	# hours, on a Dell Pro Tower Plus with Modern Standby). The screen too, as while recording: Windows' documents
+	# don't say that the system's request alone keeps a Modern Standby PC out of standby once its screen is off
+	awake.Start()
+	if awake.how:
+		log.Say("Keeping this computer awake for the steps after the recording (keepAwake): {}.".format(awake.how))
+	elif awake.problem:
+		log.Say("Could not keep this computer awake for the steps after the recording: {}. Set its sleep timeout to "
+			"Never, or they may stop until it next wakes.".format(awake.problem))
 	for step in steps:
 		if step == "copy" and CopyTo(settings) and lock.fd is None:
 			# One copy of a recording at a time (CopyLock): the panel's, or another by hand, may be copying it,
@@ -1661,10 +1927,13 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 			except OSError as e:
 				results[step] = ("failed", "not copied: couldn't take the lock that keeps two copies of it apart "
 					"({}); nothing was copied, and nothing deleted".format(e))
+				log.Say(StepLine(step, *results[step])) # said, as every step's result is: never an exit code alone
 				continue
 			if not held:
 				results[step] = ("skipped", "stopped (Ctrl-C) while another copy of it ran")
+				log.Say(StepLine(step, *results[step]))
 				continue
+			HeldForCheck(stop) # the copy check's scenario 7 only
 			# How far it gets, into the lock's file: a copy of it waiting meanwhile says when this one seems stalled
 			dest, remote = CopyDest(folder, CopyTo(settings))
 			lock.Follow(lambda: CopyCount(folder, None if remote else dest, counts["copier"], counts["checked"]),
@@ -1703,6 +1972,8 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 				result = StepJoin(folder, settings, log, ffmpeg=ffmpeg, stop=stop)
 			elif step == "align":
 				result = StepAlign(folder, settings, log, stop=stop)
+			elif step == "audio":
+				result = StepAudio(folder, settings, log, stop=stop)
 			elif step == "calibrate":
 				result = StepCalibrate(folder, settings, log, stop=stop)
 			elif step == "cage":
@@ -1725,7 +1996,7 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 		state["steps"][step] = {"state": result[0], "message": result[1], "time": Stamp(),
 			"seconds": round(time.monotonic() - t0, 1)}
 		if step == "copy" and copied.get("files") is not None:
-			state["steps"][step].update({k: copied[k] for k in ("dest", "verified", "mismatched", "read_back", "files")})
+			state["steps"][step].update({k: copied[k] for k in COPY_DETAILS if k in copied})
 		Save(folder, state)
 		log.Say(StepLine(step, *result))
 		if step == "copy" and not (result[0] == "done" and copied.get("files") is not None):
@@ -1770,7 +2041,7 @@ def Main(argv=None):
 		print("campy-session post: --only takes {}".format(", ".join(STEPS)), file=sys.stderr)
 		return 1
 	config_path = args.config or os.path.join(folder, "logs", "session-config.yaml")
-	settings, live = dict(session.POST_DEFAULTS), {}
+	settings, live, keep_awake = dict(session.POST_DEFAULTS), {}, True
 	if os.path.isfile(config_path):
 		try:
 			config = session.Config(config_path)
@@ -1778,6 +2049,7 @@ def Main(argv=None):
 			print("campy-session post: {}".format(e), file=sys.stderr)
 			return 1
 		settings, live = config.post, config.live or {}
+		keep_awake = bool(config.Value("keepAwake", True)) # the recording's, its command line's included
 	copy = settings.get("copy") if isinstance(settings.get("copy"), dict) else {}
 	delete = args.delete_after_verify or bool(copy.get("delete_after_verify"))
 	if args.to:
@@ -1787,7 +2059,7 @@ def Main(argv=None):
 	except session.SessionError:
 		live_python = None
 	results = Run(folder, settings, live_python=live_python, only=only, force=args.force, ffmpeg=args.ffmpeg or None,
-		delete=delete)
+		delete=delete, keep_awake=keep_awake)
 	local = results.pop("local", None)
 	if delete and local is None and results.get("copy", ("",))[0] == "done":
 		to = settings["copy"].get("to") if isinstance(settings.get("copy"), dict) else settings.get("copy")

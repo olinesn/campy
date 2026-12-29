@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 660" width="900" height="660" role="img" aria-label="Two terminals, step by step: what to type in each. Terminal 1 has the campy environment, terminal 2 the campy-live environment; on Windows each is a Miniforge Prompt, and the name in brackets at the start of the prompt says which environment is active. Step 1: in terminal 1, conda create -n campy, conda activate campy, git clone -b master, cd campy, pip install -e dot. In a new terminal 2: cd campy, conda create -n campy-live, conda activate campy-live, then your computer's pip install lines for PyTorch and sleap-nn, then pip install --no-deps -e dot. Step 2: in terminal 1, cd dot dot, then step 2's lines for your system download and unpack the quickstart data and cd campy-quickstart; in terminal 2, cd dot dot slash campy-quickstart. Step 3: in terminal 2, campy-live, which ends by printing Waiting for the live feed; leave it running. Step 4: in terminal 1, campy-acquire campy_config_quickstart.yaml, which prints Recording into the new folder and saved 600 frames at 30 fps for each camera; meanwhile terminal 2 reports every 10 seconds, prints Logging to its file when the recording starts, and Done, the recording ended, when it ends, then gives the prompt back. Step 5: in terminal 2, campy-live-export with the recording folder's name and the log's name. Optionally, a third terminal with the campy-live environment runs campy-live-view before step 4.">
+<style>
+svg{--bg:#fbfaf7;--fg:#1f2328;--muted:#5f666e;--line:#b9b4a9;--panel:#f1eee7;--panel2:#e3dfd5;--edge:#8c8578;
+--p:#1f6feb;--pfill:#dbe8fd;--e:#0b8a63;--efill:#d4efe5;--term:#14171b;--termfg:#e6e4df;--termmuted:#8b939c;--ok:#3fb950;
+color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme: dark){svg{--bg:#16181c;--fg:#e6e4df;--muted:#a3a9b1;--line:#555a63;--panel:#1f2227;
+--panel2:#2a2d34;--edge:#7a818b;--p:#6ea8ff;--pfill:#1b2a42;--e:#3fcf9f;--efill:#14302a;--term:#0b0d10;--termfg:#e6e4df;--termmuted:#8b939c}}
+.bg{fill:var(--bg)}
+.h{fill:var(--fg);font-size:19px;font-weight:650}
+.t{fill:var(--fg);font-size:14px}
+.ts{fill:var(--fg);font-size:12.5px}
+.m{fill:var(--muted);font-size:13px}
+.ms{fill:var(--muted);font-size:11.5px}
+.b{font-weight:650}
+.panel{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.term{fill:var(--term)}
+.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;fill:var(--termfg)}
+.pc{fill:#79b8ff}.pl{fill:#56d4a8}
+.out{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;fill:var(--termmuted)}
+.okc{fill:var(--ok)}
+.campy{fill:var(--pfill);stroke:var(--p);stroke-width:1.6}
+.live{fill:var(--efill);stroke:var(--e);stroke-width:1.6}
+.idle{font-size:12.5px;fill:var(--muted);font-style:italic}
+.sep{stroke:var(--line);stroke-width:1;stroke-dasharray:4 4}
+</style>
+<rect class="bg" width="900" height="660" rx="10"/>
+<text x="24" y="34" class="h">Two terminals, step by step</text>
+<text x="24" y="56" class="m">Type each line, then Enter. The word in brackets at the start of the prompt is the environment that is active.</text>
+
+<!-- window headers -->
+<rect x="112" y="72" width="400" height="34" rx="8" class="campy"/>
+<circle cx="130" cy="89" r="5" style="fill:var(--p)"/><circle cx="146" cy="89" r="5" style="fill:var(--p);opacity:.55"/><circle cx="162" cy="89" r="5" style="fill:var(--p);opacity:.3"/>
+<text x="180" y="94" class="t b">Terminal 1: the campy environment</text>
+<rect x="524" y="72" width="352" height="34" rx="8" class="live"/>
+<circle cx="540" cy="89" r="5" style="fill:var(--e)"/><circle cx="556" cy="89" r="5" style="fill:var(--e);opacity:.55"/><circle cx="572" cy="89" r="5" style="fill:var(--e);opacity:.3"/>
+<text x="588" y="94" class="t b">Terminal 2: the campy-live environment</text>
+
+<!-- step labels -->
+<g class="t b">
+<circle cx="40" cy="134" r="13" style="fill:var(--fg)"/><text x="40" y="139" class="ts b" text-anchor="middle" style="fill:var(--bg)">1</text>
+<text x="58" y="139" class="ts b">Install</text>
+<circle cx="40" cy="264" r="13" style="fill:var(--fg)"/><text x="40" y="269" class="ts b" text-anchor="middle" style="fill:var(--bg)">2</text>
+<text x="58" y="269" class="ts b">Data</text>
+<circle cx="40" cy="344" r="13" style="fill:var(--fg)"/><text x="40" y="349" class="ts b" text-anchor="middle" style="fill:var(--bg)">3</text>
+<text x="58" y="349" class="ts b">Start</text>
+<circle cx="40" cy="414" r="13" style="fill:var(--fg)"/><text x="40" y="419" class="ts b" text-anchor="middle" style="fill:var(--bg)">4</text>
+<text x="58" y="419" class="ts b">Record</text>
+<circle cx="40" cy="534" r="13" style="fill:var(--fg)"/><text x="40" y="539" class="ts b" text-anchor="middle" style="fill:var(--bg)">5</text>
+<text x="58" y="539" class="ts b">Export</text>
+</g>
+
+<!-- terminal bodies -->
+<rect x="112" y="112" width="400" height="460" rx="8" class="term"/>
+<rect x="524" y="112" width="352" height="460" rx="8" class="term"/>
+<line x1="112" y1="236" x2="876" y2="236" class="sep"/>
+<line x1="112" y1="318" x2="876" y2="318" class="sep"/>
+<line x1="112" y1="384" x2="876" y2="384" class="sep"/>
+<line x1="112" y1="508" x2="876" y2="508" class="sep"/>
+
+<!-- step 1 -->
+<text x="124" y="134" class="c"><tspan class="pc">(base) &gt;</tspan> conda create -n campy python=3.12 …</text>
+<text x="124" y="152" class="c"><tspan class="pc">(base) &gt;</tspan> conda activate campy</text>
+<text x="124" y="170" class="c"><tspan class="pc">(campy) &gt;</tspan> git clone -b master https://…</text>
+<text x="124" y="188" class="c"><tspan class="pc">(campy) &gt;</tspan> cd campy</text>
+<text x="124" y="206" class="c"><tspan class="pc">(campy) &gt;</tspan> pip install -e .</text>
+<text x="534" y="134" class="c"><tspan class="pl">(base) &gt;</tspan> cd campy</text>
+<text x="534" y="152" class="c"><tspan class="pl">(base) &gt;</tspan> conda create -n campy-live …</text>
+<text x="534" y="170" class="c"><tspan class="pl">(base) &gt;</tspan> conda activate campy-live</text>
+<text x="534" y="188" class="c"><tspan class="pl">(campy-live) &gt;</tspan> pip install …  <tspan class="out">your computer's</tspan></text>
+<text x="534" y="206" class="c"><tspan class="pl">(campy-live) &gt;</tspan> pip install …  <tspan class="out">PyTorch lines</tspan></text>
+<text x="534" y="224" class="c"><tspan class="pl">(campy-live) &gt;</tspan> pip install --no-deps -e .</text>
+
+<!-- step 2 -->
+<text x="124" y="258" class="c"><tspan class="pc">(campy) &gt;</tspan> cd ..</text>
+<text x="124" y="276" class="c"><tspan class="pc">(campy) &gt;</tspan> … <tspan class="out">step 2's lines for your system</tspan></text>
+<text x="124" y="294" class="c"><tspan class="pc">(campy) &gt;</tspan> cd campy-quickstart</text>
+<text x="534" y="276" class="c"><tspan class="pl">(campy-live) &gt;</tspan> cd ../campy-quickstart</text>
+
+<!-- step 3 -->
+<text x="124" y="356" class="idle">(nothing yet)</text>
+<text x="534" y="340" class="c"><tspan class="pl">(campy-live) &gt;</tspan> campy-live --cameras 3 …</text>
+<text x="534" y="360" class="out">Waiting for the live feed of campy-live-0, …</text>
+<text x="534" y="376" class="ms" style="fill:var(--e)">leave it running</text>
+
+<!-- step 4 -->
+<text x="124" y="406" class="c"><tspan class="pc">(campy) &gt;</tspan> campy-acquire campy_config_quickstart.yaml</text>
+<text x="124" y="426" class="out">Recording into …/2026-10-23_14-05-09</text>
+<text x="124" y="444" class="out">…</text>
+<text x="124" y="462" class="out"><tspan class="okc">Camera0 saved 600 frames at 30 fps.</tspan></text>
+<text x="124" y="480" class="out"><tspan class="okc">Camera1 saved 600 frames at 30 fps.</tspan></text>
+<text x="124" y="498" class="out"><tspan class="okc">Camera2 saved 600 frames at 30 fps.</tspan></text>
+<text x="534" y="406" class="out">Logging to campy-live_2026-10-23_14-05-11.npy.</text>
+<text x="534" y="426" class="out">298 sets (30.0/s), 0 skipped, …  <tspan class="ms">every 10 s</tspan></text>
+<text x="534" y="444" class="out">…</text>
+<text x="534" y="462" class="out"><tspan class="okc">Done, the recording ended: 600 sets …</tspan></text>
+<text x="534" y="480" class="c"><tspan class="pl">(campy-live) &gt;</tspan>  <tspan class="out">the prompt is back</tspan></text>
+
+<!-- step 5 -->
+<text x="124" y="544" class="idle">(nothing to do)</text>
+<text x="534" y="530" class="c"><tspan class="pl">(campy-live) &gt;</tspan> campy-live-export</text>
+<text x="534" y="548" class="c">    2026-10-23_14-05-09 --log campy-live_…npy</text>
+<text x="534" y="564" class="out">Wrote …/2026-10-23_14-05-09/campy-live.slp</text>
+
+<!-- footer -->
+<rect x="24" y="584" width="852" height="64" rx="10" class="panel"/>
+<text x="40" y="603" class="ts">On Windows each terminal is a <tspan class="b">Miniforge Prompt</tspan> from the Start menu; its prompt also shows the folder you're in,</text>
+<text x="40" y="620" class="ts">like <tspan style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px">(campy) C:\…\campy&gt;</tspan>, and paths have \ for /. The dates in the names are this example's: yours are when you record.</text>
+<text x="40" y="637" class="ts">Optional, before step 4: a third terminal, <tspan style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px">conda activate campy-live</tspan>, then <tspan style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px">campy-live-view</tspan>, shows the tracked mice as it records.</text>
+</svg>

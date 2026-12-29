@@ -32,6 +32,7 @@ class WindowsApi:
 
 	CR_SUCCESS, CR_BUFFER_SMALL = 0, 0x1A
 	FILTER_ENUMERATOR, FILTER_PRESENT = 0x1, 0x100 # CM_GETIDLIST_FILTER_*
+	CM_DRP_SERVICE = 0x05 # the driver service a device is on ("PGRUSBCam3": FLIR's; "WINUSB": Microsoft's)
 	CM_DRP_ADDRESS = 0x1D # a USB device's port number on its hub
 	IOCTL_EX = 0x220448 # IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX
 	IOCTL_EX_V2 = 0x22045C # IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2
@@ -111,6 +112,16 @@ class WindowsApi:
 			ctypes.byref(value), ctypes.byref(size), 0), "Reading {}'s port".format(iid))
 		return value.value
 
+	def Service(self, iid):
+		"""The driver service it is on ("PGRUSBCam3", "WINUSB"), or None when it has none."""
+		ctypes, wt = self.ctypes, self.wt
+		buf, size = ctypes.create_unicode_buffer(256), wt.ULONG(512)
+		result = self.cm.CM_Get_DevNode_Registry_PropertyW(self.Node(iid), self.CM_DRP_SERVICE, None, buf,
+			ctypes.byref(size), 0)
+		if result != self.CR_SUCCESS:
+			return None
+		return buf.value or None
+
 	def HubPath(self, hub):
 		ctypes, wt = self.ctypes, self.wt
 		n = wt.ULONG()
@@ -173,7 +184,9 @@ def ListUsbDevices(api=None):
 	of its own link; None, with error, when its hub could not say), and the
 	data path it shares with others: controller (its host controller's
 	instance ID), controller_name ("8086:7f6e"), bus ("usb3" or "usb2": an
-	xHCI controller carries USB 3 and USB 2 links apart) and bus_speed.
+	xHCI controller carries USB 3 and USB 2 links apart) and bus_speed; and
+	service, the driver it is on ("PGRUSBCam3" for FLIR's, "WINUSB": what
+	Aravis needs), None when Windows can't say.
 	Windows doesn't say how fast a controller is, only each link:
 	bus_speed is the fastest link on that side of it (bus_speed_known
 	False). Raises OSError when Windows can't list the devices.
@@ -187,7 +200,11 @@ def ListUsbDevices(api=None):
 		serial = m.group(3)
 		device = {"name": iid, "vendor": m.group(1).lower(), "product": m.group(2).lower(),
 			"serial": None if "&" in serial else serial, "speed": None, "controller": "unknown",
-			"bus_speed_known": False}
+			"bus_speed_known": False, "service": None}
+		try:
+			device["service"] = api.Service(iid)
+		except OSError:
+			pass
 		try:
 			hub = api.Parent(iid)
 			device["speed"] = LinkSpeed(*api.Link(hub, api.Port(iid)))
@@ -209,3 +226,32 @@ def ListUsbDevices(api=None):
 			and d["speed"] is not None]
 		device["bus_speed"] = max(side) if device["bus"] == "usb3" and side else 480.0
 	return devices
+
+
+# ------------------------------------------------------------------ FLIR cameras' drivers
+
+WINUSB = "winusb" # Microsoft's driver for USB devices that have none of their own: the one Aravis opens
+WHY = " (flirBackend: \"aravis\")"
+
+
+def FlirOnWrongDriver(serials=None, aravis=False, devices=None):
+	"""
+	The FLIR cameras plugged in now that the library in use can't open, as
+	(serial, driver service): with Aravis (flirBackend "aravis"), those not
+	on WinUSB; with Spinnaker, those on WinUSB (Spinnaker opens a camera only
+	on FLIR's own driver, PGRUSBCam3). serials: FLIR's serial numbers
+	(decimal) to look at, or None for every FLIR camera. A camera whose
+	driver Windows can't say is left out. devices: ListUsbDevices()'s.
+	The aravis-cameras library decides (aravis_cameras.windows.wrong_driver).
+	"""
+	from aravis_cameras import windows
+	if devices is None:
+		devices = ListUsbDevices()
+	return [(serial, service) for serial, service, maker in windows.wrong_driver(devices, aravis, serials)
+		if maker.name == "flir"]
+
+
+def DriverAdvice(wrong, aravis):
+	"""What to do about FlirOnWrongDriver's cameras, in words (aravis_cameras.windows.driver_advice)."""
+	from aravis_cameras import makers, windows
+	return windows.driver_advice([(serial, service, makers.FLIR) for serial, service in wrong], aravis, WHY)

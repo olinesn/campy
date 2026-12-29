@@ -4,10 +4,90 @@ CSS and JavaScript, no build step and nothing fetched from elsewhere, so it
 works on a rig without internet. It asks the panel for /status.json once a
 second, and each camera's thumbnail (/thumb/<n>.png) once a second, with the
 key from its own address on every request; while its Live ephys card is
-shown, /ephys.json five times a second.
+shown, /ephys.json five times a second. Its tabs keep to one (TABS): the
+others close themselves, and one whose panel is gone finds it again, on
+another port too.
 """
 
 from campy import panellogo
+
+PORTS = 20 # the panel takes the first free port of its own and the 19 above it; a tab looks for it as far either side
+TAB_SIGN = (7, 3) # the size (px) of the panel's /tab.png, its sign to a tab looking for it on another port
+
+# One tab for the panel, in both pages (PAGE, OLD_KEY): the tabs of a panel find each other and all but one give way,
+# and a tab whose panel is gone looks for it on the ports either side and moves there. Each page defines key (its
+# address's ?t=) and calls tabAlive after each status it asked for; tabAsk goes on each status request
+TABS = r"""
+// The page's tabs in this browser find each other (a BroadcastChannel reaches the tabs of this address, port included),
+// and all but one give way: each closes itself (a script may close a tab whose history holds one page, as one opened by
+// the panel or the desktop icon does) or, where the browser says no, says the panel is open in another tab. The one
+// kept: the one whose panel answers, then the one on screen, then the newest. A tab whose panel doesn't answer (or
+// doesn't know its key) looks for it on the ports either side of its own, since the panel moves up when its port is
+// taken, and moves there with the same key: the panel's sign, /tab.png, is an image of a size of its own, which a page
+// can load from another port and measure (unlike a JSON answer, which the browser hides from it)
+const TAB = {id: Date.now().toString(36) + Math.random().toString(36).slice(2, 10), born: Date.now(), alive: false,
+  told: false, out: false, asking: false, looked: -Infinity, looks: 0, looking: 0, look: 0, moving: false};
+// It looks every 3 s for a minute, then every 30 s: a tab on screen isn't slowed by the browser, and one left all night
+// beside a closed panel would otherwise knock on 38 closed ports every 3 s
+const TAB_SIGN = [@TAB_W@, @TAB_H@], TAB_PORTS = @PORTS@, TAB_LOOK_MS = [3000, 30000], TAB_QUICK_LOOKS = 20;
+// An answer not back after this long is taken as none: a port held by a program that takes a request and never
+// answers would otherwise keep a status, or a look, waiting for good, and the tab would never look for its panel again
+const TAB_STATUS_WAIT_MS = 10000, TAB_LOOK_WAIT_MS = 5000;
+function tabFetch(u){ // fetch, given up on after TAB_STATUS_WAIT_MS
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), TAB_STATUS_WAIT_MS);
+  return fetch(u, {signal: stop.signal}).finally(() => clearTimeout(timer));
+}
+let tabChannel = null; try { tabChannel = new BroadcastChannel("campy-panel"); } catch(e) {}
+function tabNow(){ return {id: TAB.id, born: TAB.born, alive: TAB.alive, visible: document.visibilityState == "visible"}; }
+function tabGivesWay(me, other){ // whether tab me gives way to tab other ({id, born, alive, visible} each): of two tabs, one does
+  const a = [me.alive ? 1 : 0, me.visible ? 1 : 0, me.born, me.id], b = [other.alive ? 1 : 0, other.visible ? 1 : 0, other.born, other.id];
+  for(let i = 0; i < a.length; i++) if(a[i] != b[i]) return a[i] < b[i];
+  return false;
+}
+function tabSay(kind){ if(tabChannel && TAB.told && !TAB.out) tabChannel.postMessage(Object.assign({kind}, tabNow())); }
+function tabHeard(m){ // another tab said hello (it opened, its panel came or went, it came on screen) or answered one
+  // A tab without its first status yet doesn't judge (it would give way as one whose panel doesn't answer): it says
+  // hello once it has it
+  if(TAB.out || !TAB.told || !m || m.id == TAB.id) return;
+  if(tabGivesWay(tabNow(), m)) tabOut(); else if(m.kind == "hello") tabSay("here");
+}
+if(tabChannel) tabChannel.onmessage = e => tabHeard(e.data);
+document.addEventListener("visibilitychange", () => tabSay("hello"));
+function tabAlive(alive){ // after each status asked for: whether the panel answered, with this tab's key
+  const was = TAB.alive, first = !TAB.told; TAB.alive = alive; TAB.told = true;
+  if(first || was != alive) tabSay("hello");
+  if(alive) TAB.looks = 0; else tabLook();
+}
+function tabWaiting(){ // a status still awaited: a tab whose panel had gone keeps looking for it meanwhile (its port may be
+  // held by a program that doesn't answer, while the panel is open on another)
+  if(TAB.told && !TAB.alive) tabLook();
+}
+function tabAsk(){ return "&tab=" + TAB.id + "&on=" + (document.visibilityState == "visible" ? 1 : 0); }
+function tabPorts(port){ const out = []; for(let p = Math.max(1, port - TAB_PORTS + 1); p <= Math.min(65535, port + TAB_PORTS - 1); p++) if(p != port) out.push(p); return out; }
+function tabAt(port){ return location.protocol + "//" + location.hostname + ":" + port; }
+function tabLook(){ // the panel with this tab's key on another port: this tab moves there (location.replace: no history)
+  // Never while the last look's answers are still coming (on Windows a closed port takes about 2 s to refuse)
+  if(TAB.out || TAB.moving || TAB.looking || Date.now() - TAB.looked < TAB_LOOK_MS[TAB.looks < TAB_QUICK_LOOKS ? 0 : 1]) return;
+  TAB.looked = Date.now(); TAB.looks++;
+  const here = Number(location.port) || (location.protocol == "https:" ? 443 : 80), look = ++TAB.look;
+  const done = () => { if(look == TAB.look && TAB.looking > 0) TAB.looking--; }; // answers to an earlier look don't count
+  setTimeout(() => { if(look == TAB.look) TAB.looking = 0; }, TAB_LOOK_WAIT_MS); // the ports not answered by then: none
+  tabPorts(here).forEach(p => { const im = new Image(); TAB.looking++;
+    im.onerror = done;
+    im.onload = () => { done();
+      if(TAB.out || TAB.moving || im.naturalWidth != TAB_SIGN[0] || im.naturalHeight != TAB_SIGN[1]) return;
+      TAB.moving = true; location.replace(tabAt(p) + location.pathname + location.search); };
+    im.src = tabAt(p) + "/tab.png?t=" + encodeURIComponent(key) + "&k=" + Date.now(); });
+}
+function tabOut(){ // give way to another tab: close this one, or, where the browser won't, say where the panel is
+  TAB.out = true; try { window.close(); } catch(e) {}
+  setTimeout(() => { const m = document.querySelector("main"); if(!m) return;
+    m.innerHTML = '<div class="card"><h2>The panel is open in another tab</h2><p class="muted">This tab no longer shows it: '+
+      'close it (its &times; at the top of the browser), or show the panel here instead (the other tab then closes).</p>'+
+      '<button id="tabhere">Show the panel here</button></div>';
+    document.getElementById("tabhere").onclick = () => location.reload(); }, 300);
+}
+"""
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -29,6 +109,7 @@ main{max-width:76rem;margin:0 auto;padding:1rem;display:flex;flex-direction:colu
 .note,.hint{font-size:.9375rem}.hint{min-height:1.4em}
 .tag{display:inline-block;padding:1px .5em;border-radius:6px;font-size:.9375rem}.ok{background:var(--okbg);color:var(--ok)}
 .warn{background:var(--warnbg);color:var(--warn)}.bad{background:var(--badbg);color:var(--bad)}
+.calib{background:var(--soft);color:var(--text);border:1px solid var(--line);font-weight:500}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.625rem}
 .tile{background:var(--soft);border-radius:8px;padding:.625rem .75rem}.big{font-size:1.75rem;font-weight:500;line-height:1.25}
 .cams{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.625rem}
@@ -41,6 +122,7 @@ button:hover{background:var(--soft)}button:disabled{opacity:.45;cursor:default;b
 input{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);width:100%}
 label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500;margin:0 0 .375rem}h3{font-size:1.0625rem;font-weight:600;margin:0 0 .25rem}
 .logo{width:3rem;height:3rem;flex:none;display:block}.okmsg{color:var(--ok);margin-left:.5rem}.gone{border-left:4px solid var(--bad)}
+.failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
 .topline{display:flex;gap:.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:-.5rem 2px -.375rem}
 .version{text-align:right;font-size:.9375rem}.textsize{display:flex;gap:.375rem;align-items:center;color:var(--muted);font-size:.9375rem}
 .textsize button{padding:.125em .625em;min-width:2.75em}
@@ -61,6 +143,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 .eph canvas{width:100%;display:block;background:var(--soft);border-radius:6px;cursor:crosshair}.ephgrid{display:grid;grid-template-columns:2fr 1fr 1.4fr;gap:.625rem;margin-top:.5rem}@media (max-width:52rem){.ephgrid{grid-template-columns:1fr}}.eph label{display:block;margin-bottom:.125rem}.eph input.k{width:5em}
 .legend{font-size:.9375rem;margin-top:.125rem}.legend i{display:inline-block;width:.7em;height:.7em;border-radius:2px;margin:0 .25em 0 .5em}.legend i:first-child{margin-left:0}
 .bgrid>div{display:flex;flex-direction:column;justify-content:flex-end}.bgrid input.changed{border-color:var(--accent);border-width:2px}details summary{cursor:pointer;font-size:1rem;margin-top:.375rem}
+.switches{display:flex;flex-wrap:wrap;gap:.375rem 1.25rem;margin:.25rem 0}.switches label{display:flex;gap:.5rem;align-items:center;font-size:1rem;color:var(--text);font-weight:500;cursor:pointer}.switches input{width:auto;margin:0}
 .ledrows{display:grid;grid-template-columns:auto minmax(6rem,1fr) minmax(6rem,1fr);gap:.375rem .75rem;align-items:end;margin:.5rem 0}
 .ledrows b{font-weight:500;align-self:center;white-space:nowrap}
 .sw{display:inline-block;width:.9em;height:.9em;border-radius:3px;margin-right:.4em;vertical-align:-.1em;border:1px solid var(--line)}
@@ -78,12 +161,15 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 
 <div class="card row">
   <img class="logo" src="@LOGO@" alt="LUC3D" width="48" height="48">
-  <div class="grow"><div id="rig" style="font-weight:500">campy session</div><div id="where" class="mono muted"></div></div>
+  <div class="grow"><div id="rig" style="font-weight:500">campy session</div><div><span id="calibtag" class="tag calib" hidden
+    title="Its videos are calibration videos (videoFilename with &quot;calibration&quot; in it), in each camera's calibration_images folder; its folder's name ends in _calibration">Calibration recording</span>
+    <span id="where" class="mono muted"></span></div></div>
   <span id="state" class="tag">connecting</span>
   <div id="clockbox" style="min-width:12rem"><div id="clock"></div><div class="bar"><div id="progress" style="width:0"></div></div></div>
   <button id="stop" class="stop" hidden>Stop</button>
   <button id="close" hidden title="Close the panel (nothing is recording)">Close the panel</button>
 </div>
+<div id="failstart" class="card failstart" role="alert" hidden><h2 id="failtitle"></h2><p id="failtext"></p><button id="failok">Stop the alarm</button></div>
 <div id="error" class="err" hidden></div>
 <div id="gone" class="card gone" hidden><h2 id="gonetitle"></h2><p id="gonetext" class="muted"></p></div>
 <div id="bgcopy" class="card bgcopy" hidden><div class="row" style="align-items:flex-start"><div class="grow"><b id="bgcopytitle">Copying in the background</b>
@@ -105,6 +191,8 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   <h2>Next recording</h2>
   <div class="two">
     <div>
+      <div id="switchbox" hidden style="margin-bottom:10px"><h3>Record</h3><div id="switches" class="switches"></div>
+        <div class="muted note">Off: this recording runs without that part of the experiment. The config file isn't changed; the next panel with this experiment starts from these, and the recording's session.json says which were on.</div></div>
       <div id="modelbox" hidden style="margin-bottom:10px"><h2>Live models</h2>
         <label for="mset">Pair</label><select id="mset"></select>
         <label for="mcen">Centroid model</label><select id="mcen"></select><div class="muted" id="mcentext"></div>
@@ -120,6 +208,8 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
       <h3 style="margin-top:4px">Saved with the recording</h3>
       <label for="experiment">Experiment name</label><input id="experiment" placeholder="Social hierarchy, week 3">
       <label for="ids">Animal IDs, comma-separated</label><input id="ids" placeholder="M12, M14, M15">
+      <div id="animalbox" hidden><label for="animals">Animals to track</label><input id="animals" type="number" min="1" max="20" step="1" inputmode="numeric" style="max-width:8rem;display:block">
+        <div class="muted note" id="animalnote"></div></div>
       <label for="notes">Notes</label><input id="notes" placeholder="Cage 2, new bedding">
       <label for="copyto">Copy each recording to (optional)</label><input id="copyto" placeholder="\\server\share\my folder">
       <div class="muted note">After each recording, its folder is copied into this one in the background, while the next records, and every file is read back and checked byte for byte. Empty: no copy.</div>
@@ -131,6 +221,10 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
       <h3 style="margin-top:4px">Checks</h3>
       <div class="muted note">Green: fine. Yellow: you can record, but read it. Red: it stops the start until it is fixed.</div>
       <ul id="checks"></ul><button id="start" class="go">Start recording</button>
+      <div id="aimbox" class="row" style="margin-top:.5rem"><button id="aim" title="Open campy-aim's window on this computer's screen: every camera live, without recording, to aim, focus and set the gains">Aim cameras</button>
+        <button id="aimclose" class="stop" hidden title="Close campy-aim's window, as its close button does: its cameras are let go of for the next recording">Close campy-aim</button>
+        <span id="aimtext" class="muted note grow"></span></div>
+      <div id="aimerr" class="err" style="white-space:pre-line"></div>
       <div id="ledlast" class="muted note" style="margin-top:.375rem" hidden></div>
       <div id="starterr" class="err"></div>
       <div id="boutpicbox" hidden><h3 style="margin-top:1rem">One bout, as the Pico runs it</h3>
@@ -186,7 +280,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   </div>
   <div class="cams" id="cams" style="margin-bottom:12px"></div>
   <div class="two">
-    <div class="card"><h2>Warnings</h2><div class="muted note">Problems now, and the ones that went away (in grey). They stay in the recording's alerts.log.</div>
+    <div class="card"><h2>Warnings</h2><div class="muted note">Problems now, and the ones that went away (in grey). They stay in the recording's alerts logs (alerts.log; the Pico's, SpikeGLX's and RECORDER's in alerts-devices.log).</div>
       <ul id="warnings"><li class="muted">None</li></ul></div>
     <div class="card"><h2>Bookmark</h2>
       <div class="muted note">A moment to find later: type what happened and press Add. It is saved with its exact time and frame in the recording's bookmarks.csv.</div>
@@ -201,9 +295,9 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 
 <div id="after" class="card" hidden><h2 id="aftertitle">After the recording</h2><div id="afterwhen" class="muted"></div>
   <h3 id="summaryhead" style="margin-top:10px">How it went</h3>
-  <ul id="summary"></ul><div id="summarynote" class="muted" hidden>From each camera's metadata.csv and the recording's alerts.log, in its folder.</div>
+  <ul id="summary"></ul><div id="summarynote" class="muted" hidden>From each camera's metadata.csv and the recording's alerts logs, in its folder.</div>
   <h3 style="margin-top:10px">Steps after the recording</h3><ul id="post"></ul>
-  <p class="muted">Closing this page never stops a recording or these steps. You can start the next recording above at any time.</p></div>
+  <p class="muted">Closing this page never stops a recording or these steps. <span id="afternext"></span></p></div>
 
 <div id="stopdlg" class="modal" hidden><div class="card"><h2>End the recording?</h2>
   <p class="muted" id="stoptext"></p>
@@ -219,6 +313,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 
 </main><script>
 const key = new URLSearchParams(location.search).get("t") || "";
+@TABS@
 const $ = id => document.getElementById(id);
 let thumbs = 0, last = null, stopArmed = 0;
 function q(path){ return path + (path.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(key); }
@@ -336,6 +431,16 @@ function paintEta(){
   $("bgetanum").textContent = num; $("bgetanum").className = "big"+(pct ? " gap" : "")+(wait ? " wait" : "")+(stall ? " stall" : ""); $("bgetalab").textContent = lab; $("bgetaend").textContent = end;
 }
 function paint(){ paintClock(); paintEta(); }
+// Whether the page shows the recording as a calibration (its videoFilename has "calibration" in it: launcher.json's
+// calibrationRecording), and the line under the title: the folder being recorded into, the previous recording's, or
+// the config
+function calibrationShown(L){ return !!(L.folder && L.calibrationRecording); }
+function whereLine(L, st, running, config){
+  if(!L.folder) return "Settings file: " + config;
+  const what = calibrationShown(L) ? "calibration recording" : "recording";
+  return (running ? (calibrationShown(L) ? "Recording a calibration into " : "Recording into ") : st=="post" ?
+    "This "+what+"'s folder: " : "Previous "+what+"'s folder: ") + L.folder;
+}
 function render(s){
   last = s;
   // The server's clock against this page's: the largest offset of the last few statuses (a slow answer only makes it
@@ -349,17 +454,20 @@ function render(s){
   const st = s.state, live = ["checking","starting","preparing","starting live","recording","stopping","post","finishing"].includes(st);
   const running = ["checking","starting","preparing","starting live","recording","stopping"].includes(st);
   // The line under the title says what the path is: the folder being recorded into, the previous recording's, or the config
-  $("where").textContent = L.folder ? (running ? "Recording into " : st=="post" ? "This recording's folder: " : "Previous recording's folder: ") + L.folder :
-    "Settings file: " + s.config;
+  // A calibration recording says so beside its folder, while it records and after (its folder ends in _calibration)
+  $("calibtag").hidden = !calibrationShown(L);
+  $("where").textContent = whereLine(L, st, running, s.config);
   $("state").className = "tag " + (st=="recording" ? "ok" : st=="failed" ? "bad" : live ? "warn" : "");
   $("state").textContent = {ready:"Ready to record", starting:"Starting", checking:"Checking", preparing:"Starting SpikeGLX, gate check", finishing:"Finishing", "starting live":"Starting campy-live",
     recording:"Recording", stopping:"Stopping", post:"Finishing the recording's files", done:"Done", failed:"Failed"}[st] || st;
-  $("stop").hidden = !(st=="recording" || st=="stopping");
+  $("stop").hidden = !stopShown(st);
   $("close").hidden = !(st=="ready" || st=="done" || st=="failed");
   renderDevices(s, st);
+  renderFailedStart(st, L); // after renderDevices: its tab title wins over "Cameras ready"
   renderEphys(s.ephys);
+  renderAim(s.aim);
   renderTypes(TY, st, s);
-  $("stop").textContent = stopArmed ? "Stop now, without closing" : (rec.stop_asked ? "Stopping…" : "Stop");
+  $("stop").textContent = stopArmed ? "Stop now, without closing" : (stopAsked(s) ? "Stopping…" : "Stop");
   const DP = s.devices && s.devices.plan ? s.devices.pico : null;
   if(DP){ // a Pico's session: its time against its plan (campy's recTimeInSec is camera time, not the clock's)
     const on = DP.alive && s.devices.pico_started && DP.mode != "wiring"; $("clockbox").hidden = !on && !live;
@@ -372,18 +480,22 @@ function render(s){
   }
   paintClock();
   $("error").hidden = !s.error; $("error").textContent = s.error || "";
-  $("before").hidden = !(st=="ready" || st=="done" || st=="failed");
+  $("before").hidden = !formShown(st);
+  $("afternext").textContent = afterNext(st);
   if(st=="recording") $("starterr").textContent = ""; // a refusal from before this recording no longer applies
   $("orphan").hidden = $("stoporphan").hidden = !s.orphan;
   if(s.orphan) $("orphan").textContent = "A recording an earlier panel started is still running, in " + s.orphan.folder +
     " (its window was closed; the recording went on). Stop it, or wait for it to end, before starting another.";
   $("checks").innerHTML = s.checks.map(c => "<li>"+tag(c.level=="block"?"stops the start":c.level=="warn"?"warning":"ok",
     c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':c.action=="linux-setup"?' <button onclick="linuxSetup(this)">Fix</button>':"")+"</li>").join("");
-  renderModels(s.models);
+  renderSwitches(s.switches); renderModels(s.models); renderAnimals(s.animals);
+  // Video off: no cameras record (the next recording's, or the one recording now)
+  const L0v = s.launcher; $("cams").hidden = (L0v && L0v.video === false) || (!L0v || ["done","failed"].includes(L0v.state)) && s.video === false;
   const LP = s.led_power; ledPower = LP; $("ledlast").hidden = !LP;
   if(LP) $("ledlast").innerHTML = "At Start, the page asks for each LED's power at the fiber tip"+(LP.last && LP.last.leds ? ". Last confirmed "+
     esc(confirmedWhen(LP.last.at))+": "+LP.last.leds.map(ledText).join("; ") : "")+".";
-  const LM = L.live_models; $("usedmodels").textContent = LM && LM.centroid ? base(LM.centroid)+" + "+base(LM.instance) : "";
+  const LM = L.live_models; $("usedmodels").textContent = (LM && LM.centroid ? base(LM.centroid)+" + "+base(LM.instance) : "") +
+    (LM && LM.animals ? (LM.centroid ? " · " : "")+LM.animals+" animal"+(LM.animals==1?"":"s") : "");
   const lengths = s.lengths || []; $("lengthbox").hidden = !lengths.length;
   if(lengths.length && $("length").options.length != lengths.length){ $("length").innerHTML = lengths.map(l => '<option value="'+l.seconds+'">'+esc(l.name)+'</option>').join(""); }
   if(lengths.length && document.activeElement != $("length")) $("length").value = String(s.length);
@@ -431,7 +543,7 @@ function render(s){
   const R = s.recording || {}, counters = {}; (R.cameras||[]).forEach(c => counters[c.name] = c);
   const cams = H.cameras || [];
   if(cams.length != thumbs){ thumbs = cams.length; $("cams").innerHTML = cams.map((c,i) => '<div class="card cam"><div class="ph" id="ph'+i+'"></div><img id="th'+i+'" alt="'+esc(c.name)+'" hidden><div id="cm'+i+'"></div></div>').join(""); }
-  // No picture until a camera's first frame (on the ChronicRecord rig, the Pico's first pulse): a line, not a broken image
+  // No picture until a camera's first frame (in ChronicRecord sessions, the Pico's first pulse): a line, not a broken image
   const noPulses = !!(s.devices && s.devices.pico && !s.devices.pico_started);
   cams.forEach((c,i) => { const k = counters[c.name] || {}, first = (c.frame||0) > 0;
     $("th"+i).hidden = !first; $("ph"+i).hidden = first;
@@ -453,15 +565,13 @@ function render(s){
   const P = L.post || {};
   $("after").hidden = !(st=="post" || (["done","failed","ready","finishing"].includes(st) && L.folder));
   // What went wrong in it, from the files in its folder: until the next recording starts, and after the page or the panel is opened again
-  const SM = s.summary, hurt = SM && SM.level != "ok";
+  const SM = s.summary, hurt = SM && ["warn","bad"].includes(SM.level);
   const AQ = (L.parts||{}).acquire || {};
   $("afterwhen").textContent = AQ.ended ? "Ended at "+when(AQ.ended)+(rec.elapsed_s!=null ? ", after "+mins(rec.elapsed_s) : "") : "";
   $("summaryhead").hidden = !SM;
-  const C = L.clean; $("aftertitle").textContent = st=="post" ? "After the recording" : "Previous recording: " +
-    (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") : "it didn't end cleanly: " + (C.why||"").split(";")[0] + (String(C.why||"").includes(";") ? "; ..." : "")) :
-    L.state=="done" ? "campy-acquire ended" : L.state || "");
-  $("summary").innerHTML = SM ? SM.lines.map(x => "<li>"+tag(x.level=="ok"?"ok":x.level=="bad"?"problem":"warning", x.level)+" "+esc(x.text)+"</li>").join("") : "";
-  $("summarynote").hidden = !hurt;
+  $("aftertitle").textContent = afterTitle(st, L, hurt);
+  $("summary").innerHTML = SM ? SM.lines.map(summaryLine).join("") : "";
+  $("summarynote").hidden = !SM || SM.level == "ok";
   const CJ = ((s.copies||{}).jobs||[]).find(j => L.folder && j.folder == L.folder);
   // The panel's own copy, in the background: copying (with how far it has got), waiting behind another, done or failed
   if(CJ) P.copy = {state: ["done","failed","copying"].includes(CJ.state) ? CJ.state : "waiting", message: copyText(CJ), bar: copyBar(CJ)};
@@ -486,8 +596,8 @@ const PROGRAMS = {acquire: "Cameras and video files (campy-acquire)", view: "Vie
   box: "Operant box (campy-box)",
   "campy-live": "Live tracking (campy-live)"};
 const STEPS = {remux: "Video files", join: "Joined video files", align: "Cameras on the trigger's timeline", calibrate: "Calibration (calibrat3)",
-  cage: "Cage from the box's grid", export: "Tracking files for LUC3D", copy: "Copy", run: "Extra commands"};
-const STEP_ORDER = ["remux","join","align","calibrate","cage","export","copy","run"];
+  cage: "Cage from the box's grid", audio: "Audio on the frames' clock", export: "Tracking files for LUC3D", copy: "Copy", run: "Extra commands"};
+const STEP_ORDER = ["remux","join","align","calibrate","cage","audio","export","copy","run"];
 const FINISHED = ["done","skipped","failed"];
 function since(iso){ const t = Date.parse(iso); return isNaN(t) ? null : Math.max(0, (Date.now() - t) / 1000); }
 // Steps with nothing to do: shown greyed, with why
@@ -511,15 +621,16 @@ function when(iso){ // an ISO time as 2:40 PM (with the day, when not today)
 }
 function renderTypes(T, st, s){
   $("typebox").hidden = !T; if(!T) return;
-  // Changed only while nothing records: no recording, no earlier panel's, no Pico or SpikeGLX left running
-  const idle = ["ready","done","failed"].includes(st) && !s.orphan && $("left").hidden;
+  // Changed only while nothing records: no recording, no earlier panel's, no Pico or SpikeGLX left running, no campy-aim open
+  const aimOpen = !!(s.aim && ["starting","open"].includes(s.aim.state));
+  const idle = ["ready","done","failed"].includes(st) && !s.orphan && $("left").hidden && !aimOpen;
   const list = T.favorites.slice(); if(!list.some(x => x.path == T.chosen)){ const c = T.all.find(x => x.path == T.chosen); if(c) list.push(c); }
   const sig = JSON.stringify([list.map(x => [x.path, x.title]), T.chosen]);
   if(sig != typeSig && document.activeElement != $("type")){ typeSig = sig;
     $("type").innerHTML = list.map(x => '<option value="'+esc(x.path)+'">'+esc(x.title)+'</option>').join(""); $("type").value = T.chosen; }
   $("type").disabled = !idle || choosing;
   const cur = T.all.find(x => x.path == T.chosen);
-  if(!choosing) $("typetext").textContent = (cur ? cur.file : "") + (idle ? "" : " · another experiment can be picked once nothing is recording");
+  if(!choosing) $("typetext").textContent = (cur ? cur.file : "") + (idle ? "" : aimOpen ? " · another experiment can be picked once campy-aim is closed" : " · another experiment can be picked once nothing is recording");
   $("typefolder").textContent = T.folder;
   if($("typelist").hidden) return;
   const lsig = JSON.stringify([T.all, T.chosen, idle]);
@@ -535,7 +646,7 @@ function renderTypes(T, st, s){
 async function chooseType(path){
   choosing = true; $("type").disabled = true; $("typetext").textContent = "Loading the experiment's config and its checks…";
   const e = await post("/type", {path}); choosing = false; $("typeerr").textContent = e || "";
-  if(!e){ refill = true; modelSig = ""; boutSig = ""; typeSig = ""; listSig = ""; $("length").innerHTML = ""; $("starterr").textContent = ""; }
+  if(!e){ refill = true; modelSig = ""; switchSig = ""; boutSig = ""; typeSig = ""; listSig = ""; $("length").innerHTML = ""; $("starterr").textContent = ""; }
   typeSig = ""; tick();
 }
 function base(p){ return String(p||"").split(/[\\/]/).filter(x => x).pop() || ""; }
@@ -546,6 +657,86 @@ function copyRate(j, what){
   // been done; nothing while it can't say (just begun, or done and ending)
   if(j.stalled_s!=null) return ", nothing "+what+" for the last "+dur(j.stalled_s);
   return j.speed!=null ? " at "+speedText(j.speed) : "";
+}
+function formShown(st){ return st=="ready" || st=="done" || st=="failed"; } // the start form, above
+function afterNext(st){
+  // The after-recording card's last sentence: while the steps run, the start form is hidden and Start is refused
+  return formShown(st) ? "You can start the next recording above at any time." : "You can start the next recording once these steps are done.";
+}
+function summaryLine(x){
+  // A line of How it went (endsummary.Summary). note: what couldn't be checked, in no colour: neither fine nor a problem
+  const [text, kind] = {ok: ["ok", "ok"], note: ["not checked", "calib"], bad: ["problem", "bad"]}[x.level] || ["warning", "warn"];
+  return "<li>"+tag(text, kind)+" "+esc(x.text)+"</li>";
+}
+function afterTitle(st, L, hurt){
+  // The after-recording card's title. A start that failed before the cameras opened (L.clean.nothing, post.NothingRecorded)
+  // says so: no recording to look for, here or in the copy folder (two were taken for lost videos, 2026-12-17)
+  // A calibration recording (launcher.json's calibrationRecording) says so here too, as beside its folder (whereLine)
+  const C = L.clean, cal = !!(L.folder && L.calibrationRecording);
+  if(st=="post") return cal ? "After the calibration recording" : "After the recording";
+  if(C && C.nothing) return "Previous start: " + C.nothing + ". Not copied; its logs stay on this computer.";
+  return (cal ? "Previous calibration recording: " : "Previous recording: ") + (C ? (C.clean ? "every camera recorded to the end" + (hurt ? ", with problems" : "") :
+    "it didn't end cleanly: " + (C.why||"").split(";")[0] + (String(C.why||"").includes(";") ? "; ..." : "")) :
+    L.state=="done" ? "campy-acquire ended" : L.state || "");
+}
+const ALARM_EVERY_MS = 10000, ALARM_OFF_KEY = "campy-panel-alarm-off";
+let failAlarm = {key: null, at: null}, alarmAudio = null;
+function stopShown(st){
+  // Stop, from when campy-session has started (its checks, SpikeGLX's run and RECORDER, campy-live loading its models,
+  // campy-box setting its board up: a Stop then ends the start, with nothing recorded) to the recording's end. Before
+  // December 2026 it showed only once the cameras recorded
+  return ["checking","preparing","starting live","recording","stopping"].includes(st);
+}
+function stopAsked(s){
+  // Whether Stop was asked of this recording, or of its start: not of the last recording, whose status the page has
+  // (its launcher) until this one has made its folder
+  const L = s.launcher || {};
+  return !!(L.state == s.state && L.recording && L.recording.stop_asked);
+}
+function stopText(st, D){
+  // The Stop dialog's text, with a Pico, SpikeGLX or RECORDER
+  const P = D.pico, on = P && P.alive && D.pico_started;
+  if(!["recording","stopping"].includes(st)){ // campy-acquire hasn't started: the start ends
+    const also = [D.spikeglx ? "SpikeGLX's run" : "", D.audio ? "RECORDER" : ""].filter(x => x);
+    return "The cameras haven't started recording: the start stops, and nothing is recorded"+(also.length ? " ("+also.join(" and ")+" stop"+(also.length > 1 ? "" : "s")+" too)" : "")+".";
+  }
+  return on ? (P.bout ? "After this bout: the Pico finishes bout "+P.bout+" (its gate falls on time, so SpikeGLX's file closes as planned), then campy and SpikeGLX stop." : "After this bout: the Pico is between bouts, so it stops at once, before the next bout starts, then campy and SpikeGLX stop.")+" Now: the Pico stops at once, then campy, then SpikeGLX." :
+    "campy stops (each camera closes its video)"+(D.spikeglx?", then SpikeGLX's run":"")+".";
+}
+function failedStart(st, L){
+  // The red banner over the page after a start that recorded nothing (L.clean.nothing, post.NothingRecorded), until the
+  // next Start. The after-recording card alone was easy to miss: on 2026-12-17 a trial was run after a start that had
+  // failed 1 s in, with nothing recording it. null when there is none
+  // A start stopped on purpose (the page's Stop, Ctrl-C: its state "stopped") didn't fail, and sounds no alarm
+  const C = L.clean;
+  if(st != "ready" || !C || !C.nothing || !L.folder || L.state == "stopped") return null;
+  const P = (L.problems||[])[0], t = P && P.time ? when(P.time) : "";
+  return {key: L.folder, title: "NOT RECORDING: the last start failed",
+    text: "The start"+(t ? " at "+t : "")+" "+String(C.nothing).replace(/^nothing was recorded/, "recorded nothing")+
+      ". No camera recorded and live tracking never ran. Press Start to try again."};
+}
+function alarmDue(key, off, at, now){
+  // Whether a failed start's alarm sounds now: at once, then every ALARM_EVERY_MS, until "Stop the alarm" is pressed for
+  // it (off: the key it was pressed for) or the banner goes (the next Start)
+  return !!key && key !== off && (at == null || now - at >= ALARM_EVERY_MS);
+}
+function alarmOff(){ try { return localStorage.getItem(ALARM_OFF_KEY); } catch(e) { return null; } }
+function renderFailedStart(st, L){
+  // The banner, the tab's title and the alarm. "Stop the alarm" is kept in the browser, so a reload doesn't sound it again
+  const F = failedStart(st, L);
+  $("failstart").hidden = !F; if(!F) return;
+  $("failtitle").textContent = F.title; $("failtext").textContent = F.text;
+  if(F.key !== failAlarm.key) failAlarm = {key: F.key, at: null};
+  const off = alarmOff(), now = Date.now();
+  if(alarmDue(F.key, off, failAlarm.at, now)){ failAlarm.at = now; alarmSound(); }
+  $("failok").hidden = F.key === off;
+  document.title = "NOT RECORDING · campy panel";
+}
+function alarmSound(){ // three falling tones, louder and harsher than chime's. Browsers play it once the page has had a click (Start)
+  try { alarmAudio = alarmAudio || new (window.AudioContext||window.webkitAudioContext)(); if(alarmAudio.state == "suspended") alarmAudio.resume();
+    [880, 660, 440].forEach((f, i) => { const t = alarmAudio.currentTime + 0.25*i, o = alarmAudio.createOscillator(), g = alarmAudio.createGain();
+      o.type = "square"; o.frequency.value = f; g.gain.setValueAtTime(0.3, t); g.gain.exponentialRampToValueAtTime(0.001, t+0.22);
+      o.connect(g); g.connect(alarmAudio.destination); o.start(t); o.stop(t+0.23); }); } catch(e) {}
 }
 function copyText(j){
   if(j.state=="copying" && j.phase=="checking") return "checking the copy byte for byte: "+gb(j.checked_bytes)+" of "+gb(j.check_bytes)+" GB read back"+copyRate(j, "read back")+", "+dur(j.seconds||0)+copyEta(j);
@@ -612,6 +803,33 @@ function renderCopies(C, folder, st){
   $("copylist").innerHTML = jobs.map(j => "<li>"+tag(j.state, j.state=="done"?"ok":j.state=="failed"||j.state=="left"?"bad":"warn")+copyCheck(j)+" <b>"+esc(j.name)+"</b> "+esc(copyText(j))+copyBar(j)+"</li>").join("");
 }
 let modelSig = "";
+// The switches (session.SWITCHES): a box for each part of the experiment the config has, drawn again only when they change
+let switchSig = "";
+function renderSwitches(W){
+  W = W || []; $("switchbox").hidden = !W.length; const sig = JSON.stringify(W);
+  if(sig == switchSig) return; switchSig = sig;
+  $("switches").innerHTML = W.map(w => '<label'+(w.disabled ? ' class="muted" title="'+esc(w.disabled)+'"' : "")+'><input type="checkbox" data-switch="'+
+    esc(w.name)+'"'+(w.on && !w.disabled ? " checked" : "")+(w.disabled ? " disabled" : "")+'>'+esc(w.label)+(w.disabled ? " ("+esc(w.disabled)+")" : "")+'</label>').join("");
+  $("switches").querySelectorAll("input").forEach(b => b.onchange = async () => {
+    b.disabled = true; const e = await post("/switch", {name: b.dataset.switch, on: b.checked});
+    $("starterr").textContent = e || ""; switchSig = ""; tick(); }); }
+// The animal count (live tracking): the panel's, unless the box is being typed in; the note under it says what it sets and
+// whether the Animal IDs above count as many
+let animalTyped = false;
+function renderAnimals(A){
+  $("animalbox").hidden = !A; if(!A) return;
+  $("animals").max = A.most;
+  if(document.activeElement != $("animals") && !animalTyped) $("animals").value = A.value;
+  animalNote(); }
+function animalNote(){
+  const A = (last||{}).animals; if(!A) return;
+  const n = Number($("animals").value), ids = $("ids").value.split(/[,;]/).map(x => x.trim()).filter(Boolean);
+  let t = "Live tracking keeps this many identities in 3D (campy-live's --animals"+(A.max_instances!=null ? "; its --max-instances, "+
+    A.max_instances+", is the config's" : ", and its --max-instances, one more with 3D")+"). Kept in the recording's session.json; this experiment's next panel starts from it.";
+  if(A.config != A.value) t += " The config's: "+A.config+".";
+  $("animalnote").innerHTML = esc(t) + (ids.length && Number.isInteger(n) && n > 0 && ids.length != n ?
+    ' <span style="color:var(--warn)">'+esc(ids.length+" animal ID"+(ids.length==1?"":"s")+" above, "+n+" animal"+(n==1?"":"s")+
+    " to track: is the count right?")+'</span>' : ""); }
 function renderModels(M){
   $("modelbox").hidden = !M; if(!M) return;
   // The lists only when they change, so a list being opened isn't redrawn under the pointer
@@ -676,7 +894,8 @@ function boutPicture(D){
   for(let k = Math.ceil((z0 - b.camera[0]) / frame - 1e-6); b.camera[0] + k*frame < z1 - 1e-9; k++) pulses.push(b.camera[0] + k*frame);
   [[b.camera[0], z0, 2], [z1, b.camera[1], 4]].forEach(([a, c, i]) => { if(c - a <= 1e-9) return;
     const m = Math.max(2, Math.round(weights[i] * 6)); for(let j = 0; j < m; j++) pulses.push(a + (c - a) * (j + 0.3) / m); });
-  const pulseSpans = pulses.map(t => [t, t + Math.min(D.pulse_s, frame/2)]);
+  // With the Video switch off the Pico sends no camera pulse (b.pulses 0): the camera's row stays low
+  const pulseSpans = b.pulses ? pulses.map(t => [t, t + Math.min(D.pulse_s, frame/2)]) : [];
   const guide = '<rect x="'+starts[3]+'" y="0" width="'+(weights[3]*100)+'" height="'+H+'" fill="var(--soft)"/>' +
     starts.slice(1, -1).map(v => '<line x1="'+v+'" x2="'+v+'" y1="0" y2="'+H+'" stroke="var(--line)" stroke-dasharray="2 2" vector-effect="non-scaling-stroke"/>').join("");
   const svg = (inner, title) => '<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" aria-hidden="true">'+guide+inner+'</svg>';
@@ -796,17 +1015,60 @@ function gone(title, text){ // the page can't reach its panel: say so plainly, a
   $("gone").hidden = !title; if(!title) return;
   $("gonetitle").textContent = title; $("gonetext").textContent = text;
 }
+let pageVersion = null; // the campy whose status this page showed first
 async function tick(){
-  if(closed) return;
-  try { const r = await fetch(q("/status.json"));
-    if(r.status==403){ $("state").textContent = "Old tab"; $("state").className = "tag bad";
-      gone("This tab belongs to a panel that was closed", "Close this tab: the panel that is open now has its own page, in another tab. "+
-        "To open it again, use the campy recording icon."); return; }
-    gone(null); render(await r.json());
-  } catch(e){ $("state").textContent = "Panel not running"; $("state").className = "tag bad";
-    gone("The panel is closed", "Open it from the campy recording icon. This page reconnects by itself as soon as the panel is open again."); }
+  if(TAB.out) return;
+  if(TAB.asking){ tabWaiting(); return; } // one status asked for at a time
+  let r = null; TAB.asking = true;
+  try { r = await tabFetch(q("/status.json") + tabAsk()); } catch(e) {} finally { TAB.asking = false; }
+  if(TAB.out) return;
+  if(r && r.ok){
+    const s = await r.json().catch(() => null);
+    if(s){
+      // The panel open again after this page's Close (its page was cleared), or as another campy (its page may differ):
+      // the page afresh
+      const v = JSON.stringify(s.version || null);
+      if(closed ? closedGone : pageVersion != null && v != pageVersion){ location.reload(); return; }
+      if(pageVersion == null) pageVersion = v;
+      tabAlive(true); if(closed) return;
+      gone(null); render(s); return;
+    }
+  }
+  tabAlive(false); // and it looks for its panel on the other ports
+  if(closeAsked && !closed) closedPage(); // closed once its copies were done, as this page's Close asked
+  if(closed){ closedGone = true; return; }
+  if(r && r.status==403){ $("state").textContent = "Old tab"; $("state").className = "tag bad";
+    gone("This tab belongs to a panel that was closed", "It can't show the panel open now. It closes itself once that panel's "+
+      "tab is open; if it doesn't, close it. To open the panel, double-click the campy recording icon."); return; }
+  $("state").textContent = "Panel not running"; $("state").className = "tag bad";
+  gone("The panel is closed", "Open it from the campy recording icon. This page reconnects by itself as soon as the panel is open again.");
 }
-function images(){ for(let i=0;i<thumbs;i++){ const im = $("th"+i); if(im && !im.hidden) im.src = q("/thumb/"+i+".png?k="+Date.now()); } }
+function images(){ if(TAB.out || closed) return; for(let i=0;i<thumbs;i++){ const im = $("th"+i); if(im && !im.hidden) im.src = q("/thumb/"+i+".png?k="+Date.now()); } }
+// Aim cameras: campy-aim's own window on this computer's screen (campy/aim.py), while nothing records. It uses the
+// cameras, so Start is off while it is open; the panel never starts a second one
+let aimAsked = false;
+function renderAim(A){
+  A = A || {}; const open = A.state=="starting" || A.state=="open";
+  $("aim").disabled = open || !!A.why || aimAsked;
+  $("aim").title = A.why || "Open campy-aim's window on this computer's screen: every camera live, without recording, to aim, focus and set the gains";
+  $("start").disabled = open;
+  $("start").title = open ? "campy-aim is open: close its window first (it uses the cameras)" : "";
+  $("aimclose").hidden = A.state!="open"; $("aimclose").disabled = !!A.closing;
+  $("aimtext").textContent = A.state=="starting" ? "Starting campy-aim\u2026" : A.state=="open" && A.closing ? "Closing campy-aim\u2026" :
+    A.state=="open" ? "campy-aim is open on this computer's screen (in the taskbar if the browser covers it). Start recording waits until it is closed (here, or its window): it uses the cameras." :
+    A.why ? A.why : "";
+  // Once it has ended: its exit code, and why it failed (campy-aim's own words); a refused press, until the next one
+  const aimClosed = A.state=="ended" && A.code===0;
+  $("aimerr").className = aimClosed ? "muted note" : "err";
+  $("aimerr").textContent = aimRefused || (aimClosed ? "campy-aim closed (exit code 0)." : A.state=="ended" ? "campy-aim ended"+
+    (A.code!=null ? " with exit code "+A.code : "")+(A.reason ? ":\n"+A.reason : ".")+(A.log ? "\nIts output: "+A.log : "") : "");
+}
+let aimRefused = "";
+$("aim").onclick = async () => { aimAsked = true; aimRefused = ""; $("aim").disabled = true; $("aimerr").textContent = "";
+  aimRefused = await post("/aim") || ""; aimAsked = false; tick(); };
+$("aimclose").onclick = async () => {
+  if(!confirm("Close campy-aim?\n\nGains changed in its window and not saved there (s) are lost.")) return;
+  $("aimclose").disabled = true; aimRefused = await post("/aim-close") || ""; tick(); };
 $("start").onclick = async () => { $("starterr").textContent = "";
   // A length that doesn't fit on the disk (and nothing else stopping the start): only on purpose, from a confirm naming
   // the shortfall
@@ -815,6 +1077,7 @@ $("start").onclick = async () => { $("starterr").textContent = "";
   if(override && !confirm("This session doesn't fit on the disk.\n\n" + disk.text + "\n\nStart anyway? Only if data will be moved off "+
     "this disk during the session. Otherwise the disk fills up: campy stops cleanly near the end of the space, but SpikeGLX doesn't.")) return;
   const start = {experiment:$("experiment").value, animal_ids:$("ids").value, notes:$("notes").value, copy_to:$("copyto").value.trim(),
+    animals: $("animalbox").hidden ? null : $("animals").value.trim(),
     copy_delete: !!$("copyto").value.trim() && $("copydelete").checked,
     length: $("length").value || null, pico_at: $("picoat").value.trim() || null, disk_override: override};
   // With panel.led_power: each LED's driver current and power at the fiber tip, entered or confirmed first
@@ -853,7 +1116,12 @@ $("ledyes").onclick = () => {
       $("lederr").textContent = "Enter both numbers for "+P.leds[i]+" (0 or more; 0 for an LED that is off)."; return; }
     leds.push({led: P.leds[i], driver_mA: Number(ma), fiber_tip_uW: Number(uw)}); }
   $("leddlg").hidden = true; const start = Object.assign({}, ledStart, {led_power: leds}); ledStart = null; startWith(start); };
+$("failok").onclick = () => { try { localStorage.setItem(ALARM_OFF_KEY, failAlarm.key); } catch(e) {} $("failok").hidden = true; };
 $("copydelete").onchange = () => { $("copydeletenote").style.color = $("copydelete").checked ? "var(--bad)" : ""; };
+$("animals").oninput = () => { animalTyped = true; animalNote(); };
+$("animals").onchange = async () => { const e = await post("/animals", {animals: $("animals").value.trim()});
+  $("starterr").textContent = e || ""; animalTyped = !!e; tick(); };
+$("ids").addEventListener("input", animalNote);
 $("mset").onchange = () => { if($("mset").value) pickModels({set: $("mset").value}); };
 $("mcen").onchange = () => pickModels({centroid: $("mcen").value});
 $("mins").onchange = () => pickModels({centroid: $("mcen").value, instance: $("mins").value});
@@ -863,14 +1131,17 @@ $("type").onchange = () => chooseType($("type").value);
 $("typeall").onclick = () => { const open = $("typelist").hidden; $("typelist").hidden = !open; $("typeall").textContent = open ? "Hide the list" : "Show all configs"; listSig = ""; tick(); };
 $("typescan").onclick = async () => { $("typescan").disabled = true; const e = await post("/types-scan"); $("typescan").disabled = false; $("typeerr").textContent = e || ""; listSig = ""; typeSig = ""; tick(); };
 $("length").onchange = async () => { const e = await post("/length", {seconds: $("length").value}); $("starterr").textContent = e || ""; tick(); };
-let closed = false;
-function closedPage(){ closed = true; document.querySelector("main").innerHTML = '<div class="card"><h2>The panel is closed</h2><p class="muted">You can close this tab. '+
-    'To record again, open the panel from its desktop icon.</p></div>'; }
+let closed = false, closedGone = false, closeAsked = false; // the page's Close done; the panel seen gone since; Close
+// asked while copies ran (the panel closes once they are done)
+function closedPage(){ // the tab closes itself; where the browser won't, it says so, and comes back once the panel is open again
+  closed = true; try { window.close(); } catch(e) {}
+  document.querySelector("main").innerHTML = '<div class="card"><h2>The panel is closed</h2><p class="muted">You can close this tab. '+
+    'To record again, double-click the campy recording icon: this tab then shows the panel again by itself.</p></div>'; }
 $("close").onclick = async () => {
   const C = (last||{}).copies || {};
   if(!confirm(C.pending ? "Close the panel? Nothing is recording, but "+C.pending+" recording"+(C.pending==1?" is":"s are")+" still being copied: the panel closes by itself once the copies are done." : "Close the panel? Nothing is recording.")) return;
   const r = await fetch(q("/close"), {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"}); const j = await r.json().catch(() => ({}));
-  if(j.error){ alert(j.error); return; } if(j.waiting){ tick(); return; } closedPage(); };
+  if(j.error){ alert(j.error); return; } if(j.waiting){ closeAsked = true; tick(); return; } closedPage(); };
 $("closenow").onclick = async () => {
   if(!confirm("Close the panel now? The recordings not copied yet stay on this computer; each one's post.log says how to copy it by hand.")) return;
   const e = await post("/close", {leave: true}); if(e){ alert(e); return; } closedPage(); };
@@ -885,13 +1156,12 @@ $("stoppico").onclick = async () => { if(!confirm("Stop the Pico's session now? 
 $("stopsglx").onclick = async () => { if(!confirm("Stop SpikeGLX's run? Its files close.")) return; const e = await post("/stop-left", {what:"spikeglx"}); if(e) alert(e); tick(); };
 $("stop").onclick = async () => {
   const D = (last||{}).devices;
-  if(D && !(last.launcher && last.launcher.recording && last.launcher.recording.stop_asked)){
+  if(D && !stopAsked(last)){
     const P = D.pico, on = P && P.alive && D.pico_started;
     $("stopbout").hidden = !on;
-    $("stoptext").textContent = on ? (P.bout ? "After this bout: the Pico finishes bout "+P.bout+" (its gate falls on time, so SpikeGLX's file closes as planned), then campy and SpikeGLX stop." : "After this bout: the Pico is between bouts, so it stops at once, before the next bout starts, then campy and SpikeGLX stop.")+" Now: the Pico stops at once, then campy, then SpikeGLX." :
-      "campy stops (each camera closes its video)"+(D.spikeglx?", then SpikeGLX's run":"")+".";
+    $("stoptext").textContent = stopText(last.state, D);
     $("stopdlg").hidden = false; return; }
-  if(last && last.launcher && last.launcher.recording && last.launcher.recording.stop_asked && !stopArmed){ stopArmed = 1; setTimeout(() => {stopArmed = 0;}, 5000); tick(); return; }
+  if(stopAsked(last||{}) && !stopArmed){ stopArmed = 1; setTimeout(() => {stopArmed = 0;}, 5000); tick(); return; }
   const e = await post("/stop", {now: !!stopArmed}); stopArmed = 0; if(e) alert(e); tick(); };
 $("mark").onclick = async () => { const e = await post("/bookmark", {note:$("note").value}); $("markerr").textContent = e || ""; if(!e) $("note").value = ""; tick(); };
 $("note").addEventListener("keydown", ev => { if(ev.key=="Enter") $("mark").click(); });
@@ -934,7 +1204,8 @@ function ephysMatchText(H){ // the templates matched in a thread of their own (s
 function ephysCamText(C){ // the camera's frame, from the OneBox's camera pulses and the Pico's count
   if(!C) return "";
   if(C.known) return " · camera frame "+Number(C.frame).toLocaleString()+(C.bout!=null ? " (bout "+C.bout+")" : "");
-  if(C.pulses_seen) return " · camera pulses seen: frame numbers from the next bout (this one was under way)";
+  if(C.waiting) return " · camera pulses seen: this bout's frame numbers once the Pico's count is read while it runs";
+  if(C.pulses_seen) return " · camera pulses seen: frame numbers from the next bout (this one was under way, or the reader fell behind through it)";
   return " · "+esc(C.state||"");
 }
 $("ephysbtn").onclick = async () => {
@@ -959,7 +1230,8 @@ function ephysFrame(now){ // the playhead, and the traces at it
   ephysDrawFast();
 }
 async function ephysTick(){
-  if(EPH.busy || !EPH.open) return; EPH.busy = true;
+  if(EPH.busy || !EPH.open || TAB.out || closed) return; // a tab that gave way or was closed asks for nothing
+  EPH.busy = true;
   try {
     const wantStream = !EPH.stream || Date.now() - EPH.streamAt > 2000;
     const qs = new URLSearchParams(); if(EPH.sinceSample!=null) qs.set("since_sample", EPH.sinceSample);
@@ -1132,13 +1404,28 @@ tick(); setInterval(tick, 1000); setInterval(images, 1000); setInterval(paint, 2
 """
 
 # The LUC3D logo in the header, and as the tab's icon (campy/panellogo.py: inline, nothing fetched)
-PAGE = PAGE.replace("@LOGO@", panellogo.LOGO).replace("@ICON@", panellogo.ICON)
+TABS = TABS.replace("@TAB_W@", str(TAB_SIGN[0])).replace("@TAB_H@", str(TAB_SIGN[1])).replace("@PORTS@", str(PORTS))
+PAGE = PAGE.replace("@LOGO@", panellogo.LOGO).replace("@ICON@", panellogo.ICON).replace("@TABS@", TABS)
 
-# Served at / for an address with a key the panel doesn't know: a tab of an earlier panel, which the browser restored
+# Served at / for an address with a key the panel doesn't know: a tab of an earlier panel, which the browser restored.
+# It closes itself once a tab of the panel open now is there (TABS), moves to its own panel if that is open on another
+# port, and comes back as the panel's page if the panel here takes its key again
 OLD_KEY = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>campy session: an old tab</title><style>body{margin:0;font:1.0625rem/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;
 background:#f7f6f2;color:#1f1e1c}@media (prefers-color-scheme:dark){body{background:#1b1b1a;color:#ecebe6}}
-main{max-width:640px;margin:15vh auto;padding:0 16px}h1{font-size:1.5rem;font-weight:600}</style></head><body><main>
+main{max-width:640px;margin:15vh auto;padding:0 16px}h1,h2{font-size:1.5rem;font-weight:600}</style></head><body><main>
 <h1>This tab belongs to a panel that was closed</h1>
-<p>Close this tab. The panel that is open now has its own page, in another tab. To open it again, use the
-<b>campy recording</b> icon.</p></main></body></html>"""
+<p>It can't show the panel open now. It closes itself once that panel's tab is open; if it doesn't, close it. To
+open the panel, double-click the <b>campy recording</b> icon.</p></main><script>
+const key = new URLSearchParams(location.search).get("t") || "";
+@TABS@
+async function tick(){
+  if(TAB.out) return;
+  if(TAB.asking){ tabWaiting(); return; }
+  let r = null; TAB.asking = true;
+  try { r = await tabFetch("/status.json?t=" + encodeURIComponent(key) + tabAsk()); } catch(e) {} finally { TAB.asking = false; }
+  if(r && r.ok){ location.reload(); return; }
+  tabAlive(false);
+}
+tick(); setInterval(tick, 2000);
+</script></body></html>""".replace("@TABS@", TABS)

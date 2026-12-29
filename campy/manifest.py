@@ -46,7 +46,9 @@ can lose each other's writes.
 
 Notes after the recording: campy-session note <folder> "text" (or python -m
 campy.manifest note <folder> "text") adds {"at", "text"} to session.json's
-"annotations", which is the only part anything but campy-acquire writes.
+"annotations". That and "lab.sync.labTime", which campy-labsync adds once
+the recording is over to a lab block that is already there (campy/labsync.py),
+are the only parts anything but campy-acquire writes.
 
 Both are strict JSON, which any program can read. JSON has no infinity or
 NaN: an infinite or NaN number is written as the text "Infinity",
@@ -82,7 +84,7 @@ STATUS_RECORDING, STATUS_COMPLETE, STATUS_INTERRUPTED, STATUS_FAILED = "recordin
 
 # The packages whose versions say how a recording was made, by program
 ACQUIRE_PACKAGES = ("numpy", "imageio", "imageio-ffmpeg", "PyYAML", "scipy", "pyserial", "psutil", "PyQt5",
-	"spinnaker-python", "pypylon", "nireyecam")
+	"spinnaker-python", "aravis-cameras", "PyGObject", "pypylon", "nireyecam")
 LIVE_PACKAGES = ("numpy", "torch", "sleap-nn", "sleap-io", "tensorrt", "tensorrt-cu12", "tensorrt-cu13", "onnx",
 	"triton", "triton-windows", "pytorch-triton-rocm", "scipy", "PyYAML")
 
@@ -625,13 +627,15 @@ TOTAL_KEYS = (("framesGrabbed", "totalFrames"), ("seconds", "totalTime"), ("fram
 
 
 def SdkVersions(systems):
-	# The camera SDKs' own versions (Spinnaker's library, pylon), for the makes in use
+	# The camera SDKs' own versions (Spinnaker's library or Aravis, pylon), for the makes in use
 	out = {}
 	for make, system in (systems or {}).items():
 		if not isinstance(system, dict):
 			continue
 		try:
-			if make == "flir":
+			if make == "flir" and getattr(system["system"], "library", None) == "aravis":
+				out["aravis"] = system["system"].version # flirBackend "aravis" (cameras/flir_aravis.System)
+			elif make == "flir":
 				v = system["system"].GetLibraryVersion()
 				out["spinnaker"] = "{}.{}.{}.{}".format(v.major, v.minor, v.type, v.build)
 			elif make == "basler":
@@ -693,6 +697,9 @@ class Session:
 				pass
 			record = {"index": n, "name": cam["cameraName"], "make": make, "selection": cam["cameraSelection"],
 				"serial": None if serial in (None, []) else str(serial),
+				# what gave this name to this camera (campy/cameranames.py): "cameraSerials", "remembered",
+				# "listing order", "cameraSelection", or None for a make named by its place only
+				"namedBy": cam.get("cameraNamedBy") or None,
 				"folder": Rel(self.newfiles.CameraFolder(cam), self.folder),
 				"video": Rel(self.newfiles.VideoPath(cam), self.folder),
 				"calibrationVideo": self.newfiles.Calibration(cam)}
@@ -739,6 +746,9 @@ class Session:
 				"status": STATUS_RECORDING,
 				"written": {"start": Now()},
 				"folder": os.path.abspath(self.folder),
+				# A calibration recording (a videoFilename with "calibration" in it: newfiles.CalibrationRecording), its
+				# videos in <camera>/calibration_images/, whatever its folder is named
+				"calibrationRecording": self.newfiles.CalibrationRecording(p),
 				"campy": None,
 				"host": None,
 				"config": {

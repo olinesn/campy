@@ -60,11 +60,27 @@ Tried, and didn't help:
 
 | | frames/s | Why |
 |---|---:|---|
-| sleap-nn's own `use_compile` option | 95 | it compiles again for every new number of animals in a batch |
+| sleap-nn's own `use_compile` option (sleap-nn 0.3.x) | 95 | it compiles again for every new number of animals in a batch; fixed in sleap-nn 0.4.0a0 ([below](#use_compile-in-sleap-nn-040a0-and-later)) |
 | `torch.compile` of the fixed crops on PyTorch 2.6 (A100) | 555 | slower than eager channels-last (691); it also needs sleap-nn's pool padding computed in plain Python (below) |
 | CUDA graphs | 262 vs 257 | at these batch sizes there are few kernel launches to save |
 | the video on the node's local disk | 95 vs 100 | reading the file was never the limit |
 | several decoder processes | 273–366 | moving whole frames between processes costs more than decoding them |
+
+### `use_compile` in sleap-nn 0.4.0a0 and later
+
+Before 0.4.0a0, `use_compile` compiled the model for one batch size, and a top-down instance model gets one crop per animal found, so every new number of animals in a batch compiled it again, about 18 s each. After 8 compiles PyTorch gave up and ran the other sizes uncompiled. [talmolab/sleap-nn#839](https://github.com/talmolab/sleap-nn/pull/839), merged 23 November 2026 and in 0.4.0a0 (25 November), pads every batch with blank crops to one size (`batch × max_instances`, or without `max_instances` the most animals found in one frame) and drops their results before peak finding, so each model compiles once. `Predictor.from_model_paths(use_compile=True)` now compiles both models of a pair, and `backend.use_compile = True` works on a built predictor.
+
+Measured on 7 November 2026 for that pull request, on a Dell Precision 7875's RTX 6000 Ada (Windows 11, PyTorch 2.14.1+cu130), every run `RIG_CLEAN`. The pair: centroid model at input scale 0.25, output stride 2; instance model on 320 px crops at scale 0.5, max stride 32, 24 filters, output stride 2. 3,600 frames of a 1280×1024 video of 5 mice, `max_instances=5`, compile mode `reduce-overhead`. The frames were decoded once and put on the GPU beforehand, so these are inference only, not end to end like the tables above. Frames/s, first pass (compiling included) / second pass:
+
+| | eager | `use_compile` before | `use_compile` after |
+|---|---:|---:|---:|
+| fp32, batch 16 | 361 / 370 | 24 / 686 | 107 / 709 |
+| fp16 + channels-last, batch 64 | 907 / 997 | 29 / 1,273 | 108 / 1,410 |
+
+- **Compile time:** about 29 s for both models with an empty compile cache, 2 s when PyTorch's on-disk cache already has them.
+- **When it pays off:** with an empty cache, after about 22,000 frames in fp32 and 100,000 in fp16 + channels-last.
+- **Results:** the same mice as eager in every frame; 0.37% of keypoints moved by more than 1 px in fp32 (TF32 on, PyTorch's default) and 0.65% in fp16, median 0.002 px.
+- **Not checked:** end to end with video decoding, campy's fixed crops or TensorRT against it, other GPUs, and any rig: they run sleap-nn 0.3.5.
 
 ## Every machine
 
@@ -228,7 +244,7 @@ CoreML isn't in campy (`campy-infer`, `campy-live`) or in sleap-nn yet. These ru
 2. **On NVIDIA, run channels-last and fp16, and use fp16 only with sleap-nn 0.3.5 or later,** which keeps the tied peaks. 7–8× on the data-centre GPUs, in sleap-nn's own code.
 3. **Use sleap-nn 0.3.5 or later for its crop-size fix.** It costs no time, and the results stop depending on the batch size.
 4. **For the most speed, use campy's fixed crops with a compiled engine** (TensorRT on NVIDIA, `torch.compile` on AMD) and a GPU video decoder: 11–15× on data-centre GPUs, 6–7× on a benchtop PC. On AMD it also avoids slow first runs.
-5. **Skip** sleap-nn's `use_compile`, CUDA graphs and extra decoder processes.
+5. **Skip** CUDA graphs and extra decoder processes, and sleap-nn's `use_compile` before sleap-nn 0.4.0a0. From 0.4.0a0 on, `use_compile` compiles each model once and can pay off on long videos ([`use_compile` in sleap-nn 0.4.0a0](#use_compile-in-sleap-nn-040a0-and-later)). The rigs and the cluster run sleap-nn 0.3.5, which doesn't have it.
 6. **On a Mac, the lever is CoreML,** not changes inside PyTorch: 1.9× with no change in results, and up to 3.1× on the Neural Engine ([On a Mac](#on-a-mac-apple-silicon)). Neither campy nor sleap-nn has it yet. Don't use channels-last on a Mac.
 
 ## How to run it
@@ -334,7 +350,7 @@ python bench/offline_infer_bench.py compare --base runs/base runs/fast runs/trt
 
 Each run writes `<out>.json`: frames per second, stage times with `--stage-timing`, GPU use, CPU cores and decoding waits. It also writes `<out>.npz` with the predictions; `--write-slp` also saves an `.slp`. `compare` matches the mice frame by frame and reports how many differ and how far their keypoints moved. It also reads `.slp` files from `sleap-nn track`. `--decoder` chooses `sleapio`, `opencv`, `pyav` (in its own process), `ffmpeg` (with `--hwaccel vaapi`, `cuda`, `qsv` or `d3d11va`; `--hwaccel-device` picks the D3D11VA adapter) or `nvdec` (PyNvVideoCodec). Run `--help` for the rest.
 
-On PyTorch 2.6, `torch.compile` can't trace sleap-nn 0.3.3's max-pool padding, which computes `torch.ceil(torch.tensor(i / s)).item()`. The script replaces it with `math.ceil(i / s)` (the same number) for its compile runs. Newer PyTorch compiles it, but still splits the graph at every pooling layer. The fix is merged into sleap-nn ([talmolab/sleap-nn#789](https://github.com/talmolab/sleap-nn/pull/789), after 0.3.5, so in the next release); `use_compile` compiling again for every number of animals is [talmolab/sleap-nn#783](https://github.com/talmolab/sleap-nn/issues/783).
+On PyTorch 2.6, `torch.compile` can't trace sleap-nn 0.3.3's max-pool padding, which computes `torch.ceil(torch.tensor(i / s)).item()`. The script replaces it with `math.ceil(i / s)` (the same number) for its compile runs. Newer PyTorch compiles it, but still splits the graph at every pooling layer. The fix is in sleap-nn 0.4.0a0 and later ([talmolab/sleap-nn#789](https://github.com/talmolab/sleap-nn/pull/789)). So is the fix for `use_compile` compiling again for every number of animals ([talmolab/sleap-nn#839](https://github.com/talmolab/sleap-nn/pull/839), for [talmolab/sleap-nn#783](https://github.com/talmolab/sleap-nn/issues/783)); see [`use_compile` in sleap-nn 0.4.0a0 and later](#use_compile-in-sleap-nn-040a0-and-later).
 
 ## Poses from recorded videos (campy-infer)
 

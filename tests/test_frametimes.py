@@ -156,6 +156,44 @@ def test_close_waits_for_the_batches_still_queued_before_it_cuts(tmp_path, monke
 	assert list(frames[0]) == list(range(1, 24)) and list(hosts) == list(range(1001, 1024))
 
 
+def test_two_threads_with_the_first_write_at_once_start_one_writer_thread(monkeypatch):
+	# campy-rules and campy-box write the board's log from the thread that sends its commands and the one that
+	# hears its answers. Two writer threads: Close stops one, and the other stays, or Close waits for it forever
+	both = threading.Barrier(2)
+	made = []
+
+	class Thread(threading.Thread):
+		# A writer thread is held as it is made until the other caller makes one too. With one made, as it should
+		# be, nobody else comes, and it goes on after the wait: the test's result doesn't depend on its length
+		def __init__(self, *args, **kwargs):
+			super().__init__(*args, **kwargs)
+			made.append(self)
+			try:
+				both.wait(1.0)
+			except threading.BrokenBarrierError:
+				pass
+
+	writer = frametimes.Writer("test writer", "the test's log")
+	written = []
+	callers = [threading.Thread(target=writer.Do, args=(written.append, k), daemon=True) for k in range(2)]
+	closer = threading.Thread(target=writer.Close, daemon=True)
+	with monkeypatch.context() as m:
+		m.setattr(frametimes.threading, "Thread", Thread)
+		for caller in callers:
+			caller.start()
+		for caller in callers:
+			caller.join(30)
+	assert not any(caller.is_alive() for caller in callers)
+	closer.start()
+	closer.join(5)
+	left = [thread for thread in made if thread.is_alive()]
+	hung = closer.is_alive()
+	for _ in left:
+		writer.writes.put(None) # so that a failed test leaves no thread behind
+	assert sorted(written) == [0, 1]
+	assert (len(made), len(left), hung) == (1, 0, False) # writer threads started, left after Close; Close hung
+
+
 class FlakyDisk:
 	"""
 	GrowingNpy.Append raising OSError for the writes `fails` says: fails(file
@@ -526,7 +564,7 @@ def fake_camera_module(hold=None):
 
 
 def record(tmp_path, monkeypatch, hold=None):
-	monkeypatch.setattr(unicam, "ImportCam", lambda make: fake_camera_module(hold))
+	monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: fake_camera_module(hold))
 	p = configurator.DefaultParams()
 	p.update(cameraMake="fake", cameraName="Camera0", videoFolder=str(tmp_path), frameRate=100,
 		recTimeInSec=3, chunkLengthInSec=1, displayFrameRate=0, writeQueueMaxSec="None")
@@ -670,6 +708,21 @@ def test_a_camera_back_asks_the_others_again_when_their_counters_were_changing(m
 	assert resume.Number(int(10.0 * 1e9), lambda: []) == (300, False)
 
 
+def test_a_camera_back_numbered_by_its_own_time_says_why(monkeypatch):
+	# Numbered by its own last frame's time for one of two reasons, and its message says which: no other camera could
+	# be read, or their newest frames were too far from its own. (Both said "as no other camera had a frame then", so
+	# a CI failure's log could not tell which, 14 December 2026)
+	monkeypatch.setattr(unicam, "MATCH_WAIT_S", 0.02)
+	resume = unicam.Resume(60, int(2.0 * 1e9), 2.0, 1 / 30, 0.0)
+	assert resume.Number(int(10.001 * 1e9), lambda: [(300, int(10.0 * 1e9))]) == (300, True)
+	assert resume.why is None
+	assert resume.Number(int(10.0 * 1e9), lambda: []) == (300, False)
+	assert resume.why == ("as no other camera's newest frame could be read then (none grabbing, or each storing a "
+		"frame every time)")
+	assert resume.Number(int(10.0 * 1e9), lambda: [(300, int(7.5 * 1e9)), (290, int(12.6 * 1e9))]) == (300, False)
+	assert resume.why == "as the other cameras' newest frames were 2.5 s from its own (more than 1 s)"
+
+
 def test_a_frames_pulse_time_leaves_out_the_delays_that_come_and_go():
 	# unicam.PulseClock: a frame's host time less the delay it had over the earliest arrival of the last window or
 	# two, by the camera's timestamps. Frames 2 ms after their pulse, then a stretch backed up by 1.5 periods (a busy
@@ -713,6 +766,78 @@ def test_a_camera_back_is_numbered_as_the_others_whose_frames_are_backed_up():
 	found = back.Others()
 	assert [n for n, _ in found] == [newest]
 	assert unicam.FrameNumberBack(pulse(301) + 2_000_000, period, found, 100, pulse(99)) == (302, True)
+
+
+def test_a_camera_back_is_numbered_as_the_others_when_its_process_is_held_up(monkeypatch):
+	# A loaded computer holds the camera process up whenever it gives up the CPU, for longer than a frame period: the
+	# other camera's next frame comes in meanwhile, every time. status.Camera.Others read each camera twice, 1 ms
+	# apart, and left it out where the reads differed: here every time, so for all of MATCH_WAIT_S, and the camera
+	# back was numbered by its own last frame's time, off by the trigger's pause before it was unplugged (GitHub's
+	# Windows runner, 14 December 2026, by its time: right there, as the trigger had not paused). Its frameSeq now
+	# says whether a read is of one frame, whatever the process does between reads
+	from campy import status
+	period = 1 / 30
+	t0 = 10**15
+	pulse = lambda k: t0 + int(round(k * period * 1e9))
+	rows = [0] * (2 * status.WIDTH)
+	other, back = status.Camera(rows, 0), status.Camera(rows, 1)
+	other.State(status.GRABBING)
+	clock = unicam.PulseClock()
+	k = 0
+	def Frame():
+		nonlocal k
+		other.Frame(k + 1, 0, clock.Add(pulse(k) + 2_000_000, 5000.0 + k * period))
+		k += 1
+	for _ in range(300):
+		Frame()
+	sleep = time.sleep
+	def HeldUp(seconds):
+		Frame() # a frame comes while this process waits for the CPU
+		sleep(seconds)
+	monkeypatch.setattr(time, "sleep", HeldUp)
+	monkeypatch.setattr(unicam, "MATCH_WAIT_S", 0.05)
+	# Its last frame before the unplug was frame 100, but the trigger then paused for 50 pulses: by its own time, 352
+	resume = unicam.Resume(100, pulse(49), 3.0, period, 0.0)
+	assert resume.Number(pulse(301) + 2_000_000, back.Others) == (302, True)
+
+
+def test_the_other_cameras_counters_are_read_as_one_frames():
+	# status.Camera.Others pairs a camera's frame number with that frame's own pulse time: never one frame's number
+	# with the next one's time, while the camera thread is storing it, or when the next frame is stored as they are read
+	from campy import status
+	period = 1 / 30
+	t0 = 10**15
+	pulse = lambda k: t0 + int(round(k * period * 1e9))
+
+	class Rows(list):
+		# During: called once as the pulse time of camera 0 is next read (its next frame stored as it is read)
+		during = None
+		def __getitem__(self, i):
+			if i == status.PULSE_NS and self.during is not None:
+				during, self.during = self.during, None
+				during()
+			return list.__getitem__(self, i)
+
+	rows = Rows([0] * (2 * status.WIDTH))
+	other, back = status.Camera(rows, 0), status.Camera(rows, 1)
+	other.State(status.GRABBING)
+	for k in range(10):
+		other.Frame(k + 1, 0, pulse(k))
+	assert back.Others() == [(10, pulse(9))]
+	# Mid-store (its thread held up after the pulse time, before the number): left out, not frame 10 at pulse 10's
+	rows[status.FRAME_SEQ] += 1
+	rows[status.PULSE_NS] = pulse(10)
+	assert back.Others() == []
+	rows[status.GRABBED] = 11
+	rows[status.FRAME_SEQ] += 1
+	assert back.Others() == [(11, pulse(10))]
+	# Frame 12 stored between the reads of frame 11's number and its pulse time: read again, frame 12's both
+	rows.during = lambda: other.Frame(12, 0, pulse(11))
+	assert back.Others() == [(12, pulse(11))]
+	# Outside campy-acquire, or with no other camera grabbing: none
+	assert status.Camera().Others() == []
+	other.State(status.LOST)
+	assert back.Others() == []
 
 
 class Trigger:
@@ -792,7 +917,7 @@ def test_a_camera_back_is_numbered_on_its_pulse_whatever_the_delays(tmp_path, mo
 	rows = [0] * (2 * status.WIDTH)
 	cams = {"Camera0": status.Camera(rows, 0), "Camera1": status.Camera(rows, 1)}
 	monkeypatch.setattr(status, "This", lambda: cams.get(threading.current_thread().name, status.Camera()))
-	monkeypatch.setattr(unicam, "ImportCam", lambda make: trigger.Module(int(make[-1])))
+	monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: trigger.Module(int(make[-1])))
 	monkeypatch.setattr(unicam, "RECONNECT_EVERY_S", 0.01)
 	threads = []
 	for c, name in enumerate(cams):
@@ -811,3 +936,23 @@ def test_a_camera_back_is_numbered_on_its_pulse_whatever_the_delays(tmp_path, mo
 	assert number[j - 1] == trigger.lostAt and j == trigger.firstBack
 	pulses = np.array(trigger.pulses[j:j + len(number) - j])
 	assert len(number) - j > 30 and np.array_equal(number[j:], pulses + 1), (number[j:j + 4], pulses[:4] + 1)
+
+
+def test_trigger_gaps_learns_the_period_again_of_a_camera_slow_at_first():
+	# 27 frames a second for its first second and a half, and then at every pulse of a 40 Hz trigger: from 30 such steps
+	# in a row on, its pulses are counted in the trigger's period
+	gaps = frametimes.TriggerGaps()
+	t = [k / 27 for k in range(40)] + [1.475 + k / 40 for k in range(40)]
+	assert [gaps.Add(s, n) for n, s in enumerate(t, 1)] == [0] * 80 and gaps.period == pytest.approx(1 / 40)
+	assert gaps.Add(t[-1] + 5, 81) == 199
+
+
+def test_trigger_gaps_keeps_the_period_through_short_steps_now_and_then():
+	# A stray edge on the trigger line every second pulse: 50 short steps, never 30 in a row
+	gaps = frametimes.TriggerGaps()
+	t = [k / 40 for k in range(40)]
+	for k in range(40, 140, 2):
+		t += [k / 40, (k + 0.3) / 40, (k + 1) / 40]
+	for n, s in enumerate(t, 1):
+		gaps.Add(s, n)
+	assert gaps.period == pytest.approx(1 / 40) and gaps.missed == 0

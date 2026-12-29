@@ -137,6 +137,34 @@ def test_a_frame_replaced_while_copied_is_refused(rings):
 		r.Close()
 
 
+def test_a_region_of_a_frame_is_read_as_the_whole_frame_is(rings):
+	# RingReader.Region: a part of each frame, copied as Read copies a whole
+	# one (end, copy, begin), saying why when the ring doesn't hold the frame
+	ring = name()
+	w = rings(ring, (16, 20, 3), np.uint8, slots=4)
+	r = livefeed.RingReader(ring)
+	part = r.Region(4, 2, 5, 3)
+	try:
+		image = (np.arange(16 * 20 * 3) % 251).astype(np.uint8).reshape(16, 20, 3)
+		w.Write(image, 1, 1)
+		pixels = part.Read(1)
+		assert pixels.shape == (3, 5, 3) and np.array_equal(pixels, image[2:5, 4:9]) and part.held == 1
+		for n in range(2, 7):
+			w.Write(frame(n, (16, 20, 3)), n, n)
+		assert part.Read(1) is None and (part.why, part.held) == ("replaced", 5)
+		assert part.Read(8) is None and (part.why, part.held) == ("not_yet", 4)
+		w.ring.slotFields[6 % 4, livefeed.BEGIN] = 10 # frame 10 started into the slot as it was copied
+		assert part.Read(6) is None and (part.why, part.held) == ("replaced_while_read", 10)
+		w.ring.slotFields[6 % 4, livefeed.BEGIN] = 6
+		assert np.all(part.Read(6) == 6) and part.why is None and part.held == 6
+		for roi in ([16, 0, 5, 3], [0, 14, 5, 3], [-1, 0, 5, 3], [0, 0, 0, 3]):
+			with pytest.raises(ValueError, match=r"the region \[.*\] is outside the frames \(20 x 16 pixels\)"):
+				r.Region(*roi)
+	finally:
+		part.Close()
+		r.Close()
+
+
 def test_a_frame_of_another_size_is_counted_not_written(rings):
 	ring = name()
 	w = rings(ring, (16, 20), np.uint8, slots=4)
@@ -221,11 +249,12 @@ def _write_fast(ring, frames, ready, shape=(128, 160)):
 		w.Close()
 
 
-def _read_against_a_fast_writer(frames, shape=(128, 160)):
+def _read_against_a_fast_writer(frames, shape=(128, 160), region=None):
 	# A writer in its own process (so on another core), as fast as it can,
-	# into 3 slots, and a reader here taking its newest frames. Returns the
-	# frames read whole, the ones refused, and the torn ones: read whole but
-	# not all one value, or with another frame's fields
+	# into 3 slots, and a reader here taking its newest frames (or, with
+	# region, that region of them: RingReader.Region). Returns the frames read
+	# whole, the ones refused, and the torn ones: read whole but not all one
+	# value, or with another frame's fields
 	ring = name()
 	ctx = mp.get_context("spawn")
 	ready = ctx.Event()
@@ -244,12 +273,22 @@ def _read_against_a_fast_writer(frames, shape=(128, 160)):
 		assert r is not None
 		read = refused = 0
 		out = np.empty(r.shape, r.dtype)
+		part = r.Region(*region) if region else None
 		try:
 			while not r.Ended():
 				n = r.Latest()
 				if n == 0:
 					continue
 				for k in (n, n - 1, n - 2):
+					if part is not None:
+						pixels = part.Read(k) if k > 0 else None
+						if pixels is None:
+							refused += 1
+							continue
+						read += 1
+						if not (part.held == k and pixels.min() == pixels.max() == k % 251):
+							torn.append(k)
+						continue
 					f = r.Read(k, out) if k > 0 else None
 					if f is None:
 						refused += 1
@@ -258,6 +297,8 @@ def _read_against_a_fast_writer(frames, shape=(128, 160)):
 					if not (f.frameNumber == f.hostTime == k and out.min() == out.max() == k % 251):
 						torn.append(k)
 		finally:
+			if part is not None:
+				part.Close()
 			r.Close()
 	finally:
 		p.join(600)
@@ -268,6 +309,14 @@ def _read_against_a_fast_writer(frames, shape=(128, 160)):
 def test_another_process_never_reads_a_torn_frame():
 	read, refused, torn = _read_against_a_fast_writer(20000)
 	assert not torn, "frames read torn: {}".format(torn[:10])
+	assert read > 100
+
+
+def test_another_process_never_gives_a_torn_region():
+	# A region (campy-rules' light conditions) is read as a whole frame is:
+	# against the same fast writer, all of one frame, or refused
+	read, refused, torn = _read_against_a_fast_writer(20000, region=(30, 40, 16, 12))
+	assert not torn, "regions read torn: {}".format(torn[:10])
 	assert read > 100
 
 
@@ -333,7 +382,7 @@ def fake_camera_module(seen, at=10, shape=(16, 20)):
 
 
 def grab(tmp_path, monkeypatch, seen, **settings):
-	monkeypatch.setattr(unicam, "ImportCam", lambda make: fake_camera_module(seen))
+	monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: fake_camera_module(seen))
 	p = configurator.DefaultParams()
 	p.update(cameraMake="fake", cameraName="Camera0", n_cam=0, videoFolder=str(tmp_path), frameRate=100,
 		recTimeInSec=0.2, chunkLengthInSec=1, displayFrameRate=0, writeQueueMaxSec="None",
@@ -534,6 +583,97 @@ def test_rings_left_by_a_killed_recording_are_passed_by(rings, capsys):
 		assert [f.frameNumber for f in cams.NextSet(out)[0]] == [1, 1]
 	finally:
 		cams.Close()
+
+
+class SimulatedWait:
+	"""A clock and a sleep for live.Cameras on simulated time: each sleep moves the clock on (a sleep of 0, which
+	only gives up the CPU, by 20 µs), and each frame of `arrivals` (frame number: host ns) is written into every
+	ring once the clock reaches it."""
+
+	def __init__(self, writers, start_ns, arrivals):
+		self.writers, self.now, self.arrivals, self.sleeps, self.at = writers, start_ns, dict(arrivals), [], []
+
+	def clock(self):
+		return self.now
+
+	def sleep(self, seconds):
+		self.sleeps.append(seconds)
+		self.at.append(self.now) # when it went to sleep
+		self.now += int(seconds * 1e9) if seconds > 0 else 20_000
+		for n, at in sorted(self.arrivals.items()):
+			if self.now >= at:
+				for w in self.writers:
+					w.Write(frame(n), n, at)
+				del self.arrivals[n]
+
+
+def test_campy_live_looks_for_a_set_without_sleeping_once_it_is_due(rings):
+	# On Windows time.sleep(0.0005) sleeps about 1 ms (1.0 / 1.4 ms at p50 / p99 on the Dell Pro Tower Plus), so
+	# campy-live, sleeping --poll-ms between looks, saw each set up to that long after its frames were in shared
+	# memory. From --spin-ms before the next set is due (the last set's newest frame plus a frame period) it
+	# looks without sleeping, and sees the set as it comes
+	prefix = name()
+	writers = [rings(livefeed.RingName(prefix, c), (16, 20), np.uint8, slots=4, frameRate=60) for c in range(2)]
+	first = 1_000_000_000
+	period = 1e9 / 60
+	due = first + int(period)
+	sim = SimulatedWait(writers, first + 1_000_000, {2: due + 300_000}) # set 2 comes 0.3 ms after it was due
+	cams = live.Cameras([livefeed.RingName(prefix, c) for c in range(2)], poll=0.0005, spin=0.0015,
+		clock=sim.clock, sleep=sim.sleep)
+	try:
+		assert cams.Attach(wait=5)
+		out = np.empty((2, 16, 20, 1), np.uint8)
+		for w in writers:
+			w.Write(frame(1), 1, first)
+		assert cams.NextSet(out)[0].number == 1 and sim.sleeps == []
+		frames, skipped = cams.NextSet(out)
+		assert frames.number == 2 and skipped == 0
+		# Slept --poll-ms until 1.5 ms before set 2 was due, then only gave up the CPU: seen within 20 µs of
+		# coming, not up to a poll later
+		assert 0 < sim.now - (due + 300_000) <= 20_000
+		first_zero = sim.sleeps.index(0)
+		assert set(sim.sleeps[:first_zero]) == {0.0005} and set(sim.sleeps[first_zero:]) == {0}
+		assert first_zero == int((due - 1_500_000 - (first + 1_000_000)) / 500_000) + 1
+	finally:
+		cams.Close()
+
+
+def test_a_set_that_is_late_is_looked_for_every_poll_again(rings):
+	# A set that hasn't come 3 ms after it was due (the trigger paused, a camera stopped) isn't looked for without
+	# sleeping any longer: campy-live sleeps --poll-ms between looks again, as before, till it comes
+	prefix = name()
+	writers = [rings(livefeed.RingName(prefix, c), (16, 20), np.uint8, slots=4, frameRate=60) for c in range(2)]
+	first = 1_000_000_000
+	due = first + int(1e9 / 60)
+	sim = SimulatedWait(writers, first + 1_000_000, {2: due + 20_000_000}) # 20 ms late
+	cams = live.Cameras([livefeed.RingName(prefix, c) for c in range(2)], poll=0.0005, spin=0.0015,
+		clock=sim.clock, sleep=sim.sleep)
+	try:
+		assert cams.Attach(wait=5)
+		out = np.empty((2, 16, 20, 1), np.uint8)
+		for w in writers:
+			w.Write(frame(1), 1, first)
+		cams.NextSet(out)
+		assert cams.NextSet(out)[0].number == 2
+		zeros = [i for i, s in enumerate(sim.sleeps) if s == 0]
+		# Without sleeping only from 1.5 ms before it was due (the first look after then) till 3 ms after
+		assert zeros == list(range(zeros[0], zeros[-1] + 1))
+		assert due - 1_500_000 <= sim.at[zeros[0]] < due - 1_000_000
+		assert due + 3_000_000 - 20_000 < sim.at[zeros[-1]] <= due + 3_000_000 < sim.at[zeros[-1] + 1]
+		assert set(sim.sleeps[zeros[-1] + 1:]) == {0.0005}
+		# --spin-ms 0: always the poll
+		sim2 = SimulatedWait(writers, due + 21_000_000, {3: due + int(1e9 / 60) + 300_000})
+		cams.spin, cams.clock, cams.sleep = 0, sim2.clock, sim2.sleep
+		assert cams.NextSet(out)[0].number == 3 and set(sim2.sleeps) == {0.0005}
+	finally:
+		cams.Close()
+
+
+def test_looking_without_sleeping_is_on_by_default_on_windows_only():
+	# Timed on a Windows computer, whose 0.5 ms sleep takes about 1 ms; elsewhere --spin-ms turns it on
+	assert (live.SpinDefault(windows=True), live.SpinDefault(windows=False)) == (0.0015, 0.0)
+	assert live.Parser().get_default("spin_ms") == live.SpinDefault() * 1e3
+	assert live.Cameras(["a"]).spin == live.SpinDefault()
 
 
 def half_made(writer):
@@ -978,14 +1118,14 @@ def test_campy_live_makes_the_3d_while_the_model_runs_on_the_next_set(tmp_path, 
 	monkeypatch.setattr(live.MODELS["seeing"], "Predict", Predict)
 	update = pose3d.Tracker.Update
 	seen = []
-	def Update(tracker, keypoints, scores=None, frame=None):
+	def Update(tracker, keypoints, scores=None, frame=None, later=False):
 		if not seen:
 			deadline = time.monotonic() + 10
 			while len(predicted) < 2:
 				assert time.monotonic() < deadline, "the model did not go on to the next set"
 				time.sleep(0.001)
 		seen.append(frame)
-		return update(tracker, keypoints, scores, frame)
+		return update(tracker, keypoints, scores, frame, later)
 	monkeypatch.setattr(pose3d.Tracker, "Update", Update)
 	out = str(tmp_path / "live3d")
 	assert run_live(name(), out, args, frames=600) == 0
@@ -997,7 +1137,7 @@ def test_campy_live_makes_the_3d_while_the_model_runs_on_the_next_set(tmp_path, 
 def test_campy_live_stops_at_a_3d_error(tmp_path, monkeypatch):
 	from campy import pose3d
 	args, truth, order = seeing(tmp_path, monkeypatch)
-	def Update(tracker, keypoints, scores=None, frame=None):
+	def Update(tracker, keypoints, scores=None, frame=None, later=False):
 		raise ValueError("the 3D failed")
 	monkeypatch.setattr(pose3d.Tracker, "Update", Update)
 	with pytest.raises(ValueError, match="the 3D failed"):
@@ -1115,6 +1255,51 @@ def test_a_camera_that_stalls_is_left_out_and_taken_back_when_it_resumes(rings, 
 	for number, own, seen in back:
 		assert seen[0] == seen[1] == seen[2] == number % 251 and own[1] == number - 60, (number, own, seen)
 	assert cams.offset == [0, -60, 0]
+
+
+@pytest.mark.parametrize("why", ["stalled", "lost"])
+def test_a_camera_taken_back_is_read_into_its_place_in_campy_lives_buffer(rings, monkeypatch, why):
+	# campy-live's run reads each set into a list of the cameras' views of one buffer (HostViews), where the
+	# tests around this one pass one array. Leaving a camera out put the number 0 in the list in place of its
+	# view: its last frame stayed in the buffer the model reads, where a blank one belongs, and taking it back
+	# ended campy-live (copyto() argument 1 must be a numpy.ndarray, not int). Two of three cameras stop, for
+	# 1.5 s (stalled) or unplugged (lost). On simulated time: each wait for a set brings the next pulse's frames
+	writers, cams, said = three(rings)
+	host = live.HostBuffer(False, (3, 16, 20, 1), np.uint8)
+	host.array[:] = 7
+	views = live.HostViews(host, [(16, 20, 1)] * 3)
+	now, pulsed = [1000.0], [0]
+
+	def Sleep(seconds):
+		now[0] += PERIOD / 1e9
+		p = pulsed[0] = pulsed[0] + 1
+		away = 60 < p <= 150
+		if why == "lost" and p == 61: # campy says so in the feed, until the camera's next frame
+			for w in writers[1:]:
+				w.Lost()
+		pulse(writers, p, skip=(1, 2) if away else ())
+
+	monkeypatch.setattr(live.time, "monotonic", lambda: now[0])
+	cams.sleep, cams.spin = Sleep, 0
+	without, back = [], []
+	try:
+		while pulsed[0] < 240: # 4 s at 60 fps
+			frames, _ = cams.NextSet(views)
+			n = frames.number
+			assert all(np.shares_memory(v, host.array[k]) for k, v in enumerate(views)), n
+			if frames.own[1] == -1:
+				without.append(n)
+				assert frames.own == [n, -1, -1] and pulses(host.array) == [n, 0, 0] and not host.array[1:].any()
+			else:
+				assert frames.own == [n] * 3 and pulses(host.array) == [n] * 3
+				if without:
+					back.append(n)
+	finally:
+		cams.Close()
+	assert without and 60 < without[0] and without[-1] < 175, without # taken back within 0.4 s of its frames
+	assert back == list(range(back[0], 241)), back # and in every set from then on
+	assert [e["event"] for e in cams.events] == ["left out"] * 2 + ["back"] * 2, cams.events
+	assert {e["why"] for e in cams.events[:2]} == {why}
 
 
 def test_a_dropped_frame_is_paired_again_by_host_time(rings):
@@ -1678,3 +1863,50 @@ def test_campy_live_takes_back_a_camera_plugged_back_in(rings, monkeypatch):
 	for number, own, seen in back:
 		assert seen[0] == seen[1] == seen[2] == number % 251 and own[1] == number, (number, own, seen)
 	assert cams.offset == [0, 0, 0]
+
+
+def test_the_3d_thread_logs_a_sets_poses_before_what_only_the_next_set_needs(tmp_path):
+	# Pose3DThread: each set's poses (Update(later=True)) go into the log first, then the tracker finishes the set
+	# (Finish: what the next set is matched against), timed apart; the 3D step's time is the poses' alone
+	order = []
+
+	class Tracker:
+		def Update(self, keypoints, scores, frame, later=False):
+			order.append(("update", frame, later))
+			return "poses"
+
+		def Finish(self):
+			order.append(("finish",))
+			time.sleep(0.02)
+
+	class Log:
+		def Add(self, row, frames, poses, pose3d_ns=None, durations=None):
+			order.append(("add", poses, durations[1]))
+
+		def AddFinish(self, ns):
+			order.append(("finished", ns))
+
+	worker = live.Pose3DThread(Tracker(), Log())
+	for frame in range(3):
+		worker.Put({"keypoints": None, "peak_vals": None, "frame": frame}, None, 0)
+	worker.Close()
+	assert [o[0] for o in order] == ["update", "add", "finish", "finished"] * 3
+	assert [o[1:] for o in order if o[0] == "update"] == [(0, True), (1, True), (2, True)]
+	assert all(o[2] < 0.015e9 for o in order if o[0] == "add") and all(o[1] >= 0.02e9 for o in order if o[0] == "finished")
+	# The summary has both parts
+	log = live.Log(str(tmp_path / "log.npy"), 3, 2, 4, 60)
+	for ms in (1, 2, 3):
+		log.AddFinish(ms * 1e6)
+	log.Close()
+	assert log.Summary()["pose3d_after_ms"]["p50"] == 2.0 and "pose3d_ms" in log.Summary()
+
+
+def test_a_cameras_feed_says_whether_it_is_triggered():
+	# campy-watch leaves a triggered camera's rate to campy-acquire's own watch
+	def said(**params):
+		feed = livefeed.Feed(dict({"liveFeed": True, "cameraName": "Camera0", "n_cam": 0, "liveFeedName": name()}, **params))
+		return livefeed.Triggered(types.SimpleNamespace(Description=feed.Description))
+	assert said(cameraTrigger="Line3", cameraMake="flir") is True
+	assert said(cameraTrigger="None", cameraMake="flir") is False and said() is False
+	assert said(cameraTrigger="Line3", cameraMake="ratcam") is False # on its own clock
+	assert livefeed.Triggered(types.SimpleNamespace(Description=lambda: "")) is False # a campy from before

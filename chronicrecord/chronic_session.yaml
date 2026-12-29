@@ -28,6 +28,7 @@ pico:
     - {name: "Gate test (15 min, 3 bouts)", seconds: 900, videoFolder: "D:\\data\\gatetest"}
     - {name: "1 hour (12 bouts)", seconds: 3600}
     - {name: "Overnight rehearsal (8 h, 96 bouts)", seconds: 28800, videoFolder: "D:\\data\\rehearsal"} # 152 GB on 6 Nov (SpikeGLX 150, videos 2 with no animal)
+    - {name: "24-hour rehearsal (288 bouts)", seconds: 86400, videoFolder: "D:\\data\\rehearsal"} # 451 GB on 3-4 Dec (SpikeGLX 451, videos 0.5 with no animal)
   # The bouts: chronic_control.py's settings (INTERVAL 300 s, LEDs 30 ms, ...), unless set: changes them for every
   # session here, e.g. set: {INTERVAL: 600, PULSE_WIDTH_C: 0.05}. The page's "Bout settings" change them without changing
   # this file (the next panel starts from the page's last values), and each recording's session-config.yaml says which.

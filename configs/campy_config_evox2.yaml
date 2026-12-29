@@ -22,6 +22,10 @@ recTimeInSec: 3600
 # Camera parameters
 numCams: 3
 cameraMake: "flir"
+# Each name's camera by serial number, in the order of cameraNames (Camera0, Camera1, Camera2): put the rig's
+# own here (campy-acquire prints the line to copy as it starts). Without it, campy names them by the serials it
+# remembered on this computer, and the first time by USB port order (docs/configs.md).
+# cameraSerials: [<Camera0 serial>, <Camera1 serial>, <Camera2 serial>]
 frameWidth: 1280
 frameHeight: 1024
 pixelFormatInput: "gray"              # Mono8

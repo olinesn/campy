@@ -118,7 +118,7 @@ Beam breaks, nose pokes and lick sensors need power, ground and a signal wire, s
 |---|---|---|
 | REF (analog row) | boot pin B0 (GPIO46) | The adapter's labels are for the classic Nano. On the Nano ESP32 this is a boot pin. |
 | RST on the analog row (between 5V and GND) | boot pin B1 (GPIO0) | Also a boot pin: held at ground during a reset, it starts the chip's own bootloader instead of the sketch. The real reset is the RST on the other row. |
-| TX1, RX0 (D1, D0) | the chip's serial port 0 | D1 may carry the chip's boot messages at every reset, which a device would see as pulses. |
+| TX1, RX0 (D1, D0) | the chip's serial port 0: the outputs board's [second link](operant-boxes.md#the-second-link-the-boards-uart) since its version 6 | Kept for a Raspberry Pi that owns the board over that link. Nothing else goes on them: D1 may also carry the chip's boot messages at every reset, which a device would see as pulses. |
 | VIN | 6–21 V power input | The USB cable powers the board. |
 
 The **RST next to TX1** is the board's reset. A push button from it to GND, recessed so that nobody presses it by accident, saves opening the box. A reset stops everything the board does, the camera pulses included. Two quick presses start the Nano's bootloader, for a board that no longer answers over USB.

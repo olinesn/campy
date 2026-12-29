@@ -30,6 +30,7 @@ mouse hides the other from one and not from the other.
 
 To check your own rig, change a scenario's `box` and `outer` below.
 Standard library only.
+After a change, run tools/figcheck.py 'choosing-lenses*' to find labels that clash.
 """
 import math
 import os

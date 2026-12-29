@@ -1,7 +1,7 @@
 # disable_usb_selective_suspend.ps1 - stop Windows powering down idle USB devices on a recording PC.
 #
 # "USB selective suspend" lets Windows put a USB device it thinks is idle into a low-power state. On a rig that
-# records for days, the devices that matter (the cameras, a trigger board, the ChronicRecord rig's Pico timer)
+# records for days, the devices that matter (the cameras, a trigger board, ChronicRecord's Pico timer)
 # should never be power-managed. With a program holding a device open Windows normally leaves it alone, but
 # it costs nothing to rule it out. The ChronicRecord launcher warns at every start while it is on.
 #

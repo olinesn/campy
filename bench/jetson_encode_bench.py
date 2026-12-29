@@ -20,8 +20,8 @@ Each stream is what campy's writer runs for a gpuMake "jetson" camera
             qp-range=QP,QP:QP,QP:QP,QP preset-level=1 insert-sps-pps=1
             iframeinterval=N idrinterval=N
         ! h265parse ! fdsink --pipe--> ffmpeg -f hevc -framerate F -r F -i pipe:0
-            -c copy -bsf:v hevc_metadata=video_full_range_flag=1
-            (campy's fragmented-MP4 flags and hvc1 tag) streamN.mp4
+            -c copy -bsf:v hevc_metadata=video_full_range_flag=1:(BT.601's colour fields)
+            (campy's colour tags, fragmented-MP4 flags and hvc1 tag) streamN.mp4
 
 so the file is laid out, and marked, like one campy writes. What the writer
 had to get right on JetPack 7.2.1, and so this script too:
@@ -100,6 +100,10 @@ FRAGMENTED_MP4 = [
 ]
 # H.265 in an MP4 is tagged hvc1 (writer.py: Apple's decoder refuses hev1)
 HVC1 = ["-tag:v", "hvc1"]
+# campy's colour tags (writer.COLOUR_VUI, writer.ColourTags(True)): BT.601's
+# matrix, sRGB's primaries and transfer, full range
+COLOUR_VUI = "colour_primaries=1:transfer_characteristics=13:matrix_coefficients=6"
+COLOUR_TAGS = ["-color_range", "pc", "-colorspace", "smpte170m", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1"]
 
 # nvv4l2h265enc properties used, as campy/writer.py's JetsonEncoderArgs sets
 # them (tests/test_jetson_bench.py checks that they match), named as in
@@ -190,11 +194,13 @@ def ffmpeg_mux_args(fps, out, ffmpeg="ffmpeg"):
 
     As campy's writer: -r gives each frame its time from the frame rate (the
     stream has none), and hevc_metadata marks the video full range (the
-    encoder keeps 0-255 but marks it limited) without touching the frames.
+    encoder keeps 0-255 but marks it limited) and BT.601 without touching
+    the frames, and the colour options say the same in the MP4's colr box.
     """
     return [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
             "-f", "hevc", "-framerate", str(fps), "-r", str(fps), "-i", "pipe:0",
-            "-c", "copy", "-bsf:v", "hevc_metadata=video_full_range_flag=1"] + FRAGMENTED_MP4 + HVC1 + [out]
+            "-c", "copy", "-bsf:v", "hevc_metadata=video_full_range_flag=1:" + COLOUR_VUI] + COLOUR_TAGS \
+        + FRAGMENTED_MP4 + HVC1 + [out]
 
 
 def ffmpeg_cpu_args(codec, width, height, fps, qp, iframe_interval, preset, out, ffmpeg="ffmpeg"):

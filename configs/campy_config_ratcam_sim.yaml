@@ -26,3 +26,7 @@ gpuID: -1                     # small streams: the CPU encodes them easily
 pixelFormatOutput: "yuv420p"
 displayFrameRate: 0           # no windows
 preflight: "warn"             # simulated cameras are not on the USB bus
+
+# The campy version whose defaults this config was written for: at startup campy says only the defaults that
+# changed after it, not every one changed since campy 2.1.0 (docs/configs.md)
+defaultsVersion: "2.10.0"

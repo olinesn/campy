@@ -1,15 +1,21 @@
-import os, shutil, subprocess, sys, warnings
+import os, shutil, subprocess, sys, time, warnings
 
 import pytest
-from hypothesis import HealthCheck, settings
+from hypothesis import HealthCheck, Phase, settings
 
 # Hypothesis's profiles, for the property tests (tests/test_*_properties.py; docs/development.md).
 # ci (default): the same inputs every run, so a required check never goes red at random; no per-example deadline,
 # so a slow runner can't fail an example; no database, since CI runners start empty anyway
 settings.register_profile("ci", max_examples=100, derandomize=True, deadline=None, database=None,
 	suppress_health_check=[HealthCheck.too_slow])
-# explore: new random inputs every run, many more of them: on request only, never in CI
-settings.register_profile("explore", max_examples=5000, deadline=None, database=None, print_blob=True)
+# explore: new random inputs every run, many more of them: on request only, never in CI. derandomize=False said
+# outright: where CI or GITHUB_ACTIONS is set, Hypothesis derandomizes a profile that doesn't say, and every seed would
+# try the same inputs
+settings.register_profile("explore", max_examples=5000, derandomize=False, deadline=None, database=None,
+	print_blob=True)
+# mutation: ci without shrinking, for measuring the properties against planted bugs (the fuzz and mutation plugins):
+# the same inputs as ci, so the same verdicts, sooner
+settings.register_profile("mutation", parent=settings.get_profile("ci"), phases=set(Phase) - {Phase.shrink})
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -78,6 +84,16 @@ def ctrl_c_kept():
 
 
 @pytest.fixture(autouse=True)
+def camera_names_of_its_own(tmp_path_factory, monkeypatch):
+	# Each test's campy-acquire remembers camera names (campy/cameranames.py) in a file of its own, never in this
+	# computer's ~/.campy/camera-names.json, and none is there as it starts; the programs it starts inherit this
+	folder = tmp_path_factory.mktemp("camera-names")
+	monkeypatch.setenv("CAMPY_CAMERA_NAMES_FILE", str(folder / "camera-names.json"))
+	monkeypatch.delenv("CAMPY_CAMERA_SERIALS", raising=False)
+	monkeypatch.delenv("CAMPY_EMU_SERIALS", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def std_streams_kept(request):
 	# Each test leaves sys.stdout and sys.stderr as it found them: one that replaced them (or a library it imported)
 	# would hand the next test on its worker a stream that may be closed. Put back, and the test that did it is said
@@ -89,15 +105,55 @@ def std_streams_kept(request):
 		warnings.warn("{} left sys.{} replaced: put back".format(request.node.nodeid, " and sys.".join(changed)))
 
 
+@pytest.fixture(autouse=True)
+def copies_end_with_their_test(monkeypatch):
+	# Every panel copy queue a test makes (campy/copyqueue.py) has copied all it was given by the time the test ends.
+	# Its thread lasts as long as the test process: a recording still waiting in it was copied during the next tests of
+	# the same worker, through their stand-ins for keepAwake and post.StepCopy. test_the_computer_is_kept_awake_while_
+	# each_copy_runs then counted a third copy and a third keepAwake request, an earlier test's (GitHub's Windows
+	# runner, 15 and 18 December 2026). Waited for here, under the test's own stand-ins, so the next test starts without
+	# them, and the test that left them fails, saying which
+	from campy import copyqueue
+	made, real = [], copyqueue.CopyQueue.__init__
+
+	def init(self, *args, **kwargs):
+		real(self, *args, **kwargs)
+		made.append(self)
+	monkeypatch.setattr(copyqueue.CopyQueue, "__init__", init)
+	yield
+	left = [job.folder for queue in made for job in queue.Pending()]
+	t0 = time.monotonic()
+	while any(queue.Pending() for queue in made) and time.monotonic() - t0 < 30:
+		time.sleep(0.05)
+	assert not left, "this test ended with copies still waiting or copying in a copy queue it made ({}): they would " \
+		"run during later tests, through those tests' stand-ins. Wait for them before the test ends (Pending() " \
+		"empty)".format(", ".join(left))
+
+
+# The files whose tests CI runs in the CPU-heavy job, once the heavy tests are done, so that a platform's two jobs take about
+# as long as each other: on Windows, the slowest, the main job took 10:52 and the heavy one 4:17; with these moved, 7:44 and
+# 7:14 (28 December 2026). Most of them wait more than they compute, as the main job's do; the random-input ones are here for
+# Windows, where they take five times as long as on Linux. Nothing here may need ffprobe or nireyecam, which only the main job
+# installs. When tools/ci_time.py's weekly look says a job has grown, move a file: each job's log ends with its tests of 1 s
+# or more
+LATER = {"test_avisoft.py", "test_chronic_control.py", "test_copycheck.py", "test_ffmpeg_restart.py", "test_labsync.py",
+	"test_labsync_properties.py", "test_recorderkeep.py", "test_triggercheck_properties.py", "test_watch_acquire.py"}
+
+
 def pytest_configure(config):
 	config.addinivalue_line("markers", "alone: needs the machine to itself (a frame writer kept to 100 fps needs a "
 		"free core), so it runs with no other test beside it: not on pytest-xdist's workers")
 	config.addinivalue_line("markers", "heavy: keeps one or more cores busy for many seconds (numba's spike sorting, "
-		"OpenCV's cage pictures). CI runs these in a step of their own, after the rest, so they don't hold up the "
-		"tests timed against the clock (emulated cameras, the simulated boards)")
+		"OpenCV's cage pictures). CI runs these in jobs of their own, on runners apart from the rest, so they don't "
+		"hold up the tests timed against the clock (emulated cameras, the simulated boards)")
+	config.addinivalue_line("markers", "later: CI runs it in the CPU-heavy job, after the heavy tests (LATER, above)")
 
 
+@pytest.hookimpl(tryfirst=True) # before -m picks among the marks
 def pytest_collection_modifyitems(config, items):
+	for item in items:
+		if item.path.name in LATER:
+			item.add_marker("later")
 	# Run in parallel (pytest -n, pytest-xdist), the other workers are Python processes, some with ffmpegs, that hold
 	# up the viewer test's 100 fps frame writer. There it is skipped, and runs on its own after: pytest -m alone tests
 	# (.github/workflows/tests.yml, docs/development.md)
@@ -107,6 +163,18 @@ def pytest_collection_modifyitems(config, items):
 	for item in items:
 		if item.get_closest_marker("alone"):
 			item.add_marker(skip)
+
+
+def pytest_terminal_summary(terminalreporter):
+	# What a test measured (record_property("measured", "<a line>")), said at the end of the run, so that CI's log
+	# keeps it: a passing test's output isn't shown, and pytest-xdist's workers' output never is. tests/test_avisoft.py
+	# times a listing of RECORDER's windows on CI's Windows runner
+	lines = [value for report in terminalreporter.stats.get("passed", []) for name, value in
+		getattr(report, "user_properties", []) if name == "measured"]
+	if lines:
+		terminalreporter.section("measured")
+		for line in lines:
+			terminalreporter.write_line(line)
 
 
 @pytest.fixture(scope="session")
@@ -139,7 +207,7 @@ def upstream_sim(tmp_path_factory):
 
 @pytest.fixture(scope="session", params=["pico", "nano"])
 def timer_sim(request, tmp_path_factory):
-	# chronicrecord/chronic_timer/chronic_timer.ino: the ChronicRecord rig's timer,
+	# chronicrecord/chronic_timer/chronic_timer.ino: ChronicRecord's timer,
 	# as the Pico runs it (a PIO state machine makes the outputs) and as the Nano ESP32 does
 	flags = ["-DSIM_PIO"] if request.param == "pico" else []
 	return Compile(TIMER_SKETCH, str(tmp_path_factory.mktemp("timer") / "sim"), *flags)

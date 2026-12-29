@@ -8,6 +8,7 @@ import pytest
 from campy import configurator, newfiles
 from campy.cameras import unicam
 from campy.trigger import arduino, trigger
+from simboard import SimBoard
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -399,22 +400,6 @@ def pty():
 	return master, slave
 
 
-def sim_up(proc, log_path, said, timeout=60):
-	"""
-	Waits until the live simulator has started its sketch: it said said (its
-	first line, in the log). A fixed wait isn't one: the first start of a
-	just-compiled simulator on a busy computer (4 tests at once) can take
-	seconds, and a program that opens the port first gets no answer in time.
-	"""
-	deadline = time.monotonic() + timeout
-	while proc.poll() is None and said not in log_path.read_text() and time.monotonic() < deadline:
-		time.sleep(0.01)
-	if proc.poll() is not None or said not in log_path.read_text():
-		proc.kill()
-		proc.wait()
-		raise AssertionError("the simulated board didn't start: {}".format(log_path.read_text()[-2000:]))
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the fake Arduino")
 @pytest.mark.parametrize("board", ["sim", "old_sim", "upstream_sim"])
 def test_trigger_starts_once_after_every_camera_is_grabbing(tmp_path, request, board):
@@ -425,25 +410,16 @@ def test_trigger_starts_once_after_every_camera_is_grabbing(tmp_path, request, b
 	# once, has the test LED or the sync output, so campy waits for them as before
 	sim = request.getfixturevalue(board)
 	current = board == "sim"
-	master, slave = pty()
 	log_path = tmp_path / "sim.log"
-	with open(str(log_path), "w") as log:
-		arduino_sim = subprocess.Popen([sim, "live"], stdin=master, stdout=master, stderr=log)
-	sim_up(arduino_sim, log_path, "Set baudrate to ")
-	try:
+	with SimBoard(sim, log_path, "Set baudrate to ") as arduino_sim:
 		for name in ("Camera0", "Camera1"):
 			(tmp_path / name).mkdir()
 			write_clip(str(tmp_path / name / "clip.mp4")) # emu reads videoFilename minus its first 3 characters
 		# The emulated cameras wait for campy to start the trigger, as triggered cameras do
 		# (cameras/emu.py StartClock), then record 10 s from there.
 		# With the sync output, on pin 7: the sketch makes it while it triggers
-		proc = run_campy(tmp_path, os.ttyname(slave), more=["syncPin: 7", "syncSeed: 42"])
+		proc = run_campy(tmp_path, arduino_sim.port, more=["syncPin: 7", "syncSeed: 42"])
 		time.sleep(0.2)
-	finally:
-		arduino_sim.terminate()
-		arduino_sim.wait()
-		os.close(slave)
-		os.close(master)
 	out = proc.stdout
 	assert proc.returncode == 0, out + proc.stderr
 
@@ -564,7 +540,9 @@ def test_campy_stops_before_the_cameras_when_the_arduino_does_not_answer(tmp_pat
 			"Unplug its USB cable and plug it back in (or power-cycle it), then run campy again.".format(port) in out
 		assert time.monotonic() - t0 > arduino.CHECK_TIMEOUT_S
 	# Before anything started: no camera, no recording folder
-	assert "Camera0" not in out and "Recording into" not in out, out
+	# no camera started: no line about Camera0 but the camera names campy says as it starts (campy/cameranames.py)
+	assert not [line for line in out.splitlines() if "Camera0" in line and not line.startswith("!!")], out
+	assert "Recording into" not in out, out
 	assert sessions(tmp_path) == []
 
 
@@ -605,7 +583,9 @@ def test_ctrl_c_during_the_check_stops_campy_at_once(tmp_path):
 	assert "Stopped (Ctrl-C) while checking the trigger Arduino on {}, before any camera started: "\
 		"nothing was recorded.".format(port) in out, out
 	assert "did not answer" not in out
-	assert "Camera0" not in out and "Recording into" not in out, out
+	# no camera started: no line about Camera0 but the camera names campy says as it starts (campy/cameranames.py)
+	assert not [line for line in out.splitlines() if "Camera0" in line and not line.startswith("!!")], out
+	assert "Recording into" not in out, out
 	assert sessions(tmp_path) == []
 
 

@@ -108,7 +108,15 @@ SETTINGS = [
 		help="Each camera's serial number, in the order of cameraNames: each name then goes to the camera with \
 			that serial, wherever the camera driver lists it, instead of to cameraSelection's place in the \
 			list. A serial that isn't connected stops campy before anything records, naming the camera and the \
-			serials found. Default: none (cameras are picked by cameraSelection)."),
+			serials found. Default: none (each name goes to the serial it had at the last recording on this \
+			computer, rememberCameraNames, or else by cameraSelection)."),
+	Setting("rememberCameraNames", True, bool, section=REC, per_camera=ONE,
+		help="Without cameraSerials or a cameraSelection of its own, each camera name goes to the camera (by its \
+			serial number) it had at the last recording on this computer (~/.campy/camera-names.json), \
+			wherever the camera driver lists it now: a cable moved to another USB port no longer swaps the \
+			names. A camera not seen before takes a free name in the driver's order. FLIR and Basler \
+			cameras. False names them in the driver's order, as before 2.10.0, and leaves the file as it is: \
+			nothing read, nothing written."),
 	Setting("videoFolder", "./test", TEXT, section=REC,
 		help="Folder in which to save videos. Each run records into a new folder inside it, named by the \
 			date and time it started (sessionFolder)."),
@@ -116,6 +124,11 @@ SETTINGS = [
 		help="Record each run into a new folder inside videoFolder, named by the date and time it started, \
 			e.g. 2026-10-18_17-30-05 (default: True). False records into videoFolder itself, and stops if a \
 			recording is already there."),
+	Setting("labelCalibrationFolder", True, bool, section=REC, per_camera=ONE,
+		help="A calibration recording's folder (videoFilename with \"calibration\" in it) ends in _calibration, \
+			after the date and time it started: 2026-12-18_14-30-05_calibration, so it is told from a \
+			recording beside it, on a share and in LUC3D (default: True). False names it by the date and time \
+			only, as campy 2.12.0 and older did. A live: calibration: folder finds the newest calibration either way."),
 	Setting("sessionPath", "None", TEXT, section=REC, per_camera=ONE,
 		help="Record into this folder instead of a new one inside videoFolder (default: None). It is made if \
 			it is not there, and campy stops if a recording is already in it. For a program that starts \
@@ -134,6 +147,11 @@ SETTINGS = [
 	Setting("cameraMake", "basler", str, section=CAM, choices=("basler", "flir", "ratcam", "emu"),
 		help="Company that produced the camera. Currently supported: 'basler', 'flir', 'ratcam' \
 			(nir-eye-cam), 'emu' (plays a video file)."),
+	Setting("flirBackend", "spinnaker", str, section=CAM, per_camera=ONE, choices=("spinnaker", "aravis"),
+		help="The library that drives FLIR cameras: \"spinnaker\" (FLIR's Spinnaker and PySpin, the default) or \
+			\"aravis\" (Aravis, open source: no Spinnaker needed). Both make the same settings and record the same \
+			frames. On Windows a camera Aravis drives must be on Microsoft's WinUSB driver, and Spinnaker then no \
+			longer sees it. See docs/flir.md, \"Aravis instead of Spinnaker\"."),
 	Setting("cameraSettings", "None", TEXT, section=CAM, help="Path to camera settings file."),
 	Setting("frameWidth", 1152, int, section=CAM, low=1, help="Frame width in pixels."),
 	Setting("frameHeight", 1024, int, section=CAM, low=1, help="Frame height in pixels."),
@@ -192,7 +210,8 @@ SETTINGS = [
 		help="Pixel format output. Use 'rgb0' for best results."),
 	Setting("colorRange", "limited", str, section=ENC, choices=("limited", "full"), fold_case=True,
 		help="Video color range: 'limited' (16-235, the default) or 'full' (0-255: every gray level of the \
-			camera, and less CPU for ffmpeg; raise quality by about 2 for the same file size)."),
+			camera, and less CPU for ffmpeg; raise quality by about 2 for the same file size). Check a computer \
+			with campy-encode-check before recording full range on it."),
 	Setting("gpuID", -1, int, section=ENC, low=-1,
 		help="List of integers assigning the gpu index to stream each camera. Set to -1 to stream with CPU."),
 	Setting("gpuMake", "nvidia", str, section=ENC, choices=("nvidia", "amd", "intel", "vaapi", "jetson"),
@@ -238,9 +257,10 @@ SETTINGS = [
 			far behind, new frames are dropped and counted (frametimes.npy shows the gaps, metadata.csv \
 			the count) instead of filling memory. 'None' = unbounded."),
 	Setting("keepAwake", True, bool, section=REC, per_camera=ONE,
-		help="Keep the computer out of sleep and standby while recording, screen included (default: \
-			True). A Windows PC with Modern Standby otherwise goes into standby when its screen times \
-			out, and the recording slows to a crawl."),
+		help="Keep the computer out of sleep and standby while recording, from campy-session's start to \
+			the end of its steps after the recording, and while the panel copies it, screen included \
+			(default: True). A Windows PC with Modern Standby otherwise goes into standby when its screen \
+			times out, and the recording slows to a crawl."),
 
 	# Recording watch and alerts (campy/watch.py, campy/notify.py, docs/alerts.md)
 	Setting("alerts", True, bool, section=ALERTS, per_camera=ONE,
@@ -305,15 +325,18 @@ SETTINGS = [
 			campy-live). Two campys running at once each need their own."),
 	Setting("liveFeedSlots", 8, int, section=LIVE, per_camera=ONE, low=1,
 		help="Frames each camera's live feed holds (default: 8): how far behind a reader can be and \
-			still read a frame."),
+			still read a frame. campy-rules' light conditions read each set's frame when its results come, \
+			and campy-rules refuses to start with them on a feed holding fewer than bound_ms x frameRate / \
+			1000 + 1 (13 at 60 fps, 31 at 150 fps for a 200 ms bound; 8 is enough for the default 40 ms)."),
 
 	# Launch check
 	Setting("preflight", "error", TEXT, section=CHECK, per_camera=ONE, choices=("error", "warn", "off"),
 		fold_case=True,
-		help="Launch check of USB bandwidth, encoder capacity and disk: 'error' (stop if the configuration \
-			does not fit), 'warn' (report only) or 'off'."),
+		help="Launch check of USB bandwidth, encoder capacity, full-range video and disk: 'error' (stop if the \
+			configuration does not fit), 'warn' (report only) or 'off'."),
 	Setting("capacityFile", "None", TEXT, section=CHECK, per_camera=ONE,
-		help="Encoder capacity table written by campy-encode-sweep (default: ~/.campy/capacity.json)."),
+		help="Encoder capacity table written by campy-encode-sweep (default: ~/.campy/capacity.json). \
+			campy-encode-check's results (encodecheck.json) go in the same folder."),
 	Setting("usbBudgetMBps", "None", float, section=CHECK, per_camera=ONE, words=("None",), above=0,
 		help="Most camera data per USB bus, in MB/s, for the launch check. Default: by bus speed."),
 
@@ -411,8 +434,8 @@ SETTINGS = [
 		help="campy-session: the live view (campy-live-view); view: true or false is short for view: {show: \
 			true}. campy-acquire passes it by."),
 	Setting("post", None, SECTION, section=PROGRAMS, per_camera=ONE,
-		help="campy-session: what to do after the recording (remux, join, align, calibrate, cage, export, copy, \
-			run). campy-acquire passes it by."),
+		help="campy-session: what to do after the recording (remux, join, align, calibrate, cage, audio, export, \
+			copy, run). campy-acquire passes it by."),
 	Setting("panel", None, SECTION, section=PROGRAMS, per_camera=ONE,
 		help="campy-session: its control panel. campy-acquire passes it by."),
 	Setting("pico", None, SECTION, section=PROGRAMS, per_camera=ONE,
@@ -426,6 +449,10 @@ SETTINGS = [
 	Setting("spikeglx", None, SECTION, section=PROGRAMS, per_camera=ONE,
 		help="campy-session: SpikeGLX's run, started into the recording's folder before the cameras and stopped \
 			after them, through its command server and SDK. campy-acquire passes it by."),
+	Setting("avisoft", None, SECTION, section=PROGRAMS, per_camera=ONE,
+		help="campy-session: Avisoft RECORDER USGH recording an UltraSoundGate's audio into the recording's audio \
+			folder, started before the cameras and closed after them (campy/avisoft.py); with syncPin wired to its \
+			digital input, post's audio step puts every frame on the audio's clock. campy-acquire passes it by."),
 	Setting("windows", None, SECTION, section=PROGRAMS, per_camera=ONE,
 		help="campy-session: warn before a recording that Windows Update could restart the PC during it, or that \
 			USB selective suspend is on. campy-acquire passes it by."),

@@ -70,6 +70,12 @@ SETTINGS = dict(
 	# neuro-seeER "snapshot" photometry: 50 ms of 560 nm, 150 ms dark, 50 ms of 470 nm)
 	YELLOW_FIRST=0,
 	LED_GAP=0,                    # dark between the first LED's end and the second's start (seconds)
+	# 0: the bouts without the LEDs (campy's panel, photometry switched off): the gate and the camera as
+	# always, and no LED edge at all, so outputs C and D stay low
+	LEDS=1,
+	# 0: no camera pulses (campy's panel, video switched off): the gate and the LEDs at the times they
+	# have with the camera, and no camera train, so output B stays low
+	CAMERA=1,
 	TOTAL_DURATION=3600,          # session time (seconds)
 	INTERVAL=300,                 # from the start of one bout to the next (seconds)
 	CAMERA_FPS=60,
@@ -136,6 +142,12 @@ def Settings(overrides=()):
 		s["BLUE_FRAME"] = round(s["CAMERA_LEAD_IN"] * s["CAMERA_FPS"])
 	if s["SYNC"] not in (0, 1):
 		raise SystemExit("SYNC is 0 (off) or 1 (the sync train on output E), not {!r}.".format(s["SYNC"]))
+	if s["LEDS"] not in (0, 1):
+		raise SystemExit("LEDS is 1 (the LEDs in every bout) or 0 (no LEDs), not {!r}.".format(s["LEDS"]))
+	if s["CAMERA"] not in (0, 1):
+		raise SystemExit("CAMERA is 1 (the camera pulses) or 0 (none), not {!r}.".format(s["CAMERA"]))
+	if not s["CAMERA"] and s["CAMERA_ONLY"]:
+		raise SystemExit("CAMERA=0 with CAMERA_ONLY: a camera-only session without the camera has nothing to do.")
 	if s["SYNC"] and not (1 <= s["SYNC_MIN_GAP_MS"] <= s["SYNC_MAX_GAP_MS"] <= 100000 and
 			0 < s["SYNC_WIDTH_US"] < s["SYNC_MIN_GAP_MS"] * 1000):
 		raise SystemExit("The sync train needs 1 <= SYNC_MIN_GAP_MS <= SYNC_MAX_GAP_MS <= 100000 and a SYNC_WIDTH_US "
@@ -245,17 +257,20 @@ def Plan(s):
 		second = (second_on, second_on + widths[1])
 		(yellow_on, yellow_off), (blue_on, blue_off) = (first, second) if s["YELLOW_FIRST"] else (second, first)
 		gate_off = Rise(cam, count, rate) + Us(s["TOTAL_BASELINE"])
+		leds = bool(s["LEDS"])
 		bout = dict(number=i + 1, extended=extended, gate_on=b0, camera_start=cam, pulses=count,
-			camera_end=Rise(cam, count - 1, rate) + s["CAMERA_PULSE_US"], blue=(blue_on, blue_off),
-			yellow=(yellow_on, yellow_off), gate_off=gate_off)
+			camera_end=Rise(cam, count - 1, rate) + s["CAMERA_PULSE_US"], blue=(blue_on, blue_off) if leds else None,
+			yellow=(yellow_on, yellow_off) if leds else None, gate_off=gate_off)
 		if bouts and b0 <= bouts[-1]["gate_off"]:
 			raise SystemExit("Bout {} would start before bout {}'s gate goes low: make INTERVAL longer.".format(i + 1, i))
-		if not (cam < first[0] and second[1] < bout["camera_end"]):
+		if leds and not (cam < first[0] and second[1] < bout["camera_end"]):
 			raise SystemExit("Bout {}'s LEDs would be on outside its camera time.".format(i + 1))
+		bout["camera"] = bool(s["CAMERA"])
 		bouts.append(bout)
-		trains.append((CAMERA, cam, count, rate, s["CAMERA_PULSE_US"]))
-		edges += [(b0, GATE, 1), (blue_on, BLUE, 1), (blue_off, BLUE, 0), (yellow_on, YELLOW, 1),
-			(yellow_off, YELLOW, 0), (gate_off, GATE, 0)]
+		if s["CAMERA"]:
+			trains.append((CAMERA, cam, count, rate, s["CAMERA_PULSE_US"]))
+		edges += [(b0, GATE, 1)] + ([(blue_on, BLUE, 1), (blue_off, BLUE, 0), (yellow_on, YELLOW, 1),
+			(yellow_off, YELLOW, 0)] if leds else []) + [(gate_off, GATE, 0)]
 	if not bouts:
 		raise SystemExit("TOTAL_DURATION is shorter than INTERVAL: no bouts.")
 	# With no LED_GAP, the first LED's off and the second's on are the same microsecond: the board writes them together
@@ -282,20 +297,24 @@ def Describe(s, bouts):
 	lines = []
 	frames = {}
 	for b in bouts:
-		if b["blue"] is None:
+		if s["CAMERA_ONLY"]:
 			lines.append("Camera only: {} pulses at {:g} Hz, {:.6f} s; no LEDs, the gate stays low".format(b["pulses"],
 				s["CAMERA_FPS"], b["camera_end"] / 1e6))
+			continue
+		camera = CameraText(b)
+		if b["blue"] is None:
+			lines.append("Bout {}{}: gate high {:.6f} s, {}, no LEDs (LEDS=0), gate low {:.6f} s".format(b["number"],
+				" (extended)" if b["extended"] else "", b["gate_on"] / 1e6, camera, b["gate_off"] / 1e6))
 			continue
 		blue, blue_part = LitFrames(b, *b["blue"], s)
 		yellow, yellow_part = LitFrames(b, *b["yellow"], s)
 		frames[b["number"]] = (blue, yellow)
 		# The LEDs in the order they light
 		leds = sorted((("blue", b["blue"], blue), ("yellow", b["yellow"], yellow)), key=lambda led: led[1][0])
-		lines.append("Bout {}{}: gate high {:.6f} s, camera {:.6f} s for {} pulses (to {:.6f} s), {} {:.6f}-{:.6f} s "
-			"(frames {}), {} {:.6f}-{:.6f} s (frames {}), gate low {:.6f} s".format(
-			b["number"], " (extended)" if b["extended"] else "", b["gate_on"] / 1e6, b["camera_start"] / 1e6, b["pulses"],
-			b["camera_end"] / 1e6, *(v for name, (on, off), lit in leds for v in (name, on / 1e6, off / 1e6, Frames(lit))),
-			b["gate_off"] / 1e6))
+		lines.append("Bout {}{}: gate high {:.6f} s, {}, {} {:.6f}-{:.6f} s (frames {}), {} {:.6f}-{:.6f} s "
+			"(frames {}), gate low {:.6f} s".format(
+			b["number"], " (extended)" if b["extended"] else "", b["gate_on"] / 1e6, camera,
+			*(v for name, (on, off), lit in leds for v in (name, on / 1e6, off / 1e6, Frames(lit))), b["gate_off"] / 1e6))
 		for name, part in (("blue", blue_part), ("yellow", yellow_part)):
 			if part:
 				lines.append("  Warning: the {} LED switches during the exposure of frame(s) {}".format(name, Frames(part)))
@@ -304,6 +323,14 @@ def Describe(s, bouts):
 			"start to the end".format(s["SYNC_WIDTH_US"] / 1000, s["SYNC_MIN_GAP_MS"], s["SYNC_MAX_GAP_MS"],
 			", seed {}".format(s["SYNC_SEED"]) if s.get("SYNC_SEED") is not None else ""))
 	return lines
+
+
+def CameraText(b):
+	# A bout's camera, as Describe says it; with CAMERA=0 the times it would have had, and no pulse
+	if b.get("camera", True):
+		return "camera {:.6f} s for {} pulses (to {:.6f} s)".format(b["camera_start"] / 1e6, b["pulses"], b["camera_end"] / 1e6)
+	return "no camera pulses (CAMERA=0; the camera's time {:.6f} s for {} frames, to {:.6f} s)".format(
+		b["camera_start"] / 1e6, b["pulses"], b["camera_end"] / 1e6)
 
 
 def Frames(ks):
@@ -425,7 +452,10 @@ class Session:
 		for b in self.bouts if not s["CAMERA_ONLY"] else []:
 			self.labels[(b["gate_on"], GATE, 1)] = (b, "HIGH (SpikeGLX File Recording Started)")
 			self.labels[(b["gate_off"], GATE, 0)] = (b, "LOW (SpikeGLX File Closed)")
-			for ch, (on, off) in ((BLUE, b["blue"]), (YELLOW, b["yellow"])):
+			for ch, led in ((BLUE, b["blue"]), (YELLOW, b["yellow"])):
+				if led is None:
+					continue # LEDS=0
+				on, off = led
 				self.labels[(on, ch, 1)] = (b, "ON")
 				self.labels[(off, ch, 0)] = (b, "OFF")
 		self.board = None

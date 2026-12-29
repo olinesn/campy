@@ -28,7 +28,7 @@ def fake_camera_module():
 
 
 def grab(tmp_path, monkeypatch, max_sec):
-	monkeypatch.setattr(unicam, "ImportCam", lambda make: fake_camera_module())
+	monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: fake_camera_module())
 	p = configurator.DefaultParams()
 	p.update(cameraMake="fake", cameraName="Camera0", videoFolder=str(tmp_path), frameRate=100,
 		recTimeInSec=0.2, chunkLengthInSec=1, displayFrameRate=0, writeQueueMaxSec=max_sec)

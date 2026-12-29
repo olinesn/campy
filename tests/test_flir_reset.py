@@ -368,3 +368,47 @@ def test_main_gige_releases_the_system(user, monkeypatch, capsys):
 	assert cam.resets == 1 and system.gige.value is True and system.released
 	with pytest.raises(SystemExit):
 		user.Main(["--gige", "maybe"])
+
+
+# ------------------------------------------------------------------ through Aravis (no Spinnaker)
+
+def test_aravis_run_is_the_aravis_cameras_link_reset_with_campys_words(reset, monkeypatch):
+	# The check and reset themselves are tested in aravis-cameras (tests/test_linkreset.py), on the same lines
+	from aravis_cameras import linkreset
+	asked = {}
+
+	def run(say, expected=None, access_hint=None):
+		asked.update(say=say, expected=expected, access_hint=access_hint)
+		say("24243505: SuperSpeed link, throughput limit 380 MB/s.")
+		return 7
+
+	monkeypatch.setattr(linkreset, "run", run)
+	monkeypatch.setattr(reset, "ConnectedFlirDevices", lambda: 3)
+	assert reset.AravisRun() == 7
+	assert asked["expected"] == 3 and "campy-linux-setup" in asked["access_hint"]
+	assert asked["say"] is reset.Say
+
+
+def test_library_choice(reset, monkeypatch, capsys):
+	ran = []
+	monkeypatch.setattr(reset, "AravisRun", lambda: ran.append("aravis") or 0)
+	cam = FakeCamera(limit=SAVED)
+	system = FakeSystem([cam])
+	monkeypatch.setattr(reset.PySpin, "System", types.SimpleNamespace(GetInstance=lambda: system), raising=False)
+	assert reset.Main([]) == 0 and ran == [] and system.released # PySpin installed: Spinnaker, as before
+	assert reset.Main(["--library", "aravis"]) == 0 and ran == ["aravis"]
+	monkeypatch.setattr(reset, "PySpin", None) # no Spinnaker here
+	assert reset.Main([]) == 0 and ran == ["aravis", "aravis"]
+	assert reset.Main(["--library", "spinnaker"]) == 1
+	assert "PySpin isn't installed here." in capsys.readouterr().out
+	assert reset.Main(["--gige", "off"]) == 1
+	assert "--gige is Spinnaker's own setting, and PySpin isn't installed here" in capsys.readouterr().out
+
+
+def test_without_aravis_installed_it_says_how_to_install_it(reset, monkeypatch, capsys):
+	def missing():
+		raise ImportError("flirBackend \"aravis\" needs Aravis 0.8 and its Python bindings (PyGObject)")
+	monkeypatch.setattr(reset, "AravisRun", missing)
+	monkeypatch.setattr(reset, "PySpin", None)
+	assert reset.Main([]) == 1
+	assert "needs Aravis 0.8" in capsys.readouterr().out

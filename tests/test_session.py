@@ -21,8 +21,10 @@ import numpy as np
 import pytest
 import yaml
 
-from campy import session
+from campy import defaults, keepawake, session
+from simboard import SimBoard
 from test_emu import write_clip
+from test_post import FakeAwake, held_in
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="signals and process groups as on Linux and macOS")
@@ -129,6 +131,38 @@ def test_the_view_without_tracking_runs_at_display_frame_rate(tmp_path, monkeypa
 	assert s.RateArgs() == []
 
 
+def test_with_recorder_s_audio_the_view_opens_with_its_audio_section_shown(tmp_path, monkeypatch):
+	# The owner's wish (18 December 2026): when the config records audio with RECORDER's ring buffer (avisoft: with
+	# ring: true), the viewer starts with its audio section shown; view: args can still start it hidden. Without the
+	# ring, hidden: RECORDER lets the section read nothing while it records (the owner's choice, 19 December). The
+	# command campy-session builds is read by campy-live-view's own argument parser
+	from campy import liveview
+	started = []
+	monkeypatch.setattr(session.Part, "Start", lambda part: started.append(part.command) or part)
+
+	def Shown(**sections):
+		config = write_config(tmp_path / "c.yaml", {"numCams": 2, "displayFrameRate": 10}, **sections)
+		s = session.Session(session.Config(str(config)), live_python="py")
+		s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
+		started.clear()
+		s.StartView()
+		[command] = started
+		assert command[:3] == ["py", "-m", "campy.liveview"]
+		return liveview.ParseArgs(command[3:]).audio
+
+	audio = {"config": "lab416", "ring": True}
+	assert Shown(avisoft=audio) is True
+	assert Shown(avisoft=audio, view={"args": ["--no-audio"]}) is False
+	assert Shown(avisoft=audio, view={"show": True, "args": ["--audio-seconds", "3"]}) is True
+	# RECORDER without its ring buffer (ring's default, false): hidden at first, unless view: args say --audio
+	assert Shown(avisoft={"config": "lab416"}) is False
+	assert Shown(avisoft={"config": "lab416", "ring": False}) is False
+	assert Shown(avisoft={"config": "lab416"}, view={"args": ["--audio"]}) is True
+	# Without audio, hidden at first, as before; view: args can show it
+	assert Shown() is False
+	assert Shown(view={"args": ["--audio"]}) is True
+
+
 def test_campy_acquire_under_campy_session_opens_no_view_of_its_own(monkeypatch):
 	# campy-session starts campy-acquire with CAMPY_LAUNCHER in its environment (manifest.LAUNCHER_ENV)
 	from campy import acquireview, configurator, manifest
@@ -149,11 +183,82 @@ def test_campy_lives_options_come_from_the_config(tmp_path):
 	command = s.LiveCommand(1)
 	text = " ".join(command)
 	for part in ("py -m campy.live --cameras 3 --name rig --model sleap", "--centroid C --instance I",
-			"--animals 4 --max-instances 4", "--calibration cal.toml", "--frame-shape 1024x1280x1", "--engine off",
+			"--animals 4 --max-instances 5", "--calibration cal.toml", "--frame-shape 1024x1280x1", "--engine off",
 			"--ready-file", "--stop-file", "--wait-sec 600"):
 		assert part in text, (part, text)
 	assert command[command.index("--out") + 1] == str(tmp_path / "campy-live")
 	assert s.LiveCommand(2)[s.LiveCommand(2).index("--out") + 1] == str(tmp_path / "campy-live.part2")
+
+
+def test_the_panels_live_tracking_switch_leaves_the_live_section_out(tmp_path):
+	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "videoFolder": str(tmp_path / "data")},
+		live={"model": "none", "animals": 3})
+	c = session.Config(str(config), switches={"live": False})
+	assert c.live is None and c.switched_off == ["live"] and c.Feed()
+	assert c.view["show"] is True # the view it would have had, showing the cameras
+	assert "live" not in yaml.safe_load(c.AcquireYaml())
+	s = session.Session(c)
+	s.MakeFolder()
+	with open(os.path.join(s.logs, "session-config.yaml"), encoding="utf-8") as f:
+		first = f.readline()
+	assert first.startswith("# Switched off on campy-session panel's page, for this recording: Live tracking")
+	# On, or not given: as before
+	assert session.Config(str(config), switches={"live": True}).live["animals"] == 3
+	assert session.Config(str(config)).switched_off == []
+	with pytest.raises(session.SessionError, match="No switch called lasers"):
+		session.Config(str(config), switches={"lasers": False})
+
+
+def test_the_panels_animal_count_is_the_configs_live_animals_for_that_recording(tmp_path):
+	# campy-session panel's count (Config(live={"animals": n})): --animals and --max-instances, as live.animals would,
+	# and session-config.yaml / campy-acquire.yaml say it came from the page
+	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "liveFeedName": "rig"},
+		live={"centroid": "C", "instance": "I", "animals": 2})
+	c = session.Config(str(config), live={"animals": 3})
+	s = session.Session(c, live_python="py")
+	s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
+	text = " ".join(s.LiveCommand(1))
+	assert "--animals 3 --max-instances 3" in text and "--animals 2" not in text
+	assert s.StatusDict()["live_models"] == {"centroid": "C", "instance": "I", "picked": False, "animals": 3}
+	line = next(l for l in c.AcquireYaml().splitlines() if l.strip().startswith("animals:"))
+	assert "3" in line and "entered on campy-session panel's page" in line, line
+	assert "animals: 2" in open(config).read() # the config itself is as it was
+	# A --max-instances in live.args stays, in either spelling
+	for args in (["--max-instances", "4"], ["--max-instances=4"]):
+		config = write_config(tmp_path / "c.yaml", {"numCams": 2}, live={"model": "none", "args": args})
+		s = session.Session(session.Config(str(config), live={"animals": 3}), live_python="py")
+		s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
+		command = s.LiveCommand(1)
+		assert command[command.index("--animals") + 1] == "3" and command.count("--max-instances") == len(args) - 1
+		assert session.LiveMaxInstances(args) == 4
+	assert session.LiveMaxInstances(["--engine", "off"]) is None and session.LiveMaxInstances(["--max-instances"]) is None
+
+
+def test_with_3d_campy_live_gets_one_spare_detection_per_camera_frame(tmp_path):
+	# --max-instances = animals + 1 with a calibration (a mouse found twice no longer pushes another out), = animals
+	# without one; a --max-instances in live.args is kept
+	def command(live, **more):
+		config = write_config(tmp_path / "c.yaml", dict({"numCams": 2}, **more), live=dict({"model": "none"}, **live))
+		s = session.Session(session.Config(str(config)), live_python="py")
+		s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
+		c = s.LiveCommand(1)
+		return c, session.LiveDefaultWarnings(s.config)
+	c, warned = command({"animals": 3, "calibration": "cal.toml"})
+	assert c[c.index("--max-instances") + 1] == "4" and c[c.index("--animals") + 1] == "3"
+	assert len(warned) == 1 and warned[0].startswith("--max-instances not set: since {} the default is live.animals + 1 "
+		"with live.calibration (was live.animals)".format("2.10.0")), warned
+	assert "defaultWarnings: False silences these" in defaults.Message(warned, "campy-session")
+	c, warned = command({"animals": 3})
+	assert c[c.index("--max-instances") + 1] == "3" and warned == []
+	c, warned = command({"animals": 3, "calibration": "cal.toml", "args": ["--max-instances", "3"]})
+	assert c.count("--max-instances") == 1 and c[c.index("--max-instances") + 1] == "3" and warned == []
+	# live.animals 0: campy-live's own --animals and --max-instances, none given
+	c, warned = command({"calibration": "cal.toml"})
+	assert "--max-instances" not in c and "--animals" not in c and warned == []
+	# A config written for this default, or with the warnings off, isn't told
+	assert command({"animals": 3, "calibration": "cal.toml"}, defaultsVersion=defaults.NEXT)[1] == []
+	assert command({"animals": 3, "calibration": "cal.toml"}, defaultWarnings=False)[1] == []
+	assert session.MaxInstancesFor(5, "cal.toml") == 6 and session.MaxInstancesFor(5, "") == 5
 
 
 # ------------------------------------------------------------------ campy-live's environment
@@ -204,11 +309,30 @@ def test_the_live_environment_needs_sleap_nn_0_3_5(tmp_path):
 	assert session.LIVE_SLEAP_NN == live.SLEAP_NN
 
 
+def started(args):
+	# A child whose command line reads as its own. On Linux, Popen returns while exec is still setting the child up:
+	# a command line read then is empty (8% of reads on Linux, Python 3.12), so SessionProcess called it no
+	# campy-session and Take didn't raise (CI, 1 December 2026). A real campy-session writes its lock long after that
+	import psutil
+	p = subprocess.Popen(args)
+	end = time.monotonic() + 30
+	while args[-1] not in psutil.Process(p.pid).cmdline():
+		if time.monotonic() > end:
+			p.kill()
+			p.wait()
+			raise AssertionError("{}'s command line never read as {}".format(p.pid, args))
+		time.sleep(0.01)
+	return p
+
+
 def test_one_campy_session_at_a_time(home):
 	lock = session.Lock().Take()
-	other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "campy-session-standin"])
-	stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+	children = []
 	try:
+		other = started([sys.executable, "-c", "import time; time.sleep(120)", "campy-session-standin"])
+		children.append(other)
+		stranger = started([sys.executable, "-c", "import time; time.sleep(120)"])
+		children.append(stranger)
 		with open(lock.path, "w") as f:
 			f.write("{} x\n".format(other.pid)) # another live campy-session holds it
 		with pytest.raises(session.SessionError, match="Another campy-session is running"):
@@ -220,7 +344,7 @@ def test_one_campy_session_at_a_time(home):
 			f.write("{} x\n".format(stranger.pid)) # its pid another program's now (after a power cut): not campy
 		session.Lock().Take().Release()
 	finally:
-		for p in (other, stranger):
+		for p in children:
 			p.kill()
 			p.wait()
 		lock.Release()
@@ -350,6 +474,80 @@ def test_campy_acquire_alone_with_logs(tmp_path, home):
 	folder = the_folder(clips)
 	assert recorded(folder) == [40, 40]
 	assert not (folder / "campy-live.npy").exists()
+
+
+def everything_in(folder):
+	# Every file in the folder and below it, with what it holds
+	return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def changed_files(before, after):
+	return sorted(name for name in set(before) | set(after) if before.get(name) != after.get(name))
+
+
+@pytest.mark.parametrize("audio", [False, pytest.param(True, marks=pytest.mark.skipif(sys.platform == "win32",
+	reason="the stand-in RECORDER runs as a program of its own on Linux and macOS"))])
+def test_a_second_run_into_a_folder_that_holds_a_recording_changes_nothing_in_it(tmp_path, home, audio):
+	# sessionFolder: false records into videoFolder itself, so the same config run again finds the first recording
+	# there. campy-acquire refuses it ("Nothing in the folder is changed", docs/acquire.md), but campy-session wrote
+	# into it before campy-acquire started: its logs and launcher.json, and its devices' files, as Devices.Before
+	# started them (RECORDER's avisoft.json and configuration copy; SpikeGLX's run and the Pico's folder too). Found
+	# by the red team's lifecycle pass
+	config, clips = emu_session(tmp_path, home, 2)
+	with open(config, "a") as f:
+		f.write("sessionFolder: false\n")
+		if audio:
+			from test_avisoft import a_program # here, not at the top: test_avisoft imports this module
+			(tmp_path / "lab416.ini").write_text("")
+			f.write("avisoft: {{config: {}, exe: {}}}\n".format(json.dumps(str(tmp_path / "lab416.ini")),
+				json.dumps(a_program(tmp_path))))
+	proc, lines = start(tmp_path, home, config)
+	proc.wait(timeout=120)
+	assert proc.returncode == 0, "".join(lines)
+	assert recorded(clips) == [40, 40] # the first recording, in videoFolder itself
+	if audio:
+		record = json.loads((clips / "audio" / "avisoft.json").read_text())
+		assert record["started"] < record["stopped"] and record["end"].startswith("closed ")
+	first = everything_in(clips)
+
+	proc, lines = start(tmp_path, home, config) # the same config again
+	proc.wait(timeout=120)
+	out = "".join(lines)
+	assert proc.returncode == 1, out
+	changed = changed_files(first, everything_in(clips))
+	assert changed == [], "the second run changed the first recording's {}\n{}".format(", ".join(changed), out)
+	assert "campy-session: Stopped before recording: {} already holds a recording, and campy never replaces " \
+		"one.".format(clips) in out, out
+	assert "[acquire]" not in out and "Audio: recording into" not in out, out # neither campy-acquire nor RECORDER ran
+
+
+@pytest.mark.parametrize("video", [True, False])
+def test_no_device_starts_in_a_folder_that_holds_a_recording(tmp_path, home, monkeypatch, video):
+	# SpikeGLX's run, the Pico and RECORDER start (Devices.Before) before campy-acquire, which refuses a folder that
+	# holds a recording; with video off there is no campy-acquire at all. campy-session refuses it first, by the same
+	# rule, and keeps no folder: the panel then copies nothing
+	rec = tmp_path / "rec"
+	rec.mkdir()
+	(rec / "session.json").write_text('{"status": "done"}')
+	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "cameraMake": "emu", "videoFolder": str(rec),
+		"sessionFolder": False, "frameRate": 20, "recTimeInSec": 60, "preflight": "off", "liveFeedName": "x"},
+		view=False, post={"remux": False, "export": False})
+	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
+	s = session.Session(session.Config(str(config)))
+	started = []
+
+	def Before(s):
+		started.append("devices")
+		raise session.SessionError("the devices started")
+	s.devices = types.SimpleNamespace(Before=Before, After=lambda s, code: None, Status=lambda: None,
+		pico=object(), sglx=object(), plan=None)
+	s.config.video = video
+	first = everything_in(rec)
+	with pytest.raises(session.SessionError, match=re.escape("Stopped before recording: {} already holds a recording, "
+			"and campy never replaces one. These files are there:\n  session.json\n".format(rec))):
+		s.Run()
+	assert started == [] and s.folder is None
+	assert changed_files(first, everything_in(rec)) == []
 
 
 @POSIX
@@ -569,7 +767,53 @@ def test_after_a_clean_stop_the_post_steps_run(tmp_path, home):
 	status = json.loads((folder / "launcher.json").read_text())
 	assert status["state"] == "done"
 	assert {k: v["state"] for k, v in status["post"].items()} == {"remux": "done", "join": "done", "align": "skipped",
-		"calibrate": "skipped", "cage": "skipped", "export": "skipped", "copy": "done", "run": "done"}
+		"calibrate": "skipped", "cage": "skipped", "audio": "skipped", "export": "skipped", "copy": "done", "run": "done"}
+
+
+def test_a_calibration_recordings_folder_says_so_and_keeps_it_in_its_copy(tmp_path, home):
+	# videoFilename with "calibration" in it: campy-session names the folder <date_time>_calibration (campy-acquire
+	# records into it), and its status (launcher.json, which the panel shows) and session.json say it is one. calibrat3
+	# finds its videos as campy-acquire wrote them, and the copy step's copy has the same name
+	from campy import calibrate
+	dest = tmp_path / "nas"
+	config, clips = emu_session(tmp_path, home, 2, post={"remux": False, "export": False, "copy": str(dest)})
+	# An emulated camera plays <videoFolder>/<camera>/<videoFilename without its first 3 characters> (campy/cameras/emu.py):
+	# emucalibration.mp4 plays calibration.mp4
+	for name in NAMES:
+		shutil.copy(str(clips / name / "clip.mp4"), str(clips / name / "calibration.mp4"))
+	config.write_text(config.read_text().replace("videoFilename: emuclip.mp4", "videoFilename: emucalibration.mp4"))
+	# An older calibration beside it, from before the folders were marked
+	old = clips / "2026-11-09_09-00-00"
+	for name in NAMES:
+		(old / name / "calibration_images").mkdir(parents=True)
+		(old / name / "calibration_images" / "calibration.mp4").write_bytes(b"")
+	proc, lines = start(tmp_path, home, config)
+	proc.wait(timeout=180)
+	out = "".join(lines)
+	assert proc.returncode == 0, out
+	folder, = [d for d in clips.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_calibration", d.name)]
+	assert sorted(calibrate.CalibrationVideos(str(folder))) == sorted(NAMES)
+	assert all((folder / name / "calibration_images" / "emucalibration.mp4").stat().st_size > 0 for name in NAMES)
+	assert json.loads((folder / "session.json").read_text())["calibrationRecording"] is True
+	status = json.loads((folder / "launcher.json").read_text())
+	assert status["calibrationRecording"] is True and status["post"]["copy"]["state"] == "done"
+	assert status["post"]["calibrate"]["state"] == "skipped" # post: calibrate: off here
+	assert (dest / folder.name / NAMES[0] / "calibration_images" / "emucalibration.mp4").is_file()
+	# Once calibrat3 has made its calibration there, a live: calibration: folder finds it as the newest
+	(folder / calibrate.CALIBRATION).write_text('[cam_0]\nname = "Camera0"\n')
+	(folder / calibrate.SUMMARY).write_text(json.dumps({"made": "2026-12-18T14:31:00-05:00", "ok": True}))
+	(old / calibrate.CALIBRATION).write_text('[cam_0]\nname = "Camera0"\n')
+	(old / calibrate.SUMMARY).write_text(json.dumps({"made": "2026-11-09T09:01:00-05:00", "ok": True}))
+	assert session.LiveCalibration(str(clips)) == str(folder / calibrate.CALIBRATION)
+	# A recording's folder is named as before, and says it is not one
+	config.write_text(config.read_text().replace("videoFilename: emucalibration.mp4", "videoFilename: emuclip.mp4"))
+	proc, lines = start(tmp_path, home, config)
+	proc.wait(timeout=180)
+	assert proc.returncode == 0, "".join(lines)
+	plain = [d for d in clips.iterdir() if d not in (folder, old) and
+		re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(_\d+)?", d.name)]
+	assert len(plain) == 1 and json.loads((plain[0] / "launcher.json").read_text())["calibrationRecording"] is False
+	assert json.loads((plain[0] / "session.json").read_text())["calibrationRecording"] is False
 
 
 def test_the_post_section_is_checked(tmp_path):
@@ -589,7 +833,7 @@ def test_the_post_section_is_checked(tmp_path):
 	assert session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1}, post={"cage": {"size": [18, 10]}}))
 		).post["cage"] == {"size": [18, 10]}
 	c = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1})))
-	assert c.post == {"remux": True, "join": True, "align": True, "calibrate": {}, "cage": {}, "export": True,
+	assert c.post == {"remux": True, "join": True, "align": True, "calibrate": {}, "cage": {}, "audio": True, "export": True,
 		"copy": {}, "run": [], "ffmpeg": ""}
 
 
@@ -682,6 +926,48 @@ def test_any_frames_reads_the_cameras_hosttimes_without_numpy(tmp_path):
 	assert session.AnyFrames(str(tmp_path))
 	(tmp_path / "Camera1" / "hosttimes.npy").write_bytes(b"not npy")
 	assert session.AnyFrames(str(tmp_path)) # can't tell: as if it had
+
+
+@pytest.mark.parametrize("how", ["ends", "video off", "fails", "off"])
+def test_the_session_keeps_the_computer_awake_from_before_the_recording_to_the_end_of_its_steps(tmp_path, home,
+		monkeypatch, how):
+	# campy-acquire's request ends with its cameras, and post's starts with its steps: in between, campy-session waits
+	# for the Pico's last gate, SpikeGLX's last file and campy-live's end (up to 90 s), with nothing held. With video off
+	# there is no campy-acquire at all. Before, nothing held the computer awake there
+	made = []
+	monkeypatch.setattr(keepawake, "KeepAwake", lambda *a, **k: FakeAwake(made, *a, **k))
+	s = stand_in_session(tmp_path, monkeypatch, STANDIN.format(state="ended", code=0))
+	if how == "off":
+		s.config.acquire["keepAwake"] = False
+	seen = {}
+
+	def at(name, result=None):
+		def Look(*args, **kwargs):
+			seen[name] = held_in(made)
+			if how == "fails" and name == "live":
+				raise RuntimeError("campy-live would not end")
+			return result
+		return Look
+	monkeypatch.setattr(s, "EndBox", at("box"))
+	monkeypatch.setattr(s, "EndLive", at("live"))
+	monkeypatch.setattr(s, "Post", at("post"))
+	s.devices = types.SimpleNamespace(Before=at("before"), After=at("after"), Status=lambda: None, Watch=lambda s: None,
+		pico=None, sglx=None, plan=None)
+	if how == "video off": # the Pico and SpikeGLX record, with no campy-acquire: one look while they do
+		s.config.video = False
+		monkeypatch.setattr(s, "NoVideo", at("recording", 0))
+	if how == "fails":
+		with pytest.raises(RuntimeError, match="would not end"):
+			s.Run()
+	else:
+		assert s.Run() == 0
+	(awake,) = made # the session's own (campy-acquire's is in its process, post's in post.Run: both stood in for here)
+	assert awake.reason == session.AWAKE_REASON and awake.whole and awake.enabled == (how != "off")
+	expected = {"ends": ["before", "box", "after", "live", "post"], "video off": ["recording"],
+		"fails": ["before", "box", "after", "live"], "off": ["before", "box", "after", "live", "post"]}[how]
+	assert sorted(seen) == sorted(expected)
+	assert all(held == [how != "off"] for held in seen.values()), seen # held at each step after the cameras end
+	assert not awake.held and awake.stops == 1 # let go once the steps after the recording have ended, however
 
 
 def test_ctrl_c_while_the_view_starts_records_nothing(tmp_path, home, monkeypatch):
@@ -853,37 +1139,22 @@ def test_the_box_section_is_checked(tmp_path):
 
 def box_board(tmp_path, outputs_sim):
 	# The board's sketch in real time on a pseudo-terminal: a 60 Hz camera trigger, a poke on A0 every 0.3 s
-	import tty
-	master, slave = os.openpty()
-	tty.setraw(slave)
-	log = tmp_path / "sim.log"
-	env = dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000;30:400000:300000:30000:1000")
-	with open(str(log), "w") as f:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=f, env=env)
-	t0 = time.monotonic()
-	while "ready campy_outputs" not in log.read_text() and time.monotonic() - t0 < 60 and sim.poll() is None:
-		time.sleep(0.05)
-	return sim, master, slave
+	return SimBoard(outputs_sim, tmp_path / "sim.log", "ready campy_outputs",
+		env=dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000;30:400000:300000:30000:1000"))
 
 
 @POSIX
 def test_a_recording_with_an_operant_box(tmp_path, home, outputs_sim):
 	# campy-box starts before the cameras, its task with the first frame; it ends with the recording, its logs in
 	# the recording's folder, its state in launcher.json
-	sim, master, slave = box_board(tmp_path, outputs_sim)
-	try:
+	with box_board(tmp_path, outputs_sim) as board:
 		task = tmp_path / "task.yaml"
 		task.write_text(BOX_TASK.replace("TRIALS", "1000"))
 		config, clips = emu_session(tmp_path, home, 3)
 		with open(str(config), "a") as f:
-			f.write(yaml.safe_dump({"box": {"task": str(task), "port": os.ttyname(slave)}}))
+			f.write(yaml.safe_dump({"box": {"task": str(task), "port": board.port}}))
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=180)
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	assert "campy-box is ready." in out and "[box]" in out
@@ -906,22 +1177,16 @@ def test_a_recording_with_an_operant_box(tmp_path, home, outputs_sim):
 
 @POSIX
 def test_a_task_that_ends_can_end_the_recording(tmp_path, home, outputs_sim):
-	sim, master, slave = box_board(tmp_path, outputs_sim)
-	try:
+	with box_board(tmp_path, outputs_sim) as board:
 		task = tmp_path / "task.yaml"
 		# 20 trials, a poke every 0.3 s: about 6 s, once the cameras record (the simulated board's trigger runs from
 		# before they start, unlike a rig's, so the task starts as soon as the board is set up)
 		task.write_text(BOX_TASK.replace("TRIALS", "20"))
 		config, clips = emu_session(tmp_path, home, 60)
 		with open(str(config), "a") as f:
-			f.write(yaml.safe_dump({"box": {"task": str(task), "port": os.ttyname(slave), "end_recording": True}}))
+			f.write(yaml.safe_dump({"box": {"task": str(task), "port": board.port, "end_recording": True}}))
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=180)
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	assert "campy-box: the task ended after its 20 trials. Stopping the recording (box.end_recording)." in out
@@ -981,31 +1246,18 @@ def test_a_recording_whose_box_board_makes_the_camera_pulses(tmp_path, home, out
 	# campy-session with triggerController: box: campy-acquire opens no trigger port, campy-box starts the board's
 	# pulses once every camera is ready (as many as campy-acquire takes frames), and sync.json goes into the recording.
 	# (The emulated cameras don't take the simulated board's pulses: their frames run on their own clock.)
-	import tty
-	master, slave = os.openpty()
-	tty.setraw(slave)
 	log = tmp_path / "sim.log"
-	with open(str(log), "w") as f:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=f,
-			env=dict(os.environ, SIM_INPUT="30:400000:300000:30000:1000"))
-	try:
-		t0 = time.monotonic()
-		while "ready campy_outputs" not in log.read_text() and time.monotonic() - t0 < 60 and sim.poll() is None:
-			time.sleep(0.05)
+	with SimBoard(outputs_sim, log, "ready campy_outputs",
+			env=dict(os.environ, SIM_INPUT="30:400000:300000:30000:1000")) as board:
 		task = tmp_path / "task.yaml"
 		task.write_text(BOX_TASK.replace("TRIALS", "1000"))
 		config, clips = emu_session(tmp_path, home, 3)
 		with open(str(config), "a") as f:
 			f.write(yaml.safe_dump({"triggerController": "box", "startArduino": False, "digitalPins": [12, 13],
 				"syncPin": 9, "syncSeed": 77, "syncGapMs": [100, 300], "box": {"task": str(task),
-				"port": os.ttyname(slave)}}))
+				"port": board.port}}))
 		proc, lines = start(tmp_path, home, config)
 		proc.wait(timeout=180)
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	folder = the_folder(clips)

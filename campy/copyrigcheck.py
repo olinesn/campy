@@ -57,7 +57,10 @@ from campy import copycheck, post, strictjson
 
 PREFIX = "campy-copycheck-"
 MARKER = "campy-copycheck.json"
-SCENARIO_S = 180.0 # each scenario's time limit, by default
+SCENARIO_S = 180.0 # each scenario's time limit, by default: at least this, more for a large session (TimeLimit)
+SLOWEST_MBPS = 8.0 # TimeLimit's: a large session written here, copied and read back, each at no less than this
+PIECE = 8 * 1024 * 1024 # a fake file written (and hashed) this much at a time: never all of it in memory
+SAMPLED_MB = 1000.0 # sessions of this size and up: this check compares their large files' copies by pieces (Sample)
 STALL_ENV = "CAMPY_TEST_COPY_WAIT_STALL_S" # post.COPY_WAIT_STALL_S, for this check's own copies only
 STALL_S = 2.0 # the stall time scenario 5's waiting copy is given
 MB = 4.0 # each fake session's size
@@ -144,10 +147,12 @@ def Remove(path, token, ids=()):
 	return True, ""
 
 
-def Hashes(folder):
-	"""{file: SHA-256} of every file in folder, post's own logs aside (they say what happened)."""
+def Hashes(folder, skip=()):
+	"""{file: SHA-256} of every file in folder, post's own logs aside (they say what happened), and those in skip."""
 	found = {}
 	for rel in copycheck.Files(folder, post.POST_OWN):
+		if rel in skip:
+			continue
 		h = hashlib.sha256()
 		with open(os.path.join(folder, *rel.split("/")), "rb") as f:
 			for piece in iter(lambda: f.read(1 << 20), b""):
@@ -156,11 +161,63 @@ def Hashes(folder):
 	return found
 
 
-def Differs(made, folder):
-	"""What differs between a fake session's files as made and folder's (a copy, or the session now): "" when none."""
+def Fill(path, size, sampled=False):
+	"""
+	A file of size random bytes (nothing a disk or a share could compress or find twice), written PIECE at a time, so
+	a session of any size is made in little memory: (its SHA-256, its pieces or None). Its pieces (sampled): the
+	SHA-256 of the pieces Sample reads, by where they start.
+	"""
+	whole, pieces = hashlib.sha256(), {}
+	at = set(Pieces(size)) if sampled else set()
+	with open(path, "wb") as f:
+		done = 0
+		while done < size:
+			piece = os.urandom(min(PIECE, size - done))
+			f.write(piece)
+			whole.update(piece)
+			if done in at:
+				pieces[done] = hashlib.sha256(piece).hexdigest()
+			done += len(piece)
+	return whole.hexdigest(), ({"bytes": size, "pieces": pieces} if sampled else None)
+
+
+def Pieces(size, count=16):
+	"""Where the pieces Sample reads of a file of size bytes start: its first, its last and others spread between,
+	PIECE apart, as Fill writes them."""
+	n = -(-size // PIECE) # its pieces
+	if n <= count:
+		return [i * PIECE for i in range(n)]
+	return sorted({i * (n - 1) // (count - 1) * PIECE for i in range(count)})
+
+
+def Sample(path, pieces):
+	"""What differs between a large file and its pieces as made (Fill): its size, then each piece's bytes; "" if none."""
+	size = os.path.getsize(path)
+	if size != pieces["bytes"]:
+		return "{:,} bytes, not {:,}".format(size, pieces["bytes"])
+	with open(path, "rb") as f:
+		for at, sha in sorted(pieces["pieces"].items()):
+			f.seek(int(at))
+			if hashlib.sha256(f.read(PIECE)).hexdigest() != sha:
+				return "the {:,} bytes from byte {:,} not the same".format(PIECE, int(at))
+	return ""
+
+
+def Differs(made, folder, sampled=None):
+	"""
+	What differs between a fake session's files as made and folder's (a copy, or the session now): "" when none.
+	sampled: {file: its pieces (Fill)}, files compared by their size and those pieces only (a large session's: its
+	copy step read every byte back already), the others byte for byte.
+	"""
 	if not os.path.isdir(folder):
 		return "{} isn't there".format(folder)
-	now = Hashes(folder)
+	sampled = sampled or {}
+	now = Hashes(folder, skip=sampled)
+	for rel, pieces in sampled.items():
+		path = os.path.join(folder, *rel.split("/"))
+		if os.path.isfile(path):
+			why = Sample(path, pieces)
+			now[rel] = made[rel] if not why else "differs: " + why
 	missing = sorted(set(made) - set(now))
 	extra = sorted(set(now) - set(made))
 	changed = sorted(f for f in set(made) & set(now) if made[f] != now[f])
@@ -214,6 +271,14 @@ class Child:
 		with self.guard:
 			return "\n".join(self.lines)
 
+	def Tail(self, chars=500):
+		"""The end of what it said, then whether it is still running or how it ended (its exit code): for a failure's
+		reason, which a copy that ended without a word otherwise leaves empty."""
+		text = self.Text()[-chars:]
+		code = self.proc.poll()
+		state = "it is still running" if code is None else "it ended with exit code {}".format(ExitText(code))
+		return "{}\n({})".format(text, state) if text.strip() else "nothing ({})".format(state)
+
 	def WaitText(self, needle, deadline, poll=0.1):
 		"""Whether it said needle, within the deadline (False once it ended without)."""
 		while True:
@@ -253,6 +318,23 @@ class Child:
 			except psutil.Error:
 				pass
 
+	def SuspendBetween(self, folder, deadline):
+		"""
+		Suspended (Suspend), then resumed and suspended again while the session's logs/post.json can't be read: a copy
+		suspended part way through post's Save (a rename on Windows holds the file it renamed until it returns) leaves
+		post.json refused to every other process until it is resumed. This narrows that, not closes it: a rename
+		already under way when the copy is suspended still finishes after the look. Scenario 7 holds its copy by a
+		file instead (post.HeldForCheck); scenario 5's copy, suspended once its copy program runs, writes post.json
+		far less often.
+		"""
+		path = os.path.join(folder, "logs", post.POST_JSON)
+		while True:
+			self.Suspend()
+			if Readable(path) or self.proc.poll() is not None or deadline.Left() <= 0:
+				return
+			self.Resume()
+			time.sleep(0.005)
+
 	def Resume(self):
 		import psutil
 		for p in self.suspended:
@@ -284,6 +366,44 @@ class Child:
 				pass
 
 
+# Windows' codes for a process that ended without running its program (NTSTATUS), as an exit code says them
+NTSTATUS = {
+	0xC0000005: "an access violation",
+	0xC000001D: "an illegal instruction",
+	0xC00000FD: "a stack overflow",
+	0xC000013A: "Ctrl+C, or its console closed",
+	0xC0000142: "it couldn't start: a DLL failed to initialize (Windows short of desktop heap, as under load)",
+	0xC0000409: "a fail-fast exit (a security check or abort)",
+	0xC0000417: "an invalid parameter in the C runtime",
+}
+
+
+def ExitText(code):
+	"""An exit code as said in a failure: Windows' NTSTATUS codes in hex with what they mean, a signal by its name."""
+	if code is None:
+		return "none (still running)"
+	if code < 0 and sys.platform != "win32":
+		import signal
+		try:
+			return "{} (killed by {})".format(code, signal.Signals(-code).name)
+		except ValueError:
+			return "{} (killed by signal {})".format(code, -code)
+	unsigned = code & 0xFFFFFFFF
+	if unsigned >= 0xC0000000:
+		return "{} (0x{:08X}{})".format(code, unsigned, ": " + NTSTATUS[unsigned] if unsigned in NTSTATUS else
+			", a Windows error status")
+	return str(code)
+
+
+def Duration(seconds):
+	"""seconds as said: 42 s, 12.3 min, 3.2 h."""
+	if seconds < 120:
+		return "{:.0f} s".format(seconds)
+	if seconds < 7200:
+		return "{:.1f} min".format(seconds / 60)
+	return "{:.1f} h".format(seconds / 3600)
+
+
 def Shown(command):
 	return " ".join('"{}"'.format(c) if " " in c else c for c in command)
 
@@ -311,6 +431,18 @@ def Holding(folder, pid, deadline, poll=0.01):
 			return progress
 		time.sleep(poll)
 	return None
+
+
+def Readable(path):
+	"""Whether path can be opened and read now (False while Windows refuses it: PermissionError)."""
+	try:
+		with open(path, "rb") as f:
+			f.read(1)
+	except PermissionError:
+		return False
+	except OSError:
+		pass
+	return True
 
 
 def StillHeld(folder):
@@ -351,24 +483,51 @@ def AdminShare(here):
 
 # ------------------------------------------------------------------ the check
 
+def Needed(mb):
+	"""The free space a fake session of mb MB needs, in bytes: its files (0.95 of mb: Make's), and 1% and 100 MB more."""
+	return int(mb * 1e6 * 0.95 * 1.01) + 100 * 1000 * 1000
+
+
+def Free(path):
+	"""The free space where path is (a folder, or a share's), in bytes; None when it can't be told."""
+	try:
+		return shutil.disk_usage(path).free
+	except OSError:
+		return None
+
+
+def Rate(size, seconds):
+	"""bytes in seconds, as MB/s said."""
+	return "{:.1f} MB/s".format(size / 1e6 / seconds) if seconds and seconds > 0 else "- MB/s"
+
+
+def TimeLimit(mb):
+	"""Each scenario's time limit, by default, for fake sessions of mb MB: SCENARIO_S, and for a large one the time to
+	write it here, copy it and read it back (both sides at once) at SLOWEST_MBPS each."""
+	return SCENARIO_S + 3 * mb * 0.95 / SLOWEST_MBPS
+
+
 class Check:
 	"""One run of the copy check: its scenarios (Run), each against fake sessions of its own in here."""
 
-	def __init__(self, here, to, own_share=None, mb=MB, timeout=SCENARIO_S, stall_s=STALL_S, out=None):
+	def __init__(self, here, to, own_share=None, mb=MB, timeout=None, stall_s=STALL_S, out=None):
 		# to: the folder given (--to); while Run runs, self.to is the run's own folder in it, which the copies go into
 		self.here, self.given = os.path.abspath(here), str(to)
 		self.to = self.given
 		self.own_share = own_share
-		self.mb, self.timeout, self.stall_s = float(mb), float(timeout), float(stall_s)
+		self.mb, self.stall_s = float(mb), float(stall_s)
+		self.timeout = TimeLimit(self.mb) if timeout is None else float(timeout)
 		self.out = out or sys.stdout
 		self.token = uuid.uuid4().hex
 		self.started = datetime.now().astimezone()
 		self.run = "{}{}-{}".format(PREFIX, self.started.strftime("%Y%m%d-%H%M%S"), self.token[:6])
 		self.ids = [] # every fake session's post.json id: a copy of one is this run's to remove
+		self.sampled = {} # a large fake session's {file: its pieces}, by its folder (Fill, Differs)
 		root = os.path.dirname(os.path.dirname(os.path.abspath(post.__file__)))
 		self.env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
 			PYTHONPATH=root + os.pathsep + os.environ.get("PYTHONPATH", ""))
 		self.env.pop(STALL_ENV, None) # the rig's own stall time, unless a scenario says otherwise
+		self.env.pop(post.COPY_HOLD_ENV, None) # held at the lock only where scenario 7 says so
 
 	# ---------------------------------------------------------- one scenario's
 
@@ -386,13 +545,15 @@ class Check:
 		except Failed as e:
 			result.update(result="FAIL", why=str(e))
 		except TimedOut as e:
-			result.update(result="FAIL", why="it took longer than its {:.0f} s ({})".format(self.timeout, e))
+			result.update(result="FAIL", why="it took longer than its {} ({})".format(Duration(self.timeout), e))
 		except Exception as e:
 			result.update(result="FAIL", why="the check itself failed: {}: {} ({})".format(type(e).__name__, e,
 				traceback.format_exc().strip().splitlines()[-2].strip() if traceback.format_exc() else ""))
 		finally:
 			left = ctx.End()
 		result["happened"] = ctx.notes
+		if ctx.measured:
+			result["measured"] = ctx.measured
 		result["seconds"] = round(time.monotonic() - t0, 1)
 		result["left"] = left
 		if left and result["result"] == "PASS":
@@ -427,7 +588,8 @@ class Check:
 		return {"check": "campy-session copycheck", "run": self.run, "started": self.started.isoformat(timespec="seconds"),
 			"ended": datetime.now().astimezone().isoformat(timespec="seconds"), "campy": Version(),
 			"system": "{} {} (Python {})".format(platform.system(), platform.release(), platform.python_version()),
-			"here": self.here, "to": self.given, "copies_in": own, "mb": self.mb, "scenarios": results,
+			"here": self.here, "to": self.given, "copies_in": own, "mb": self.mb, "timeout": self.timeout,
+			"scenarios": results,
 			"counts": counts, "left": left}
 
 	# ---------------------------------------------------------- its fake sessions and copies
@@ -435,25 +597,37 @@ class Check:
 	def Make(self, ctx, slug, mb=None):
 		"""A fresh fake session in here, as a recording that stopped cleanly leaves it: (its folder, {file: SHA-256})."""
 		mb = self.mb if mb is None else mb
+		need = Needed(mb)
+		free = Free(self.here)
+		if free is not None and free < need:
+			raise Failed("not enough free space in {} for a fake session of {:g} MB: {:.1f} GB free, {:.1f} GB needed"
+				.format(self.here, mb, free / 1e9, need / 1e9))
 		folder = os.path.join(self.here, "{}-{}-{}".format(self.run, ctx.n, slug))
 		os.mkdir(folder) # never one that is there already
 		ctx.made.append(folder)
 		ctx.made.append(folder + copycheck.DELETING) # a removal cut short
 		self.Mark(folder)
 		size = int(mb * 1e6)
+		t0 = time.monotonic()
+		sampled = mb >= SAMPLED_MB
+		big, pieces, written = {}, {}, [0]
+
+		def fill(rel, n):
+			big[rel], got = Fill(os.path.join(folder, *rel.split("/")), n, sampled)
+			written[0] += n
+			if got:
+				pieces[rel] = got
 		for i in range(4):
 			cam = os.path.join(folder, "Camera{}".format(i))
 			os.mkdir(cam)
-			with open(os.path.join(cam, "0.mp4"), "wb") as f:
-				f.write(os.urandom(int(size * 0.15)))
+			fill("Camera{}/0.mp4".format(i), int(size * 0.15))
 			with open(os.path.join(cam, "frametimes.npy"), "wb") as f:
 				f.write(os.urandom(2048))
 			with open(os.path.join(cam, "metadata.csv"), "w", newline="") as f:
 				f.write("cameraName,Camera{}\nframesWritten,120\nframesLost,0\n".format(i))
 		glx = os.path.join(folder, "spikeglx", "chronic_g0")
 		os.makedirs(glx)
-		with open(os.path.join(glx, "chronic_g0_t0.imec0.ap.bin"), "wb") as f:
-			f.write(os.urandom(int(size * 0.35)))
+		fill("spikeglx/chronic_g0/chronic_g0_t0.imec0.ap.bin", int(size * 0.35))
 		with open(os.path.join(glx, "chronic_g0_t0.imec0.ap.meta"), "w") as f:
 			f.write("fileSizeBytes={}\n".format(int(size * 0.35)))
 		os.makedirs(os.path.join(folder, "pico", "fake"))
@@ -468,7 +642,13 @@ class Check:
 			strictjson.dump({"note": "a fake session of campy-session copycheck"}, f)
 		post.Save(folder, CleanPostJson())
 		self.ids.append(post.Load(folder)["id"])
-		return folder, Hashes(folder)
+		made = dict(Hashes(folder, skip=big), **big)
+		if sampled:
+			self.sampled[folder] = pieces
+			seconds = time.monotonic() - t0
+			ctx.Note("made a fake session of {:.1f} GB here in {:.0f} s ({} written)".format(written[0] / 1e9, seconds,
+				Rate(written[0], seconds)))
+		return folder, made
 
 	def Mark(self, folder):
 		with open(os.path.join(folder, MARKER), "w", encoding="utf-8") as f:
@@ -483,14 +663,17 @@ class Check:
 		self.Mark(folder)
 		return folder
 
-	def Hand(self, ctx, folder, to, delete=False, stall_s=None):
-		"""A copy by hand, as a person runs it: campy-session post <folder> --only copy --to <to>, in its own process."""
+	def Hand(self, ctx, folder, to, delete=False, stall_s=None, hold=None):
+		"""A copy by hand, as a person runs it: campy-session post <folder> --only copy --to <to>, in its own process.
+		hold: a file; while it is there, the copy, once it holds the session's lock, waits (post.HeldForCheck)."""
 		command = [sys.executable, "-m", "campy.session", "post", folder, "--only", "copy", "--to", to]
 		if delete:
 			command.append("--delete-after-verify")
 		env = dict(self.env)
 		if stall_s is not None:
 			env[STALL_ENV] = str(stall_s)
+		if hold is not None:
+			env[post.COPY_HOLD_ENV] = hold
 		child = Child(command, env, self.here)
 		ctx.children.append(child)
 		return child
@@ -522,9 +705,9 @@ class Check:
 			copy.get("message")))
 		ctx.Require(copy.get("mismatched") == 0 and copy.get("verified") == len(made),
 			"{} files verified, {} not the same, of {}".format(copy.get("verified"), copy.get("mismatched"), len(made)))
-		differs = Differs(made, dest)
+		differs = Differs(made, dest, self.sampled.get(folder))
 		ctx.Require(not differs, "the copy isn't the session's files: " + differs)
-		differs = Differs(made, folder)
+		differs = Differs(made, folder, self.sampled.get(folder))
 		ctx.Require(not differs, "the session here isn't as it was: " + differs)
 		local = str(copy.get("local") or "")
 		ctx.Require(local.startswith("kept here") and why(local), "the session was kept, but not saying why: " +
@@ -537,17 +720,29 @@ class Check:
 		why = self.Elsewhere(self.to)
 		if why:
 			raise Skipped(why)
+		free, need = Free(self.to), Needed(self.mb)
+		if free is not None and free < need:
+			raise Failed("not enough free space in --to for a fake session of {:g} MB: {:.1f} GB free, {:.1f} GB "
+				"needed".format(self.mb, free / 1e9, need / 1e9))
 		folder, made = self.Make(ctx, "server")
 		dest = ctx.Dest(self.to, folder)
+		t0 = time.monotonic()
 		hand = self.Hand(ctx, folder, self.to, delete=True)
 		code = hand.Wait(ctx.deadline)
-		ctx.Note("campy-session post ... --only copy --delete-after-verify ended with exit code {}".format(code))
+		ctx.Note("campy-session post ... --only copy --delete-after-verify ended with exit code {} after {}".format(
+			code, Duration(time.monotonic() - t0)))
 		ctx.Require(not os.path.exists(folder), "the session is still here: " + str(post.Load(folder).get(
-			"steps", {}).get("copy", {}).get("local") or hand.Text()[-500:]))
+			"steps", {}).get("copy", {}).get("local") or hand.Tail()))
 		ctx.Require(not os.path.exists(folder + copycheck.DELETING), "its folder was left half deleted")
-		differs = Differs(made, dest)
+		t1 = time.monotonic()
+		differs = Differs(made, dest, self.sampled.get(folder))
 		ctx.Require(not differs, "the copy isn't the session's files: " + differs)
+		if self.sampled.get(folder):
+			ctx.Note("this check compared the copy's {} large files by their size and up to {} pieces of {} MB each "
+				"(its copy step read every byte back), the others byte for byte, in {}".format(len(self.sampled[
+				folder]), 16, PIECE // (1024 * 1024), Duration(time.monotonic() - t1)))
 		there = post.Load(dest).get("steps", {}).get("copy", {})
+		ctx.Measure(there)
 		ctx.Require(there.get("state") == "done" and there.get("verified") == len(made) and there.get("mismatched") == 0,
 			"the copy's logs/post.json says {}: {} ({} verified, {} not the same)".format(there.get("state"),
 			there.get("message"), there.get("verified"), there.get("mismatched")))
@@ -647,22 +842,22 @@ class Check:
 		dest = ctx.Dest(self.to, folder)
 		holder = self.Hand(ctx, folder, self.to)
 		if Holding(folder, holder.pid, ctx.deadline) is None:
-			raise Failed("the first copy never took the session's lock: " + holder.Text()[-500:])
+			raise Failed("the first copy never took the session's lock: " + holder.Tail())
 		# Mid-copy: once its copy has begun (the copy's folder on --to has the session's post.json: post.Claim, just
 		# before the copy program starts)
 		claimed = os.path.join(dest, "logs", post.POST_JSON)
 		while not os.path.isfile(claimed) and holder.proc.poll() is None and ctx.deadline.Left() > 0:
 			time.sleep(0.005)
-		holder.Suspend()
+		holder.SuspendBetween(folder, ctx.deadline)
 		ctx.Require(holder.proc.poll() is None and StillHeld(folder), "the first copy let go of the lock before it "
 			"could be suspended (it copied too fast here: give a larger --mb)")
 		ctx.Note("the first copy (process {}) took the lock, began copying into --to, and was suspended there, with "
 			"the copy program it started".format(holder.pid))
 		waiter = self.Hand(ctx, folder, self.to, stall_s=self.stall_s)
 		ctx.Require(waiter.WaitText(WAITING, ctx.deadline), "the second copy didn't say it waits: " +
-			waiter.Text()[-500:])
+			waiter.Tail())
 		ctx.Require(waiter.WaitText(STALLED, ctx.deadline), "the second copy didn't say the first seems stalled "
-			"(stall time {} s): {}".format(self.stall_s, waiter.Text()[-500:]))
+			"(stall time {} s): {}".format(self.stall_s, waiter.Tail()))
 		stalled = [line for line in waiter.Text().splitlines() if STALLED in line]
 		ctx.Require(len(stalled) == 1, "it said the other seems stalled {} times, not once".format(len(stalled)))
 		ctx.Require("process {}".format(holder.pid) in stalled[0], "it didn't name the stalled copy's process ({}): {}"
@@ -672,11 +867,11 @@ class Check:
 			"suspended")
 		holder.Resume()
 		code = holder.Wait(ctx.deadline)
-		ctx.Require(code == 0, "the first copy, resumed, ended with exit code {}: {}".format(code, holder.Text()[-500:]))
+		ctx.Require(code == 0, "the first copy, resumed, failed: " + holder.Tail())
 		code = waiter.Wait(ctx.deadline)
-		ctx.Require(code == 0, "the second copy ended with exit code {}: {}".format(code, waiter.Text()[-500:]))
+		ctx.Require(code == 0, "the second copy failed: " + waiter.Tail())
 		ctx.Require("copy: done already" in waiter.Text(), "the second copy didn't find the copy done already: " +
-			waiter.Text()[-500:])
+			waiter.Tail())
 		differs = Differs(made, dest)
 		ctx.Require(not differs, "the copy isn't the session's files: " + differs)
 		ctx.Note("resumed, the first copy finished (copied and checked); the second then found it done already")
@@ -727,24 +922,29 @@ class Check:
 		same = post.CopyLockPath(folder) == post.CopyLockPath(other)
 		ctx.Note("its lock's file through each path: {}".format("the same" if same else "two different ones"))
 		dest = ctx.Dest(self.to, folder)
-		holder = self.Hand(ctx, folder, self.to)
+		# The first copy held at the lock while the other starts, however fast this PC copies: by a file it waits on
+		# (post.HeldForCheck), not suspended, which could stop it part way through writing post.json (Windows then
+		# refused post.json to the other copy: about 1 run in 100 while other Pythons started)
+		hold = os.path.join(self.here, "{}-{}-hold".format(self.run, ctx.n))
+		open(hold, "w").close()
+		ctx.cleanups.append(lambda: os.path.exists(hold) and os.remove(hold))
+		holder = self.Hand(ctx, folder, self.to, hold=hold)
 		progress = Holding(folder, holder.pid, ctx.deadline)
 		if progress is None:
-			raise Failed("the first copy never took the session's lock: " + holder.Text()[-500:])
-		holder.Suspend() # held while the other starts, however fast this PC copies
-		ctx.Require(holder.proc.poll() is None and StillHeld(folder), "the first copy let go of the lock before it "
-			"could be held (it copied too fast here: give a larger --mb)")
+			raise Failed("the first copy never took the session's lock: " + holder.Tail())
+		ctx.Require(holder.proc.poll() is None and StillHeld(folder), "the first copy let go of the lock while it was "
+			"to wait: " + holder.Tail())
 		waiter = self.Hand(ctx, other, self.to)
 		ctx.Require(waiter.WaitText(WAITING, ctx.deadline), "the copy through {} didn't wait for the one through "
-			"--here's path: {}".format(other, waiter.Text()[-500:]))
+			"--here's path: {}".format(other, waiter.Tail()))
 		line = [x for x in waiter.Text().splitlines() if WAITING in x][0]
 		ctx.Require("process {}".format(holder.pid) in line, "it waits, but not for the first copy: " + line)
 		ctx.Note("the copy through {} said: {}".format(other, line.replace("[post] ", "")))
-		holder.Resume()
-		ctx.Require(holder.Wait(ctx.deadline) == 0, "the first copy failed: " + holder.Text()[-500:])
-		ctx.Require(waiter.Wait(ctx.deadline) == 0, "the second copy failed: " + waiter.Text()[-500:])
+		os.remove(hold) # the first copy goes on
+		ctx.Require(holder.Wait(ctx.deadline) == 0, "the first copy failed: " + holder.Tail())
+		ctx.Require(waiter.Wait(ctx.deadline) == 0, "the second copy failed: " + waiter.Tail())
 		ctx.Require("copy: done already" in waiter.Text(), "the second copy didn't find the copy done: " +
-			waiter.Text()[-500:])
+			waiter.Tail())
 		differs = Differs(made, dest)
 		ctx.Require(not differs, "the copy isn't the session's files: " + differs)
 		ctx.Note("then it found the copy done already: one lock for both paths")
@@ -758,9 +958,24 @@ class Context:
 		self.deadline = Deadline(check.timeout)
 		self.made, self.children, self.queues, self.cleanups, self.notes = [], [], [], [], []
 		self.copies = set()
+		self.measured = None
 
 	def Note(self, text):
 		self.notes.append(text)
+
+	def Measure(self, copy):
+		"""How fast a copy went, from its logs/post.json's copy step (bytes, copy_seconds, check_seconds): noted, and
+		kept for the report (measured)."""
+		size, copied, checked = copy.get("bytes"), copy.get("copy_seconds"), copy.get("check_seconds")
+		if not isinstance(size, (int, float)) or not isinstance(copied, (int, float)) or not isinstance(checked,
+			(int, float)):
+			self.Note("its copy's logs/post.json doesn't say how long the copy and its check took")
+			return
+		self.measured = {"bytes": size, "copy_seconds": copied, "check_seconds": checked,
+			"copy_mbps": round(size / 1e6 / copied, 1) if copied > 0 else None,
+			"check_mbps": round(size / 1e6 / checked, 1) if checked > 0 else None}
+		self.Note("{:.2f} GB copied in {} ({}), then read back on both sides and compared in {} ({})".format(size / 1e9,
+			Duration(copied), Rate(size, copied), Duration(checked), Rate(size, checked)))
 
 	def Require(self, ok, why):
 		if not ok:
@@ -914,8 +1129,9 @@ def Main(argv=None):
 		"Windows: \\\\localhost\\<drive>$\\...)")
 	p.add_argument("--only", default="", help="these scenarios only, comma-separated numbers (1-7)")
 	p.add_argument("--mb", type=float, default=MB, help="each fake session's size, MB (default {:g})".format(MB))
-	p.add_argument("--timeout", type=float, default=SCENARIO_S, help="each scenario's time limit, s (default {:g})"
-		.format(SCENARIO_S))
+	p.add_argument("--timeout", type=float, default=None, help="each scenario's time limit, s (default {:g}, and for "
+		"a large --mb the time to make it, copy it and read it back at {:g} MB/s each: 20 h for --mb 200000)".format(
+		SCENARIO_S, SLOWEST_MBPS))
 	p.add_argument("--stall-s", type=float, default=STALL_S, help="the stall time scenario 5's waiting copy is given, "
 		"s (the rig's: {:g} min)".format(post.COPY_WAIT_STALL_S / 60))
 	args = p.parse_args(argv)
@@ -956,8 +1172,8 @@ def Main(argv=None):
 		return 2
 	os.makedirs(here, exist_ok=True)
 	check = Check(here, to, own_share=args.own_share or None, mb=args.mb, timeout=args.timeout, stall_s=args.stall_s)
-	print("campy copy check: fake sessions in {}, copies into {}; each scenario at most {:.0f} s.".format(here,
-		os.path.join(to, check.run), args.timeout), flush=True)
+	print("campy copy check: fake sessions of {:g} MB in {}, copies into {}; each scenario at most {}.".format(
+		check.mb, here, os.path.join(to, check.run), Duration(check.timeout)), flush=True)
 	try:
 		report = check.Run(only)
 	except OSError as e:

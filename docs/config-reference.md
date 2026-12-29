@@ -11,21 +11,24 @@ Every key a campy config file can have, and its command-line option (`--key valu
 | `numCams` | `1` | a whole number, 1 or more | one for the rig | Number of cameras. |
 | `cameraNames` | from numCams | text | one per camera | Names assigned to the cameras in the order of cameraSelection. Default: Camera0, Camera1, ... |
 | `cameraSelection` | from numCams | a whole number, 0 or more | one per camera | Selects and orders camera indices to include in the recording. List length must be equal to numCams. Default: 0, 1, ... |
-| `cameraSerials` | `"None"` | IDs, text or numbers | one per camera | Each camera's serial number, in the order of cameraNames: each name then goes to the camera with that serial, wherever the camera driver lists it, instead of to cameraSelection's place in the list. A serial that isn't connected stops campy before anything records, naming the camera and the serials found. Default: none (cameras are picked by cameraSelection). |
+| `cameraSerials` | `"None"` | IDs, text or numbers | one per camera | Each camera's serial number, in the order of cameraNames: each name then goes to the camera with that serial, wherever the camera driver lists it, instead of to cameraSelection's place in the list. A serial that isn't connected stops campy before anything records, naming the camera and the serials found. Default: none (each name goes to the serial it had at the last recording on this computer, rememberCameraNames, or else by cameraSelection). |
+| `rememberCameraNames` | `True` | True or False | one for the rig | Without cameraSerials or a cameraSelection of its own, each camera name goes to the camera (by its serial number) it had at the last recording on this computer (~/.campy/camera-names.json), wherever the camera driver lists it now: a cable moved to another USB port no longer swaps the names. A camera not seen before takes a free name in the driver's order. FLIR and Basler cameras. False names them in the driver's order, as before 2.10.0, and leaves the file as it is: nothing read, nothing written. |
 | `videoFolder` | `"./test"` | text, as typed | one, or one per camera | Folder in which to save videos. Each run records into a new folder inside it, named by the date and time it started (sessionFolder). |
 | `sessionFolder` | `True` | True or False | one, or one per camera | Record each run into a new folder inside videoFolder, named by the date and time it started, e.g. 2026-10-18_17-30-05 (default: True). False records into videoFolder itself, and stops if a recording is already there. |
+| `labelCalibrationFolder` | `True` | True or False | one for the rig | A calibration recording's folder (videoFilename with "calibration" in it) ends in _calibration, after the date and time it started: 2026-12-18_14-30-05_calibration, so it is told from a recording beside it, on a share and in LUC3D (default: True). False names it by the date and time only, as campy 2.12.0 and older did. A live: calibration: folder finds the newest calibration either way. |
 | `sessionPath` | `"None"` | text, as typed | one for the rig | Record into this folder instead of a new one inside videoFolder (default: None). It is made if it is not there, and campy stops if a recording is already in it. For a program that starts campy-acquire and chose the folder itself (campy-session). |
 | `stopFile` | `"None"` | text, as typed | one for the rig | Stop the recording, as Ctrl-C does, once this file is there (default: None); "now" in it is a second Ctrl-C. For a program that started campy-acquire, or a run started over SSH. campy stops at once if it is there already, and removes it once it has stopped. |
 | `videoFilename` | `"0.mp4"` | text, as typed | one, or one per camera | Name for video output file. A name with "calibration" in it (0-calibration.mp4) is a calibration video: it goes into &lt;camera&gt;/calibration_images/. |
 | `frameRate` | `100` | a number above 0 | one, or one per camera | Frame rate equal to trigger frequency. |
 | `recTimeInSec` | `10` | a number above 0 | one for the rig | Recording time in seconds. |
-| `keepAwake` | `True` | True or False | one for the rig | Keep the computer out of sleep and standby while recording, screen included (default: True). A Windows PC with Modern Standby otherwise goes into standby when its screen times out, and the recording slows to a crawl. |
+| `keepAwake` | `True` | True or False | one for the rig | Keep the computer out of sleep and standby while recording, from campy-session's start to the end of its steps after the recording, and while the panel copies it, screen included (default: True). A Windows PC with Modern Standby otherwise goes into standby when its screen times out, and the recording slows to a crawl. |
 
 ## Cameras
 
 | Key | Default | Takes | Per camera | What it does |
 |---|---|---|---|---|
 | `cameraMake` | `"basler"` | "basler", "flir", "ratcam" or "emu" | one, or one per camera | Company that produced the camera. Currently supported: 'basler', 'flir', 'ratcam' (nir-eye-cam), 'emu' (plays a video file). |
+| `flirBackend` | `"spinnaker"` | "spinnaker" or "aravis" | one for the rig | The library that drives FLIR cameras: "spinnaker" (FLIR's Spinnaker and PySpin, the default) or "aravis" (Aravis, open source: no Spinnaker needed). Both make the same settings and record the same frames. On Windows a camera Aravis drives must be on Microsoft's WinUSB driver, and Spinnaker then no longer sees it. See docs/flir.md, "Aravis instead of Spinnaker". |
 | `cameraSettings` | `"None"` | text, as typed | one, or one per camera | Path to camera settings file. |
 | `frameWidth` | `1152` | a whole number, 1 or more | one, or one per camera | Frame width in pixels. |
 | `frameHeight` | `1024` | a whole number, 1 or more | one, or one per camera | Frame height in pixels. |
@@ -62,7 +65,7 @@ Every key a campy config file can have, and its command-line option (`--key valu
 | `ffmpegPath` | `"None"` | text, as typed | one for the rig | Location of ffmpeg binary for imageio. |
 | `pixelFormatInput` | `"rgb24"` | text | one, or one per camera | Pixel format input. Use 'gray' for mono, 'rgb24' for RGB, or the 8-bit Bayer pattern the camera has: 'bayer_rggb8', 'bayer_bggr8', 'bayer_gbrg8' or 'bayer_grbg8' (a FLIR camera is set to it). |
 | `pixelFormatOutput` | `"rgb0"` | text | one, or one per camera | Pixel format output. Use 'rgb0' for best results. |
-| `colorRange` | `"limited"` | "limited" or "full" | one, or one per camera | Video color range: 'limited' (16-235, the default) or 'full' (0-255: every gray level of the camera, and less CPU for ffmpeg; raise quality by about 2 for the same file size). |
+| `colorRange` | `"limited"` | "limited" or "full" | one, or one per camera | Video color range: 'limited' (16-235, the default) or 'full' (0-255: every gray level of the camera, and less CPU for ffmpeg; raise quality by about 2 for the same file size). Check a computer with campy-encode-check before recording full range on it. |
 | `gpuID` | `-1` | a whole number, -1 or more | one, or one per camera | List of integers assigning the gpu index to stream each camera. Set to -1 to stream with CPU. |
 | `gpuMake` | `"nvidia"` | "nvidia", "amd", "intel", "vaapi" or "jetson" | one, or one per camera | Company that produced the GPU. Currently supported: 'nvidia', 'amd', 'intel' (QuickSync), 'vaapi' (Linux VA-API: AMD through Mesa, or Intel), 'jetson' (an NVIDIA Jetson's video encoder, through GStreamer: gray frames, h264 or h265, always full range; docs/jetson.md). |
 | `codec` | `"h264"` | "h264", "h265" or "av1" | one, or one per camera | Video codec for compression. Currently supported: 'h264', 'h265' (hevc), and 'av1' with gpuMake 'vaapi', 'nvidia' or 'intel' (quality is then AV1's quantizer index, 0-255). |
@@ -81,7 +84,7 @@ Every key a campy config file can have, and its command-line option (`--key valu
 |---|---|---|---|---|
 | `liveFeed` | `False` | True or False | one, or one per camera | Also copy every frame each camera grabs into shared memory, for a program that reads them live, such as campy-live (default: False). One copy per frame: campy never waits for the reader. campy-acquire turns it on by itself for its campy-live-view window (displayFrameRate above 0), and campy-session when something reads it. |
 | `liveFeedName` | `"campy-live"` | text, as typed | one, or one per camera | Name of the live feed's shared memory: camera n's is &lt;liveFeedName&gt;-&lt;n&gt; (default: campy-live). Two campys running at once each need their own. |
-| `liveFeedSlots` | `8` | a whole number, 1 or more | one for the rig | Frames each camera's live feed holds (default: 8): how far behind a reader can be and still read a frame. |
+| `liveFeedSlots` | `8` | a whole number, 1 or more | one for the rig | Frames each camera's live feed holds (default: 8): how far behind a reader can be and still read a frame. campy-rules' light conditions read each set's frame when its results come, and campy-rules refuses to start with them on a feed holding fewer than bound_ms x frameRate / 1000 + 1 (13 at 60 fps, 31 at 150 fps for a 200 ms bound; 8 is enough for the default 40 ms). |
 
 ## Recording watch and alerts
 
@@ -102,8 +105,8 @@ Every key a campy config file can have, and its command-line option (`--key valu
 
 | Key | Default | Takes | Per camera | What it does |
 |---|---|---|---|---|
-| `preflight` | `"error"` | "error", "warn" or "off" | one for the rig | Launch check of USB bandwidth, encoder capacity and disk: 'error' (stop if the configuration does not fit), 'warn' (report only) or 'off'. |
-| `capacityFile` | `"None"` | text, as typed | one for the rig | Encoder capacity table written by campy-encode-sweep (default: ~/.campy/capacity.json). |
+| `preflight` | `"error"` | "error", "warn" or "off" | one for the rig | Launch check of USB bandwidth, encoder capacity, full-range video and disk: 'error' (stop if the configuration does not fit), 'warn' (report only) or 'off'. |
+| `capacityFile` | `"None"` | text, as typed | one for the rig | Encoder capacity table written by campy-encode-sweep (default: ~/.campy/capacity.json). campy-encode-check's results (encodecheck.json) go in the same folder. |
 | `usbBudgetMBps` | `"None"` | a number above 0, or "None" | one for the rig | Most camera data per USB bus, in MB/s, for the launch check. Default: by bus speed. |
 
 ## Display and progress
@@ -149,10 +152,11 @@ Every key a campy config file can have, and its command-line option (`--key valu
 |---|---|---|---|---|
 | `live` | none | key: value lines of its own | - | campy-session: live tracking while recording (models, calibration, animals, the live environment's python). campy-acquire passes it by; campy-session checks it. |
 | `view` | none | key: value lines of its own | - | campy-session: the live view (campy-live-view); view: true or false is short for view: {show: true}. campy-acquire passes it by. |
-| `post` | none | key: value lines of its own | - | campy-session: what to do after the recording (remux, join, align, calibrate, cage, export, copy, run). campy-acquire passes it by. |
+| `post` | none | key: value lines of its own | - | campy-session: what to do after the recording (remux, join, align, calibrate, cage, audio, export, copy, run). campy-acquire passes it by. |
 | `panel` | none | key: value lines of its own | - | campy-session: its control panel. campy-acquire passes it by. |
 | `pico` | none | key: value lines of its own | - | campy-session: a Raspberry Pi Pico that makes the trigger and the experiment's TTLs (chronicrecord/chronic_control.py): its session's lengths, port, settings. The panel starts it once every camera is ready. campy-acquire passes it by. |
 | `box` | none | key: value lines of its own | - | campy-session: an operant box's task (campy-box, campy/box.py) on the outputs board, started before the cameras so that it begins with the first frame, and ended with the recording: its task file, port, whether the recording needs it. campy-acquire passes it by. |
 | `spikeglx` | none | key: value lines of its own | - | campy-session: SpikeGLX's run, started into the recording's folder before the cameras and stopped after them, through its command server and SDK. campy-acquire passes it by. |
+| `avisoft` | none | key: value lines of its own | - | campy-session: Avisoft RECORDER USGH recording an UltraSoundGate's audio into the recording's audio folder, started before the cameras and closed after them (campy/avisoft.py); with syncPin wired to its digital input, post's audio step puts every frame on the audio's clock. campy-acquire passes it by. |
 | `windows` | none | key: value lines of its own | - | campy-session: warn before a recording that Windows Update could restart the PC during it, or that USB selective suspend is on. campy-acquire passes it by. |
 

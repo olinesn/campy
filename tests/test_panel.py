@@ -421,11 +421,16 @@ def test_a_recording_from_the_page(tmp_path, home):
 		assert code == 200 and b"campy session" in page
 		status = call(url, "/status.json")[1]
 		assert status["state"] == "ready" and status["launcher"] is None
-		assert [c["level"] for c in status["checks"]] == ["ok", "ok", "ok"]
+		assert [c["level"] for c in status["checks"]] == ["ok", "ok", "ok", "ok"]
+		assert status["animals"]["value"] == 5 # the config has no live.animals: campy-live's own
 		assert call(url, "/stop", {})[0] == 409 # nothing to stop
+		assert call(url, "/animals", {"animals": "x"}) == (409, {"error": "Animals to track: 'x' is not a whole number."})
+		assert call(url, "/animals", {"animals": 3}) == (200, {"ok": True})
+		assert call(url, "/status.json")[1]["animals"]["value"] == 3
 
-		# Start, with the experiment's fields
-		assert call(url, "/start", {"experiment": "Panel test", "animal_ids": "M1, M2", "notes": ""}) == (200, {"ok": True})
+		# Start, with the experiment's fields and the animal count
+		assert call(url, "/start", {"experiment": "Panel test", "animal_ids": "M1, M2", "notes": "", "animals": "2"}) == \
+			(200, {"ok": True})
 		assert call(url, "/start", {})[0] == 409 # one at a time
 		status = wait(url, lambda s: s["state"] == "recording" and s["health"].get("feed") and
 			all(c["frame"] > 20 for c in s["health"]["cameras"]))
@@ -456,6 +461,14 @@ def test_a_recording_from_the_page(tmp_path, home):
 		assert min(counts) > 20 and max(counts) < 60 * 20, counts
 		manifest = json.load(open(os.path.join(folder, "session.json")))
 		assert manifest["experiment"]["name"] == "Panel test" and manifest["experiment"]["animalIds"] == ["M1", "M2"]
+		# The animal count: in session.json's fields, the recording's live: section and campy-live's command line
+		assert manifest["experiment"]["fields"] == {"liveAnimals": 2, "switches": {"live": True}}
+		assert status["launcher"]["live_models"]["animals"] == 2
+		with open(os.path.join(folder, "logs", "session-config.yaml"), encoding="utf-8") as f:
+			assert re.search(r"^\s+animals: 2\b.*entered on campy-session panel's page", f.read(), re.M)
+		live = json.load(open(os.path.join(folder, "campy-live-session.json")))
+		line = " ".join(live["commandLine"])
+		assert "--animals 2 --max-instances 2" in line, line
 	finally:
 		if proc.poll() is None:
 			os.killpg(proc.pid, signal.SIGINT)
@@ -518,6 +531,79 @@ def test_each_recording_is_copied_into_the_pages_folder(tmp_path, home):
 
 
 @POSIX
+def test_a_calibration_recording_is_shown_as_one_while_it_records_and_after(tmp_path, home):
+	# A real panel recording a calibration (two emulated cameras; emucalibration.mp4 plays calibration.mp4,
+	# campy/cameras/emu.py): its status says so from Start to after the end, for the page's label, and its folder ends in
+	# _calibration. Then a recording that isn't one
+	config, clips = emu_session(tmp_path, home, 3)
+	for name in NAMES:
+		shutil.copy(str(clips / name / "clip.mp4"), str(clips / name / "calibration.mp4"))
+	config.write_text(config.read_text().replace("videoFilename: emuclip.mp4", "videoFilename: emucalibration.mp4"))
+	proc, lines, url = start_panel(tmp_path, home, config)
+	try:
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		during = wait(url, lambda s: s["state"] == "recording" and s["launcher"] and s["launcher"]["folder"])
+		assert during["launcher"]["calibrationRecording"] is True
+		assert re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_calibration", os.path.basename(during["launcher"]["folder"]))
+		after = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done", timeout=120)
+		assert after["launcher"]["calibrationRecording"] is True and after["launcher"]["clean"]["clean"], after["launcher"]
+		config.write_text(config.read_text().replace("videoFilename: emucalibration.mp4", "videoFilename: emuclip.mp4"))
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		plain = wait(url, lambda s: s["launcher"] and s["launcher"]["folder"] != after["launcher"]["folder"] and
+			s["launcher"]["state"] == "done" and s["state"] == "ready", timeout=120)
+		assert plain["launcher"]["calibrationRecording"] is False and not plain["launcher"]["folder"].endswith("_calibration")
+	finally:
+		os.killpg(proc.pid, signal.SIGINT)
+		proc.wait(timeout=30)
+	assert proc.returncode == 0, "".join(lines)
+
+
+def test_the_pages_calibration_label_and_folder_line():
+	# The page's label (id calibtag) and the line under its title, for a calibration recording and any other
+	from campy import panelpage
+	assert 'id="calibtag"' in panelpage.PAGE and ">Calibration recording</span>" in panelpage.PAGE
+	assert '$("calibtag").hidden = !calibrationShown(L);' in panelpage.PAGE and "whereLine(L, st, running, s.config)" in \
+		panelpage.PAGE
+	_, fns = page_functions("calibrationShown", "whereLine", "afterTitle")
+	out = run_node(fns + """
+const cal = {folder: "D:/data/calibration/2026-12-18_14-30-05_calibration", calibrationRecording: true};
+const rec = {folder: "D:/data/2026-12-18_15-00-00", calibrationRecording: false};
+const old = {folder: "D:/data/2026-12-18_15-00-00"}; // launcher.json from before the field: not a calibration
+console.log(JSON.stringify({
+  shown: [calibrationShown(cal), calibrationShown(rec), calibrationShown(old), calibrationShown({calibrationRecording: true})],
+  cal: [whereLine(cal, "recording", true, "c.yaml"), whereLine(cal, "post", false, "c.yaml"), whereLine(cal, "ready", false, "c.yaml")],
+  rec: [whereLine(rec, "recording", true, "c.yaml"), whereLine(rec, "ready", false, "c.yaml")],
+  none: whereLine({}, "ready", false, "c.yaml"),
+  after: [afterTitle("post", cal, false), afterTitle("done", Object.assign({state: "done", clean: {clean: true}}, cal), false),
+    afterTitle("done", Object.assign({state: "done", clean: {clean: true}}, rec), false)]}));
+""")
+	assert out["shown"] == [True, False, False, False]
+	assert out["cal"] == ["Recording a calibration into D:/data/calibration/2026-12-18_14-30-05_calibration",
+		"This calibration recording's folder: D:/data/calibration/2026-12-18_14-30-05_calibration",
+		"Previous calibration recording's folder: D:/data/calibration/2026-12-18_14-30-05_calibration"]
+	assert out["rec"] == ["Recording into D:/data/2026-12-18_15-00-00", "Previous recording's folder: D:/data/2026-12-18_15-00-00"]
+	assert out["none"] == "Settings file: c.yaml"
+	assert out["after"] == ["After the calibration recording",
+		"Previous calibration recording: every camera recorded to the end",
+		"Previous recording: every camera recorded to the end"]
+
+
+def test_the_after_card_points_at_the_start_form_only_when_it_shows():
+	# While the steps after a recording run, the form is hidden (and Start refused): the card must not send the reader to it
+	from campy import panelpage
+	assert "start the next recording above" not in panelpage.PAGE.split('id="after"')[1].split('id="stopdlg"')[0]
+	assert '$("before").hidden = !formShown(st);' in panelpage.PAGE
+	assert '$("afternext").textContent = afterNext(st);' in panelpage.PAGE
+	_, fns = page_functions("formShown", "afterNext")
+	out = run_node(fns + """
+console.log(JSON.stringify(Object.fromEntries(["ready","done","failed","post","finishing"].map(s => [s, [formShown(s), afterNext(s)]]))));
+""")
+	above, later = "You can start the next recording above at any time.", "You can start the next recording once these steps are done."
+	assert out == {"ready": [True, above], "done": [True, above], "failed": [True, above],
+		"post": [False, later], "finishing": [False, later]}
+
+
+@POSIX
 def test_a_start_that_a_check_stops(tmp_path, home):
 	config, clips = emu_session(tmp_path, home, 5, live={"model": "none", "python": str(tmp_path / "no-python")})
 	proc, lines, url = start_panel(tmp_path, home, config)
@@ -539,6 +625,77 @@ def test_a_start_that_a_check_stops(tmp_path, home):
 		proc.wait(timeout=30)
 	assert not any(d.is_dir() and re.match(r"\d{4}-", d.name) for d in clips.iterdir())
 	assert not (home / ".campy" / "status" / "panel.json").exists() # closed: a next launch opens a new panel
+
+
+@POSIX
+def test_live_tracking_switched_off_on_the_page_records_without_campy_live(tmp_path, home):
+	# campy-live's python is missing, which stops a start; with the page's Live tracking switch off, the recording runs
+	# without campy-live, and says so
+	config, clips = emu_session(tmp_path, home, 4, live={"model": "none", "python": str(tmp_path / "no-python")})
+	proc, lines, url = start_panel(tmp_path, home, config)
+	try:
+		status = call(url, "/status.json")[1]
+		assert status["switches"] == [{"name": "live", "label": "Live tracking", "on": True, "disabled": None}]
+		assert status["checks"][0]["level"] == "block"
+		assert call(url, "/switch", {"name": "photometry", "on": False})[1]["error"].startswith("This experiment has no "
+			"switch called 'photometry'")
+		assert call(url, "/switch", {"name": "live", "on": "no"})[0] == 409
+		assert call(url, "/switch", {"name": "live", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["switches"][0]["on"] is False and not any(c["level"] == "block" for c in status["checks"])
+		assert status["checks"][0]["text"].startswith("Live tracking is switched off")
+		assert call(url, "/start", {"experiment": "No tracking"}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done")
+		launcher = status["launcher"]
+		assert launcher["live"] == [] and launcher["live_models"] is None
+		folder = launcher["folder"]
+		manifest = json.load(open(os.path.join(folder, "session.json")))
+		assert manifest["experiment"]["fields"] == {"switches": {"live": False}}
+		with open(os.path.join(folder, "logs", "session-config.yaml"), encoding="utf-8") as f:
+			text = f.read()
+		assert text.startswith("# Switched off on campy-session panel's page, for this recording: Live tracking (the "
+			"config's live: section, left out below).") and "\nlive:" not in text
+		assert not os.path.exists(os.path.join(folder, "campy-live.npy"))
+		# Kept for the next panel with this config
+		assert json.loads((home / "status" / "panel-switches.json").read_text()) == {
+			os.path.normcase(os.path.abspath(str(config))): {"live": False}}
+	finally:
+		if proc.poll() is None:
+			os.killpg(proc.pid, signal.SIGINT)
+		proc.wait(timeout=30)
+	assert proc.returncode == 0, "".join(lines)
+
+
+def test_the_live_tracking_switch_leaves_out_the_live_checks_and_models(tmp_path, home, monkeypatch):
+	from test_session import write_config
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60}, live={"model": "none", "python": str(tmp_path / "no-python")})
+	p = panel.Panel(str(config), browser=False)
+	assert p.switches == {"live": True} and p.Live() is p.config.live
+	assert any(c[0] == "block" for c in p.checks)
+	assert p.SetSwitch("live", False) is None and p.Live() is None and not any(c[0] == "block" for c in p.checks)
+	assert p.checks[0] == ("warn", "Live tracking is switched off (Record, above): this recording runs without campy-live.")
+	assert p.Models({}) == "This config has no trained models to pick (live: model: sleap)."
+	# No animal count either (#652): hidden, refused, and left out of the recording
+	assert p.Status()["animals"] is None and "Live tracking is switched off" in p.SetAnimals(3)
+	assert p.Start({"animals": "3"}) is None and p.wanted["switches"] == {"live": False} and "animals" not in p.wanted
+	args = p.Args(p.wanted)
+	assert json.loads(args[args.index("--sessionFields") + 1]) == {"switches": {"live": False}}
+	assert "A recording is running" in p.SetSwitch("live", True)
+	# The next panel with this config starts from it; one without a live: section has no switch
+	assert panel.Panel(str(config), browser=False).switches == {"live": False}
+	plain = write_config(tmp_path / "plain.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60})
+	q = panel.Panel(str(plain), browser=False)
+	assert q.switches == {} and q.Status()["switches"] == [] and "no switch called 'live'" in q.SetSwitch("live", False)
+	assert q.Start({}) is None and "switches" not in q.wanted and "--sessionFields" not in q.Args(q.wanted)
+
+
+def test_the_page_has_the_switches():
+	from campy import panelpage
+	page = panelpage.PAGE
+	assert 'id="switchbox" hidden' in page and "renderSwitches(s.switches)" in page
+	assert 'post("/switch", {name: b.dataset.switch, on: b.checked})' in page
 
 
 @POSIX
@@ -621,7 +778,7 @@ def test_a_length_that_fits_on_the_disk(tmp_path, home, monkeypatch):
 		"open gate with its trigger margin, at 24 MB/s; videos about 11 GB, at 0.6 MB/s a camera; plus 2 GB kept free, " \
 		"stopAtFreeGB)", text
 	assert not any(c[1].endswith("GB free where it records") for c in p.checks) # the need, in its place
-	assert p.Start({"length": 28800}) is None and p.wanted == {"length": 28800}
+	assert p.Start({"length": 28800}) is None and p.wanted == {"length": 28800, "switches": {"video": True}}
 
 
 def test_a_length_that_does_not_fit_is_refused(tmp_path, home, monkeypatch):
@@ -907,6 +1064,138 @@ def test_ctrl_c_as_the_checks_run_after_a_recording_closes_the_panel(tmp_path, h
 	assert code == 0 and said[-1] == "Closed."
 
 
+@pytest.mark.parametrize("keep", [True, False])
+def test_the_panels_copy_keeps_the_computer_awake_as_its_recording_did(tmp_path, home, monkeypatch, keep):
+	# The page's Copy each recording to: the copy gets the recording's keepAwake (campy/copyqueue.py holds it)
+	from test_session import write_config
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60, "keepAwake": keep})
+	p = panel.Panel(str(config), browser=False)
+	monkeypatch.setattr(panel, "Say", lambda text: None)
+	folder = tmp_path / "data" / "2026-12-14_13-00-00"
+	folder.mkdir(parents=True)
+	monkeypatch.setattr(session.Session, "Run", lambda self: (setattr(self, "folder", str(folder)), 0)[1]) # recorded
+	monkeypatch.setattr(p, "Checks", lambda: {})
+	added = []
+	monkeypatch.setattr(p.copies, "Add", lambda *args, **kwargs: added.append((args, kwargs)))
+	p.wanted = {"experiment": "x", "copy_to": str(tmp_path / "share")}
+	p.Record()
+	assert added == [((str(folder), str(tmp_path / "share")), {"delete": False, "keep_awake": keep})]
+
+
+def test_a_start_that_recorded_nothing_is_not_copied_and_says_so(tmp_path, home, monkeypatch):
+	# RECORDER refused at the start (2026-12-17, the Dell Pro Tower Plus): campy-session stopped before campy-acquire ran,
+	# leaving a folder of logs. Copied to the share, two such folders were taken for recordings whose videos had been
+	# deleted. Kept here with its logs, said on the console and as the page's Previous start
+	from test_post import failed_start
+	from test_session import write_config
+	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60})
+	p = panel.Panel(str(config), browser=False)
+	said = []
+	monkeypatch.setattr(panel, "Say", said.append)
+	folder = tmp_path / "data" / "2026-12-17_16-16-19"
+	folder.mkdir(parents=True)
+	failed_start(folder)
+	monkeypatch.setattr(session.Session, "Run", lambda self: (setattr(self, "folder", str(folder)), 1)[1])
+	monkeypatch.setattr(p, "Checks", lambda: {})
+	added = []
+	monkeypatch.setattr(p.copies, "Add", lambda *args, **kwargs: added.append((args, kwargs)))
+	p.wanted = {"experiment": "x", "copy_to": str(tmp_path / "share"), "copy_delete": True}
+	p.Record()
+	assert added == []
+	why = "nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: RECORDER USGH closed 5 s " \
+		"after it started (exit code 3221225477), writing no audio.)"
+	assert "Not copied into {}: {}. Its logs stay on this computer, in {}.".format(tmp_path / "share", why, folder) in said
+	assert p.last["clean"] == {"clean": False, "why": why, "nothing": why}
+	assert sorted(os.listdir(folder)) == ["audio", "launcher.json", "logs"] # nothing deleted
+	# A start that recorded: copied as before, and no "nothing"
+	recorded = tmp_path / "data" / "2026-12-17_16-16-51"
+	(recorded / "Camera0").mkdir(parents=True)
+	(recorded / "Camera0" / "0.mp4").write_bytes(b"frames")
+	monkeypatch.setattr(session.Session, "Run", lambda self: (setattr(self, "folder", str(recorded)), 0)[1])
+	p.wanted = {"experiment": "x", "copy_to": str(tmp_path / "share"), "copy_delete": True}
+	p.Record()
+	assert [args for args, _ in added] == [(str(recorded), str(tmp_path / "share"))]
+	assert "nothing" not in p.last["clean"]
+
+
+def test_the_pages_previous_start_says_nothing_was_recorded():
+	# The after-recording card's title: a start that recorded nothing says so, not "it didn't end cleanly"
+	_, fns = page_functions("afterTitle")
+	out = run_node(fns + """
+const why = "nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: it closed)";
+console.log(JSON.stringify({
+  nothing: afterTitle("failed", {state: "failed", clean: {clean: false, why: why, nothing: why}}, false),
+  unclean: afterTitle("done", {state: "done", clean: {clean: false, why: "campy-acquire ended with exit code 1; more"}}, false),
+  clean: afterTitle("done", {state: "done", clean: {clean: true, why: ""}}, true),
+  post: afterTitle("post", {state: "post", clean: {clean: false, why: why, nothing: why}}, false)}));
+""")
+	assert out["nothing"] == "Previous start: nothing was recorded: campy-acquire never started (RECORDER USGH didn't " \
+		"start: it closed). Not copied; its logs stay on this computer."
+	assert out["unclean"] == "Previous recording: it didn't end cleanly: campy-acquire ended with exit code 1; ..."
+	assert out["clean"] == "Previous recording: every camera recorded to the end, with problems"
+	assert out["post"] == "After the recording"
+
+
+def test_what_could_not_be_checked_is_neither_green_nor_a_problem_on_the_page():
+	# How it went: each line's label and colour, by the levels of endsummary.Summary
+	script, fns = page_functions("tag", "summaryLine")
+	out = run_node("const esc = t => String(t).replace(/</g, '&lt;');\n" + fns + """
+console.log(JSON.stringify(Object.fromEntries(["ok", "note", "warn", "bad"].map(l => [l, summaryLine({level: l, text: "a <b"})]))));
+""")
+	assert out == {level: '<li><span class="tag {}">{}</span> a &lt;b</li>'.format(kind, label) for level, kind, label in (
+		("ok", "ok", "ok"), ("note", "calib", "not checked"), ("warn", "warn", "warning"), ("bad", "bad", "problem"))}
+	# Alone, it doesn't make the title "with problems"; the note on where the lines come from is there
+	assert 'hurt = SM && ["warn","bad"].includes(SM.level)' in script and '.hidden = !SM || SM.level == "ok"' in script
+
+
+def test_a_failed_start_shows_a_red_banner_and_sounds_an_alarm_until_stopped():
+	# After a start that recorded nothing, a red banner over the page, the tab's title and an alarm: at once, then every
+	# 10 s, until "Stop the alarm", kept over a reload; gone at the next Start. A trial was run on 2026-12-17 after a
+	# start that had failed 1 s in, with only the after-recording card saying so. Time is the test's own (Date.now)
+	from campy import panelpage
+	assert 'id="failstart" class="card failstart" role="alert"' in panelpage.PAGE and 'id="failok"' in panelpage.PAGE
+	script, fns = page_functions("failedStart", "alarmDue", "alarmOff", "renderFailedStart", "when")
+	consts = "\n".join(m.group(0) for m in re.finditer(r"^(?:const ALARM_EVERY_MS|let failAlarm) .*$", script, re.M))
+	assert "ALARM_EVERY_MS = 10000" in consts and "let failAlarm" in consts
+	out = run_node("""
+let T = Date.parse("2026-12-17T17:57:30"); Date.now = () => T; const el = {}, store = {}; let sounds = 0;
+function $(id){ return el[id] = el[id] || {}; }
+const document = {title: "campy session"}, localStorage = {getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; }};
+function alarmSound(){ sounds++; }
+""" + consts + "\n" + fns + """
+const why = "nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: USB Interface Error)";
+const L = {folder: "D:/data/2026-12-17_17-57-26", state: "failed",
+  problems: [{time: "2026-12-17T17:57:27", text: "RECORDER USGH didn't start: USB Interface Error"}],
+  clean: {clean: false, why: why, nothing: why}};
+const seen = [];
+function look(st, l){ renderFailedStart(st, l || L); seen.push({hidden: $("failstart").hidden, sounds, ok: $("failok").hidden,
+  title: document.title}); }
+look("ready");                       // at once
+T += 5000; look("ready");            // 5 s on: not again yet
+T += 5000; look("ready");            // 10 s on: again
+const text = $("failtext").textContent, head = $("failtitle").textContent;
+store["campy-panel-alarm-off"] = failAlarm.key; T += 20000; look("ready");  // "Stop the alarm": no more sounds, banner stays
+failAlarm = {key: null, at: null}; T += 20000; look("ready");               // a reload: still stopped
+look("starting");                    // the next Start: the banner goes
+const other = Object.assign({}, L, {folder: "D:/data/2026-12-17_18-01-00"}); look("ready", other); // a new failed start
+const recorded = {folder: "f", state: "done", clean: {clean: true, why: ""}}; document.title = "campy session";
+look("ready", recorded); look("ready", {folder: "g", state: "done", clean: {clean: false, why: "campy-acquire ended with exit code 1"}});
+console.log(JSON.stringify({seen, text, head}));
+""")
+	seen = out["seen"]
+	assert [x["sounds"] for x in seen[:3]] == [1, 1, 2]
+	assert all(not x["hidden"] for x in seen[:5]) and seen[0]["title"] == "NOT RECORDING · campy panel"
+	assert out["head"] == "NOT RECORDING: the last start failed"
+	assert re.match(r"The start at (Dec 17, )?5:57\sPM recorded nothing: campy-acquire never started \(RECORDER USGH ", out["text"])
+	assert out["text"].endswith("No camera recorded and live tracking never ran. Press Start to try again.")
+	assert seen[3]["sounds"] == 2 and seen[3]["ok"] and seen[4]["sounds"] == 2 and seen[4]["ok"] # stopped, over a reload
+	assert seen[5]["hidden"] # starting again
+	assert not seen[6]["hidden"] and seen[6]["sounds"] == 3 and not seen[6]["ok"] # another failed start sounds again
+	assert seen[7]["hidden"] and seen[8]["hidden"] and seen[8]["sounds"] == 3 # recordings, clean or not: no banner
+	assert seen[8]["title"] == "campy session"
+
 def idle_panel(tmp_path):
 	from test_session import write_config
 	config = write_config(tmp_path / "c.yaml", {"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
@@ -979,6 +1268,103 @@ def test_ctrl_c_at_any_instruction_of_the_idle_panel_closes_it(tmp_path, home, m
 			pytest.fail("Ctrl-C to the idle panel ended it with a traceback (trial {})".format(trial))
 		assert code == 0 and said[-1] == "Closed.", said[-3:]
 		assert signal.getsignal(signal.SIGINT) is before
+
+
+# ------------------------------------------------------------------ the animal count, for live tracking
+
+def live_panel(tmp_path, live=None, **acquire):
+	from test_session import write_config
+	sections = {"live": dict({"model": "none", "python": sys.executable}, **live)} if live is not None else {}
+	config = write_config(tmp_path / "c.yaml", dict({"numCams": 1, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+		"recTimeInSec": 60}, **acquire), **sections)
+	return panel.Panel(str(config), browser=False)
+
+
+def test_the_animal_count_is_a_whole_number_from_1_to_20():
+	for given, n in ((3, 3), ("3", 3), (" 2 ", 2), (1.0, 1), ("20", 20)):
+		assert panel.AnimalCount(given) == (n, None)
+	for given, why in ((0, "is not from 1 to 20"), ("21", "is not from 1 to 20"), (-1, "is not from 1 to 20"),
+			("2.5", "is not a whole number"), ("", "is not a whole number"), (None, "is not a whole number"),
+			(True, "is not a whole number"), ("two", "is not a whole number"), ("nan", "is not a whole number"),
+			("inf", "is not a whole number")):
+		assert panel.AnimalCount(given)[0] is None and why in panel.AnimalCount(given)[1], given
+
+
+def test_campy_lives_own_animal_count_is_the_panels_fallback():
+	# A config with live.animals 0 runs campy-live with its own --animals and --max-instances: the page shows that
+	text = open(os.path.join(REPO, "campy", "live.py"), encoding="utf-8").read()
+	for option in ("--max-instances", "--animals"):
+		assert re.search(r'add_argument\("{}", type=int, default={}\b'.format(option, session.LIVE_ANIMALS), text), option
+
+
+def checks_text(p):
+	return [c[1] for c in p.checks]
+
+
+def test_the_page_sets_the_animal_count_for_the_recording_and_the_next_panel(tmp_path, home):
+	p = live_panel(tmp_path, {"animals": 2})
+	assert p.Status()["animals"] == {"value": 2, "config": 2, "most": 20, "max_instances": None}
+	line = next(t for t in checks_text(p) if t.startswith("Animals to track"))
+	assert line == "Animals to track: 2 (campy-live --animals 2, --max-instances 2)"
+	# Changed on the page before the start: the checks say what it does
+	assert p.SetAnimals("3") is None and p.animals == 3
+	line = next(t for t in checks_text(p) if t.startswith("Animals to track"))
+	assert line == "Animals to track: 3 (campy-live --animals 3, --max-instances 3); the config's is 2"
+	assert "not a whole number" in p.SetAnimals("2.5") and p.animals == 3
+	# Start: the page's box (a bad one stops it), into session.json's fields and the recording's live: section
+	assert "is not from 1 to 20" in p.Start({"animals": "0"}) and p.wanted is None
+	assert p.Start({"animals": "4", "animal_ids": "M1, M2"}) is None
+	assert p.wanted["animals"] == 4 and p.animals == 4 and p.health.animals == 4
+	args = p.Args(p.wanted)
+	assert json.loads(args[args.index("--sessionFields") + 1]) == {"liveAnimals": 4, "switches": {"live": True}}
+	# Remembered for this config's next panel
+	assert live_panel(tmp_path, {"animals": 2}).Status()["animals"]["value"] == 4
+	# A Start without the box (an older page): the panel's own count
+	q = live_panel(tmp_path, {"animals": 2})
+	assert q.Start({}) is None and q.wanted["animals"] == 4
+
+
+def test_the_sleap_engine_note_and_a_max_instances_below_the_count(tmp_path, home, monkeypatch):
+	# live.animals 0: campy-live's own 5
+	p = live_panel(tmp_path, {})
+	assert p.animals == 5 and p.Status()["animals"]["config"] == 5
+	# With trained models, another count is another input shape for --fixed-crops: the compiled engines are built again
+	p.config.live["model"] = "sleap"
+	p.animals = 2
+	level, text = p.AnimalsCheck()
+	assert level == "ok" and "the config's is 5: a pair's first start with 2 builds its compiled engines" in text
+	# --max-instances in live.args: kept; below the count, a warning (campy-live can't keep that many identities)
+	p = live_panel(tmp_path, {"animals": 3, "args": ["--max-instances", "2"]})
+	assert p.Status()["animals"]["max_instances"] == 2
+	level, text = p.AnimalsCheck()
+	assert level == "warn" and "live.args gives --max-instances 2: campy-live finds at most 2" in text
+	assert p.Start({"animals": 2}) is None # a warning only
+	assert p.AnimalsCheck() == ("ok", "Animals to track: 2 (campy-live --animals 2, --max-instances 2 from live.args); "
+		"the config's is 3") # no engine note: --max-instances, the engines' shape, is the config's
+
+
+def test_with_3d_the_check_says_the_spare_detection(tmp_path, home):
+	# With a calibration campy-session gives campy-live one detection more per camera frame than animals
+	p = live_panel(tmp_path, {"animals": 3, "calibration": str(tmp_path / "cal.toml")})
+	assert p.AnimalsCheck() == ("ok", "Animals to track: 3 (campy-live --animals 3, --max-instances 4: one spare "
+		"detection per camera frame for the 3D step)")
+
+
+def test_without_live_tracking_there_is_no_animal_count(tmp_path, home):
+	p = live_panel(tmp_path)
+	assert p.Status()["animals"] is None and p.animals is None
+	assert not any(t.startswith("Animals to track") for t in checks_text(p))
+	assert "no live tracking" in p.SetAnimals(3)
+	assert p.Start({"animals": "3"}) is None and "animals" not in p.wanted and "--sessionFields" not in p.Args(p.wanted)
+
+
+def test_the_page_has_the_animal_count_box():
+	from campy import panelpage
+	page = panelpage.PAGE
+	assert 'id="animalbox" hidden' in page and 'id="animals" type="number" min="1" max="20" step="1"' in page
+	assert 'animals: $("animalbox").hidden ? null : $("animals").value.trim()' in page
+	assert 'post("/animals", {animals: $("animals").value.trim()})' in page and "renderAnimals(s.animals)" in page
+	assert "to track: is the count right?" in page # Animal IDs that don't count as many
 
 
 # ------------------------------------------------------------------ the LEDs' power, asked for at Start
@@ -1798,7 +2184,7 @@ def test_the_live_ephys_card_only_for_an_experiment_that_records_a_probe(tmp_pat
 
 
 def test_the_photometry_only_experiment_has_no_live_ephys_card():
-	# The ChronicRecord rig's own photometry-only config, as campy ships it
+	# ChronicRecord's own photometry-only config, as campy ships it
 	import yaml
 	from campy import spikeglx
 	with open(os.path.join(REPO, "chronicrecord", "chronic_photometry.yaml")) as f:
@@ -1820,6 +2206,20 @@ def test_the_ephys_reader_runs_with_one_math_thread(monkeypatch):
 			assert env[name] == "1", name
 		assert env["CAMPY_EPHYS_KEY"] == view.key and env["PYTHONPATH"].split(os.pathsep)[0] == REPO
 		assert os.environ["OPENBLAS_NUM_THREADS"] == "8" and "OMP_NUM_THREADS" not in os.environ
+	finally:
+		view.Shutdown()
+
+
+def test_with_video_off_the_ephys_card_counts_no_camera_frames(tmp_path):
+	# The panel's Video switch off: no camera pulses on the OneBox, so the card is started without --obx-ip (no
+	# CameraFrames, whose frames would all be -1); back on, with it again
+	view = panel.EphysView({"sdk": FAKE_SDK, "host": "127.0.0.1", "port": 4142, "stream": [1, 0]}, str(tmp_path / "s.json"))
+	try:
+		assert "--obx-ip" in view.Command() and "--pico-status" in view.Command()
+		view.Frames(False)
+		assert view.frames is False and "--obx-ip" not in view.Command() and "--pico-status" not in view.Command()
+		view.Frames(True)
+		assert "--obx-ip" in view.Command()
 	finally:
 		view.Shutdown()
 

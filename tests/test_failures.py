@@ -128,7 +128,7 @@ class CameraProcess:
 	"""
 
 	def __init__(self, monkeypatch, p, camera):
-		monkeypatch.setattr(unicam, "ImportCam", lambda make: camera)
+		monkeypatch.setattr(unicam, "ImportCam", lambda make, params=None: camera)
 		monkeypatch.setattr(writer, "QueueKeyboardInterrupt", NoSignal)
 		sleep = time.sleep
 		monkeypatch.setattr(time, "sleep", lambda s: None if s >= 1 else sleep(s)) # the writer's 1 s wait to close

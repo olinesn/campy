@@ -1,9 +1,9 @@
 # Installation
 
-How to install campy for recording, with each camera maker's software. Tracking animals live needs a second Python environment, with PyTorch and sleap-nn: [Live tracking](live-tracking.md#two-python-environments) says how, and the [quickstart](quickstart.md) does both in a few minutes.
+How to install campy for recording, with each camera maker's software. New to the command line, or setting up one camera? [Getting started](getting-started.md) goes through the same steps one at a time, with a check after each. Tracking animals live needs a second Python environment, with PyTorch and sleap-nn: [Live tracking](live-tracking.md#two-python-environments) says how, and the [quickstart](quickstart.md) does both in a few minutes.
 
 1. Update graphics drivers
-2. Create and activate a new Anaconda environment with Python 3.12. campy needs Python 3.12 or newer, and 3.12 is the version it is set up for: FLIR's PySpin (Spinnaker 4.4) is built for Python 3.12 on Windows, macOS and Ubuntu 24.04. On Ubuntu 22.04, PySpin is built for Python 3.10 only, which campy no longer supports, so use Ubuntu 24.04 for FLIR cameras.
+2. Create and activate a new conda environment with Python 3.12. campy needs Python 3.12 or newer, and 3.12 is the version it is set up for: FLIR's PySpin (Spinnaker 4.4) is built for Python 3.12 on Windows, macOS and Ubuntu 24.04. On Ubuntu 22.04, PySpin is built for Python 3.10 only, and on Ubuntu 20.04 for Python 3.8 only, which campy no longer supports, so use Ubuntu 24.04 for FLIR cameras through Spinnaker. On Ubuntu 20.04, campy records FLIR cameras through Aravis instead: [Ubuntu 20.04 with FLIR cameras](#ubuntu-2004-with-flir-cameras).
 ```
 conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
 conda activate campy
@@ -27,21 +27,24 @@ To encode on an NVIDIA GPU, check this ffmpeg first: see [NVIDIA GPU encoding (N
   ```
   
 - If using FLIR cameras:
-  - Download and install Spinnaker SDK and SpinView software from FLIR's website: 
-    https://www.flir.com/support-center/iis/machine-vision/downloads/spinnaker-sdk-and-firmware-download/
-    On Windows, choose the "Application Development" profile: it installs the camera drivers and Visual C++ runtimes PySpin needs. To replace an older Spinnaker on a Windows computer that already records, follow [Updating Spinnaker on a Windows computer](#updating-spinnaker-on-a-windows-computer). If the installer fails, see [Spinnaker 4.4 on Windows: when the installer fails](#spinnaker-44-on-windows-when-the-installer-fails).
-  - Manually install binary wheel for PySpin (included in the Spinnaker download). It must match your Python, by its cpXY tag (cp312 for Python 3.12), and the Spinnaker SDK you installed, by its version: a mismatch fails at `import PySpin`. E.g. for Spinnaker 4.4.0.246 and Python 3.12, install "spinnaker_python-4.4.0.246-cp312-cp312-win_amd64.whl" on Windows, or "spinnaker_python-4.4.0.246-cp312-cp312-linux_x86_64.whl" on Ubuntu 24.04 (x86_64). PySpin for Python 3.12 needs NumPy 2.x, and for Python 3.10 NumPy 1.x (`pip install "numpy<2"`); see the README in the PySpin download. On Windows and macOS, PySpin for Python 3.12 needs Spinnaker 4.4 or newer: 4.4.0.246 added it. On Windows the wheel brings its own copy of Spinnaker's libraries and uses only the installed SDK's camera driver: on the Dell Pro Tower Plus, PySpin 4.4.0.246 recorded with Spinnaker 4.2.0.88 still installed. Replacing an older installed Spinnaker (e.g. 4.2) with 4.4 as well keeps SpinView on campy's version ([Updating Spinnaker on a Windows computer](#updating-spinnaker-on-a-windows-computer)).
+  - New to campy, with one FLIR camera on Windows? Follow [A FLIR camera on Windows](getting-started.md#a-flir-camera-on-windows) in Getting started instead, and carry on from there: it has these steps one at a time, and the rest of this page is for setting up a rig.
+  - On Ubuntu 20.04, Spinnaker and PySpin don't work with campy: follow [Ubuntu 20.04 with FLIR cameras](#ubuntu-2004-with-flir-cameras) instead of steps 2 to 7.
+  - Download and install Spinnaker SDK and SpinView software from Teledyne's website (Teledyne owns FLIR's camera business; the downloads need a free account): https://www.teledynevisionsolutions.com/products/spinnaker-sdk/ ("Download"). FLIR's old download page is gone.
+    On Windows, choose the "Application Development" profile: it installs the camera drivers and Visual C++ runtimes PySpin needs. To replace an older Spinnaker on a Windows computer that already records, follow [Updating Spinnaker on a Windows computer](#updating-spinnaker-on-a-windows-computer). For a first install, keep the USB3 camera driver, leave out the GigE parts unless you have GigE cameras, skip any offer to set up network adapters, and restart if it asks. If the installer fails, see [Spinnaker 4.4 on Windows: when the installer fails](#spinnaker-44-on-windows-when-the-installer-fails); on a computer looked after by an IT department, ask them, since security software has blocked this installer ([below](#spinnaker-44-on-windows-when-the-installer-fails)).
+  - Manually install binary wheel for PySpin. It is a separate download from the SDK: on Windows a zip (`spinnaker_python-...-win_amd64.zip`; right-click it, Extract All), on Linux a `.tar.gz`, each holding the wheel, a `.whl` file. Install it with the full path to the `.whl` file, with the campy environment active. It must match your Python, by its cpXY tag (cp312 for Python 3.12), and the Spinnaker SDK you installed, by its version: a mismatch fails at `import PySpin`. E.g. for Spinnaker 4.4.0.246 and Python 3.12, install "spinnaker_python-4.4.0.246-cp312-cp312-win_amd64.whl" on Windows, or "spinnaker_python-4.4.0.246-cp312-cp312-linux_x86_64.whl" on Ubuntu 24.04 (x86_64). PySpin for Python 3.12 needs NumPy 2.x, and for Python 3.10 NumPy 1.x (`pip install "numpy<2"`); see the README in the PySpin download. On Windows and macOS, PySpin for Python 3.12 needs Spinnaker 4.4 or newer: 4.4.0.246 added it. On Windows, the PySpin wheel and an older Spinnaker already installed: see [Updating Spinnaker on a Windows computer](#updating-spinnaker-on-a-windows-computer).
   ```
-  pip3 install <wheel>
+  pip install "<path to the .whl file>"
   ```
-  - campy's rigs all run Spinnaker 4.4.0.246, which was still FLIR's newest in November 2026. Before installing a Spinnaker or PySpin file, check that it is the one the rigs run: `python tools/spinnaker_check.py <file or folder>` says OK or MISMATCH for each. campy can't ship these files itself, so get them from FLIR's site (it needs your FLIR account) or copy them from one of your own computers. See [Spinnaker's files: which ones, and why campy doesn't ship them](#spinnakers-files-which-ones-and-why-campy-doesnt-ship-them).
+  For example, on Windows after Extract All in Downloads: `pip install "%USERPROFILE%\Downloads\spinnaker_python-4.4.0.246-cp312-cp312-win_amd64\spinnaker_python-4.4.0.246-cp312-cp312-win_amd64.whl"`. Check: `python -c "import PySpin"` prints nothing.
+  - campy's rigs all run Spinnaker 4.4.0.246, which was still FLIR's newest in November 2026. Before installing a Spinnaker or PySpin file, check that it is the one the rigs run: `python tools/spinnaker_check.py <file or folder>` says OK or MISMATCH for each, or "not listed" for another version or platform (not damaged, but not what the rigs were tested with). campy can't ship these files itself, so get them from Teledyne's site (it needs a free account) or copy them from one of your own computers. See [Spinnaker's files: which ones, and why campy doesn't ship them](#spinnakers-files-which-ones-and-why-campy-doesnt-ship-them).
   - An environment with an older PySpin (e.g. Spinnaker 2.x's, for Python 3.7) kept working on Windows after the computer's Spinnaker was updated: on the Dell Pro Tower Plus, an older campy with PySpin 2.3.0.77 recorded its 8 cameras on Spinnaker 4.4.0.246's camera driver ([Updating Spinnaker on a Windows computer](#updating-spinnaker-on-a-windows-computer)). On Windows, an older Spinnaker (before 3.2) running next to campy turns Spinnaker's search for GigE cameras back on each time it runs ([FLIR cameras](flir.md#an-older-spinnaker-on-the-same-windows-computer-turns-the-search-back-on)). On Linux this wasn't checked: there, upgrade a computer's Spinnaker and its campy environment together.
+  - Or skip Spinnaker and PySpin: campy can drive FLIR cameras through the open-source Aravis library instead (`flirBackend: "aravis"`; on Windows each camera then moves to Microsoft's WinUSB driver). See [Aravis instead of Spinnaker](flir.md#aravis-instead-of-spinnaker-flirbackend).
   - On Linux, give the cameras to their users and raise Linux's USB buffer memory, once per computer: `campy-linux-setup`, after step 7 (it asks for your password; [Linux: camera access and USB memory](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)). Spinnaker's installer makes these settings too; a computer that drives its FLIR cameras with Aravis instead has neither until it runs. Where Spinnaker is installed, it changes nothing for anyone who already has access.
   - On Linux, have `campy-flir-reset` run at startup, so that a camera left plugged in through a restart does not stay at 43 MB/s: see [FLIR cameras at 43 MB/s after a restart](flir.md#flir-cameras-at-43-mbs-after-a-restart).
   - If all of a computer's FLIR cameras are USB3, turn off Spinnaker's search for GigE cameras, which costs about a second each time campy starts: `campy-flir-reset --gige off`, after step 7. See [Faster startup: Spinnaker's search for GigE cameras](flir.md#faster-startup-spinnakers-search-for-gige-cameras).
 4. Create a folder to clone campy:
 ```
-cd ~\Documents\
+cd %USERPROFILE%\Documents
 mkdir campy
 cd campy
 ```
@@ -63,7 +66,7 @@ They include OpenCV (`opencv-python-headless`), which draws the one window that 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\windows\exclude_from_search_index.ps1 -AlsoSoftware
 ```
-It excludes `C:\campy_data`, `C:\data` and `D:\data` (where the ChronicRecord rig puts each session's folder: `D:\data` since 10 November 2026, `C:\data` before) and your `miniconda3`, `anaconda3`, `venvs` and `sleap-bench` folders, where they exist, and changes nothing else; `-Undo` takes the exclusions back. If you record somewhere else, name that folder instead: `-Folder D:\videos`. Do it while nothing is recording: Windows then spends several minutes removing those folders from its index.
+It excludes `C:\campy_data`, `C:\data` and `D:\data` (where ChronicRecord sessions on the Dell Pro Max Slim FCS1250 put each session's folder: `D:\data` since 10 November 2026, `C:\data` before) and your `miniconda3`, `anaconda3`, `venvs` and `sleap-bench` folders, where they exist, and changes nothing else; `-Undo` takes the exclusions back. If you record somewhere else, name that folder instead: `-Folder D:\videos`. Do it while nothing is recording: Windows then spends several minutes removing those folders from its index.
 9. On Windows, turn off USB selective suspend, so that Windows never power-manages a camera or a trigger board it thinks is idle. In the same administrator PowerShell window:
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\windows\disable_usb_selective_suspend.ps1
@@ -92,6 +95,66 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\campy_data\launchers\keep
 ```
 That turns the agent off now if it is on, and adds the scheduled task "campy keep DellTechHub disabled", which does it again every day at 7 PM, when the PC starts, and whenever a service's start type changes. Each time it finds the agent on, it adds a line to `C:\campy_data\dell_techhub_disabled.txt`. To turn the agent on for a test without the task undoing it, put a time such as `2026-11-09T21:30:00` in `C:\campy_data\dell_techhub_hold_until.txt`; the task leaves it alone until then; an empty file, or one without a time, holds nothing. It ends only the programs DellTechHub started after it started, and those named `Dell.TechHub*`: a program whose parent ended long ago, and whose parent's process number DellTechHub now has (Windows uses the numbers again), isn't taken for one of its own. `-Uninstall` removes the task. The task is installed on the three Dell PCs since 9 November 2026. The version of 10 November 2026 (an empty hold file no longer stops the task, and the process-number check) has to be copied to each of them and installed again with `-Install`.
 
+12. Once your config is written, check this computer's encoder with it. To record in full range (`colorRange: "full"`), this is required:
+```
+campy-encode-check --config <your config>.yaml
+```
+For each encoder the config's cameras use, it records a short test ramp of every gray level 0-255 (and colour patches for a colour camera) with campy's own command, in full and in limited range, and reads it back: OK when every level comes back, with neutral gray and the colour tags campy writes. It takes under a minute and saves its results beside the encoder capacity table (`~/.campy/encodecheck.json`). From then on, the launch check WARNs a camera set to full range whose encoder and ffmpeg this computer hasn't checked, and FAILs one whose check failed. Run it again after updating ffmpeg or a graphics driver: each result is kept with the ffmpeg and driver it was made with, so the launch check WARNs until you do. campy's default, limited range (16-235), needs no check. Full range (0-255) keeps every gray level of the camera and saves ffmpeg CPU, but some encoders, ffmpeg versions and readers get it wrong, and a video whose levels came out wrong can't be put right afterwards ([Full-range video](encoding.md#full-range-video-colorrange)).
+
+## Ubuntu 20.04 with FLIR cameras
+campy records FLIR cameras on Ubuntu 20.04, but only through the open-source Aravis library (`flirBackend: "aravis"`, [FLIR cameras](flir.md#aravis-instead-of-spinnaker-flirbackend)), not through Spinnaker and PySpin, and Aravis has to be built from its source code first. Updating the computer to Ubuntu 24.04 is the simpler way, if that's possible (Ubuntu updates one release at a time, so 20.04 goes to 22.04 first): there, the steps above work as written, with Spinnaker or with Ubuntu's own Aravis, and it's what campy's rigs run. On Ubuntu 20.04, the steps below take the place of steps 2 to 7 above.
+
+**Why not Spinnaker.** campy needs Python 3.12 or newer. FLIR builds PySpin for Ubuntu 20.04 for Python 3.8 only (and for Ubuntu 22.04 for Python 3.10 only), and its Ubuntu 24.04 build doesn't run on 20.04: Spinnaker 4.4.0.246's `libSpinnaker.so` needs glibc 2.38 and `GLIBCXX_3.4.32`, and Ubuntu 20.04 has glibc 2.31 and `GLIBCXX_3.4.28`. campy has needed Python 3.9 or newer since October 2026, and 3.12 since November 2026.
+
+**Why Aravis has to be built.** campy's Aravis library needs Aravis 0.8, and Ubuntu 20.04's own package is the older 0.6 (`gir1.2-aravis-0.6`). Aravis 0.8.36 builds on Ubuntu 20.04 from its source, as below.
+
+**Everything else works as it is.** Ubuntu 20.04 ships Python 3.8, but conda (Miniforge) installs Python 3.12 beside it, and every package campy installs comes ready-built for it (each needs glibc 2.28 at most). conda-forge's ffmpeg 8.1 runs there too, with NVENC, VA-API and Quick Sync encoders. Don't use Ubuntu 20.04's own ffmpeg (`sudo apt install ffmpeg` gives 4.2.7): it is too old for NVENC on current NVIDIA drivers ([NVIDIA GPU encoding](encoding.md#nvidia-gpu-encoding-nvenc)). To encode on an NVIDIA GPU, the driver must be 570 or newer for ffmpeg 8.1's NVENC, and 570 is the newest Ubuntu 20.04 offers (`nvidia-driver-570`, in December 2026). So keep to the conda environment below: campy installed by pip alone records with the ffmpeg inside the `imageio-ffmpeg` package (9.0.2 in December 2026), whose NVENC needs driver 610 or newer. Encoding on the processor (`gpuID: -1`) needs none of this.
+
+The steps, in a terminal:
+
+1. Install curl, git and the tools that build Aravis (it asks for your password; nothing shows as you type it):
+```
+sudo apt install curl git build-essential pkg-config ninja-build libglib2.0-dev libxml2-dev libusb-1.0-0-dev zlib1g-dev gobject-introspection libgirepository1.0-dev libcairo2-dev gettext
+```
+   Then install Miniforge, which gives you `conda`: only its "Mac and Linux" part in [Getting started](getting-started.md#miniforge), not the rest of that section, whose campy steps step 2 here replaces. Close the terminal and open a new one, as it says.
+2. Make campy's environment and install campy (the commands of steps 2 and 4–7 above, together):
+```
+conda create -n campy python=3.12 imageio-ffmpeg ffmpeg=8.1 -c conda-forge
+conda activate campy
+git clone -b master https://github.com/olinesn/campy.git
+cd campy
+pip install -e .
+cd ..
+```
+3. Build and install Aravis 0.8.36, with campy's environment active (it brings a newer `meson` than Ubuntu 20.04's, which is too old for Aravis):
+```
+pip install meson
+curl -fsSL https://github.com/AravisProject/aravis/releases/download/0.8.36/aravis-0.8.36.tar.xz | tar -xJ
+cd aravis-0.8.36
+meson setup build --prefix=/usr -Dviewer=disabled -Dgst-plugin=disabled -Dusb=enabled -Dintrospection=enabled -Dtests=false -Ddocumentation=disabled -Dpacket-socket=disabled
+ninja -C build
+sudo ninja -C build install
+sudo ldconfig
+cd ..
+```
+   `--prefix=/usr` puts it where Python finds it with no further setting. Ubuntu 20.04 has no Aravis 0.8 package for it to clash with.
+4. Install Aravis's Python bindings into campy's environment. PyGObject 3.51 and newer need a newer GLib than Ubuntu 20.04's (2.64), so ask for an older one:
+```
+pip install "PyGObject<3.51"
+```
+5. Plug in the cameras, then run `campy-linux-setup` once, with campy's environment active ([Linux: camera access and USB memory](flir.md#linux-camera-access-and-usb-memory-campy-linux-setup)). Without Spinnaker's installer nothing else lets you open the cameras or raises Linux's USB buffer memory, and with more than one camera Aravis then loses nearly every frame. If it says it added you to a group, log out and back in, then open a terminal and type `conda activate campy` again.
+6. Check that Aravis sees the cameras: this prints one entry per camera, with its serial number at the end. `[]` means none: check the cables, and that step 5 ran.
+```
+python -c "from aravis_cameras import library; arv = library.aravis(); arv.update_device_list(); print([arv.get_device_id(i) for i in range(arv.get_n_devices())])"
+```
+7. Go into the campy folder (`cd campy`) and make a config as in [Getting started](getting-started.md#make-a-config-file), from `configs/campy_config_1cam_flir.yaml`. Add the line `flirBackend: "aravis"` (anywhere in the file). For five BFS-U3-16S2M cameras, also set `numCams: 5`, `frameWidth: 1440` and `frameHeight: 1080`, and set `frameRate` to what the computer's USB carries (the example's 80 is for another camera; 30 fits five cameras on one USB controller: see the paragraph below). Nothing else is needed for the cameras' names: campy notes which camera each name went to and keeps it so ([Names that follow the cameras' serial numbers](configs.md#names-that-follow-the-cameras-serial-numbers)). Then go on with [Look through the camera](getting-started.md#look-through-the-camera) and [Record](getting-started.md#record). `campy-aim` shows all five cameras; Tab or 1–9 picks the one its focus and gain keys act on ([Aiming and focusing](aim.md)). The example config encodes on the processor (`gpuID: -1`): whether it keeps up with five cameras depends on the computer, which `campy-encode-sweep` measures ([Scaling the number of cameras](encoding.md#scaling-the-number-of-cameras)).
+
+Optional, as in step 3 above: have `campy-flir-reset` run at startup, which works through Aravis too ([FLIR cameras at 43 MB/s after a restart](flir.md#flir-cameras-at-43-mbs-after-a-restart)). Leave out `campy-flir-reset --gige off`, which is for Spinnaker only.
+
+**What was tested** (21 December 2026): Ubuntu 20.04.6's own files in a container on a GMKtec EVO-X2, with its three FLIR Blackfly S BFS-U3-13Y3M passed in, campy 2.13.0. Steps 1–4 and 6 as written (as root, so not step 5), then a 30 s `campy-acquire` recording of all three cameras at 60 fps (1280 × 1024, H.264 on the CPU, conda's ffmpeg 8.1.2): every camera saved all 1,800 frames. Twice more with Python 3.12 from uv in place of conda: the same 1,800 frames each. campy's Aravis tests, against Aravis's fake camera, passed (33). campy's test suite passed there too (its tests that need PyTorch, Windows or other hardware were skipped), except four tests of a tool for campy's own docs, which need git 2.28 (Ubuntu 20.04 has 2.25). Not tested: Ubuntu 20.04's own kernel (the container ran on the EVO-X2's newer one), `campy-linux-setup` on Ubuntu 20.04, GPU encoding, live tracking and the panel's desktop icon there, and the BFS-U3-16S2M.
+
+**Five 1440 × 1080 cameras on USB.** A BFS-U3-16S2M (1440 × 1080, mono) sends 47 MB/s at 30 fps, 93 MB/s at 60 fps and 156 MB/s at 100 fps. campy's launch check allows 300 MB/s on each 5 Gb/s USB controller ([Hardware](hardware.md)), so five such cameras fit on one controller at 30 fps (233 MB/s), need two at 60 fps (3 and 2), three at 80 fps (124 MB/s each: 2, 2 and 1) and one each at 100 fps. A computer's USB ports often share one controller; a PCIe USB card with one controller per port adds more ([USB](hardware.md#usb)). `lsusb -t` lists each bus, with the cameras under it: cameras under the same `Bus` share one. campy's launch check does the sum for you before each recording, and says which bus is over.
+
 ## Spinnaker's files: which ones, and why campy doesn't ship them
 Every rig runs Spinnaker 4.4.0.246 and its PySpin for Python 3.12. On 13 November 2026 FLIR's release notes still listed 4.4.0.246 as the newest version. Its PySpin wheels are built for Python 3.12 on Windows x64, macOS and Ubuntu 24.04 (x86-64 and Arm64), and for Python 3.10 on Ubuntu 22.04. None is built for Python 3.13. The PyPI package `spinnaker-python` holds only an old 2.4.0.144 wheel for Python 3.8 on Windows, so don't install PySpin from PyPI.
 
@@ -108,15 +171,18 @@ These are the files the rigs were installed from. The SHA-256s were worked out f
 
 `tools/spinnaker_check.py` holds these SHA-256s and the wheels' own. It needs only Python's standard library, so any Python 3.9 or newer can run it before campy or PySpin is installed. Give it files, or a folder such as Downloads, and it checks every file there whose name starts with "spinnaker":
 ```
-python tools/spinnaker_check.py ~/Downloads
+python tools/spinnaker_check.py %USERPROFILE%\Downloads     # Windows (Miniforge Prompt)
+python tools/spinnaker_check.py ~/Downloads                 # Mac, Linux
 python tools/spinnaker_check.py --list        # the pinned files and their SHA-256s
 ```
 Each file is OK, MISMATCH (a damaged or changed file: don't install it) or "not listed" (another version or platform). It matches each file by its name, so a renamed file comes out "not listed". It exits 1 on any MISMATCH. Otherwise it exits 0 if at least one listed file was OK, and 2 if none was. When the rigs move to a new Spinnaker, the same pull request adds its files to the script and to this table.
 
-**Why campy doesn't host them.** FLIR's licence for Spinnaker, the "FLIR Spinnaker SDK License Agreement" in each download (also `licenses/FLIR_license.txt` in the PySpin zip), covers the SDK, SpinView and PySpin alike. Under it, the SDK may be used only with FLIR cameras you own. Its copies must be limited to "a reasonable number of backup copies for your own use only", kept "in your possession and control", and it must not be provided or disclosed to any third party. The one right to pass files on (section 4) is for equipment makers: only the libraries, drivers and programs their own product needs, and only if they stop anyone else from passing them on. Putting the installer or the wheel in this public repository, or in its Releases, would give them to anyone, so campy keeps only their names, versions and SHA-256s. Each computer gets the files from FLIR's site, which needs a FLIR account, or from a copy already on one of your own computers.
+**Why campy doesn't host them.** FLIR's licence for Spinnaker, the "FLIR Spinnaker SDK License Agreement" in each download (also `licenses/FLIR_license.txt` in the PySpin zip), covers the SDK, SpinView and PySpin alike. Under it, the SDK may be used only with FLIR cameras you own. Its copies must be limited to "a reasonable number of backup copies for your own use only", kept "in your possession and control", and it must not be provided or disclosed to any third party. The one right to pass files on (section 4) is for equipment makers: only the libraries, drivers and programs their own product needs, and only if they stop anyone else from passing them on. Putting the installer or the wheel in this public repository, or in its Releases, would give them to anyone, so campy keeps only their names, versions and SHA-256s. Each computer gets the files from Teledyne's site, which needs a free account, or from a copy already on one of your own computers.
 
 ## Updating Spinnaker on a Windows computer
 How to replace an older Spinnaker SDK (and its SpinView) with a newer one on a Windows computer that already records, as done on the Dell Pro Tower Plus on 7 November 2026 (Spinnaker 4.2.0.88 to 4.4.0.246, 8 FLIR Blackfly S on USB3). Do it at the computer or over Remote Desktop, while nothing records.
+
+On Windows the PySpin wheel brings its own copy of Spinnaker's libraries and uses only the installed SDK's camera driver: on the Dell Pro Tower Plus, PySpin 4.4.0.246 recorded with Spinnaker 4.2.0.88 still installed. Replacing an older installed Spinnaker (e.g. 4.2) with 4.4 as well keeps SpinView on campy's version.
 
 1. **Before you start.** Keep the old version's installer, so you can go back. Note every campy environment that records on this computer, old ones included: each gets a test recording at the end.
 2. **Run the new installer** (`SpinnakerSDK_FULL_4.4.0.246_x64.exe`). It first uninstalls the Spinnaker that is there, then asks for a restart: choose Restart Now. From here until the new version is in, the computer has no FLIR camera driver, so no campy, old or new, can record.
@@ -142,7 +208,7 @@ What it gave on the Pro Tower Plus:
 - campy itself (campy 2.5.1, PySpin 4.4.0.246), started from its panel, then recorded all 8 cameras for 21 minutes at 60 fps on the new driver (AV1 with Intel Quick Sync, triggered by the Arduino). Every camera had 78,138 frames, none dropped by campy or missed by the camera, and every camera started on the trigger's first pulse (`campy-align`). It had recorded the same 8 cameras on 4.2.0.88's driver since 28 October.
 
 ## Spinnaker 4.4 on Windows: when the installer fails
-On two Windows 11 PCs (October and November 2026), Spinnaker 4.4.0.246's installer failed the same way every time. Teledyne Common Components installed, then the installer's administrator process went away and nothing else installed: no SpinView, and PySpin found 0 cameras, although Settings ▸ Apps listed "Teledyne Spinnaker SDK 4.4.0.246". Its log in `%TEMP%` (`Teledyne_Spinnaker_SDK_4.4.0.246_(x64)_*.log`) shows `Applied execute package: TeledyneCommonComponentsSetup.exe, result: 0x0`, then `Error 0x800700e8: Failed to write message type to pipe` as it starts its next package, `GigeVisionInterface.exe`. On the first PC no crash or Microsoft Defender event explained it. On the second, the Dell Pro Tower Plus, the computer's endpoint security software showed an alert at that moment: it had blocked the Spinnaker installer as a "behavioral threat". So security software stopped the administrator process there, not a fault in the installer, and running the installer again is blocked the same way unless whoever manages that software allows it. By then the installer has saved its packages under `C:\ProgramData\Package Cache`, so they can be installed directly, in PowerShell run as administrator:
+On a computer looked after by an IT department, ask them first: the steps below need an administrator, and on the second PC below security software was the cause. On two Windows 11 PCs (October and November 2026), Spinnaker 4.4.0.246's installer failed the same way every time. Teledyne Common Components installed, then the installer's administrator process went away and nothing else installed: no SpinView, and PySpin found 0 cameras, although Settings ▸ Apps listed "Teledyne Spinnaker SDK 4.4.0.246". Its log in `%TEMP%` (`Teledyne_Spinnaker_SDK_4.4.0.246_(x64)_*.log`) shows `Applied execute package: TeledyneCommonComponentsSetup.exe, result: 0x0`, then `Error 0x800700e8: Failed to write message type to pipe` as it starts its next package, `GigeVisionInterface.exe`. On the first PC no crash or Microsoft Defender event explained it. On the second, the Dell Pro Tower Plus, the computer's endpoint security software showed an alert at that moment: it had blocked the Spinnaker installer as a "behavioral threat". So security software stopped the administrator process there, not a fault in the installer, and running the installer again is blocked the same way unless whoever manages that software allows it. By then the installer has saved its packages under `C:\ProgramData\Package Cache`, so they can be installed directly, in PowerShell run as administrator:
 
 1. Install the packages with their features. Without `ADDLOCAL` each package installs no features at all and still exits with 0, so the loop prints what each one installs (Binaries' list should include `SpinView_v140`, Drivers' `USBDrivers`). `USBDrivers,USBDriversLegacy` leaves out the GigE drivers; use `ALL` for GigE cameras.
 ```powershell

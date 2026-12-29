@@ -67,7 +67,8 @@ def test_gst_pipeline_is_campys_jetson_writer():
 	assert enc.MAX_BITRATE == writer.JETSON_MAX_BITRATE
 	mux = enc.ffmpeg_mux_args(60, "/data/s0.mp4", ffmpeg="ff")
 	assert mux[mux.index("-f"):mux.index("-i")] == w["mux_input"]
-	assert mux[mux.index("-c"):mux.index("-c") + 4] == w["output_params"][:4]
+	n = len(w["output_params"]) - len(writer.MuxerParams(params, True))
+	assert mux[mux.index("-c"):mux.index("-c") + n] == w["output_params"][:n] # the copy, its colour fields and tags
 
 
 def test_gst_inputs():
@@ -129,7 +130,8 @@ def test_muxer_uses_campys_fragmented_mp4_flags_and_hvc1():
 	# -r on the input: the stream has no frame times, and -framerate alone gave times that stopped advancing
 	assert argv.index("-framerate") < argv.index("-r") < argv.index("-i")
 	assert after(argv, "-framerate") == "60" and after(argv, "-r") == "60"
-	assert after(argv, "-bsf:v") == "hevc_metadata=video_full_range_flag=1"
+	assert after(argv, "-bsf:v") == "hevc_metadata=video_full_range_flag=1:" + writer.COLOUR_VUI
+	assert argv[argv.index("-color_range"):argv.index("-color_range") + 8] == writer.ColourTags(True)
 	assert enc.FRAGMENTED_MP4[1] in argv and after(argv, "-tag:v") == "hvc1"
 
 

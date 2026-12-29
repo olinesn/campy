@@ -8,8 +8,10 @@ camera process refuses on its own. The old files stay byte for byte.
 
 import csv
 import hashlib
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -21,6 +23,8 @@ import imageio_ffmpeg
 from campy import configurator, newfiles, writer
 from campy.cameras import unicam
 from test_failures import FakeCamera, CameraProcess, fake_write_frames, params as camera_params
+from test_devicewatch import Rig as DevicesRig
+from test_emu import write_clip
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -182,16 +186,63 @@ def test_calibration_cameras_with_one_video_name_per_camera():
 @pytest.mark.parametrize("session", [True, False], ids=["session", "folder itself"])
 def test_calibration_videos_are_recorded_as_luc3d_and_sleap_anipose_expect(tmp_path, ratcams, session):
 	# <camera>/calibration_images/<video>, the camera's other files beside it
+	from campy import calibrate, post
 	folder = tmp_path / "rec"
 	code, out = acquire(tmp_path, config(tmp_path, folder, session=session, video="0-calibration.mp4"))
 	assert code == 0, out
 	assert "Calibration video (\"calibration\" in videoFilename) for EyeA, EyeB: each goes into " \
 		"<camera>{0}calibration_images{0}.\n".format(os.sep) in out
-	run = folder / sessions(folder)[0] if session else folder
+	# Its own folder is marked as a calibration's: <date_time>_calibration, and session.json says so too
+	run = folder / calibrations(folder)[0] if session else folder
+	assert not session or sessions(folder) == []
 	recorded(str(run), video="calibration_images", filename="0-calibration.mp4")
 	for name in ("EyeA", "EyeB"):
 		assert os.listdir(run / name / "calibration_images") == ["0-calibration.mp4"]
 		assert not (run / name / "0-calibration.mp4").exists()
+	import json
+	assert json.loads((run / "session.json").read_text())["calibrationRecording"] is True
+	assert "labelCalibrationFolder not set: since " in out # a changed default (campy/defaults.py)
+	# What reads it next finds it as campy-acquire left it: calibrat3's step (campy-calibrate) its videos, and the copy
+	# step keeps its name
+	assert sorted(calibrate.CalibrationVideos(str(run))) == ["EyeA", "EyeB"]
+	assert os.path.basename(post.CopyDest(str(run), str(tmp_path / "share"))[0]) == run.name
+
+
+CALIBRATION = r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_calibration(_\d+)?"
+
+
+def calibrations(folder):
+	return sorted(d for d in os.listdir(folder) if re.fullmatch(CALIBRATION, d))
+
+
+def test_a_calibration_recordings_folder_is_marked_as_one(tmp_path):
+	# Any camera's videoFilename with "calibration" in it: <date_time>_calibration, which still sorts by its date and
+	# time beside the recordings and older calibrations; two in one second get _2
+	p = dict(configurator.DefaultParams(), videoFolder=str(tmp_path / "rec"), videoFilename="calibration.mp4")
+	now = time.mktime((2026, 12, 18, 14, 30, 5, 0, 0, -1))
+	made = [newfiles.MakeSessionFolder(p, now) for _ in range(2)]
+	assert [os.path.basename(m) for m in made] == ["2026-12-18_14-30-05_calibration", "2026-12-18_14-30-05_calibration_2"]
+	one = dict(p, videoFolder=str(tmp_path / "one"), videoFilename=["0.mp4", "1-Calibration.mp4"])
+	assert os.path.basename(newfiles.MakeSessionFolder(one, now)) == "2026-12-18_14-30-05_calibration"
+	# A recording's is as before, and labelCalibrationFolder False leaves the mark off
+	for other in (dict(p, videoFilename="0.mp4"), dict(p, labelCalibrationFolder=False)):
+		other["videoFolder"] = str(tmp_path / "other{}".format(len(os.listdir(tmp_path))))
+		name = os.path.basename(newfiles.MakeSessionFolder(other, now))
+		assert name == "2026-12-18_14-30-05"
+	assert configurator.DefaultParams()["labelCalibrationFolder"] is True
+	# A videoFolder named calibration doesn't make its recordings calibrations: their own videos do
+	assert not newfiles.CalibrationRecording({"videoFolder": os.path.join("data", "calibration"), "videoFilename": "0.mp4"})
+	assert newfiles.CalibrationNames(["0.mp4", "1-Calibration.mp4"]) and not newfiles.CalibrationNames("0.mp4")
+
+
+def test_the_changed_default_is_said_only_for_a_calibration_recording():
+	from campy import defaults
+	cam = lambda video: {"cameras": [{"videoFilename": video, "cameraMake": "emu"}]}
+	said = lambda video: [c.key for c in defaults.Relied({}, {}, cam(video)) if c.key == "labelCalibrationFolder"]
+	assert said("calibration.mp4") == ["labelCalibrationFolder"] and said("D:\\calibration\\0.mp4") == []
+	assert said("0.mp4") == [] and said("2-Calibration.mp4") == ["labelCalibrationFolder"]
+	assert [c.key for c in defaults.Relied({}, {"labelCalibrationFolder": "config"}, cam("calibration.mp4"))
+		if c.key == "labelCalibrationFolder"] == []
 
 
 def test_a_calibration_video_never_replaces_one(tmp_path):
@@ -282,6 +333,91 @@ def test_a_new_videoFolder_on_the_command_line_records(tmp_path, first_recording
 	assert code == 0, out
 	recorded(str(tmp_path / "rec2"))
 	assert snapshot(first_recording) == before
+
+
+# ------------------------------------------------------------------ campy-session's folder, its devices' alerts in it
+
+def emu_config(tmp_path):
+	# One emulated camera for 1 s, its clip in <tmp_path>/Camera0: the configured videoFolder, where it is read from
+	# (videoFolderRoot) when the recording goes into a folder it was given (sessionPath), as campy-session gives one
+	(tmp_path / "Camera0").mkdir()
+	write_clip(str(tmp_path / "Camera0" / "clip.mp4"), frames=10)
+	path = tmp_path / "emu.yaml"
+	path.write_text("\n".join([
+		"videoFolder: '{}'".format(tmp_path), 'videoFilename: "emuclip.mp4"', "recTimeInSec: 1", "numCams: 1",
+		'cameraNames: ["Camera0"]', 'cameraMake: "emu"', "frameRate: 30", "chunkLengthInSec: 100", "gpuID: -1",
+		'pixelFormatInput: "gray"', 'pixelFormatOutput: "yuv420p"', 'codec: "h264"', "displayFrameRate: 0",
+		'preflight: "off"', 'ffmpegLogLevel: "warning"', "alertDiskFreeGB: 1",
+		"capacityFile: '{}'".format(tmp_path / "none.json"), ""]))
+	return path
+
+
+def emu_recorded(folder):
+	# The emulated camera's whole recording in folder
+	with open(folder / "Camera0" / "metadata.csv") as f:
+		meta = dict(csv.reader(f))
+	assert int(meta["framesWritten"]) > 0
+	assert imageio_ffmpeg.count_frames_and_secs(str(folder / "Camera0" / "emuclip.mp4"))[0] == int(meta["framesWritten"])
+	assert os.path.getsize(folder / "trigger.json") > 0
+
+
+def devices_watch(tmp_path):
+	# campy-session's devices' watch (campy/devicewatch.py: tests/test_devicewatch.py's made-up Pico and SpikeGLX, on
+	# an injected clock), on the folder campy-session made for the recording: it starts it as it starts campy-acquire
+	# (Session.Record), and gives campy-acquire that folder (--sessionPath)
+	rig = DevicesRig(tmp_path, video=True)
+	rig.watch.Start()
+	rig.devices.Start()
+	return rig
+
+
+def device_alert(rig):
+	# The Pico's program gone: the watch's critical alert, written into the folder where the watch writes it
+	rig.devices.Pico(alive=False)
+	rig.Run(2)
+	assert rig.channel.texts[-1].startswith(":red_circle: *Test rig*: The Pico's program (chronic_control.py) stopped")
+
+
+def alert_keys(path):
+	# The alerts raised (not the lines that say one went out: they have no text of their own)
+	return [e["key"] for e in map(json.loads, path.read_text().splitlines()) if e["event"] == "problem" and e["text"]]
+
+
+def test_a_device_alert_before_campy_acquire_checks_its_folder_is_no_earlier_recording(tmp_path):
+	# An alert of the devices' watch can come before campy-acquire has checked its folder: the watch starts as
+	# campy-acquire does. It went into alerts.log, one of campy-acquire's own files, until December 2026, so
+	# campy-acquire stopped: "Stopped before recording: ... already holds a recording, and campy never replaces one"
+	# (seen while speeding up the tests, pull request 680). The watch has a log of its own now, and the recording goes on
+	rig = devices_watch(tmp_path)
+	device_alert(rig)
+	code, out = acquire(tmp_path, emu_config(tmp_path), args=["--sessionPath", str(rig.folder)])
+	assert code == 0, out
+	assert "already holds a recording" not in out
+	emu_recorded(rig.folder)
+	# Each watch's alerts in its own log: the devices' as they were; the recording watch's alerts.log, its own
+	assert alert_keys(rig.folder / "alerts-devices.log") == ["pico/ended"]
+	assert os.path.getsize(rig.folder / "alerts.log") > 0 and "pico/ended" not in alert_keys(rig.folder / "alerts.log")
+
+
+def test_an_earlier_recordings_alerts_log_still_stops_the_recording(tmp_path):
+	# What stays: campy-acquire's own alerts.log, left by an earlier recording into the folder with its other files
+	# moved away, still stops a new one. The devices' watch's log beside it is no file of the recording's, so the
+	# message lists only alerts.log
+	rig = devices_watch(tmp_path)
+	config_path = emu_config(tmp_path)
+	code, out = acquire(tmp_path, config_path, args=["--sessionPath", str(rig.folder)])
+	assert code == 0, out
+	(tmp_path / "moved").mkdir()
+	for name in os.listdir(rig.folder):
+		if name != "alerts.log":
+			shutil.move(str(rig.folder / name), str(tmp_path / "moved" / name))
+	device_alert(rig)
+	before = snapshot(rig.folder)
+	code, out = acquire(tmp_path, config_path, args=["--sessionPath", str(rig.folder)])
+	assert code == 1, out
+	assert "Stopped before recording: {} already holds a recording, and campy never replaces one. These files are " \
+		"there:\n  alerts.log\n".format(rig.folder) in out
+	assert snapshot(rig.folder) == before
 
 
 # ------------------------------------------------------------------ two campys at once

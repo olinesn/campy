@@ -5,7 +5,7 @@ test_liveview.py checks what that draws); these check that the window shows
 it at its own size, and passes it the keys, the buttons and the mouse.
 """
 
-import json, os, subprocess, sys, types
+import json, os, subprocess, sys, time, types
 
 import numpy as np
 import pytest
@@ -99,6 +99,21 @@ def colours(image):
 	return [int(like(image, liveview.Color(a)).sum()) for a in range(3)]
 
 
+def test_the_predictions_box_starts_unticked(qt, window):
+	# The predictions (the 2D) start hidden, the reprojections and lines shown; --predictions ticks the box
+	win = window.win
+	window.Result(9)
+	assert not win.checks["p"].isChecked() and win.checks["r"].isChecked() and win.checks["l"].isChecked()
+	args = view_args(name(), "--gui", "qt", "--predictions")
+	viewer = liveview.Viewer(args)
+	shown = qt.liveviewqt.Window(viewer, args)
+	try:
+		assert viewer.show2d and shown.checks["p"].isChecked() and shown.checks["r"].isChecked()
+	finally:
+		shown.close()
+		viewer.Close()
+
+
 def test_each_result_is_shown_at_the_windows_own_size(qt, window):
 	win, viewer = window.win, window.viewer
 	window.Result(9)
@@ -184,13 +199,14 @@ def test_the_keys_are_luc3ds(qt, window):
 	press(Qt.Key_Backslash)
 	press(Qt.Key_G)
 	assert viewer.Shown() == [0, 1, 2] and win.grid.isChecked()
-	# The panel's buttons do what the keys do
+	# The panel's buttons do what the keys do; the predictions' starts unticked
+	assert not viewer.show2d and not win.checks["p"].isChecked()
 	win.checks["p"].click()
-	assert not viewer.show2d and not win.checks["p"].isChecked()
-	press(Qt.Key_D) # d too
 	assert viewer.show2d and win.checks["p"].isChecked()
-	press(Qt.Key_P) # LUC3D's p
+	press(Qt.Key_D) # d too
 	assert not viewer.show2d and not win.checks["p"].isChecked()
+	press(Qt.Key_P) # LUC3D's p
+	assert viewer.show2d and win.checks["p"].isChecked()
 	win.single.click()
 	assert viewer.Shown() == [2] # the camera last shown alone
 	win.grid.click()
@@ -202,6 +218,13 @@ def test_the_keys_are_luc3ds(qt, window):
 	press(Qt.Key_V)
 	assert len(viewer.cells) == 1 and int(viewer.last[1]["frame"]) == 11 and "Paused" in win.status.text()
 	press(Qt.Key_Space)
+	# q or Esc asks first ("Close the viewer?", campy/qtask.py): kept open unless answered yes
+	asked = []
+	win.Confirm = lambda: asked.append(1) or False
+	press(Qt.Key_Q)
+	press(Qt.Key_Escape)
+	assert asked == [1, 1] and win.isVisible()
+	win.Confirm = lambda: True
 	press(Qt.Key_Q)
 	assert not win.isVisible()
 
@@ -490,3 +513,145 @@ def test_the_cameras_trails_length_and_shade_from_the_panel(qt, window):
 	viewer.cameraTrails.seconds = 0.3
 	win.Sync()
 	assert length.currentText() == "0.3 s"
+
+
+def test_the_audio_section_under_the_view(qt, window, tmp_path, capsys):
+	# u (or its box, off at first) shows the audio section under the view, as wide as it, from the recording's
+	# audio folder (the one the cameras' feeds say); the view gives it the room. Its picture is drawn by its own
+	# thread and only shown here
+	from test_liveaudio import Recorder, tone
+	QTest = qt.QtTest.QTest
+	win, viewer = window.win, window.viewer
+	window.Result(9)
+	box = win.checks["u"]
+	assert not viewer.showAudio and not box.isChecked() and win.audioView.isHidden()
+	at = {key: b.geometry() for key, b in win.checks.items()}
+	assert at["u"].y() > at["t"].y() and at["u"].x() == at["t"].x() # under t
+	height = win.picture.height()
+	rec = Recorder(str(window.recording / "audio" / "ch1" / "audio_1.wav"))
+	rec.Write(tone(0.3, 50, 0.1))
+	QTest.keyClick(win.picture, "u")
+	qt.app.processEvents()
+	assert viewer.showAudio and box.isChecked() and not win.audioView.isHidden() and viewer.audio.Running()
+	assert viewer.AudioFolder() == str(window.recording / "audio")
+	deadline = time.monotonic() + 10
+	while time.monotonic() < deadline and "ch1" not in viewer.audio.channels:
+		time.sleep(0.02)
+	for _ in range(5): # its height for one channel, then shown again at it
+		win.ShowAudio()
+		qt.app.processEvents()
+		time.sleep(0.06)
+	win.ShowAudio()
+	assert win.audioView.height() == viewer.audio.Height(1)
+	assert win.picture.height() == height - win.audioView.height() # the view gave it the room
+	assert win.audioView.width() == win.picture.width() and win.audioView.back is not None
+	assert viewer.audioShowMs and viewer.audioPaintMs # placed and painted (liveviewqt.AudioView)
+	window.Result(10) # the view, at its new size
+	w, h = win.picture.Pixels()
+	assert win.picture.image.shape == (h, w, 3)
+	# Shown with each result, in step with the cameras (its strip where its pace says at that moment); on its own
+	# timer only while no result has come for AUDIO_ALONE_S
+	win.audioTimer.stop()
+	shows, before, at = len(viewer.audioShowMs), win.audioShown, time.monotonic()
+	window.Result(11)
+	assert len(viewer.audioShowMs) == shows + 1 and win.audioShown is not before and win.audioAt >= at
+	win.AudioAlone() # a result has just come: not again
+	assert len(viewer.audioShowMs) == shows + 1
+	# Past AUDIO_ALONE_S, not on it: on Windows before Python 3.13, time.monotonic moves on every 15.6 ms, and two
+	# reads in one tick give now - audioAt a rounding under it (0.04999...) about 4 times in 10
+	win.audioAt -= qt.liveviewqt.AUDIO_ALONE_S + 0.02
+	win.AudioAlone()
+	assert len(viewer.audioShowMs) == shows + 2
+	summary = viewer.Summary(1.0)
+	assert summary["audio_paint_ms"]["p50"] >= 0
+	strip = summary["audio_strip"] # how it moved, as shown, and said at the end (campy-live-view.log)
+	assert strip["shown"] >= 2 and strip["step_ms"]["p50"] >= 0 and strip["behind_ms"]["p50"] >= 0
+	liveview.Finish(viewer, 1.0, types.SimpleNamespace(summary=""))
+	assert "Audio strip: " in capsys.readouterr().out
+	box.click() # off: hidden, its thread stopped, the view as tall as before
+	qt.app.processEvents()
+	assert not viewer.showAudio and win.audioView.isHidden() and not viewer.audio.Running()
+	assert win.picture.height() == height
+
+
+def Grabbed(qt, widget):
+	# What a widget paints, as a numpy BGR image
+	image = widget.grab().toImage().convertToFormat(qt.QtGui.QImage.Format_RGB888)
+	w, h = image.width(), image.height()
+	rows = np.frombuffer(image.constBits().asstring(image.byteCount()), np.uint8).reshape(h, image.bytesPerLine())
+	return rows[:, :w * 3].reshape(h, w, 3)[..., ::-1]
+
+
+@pytest.mark.parametrize("seconds, extra", [(5.0, 1.0), (1.0, 0.02)], ids=["as-shown", "round-the-tape"])
+def test_the_audio_view_paints_the_sections_picture_adding_only_the_new_pixels(qt, tmp_path, monkeypatch, seconds,
+		extra):
+	# On the Dell Pro Tower Plus the cameras' view drew 1.4 results a second fewer with the audio strip shown with each
+	# result (18 December 2026): each show copied the section's whole picture, put each strip in it and made a new
+	# QPixmap of that, 0.72 ms 55 times a second. Now the view keeps the levels' part as the section drew it and each
+	# tape's pixels, adds only those drawn since the last show, and paints each strip from them where it is placed.
+	# Here RECORDER's ring (the tests' writer, as the stand-in RECORDER writes it) feeds the section on the test's clock,
+	# shown 60 times a second: each time, the view paints what the section's own picture is at that moment (the labels'
+	# anti-aliasing aside), having added as many pixels as the tape drew since; all of a tape's only when it was new or
+	# the section coloured all of it again (a new floor). Also with a 1 s strip whose tape keeps only 0.02 s more: its
+	# pixels go round the tape's end (a strip in two pieces), and its oldest are older than those kept (black)
+	from test_liveaudio import RATE, STEP, Clock, Steps, section_at
+	monkeypatch.setattr(qt.liveviewqt.liveaudio, "TAPE_EXTRA_S", extra)
+	clock = Clock(monkeypatch, 1e-9)
+	audio = tmp_path / "audio"
+	audio.mkdir()
+	recorder = Steps(str(audio / "ring.wav"), lambda k: (k + 1) * STEP / RATE + 0.02)
+	section = section_at(str(audio), seconds=seconds)
+	w, h = 900, section.Height(2)
+	section.Want(w, h)
+	view = qt.liveviewqt.AudioView(types.SimpleNamespace(audioPaintMs=[]))
+	view.resize(w, h)
+	updates = [] # what each show asked Qt to paint again: all of it, or only the strips
+	update = view.update
+	view.update = lambda *region: (updates.append(region), update(*region))[1]
+	shows, frame, moved, two, black, strips = 0, 0, False, 0, 0, 0
+	for ms in range(2500):
+		clock.now = ms / 1000
+		recorder.Write(clock.now)
+		if ms % 10 == 0:
+			section.Look(now=clock.now)
+		if ms == 1700: # a new floor (moved here by hand): the section colours all its pixels again
+			for tape in section.tapes.values():
+				tape.floor += 10
+			moved = True
+		if ms < np.ceil(frame * 1000 / 60):
+			continue
+		frame += 1
+		image, shown = section.Drawn()
+		if not shown:
+			continue
+		had = {s.tape: (view.tapes[s.tape].end, view.tapes[s.tape].coloured) if s.tape in view.tapes else None
+			for s in shown}
+		added, same = view.added, image is view.drawn
+		assert view.Show(section, now=clock.now) is not None
+		shows += 1
+		new = 0
+		for s in shown:
+			if had[s.tape] is None or had[s.tape][1] != s.coloured:
+				new += s.tape.n # all of them
+			else:
+				assert s.end - had[s.tape][0] <= 2 * 0.05 / s.tape.ps + 1 # a step's pixels or two, no more
+				new += s.end - had[s.tape][0]
+		assert view.added - added == new
+		# The levels' part painted again only when the section drew it again; else only the strips
+		assert updates.pop() == ((view.Strips(),) if same else ())
+		strips += same
+		for s, right in view.strips:
+			pieces, dark = s.Pieces(right)
+			two, black = two + (len(pieces) == 2), black + (dark > 0)
+		got, want = Grabbed(qt, view), section.Picture(now=clock.now) # placed alike: the same moment
+		labels = np.zeros(got.shape[:2], bool)
+		for s in shown:
+			for text, (x, y) in s.Labels():
+				labels[y - 14:y + 6, x - 3:x + 60] = True
+		assert np.array_equal(got[~labels], want[~labels])
+		assert np.abs(got[labels].astype(int) - want[labels]).mean() < 4 and got[labels].max() >= 200
+	assert moved and shows >= 100 and not updates and 0.2 * shows < strips < 0.8 * shows # some of each
+	assert two > 0 # round the tape's end (as-shown: the strip's part before the first sound, at p < 0)
+	assert black > 0 if seconds == 1.0 else black == 0
+	assert any(s.coloured >= 2 for s in section.Drawn()[1]) # the new floor's colouring was shown
+	assert view.viewer.audioPaintMs # timed

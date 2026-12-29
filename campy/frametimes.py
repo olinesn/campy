@@ -205,12 +205,17 @@ class Writer:
 		self.name, self.what = name, what # what: said with an error ("the frame times in <folder>")
 		self.writes = queue.Queue() # (function, args); None stops the thread
 		self.thread = None
+		self.starting = threading.Lock() # the thread is started once, whichever thread hands over the first write
 		self.error = None
 
 	def Do(self, write, *args):
-		if self.thread is None:
-			self.thread = threading.Thread(target=self.Run, daemon=True, name=self.name)
-			self.thread.start()
+		# From any thread. campy-rules and campy-box hand over the board's log from two, the one that sends its
+		# commands and the one that hears its answers: when both came first at once, each started a writer
+		# thread, and Close, which stops one, could wait for the other forever
+		with self.starting:
+			if self.thread is None:
+				self.thread = threading.Thread(target=self.Run, daemon=True, name=self.name)
+				self.thread.start()
 		self.writes.put((write, args))
 
 	def Run(self):
@@ -397,15 +402,19 @@ class TriggerGaps:
 	campy's own drops are not counted here. The period is the camera's own:
 	the median of its first LEARN steps, so a trigger running at another rate
 	than frameRate is no gap, and the frames before it is known are counted
-	once it is. campy-align does the same over frametimes.npy afterwards.
+	once it is. A camera slow in its first second only has too long a one: LEARN
+	steps in a row shorter than it by more than SHORTER, and it is theirs from
+	then on. campy-align does the same over frametimes.npy afterwards.
 	"""
 
 	LEARN = 30
 	GAP = 1.5 # a step longer than this many periods has pulses without a frame
+	SHORTER = 0.03 # of the period: as livehealth.Slower tells a slow camera
 
 	def __init__(self):
 		self.period = None
 		self.first = [] # the first LEARN + 1 timestamps, until the period is known
+		self.shorter = [] # the latest steps, while each is shorter than the period
 		self.last = None
 		self.missed = 0 # pulses without a frame so far
 		self.frame = None # the frame just after the latest of them
@@ -441,6 +450,14 @@ class TriggerGaps:
 			self.missed += new
 			return new
 		new = self.Count(self.last, timeStamp)
+		step = timeStamp - self.last
+		if 0 < step < (1 - self.SHORTER) * self.period:
+			self.shorter.append(step)
+			if len(self.shorter) == self.LEARN:
+				self.period = sorted(self.shorter)[self.LEARN // 2]
+				self.shorter = []
+		elif self.shorter:
+			self.shorter = []
 		self.last = timeStamp
 		if new:
 			self.missed += new

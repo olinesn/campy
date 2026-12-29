@@ -429,20 +429,72 @@ class Picker:
 		return not (last and Sameish(last.get("centroid"), self.pick["centroid"]) and
 			Sameish(last.get("instance"), self.pick["instance"]))
 
-	def FrameShape(self):
-		# The cameras' (height, width, channels), as campy-session gives campy-live --frame-shape
+	def FrameShapes(self):
+		# Each camera's (height, width, channels), as campy-session gives campy-live --frame-shape (one shape, or
+		# one per camera); None when they can't be read
 		shape = self.live.get("frame_shape") or ""
 		if shape:
 			try:
-				h, w, *ch = (int(v) for v in shape.lower().split("x"))
-				return h, w, ch[0] if ch else 1
+				shapes = []
+				for text in shape.split(","):
+					h, w, *ch = (int(v) for v in text.lower().split("x"))
+					shapes.append((h, w, ch[0] if ch else 1))
+				return shapes
 			except ValueError:
 				return None
+		from campy import session
+		return session.FrameShapes(self.config)
+
+	def Arg(self, name):
+		# The value of campy-live's option name in the config's live args, or None
+		args = [str(a) for a in self.live["args"]]
+		for i, a in enumerate(args):
+			if a == name and i + 1 < len(args):
+				return args[i + 1]
+			if a.startswith(name + "="):
+				return a[len(name) + 1:]
+		return None
+
+	def CameraNames(self, n):
+		names = self.config.Value("cameraNames")
+		if isinstance(names, (list, tuple)) and len(names) >= n:
+			return [str(v) for v in names[:n]]
+		return ["camera {}".format(k + 1) for k in range(n)]
+
+	def MixedChecks(self, c, shapes):
+		# Cameras of different sizes: each camera's scale into the model's frame, as campy-live will fit it
+		# (live.CameraFit, by --camera-fit and --camera-scale), said; a camera resized is a warning, unless
+		# --camera-scale set it
+		hw = c.get("trained_hw")
+		mode = self.Arg("--camera-fit") or "model"
+		given = self.Arg("--camera-scale")
+		names = self.CameraNames(len(shapes))
 		try:
-			h, w = int(self.config.Value("frameHeight")), int(self.config.Value("frameWidth"))
-		except (TypeError, ValueError):
-			return None
-		return h, w, 1 if str(self.config.Value("pixelFormatInput", "")) in ("gray", "mono8") else 3
+			scales = [float(v) for v in given.split(",")] if given else None
+		except ValueError:
+			return [("block", "Live models: cameras of different sizes: --camera-scale {}: numbers separated by commas.".format(given))]
+		if scales is not None and len(scales) not in (1, len(shapes)):
+			return [("block", "Live models: cameras of different sizes: --camera-scale gives {} scales for {} cameras.".format(len(scales),
+				len(shapes)))]
+		parts, resized = [], []
+		for k, (n, s) in enumerate(zip(names, shapes)):
+			if scales is not None:
+				f = scales[k if len(scales) > 1 else 0]
+			elif mode == "model" and hw:
+				f = 1.0 if [s[0], s[1]] == list(hw) else min(hw[0] / s[0], hw[1] / s[1])
+			else:
+				f = 1.0
+			parts.append("{} {}x{}{}".format(n, s[1], s[0], "" if f == 1.0 else " at {:.3g}".format(f)))
+			if f != 1.0:
+				resized.append((n, f))
+		text = "Live models: cameras of different sizes, each fitted into one frame for the model: {}".format(
+			"; ".join(parts))
+		if resized and scales is None:
+			return [("warn", text + ". {}: the model was trained on {}x{} frames, so these cameras' animals are that "
+				"many times their size in their own frames. If it learned them at their own size, add --camera-fit "
+				"pixels (or --camera-scale) to the live args.".format(", ".join("{} {:.3g}x".format(n, f)
+				for n, f in resized), hw[0], hw[1]))]
+		return [("ok", text + ".")]
 
 	def FixedForced(self):
 		args = [str(a) for a in self.live["args"]]
@@ -454,7 +506,7 @@ class Picker:
 		return False
 
 	def Checks(self):
-		"""The pick's checks for the panel: [(level, text)], "block" stops a start, "warn" only warns."""
+		"""The pick's checks for the panel: [(level, text)], "block" stops a start, "warn" only warns, "ok" says."""
 		c, i = self.Model(self.pick["centroid"]), self.Model(self.pick["instance"])
 		if c is None or i is None:
 			return [("block", "Live models: pick a centroid model and an instance model (panel.models, panel.model_sets).")]
@@ -482,17 +534,23 @@ class Picker:
 					"layer, slower".format(i["fixed"])
 				out.append(("block" if self.FixedForced() else "warn", "Live models: " + text +
 					(" (the config's args force --fixed-crops on)" if self.FixedForced() else "") + "."))
-			shape = self.FrameShape()
-			for slot, m in (("centroid", c), ("instance", i)):
-				if shape and m.get("trained_hw") and list(m["trained_hw"]) != [shape[0], shape[1]]:
-					out.append(("warn", "Live models: the {} model was trained on {}x{} frames; the cameras give {}x{} "
-						"(sleap-nn fits each frame to {}x{} first).".format(slot, m["trained_hw"][0], m["trained_hw"][1],
-						shape[0], shape[1], m["trained_hw"][0], m["trained_hw"][1])))
+			shapes = self.FrameShapes() or []
+			mixed = len({s[:2] for s in shapes}) > 1
+			if not mixed:
+				shape = shapes[0] if shapes else None
+				for slot, m in (("centroid", c), ("instance", i)):
+					if shape and m.get("trained_hw") and list(m["trained_hw"]) != [shape[0], shape[1]]:
+						out.append(("warn", "Live models: the {} model was trained on {}x{} frames; the cameras give "
+							"{}x{} (sleap-nn fits each frame to {}x{} first).".format(slot, m["trained_hw"][0],
+							m["trained_hw"][1], shape[0], shape[1], m["trained_hw"][0], m["trained_hw"][1])))
+			else:
+				out += self.MixedChecks(c, shapes)
 			crop = i.get("crop")
 			side = max(crop) if isinstance(crop, (list, tuple)) else Number(crop)
-			if shape and side and side > min(shape[0], shape[1]):
-				out.append(("warn", "Live models: the instance model's crop ({}) is larger than the cameras' frames "
-					"({}x{}).".format(crop, shape[0], shape[1])))
+			small = [(n, s) for n, s in zip(self.CameraNames(len(shapes)), shapes) if side and side > min(s[0], s[1])]
+			if small:
+				out.append(("warn", "Live models: the instance model's crop ({}) is larger than the frames of {}.".format(
+					crop, ", ".join("{} ({}x{})".format(n, s[0], s[1]) for n, s in small))))
 		said = "Live models ({}): centroid {}, instance {}".format(self.source or "picked", c["name"], i["name"])
 		if self.New() and not any(level == "block" for level, _ in out):
 			said += "; " + ENGINE_NOTE

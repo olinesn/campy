@@ -28,8 +28,22 @@ held when any config in the folder asks for it.
 
 What the page shows, once a second:
 
-- before the start: the experiment's fields (experiment, animal IDs, notes,
-  for session.json); with trained models (live: model: sleap), the model
+- before the start: the switches, one for each part of the experiment the
+  page can turn off for a recording (Switches; Video, with a Pico and
+  SpikeGLX and no box: no cameras, the Pico's bouts and SpikeGLX alone
+  (session.py's NoVideo); Live tracking, with a live:
+  section; Photometry, with a Pico and panel.led_power: its bouts without
+  the LEDs, and no LED power asked for; Probe, with SpikeGLX's devices a
+  probe and a OneBox: the OneBox alone, and no Live ephys card), each remembered for the config's next panel and kept in the
+  recording's session.json (sessionFields.switches); the experiment's
+  fields (experiment, animal IDs, notes, for session.json); with live
+  tracking (a live: section, not switched off), the number of
+  animals to track (AnimalCount): campy-live's --animals, the 3D identities
+  0 ... n-1, and its --max-instances unless live.args gives one (one more
+  with 3D: session.MaxInstancesFor), for this
+  panel's recordings only, kept in each one's session.json
+  (sessionFields.liveAnimals) and its live: section, and remembered for the
+  config's next panel; with trained models (live: model: sleap), the model
   picker: the centroid and instance models campy-live tracks with, from the
   config's pair, panel.model_sets and the folders in panel.models, each with its
   settings and score (campy/livemodels.py), for this panel's recordings only
@@ -53,6 +67,20 @@ What the page shows, once a second:
   recording's bookmarks.csv as campy-live-view writes them; each program's
   state, and a button to open the view again.
 - after it: each post-step's progress (campy/post.py).
+- Aim cameras: while nothing records (nor an earlier panel's recording,
+  nor a Pico or SpikeGLX left running), with video on and cameras in the
+  config, the page's button starts campy-aim (campy/aim.py) with the
+  config in use and the panel's own --key value options: its window opens
+  on this computer's screen, to aim, focus and set the gains. It uses the
+  cameras as a recording does, so Start (and picking another experiment,
+  or closing the panel) waits until its window is closed, and a second
+  press never starts a second one; the page's Close campy-aim closes it
+  as its window's close button does (its stop file: the cameras closed in
+  order). Under the rig's lock (panel.rig_lock)
+  it runs inside the panel's lock job, as a recording does. Once it ends,
+  the page shows its exit code and, when it failed, why (its "Not opened:
+  ..." lines and its last line); its output is in
+  ~/.campy/logs/campy-aim-<time>.log, and in the panel's console.
 - with SpikeGLX in the config: the Live ephys card, shown on request, the
   probe read live from SpikeGLX, read-only (EphysView, campy/ephyslive.py,
   in a process of its own).
@@ -80,12 +108,32 @@ desktop icon): a panel already open writes its address into
 ~/.campy/status/panel.json (readable by its user only), and a second one
 that finds it answering opens that page in the browser and ends.
 
+One tab of the page, however often the panel is closed and opened again
+(the page's Close, Ctrl-C, rig_desktop.ps1 closing it for a rig job, a
+crash, a restart with the browser bringing its tabs back):
+- a panel that starts opens a tab only when no tab on screen has asked for
+  its page within TAB_WAIT_S (OpenTab): a tab left open asks again once a
+  second while its panel is gone, and comes back as this panel's page. A
+  second launch always opens one (the page may be behind other windows);
+- the page's tabs in the browser find each other, and all but one give way:
+  each closes itself (a script may close a tab whose history holds one page,
+  as the ones the panel opens do) or says the panel is open in another tab
+  (campy/panelpage.py's TABS). The one kept: the one whose panel answers,
+  then the one on screen, then the newest;
+- a tab whose panel is gone, or doesn't know its key, looks for it on the
+  ports either side of its own, since the panel takes the next free port when
+  its own is taken, and moves there (its sign: /tab.png, an image TAB_SIGN in
+  size). A tab of a panel with another key (--new-key) gives way to that
+  panel's tab;
+- the page's Close closes its tab too; where the browser won't let it, the
+  tab says the panel is closed and shows the next panel once it is open.
+
 Only the standard library and numpy (campy's recording environment): the
 page is one file of HTML and JavaScript (campy/panelpage.py), no build step.
 """
 
-import argparse, collections, http.server, json, os, platform, re, secrets, shutil, signal, socket, struct, sys, \
-	threading, time, webbrowser, zlib
+import argparse, collections, http.server, json, os, platform, re, secrets, shutil, signal, socket, struct, subprocess, \
+	sys, threading, time, webbrowser, zlib
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
@@ -93,8 +141,11 @@ import numpy as np
 
 from campy import bookmarks, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
 	liveresults, pico, session, stopfile, strictjson
+from campy.panelpage import PORTS, TAB_SIGN # the ports the panel may take, and the size of its sign (/tab.png)
 
 PORT = 8765
+TAB_WAIT_S = 3.0 # a panel that starts opens a tab unless one on screen asks for its page within this long (Tabs)
+TAB_ON_SCREEN_S = 2.5 # a tab on screen asks once a second: one that asked this recently still shows the panel
 THUMB_WIDTH = 192 # px, each camera's thumbnail
 SAMPLE_S = 0.25 # how often the rings' slots are read (campy-live-view: about 20 times a second)
 THUMB_S = 1.0 # and a frame of each camera, for its thumbnail
@@ -112,6 +163,8 @@ EPHYS_START_S = 60 # and has this long to say its port
 EPHYS_MATH_THREADS = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
 	"VECLIB_MAXIMUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"}
 DiskUsage = shutil.disk_usage # (tests replace it: drives of made-up sizes)
+AIM_OPEN = "campy-aim is open (Aim cameras): it uses the cameras, so close it first (Close campy-aim, or its window)."
+AIM_CLOSE_S = 10 # the panel closing: campy-aim has this long to close its cameras before it is ended
 
 
 def Mount(path):
@@ -221,6 +274,110 @@ def LedPower(names, given):
 		"measured": "at the fiber tip, before the animal was connected (confirmed on the panel's page at Start)"}, None
 
 
+ANIMALS_REMEMBER = "panel-animals.json" # the page's last animal count started, for each config
+
+
+def AnimalsFile():
+	return os.path.join(session.StatusDir(), ANIMALS_REMEMBER)
+
+
+def AnimalsRemembered(path, config):
+	"""The animal count last started with this config, or None."""
+	try:
+		with open(path) as f:
+			got = strictjson.load(f).get(pico.ConfigKey(config))
+		n = got.get("animals") if isinstance(got, dict) else None
+		return n if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= session.MOST_ANIMALS else None
+	except (OSError, ValueError, AttributeError):
+		return None
+
+
+def AnimalsRemember(path, config, n):
+	try:
+		with open(path) as f:
+			everything = strictjson.load(f)
+		if not isinstance(everything, dict):
+			everything = {}
+	except (OSError, ValueError):
+		everything = {}
+	everything[pico.ConfigKey(config)] = {"animals": n, "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+	try:
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		session.WriteJson(path, everything)
+	except OSError:
+		pass
+
+
+SWITCHES_REMEMBER = "panel-switches.json" # the page's switches at the last Start, for each config
+
+
+def SwitchesFile():
+	return os.path.join(session.StatusDir(), SWITCHES_REMEMBER)
+
+
+def SwitchesRemembered(path, config):
+	"""The switches at the last Start with this config: {name: on}, or {}."""
+	try:
+		with open(path) as f:
+			got = strictjson.load(f).get(pico.ConfigKey(config))
+		return {k: v for k, v in got.items() if k in session.SWITCHES and isinstance(v, bool)} \
+			if isinstance(got, dict) else {}
+	except (OSError, ValueError, AttributeError):
+		return {}
+
+
+def SwitchesRemember(path, config, switches):
+	try:
+		with open(path) as f:
+			everything = strictjson.load(f)
+		if not isinstance(everything, dict):
+			everything = {}
+	except (OSError, ValueError):
+		everything = {}
+	everything[pico.ConfigKey(config)] = dict(switches)
+	try:
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		session.WriteJson(path, everything)
+	except OSError:
+		pass
+
+
+def Switches(config):
+	"""The switches this config offers, each on: {name: True}, in session.SWITCHES' order. Video: a Pico's bouts and
+	SpikeGLX, which record without the cameras, and no operant box (its task starts on the camera pulses); Live tracking:
+	a live: section; Photometry: a Pico's bouts with panel.led_power (the LEDs whose power the page asks for); Probe:
+	SpikeGLX's devices a probe and a OneBox."""
+	from campy import spikeglx as sglxmod
+	pico_set = (config.pico or {}).get("set") or {}
+	sglx = getattr(config, "spikeglx", None)
+	offered = {"video": config.pico is not None and sglx is not None and not pico_set.get("CAMERA_ONLY") and
+		getattr(config, "box", None) is None,
+		"live": config.live is not None,
+		"probe": sglx is not None and sglxmod.OneBoxOnly(str(sglx.get("devices") or "")) is not None,
+		"photometry": config.pico is not None and bool(config.panel.get("led_power")) and not pico_set.get("CAMERA_ONLY")}
+	return {name: True for name in session.SWITCHES if offered.get(name)}
+
+
+def AnimalCount(value):
+	"""
+	The page's number of animals to track: (n, None), n a whole number from 1
+	to session.MOST_ANIMALS, or (None, why not). "3" and 3.0 are 3; "2.5",
+	"", 0 and true are not.
+	"""
+	if isinstance(value, bool):
+		value = None
+	try:
+		f = float(str(value).strip())
+	except (TypeError, ValueError):
+		f = None
+	if f is None or f != f or f in (float("inf"), float("-inf")) or f != int(f):
+		return None, "Animals to track: {!r} is not a whole number.".format(value if value is not None else "")
+	n = int(f)
+	if not 1 <= n <= session.MOST_ANIMALS:
+		return None, "Animals to track: {} is not from 1 to {}.".format(n, session.MOST_ANIMALS)
+	return n, None
+
+
 def SameDrive(a, b):
 	return os.path.normcase(a["mount"]) == os.path.normcase(b["mount"])
 
@@ -315,6 +472,40 @@ def Running():
 	return info
 
 
+class Tabs:
+	"""
+	The page's tabs, as they ask for its status (status.json?tab=<id>&on=<1 or 0>): each tab's id, and whether it was
+	on screen when it asked (document.visibilityState). A tab on screen asks once a second; one out of sight as little
+	as once a minute (Chrome slows a hidden tab's timers after 5 minutes). A request with a wrong key is refused
+	before it gets here: a tab of another panel doesn't count.
+	"""
+
+	def __init__(self):
+		self.changed = threading.Condition()
+		self.seen = {} # tab id: (time.monotonic() it asked, on screen)
+
+	def Seen(self, tab, on_screen, now=None):
+		if not tab or len(tab) > 64:
+			return
+		with self.changed:
+			self.seen[tab] = (time.monotonic() if now is None else now, bool(on_screen))
+			if len(self.seen) > 100: # a tab that reloads is a new one: keep the last ones
+				for old in sorted(self.seen, key=lambda t: self.seen[t][0])[:-100]:
+					del self.seen[old]
+			self.changed.notify_all()
+
+	def OnScreen(self, now=None, within=TAB_ON_SCREEN_S):
+		# A tab shows the panel on screen now: it asked, on screen, within the last TAB_ON_SCREEN_S
+		now = time.monotonic() if now is None else now
+		with self.changed:
+			return any(on and now - at <= within for at, on in self.seen.values())
+
+	def WaitOnScreen(self, timeout):
+		"""True as soon as a tab on screen asks, False once timeout has passed without one."""
+		with self.changed:
+			return self.changed.wait_for(self.OnScreen, timeout)
+
+
 def Say(text):
 	sys.stdout.write("[panel] {}\n".format(text))
 	sys.stdout.flush()
@@ -332,6 +523,9 @@ def Png(gray):
 		return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 	return b"\x89PNG\r\n\x1a\n" + Chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0)) + \
 		Chunk(b"IDAT", zlib.compress(raw.tobytes(), 6)) + Chunk(b"IEND", b"")
+
+
+TAB_PNG = Png(np.full(TAB_SIGN[::-1], 128, np.uint8)) # /tab.png: TAB_SIGN wide and high
 
 
 def Thumb(image, width=THUMB_WIDTH):
@@ -536,9 +730,9 @@ def RecordingStatus(folder):
 
 
 def Alerts(folder, keep=200):
-	"""The alerts' logs in the recording's folder (JSON lines): (open ones, the last resolved ones)."""
+	"""The alerts' logs in the recording's folder (JSON lines: endsummary.ALERT_LOGS): (open ones, the last resolved ones)."""
 	latest = collections.OrderedDict()
-	for name in ("alerts.log", "alerts-live.log"):
+	for name in endsummary.ALERT_LOGS:
 		try:
 			with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
 				lines = collections.deque(f, maxlen=keep)
@@ -600,7 +794,7 @@ def CageNote(calibration, option=None):
 	try:
 		with open(pose3d.CagePath(calibration), encoding="utf-8") as f:
 			made = json.load(f).get("made")
-		return "Its cage: made from the box's grid" if made == "grid" else "Its cage: drawn by hand"
+		return "Its cage: " + pose3d.CageMade(made)
 	except FileNotFoundError:
 		pass
 	except (OSError, ValueError, AttributeError) as e:
@@ -669,9 +863,7 @@ def CalibrateCheck(config, missing=None):
 	warning: the videos are recorded, and the calibration is left for later.
 	"""
 	from campy import calibrate, newfiles
-	names = config.Value("videoFilename", "")
-	if not any(newfiles.CALIBRATION_WORD in os.path.basename(str(n)).lower() for n in
-			(names if isinstance(names, list) else [names])):
+	if not newfiles.CalibrationNames(config.Value("videoFilename", "")):
 		return None
 	options = (config.post or {}).get("calibrate") or {}
 	if not options:
@@ -746,6 +938,12 @@ def Ended(status):
 	except Exception as e:
 		clean, why = False, "could not be told ({})".format(e)
 	status["clean"] = {"clean": bool(clean), "why": why}
+	try:
+		nothing = post.NothingRecorded(status["folder"])
+	except Exception:
+		nothing = ""
+	if nothing:
+		status["clean"]["nothing"] = nothing # the page: "Previous start: nothing was recorded", not "didn't end cleanly"
 	return status
 
 
@@ -796,6 +994,28 @@ def Orphan():
 		pass
 	return {"folder": folder, "pid": pid, "stop": os.path.join(folder, "logs", "campy-acquire.stop"),
 		"started": acquire.get("started")}
+
+
+# ------------------------------------------------------------------ campy-aim, from the page's Aim cameras
+
+def AimCommand(config_path, args, stop):
+	# campy-aim with the panel's config and its --key value options, as campy-session runs campy-acquire: this
+	# environment's python (tests replace it: a stand-in that prints and exits). stop: the file the page's Close
+	# campy-aim writes, which campy-aim looks for
+	return [session.Python(), "-m", "campy.aim", config_path, "--stop-file", stop] + list(args)
+
+
+def AimReason(lines):
+	"""
+	Why campy-aim ended, from its output: its "Not opened: ..." lines (the
+	cameras that didn't open, and why) and its last line ("No camera
+	opened.", or a traceback's error), one per line; "" when it said nothing.
+	"""
+	said = [str(line).strip() for line in lines if str(line).strip()]
+	picked = [line for line in said if line.startswith("Not opened:")]
+	if said and said[-1] not in picked:
+		picked.append(said[-1])
+	return "\n".join(picked)
 
 
 # ------------------------------------------------------------------ one panel for a folder of configs
@@ -977,6 +1197,7 @@ class EphysView:
 
 	def __init__(self, section, pico_status=None):
 		self.section, self.pico_status = section, pico_status
+		self.frames = True # each spike's camera frame (the camera pulses on the OneBox); off with the Video switch off
 		self.key = secrets.token_urlsafe(24)
 		self.child, self.port, self.error = None, None, None
 		# Its last lines, for the page when it fails: room for a crash's traceback of every thread (faulthandler)
@@ -1020,7 +1241,7 @@ class EphysView:
 		# Each spike's camera frame: the camera pulses on the OneBox that has the gate's TTL (spikeglx.stream: js 1),
 		# numbered from the Pico's count of pulses so far
 		js, ip = (list(self.section.get("stream") or []) + [None, None])[:2]
-		if js == 1 and isinstance(ip, int):
+		if js == 1 and isinstance(ip, int) and self.frames:
 			cmd += ["--obx-ip", str(ip)] + (["--pico-status", self.pico_status] if self.pico_status else [])
 		return cmd
 
@@ -1066,6 +1287,16 @@ class EphysView:
 
 	def Running(self):
 		return self.child is not None and self.child.poll() is None and self.port is not None
+
+	def Frames(self, on):
+		"""Camera frames for the spikes, or not (the panel's Video switch: no camera pulses to count). A card already
+		open starts again with it."""
+		if bool(on) == self.frames:
+			return
+		self.frames = bool(on)
+		if self.Running():
+			self.Close()
+			self.Open()
 
 	def Output(self, timeout=5):
 		"""The lines it said, once it has ended and they are all read (or after timeout s)."""
@@ -1138,6 +1369,8 @@ class Panel:
 		self.copy_box = None # what the page's "Copy each recording to" box holds now (None: not told yet), CopyBox
 		self.closing = False
 		self.health = None
+		self.aim = None # campy-aim from the page's Aim cameras: {state: starting/open/ended, ...}, AimStatus
+		self.aim_wanted = False # its start, for the main thread (a child tied to this process must start from it)
 		# Opened with a folder: its configs, one of them in use at a time (the page's Experiment list)
 		self.types = Types(config_path, self.args) if os.path.isdir(config_path) else None
 		# A config campy-session can't use stops here
@@ -1180,6 +1413,16 @@ class Panel:
 		self.ephys = EphysView(sglx, os.path.join(devs.pico.state_dir, "status.json") if devs is not None and
 			devs.pico is not None else None) if sglx is not None and sglxmod.RecordsProbe(sglx) else None
 		self.config_path, self.config, self.devices, self.lengths, self.picker = config.path, config, devs, lengths, picker
+		# The page's switches: the config's parts, each as the last Start with this config left it (else on)
+		self.switches = Switches(config)
+		self.switches.update({k: v for k, v in SwitchesRemembered(SwitchesFile(), config.path).items()
+			if k in self.switches})
+		self.SwitchDevices()
+		# The page's animal count: the last one started with this config, else the config's (live.animals), else
+		# campy-live's own; None without live tracking
+		self.animals = (AnimalsRemembered(AnimalsFile(), config.path) or self.ConfigAnimals()) if config.live is not None \
+			else None
+		health.animals = self.animals or health.animals
 		self.length = lengths[0]["seconds"] if lengths else None # the page's choice
 		self.health = health
 		self.disk.clear()
@@ -1189,10 +1432,111 @@ class Panel:
 			old.Stop()
 			health.Start()
 
+	def ConfigAnimals(self):
+		# What the config alone would track: live.animals, or campy-live's own --animals when it is 0
+		return int((self.config.live or {}).get("animals") or 0) or session.LIVE_ANIMALS
+
+	def AnimalsCheck(self):
+		"""The checks' line on the animal count: campy-live's --animals and --max-instances with it, and what a count
+		other than the config's does to the compiled engines; None without live tracking."""
+		live, n = self.Live(), getattr(self, "animals", None)
+		if live is None or not n:
+			return None
+		pinned = session.LiveMaxInstances(live["args"])
+		pinned_text = any(str(a) == "--max-instances" or str(a).startswith("--max-instances=") for a in live["args"])
+		if pinned is not None and pinned < n:
+			return ("warn", "Animals to track: {}, but live.args gives --max-instances {}: campy-live finds at most {} "
+				"in each camera's frame, so it can't keep {} identities. Raise it in the config, or leave it out of "
+				"live.args (the count then sets it).".format(n, pinned, pinned, n))
+		most = session.MaxInstancesFor(n, live["calibration"])
+		text = "Animals to track: {} (campy-live --animals {}, --max-instances {})".format(n, n, "{} from live.args".format(
+			pinned if pinned is not None else "as live.args gives it") if pinned_text else
+			"{}: one spare detection per camera frame for the 3D step".format(most) if most > n else n)
+		config_n = self.ConfigAnimals()
+		if n != config_n and not pinned_text and live["model"] == "sleap":
+			# --fixed-crops crops --max-instances animals in every frame: another count is another input shape
+			text += "; the config's is {}: a pair's first start with {} builds its compiled engines for that many " \
+				"(--engine; about 26-28 s on the Windows rigs' NVIDIA GPUs), then they load from the cache".format(config_n, n)
+		elif n != config_n:
+			text += "; the config's is {}".format(config_n)
+		return ("ok", text)
+
+	def SetAnimals(self, value):
+		# The page's animal count (/animals), for this panel's next recordings; an error text, or None
+		if self.config.live is None:
+			return "This config has no live tracking (no live: section): there is no animal count to set."
+		if self.Live() is None:
+			return "Live tracking is switched off: switch it on to set its animal count."
+		if self.session is not None or self.wanted is not None:
+			return "A recording is running: the animal count changes for the next one."
+		n, why = AnimalCount(value)
+		if why:
+			return why
+		self.animals = n
+		self.checks = self.Checks()
+		return None
+
+	def On(self, name):
+		# Whether a part of the experiment records: on unless the page switched it off (a part the config lacks: False)
+		return getattr(self, "switches", {}).get(name, False)
+
+	def Video(self):
+		# Whether the next recording has cameras: the page's Video switch (on unless the config offers it and it's off)
+		return getattr(self, "switches", {}).get("video") is not False
+
+	def Live(self):
+		# The config's live: section, unless the page's Live tracking switch is off, or its Video switch
+		return self.config.live if self.On("live") and self.Video() else None
+
+	def Effective(self):
+		# The switches as the recording runs them: no live tracking without video
+		switches = dict(getattr(self, "switches", {}))
+		if not self.Video() and "live" in switches:
+			switches["live"] = False
+		return switches
+
+	def SwitchDevices(self):
+		# The switches the devices follow: Photometry off, the Pico's bouts without the LEDs (its plans, the page's
+		# drawing and the session it starts)
+		if self.devices is not None and self.devices.pico is not None:
+			self.devices.pico.Switch(dict({"LEDS": 0} if self.switches.get("photometry") is False else {},
+				**({"CAMERA": 0} if self.switches.get("video") is False else {})))
+			self.lengths = self.devices.Lengths()
+		# Probe off: SpikeGLX's OneBoxes alone (its devices and the disk check's rate), and no Live ephys card
+		if self.devices is not None and self.devices.sglx is not None:
+			self.devices.sglx.Switch(self.switches.get("probe") is not False)
+		if self.switches.get("probe") is False and getattr(self, "ephys", None) is not None:
+			self.ephys.Close()
+		# Video off: no camera pulses, so the card counts no camera frames (they would all be -1)
+		if getattr(self, "ephys", None) is not None:
+			self.ephys.Frames(self.switches.get("video") is not False)
+
+	def Ephys(self):
+		# The page's Live ephys card, unless the Probe switch is off
+		return None if getattr(self, "switches", {}).get("probe") is False else getattr(self, "ephys", None)
+
+	def SetSwitch(self, name, on):
+		# The page's switch (/switch), for this panel's next recordings; an error text, or None
+		if name not in getattr(self, "switches", {}):
+			return "This experiment has no switch called {!r}.".format(name)
+		if name == "live" and not self.Video():
+			return "Video is off: there are no cameras to track. Switch video on first."
+		if self.session is not None or self.wanted is not None:
+			return "A recording is running: the switches change for the next one."
+		if not isinstance(on, bool):
+			return "A switch is on (true) or off (false)."
+		self.switches[name] = on
+		self.SwitchDevices()
+		Say("{}: {} for the next recording.".format(session.SWITCHES[name], "on" if on else "off"))
+		self.checks = self.Checks()
+		return None
+
 	def Busy(self):
 		# Why the experiment can't be changed now, or None
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: pick another experiment once it has ended."
+		if self.AimOpen():
+			return AIM_OPEN
 		orphan = Orphan()
 		if orphan:
 			return "A recording an earlier panel started is still running ({}): stop it first.".format(orphan["folder"])
@@ -1241,7 +1585,19 @@ class Panel:
 	def Checks(self):
 		"""[(level, text) or (level, text, action)]: "block" stops a start, "warn" only warns."""
 		checks = []
-		live = self.config.live
+		live = self.Live()
+		# A switch off is remembered for the next panel too: said where it can't be missed
+		if not self.Video():
+			checks.append(("warn", "Video is off (Record, above): no cameras record, and no live tracking; the Pico's bouts "
+				"(no camera pulses) and SpikeGLX are the recording. campy-session sends their alerts (the Pico, SpikeGLX, the disk)."))
+		elif self.config.live is not None and live is None:
+			checks.append(("warn", "Live tracking is switched off (Record, above): this recording runs without campy-live."))
+		if getattr(self, "switches", {}).get("probe") is False:
+			checks.append(("warn", "The probe is switched off (Record, above): SpikeGLX records the OneBox alone ({}).".format(
+				self.devices.sglx.section["devices"] if self.devices is not None and self.devices.sglx is not None else "")))
+		if getattr(self, "switches", {}).get("photometry") is False:
+			checks.append(("warn", "Photometry is switched off (Record, above): the Pico's bouts run without the LEDs, and "
+				"no LED power is asked for."))
 		if live is not None:
 			try:
 				python, where = session.LivePython(live)
@@ -1253,8 +1609,11 @@ class Panel:
 					checks.append(("ok", "campy-live's environment: {} ({})".format(python, where)))
 			except session.SessionError as e:
 				checks.append(("block", str(e)))
-		if getattr(self, "picker", None) is not None:
+		if getattr(self, "picker", None) is not None and live is not None:
 			checks += self.picker.Checks()
+		animals = self.AnimalsCheck()
+		if animals is not None:
+			checks.append(animals)
 		if live is not None and live.get("calibration"):
 			checks.append(CalibrationCheck(live["calibration"], cage=(self.config.post or {}).get("cage")))
 		trigger = TriggerCheck(self.config.acquire, self.devices.pico if self.devices is not None else None,
@@ -1265,7 +1624,9 @@ class Panel:
 		if calibrate_check is not None:
 			checks.append(calibrate_check)
 		n, names = self.config.Cameras()
-		if self.devices is not None and self.devices.pico is not None:
+		if not self.Video():
+			pass # no cameras record: said above
+		elif self.devices is not None and self.devices.pico is not None:
 			checks.append(("ok", "{} cameras ({})".format(n, ", ".join(names))))
 		else:
 			planned = self.config.Value("recTimeInSec", 0)
@@ -1304,7 +1665,7 @@ class Panel:
 			return None
 		try:
 			_, folder, _ = self.devices.Length(self.length)
-			need = self.devices.Need(self.length, self.config.Cameras()[0])
+			need = self.devices.Need(self.length, self.config.Cameras()[0] if self.Video() else 0)
 		except (session.SessionError, pico.PicoError):
 			return None # the plan's own check says why
 		free = self.Free(folder)
@@ -1404,6 +1765,8 @@ class Panel:
 		with self.lock:
 			if self.session is not None or self.wanted is not None:
 				return "A recording is already running."
+			if self.AimOpen():
+				return AIM_OPEN
 			orphan = Orphan()
 			if orphan:
 				return "A recording an earlier panel started is still running ({}): stop it first.".format(orphan["folder"])
@@ -1414,6 +1777,16 @@ class Panel:
 						devices.When(fields["pico_at"])
 				except session.SessionError as e:
 					return str(e)
+			if self.Live() is not None:
+				# The animal count the page shows (sent with Start; the panel's own when the page sends none); none with
+				# live tracking switched off
+				n, why = AnimalCount(fields["animals"]) if fields.get("animals") not in (None, "") else (self.animals, None)
+				if why:
+					return why
+				self.animals = n
+				fields = dict(fields, animals=n)
+			else:
+				fields = {k: v for k, v in fields.items() if k != "animals"}
 			self.checks = self.Checks()
 			# The disk check alone can be passed over, from the page's confirm that names the shortfall (data moved off
 			# during the session, say); every other block can't
@@ -1445,10 +1818,24 @@ class Panel:
 					delete=bool(fields.get("copy_delete")), length=chosen["name"])
 			else:
 				copyqueue.Remember(copyqueue.RememberFile(), self.config.path, to, delete=bool(fields.get("copy_delete")))
+			if fields.get("animals"):
+				AnimalsRemember(AnimalsFile(), self.config.path, fields["animals"])
+				ids = [a for a in str(fields.get("animal_ids") or "").replace(";", ",").split(",") if a.strip()]
+				Say("Animals to track: {}{}".format(fields["animals"], " (the page has {} animal ID{})".format(len(ids),
+					"" if len(ids) == 1 else "s") if ids and len(ids) != fields["animals"] else ""))
+				if self.health is not None:
+					self.health.animals = fields["animals"]
 			if names:
 				LedRemember(LedPowerFile(), self.config.path, fields["led_power"])
 				Say("LED power, confirmed for this recording: {}".format("; ".join("{} {:g} mA, {:g} µW at the fiber tip".format(
 					l["led"], l["driver_mA"], l["fiber_tip_uW"]) for l in fields["led_power"]["leds"])))
+			if self.switches:
+				# The switches as they stand: into session.json, and for this config's next panel
+				fields = dict(fields, switches=self.Effective())
+				SwitchesRemember(SwitchesFile(), self.config.path, self.switches)
+				off = [session.SWITCHES[k] for k, v in self.switches.items() if not v]
+				if off:
+					Say("Switched off for this recording: {}.".format(", ".join(off)))
 			self.close_when_copied = False # recording again: the page's earlier Close no longer stands
 			self.wanted = fields
 			self.error = None
@@ -1469,15 +1856,23 @@ class Panel:
 		notes = " ".join(str(fields.get("notes") or "").split())
 		if notes:
 			args += ["--notes", notes]
+		# Into session.json's fields, with the config's own (sessionFields): the LED powers, the animal count, the switches
+		more = {}
 		if isinstance(fields.get("led_power"), dict):
-			# Into session.json's fields, with the config's own (sessionFields)
+			more["ledPower"] = fields["led_power"]
+		if fields.get("animals"):
+			more["liveAnimals"] = fields["animals"]
+		if isinstance(fields.get("switches"), dict) and fields["switches"]:
+			more["switches"] = fields["switches"]
+		if more:
 			own = self.config.Value("sessionFields", {})
-			args += ["--sessionFields", strictjson.dumps(dict(own if isinstance(own, dict) else {},
-				ledPower=fields["led_power"]))]
+			args += ["--sessionFields", strictjson.dumps(dict(own if isinstance(own, dict) else {}, **more))]
 		return args
 
 	def LedNames(self):
 		# panel.led_power: the LEDs whose power the page asks for at Start
+		if getattr(self, "switches", {}).get("photometry") is False:
+			return [] # photometry switched off: no LED lights
 		names = self.config.panel.get("led_power") or []
 		return [str(n) for n in names] if isinstance(names, list) else []
 
@@ -1487,6 +1882,13 @@ class Panel:
 		s = self.session
 		if s is None:
 			return "Nothing is recording."
+		if s.StopStarting(level):
+			# Before campy-acquire has started (SpikeGLX's run and RECORDER starting, campy-live loading its models,
+			# campy-box setting its board up): the start ends with nothing recorded, as at Ctrl-C. Before December 2026
+			# this Stop found no campy-acquire ("campy-acquire isn't running."), or, with a Pico, SpikeGLX or RECORDER,
+			# waited for campy-acquire's loop: either way the recording started
+			Say("Stop asked from the page before the recording started: nothing is recorded.")
+			return None
 		if self.devices is not None and level == 1:
 			# The Pico (after its bout, or now), then campy, then SpikeGLX: from the session's main thread
 			if mode not in ("bout", "now"):
@@ -1557,6 +1959,8 @@ class Panel:
 		# The page's model pick ({set} or {centroid[, instance]}), or a look through panel.models again
 		if self.picker is None:
 			return "This config has no trained models to pick (live: model: sleap)."
+		if self.Live() is None:
+			return "Live tracking is switched off: switch it on to pick its models."
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: the models change for the next one."
 		if scan:
@@ -1593,6 +1997,8 @@ class Panel:
 		(close_when_copied); leave closes it now, and each folder not copied says how to copy it by hand."""
 		if self.session is not None or self.wanted is not None:
 			return "A recording is running: the panel closes once it has ended and you close it."
+		if self.AimOpen():
+			return "campy-aim is open (Aim cameras): close it first (Close campy-aim, or its window), then the panel."
 		if self.copies.Pending() and not leave:
 			if not self.close_when_copied:
 				Say("Closing once the copies are done ({} left).".format(len(self.copies.Pending())))
@@ -1681,6 +2087,132 @@ class Panel:
 		Say("Bookmark {}, in {}.".format(bookmarks.MarkText(mark), mark["path"]))
 		return None, mark
 
+	# ---------------------------------------------------------- campy-aim (Aim cameras)
+
+	def AimOpen(self):
+		# campy-aim asked for from the page, or still running
+		aim = getattr(self, "aim", None)
+		return aim is not None and aim["state"] in ("starting", "open")
+
+	def AimWhy(self):
+		"""Why the page's Aim cameras can't start campy-aim now, or None."""
+		if not self.Video():
+			return "Video is off (Record, above): there are no cameras to aim. Switch video on first."
+		if not self.config.Cameras()[0]:
+			return "This experiment's config has no cameras (numCams) to aim."
+		if self.config.panel.get("rig_lock") and not os.environ.get("RIG_JOB"):
+			# The panel itself runs in the rig's lock job when a config asks for it (UnderRig), and campy-aim with it
+			return "This experiment asks for the rig's lock (panel.rig_lock), and this panel doesn't hold it: open the " \
+				"panel from its desktop icon, which takes it."
+		return self.Busy()
+
+	def Aim(self):
+		# From the page (any thread): campy-aim with the config in use, started by the main thread; an error text, or None
+		with self.lock:
+			if self.AimOpen():
+				return "campy-aim is already open: its window is on this computer's screen (in the taskbar if the " \
+					"browser covers it)."
+			why = self.AimWhy()
+			if why:
+				return why
+			self.aim = {"state": "starting", "config": self.config.path, "started": None, "ended": None, "code": None,
+				"reason": "", "log": None, "stop": None, "process": None, "tail": None, "closing": None}
+			self.aim_wanted = True
+		Say("Aim cameras, asked from the page: campy-aim with {}.".format(self.config.path))
+		return None
+
+	def AimStart(self):
+		"""
+		Starts the campy-aim the page asked for: from the main thread (Idle),
+		tied to the panel (children.Child: it ends with the panel, so it never
+		holds the cameras after it), its output into a log file of its own,
+		shown in the panel's console as it comes.
+		"""
+		self.aim_wanted = False
+		aim = self.aim
+		if aim is None or aim["state"] != "starting":
+			return
+		logs = os.path.join(session.CampyFolder(), "logs")
+		name = "campy-aim-{}".format(datetime.now().strftime("%Y%m%d-%H%M%S"))
+		log, stop = os.path.join(logs, name + ".log"), os.path.join(logs, name + ".stop")
+		command = AimCommand(aim["config"], self.args, stop)
+		try:
+			os.makedirs(logs, exist_ok=True)
+			with open(log, "ab") as out:
+				process = children.Child(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+					env=dict(os.environ, PYTHONUNBUFFERED="1"))
+		except OSError as e:
+			aim.update(state="ended", ended=time.time(), reason="campy-aim could not start: {}".format(e), log=log)
+			Say(aim["reason"])
+			return
+		aim.update(state="open", started=time.time(), log=log, stop=stop, process=process,
+			tail=session.Tail(log, "campy-aim"))
+		Say("campy-aim is open (pid {}), its output in {}: Start waits until it is closed (Close campy-aim on the page, or its window).".format(
+			process.pid, log))
+
+	def AimCheck(self):
+		# Whether campy-aim has ended: its exit code and, when it failed, why (AimReason). Any thread
+		aim = getattr(self, "aim", None)
+		if aim is None or aim["state"] != "open":
+			return
+		with self.lock: # the page's status and the main thread both look
+			if aim["state"] != "open":
+				return
+			aim["tail"].Read()
+			code = aim["process"].poll()
+			if code is None:
+				return
+			aim["tail"].Read()
+			reason = AimReason(aim["tail"].lines) if code else ""
+			aim.update(state="ended", ended=time.time(), code=code, reason=reason)
+			try:
+				os.remove(aim["stop"]) # the page's Close campy-aim, once it has done its work
+			except OSError:
+				pass
+		Say("campy-aim ended (exit code {}){}".format(code, ": " + reason.replace("\n", "; ") if reason else "."))
+
+	def AimClose(self):
+		# The page's Close campy-aim: its stop file, which campy-aim looks for 5 times a second and closes its
+		# cameras on, as its window's close button does; an error text, or None
+		aim = getattr(self, "aim", None)
+		if aim is None or aim["state"] != "open":
+			return "campy-aim isn't open."
+		try:
+			stopfile.Write(aim["stop"])
+		except OSError as e:
+			return "Could not ask campy-aim to close ({}): close its window on this computer's screen.".format(e)
+		aim["closing"] = time.time()
+		Say("Close campy-aim, asked from the page.")
+		return None
+
+	def AimEnd(self, wait=AIM_CLOSE_S):
+		# The panel closing (Ctrl-C): a campy-aim still open closes with it, its cameras in order (its stop file),
+		# else, after wait seconds, ended
+		aim = getattr(self, "aim", None)
+		self.aim_wanted = False
+		if aim is None or aim.get("process") is None or aim["process"].poll() is not None:
+			return
+		Say("Closing campy-aim with the panel.")
+		try:
+			stopfile.Write(aim["stop"])
+			aim["process"].wait(wait)
+		except Exception: # OSError, subprocess.TimeoutExpired
+			pass
+		aim["process"].Close()
+
+	def AimStatus(self):
+		# The page's Aim cameras: campy-aim's state, or why it can't start
+		self.AimCheck()
+		aim = getattr(self, "aim", None)
+		out = {"state": None, "why": None}
+		if aim is not None:
+			out.update({k: aim[k] for k in ("state", "config", "code", "reason", "log")}, closing=bool(aim.get("closing")),
+				pid=aim["process"].pid if aim.get("process") is not None else None,
+				started=session.Stamp(aim["started"]), ended=session.Stamp(aim["ended"]))
+		if not self.AimOpen():
+			out["why"] = self.AimWhy()
+		return out
+
 	# ---------------------------------------------------------- what the page shows
 
 	def Status(self):
@@ -1723,7 +2255,13 @@ class Panel:
 			"length": self.length,
 			"bouts": self.BoutStatus(),
 			"launcher": launcher, "health": self.health.snapshot, "recording": recording,
-			"models": self.picker.Status() if getattr(self, "picker", None) is not None else None,
+			"models": self.picker.Status() if getattr(self, "picker", None) is not None and self.Live() is not None else None,
+			"switches": [{"name": k, "label": session.SWITCHES[k], "on": v, "disabled": "video is off" if k == "live" and
+				not self.Video() else None} for k, v in getattr(self, "switches", {}).items()],
+			"video": self.Video(),
+			"animals": {"value": self.animals, "config": self.ConfigAnimals(), "most": session.MOST_ANIMALS,
+				"max_instances": session.LiveMaxInstances(self.config.live["args"])}
+				if self.Live() is not None and getattr(self, "animals", None) else None,
 			"disk": self.Disk(free, rate, s, folder or self.RecordsInto()),
 			"alerts": {"open": open_, "resolved": resolved}, "problems": problems, "bookmarks": marks, "summary": summary,
 			"copies": dict(self.copies.Status(), close_when_copied=self.close_when_copied),
@@ -1732,7 +2270,8 @@ class Panel:
 				"copy_to": self.CopyTo(), "copy_delete": self.CopyDelete(), "copy_box": self.copy_box},
 			"led_power": {"leds": self.LedNames(), "last": LedRemembered(LedPowerFile(), self.config.path)}
 				if self.LedNames() else None,
-			"ephys": self.ephys.Status() if getattr(self, "ephys", None) is not None else None}
+			"ephys": self.Ephys().Status() if self.Ephys() is not None else None,
+			"aim": self.AimStatus()}
 
 	def BoutStatus(self):
 		# The page's bout settings box, with a Pico's bouts (none for a camera-only session)
@@ -1758,7 +2297,7 @@ class Panel:
 		disk = {"free_gb": round(free / 1e9, 1) if free is not None else None, "hours_left": None, "plan_left_gb": None,
 			"drives": []}
 		try:
-			left = self.devices.NeedLeft(self.config.Cameras()[0]) if self.devices is not None and s is not None and \
+			left = self.devices.NeedLeft(self.config.Cameras()[0] if self.Video() else 0) if self.devices is not None and s is not None and \
 				s.folder else None
 		except (session.SessionError, pico.PicoError):
 			left = None
@@ -1822,6 +2361,7 @@ class Panel:
 	def Serve(self):
 		panel = self
 		from campy import panelpage
+		self.tabs = Tabs()
 
 		class Handler(http.server.BaseHTTPRequestHandler):
 			def log_message(self, *args):
@@ -1877,10 +2417,16 @@ class Panel:
 				if url.path == "/":
 					return self.Send(200, panelpage.PAGE.encode(), "text/html; charset=utf-8")
 				if url.path == "/status.json":
+					# A tab's own polls say which tab asked, and whether it was on screen (Tabs)
+					panel.tabs.Seen(query.get("tab", [""])[0], query.get("on", [""])[0] == "1")
 					return self.Send(200, panel.Status())
+				if url.path == "/tab.png":
+					# The panel's sign, for a tab of it looking for it on another port (an image: the one thing a page
+					# can tell apart from another port's answer without CORS)
+					return self.Send(200, TAB_PNG, "image/png")
 				if url.path == "/ephys.json":
-					if panel.ephys is None:
-						return self.Send(404, {"error": "no SpikeGLX in this config"})
+					if panel.Ephys() is None:
+						return self.Send(404, {"error": "no SpikeGLX in this config, or its probe switched off"})
 					ask = "&".join("{}={}".format(k, v[0]) for k, v in query.items() if k != "t" and v and
 						re.fullmatch(r"[\w,-]*", v[0]))
 					code, body = panel.ephys.Ask("GET", "/snapshot?" + ask)
@@ -1943,8 +2489,8 @@ class Panel:
 				elif url.path == "/stop-orphan":
 					error = panel.StopOrphan(bool(body.get("now")))
 				elif url.path in ("/ephys", "/ephys-scope", "/ephys-threshold"):
-					if panel.ephys is None:
-						return self.Send(404, {"error": "no SpikeGLX in this config"})
+					if panel.Ephys() is None:
+						return self.Send(404, {"error": "no SpikeGLX in this config, or its probe switched off"})
 					if url.path == "/ephys":
 						panel.ephys.Open() if body.get("open") else panel.ephys.Close()
 						error = None
@@ -1953,10 +2499,18 @@ class Panel:
 						return self.Send(code, answer)
 				elif url.path == "/viewer":
 					error = panel.Viewer()
+				elif url.path == "/aim":
+					error = panel.Aim()
+				elif url.path == "/aim-close":
+					error = panel.AimClose()
 				elif url.path == "/bookmark":
 					error, mark = panel.Bookmark(body.get("note", ""))
 				elif url.path == "/bouts":
 					error = panel.Bouts(body)
+				elif url.path == "/switch":
+					error = panel.SetSwitch(body.get("name"), body.get("on"))
+				elif url.path == "/animals":
+					error = panel.SetAnimals(body.get("animals"))
 				elif url.path == "/models":
 					error = panel.Models(body)
 				elif url.path == "/models-scan":
@@ -1980,14 +2534,15 @@ class Panel:
 					return self.Send(409, {"error": error, "create": str(body.get("copy_to")).strip()})
 				return self.Send(409 if error else 200, {"error": error} if error else {"ok": True})
 
-		for port in range(self.port, self.port + 20):
+		for port in range(self.port, self.port + PORTS):
 			try:
 				server = PanelServer(("127.0.0.1", port), Handler)
 				break
 			except OSError:
 				continue
 		else:
-			raise session.SessionError("No free port from {} to {} for the panel.".format(self.port, self.port + 19))
+			raise session.SessionError("No free port from {} to {} for the panel.".format(self.port,
+				self.port + PORTS - 1))
 		server.daemon_threads = True
 		self.server, self.port = server, port
 		threading.Thread(target=server.serve_forever, name="campy panel server", daemon=True).start()
@@ -2009,10 +2564,8 @@ class Panel:
 				"tunnel: ssh -L {0}:127.0.0.1:{0} <this computer>. Ctrl-C here closes the panel when nothing records."
 				.format(self.port))
 			if self.browser:
-				try:
-					webbrowser.open(url)
-				except Exception:
-					pass
+				# Not in this thread: it waits a few seconds for a tab left open to come back (OpenTab)
+				threading.Thread(target=self.OpenTab, args=(url,), name="campy panel tab", daemon=True).start()
 			while True:
 				try:
 					pressed = self.Idle()
@@ -2036,6 +2589,7 @@ class Panel:
 				finally:
 					self.recording = False
 		finally:
+			self.AimEnd()
 			self.health.Stop()
 			if getattr(self, "ephys", None) is not None:
 				self.ephys.Shutdown()
@@ -2049,6 +2603,26 @@ class Panel:
 				pass
 			lock.Release()
 			release_ctrl_c()
+
+	def OpenTab(self, url, wait=TAB_WAIT_S):
+		"""
+		The page in the browser, unless a tab already shows it. A tab of the last panel (its page closed by Ctrl-C,
+		rig_desktop.ps1's close for a rig job, a crash, or Chrome bringing its tabs back after a restart) asks for the
+		status again once a second, with the same key, and on another port too (the page looks for its panel on the
+		ports either side of its own). If one on screen asks within wait seconds, it shows this panel already and no tab
+		is opened; otherwise one is, and the page's tabs out of sight give way to it (they close themselves). Opening
+		one each time left a tab behind at each start: about two dozen of them on a rig on 15 December 2026, only the
+		newest of which worked. True when it opened one.
+		"""
+		if self.tabs.WaitOnScreen(wait):
+			Say("The panel's page is already open in the browser, on screen, so no new tab was opened. To open one "
+				"anyway, double-click the campy recording icon again.")
+			return False
+		try:
+			webbrowser.open(url)
+		except Exception:
+			pass
+		return True
 
 	def CatchCtrlC(self):
 		"""
@@ -2074,6 +2648,9 @@ class Panel:
 			if self.close_when_copied and not self.copies.Pending():
 				self.closing = True
 				break
+			if getattr(self, "aim_wanted", False):
+				self.AimStart() # the page's Aim cameras
+			self.AimCheck()
 			time.sleep(0.2)
 		return self.pressed
 
@@ -2099,9 +2676,12 @@ class Panel:
 		copy_to = str(fields.get("copy_to") or "").strip()
 		self.copy_to = copy_to
 		try:
-			pick = self.picker.Pick() if self.picker is not None else None
+			pick = self.picker.Pick() if self.picker is not None and self.Live() is not None else None
 			page = dict(self.devices.pico.page) if self.devices is not None and self.devices.pico is not None else None
-			config = session.Config(self.config_path, args, live=pick, pico_set=page)
+			switches = fields.get("switches") or {}
+			# The page's animal count, as if the config's live.animals said it (session-config.yaml marks it)
+			live = dict(pick or {}, **({"animals": fields["animals"]} if fields.get("animals") else {}))
+			config = session.Config(self.config_path, args, live=live, pico_set=page, switches=switches)
 			# The page's box copies it, in the background, once it has ended: not the post copy step, which would keep
 			# the next recording waiting
 			config.post["copy"] = {}
@@ -2124,8 +2704,17 @@ class Panel:
 			self.wanted = None
 			if self.session is not None and self.session.folder:
 				self.last = Ended(self.session.StatusDict())
-				if copy_to:
-					self.copies.Add(self.session.folder, copy_to, delete=bool(fields.get("copy_delete")))
+				from campy import post
+				nothing = post.NothingRecorded(self.session.folder)
+				if copy_to and nothing:
+					# A start that failed before the cameras opened: its folder holds only logs, and copied to the share
+					# it was taken for a recording whose videos had been deleted (2026-12-17). Kept here, with its logs
+					Say("Not copied into {}: {}. Its logs stay on this computer, in {}.".format(copy_to, nothing,
+						self.session.folder))
+				elif copy_to:
+					# The computer kept awake while it copies as while it recorded: the recording's keepAwake
+					self.copies.Add(self.session.folder, copy_to, delete=bool(fields.get("copy_delete")),
+						keep_awake=bool(self.session.config.Value("keepAwake", True)))
 			self.session = None
 			self.copy_to = None
 			self.checks = self.Checks()
@@ -2250,6 +2839,8 @@ def Main(argv=None):
 			Say("It was opened with {}, not {}: close it (Close the panel, on its page) to open the panel with "
 				"this one.".format(running["config"], os.path.abspath(args.config)))
 		if not args.no_browser:
+			# Always a tab, even if one shows the panel (it may be behind other windows): the page's other tabs
+			# give way to the new one, so one is left
 			try:
 				webbrowser.open(running["url"])
 			except Exception:

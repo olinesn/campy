@@ -26,7 +26,7 @@ it, and a wire takes the camera pulse into its D10 so it can count frames. This 
   one per line.
 
 So one program must own the board: `campy-box`. campy-acquire then treats the trigger as external, as it already does
-for the ChronicRecord rig's Raspberry Pi Pico (`triggerController: pico`): it opens no trigger port, the cameras wait
+for ChronicRecord's Raspberry Pi Pico (`triggerController: pico`): it opens no trigger port, the cameras wait
 for pulses, and it stops after `recTimeInSec × frameRate` frames.
 
 ## The design

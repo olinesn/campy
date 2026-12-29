@@ -23,6 +23,7 @@ from campy import writer, configurator, preflight, newfiles, keepawake, stopfile
 	acquireview
 from campy.trigger import trigger
 from campy.cameras import unicam, emu
+from campy import cameranames
 from campy.utils.utils import HandleKeyboardInterrupt, Say, ErrorText, StartPrinter, StopPrinter
 
 # What session.json is made from, in the main process (OpenSystems): the
@@ -31,13 +32,6 @@ from campy.utils.utils import HandleKeyboardInterrupt, Say, ErrorText, StartPrin
 configured = sources = None
 defaultWarnings = []
 probe = None
-
-
-def DefaultWarnings(params, sources):
-	# The changed defaults this run relies on (campy/defaults.py), as lines
-	cams = [configurator.CameraParams(params, n) for n in range(params["numCams"])]
-	return defaults.Warnings(params, sources, {"cameras": cams}, known=params.get("defaultsVersion"),
-		enabled=params.get("defaultWarnings", True))
 
 
 def OpenSystems():
@@ -54,7 +48,7 @@ def OpenSystems():
 		# where each value came from: "default", "file" (the config, or a file it extends) or
 		# "command line" (configurator.Resolved.sources has the file and line)
 		configured, sources = copy.deepcopy(params), configurator.Sources()
-		defaultWarnings = DefaultWarnings(params, sources)
+		defaultWarnings = configurator.DefaultWarnings(params, sources)
 		if defaultWarnings:
 			print(defaults.Message(defaultWarnings), flush=True)
 
@@ -82,11 +76,25 @@ def OpenSystems():
 	elif os.environ.get(newfiles.SESSION_ENV):
 		params = newfiles.UseSession(params, os.environ[newfiles.SESSION_ENV])
 
-	# Load Camera Systems and Devices
-	systems = unicam.LoadSystems(params)
+	# Load Camera Systems and Devices. A camera library not installed (PySpin, pypylon) stops here, in one line
+	try:
+		systems = unicam.LoadSystems(params)
+	except unicam.LibraryMissing as e:
+		print(e, flush=True)
+		sys.exit(1)
 	systems = unicam.GetDeviceList(systems, params)
 	try:
 		params = unicam.SelectBySerial(systems, params) # cameraSerials: each name to its own camera
+		# Without cameraSerials, each name to the serial it had at the last recording here (campy/cameranames.py);
+		# each camera process opens the serial the main process chose
+		if mp.current_process().name == "MainProcess":
+			params, naming = cameranames.Name(systems, params, sources)
+			cameranames.Hand(naming)
+			params["cameraNamedBy"] = naming.how
+			if naming.Text():
+				print(naming.Text(), flush=True)
+		else:
+			params = cameranames.Follow(systems, params)
 	except unicam.CameraMissing as e:
 		if mp.current_process().name == "MainProcess":
 			print(e, flush=True)
@@ -102,6 +110,13 @@ def OpenSystems():
 			print(e, flush=True)
 			unicam.CloseSystems(systems, params)
 			sys.exit(1)
+		# The names this recording goes by, for the next one: not when cameraSerials or cameraSelection picked them, so
+		# that a profile that pins some cameras (a one-camera config) never moves another profile's names; nor with
+		# rememberCameraNames: False, which leaves the memory as it was (cameranames.Remembering)
+		if naming.how in ("remembered", "listing order") and cameranames.Remembering(params):
+			problem = cameranames.Remember(params, naming.serials, systems=systems)
+			if problem:
+				print(problem, flush=True)
 
 	# The trigger starts in Main, in this process only, once every camera is
 	# grabbing. (Each camera process re-imports this module, so anything here

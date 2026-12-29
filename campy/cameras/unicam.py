@@ -389,9 +389,81 @@ class FrameWatch:
 			self.name, now - self.last, self.frameNumber, ErrorText(error)))
 
 
-def ImportCam(make):
+FLIR_BACKENDS = ("spinnaker", "aravis")
+
+
+def FlirBackend(params):
+	"""
+	flirBackend from a config's params (or one camera's): "spinnaker"
+	(Spinnaker and PySpin, cameras/flir.py) unless it says "aravis" (the
+	open-source Aravis library, cameras/flir_aravis.py).
+	"""
+	value = str((params or {}).get("flirBackend", "spinnaker")).strip().lower()
+	return value if value in FLIR_BACKENDS else "spinnaker"
+
+
+class LibraryMissing(ImportError):
+	"""
+	A camera make's library isn't in this Python environment, or doesn't load:
+	FLIR's PySpin, Basler's pypylon, or Aravis (flirBackend "aravis"). Its text
+	says what to do, in one line, and campy-acquire and campy-aim say it
+	instead of a traceback: a new computer's first run can fail this way.
+	"""
+
+
+def MissingLibrary(make, module, error, absent, broken):
+	"""
+	The LibraryMissing for a camera module whose `import <module>` raised
+	error: absent says what to do when the module isn't installed, broken when
+	it is but doesn't load (a wheel for another Python or Spinnaker, a library
+	it needs missing). Each names this Python environment, since installing
+	into another one (conda's base) is an easy mistake.
+	"""
+	where = "this Python environment ({})".format(sys.prefix)
+	if isinstance(error, ModuleNotFoundError) and str(error.name or "").split(".")[0] == module:
+		return LibraryMissing("campy can't open {} cameras: {} isn't installed in {}. {}".format(make, module, where,
+			absent))
+	return LibraryMissing("campy can't open {} cameras: {} is installed in {}, but doesn't load ({}). {}".format(make,
+		module, where, ErrorText(error), broken))
+
+
+def NotFound(cam, systems):
+	"""
+	Why cam's cameraSelection picks no camera of its make among those found
+	(systems after GetDeviceList), or None when it picks one, or its make does
+	not list its cameras. cam: CameraParams'. Said by the launch check and by
+	campy-aim, where such a camera stopped with an IndexError as it opened.
+	With names remembered by serial (cameraNamedBy "remembered",
+	campy/cameranames.py), campy set cameraSelection, not the config: a name
+	with no camera left is said without it, since the config never gave that
+	number and changing cameraSelection can't help.
+	"""
+	make, selection = cam["cameraMake"], cam["cameraSelection"]
+	serials = systems.get(make, {}).get("serials")
+	if serials is None or (isinstance(selection, int) and 0 <= selection < len(serials)):
+		return None
+	found = len(serials)
+	if cam.get("cameraNamedBy") == "remembered":
+		# Every camera found went to another name, by its remembered serial (cameranames.Assign)
+		if found == 0:
+			return "no {} camera for it; none were found. Check that it is connected.".format(make)
+		return "no {} camera for it; the {} found {}, by the serials remembered on this computer. Check that its "\
+			"camera is connected.".format(make, found, "is another name's camera" if found == 1 else
+			"are other names' cameras")
+	if found == 0:
+		text = "none were found. Check that it is connected."
+	else:
+		text = "{} {} found (cameraSelection {}). Check that it is connected, or change cameraSelection.".format(
+			found, "was" if found == 1 else "were", 0 if found == 1 else "0 to {}".format(found - 1))
+	return "no {} camera for cameraSelection {}; {}".format(make, selection, text)
+
+
+def ImportCam(make, params=None):
+	# The camera module for a make; params (the config's, or a camera's) say which library drives FLIR cameras
 	if make == "basler":
 		from campy.cameras import basler as cam
+	elif make == "flir" and FlirBackend(params) == "aravis":
+		from campy.cameras import flir_aravis as cam
 	elif make == "flir":
 		from campy.cameras import flir as cam
 	elif make == "emu":
@@ -409,8 +481,10 @@ def LoadSystems(params):
 		makes = GetMakeList(params)
 		for m in range(len(makes)):
 			systems[makes[m]] = {}
-			cam = ImportCam(makes[m])
+			cam = ImportCam(makes[m], params)
 			systems[makes[m]]["system"] = cam.LoadSystem(params)
+	except LibraryMissing:
+		raise # its text says what to install; campy-acquire and campy-aim say it
 	except Exception as e:
 		logging.error('Caught exception at camera/unicam.py LoadSystems. Check cameraMake: {}'.format(e))
 		raise
@@ -419,7 +493,7 @@ def LoadSystems(params):
 
 def LoadDevice(systems, params, cam_params):
 	try:
-		cam = ImportCam(cam_params["cameraMake"])
+		cam = ImportCam(cam_params["cameraMake"], params)
 		cam_params = cam.LoadDevice(systems, params, cam_params)
 	except Exception as e:
 		logging.error('Caught exception at camera/unicam.py LoadSystems. Check cameraMake: {}'.format(e))
@@ -429,7 +503,7 @@ def LoadDevice(systems, params, cam_params):
 
 def OpenCamera(cam_params, stopWriteQueue, recording=None):
 	# Import the cam module
-	cam = ImportCam(cam_params["cameraMake"])
+	cam = ImportCam(cam_params["cameraMake"], cam_params)
 
 	# What it says as it opens is said as one line once it is ready (campy/startup.py)
 	startup.Begin(cam_params)
@@ -471,7 +545,7 @@ def SetFrameSize(cam_params, width, height, source):
 def GetDeviceList(systems, params):
 	makes = GetMakeList(params)
 	for m in range(len(makes)):
-		cam = ImportCam(makes[m])
+		cam = ImportCam(makes[m], params)
 		system = systems[makes[m]]["system"]
 		deviceList = cam.GetDeviceList(system)
 		serials = [cam.GetSerialNumber(deviceList[i]) for i in range(len(deviceList))]
@@ -516,11 +590,32 @@ def SelectBySerial(systems, params):
 			found = next(f for _, m, _, f in missing if m == make)
 			lines.append("{} {} camera{} found: {}.".format(len(found), make, "" if len(found) == 1 else "s",
 				", ".join(found) if found else "none"))
+		advice = DriverAdvice(params, [serial for _, make, serial, _ in missing if make == "flir"])
+		if advice:
+			lines.append(advice)
 		lines.append("Check the camera's cable and USB port. If a camera was swapped for another, put the new "
 			"one's serial in cameraSerials. Nothing was recorded.")
 		raise CameraMissing("\n".join(lines))
 	params["cameraSelection"] = selection
 	return params
+
+
+def DriverAdvice(params, serials):
+	"""
+	(Windows) Why FLIR cameras with these serials aren't found, when it is
+	their driver: on FLIR's own with flirBackend "aravis", on WinUSB with
+	Spinnaker (usbwin.FlirOnWrongDriver). None otherwise, or when Windows
+	can't say.
+	"""
+	if not serials or sys.platform != "win32":
+		return None
+	try:
+		from campy import usbwin
+		aravis = FlirBackend(params) == "aravis"
+		wrong = usbwin.FlirOnWrongDriver(serials, aravis)
+		return usbwin.DriverAdvice(wrong, aravis) if wrong else None
+	except Exception:
+		return None
 
 
 def GetMakeList(params):
@@ -738,6 +833,16 @@ def FrameNumberBack(hostNs, period, others, lastFrame, lastHostNs):
 	return max(number, lastFrame + 1), matched
 
 
+def Unmatched(hostNs, found):
+	# Why a camera back was numbered by its own last frame's time, for its message: no other camera could be read, or
+	# their newest frames were more than MATCH_S from its first one's pulse. (Both were "as no other camera had a frame
+	# then", and a CI failure's log could not say which, 14 December 2026)
+	if not found:
+		return "as no other camera's newest frame could be read then (none grabbing, or each storing a frame every time)"
+	apart = min(abs(hostNs - h) for _, h in found) / 1e9
+	return "as the other cameras' newest frames were {:.1f} s from its own (more than {:g} s)".format(apart, MATCH_S)
+
+
 class Resume:
 	"""
 	A camera plugged back in, until its first frame (GrabFrames): that
@@ -754,6 +859,7 @@ class Resume:
 		# lastHostNs: its last frame's pulse time (PulseClock)
 		self.lastFrame, self.lastHostNs, self.lastStamp = lastFrame, lastHostNs, lastStamp
 		self.period, self.lostAt = period, lostAt
+		self.why = None # Number: why it was numbered by its own last frame's time (Unmatched), or None
 
 	def Hold(self, cam, camera, frameNumber, first, hostNs):
 		"""
@@ -800,14 +906,14 @@ class Resume:
 	def Number(self, hostNs, others=None):
 		# others: a function giving the other cameras' newest frames, asked again for up to MATCH_WAIT_S
 		# Asked again until one matches, for up to MATCH_WAIT_S: none may have matched yet because the others' frames
-		# of this pulse are not in, or because a camera's counters changed as they were read (status.Camera.Others
-		# leaves those out; on a busy computer that can be every camera at once). With no other camera grabbing, that
-		# wait is all it costs, once
+		# of this pulse are not in, or because a camera was storing a frame each time its row was read (status.Camera.
+		# Others leaves it out). With no other camera grabbing, that wait is all it costs, once
 		deadline = time.monotonic() + MATCH_WAIT_S
 		while True:
 			found = others() if others is not None else []
 			number, matched = FrameNumberBack(hostNs, self.period, found, self.lastFrame, self.lastHostNs)
 			if matched or others is None or time.monotonic() >= deadline:
+				self.why = None if matched else Unmatched(hostNs, found)
 				return number, matched
 			time.sleep(0.002)
 
@@ -982,8 +1088,7 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 				mine.Reconnected(len(grabdata["reconnects"]), grabdata["framesWhileGone"])
 				Say("{}: back, plugged in again after {:.1f} s: its frames go on from frame {} ({} frames while it was "
 					"gone){}.".format(cam_params["cameraName"], seconds, number, missed, "" if matched else
-					", numbered by its own last frame's time, as no other camera had a frame then: off if the trigger "
-					"paused meanwhile"))
+					", numbered by its own last frame's time, {}: off if the trigger paused meanwhile".format(resume.why)))
 				frameNumber = number - 1
 				resume = None
 				mine.State(status.GRABBING)
@@ -1004,8 +1109,11 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 				if grabdata["firstStamp"] is None:
 					grabdata["firstStamp"] = timeStamp
 				grabdata["lastGrabStamp"] = timeStamp
-				if gaps is not None and gaps.Add(timeStamp, frameNumber):
-					mine.Missed(gaps.missed, gaps.frame)
+				if gaps is not None:
+					new = gaps.Add(timeStamp, frameNumber)
+					mine.Period(gaps.period) # before the pulses counted in it: the recording watch reads both
+					if new:
+						mine.Missed(gaps.missed, gaps.frame, lastPulseNs)
 
 				# Queue the frame for the writer, with its frameNumber and timeStamp,
 				# unless the writer is writeQueueMaxSec behind
@@ -1280,6 +1388,6 @@ def CloseSystems(systems, params):
 	Say('Closing systems...')
 	makes = GetMakeList(params)
 	for m in range(len(makes)):
-		cam = ImportCam(makes[m])
+		cam = ImportCam(makes[m], params)
 		cam.CloseSystem(systems[makes[m]]["system"], systems[makes[m]]["deviceList"])
 	Say('Exiting campy...')

@@ -28,7 +28,12 @@ settings, so the live identities and 3D are what LUC3D would make offline:
   fewer identity switches against LUC3D's own 8-camera tracking on 3 of 12
   camera triples and more on none.
 - Detections left over in two cameras start new targets, paired by epipolar
-  distance (the median over nodes), until there are n_animals targets.
+  distance (the median over nodes), until there are n_animals targets. The
+  best pairs start first, and none starts with its 3D within birth_apart
+  (30 mm) of a target there already: a mouse found twice in two cameras
+  (with --max-instances above the number of animals, or a doubled peak)
+  doesn't take a second identity while another mouse has none. LUC3D takes
+  its pairs in the order of the detections and doesn't look.
   Targets never end, so identities are the numbers 0 .. n_animals-1 for the
   whole recording: an animal that is lost (unseen) keeps its number and is
   matched again when it comes back.
@@ -48,7 +53,7 @@ settings, so the live identities and 3D are what LUC3D would make offline:
     loses its worst view (down to 2), then is dropped;
   - new targets are paired by the median epipolar distance of their nodes,
     where LUC3D takes the mean.
-  On the ChronicRecord rig (3 cameras, 3 white mice, a model trained on
+  On the Dell Pro Max Slim FCS1250 (3 cameras, 3 white mice, a model trained on
   another rig) LUC3D's way grouped 56% of the mice right across the cameras
   and this one 97% (of the mice whose views can be grouped cleanly: every
   camera within 15 px; bench/pose3d_live_log.py). On 22 proofread sessions
@@ -111,6 +116,22 @@ so give it every set in order (skipping some is fine; say so with frame=).
 
 With the cage: pose3d.Tracker(cameras, n_animals=5, cage=pose3d.Cage.Load(path)),
 or tracker.cage = ... between sets (None: no cage).
+
+Poses sooner: tracker.Update(keypoints, scores, frame=n, later=True) returns the
+same poses, and leaves what only the next set needs (each animal's own 3D,
+which the next set is matched against: match_reproj's dropping of views) to
+tracker.Finish(), to call once the poses are used; the next Update does it
+first if it wasn't called. campy-live's 3D thread logs and publishes each
+set's poses, then calls Finish while it waits for the next set.
+
+Dropping views (reproj_threshold, match_reproj): a node whose views disagree
+loses them one at a time, each time the one without which its other views fit
+best. Which view that is doesn't depend on the threshold, so the views are
+dropped once: at 50 px for this set's 3D, then on from there at 20 px for the
+animals' own 3D (_Views). With 8 cameras a node whose views never agree is
+solved again 6 times over; done once for both thresholds, and only without the
+views it still has, the 3D step's slowest sets took about half as long
+(December 2026).
 
 Lower level: Camera (Normalize: pixels -> undistorted normalized coordinates,
 Project: 3D -> pixels), Triangulate (DLT over views), ReprojectionErrors.
@@ -444,58 +465,216 @@ def TriangulateChecked(xy, cameras, weights=None, reproj_threshold=None, frame=N
 	without which its other views fit best; a 2-view node still over it is dropped (NaN). X: Triangulate's result,
 	if already known.
 	Returns (X (..., 3), reprojection errors (views, ...; NaN = view not used), views used (...))."""
-	xy = np.asarray(xy, float)
-	w = np.ones(xy.shape[:-1]) if weights is None else np.array(weights, float)
-	w[~np.isfinite(xy).all(-1)] = 0.0
-	frame = frame if frame is not None else _Frame(cameras)
-	X = Triangulate(xy, cameras, w, frame) if X is None else np.array(X, float)
-	err = ReprojectionErrors(X, xy, cameras, frame)
-	err[w <= 0] = np.nan
-	if reproj_threshold:
-		V = len(cameras)
-		for _ in range(V - 2):
-			e = np.where(np.isfinite(err), err, -1.0)
-			over = (e.max(0) > reproj_threshold) & ((w > 0).sum(0) > 2)
+	return TriangulateCheckedAt(xy, cameras, [reproj_threshold], weights, frame, X)[0]
+
+
+def TriangulateCheckedAt(xy, cameras, thresholds, weights=None, frame=None, X=None, columns=None):
+	"""
+	TriangulateChecked at several thresholds at once: [(X, err, used) for each threshold], each as
+	TriangulateChecked(xy, cameras, weights, threshold, frame, X) gives it. columns: for each
+	threshold, how many of xy's first axis after the views (xy[:, :n]) it is wanted for (None:
+	all); its result has only those. The views are dropped once, from the highest threshold down
+	(_Views).
+	"""
+	views = _Views(xy, cameras, weights, frame, X)
+	columns = [None] * len(thresholds) if columns is None else list(columns)
+	out = [None] * len(thresholds)
+	for i, t in enumerate(thresholds):
+		if not t:
+			out[i] = views.Result(0, columns[i])                         # before any view is dropped
+	for i in sorted((i for i, t in enumerate(thresholds) if t), key=lambda i: -float(thresholds[i])):
+		views.Drop(thresholds[i], columns[i])
+		out[i] = views.Result(thresholds[i], columns[i])
+	return out
+
+
+class _Views:
+	"""
+	TriangulateChecked's dropping of views, threshold by threshold. A node over a threshold loses
+	views one at a time, each time the one without which its other views fit best, and which view
+	that is doesn't depend on the threshold: a lower threshold only goes on longer. So after Drop at
+	one threshold, Drop at a lower one goes on from there, and gives what dropping at the lower one
+	from the start gives. The 3D step drops at 50 px for this set's poses, then at 20 px for what
+	the next set is matched against: once, where it was twice from the start (with 8 cameras a node
+	whose views never agree is solved again 6 times over), and the 20 px part after the poses are
+	out (Tracker.Finish). Each time only the views a node still has are left out in turn: leaving
+	out one it doesn't have solves what it had already.
+
+	xy (views, ..., 2) normalized; the first axis after the views is the one columns count.
+	"""
+
+	def __init__(self, xy, cameras, weights=None, frame=None, X=None):
+		xy = np.asarray(xy, float)
+		self.V = xy.shape[0]
+		self.shape = xy.shape[1:-1]
+		self.cameras = cameras
+		self.flat = xy.reshape(self.V, -1, 2)
+		M = self.flat.shape[1]
+		self.w = np.ones((self.V, M)) if weights is None else \
+			np.array(np.broadcast_to(weights, xy.shape[:-1]), float).reshape(self.V, M)
+		self.w[~np.isfinite(self.flat).all(-1)] = 0.0
+		self.frame = frame if frame is not None else _Frame(cameras)
+		self.X = Triangulate(self.flat, cameras, self.w, self.frame) if X is None else np.array(X, float).reshape(M, 3)
+		self.err = ReprojectionErrors(self.X, self.flat, cameras, self.frame)
+		self.err[self.w <= 0] = np.nan
+		self.per = int(np.prod(self.shape[1:], dtype=int)) if len(self.shape) else 1   # flat entries per column
+		self.lowest = np.inf                                                    # the lowest threshold dropped at
+
+	def Columns(self, n):
+		# The flat entries of the first n columns (None: all)
+		if n is None or not len(self.shape):
+			return slice(None)
+		return slice(0, min(int(n), self.shape[0]) * self.per)
+
+	def Drop(self, threshold, n=None):
+		"""Drop views of the nodes of the first n columns until each is within threshold px or down to 2 views."""
+		threshold = float(threshold)
+		if threshold > self.lowest:
+			raise ValueError("views were dropped at {:g} px already: a higher threshold can't come after".format(self.lowest))
+		self.lowest = threshold
+		cols = self.Columns(n)
+		w, err, X, flat, V, frame = self.w, self.err, self.X, self.flat, self.V, self.frame
+		mask = np.zeros(X.shape[0], bool)
+		mask[cols] = True
+		for _ in range(V - 2):                     # a node has at most V - 2 views to lose
+			over = (np.where(np.isfinite(err), err, -1.0).max(0) > threshold) & ((w > 0).sum(0) > 2) & mask
 			if not over.any():
-				break
+				return
 			# Leave one view out at a time and keep the solve that fits its other views
 			# best: the DLT spreads one bad view's error over the others, so the view
 			# with the largest error is not always the bad one.
-			idx = np.nonzero(over)
-			sub = (slice(None),) + idx
-			wx, xx = w[sub], xy[sub]                                         # (V, k), (V, k, 2)
-			trial = np.repeat(wx[None], V, 0)                                # (V left out, V, k)
-			trial[np.arange(V), np.arange(V)] = 0.0
-			Xt = Triangulate(np.broadcast_to(xx, (V,) + xx.shape).transpose(1, 0, 2, 3), cameras,
-				trial.transpose(1, 0, 2), frame)                             # (V left out, k, 3)
-			et = ReprojectionErrors(Xt, np.broadcast_to(xx[:, None], (V, V) + xx.shape[1:]), cameras, frame)
-			et = np.where(trial.transpose(1, 0, 2) > 0, et, -1.0).max(0)    # (V left out, k)
-			et[wx <= 0] = np.inf                                             # only views it has
+			idx = np.nonzero(over)[0]
+			wx, xx = w[:, idx], flat[:, idx]                                     # (V, k), (V, k, 2)
+			left, node = np.nonzero(wx > 0)                                      # the trials: a view it has, left out
+			trial = wx[:, node]                                                  # (V, P)
+			trial[left, np.arange(len(left))] = 0.0
+			xt = xx[:, node]                                                     # (V, P, 2)
+			Xt = Triangulate(xt, self.cameras, trial, frame)                     # (P, 3)
+			et_all = ReprojectionErrors(Xt, xt, self.cameras, frame)             # (V, P)
+			et = np.full(wx.shape, np.inf)                                       # only views it has
+			et[left, node] = np.where(trial > 0, et_all, -1.0).max(0)
 			best = et.argmin(0)
-			k = np.arange(len(best))
-			w[(best,) + idx] = 0.0
-			X[idx] = Xt[best, k]
-			e = ReprojectionErrors(X[idx], xx, cameras, frame)
-			e[w[sub] <= 0] = np.nan
-			err[sub] = e
-		bad = np.where(np.isfinite(err), err, -1.0).max(0) > reproj_threshold
-		X[bad] = np.nan
-		err[:, bad] = np.nan
-		w[:, bad] = 0.0
-	return X, err, (w > 0).sum(0)
+			at = np.empty(wx.shape, int)
+			at[left, node] = np.arange(len(left))
+			pick = at[best, np.arange(len(idx))]
+			w[best, idx] = 0.0
+			X[idx] = Xt[pick]
+			e = et_all[:, pick]
+			e[w[:, idx] <= 0] = np.nan
+			err[:, idx] = e
+
+	def Result(self, threshold, n=None):
+		"""(X, err, used) of the first n columns as they stand, nodes still over threshold dropped (0: none)."""
+		cols = self.Columns(n)
+		X, err, w = self.X[cols].copy(), self.err[:, cols].copy(), self.w[:, cols].copy()
+		if threshold:
+			bad = np.where(np.isfinite(err), err, -1.0).max(0) > float(threshold)
+			X[bad] = np.nan
+			err[:, bad] = np.nan
+			w[:, bad] = 0.0
+		sub = self.shape if n is None or not len(self.shape) else (min(int(n), self.shape[0]),) + self.shape[1:]
+		return X.reshape(sub + (3,)), err.reshape((self.V,) + sub), (w > 0).sum(0).reshape(sub)
 
 
 # ---------------------------------------------------------------- the cage
 
-CAGE_KIND, CAGE_VERSION = "campy cage", 1
+CAGE_KIND, CAGE_VERSION = "campy cage", 2   # version 2: points, planes and cameras (docs/cage-file.md)
 CAGE_HEIGHT = 200.0     # mm above the floor, unless said
 CAGE_MARGIN = 30.0      # mm: how far past the walls, floor and top a point still counts as in
 CAGE_CHECK_PX = 10.0    # a cage whose corners land this much further from its clicks than when it was drawn is refused
+CAGE_REBASE_MM, CAGE_REBASE_DEG = 1.0, 0.1   # how close cameras must stay to the cage's to move it with them
+CAGE_ROLES = ("floor", "wall", "lid", "other")   # a plane's role in the cage file
 
 
 def CagePath(calibration):
 	"""Where a calibration's cage is kept: beside it, calibration4.toml -> calibration4.cage.json."""
 	return os.path.splitext(calibration)[0] + ".cage.json"
+
+
+def CageMade(made, grid="made from the box's grid"):
+	"""How a cage file was made, in words, from its "made": campy-cage's "grid", LUC3D's "luc3d", else by hand."""
+	return grid if made == "grid" else "made in LUC3D" if made == "luc3d" else "drawn by hand"
+
+
+def RotationVector(R):
+	"""A rotation matrix's rotation vector (Rodrigues), as anipose stores a camera's: Rodrigues' inverse."""
+	R = np.asarray(R, float)
+	theta = math.acos(min(1.0, max(-1.0, (np.trace(R) - 1) / 2)))
+	if theta < 1e-12:
+		return np.zeros(3)
+	if math.pi - theta < 1e-4:
+		# Near half a turn the antisymmetric part vanishes: the axis from (R + I) / 2 = k kᵀ
+		M = (R + np.eye(3)) / 2
+		i = int(np.argmax(np.diag(M)))
+		k = M[:, i] / math.sqrt(max(M[i, i], 1e-300))
+		return k / np.linalg.norm(k) * theta
+	w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2 * math.sin(theta))
+	return w * theta
+
+
+def CameraPoses(cameras):
+	"""Cameras' poses as the cage file keeps them: [{name, rotation (Rodrigues), translation}], world -> camera."""
+	return [{"name": cam.name, "rotation": [round(float(v), 9) for v in RotationVector(cam.R)],
+		"translation": [round(float(v), 6) for v in cam.t]} for cam in cameras]
+
+
+def RigidMove(stored, now):
+	"""
+	How the world moved between the cameras a cage was measured against and
+	the same cameras now (LUC3D's Set as New Calibration moves them all
+	together): stored [{name, rotation, translation}] (world -> camera), now
+	{name: (R, t)}. Returns (R, t), with X_now = R X_then + t, from the first
+	camera both have, once every camera both have agrees: its centre within
+	CAGE_REBASE_MM of where the move puts it and its rotation within
+	CAGE_REBASE_DEG. Otherwise the reason (a str): fewer than 2 cameras in
+	both, or one that doesn't agree (a calibration made again, a camera
+	moved, a change of units). campy-label-pack's CageNow and LUC3D's
+	cageFromProvenance follow the same rule.
+	"""
+	both = [c for c in stored if c.get("name") in now]
+	if len(both) < 2:
+		return "fewer than 2 of its cameras are in this calibration"
+	was = [(Rodrigues(c["rotation"]), np.asarray(c["translation"], float).reshape(3)) for c in both]
+	are = [(Rodrigues(now[c["name"]][0]), np.asarray(now[c["name"]][1], float).reshape(3)) for c in both]
+	(R0, t0), (R1, t1) = was[0], are[0]
+	R, t = R1.T @ R0, R1.T @ (t0 - t1)
+	for c, (Rc, tc), (Rn, tn) in zip(both, was, are):
+		off = float(np.linalg.norm(R @ (-Rc.T @ tc) + t - (-Rn.T @ tn)))
+		if off > CAGE_REBASE_MM:
+			return "{} is {:.1f} mm from where its cameras put it".format(c["name"], off)
+		turn = math.degrees(math.acos(min(1.0, max(-1.0, (np.trace((Rc @ R.T).T @ Rn) - 1) / 2))))
+		if turn > CAGE_REBASE_DEG:
+			return "{} is turned {:.2f}° from where its cameras put it".format(c["name"], turn)
+	return R, t
+
+
+def _Hull(uv):
+	# The convex hull's vertices of 2D points (n, 2), in order around it (counter-clockwise): Andrew's monotone chain
+	order = sorted(range(len(uv)), key=lambda k: (uv[k][0], uv[k][1]))
+	def half(seq):
+		h = []
+		for k in seq:
+			while len(h) >= 2:
+				a, b = uv[h[-1]] - uv[h[-2]], uv[k] - uv[h[-2]]
+				if a[0] * b[1] - a[1] * b[0] > 1e-9:
+					break
+				h.pop()
+			h.append(k)
+		return h
+	return half(order)[:-1] + half(order[::-1])[:-1]
+
+
+def _FloorPlane(planes):
+	# The cage's floor among planes: the one whose role is "floor", else the one named floor or ground
+	for test in (lambda p: p.get("role") == "floor", lambda p: str(p.get("name", "")).strip().lower() in ("floor", "ground")):
+		found = [p for p in planes if test(p)]
+		if found:
+			return found[0]
+	raise ValueError("no floor: no plane has the role \"floor\" or is named floor or ground")
+
+
+def _Xyz(X):
+	return [round(float(v), 3) for v in X]
 
 
 class Cage:
@@ -506,10 +685,17 @@ class Cage:
 	widened by margin (mm). Outside(X) says which points are not.
 
 	Made in campy-live-view from the floor's corners clicked in 2 or more
-	cameras (FromClicks), kept as JSON beside the calibration (Save, Load).
+	cameras (FromClicks), by campy-cage from the box's grid, or from named
+	points and planes (FromArena: LUC3D's Define Planes); kept as JSON beside
+	the calibration (Save, Load), the file campy and LUC3D both read and write
+	(docs/cage-file.md). Beside the box it keeps the same cage as named points
+	and planes (points, planes: Arena), and the cameras it was measured
+	against (cameras), so a reader whose cameras were moved rigidly moves the
+	cage with them (Rebased).
 	"""
 
-	def __init__(self, corners, up, height=CAGE_HEIGHT, margin=CAGE_MARGIN, clicks=None, reproj_px=None):
+	def __init__(self, corners, up, height=CAGE_HEIGHT, margin=CAGE_MARGIN, clicks=None, reproj_px=None,
+			points=None, planes=None, cameras=None):
 		corners = np.asarray(corners, float)
 		if corners.ndim != 2 or corners.shape[1] != 3 or len(corners) < 3 or not np.isfinite(corners).all():
 			raise ValueError("a cage needs 3 or more corners, each x, y, z")
@@ -517,6 +703,9 @@ class Cage:
 		self.height, self.margin = float(height), float(margin)
 		self.clicks = clicks or {}  # {camera name: [[x, y] or None per corner]}, pixels as clicked
 		self.reproj_px = reproj_px  # the corners' worst reprojection error when they were clicked
+		self.points = points or None   # [{id, name, xyz, clicks}]: the cage as named points (None: made from the corners)
+		self.planes = planes or None   # [{id, name, role, points: [ids]}]: its floor and walls by those points
+		self.cameras = cameras or None # [{name, rotation, translation}]: the cameras it was measured against
 		self.origin = corners.mean(0)
 		self.origin = self.origin - ((corners - self.origin) @ self.up).mean() * self.up   # on the floor's plane
 		# The floor's own directions, e1 along its first side
@@ -568,7 +757,147 @@ class Cage:
 		up = vt[2] * (1 if (centres.mean(0) - X.mean(0)) @ vt[2] >= 0 else -1)
 		named = {cameras[c].name: [None if p is None else [float(p[0]), float(p[1])] for p in points]
 			for c, points in clicks.items() if any(p is not None for p in points)}
-		return cls(X, up, height, margin, named, float(err.max())), err
+		return cls(X, up, height, margin, named, float(err.max()), cameras=CameraPoses(cameras)), err
+
+	@classmethod
+	def FromArena(cls, points, planes, cameras=None, height=None, margin=CAGE_MARGIN):
+		"""
+		The cage from named points and planes (a cage file's "points" and
+		"planes", or LUC3D's Define Planes nodes and planes): points [{id,
+		name, xyz, clicks: {camera: [x, y]}}], planes [{id, name, role,
+		points: [ids]}], cameras [{name, rotation, translation}] (the world
+		the points are in). docs/cage-file.md, "From points and planes":
+		- the floor: the plane whose role is "floor", else the one named
+		  floor or ground;
+		- the corners: its points on its outline, in order around it (a
+		  point inside it, such as LUC3D's "origin", is left out);
+		- up: the side of the floor the cameras are on, else the side the
+		  walls' other points are on;
+		- the height: the median of how far above the floor the other
+		  points of the walls (the planes with 2 or more of its corners)
+		  are, else height, else CAGE_HEIGHT;
+		- the clicks: the corners'.
+		The points and planes are kept as they are.
+		"""
+		byid = {p["id"]: p for p in points if p.get("xyz") is not None}
+		floor = _FloorPlane(planes)
+		ids = [i for i in floor["points"] if i in byid]
+		if len(ids) < 3:
+			raise ValueError("the floor ({}) needs 3 or more points with a 3D position".format(floor.get("name")))
+		P = np.array([byid[i]["xyz"] for i in ids], float)
+		c = P.mean(0)
+		_, _, vt = np.linalg.svd(P - c)
+		normal = vt[2]
+		ring = _Hull(np.stack([(P - c) @ vt[0], (P - c) @ vt[1]], 1))
+		if len(ring) < 3:
+			raise ValueError("the floor ({})'s points are in a line".format(floor.get("name")))
+		corners = [ids[k] for k in ring]
+		walls = [p for p in planes if p is not floor and len(set(p.get("points") or ()) & set(corners)) >= 2]
+		others = np.array([byid[i]["xyz"] for p in walls for i in p["points"] if i in byid and i not in floor["points"]],
+			float).reshape(-1, 3)
+		if cameras:
+			side = (np.mean([-Rodrigues(cam["rotation"]).T @ np.asarray(cam["translation"], float) for cam in cameras],
+				0) - c) @ normal
+		elif len(others):
+			side = float(np.median((others - c) @ normal))
+		else:
+			raise ValueError("which way is up: the cage has neither cameras nor walls")
+		up = normal if side >= 0 else -normal
+		above = (others - c) @ up
+		above = above[above > 1.0]
+		h = float(np.median(above)) if len(above) else float(height or CAGE_HEIGHT)
+		cams = sorted({cam for i in corners for cam in (byid[i].get("clicks") or {})})
+		clicks = {cam: [[float(v) for v in byid[i]["clicks"][cam][:2]] if cam in (byid[i].get("clicks") or {}) else None
+			for i in corners] for cam in cams}
+		return cls(P[ring], up, h, margin, clicks, None, list(points), list(planes), cameras)
+
+	def Arena(self):
+		"""
+		The cage as named points and planes (the cage file's "points" and
+		"planes"): as kept, or made from the box: "floor k" at corner k (with
+		its clicks) and "top k" above it, the floor and a wall per floor edge.
+		"""
+		if self.points and self.planes:
+			return self.points, self.planes
+		k = len(self.corners)
+		top = self.corners + self.height * self.up
+		points = []
+		for i in range(k):
+			p = {"id": i + 1, "name": "floor {}".format(i + 1), "xyz": _Xyz(self.corners[i])}
+			seen = {cam: [float(v) for v in xy[i]] for cam, xy in self.clicks.items() if i < len(xy) and xy[i] is not None}
+			if seen:
+				p["clicks"] = seen
+			points.append(p)
+		points += [{"id": k + i + 1, "name": "top {}".format(i + 1), "xyz": _Xyz(top[i])} for i in range(k)]
+		planes = [{"id": 1, "name": "floor", "role": "floor", "points": list(range(1, k + 1))}]
+		planes += [{"id": i + 2, "name": "wall {}".format(i + 1), "role": "wall",
+			"points": [i + 1, (i + 1) % k + 1, k + (i + 1) % k + 1, k + i + 1]} for i in range(k)]
+		return points, planes
+
+	def Moved(self, R, t):
+		"""The same cage with the world moved, X -> R X + t (its clicks, pixels, unchanged)."""
+		R, t = np.asarray(R, float), np.asarray(t, float)
+		move = lambda X: np.asarray(X, float) @ R.T + t
+		points = [dict(p, xyz=_Xyz(move(p["xyz"]))) if p.get("xyz") is not None else dict(p) for p in self.points] \
+			if self.points else None
+		cameras = None
+		if self.cameras:
+			cameras = []
+			for c in self.cameras:
+				Rc, tc = Rodrigues(c["rotation"]), np.asarray(c["translation"], float)
+				# The camera unmoved in the moved world: R_c' = R_c Rᵀ, t_c' = t_c - R_c' t
+				Rn = Rc @ R.T
+				cameras.append(dict(c, rotation=[round(float(v), 9) for v in RotationVector(Rn)],
+					translation=[round(float(v), 6) for v in tc - Rn @ t]))
+		return Cage(move(self.corners), R @ self.up, self.height, self.margin, self.clicks, self.reproj_px, points,
+			self.planes, cameras)
+
+	def Rebased(self, cameras):
+		"""
+		The cage in the world of these cameras (Camera objects): when it was
+		measured against cameras (self.cameras) and these are the same ones
+		moved rigidly (RigidMove), the cage moved with them; else itself, as
+		it is (its clicks say whether it fits: Check). Returns (cage, moved:
+		True when it was moved).
+		"""
+		if not self.cameras:
+			return self, False
+		move = RigidMove(self.cameras, {cam.name: (cam.R, cam.t) for cam in cameras})
+		if isinstance(move, str):
+			return self, False
+		R, t = move
+		# Not moved, to within the poses' rounding in the file (rotations to 1e-9, translations to 1e-6 mm)
+		if np.linalg.norm(RotationVector(R)) < 1e-6 and np.linalg.norm(t) < 1e-3:
+			return self, False
+		return self.Moved(R, t), True
+
+	def For(self, cameras):
+		"""
+		This cage for these cameras, as campy-live, campy-live-view,
+		campy-label-pack and campy-session use it: moved with them when they
+		are its own cameras moved rigidly (Rebased), then checked by its
+		clicks (Check). Returns (cage, None, moved) or (None, why not, False).
+		"""
+		cage, moved = self.Rebased(cameras)
+		refused = cage.Check(cameras)
+		return (None, refused, False) if refused else (cage, None, moved)
+
+	@classmethod
+	def LoadFor(cls, path, cameras):
+		"""Load(path).For(cameras), with a file that can't be read refused (its reason) as one drawn elsewhere is."""
+		try:
+			return cls.Load(path).For(cameras)
+		except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+			return None, str(e), False
+
+	def Renamed(self, names):
+		"""The same cage with its cameras renamed, names {old: new} (others kept): its clicks, points' and cameras'."""
+		re = lambda d: {names.get(k, k): v for k, v in d.items()}
+		points = [dict(p, clicks=re(p["clicks"])) if p.get("clicks") else dict(p) for p in self.points] \
+			if self.points else None
+		cameras = [dict(c, name=names.get(c["name"], c["name"])) for c in self.cameras] if self.cameras else None
+		return Cage(self.corners, self.up, self.height, self.margin, re(self.clicks), self.reproj_px, points,
+			self.planes, cameras)
 
 	def Outside(self, X):
 		"""Which of the points X (..., 3) are outside (False where a point is NaN: not judged)."""
@@ -601,13 +930,8 @@ class Cage:
 		return np.array([(self.corners[i], self.corners[j]) for i, j in ring] +
 			[(top[i], top[j]) for i, j in ring] + [(self.corners[i], top[i]) for i in range(k)])
 
-	def Check(self, cameras):
-		"""
-		None if the cage fits these cameras, else why not: its corners,
-		projected into each camera it was clicked in, land where they were
-		clicked (within CAGE_CHECK_PX of how well they did then). A cage
-		drawn on another calibration does not.
-		"""
+	def ClickError(self, cameras):
+		"""How far (px) its corners, projected into these cameras, land from their clicks there, at worst (0: none)."""
 		worst = 0.0
 		for cam in cameras:
 			points = self.clicks.get(cam.name)
@@ -616,14 +940,30 @@ class Cage:
 			for k, p in enumerate(points[:len(self.corners)]):
 				if p is not None:
 					worst = max(worst, float(np.linalg.norm(cam.Project(self.corners[k]) - p)))
+		return worst
+
+	def Check(self, cameras):
+		"""
+		None if the cage fits these cameras, else why not: its corners,
+		projected into each camera it was clicked in, land where they were
+		clicked (within CAGE_CHECK_PX of how well they did then). A cage
+		drawn on another calibration does not.
+		"""
+		worst = self.ClickError(cameras)
 		if worst > (self.reproj_px or 0.0) + CAGE_CHECK_PX:
 			return "its corners land {:.0f} px from where they were clicked: drawn on another calibration".format(worst)
 		return None
 
 	def ToJson(self, **more):
-		return dict(kind=CAGE_KIND, version=CAGE_VERSION, units="the calibration's (mm)",
+		"""The cage file's content (docs/cage-file.md): the box, the same cage as points and planes, its cameras."""
+		points, planes = self.Arena()
+		d = dict(kind=CAGE_KIND, version=CAGE_VERSION, units="the calibration's (mm)",
 			corners=np.round(self.corners, 3).tolist(), up=np.round(self.up, 6).tolist(), height=self.height,
-			margin=self.margin, clicks=self.clicks, reproj_px=self.reproj_px, **more)
+			margin=self.margin, clicks=self.clicks, reproj_px=self.reproj_px, points=points, planes=planes)
+		if self.cameras:
+			d["cameras"] = self.cameras
+		d.update(more)
+		return d
 
 	def Save(self, path, **more):
 		# Written whole, then put in place: campy-live never reads half of it
@@ -639,10 +979,24 @@ class Cage:
 	def Load(cls, path):
 		with open(path, encoding="utf-8") as f:
 			d = json.load(f)
-		if d.get("kind") != CAGE_KIND:
-			raise ValueError("{} is not a campy cage".format(path))
+		return cls.FromJson(d, path)
+
+	@classmethod
+	def FromJson(cls, d, where="it"):
+		"""
+		The cage of a cage file's content, version 1 or 2 (docs/cage-file.md):
+		its box (corners, up, height) when it has one, else made from its
+		points and planes (FromArena). Keys it doesn't know are left alone.
+		"""
+		if not isinstance(d, dict) or d.get("kind") != CAGE_KIND:
+			raise ValueError("{} is not a campy cage".format(where))
+		points, planes, cameras = d.get("points") or None, d.get("planes") or None, d.get("cameras") or None
+		if d.get("corners") is None:
+			if not (points and planes):
+				raise ValueError("{} has neither corners nor points and planes".format(where))
+			return cls.FromArena(points, planes, cameras, d.get("height"), d.get("margin", CAGE_MARGIN))
 		return cls(d["corners"], d["up"], d.get("height", CAGE_HEIGHT), d.get("margin", CAGE_MARGIN),
-			d.get("clicks"), d.get("reproj_px"))
+			d.get("clicks"), d.get("reproj_px"), points, planes, cameras)
 
 	def __repr__(self):
 		return "Cage({} corners, {:g} mm high, margin {:g} mm)".format(len(self.corners), self.height, self.margin)
@@ -694,6 +1048,8 @@ class Tracker:
 	reproj_threshold    px: in this set's 3D, a node over it loses its worst view (down to 2), then is dropped
 	                    (0: off, as LUC3D; 50 here)
 	birth_threshold     px: new targets only from detection pairs within this median epipolar distance (0: any, as LUC3D)
+	birth_apart         mm: no new target whose 3D centre is within this of a target there already (0: off, and the
+	                    pairs taken in the detections' order, as LUC3D; 30 here: see the module docstring)
 	max_penalty         a node's 3D term is never below -max_penalty x corr3d (None: no floor, as LUC3D; 4 here:
 	                    see the module docstring)
 	match_reproj        px: each target's own 3D, which the next set is matched against, keeps only nodes whose
@@ -706,7 +1062,7 @@ class Tracker:
 
 	def __init__(self, cameras, n_animals, corr2d=1.0, corr3d=6.0, velocity_threshold=10.0,
 			distance_threshold=25.0, time_penalty=0.1, stale=60, node_weights=None, min_nodes=0,
-			min_score=0.0, weighted=False, reproj_threshold=50.0, birth_threshold=0.0,
+			min_score=0.0, weighted=False, reproj_threshold=50.0, birth_threshold=0.0, birth_apart=30.0,
 			max_penalty=4.0, match_reproj=20.0, cage=None, fast=True):
 		self.cameras = list(cameras)
 		self.n_animals = int(n_animals)
@@ -718,6 +1074,7 @@ class Tracker:
 		self.weighted = bool(weighted)
 		self.reproj_threshold = float(reproj_threshold)
 		self.birth_threshold = float(birth_threshold)
+		self.birth_apart = float(birth_apart)
 		self.max_penalty = None if max_penalty is None else float(max_penalty)
 		self.match_reproj = float(match_reproj)
 		self.cage = cage
@@ -751,10 +1108,18 @@ class Tracker:
 		self.det_slot = np.full((A, C), -1)
 		self.X = None                               # (A, nodes, 3) each target's 3D, as matched against
 		self.last_frame = None
+		self.rest = None                            # what Finish has still to do of the last set
 
 	# -- one set
 
-	def Update(self, keypoints, scores=None, frame=None):
+	def Update(self, keypoints, scores=None, frame=None, later=False):
+		"""
+		One set's poses (see the module docstring). later: leave what only the next set needs
+		(each target's own 3D, which the next set is matched against) to Finish, to call once
+		the poses are used: the poses come sooner, and are the same. The next Update does it
+		first if Finish wasn't called.
+		"""
+		self.Finish()
 		keypoints = np.asarray(keypoints, float)
 		C, I, N = keypoints.shape[:3]
 		if C != len(self.cameras):
@@ -845,34 +1210,35 @@ class Tracker:
 		if vxy.shape[1]:
 			Xall = Triangulate(vxy, self.cameras, vw, self.frame_of_cameras)
 			k = len(out)
-			# The targets' own 3D: with match_reproj, only nodes whose views agree
-			Xm = Xall
-			if self.match_reproj > 0:
-				Xm, _, _ = TriangulateChecked(vxy, self.cameras, vw, self.match_reproj, self.frame_of_cameras, Xall)
-			reuse = touched[out] & same[out]
+			# This set's 3D (the first k) with reproj_threshold; the targets' own 3D with match_reproj,
+			# only nodes whose views agree. The views are dropped once (_Views): at the higher
+			# threshold first, then on from there at the lower one, which is the same as from the
+			# start. match_reproj, the lower, is done by Finish, after the poses.
+			views = _Views(vxy, self.cameras, vw, self.frame_of_cameras, Xall)
+			Xm = None
+			if not self.match_reproj:
+				Xm = Xall
+			elif self.reproj_threshold and self.match_reproj > self.reproj_threshold:
+				views.Drop(self.match_reproj)
+				Xm = views.Result(self.match_reproj)[0]
 			if k:
-				Xo, err, _ = TriangulateChecked(vxy[:, :k], self.cameras, None if vw is None else vw[:, :k],
-					self.reproj_threshold, self.frame_of_cameras, Xall[:k])
+				if self.reproj_threshold:
+					views.Drop(self.reproj_threshold, k)
+				Xo, err, _ = views.Result(self.reproj_threshold, k)
 				points3d[out] = Xo
 				with np.errstate(invalid="ignore"), warnings.catch_warnings():
 					warnings.simplefilter("ignore", RuntimeWarning)
 					reproj[out] = np.nanmean(err, 0)
-			keep = np.ones(len(Xm), bool)
-			if self.cage is not None:
-				# One test of every point: this set's animals' middles, the targets' own 3D's
-				# middles, this set's nodes
-				middles = AnimalCentres(np.concatenate([points3d[out], Xm]))
-				away = self.cage.Outside(np.concatenate([middles, points3d[out].reshape(-1, 3)]))
-				# An animal whose middle is outside is not found (nor its detections grouped); a
-				# node that is, of an animal that is not, is dropped
-				outside[out] = away[:k]
-				node = np.zeros((A, N), bool)
-				node[out] = away[k + len(Xm):].reshape(k, N)
-				# A target whose own 3D is outside keeps the 3D it had: a wrong match is not what
-				# the next set is matched against
-				keep = ~away[k:k + len(Xm)]
-			self.X[out[reuse & keep[:k]]] = Xm[:k][reuse & keep[:k]]
-			self.X[extra[keep[k:]]] = Xm[k:][keep[k:]]
+				if self.cage is not None:
+					# One test of this set's animals' middles and nodes: an animal whose middle is
+					# outside is not found (nor its detections grouped); a node that is, of an animal
+					# that is not, is dropped
+					away = self.cage.Outside(np.concatenate([AnimalCentres(Xo), Xo.reshape(-1, 3)]))
+					outside[out] = away[:k]
+					node[out] = away[k:].reshape(k, N)
+			self.rest = (views, Xm, out, extra, k, touched[out] & same[out], self.cage)
+		if not later:
+			self.Finish()
 		if outside.any():
 			points3d[outside] = np.nan
 			reproj[outside] = np.nan
@@ -882,6 +1248,26 @@ class Tracker:
 			points3d[node] = np.nan
 			reproj[node] = np.nan
 		return Poses(f, points3d, members, n_views, reproj, outside)
+
+	def Finish(self):
+		"""
+		What Update(later=True) left of its set: each matched target's own 3D, which the next set is
+		matched against (match_reproj's dropping of views, the cage's test of it). Nothing if done.
+		"""
+		rest, self.rest = self.rest, None
+		if rest is None:
+			return
+		views, Xm, out, extra, k, reuse, cage = rest
+		if Xm is None:
+			views.Drop(self.match_reproj)
+			Xm = views.Result(self.match_reproj)[0]
+		keep = np.ones(len(Xm), bool)
+		if cage is not None:
+			# A target whose own 3D is outside keeps the 3D it had: a wrong match is not what the
+			# next set is matched against
+			keep = ~cage.Outside(AnimalCentres(Xm))
+		self.X[out[reuse & keep[:k]]] = Xm[:k][reuse & keep[:k]]
+		self.X[extra[keep[k:]]] = Xm[k:][keep[k:]]
 
 	# -- pieces
 
@@ -956,7 +1342,9 @@ class Tracker:
 
 	def _Births(self, leftovers, xy, w, f):
 		# LUC3D's births: the last two cameras (so far this set) with leftover detections,
-		# paired by mean epipolar distance (Hungarian); each pair is a new target.
+		# paired by mean epipolar distance (Hungarian); each pair is a new target. With
+		# birth_apart, the best pairs first, and none on top of a target there already (or
+		# one just started): a mouse found twice can't start two.
 		if self.n_targets >= self.n_animals:
 			return 0
 		views = [c for c in leftovers if leftovers[c]]
@@ -967,6 +1355,9 @@ class Tracker:
 		cost = self._Epipolar(a, b, xy[a, La], xy[b, Lb])
 		rows, cols = linear_sum_assignment(np.where(np.isfinite(cost), cost, 1e15))
 		born, usedA, usedB = 0, set(), set()
+		if self.birth_apart > 0:
+			order = np.argsort(cost[rows, cols], kind="stable")
+			rows, cols = rows[order], cols[order]
 		for i, j in zip(rows, cols):
 			if self.n_targets >= self.n_animals:
 				break
@@ -976,8 +1367,13 @@ class Tracker:
 			pair = np.full(self.det_xy.shape[1:], np.nan)
 			pair[a], pair[b] = xy[a, La[i]], xy[b, Lb[j]]
 			X = TriangulateChecked(pair, self.cameras, None, self.match_reproj, self.frame_of_cameras)[0]
-			if self.cage is not None and self.cage.Outside(AnimalCentres(X)):
+			centre = AnimalCentres(X)
+			if self.cage is not None and self.cage.Outside(centre):
 				continue # two animals' detections, or one's and something else's: no identity for it
+			if self.birth_apart > 0 and t:
+				with np.errstate(invalid="ignore"):
+					if (np.linalg.norm(AnimalCentres(self.X[:t]) - centre, axis=-1) < self.birth_apart).any():
+						continue # the same animal again: it keeps the one identity
 			self._Take(t, a, La[i], xy[a, La[i]], w[a, La[i]], f)
 			self._Take(t, b, Lb[j], xy[b, Lb[j]], w[b, Lb[j]], f)
 			self.X[t] = X

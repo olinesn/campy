@@ -1,0 +1,92 @@
+{
+ "jobs": [
+  {
+   "name": "Changes",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:08Z",
+   "started_at": "2026-12-28T17:55:11Z",
+   "completed_at": "2026-12-28T17:55:15Z"
+  },
+  {
+   "name": "ruff",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:08Z",
+   "started_at": "2026-12-28T17:55:11Z",
+   "completed_at": "2026-12-28T17:55:18Z"
+  },
+  {
+   "name": "Aravis fake camera",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:15Z",
+   "started_at": "2026-12-28T17:55:18Z",
+   "completed_at": "2026-12-28T17:59:37Z"
+  },
+  {
+   "name": "Python 3.13, CPU-heavy tests",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:15Z",
+   "started_at": "2026-12-28T17:55:18Z",
+   "completed_at": "2026-12-28T17:59:35Z"
+  },
+  {
+   "name": "Python 3.12",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:15Z",
+   "started_at": "2026-12-28T17:55:18Z",
+   "completed_at": "2026-12-28T18:03:54Z"
+  },
+  {
+   "name": "Python 3.12 on ARM, CPU-heavy tests",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:15Z",
+   "started_at": "2026-12-28T17:55:21Z",
+   "completed_at": "2026-12-28T17:59:20Z"
+  },
+  {
+   "name": "Python 3.12 on ARM",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:15Z",
+   "started_at": "2026-12-28T17:55:20Z",
+   "completed_at": "2026-12-28T18:03:31Z"
+  },
+  {
+   "name": "Python 3.13",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:15Z",
+   "started_at": "2026-12-28T17:55:18Z",
+   "completed_at": "2026-12-28T18:03:50Z"
+  },
+  {
+   "name": "Python 3.12, CPU-heavy tests",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:15Z",
+   "started_at": "2026-12-28T17:55:18Z",
+   "completed_at": "2026-12-28T17:58:50Z"
+  },
+  {
+   "name": "Python 3.12 on Windows, CPU-heavy tests",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:15Z",
+   "started_at": "2026-12-28T17:55:18Z",
+   "completed_at": "2026-12-28T17:59:20Z"
+  },
+  {
+   "name": "Python 3.12 on Windows",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-28T17:55:15Z",
+   "started_at": "2026-12-28T17:55:18Z",
+   "completed_at": "2026-12-28T18:06:06Z"
+  }
+ ]
+}

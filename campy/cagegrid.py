@@ -692,6 +692,15 @@ def Ratios(vw, grid):
 	return out
 
 
+def CalibrationShape(camera, default):
+	# The (height, width) a camera's calibration was made at (its size, [width, height]), else default
+	try:
+		w, h = (int(v) for v in camera.size)
+		return (h, w)
+	except (TypeError, ValueError, AttributeError):
+		return tuple(default)
+
+
 def Identity(cameras, images, grid, maps=None):
 	"""
 	Each picture against every camera's calibration: the floor grid projected with calibration j onto picture i,
@@ -709,7 +718,10 @@ def Identity(cameras, images, grid, maps=None):
 	for i in range(len(names)):
 		ridge = vw.maps["fine"][i]
 		for j in range(len(names)):
-			# Calibration j's projection read on picture i (its size: the calibrations' are all the same here)
+			# Calibration j's projection read on picture i. Cameras of different sizes: a picture can only come from
+			# a camera of its own size, so a calibration of another size is no match (0), not one read off its edge
+			if tuple(vw.shapes[i]) != CalibrationShape(cameras[j], vw.shapes[j]):
+				continue
 			on, off = MeanRidge(vw, j, ridge, lines), MeanRidge(vw, j, ridge, shifted)
 			M[i, j] = on / off if off > 0 and np.isfinite(on) else 0.0
 	ri, cj = linear_sum_assignment(-M)
@@ -749,7 +761,7 @@ def MakeCage(fit, cameras, height=None, margin=pose3d.CAGE_MARGIN):
 		uv, ok = vw.Project(c, corners)
 		if ok.any():
 			clicks[cam.name] = [[round(float(u[0]), 2), round(float(u[1]), 2)] if k else None for u, k in zip(uv, ok)]
-	return pose3d.Cage(corners, fit["up"], height, margin, clicks, 0.0)
+	return pose3d.Cage(corners, fit["up"], height, margin, clicks, 0.0, cameras=pose3d.CameraPoses(cameras))
 
 
 class _Bare(Views):
@@ -835,9 +847,22 @@ def DrawCheck(image, cameras, c, grid, cage, ratio=None, misses=None, note=None)
 
 
 def Sheet(pictures, tile=(640, 512), per_row=4):
-	"""The pictures side by side, each scaled to tile (width, height)."""
+	"""The pictures side by side, each scaled to fit tile (width, height) in its own shape, black around it
+	(cameras of different shapes are not stretched)."""
 	import cv2
-	tiles = [cv2.resize(p, tile, interpolation=cv2.INTER_AREA) for p in pictures]
+
+	def Fit(p):
+		h, w = p.shape[:2]
+		f = min(tile[0] / w, tile[1] / h)
+		size = (max(1, int(round(w * f))), max(1, int(round(h * f))))
+		if size == tuple(tile):
+			return cv2.resize(p, tile, interpolation=cv2.INTER_AREA)
+		out = np.zeros((tile[1], tile[0]) + p.shape[2:], p.dtype)
+		x, y = (tile[0] - size[0]) // 2, (tile[1] - size[1]) // 2
+		out[y:y + size[1], x:x + size[0]] = cv2.resize(p, size, interpolation=cv2.INTER_AREA)
+		return out
+
+	tiles = [Fit(p) for p in pictures]
 	while len(tiles) % per_row:
 		tiles.append(np.zeros_like(tiles[0]))
 	return np.vstack([np.hstack(tiles[i:i + per_row]) for i in range(0, len(tiles), per_row)])
@@ -936,11 +961,17 @@ def CheckFolder(calibration):
 def Main(argv=None):
 	import cv2
 	p = argparse.ArgumentParser(prog="campy-cage", description="The cage (<calibration>.cage.json, which campy-live "
-		"uses) from the enclosure's own 1-inch grid, with no clicking; or, with --check, whether each camera's "
-		"picture matches its own calibration.")
+		"uses) from the enclosure's own 1-inch grid, with no clicking; with --check, whether each camera's "
+		"picture matches its own calibration; or, with --from-luc3d, the cage drawn in a LUC3D project's Define "
+		"Planes (docs/cage-file.md).")
 	p.add_argument("calibration", help="calibration.toml")
-	p.add_argument("where", help="a recording's folder (each camera's video, or a calibration recording's), or a "
-		"folder of pictures of the empty arena named after the cameras (mid.png or Camera0_mid.png)")
+	p.add_argument("where", nargs="?", default=None, help="a recording's folder (each camera's video, or a calibration "
+		"recording's), or a folder of pictures of the empty arena named after the cameras (mid.png or Camera0_mid.png); "
+		"not with --from-luc3d")
+	p.add_argument("--from-luc3d", default="", metavar="PROJECT.slp", help="the cage from a LUC3D project's Define "
+		"Planes (a plane named floor or ground, and its walls), moved into this calibration's world when the project's "
+		"cameras are this calibration's moved (Set as New Calibration)")
+	p.add_argument("--session", type=int, default=0, help="with --from-luc3d: the project's session (default 0)")
 	p.add_argument("--size", default="", help="the floor's size in inches, W,D (18,10): places a wall that has no grid "
 		"(a clear pane) from the opposite one")
 	p.add_argument("--height", type=float, default=None, help="the cage's height, mm (default: as high as the walls' "
@@ -959,6 +990,16 @@ def Main(argv=None):
 		"calibration better than its own")
 	a = p.parse_args(argv)
 	say = lambda text: print(text, flush=True)
+	if a.from_luc3d:
+		if a.where:
+			p.error("--from-luc3d takes no recording or pictures")
+		from campy import cagefile
+		try:
+			return cagefile.Import(a.calibration, a.from_luc3d, a.out or None, a.session, a.margin, say)
+		except (OSError, ValueError, KeyError) as e:
+			raise SystemExit("No cage from {}: {}".format(a.from_luc3d, e))
+	if not a.where:
+		p.error("give a recording's folder or a folder of pictures (or --from-luc3d)")
 	t0 = time.monotonic()
 	cameras = pose3d.LoadCalibration(a.calibration)
 	cagePath = a.out or pose3d.CagePath(a.calibration)

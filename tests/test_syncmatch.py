@@ -119,7 +119,7 @@ def test_the_command_reads_csv_and_npy_and_writes_frame_times(tmp_path, capsys):
 		out.write("rise_sample,fall_sample\n")
 		for a, b in zip(r, f):
 			out.write("{},{}\n".format(int(round(a * 25000)), int(round(b * 25000))))
-	summary, rows = syncmatch.Main([str(tmp_path / "edges.csv"), "--sync", str(tmp_path / "sync.json"),
+	summary, rows = syncmatch.Run([str(tmp_path / "edges.csv"), "--sync", str(tmp_path / "sync.json"),
 		"--sample-rate", "25000", "--frames", "1000"])
 	said = capsys.readouterr().out
 	assert summary["matched"] == n and summary["extra"] == 0 and summary["fit"] == "line"
@@ -133,9 +133,12 @@ def test_the_command_reads_csv_and_npy_and_writes_frame_times(tmp_path, capsys):
 	written = list(csv.DictReader(open(tmp_path / "edges_syncmatch.csv")))
 	assert sum(1 for row in written if row["note"].startswith("missing")) == summary["missing"] > 0
 	assert json.loads((tmp_path / "edges_syncmatch.json").read_text())["matched"] == n
+	# Sample numbers someone exported are taken as given: campy can't tell first samples from times already corrected
+	assert summary["edge_rounding_us"] == 0 and summary["edge_rounding_from"].startswith("none")
+	assert summary["sample_rate_hz"] is None and "Taken off" not in said
 	# The rises alone, in seconds, as an array
 	np.save(tmp_path / "rises.npy", r)
-	summary, _ = syncmatch.Main([str(tmp_path / "rises.npy"), "--sync", str(tmp_path / "sync.json")])
+	summary, _ = syncmatch.Run([str(tmp_path / "rises.npy"), "--sync", str(tmp_path / "sync.json")])
 	assert summary["matched"] == n
 
 
@@ -250,7 +253,7 @@ def test_the_command_reads_a_trigger_json_style_record(tmp_path):
 	r, f, n = recorder(SYNC, hours=0.1)
 	np.save(tmp_path / "edges.npy", np.c_[r, f])
 	(tmp_path / "trigger.json").write_text(json.dumps(dict(port="COM3", sync=SYNC)))
-	summary, _ = syncmatch.Main([str(tmp_path / "edges.npy"), "--sync", str(tmp_path / "trigger.json")])
+	summary, _ = syncmatch.Run([str(tmp_path / "edges.npy"), "--sync", str(tmp_path / "trigger.json")])
 	assert summary["matched"] == n and summary["seed"] == SYNC["seed"]
 
 
@@ -327,3 +330,140 @@ def test_a_segment_with_too_few_pulses_is_covered_by_the_line_before():
 	cmap = syncmatch.ClockMap.Fit(board, rec, 30)
 	assert len(cmap.lines) == 2 and np.isinf(cmap.bounds[0]) and cmap.bounds[1] == 60
 	assert np.allclose(cmap.ToRecorder([0.0, 10.0]), 3 + 1.001 * np.array([0.0, 10.0]))
+
+
+# ------------------------------------------------------------------ a .wav file with the sync line in one bit
+
+def wav_with_sync(path, sync, channel_bits, sample_rate=25000, seconds=45.0, offset_s=2.0, rate=1.0001, seed=3):
+	"""
+	A 16-bit PCM .wav file as an Avisoft UltraSoundGate writes one: noise in every channel, and bit 0 of the samples
+	carrying each channel's digital input. channel_bits: per channel, "sync" (the sync line, as a recorder whose clock
+	runs `rate` s per board s and whose board time 0 is offset_s into the file), "high" (an unwired input) or "noise".
+	It also starts in a pulse that isn't the sync line's and ends in another: neither is whole. Returns the sync
+	pulses whole in the file. Each edge shows at the first sample on its new level, after the edge, as a sampled
+	digital input shows it.
+	"""
+	import wave
+	rng = np.random.default_rng(seed)
+	n = int(seconds * sample_rate)
+	up, down = syncmatch.SyncEdges(sync, seconds * 1e6)
+	r = np.ceil((offset_s + rate * up / 1e6) * sample_rate).astype(np.int64)
+	f = np.ceil((offset_s + rate * down / 1e6) * sample_rate).astype(np.int64)
+	whole = (r > 200) & (f < n - 200)
+	line = np.zeros(n, np.int16)
+	for a, b in zip(r[whole], f[whole]):
+		line[a:b] = 1
+	line[:100] = 1 # in a pulse at the start
+	line[n - 50:] = 1 # and at the end
+	data = (rng.integers(-3000, 3000, size=(n, len(channel_bits))) & ~1).astype(np.int16)
+	for c, what in enumerate(channel_bits):
+		data[:, c] |= {"sync": line, "high": np.ones(n, np.int16), "noise": rng.integers(0, 2, n).astype(np.int16)}[what]
+	with wave.open(str(path), "wb") as w:
+		w.setnchannels(len(channel_bits))
+		w.setsampwidth(2)
+		w.setframerate(sample_rate)
+		w.writeframes(data.astype("<i2").tobytes())
+	return int(whole.sum())
+
+
+def test_a_wav_files_bit_0_is_the_sync_line_and_the_command_exits_0(tmp_path, capsys):
+	# An UltraSoundGate keeps channel N's digital input in bit 0 of its samples: the sync line on channel 2's, an
+	# unwired input (1 throughout) on channel 1's. The command reads the file itself, at the file's own rate, and
+	# exits 0: the console script exits with what Main returns, and before this change it returned its results,
+	# which Python printed as an error with status 1
+	n = wav_with_sync(tmp_path / "audio.wav", SYNC, ["high", "sync"])
+	(tmp_path / "sync.json").write_text(json.dumps(dict(SYNC, pin=7)))
+	assert syncmatch.Main([str(tmp_path / "audio.wav"), "--sync", str(tmp_path / "sync.json"), "--wav-channel", "2",
+		"--frames", "100"]) == 0
+	summary = json.loads((tmp_path / "audio_syncmatch.json").read_text())
+	assert summary["matched"] == summary["rises"] == n and summary["extra"] == 0 and summary["missing"] == 0
+	assert abs(summary["drift_ppm"] - 100) < 1
+	assert summary["residual_us_max"] <= 1e6 / 25000 # within one sample
+	assert abs(summary["recorder_s_at_board_0"] - 2.0) < 1 / 25000
+	with open(tmp_path / "audio_frames.csv") as f:
+		frames = list(csv.DictReader(f))
+	assert abs(float(frames[10]["recorder_s"]) - (2.0 + 1.0001 * 0.105)) < 1 / 25000
+	assert "matched to the board's plan" in capsys.readouterr().out
+
+
+def test_reading_a_wav_a_piece_at_a_time_finds_the_same_edges(tmp_path, monkeypatch):
+	wav_with_sync(tmp_path / "audio.wav", SYNC, ["sync"], seconds=20)
+	whole = syncmatch.ReadWavBit(str(tmp_path / "audio.wav"))
+	monkeypatch.setattr(syncmatch, "WAV_CHUNK_FRAMES", 997) # pieces that end inside pulses and on edges
+	pieces = syncmatch.ReadWavBit(str(tmp_path / "audio.wav"))
+	assert whole[2] == pieces[2] == 25000
+	assert np.array_equal(whole[0], pieces[0]) and np.array_equal(whole[1], pieces[1])
+	# The pulse the file starts in (fall at sample 100) and the one it ends in (no fall) are not among them
+	assert whole[0][0] > 100 and len(whole[0]) == len(whole[1]) and (whole[1] > whole[0]).all()
+
+
+def test_a_wav_without_the_sync_line_says_why(tmp_path):
+	wav_with_sync(tmp_path / "audio.wav", SYNC, ["high", "sync"])
+	(tmp_path / "sync.json").write_text(json.dumps(SYNC))
+	args = [str(tmp_path / "audio.wav"), "--sync", str(tmp_path / "sync.json")]
+	with pytest.raises(SystemExit, match="channel 1 has no whole pulse .it is 1 throughout.*unwired"):
+		syncmatch.Run(args) # channel 1: its digital input not wired
+	with pytest.raises(SystemExit, match="no channel 3: it has 2"):
+		syncmatch.Run(args + ["--wav-channel", "3"])
+	with pytest.raises(SystemExit, match="25000 a second, not --sample-rate 30000"):
+		syncmatch.Run(args + ["--wav-channel", "2", "--sample-rate", "30000"])
+
+
+def test_a_sampled_recorders_half_sample_is_taken_off_the_frame_times_and_never_off_the_pulses(tmp_path, capsys):
+	# An ideal sampled input shows each sync edge at the first sample on its new level, on average half a sample after
+	# the edge. Fitted at those samples, every frame time in _frames.csv came out half a sample late: 20 us at 25 kHz.
+	# The fit takes the half sample off; what the recorder recorded stays as it is
+	offset_s, rate, hz = 2.0, 1.0001, 25000
+	wav_with_sync(tmp_path / "audio.wav", SYNC, ["sync"], sample_rate=hz, seconds=120.0, offset_s=offset_s, rate=rate)
+	(tmp_path / "sync.json").write_text(json.dumps(dict(SYNC, pin=7)))
+	summary, rows = syncmatch.Run([str(tmp_path / "audio.wav"), "--sync", str(tmp_path / "sync.json"),
+		"--frames", "11000"])
+	with open(tmp_path / "audio_frames.csv") as f:
+		frames = list(csv.DictReader(f))
+	k = np.array([int(r["frame"]) for r in frames])
+	got_s = np.array([float(r["recorder_s"]) for r in frames])
+	true_s = offset_s + rate * syncmatch.FrameRule.Floor(SYNC["frame_period_us"]).RiseUs(k) / 1e6
+	err_us = (got_s - true_s) * 1e6
+	assert abs(err_us.mean()) < 4 # a tenth of a sample; half a sample (+20 us) before
+	assert np.abs(err_us).max() < 10
+	assert summary["edge_rounding_us"] == 20.0 and "read once per sample" in summary["edge_rounding_from"]
+	assert summary["sample_rate_hz"] == hz and "Taken off the fit and the frame times: 20.0 us" in capsys.readouterr().out
+	# Every pulse's row is the sample the recorder saw it at, which rounding gives back exactly...
+	with open(tmp_path / "audio_syncmatch.csv") as f:
+		seen = [r for r in csv.DictReader(f) if not r["note"].startswith("missing")]
+	first_samples, _, _ = syncmatch.ReadWavBit(str(tmp_path / "audio.wav"), 1, 0)
+	assert [round(float(r["recorder_s"]) * hz) for r in seen] == [int(s) for s in first_samples]
+	assert all(abs(float(r["recorder_s"]) * hz - round(float(r["recorder_s"]) * hz)) < 0.01 for r in seen)
+	# ...and less the rounding the .json states, it lands on the .json's fit, its residual away
+	a, b = summary["lines"][0]["a"], summary["lines"][0]["b"]
+	assert summary["fit"] == "line" and len(seen) > 150
+	for r in seen:
+		off_us = (float(r["recorder_s"]) - summary["edge_rounding_us"] / 1e6 - (a + b * float(r["board_s"]))) * 1e6
+		assert off_us == pytest.approx(float(r["residual_us"]), abs=1.0)
+
+
+@pytest.mark.parametrize("given", ["a .wav file", "edges in seconds"])
+def test_the_datas_own_delay_is_said_to_be_unmeasured_and_never_0(tmp_path, capsys, given):
+	# How late the sound sits in the file against the sync input is known for no recorder. A 0 would read as measured, and
+	# taking the edges' rounding for it would hide it
+	(tmp_path / "sync.json").write_text(json.dumps(dict(SYNC, pin=7)))
+	path = tmp_path / ("audio.wav" if given == "a .wav file" else "edges.npy")
+	if given == "a .wav file":
+		wav_with_sync(path, SYNC, ["sync"])
+	else:
+		np.save(path, recorder(SYNC, hours=0.02)[0])
+	syncmatch.Run([str(path), "--sync", str(tmp_path / "sync.json")])
+	text = (tmp_path / (path.stem + "_syncmatch.json")).read_text()
+	assert '"data_delay_us": null' in text and "not measured" in json.loads(text)["data_delay"]
+	assert "Not in these times: how late the recorder's own data" in capsys.readouterr().out
+
+
+def test_a_missing_pulses_row_is_where_the_recorder_would_have_shown_it(tmp_path):
+	# Beside the recorded pulses, so on their terms: the fit's time plus the edges' rounding
+	r, f, _ = recorder(SYNC, hours=0.05)
+	result = syncmatch.Match(np.delete(r, 40), SYNC, np.delete(f, 40), rounding_s=0.0)
+	late = syncmatch.Match(np.delete(r, 40) + 1e-3, SYNC, np.delete(f, 40) + 1e-3, rounding_s=1e-3)
+	assert late["offset_s"] == pytest.approx(result["offset_s"], abs=1e-9) # the rounding is off the fit
+	missing = [row for row in syncmatch.Rows(np.delete(r, 40) + 1e-3, np.delete(f, 40) + 1e-3, late) if "missing" in
+		row.get("note", "")]
+	assert min(abs(row["recorder_s"] - (r[40] + 1e-3)) for row in missing) < 50e-6

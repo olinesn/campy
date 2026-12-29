@@ -3,7 +3,9 @@ Each run records into a new folder, and never replaces files already there.
 
 Each run of campy-acquire records into a new folder inside videoFolder,
 named by the date and time it started: <videoFolder>/2026-10-18_17-30-05/
-(sessionFolder, on by default; MakeSessionFolder). So campy-acquire can be
+(sessionFolder, on by default; MakeSessionFolder); a calibration recording's
+(CalibrationRecording) ends in _calibration: 2026-10-18_17-30-05_calibration/
+(labelCalibrationFolder). So campy-acquire can be
 run again and again with the same config. sessionFolder False records into
 videoFolder itself, as campy always did, under the checks below. sessionPath
 records into a folder another program chose (campy-session), under the same
@@ -73,11 +75,17 @@ SESSION_FORMAT = "%Y-%m-%d_%H-%M-%S" # no colons: Windows paths cannot hold them
 # and sleap-anipose look for it (Calibration)
 CALIBRATION_WORD = "calibration"
 CALIBRATION_FOLDER = "calibration_images"
+# A calibration recording's own folder ends in this, after its date and time (2026-12-18_14-30-05_calibration), so
+# it is told from a recording wherever it is seen: beside other recordings, copied to a share, in LUC3D's file
+# list. The date stays first, so folders still sort by when they were made (calibrate.Newest). labelCalibrationFolder
+# False leaves it off (MakeSessionFolder)
+CALIBRATION_SUFFIX = "_calibration"
 
 TRIGGER_FILE = "trigger.json" # trigger.SaveStart
 SYNC_FILE = "sync.json" # the trigger's sync output: trigger.SaveStart, read by campy-syncmatch
 SESSION_FILE = "session.json" # how the recording was made: manifest.Session
-ALERTS_FILE = "alerts.log" # what the recording watch found: watch.Watch
+ALERTS_FILE = "alerts.log" # what the recording watch found: watch.Watch. Its alone: campy-session's devices' watch writes
+# alerts-devices.log (devicewatch.LOG) and campy-watch alerts-live.log, which are no files of the recording's
 RATCAM_FILES = ("ratcam_frames.csv", "ratcam_sync.csv") # ratcam.Logs
 SEGMENTS_FILE = "segments.csv" # segments.SEGMENTS_FILE (segments imports this module, so not the other way)
 # campy-box's logs in a recording's folder, as campy-session starts it (its --out): <BOX_LOGS>.events.jsonl,
@@ -105,6 +113,28 @@ def CalibrationCameras(params):
 	from campy import configurator
 	return [params["cameraNames"][n] for n in range(params["numCams"])
 		if Calibration(configurator.CameraParams(params, n))]
+
+
+def CalibrationNames(names):
+	"""Whether videoFilename (one name, or a list of one per camera) names a calibration video for any camera."""
+	names = names if isinstance(names, (list, tuple)) else [names]
+	return any(CALIBRATION_WORD in os.path.basename(str(n)).lower() for n in names)
+
+
+def CalibrationRecording(params):
+	"""
+	Whether a recording with these params is a calibration recording: any camera's videoFilename has "calibration" in
+	it. That name is what sends the videos into <camera>/calibration_images/, where calibrat3 (campy-calibrate),
+	sleap-anipose and LUC3D look for a calibration's videos, so it is the one sign every program already reads. The
+	post: calibrate: step is not (a calibration may be made later, by hand), nor is the experiment's title.
+	"""
+	return CalibrationNames(params.get("videoFilename", ""))
+
+
+def LabelCalibration(params):
+	# Whether a calibration recording's folder gets CALIBRATION_SUFFIX (labelCalibrationFolder, on by default)
+	value = params.get("labelCalibrationFolder", True)
+	return str(value).lower() not in ("false", "off", "0", "no", "none")
 
 
 def VideoFolder(cam_params):
@@ -214,12 +244,16 @@ def GivenSession(params):
 def MakeSessionFolder(params, now=None):
 	"""
 	Makes this run's folder inside videoFolder, named by the date and time
-	(local), and returns its path. A name already taken (two runs started in
+	(local), and returns its path. A calibration recording's (CalibrationRecording)
+	ends in _calibration (2026-12-18_14-30-05_calibration), unless
+	labelCalibrationFolder is False. A name already taken (two runs started in
 	the same second) gets _2, _3, ...: os.mkdir makes a folder only if it is
 	not there, so no two runs get the same one.
 	"""
 	base = params["videoFolder"]
 	stamp = time.strftime(SESSION_FORMAT, time.localtime(now))
+	if CalibrationRecording(params) and LabelCalibration(params):
+		stamp += CALIBRATION_SUFFIX
 	os.makedirs(base, exist_ok=True)
 	count = 1
 	while True:

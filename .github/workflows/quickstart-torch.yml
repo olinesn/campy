@@ -1,0 +1,33 @@
+# The Quickstart's PyTorch lines, resolved each week without installing anything: each platform's torch and
+# torchvision must still come as one build (tools/quickstart_retest/torch_check.py). PyTorch's indexes and PyPI move
+# between campy's releases: on 17 December 2026 PyPI's torch got ahead of every ROCm torchvision, and the page's AMD
+# line broke unnoticed until a re-test (pull request 762). A failure here means the page's step 1 needs a new line.
+name: Quickstart PyTorch lines
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays, 06:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - docs/quickstart.md
+      - tools/quickstart_retest/**
+      - .github/workflows/quickstart-torch.yml
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve each platform's torch line
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: python -m pip install "uv>=0.10"
+      - name: Resolve
+        run: python tools/quickstart_retest/torch_check.py docs/quickstart.md

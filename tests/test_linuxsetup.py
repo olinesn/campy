@@ -311,7 +311,7 @@ def test_launch_check_elsewhere(monkeypatch):
 	# preflight.Run with a FLIR camera where there is no sysfs (Windows, macOS): no access lines, nothing fails
 	not_linux(monkeypatch)
 	monkeypatch.setattr(preflight, "CheckEncoders", lambda cams, report, exe=None, encoders=None: {})
-	for name in ("CheckNvenc", "CheckCapacity", "CheckFrameRate", "CheckDisk", "CheckGige"):
+	for name in ("CheckNvenc", "CheckColorRange", "CheckCapacity", "CheckFrameRate", "CheckDisk", "CheckGige"):
 		monkeypatch.setattr(preflight, name, lambda *a, **k: None)
 	monkeypatch.setattr(preflight, "CheckJetson", lambda cams, report, probe=None: cams)
 	monkeypatch.setattr(preflight, "UsbDevices", lambda sysfs_root="/sys": None)

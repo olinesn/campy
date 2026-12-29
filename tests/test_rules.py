@@ -7,7 +7,7 @@ itself in real time on a pseudo-terminal (tests/arduino_sim live), with a
 simulated 60 Hz camera trigger.
 """
 
-import json, os, subprocess, sys, threading, time, types
+import json, os, signal, subprocess, sys, threading, time, types
 
 import numpy as np
 import pytest
@@ -15,6 +15,7 @@ import pytest
 from campy import clock, live, livefeed, liveresults, rules
 from campy.trigger import outputs
 
+from simboard import SimBoard
 from test_livefeed import name
 
 NODES = ["nose", "head", "tail"]
@@ -277,6 +278,20 @@ def test_release_switches_off_what_rules_switched_on():
 	assert not any(rule.holding for rule in r.rules)
 
 
+def test_release_switches_off_an_output_whose_switch_on_was_refused():
+	# campy-live gone (or its feed stale) while every "on" so far was refused as late: the board may still have the
+	# laser on from a switch-on it made that campy-rules heard no answer to, so the release sends "off" all the same,
+	# and the refused switch-on isn't sent again with the next set (laser: closed-loop light must never stick on)
+	r = build({"outputs": OUT, "regions": {"nest": NEST}, "rules": [
+		{"name": "m", "when": {"inside": {"region": "nest", "animal": 0, "node": "nose"}}, "do": {"output": "laser"}}]})
+	i = {0: {"nose": [50, 50, 10]}}
+	assert steps(r, [make_row(1, i)]) == [["on 2"]]
+	r.Refused("laser", "level")
+	assert [c[3] for c in r.Release()] == ["off 2"]
+	r.Refused("laser", "level") # a refusal heard after the release: nothing to send again
+	assert [c[3] for c in r.Step(make_row(2), 2 * 16_666_667)[1]] == []
+
+
 @pytest.mark.parametrize("config, words", [
 	({"outputs": {}}, "outputs: none"),
 	({"outputs": {"a": {"channel": 9}}}, "channel must be 0-7"),
@@ -431,22 +446,13 @@ def pty():
 	return master, slave
 
 
-def live_sim(outputs_sim, master, sim_log, env):
-	"""
-	The board's sketch in real time on the pty, once it is up: it said "ready"
-	(its power-up line, in sim_log). campy-rules gives a board 2 s to answer
-	"id", as a real one is running before campy-rules opens it; the first start
-	of a just-compiled simulator, on a busy computer (4 tests at once), took
-	longer now and then, and campy-rules rightly said the board didn't answer.
-	"""
-	with open(str(sim_log), "w") as log:
-		board_sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=log, env=env)
-	up = until(lambda: board_sim.poll() is not None or "ready campy_outputs" in sim_log.read_text(), 60)
-	if not up or board_sim.poll() is not None:
-		board_sim.kill()
-		board_sim.wait()
-		raise AssertionError("the simulated board didn't start: {}".format(sim_log.read_text()[-2000:]))
-	return board_sim
+def pause(process, seconds):
+	# The process held up, as a busy computer holds it up: stopped, then let go on
+	os.kill(process.pid, signal.SIGSTOP)
+	try:
+		time.sleep(seconds)
+	finally:
+		os.kill(process.pid, signal.SIGCONT)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
@@ -458,10 +464,14 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 	after that frame's trigger its pin rose, and campy-rules logs it.
 	"""
 	period_us = 16667
-	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
-	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us))
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	# SIM_CLOCK=host: the simulated board's clock is the computer's, as a real board's crystal. By default it stands
+	# still while the computer holds the simulator up, and on a busy CI runner it fell tens of ms behind between
+	# campy-rules' round trips (once a second): the frames, stamped by the clock map as it was, then seemed to come
+	# before their triggers once the map caught up (campy-rules matched frame 48 to trigger 47), or 60 ms old (refused
+	# as late). A real board's clock doesn't stop; the pauses below check the test with the simulator held up
+	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
 	prefix = name()
 	feed = Feed(prefix)
 	out = str(tmp_path / "live")
@@ -469,7 +479,7 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 		"outputs": {"mark": {"channel": 3, "pin": 5, "pulse_ms": 2}},
 		"rules": [{"name": "every6", "when": {"test": {"every": 6}}, "do": {"output": "mark", "action": "pulse"}}]}
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -499,15 +509,17 @@ def test_live_rules_switch_the_board_with_the_frame_and_its_latency(tmp_path, ou
 			# campy-rules rightly takes for another frame (frame_offset_changes)
 			rise = board.RiseHostNs(k)
 			feed.Write(make_row(k, t_ns=rise + 5_000_000 if rise is not None else clock.HostNs()))
+			if k % 6 == 2 and k < k0 + 2 + 18:
+				# The simulator held up for 30 ms, as a busy computer does, 3 times in 0.3 s (before
+				# campy-rules' next round trip), between pulses (every 6th frame): with the simulator's default clock,
+				# which leaves the 30 ms out, the clock map is 90 ms behind and every pulse after is refused as late
+				pause(board_sim.proc, 0.03)
 		time.sleep(0.3)
 	finally:
 		runner.stop.set()
 		thread.join(10)
 		feed.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
 	commands = [e for e in events if e["kind"] == "command"]
@@ -659,9 +671,111 @@ def test_board_refuses_an_older_or_newer_sketch():
 		outputs.Board(connection=FakePort(version=3), port="fake", heartbeat=0, sync=0)
 	with pytest.raises(outputs.BoardError, match=r"older campy_outputs \(version 4\).*needs version 5.*USB link.*Upload"):
 		outputs.Board(connection=FakePort(version=4), port="fake", heartbeat=0, sync=0)
-	with pytest.raises(outputs.BoardError, match=r"newer campy_outputs \(version 6\).*Update campy"):
-		outputs.Board(connection=FakePort(version=6), port="fake", heartbeat=0, sync=0)
+	with pytest.raises(outputs.BoardError, match=r"newer campy_outputs \(version 7\).*Update campy"):
+		outputs.Board(connection=FakePort(version=7), port="fake", heartbeat=0, sync=0)
 	assert "not campy_outputs version 5" in outputs.Mismatch("fake", "ok something 2")
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_board_works_with_a_version_5_and_a_version_6_sketch(version):
+	# A rig's campy moves on before its board gets the new sketch: at the first connect, and when a link that failed is
+	# opened again (relink), which asks the version too
+	class Port(FakePort):
+		stalled = False
+
+		def write(self, data):
+			if self.stalled:
+				raise OSError("Write timeout")
+			super().write(data)
+
+	first, second, said = Port(version), Port(version), []
+	board = outputs.Board(connection=first, port="fake", sync=0, relink=5.0, opener=lambda: second,
+		listener=lambda kind, fields, heard_ns, line: said.append((kind, fields)))
+	try:
+		assert board.version == version
+		first.stalled = True # the next heartbeat fails
+		assert until(lambda: any(k == "relink" and f[0] == "back" for k, f in said), 5), said
+		assert not board.lost and board.connection is second
+	finally:
+		board.Close(off=False)
+
+
+def test_a_board_another_link_has_is_said():
+	# campy_outputs 6 answers "err busy <link>" to the id of the link that doesn't have the board: that is what is said,
+	# not that the sketch is missing
+	class BusyPort(FakePort):
+		def write(self, data):
+			with self.lock:
+				self.written.append(data.decode().strip())
+				self.incoming.append(b"err busy uart\r\n")
+
+	opened = []
+	with pytest.raises(outputs.BoardBusy, match=r"is in use from its UART .*link release"):
+		outputs.Board(port="fake", opener=lambda: opened.append(BusyPort()) or opened[-1], heartbeat=0, sync=0)
+	assert len(opened) == outputs.OPEN_TRIES + 1 # asked a few times: the other side may just have gone quiet
+
+
+
+class TakenPort(FakePort):
+	"""A board that says it was taken by the other link before it answers each id, as campy_outputs 6 does until the
+	link that lost it goes on."""
+
+	def write(self, data):
+		if data.decode().strip() == "id":
+			self.Say("link 123456 taken uart")
+		super().write(data)
+
+
+def test_a_board_the_other_link_took_is_lost_even_if_it_can_be_had_back():
+	# The other side may have set other pins, trains and a watchdog, and going on would drive what isn't this program's
+	# setup (found by the review of pull request 857). Told as it happens: no relink is tried
+	first, opened, said = FakePort(), [], []
+	board = outputs.Board(connection=first, port="fake", heartbeat=0, sync=0, relink=5.0,
+		opener=lambda: opened.append(FakePort()) or opened[-1],
+		listener=lambda kind, fields, heard_ns, line: said.append((kind, fields)))
+	try:
+		first.Say("link 123456 taken uart")
+		assert until(lambda: board.lost, 5) and not opened
+		assert "taken over from its UART" in [f for k, f in said if k == "lost"][0][0], said
+	finally:
+		board.Close(off=False)
+
+
+def test_a_board_that_goes_deaf_is_asked_again_and_a_loss_it_never_heard_of_is_found():
+	# The line that says so can be lost (a stalled USB link takes nothing): writes still go, and nothing comes back.
+	# The clock question that gets no answer, with nothing else heard, makes it a link that failed; the board then says
+	# with its id that the other link had it
+	class Deaf(FakePort):
+		deaf = False
+
+		def write(self, data):
+			if self.deaf:
+				with self.lock:
+					self.written.append(data.decode().strip())
+			else:
+				super().write(data)
+
+	first, second, said = Deaf(), TakenPort(), []
+	board = outputs.Board(connection=first, port="fake", sync=0.1, relink=10.0, opener=lambda: second,
+		listener=lambda kind, fields, heard_ns, line: said.append((kind, fields)))
+	try:
+		first.deaf = True
+		assert until(lambda: board.lost, 10), said
+		assert ["down"] == [f[0] for k, f in said if k == "relink"] and "said nothing" in said[-2][1][1], said
+		assert "taken over from its UART" in said[-1][1][0], said
+	finally:
+		board.Close(off=False)
+
+
+def test_a_new_program_isn_t_told_of_an_earlier_one_s_loss():
+	# campy-box started again after its board was taken and given back: the board still says so with each id until it is
+	# told something. This program has everything to say yet
+	board = outputs.Board(connection=TakenPort(), port="fake", heartbeat=0, sync=0, relink=5.0)
+	try:
+		time.sleep(0.1)
+		assert board.version == outputs.VERSION and not board.lost and board.taken is None
+	finally:
+		board.Close(off=False)
 
 
 def test_a_lost_answer_never_goes_to_the_wrong_command():
@@ -705,6 +819,83 @@ def test_frame_match_reads_only_the_last_rises_and_keeps_its_delays_bounded(monk
 	s = rules.Stats(delays)
 	assert s["n"] == 2000 and s["max"] == round(values.max(), 3) and s["min"] == round(values.min(), 3)
 	assert s["p50"] == pytest.approx(np.percentile(values, 50), rel=2e-3)
+
+
+def run_frame_match(sets=120, stamp=lambda f, rise: rise + 5_000_000, campy_frame=lambda f: f):
+	"""
+	FrameMatch on a board whose camera triggers rise every 16.667 ms (60 Hz),
+	its clock the host's, each trigger reported 1 ms after it rose. Board frame
+	f reaches the host at stamp(f, its trigger's host time) (5 ms after it, as a
+	camera's does), as campy's frame campy_frame(f), and its set is matched 8 ms
+	later. Returns the match, the board frame each set named (k) beside its own,
+	what it said and its events.
+	"""
+	import collections
+	period = 16_667_000
+	board = types.SimpleNamespace(rises=collections.OrderedDict(),
+		clock=types.SimpleNamespace(HostNs=lambda us: None if us is None else us * 1000, RoundTrip=lambda: 500_000))
+	board.RiseHostNs = lambda k: board.clock.HostNs(board.rises.get(k))
+	said, events = [], []
+	match = rules.FrameMatch(board, said.append, events.append)
+	named = []
+	for f in range(1, sets + 1):
+		first = stamp(f, f * period)
+		now = first + 8_000_000
+		k = next(reversed(board.rises), 0) + 1
+		while k * period + 1_000_000 <= now:
+			board.rises[k] = k * period // 1000
+			k += 1
+		named.append((match.K(campy_frame(f), first)[0], f))
+		match.Check()
+	return match, named, said, events
+
+
+@pytest.mark.parametrize("why, stamp", [
+	# One set stamped 4 frames late: the host held campy's grab loop up for that one frame. Before, the offset went
+	# to +4 for the next set (its command named a trigger 4 frames on, which the board couldn't check against its
+	# bound) and back, 2 changes
+	("one late", lambda f, rise: rise + (4 * 16_667_000 if f == 50 else 5_000_000)),
+	# One set stamped 4 ms before its trigger: the clock map off for a moment. Before, the offset went to -1 and
+	# stayed there (a frame late is still within 3 frames): every later command named the trigger before its own,
+	# its after_us a frame too long and the board's bound a frame shorter
+	("one early", lambda f, rise: rise + (-4_000_000 if f == 50 else 5_000_000)),
+	# The host held the grab loop up 120 ms at frame 50, then the frames waiting caught up, 2 ms apart: each set
+	# late by less than the one before. Before, 8 changes, 8 of the sets after it naming a later trigger than their
+	# own (a pose over 40 ms old, sent as a fresh one's)
+	("hold-up 120 ms", lambda f, rise: max(rise + 5_000_000, 50 * 16_667_000 + 120_000_000 + (f - 50) * 2_000_000)
+		if f >= 50 else rise + 5_000_000),
+	("hold-up 1 s", lambda f, rise: max(rise + 5_000_000, 50 * 16_667_000 + 1_000_000_000 + (f - 50) * 2_000_000)
+		if f >= 50 else rise + 5_000_000),
+])
+def test_frame_match_keeps_its_offset_through_one_set_out_of_line(why, stamp):
+	# Out of line on its own, a set doesn't move the offset: every set names its own trigger, so the board's late
+	# check and after_us are by the right trigger, and the summary's frame_offset_changes stays 0
+	match, named, said, events = run_frame_match(stamp=stamp)
+	assert [(k, f) for k, f in named if k != f] == [], why
+	assert (match.offset, match.changes, said, events) == (0, 0, [], []), why
+
+
+def test_frame_match_takes_another_offset_once_sets_in_a_row_agree():
+	# campy lost 3 frames at the board's frame 50: from there campy's frame f is the board's f + 3. Each set says so,
+	# and the third in a row moves the offset, once (2 sets later than before: those name a trigger 3 frames before
+	# their own, which the board refuses as late: no output, rather than a late one)
+	assert rules.REMATCH_SETS == 3
+	match, named, said, events = run_frame_match(campy_frame=lambda f: f if f < 50 else f - 3)
+	assert [f for k, f in named if k != f] == [50, 51, 52]
+	assert all(k == f - 3 for k, f in named if k != f)
+	assert (match.offset, match.changes) == (3, 1)
+	assert [(e["kind"], e["offset"], e["was"], e["sets"]) for e in events] == [("rebase", 3, 0, 3)]
+	assert len(said) == 1 and "offset 3" in said[0] and "3 sets in a row" in said[0], said
+	# The board started counting 100 frames after the recording: campy's frame f is the board's f - 100, from the
+	# first set on. The first set comes before the board has 2 triggers to measure the period by, so it can't say;
+	# the next 3 do (before: sets 1 and 2 named the wrong trigger)
+	match, named, said, events = run_frame_match(campy_frame=lambda f: f + 100)
+	assert [f for k, f in named if k != f] == [1, 2, 3, 4]
+	assert (match.offset, match.changes) == (-100, 1)
+	# A set that fits the offset in between starts the count again: 2 out of line, 1 in, 2 out is no change
+	odd = {50, 51, 53, 54}
+	match, named, said, events = run_frame_match(stamp=lambda f, rise: rise + (-4_000_000 if f in odd else 5_000_000))
+	assert (match.offset, match.changes, [f for k, f in named if k != f]) == (0, 0, [])
 
 
 class SketchPort:
@@ -850,6 +1041,10 @@ def test_after_the_watchdog_the_rules_start_over_and_the_session_trains_again(mo
 		for k in range(1, 6):
 			feed.Write(make_row(k, IN_NEST, t_ns=clock.HostNs()))
 			time.sleep(1 / 60)
+		# Sets 1-5 decided before the board says its watchdog fired. On a busy CI runner (Windows, 8 December) the
+		# decision loop hadn't read set 1 yet when it heard the wd: it rightly started the session's train again
+		# first ("run 1 -1" twice), then switched the laser on with set 1, and this test failed on the order
+		assert until(lambda: runner.counts["rows"] >= 5, 30)
 		port.Say("wd 123456") # the board's watchdog switched everything off
 		# Waited for, not slept on: the wd heard (the board's reading thread) and dealt with (the decision loop
 		# clears watchdog_fired as it sends the release and the session's train). After a fixed 50 ms, a busy runner
@@ -1218,18 +1413,22 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 	# watchdog_ms 500 here, not the usual 250: the simulated board and campy-rules are two processes on a CI runner
 	# that runs 4 tests at once, and a 250 ms stall of either one (the simulator checks its watchdog before reading
 	# what came while it was held up) now and then fired it (ARM runner, November 2026). How campy-rules itself keeps
-	# the heartbeat's pace through the gap is checked from its own log of what it sent, below
-	master, slave = pty()
+	# the heartbeat's pace through the gap is checked from its own log of what it sent, below.
+	# SIM_CLOCK=host, as in test_live_rules_switch_the_board_with_the_frame_and_its_latency (#699): a real board's clock
+	# goes on whatever holds its sketch up, and the simulator's default clock doesn't. On a busy CI runner it fell 70 to
+	# 600 ms behind the computer's, campy-rules' clock map put each trigger that much too early, and every "on" was
+	# rightly refused as late (bound_ms 60) and sent again with the next set: ['on', 'on', 'on', ...] (CI, 5, 10 and
+	# 17 December 2026). The simulator is held up below before each run of sets, so every run checks that case
 	sim_log = tmp_path / "sim.log"
-	env = dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000")
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	env = dict(os.environ, SIM_INPUT="10:300000:16667:3000:100000", SIM_CLOCK="host")
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
 	prefix = name()
 	cams = CameraRings(prefix)
 	feed = Feed(prefix, rings=cams.names)
 	out = str(tmp_path / "live")
 	config = dict(LASER_RULE, board={"trigger_pin": 10, "bound_ms": 60, "watchdog_ms": 500})
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -1243,9 +1442,18 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 			assert until(lambda: k in board.rises, 10)
 			rise = board.RiseHostNs(k)
 			feed.Write(make_row(k, IN_NEST, t_ns=rise + 5_000_000 if rise is not None else clock.HostNs()))
+
+	def held_up():
+		# The simulator held up for 30 ms, as a busy computer does, 3 times in 0.3 s: on its default clock, which leaves
+		# the 90 ms out, every set after is refused as late
+		for _ in range(3):
+			time.sleep(0.07)
+			pause(board_sim.proc, 0.03)
 	try:
 		assert until(lambda: runner.board is not None and len(runner.board.rises) >= 5 and
 			runner.board.clock.Ready(), 30)
+		board = runner.board
+		held_up()
 		rows(10)
 		time.sleep(0.05)
 		marks["gone"] = clock.HostNs()
@@ -1255,6 +1463,7 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 		marks["back"] = clock.HostNs()
 		feed.publisher = feed.Publisher()
 		assert until(lambda: runner.results is not None, 30)
+		held_up()
 		rows(10)
 		time.sleep(0.2)
 	finally:
@@ -1262,10 +1471,7 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 		thread.join(10)
 		feed.Close()
 		cams.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	# What campy-rules sent the board through the gap, on its own clock: the heartbeat at its usual pace
 	# (HEARTBEAT_S, 50 ms), quiet for 200 ms or more at most once (a busy runner), never for 500. This is what
@@ -1280,8 +1486,24 @@ def test_the_board_sketch_keeps_the_session_train_and_never_fires_its_watchdog_w
 	assert runner.counts["watchdog"] == 0, (pace, said)
 	assert not [w for w in board_log if w[1:2] == ["wd"]], pace # the board never said wd
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
-	laser = [e["command"].split()[0] for e in events if e["kind"] == "command" and e["output"] == "laser"]
-	assert laser[:3] == ["on", "off", "on"], laser # (then off once the test's sets stop: stale)
+	laser = [e for e in events if e["kind"] == "command" and e["output"] == "laser"]
+	answers = [(e["command"], e.get("answer")) for e in laser]
+	# What the board did: on, off, on (then off once the test's sets stop: stale). A switch-on refused as late
+	# (campy-rules' bound_ms, or the board's "err late": a set held up on a busy runner) is no switch: it is logged,
+	# and sent again with the next set while the rule holds (test_refused_switch_ons_are_sent_again_with_the_next_sets)
+	ok = [(e.get("answer") or "").startswith("ok ") for e in laser]
+	done = [e["command"].split()[0] for e, made in zip(laser, ok) if made]
+	assert done[:3] == ["on", "off", "on"], answers
+	upto = [i for i, made in enumerate(ok) if made][2] # (an answer to the last stale "off" may not come before the stop)
+	refused = [e for e, made in zip(laser[:upto], ok) if not made]
+	assert all(e["action"] == "on" and e["answer"].startswith(("late ", "err late ")) for e in refused), answers
+	# The laser's own pin on the board (pin 4): high with the first sets, low within campy-live's gap, high again
+	pin4 = [(int(w[0]), int(w[2])) for w in (line.split() for line in sim_log.read_text().splitlines())
+		if len(w) == 3 and w[0].isdigit() and w[1] == "4"]
+	assert any(level for _, level in pin4), pin4
+	changes = pin4[[level for _, level in pin4].index(1):] # from its first rise (setup's alloff set it low before)
+	assert [level for _, level in changes][:3] == [1, 0, 1], changes
+	assert marks["gone"] < board.clock.HostNs(changes[1][0]) < marks["back"], (changes, marks)
 	# The session's train (violet, pin 3, every 2nd frame) pulsed all through the gap: ~30 pulses a second
 	pin3 = [line.split() for line in sim_log.read_text().splitlines() if line.split()[1:3] == ["3", "1"]]
 	assert len(pin3) >= 40
@@ -1355,10 +1577,9 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 	rules see it with the next set, and the reward pulse follows.
 	"""
 	period_us = 16667
-	master, slave = pty()
 	sim_log = tmp_path / "sim.log"
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000;30:500000:250000:40000:1000".format(period_us))
-	board_sim = live_sim(outputs_sim, master, sim_log, env)
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
 	prefix = name()
 	feed = Feed(prefix)
 	out = str(tmp_path / "live")
@@ -1366,7 +1587,7 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 		"outputs": {"reward": {"channel": 3, "pin": 5, "pulse_ms": 2}}, "inputs": POKE,
 		"rules": [{"name": "poke", "when": {"input": "poke"}, "do": {"output": "reward", "action": "pulse"}}]}
 	args = args_for(prefix, out)
-	args.port = os.ttyname(slave)
+	args.port = board_sim.port
 	runner = rules.Runner(args, config)
 	said = []
 	runner.say = said.append
@@ -1388,10 +1609,7 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 		runner.stop.set()
 		thread.join(10)
 		feed.Close()
-		board_sim.terminate()
-		board_sim.wait()
-		os.close(slave)
-		os.close(master)
+		board_sim.close()
 	assert result.get("code") == 0, said
 	events = [json.loads(l) for l in open(out + ".events.jsonl")]
 	pokes = [e for e in events if e["kind"] == "input" and e["active"] == 1]
@@ -1412,3 +1630,425 @@ def test_live_rules_reward_pokes_from_the_board(tmp_path, outputs_sim):
 	summary = json.load(open(out + ".json"))
 	assert summary["inputs"]["poke"]["went_active"] == len(pokes) and summary["counts"]["inputs"] >= 2 * len(pokes) - 1
 	assert any(l.startswith("> in 0 100 1 0 1000") for l in [x.split(" ", 1)[1] for x in open(out + ".board.txt")])
+
+
+# ---------------------------------------------------------------- light: an LED in a camera's view
+
+LIT = [20, 10, 8, 6] # the LED's region in cam1's frames: x, y, w, h
+
+
+class LightCams:
+	"""A recording's camera rings (campy's camera processes make them), cam1 seeing an LED at LIT, dark or lit."""
+
+	def __init__(self, prefix, shape=(48, 64, 1), slots=8, frame_rate=60.0):
+		self.names = ["{}-{}".format(prefix, i) for i in range(len(CAMERAS))]
+		self.shape = shape
+		description = json.dumps({"kind": livefeed.CAMERA_KIND, "pid": os.getpid()})
+		self.writers = [livefeed.RingWriter(n, shape, np.uint8, slots, frameRate=frame_rate, camera=i,
+			cameraName=CAMERAS[i], description=description) for i, n in enumerate(self.names)]
+
+	def Write(self, k, gray=10, host_ns=None):
+		# Frame k of every camera, all dark (10) but cam1's LED region, at gray
+		dark = np.full(self.shape, 10, np.uint8)
+		lit = dark.copy()
+		x, y, w, h = LIT
+		lit[y:y + h, x:x + w] = gray
+		for i, writer in enumerate(self.writers):
+			writer.Write(lit if i == 1 else dark, k, host_ns or clock.HostNs())
+
+	def Close(self):
+		for writer in self.writers:
+			writer.Close()
+
+
+@pytest.fixture
+def light_cams():
+	made = []
+
+	def Make(prefix=None, **kwargs):
+		cams = LightCams(prefix or name(), **kwargs)
+		made.append(cams)
+		return cams
+	yield Make
+	for cams in made:
+		cams.Close()
+
+
+def light_rules(above=150, leave=None, roi=LIT, output="laser"):
+	light = {"camera": "cam1", "roi": roi, "above": above}
+	if leave is not None:
+		light["leave"] = leave
+	return {"outputs": {"laser": {"channel": 2, "pin": 4}, "mark": {"channel": 3, "pin": 5, "pulse_ms": 2}},
+		"rules": [{"name": "led", "when": {"light": light}, "do": {"output": output}}]}
+
+
+def light_of(r):
+	(light,) = r.frames.lights
+	return light
+
+
+@pytest.mark.parametrize("light, words", [
+	(5, r"light is \{camera, roi"),
+	({"roi": LIT, "above": 100}, "needs camera"),
+	({"camera": "cam9", "roi": LIT, "above": 100}, "no camera 'cam9'"),
+	({"camera": "cam1", "above": 100}, "needs roi"),
+	({"camera": "cam1", "roi": [1, 2, 3], "above": 100}, r"roi is \[x, y, w, h\]"),
+	({"camera": "cam1", "roi": [0, 0, 0, 4], "above": 100}, r"roi is \[x, y, w, h\]"),
+	({"camera": "cam1", "roi": [-1, 0, 4, 4], "above": 100}, r"roi is \[x, y, w, h\]"),
+	({"camera": "cam1", "roi": [0.5, 0, 4, 4], "above": 100}, r"roi is \[x, y, w, h\]"),
+	({"camera": "cam1", "roi": [True, 0, 4, 4], "above": 100}, r"roi is \[x, y, w, h\]"),
+	({"camera": "cam1", "roi": LIT}, "needs above"),
+	({"camera": "cam1", "roi": LIT, "above": "bright"}, "is not a number"),
+	({"camera": "cam1", "roi": LIT, "above": 100, "leave": 120}, "leave must be at most above"),
+	({"camera": "cam1", "roi": LIT, "above": 100, "threshold": 50}, "light has no threshold"),
+])
+def test_a_bad_light_condition_says_why(light, words):
+	with pytest.raises(rules.RulesError, match=words):
+		build({"outputs": OUT, "rules": [{"name": "led", "when": {"light": light}, "do": {"output": "laser"}}]})
+
+
+def test_a_light_region_outside_the_cameras_frames_is_refused_at_start(light_cams):
+	cams = light_cams() # 64 x 48 frames
+	r = rules.Rules(light_rules(roi=[60, 40, 8, 6]), desc(), rules.Frames(cams.names))
+	with pytest.raises(rules.RulesError, match=r"rule led: the region \[60, 40, 8, 6\] is outside camera cam1's "
+			r"frames \(64 x 48 pixels\)"):
+		r.frames.Start(40, 60)
+	r.Close()
+
+
+def test_light_is_the_regions_mean_above_below_and_with_hysteresis(light_cams):
+	# above 150, leave 100: on above 150; while on, off only at 100 or below; while off, 140 stays off
+	cams = light_cams()
+	said = []
+	r = rules.Rules(light_rules(above=150, leave=100), desc(), rules.Frames(cams.names, said.append))
+	r.frames.Start(40, 60) # 8 frames at 60 fps (133 ms) hold a 40 ms bound: nothing said
+	light = light_of(r)
+	grays = [10, 200, 120, 160, 100, 140, 151]
+	for k, gray in enumerate(grays, 1):
+		cams.Write(k, gray)
+	got = []
+	for k in range(1, len(grays) + 1):
+		values, commands = r.Step(make_row(k), k * 16_666_667)
+		got.append((values[0], light.value, [c[3] for c in commands]))
+	assert got == [(0, 10.0, []), (1, 200.0, ["on 2"]), (1, 120.0, []), (1, 160.0, []), (0, 100.0, ["off 2"]),
+		(0, 140.0, []), (1, 151.0, ["on 2"])]
+	assert said == [] and light.read == 7 and not any(light.missing.values())
+	assert (light.low, light.high) == (10.0, 200.0)
+	r.Close()
+
+
+def test_light_takes_the_mean_over_the_region_and_its_channels(light_cams):
+	cams = light_cams(shape=(48, 64, 3))
+	frame = np.zeros((48, 64, 3), np.uint8)
+	frame[10:16, 20:28] = [30, 60, 90] # the region: its channels' mean is 60
+	frame[16:22, 20:28] = 180 # below it, half of a region twice as tall
+	cams.writers[1].Write(frame, 1, clock.HostNs())
+	r = rules.Rules(light_rules(above=59.5), desc(), rules.Frames(cams.names))
+	assert light_of(r)(make_row(1), False) is True and light_of(r).value == 60.0
+	tall = rules.Rules(light_rules(roi=[20, 10, 8, 12]), desc(), rules.Frames(cams.names))
+	assert light_of(tall)(make_row(1), False) is False and light_of(tall).value == 120.0 # (60 + 180) / 2
+	r.Close()
+	tall.Close()
+
+
+def test_light_reads_the_cameras_own_frame_and_is_unknown_for_a_camera_left_out(light_cams):
+	cams = light_cams()
+	for k, gray in [(12, 10), (13, 200)]:
+		cams.Write(k, gray)
+	said = []
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names, said.append))
+	light = light_of(r)
+	row = make_row(13)
+	assert light(row, False) is True
+	# cam1 lost a frame before: its own frame of set 14 is numbered 13 (cam_frame), the others' 14
+	row = make_row(14)
+	row["cam_frame"] = [14, 13, 14]
+	assert light(row, False) is True and light.read == 2
+	row = make_row(15)
+	row["cam_frame"] = [15, 12, 15]
+	assert light(row, False) is False
+	# campy-live left cam1 out of the set (its feed stalled): cam_frame -1 and host_ns 0, so unknown, never a guess
+	row = make_row(16)
+	row["cam_frame"] = [16, -1, 16]
+	assert light(row, False) is None and np.isnan(light.value)
+	row = make_row(17)
+	row["host_ns"][1] = 0
+	assert light(row, False) is None
+	assert light.missing["not_in_set"] == 2 and len(said) == 1 and "left camera cam1 out of set 16" in said[0]
+	r.Close()
+
+
+def test_light_is_unknown_when_its_frame_was_replaced_is_not_there_yet_or_is_being_written(light_cams):
+	cams = light_cams() # 8 slots
+	said = []
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names, said.append))
+	light = light_of(r)
+	for k in range(1, 21):
+		cams.Write(k, 200)
+	assert light(make_row(5), False) is None    # its slot holds frame 13 now: replaced
+	assert light(make_row(13), False) is True   # still there
+	assert light(make_row(25), False) is None   # not written yet: its slot holds frame 17
+	# Frame 20, as the camera begins writing frame 28 into its slot (begin first, then the frame, then end): left alone
+	cams.writers[1].ring.slotFields[20 % 8, livefeed.BEGIN] = 28
+	assert light(make_row(20), False) is None
+	assert light.missing == dict(not_in_set=0, replaced=1, replaced_while_read=1, not_yet=1, no_feed=0, outside=0)
+	assert light.read == 1 and len(said) == 3, said
+	assert "camera cam1's frame 5 was replaced in its live feed (by frame 13) before its set's results came" in said[0], said
+	assert "The feed holds 8 frames, 133 ms at 60 fps; liveFeedSlots sets how many." in said[0], said
+	assert "hasn't got frame 25 (that slot holds frame 17)" in said[1], said
+	assert "frame 20 was being replaced in its live feed as campy-rules read it" in said[2], said
+	# A rule on it: unknown keeps the rule as it was for missing_ms, then false; never switches on from it
+	r2 = rules.Rules(light_rules(), desc(), rules.Frames(cams.names))
+	assert all(c == [] for c in steps(r2, [make_row(k) for k in range(1, 13)]))
+	r.Close()
+	r2.Close()
+
+
+def test_a_lit_frame_replaced_before_its_results_came_makes_the_rule_switch_on_at_the_next_lit_frame(light_cams):
+	# The LED lit for frames 10 to 15. Sets 1 to 9 come in time; then the camera writes frames 10 to 18 before set
+	# 10's results come (a slow set): frame 10's slot (8 slots) holds frame 18 by then. Its light is unknown, which
+	# keeps the rule off, and the rule switches on at frame 11, the first lit frame still in the feed: a latency
+	# measurement would see the slow set as one frame more of wait, not as a miss
+	cams = light_cams() # 8 slots
+	said = []
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names, said.append))
+	light = light_of(r)
+	got = {}
+	for k in range(1, 10):
+		cams.Write(k, 10)
+		got[k] = r.Step(make_row(k), k * 16_666_667)
+	for k in range(10, 19):
+		cams.Write(k, 200 if k <= 15 else 10)
+	for k in range(10, 19):
+		got[k] = r.Step(make_row(k), k * 16_666_667)
+	commands = {k: [c[3] for c in got[k][1]] for k in got if got[k][1]}
+	assert commands == {11: ["on 2"], 16: ["off 2"]}, commands
+	assert [got[k][0][0] for k in range(9, 17)] == [0, -1, 1, 1, 1, 1, 1, 0]
+	assert light.missing["replaced"] == 1 and light.read == 17
+	assert "camera cam1's frame 10 was replaced in its live feed (by frame 18)" in said[0], said
+	r.Close()
+
+
+@pytest.mark.parametrize("slots, fps, bound_ms, need", [(8, 60, 200, 13), (12, 60, 200, 13), (30, 150, 200, 31),
+	(13, 60, 200, 0), (31, 150, 200, 0), (8, 60, 40, 0), (8, 150, 40, 0), (8, 30, 40, 0), (8, 60, 0, 0)])
+def test_light_refuses_to_start_on_a_feed_shorter_than_bound_ms_needs(light_cams, slots, fps, bound_ms, need):
+	# A light rule measures latency: a feed that doesn't hold a set's frame for the whole bound would count a slow
+	# set as wait. 8 frames (the default) hold the default 40 ms bound at 30, 60 and 150 fps; 200 ms needs 13 at
+	# 60 fps and 31 at 150 (bound_ms x fps / 1000, and one to spare); bound_ms 0: no bound, nothing to hold
+	cams = light_cams(slots=slots, frame_rate=float(fps))
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names))
+	if need:
+		with pytest.raises(rules.RulesError, match=r"camera cam1's live feed holds {} frames, \d+ ms at {} fps, and "
+				r"bound_ms \({} ms\) needs {}\..* liveFeedSlots: {} or more, or lower bound_ms".format(
+				slots, fps, bound_ms, need, need)):
+			r.frames.Start(bound_ms, fps)
+	else:
+		r.frames.Start(bound_ms, fps)
+	r.Close()
+
+
+def test_light_says_once_when_the_next_recordings_feed_is_too_short_and_reads_on(light_cams, monkeypatch):
+	# Start checked the first recording's feeds; the next recording's, made again shorter, can't stop campy-rules
+	# then: said once, and its sets read as they come
+	monkeypatch.setattr(rules, "LIGHT_RETRY_S", 0.0)
+	prefix = name()
+	cams = light_cams(prefix, slots=16)
+	said = []
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names, said.append))
+	r.frames.Start(200, 60)
+	light = light_of(r)
+	cams.Write(1, 200)
+	assert light(make_row(1), False) is True and said == []
+	cams.Close()
+	again = light_cams(prefix, slots=8)
+	for k in (1, 2, 3):
+		again.Write(k, 200)
+	got = [light(make_row(k), False) for k in (1, 2, 3)]
+	assert got[-1] is True and set(got) <= {None, True}, got
+	short = [l for l in said if "liveFeedSlots: 13 or more" in l]
+	assert len(short) == 1 and "camera cam1's live feed holds 8 frames, 133 ms at 60 fps" in short[0], said
+	r.Close()
+
+
+def test_light_waits_for_a_feed_that_cant_be_opened_and_opens_a_new_recordings_again(light_cams, monkeypatch):
+	monkeypatch.setattr(rules, "LIGHT_RETRY_S", 0.0)
+	prefix = name()
+	names = ["{}-{}".format(prefix, i) for i in range(len(CAMERAS))]
+	said = []
+	r = rules.Rules(light_rules(), desc(), rules.Frames(names, said.append))
+	r.frames.Start(40, 60) # no feed yet: said, and tried again later
+	light = light_of(r)
+	assert light(make_row(1), False) is None and light.missing["no_feed"] == 1
+	assert len(said) == 1 and "camera cam1's live feed {}-1 can't be opened".format(prefix) in said[0], said
+	cams = light_cams(prefix)
+	cams.Write(2, 200)
+	assert light(make_row(2), False) is True
+	# The recording ends, and the next one makes its rings again, frames from 1: campy-rules lets go of the ended
+	# feed and opens the new one (POSIX: a new ring of that name; Windows: the same memory, made again)
+	cams.Close()
+	again = light_cams(prefix)
+	for k in (1, 2, 3):
+		again.Write(k, 200)
+	got = [light(make_row(k), False) for k in (1, 2, 3)]
+	assert got[-1] is True and set(got) <= {None, True}, got
+	r.Close()
+	assert r.frames.readers == {} and light.region is None
+
+
+def test_light_in_a_replay_is_unknown_even_if_the_log_names_the_feeds(tmp_path, capsys, light_cams):
+	cams = light_cams()
+	for k in range(1, 9):
+		cams.Write(k, 200) # lit, in feeds the log's summary names: a replay still never reads them
+	log = str(tmp_path / "campy-live_x")
+	np.save(log + ".npy", np.array([make_row(k) for k in range(1, 61)]))
+	with open(log + ".json", "w") as f:
+		json.dump(dict(cameras=CAMERAS, nodes=NODES, calibration="/x/calibration.toml", animals=3, rings=cams.names), f)
+	path = write_rules(str(tmp_path / "rules.yaml"), light_rules())
+	assert rules.Main([path, "--replay", log + ".npy"]) == 0
+	said = capsys.readouterr().out
+	assert "1 light condition: a replay has no camera frames" in said and "it is unknown on every set" in said, said
+	assert "led" in said and "started     0 times" in said
+	assert open(log + ".rules.events.jsonl").read() == ""
+
+
+@pytest.mark.parametrize("feeds", [True, False])
+def test_light_in_a_dry_run_reads_the_cameras_feeds_or_is_unknown_without_them(tmp_path, light_cams, feeds):
+	prefix = name()
+	cams = light_cams(prefix)
+	feed = Feed(prefix, rings=cams.names if feeds else None) # without: a campy-live that doesn't name its feeds
+	out = str(tmp_path / "dry")
+	args = args_for(prefix, out)
+	args.dry_run = True
+	runner = rules.Runner(args, light_rules())
+	said = []
+	runner.say = said.append
+	thread, result = start(runner)
+	grays = [200 if 6 <= k < 12 else 10 for k in range(1, 21)]
+	try:
+		assert until(lambda: "code" in result or runner.rules is not None), said
+		time.sleep(0.1)
+		for k, gray in enumerate(grays, 1):
+			cams.Write(k, gray)
+			feed.Write(make_row(k, t_ns=clock.HostNs()))
+			time.sleep(1 / 60)
+		time.sleep(0.1)
+	finally:
+		runner.stop.set()
+		thread.join(5)
+		feed.Close()
+	assert result.get("code") == 0, said
+	events = [json.loads(l) for l in open(out + ".events.jsonl")]
+	commands = [(e["command"], e["frame"], e["answer"]) for e in events if e["kind"] == "command"]
+	rows = np.load(out + ".npy")
+	(light,) = json.load(open(out + ".json"))["light"]
+	assert list(rows["frame"]) == list(range(1, 21))
+	if feeds:
+		assert commands == [("on 2", 6, "dry run"), ("off 2", 12, "dry run")]
+		assert list(rows["light"][:, 0]) == grays
+		assert light["read"] == 20 and not any(light["unknown"].values()), light
+		assert (light["gray_min"], light["gray_max"]) == (10.0, 200.0)
+	else:
+		assert commands == []
+		assert np.isnan(rows["light"]).all() and (rows["values"][:, 0] == -1).all()
+		assert light["read"] == 0 and light["unknown"]["no_feed"] == 20, light
+		assert any("campy-live's results don't name its cameras' live feeds, so it is unknown on every set" in l
+			for l in said), said
+	assert light["camera"] == "cam1" and light["roi"] == LIT and light["ring"] == (cams.names[1] if feeds else None)
+
+
+def test_reading_a_light_region_takes_microseconds(light_cams):
+	# On the decision path, once per set: a 1280 x 1024 frame's 8 x 6 region, its feed checked, copied and averaged.
+	# A few microseconds on a Mac (see the pull request); the bound is far above it, for a busy CI runner
+	cams = light_cams(shape=(1024, 1280, 1))
+	for k in range(1, 9):
+		cams.Write(k, 200)
+	r = rules.Rules(light_rules(), desc(), rules.Frames(cams.names))
+	light = light_of(r)
+	rows = [make_row(k) for k in range(1, 9)]
+	times = []
+	for i in range(2000):
+		t0 = time.perf_counter_ns()
+		light(rows[i % 8], False)
+		times.append(time.perf_counter_ns() - t0)
+	assert light.read == 2000
+	assert np.median(times) < 200_000, np.percentile(times, [50, 99])
+	r.Close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
+def test_live_light_pulses_once_per_lit_stretch_and_decides_only_after_its_sets_3d(tmp_path, outputs_sim, light_cams):
+	"""
+	The whole path with an LED in cam1's view: the sketch in real time with a
+	60 Hz trigger; at each trigger the cameras' frames into their live feeds,
+	cam1's lit for 1 frame, then for 6; each set's row 2 triggers later, as
+	campy-live's inference and 3D take, its pose3d_ns stamped as it goes in.
+	A light rule pulses once per lit stretch, on its first lit frame, and
+	decides only once that set's row came: decided_ns >= pose3d_ns, though the
+	pixels were in the feed 2 frames before. The feeds hold 16 frames (267 ms),
+	more than the 200 ms bound needs (13), as campy-rules requires: a hold-up
+	of this test's loop on a busy machine then delays the rows without the
+	frames being replaced before them.
+	"""
+	period_us = 16667
+	sim_log = tmp_path / "sim.log"
+	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000".format(period_us), SIM_CLOCK="host")
+	board_sim = SimBoard(outputs_sim, sim_log, "ready campy_outputs", env=env)
+	prefix = name()
+	cams = light_cams(prefix, slots=16)
+	feed = Feed(prefix, rings=cams.names)
+	out = str(tmp_path / "live")
+	config = light_rules(above=105, output="mark") # halfway between the LED off (10) and on (200)
+	config["rules"][0]["do"]["action"] = "pulse"
+	config["board"] = {"trigger_pin": 10, "bound_ms": 200, "watchdog_ms": 250}
+	args = args_for(prefix, out)
+	args.port = board_sim.port
+	runner = rules.Runner(args, config)
+	said = []
+	runner.say = said.append
+	thread, result = start(runner)
+	in_feed = {} # frame: when its pixels were in the camera's feed
+	try:
+		assert until(lambda: "code" in result or (runner.board is not None and len(runner.board.rises) >= 5 and
+			runner.board.clock.Ready()), 60), said
+		assert "code" not in result, (result, said)
+		board = runner.board
+		k0 = next(reversed(board.rises))
+		first, last = k0 + 2, k0 + 62
+		lit = {k0 + 10} | set(range(k0 + 30, k0 + 36))
+		host = {}
+		for k in range(first, last):
+			deadline = time.monotonic() + 10
+			while k not in board.rises and time.monotonic() < deadline:
+				time.sleep(0.0005)
+			assert k in board.rises, (k, said)
+			rise = board.RiseHostNs(k)
+			host[k] = rise + 5_000_000 if rise is not None else clock.HostNs() # reached the host 5 ms after its trigger
+			cams.Write(k, 200 if k in lit else 10, host_ns=host[k])
+			in_feed[k] = clock.HostNs()
+			j = k - 2
+			if j >= first:
+				row = make_row(j, t_ns=host[j])
+				row["pose3d_ns"] = clock.HostNs() # its 3D done now, 2 frames after its pixels were in the feed
+				feed.Write(row)
+		time.sleep(0.3)
+	finally:
+		runner.stop.set()
+		thread.join(10)
+		feed.Close()
+		board_sim.close()
+	assert result.get("code") == 0, said
+	events = [json.loads(l) for l in open(out + ".events.jsonl")]
+	commands = [e for e in events if e["kind"] == "command"]
+	assert [e["frame"] for e in commands] == [k0 + 10, k0 + 30], commands
+	for e in commands:
+		assert e["command"] == "pulse 3 2000 {}".format(e["frame"]) and e["answer"].startswith("ok pulse 3"), e
+		assert e["decided_ns"] >= e["pose_ns"] > in_feed[e["frame"]], e # the row, not the pixels, let it decide
+		assert 0 < e["after_us"] / 1e3 <= 200, e
+	pulses = [e for e in events if e["kind"] == "pulse"]
+	assert len(pulses) == 2, pulses
+	rows = np.load(out + ".npy")
+	assert list(rows["frame"]) == list(range(first, last - 2))
+	assert [int(v) for v in rows["light"][:, 0]] == [200 if k in lit else 10 for k in range(first, last - 2)]
+	(light,) = json.load(open(out + ".json"))["light"]
+	assert light["read"] == len(rows) and not any(light["unknown"].values()), light
+	assert not any("liveFeedSlots" in l for l in said), said

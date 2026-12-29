@@ -4,17 +4,21 @@ a clean stop only, and again by hand (campy-session post).
 """
 
 import csv
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+import wave
 
 import numpy as np
 import pytest
 
-from campy import post
+import yaml
+
+from campy import avisoft, keepawake, post, session
 from test_emu import write_clip
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -197,6 +201,79 @@ def test_what_a_clean_stop_is(tmp_path):
 	assert post.CleanStop(str(tmp_path / "f"))[0] is False
 
 
+def failed_start(folder, problem="RECORDER USGH didn't start: RECORDER USGH closed 5 s after it started (exit code "
+		"3221225477), writing no audio."):
+	# What a start that failed before campy-acquire ran leaves, as on the Dell Pro Tower Plus on 2026-12-17 (its
+	# launcher.json's keys as campy-session wrote them, the folder's files by name): logs and RECORDER's settings only
+	for name in ("logs/session-config.yaml", "logs/campy-acquire.yaml", "logs/session-config.original.yaml",
+			"audio/avisoft.json", "audio/campytwomics.ini", "audio/ch1/ch1.log", "audio/ch1/filenumber.txt"):
+		(folder / name).parent.mkdir(parents=True, exist_ok=True)
+		(folder / name).write_text("x")
+	(folder / "launcher.json").write_text(json.dumps({"schema": 1, "state": "failed", "folder": str(folder), "parts": {},
+		"problems": [{"time": "2026-12-17T16:16:24.963-05:00", "text": problem}], "video": True,
+		"recording": {"started": None, "elapsed_s": None, "planned_s": 30000.0, "stop_asked": 0}}))
+	return folder
+
+
+def test_a_start_that_never_ran_campy_acquire_says_nothing_was_recorded(tmp_path):
+	# Not "campy-acquire had not ended ... (campy-session stopped while it recorded?)": it never started, and the folder
+	# holds no recording. The panel keeps such a folder off the share (two were taken for lost videos, 2026-12-17)
+	folder = failed_start(tmp_path / "2026-12-17_16-16-19")
+	why = "nothing was recorded: campy-acquire never started (RECORDER USGH didn't start: RECORDER USGH closed 5 s " \
+		"after it started (exit code 3221225477), writing no audio.)"
+	assert post.NothingRecorded(str(folder)) == why
+	assert post.CleanStop(str(folder)) == (False, why)
+
+
+@pytest.mark.parametrize("recorded", ["audio/ch1/campytwomics_00001.wav", "Camera0/0.mp4", "spikeglx/run_g0_t0.imec0.ap.bin",
+	"campy-live.npy"])
+def test_a_folder_with_anything_recorded_in_it_is_never_said_empty(tmp_path, recorded):
+	# RECORDER wrote audio before the cameras failed, a camera's file, SpikeGLX's, campy-live's: something was recorded
+	folder = failed_start(tmp_path / "2026-12-17_16-16-19")
+	(folder / recorded).parent.mkdir(parents=True, exist_ok=True)
+	(folder / recorded).write_bytes(b"\0" * 10)
+	assert post.NothingRecorded(str(folder)) == ""
+
+
+def test_ready_and_stop_files_and_campy_boxs_logs_are_no_recording(tmp_path):
+	# campy-live's and campy-box's ready files, the stop files campy-session writes them, and campy-box's logs (its task
+	# starts at the first camera frame, so with no campy-acquire it never ran) are nothing recorded. Before, a start stopped
+	# as campy-box set its board up left campy-box.stop (campy-box doesn't remove it) and campy-box's logs, and its folder
+	# was taken for a recording, copied to the share (December 2026)
+	folder = failed_start(tmp_path / "2026-12-20_23-10-00", problem="Stopped (the page's Stop) before the recording "
+		"started: nothing was recorded.")
+	for name in ("logs/campy-live.ready", "logs/campy-live.stop", "logs/campy-box.ready", "logs/campy-box.stop",
+			"logs/campy-watch.stop", "box/campy-box.events.jsonl", "box/campy-box.board.txt", "box/campy-box.task.yaml"):
+		(folder / name).parent.mkdir(parents=True, exist_ok=True)
+		(folder / name).write_text("x")
+	assert post.NothingRecorded(str(folder)) == "nothing was recorded: campy-acquire never started (Stopped (the " \
+		"page's Stop) before the recording started: nothing was recorded.)"
+	(folder / "boxes").mkdir() # only campy-box's own folder
+	(folder / "boxes" / "events.jsonl").write_text("x")
+	assert post.NothingRecorded(str(folder)) == ""
+
+
+def test_only_a_start_with_no_campy_acquire_is_said_empty(tmp_path):
+	# campy-acquire started (cut short or ended), the Video switch off (the Pico and SpikeGLX record), no or an unreadable
+	# launcher.json: never "nothing was recorded"
+	cases = {"started": {"parts": {"acquire": {"state": "running", "pid": 4}}}, "video off": {"parts": {}, "video": False}}
+	for name, status in cases.items():
+		folder = failed_start(tmp_path / name)
+		(folder / "launcher.json").write_text(json.dumps(status))
+		assert post.NothingRecorded(str(folder)) == "", name
+	folder = failed_start(tmp_path / "unreadable")
+	(folder / "launcher.json").write_text("{")
+	assert post.NothingRecorded(str(folder)) == ""
+	(folder / "launcher.json").unlink()
+	assert post.NothingRecorded(str(folder)) == ""
+	assert post.NothingRecorded(str(tmp_path / "not there")) == ""
+	# No problem written: said without a reason
+	folder = failed_start(tmp_path / "no reason")
+	status = json.loads((folder / "launcher.json").read_text())
+	(folder / "launcher.json").write_text(json.dumps(dict(status, problems=[])))
+	assert post.NothingRecorded(str(folder)) == "nothing was recorded: campy-acquire never started"
+
+
 def test_square_brackets_in_the_recordings_path_are_part_of_its_name(tmp_path):
 	# A lab folder such as "M12 [ChR2]": its cameras are found, so a clean stop is one and its steps run
 	folder = recording(tmp_path / "data" / "M12 [ChR2]")
@@ -249,11 +326,34 @@ def test_running_again_does_only_what_is_not_done(tmp_path, capsys):
 
 # ------------------------------------------------------------------ align
 
+def test_running_again_mends_a_wav_file_recorder_still_held(tmp_path, monkeypatch):
+	# RECORDER, stuck after its kill, still has its .wav file open as the steps run: the audio step fails, saying so.
+	# campy-session post again, once RECORDER has gone, puts the file's header back and matches it
+	from test_avisoft import hold, killed_recording # here: it imports test_session, which imports this file
+	folder, wav, n = killed_recording(tmp_path)
+	(folder / "launcher.json").write_text(json.dumps({"parts": {"acquire": {"state": "ended", "exit_code": 0}}}))
+	(folder / "Camera0").mkdir()
+	write_metadata(folder / "Camera0" / "metadata.csv", framesWritten=100)
+	was = wav.read_bytes()
+	with hold(wav):
+		monkeypatch.setattr(avisoft.time, "sleep", lambda s: None)
+		state, text = post.Run(str(folder), {}, only=["audio"], out=io.StringIO())["audio"]
+	assert state == "failed" and "Another program may have it open: once none has, campy-session post" in text, text
+	assert wav.read_bytes() == was
+	state, text = post.Run(str(folder), {}, only=["audio"], out=io.StringIO())["audio"]
+	assert state == "done" and "{0} of {0} pulses matched".format(n) in text and "campy put back the header" in text, text
+	with wave.open(str(wav)) as w:
+		assert (w.getframerate(), 2 * w.getnframes()) == (25000, len(was) - 44)
+	record = avisoft.Recorded(str(folder)) # channel 2's was mended the first time
+	assert sorted(m["file"] for m in record["mended"]) == [os.path.join(ch, "audio_00001.wav") for ch in ("ch1", "ch2")]
+	assert "not_mended" not in record
+
+
 def frame_times(folder, missed=(), frames=12, rate=20):
 	# frametimes.npy for frames triggers apart from the missed ones, and arrival times, as campy writes them
 	k = np.array([k for k in range(1, frames + 1 + len(missed)) if k not in missed])
 	np.save(str(folder / "frametimes.npy"), np.array([np.arange(1, len(k) + 1), (k - 1) / rate]))
-	np.save(str(folder / "hosttimes.npy"), (10 ** 12 + (k - 1) * 10 ** 9 // rate + 5 * 10 ** 6).astype(np.int64))
+	np.save(str(folder / "hosttimes.npy"), (10 ** 12 + (k - 1) * 10 ** 9 / rate + 5 * 10 ** 6).astype(np.int64))
 
 
 def test_align_says_where_the_trigger_paused(tmp_path):
@@ -269,6 +369,25 @@ def test_align_says_where_the_trigger_paused(tmp_path):
 	assert summary["trigger_pauses"] == [{"first_trigger": 20, "triggers": 5, "seconds": 0.25, "at_s": 0.95}]
 	assert (folder / "Camera0" / "aligned.csv").is_file()
 	assert "The trigger paused 1 time" in (folder / "logs" / "post.log").read_text()
+
+
+def test_align_names_the_cameras_that_did_not_keep_to_the_trigger(tmp_path):
+	# A 20 Hz trigger that campy set, a camera at 13.5 frames a second and one 1 % slow; then only the first
+	folder = recording(tmp_path)
+	(folder / "Camera2").mkdir(exist_ok=True)
+	for name, rate in (("Camera0", 20), ("Camera1", 13.5), ("Camera2", 19.8)):
+		write_metadata(folder / name / "metadata.csv", framesWritten=400, cameraTrigger="Line3", cameraMake="flir",
+			cameraName=name)
+		frame_times(folder / name, frames=int(20 * rate), rate=rate)
+	(folder / "trigger.json").write_text(json.dumps({"triggerStarted": True, "readyBeforeTrigger": CAMERAS}))
+	state, text = post.Run(str(folder), {}, only=["align"])["align"]
+	assert state == "done" and "2 of 3 cameras on the trigger's timeline" in text
+	assert "did not keep to the trigger, so not aligned: Camera1 (13.50 frames/s)" in text
+	assert "may not have kept to the trigger (alignment.json says why): " in text and "Camera2" in text.split("says why): ")[1]
+	for name in ("Camera0", "Camera2"):
+		(folder / name / "metadata.csv").unlink()
+	assert post.Run(str(folder), {}, only=["align"], force=True)["align"] == ("failed", "no camera could be put on the "
+		"trigger's timeline; not aligned, as it did not keep to the trigger: Camera1 (13.50 frames/s)")
 
 
 def test_align_with_nothing_wrong_and_with_nothing_to_align(tmp_path):
@@ -669,6 +788,156 @@ def test_run_replaces_folder_and_goes_on_after_a_failure(tmp_path):
 	assert "third" in (folder / "logs" / "post.log").read_text()
 
 
+# ------------------------------------------------------------------ keepAwake while the steps run
+
+class FakeAwake:
+	# Stands in for keepawake.KeepAwake: how post made it, and whether it is held now
+	def __init__(self, made, enabled=True, whole=True, reason=keepawake.REASON):
+		self.enabled, self.whole, self.reason = enabled, whole, reason
+		self.held, self.starts, self.stops = False, 0, 0
+		self.how = self.problem = None
+		made.append(self)
+
+	def Start(self):
+		self.starts += 1
+		if self.enabled:
+			self.held, self.how = True, "a stand-in request"
+		return self
+
+	def Stop(self):
+		self.stops += 1
+		self.held = False
+
+
+@pytest.fixture
+def awakes(monkeypatch):
+	# Every keepAwake request made, in order (none held for real)
+	made = []
+	monkeypatch.setattr(keepawake, "KeepAwake", lambda *a, **k: FakeAwake(made, *a, **k))
+	return made
+
+
+def held_in(awakes):
+	return [a.held for a in awakes]
+
+
+def test_the_computer_is_kept_awake_while_the_steps_run(tmp_path, monkeypatch, awakes):
+	# campy-acquire's request ends with the recording: a PC whose sleep timeout isn't Never slept through the steps
+	# after it (a Dell Pro Tower Plus with Modern Standby, 12 December 2026: they finished 21 hours later)
+	folder = recording(tmp_path)
+	during = {}
+
+	def step(name):
+		def run(folder_, settings, log, stop=None):
+			during[name] = held_in(awakes)
+			return "done", name
+		return run
+	monkeypatch.setattr(post, "StepAlign", step("align"))
+	monkeypatch.setattr(post, "StepRun", step("run"))
+	out = io.StringIO()
+	results = post.Run(str(folder), {}, only=["align", "run"], out=out)
+	assert results == {"align": ("done", "align"), "run": ("done", "run")}
+	assert during == {"align": [True], "run": [True]} # one request, held from the first step to the last
+	(awake,) = awakes
+	assert not awake.held and awake.starts == 1 and awake.stops == 1 # let go once they have ended
+	# The recording's request, screen included, under a name of its own
+	assert awake.enabled and awake.whole and awake.reason == post.AWAKE_REASON
+	said = "Keeping this computer awake for the steps after the recording (keepAwake): a stand-in request."
+	assert "[post] " + said in out.getvalue()
+	assert said in (folder / "logs" / "post.log").read_text()
+
+
+def ctrl_c(folder, settings, log, stop=None):
+	raise KeyboardInterrupt
+
+
+def broken(folder, settings, log, stop=None):
+	raise RuntimeError("the step broke")
+
+
+@pytest.mark.parametrize("align, save, raised", [
+	(broken, None, None), # a step that fails: the next one runs, and post returns
+	(ctrl_c, None, KeyboardInterrupt), # Ctrl-C in a step: said, then raised
+	(None, OSError("post.json can't be written"), OSError), # an error of post's own, between the steps
+], ids=["a step fails", "ctrl-c", "post's own error"])
+def test_the_request_is_let_go_however_the_steps_end(tmp_path, monkeypatch, awakes, align, save, raised):
+	folder = recording(tmp_path)
+	during = []
+
+	def held_then(step):
+		def run(*args, **kwargs):
+			during.append(held_in(awakes))
+			return step(*args, **kwargs)
+		return run
+	monkeypatch.setattr(post, "StepAlign", held_then(align or (lambda *a, **k: ("done", "aligned"))))
+	if save is not None:
+		saves = []
+		real = post.Save
+
+		def save_then_fail(folder_, state):
+			saves.append(held_in(awakes))
+			if state.get("running"):
+				raise save
+			real(folder_, state)
+		monkeypatch.setattr(post, "Save", save_then_fail)
+	run = lambda: post.Run(str(folder), {}, only=["align", "run"], out=io.StringIO())
+	if raised is None:
+		results = run()
+		assert results == {"align": ("failed", "RuntimeError: the step broke"), "run": ("skipped", "no commands")}
+	else:
+		with pytest.raises(raised):
+			run()
+	if save is None:
+		assert during == [[True]] # held while the step ran
+	else:
+		assert during == [] and saves[-1] == [True] # held when post's own error came
+	assert held_in(awakes) == [False] and awakes[0].stops == 1
+
+
+def test_off_or_after_an_unclean_stop_nothing_is_held(tmp_path, awakes):
+	out = io.StringIO()
+	post.Run(str(recording(tmp_path / "off")), {}, only=["run"], out=out, keep_awake=False)
+	assert [a.enabled for a in awakes] == [False] and held_in(awakes) == [False]
+	assert "keepAwake" not in out.getvalue()
+	# Not a clean stop: no step runs, and no request is started for them
+	out = io.StringIO()
+	post.Run(str(recording(tmp_path / "crashed", launcher_code=1)), {}, out=out)
+	assert awakes[1].enabled and awakes[1].starts == 0 and "keepAwake" not in out.getvalue()
+
+
+@pytest.mark.parametrize("config, keep", [
+	(None, True), # a recording by campy-acquire alone: keepAwake's default
+	({"numCams": 2}, True),
+	({"numCams": 2, "keepAwake": False}, False),
+], ids=["no config", "default", "off"])
+def test_campy_session_post_by_hand_follows_the_recordings_keep_awake(tmp_path, monkeypatch, awakes, config, keep):
+	folder = recording(tmp_path)
+	if config is not None:
+		# What campy-session ran, profiles and command line combined, which campy-session post reads again
+		(folder / "logs").mkdir()
+		(folder / "logs" / "session-config.yaml").write_text(yaml.safe_dump(config))
+	monkeypatch.setattr(post, "StepAlign", lambda *a, **k: ("done", "aligned"))
+	assert post.Main([str(folder), "--only", "align"]) == 0
+	assert [a.enabled for a in awakes] == [keep] and held_in(awakes) == [False]
+
+
+@pytest.mark.parametrize("config, args, keep", [
+	({"numCams": 1}, [], True),
+	({"numCams": 1, "keepAwake": False}, [], False),
+	({"numCams": 1}, ["--keepAwake", "False"], False), # campy-session run c.yaml --keepAwake False
+], ids=["default", "off in the config", "off on the command line"])
+def test_campy_sessions_steps_follow_its_keep_awake(tmp_path, monkeypatch, config, args, keep):
+	path = tmp_path / "c.yaml"
+	path.write_text(yaml.safe_dump(config))
+	s = session.Session(session.Config(str(path), args))
+	s.folder = str(tmp_path)
+	monkeypatch.setattr(s, "Status", lambda: None)
+	seen = {}
+	monkeypatch.setattr(post, "Run", lambda *a, **k: seen.update(k) or {})
+	s.Post()
+	assert seen["keep_awake"] is keep
+
+
 # ------------------------------------------------------------------ campy-session post, by hand
 
 def test_campy_session_post_by_hand(tmp_path):
@@ -681,11 +950,14 @@ def test_campy_session_post_by_hand(tmp_path):
 	out = campy_session("--only", "remux")
 	assert out.returncode == 0, out.stdout + out.stderr
 	assert "remux: done, 2 videos remuxed to plain MP4" in out.stdout
+	# The computer kept awake while it ran, for real: or where it can't be (no logind on a CI runner), said why
+	assert "[post] Keeping this computer awake for the steps after the recording (keepAwake): " in out.stdout or \
+		"[post] Could not keep this computer awake for the steps after the recording: " in out.stdout, out.stdout
 	assert not any(post.Fragmented(v) for v in post.Videos(str(folder)))
 	out = campy_session("--only", "remux")
 	assert "remux: done already" in out.stdout
 	out = campy_session("--only", "rmux")
-	assert out.returncode == 1 and "--only takes remux, join, align, calibrate, cage, export, copy, run" in out.stderr
+	assert out.returncode == 1 and "--only takes remux, join, align, calibrate, cage, audio, export, copy, run" in out.stderr
 
 	crashed = recording(tmp_path / "crashed", clean=False, launcher_code=None)
 	out = subprocess.run([sys.executable, "-m", "campy.session", "post", str(crashed)], capture_output=True, text=True,
@@ -715,3 +987,88 @@ def test_while_the_steps_run_post_json_says_which_and_how_far(tmp_path, monkeypa
 	assert after["running"] is None and after["steps"]["align"] == dict(after["steps"]["align"], state="done",
 		message="aligned")
 	assert "fraction" not in after["steps"]["align"]
+
+
+def opened_refused(monkeypatch, times):
+	# open as Windows does for a moment while another program (an antivirus scanner, an indexer) holds post.json:
+	# PermissionError for its first `times` opens
+	real, tries = open, {"n": 0}
+	def refusing(path, *args, **kwargs):
+		if os.path.basename(str(path)) == post.POST_JSON and tries["n"] < times:
+			tries["n"] += 1
+			raise PermissionError(13, "Permission denied", str(path))
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(post, "open", refusing, raising=False) # post's own open, ahead of the builtin
+	monkeypatch.setattr(post, "REPLACE_WAIT_S", 0)
+	return tries
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_post_json_refused_for_a_moment_keeps_the_recordings_id(tmp_path, monkeypatch, windows):
+	# Windows: a post.json that can't be opened for a moment is read again, not taken for none. Taken for none, Id
+	# gave the recording a new id and Save tried to write it over the post.json there, steps and all (copy check
+	# scenario 7, GitHub's Windows runner, 30 November to 2 December 2026). Elsewhere a refusal is a lasting one
+	folder = recording(tmp_path)
+	(folder / "logs").mkdir()
+	post.Save(str(folder), {"schema": 1, "steps": {"remux": {"state": "done"}}, "id": "the-recordings-own"})
+	before = (folder / "logs" / post.POST_JSON).read_bytes()
+	monkeypatch.setattr(post, "READ_RETRY", windows)
+	tries = opened_refused(monkeypatch, times=3)
+	if windows:
+		assert post.Id(str(folder)) == "the-recordings-own" and tries["n"] == 3
+		assert (folder / "logs" / post.POST_JSON).read_bytes() == before
+	else:
+		assert post.Load(str(folder)) == {"schema": 1, "steps": {}} and tries["n"] == 1
+	# None there: none, at once (no waiting for a file that isn't there)
+	tries = opened_refused(monkeypatch, times=0)
+	assert post.Load(str(tmp_path / "none")) == {"schema": 1, "steps": {}}
+
+
+def test_post_json_replaced_while_another_program_holds_it_for_a_moment(tmp_path, monkeypatch):
+	folder = recording(tmp_path)
+	(folder / "logs").mkdir()
+	tries = refused(monkeypatch, lambda src, dst: os.path.basename(dst) == post.POST_JSON, times=3)
+	post.Save(str(folder), {"schema": 1, "steps": {}, "id": "x"})
+	assert tries["n"] == 3 and post.Load(str(folder))["id"] == "x"
+	assert sorted(os.listdir(str(folder / "logs"))) == [post.POST_JSON]
+
+
+def test_a_copy_that_cant_take_its_lock_says_why(tmp_path, monkeypatch):
+	# Its failure said, as every step's is, never an exit code alone: campy-session post ended with exit code 1 and
+	# not a word (copy check scenario 7)
+	import io
+	folder = recording(tmp_path)
+	def take(self, *args, **kwargs):
+		raise PermissionError(13, "Access is denied", "post.json")
+	monkeypatch.setattr(post.CopyLock, "Take", take)
+	out = io.StringIO()
+	results = post.Run(str(folder), {"copy": {"to": str(tmp_path / "nas")}}, only=["copy"], out=out)
+	assert results["copy"][0] == "failed"
+	assert "[post] copy: failed, not copied: couldn't take the lock that keeps two copies of it apart" in \
+		out.getvalue(), out.getvalue()
+	assert not (tmp_path / "nas").exists()
+
+
+def test_the_copy_check_holds_its_copy_at_the_lock_while_its_file_is_there(tmp_path, monkeypatch):
+	# campy-session copycheck's scenario 7: its first copy, holding the lock, waits while the check's file is there
+	import threading
+	monkeypatch.delenv(post.COPY_HOLD_ENV, raising=False)
+	t0 = time.monotonic()
+	post.HeldForCheck() # unset (every real copy): no wait
+	hold = tmp_path / "hold"
+	hold.write_text("")
+	monkeypatch.setenv(post.COPY_HOLD_ENV, str(hold))
+	threading.Timer(0.3, hold.unlink).start()
+	post.HeldForCheck()
+	assert 0.25 < time.monotonic() - t0 < 5
+	hold.write_text("")
+	post.HeldForCheck(stop=lambda: True) # Ctrl-C meanwhile: it stops waiting
+	assert hold.exists()
+
+
+def test_robocopy_copies_unbuffered_not_restartable():
+	# /Z (restartable) copied a 4 GB file to the lab's share at 25.6 MB/s on the Dell Pro Max Slim FCS1250, /J at 114.8 MB/s
+	# (30 November 2026); the copy tests on GitHub's Windows runner run this command end to end
+	command = post.Robocopy(r"D:\data\gatetest\2026-11-30_22-56-54", r"\\server\share\x")
+	assert command[:3] == ["robocopy", r"D:\data\gatetest\2026-11-30_22-56-54", r"\\server\share\x"]
+	assert "/J" in command and "/Z" not in command and "/ZB" not in command and "/E" in command

@@ -38,3 +38,7 @@ displayFrameRate: 10
 startArduino: True
 serialPort: "COM3"                    # e.g. "COM3" Win; "/dev/ttyACM0" Linux
 digitalPins: [0,1,2]
+
+# The campy version whose defaults this config was written for: at startup campy says only the defaults that
+# changed after it, not every one changed since campy 2.1.0 (docs/configs.md)
+defaultsVersion: "2.10.0"

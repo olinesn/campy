@@ -12,10 +12,11 @@ import json, os, re, signal, subprocess, sys, threading, time, types
 import pytest
 import yaml
 
-from campy import devices, pico, session, spikeglx
+from campy import devicewatch, devices, notify, pico, session, spikeglx
 from test_chronic_control import FakeBoard
 from test_panel import call, wait
 from test_session import emu_session, home, the_folder, write_config # noqa: F401 (home: a fixture)
+from test_watch import Capture
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAKE_SDK = os.path.join(REPO, "tests", "fake_sglx")
@@ -118,6 +119,21 @@ def test_the_pico_holds_2048_bouts():
 	with pytest.raises(pico.PicoError, match="it holds 2,048"):
 		p.Plan(518400)
 	assert time.monotonic() - t0 < 1
+
+
+def test_the_panels_photometry_switch_runs_the_bouts_without_the_leds():
+	p = a_pico(set={"PULSE_WIDTH_C": 0.05})
+	assert p.Diagram()["bouts"][0]["leds"] and "blue LED" in p.Bout()["text"]
+	plan = p.Plan(3600)
+	p.Switch({"LEDS": 0})
+	assert "LEDS=0" in p.Sets(3600) and p.Settings(3600)["LEDS"] == 0
+	assert p.Sets(3600).index("LEDS=0") > p.Sets(3600).index("PULSE_WIDTH_C=0.05") # over pico.set and the page's
+	assert p.Plan(3600) == plan # the same bouts and camera pulses
+	assert p.Diagram()["bouts"][0]["leds"] == []
+	assert p.Bout()["text"].startswith("From the gate's opening: camera on at 5 s; no LEDs (photometry is switched off); "
+		"camera off at 245 s and gate closed at 255 s in a long bout, at 15 s and 25 s in a normal one.")
+	p.Switch({})
+	assert "LEDS=0" not in p.Sets(3600)
 
 
 def test_the_last_bout_settings_are_remembered(tmp_path):
@@ -243,7 +259,9 @@ def test_a_profiles_stop_file_gives_way_to_campy_sessions(tmp_path):
 def sglx_state(tmp_path, monkeypatch):
 	path = tmp_path / "sglx.json"
 	monkeypatch.setenv("FAKE_SGLX_STATE", str(path))
-	path.write_text(json.dumps({}))
+	# A run's first 3.5 s of samples there at once: campy's Start needn't wait 3 s for the trigger's margin plus 2 s
+	# (test_spikeglx_is_checked_started_and_stopped, which tests that wait, turns this off)
+	path.write_text(json.dumps({"preroll_s": 3.5}))
 	return path
 
 
@@ -263,6 +281,7 @@ def a_sglx(**given):
 
 
 def test_spikeglx_is_checked_started_and_stopped(tmp_path, sglx_state):
+	set_state(sglx_state, preroll_s=0) # the run's samples from its start, as SpikeGLX's: Start waits for them
 	s = a_sglx()
 	assert s.Check().startswith("SpikeGLX: idle, TTL trigger")
 	set_state(sglx_state, trigMode="0")
@@ -290,6 +309,87 @@ def test_spikeglx_is_checked_started_and_stopped(tmp_path, sglx_state):
 		s.Open() # and no spikeglx.exe to open it with
 
 
+def test_the_watch_reads_spikeglx_again_once_its_run_starts(tmp_path, sglx_state, monkeypatch):
+	# The page reads the devices before a recording, so the status kept then says SpikeGLX isn't running. The devices'
+	# watch begins right after SpikeGLX's run starts, and given that status it said "SpikeGLX's run has stopped" of a
+	# run that had just started. A rig's start takes 4 s or more, longer than a status is kept (2 s), so only a quicker
+	# start showed it; here a status is kept for a minute
+	monkeypatch.setattr(devices, "STATUS_EVERY_S", 60.0)
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 2, "videoFolder": str(tmp_path / "v"),
+		"frameRate": 60}, spikeglx={"sdk": FAKE_SDK, "run_prefix": "chronic_", "start_timeout_s": 20})))
+	d = devices.Devices(config)
+	assert d.Status()["spikeglx"]["running"] is False # the page, before the recording
+	folder = tmp_path / "2026-12-06_10-00-00"
+	folder.mkdir()
+	s = types.SimpleNamespace(folder=str(folder), config=config)
+	d.Before(s)
+	try:
+		channel = Capture()
+		notifier = notify.Notifier("Test rig", channels=[channel], background=False, say=lambda text: None)
+		watch = devicewatch.DeviceWatch(s, d, notifier=notifier, say=lambda text: None).Start()
+		watch.Check(force=True)
+		assert "spikeglx/stopped" not in watch.problems, channel.texts
+		assert d.Status()["spikeglx"]["running"] is True
+	finally:
+		d.StopSpikeGLX()
+
+
+
+class LockWithALook:
+	"""A lock that calls look("before") each time it is to be taken and look("after") once it is let go: another thread's
+	turn."""
+
+	def __init__(self, look):
+		self.lock, self.look, self.looking = threading.Lock(), look, False
+
+	def Look(self, when):
+		if not self.looking:
+			self.looking = True
+			try:
+				self.look(when)
+			finally:
+				self.looking = False
+
+	def __enter__(self):
+		self.Look("before")
+		self.lock.acquire()
+
+	def __exit__(self, *_):
+		self.lock.release()
+		self.Look("after")
+
+
+@pytest.mark.parametrize("between", ["the page reads as the cameras get ready", "the cameras get ready as the page reads"])
+def test_the_page_never_shows_every_camera_ready_and_their_step_still_running(tmp_path, between):
+	# How many cameras are ready was set just before their step, and read just after it: a page read in between showed "All 2
+	# cameras are ready" beside a step still running (once on a CI runner, 28 December 2026)
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 2, "videoFolder": str(tmp_path / "v"),
+		"frameRate": 60}, spikeglx={"sdk": FAKE_SDK, "run_prefix": "chronic_"})))
+	d = devices.Devices(config, say=lambda text: None)
+	d.cached_at = time.monotonic() + 3600 # nothing asks SpikeGLX
+	d.folder = str(tmp_path)
+	seen = []
+
+	def look(when):
+		if between.startswith("the page"):
+			seen.append(d.Status())
+		elif when == "after": # the steps are copied: what the cameras do now belongs to the next read
+			d.Watch(None)
+	d.Step("Cameras", "running", "campy is starting them")
+	d.lock = LockWithALook(look)
+	for ready in (1, 2):
+		(tmp_path / "session.json").write_text(json.dumps({"recording": {"cameras": [{"ready": i < ready} for i in range(2)]}}))
+		if between.startswith("the page"):
+			d.Watch(None)
+		seen.append(d.Status())
+	d.lock = threading.Lock()
+	seen.append(d.Status())
+	for status in seen:
+		said = {None: "campy is starting them", (1, 2): "1 of 2 ready", (2, 2): "all 2 cameras are ready"}[
+			status["cameras_ready"] and tuple(status["cameras_ready"])]
+		assert [(s["state"], s["text"]) for s in status["steps"]] == [("done" if said.startswith("all") else "running", said)]
+	assert seen[-1]["cameras_ready"] == [2, 2]
+
 
 def test_start_selects_the_configs_devices(tmp_path, sglx_state):
 	# SpikeGLX last verified with the probe and the OneBox; the experiment's config wants the OneBox alone (fiber
@@ -313,6 +413,24 @@ def test_start_selects_the_configs_devices(tmp_path, sglx_state):
 	daily.Stop()
 
 
+def test_the_probe_switch_leaves_the_onebox_alone(tmp_path, sglx_state):
+	# The panel's Probe switch off: the config's OneBoxes as written, no probe, at onebox_mb_s
+	assert spikeglx.OneBoxOnly("(20,1,1)(20,obx)") == "(20,obx)"
+	assert spikeglx.OneBoxOnly("(20, 1, 1)(20,OBX)(21,obx)(21,2,1)") == "(20,OBX)(21,obx)"
+	for devices in ("(20,obx)", "(20,1,1)", "", "(20,1,1)(20,obx)(nidq)"):
+		assert spikeglx.OneBoxOnly(devices) is None, devices # no probe, no OneBox, or one campy leaves to SpikeGLX
+	s = a_sglx(devices="(20,1,1)(20,obx)", write_mb_s=24)
+	assert s.section["onebox_mb_s"] == 1
+	s.Switch(probe=False)
+	assert (s.section["devices"], s.section["write_mb_s"]) == ("(20,obx)", 1) and s.base["devices"] == "(20,1,1)(20,obx)"
+	assert "Start selects the config's, (20,obx)" in s.Check()
+	s.Start(str(tmp_path / "rec" / "spikeglx"), "chronic_probe_off")
+	assert state(sglx_state)["devices"] == "(20,obx)"
+	s.Stop()
+	s.Switch(probe=True)
+	assert s.section is s.base
+
+
 def test_devices_already_right_or_not_comparable_are_left_alone(tmp_path, sglx_state):
 	s = a_sglx(devices="(20, 1, 1)(20,OBX)") # the same devices, written another way
 	assert s.Check().endswith("; devices (20, 1, 1)(20,OBX)")
@@ -332,6 +450,155 @@ def test_devices_that_dont_take_stop_the_start(tmp_path, sglx_state):
 	with pytest.raises(spikeglx.SpikeGLXError, match=r"after selecting \(20,obx\).*its devices are \(20,1,1\)\(20,obx\)"):
 		a_sglx(devices="(20,obx)").Start(str(tmp_path / "rec"), "chronic_x")
 	assert "startRun" not in state(sglx_state)["calls"]
+
+
+class SimTime:
+	"""
+	campy/spikeglx.py's time module and the stand-in SpikeGLX's clock in one, so that a wait takes no time. at: what
+	happens once a wait has come to that many seconds from its start, [(seconds, a function), ...] in order.
+	"""
+
+	def __init__(self):
+		self.now, self.at = 0.0, []
+
+	def time(self):
+		return self.now
+
+	monotonic = time
+
+	def sleep(self, s):
+		self.now += s
+		while self.at and self.at[0][0] <= self.now:
+			self.at.pop(0)[1]()
+
+
+@pytest.fixture
+def sim(sglx_state, monkeypatch):
+	sim = SimTime()
+	monkeypatch.setattr(spikeglx, "time", sim)
+	monkeypatch.setattr(spikeglx.Sdk(FAKE_SDK), "Now", sim.time)
+	return sim
+
+
+def fails(monkeypatch, call, error, done=False):
+	"""The stand-in's c_sglx_<call> fails with this error; done: it does what was asked, and only its answer is lost."""
+	sdk = spikeglx.Sdk(FAKE_SDK)
+	real = getattr(sdk, "c_sglx_" + call)
+
+	def failing(*args):
+		if done:
+			real(*args)
+		next(a for a in args if isinstance(a, sdk.Handle)).error = "sglx_{}: {}".format(call, error).encode()
+		return False
+	monkeypatch.setattr(sdk, "c_sglx_" + call, failing)
+
+
+LOST = "rcvLine: Receive timed out." # the SDK's own error once SpikeGLX hasn't answered for 10 s
+
+
+@pytest.mark.parametrize("what, why", [
+	("never acquires", r"SpikeGLX's run didn't start acquiring within 20 s \(.*obx stream not enabled\.\)"),
+	("recording not enabled", "SpikeGLX: setRecordingEnable failed: .*Receive timed out"),
+	("startRun's answer lost", "SpikeGLX: startRun failed: .*Receive timed out")])
+def test_a_start_that_fails_once_its_run_has_started_stops_that_run(tmp_path, sglx_state, sim, monkeypatch, what, why):
+	# SpikeGLX's run starts, and the start fails after it: its OneBox's samples never come (seen once on a rig), or a call
+	# gets no answer. Before, nothing stopped that run: it held the probe and the OneBox, and the next start was refused
+	# ("SpikeGLX is running a run already"). As campy-session's start sees it, through Devices.Before
+	set_state(sglx_state, stop_s=1.5, no_stream=what == "never acquires") # stopRun answers before the run has ended
+	config = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 2, "videoFolder": str(tmp_path / "v"),
+		"frameRate": 60}, spikeglx={"sdk": FAKE_SDK, "run_prefix": "chronic_", "start_timeout_s": 20})))
+	d = devices.Devices(config, say=lambda text: None)
+
+	def start(name):
+		(tmp_path / name).mkdir()
+		d.Before(types.SimpleNamespace(folder=str(tmp_path / name), config=config))
+	with monkeypatch.context() as once:
+		if what == "recording not enabled":
+			fails(once, "setRecordingEnable", LOST)
+		elif what == "startRun's answer lost":
+			fails(once, "startRun", LOST, done=True)
+		with pytest.raises(session.SessionError, match="^SpikeGLX's run did not start: " + why +
+				r"\. Its run is stopped\.$") as failed:
+			start("2026-12-26_10-00-00")
+	now = state(sglx_state)
+	assert now["run"] == "chronic_2026-12-26_10-00-00" and "startRun" in now["calls"] # it had started
+	assert now["calls"][-1] == "stopRun" and now["running"] is False and d.sglx_started is False
+	[step] = d.steps
+	assert step["state"] == "failed" and "SpikeGLX's run did not start: " + step["text"] == str(failed.value)
+	d.cached_at = float("-inf")
+	assert d.Status()["spikeglx"]["running"] is False # so the page has nothing under "Still running"
+	# The next start, with SpikeGLX well again, is an ordinary one
+	set_state(sglx_state, no_stream=False)
+	start("2026-12-26_10-05-00")
+	now = state(sglx_state)
+	assert now["running"] and now["enabled"] and now["run"] == "chronic_2026-12-26_10-05-00" and d.sglx_started
+	assert d.sglx.Stop() == "SpikeGLX: run stopped, its files closed."
+
+
+@pytest.mark.parametrize("what, why", [
+	("stopRun fails", "SpikeGLX: stopRun failed: .*Receive timed out"),
+	("SpikeGLX has gone", r"SpikeGLX doesn't answer on 127\.0\.0\.1:4142 .*"),
+	("the run doesn't end", "still going 10 s after it was asked to stop"),
+	("an SDK without getRunName", ".*c_sglx_getRunName.*")])
+def test_a_failed_starts_run_that_cant_be_stopped_is_said_beside_why_the_start_failed(tmp_path, sglx_state, sim,
+		monkeypatch, what, why):
+	set_state(sglx_state, no_stream=True)
+	if what == "stopRun fails":
+		fails(monkeypatch, "stopRun", LOST)
+	elif what == "SpikeGLX has gone":
+		sim.at = [(20.0, lambda: set_state(sglx_state, open=False))] # its last answer said the run goes
+	elif what == "the run doesn't end":
+		set_state(sglx_state, stop_s=3600)
+	else:
+		monkeypatch.delattr(spikeglx.Sdk(FAKE_SDK), "c_sglx_getRunName")
+	with pytest.raises(spikeglx.SpikeGLXError, match=r"^SpikeGLX's run didn't start acquiring within 20 s \(.*obx stream "
+			r"not enabled\.\)\. Its run may still be going: stopping it failed too \({}\)\. Stop it in SpikeGLX before the next "
+			r"start\.$".format(why)):
+		a_sglx().Start(str(tmp_path / "rec" / "spikeglx"), "chronic_a")
+	assert state(sglx_state)["running"] is True
+	assert sim.now <= 20 + spikeglx.STOP_S + 1.5 # the panel isn't held for long
+
+
+def test_a_failed_start_never_stops_a_run_that_isnt_its_own(tmp_path, sglx_state, sim, monkeypatch):
+	# Someone stops campy's run in SpikeGLX as it waits for samples, and starts one of their own: SpikeGLX says its name
+	set_state(sglx_state, no_stream=True)
+	sim.at = [(10.0, lambda: set_state(sglx_state, run="by_hand"))]
+	with pytest.raises(spikeglx.SpikeGLXError, match=r"didn't start acquiring within 20 s \(.*\)\. SpikeGLX now runs "
+			r"\"by_hand\", not this start's \"chronic_a\": left going\. Stop it in SpikeGLX before the next start\.$"):
+		a_sglx().Start(str(tmp_path / "a"), "chronic_a")
+	assert state(sglx_state)["running"] is True and "stopRun" not in state(sglx_state)["calls"]
+	# Or they stopped it and started none: nothing to stop
+	set_state(sglx_state, running=False)
+	sim.now, sim.at = 0.0, [(10.0, lambda: set_state(sglx_state, running=False))]
+	with pytest.raises(spikeglx.SpikeGLXError, match=r"within 20 s \(.*\)\. SpikeGLX has no run going now\.$"):
+		a_sglx().Start(str(tmp_path / "b"), "chronic_b")
+	assert "stopRun" not in state(sglx_state)["calls"]
+	# Theirs began just before campy's: SpikeGLX refuses to start campy's, and calls theirs by the name campy had just set
+	sdk = spikeglx.Sdk(FAKE_SDK)
+	name_it = sdk.c_sglx_setRunName
+
+	def their_run_begins(h, name):
+		set_state(sglx_state, running=True)
+		return name_it(h, name)
+	monkeypatch.setattr(sdk, "c_sglx_setRunName", their_run_begins)
+	with pytest.raises(spikeglx.SpikeGLXError, match="^SpikeGLX: startRun failed: .*STARTRUN: Already running; stop previous "
+			r"run before starting another\.$"):
+		a_sglx().Start(str(tmp_path / "c"), "chronic_c")
+	now = state(sglx_state)
+	assert now["running"] is True and now["run"] == "chronic_c" and "stopRun" not in now["calls"]
+
+
+@pytest.mark.parametrize("kind", [KeyboardInterrupt, ValueError])
+def test_an_error_nobody_expects_in_a_start_stops_its_run_too(tmp_path, sglx_state, sim, monkeypatch, kind):
+	error = kind("the SDK's answer makes no sense")
+
+	def broken(*args):
+		raise error
+	monkeypatch.setattr(spikeglx.Sdk(FAKE_SDK), "c_sglx_getStreamSampleCount", broken)
+	with pytest.raises(kind) as raised:
+		a_sglx().Start(str(tmp_path / "rec" / "spikeglx"), "chronic_a")
+	assert raised.value is error and error.__notes__ == ["SpikeGLX: Its run is stopped."]
+	assert "startRun" in state(sglx_state)["calls"] and state(sglx_state)["running"] is False
 
 
 def test_devices_strings():
@@ -535,9 +802,259 @@ def test_a_bout_session_from_the_page(tmp_path, home, rig, sglx_state):
 
 
 @POSIX
+def test_photometry_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
+	# panel.led_power: the page asks for the LED powers at Start; Photometry off, the Pico's bouts run without the LEDs
+	# and nothing is asked. No gate check (test_a_bout_session_from_the_page has one)
+	config, clips = chronic_config(tmp_path, home, rig, gate_check=False)
+	config.write_text(config.read_text() + yaml.safe_dump({"panel": {"led_power": ["Blue LED (465 nm)",
+		"Yellow LED (560 nm)"]}}))
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state), CAMPY_EMU_FAULTS="*:stall@2+6")
+	try:
+		status = call(url, "/status.json")[1]
+		assert [(w["name"], w["on"]) for w in status["switches"]] == [("video", True), ("photometry", True)]
+		assert status["led_power"]["leds"] and call(url, "/start", {})[1]["error"].startswith("LED power:")
+		assert call(url, "/switch", {"name": "photometry", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["led_power"] is None and status["bouts"]["diagram"]["bouts"][0]["leds"] == []
+		assert "no LEDs (photometry is switched off)" in status["bouts"]["bout"]["text"]
+		assert any(c["level"] == "warn" and c["text"].startswith("Photometry is switched off") for c in status["checks"])
+		assert call(url, "/start", {"experiment": "No photometry", "length": 12}) == (200, {"ok": True})
+		recording_with_cameras_ready(url)
+		folder = the_folder(clips)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done",
+			timeout=90)
+		assert steps(status)["Pico"] == "done" and len(list((folder / "spikeglx").glob("*.bin"))) == 2 # one per bout
+		# The Pico was given no LED edge: the gate's alone (channel 0)
+		assert rig.edges and {ch for _, ch, _ in rig.edges} == {0}
+		assert json.loads((tmp_path / "pico-state" / "session.json").read_text())["settings"]["LEDS"] == 0
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["experiment"]["fields"] == {"switches": {"video": True, "photometry": False}}
+		recorded = (folder / "logs" / "session-config.yaml").read_text()
+		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Photometry (the "
+			"Pico's bouts without the LEDs: pico.set LEDS=0 below).")
+		assert re.search(r"set: .*LEDS: 0.*# panel \(LEDS=0: photometry switched off on campy-session panel's page\)",
+			recorded), recorded
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_the_probe_switched_off_on_the_page(tmp_path, home, rig, sglx_state):
+	# The config's SpikeGLX records the probe and the OneBox; Probe off: the OneBox alone, at its own rate in the disk
+	# check, without the Live ephys card. No gate check
+	config, clips = chronic_config(tmp_path, home, rig, gate_check=False)
+	data = yaml.safe_load(config.read_text())
+	data["spikeglx"].update(devices="(20,1,1)(20,obx)", write_mb_s=24, onebox_mb_s=1)
+	config.write_text(yaml.safe_dump(data, sort_keys=False))
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state), CAMPY_EMU_FAULTS="*:stall@2+6")
+	try:
+		status = call(url, "/status.json")[1]
+		assert [(w["name"], w["on"]) for w in status["switches"]] == [("video", True), ("probe", True)]
+		assert status["ephys"] is not None
+		assert call(url, "/switch", {"name": "probe", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["ephys"] is None and call(url, "/ephys.json")[0] == 404
+		assert any(c["level"] == "warn" and c["text"] == "The probe is switched off (Record, above): SpikeGLX records the "
+			"OneBox alone ((20,obx))." for c in status["checks"])
+		assert call(url, "/start", {"experiment": "No probe", "length": 12}) == (200, {"ok": True})
+		recording_with_cameras_ready(url)
+		folder = the_folder(clips)
+		assert state(sglx_state)["devices"] == "(20,obx)"
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done",
+			timeout=90)
+		assert steps(status)["Pico"] == "done" and len(list((folder / "spikeglx").glob("*.bin"))) == 2 # one per bout
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["experiment"]["fields"] == {"switches": {"video": True, "probe": False}}
+		recorded = (folder / "logs" / "session-config.yaml").read_text()
+		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Probe (SpikeGLX "
+			"records the OneBox alone: spikeglx.devices below).")
+		assert re.search(r"devices: .\(20,obx\).*# panel \(probe switched off on campy-session panel's page\)", recorded), \
+			recorded
+		# Back on: the probe and the OneBox again, and the card
+		assert call(url, "/switch", {"name": "probe", "on": True}) == (200, {"ok": True})
+		assert call(url, "/status.json")[1]["ephys"] is not None
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_video_switched_off_records_the_pico_and_spikeglx_alone(tmp_path, home, rig, sglx_state):
+	# Video off: no campy-acquire (no camera), the Pico's bouts without camera pulses, SpikeGLX's run; the Pico still
+	# waits for Start the Pico
+	config, clips = chronic_config(tmp_path, home, rig)
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		status = call(url, "/status.json")[1]
+		assert [w["name"] for w in status["switches"]] == ["video"] and status["video"] is True
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		status = call(url, "/status.json")[1]
+		assert status["video"] is False and status["lengths"][0]["text"] == \
+			"2 bouts over 12 s, no camera pulses (video is switched off)"
+		assert status["checks"][0]["text"].startswith("Video is off (Record, above): no cameras record")
+		assert not any(c["text"].endswith("(recTimeInSec)") for c in status["checks"])
+		assert "no camera pulses (video is switched off)" in status["bouts"]["bout"]["text"]
+		assert call(url, "/start", {"experiment": "Photometry, no video", "length": 12}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		folder = the_folder(clips)
+		assert steps(status) == {"SpikeGLX": "done", "Gate check": "done", "Pico": "waiting"}
+		assert status["launcher"]["parts"] == {} and status["launcher"]["video"] is False
+		assert status["devices"]["can_start_pico"] is None # no cameras to wait for
+		time.sleep(1.5)
+		assert steps(call(url, "/status.json")[1])["Pico"] == "waiting" # it waits for the page
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "done",
+			timeout=90)
+		assert steps(status)["Pico"] == "done" and steps(status)["End"] == "done"
+		assert status["launcher"]["no_video_end"]["clean"] is True and status["launcher"]["clean"]["clean"] is True
+		assert status["summary"]["lines"][0] == {"level": "ok", "text": "Video off: 2 bouts of the Pico, SpikeGLX's run in "
+			"spikeglx" + os.sep}
+		# No camera train given to the Pico, the gate's edges as ever; SpikeGLX's blink and one file per bout
+		assert rig.trains == [] and {ch for _, ch, _ in rig.edges} == {0, 2, 3}
+		assert json.loads((tmp_path / "pico-state" / "session.json").read_text())["settings"]["CAMERA"] == 0
+		assert len(list((folder / "spikeglx").glob("*.bin"))) == 3 and not state(sglx_state)["running"]
+		assert not any(d.is_dir() and d.name.startswith("Camera") for d in folder.iterdir())
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["status"] == "complete" and manifest["cameras"] == [] and manifest["end"]["exitCode"] == 0
+		assert manifest["experiment"]["name"] == "Photometry, no video"
+		assert manifest["experiment"]["fields"] == {"switches": {"video": False}}
+		recorded = (folder / "logs" / "session-config.yaml").read_text()
+		assert recorded.startswith("# Switched off on campy-session panel's page, for this recording: Video (no cameras")
+		assert re.search(r"set: .*CAMERA: 0.*# panel \(CAMERA=0: video switched off on campy-session panel's page\)",
+			recorded), recorded
+		assert not (folder / "logs" / "campy-acquire.yaml").exists()
+		post_state = json.loads((folder / "logs" / "post.json").read_text())
+		assert post_state["plan"] == ["copy", "run"]
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_video_off_stops_from_the_page(tmp_path, home, rig, sglx_state):
+	# Stop now, mid-bout: the Pico stopped, then SpikeGLX; the recording ended early, and cleanly (as a camera recording
+	# stopped from the page: everything closed as it should)
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}], gate_check=False)
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		wait(url, lambda s: (s["devices"]["pico"] or {}).get("alive") and (s["devices"]["pico"] or {}).get("bout") == 1)
+		assert call(url, "/stop", {"mode": "now"}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] in ("done",
+			"failed"), timeout=90)
+		assert status["devices"]["stop_mode"] == "now" and not state(sglx_state)["running"]
+		folder = the_folder(clips)
+		manifest = json.loads((folder / "session.json").read_text())
+		assert manifest["status"] == "interrupted"
+		end = status["launcher"]["no_video_end"]
+		assert end["clean"] is True and end["text"].startswith("Video off: 1 bout of the Pico, stopped early"), end
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+def alerts(folder):
+	# The devices' watch's own log (alerts.log is campy-acquire's)
+	path = folder / "alerts-devices.log"
+	return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+@POSIX
+def test_video_off_alerts_when_spikeglx_stops(tmp_path, home, rig, sglx_state):
+	# Video off, so no campy-acquire and no recording watch: campy-session's devices' watch says that SpikeGLX's run
+	# stopped mid-session, and that the next bout's gate got no file, as alerts (alerts-devices.log; Slack with an alerts file)
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}], gate_check=False)
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		folder = the_folder(clips)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		wait(url, lambda s: (s["devices"]["pico"] or {}).get("alive") and (s["devices"]["pico"] or {}).get("bout") == 1)
+		time.sleep(2)
+		assert [e["key"] for e in alerts(folder) if e.get("state")] == [] # bout 1 as planned: nothing
+		set_state(sglx_state, running=False) # SpikeGLX's run stops (its window's Stop, or it crashed)
+		t0 = time.monotonic()
+		while time.monotonic() - t0 < 40 and not {"spikeglx/stopped", "spikeglx/gate"} <= {e["key"] for e in
+				alerts(folder)}:
+			time.sleep(0.5)
+		found = {e["key"]: e for e in alerts(folder) if e["event"] == "problem"}
+		assert found["spikeglx/stopped"]["severity"] == "critical", alerts(folder)
+		assert found["spikeglx/stopped"]["text"].startswith("SpikeGLX's run has stopped while the recording runs")
+		assert found["spikeglx/gate"]["severity"] == "critical"
+		assert re.match(r"SpikeGLX opened no file for bout 2's gate \(of 10\): 1 of 2 bouts' gates so far without one",
+			found["spikeglx/gate"]["text"]), found["spikeglx/gate"]["text"]
+		assert call(url, "/stop", {"mode": "now"}) == (200, {"ok": True})
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] in ("done",
+			"failed"), timeout=90)
+		# A Stop from the page is no alert; the end is said, critical (what went wrong while it recorded)
+		events = alerts(folder)
+		assert "pico/ended" not in {e["key"] for e in events}
+		notes = [e for e in events if e["event"] == "note"]
+		assert notes[0]["text"].startswith("Recording {} started, video off: the Pico's 10 bouts over 1 min".format(
+			folder.name))
+		end = notes[-1]["text"].splitlines()
+		assert notes[-1]["severity"] == "critical" and end[0].startswith("Recording {} (video off) ended after ".format(
+			folder.name)) and end[0].endswith(", with problems:"), end
+		# Stopped after bout 2's gate or later (more gates rise while the alerts come and Stop is pressed): bout 1's file
+		# only, of the bouts the Pico ran
+		bouts = re.match(r"- The Pico: (\d+) of 10 bouts, stopped early$", end[1])
+		assert bouts and int(bouts.group(1)) >= 2 and end[2] == "- SpikeGLX: files for 1 of {} bouts' gates".format(
+			bouts.group(1)), end
+		# The page's summary of the recording has them too (from alerts-devices.log)
+		texts = [l["text"] for l in status["summary"]["lines"]]
+		assert any("still open at the end: SpikeGLX's run has stopped" in t for t in texts), texts
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
+def test_video_off_alerts_when_the_board_restarts(tmp_path, home, rig, sglx_state):
+	# The Pico's board restarts mid-session (it says "ready", its outputs low): chronic_control.py ends the session
+	# failed, the recording ends, and the devices' watch says why, critical
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}], gate_check=False)
+	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
+	try:
+		assert call(url, "/switch", {"name": "video", "on": False}) == (200, {"ok": True})
+		assert call(url, "/start", {}) == (200, {"ok": True})
+		wait(url, lambda s: s["state"] == "recording" and steps(s).get("Pico") == "waiting", timeout=60)
+		folder = the_folder(clips)
+		assert call(url, "/pico-start", {}) == (200, {"ok": True})
+		wait(url, lambda s: (s["devices"]["pico"] or {}).get("alive") and (s["devices"]["pico"] or {}).get("bout") == 1)
+		with rig.lock:
+			rig.t0 = None # the board restarted: no session, every output low
+			rig.gates = []
+		rig.Say("ready chronic_timer 3")
+		status = wait(url, lambda s: s["state"] == "ready" and s["launcher"] and s["launcher"]["state"] == "failed",
+			timeout=90)
+		assert status["launcher"]["no_video_end"]["why"].startswith("the Pico's session ended with an error: the board "
+			"restarted mid-session")
+		events = alerts(folder)
+		ended = [e for e in events if e["key"] == "pico/ended"]
+		assert len(ended) == 1 and ended[0]["severity"] == "critical", events
+		assert ended[0]["text"].startswith("The Pico's session ended with an error, after 1 of 10 bouts: the board "
+			"restarted mid-session")
+		end = [e for e in events if e["event"] == "note"][-1]
+		assert end["severity"] == "critical" and "ended after" in end["text"] and \
+			"the Pico's session ended with an error" in end["text"]
+		assert not state(sglx_state)["running"] # SpikeGLX's run stopped, as at any end
+	finally:
+		close_panel(proc, url, lines)
+	assert proc.returncode == 0, "".join(lines)
+
+
+@POSIX
 def test_stop_after_this_bout(tmp_path, home, rig, sglx_state):
 	# A long plan: campy would record for a minute; Stop after this bout lets the Pico finish bout 1, then stops campy
-	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}])
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}], gate_check=False)
 	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state))
 	try:
 		assert call(url, "/start", {}) == (200, {"ok": True})
@@ -551,7 +1068,7 @@ def test_stop_after_this_bout(tmp_path, home, rig, sglx_state):
 		folder = the_folder(clips)
 		pico_status = json.loads((tmp_path / "pico-state" / "status.json").read_text())
 		assert pico_status["state"] == "done" and "pulses=60" in pico_status["done"] # bout 1's, all of them
-		assert len(list((folder / "spikeglx").glob("*.bin"))) == 2 # the blink and bout 1
+		assert len(list((folder / "spikeglx").glob("*.bin"))) == 1 # bout 1's (no gate check here)
 		assert not state(sglx_state)["running"]
 		assert status["devices"]["stop_mode"] == "bout"
 	finally:
@@ -580,7 +1097,7 @@ def test_no_recording_when_spikeglx_misses_the_gate(tmp_path, home, rig, sglx_st
 def test_campy_failing_leaves_the_pico_and_spikeglx_running(tmp_path, home, rig, sglx_state):
 	# A camera lost mid-recording: campy-acquire ends with exit code 1, but the Pico's session (an animal's LEDs) and
 	# SpikeGLX's run go on; the page says so, and stops each when asked
-	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}])
+	config, clips = chronic_config(tmp_path, home, rig, lengths=[{"name": "Long", "seconds": 60}], gate_check=False)
 	proc, lines, url = start_panel(tmp_path, home, config, FAKE_SGLX_STATE=str(sglx_state), CAMPY_EMU_FAULTS="1:lost@100")
 	try:
 		assert call(url, "/start", {}) == (200, {"ok": True})
@@ -612,6 +1129,112 @@ def test_spikeglx_open_without_its_command_server_is_not_opened_again(tmp_path, 
 	with pytest.raises(spikeglx.SpikeGLXError, match="command server doesn't answer"):
 		a_sglx(exe=str(exe)).Open()
 	assert launched == []
+
+
+def a_spikeglx_folder(tmp_path, data_dir):
+	# spikeglx.exe and its _Configs/mainapp.ini as SpikeGLX leaves them (CRLF, other sections around the dataDir line)
+	exe = tmp_path / "SpikeGLX" / "SpikeGLX.exe"
+	(exe.parent / "_Configs").mkdir(parents=True)
+	exe.write_text("")
+	ini = exe.parent / "_Configs" / "mainapp.ini"
+	ini.write_bytes(b"[CmdSrv]\r\nenabled=true\r\nipAddr=127.0.0.1\r\nport=4142\r\n\r\n[DataDir]\r\ndataDir="
+		+ data_dir + b"\r\nisMultiDir=false\r\n\r\n[Main]\r\nlastRunName=chronic_x\r\n")
+	return exe, ini
+
+
+def test_spikeglx_opens_on_a_data_folder_that_exists(tmp_path, sglx_state, monkeypatch):
+	# 3 Dec 2026: the copy step deleted the folder SpikeGLX remembered (mainapp.ini's first dataDir entry), so
+	# SpikeGLX opened on its "Created Data Directory" dialog and its command server stayed closed until an OK
+	gone, other = tmp_path / "gatetest" / "s1" / "spikeglx", tmp_path / "other"
+	other.mkdir()
+	# the rig's own form (read on 3 Dec 2026): forward slashes, ", " between entries, older ones gone too, and a
+	# trailing ", " after the last
+	exe, ini = a_spikeglx_folder(tmp_path, "{}, {}, C:/data/gatetest/2026-11-10_11-39-31/spikeglx, ".format(
+		gone.as_posix(), other.as_posix()).encode())
+	before = ini.read_bytes()
+	set_state(sglx_state, open=False)
+	monkeypatch.setattr(spikeglx, "ProgramRunning", lambda exe: False)
+	monkeypatch.setattr(spikeglx, "time", types.SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic,
+		strftime=time.strftime))
+	seen = []
+	def launch(path):
+		seen.append(ini.read_bytes())
+		set_state(sglx_state, open=True)
+	monkeypatch.setattr(spikeglx, "Launch", launch)
+	folder = tmp_path / "rec" / "spikeglx"
+	said = []
+	s = spikeglx.SpikeGLX(section("spikeglx", {"sdk": FAKE_SDK, "exe": str(exe)}), say=said.append)
+	assert s.Open(str(folder)) is True
+	assert folder.is_dir() and not gone.exists()
+	# only the first entry changed, before SpikeGLX opened; the old ini kept beside it
+	assert seen == [before.replace(gone.as_posix().encode(), os.path.abspath(folder).replace("\\", "/").encode())]
+	assert ini.read_bytes() == seen[0]
+	backups = list(ini.parent.glob("mainapp.ini.campy-*.bak"))
+	assert len(backups) == 1 and backups[0].read_bytes() == before
+	assert "was gone" in said[0] and said[1].startswith("Opening SpikeGLX")
+	assert not list(ini.parent.glob("*.campy-tmp"))
+
+	# opened again: the folder is there now, so nothing is written
+	set_state(sglx_state, open=False)
+	assert s.Open(str(tmp_path / "rec2" / "spikeglx")) is True
+	assert ini.read_bytes() == seen[0] and len(list(ini.parent.glob("*.bak"))) == 1
+
+	# SpikeGLX already open: its ini isn't touched at all
+	ini.write_bytes(before)
+	assert s.Open(str(tmp_path / "rec3" / "spikeglx")) is True
+	assert ini.read_bytes() == before and len(seen) == 2
+
+
+def test_spikeglx_data_folder_kinds_of_entry(tmp_path):
+	gone = tmp_path / "gone, quoted"
+	exe, ini = a_spikeglx_folder(tmp_path, '"{}", C:/elsewhere'.format(gone.as_posix()).encode())
+	folder = tmp_path / "rec" / "spikeglx"
+	assert "was gone" in spikeglx.DataDirFixed(str(exe), str(folder))
+	assert b"dataDir=" + folder.as_posix().encode() + b", C:/elsewhere\r\n" in ini.read_bytes()
+	assert spikeglx.DataDirFixed(str(exe), str(folder)) is None # there now
+
+	# a folder QSettings would quote: the remembered one is made again instead, the ini left as it was
+	gone2 = tmp_path / "gatetest" / "s1" / "spikeglx"
+	exe2, ini2 = a_spikeglx_folder(tmp_path / "b", gone2.as_posix().encode())
+	before = ini2.read_bytes()
+	assert "made it again" in spikeglx.DataDirFixed(str(exe2), str(tmp_path / "a,b" / "spikeglx"))
+	assert gone2.is_dir() and ini2.read_bytes() == before
+
+	# no ini, or no dataDir line: nothing to do
+	assert spikeglx.DataDirFixed(str(tmp_path / "none" / "SpikeGLX.exe"), str(folder)) is None
+	ini2.write_bytes(b"[Main]\r\n")
+	assert "no dataDir line" in spikeglx.DataDirFixed(str(exe2), str(folder)) and ini2.read_bytes() == b"[Main]\r\n"
+
+
+def test_spikeglx_opens_even_when_its_ini_cant_be_written(tmp_path, sglx_state, monkeypatch):
+	# the ini held open by another program (a security scan, say): said, and SpikeGLX opened all the same
+	exe, ini = a_spikeglx_folder(tmp_path, (tmp_path / "gone").as_posix().encode())
+	before = ini.read_bytes()
+	set_state(sglx_state, open=False)
+	monkeypatch.setattr(spikeglx, "ProgramRunning", lambda exe: False)
+	monkeypatch.setattr(spikeglx, "time", types.SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic,
+		strftime=time.strftime))
+	def refused(*a):
+		raise PermissionError(13, "Access is denied")
+	monkeypatch.setattr(spikeglx.os, "replace", refused)
+	launched = []
+	monkeypatch.setattr(spikeglx, "Launch", lambda exe: (launched.append(exe), set_state(sglx_state, open=True)))
+	said = []
+	s = spikeglx.SpikeGLX(section("spikeglx", {"sdk": FAKE_SDK, "exe": str(exe)}), say=said.append)
+	assert s.Open(str(tmp_path / "rec" / "spikeglx")) is True and launched == [str(exe)]
+	assert "couldn't check or fix" in said[0] and "Access is denied" in said[0] and ini.read_bytes() == before
+	assert not list(ini.parent.glob("*.campy-tmp"))
+
+
+def test_spikeglx_that_never_answers_names_the_dialog(tmp_path, sglx_state, monkeypatch):
+	exe, ini = a_spikeglx_folder(tmp_path, tmp_path.as_posix().encode())
+	set_state(sglx_state, open=False)
+	monkeypatch.setattr(spikeglx, "ProgramRunning", lambda exe: False)
+	monkeypatch.setattr(spikeglx, "Launch", lambda exe: None)
+	monkeypatch.setattr(spikeglx, "time", types.SimpleNamespace(sleep=lambda s: None, monotonic=iter(
+		range(0, 1000, 50)).__next__, strftime=time.strftime))
+	with pytest.raises(spikeglx.SpikeGLXError, match="Created Data Directory"):
+		a_sglx(exe=str(exe)).Open(str(tmp_path / "rec" / "spikeglx"))
 
 
 # ------------------------------------------------------------------ the disk a session needs
