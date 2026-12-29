@@ -18,7 +18,7 @@ import urllib.request
 
 import pytest
 
-from campy import children, session
+from campy import session
 from test_panel import call
 from test_session import NAMES, recorded, the_folder, write_config
 from test_emu import write_clip
@@ -141,15 +141,25 @@ def test_a_desktop_icon_for_a_config_beside_the_clone(installed):
 			proc.kill()
 
 
+@pytest.mark.heavy
+def test_python_m_campy_session_beside_the_clone(installed):
+	# campy has no __file__ there: what campy looks up by its own folder, for tracking, the Pico and Windows' settings
+	home, scripts = installed
+	python = scripts / ("python.exe" if WINDOWS else "python")
+	said = run(python, "-m", "campy.session", "register-live", cwd=str(home), env=newcomer(home))
+	assert "(campy in {})".format(os.path.realpath(home / "campy" / "campy")) in said
+	said = run(python, "-c", "from campy import pico, winsetup; print(pico.CampyControl()); print(winsetup.Tool('x.ps1'))",
+		cwd=str(home), env=newcomer(home)).splitlines()
+	clone = os.path.realpath(home / "campy")
+	assert said == [os.path.join(clone, "chronicrecord", "chronic_control.py"), os.path.join(clone, "tools", "windows", "x.ps1")]
+
+
 def test_the_folder_is_left_out_unless_it_is_this_campys_own(tmp_path, monkeypatch):
 	monkeypatch.chdir(tmp_path)
-	assert children.NotFrom() == ["-P"] and children.NotFrom(REPO) == []
-	# A copy of campy that isn't installed is found only in its own folder: started there, its programs are that copy's
+	assert session.AcquireOptions() == ["-P"]
+	# A copy of campy that isn't installed is found only in its own folder: a recording started there is that copy's
 	monkeypatch.chdir(REPO)
-	assert children.NotFrom() == [] and children.NotFrom(str(tmp_path)) == ["-P"]
-	if not WINDOWS: # a link takes an administrator there
-		(tmp_path / "link").symlink_to(REPO)
-		assert children.NotFrom(str(tmp_path / "link")) == []
+	assert session.AcquireOptions() == []
 
 
 def test_the_live_environments_check_takes_no_module_from_the_temporary_folder(tmp_path, monkeypatch):

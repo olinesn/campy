@@ -29,8 +29,7 @@ USB_SUSPEND = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
 
 
 def Tool(name):
-	import campy
-	return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(campy.__file__))), "tools", "windows", name)
+	return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "windows", name)
 
 
 def PausedUntil():

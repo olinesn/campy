@@ -625,8 +625,7 @@ def EnvsFile():
 
 def FeedCode():
 	# What the two environments must share: the live feed's and results' layout
-	import campy
-	here = os.path.dirname(os.path.abspath(campy.__file__))
+	here = os.path.dirname(os.path.abspath(__file__)) # not campy.__file__: see AcquireOptions
 	digest = hashlib.sha1()
 	for name in ("livefeed.py", "liveresults.py"):
 		with open(os.path.join(here, name), "rb") as f:
@@ -1048,6 +1047,19 @@ def Python():
 ACQUIRE = "import sys; sys.argv = ['campy-acquire'] + sys.argv[1:]; from campy.campy import Main; Main()"
 
 
+def AcquireOptions():
+	"""
+	Python's options for campy-acquire, started in this program's folder (a config's relative paths are from there).
+	python -c imports from that folder first. In the one that holds campy's clone (git clone makes a folder named campy), that
+	folder, which has no __init__.py, was taken for the package campy, and campy.campy for the package inside it: "cannot
+	import name 'Main' from 'campy.campy'". -P leaves the folder out. Not where this campy itself is: one that isn't installed
+	is found only there, and its campy-acquire must not be another, installed campy's.
+	(python -m campy.session does start there: an editable install finds campy's modules, but campy has no __file__.)
+	"""
+	here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+	return [] if os.path.samefile(os.getcwd(), here) else ["-P"]
+
+
 class Session:
 	"""One run of campy-session: run() starts the programs, waits, ends them, and returns campy-acquire's exit code."""
 
@@ -1271,7 +1283,7 @@ class Session:
 		env = dict(os.environ, PYTHONUNBUFFERED="1")
 		env[LAUNCHER_ENV] = VERSION
 		env.pop(newfiles.SESSION_ENV, None)
-		acquire = self.acquire = Part("acquire", [Python()] + children.NotFrom() + ["-c", ACQUIRE, self.acquireConfig,
+		acquire = self.acquire = Part("acquire", [Python()] + AcquireOptions() + ["-c", ACQUIRE, self.acquireConfig,
 			"--sessionPath", self.folder, "--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
 			cwd=os.getcwd(), apart="console" if self.detached else False)
 		acquire.Start()

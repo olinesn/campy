@@ -587,9 +587,8 @@ def test_the_cage_step_skips_what_it_must_not_touch(tmp_path):
 	assert not ran and not os.path.exists(cage)
 
 
-def test_the_cage_step_makes_the_cage_beside_the_calibration(tmp_path, monkeypatch):
+def test_the_cage_step_makes_the_cage_beside_the_calibration(tmp_path):
 	from campy import cagegrid, pose3d
-	monkeypatch.chdir(tmp_path) # not campy's own folder, where these tests run: -P (children.NotFrom)
 	calibration, cams = calibrated(tmp_path)
 	folder = tracked(tmp_path, calibration)
 	run, ran = fake_campy_cage()
@@ -603,8 +602,8 @@ def test_the_cage_step_makes_the_cage_beside_the_calibration(tmp_path, monkeypat
 		str(calibration)), "sheet.jpg")))
 	command, = ran
 	out = command[command.index("--out") + 1]
-	assert command[:6] == [sys.executable, "-P", "-m", "campy.cagegrid", str(calibration), str(folder)]
-	assert command[8:] == ["--size", "18,10", "--height", "300"] # the median: no --percentile
+	assert command[:5] == [sys.executable, "-m", "campy.cagegrid", str(calibration), str(folder)]
+	assert command[7:] == ["--size", "18,10", "--height", "300"] # the median: no --percentile
 	assert out != cage and not os.path.exists(out) and os.path.dirname(out) == os.path.dirname(cage)
 	assert json.load(open(cage))["made"] == "grid" and cagegrid.LoadGrid(cage) == {}
 	# The next recording with this calibration has its cage

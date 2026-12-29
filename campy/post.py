@@ -163,7 +163,7 @@ lists it as "campy is running the steps after a recording" (powercfg
 import argparse, contextlib, csv, glob, hashlib, io, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, uuid
 from datetime import datetime
 
-from campy import align, avisoft, children, copycheck, keepawake, manifest, newfiles, segments, strictjson
+from campy import align, avisoft, copycheck, keepawake, manifest, newfiles, segments, strictjson
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
@@ -1112,7 +1112,7 @@ def StepCage(folder, settings, log, stop=None, run=None):
 	for path in (out, out + ".old"):
 		if os.path.exists(path):
 			os.remove(path) # left by a step that was stopped
-	command = [sys.executable] + children.NotFrom() + ["-m", "campy.cagegrid", calibration, folder, "--out", out]
+	command = [sys.executable, "-m", "campy.cagegrid", calibration, folder, "--out", out]
 	if options["size"]:
 		command += ["--size", "{:g},{:g}".format(*options["size"])]
 	if options["height"]:

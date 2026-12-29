@@ -8,7 +8,7 @@ or with a folder of configs (one icon for every experiment on the rig).
 Double-clicking it runs, in a window of its own (its console, which shows
 the programs' output):
 
-  <this environment's python> -P -m campy.session panel <config> [--key value ...]
+  <this environment's python> -m campy.session panel <config> [--key value ...]
 
 and the panel opens its page in the browser (campy/panel.py); with a folder,
 the page's Experiment list picks among its configs. So someone who
@@ -29,8 +29,6 @@ their full paths: make it again after moving either.
 """
 
 import argparse, os, re, shlex, subprocess, sys
-
-from campy import children
 
 
 def Desktop():
@@ -103,9 +101,9 @@ def Make(config, name=None, folder=None, extra=(), python=None):
 	folder = folder or Desktop()
 	os.makedirs(folder, exist_ok=True)
 	python = python or Python()
+	arguments = ["-m", "campy.session", "panel", config] + list(extra)
 	where = config if many else os.path.dirname(config) # relative paths in a config (videoFolder) mean what they mean
 	# beside it
-	arguments = children.NotFrom(where) + ["-m", "campy.session", "panel", config] + list(extra)
 	paths = []
 	if sys.platform == "win32":
 		path = os.path.join(folder, FileName(name) + ".lnk")

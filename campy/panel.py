@@ -2840,8 +2840,7 @@ def UnderRig(rig_lock, owner, name, argv):
 	# else's: rig.py neither waits for it nor counts it (RIG_ALLOW; a rig.py from before it ignores this)
 	allow = {k for k in os.environ.get("RIG_ALLOW", "").split(",") if k.strip()} | {"ephys"}
 	return subprocess.call([session.Python(), rig, "run", "--log-dir", logs, owner or "panel", tag, "--",
-		session.Python()] + children.NotFrom() + ["-m", "campy.session", "panel"] + list(argv),
-		env=dict(os.environ, RIG_ALLOW=",".join(sorted(allow))))
+		session.Python(), "-m", "campy.session", "panel"] + list(argv), env=dict(os.environ, RIG_ALLOW=",".join(sorted(allow))))
 
 
 def Main(argv=None):

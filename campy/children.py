@@ -32,19 +32,6 @@ _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _PR_SET_PDEATHSIG = 1
 
 
-def NotFrom(folder=None):
-	"""
-	Python's option for a campy program started in folder (default: this program's own): python -c and python -m import
-	from the folder they start in first. In the folder that holds campy's clone (git clone makes a folder named campy), that
-	folder, which has no __init__.py, was taken for campy itself, and campy-acquire ended with an ImportError. ["-P"]
-	(Python 3.11) leaves the folder out of it; relative paths still start there. In the folder this campy itself runs from,
-	[]: a copy of campy that isn't installed is found only there, and its programs must not run another, installed one.
-	"""
-	here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-	same = os.path.normcase(os.path.realpath(folder or os.getcwd())) == os.path.normcase(os.path.realpath(here))
-	return [] if same else ["-P"]
-
-
 class Child(subprocess.Popen):
 	"""
 	subprocess.Popen, but the child dies with this process (see above).
