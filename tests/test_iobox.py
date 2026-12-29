@@ -9,7 +9,7 @@ import yaml
 
 from campy.iobox import daemon, link
 from campy.trigger import outputs
-from simboard import ROOT, SimBoard
+from simboard import ROOT, IoBox, SimBoard
 
 PC, OTHER = "192.0.2.10", "192.0.2.20" # two computers (addresses kept for examples)
 live = pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
@@ -50,7 +50,7 @@ class Bench:
 	def __init__(self, start=True):
 		self.now, self.sent, self.watched, self.log = 0.0, [], [], []
 		self.answers = True # False: the board hears, and says nothing; or the words it doesn't answer
-		self.busy = None # USB has it: "usb"
+		self.owner, self.silent_ms = "none", 0 # who has it, and how long that one has said nothing
 		self.epoch = 0.0
 		self.waiting = [] # what the board has heard and not answered yet
 		self.hub = daemon.Hub(self.Board, self.watched.append, self.log.append, self.now)
@@ -77,10 +77,13 @@ class Bench:
 		words = line.split()
 		if words[0] == "hb" or self.answers is False or (self.answers is not True and words[0] in self.answers):
 			return
-		if self.busy:
-			if words[0] == "id":
-				self.Says("err busy {}".format(self.busy))
+		if line == "link who":
+			self.Says("ok link who {} {}".format(self.owner, self.silent_ms))
 			return
+		if self.owner == "usb" and words[0] != "id":
+			return
+		if words[0] == "id": # (the board's own rule takes it from USB after 250 ms; the daemon mustn't ask before 20 s)
+			self.owner = "uart"
 		self.Says({"id": "ok campy_outputs 6", "time": "ok time {} 0 -1".format(int(1e6 * (self.now - self.epoch)))}.get(
 			words[0], "ok " + line))
 
@@ -105,11 +108,11 @@ class Bench:
 		return [line for t, line in self.sent if t >= since]
 
 
-def test_the_daemon_asks_id_first_then_makes_the_board_safe_and_only_then_keeps_it_quiet():
+def test_the_daemon_takes_the_board_then_makes_the_board_safe_and_only_then_keeps_it_quiet():
 	b = Bench(start=False)
 	b.answers = {"alloff"} # it doesn't answer that one
 	b.Run(0.5)
-	assert b.Sent()[:2] == ["id", "alloff"] and "hb" not in b.Sent() # asked again, but never kept quiet
+	assert b.Sent()[:3] == ["link who", "id", "alloff"] and "hb" not in b.Sent() # asked again, but never kept quiet
 	b.answers = True
 	b.Run(0.5)
 	assert b.hub.safe
@@ -157,18 +160,49 @@ def test_a_program_gone_means_alloff_first_and_hb_only_once_that_is_answered(how
 
 
 def test_an_earlier_alloff_s_answer_doesn_t_count_for_a_later_one():
-	# A program that comes and goes before the board has answered: what it switched on is under the second alloff only
+	# The board is slow to answer, and is told alloff twice; a program then switches something on and goes before the
+	# second answer. That answer isn't the one to the alloff that came after the program
 	b = Bench()
 	b.answers = False
 	b.hub.Closed(b.Open().client, "", b.now)
+	b.Run(0.35)
+	b.Says("ok alloff 1")
+	assert b.hub.safe
 	pc = b.Open()
 	b.Say(pc, "on 0")
 	b.hub.Closed(pc.client, "", b.now)
-	b.Says("ok alloff 1")
-	b.Says("ok on 0 1 -1 -1")
-	assert not b.hub.safe
 	b.Says("ok alloff 2")
+	b.Says("ok on 0 3 -1 -1")
+	assert not b.hub.safe
+	b.Says("ok alloff 4")
 	assert b.hub.safe
+
+
+def test_a_program_back_before_the_board_is_safe_waits_until_it_is():
+	# Its alloff, or the answer, lost on the wire. campy that opens a failed link again sends no alloff of its own, and
+	# its heartbeats would keep what was on, on
+	b = Bench()
+	pc = b.Open()
+	b.Say(pc, "id", "on 0")
+	b.Beat(pc, 0.1)
+	b.answers = False
+	b.hub.Closed(pc.client, "", b.now)
+	pc = b.Open()
+	at = b.now
+	b.Say(pc, "id", "hb", "arm 0 -1")
+	b.Beat(pc, 0.4)
+	assert set(b.Sent(at)) == {"alloff"} and len(b.Sent(at)) == 2 and pc.Said() == []
+	b.answers = True
+	b.Beat(pc, 0.4)
+	assert b.Sent(at)[:5] == ["alloff", "alloff", "alloff", "id", "arm 0 -1"]
+	assert pc.Said() == ["ok campy_outputs 6", "ok arm 0 -1"] and "hb" in b.Sent(at)
+	# Never answered: the board isn't there, and the program is told by its connection's end
+	b.answers = False
+	b.hub.Closed(pc.client, "", b.now)
+	pc = b.Open()
+	while pc.closed is None and b.now < 10:
+		b.Beat(pc, 0.05)
+	assert pc.closed == "reset" and b.hub.state == "asking" and b.hub.why == "it doesn't answer 'alloff'"
 
 
 @pytest.mark.parametrize("watchdog_ms", [None, 1000, 10000])
@@ -286,7 +320,7 @@ def test_a_board_that_stops_answering_is_asked_who_it_is_again():
 	b.answers = False
 	b.Say(pc, "on 0")
 	b.Beat(pc, 1.2)
-	assert pc.closed == "reset" and b.hub.state == "asking" and b.Sent()[-1] == "id"
+	assert pc.closed == "reset" and b.hub.state == "asking" and b.Sent()[-1] == "link who"
 	late = b.Open()
 	b.Say(late, "id")
 	assert late.Said() == ["err no board: it doesn't answer 'on 0'"]
@@ -320,24 +354,43 @@ def test_a_board_that_restarted_is_said_and_asked_again(said):
 		b.Run(0.02)
 	assert pc.Said()[-1] == "ready campy_outputs 6" and pc.closed == "ended"
 	b.Run(0.1)
-	assert [line for line in b.Sent(at) if line not in ("hb", "time")] == ["alloff", "id", "alloff"]
+	assert [line for line in b.Sent(at) if line not in ("hb", "time")] == ["alloff", "link who", "id", "alloff"]
 	assert b.hub.state == "up" and b.hub.watchdog_s == 0.25
 
 
-def test_while_usb_has_the_board_the_daemon_says_so_and_asks_each_second():
+def test_while_usb_has_the_board_the_daemon_asks_without_taking_it():
+	# Not with id: the board gives itself to an id once the owner has been silent for 250 ms, and a computer held up
+	# for 0.3 s in the middle of a recording would lose it (found by the review of pull request 857)
 	b = Bench()
-	b.busy = "usb"
+	b.owner = "usb"
 	b.Says("link 123456 taken usb")
 	at = b.now
-	b.Run(3.05)
-	assert b.Sent(at + 0.001) == ["id"] * 3
+	b.Run(1.5)
+	b.silent_ms = 19900 # campy opening a stalled USB link again takes up to 15 s
+	b.Run(1.55)
+	assert b.Sent(at + 0.001) == ["link who"] * 3
 	pc = b.Open()
 	b.Say(pc, "id")
 	assert pc.Said() == ["err no board: in use from its USB port"]
 	assert b.hub.Status()["board"] == "busy"
-	b.busy = None
+	b.silent_ms = 20000
+	at = b.now
 	b.Run(1.1)
-	assert b.hub.state == "up"
+	assert b.hub.state == "up" and b.Sent(at)[:3] == ["link who", "id", "alloff"]
+
+
+def test_only_the_boards_own_lines_are_passed_on():
+	# ESP-IDF says its errors on the same UART. And every line the sketch can say is known here: read from the sketch
+	b = Bench()
+	pc = b.Open()
+	b.Says("E (1234) ledc: ledc_set_duty(715): LEDC is not initialized")
+	b.Says("t 1 1000")
+	assert pc.Said() == ["t 1 1000"] and [w for w in b.watched if not w.startswith("iobox")][-1] == "t 1 1000"
+	assert "iobox: not the board's: E (1234) ledc: ledc_set_duty(715): LEDC is not initialized" in b.log
+	with open(os.path.join(ROOT, "campy", "outputs_board", "campy_outputs", "campy_outputs.ino")) as f:
+		sketch = f.read()
+	kinds = set(re.findall(r'(?:snprintf\(\w+(?:\[\w+\])?, [\w ]+, |Say\(|Queue\(|SayAside\(\w+, )"([a-z]+) ', sketch))
+	assert {"ok", "err", "t", "wd", "link", "e", "ready"} <= kinds <= daemon.KINDS, kinds
 
 
 def test_a_program_back_after_another_computers_setup_is_told_with_its_id():
@@ -715,6 +768,31 @@ def test_5_a_new_connection_replaces_the_old_one_that_lingers(rig):
 	finally:
 		board.Close()
 		proxy.close()
+
+
+@live
+def test_a_program_on_usb_held_up_for_a_second_keeps_the_board(rig, tmp_path):
+	# USB as the fallback, with the Pi and its daemon back: a pause of campy's, 4 times the watchdog's time, isn't a
+	# dead owner. (With id in place of link who, the daemon would have the board, and campy would stop)
+	rig.box.close()
+	proc = program(rig.usb_port, "pin 0 2", "on 0")
+	box = IoBox(rig.uart_port, tmp_path / "iobox2", until="in use from its USB port")
+	try:
+		time.sleep(0.5)
+		proc.send_signal(signal.SIGSTOP)
+		time.sleep(1.2) # the daemon asks once a second
+		proc.send_signal(signal.SIGCONT)
+		time.sleep(1.2)
+		log = rig.read_text()
+		assert "ok link who usb" in log and "taken" not in log and "err busy" not in log
+		assert [level for _, level in pin(rig, 2)] == [1, 0] # the watchdog made it safe
+		usb = [int(line.split()[1]) for line in log.splitlines() if line.startswith("rx ") and "hb" in line]
+		assert usb[-1] > pin(rig, 2)[1][0] + 1000000 # and campy went on talking to it
+	finally:
+		proc.kill()
+		proc.wait()
+		proc.stdout.close()
+		box.close()
 
 
 @live

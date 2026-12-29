@@ -138,10 +138,10 @@ class SimBoard:
 class IoBox:
 	"""
 	A rig I/O box's daemon (iobox-d) as a process of its own, on a simulated board's UART: port is its control address,
-	watch_port the listening-only one. Returned once it has the board and has made it safe.
+	watch_port the listening-only one. Returned once it has the board and has made it safe, or its log says until.
 	"""
 
-	def __init__(self, uart_port, folder, timeout=60):
+	def __init__(self, uart_port, folder, timeout=60, until=" ok alloff"):
 		self.folder = str(folder)
 		# 115200: a pseudo-terminal has no speed, and macOS refuses to set the real one on it
 		self.proc = subprocess.Popen([sys.executable, "-m", "campy.iobox.daemon", "--uart", uart_port, "--baud", "115200",
@@ -154,7 +154,7 @@ class IoBox:
 		self.watch_address = ("127.0.0.1", int(ports.group(2)))
 		self.port = "socket://{}:{}".format(*self.address)
 		deadline = time.monotonic() + timeout
-		while " ok alloff" not in self.read_text():
+		while until not in self.read_text():
 			assert self.proc.poll() is None and time.monotonic() < deadline, self.read_text()[-2000:]
 			time.sleep(0.01)
 

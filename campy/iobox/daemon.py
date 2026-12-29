@@ -13,7 +13,8 @@ lines each way. One program at a time; the daemon's own lines start with "iobox"
     notices a cut cable.
   - A connection that ends, for any reason: alloff, first of all. Only once the board has answered that does the daemon
     keep the board quiet with heartbeats of its own (hb), and only while no program is connected: a crashed program's
-    open valve would stay open otherwise. While one is connected, the daemon says nothing of its own to the board, so
+    open valve would stay open otherwise. A program that connects before that answer waits for it: alloff is said again
+    until the board has answered, and only then does what the program says go on to it. While one is connected, the daemon says nothing of its own to the board, so
     a program that hangs trips the board's watchdog, as over USB. The camera pulses go on through all of this.
   - A program that has sent hb and then says nothing for longer than its watchdog's time (its own "watchdog <ms>"
     line; the board's 250 ms until then) is cut off, and what it had on the way is thrown away: a network that was
@@ -25,6 +26,10 @@ lines each way. One program at a time; the daemon's own lines start with "iobox"
     sends camstop, since its own hb keeps the board from noticing.
   - A program that comes back after another computer's set the board up is told so with its id ("link 0 taken
     <address>", as the board says of its other link): campy then stops, instead of going on with another's setup.
+
+While a program on the board's USB port has the board, the daemon leaves it alone: it asks who has it ("link who", which
+takes nothing), and takes the board once USB has said nothing for 20 s, longer than campy's own recovery from a stalled
+USB link (15 s). Stop the daemon to use USB for longer.
 
 TCP 7401, listening only, for as many as like: every line the board says, "<ns> <line>", and each second "<ns> iobox
 status {...}". Times are this computer's clock, nanoseconds since 1970 (UTC).
@@ -49,8 +54,9 @@ TICK_S = 0.01
 ALIVE_S = 0.08 # quiet this long, "iobox alive" at the next tick: within 100 ms
 WATCHDOG_MS = 250 # the board's, until it is told another
 HEARTBEAT_S = 0.05 # the daemon's own, or a third of the watchdog's time if that is less
-ASK_S = 0.3 # id, alloff: again after this long without an answer
-ASK_BUSY_S = 1.0 # id, while USB has the board
+ASK_S = 0.3 # link who and id, alloff: again after this long without an answer
+ASK_BUSY_S = 1.0 # link who, while USB has the board
+TAKE_S = 20.0 # taken from USB once it has been silent this long: campy tries for 15 s to open a stalled link again
 ALLOFF_TRIES = 3 # then the board is asked who it is again
 CHECK_S = 1.0 # nobody connected: the board's time, asked this often, tells whether it is there and hasn't restarted
 ANSWER_S = 1.0 # a command unanswered this long, with nothing else heard from the board: it isn't there
@@ -60,6 +66,9 @@ BEATS_S = 60.0
 REFUSED_S = 5.0 # a refused connection is kept this long, so that it reads why
 LINE_MAX = 126 # the sketch's line buffer
 QUERIES = {"id", "time", "hb", "status", "box", "camstatus"} # what changes nothing on the board
+# What a line of the board's starts with (campy_outputs.ino's header). Anything else on the wire isn't the sketch's: an
+# error of ESP-IDF's own, a restarting chip's banner
+KINDS = {"ok", "err", "ready", "t", "gap", "p", "e", "clash", "wd", "i", "x", "m", "camend", "camwd", "camerr", "link"}
 LINE = re.compile(r"[ -~\t]*") # what a line of the protocol is made of
 
 
@@ -71,6 +80,7 @@ class Client:
 		self.heard = self.said = now
 		self.beats = False # has sent hb: it promises to say something all the time
 		self.part = b""
+		self.held = [] # what it said before the board had answered the alloff that comes first
 		self.told = False # of another computer's setup, until it goes on
 		self.refused_at = None
 
@@ -123,10 +133,10 @@ class Hub:
 		self.board(line.encode("ascii") + b"\n")
 
 	def Ask(self, now):
-		# Who the board is, and that it is ours. An empty line first: whatever was on the wire ends there
+		# Who has the board; then id, which takes it (HasIt). An empty line first: whatever was on the wire ends there
 		self.pending.clear()
 		self.board(b"\n")
-		self.Send("id", now)
+		self.Send("link who", now)
 		self.ask_at = now + (ASK_BUSY_S if self.state == "busy" else ASK_S)
 
 	def MakeSafe(self, now):
@@ -165,9 +175,12 @@ class Hub:
 				self.BoardLine(line, now)
 
 	def BoardLine(self, line, now):
+		words = line.split()
+		if words[0] not in KINDS:
+			self.log("iobox: not the board's: {}".format(line))
+			return
 		self.log(line)
 		self.watch(line)
-		words = line.split()
 		if words[0] in ("ok", "err"):
 			self.Answered(line, words, now)
 			return
@@ -206,8 +219,24 @@ class Hub:
 			return
 		if who is self.alloff and words[0] == "ok":
 			self.safe = True
+			client = self.client
+			if client is not None:
+				held, client.held = client.held, []
+				for line in held:
+					if client is self.client:
+						self.ClientLine(client, line, now)
 		elif word == SKETCH:
 			self.Identified(words, now)
+		elif words[1:3] == ["link", "who"] and len(words) > 3:
+			self.HasIt(words, now)
+
+	def HasIt(self, words, now):
+		# ok link who <usb|uart|none> <ms since its last line>
+		silent_s = int(words[4]) / 1000.0 if len(words) > 4 and words[4].isdigit() else 0.0
+		if words[3] == "usb" and silent_s < TAKE_S:
+			self.Down("in use from its USB port", now, "busy")
+		else:
+			self.Send("id", now)
 
 	def Identified(self, words, now):
 		if words[:2] == ["err", "busy"]:
@@ -329,6 +358,12 @@ class Hub:
 			if words[0] != "hb":
 				self.Tell(client, "err no board: {}".format(self.why), now)
 			return
+		if not self.safe:
+			# Something may still be on: this program's heartbeats would keep it on, and one that comes back after a
+			# failed link sends no alloff of its own (found by the review of pull request 858)
+			if words[0] != "hb":
+				client.held.append(line)
+			return
 		if client.told and words[0] == "id":
 			self.Tell(client, "link 0 taken {}".format(self.setup_by), now)
 		if words[0] not in QUERIES:
@@ -392,8 +427,6 @@ class Hub:
 				self.Down("it doesn't answer {!r}".format(line), now)
 				return
 			self.pending.popleft() # heard since: that answer was lost, the board is there
-		if self.client is not None:
-			return # its lines are all the board hears
 		if not self.safe:
 			if now - self.alloff_at > ASK_S:
 				self.alloff_tries += 1
@@ -402,6 +435,8 @@ class Hub:
 				else:
 					self.AllOff(now)
 			return
+		if self.client is not None:
+			return # its lines are all the board hears
 		if now - self.check_at >= CHECK_S:
 			self.check_at = now
 			self.Send("time", now)
