@@ -4,11 +4,10 @@ A stand-in for Avisoft's RECORDER USGH (tests/test_avisoft.py): rec_usgh.py /CFG
 SIGBREAK/Ctrl-Break on Windows), then finishes the file and exits 0. As RECORDER does, it writes the file's header only
 then (Wav): killed, it leaves 44 zeros there. What it does is chosen by the configuration's
 name: "twomics" writes <folder>/ch2/ too; "splits" goes on in a second file after 0.5 s, the first one finished;
-"silent" writes nothing; "quits" exits 3 at once; "dies" exits 4 after 1 s of audio; "crashes" exits 4 once
-<folder>/crash is there (when a test says, not after a time a busy computer may outlast), having written nothing
-with "silent" too; "stubborn" ignores the request to close; "hangs" writes nothing (neither its .wav file nor its ring
-buffer) while <folder>/hang is there, and runs on; "windowed" has a real window on Windows, and WM_CLOSE to it asks it to
-close (tests/fake_recorder/realwindow.py). With its ring buffer on (the configuration's [Ring] flags=1, read
+"silent" writes nothing; "quits" exits 3 at once; "crashes" exits 4 once <folder>/crash is there (when a test says, not
+after a time a busy computer may outlast), having written nothing with "silent" too; "stubborn" ignores the request to
+close; "hangs" writes nothing (neither its .wav file nor its ring buffer) while <folder>/hang is there, and runs on;
+"windowed" has a real window on Windows, and WM_CLOSE to it asks it to close (tests/fake_recorder/realwindow.py). With its ring buffer on (the configuration's [Ring] flags=1, read
 from the copy campy puts in <folder>), it also writes <folder>/ring.wav as RECORDER does (tests/fake_recorder/ringwav.py),
 a 1 s ring, and leaves it there.
 """
@@ -75,7 +74,6 @@ window = None
 if "windowed" in name and sys.platform == "win32":
 	from realwindow import Window
 	window = Window("Avisoft-RECORDER USGH")
-t0 = time.monotonic()
 while not asked:
 	if window is not None and window.Asked() and "stubborn" not in name:
 		break
@@ -88,8 +86,7 @@ while not asked:
 			for wav in out:
 				wav.Close()
 			out, split = Files(2), True
-	if "dies" in name and time.monotonic() - t0 > 1 or "crashes" in name and os.path.exists(os.path.join(folder,
-		"crash")):
+	if "crashes" in name and os.path.exists(os.path.join(folder, "crash")):
 		if out is not None: # "silentcrashes": a RECORDER that writes nothing, then crashes
 			for wav in out:
 				wav.Close()
