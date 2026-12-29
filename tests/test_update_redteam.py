@@ -245,7 +245,8 @@ def mine_only(processes, world): # noqa: F811
 def test_it_says_the_old_version_is_back_only_when_its_files_are(world): # noqa: F811
 	# git killed as it writes the files (out of memory, a virus scanner, its own 300 s limit on a slow share)
 	world.Env()
-	old, new = head(world), slow_release(world)
+	old = head(world)
+	slow_release(world)
 	job = world.Prepare("99.1.0")
 	(world.tmp / "slow").touch()
 	with open(str(world.tmp / "out.txt"), "wb") as f:
@@ -324,7 +325,8 @@ sys.exit(1)
 def test_a_rig_job_stopped_half_way_isnt_told_as_nothing_was_changed(world): # noqa: F811
 	# rig.py's own stop, its hang limit, or the computer out of memory: the job ends, the program that waits for it doesn't
 	world.Env()
-	old, new = head(world), world.Release("99.1.0")
+	old = head(world)
+	world.Release("99.1.0")
 	rig = world.tmp / "rig.py"
 	rig.write_text(RIG_KILLS)
 	run(*updater.Launch(world.Prepare("99.1.0"), rig=[sys.executable, str(rig)]), ok=False, timeout=600)

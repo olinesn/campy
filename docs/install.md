@@ -144,6 +144,8 @@ It says the same as the page does, then asks `Go on? [y/N]`: type `y` and press 
 
 **If a step fails,** campy puts back the version you had, checks that it works as before, and says what went wrong and where the log is.
 
+**If an update is cut off,** by a power cut for example, the page and `campy-update` say that it `didn't finish`. Go back before you record: **Go back** on the page, or `campy-update --back`. Then update again if you like.
+
 **To take a finished update back:** press **Go back to 2.15.0** on the panel's page, which is there after an update until someone presses **OK**. Later, close the panel, and in a terminal with campy's environment active type `campy-update --back`, then `y`. Neither needs the internet. The panel then says nothing more about the version you went back from; `campy-update` still installs it when you want it.
 
 ### When it says it can't
