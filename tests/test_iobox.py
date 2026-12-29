@@ -2,7 +2,7 @@
 rules on simulated time, with a stand-in for the board, and what happens when a link fails with the board's own sketch
 running in real time (tests/arduino_sim live), the daemon a process of its own, and TCP between them."""
 
-import json, os, re, select, signal, socket, struct, subprocess, sys, threading, time, types
+import json, os, re, select, signal, socket, subprocess, sys, threading, time, types
 
 import pytest
 import yaml
@@ -580,6 +580,20 @@ def test_silence_is_judged_only_by_a_look_that_found_nothing(monkeypatch):
 			p.sock.recv(1)
 
 
+@live
+def test_a_connection_that_is_reset_as_it_opens_costs_the_daemon_nothing(rig):
+	# macOS refuses to set an option on a connection its other end has reset (EINVAL): an error in the daemon's own
+	# handling of it would leave the program that has the board, or the next, unserved. 30 come and go so, then one works
+	for _ in range(30):
+		link.SocketLink(rig.port).close()
+	board = outputs.Board(rig.port)
+	try:
+		assert board.Command("status").Ok() and board.version == 6
+	finally:
+		board.Close()
+	assert rig.box.proc.poll() is None
+
+
 def test_what_wasn_t_delivered_is_thrown_away_at_the_close():
 	# More than the system takes at once is still in this computer when the link gives up: with a plain close it would
 	# all arrive later
@@ -633,7 +647,7 @@ class Proxy:
 						a.close()
 						continue
 					for s in (a, b):
-						s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+						link.SetOption(s, socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 					self.pairs[a], self.pairs[b] = b, a
 				elif sock in self.pairs:
 					self.Pass(sock, self.pairs[sock])
@@ -650,7 +664,7 @@ class Proxy:
 		for s in (a, b):
 			self.pairs.pop(s, None)
 			if reset:
-				s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+				link.SetOption(s, socket.SOL_SOCKET, socket.SO_LINGER, link.RESET_ON_CLOSE)
 			s.close()
 
 	def freeze(self):

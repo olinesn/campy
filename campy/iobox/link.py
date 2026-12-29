@@ -35,6 +35,15 @@ class LinkError(OSError):
 	pass
 
 
+def SetOption(sock, level, option, value):
+	# A connection the other end has reset by now takes no options on macOS (EINVAL). That it is gone is said by its
+	# next read or write, not here
+	try:
+		sock.setsockopt(level, option, value)
+	except OSError:
+		pass
+
+
 def IsSocket(port):
 	return str(port or "").startswith(SCHEME)
 
@@ -57,8 +66,8 @@ class SocketLink:
 		self.timeout, self.silent_s = timeout, silent_s
 		self.sock = socket.create_connection(Address(url), timeout=connect_s)
 		# Small commands go out at once: Nagle's algorithm would hold one until the last one is acknowledged (40 ms or more)
-		self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-		self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, RESET_ON_CLOSE)
+		SetOption(self.sock, socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+		SetOption(self.sock, socket.SOL_SOCKET, socket.SO_LINGER, RESET_ON_CLOSE)
 		self.sock.settimeout(silent_s) # for writes; reads look first (Look)
 		self.heard = time.monotonic()
 		self.lines = b"" # whole lines, for the reader

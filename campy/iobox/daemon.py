@@ -45,7 +45,7 @@ Daemon class is asyncio around it. Needs pyserial (a requirement of campy's) and
 import argparse, asyncio, collections, gc, os, queue, re, signal, socket, sys, threading, time
 
 from campy import strictjson
-from campy.iobox.link import PORT, RESET_ON_CLOSE
+from campy.iobox.link import PORT, RESET_ON_CLOSE, SetOption
 
 UART_BAUD = 921600
 WATCH_PORT = 7401
@@ -539,11 +539,11 @@ class Conn(asyncio.Protocol):
 	def connection_made(self, transport):
 		self.transport = transport
 		sock = transport.get_extra_info("socket")
-		sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+		SetOption(sock, socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 		if hasattr(socket, "TCP_USER_TIMEOUT"):
 			# A computer that has gone without a word (its cable, its power): the connection ends after 5 s of nothing
 			# acknowledged, for a program that sends no hb too
-			sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 5000)
+			SetOption(sock, socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 5000)
 		host = transport.get_extra_info("peername")[0]
 		if self.daemon.allow and host not in self.daemon.allow:
 			self.daemon.log("iobox: {} isn't allowed".format(host))
@@ -572,7 +572,7 @@ class Conn(asyncio.Protocol):
 
 	def Close(self, reset):
 		if reset:
-			self.transport.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, RESET_ON_CLOSE)
+			SetOption(self.transport.get_extra_info("socket"), socket.SOL_SOCKET, socket.SO_LINGER, RESET_ON_CLOSE)
 			self.transport.abort()
 		else:
 			self.transport.close()
