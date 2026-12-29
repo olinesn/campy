@@ -394,7 +394,8 @@ def start(tmp_path, home, config, *args, group=False, env=None):
 	proc = subprocess.Popen([sys.executable, "-m", "campy.session", "run", str(config)] + list(args), cwd=str(tmp_path),
 		env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=group)
 	lines = []
-	threading.Thread(target=lambda: lines.extend(proc.stdout), daemon=True).start()
+	proc.reader = threading.Thread(target=lambda: lines.extend(proc.stdout), daemon=True)
+	proc.reader.start()
 	return proc, lines
 
 
@@ -438,6 +439,8 @@ def test_a_tracked_recording_in_one_command(tmp_path, home):
 	config, clips = emu_session(tmp_path, home, 3, live={"model": "none"})
 	proc, lines = start(tmp_path, home, config)
 	proc.wait(timeout=120)
+	proc.reader.join(30) # the process can have ended before its last lines are read
+	assert not proc.reader.is_alive()
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	folder = the_folder(clips)
@@ -449,8 +452,11 @@ def test_a_tracked_recording_in_one_command(tmp_path, home):
 		"session-config.yaml"]
 	assert "campy-watch: watching Camera0, Camera1." in (logs / "campy-watch.log").read_text()
 	assert "campy-watch: the recording ended." in (logs / "campy-watch.log").read_text()
-	assert "[acquire] Camera0 saved 60 frames" in out and "[live]" in out
-	assert "campy-live is ready" in out and "campy-live finished: the feed ended." in out
+	# Each on its own, with the whole output as its message: pytest shortens the output in "a in out and b in out", so
+	# three failures on CI didn't show what campy-session had said instead
+	for text in ("[acquire] Camera0 saved 60 frames", "[live]", "campy-live is ready",
+			"campy-live finished: the feed ended."):
+		assert text in out, "{!r} is not in what campy-session said:\n{}".format(text, out)
 	ran = yaml.safe_load((logs / "campy-acquire.yaml").read_text())
 	assert ran["liveFeed"] is True and ran["recTimeInSec"] == 3
 	assert "live:" in (logs / "session-config.original.yaml").read_text()
@@ -868,6 +874,90 @@ def test_a_campy_live_that_hangs_is_stopped_to_be_started_again(tmp_path, monkey
 	assert s.restart_due is not None and s.hung is None
 
 
+# A campy-live stand-in: ready at once, with the feed found when {feed}; ends with the exit code that the file {go} holds
+# once it is there, or with 0 at its stop file (each at most 60 s: then 9, a failure)
+LIVE_STANDIN = """
+import os, sys, time
+ready, stop, go = sys.argv[1:4]
+print('[12:00:00] Live feed: stand-in.' if {feed!r} else '[12:00:00] Waiting.', flush=True)
+open(ready, 'w').close()
+t0 = time.monotonic()
+while time.monotonic() - t0 < 60:
+	if os.path.exists(go):
+		with open(go) as f:
+			text = f.read()
+		if text.endswith('.'): # whole
+			os._exit(int(text[:-1]))
+	if os.path.exists(stop):
+		os._exit(0)
+	time.sleep(0.01)
+os._exit(9)
+"""
+
+
+@pytest.mark.parametrize("ends, code, says", [
+	("while the cameras record", 0, "campy-live finished: the feed ended."),
+	("after campy-acquire", 0, "campy-live finished: the feed ended."),
+	("between the two looks", 0, "campy-live finished: the feed ended."),
+	("between the two looks", 3, "campy-live ended with exit code 3: see "),
+	("after campy-acquire", 3, "campy-live ended with exit code 3: see "),
+	("at its stop file", 0, "campy-live finished: its stop file asked it to."),
+	("at its stop file, hung", 0, "campy-live finished: its stop file asked it to."),
+])
+def test_how_campy_live_ended_is_said_once_whenever_it_ends(tmp_path, home, monkeypatch, ends, code, says):
+	# campy-live ends as the feed does, and so does campy-acquire: either can be first. Watch, which looks only while
+	# campy-acquire runs, said how campy-live ended; one that ended after it was waited for and never said to have
+	# finished, and one that failed as the devices stopped wasn't said to have failed. On a slow computer campy-live is
+	# the later one: test_a_tracked_recording_in_one_command failed three times on CI's Windows runner, 30 November and
+	# 28 December 2026. Here each order is made to happen: the stand-ins wait for each other, not for a time
+	go, acquired = tmp_path / "go", tmp_path / "acquired"
+	hung = ends == "at its stop file, hung"
+	s = stand_in_session(tmp_path, monkeypatch, """
+import os, time
+t0 = time.monotonic()
+while not os.path.exists({!r}) and time.monotonic() - t0 < 60:
+	time.sleep(0.01)
+os._exit(0)
+""".format(str(acquired)), live={"model": "none", "restart": False, "python": sys.executable})
+	said = []
+
+	def Say(text):
+		said.append(text)
+		if text.startswith("campy-live finished") or text.startswith("campy-live stopped"):
+			acquired.write_text("") # Watch saw its end: the cameras may end
+		if ends == "after campy-acquire" and text.startswith("Waiting for campy-live to finish"):
+			go.write_text("{}.".format(code)) # it still ran when campy-acquire had ended
+
+	def LiveCommand(part):
+		s.liveReady, s.liveStop = os.path.join(s.logs, "campy-live.ready"), os.path.join(s.logs, "campy-live.stop")
+		return [sys.executable, "-c", LIVE_STANDIN.format(feed="stop file" not in ends or hung), s.liveReady, s.liveStop,
+			str(go)]
+
+	def After(s, code_acquire): # the devices stop: after Watch's last look, before EndLive's
+		live = s.parts["live"]
+		assert live.ended is None or ends == "while the cameras record"
+		if ends == "between the two looks":
+			go.write_text("{}.".format(code))
+			live.process.wait(60)
+		if hung: # as CheckHung leaves it
+			s.hung = live
+			open(s.liveStop, "w").close()
+	monkeypatch.setattr(session, "Say", Say)
+	monkeypatch.setattr(session, "AnyFrames", lambda folder: False) # whether to wait for it: its log says so
+	monkeypatch.setattr(s, "LiveCommand", LiveCommand)
+	monkeypatch.setattr(s, "StartWatch", lambda: None)
+	s.devices = types.SimpleNamespace(Before=lambda s: None, After=After, Status=lambda: None, Watch=lambda s: None,
+		WatchStarting=lambda s: None, pico=None, sglx=None, plan=None)
+	if ends == "while the cameras record":
+		go.write_text("{}.".format(code))
+	else:
+		acquired.write_text("")
+	assert s.Run() == 0, said
+	about_its_end = [text for text in said if re.match("campy-live (finished|ended|stopped)", text)]
+	assert len(about_its_end) == 1 and about_its_end[0].startswith(says), said
+	assert [text for _, text in s.problems] == (about_its_end if code else []) # a failure is one of the page's problems
+
+
 def test_giving_up_on_campy_live_sends_an_alert(tmp_path, monkeypatch):
 	config = write_config(tmp_path / "c.yaml", {"numCams": 1}, live={"model": "none"})
 	s = session.Session(session.Config(str(config)))
@@ -904,10 +994,10 @@ os._exit(0 if os.path.exists(stop) else 7)
 """
 
 
-def stand_in_session(tmp_path, monkeypatch, standin, view=False):
+def stand_in_session(tmp_path, monkeypatch, standin, view=False, **sections):
 	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "cameraMake": "emu", "videoFolder": str(tmp_path /
 		"rec"), "frameRate": 20, "recTimeInSec": 60, "preflight": "off", "liveFeedName": "x"}, view=view,
-		post={"remux": False, "export": False})
+		post={"remux": False, "export": False}, **sections)
 	monkeypatch.setattr(session, "Alert", lambda *a, **k: None)
 	monkeypatch.setattr(session, "ACQUIRE", standin)
 	return session.Session(session.Config(str(config)))
