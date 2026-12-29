@@ -8,6 +8,7 @@ cameras.
 
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -34,7 +35,15 @@ while not os.path.exists(end) and not os.path.exists(stop):
 if os.path.exists(stop):
 	print("Stopped (the stop file).")
 	sys.exit(0)
-code = int(open(end).read())
+while True: # an empty file is the writer between creating and writing it: not yet
+	text = open(end).read()
+	if text or os.path.exists(stop):
+		break
+	time.sleep(0.05)
+if not text:
+	print("Stopped (the stop file).")
+	sys.exit(0)
+code = int(text)
 if code:
 	print("Not opened: Camera0 (no flir camera for cameraSelection 0; none were found.)")
 	print("No camera opened.")
@@ -63,7 +72,9 @@ def standin(tmp_path, monkeypatch):
 
 		@staticmethod
 		def end(code):
-			(here / "end").write_text(str(code))
+			# whole or not there: a stand-in that polls between create and write would read ''
+			(here / "end.tmp").write_text(str(code))
+			(here / "end.tmp").replace(here / "end")
 
 	return Standin
 
@@ -86,6 +97,22 @@ def wait_for(test, timeout=30):
 def ended(p, timeout=60):
 	wait_for(lambda: p.AimStatus()["state"] == "ended", timeout)
 	return p.AimStatus()
+
+
+def test_the_standin_waits_for_an_end_file_that_is_still_empty(tmp_path, standin):
+	# The Windows CI flake of 29 December: the end file existed but was not yet written, and int('') crashed
+	(standin.folder / "end").write_text("")
+	p = subprocess.Popen([sys.executable, str(standin.folder / "aim.py"), str(tmp_path / "no-stop"), "c.yaml"],
+		stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+	try:
+		time.sleep(0.5) # several polls at 50 ms see the empty file
+		assert p.poll() is None
+		standin.end(0)
+		out, _ = p.communicate(timeout=30)
+	finally:
+		if p.poll() is None:
+			p.kill()
+	assert p.returncode == 0, out
 
 
 def test_the_reason_is_campy_aims_not_opened_lines_and_its_last():
