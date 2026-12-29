@@ -586,7 +586,7 @@ def test_the_view_shows_a_calibrations_coverage_and_keeps_it_after_the_end(rings
 		assert viewer.board is None and viewer.readers is None
 		assert "enough for calibrat3" in viewer.PanelText(None)[0][0] # what the recording came to stays
 		assert boardcoverage.ReadReport(tmp_path / "rec") == {"enough": True, "says": text, "missing": [],
-			"partial": None, "again": False, "lost": [], "adrift": [], "open": False} # it saw the recording to its end
+			"partial": None, "again": False, "lost": [], "adrift": [], "open": False, "notes": []} # it saw the recording to its end
 	finally:
 		viewer.Close()
 

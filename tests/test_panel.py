@@ -604,7 +604,8 @@ console.log(JSON.stringify([seen(null, "recording"), seen(less, "recording"), se
   ...["recording", "done"].map(st => seen({enough: false, again: true, partial: "it was opened 30 s into the recording",
     says: "Record this calibration again: Camera1 lost frames.", missing: ["Camera1 lost a frame."]}, st)),
   seen(Object.assign({open: true}, less), "stopping"), seen(Object.assign({open: true}, less), "done"),
-  seen({enough: true, says: "Covered.", missing: [], open: true}, "done")]));
+  seen({enough: true, says: "Covered.", missing: [], open: true}, "done"),
+  seen(Object.assign({open: true}, less), "post"), seen({enough: true, says: "Covered.", missing: [], notes: ["Camera1 <is> late."]}, "done")]));
 """)
 	assert out[0][0] is True
 	assert out[1][0] is False and "not yet" in out[1][1] and "keep moving it" in out[1][1]
@@ -621,6 +622,8 @@ console.log(JSON.stringify([seen(null, "recording"), seen(less, "recording"), se
 	assert "keep moving it" in out[7][1] and "Record another" not in out[7][1]
 	assert "only a part" in out[8][1] and "ended before the recording" in out[8][1] and "Record another" not in out[8][1]
 	assert "Covered." in out[9][1] and "can't tell of a frame lost in the rest" in out[9][1]
+	assert "only a part" in out[10][1] and "keep moving" not in out[10][1] # while the steps after the recording run
+	assert "Covered." in out[11][1] and out[11][2] == "<li>Camera1 &lt;is&gt; late.</li>"
 
 
 def test_the_after_card_points_at_the_start_form_only_when_it_shows():

@@ -453,13 +453,13 @@ function whereLine(L, st, running, config){
 function renderCoverage(C, st){
   $("coverage").hidden = !C;
   if(!C) return;
-  const on = st=="recording" || (C.open && !["ready", "done", "failed"].includes(st)); // the viewer's last word comes as it ends
+  const on = st=="recording" || (C.open && st=="stopping"); // the viewer's last word comes as the recording ends
   const part = C.partial || (!on && C.open ? "it was ended before the recording" : null);
   $("coversays").innerHTML = tag(C.again ? "record again" : C.enough ? "enough" : on ? "not yet" : "too little", C.again ? "bad" : C.enough ? "ok" : "warn")+" "+
     esc(C.again || C.enough || on ? C.says : part ? "The viewer counted only a part of this recording ("+part+"), and too little of the board in it. Check before relying on its calibration." :
       "This recording did not cover every camera. Record another before using its calibration.") + (on && C.partial && !C.enough && !C.again ? " <span class=muted>"+esc("The viewer counts only from when it was opened: "+C.partial+".")+"</span>" :
     C.enough && part ? " <span class=muted>"+esc("The viewer saw only a part of this recording ("+part+"): it can't tell of a frame lost in the rest.")+"</span>" : "");
-  $("covermissing").innerHTML = C.missing.map(m => "<li>"+esc(m)+"</li>").join("");
+  $("covermissing").innerHTML = C.missing.concat(C.notes || []).map(m => "<li>"+esc(m)+"</li>").join("");
 }
 function render(s){
   last = s;

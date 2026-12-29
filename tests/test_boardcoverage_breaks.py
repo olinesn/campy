@@ -1,6 +1,6 @@
 """
 What a red team broke in the board's coverage (campy/boardcoverage.py and what shows it) on 29 December 2026, before it was
-merged: 11 promises, each with the test that showed it broken, all fixed since. Frames go in through the real feed writer
+merged: 18 promises in two rounds, each with the test that showed it broken, all fixed since. Frames go in through the real feed writer
 (livefeed.RingWriter), numbered and stamped as unicam.GrabFrames does: a camera that misses a trigger pulse numbers its
 next frame on from its last; its stamps are its own clock's; a frame that comes late keeps its own stamp. Times are
 simulated, but in the one test that runs campy-acquire.
@@ -22,7 +22,7 @@ from test_livefeed import name, rings # noqa: F401 (rings: a fixture)
 
 
 def Said(judged):
-	return " ".join([judged["says"]] + judged["missing"] + [n for c in judged["cameras"] for n in c["needs"]])
+	return " ".join([judged["says"]] + judged["missing"] + judged["notes"] + [n for c in judged["cameras"] for n in c["needs"]])
 
 
 # RT1. docs/calibration.md: "If a camera loses a frame, record the calibration again. The window then says so in red, even
@@ -214,6 +214,177 @@ def test_a_wrong_board_setting_does_not_stop_the_recording(tmp_path):
 	assert ran["14 x 9"][:2] == (0, 2), ran["14 x 9"][2]
 
 
+# -- the second round, the same day, on the first round's fixes: 7 more
+
+def Played(rings, tour, cameras, rate=10.0, gone=None): # noqa: F811
+	# What the watcher says of cameras' frames, each (number, when it came s, its camera's stamp s), looked at every 0.2 s.
+	# gone: (camera, from, to): its ring says LOST then, as campy's does while it waits for an unplugged camera
+	writers = Feeds(rings, name(), len(cameras), rate=rate)
+	watcher = boardcoverage.Watcher([w.name for w in writers], scene.BOARD).Open()
+	watcher.detector.Find = lambda image: tour[watcher.coverage.looked % len(tour)]
+	enough, at = [], 0.2
+	try:
+		for came, c, number, stamp in sorted((h, c, n, s) for c, frames in enumerate(cameras) for n, h, s in frames):
+			while came > at + 0.01:
+				if gone and gone[1] < at < gone[2] and not writers[gone[0]].lost:
+					writers[gone[0]].Lost()
+				if watcher.Look():
+					enough.append(watcher.Snapshot()[0]["enough"])
+				at += 0.2
+			writers[c].Write(scene.Empty(), number, int(came * 1e9), stamp)
+		watcher.Look()
+		return watcher.Snapshot()[0], enough
+	finally:
+		watcher.Close()
+
+
+# R2-1. docs/calibration.md: "If a camera loses a frame ... The window then says so in red, even if it had said "enough"
+# before". Camera1 is exposed for longer, so its frames come 0.6 of a period after Camera0's (10 ms at 60 a second: what
+# TOGETHER allows for). Camera0 then loses a frame: its frames now come 0.4 of a period after Camera1's, which has become
+# the first. Slips.Look believes a camera's clock only when its frames moved by over 0.5, so the loss, plain by the
+# clocks, is dropped at every look; and at 0.4 the two still share views. Green "enough" to the end
+@pytest.mark.parametrize("cameras", [2, 3])
+def test_a_loss_beside_a_camera_exposed_for_longer_is_named(rings, tour, tmp_path, cameras): # noqa: F811
+	judged, enough = Fed(rings, tour, tmp_path, lambda c: [(n, p, 0.010 if c else 0.0) for n, p, _ in Pulses(2400, [1200] if
+		c == 0 else ())], cameras, looks=12, rate=60.0)
+	assert enough[90] # before the loss, at 20 s
+	assert judged["again"] and "Camera0" in judged["says"], "Camera0 lost a frame 20 s before the end, and it says: " + \
+		judged["says"]
+
+
+# R2-2. The same promise. How late a camera's frames usually come is taken from its first 5 looks and never again. When they
+# come a frame late in that first second (the computer is busiest as a recording starts), a frame lost later brings them
+# back to just what is taken as usual: "moved" stays 0, and the loss is never said
+def test_a_loss_after_a_late_first_second_is_named(rings, tour, tmp_path): # noqa: F811
+	judged, enough = Fed(rings, tour, tmp_path, lambda c: Pulses(2400, [1200] if c == 1 else (), {p: 1 / 60 for p in range(1,
+		72)} if c == 1 else None), looks=12, rate=60.0)
+	assert enough[90]
+	assert judged["again"] and "Camera1" in judged["says"], "Camera1 lost a frame 20 s before the end, and it says: " + \
+		judged["says"]
+
+
+# R2-2, its other face. Slips.Look's comment: "so that two clocks' own difference doesn't add up". After such a first
+# second a good camera never counts as in step again (moved stays over 0.3), so its clock's difference does add up. At 100
+# parts in a million, two ordinary crystals, a camera that lost nothing and is on the trigger is told to have run out of
+# step after 76 s, and the recording is refused. The same recording without the late first second is enough (asserted)
+def test_a_good_camera_is_not_blamed_after_a_late_first_second(rings, tour): # noqa: F811
+	def cameras(late):
+		return [[(n, n / 60 + 0.001 * c + (late if c == 1 and n < 72 else 0.0), 1000.0 * c + n / 60 * (1 + 1e-4 * c)) for n in
+			range(1, 60 * 100)] for c in range(2)]
+	assert Played(rings, tour, cameras(0.0), rate=60.0)[0]["enough"]
+	judged, _ = Played(rings, tour, cameras(0.010), rate=60.0)
+	assert not judged["again"], judged["says"]
+
+
+# R2-3. docs/calibration.md: "It says to record again too when a camera isn't on the others' trigger". Only when its rate
+# differs enough to be seen drifting. A camera left on its own clock at the trigger's rate (both 10 a second by a crystal)
+# takes every picture half a period, 50 ms, after the others' of the same number, while the board moves. Its views
+# are counted as shared ones (up to 0.75 of a period apart), it is "enough", and nothing is ever said, nor is it listed
+# under "What it can't see". (A camera exposed for longer looks just the same, so the fix notes it, and says what to check,
+# without withdrawing the "enough")
+def test_a_camera_on_its_own_clock_at_the_triggers_rate_is_told(rings, tour, tmp_path): # noqa: F811
+	judged, _ = Fed(rings, tour, tmp_path, lambda c: [(n, n + (0.5 if c == 1 else 0), 0.0) for n in range(1, 601)])
+	assert "Camera1" in Said(judged), "Camera1's pictures are all 50 ms off the others', and it says: " + judged["says"]
+	assert "50 ms after the others'" in judged["notes"][0] and "trigger" in judged["notes"][0]
+
+
+# R2-4. What is missing is named, for the right camera. Cameras are unplugged and come back, and the trigger pauses meanwhile
+# (or runs at a rate a little off frameRate). campy carries their stamps on by whole frame periods (unicam.Resume.Offset),
+# without the pause, so their clocks no longer agree with the others'. When they are half of the cameras or more, theirs
+# is the "middle", and the camera that recorded on without a fault is said to be off the trigger
+@pytest.mark.parametrize("cameras", [2, 3])
+def test_a_camera_that_was_never_unplugged_is_not_blamed_for_the_ones_that_were(rings, tour, cameras): # noqa: F811
+	def When(n):
+		return n * 0.1 + (2.35 if n >= 80 else 0.0) # the trigger pauses for 2.35 s before pulse 80
+	played = []
+	for c in range(cameras):
+		played.append([(n, When(n) + 0.002 * c, 1000.0 * c + (When(n) if c == 0 or n < 100 else When(59) + (n - 59) * 0.1)) for n
+			in range(1, 300) if c == 0 or not 60 <= n < 100])
+	judged, _ = Played(rings, tour, played, gone=(1, 6.1, When(100) - 0.05))
+	assert {k["camera"] for k in judged["lost"]} == {"Camera{}".format(c) for c in range(1, cameras)} # these did
+	assert judged["adrift"] == [], judged["says"]
+
+
+# R2-5. docs/calibration.md: "A lens draws a flat board in at the picture's edges as if it leaned; that is worked out from how
+# the board's rows bend, and left out". Poses takes the bend about the picture's middle. A wide lens whose centre is 40 px
+# of 1280 off it (an ordinary mounting) leaves enough of it in for a board that never leaned to pass 15 degrees. The
+# same lens with its centre in the middle is refused (asserted)
+def test_a_flat_board_is_not_enough_through_a_lens_a_little_off_centre(picture, detector): # noqa: F811
+	h, w = scene.SIZE
+	bend = np.array([-0.4, 0.15, 0, 0, 0])
+	pixels = np.stack(np.meshgrid(np.arange(w), np.arange(h)), -1).astype(np.float32).reshape(-1, 1, 2)
+	judged = {}
+	for off in (0, 40):
+		K = np.array([[820.0, 0, 639.5 + 0.8 * off], [0, 820.0, 511.5 - 0.6 * off], [0, 0, 1]])
+		straight = cv2.undistortPoints(pixels, K, bend, P=scene.K).reshape(h, w, 2).astype(np.float32) # in Film's picture
+		sets = [detector.Find(cv2.remap(scene.Film(picture, at, (0, 0, turn[2])), straight[..., 0], straight[..., 1],
+			cv2.INTER_LINEAR, borderValue=40)) for at, turn in scene.Tour(60)]
+		judged[off] = Over(["Camera0", "Camera1"], [[f, f] for f in sets]).Judge()
+	assert not judged[0]["enough"] and "tilt" in judged[0]["cameras"][0]["needs"]
+	assert not judged[40]["enough"], "the board never leaned, and it says: {} ({})".format(judged[40]["says"],
+		judged[40]["cameras"][0]["has"])
+
+
+# R2-6. Watcher.Write: "an earlier viewer saw enough of this recording: what this one missed doesn't undo it". It does since
+# report["apart"] lets a late viewer write. "apart" is over half of the looks, so at the first look one late frame is all
+# of them: the earlier "enough" is replaced at once, and every later write goes on, though both cameras are in step
+def test_one_late_frame_does_not_undo_what_an_earlier_viewer_saw(rings, tour, tmp_path): # noqa: F811
+	Fed(rings, tour, tmp_path, lambda c: Pulses(300))
+	assert boardcoverage.ReadReport(tmp_path)["enough"]
+	writers, now = Feeds(rings, name()), [30.0]
+	pulse = [300]
+
+	def Next(seconds): # the watcher rests: the next pulse's frames come. The first one's are 80 ms late on Camera1
+		pulse[0] += 1
+		now[0] = pulse[0] / 10
+		if pulse[0] > 310:
+			watcher.stopping.set() # the viewer is closed after 1 s, too soon for an "enough" of its own
+			return
+		for c, w in enumerate(writers):
+			w.Write(scene.Empty(), pulse[0], int((now[0] + (0.08 if c == 1 and pulse[0] == 301 else 0.0)) * 1e9), 1000.0 * c + now[0])
+	for w in writers:
+		w.written = 300 # it recorded those before this viewer was opened
+	watcher = boardcoverage.Watcher([w.name for w in writers], scene.BOARD, str(tmp_path), clock=lambda: now[0], sleep=Next)
+	watcher.detector.Find = lambda image: tour[watcher.coverage.looked % len(tour)]
+	watcher.Run()
+	assert watcher.failed is None and watcher.coverage.looked == 10 and watcher.coverage.apart == [0, 1]
+	report = boardcoverage.ReadReport(tmp_path)
+	assert report["enough"], "the earlier viewer saw enough, and the panel says: {} {}".format(report["says"], report["missing"])
+
+
+# R2-7. docs/calibration.md, "What it can't see": a frame lost "after its watch stopped", which the window says beside "enough"
+# (CoverageText). As the recording ends, Viewer.StopBoard lets go of the watcher, and that line with it: the result that
+# stays on the window is a plain green "enough"
+def test_a_watch_that_stopped_is_still_said_once_the_recording_has_ended(rings, tour, tmp_path): # noqa: F811
+	from campy import liveview
+	prefix, at, found = name(), [0], [0]
+	writers = Feeds(rings, prefix)
+
+	def Next(seconds):
+		at[0] += 1
+		for w in writers:
+			w.Write(scene.Empty(), at[0], at[0] * 100_000_000, at[0] / 10)
+
+	def Find(image):
+		found[0] += 1
+		if found[0] > 2 * len(tour):
+			raise cv2.error("OpenCV: out of memory")
+		return tour[(found[0] - 1) // 2]
+	watcher = boardcoverage.Watcher([w.name for w in writers], scene.BOARD, str(tmp_path), say=lambda text: None,
+		clock=lambda: 0.0, sleep=Next)
+	watcher.detector.Find = Find
+	watcher.Run()
+	viewer = liveview.Viewer(Args(prefix))
+	try:
+		viewer.board = watcher
+		assert "stopped" in " ".join(text for text, _ in viewer.CoverageText()) # while it records
+		viewer.StopBoard() # as Viewer.Check does when the recording has ended
+		said = " ".join(text for text, _ in viewer.CoverageText())
+		assert "stopped" in said, "once the recording has ended the window says only: " + said
+	finally:
+		viewer.Close()
+
+
 # -- random recordings through the rule for lost frames (boardcoverage.Slips), which three of the breaks went round
 
 def Looks(seed, kind):
@@ -234,15 +405,18 @@ def Looks(seed, kind):
 		if kind == "runs free" and last:
 			own = np.arange(len(pulses)) * period * (1 + r.choice([-1, 1]) * r.uniform(0.003, 0.03))
 		host = own + 0.004 + np.abs(noise.normal(0, r.choice([0.0002, 0.001]), len(own)))
-		if kind == "exposed for longer" and last:
-			host += 0.6 * period
+		if "exposed for longer" in kind and last:
+			host += r.choice([0.4, 0.55, 0.7]) * period
+		if "late start" in kind and last: # its frames of the first second or so
+			host[pulses < 1.2] += r.choice([0.6, 1.0, 1.4]) * period
+			host = np.maximum.accumulate(host)
 		if all_held or r.random() < 0.5:
 			at = held if all_held else r.randrange(N // 4, 3 * N // 4)
 			waits = (host >= own[at]) & (host < own[at] + seconds)
 			host[waits] = own[at] + seconds + np.arange(waits.sum()) * 4e-4
 			host = np.maximum.accumulate(host)
 		kept = np.ones(len(own), bool)
-		if last and "loses" in kind:
+		if c == (0 if "the other loses" in kind else n - 1) and "loses" in kind:
 			at = held + max(1, int(seconds * fps / 2)) if all_held else r.randrange(N // 4, 3 * N // 4)
 			if "on and on" in kind:
 				kept[at:] = noise.random(len(own) - at) > r.choice([0.05, 0.2, 0.33, 0.5])
@@ -262,11 +436,11 @@ def Looks(seed, kind):
 			had.items() if k - 8 < number <= k}
 		slips.Look(frames, {c: (np.arange(max(0, k - 8), k) + 1, (cameras[c][0][max(0, k - 8):k] * 1e9).astype(np.int64),
 			cameras[c][1][max(0, k - 8):k]) for c, k in had.items()})
-	return slips, n - 1
+	return slips, 0 if "the other loses" in kind else n - 1
 
 
-@pytest.mark.parametrize("kind", ["nothing", "all held", "exposed for longer", "loses one", "loses many", "loses on and on",
-	"all held, loses one", "runs free"])
+@pytest.mark.parametrize("kind", ["nothing", "all held", "exposed for longer", "late start", "loses one", "loses many",
+	"loses on and on", "all held, loses one", "late start, loses one", "exposed for longer, the other loses one", "runs free"])
 def test_random_recordings(kind):
 	for seed in range(12):
 		slips, last = Looks(seed, kind)

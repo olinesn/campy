@@ -2008,6 +2008,7 @@ class Viewer:
 		# A calibration recording's coverage of the board (campy/boardcoverage.py), found by a thread of its own
 		self.board = None # boardcoverage.Watcher, while such a recording's feed is there
 		self.covered = None # its last Snapshot: the recording's result stays on the panel after it ended
+		self.boardFailed = None # and why its Watcher had stopped by then, or None
 		if args.audio:
 			self.ToggleAudio()
 
@@ -2116,7 +2117,7 @@ class Viewer:
 	def StartBoard(self, readers):
 		# A calibration recording's coverage: its folder holds the board.toml calibrat3 will read (calibrate.WriteBoard),
 		# or --board names one. Every camera must be there: one missing from the start is said by its tile
-		self.board = self.covered = None
+		self.board = self.covered = self.boardFailed = None
 		path = self.args.board or (os.path.join(self.recording, "board.toml") if self.recording else "")
 		if not self.args.coverage or not path or not (self.args.board or os.path.isfile(path)) or \
 				any(isinstance(r, GoneReader) for r in readers):
@@ -2135,6 +2136,7 @@ class Viewer:
 		if self.board is not None:
 			self.board.Stop()
 			self.covered = self.board.Snapshot() or self.covered
+			self.boardFailed = self.board.failed # what an ended recording's coverage is shown with
 			self.board = None
 
 	def Coverage(self):
@@ -3331,10 +3333,12 @@ class Viewer:
 		if self.board is not None and self.board.failed and not judged["enough"]:
 			return [("The board's coverage stopped ({}): it counts no more. The recording goes on.".format(
 				self.board.failed), WARN)]
+		notes = [(text, UNCOVERED) for text in judged.get("notes", ())]
 		if judged["enough"]:
-			return [(judged["says"], COVERED)] + ([("Its watch over the cameras stopped then ({}): a frame lost since isn't "
-				"seen.".format(self.board.failed), WARN)] if self.board is not None and self.board.failed else [])
-		return [(judged["says"], UNCOVERED)] + [("- " + text, TEXT) for text in judged["missing"]]
+			failed = self.board.failed if self.board is not None else self.boardFailed
+			return [(judged["says"], COVERED)] + notes + ([("Its watch over the cameras stopped then ({}): a frame lost since "
+				"isn't seen.".format(failed), WARN)] if failed else [])
+		return [(judged["says"], UNCOVERED)] + [("- " + text, TEXT) for text in judged["missing"]] + notes
 
 	def RigText(self):
 		# The rig's line for the panel: how long the recording has gone, each camera's frames a second, how far
