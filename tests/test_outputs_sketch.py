@@ -776,10 +776,11 @@ def test_noise_on_the_uart_never_takes_the_board_and_never_runs(outputs_sim):
 def test_a_uart_line_with_a_framing_error_is_dropped_whole(outputs_sim, spoilt):
 	# The byte it spoilt may be gone or be another: a pulse of 1 s could become one of 100 s. The owner's lines
 	# after it run as before (20 ms on: which line the error was in isn't known to the byte)
-	edges, usb, uart = run_links(outputs_sim, 0.3, [], [], [(0.05, ["id"]), (0.1, [spoilt]), (0.13, ["pulse 1 5000"])],
-		inputs="")
+	edges, usb, uart = run_links(outputs_sim, 0.3, [], [], [(0.05, ["id"]), (0.1, [spoilt]), (0.13, ["pulse 1 5000", "",
+		"link who"])], inputs="")
 	assert 2 not in edges and len(pulses(edges, 3)) == 1
-	assert [a.split()[1] for a in answers(uart)] == ["campy_outputs", "pulse"]
+	assert [a.split()[1] for a in answers(uart)] == ["campy_outputs", "pulse", "link"]
+	assert answers(uart)[-1] == "ok link who uart 0 1" # and counted: the desk test of the wire needs to know
 
 
 @pytest.mark.parametrize("owner", ["usb", "uart"])
@@ -881,8 +882,9 @@ def test_who_has_the_board_can_be_asked_without_taking_it(outputs_sim):
 	# Nobody has it, and asking takes it on neither link; the owner may ask too
 	edges, usb, uart = run_links(outputs_sim, 0.3, ["link who"], [(0.2, ["link who"])], [(0.1, ["link who"]),
 		(0.15, ["id", "link who"])], inputs="")
-	assert answers(usb)[0] == "ok link who none 0" and answers(usb)[1] in ("ok link who uart 49", "ok link who uart 50")
-	assert answers(uart) == ["ok link who none 0", "ok campy_outputs 6", "ok link who uart 0"]
+	assert answers(usb)[0] == "ok link who none 0 0" and answers(usb)[1] in ("ok link who uart 49 0",
+		"ok link who uart 50 0")
+	assert answers(uart) == ["ok link who none 0 0", "ok campy_outputs 6", "ok link who uart 0 0"]
 
 
 def test_a_board_held_up_itself_reads_its_owner_first(outputs_sim):
