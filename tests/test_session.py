@@ -394,7 +394,8 @@ def start(tmp_path, home, config, *args, group=False, env=None):
 	proc = subprocess.Popen([sys.executable, "-m", "campy.session", "run", str(config)] + list(args), cwd=str(tmp_path),
 		env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=group)
 	lines = []
-	threading.Thread(target=lambda: lines.extend(proc.stdout), daemon=True).start()
+	proc.reader = threading.Thread(target=lambda: lines.extend(proc.stdout), daemon=True)
+	proc.reader.start()
 	return proc, lines
 
 
@@ -438,6 +439,8 @@ def test_a_tracked_recording_in_one_command(tmp_path, home):
 	config, clips = emu_session(tmp_path, home, 3, live={"model": "none"})
 	proc, lines = start(tmp_path, home, config)
 	proc.wait(timeout=120)
+	proc.reader.join(30) # the process can have ended before its last lines are read
+	assert not proc.reader.is_alive()
 	out = "".join(lines)
 	assert proc.returncode == 0, out
 	folder = the_folder(clips)
@@ -449,8 +452,11 @@ def test_a_tracked_recording_in_one_command(tmp_path, home):
 		"session-config.yaml"]
 	assert "campy-watch: watching Camera0, Camera1." in (logs / "campy-watch.log").read_text()
 	assert "campy-watch: the recording ended." in (logs / "campy-watch.log").read_text()
-	assert "[acquire] Camera0 saved 60 frames" in out and "[live]" in out
-	assert "campy-live is ready" in out and "campy-live finished: the feed ended." in out
+	# Each on its own, with the whole output as its message: pytest shortens "a in out and b in out", so three failures on
+	# CI didn't say which line was missing
+	for text in ("[acquire] Camera0 saved 60 frames", "[live]", "campy-live is ready",
+			"campy-live finished: the feed ended."):
+		assert text in out, "{!r} is not in what campy-session said:\n{}".format(text, out)
 	ran = yaml.safe_load((logs / "campy-acquire.yaml").read_text())
 	assert ran["liveFeed"] is True and ran["recTimeInSec"] == 3
 	assert "live:" in (logs / "session-config.original.yaml").read_text()
