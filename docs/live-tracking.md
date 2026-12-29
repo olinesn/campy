@@ -178,7 +178,7 @@ campy-session post <recording folder> --only copy --to "\\nas\share\recordings" 
 campy-session post <recording folder> --only copy --to "\\nas\share\recordings" --delete-after-verify   # then deleted here
 ```
 
-`campy-session post` also works on a recording made with `campy-acquire` alone. There, every camera's `metadata.csv` must have its totals and no `cameraError`, `videoError` or `frameTimesError`, unless you give `--force`. What each step did is kept in `<folder>/logs/post.json`, so running `post` again repeats nothing that is done. A Ctrl-C during the steps stops them after the current one.
+`campy-session post` also works on a recording made with `campy-acquire` alone. There, every camera's `metadata.csv` must have its totals and no `cameraError`, `videoError` or `frameTimesError`, unless you give `--force`. What each step did is kept in `<folder>/logs/post.json`, so running `post` again repeats nothing that is done. It also keeps which frame times the steps ran on (`frame_times_sha256`). When another recording was made in the same folder since (`sessionFolder: False`), every step runs again for it, and it gets an id of its own, so it is never copied over the earlier one's copy. The `align` step also runs again when `alignment.json` doesn't say which frame times it is of (campy 2.14.0 and older). A Ctrl-C during the steps stops them after the current one.
 
 #### Checking the copy step on a rig: `campy-session copycheck`
 
