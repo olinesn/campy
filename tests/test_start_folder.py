@@ -143,7 +143,7 @@ def test_a_desktop_icon_for_a_config_beside_the_clone(installed):
 
 @pytest.mark.heavy
 def test_python_m_campy_session_beside_the_clone(installed):
-	# campy has no __file__ there: what campy looks up by its own folder, for tracking, the Pico and Windows' settings
+	# campy.__file__ is None there: what campy looks up by its own folder, for tracking, the Pico and Windows' settings
 	home, scripts = installed
 	python = scripts / ("python.exe" if WINDOWS else "python")
 	said = run(python, "-m", "campy.session", "register-live", cwd=str(home), env=newcomer(home))
