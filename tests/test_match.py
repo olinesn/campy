@@ -396,6 +396,43 @@ def test_made_again_only_when_asked(tmp_path):
 	assert sorted(p.name for p in (tmp_path / "matched").iterdir()) == ["Camera0", "Camera1", "frames.csv", "matched.json"]
 
 
+def test_a_new_alignment_with_as_many_frames_is_not_taken_for_the_old_one(tmp_path):
+	# The same video, frame count and first and last trigger, but campy-align now puts the miss elsewhere
+	Three(tmp_path)
+	folder = Camera(tmp_path, "Camera3", All(30, 11))
+	Aligned(tmp_path)
+	Match(tmp_path)
+	t = np.array([(k - 1) / FPS for k in All(30, 21)])
+	np.save(folder / "frametimes.npy", np.array([np.arange(1, 30), t]))
+	Aligned(tmp_path)
+	with pytest.raises(match.MatchError, match="--force"):
+		Match(tmp_path)
+	assert [int(r["trigger"]) for r in Table(tmp_path)] == All(30, 11)
+	Match(tmp_path, force=True)
+	assert [int(r["trigger"]) for r in Table(tmp_path)] == All(30, 21)
+
+
+@pytest.mark.parametrize("refused", ["matched", "matched.being-written"])
+def test_a_set_that_can_not_be_replaced_stays_whole(tmp_path, monkeypatch, refused):
+	# Windows refuses to rename a folder while a program has a file in it open
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	whole = {str(p.relative_to(tmp_path)): p.read_bytes() for p in (tmp_path / "matched").rglob("*") if p.is_file()}
+	real = os.replace
+
+	def replace(src, dst):
+		if os.path.basename(src) == refused:
+			raise PermissionError(13, "in use", str(src))
+		real(src, dst)
+	monkeypatch.setattr(post.os, "replace", replace)
+	monkeypatch.setattr(post, "REPLACE_WAIT_S", 0)
+	with pytest.raises(match.MatchError, match="PermissionError"):
+		Match(tmp_path, leave_out=["Camera2"], force=True)
+	assert {str(p.relative_to(tmp_path)): p.read_bytes() for p in (tmp_path / "matched").rglob("*") if p.is_file()} == whole
+	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json", "matched"]
+
+
 def test_a_folder_of_that_name_that_is_not_ours_is_never_touched(tmp_path):
 	Three(tmp_path)
 	Camera(tmp_path, "matched", All(30)) # a camera of that name

@@ -39,7 +39,7 @@ evenly timed; and in a re-encoded one, every frame is decoded again and held aga
 SAMPLES of its pixels. The folder gets its name only once every camera's copy has passed: never half a set.
 """
 
-import argparse, csv, json, os, shutil, subprocess, sys, tempfile, time
+import argparse, csv, hashlib, os, shutil, subprocess, sys, tempfile, time
 
 import numpy as np
 
@@ -47,6 +47,7 @@ from campy import align, segments, strictjson, triggercheck, videoread
 
 MATCHED = "matched"                # the copies' folder, in the recording's
 WRITING = "matched.being-written"  # its name until every copy has been checked
+REPLACED = "matched.being-removed" # an earlier one's, once --force has a new one to put in its place
 FRAMES_CSV, MATCHED_JSON = "frames.csv", "matched.json"
 SCHEMA = "campy-matched/1"
 MAX_LOST_PERCENT, MAX_LOST_S = 1.0, 5.0
@@ -494,7 +495,8 @@ def MadeFrom(cams):
 		stat = os.stat(cam.video)
 		out[cam.name] = {"video": os.path.basename(cam.folder) + "/" + os.path.relpath(cam.video, cam.folder).replace(os.sep,
 			"/"), "bytes": stat.st_size, "modified_ns": stat.st_mtime_ns, "frames": len(cam.trigger),
-			"first_trigger": int(cam.trigger[0]), "last_trigger": int(cam.trigger[-1])}
+			"first_trigger": int(cam.trigger[0]), "last_trigger": int(cam.trigger[-1]),
+			"alignment_sha256": hashlib.sha256(np.stack([cam.frame, cam.trigger]).astype("<i8").tobytes()).hexdigest()}
 	return out
 
 
@@ -596,10 +598,7 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 		WriteFrames(os.path.join(writing, FRAMES_CSV), cams, plan)
 		with open(os.path.join(writing, MATCHED_JSON), "w") as f:
 			strictjson.dump(made, f, indent=1)
-		if before is not None:
-			shutil.rmtree(os.path.join(folder, MATCHED))
-		from campy import post
-		post.ReplaceRetry(writing, os.path.join(folder, MATCHED))
+		PutInPlace(folder)
 	except OSError as e:
 		raise MatchError("{}: {}".format(type(e).__name__, e)) from e
 	finally:
@@ -608,6 +607,26 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 	return "{} cameras' copies in matched/, {:,} frames in each, frame i the same trigger in all; {} without re-encoding, " \
 		"{} re-encoded{}{}".format(len(cams), n, copied, len(cams) - copied, "; {:,} triggers some camera lacks left out".format(
 		plan.lost) if plan.lost else "", "; not matched: {}".format(", ".join(out)) if out else ""), made
+
+
+def PutInPlace(folder):
+	"""
+	The finished folder takes the name matched. One there already is moved aside first, whole, and removed last, so matched
+	is at every moment one whole set or not there; it is moved back when the new one can't take its name.
+	"""
+	from campy import post
+	matched, writing, replaced = (os.path.join(folder, name) for name in (MATCHED, WRITING, REPLACED))
+	shutil.rmtree(replaced, ignore_errors=True)
+	earlier = os.path.lexists(matched)
+	if earlier:
+		post.ReplaceRetry(matched, replaced) # (refused on Windows while a program has a file in it open)
+	try:
+		post.ReplaceRetry(writing, matched)
+	except OSError:
+		if earlier:
+			post.ReplaceRetry(replaced, matched)
+		raise
+	shutil.rmtree(replaced, ignore_errors=True)
 
 
 def MakeCopy(ffmpeg, cam, rate, n, dst, crf, tick, log):
