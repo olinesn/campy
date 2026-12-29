@@ -89,7 +89,8 @@
 //   id                                -> ok campy_outputs <version>; on the link that doesn't have the board,
 //                                     err busy <usb|uart> while the other one does
 //   link who                          who has the board, on either link, taking nothing
-//                                     -> ok link who <usb|uart|none> <ms since its last line>
+//                                     -> ok link who <usb|uart|none> <ms since its last line> <lines dropped>
+//                                     (dropped: the UART's, for a framing error or bytes no command has, since power-up)
 //   link release                      gives the board up: everything low, camera and sync pulses go on
 //                                     -> ok link release
 //   pin <ch> <pin>                    channel ch on Arduino pin pin; -1 = none
@@ -399,6 +400,7 @@ struct HostLine {
 HostLine heard[2];
 int64_t uart_bad_at = -UART_BAD_US; // when the UART's last framing error was seen
 int64_t uart_rx_at = -UART_BAD_US;  // when its last byte was read
+uint32_t uart_dropped = 0;          // lines dropped for one, or for bytes no command has
 bool half_said[2] = {false, false}; // the last line it was sent has no end yet: whatever comes next starts with one
 int64_t taken_at[2] = {-1, -1};     // when the other link took the board from this one, -1: it knows, or it didn't
 
@@ -1944,8 +1946,8 @@ void TakenLine(int link, char* text, size_t size) {
 
 
 void WhoLine(char* text, size_t size) {
-  snprintf(text, size, "ok link who %s %lld", owner == NOBODY ? "none" : LinkName(owner),
-    (long long) (owner == NOBODY ? 0 : (Now() - last_heard) / 1000));
+  snprintf(text, size, "ok link who %s %lld %lu", owner == NOBODY ? "none" : LinkName(owner),
+    (long long) (owner == NOBODY ? 0 : (Now() - last_heard) / 1000), (unsigned long) uart_dropped);
 }
 
 
@@ -2034,7 +2036,9 @@ bool ReadLink(int link, int64_t until) {
     else { uart_rx_at = t; }
     if (c == '\n' || c == '\r') {
       if (link == ON_UART && UartError()) { uart_bad_at = t; }
-      bool drop = h.len == 0 || h.bad || (link == ON_UART && t - uart_bad_at < UART_BAD_US);
+      bool bad = h.bad || (link == ON_UART && t - uart_bad_at < UART_BAD_US);
+      bool drop = h.len == 0 || bad;
+      if (h.len > 0 && bad) { uart_dropped++; }
       h.text[h.len] = 0;
       h.len = 0;
       h.bad = false;
