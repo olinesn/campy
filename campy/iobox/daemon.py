@@ -115,7 +115,8 @@ class Hub:
 	def Forget(self):
 		# The board has just started: what it was told is gone
 		self.watchdog_s = WATCHDOG_MS / 1000.0
-		self.camwatch_s, self.controller_heard, self.camwatch_done = 0.0, None, False
+		self.camwatch_s, self.controller_heard = 0.0, None
+		self.camwatch_done, self.camstop_at = False, None # camstop answered in this silence; when it was last said
 		self.setup_by = None # the computer (or "usb") whose setup is on the board
 		self.set_up = set() # the computers that have set it up
 
@@ -229,6 +230,8 @@ class Hub:
 						self.ClientLine(client, line, now)
 		elif word == SKETCH:
 			self.Identified(words, now)
+		elif word == "camstop":
+			self.camwatch_done = True # stopped, or not running
 		elif words[1:3] == ["link", "who"] and len(words) > 3:
 			self.HasIt(words, now)
 
@@ -321,7 +324,7 @@ class Hub:
 		if self.Silent(client, now):
 			return # too late: these bytes too
 		client.heard = self.controller_heard = now
-		self.camwatch_done = False
+		self.camwatch_done, self.camstop_at = False, None
 		*lines, client.part = (client.part + data).split(b"\n")
 		if len(client.part) > LINE_MAX + 1:
 			self.Tell(client, "err that line is too long", now)
@@ -409,11 +412,12 @@ class Hub:
 			other.conn.Close(False)
 		self.TickBoard(now)
 		if self.camwatch_s > 0 and not self.camwatch_done and self.controller_heard is not None and \
-				now - self.controller_heard > self.camwatch_s:
-			self.camwatch_done = True
+				now - self.controller_heard > self.camwatch_s and self.state == "up" and \
+				(self.camstop_at is None or now - self.camstop_at > ASK_S):
+			# Until it is answered: the link to the board can fail just then
 			self.log("iobox: no program has said anything for {:g} s: the cameras stop (camwatch)".format(self.camwatch_s))
-			if self.state == "up":
-				self.Send("camstop", now)
+			self.camstop_at = now
+			self.Send("camstop", now)
 		if now - self.status_at >= STATUS_S:
 			self.status_at = now
 			if self.beats and (now - self.beats_at >= BEATS_S or self.client is not None):

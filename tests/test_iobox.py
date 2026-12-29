@@ -305,11 +305,28 @@ def test_camwatch_counts_the_programs_silence_and_stops_the_cameras():
 	pc = b.Open()
 	b.Beat(pc, 1.0)
 	assert b.Sent().count("camstop") == 1
+	# The link to the board fails just as the time is up: said again once it is back, until it is answered
+	b.hub.Closed(pc.client, "", b.now)
+	b.Run(1.9)
+	b.answers = False
+	at = b.now
+	b.Run(3.0)
+	assert b.hub.state == "asking"
+	b.answers = {"camstop"}
+	b.Run(1.0)
+	b.answers = True
+	b.Run(1.0)
+	n = b.Sent(at).count("camstop")
+	assert n >= 3
+	b.Run(5.0)
+	assert b.Sent(at).count("camstop") == n
+	pc = b.Open()
+	n = b.Sent().count("camstop")
 	# Off (0, the default): never
 	b.Say(pc, "camwatch 0")
 	b.hub.Closed(pc.client, "", b.now)
 	b.Run(10.0)
-	assert b.Sent().count("camstop") == 1
+	assert b.Sent().count("camstop") == n
 
 
 def test_a_board_that_stops_answering_is_asked_who_it_is_again():
