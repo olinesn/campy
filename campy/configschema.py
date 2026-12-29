@@ -379,7 +379,14 @@ SETTINGS = [
 		help="Digital pins on microcontroller board for sending TTL camera triggers."),
 	Setting("readyTimeoutSec", 30, float, section=TRIGGER, per_camera=ONE, low=0,
 		help="Longest wait for every camera to be grabbing before campy starts the trigger anyway (and \
-			says which cameras were not ready)."),
+			says which cameras were not ready), or, with requireAllCameras, does not start the recording."),
+	Setting("requireAllCameras", False, bool, section=TRIGGER, per_camera=ONE,
+		help="True: no recording unless every camera is ready. When one fails to open, or is not ready within \
+			readyTimeoutSec, campy sends no trigger pulse, names each camera that was not ready and why, closes \
+			every camera and ends with exit code 4; the folder says it is not a recording \
+			(NOT_A_RECORDING.txt). For a session someone attends, where a missing view would spoil it. False \
+			(default): campy records with the cameras that are ready and names the others, which saves an \
+			unattended session. See docs/acquire.md."),
 	Setting("blinkPin", "None", int, section=TRIGGER, per_camera=ONE, words=("None",), low=0,
 		help="Arduino pin driving a test LED that every camera can see, for campy-synctest."),
 	Setting("blinkHz", "None", float, section=TRIGGER, per_camera=ONE, words=("None",), low=0,

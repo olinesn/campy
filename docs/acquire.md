@@ -16,6 +16,29 @@ All 4 cameras are ready.
 ```
 That is its make, model and serial number, the frame size and rate, then each setting campy gave it, and the video it records into, with the encoder and the GPU that compresses it (or CPU). A problem as a camera opens (a setting it would not take, a frame size campy changed) is said at once, after the camera's name. A camera that does not get ready says why, then every step it took as it opened, one line each, after its name. (Up to campy 2.4.0 each camera said each step on a line of its own, `Gain set to 3 dB.`, `Buffer count now set to: 100` and so on, and with several cameras those lines were mixed together.)
 
+### When a camera isn't ready (requireAllCameras)
+
+campy waits up to `readyTimeoutSec` (30 s) for every camera. What it does when one fails to open, or isn't ready by then, is your choice:
+
+- **`requireAllCameras: False`, the default:** campy starts the trigger and records with the cameras that are ready, and names the others. That saves a session nobody is watching.
+- **`requireAllCameras: True`:** there is no recording. For a session someone attends, where a missing view would spoil it: fix the camera and start again.
+
+With it on, campy says which camera and why, closes every camera and the trigger's port, and ends with exit code 4:
+```
+The recording did not start: 1 of 4 cameras was not ready, and requireAllCameras is on. Camera2: failed to open: ... No trigger pulse was sent.
+```
+
+- **A camera that fails at once isn't waited out.** The others get 5 s more to report, so that every camera with a problem is named, then campy stops. One that never reports is waited for until `readyTimeoutSec`.
+- **A camera that is unplugged between being ready and the trigger's start** counts as not ready.
+- **A camera that isn't found at all,** such as one unplugged before you start, stops campy whatever this setting says, when the config names its serial number (`cameraSerials`). campy then opens no camera, makes no recording folder and ends with exit code 1, not 4 ([Troubleshooting](troubleshooting.md)).
+- **A FLIR camera that another program has open** isn't caught on Linux: FLIR's library let campy open and record from it all the same (one Blackfly S, 29 December 2026).
+- **The folder says it isn't a recording.** It holds `NOT_A_RECORDING.txt`, with the reason, and `session.json`'s `status` is `"not_started"` ([Recording folders](recordings.md#sessionjson)). There is no camera folder or video in it, except as below.
+- **An alert goes out** if [alerts](alerts.md) are set up.
+- **Ctrl-C while campy waits** is a stop, as without the setting.
+- **Cameras whose frames campy doesn't start:** free-running cameras (`cameraTrigger: None`), or a trigger campy doesn't run. Their frames can come while campy waits for the others. With the setting on, such a recording stops too. The frames that came are kept, since campy deletes no frame it recorded, and the folder is marked in the same way. campy can't stop pulses from a board it doesn't run. The ChronicRecord Pico and an operant box's board send none before every camera is ready.
+- **`campy-session`** ends what it had started (`campy-live`, `campy-box`, SpikeGLX's run, Avisoft RECORDER, the view), runs no steps after the recording, and ends with exit code 4 too. SpikeGLX and RECORDER were already recording by then, so their short files are in the folder. On the panel, **Start only if every camera is ready** sets it for the next recording ([From a page in the browser](live-tracking.md#from-a-page-in-the-browser-campy-session-panel)).
+- **`sessionFolder: False`** records into `videoFolder` itself, so the refused start's files are in the way of the next one: campy names them, to move or delete first.
+
 ### Seeing the cameras (displayFrameRate)
 
 `campy-acquire` shows every camera in one window, `campy-live-view`, with the cameras side by side in a grid, at `displayFrameRate` frames per second (10 by default). It says so as it starts (`All 4 cameras in one campy-live-view window, at 10 fps`). To feed the window, campy turns the live feed on for every camera ([the live feed](live-tracking.md#live-pose-estimation-livefeed-campy-live)): one copy of each frame into memory, which never holds up the recording. The window is a program of its own, at a low priority, and it closes when the recording ends. Closing it yourself never stops the recording. Ctrl-C at the console stops the recording as always, and the window closes once the cameras have. Colour cameras show in colour: the window demosaics their raw Bayer frames by the pattern in `pixelFormatInput`.

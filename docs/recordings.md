@@ -8,6 +8,7 @@ Each run of `campy-acquire` records into a new folder inside `videoFolder`, name
 2026-10-23_14-05-11/
   session.json                how the recording was made (below)
   trigger.json                how the trigger started (when campy starts it)
+  NOT_A_RECORDING.txt         only when the recording never started, and why (requireAllCameras)
   campy-live-session.json     how campy-live tracked it (when campy-live ran)
   Camera0/
     0.mp4                     the video
@@ -119,10 +120,10 @@ campy writes it three times during a recording. Each write adds sections and nev
    - `experiment`: the experiment's name, the animal IDs, the notes and any other fields (below).
    - `cameras`: each camera's name, make, serial number, folder and video, and its settings file with a SHA-256 (Basler `.pfs`). `namedBy` says what gave that name to that camera: `cameraSerials`, `remembered` (the serial it had at the last recording on that computer), `listing order` (the camera driver's order, which follows the USB ports) or `cameraSelection` ([Configs](configs.md#names-that-follow-the-cameras-serial-numbers); since 2.10.0).
    - `trigger`: the controller, whether campy drives it, the serial port, the pins and the frame rate.
-2. **Once the trigger has started** (or campy has stopped waiting for the cameras): `recording` has `trigger.json`'s record, and each camera's model, firmware, frame size, exposure, gain and gamma as the camera reported them, and whether it was ready (and why not: `notReady`). `stopping` is true when campy was stopped (Ctrl-C) or its cameras ended before then: it starts no trigger then, and `campy-box` starts no camera pulses (`triggerController: box`).
+2. **Once the trigger has started** (or campy has stopped waiting for the cameras): `recording` has `trigger.json`'s record, and each camera's model, firmware, frame size, exposure, gain and gamma as the camera reported them, and whether it was ready (and why not: `notReady`). `stopping` is true when campy was stopped (Ctrl-C), its cameras ended before then, or `requireAllCameras` kept the recording from starting: it starts no trigger then, and `campy-box` starts no camera pulses (`triggerController: box`).
 3. **When the cameras stop**: `end` has the exit code, the cameras that did not record to the end and why, and each camera's frames grabbed, written, dropped and lost, its seconds, its errors (`cameraError`, `videoError`, `frameTimesError`: [When a camera fails](acquire.md#stop-recording)) and its video's size. After a camera was unplugged and came back ([`cameraReconnect`](alerts.md#a-camera-unplugged-and-plugged-back-in-camerareconnect)), also its `cameraReconnects`, `framesWhileGone` and `secondsGone`. After an ffmpeg restart, also its `videoFiles`, `ffmpegRestarts` and `framesLostInEncoder`, and `videoBytes` adds up the files.
 
-`status` is `"recording"` from the start, then `"complete"`, `"interrupted"` (stopped with Ctrl-C) or `"failed"` (a camera did not record to the end, or campy stopped on an error). A `status` still `"recording"` means campy never reached its end: it was killed, or the computer lost power. The videos and frame times are still there up to their last second, but `end` is missing.
+`status` is `"recording"` from the start, then `"complete"`, `"interrupted"` (stopped with Ctrl-C) `"failed"` (a camera did not record to the end, or campy stopped on an error), or `"not_started"`: with [`requireAllCameras: True`](acquire.md#when-a-camera-isnt-ready-requireallcameras), a camera wasn't ready, so this folder is not a recording. `end.notStarted` then has `why`, and `missing` (each camera that wasn't ready, and its reason), and `end.exitCode` is 4. A `status` still `"recording"` means campy never reached its end: it was killed, or the computer lost power. The videos and frame times are still there up to their last second, but `end` is missing.
 
 Each write replaces the whole file at once (a new file, renamed over the old), so a program reading it never finds half a file.
 

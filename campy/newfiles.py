@@ -84,6 +84,9 @@ CALIBRATION_SUFFIX = "_calibration"
 TRIGGER_FILE = "trigger.json" # trigger.SaveStart
 SYNC_FILE = "sync.json" # the trigger's sync output: trigger.SaveStart, read by campy-syncmatch
 SESSION_FILE = "session.json" # how the recording was made: manifest.Session
+# In the folder of a recording that did not start (requireAllCameras: manifest.MarkNotStarted), for a person who opens it.
+# One of the recording's files, so that one left from an earlier start is never found beside a real recording
+NOT_A_RECORDING = "NOT_A_RECORDING.txt"
 ALERTS_FILE = "alerts.log" # what the recording watch found: watch.Watch. Its alone: campy-session's devices' watch writes
 # alerts-devices.log (devicewatch.LOG) and campy-watch alerts-live.log, which are no files of the recording's
 RATCAM_FILES = ("ratcam_frames.csv", "ratcam_sync.csv") # ratcam.Logs
@@ -175,9 +178,10 @@ def LaterFiles(cam_params):
 
 def RecordingFiles(params):
 	# Every file a recording with these params writes, as (path, n_cam), n_cam
-	# None for trigger.json, session.json, alerts.log and sync.json (with syncPin)
+	# None for trigger.json, session.json, alerts.log, NOT_A_RECORDING.txt and sync.json (with syncPin)
 	from campy import configurator # it imports the camera modules, which import this one
-	names = (TRIGGER_FILE, SESSION_FILE, ALERTS_FILE) + ((SYNC_FILE,) if str(params.get("syncPin", "None")) != "None" else ())
+	names = (TRIGGER_FILE, SESSION_FILE, ALERTS_FILE, NOT_A_RECORDING)
+	names += (SYNC_FILE,) if str(params.get("syncPin", "None")) != "None" else ()
 	files = [(os.path.join(params["videoFolder"], name), None) for name in names]
 	for n in range(params["numCams"]):
 		files += [(path, n) for path in CameraFiles(configurator.CameraParams(params, n))]
@@ -325,6 +329,42 @@ def Release(files):
 		try:
 			if os.path.getsize(path) == 0:
 				os.remove(path)
+		except OSError:
+			pass
+
+
+FILES_TAKEN = "its files are already there" # why a camera is not ready when another program wrote into its files
+
+
+def Frameless(files, names, grabbed, ffmpegs, missing):
+	"""
+	Of Claim's files, those Discard may remove: a camera's, when it saved no
+	frame. Not when it grabbed any (grabbed(n): how many), nor while its ffmpeg
+	may still write (ffmpegs: {n: pid}), nor files that another program wrote
+	into (missing: {name: why it was not ready}, FILES_TAKEN).
+	"""
+	return [(path, n) for path, n in files if n is not None and not grabbed(n) and not ffmpegs.get(n) and
+		missing.get(names[n]) != FILES_TAKEN]
+
+
+def Discard(files):
+	"""
+	Removes a recording's files of the cameras that saved no frame, when the
+	recording did not start (requireAllCameras): each camera's video is opened
+	before the trigger starts, so it is there with no frame in it, beside its
+	settings, and would look like a recording's. files: Frameless's, so only
+	files this run made. Their folders too, once empty.
+	"""
+	folders = set()
+	for path, n in files:
+		try:
+			os.remove(path)
+		except OSError:
+			pass
+		folders.add(os.path.dirname(path))
+	for folder in sorted(folders, key=len, reverse=True): # calibration_images before the camera's folder it is in
+		try:
+			os.rmdir(folder) # only when it is empty
 		except OSError:
 			pass
 

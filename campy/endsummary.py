@@ -33,7 +33,7 @@ be checked.
 
 import collections, os, re
 
-from campy import notify, post, strictjson
+from campy import manifest, notify, post, strictjson
 
 # The recording watch's (campy/watch.py), the devices' watch's (devicewatch.LOG) and campy-watch's (campy/livewatch.py)
 ALERT_LOGS = ("alerts.log", "alerts-devices.log", "alerts-live.log")
@@ -328,10 +328,16 @@ def Summary(folder):
 	"""The recording's summary (the module's doc), or None without a folder."""
 	if not folder or not os.path.isdir(folder):
 		return None
+	try:
+		refused, session = manifest.NotStarted(folder, held=True), None
+	except OSError as e:
+		refused, session = None, Unread(manifest.SESSION_FILE, e)
+	if refused: # requireAllCameras: no camera lines (those that were ready "saved no frames"), nor its alert, which says the same
+		return {"level": "bad", "lines": [{"level": "bad", "text": refused["why"]}], "cameras": 0}
 	cams = Cameras(folder)
 	alerts, totals = read = Alerts(folder)
 	unread = any("unread" in a for a in alerts)
-	again = unread or any(c["unread"] for c in cams)
+	again = unread or bool(session) or any(c["unread"] for c in cams)
 	try:
 		end, held = NoVideo(folder), None
 	except OSError as e: # cameras' folders say that the switch was on; without them, it can't be told
@@ -345,6 +351,8 @@ def Summary(folder):
 	else:
 		apart = unread or any(totals.get(kind) for kind in KEPT) or any(a["kept"] for a in alerts)
 		lines = CameraLines(cams, apart) if cams else [("bad", "No camera saved anything: no camera folder with a metadata.csv")]
+	if session:
+		lines.append(("warn", session))
 	lines += AlertLines(folder, read)
 	level = min((level for level, _ in lines), key=ORDER.get)
 	summary = {"level": level, "lines": [{"level": level_, "text": text} for level_, text in lines], "cameras": len(cams)}
@@ -353,7 +361,7 @@ def Summary(folder):
 
 def Signature(folder):
 	# What Summary reads, by size and time: a summary is made again only when one of them changed
-	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json")]
+	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json", manifest.SESSION_FILE)]
 	paths += list(post.Cameras(folder).values())
 	sig = [folder]
 	for path in paths:

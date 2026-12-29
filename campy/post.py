@@ -160,7 +160,7 @@ lists it as "campy is running the steps after a recording" (powercfg
 import argparse, contextlib, csv, glob, hashlib, io, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, uuid
 from datetime import datetime
 
-from campy import align, avisoft, copycheck, keepawake, newfiles, segments, strictjson
+from campy import align, avisoft, copycheck, keepawake, manifest, newfiles, segments, strictjson
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
@@ -218,6 +218,30 @@ UNCLEAN_KEPT = "kept here: the recording didn't stop cleanly:" # FinishCopy's wh
 SETUP_ONLY = (".json", ".yaml", ".yml", ".log", ".ini", ".txt", ".ready", ".stop")
 
 
+def ReadHeld(read, path, left=None):
+	"""
+	read(path). A file that can't be opened for a moment (Windows: an antivirus scanner or a copy program holds it) is tried
+	again, for ~5 s; left: [the tries left], shared by several files. The steps after a recording were skipped for one held as
+	it ended.
+	"""
+	left = [REPLACE_TRIES] if left is None else left
+	while True:
+		try:
+			return read(path)
+		except FileNotFoundError:
+			raise
+		except OSError:
+			left[0] -= 1
+			if left[0] <= 0:
+				raise
+			time.sleep(REPLACE_WAIT_S)
+
+
+def Refused(folder, left=None):
+	"""manifest.NotStarted, its session.json tried again while another program holds it (ReadHeld); then OSError."""
+	return ReadHeld(lambda path: manifest.NotStarted(path, held=True), folder, left)
+
+
 def NothingRecorded(folder):
 	"""
 	Why nothing was recorded in folder, or "": a start that failed before
@@ -229,11 +253,22 @@ def NothingRecorded(folder):
 	2026-12-17: two such folders, copied to the share by the panel, were taken
 	for recordings whose videos had been deleted. Never "" for a folder
 	holding anything else, nor with the Video switch off (the Pico and
-	SpikeGLX record then), nor when launcher.json can't be read. Before
+	SpikeGLX record then), nor when launcher.json or session.json can't be read. Also a
+	recording that requireAllCameras kept from starting (manifest.NotStarted),
+	whatever frames came meanwhile: "no recording was made" when some did. Before
 	December 2026 a start stopped as campy-box set its board up (the page's
 	Stop, Ctrl-C) was taken for a recording: its stop file and campy-box's
 	logs counted as recorded files.
 	"""
+	try:
+		refused = Refused(folder)
+	except OSError:
+		return "" # it can't be told
+	if refused:
+		why = "; ".join("{}: {}".format(name, why) for name, why in refused["missing"].items()) or refused["why"]
+		return "{}: requireAllCameras is on, and not every camera was ready ({}){}".format("no recording was made" if
+			refused["frames"] else "nothing was recorded", why, ", though {} frames came while campy waited".format(
+			refused["frames"]) if refused["frames"] else "")
 	try:
 		with open(os.path.join(folder, "launcher.json")) as f:
 			status = strictjson.load(f)
@@ -257,23 +292,18 @@ def CleanStop(folder):
 	left = [REPLACE_TRIES]
 
 	def Read(read, path):
-		# A file that can't be opened for a moment (Windows: an antivirus scanner or a copy program holds it) is tried
-		# again, for ~5 s over all the files. The steps after a recording were skipped for one held as it ended
-		while True:
-			try:
-				return read(path)
-			except FileNotFoundError:
-				raise
-			except OSError:
-				left[0] -= 1
-				if left[0] <= 0:
-					raise
-				time.sleep(REPLACE_WAIT_S)
+		return ReadHeld(read, path, left)
 
 	def Launcher(path):
 		with open(path) as f:
 			return strictjson.load(f)
 
+	try:
+		refused = Refused(folder, left)
+	except OSError as e:
+		return False, "its session.json cannot be read ({})".format(e)
+	if refused:
+		return False, NothingRecorded(folder) or refused["why"] # the cameras that were ready closed cleanly: not a recording even so
 	launcher = os.path.join(folder, "launcher.json")
 	if os.path.isfile(launcher):
 		try:
