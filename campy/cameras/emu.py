@@ -24,6 +24,10 @@ camera a camera index or * (every camera), from its frame-th frame on:
 	        frame comes <seconds> after it was due, on the shared start's
 	        time, so every camera's pause is the same length
 	stop    no frame ever again (a trigger that stopped)
+	miss    no frame for one trigger pulse (as when a camera is still busy
+	        with the last), or for as many as follow the "+": its next
+	        frame is the pulse after's, so from there on its frames are
+	        behind the other cameras' of the same number
 	lost    the camera is gone (unplugged): unicam.CameraLost; with
 	        <seconds>, plugged back in that long after (Reopen opens it
 	        again, cameraReconnect), its clock started again at 0 as a
@@ -34,7 +38,8 @@ camera a camera index or * (every camera), from its frame-th frame on:
 	free    the camera runs free: its frames come from when it is ready,
 	        not from campy's start (its frame: 0, not used)
 "*:stall@60+5" pauses every camera after 60 frames for 5 s; "1:lost@20+5"
-unplugs camera 1 at its frame 20, and plugs it back in 5 s later.
+unplugs camera 1 at its frame 20, and plugs it back in 5 s later;
+"1:miss@20" makes camera 1 miss the pulse of its frame 20.
 """
 
 from campy.cameras import unicam
@@ -187,6 +192,12 @@ class EmulatedCamera:
 					# it from (WaitForCamera, every RECONNECT_EVERY_S): its look at <seconds> finds it back
 					self.goneAt = time.perf_counter()
 				raise unicam.CameraLost("emulated: the camera is gone")
+			if kind == "miss":
+				if frameNumber == frame:
+					self.faults.remove((kind, frame, seconds))
+					self.pulse = (frameNumber if self.pulse is None else self.pulse) + max(1, int(seconds))
+					return self.Fault(frameNumber) # another of this frame's, if it has one
+				continue
 			if kind == "stop":
 				time.sleep(0.02)
 				raise NoFrame("emulated: no frame (stopped)")

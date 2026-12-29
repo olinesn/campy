@@ -106,7 +106,10 @@ Two cameras or more with a problem of the same kind (frames waiting, dropped
 frames, no frames, slow, a recording ended, USB 2), starting in the same check, are
 one message ("3 cameras at once: ...", key cameras/<kind>), and so is their
 resolution, once each camera's is over: a disk that stalls fills every
-camera's queue at once. Each camera's own problem is still said on the
+camera's queue at once. A camera whose problem starts within GROUP_S (5 s) of
+theirs joins them, and once those 5 s are over the message is sent again, naming
+every such camera ("also Camera2: 3 cameras at once: ..."), unless it was sent
+again meanwhile because it became worse. Each camera's own problem is still said on the
 console, and listed in recording.json.
 
 How it ended (Stop) is said last in campy-acquire, after the trigger has
@@ -191,6 +194,7 @@ SENT_WINDOW_S = 10.0
 RESTARTS_PER_HOUR = 3 # as writer.RESTARTS_PER_HOUR (a test checks), which this module does not import
 DiskUsage = shutil.disk_usage # (tests replace it: a disk that fills)
 STATUS_EVERY_S = 4.0 # recording.json, written this often
+STATUS_TRIES, STATUS_WAIT_S = 15, 0.2 # its last write, tried again for ~3 s: Windows refuses it while another program has the file
 STATUS_SCHEMA = 1
 STATUS_ENV = "CAMPY_STATUS_DIR" # where recording.json goes, instead of ~/.campy/status
 GPU_WINDOW_S = 600.0 # firmware stalls counted over this long; each GPU problem resolved after this long without
@@ -223,7 +227,7 @@ GROUPS = {
 }
 
 
-GROUP_S = 5.0 # a camera's problem this soon after a group of its kind began joins it; later, it is its own
+GROUP_S = 5.0 # a camera's problem this soon after a group of its kind began joins it (said again, with it); later, it is its own
 
 
 class Problem:
@@ -241,7 +245,7 @@ class Grouped:
 	def __init__(self, kind, key, began):
 		self.kind, self.key, self.began = kind, key, began
 		self.members = [] # their keys, open
-		self.cleared = [] # what each that is over said
+		self.cleared = {} # their keys, over: what each said
 
 
 class Watch:
@@ -409,12 +413,13 @@ class Watch:
 		then holds up no more.
 		"""
 		self.Halt()
-		self.Step("grouping", self.Group, self.clock())
+		self.Step("grouping", lambda now: self.Group(now, final=True), self.clock())
 		try:
 			self.Ended(failures or {}, error)
 		except Exception as e:
 			self.say("Watch: could not say how the recording ended: {}".format(ErrorText(e)))
-		self.WriteStatus("failed" if failures or error or self.stopped or self.StillOpen(notify.CRITICAL) else "ended")
+		self.WriteStatus("failed" if failures or error or self.stopped or self.StillOpen(notify.CRITICAL) else "ended",
+			tries=STATUS_TRIES)
 		self.notifier.Pause()
 		self.notifier.Finish(timeout, "campy-acquire")
 
@@ -488,10 +493,11 @@ class Watch:
 		name, _, kind = key.rpartition("/")
 		return kind if kind in GROUPS and name in self.names else None
 
-	def Group(self, now):
+	def Group(self, now, final=False):
 		# The problems raised in this check, of a kind in GROUPS: in two cameras or more, or into a group of that
 		# kind that began within GROUP_S, one message; one camera's, alone. Then each group's message, as its
-		# cameras' problems are now (the notifier sends it again only when it is worse)
+		# cameras' problems are now (the notifier sends it again only when it is worse, or, once no
+		# more can join it (final: the recording has ended), for the cameras it hasn't named)
 		pending, self.pending = [k for k in self.pending if k in self.problems], []
 		for kind in GROUPS:
 			new = [k for k in pending if self.Kind(k) == kind]
@@ -511,17 +517,23 @@ class Watch:
 				else:
 					p.sent, p.group = "group", group
 					group.members.append(key)
+					group.cleared.pop(key, None) # it was over, and is back
 		for group in self.groups:
 			cameras = sorted(self.names.index(self.Name(k)) for k in group.members)
 			members = [self.problems["{}/{}".format(self.names[c], group.kind)] for c in cameras]
 			if members:
-				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras),
-					max((p.severity for p in members), key=notify.LEVELS.get), remind=any(p.remind for p in members))
+				# A camera of the group that is over already is still in it: one that joined and came back before the message
+				# went was named nowhere
+				over = [self.Name(k) for k in group.cleared]
+				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras, group.cleared.values()),
+					max((p.severity for p in members), key=notify.LEVELS.get), remind=any(p.remind for p in members),
+					names=[self.names[c] for c in cameras] + over, wait=now - group.began <= GROUP_S and not final)
 
 	def Name(self, key):
 		return key.rpartition("/")[0]
 
-	def GroupText(self, kind, members, cameras):
+	def GroupText(self, kind, members, cameras, over=()):
+		# over: what each camera of the group that is over said
 		if kind == "queue":
 			what = GROUPS[kind].format(": frames are dropped once it reaches 100 %" if any(self.queueLimits[c] for c in
 				cameras) else ", and memory fills")
@@ -529,7 +541,8 @@ class Watch:
 			what = GROUPS[kind].format(self.QueueLimitText(cameras))
 		else:
 			what = GROUPS[kind]
-		return "\n".join(["{} cameras at once: {}".format(len(members), what)] + ["- " + p.line for p in members])
+		return "\n".join(["{} cameras at once: {}".format(len(members) + len(over), what)] + ["- " + p.line for p in members] +
+			["- Over already: " + text for text in over])
 
 	def Clear(self, key, text=None, now=None):
 		problem = self.problems.get(key)
@@ -548,11 +561,11 @@ class Watch:
 				elif problem.group is not None:
 					group = problem.group
 					group.members.remove(key)
-					group.cleared.append(text or "{}: over".format(self.Name(key)))
+					group.cleared[key] = text or "{}: over".format(self.Name(key))
 					if not group.members:
 						self.groups.remove(group)
 						self.notifier.Resolved(group.key, "\n".join(["{} cameras:".format(len(group.cleared))] +
-							["- " + t for t in group.cleared]))
+							["- " + t for t in group.cleared.values()]))
 
 	def Open(self):
 		return dict(self.problems)
@@ -1487,17 +1500,26 @@ class Watch:
 				"planned": planned} for pauses, planned in ((self.pauses, False), (self.planned, True))
 				for n, f in pauses], key=lambda p: p["before_frame"])}
 
-	def WriteStatus(self, state):
-		try:
-			path = StatusPath()
-			os.makedirs(os.path.dirname(path), exist_ok=True)
-			with open(path + ".tmp", "w", encoding="utf-8") as f:
-				strictjson.dump(self.Status(state), f, indent=1)
-			os.replace(path + ".tmp", path)
-		except Exception as e:
-			if "status" not in self.errors:
-				self.errors.add("status")
-				self.say("Watch: could not write {}: {}".format(StatusPath(), ErrorText(e)))
+	def WriteStatus(self, state, tries=1):
+		# tries: of the recording's last write, which no later one makes good. Left at "recording", campy-session took a
+		# campy-acquire that ended with an error for killed (session.AcquireEnded)
+		for left in reversed(range(tries)):
+			try:
+				path = StatusPath()
+				os.makedirs(os.path.dirname(path), exist_ok=True)
+				with open(path + ".tmp", "w", encoding="utf-8") as f:
+					strictjson.dump(self.Status(state), f, indent=1)
+				os.replace(path + ".tmp", path)
+				return
+			except Exception as e:
+				if left and isinstance(e, OSError):
+					time.sleep(STATUS_WAIT_S) # another program has it just now
+					continue
+				if tries > 1 or "status" not in self.errors:
+					self.errors.add("status")
+					self.say("Watch: could not write {}{}: {}".format(StatusPath(), " as the recording ended ({}), so it may "
+						"still say that it records".format(state) if tries > 1 else "", ErrorText(e)))
+				return
 
 	# ------------------------------------------------------------------ start and end
 

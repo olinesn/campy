@@ -141,7 +141,8 @@ box:
 | Board pin | What | Notes |
 |---|---|---|
 | A0 to A7 | Inputs 0 to 7: beam breaks, nose pokes, lick or touch sensors | Suggested; any free pin works |
-| D11, D12 (D13, D0, D1 if needed) | Servos 0 to 3: the servo's signal wire | Suggested; D13 also lights the board's LED |
+| D11, D12 (D13 if needed) | Servos 0 to 3: the servo's signal wire | Suggested; D13 also lights the board's LED |
+| D0, D1 | Leave free: the board's [second link](#the-second-link-the-boards-uart) | Since version 6. D1 is high from power-up. Over USB they can still be used as pins, as before |
 | D2 to D9 | Outputs (channels 0 to 7): valves, pumps, cue lights, tone generators, event marks | The sketch's defaults |
 | D10 | Camera trigger in: a wire from the trigger board's camera output | The sketch's default |
 | GND | Shared with the trigger, every sensor, every servo supply and every driver | |
@@ -250,10 +251,22 @@ Under heavy two-way traffic the Nano ESP32's USB serial link now and then stops:
 
 - **`linkwatch <ms>`**: when nothing has come from the computer for that long, the board drops off USB and attaches again, without restarting: its settings, its task's links and the camera pulses go on. Once per silence: a byte arms it again. `campy-box` and `campy-rules` turn it on (2 s; they send a heartbeat every 50 ms) and off again before they close the port, so a board nobody talks to stays on USB.
 - **Every other open of the port hears nothing on Windows** (a Nano ESP32 on the Dell Pro Max Slim FCS1250, 23 November): opened ten times in a row, the port alternated between an open that answered at once and one that heard nothing at all, whatever was sent, until it was closed and opened again. `campy-box`'s first open landed on such an open and stopped (the board "did not answer id"). Since pull request 522, `campy-box` and `campy-rules` close an open whose `id` isn't answered within 1 s and open the port again, 3 times at most. Opening again after a stall (below) already retried for 15 s.
-- **They open the port again** when a write times out or the port fails, for up to 15 s, and check that the board answers as before and that its clock went on: a board that really restarted (its clock went back) has lost what it was told, and is reported lost, as before. While the link is down, commands are answered `err link down` at once.
+- **They open the port again** when a write times out, the port fails, or the board says nothing at all for 2 s after it was asked the time, for up to 15 s, and check that the board answers as before and that its clock went on: a board that really restarted (its clock went back) has lost what it was told, and is reported lost, as before. While the link is down, commands are answered `err link down` at once.
 - **Still down after 5 s, they reset the board's USB port from the computer** (Linux only, pull request 469): the computer starts the board's USB over, as if it had been plugged in again, while the chip runs on, so its settings, links and camera pulses go on. On the real board the board's own re-attach left its USB stuck once in 4 stalls, and this reset, done by hand, cleared it. On 17 November `campy-box` did it by itself during such a stall, and the board was back 9.6 s after its link went down. Once per stall; logged (`kind: relink`, `what: reset`, with what happened) and said. It needs write access to the board's USB device, which a udev rule gives without sudo (below). Windows and macOS don't allow it without admin rights, so there the board's own re-attach is all there is.
 - **The board's watchdog has made the box safe by then** (it heard nothing for 250 ms): outputs low, links disarmed, servos to their safe positions. So once the link is back, `campy-box` arms its always-armed links and starts its session's trains again and goes on from `task: after_watchdog`, as after the watchdog; `campy-rules` starts its rules over. Each stall and return is logged (`kind: relink`), and the board's own re-attach too (`kind: link_reattached`).
 - **`quiet <every> <trains>`**: the board says less, so the stall comes less often. `campy-box` asks for a frame's line once a second (frame 1 always) and none per train pulse: from about 300 lines a second to well under 100 with four trains at 60 fps. `--all-lines` asks for every line again (logged), at the cost of more traffic. `campy-rules` keeps every frame's line (its latency figures need each).
+
+### The second link: the board's UART
+
+Since version 6 the board listens on two links: USB, and its UART (D0 receives, D1 sends, 921,600 baud, 3.3 V), so that a Raspberry Pi beside it can own it. A rig that uses USB alone needs no change. One link has the board at a time:
+
+- **USB takes it with its first command**, whatever that is, as before. **The UART takes it only with `id`**: noise on D0, as a Pi starts up, can look like a command, so anything else there is dropped until then.
+- **Only the owner's lines count**: they alone run, are answered and keep the watchdog quiet, and what the board says goes to the owner alone. Only the power-up line (`ready campy_outputs 6`) goes to both. So a serial monitor opened on USB shows nothing until you type a command, and nothing but `err busy uart` in answer to `id` while a Pi has the board.
+- **The owner keeps the board when its watchdog fires.** The other link's `id` gets it only once the owner has said nothing for longer than the watchdog's time (250 ms by default); before that it is answered `err busy usb` or `err busy uart`, and `campy-box` and `campy-rules` say which side has it. On a takeover everything goes low first and the camera and sync pulses go on. The link that lost the board is told (`link <t_us> taken <usb|uart>`), again with its next `id` if it couldn't hear it then. `campy-box` and `campy-rules` count such a board as lost and stop, even if it is free again: the other side may have set it up differently.
+- **`link release`** gives the board up at once: everything low, the camera and sync pulses go on. **`link who`** asks who has it, on either link, and takes nothing (`ok link who <usb|uart|none> <ms since its last line> <UART lines dropped>`). A program that waits for the board asks that: with `id` it would take the board in any pause of the owner's over the watchdog's time.
+- A line on the UART with a framing error in it is dropped whole, and counted (`link who`). `linkwatch` is for USB only: over the UART it answers `ok linkwatch 0`.
+
+[The rig I/O box](iobox.md) is what uses it: the Pi serves the board to campy over the network. Tested on the simulated board only: the UART hasn't been tried on a real Nano ESP32 yet.
 
 ### Linux: let campy reset the board's USB port
 

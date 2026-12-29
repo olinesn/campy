@@ -442,7 +442,7 @@ SETTINGS = [
 			true}. campy-acquire passes it by."),
 	Setting("post", None, SECTION, section=PROGRAMS, per_camera=ONE,
 		help="campy-session: what to do after the recording (remux, join, align, calibrate, cage, audio, export, \
-			copy, run). campy-acquire passes it by."),
+			match, copy, run). campy-acquire passes it by."),
 	Setting("panel", None, SECTION, section=PROGRAMS, per_camera=ONE,
 		help="campy-session: its control panel. campy-acquire passes it by."),
 	Setting("pico", None, SECTION, section=PROGRAMS, per_camera=ONE,

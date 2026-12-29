@@ -8,6 +8,7 @@ import yaml
 
 from campy import box, clock
 from campy.trigger import outputs
+from simboard import ROOT, VIA, SimBoard, through
 
 TASK = """
 board: {trigger_pin: 10, watchdog_ms: 250}
@@ -392,15 +393,9 @@ def test_main_check(tmp_path, capsys):
 
 # ---------------------------------------------------------------- the board's sketch, in real time
 
-def pty():
-	import tty
-	master, slave = os.openpty()
-	tty.setraw(slave)
-	return master, slave
-
-
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_pokes_on_the_simulated_board(tmp_path, outputs_sim):
+def test_pokes_on_the_simulated_board(tmp_path, via, outputs_sim):
 	"""
 	The whole path: campy-box, the sketch in real time on a pty, a 60 Hz camera trigger, and a nose poke on A0
 	(pull-up, active low) every 0.4 s. Each poke in the ready state is rewarded by the board itself (a link), with
@@ -409,28 +404,19 @@ def test_pokes_on_the_simulated_board(tmp_path, outputs_sim):
 	period_us = 16667
 	pokes = "30:500000:400000:30000:1000" # A0 (pin 30 on the simulated board): 30 ms pokes every 0.4 s
 	env = dict(os.environ, SIM_INPUT="10:300000:{}:3000:100000;{}".format(period_us, pokes))
-	master, slave = pty()
 	log_path = tmp_path / "sim.log"
-	with open(str(log_path), "w") as log:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=log, env=env)
-	try:
-		assert until(lambda: sim.poll() is not None or "ready campy_outputs" in log_path.read_text(), 60)
+	with SimBoard(outputs_sim, log_path, "ready campy_outputs", env=env, iobox=through(via, tmp_path)) as board:
 		# The board's watchdog at its longest: a test computer that holds campy-box (or the whole computer) up past the
 		# usual 250 ms trips it, as it should, and the box goes safe, a trial without its reward (a 300 ms hold-up did,
 		# on a Mac, 18 November). The watchdog's own tests are above; here, the pokes' path
 		config = Task(task__end={"trials": 3}, task__states__iti__after_s=0.1,
 			servos__door__speed_us_per_s=0, board__watchdog_ms=10000)
-		args = argparse.Namespace(task=None, port=os.ttyname(slave), out=str(tmp_path / "box"), check=False,
+		args = argparse.Namespace(task=None, port=board.port, out=str(tmp_path / "box"), check=False,
 			duration_s=30)
 		runner = box.Runner(args, box.Box(config))
 		said = []
 		runner.say = said.append
 		code = runner.Run()
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	assert code == 0, said
 	ev = events(tmp_path)
 	summary = json.load(open(str(tmp_path / "box.json")))
@@ -482,8 +468,9 @@ def test_pokes_on_the_simulated_board(tmp_path, outputs_sim):
 	assert "pwm" in sim_log # the door's PWM
 
 
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
+def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, via, outputs_sim):
 	"""
 	ChronicRecord's two boards: the Pico pulses the cameras in bouts with the cameras off between them, and the box's
 	board counts those pulses on D10. Here, on the sketch in real time: two bouts of 90 pulses at 60 Hz (3 ms wide, as
@@ -497,12 +484,8 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 	b1_end, b2_end = b1 + (n - 1) * period, b2 + (n - 1) * period
 	pokes = "30:1700000:400000:30000:12" # A0: 30 ms pokes every 0.4 s from 1.7 s: three in the pause (3.3, 3.7, 4.1 s)
 	env = dict(os.environ, SIM_INPUT="10:{}:{}:3000:{};10:{}:{}:3000:{};{}".format(b1, period, n, b2, period, n, pokes))
-	master, slave = pty()
 	log_path = tmp_path / "sim.log"
-	with open(str(log_path), "w") as log:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=log, env=env)
-	try:
-		assert until(lambda: sim.poll() is not None or "ready campy_outputs" in log_path.read_text(), 60)
+	with SimBoard(outputs_sim, log_path, "ready campy_outputs", env=env, iobox=through(via, tmp_path)) as board:
 		# The board's watchdog at its longest, as above: a test computer that holds campy-box up past the usual 250 ms
 		# trips it, as it should, and the box goes safe, every link disarmed, so a poke then is neither rewarded nor
 		# marked (a 0.5 s hold-up as ready began, in the pause, did just that)
@@ -510,18 +493,13 @@ def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, outputs_sim):
 			board__watchdog_ms=10000)
 		config["outputs"]["strobe"] = {"channel": 3, "pin": "D5", "run": "session",
 			"train": {"every": 1, "phase": 0, "offset_us": 0, "width_us": 2000}}
-		args = argparse.Namespace(task=None, port=os.ttyname(slave), out=str(tmp_path / "box"), check=False,
+		args = argparse.Namespace(task=None, port=board.port, out=str(tmp_path / "box"), check=False,
 			duration_s=6.5, start_with_frames=True, stop_file="", recording_folder="", launcher_pid=0, ready_file="",
 			status_file="")
 		runner = box.Runner(args, box.Box(config))
 		said = []
 		runner.say = said.append
 		code = runner.Run()
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	assert code == 0, said
 	ev = events(tmp_path)
 	# The task started with the first pulse (the loop wakes with it: frame 2 on a very busy test computer)
@@ -1025,8 +1003,9 @@ def test_the_recording_s_end_stops_the_cameras_at_a_period_end(tmp_path):
 	assert summary["ended"] == "stop file" and summary["cameras"]["ended"]["frames"] == 42
 
 
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_one_board_makes_the_cameras_pulses_and_runs_the_box(tmp_path, outputs_sim):
+def test_one_board_makes_the_cameras_pulses_and_runs_the_box(tmp_path, via, outputs_sim):
 	"""
 	The whole path in real time: campy-box sets the sketch up with the camera pulses (60 fps, 120 frames, two pins,
 	the sync output) and a poke every 0.4 s; the task starts with the first pulse the board made, every poke stamped
@@ -1034,26 +1013,17 @@ def test_one_board_makes_the_cameras_pulses_and_runs_the_box(tmp_path, outputs_s
 	"""
 	pokes = "30:500000:400000:30000:1000"
 	env = dict(os.environ, SIM_INPUT=pokes) # no trigger in: the board makes it
-	master, slave = pty()
 	log_path = tmp_path / "sim.log"
-	with open(str(log_path), "w") as log:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=log, env=env)
-	try:
-		assert until(lambda: sim.poll() is not None or "ready campy_outputs" in log_path.read_text(), 60)
+	with SimBoard(outputs_sim, log_path, "ready campy_outputs", env=env, iobox=through(via, tmp_path)) as board:
 		b = box.Box(Task(task__states__iti__after_s=0.1))
 		b.UseCameras(box.Cameras(60, 120, [12, 13], sync_pin=9, sync_seed=42, sync_gap_ms=[100, 300]))
-		args = argparse.Namespace(task=None, port=os.ttyname(slave), out=str(tmp_path / "box"), check=False,
+		args = argparse.Namespace(task=None, port=board.port, out=str(tmp_path / "box"), check=False,
 			duration_s=3.5, start_with_frames=True, stop_file="", recording_folder="", launcher_pid=0, ready_file="",
 			status_file="")
 		runner = box.Runner(args, b)
 		said = []
 		runner.say = said.append
 		code = runner.Run()
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	assert code == 0, said
 	cams = json.load(open(str(tmp_path / "box.cameras.json")))
 	t0, period = cams["t0_board_us"], cams["period_us"]
@@ -1102,8 +1072,35 @@ def test_one_board_makes_the_cameras_pulses_and_runs_the_box(tmp_path, outputs_s
 		rest[len(rest) // 2] < 5000, (got, list(planned))
 
 
+@VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
-def test_a_camera_ready_after_the_timeout_joins_the_pulses_and_is_placed_where_it_joined(tmp_path, outputs_sim,
+def test_the_trigger_only_task_makes_the_camera_pulses_and_nothing_else(tmp_path, via, outputs_sim):
+	# configs/tasks/trigger-only.yaml, for a rig with no operant task: every camera pulse where it belongs, no other pin
+	path = os.path.join(ROOT, "configs", "tasks", "trigger-only.yaml")
+	log_path = tmp_path / "sim.log"
+	with SimBoard(outputs_sim, log_path, "ready campy_outputs", iobox=through(via, tmp_path)) as board:
+		b = box.Box(box.Load(path))
+		b.UseCameras(box.Cameras(60, 60, [10]))
+		args = argparse.Namespace(task=path, port=board.port, out=str(tmp_path / "box"), check=False,
+			duration_s=2.0, start_with_frames=True, stop_file="", recording_folder="", launcher_pid=0, ready_file="",
+			status_file="")
+		runner = box.Runner(args, b)
+		said = []
+		runner.say = said.append
+		code = runner.Run()
+	assert code == 0, said
+	cams = json.load(open(str(tmp_path / "box.cameras.json")))
+	rows = [[int(x) for x in w] for w in (line.split() for line in log_path.read_text().splitlines())
+		if len(w) == 3 and w[0].isdigit()]
+	t0, period = cams["t0_board_us"], cams["period_us"]
+	assert [t for t, pin, level in rows if pin == 10 and level] == [t0 + k * period + period // 2 for k in range(60)]
+	assert not [r for r in rows if r[1] != 10 and r[2]]
+	assert [e["state"] for e in events(tmp_path) if e["kind"] == "state"] == ["idle"]
+
+
+@VIA
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
+def test_a_camera_ready_after_the_timeout_joins_the_pulses_and_is_placed_where_it_joined(tmp_path, via, outputs_sim,
 		alerts):
 	"""
 	triggerController: box, with a camera that campy-acquire gave up on (readyTimeoutSec) and that came up later: the
@@ -1126,27 +1123,18 @@ def test_a_camera_ready_after_the_timeout_joins_the_pulses_and_is_placed_where_i
 	(folder / "box").mkdir()
 	out = str(folder / newfiles.BOX_LOGS)
 
-	master, slave = pty()
 	log_path = tmp_path / "sim.log"
-	with open(str(log_path), "w") as log:
-		sim = subprocess.Popen([outputs_sim, "live"], stdin=master, stdout=master, stderr=log)
-	try:
-		assert until(lambda: sim.poll() is not None or "ready campy_outputs" in log_path.read_text(), 60)
+	with SimBoard(outputs_sim, log_path, "ready campy_outputs", iobox=through(via, tmp_path)) as board:
 		b = box.Box(Task(task__states__iti__after_s=0.1))
 		b.UseCameras(box.Cameras(60, frames, [12, 13], when_ready=True))
 		# Long enough for every pulse to come before --duration-s stops them, on a busy test computer too
-		args = argparse.Namespace(task=None, port=os.ttyname(slave), out=out, check=False, duration_s=6.5,
+		args = argparse.Namespace(task=None, port=board.port, out=out, check=False, duration_s=6.5,
 			start_with_frames=True, stop_file="", recording_folder=str(folder), launcher_pid=0, ready_file="",
 			status_file="")
 		runner = box.Runner(args, b)
 		said = []
 		runner.say = said.append
 		code = runner.Run()
-	finally:
-		sim.terminate()
-		sim.wait()
-		os.close(slave)
-		os.close(master)
 	assert code == 0, said
 
 	# The pulses started without Camera1, once, with one alert naming it

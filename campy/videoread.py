@@ -85,6 +85,7 @@ class VideoInfo:
 		pixfmt = fmt.group(1) if fmt else ""
 		details = [d.strip() for d in (fmt.group(3) or "").split(",")] if fmt else []
 		self.pixfmt = pixfmt
+		self.details = details # range, colour tags, ...: ["pc", "smpte170m/bt709/iec61966-2-1", "progressive"]
 		self.fullRange = pixfmt.startswith("yuvj") or pixfmt.startswith("gray") or "pc" in details
 		self.bitDepth = 10 if re.search(r"p10|p12|p16", pixfmt) else 8
 		duration = re.search(r"Duration: (\d+):(\d+):([\d.]+)", text)
