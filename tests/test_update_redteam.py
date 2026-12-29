@@ -134,7 +134,7 @@ def test_a_changed_file_hidden_from_git_status_is_kept(world, flag): # noqa: F81
 def test_output_that_nobody_reads_any_more_doesnt_leave_campy_half_updated(world): # noqa: F811
 	# campy-update --yes | head -3, or a tee that ended
 	world.Env()
-	world.Env("live", packages=False)
+	world.Env("live")
 	old, new = head(world), world.Release("99.1.0")
 	p = subprocess.Popen(updater.Launch(world.Prepare("99.1.0")), stdout=subprocess.PIPE, stderr=open(str(world.tmp / "err.txt"), "wb"))
 	for line in p.stdout:
@@ -159,7 +159,7 @@ if log and "-e" in sys.orig_argv and "install" in sys.orig_argv and not os.path.
 def test_a_disk_that_fills_up_doesnt_leave_campy_half_updated(world): # noqa: F811
 	# The disk of ~/.campy is full from when pip works on (its log's writes: "No space left on device"); the environments' isn't
 	python = world.Env()
-	world.Env("live", packages=False)
+	world.Env("live")
 	old, new = head(world), world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
 	site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
@@ -184,7 +184,7 @@ sys.exit(update.Main(sys.argv[1:]))
 
 @POSIX
 def test_ctrl_c_in_the_terminal_doesnt_leave_campy_half_updated(world): # noqa: F811
-	python = world.Env()
+	python = world.Env(packages=True)
 	old, new = head(world), world.Release("99.1.0")
 	out = str(world.tmp / "out.txt")
 	with open(out, "wb") as f:
@@ -366,7 +366,7 @@ def test_campy_update_after_a_cut_off_update_doesnt_say_nothing_to_update(world,
 
 
 def test_campy_update_checks_the_configs_as_the_panel_does(world, monkeypatch, capsys): # noqa: F811
-	world.Env()
+	world.Env(packages=True)
 	folder = world.home / ".campy" / "configs"
 	folder.mkdir(parents=True)
 	(folder / "rig.yaml").write_text("numCams: 1\ncameraMake: emu\nchunkLengthInSec: 20\n")
@@ -379,7 +379,7 @@ def test_campy_update_checks_the_configs_as_the_panel_does(world, monkeypatch, c
 
 
 def test_a_module_that_crashes_python_doesnt_hide_what_else_breaks(world): # noqa: F811
-	python = world.Env()
+	python = world.Env(packages=True)
 	site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
 	with open(os.path.join(site, "PySpin.py"), "w") as f: # one built for another numpy: a crash, not an error
 		f.write("import os\nos.abort()\n")
@@ -440,7 +440,7 @@ def test_nothing_in_the_shared_temporary_folder_is_run(world, monkeypatch): # no
 
 def test_another_users_recording_from_the_same_copy_doesnt_start_meanwhile(world): # noqa: F811
 	# One clone and one environment for all of a computer's accounts: each has its own ~/.campy
-	python = world.Env()
+	python = world.Env(packages=True)
 	world.Release("99.1.0")
 	updater.Launch(world.Prepare("99.1.0"))
 	assert updater.Updating()
@@ -464,7 +464,7 @@ def test_another_users_recording_from_the_same_copy_doesnt_start_meanwhile(world
 def test_an_environment_with_a_copy_of_its_own_is_left_alone(world): # noqa: F811
 	# pip install <the folder>, without -e: a copy, which the clone's updates don't reach
 	world.Env()
-	fixed = world.Env("fixed", packages=False)
+	fixed = world.Env("fixed")
 	run(fixed, "-m", "pip", "install", "-q", "--no-deps", "--force-reinstall", world.clone)
 	ask = "import campy; print(campy.__file__)"
 	before = run(fixed, "-c", ask, cwd=world.home).strip()

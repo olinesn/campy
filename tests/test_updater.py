@@ -20,7 +20,7 @@ import pytest
 
 from campy import manifest, session, update, updater
 from test_panel import call, page_functions, run_node
-from test_session import home # noqa: F401 (a fixture)
+from test_session import emu_session, home # noqa: F401 (home: a fixture)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OLD = manifest.SetupVersion(REPO)
@@ -101,8 +101,11 @@ class World:
 	def Git(self, *args):
 		return run("git", *args, cwd=self.clone).strip()
 
-	def Env(self, name="recording", packages=True):
-		"""An environment with campy installed from the clone: with this test's own packages in sight, or none (as live's)."""
+	def Env(self, name="recording", packages=False):
+		"""
+		An environment with campy installed from the clone: with this test run's own packages in sight (as a recording one
+		has them all), or none, which is enough for most tests, and saves each look at campy's modules some seconds.
+		"""
 		folder = self.home / "venvs" / name
 		run(sys.executable, "-m", "venv", "--without-pip", folder)
 		python = folder / ("Scripts/python.exe" if WINDOWS else "bin/python")
@@ -182,8 +185,8 @@ def broken(folder):
 # ------------------------------------------------------------------ the update, and back
 
 def test_an_update_of_both_environments_and_the_way_back_without_internet(world):
-	world.Env()
-	world.Env("live", packages=False)
+	world.Env(packages=True)
+	world.Env("live")
 	mine = world.clone / "my_camera.yaml"
 	mine.write_text("numCams: 1\n") # a user's own file in the clone: not campy's, so in nobody's way
 	new = world.Release("99.1.0", lambda folder: (folder / "campy" / "defaults.py").write_text((folder / "campy" / "defaults.py")
@@ -221,7 +224,7 @@ def writable(function, path, error):
 def test_the_live_tracking_environment_is_told_from_one_made_with_the_same_python(world):
 	# conda hard-links one python.exe into every environment, and venvs link to the python they were made with: by the file
 	# alone, the recording environment was the live-tracking one too (a Windows 11 virtual machine with conda, 29 December 2026)
-	rec, live = world.Env(), world.Env("live", packages=False)
+	rec, live = world.Env(), world.Env("live")
 	if WINDOWS: # a venv there has a small python.exe of its own: linked, as conda's are
 		os.remove(str(live))
 		os.link(str(rec), str(live))
@@ -349,7 +352,7 @@ def picky(folder):
 	(picky, "doesn't take a config that works now, so nothing was changed. {}: "),
 ], ids=["a broken module", "a config"])
 def test_a_release_that_cant_work_here_is_refused_before_anything_changes(world, change, why):
-	world.Env()
+	world.Env(packages=True)
 	config = world.tmp / "rig.yaml"
 	config.write_text("numCams: 1\ncameraMake: emu\nchunkLengthInSec: 20\n")
 	before = everything(world.clone)
@@ -373,7 +376,7 @@ def broken_once_installed(folder):
 	(editable_only, "the made-up failure")], ids=["a broken module", "pip"])
 def test_a_step_that_fails_takes_everything_back_without_the_internet(world, change, why):
 	world.Env()
-	world.Env("live", packages=False)
+	world.Env("live")
 	old = world.Git("rev-parse", "HEAD")
 	world.Release("99.1.0", change)
 	job = world.Prepare("99.1.0")
@@ -390,7 +393,7 @@ def test_a_step_that_fails_takes_everything_back_without_the_internet(world, cha
 @pytest.mark.parametrize("module, in_live", [("panel", False), ("bookmarks", True)], ids=["not used in live", "used in live too"])
 def test_a_new_dependency_is_installed_where_it_is_needed(world, module, in_live):
 	# campy.panel doesn't import in the live-tracking environment anyway (no numpy in this one); campy.bookmarks does
-	rec, live = world.Env(), world.Env("live", packages=False)
+	rec, live = world.Env(packages=True), world.Env("live")
 	world.Wheel("campynewdep", "1.0")
 	def change(folder):
 		needs("campynewdep")(folder)
@@ -410,7 +413,7 @@ def test_a_new_dependency_is_installed_where_it_is_needed(world, module, in_live
 
 
 def test_packages_that_changed_are_put_back_as_they_were(world):
-	rec = world.Env()
+	rec = world.Env(packages=True)
 	world.Wheel("campynewdep", "1.0")
 	run(rec, "-m", "pip", "install", "-q", "campynewdep==1.0")
 	world.Wheel("campynewdep", "2.0")
@@ -438,7 +441,7 @@ def test_packages_that_changed_are_put_back_as_they_were(world):
 
 
 def test_a_package_that_cant_be_had_is_refused_before_anything_changes(world):
-	world.Env()
+	world.Env(packages=True)
 	old = world.Git("rev-parse", "HEAD")
 	world.Release("99.1.0", needs("campy-no-such-package"))
 	with pytest.raises(updater.Refused, match="needs other packages in the environment recording"):
@@ -469,7 +472,7 @@ def test_an_update_cut_off_half_way_is_said_and_taken_back(world):
 @pytest.mark.alone
 def test_the_way_back_works_where_the_update_was_cut_off_with_campy_uninstalled(world):
 	# pip takes the old campy out before it puts the new one in: cut off between the two, there is no campy-update command
-	python = world.Env()
+	python = world.Env(packages=True)
 	old = world.Git("rev-parse", "HEAD")
 	new = world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
@@ -487,7 +490,7 @@ def test_the_way_back_works_where_the_update_was_cut_off_with_campy_uninstalled(
 
 def test_an_environment_without_pip_is_updated_with_anothers(world):
 	# uv makes environments without pip
-	rec, bare = world.Env(), world.Env("made-by-uv", packages=False)
+	rec, bare = world.Env(), world.Env("made-by-uv")
 	run(rec, "-m", "pip", "--python", bare, "uninstall", "-q", "-y", "pip")
 	world.Release("99.1.0")
 	code, last = world.Run(world.Prepare("99.1.0"))
@@ -497,7 +500,7 @@ def test_an_environment_without_pip_is_updated_with_anothers(world):
 @pytest.mark.skipif(WINDOWS or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a folder its owner can't write to")
 def test_an_environment_that_cant_be_written_to_is_named_with_its_command(world):
 	world.Env()
-	other = world.Env("somebody-elses", packages=False)
+	other = world.Env("somebody-elses")
 	site = run(other, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
 	world.Release("99.1.0")
 	os.chmod(site, 0o500)
@@ -658,7 +661,7 @@ RIG = textwrap.dedent("""
 @pytest.mark.alone # an update waits for every program of campy's on the computer: the other tests' too
 @pytest.mark.parametrize("rig", ["", "a rig's lock", "a rig's lock that refuses"])
 def test_the_panels_button_updates_and_opens_the_panel_again(world, rig):
-	python = world.Env()
+	python = world.Env(packages=True)
 	world.Release("99.1.0")
 	(world.tmp / "rig.py").write_text(RIG)
 	env = {"RIG_SEEN": str(world.tmp / "rig-seen.txt"), "RIG_SAYS_NO": "1" if "refuses" in rig else ""}
@@ -716,11 +719,9 @@ def close(world, url, proc):
 
 @pytest.mark.alone
 def test_a_recordings_start_stops_an_update_being_prepared_and_cancel_does_too(world):
-	python = world.Env()
+	python = world.Env(packages=True)
 	world.Release("99.1.0")
-	config = world.tmp / "rig.yaml"
-	config.write_text("numCams: 1\ncameraMake: emu\ncameraNames: [Camera1]\nvideoFolder: ./videos\nvideoFilename: a.mp4\nframeRate: 20\n"
-		"recTimeInSec: 2\nframeWidth: 64\nframeHeight: 48\nalertDiskFreeGB: 1\n")
+	config, clips = emu_session(world.tmp, world.home, 120) # a recording that goes on until it is stopped
 	update.Save(latest="99.1.0", checked=time.time(), tried=time.time())
 	proc, url = open_panel(world, python, config)
 	try:
@@ -733,6 +734,8 @@ def test_a_recordings_start_stops_an_update_being_prepared_and_cancel_does_too(w
 		assert code == 409 and "A recording is running" in said["error"]
 		code, said = call(url, "/update-now", {})
 		assert code == 409 and "A recording is running" in said["error"]
+		until(url, lambda s: s["state"] == "recording")
+		assert call(url, "/update", {})[0] == 409 and call(url, "/stop", {}) == (200, {"ok": True})
 		until(url, lambda s: s["state"] == "ready")
 		assert world.Versions() == [OLD]
 	finally:
