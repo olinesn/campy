@@ -312,6 +312,37 @@ def test_a_poke_the_board_saw_before_the_arm_moves_nothing(tmp_path):
 	assert sum("before it had reward_left armed" in s for s in said) == 1, said
 
 
+class PokeAtArmBoard(FakeBoard):
+	"""A board that sees a poke the moment it has armed ready's reward: the poke's line right behind the arm's answer,
+	both there before campy-box's own write of the arm has returned."""
+
+	def __init__(self):
+		super().__init__()
+		self.lock = threading.RLock() # write holds it around FakeBoard's own, so nothing is read in between
+
+	def write(self, data):
+		with self.lock:
+			super().write(data)
+			if data.decode().strip() == "arm 1 1":
+				self.incoming.append(b"i 0 1 1000000 10 300\r\n")
+
+
+def test_a_poke_right_behind_the_arm_s_answer_is_never_lost(tmp_path):
+	# The other side of the test above: the board had armed the link, so the task moves on the poke, however early it
+	# comes (campy-box may still be entering the state as it hears it)
+	port = PokeAtArmBoard()
+	runner, thread, result, said = start(Task(task__end={"trials": 1}), tmp_path, port)
+	try:
+		thread.join(JOIN_S)
+	finally:
+		runner.stop.set()
+		thread.join(JOIN_S)
+	ended(thread, said)
+	states = [(e["state"], e["why"]) for e in events(tmp_path) if e["kind"] == "state"]
+	assert states == [("iti", "start"), ("ready", "timer"), ("reward", "input"), ("iti", "timer")]
+	assert runner.counts["before_arm"] == 0 and runner.end_why == "1 trials"
+
+
 def test_a_lever_pressed_five_times(tmp_path):
 	# Fixed ratio 5: the 5th press in the state moves on; releases don't count
 	config = Task(task__states__ready__on={"lever": {"to": "reward", "count": 5}}, task__end={"trials": 1})
@@ -965,9 +996,13 @@ def test_the_task_ending_leaves_the_cameras_running_to_the_recording_s_end(tmp_p
 	try:
 		assert until(lambda: "camgo 600" in port.Sent())
 		port.Say("t 1 {}".format(port.t0 + 8333))
-		assert until(lambda: runner.state == "ready")
+		assert until(lambda: runner.state == "ready"), (runner.state, said)
+		# Not the state alone: it is ready a moment before its commands go out, and a poke the board says before its answer
+		# to the arm moves nothing, on purpose (test_a_poke_the_board_saw_before_the_arm_moves_nothing), so the task never
+		# ended (CI's Windows runner, 29 December 2026)
+		assert until(lambda: "arm 1 1" in port.Sent()), (port.Sent(), said)
 		port.Say("i 0 1 {} 1 100".format(port.t0 + 9000))
-		assert until(lambda: runner.task_done) # the task's end: its trials
+		assert until(lambda: runner.task_done), (runner.state, runner.counts, said) # the task's end: its trials
 		time.sleep(0.5)
 		assert thread.is_alive() and "camstop" not in port.Sent() # campy-box goes on for the cameras
 		port.Say("camend 600 {}".format(port.t0 + 600 * 16666))
