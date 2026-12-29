@@ -413,7 +413,7 @@ def test_no_single_change_to_alignment_json_or_aligned_csv_vouches_for_a_camera(
 	for changed in texts:
 		doubted_unless_vouched_for(changed, name, rows, times)
 	text = strictjson.dumps(json.loads(text))
-	doubted_unless_vouched_for(text, name, rows)
+	doubted_unless_vouched_for(text, name, rows, times)
 	for by in (-5, -1, 1, 5):
 		for part in (rows[:1], rows[-1:], rows): # its first trigger, its last, or all of them
 			doubted_unless_vouched_for(text, name, [dict(r, trigger=str(float(r["trigger"]) + (by if r in part else 0)))

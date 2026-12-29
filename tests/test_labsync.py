@@ -1557,7 +1557,7 @@ def test_an_alignment_of_one_cameras_earlier_frames_vouches_for_none(rec):
 
 def test_an_earlier_recordings_refusal_is_not_said_of_this_ones_camera(rec):
 	# The earlier CamB ran slow and was refused; this one's hasn't been looked at
-	slow_recording(rec, {"CamB": 30}, ("CamA",))
+	slow_recording(rec, {"CamB": 40.6}, ("CamA",))
 	align.Run(str(rec), log=lambda *_: None)
 	assert "campy-align: " in run(rec)[2]["CamB"]["recorder_to_board"]["problem"]
 	another_recording(rec, [21])

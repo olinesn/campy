@@ -494,9 +494,10 @@ def test_a_set_that_can_not_be_replaced_stays_whole(tmp_path, monkeypatch, refus
 
 
 def test_an_earlier_recordings_alignment_is_never_used_for_this_one(tmp_path):
-	# sessionFolder: false records into the same folder again once the first recording's files are moved away, and campy
-	# doesn't name campy-align's among them. Both number their frames 1 to 60; in the second, Camera1 missed a trigger. By
-	# the step after a recording too, where post.json says the earlier one's align is done (red team, 28 December 2026)
+	# sessionFolder: false records into the same folder again once the first recording's files are moved away, and campy-align's
+	# can stay behind. Both number their frames 1 to 60; in the second, Camera1 missed a trigger. The
+	# steps after a recording align it again first, though post.json says the earlier one's align is done (red team, 28
+	# December 2026)
 	for name in ("Camera0", "Camera1"):
 		Camera(tmp_path, name, All(60))
 	assert post.Run(str(tmp_path), {}, only=["align"], keep_awake=False)["align"][0] == "done"
@@ -511,9 +512,7 @@ def test_an_earlier_recordings_alignment_is_never_used_for_this_one(tmp_path):
 	with pytest.raises(match.MatchError, match="Camera0: its aligned.csv is not of these frame times"):
 		Match(tmp_path)
 	results = post.Run(str(tmp_path), {"match": True}, only=["align", "match"], keep_awake=False)
-	assert results["match"][0] == "failed" and "run campy-align again" in results["match"][1]
-	Aligned(tmp_path)
-	Match(tmp_path)
+	assert not results["align"][1].startswith("done already") and results["match"][0] == "done"
 	for name in ("Camera0", "Camera1"):
 		assert Numbers(tmp_path / "matched" / name / "0.matched.mp4") == All(60, 21)
 
