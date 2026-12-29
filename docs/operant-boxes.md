@@ -266,7 +266,7 @@ Since version 6 the board listens on two links: USB, and its UART (D0 receives, 
 - **`link release`** gives the board up at once: everything low, the camera and sync pulses go on. **`link who`** asks who has it, on either link, and takes nothing (`ok link who <usb|uart|none> <ms since its last line> <UART lines dropped>`). A program that waits for the board asks that: with `id` it would take the board in any pause of the owner's over the watchdog's time.
 - A line on the UART with a framing error in it is dropped whole, and counted (`link who`). `linkwatch` is for USB only: over the UART it answers `ok linkwatch 0`.
 
-Tested on the simulated board only: the UART hasn't been tried on a real Nano ESP32 yet.
+[The rig I/O box](iobox.md) is what uses it: the Pi serves the board to campy over the network. Tested on the simulated board only: the UART hasn't been tried on a real Nano ESP32 yet.
 
 ### Linux: let campy reset the board's USB port
 

@@ -30,6 +30,9 @@ on a real Nano ESP32 the board's own re-attach left its USB stuck once in 4
 stalls, and a port reset cleared it. A board that answers nothing at all for ANSWER_TIMEOUT_S after it was asked the time is a link that
 failed too: the writes still go, and nothing comes back.
 
+A port "socket://<box>:7400" is a rig I/O box's (campy/iobox): the same protocol over the network, through the box's
+daemon. Its link recovers the same way, without the USB part.
+
 A board that the other link took (campy_outputs 6: a Raspberry Pi on its UART, while this program is on its USB, or the
 other way round) is lost, even if it can be had back: the other side may have set it up differently.
 
@@ -40,6 +43,7 @@ a connection of their own (and an opener for relink).
 import collections, os, sys, threading, time
 
 from campy import clock
+from campy.iobox import link
 
 BAUD = 115200
 HEARTBEAT_S = 0.05
@@ -158,6 +162,9 @@ def TakenBy(text):
 def Busy(port, line):
 	# What to say when the board answered id with line, "err busy <who>"
 	who = line.split()[2] if len(line.split()) > 2 else "another link"
+	if link.IsSocket(port) and who not in LINKS:
+		return ("The box at {} is in use from {}. It is free again once that program has ended or closed its "
+			"connection.".format(port, who))
 	return ("The outputs board on {} is in use from {}. It is free again once that side has said nothing for longer "
 		"than its watchdog's time (a quarter of a second, unless it was set longer), or gives it up (link release).".format(
 		port, LINKS.get(who, who)))
@@ -266,6 +273,8 @@ class Board:
 		self.frames = None # the frames the board had counted at its last time answer (every rise, unlike its t lines)
 		if opener is None:
 			def opener():
+				if link.IsSocket(port): # an I/O box on the network (campy/iobox)
+					return link.SocketLink(port)
 				import serial
 				return serial.Serial(port=port, baudrate=BAUD, timeout=0.005, write_timeout=0.5)
 		self.opener = opener
@@ -274,7 +283,7 @@ class Board:
 		self.connection = connection
 		# The USB port reset, if the link stays down (relink): from the port's USB device, found now while it's there
 		self.resetter, self.reset_after = resetter, RESET_AFTER_S
-		if resetter is None and self.relink and port and sys.platform.startswith("linux"):
+		if resetter is None and self.relink and port and sys.platform.startswith("linux") and not link.IsSocket(port):
 			usb = UsbDevice(port)
 			if usb is not None:
 				self.resetter = lambda: ResetUsbPort(usb)
@@ -299,6 +308,9 @@ class Board:
 			self.Close(off=False)
 			if (answer.line or "").startswith("err busy"):
 				raise BoardBusy(Busy(port, answer.line))
+			if link.IsSocket(port):
+				raise BoardError("The box at {} did not answer as campy_outputs ({}). Its daemon (iobox-d) says more in "
+					"its log.".format(port, e))
 			raise BoardError("The outputs board on {} did not answer as campy_outputs ({}). Is the sketch "
 				"campy/outputs_board/campy_outputs uploaded? Unplug its USB cable and plug it back in, then try "
 				"again.".format(port, e))
@@ -522,6 +534,9 @@ class Board:
 			try:
 				conn = opener()
 			except Exception as e:
+				if link.IsSocket(port):
+					raise BoardError("Could not connect to the box at {}: {}. Check that it is on, that this computer "
+						"reaches it, and that its daemon (iobox-d) runs.".format(port, e))
 				raise BoardError("Could not open the outputs board's serial port {}: {}. Check that it is plugged "
 					"in and that no other program (the Arduino IDE's Serial Monitor, another campy-rules) has it "
 					"open.".format(port, e))
@@ -540,7 +555,7 @@ class Board:
 	@staticmethod
 	def Ask(conn, command, timeout=2.0):
 		# A command on a connection of its own (relink): what came, up to its "ok <command>" line. BoardBusy at once if
-		# another link has the board
+		# another link has the board, BoardError if a box says that it has none
 		conn.write((command + "\n").encode("ascii"))
 		got, end = "", time.monotonic() + timeout
 		want = "ok {}".format(SKETCH if command == "id" else command)
@@ -550,8 +565,9 @@ class Board:
 				got += data.decode("ascii", "replace")
 				if want in got and got.endswith("\n"):
 					return got
-				if any(line.startswith("err busy") for line in got[:got.rfind("\n") + 1].splitlines()):
-					raise BoardBusy("answered {!r}".format(got[-100:]))
+				for line in got[:got.rfind("\n") + 1].splitlines():
+					if line.startswith(("err busy", "err no board")):
+						raise (BoardBusy if line.startswith("err busy") else BoardError)("answered {!r}".format(line))
 		raise BoardError("no answer to {!r}".format(command))
 
 	def SafeSync(self):
