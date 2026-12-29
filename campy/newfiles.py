@@ -204,13 +204,13 @@ def RecordingFiles(params):
 def Existing(params):
 	# The recording's files already there: RecordingFiles' and LaterFiles', and AlignmentFiles'. With any of them
 	# campy-session post's logs/post.json, named so that it is moved away too. Not alone: a start that recorded nothing
-	# leaves one, which must not stop the next, and post itself tells another recording's (post.Another)
+	# leaves one, which must not stop the next (SetPostAside)
 	from campy import configurator
 	existing = [path for path, n in RecordingFiles(params) if os.path.lexists(path)]
 	for n in range(params["numCams"]):
 		existing += LaterFiles(configurator.CameraParams(params, n))
 	existing += AlignmentFiles(params)
-	post = os.path.join(params["videoFolder"], "logs", "post.json")
+	post = os.path.join(params["videoFolder"], *POST_JSON)
 	return existing + [post] if existing and os.path.lexists(post) else existing
 
 
@@ -318,6 +318,26 @@ def CheckNames(params):
 				"its own name (cameraNames).".format(who[0], who[1], path))
 
 
+POST_JSON, POST_ASIDE = ("logs", "post.json"), ("logs", "post.earlier.json")
+
+
+def SetPostAside(folder):
+	"""
+	An earlier recording's logs/post.json, left in the folder a new one is about to go into (no file of a recording is
+	there: Check), becomes post.earlier.json: its steps are not done for the new one, and its id would let the new one be
+	copied over the earlier one's copy. post tells most of these by their frame times (post.Another), but a recording
+	without video has none. Raises WouldOverwrite when it can't be renamed.
+	"""
+	path = os.path.join(folder, *POST_JSON)
+	try:
+		os.replace(path, os.path.join(folder, *POST_ASIDE))
+	except FileNotFoundError:
+		pass
+	except OSError as e:
+		raise WouldOverwrite("Stopped before recording: {} is an earlier recording's, and couldn't be renamed ({}). Move it "
+			"away first.".format(path, e.strerror or e))
+
+
 def Claim(params):
 	"""
 	Makes every file of the recording, empty, each only if it is not there
@@ -329,6 +349,7 @@ def Claim(params):
 	try:
 		if Existing(params):
 			raise FileExistsError
+		SetPostAside(params["videoFolder"])
 		for path, n in RecordingFiles(params):
 			os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
 			os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)))

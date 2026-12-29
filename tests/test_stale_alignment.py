@@ -8,7 +8,7 @@ import io, json, os, shutil
 
 import pytest
 
-from campy import align, copyqueue, labsync, post
+from campy import align, copyqueue, newfiles, post, session
 from labclock_sim import Board
 from test_align import triggered_camera
 from test_copyqueue import finished
@@ -111,6 +111,43 @@ def test_steps_stopped_before_the_first_leave_no_other_recordings_id_for_the_pan
 	queue.Add(str(folder), str(nas))
 	result = finished(queue)["jobs"][0]["state"]
 	assert there(copy) == first, "copied over the other's: {}".format(result)
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_the_panels_copy_never_goes_over_the_earlier_recordings(tmp_path, monkeypatch, held):
+	# The panel's queue copies by itself, not through post's steps (architect review, 29 December 2026)
+	folder, nas, copy, first = copied(tmp_path)
+	second(folder)
+	if held:
+		def unreadable(path):
+			raise PermissionError(13, "Permission denied")
+		monkeypatch.setattr(post, "REPLACE_WAIT_S", 0)
+		monkeypatch.setattr(post.align, "TimesSha256", unreadable)
+	queue = copyqueue.CopyQueue(say=lambda text: None, out=open(os.devnull, "w"))
+	queue.Add(str(folder), str(nas))
+	job = finished(queue)["jobs"][0]
+	assert job["state"] == "failed" and there(copy) == first, job
+	assert ("can't be read" if held else "another recording's files") in job["message"]
+
+
+def test_a_second_recording_without_video_gets_an_id_of_its_own(tmp_path):
+	# Neither has frame times to tell them by: campy-session sets the first one's post.json aside as the second starts
+	config = tmp_path / "config.yaml"
+	base = tmp_path / "rec"
+	config.write_text("videoFolder: {}\nsessionFolder: false\nnumCams: 1\ncameraNames: [Camera0]\n".format(json.dumps(str(base))))
+	(base / "logs").mkdir(parents=True)
+	(base / "spikeglx").mkdir()
+	(base / "spikeglx" / "g0.bin").write_bytes(b"the first one's")
+	(base / "launcher.json").write_text(json.dumps({"video": False, "no_video_end": {"clean": True}}))
+	settings, nas = {"copy": {"to": str(tmp_path / "nas")}}, tmp_path / "nas"
+	assert post.Run(str(base), settings, only=["copy"])["copy"][0] == "done"
+	s = session.Session.__new__(session.Session)
+	s.config = session.Config(str(config))
+	s.MakeFolder()
+	(base / "spikeglx" / "g0.bin").write_bytes(b"the second one's, longer")
+	state, why = post.Run(str(base), settings, only=["copy"])["copy"]
+	assert state == "failed" and "another recording's files" in why
+	assert (nas / "rec" / "spikeglx" / "g0.bin").read_bytes() == b"the first one's"
 
 
 # ------------------------------------------------------------------ the same recording, no camera folder of the same name
@@ -330,3 +367,181 @@ def test_a_camera_folder_moved_aside_in_the_same_folder(rec):
 	triggered_camera(rec, "CamA", 1, SECONDS * 60, missed=[21], seed=9)
 	(rec / "CamA" / "aligned.csv").write_bytes(kept)
 	assert {c["verdict"] for c in run(rec)[2].values()} == {"not verified"}
+
+
+# ------------------------------------------------------------------ the red team's second round
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+	monkeypatch.setattr(post, "REPLACE_WAIT_S", 0)
+
+
+def shut(path):
+	path.chmod(0)
+	if os.access(path, os.R_OK):
+		pytest.skip("root")
+
+
+def panels_copy(folder, nas, delete=False):
+	queue = copyqueue.CopyQueue(say=lambda text: None, out=open(os.devnull, "w"))
+	queue.Add(str(folder), str(nas), delete=delete)
+	return finished(queue)["jobs"][0]
+
+
+def older(folder):
+	"""post.json as campy 2.14.0 left it."""
+	state = post.Load(str(folder))
+	del state["frame_times_sha256"]
+	post.Save(str(folder), state)
+
+
+# ------------------------------------------------------------------ the panel's own copy, after the steps that didn't run
+
+@pytest.mark.parametrize("readable_again", [False, True])
+def test_the_panels_copy_after_unreadable_frame_times_never_replaces_the_others(tmp_path, monkeypatch, readable_again):
+	# As campy-session panel does it: post.Run without a copy step (config.post["copy"] = {}), then its queue
+	monkeypatch.setattr(post.copycheck, "SameDisk", lambda folder, copy: False) # the share is another disk
+	folder, nas, copy, first = copied(tmp_path)
+	second(folder)
+	bad = folder / "Camera0" / "frametimes.npy"
+	shut(bad)
+	try:
+		assert post.Run(str(folder), {"copy": {}})["remux"][0] == "failed"
+		if readable_again:
+			bad.chmod(0o644)
+		job = panels_copy(folder, nas, delete=True)
+	finally:
+		if bad.exists():
+			bad.chmod(0o644)
+	assert there(copy) == first, "the panel copied over the other's copy: {}: {}; this folder still here: {}".format(
+		job["state"], job.get("message"), folder.exists())
+
+
+def test_the_panels_copy_after_a_post_json_that_could_not_be_replaced(tmp_path):
+	# The reset can't be saved (logs/ not writable then; a full disk; Windows: post.json open elsewhere for over 5 s)
+	folder, nas, copy, first = copied(tmp_path)
+	second(folder)
+	(folder / "logs").chmod(0o555)
+	try:
+		if os.access(folder / "logs", os.W_OK):
+			pytest.skip("root")
+		try:
+			post.Run(str(folder), {"copy": {}})
+		except OSError as e:
+			print("post.Run raised", repr(e))
+	finally:
+		(folder / "logs").chmod(0o755)
+	job = panels_copy(folder, nas)
+	assert there(copy) == first, "the panel copied over the other's copy: {}".format(job["state"])
+
+
+# ------------------------------------------------------------------ a folder there that isn't a camera's and can't be looked into
+
+def locked(folder):
+	(folder / "lost+found").mkdir() # every ext4 disk's root has one, root's own: videoFolder a disk's root, sessionFolder false
+	shut(folder / "lost+found")
+
+
+def test_a_folder_that_is_no_cameras_and_cannot_be_opened_does_not_stop_the_steps(tmp_path):
+	folder = recording(tmp_path)
+	triggered(folder)
+	assert post.Run(str(folder), {}, only=["align"])["align"][0] == "done"
+	locked(folder)
+	try:
+		result = post.Run(str(folder), {"run": ["exit 0"]}, only=["run"])["run"]
+	finally:
+		(folder / "lost+found").chmod(0o755)
+	assert result[0] == "done", "every camera's frame times can be read, and no step runs: {}".format(result)
+
+
+def test_with_such_a_folder_another_recordings_steps_are_not_taken_for_this_ones(tmp_path):
+	# There from the start: the first post.json never gets its fingerprint, so the second recording passes for the first
+	folder = recording(tmp_path)
+	triggered(folder)
+	locked(folder)
+	settings, out = {"run": ["exit 0"]}, io.StringIO()
+	try:
+		assert post.Run(str(folder), settings, only=["run"])["run"][0] == "done"
+		assert "can't be" not in out.getvalue()
+		second(folder)
+		result = post.Run(str(folder), settings, only=["run"], out=out)["run"]
+	finally:
+		(folder / "lost+found").chmod(0o755)
+	assert not result[1].startswith("done already"), "{}\n{}".format(result, out.getvalue())
+
+
+# ------------------------------------------------------------------ an earlier campy's post.json
+
+def test_an_older_post_json_and_unreadable_frame_times_run_nothing_or_say_so(tmp_path):
+	folder, nas, copy, first = copied(tmp_path)
+	older(folder)
+	second(folder)
+	bad, out = folder / "Camera0" / "frametimes.npy", io.StringIO()
+	shut(bad)
+	try:
+		result = post.Run(str(folder), {"copy": {"to": str(nas)}}, only=["copy"], out=out)["copy"]
+	finally:
+		bad.chmod(0o644)
+	assert result[0] == "failed" or "doesn't say which frame times" in out.getvalue(), "{}, and no line says it can't be told:\n{}".format(
+		result, out.getvalue())
+
+
+def test_the_panels_copy_with_an_older_post_json_never_replaces_the_others(tmp_path):
+	# campy 2.14.0's panel copied the first recording; campy updated; the second recorded into the same folder and copied
+	folder, nas, copy, first = copied(tmp_path)
+	older(folder)
+	newfiles.SetPostAside(str(folder)) # as the second one starts, whichever campy wrote the file
+	second(folder)
+	post.Run(str(folder), {"copy": {}})
+	job = panels_copy(folder, nas)
+	assert there(copy) == first, "the panel copied over the other's copy: {}".format(job["state"])
+
+
+# ------------------------------------------------------------------ the earlier recording's camera folders left whole, under names the config no longer has, and no new frame times
+
+def test_a_recording_without_video_beside_the_earlier_ones_camera_folders(tmp_path):
+	folder, nas, copy, first = copied(tmp_path)
+	newfiles.SetPostAside(str(folder)) # as it starts: there are no new frame times to tell it by
+	(folder / "launcher.json").write_text(json.dumps({"video": False, "no_video_end": {"clean": True}}))
+	(folder / "g0.bin").write_bytes(b"this one's")
+	result = post.Run(str(folder), {"copy": {"to": str(nas)}}, only=list(post.NO_VIDEO_STEPS))["copy"]
+	assert not result[1].startswith("done already"), "{}".format(result)
+
+
+# ------------------------------------------------------------------ probes
+
+def test_one_camera_deleted_then_put_back_and_one_renamed(tmp_path):
+	folder = recording(tmp_path)
+	triggered(folder, missed=[5])
+	triggered(folder)
+	settings = {"run": ["exit 0"]}
+	post.Run(str(folder), settings, only=["run"])
+	id_ = post.Load(str(folder))["id"]
+	shutil.move(str(folder / "Camera1"), str(tmp_path / "kept"))
+	again = lambda: post.Run(str(folder), settings, only=["run"])["run"][1].startswith("done already")
+	assert again()
+	shutil.move(str(tmp_path / "kept"), str(folder / "Camera1"))
+	assert again()
+	(folder / "Camera0").rename(folder / "top")
+	assert again() and post.Load(str(folder))["id"] == id_
+
+
+def test_a_third_recording_and_one_killed_before_its_first_step(tmp_path):
+	folder, nas, copy, first = copied(tmp_path)
+	second(folder)
+	post.Run(str(folder), {}, only=["run"], stop=lambda: True)
+	b = post.Load(str(folder))["id"]
+	triggered(folder, missed=[30])
+	assert post.Run(str(folder), {"copy": {"to": str(nas)}}, only=["copy"], force=True)["copy"][0] == "failed"
+	assert post.Load(str(folder))["id"] not in (b, None) and there(copy) == first
+
+
+@pytest.mark.parametrize("held", [None, [], {}, {"Camera0": None}, {"Camera0": 5}, "x", {"Camera0": ["a"]}])
+def test_an_odd_fingerprint_never_ends_in_a_traceback(tmp_path, held):
+	folder = recording(tmp_path)
+	triggered(folder)
+	post.Run(str(folder), {}, only=["align"])
+	state = post.Load(str(folder))
+	state["frame_times_sha256"] = held
+	post.Save(str(folder), state)
+	post.Run(str(folder), {}, only=["align"])

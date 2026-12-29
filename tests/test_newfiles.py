@@ -519,14 +519,27 @@ def test_an_earlier_recordings_alignment_stops_the_recording_and_is_named(tmp_pa
 
 
 def test_post_json_alone_does_not_stop_a_recording(tmp_path):
-	# A start that recorded nothing leaves one (its steps skipped), and the next goes into the same folder. post itself
-	# tells another recording's (tests/test_post.py)
+	# A start that recorded nothing leaves one (its steps skipped), and the next goes into the same folder. It is set aside:
+	# its id would let the new recording be copied over the earlier one's copy
 	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
 		cameraNames=["Camera0"], videoFilename="0.mp4", sessionFolder=False))
 	(tmp_path / "logs").mkdir()
 	(tmp_path / "logs" / "post.json").write_text("{}")
 	newfiles.Check(p)
+	assert (tmp_path / "logs" / "post.json").exists() # Check changes nothing
 	newfiles.Release(newfiles.Claim(p))
+	assert os.listdir(tmp_path / "logs") == ["post.earlier.json"]
+
+
+def test_a_post_json_that_cannot_be_set_aside_stops_the_recording(tmp_path, monkeypatch):
+	(tmp_path / "logs").mkdir()
+	(tmp_path / "logs" / "post.json").write_text("{}")
+
+	def held(src, dst):
+		raise PermissionError(13, "in use")
+	monkeypatch.setattr(newfiles.os, "replace", held)
+	with pytest.raises(newfiles.WouldOverwrite, match="couldn't be renamed"):
+		newfiles.SetPostAside(str(tmp_path))
 
 
 def test_other_videos_parts_do_not_stop_the_recording(tmp_path):

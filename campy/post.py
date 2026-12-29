@@ -1914,15 +1914,20 @@ def Save(folder, state):
 	ReplaceRetry(tmp, path) # Windows: refused while another program has post.json open
 
 
-def FrameTimes(folder):
+def FrameTimes(folder, cameras=()):
 	"""{camera's folder: its frame times' SHA-256 (align.TimesSha256)}: which recording this is. Raises OSError when they
-	can't be read, or a folder there can't be looked into."""
+	can't be read. A folder there that can't be looked into (a disk's lost+found) is left out, unless it is one of cameras,
+	those known to be a camera's."""
 	left, times = [REPLACE_TRIES], {}
 	for name in sorted(os.listdir(folder)):
 		path = os.path.join(folder, name)
 		try:
 			ReadHeld(os.stat, os.path.join(path, "frametimes.npy"), left)
 		except (FileNotFoundError, NotADirectoryError):
+			continue
+		except OSError:
+			if name in cameras:
+				raise
 			continue
 		times[name] = ReadHeld(align.TimesSha256, path, left)
 	return times
@@ -1949,13 +1954,20 @@ def ReadAlignment(folder):
 
 
 def AlignedNow(folder):
-	"""Whether alignment.json was made from the frame times here. If not, the align step isn't done, whatever post.json says:
-	an earlier campy's names no frame times. When they can't be read, what was done stays done."""
+	"""Whether the align step is still done: not when there is no alignment.json, or one made from other frame times. An
+	earlier campy's names none: it stays as it is, so that a recording's alignment never changes without being asked to
+	(ThisRecordings says it can't be told). When the frame times can't be read, what was done stays done."""
 	data = ReadAlignment(folder)
 	try:
-		return data is not None and not align.OtherTimes(folder, data) and not align.Unsaid(folder, data)
+		return data is not None and not align.OtherTimes(folder, data)
 	except OSError:
 		return True
+
+
+# Said of a post.json with no frame_times_sha256
+UNSAID = "logs/post.json doesn't say which frame times it is of (an earlier campy wrote it, or they couldn't be read then). If " \
+	"another recording was made in this folder since, what it calls done is not this one's, and a copy of this one could " \
+	"replace that one's copy: move logs/post.json away, and run the steps again."
 
 
 def ThisRecordings(folder, state, log):
@@ -1966,11 +1978,15 @@ def ThisRecordings(folder, state, log):
 	before = state.get("frame_times_sha256")
 	before = before if isinstance(before, dict) and all(isinstance(v, str) for v in before.values()) else None
 	try:
-		times = FrameTimes(folder)
+		times = FrameTimes(folder, before or ())
 		data = ReadAlignment(folder) if before is None else None
 		another = bool(data and align.OtherTimes(folder, data)) if before is None else Another(before, times)
 	except OSError as e:
-		return state, None if before is None else "the cameras' frame times can't be read ({}), so it can't be told whether " \
+		if before is None:
+			if state.get("id") or state.get("steps"):
+				log.Say(UNSAID)
+			return state, None
+		return state, "the cameras' frame times can't be read ({}), so it can't be told whether " \
 			"logs/post.json, with what is done and which copy is this recording's, is this one's".format(e.strerror or e)
 	if another:
 		log.Say("logs/post.json is another recording's, made in this folder before: every step runs again for this one.")
@@ -1978,8 +1994,7 @@ def ThisRecordings(folder, state, log):
 		Save(folder, state)
 	elif before is None and (state.get("id") or state.get("steps")):
 		# Not stamped with these frame times: it would then say for good that it is this one's
-		log.Say("logs/post.json is an earlier campy's, and doesn't say which frame times it is of. If another recording was "
-			"made in this folder since, what it calls done is not this one's: move logs/post.json away, and run the steps again.")
+		log.Say(UNSAID)
 	elif before is None:
 		state["frame_times_sha256"] = times
 	return state, None

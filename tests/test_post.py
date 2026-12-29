@@ -1116,8 +1116,9 @@ def test_another_recording_that_did_not_stop_cleanly_does_not_keep_the_earlier_o
 	assert post.Load(str(folder))["id"] != id_
 
 
-def test_an_older_campys_align_step_runs_again_when_alignment_json_cannot_say_whose_it_is(tmp_path):
-	# post.json and alignment.json as campy 2.14.0 left them: neither says of which frame times. The other steps stay done
+def test_an_older_campys_steps_stay_done_and_it_is_said_that_they_cannot_be_told(tmp_path):
+	# post.json and alignment.json as campy 2.14.0 left them: neither says of which frame times. A recording's
+	# alignment doesn't change because campy was updated
 	folder = recording(tmp_path)
 	triggered(folder)
 	post.Run(str(folder), {"run": ["exit 0"]}, only=["align", "run"])
@@ -1128,10 +1129,11 @@ def test_an_older_campys_align_step_runs_again_when_alignment_json_cannot_say_wh
 	for c in summary["cameras"].values():
 		del c["frame_times_sha256"]
 	(folder / "alignment.json").write_text(json.dumps(summary))
+	before = (folder / "alignment.json").read_bytes()
 	again = post.Run(str(folder), {"run": ["exit 0"]}, only=["align", "run"])
-	assert again["align"][0] == "done" and not again["align"][1].startswith("done already")
-	assert again["run"][1].startswith("done already") and post.Load(str(folder))["id"] == state["id"]
-	assert post.Run(str(folder), {}, only=["align"])["align"][1].startswith("done already")
+	assert all(r[1].startswith("done already") for r in again.values()) and post.Load(str(folder))["id"] == state["id"]
+	assert (folder / "alignment.json").read_bytes() == before
+	assert "doesn't say which frame times it is of" in (folder / "logs" / "post.log").read_text()
 
 
 def test_a_camera_deleted_from_a_recording_leaves_it_the_same_recording(tmp_path):
