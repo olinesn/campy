@@ -54,7 +54,7 @@ campy-match ./test/2026-10-18_17-30-05
     matched.json              how each copy was made, which triggers are in none, which cameras were left out and why
 ```
 
-`campy-session` runs it after a recording with `match: true` in the config's `post:` section (off by default). **The recording's own files are only read.** The copies take about as much disk again as the videos, also when no frame was missed.
+`campy-session` runs it after a recording with `match: true` in the config's `post:` section (off by default). **The recording's own files are only read.** The copies take at least as much disk again as the videos, also when no frame was missed.
 
 **Do you need it?** Which tools pair the videos by frame number (read in their code, 28 December 2026):
 
@@ -76,6 +76,8 @@ In LUC3D, open the `matched` folder itself. Don't mix the copies with the record
 | CRF 10 | 312 frames/s | 1.9 times | 47.7 dB |
 | **CRF 14** (the default) | 329 frames/s | 1.1 times | 45.4 dB |
 | CRF 18 | 407 frames/s | 0.35 times | 42.1 dB |
+
+A video that was recorded strongly compressed grows more: three short AV1 recordings of a dark scene went from 2 to 8 MB (GMKtec EVO-X2, 28 December 2026). `campy-match` always leaves 3 GB free on the disk, and stops, keeping nothing, when the copies would take more.
 
 At CRF 14 an hour at 60 fps is about 11 minutes for each camera, plus reading the copy back to check it. It runs at low priority.
 

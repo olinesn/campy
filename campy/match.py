@@ -32,7 +32,7 @@ How each copy is made
 - Anything else is re-encoded, the whole video: a frame inside a video can't be taken out without that, as the frames
   after it are stored as changes from it. libx264, preset veryfast, CRF 14 (--crf), no B-frames, at the video's own
   size and colour tags. Measured on 1280x1024 noisy frames with 16 threads (docs/recordings.md): 330 frames/s, 45 dB
-  against the recorded video, about its size.
+  against the recorded video, about its size; several times its size when it was recorded strongly compressed.
 
 Checked before anything is kept: the video has a frame for each of aligned.csv's rows; the copy has the frames it should,
 evenly timed; and in a re-encoded one, every frame is decoded again and held against the frame it was made from, by
@@ -58,7 +58,8 @@ MAX_LOST_PERCENT, MAX_LOST_S = 1.0, 5.0
 CRF, PRESET = 14, "veryfast"
 SAMPLES = 64           # pixels of each frame a re-encoded copy is checked by
 WORST_LEVELS = 12.0    # a copy's frame further than this from its original (rms gray levels) is not that frame
-SPARE_BYTES = 200 * 1024 ** 2
+KEEP_FREE_BYTES = 3 * 1000 ** 3 # left on the disk, always: a recording on it stops itself at 2 GB (watch.py)
+LOOK_EVERY_S = 2.0     # at the disk's free space, while the copies are written
 SAID_EVERY_S = 10.0
 # Bytes per pixel of the pixel formats an 8-bit H.264, H.265 or AV1 video decodes to (the brightness plane comes first)
 BYTES = {"yuv420p": 1.5, "yuvj420p": 1.5, "yuv422p": 2, "yuvj422p": 2, "yuv444p": 3, "yuvj444p": 3}
@@ -683,12 +684,13 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 	for name, why in out.items():
 		log("{}: not matched: {}.".format(name, why))
 
-	free, need = shutil.disk_usage(folder).free, SPARE_BYTES
+	free, need = shutil.disk_usage(folder).free, KEEP_FREE_BYTES
 	for cam in cams:
 		cam.first = np.array_equal(cam.keep, np.arange(n)) # its video's first n frames
 		need += os.path.getsize(cam.video) * (1 if cam.first else 2)
 	if free < need:
-		raise MatchError("not enough free space: up to {:.1f} GB needed, {:.1f} GB free".format(need / 1e9, free / 1e9))
+		raise MatchError("not enough free space: about {:.1f} GB needed, {:.0f} of them to stay free, and {:.1f} GB "
+			"free".format(need / 1e9, KEEP_FREE_BYTES / 1e9, free / 1e9))
 
 	made = {"schema": SCHEMA, "what": "Copies of the recording's videos, all equally long: frame i is the same trigger in "
 		"every camera (frames.csv). The recording's own videos, with every frame, are in ../<camera>.",
@@ -696,7 +698,7 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 		"triggers_left_out": plan.lost, "left_out_because_of": {c: k for c, k in plan.without.items() if k},
 		"left_out_ranges": plan.LostRanges(), "triggers_no_camera_has": plan.nobodys, "cameras": {}, "cameras_not_matched": out, "made_from": made_from}
 	whole = sum(len(cam.trigger) + n for cam in cams)
-	did, said = [0], [time.monotonic()]
+	did, said, looked = [0], [time.monotonic()], [time.monotonic()]
 	t0 = time.monotonic()
 	claim = None
 	try:
@@ -708,6 +710,11 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 			def tick(done, cam=cam):
 				if stop and stop():
 					raise Stopped("stopped (Ctrl-C): nothing kept")
+				if time.monotonic() - looked[0] > LOOK_EVERY_S: # how large a re-encoded copy gets isn't known beforehand
+					looked[0] = time.monotonic()
+					if shutil.disk_usage(folder).free < KEEP_FREE_BYTES:
+						raise MatchError("stopped, as the disk has less than {:.0f} GB free: nothing kept".format(
+							KEEP_FREE_BYTES / 1e9))
 				if progress and time.monotonic() - said[0] > SAID_EVERY_S:
 					said[0] = time.monotonic()
 					progress("matching {}: {:.0f} %".format(cam.name, 100 * done / (len(cam.trigger) + n)), (did[0] + done) / whole)

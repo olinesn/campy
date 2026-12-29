@@ -427,9 +427,20 @@ def test_stopped_or_failed_part_way_nothing_is_left(tmp_path, monkeypatch):
 	with pytest.raises(match.MatchError, match="stopped"):
 		Match(tmp_path, stop=lambda: asked.append(1) or len(asked) > 2)
 	assert not (tmp_path / "matched").exists() and not (tmp_path / match.WRITING).exists()
-	monkeypatch.setattr(match.shutil, "disk_usage", lambda p: match.shutil._ntuple_diskusage(1, 1, 1000))
+	free = [1e6]
+	monkeypatch.setattr(match.shutil, "disk_usage", lambda p: match.shutil._ntuple_diskusage(1, 1, free[0]))
 	with pytest.raises(match.MatchError, match="not enough free space"):
 		Match(tmp_path)
+	# Room at first, and then less than what a recording on the same disk needs
+	free[0] = 1e12
+	monkeypatch.setattr(match, "LOOK_EVERY_S", 0)
+
+	def log(text):
+		if text.startswith("Camera0: "):
+			free[0] = 2.9e9
+	with pytest.raises(match.MatchError, match="less than 3 GB free: nothing kept"):
+		match.Run(str(tmp_path), log=log)
+	assert not (tmp_path / "matched").exists() and not (tmp_path / match.WRITING).exists()
 
 
 def test_made_again_only_when_asked(tmp_path):
