@@ -54,7 +54,7 @@ campy-match ./test/2026-10-18_17-30-05
     matched.json              how each copy was made, which triggers are in none, which cameras were left out and why
 ```
 
-`campy-session` runs it after a recording with `match: true` in the config's `post:` section (off by default). **The recording's own files are only read.** The copies take at least as much disk again as the videos, also when no frame was missed.
+`campy-session` runs it after a recording with `match: true` in the config's `post:` section (off by default). **The panel can't start the next recording, and copies nothing, until it is done.** With 8 cameras and one missed trigger that is more than an hour for each hour recorded, so on a rig that records one session after another, leave it off and run `campy-match` by hand later, on the recording or on its copy. **The recording's own files are only read.** The copies take at least as much disk again as the videos, also when no frame was missed.
 
 **Do you need it?** Which tools pair the videos by frame number (read in their code, 28 December 2026):
 
@@ -64,6 +64,8 @@ campy-match ./test/2026-10-18_17-30-05
 | calibrat3 | pairs by frame number. It only notes when the videos differ in length |
 | `campy-live-export`, `campy-label-pack` | put each camera's tracking on its own right frame. LUC3D still shows the project's videos by frame number |
 | `campy-infer`, `campy-cage` | take one video at a time |
+
+The `calibrate` step after a calibration recording also uses the recorded videos, not the copies. After a missed trigger in a calibration recording, open its `matched` folder in calibrat3 by hand, or record the calibration again.
 
 In LUC3D, open the `matched` folder itself. Don't mix the copies with the recording's tracking files or labels: those count the recorded videos' frames, and `frames.csv` translates between the two.
 
@@ -77,7 +79,7 @@ In LUC3D, open the `matched` folder itself. Don't mix the copies with the record
 | **CRF 14** (the default) | 329 frames/s | 1.1 times | 45.4 dB |
 | CRF 18 | 407 frames/s | 0.35 times | 42.1 dB |
 
-A video that was recorded strongly compressed grows more: three short AV1 recordings of a dark scene went from 2 to 8 MB (GMKtec EVO-X2, 28 December 2026). `campy-match` always leaves 3 GB free on the disk, and stops, keeping nothing, when the copies would take more.
+A video that was recorded strongly compressed grows more: in two short AV1 recordings, videos of 2 to 3 MB became 8 to 10 MB (GMKtec EVO-X2, 28 December 2026). `campy-match` always leaves 3 GB free on the disk, and stops, keeping nothing, when the copies would take more.
 
 At CRF 14 an hour at 60 fps is about 11 minutes for each camera, plus reading the copy back to check it. It runs at low priority.
 
