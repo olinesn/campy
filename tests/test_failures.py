@@ -1119,9 +1119,10 @@ def hanging_camera_process(n_cam, readyQueue, done):
 		done.send(("ffmpeg", None)) # it ended
 		done.send(("done", []))
 		return
-	done.send(("ffmpeg", 4242))
+	# Before the pid is sent: a test stops it once it has said it
 	if hasattr(signal, "SIGTERM") and sys.platform != "win32":
 		signal.signal(signal.SIGTERM, signal.SIG_IGN)
+	done.send(("ffmpeg", 4242))
 	time.sleep(600)
 
 
@@ -1187,6 +1188,9 @@ def test_a_second_ctrl_c_stops_a_camera_process_that_hangs():
 	interrupts = types.SimpleNamespace(count=1) # the first Ctrl-C: Camera0 closes, Camera1 hangs
 	def again():
 		closed(cameras)
+		# and once Camera1 has sent its ffmpeg's pid, or a slow spawn is stopped before it has, and the pid isn't said.
+		# Wait reads a camera's pipe only once it has ended or been stopped, so the message is looked for in the pipe
+		cameras.connections[1].poll(60)
 		interrupts.count = 2
 	threading.Thread(target=again, daemon=True).start()
 	t0 = time.monotonic()
