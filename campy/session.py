@@ -198,6 +198,9 @@ POST = {
 		"first recording after each new calibration makes the cage for every later one: {size: [W, D] (the floor, "
 		"inches), height: (mm; default: as high as the walls' grid goes), percentile: 50}, or true; a cage there "
 		"already, clicked or made from the grid, is never replaced; {} (the default): off"),
+	"match": ((bool,), False, "campy-match: copies of the videos in matched/, all equally long, frame i the same trigger in "
+		"every camera (a trigger some camera missed is in none), for tools that pair videos by frame number; the "
+		"recording's own videos stay as they are"),
 	"copy": ((dict, str), {}, "copy the recording to copy.to/<its folder's name> (robocopy or rsync), then every file "
 		"checked byte for byte; copy.delete_after_verify: true ticks the panel's 'Delete each recording from this "
 		"computer once its copy is checked' box by default, and makes campy-session post delete it (default: false; "

@@ -1,0 +1,664 @@
+"""
+campy-match: copies of a recording's videos that match frame by frame.
+
+	campy-match ./test/2026-10-18_17-30-05        # the recording's folder, after campy-align
+
+campy keeps every good frame of every camera and puts nothing in a missing one's place. So when one camera misses a
+trigger, its video is a frame shorter than the others', and from there on frame i is another moment in it. A tool that
+pairs the videos by frame number (LUC3D, calibrat3) then pairs different moments. The copies made here are all equally
+long, and frame i is the same trigger in every one of them: a trigger that any camera has no frame for is in none.
+
+The recording's own files are only read. The copies go into a folder of their own:
+
+  <recording>/matched/<camera>/<the video's name>.matched.mp4
+  <recording>/matched/frames.csv     each matched frame's trigger and time (t_s, as in aligned.csv), and for each camera
+                                     campy's number of that frame (<camera>_frame) and its place in the recording's own
+                                     video (<camera>_video_frame). Places count from 0, campy's numbers from 1
+  <recording>/matched/matched.json   how each copy was made, the triggers that are in none, the cameras left out and why
+
+Which frame is which trigger is campy-align's to say, and only its (aligned.csv, alignment.json). Where it isn't sure,
+nothing is matched: a camera that did not keep to the trigger or may not have (trigger_check), one whose first trigger
+could be off by one or was assumed, or whose frames did not come in whole periods. The message names the camera;
+--leave-out matches the others without it. A RatCam runs on its own clock, with no frame per trigger, so it is always
+left out (its aligned.csv still places it), and so is a camera that wasn't triggered.
+
+A camera that was gone for long would cost every other camera those frames: when the matching leaves out more than
+MAX_LOST_PERCENT of the triggers, and more than MAX_LOST_S seconds of them, nothing is written either (--max-lost).
+
+How each copy is made
+---------------------
+- The frames kept are the video's first n (nothing taken out, or only from its end): copied without re-encoding, and
+  checked packet by packet.
+- Anything else is re-encoded, the whole video: a frame inside a video can't be taken out without that, as the frames
+  after it are stored as changes from it. libx264, preset veryfast, CRF 14 (--crf), no B-frames, at the video's own
+  size and colour tags. Measured on 1280x1024 noisy frames with 16 threads (docs/recordings.md): 330 frames/s, 45 dB
+  against the recorded video, about its size.
+
+Checked before anything is kept: the video has a frame for each of aligned.csv's rows; the copy has the frames it should,
+evenly timed; and in a re-encoded one, every frame is decoded again and held against the frame it was made from, by
+SAMPLES of its pixels. The folder gets its name only once every camera's copy has passed: never half a set.
+"""
+
+import argparse, csv, json, os, shutil, subprocess, sys, tempfile, time
+
+import numpy as np
+
+from campy import align, segments, strictjson, triggercheck, videoread
+
+MATCHED = "matched"                # the copies' folder, in the recording's
+WRITING = "matched.being-written"  # its name until every copy has been checked
+FRAMES_CSV, MATCHED_JSON = "frames.csv", "matched.json"
+SCHEMA = "campy-matched/1"
+MAX_LOST_PERCENT, MAX_LOST_S = 1.0, 5.0
+CRF, PRESET = 14, "veryfast"
+SAMPLES = 64           # pixels of each frame a re-encoded copy is checked by
+WORST_LEVELS = 12.0    # a copy's frame further than this from its original (rms gray levels) is not that frame
+SPARE_BYTES = 200 * 1024 ** 2
+SAID_EVERY_S = 10.0
+# Bytes per pixel of the pixel formats an 8-bit H.264, H.265 or AV1 video decodes to (the brightness plane comes first)
+BYTES = {"yuv420p": 1.5, "yuvj420p": 1.5, "yuv422p": 2, "yuvj422p": 2, "yuv444p": 3, "yuvj444p": 3}
+
+
+class MatchError(Exception):
+	"""Not matched, and why."""
+
+
+class NothingToMatch(MatchError):
+	"""No two cameras a trigger's frames could be matched between."""
+
+
+# ------------------------------------------------------------------ campy-align's result
+
+class Camera:
+	"""One camera to match: its folder, its video, and its rows of aligned.csv (one per video frame)."""
+
+	def __init__(self, name, folder, meta):
+		self.name, self.folder, self.meta = name, folder, meta
+		self.video = None # its path
+		self.frame = self.trigger = None # campy's frame numbers, triggers (int64)
+		self.t_s = None # as aligned.csv has it, text
+		self.keep = None # the video frames kept, in order
+
+
+def ReadAlignment(folder):
+	path = os.path.join(folder, "alignment.json")
+	try:
+		with open(path) as f:
+			alignment = strictjson.load(f)
+	except FileNotFoundError:
+		raise MatchError("no alignment.json: run campy-align {} first".format(Quoted(folder))) from None
+	except (OSError, ValueError) as e:
+		raise MatchError("alignment.json can't be read ({}): run campy-align {} again".format(e, Quoted(folder))) from None
+	if not isinstance(alignment, dict) or not isinstance(alignment.get("cameras"), dict) or not all(
+			isinstance(c, dict) for c in alignment["cameras"].values()):
+		raise MatchError("alignment.json isn't campy-align's: run campy-align {} again".format(Quoted(folder)))
+	return alignment
+
+
+def Quoted(folder):
+	return '"{}"'.format(folder) if " " in str(folder) else str(folder)
+
+
+def Doubt(said):
+	"""Why campy-align's word on a camera (its part of alignment.json) isn't sure enough to match its frames, or None."""
+	if "trigger_check" not in said or said.get("aligned") and "irregular_steps" not in said:
+		return "alignment.json is from an earlier campy, which didn't check it as this one does: run campy-align again"
+	why = said.get("trigger_check_why")
+	if not said.get("aligned") or said["trigger_check"] == triggercheck.REFUSED:
+		return "it did not keep to the trigger{}".format(" ({})".format(why) if why else "")
+	if said["trigger_check"] != triggercheck.PASSED:
+		return "it may not have kept to the trigger{}".format(" ({})".format(why) if why else "")
+	if said.get("start_unsure") is not False:
+		return "its first trigger could be off by one"
+	if said.get("start_from") == "assumed":
+		return "its first trigger is only assumed (no arrival times)"
+	if said["irregular_steps"] != 0:
+		return "{} steps between its frames are not a whole number of trigger periods, outside the trigger's pauses".format(
+			said["irregular_steps"])
+	return None
+
+
+def ReadRows(cam, said):
+	"""cam's rows of aligned.csv, held against alignment.json's word on it and against frametimes.npy."""
+	stale = "{}: its aligned.csv is not of {}: run campy-align again"
+	try:
+		with open(os.path.join(cam.folder, align.ALIGNED), newline="") as f:
+			rows = list(csv.DictReader(f))
+		cam.frame = np.array([int(r["frame"]) for r in rows], np.int64)
+		cam.trigger = np.array([int(r["trigger"]) for r in rows], np.int64)
+		cam.t_s = [r["t_s"] for r in rows]
+	except (OSError, KeyError, TypeError, ValueError) as e:
+		raise MatchError("{}: its aligned.csv can't be read ({}): run campy-align again".format(cam.name, e)) from None
+	if len(rows) != said.get("frames") or len(rows) and (cam.trigger[0] != said.get("first_trigger") or
+			cam.trigger[-1] != said.get("last_trigger")):
+		raise MatchError(stale.format(cam.name, "this alignment.json"))
+	if np.any(np.diff(cam.trigger) < 1):
+		raise MatchError("{}: its aligned.csv has two frames on one trigger, or out of order".format(cam.name))
+	try:
+		frames = np.load(os.path.join(cam.folder, "frametimes.npy"))[0].astype(np.int64)
+	except (OSError, ValueError, IndexError) as e:
+		raise MatchError("{}: its frametimes.npy can't be read ({})".format(cam.name, e)) from None
+	frames = frames[segments.KeepRows(frames, segments.LostFrames(cam.folder))]
+	if not np.array_equal(frames, cam.frame):
+		raise MatchError(stale.format(cam.name, "this frametimes.npy"))
+
+
+def FindVideo(cam):
+	"""The one video file with cam's frames: metadata.csv's, or its files joined (campy-session post's join)."""
+	if not segments.Closed(cam.folder):
+		raise MatchError("{}: it did not close its recording (campy killed, a power cut), so which of its frames its "
+			"video holds isn't certain".format(cam.name))
+	name = str(cam.meta.get("videoFilename", ""))
+	try:
+		video = os.path.join(cam.folder, segments.VideoFor(cam.folder, name)) if name else ""
+	except segments.NeedsJoin as e:
+		raise MatchError(str(e)) from None
+	if not os.path.isfile(video):
+		raise MatchError("{}: its video ({}) isn't there".format(cam.name, name or "none named in metadata.csv"))
+	return video
+
+
+def ReadCameras(folder, leave_out=()):
+	"""
+	The cameras to match, from campy-align's result, and the others: {name: why it is left out}. MatchError when
+	campy-align isn't sure of one, naming all of them.
+	"""
+	cams, out, doubts = [], {}, []
+	found = {}
+	for name in sorted(os.listdir(folder)):
+		path = os.path.join(folder, name)
+		if os.path.isfile(os.path.join(path, "metadata.csv")) and os.path.isfile(os.path.join(path, "frametimes.npy")):
+			meta = align.ReadMetadata(os.path.join(path, "metadata.csv"))
+			called = str(meta.get("cameraName", name)) # as campy-align names it
+			if called in found:
+				raise MatchError("two camera folders are named {} in their metadata.csv".format(called))
+			found[called] = Camera(called, path, meta)
+	if not found:
+		raise MatchError("no camera folders (with metadata.csv and frametimes.npy) in {}".format(folder))
+	unknown = sorted(set(leave_out) - set(found))
+	if unknown:
+		raise MatchError("--leave-out: no camera {} in the recording (it has {})".format(", ".join(unknown),
+			", ".join(found)))
+	for name, cam in found.items():
+		if name in leave_out:
+			out[name] = "left out as asked (--leave-out)"
+		elif str(cam.meta.get("cameraMake", "")) == "ratcam":
+			out[name] = "a RatCam runs on its own clock: it has no frame per trigger (its aligned.csv places its frames)"
+		elif str(cam.meta.get("cameraTrigger", "None")) == "None":
+			out[name] = "it wasn't triggered: nothing ties its frames to the others'"
+		else:
+			cams.append(cam)
+	if len(cams) < 2:
+		raise NothingToMatch("{} on the trigger, and matching takes two{}".format("no camera" if not cams else
+			"only one camera ({})".format(cams[0].name), "".join("; {}: {}".format(n, why) for n, why in out.items())))
+	alignment = ReadAlignment(folder)
+	for cam in cams:
+		said = alignment["cameras"].get(cam.name)
+		doubt = "alignment.json doesn't have it: run campy-align again" if said is None else Doubt(said)
+		if doubt:
+			doubts.append("{}: {}".format(cam.name, doubt))
+	if doubts:
+		raise MatchError("campy-align isn't sure which trigger each frame is. {}. To match the other cameras without "
+			"one: --leave-out <camera>".format("; ".join(doubts)))
+	for cam in cams:
+		ReadRows(cam, alignment["cameras"][cam.name])
+		cam.video = FindVideo(cam)
+	return cams, out, alignment
+
+
+# ------------------------------------------------------------------ which frames
+
+class Plan:
+	"""
+	What the copies hold. trigger: the triggers every camera has a frame for. lost: how many that some camera has are in
+	no copy; without: {camera: how many of the triggers some camera has it lacks}.
+	"""
+
+	def __init__(self, cams):
+		common, some = cams[0].trigger, cams[0].trigger
+		for cam in cams[1:]:
+			common = np.intersect1d(common, cam.trigger, assume_unique=True)
+			some = np.union1d(some, cam.trigger)
+		self.trigger, self.some = common, some
+		self.lost = len(some) - len(common)
+		self.without = {cam.name: len(some) - len(cam.trigger) for cam in cams}
+		for cam in cams:
+			cam.keep = np.searchsorted(cam.trigger, common)
+			if not np.array_equal(cam.trigger[cam.keep], common): # (keep's places are then the common triggers', in order)
+				raise MatchError("{}: its frames could not be picked".format(cam.name))
+		self.t_s = [cams[0].t_s[i] for i in cams[0].keep]
+		for cam in cams[1:]:
+			if any(cam.t_s[i] != t for i, t in zip(cam.keep, self.t_s)):
+				raise MatchError("{}'s aligned.csv has other times (t_s) for the same triggers than {}'s: run campy-align "
+					"again".format(cam.name, cams[0].name))
+
+	def Check(self, period_s, max_lost=None):
+		"""MatchError when matching would leave out too much. max_lost: percent, as asked."""
+		if not len(self.trigger):
+			raise MatchError("no trigger that every camera has a frame for")
+		percent = 100.0 * self.lost / len(self.some)
+		over = percent > max_lost if max_lost is not None else percent > MAX_LOST_PERCENT and \
+			self.lost * period_s > MAX_LOST_S
+		if over:
+			raise MatchError("matching would take {:,} of {:,} triggers ({:.1f} %, {:.0f} s) out of every camera's copy, as "
+				"some camera has no frame for them: {}. Match the others without a camera (--leave-out <camera>), or "
+				"allow it (--max-lost {:.0f})".format(self.lost, len(self.some), percent, self.lost * period_s,
+				", ".join("{} lacks {:,}".format(n, k) for n, k in self.without.items() if k), np.ceil(percent)))
+
+	def LostRanges(self):
+		"""The triggers in no copy that some camera has, as [first, last] ranges."""
+		lost = np.setdiff1d(self.some, self.trigger, assume_unique=True)
+		if not len(lost):
+			return []
+		edge = np.flatnonzero(np.diff(lost) > 1)
+		return [[int(a), int(b)] for a, b in zip(lost[np.r_[0, edge + 1]], lost[np.r_[edge, len(lost) - 1]])]
+
+
+# ------------------------------------------------------------------ the copies
+
+class Stopped(MatchError):
+	pass
+
+
+def Packets(ffmpeg, path):
+	"""(the codec header's line, each video packet's timestamp, each one's MD5), in the file's order: nothing decoded."""
+	header, pts, digest = None, [], bytearray()
+	with tempfile.TemporaryFile() as errors:
+		proc = subprocess.Popen([ffmpeg, "-v", "error", "-nostdin", "-i", path, "-map", "0:v:0", "-c", "copy", "-f",
+			"framemd5", "-"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, **segments.LowPriority())
+		with proc:
+			for line in proc.stdout:
+				if line.startswith(b"#extradata 0"):
+					header = b" ".join(line.split(b",", 1)[1].split()).decode()
+				elif not line.startswith(b"#") and line.strip():
+					fields = line.split(b",")
+					pts.append(int(fields[2]))
+					digest += bytes.fromhex(fields[5].strip().decode())
+		if proc.returncode != 0:
+			raise MatchError("ffmpeg could not read {}: {}".format(path, Tail(errors)))
+	return header, np.array(pts, np.int64), np.frombuffer(bytes(digest), "V16")
+
+
+def Tail(errors):
+	errors.seek(0)
+	return errors.read()[-500:].decode("utf-8", "replace").strip()
+
+
+def EvenlyTimed(ffmpeg, path, rate, frames):
+	"""MatchError unless the video at path has exactly frames frames, one every 1/rate s from 0."""
+	try:
+		held = segments.CountFrames(path, rate, frames, ffmpeg=ffmpeg, timeout=3600)
+	except segments.Uncounted as e:
+		raise MatchError("the copy's frames are not the ones it should have ({})".format(e)) from None
+	if len(held) != frames or not all(held):
+		raise MatchError("the copy {} lacks {} of its {} frames".format(path, frames - sum(held), frames))
+
+
+def CopyFirst(ffmpeg, source, packets, frames, dst):
+	"""The video's first frames frames into dst, without re-encoding, checked packet by packet."""
+	command = [ffmpeg, "-v", "error", "-nostdin", "-y", "-i", source, "-map", "0:v:0", "-c", "copy"]
+	if frames < len(packets[1]):
+		command += ["-frames:v", str(frames)]
+	out = subprocess.run(command + ["-movflags", "+faststart", "-f", "mp4", dst], capture_output=True, text=True,
+		errors="replace", **segments.LowPriority())
+	if out.returncode != 0:
+		raise MatchError("ffmpeg could not copy {}: {}".format(source, out.stderr.strip()[-500:]))
+	header, pts, digest = Packets(ffmpeg, dst)
+	if header != packets[0] or not np.array_equal(digest, packets[2][:frames]):
+		raise MatchError("the copy of {} doesn't hold the same packets".format(source))
+
+
+def CutsClean(pts, frames):
+	"""Whether the video's first frames packets are its first frames frames (B-frames: a later one can be stored first)."""
+	return frames == len(pts) or pts[:frames].max() < pts[frames:].min()
+
+
+class Pixels:
+	"""A video's raw frames, one after another, from an ffmpeg that decodes it, in its own pixel format (nothing converted)."""
+
+	def __init__(self, ffmpeg, path, info):
+		self.path = path
+		self.size = int(info.width * info.height * BYTES[info.pixfmt])
+		self.errors = tempfile.TemporaryFile()
+		self.proc = subprocess.Popen([ffmpeg, "-v", "error", "-nostdin", "-i", path, "-map", "0:v:0", "-fps_mode",
+			"passthrough", "-f", "rawvideo", "-"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self.errors,
+			**segments.LowPriority())
+		self.buffer = bytearray(self.size)
+		self.view = memoryview(self.buffer)
+
+	def Next(self):
+		"""The next frame's bytes (this buffer's, until the next call), or None at the end."""
+		got = 0
+		while got < self.size:
+			n = self.proc.stdout.readinto(self.view[got:])
+			if not n:
+				break
+			got += n
+		if got == self.size:
+			return self.view
+		if self.proc.wait() != 0 or got:
+			raise MatchError("ffmpeg could not decode {} to its end: {}".format(self.path, Tail(self.errors)))
+		return None
+
+	def Close(self):
+		End(self.proc)
+		self.errors.close()
+
+
+def End(proc):
+	if proc.poll() is None:
+		proc.kill()
+	for pipe in (proc.stdin, proc.stdout):
+		if pipe is not None:
+			try:
+				pipe.close()
+			except OSError:
+				pass
+	proc.wait()
+
+
+def SamplePlaces(info):
+	# SAMPLES pixels of the brightness plane, the same in every frame, all over the picture
+	return np.random.default_rng(0).choice(info.width * info.height, min(SAMPLES, info.width * info.height), replace=False)
+
+
+def Colour(details):
+	"""
+	(range, matrix, primaries, transfer) from the words ffmpeg puts after a video's pixel format, as
+	"pc, smpte170m/bt709/iec61966-2-1, progressive"; None for each it doesn't say.
+	"""
+	extent, names = None, [None] * 3
+	for word in details:
+		if word in ("tv", "pc"):
+			extent = word
+		elif word.count("/") == 2:
+			names = [None if n in ("unknown", "reserved") else n for n in word.split("/")]
+		elif word in ("bt709", "smpte170m", "bt470bg"): # one name for all three
+			names = [word] * 3
+	return (extent, *names)
+
+
+def EncodeCommand(ffmpeg, info, rate, gop, crf, dst):
+	extent, matrix, primaries, transfer = Colour(info.details)
+	if info.pixfmt.startswith("yuvj"):
+		extent = "pc"
+	pixfmt = info.pixfmt.replace("yuvj", "yuv")
+	tags, frames = [], []
+	for value, option, name in ((extent, "-color_range", "range"), (matrix, "-colorspace", "colorspace"),
+			(primaries, "-color_primaries", "color_primaries"), (transfer, "-color_trc", "color_trc")):
+		if value:
+			tags += [option, value]
+			frames.append("{}={}".format(name, value)) # the frames too, as ffmpeg takes some tags from them (writer.COLOUR_FRAMES)
+	return [ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", pixfmt, "-s", "{}x{}".format(info.width,
+		info.height), "-r", str(rate)] + (["-color_range", extent] if extent else []) + ["-i", "pipe:0", "-an"] + \
+		(["-vf", "setparams=" + ":".join(frames)] if frames else []) + ["-c:v", "libx264", "-preset", PRESET, "-crf",
+		str(crf), "-bf", "0", "-g", str(gop), "-pix_fmt", pixfmt] + tags + ["-movflags", "+faststart", "-f", "mp4", dst]
+
+
+def Reencode(ffmpeg, cam, info, rate, dst, crf=CRF, tick=lambda done: None):
+	"""
+	cam's kept frames into dst, re-encoded; then dst decoded, and each of its frames held against the one it was made from.
+	tick(frames read so far, of both passes). Returns {rms_levels, worst_frame_rms_levels}.
+	"""
+	if info.pixfmt not in BYTES:
+		raise MatchError("{}: its video's pixel format ({}) isn't one campy-match re-encodes ({})".format(cam.name,
+			info.pixfmt, ", ".join(BYTES)))
+	interval = str(cam.meta.get("keyframeInterval", "None"))
+	gop = max(1, int(round(rate * (1.0 if interval == "None" else float(interval)))))
+	places = SamplePlaces(info)
+	keep, rows = cam.keep, len(cam.trigger)
+	was = np.empty((len(keep), len(places)), np.uint8)
+	source, errors = Pixels(ffmpeg, cam.video, info), tempfile.TemporaryFile()
+	encoder = None
+	try:
+		encoder = subprocess.Popen(EncodeCommand(ffmpeg, info, rate, gop, crf, dst), stdin=subprocess.PIPE,
+			stdout=subprocess.DEVNULL, stderr=errors, **segments.LowPriority())
+		at = put = 0
+		while True:
+			picture = source.Next()
+			if picture is None:
+				break
+			if put < len(keep) and keep[put] == at:
+				try:
+					encoder.stdin.write(picture)
+				except OSError:
+					encoder.wait()
+					raise MatchError("ffmpeg could not write {}: {}".format(dst, Tail(errors))) from None
+				was[put] = np.frombuffer(picture, np.uint8)[places]
+				put += 1
+			at += 1
+			tick(at)
+		if at != rows or put != len(keep):
+			raise MatchError("{}: its video decodes to {} frames, and aligned.csv has {} rows".format(cam.name, at, rows))
+		try:
+			encoder.stdin.close()
+		except OSError:
+			pass # it ended before it took the last of them: its exit code says so
+		if encoder.wait() != 0:
+			raise MatchError("ffmpeg could not write {}: {}".format(dst, Tail(errors)))
+	finally:
+		source.Close()
+		if encoder is not None:
+			End(encoder)
+		errors.close()
+	return CheckPictures(ffmpeg, cam, info, dst, was, places, lambda done: tick(rows + done))
+
+
+def CheckPictures(ffmpeg, cam, info, dst, was, places, tick=lambda done: None):
+	"""Each of dst's frames against was, the sampled pixels of the frame it was made from."""
+	made = videoread.VideoInfo(dst, ffmpeg)
+	if (made.width, made.height) != (info.width, info.height) or made.pixfmt not in BYTES:
+		raise MatchError("{}: the copy is {}, not {}".format(cam.name, made, info))
+	now = np.empty_like(was)
+	copy = Pixels(ffmpeg, dst, made)
+	try:
+		n = 0
+		while True:
+			picture = copy.Next()
+			if picture is None:
+				break
+			if n < len(was):
+				now[n] = np.frombuffer(picture, np.uint8)[places]
+			n += 1
+			tick(n)
+	finally:
+		copy.Close()
+	if n != len(was):
+		raise MatchError("{}: the copy decodes to {} frames, not {}".format(cam.name, n, len(was)))
+	off = SquaredOff(now, was)
+	worst = int(np.argmax(off))
+	if off[worst] > WORST_LEVELS ** 2:
+		raise MatchError("{}: the copy's frame {} is not the picture it was made from ({:.0f} gray levels off)".format(cam.name,
+			worst, np.sqrt(off[worst])))
+	# One frame off, in a still scene, stays within that: its neighbours' pictures must not fit it better
+	for a, b, which in ((now[1:], was[:-1], "before"), (now[:-1], was[1:], "after")):
+		if len(a) and SquaredOff(a, b).mean() < off.mean() * 0.9 - 0.1:
+			raise MatchError("{}: the copy's frames fit the ones just {} better than their own".format(cam.name, which))
+	return {"rms_levels": round(float(np.sqrt(off.mean())), 2), "worst_frame_rms_levels": round(float(np.sqrt(off[worst])), 2)}
+
+
+def SquaredOff(a, b):
+	# Each frame's mean squared difference (a block of frames at a time: a day's are 5 million)
+	out = np.empty(len(a))
+	for i in range(0, len(a), 100000):
+		out[i:i + 100000] = ((a[i:i + 100000].astype(np.float32) - b[i:i + 100000]) ** 2).mean(1)
+	return out
+
+
+# ------------------------------------------------------------------ all of it
+
+def MadeFrom(cams):
+	"""What the copies are made from, to tell whether a matched folder is of this recording and alignment."""
+	out = {}
+	for cam in cams:
+		stat = os.stat(cam.video)
+		out[cam.name] = {"video": os.path.basename(cam.folder) + "/" + os.path.relpath(cam.video, cam.folder).replace(os.sep,
+			"/"), "bytes": stat.st_size, "modified_ns": stat.st_mtime_ns, "frames": len(cam.trigger),
+			"first_trigger": int(cam.trigger[0]), "last_trigger": int(cam.trigger[-1])}
+	return out
+
+
+def Existing(folder):
+	"""matched/'s matched.json, None when there is no matched/. MatchError when matched/ isn't campy-match's."""
+	path = os.path.join(folder, MATCHED)
+	if not os.path.lexists(path):
+		return None
+	try:
+		with open(os.path.join(path, MATCHED_JSON)) as f:
+			made = strictjson.load(f)
+	except (OSError, ValueError):
+		made = None
+	if not isinstance(made, dict) or made.get("schema") != SCHEMA:
+		raise MatchError("{} is there and isn't campy-match's (no {} of its own): not touched".format(path, MATCHED_JSON))
+	return made
+
+
+def WriteFrames(path, cams, plan):
+	with open(path, "w", newline="", encoding="utf-8") as f:
+		w = csv.writer(f)
+		w.writerow(["matched_frame", "trigger", "t_s"] + [cam.name + what for cam in cams for what in ("_frame",
+			"_video_frame")])
+		columns = [c.tolist() for cam in cams for c in (cam.frame[cam.keep], cam.keep)]
+		w.writerows(zip(range(len(plan.trigger)), plan.trigger.tolist(), plan.t_s, *columns))
+
+
+def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, progress=None, stop=None, ffmpeg=None):
+	"""
+	Writes <folder>/matched (see the top of this file). progress(text, fraction). stop(): True ends it, nothing kept.
+	Returns (what it did, in a sentence, matched.json's content). MatchError: nothing was written, and why.
+	"""
+	folder = os.path.abspath(folder)
+	ffmpeg = ffmpeg or segments.FfmpegExe()
+	before = Existing(folder)
+	cams, out, alignment = ReadCameras(folder, leave_out)
+	period = float(alignment["trigger_period_s"])
+	plan = Plan(cams)
+	plan.Check(period, max_lost)
+	made_from = MadeFrom(cams)
+	if before is not None and not force:
+		if before.get("made_from") == made_from and before.get("crf") == crf:
+			return "matched already ({:,} frames in each of {} cameras)".format(len(plan.trigger), len(cams)), before
+		raise MatchError("matched/ is there already, made from other videos, cameras or settings: --force makes it "
+			"again in its place")
+	rates = set(float(cam.meta["frameRate"]) for cam in cams)
+	if len(rates) != 1: # campy-align refuses those
+		raise MatchError("the cameras have different frame rates ({})".format(", ".join("{:g}".format(r) for r in rates)))
+	rate = rates.pop()
+
+	n = len(plan.trigger)
+	log("{:,} triggers that all {} cameras have a frame for: the copies' frames.".format(n, len(cams)) + (" {:,} more that "
+		"some camera lacks are in none ({}).".format(plan.lost, ", ".join("{} lacks {:,}".format(c, k) for c, k in
+		plan.without.items() if k)) if plan.lost else ""))
+	for name, why in out.items():
+		log("{}: not matched: {}.".format(name, why))
+
+	free, need = shutil.disk_usage(folder).free, SPARE_BYTES
+	for cam in cams:
+		cam.first = np.array_equal(cam.keep, np.arange(n)) # its video's first n frames
+		need += os.path.getsize(cam.video) * (1 if cam.first else 2)
+	if free < need:
+		raise MatchError("not enough free space: up to {:.1f} GB needed, {:.1f} GB free".format(need / 1e9, free / 1e9))
+
+	writing = os.path.join(folder, WRITING)
+	shutil.rmtree(writing, ignore_errors=True) # left by one that was stopped: never anything but copies
+	made = {"schema": SCHEMA, "what": "Copies of the recording's videos, all equally long: frame i is the same trigger in "
+		"every camera (frames.csv). The recording's own videos, with every frame, are in ../<camera>.",
+		"campy": Version(), "frames": n, "frame_rate": rate, "trigger_period_s": period, "crf": crf,
+		"triggers_left_out": plan.lost, "left_out_because_of": {c: k for c, k in plan.without.items() if k},
+		"left_out_ranges": plan.LostRanges(), "cameras": {}, "cameras_not_matched": out, "made_from": made_from}
+	whole = sum(len(cam.trigger) + n for cam in cams)
+	did, said = [0], [time.monotonic()]
+	t0 = time.monotonic()
+	try:
+		for cam in cams:
+			def tick(done, cam=cam):
+				if stop and stop():
+					raise Stopped("stopped (Ctrl-C): nothing kept")
+				if progress and time.monotonic() - said[0] > SAID_EVERY_S:
+					said[0] = time.monotonic()
+					progress("matching {}: {:.0f} %".format(cam.name, 100 * done / (len(cam.trigger) + n)), (did[0] + done) / whole)
+			tick(0)
+			where = os.path.join(writing, os.path.basename(cam.folder))
+			os.makedirs(where)
+			stem = os.path.splitext(os.path.basename(cam.video))[0]
+			name = (stem[:-len(".joined")] if stem.endswith(".joined") else stem) + ".matched.mp4"
+			record = {"file": os.path.basename(cam.folder) + "/" + name, "recorded_frames": len(cam.trigger),
+				"left_out_frames": len(cam.trigger) - n}
+			record.update(MakeCopy(ffmpeg, cam, rate, n, os.path.join(where, name), crf, tick, log))
+			made["cameras"][cam.name] = record
+			did[0] += len(cam.trigger) + n
+			log("{}: {}".format(cam.name, "copied without re-encoding" if record["how"] == "copied" else "re-encoded, "
+				"{:.1f} gray levels from the recorded video on average".format(record["rms_levels"])) + (", {:,} of its "
+				"{:,} frames left out".format(record["left_out_frames"], len(cam.trigger)) if record["left_out_frames"] else ""))
+		if MadeFrom(cams) != made_from:
+			raise MatchError("a video changed while it was copied: nothing kept")
+		made["seconds"] = round(time.monotonic() - t0, 1)
+		WriteFrames(os.path.join(writing, FRAMES_CSV), cams, plan)
+		with open(os.path.join(writing, MATCHED_JSON), "w") as f:
+			strictjson.dump(made, f, indent=1)
+		if before is not None:
+			shutil.rmtree(os.path.join(folder, MATCHED))
+		from campy import post
+		post.ReplaceRetry(writing, os.path.join(folder, MATCHED))
+	except OSError as e:
+		raise MatchError("{}: {}".format(type(e).__name__, e)) from e
+	finally:
+		shutil.rmtree(writing, ignore_errors=True)
+	copied = sum(c["how"] == "copied" for c in made["cameras"].values())
+	return "{} cameras' copies in matched/, {:,} frames in each, frame i the same trigger in all; {} without re-encoding, " \
+		"{} re-encoded{}{}".format(len(cams), n, copied, len(cams) - copied, "; {:,} triggers some camera lacks left out".format(
+		plan.lost) if plan.lost else "", "; not matched: {}".format(", ".join(out)) if out else ""), made
+
+
+def MakeCopy(ffmpeg, cam, rate, n, dst, crf, tick, log):
+	"""One camera's copy, checked; how it was made, for matched.json."""
+	packets = Packets(ffmpeg, cam.video)
+	if len(packets[1]) != len(cam.trigger):
+		raise MatchError("{}: its video has {} frames, and aligned.csv has {} rows".format(cam.name, len(packets[1]),
+			len(cam.trigger)))
+	if cam.first and CutsClean(packets[1], n):
+		try:
+			CopyFirst(ffmpeg, cam.video, packets, n, dst)
+			EvenlyTimed(ffmpeg, dst, rate, n)
+			return {"how": "copied"}
+		except MatchError as e: # a container or codec an MP4 doesn't take as it is
+			log("{}: not copied as it is ({}): re-encoding it".format(cam.name, e))
+	info = videoread.VideoInfo(cam.video, ffmpeg)
+	how = Reencode(ffmpeg, cam, info, rate, dst, crf, tick)
+	EvenlyTimed(ffmpeg, dst, rate, n)
+	return dict(how, how="re-encoded", encoder="libx264 {} crf {}".format(PRESET, crf))
+
+
+def Version():
+	from campy import manifest
+	return manifest.SetupVersion(manifest.CampyRoot()) or manifest.PackageVersion("campy")
+
+
+def Main(argv=None):
+	parser = argparse.ArgumentParser(prog="campy-match", description="Copies of a campy recording's videos, all equally "
+		"long, frame i the same trigger in every camera, into <folder>/{}. The recording itself is only read. Run "
+		"campy-align first.".format(MATCHED))
+	parser.add_argument("folder", help="the recording's folder: videoFolder/<date_time> (sessionFolder), or videoFolder")
+	parser.add_argument("--leave-out", action="append", default=[], metavar="CAMERA",
+		help="match the other cameras without this one (give it again for another)")
+	parser.add_argument("--max-lost", type=float, metavar="PERCENT", help="how much of the triggers may be left out because "
+		"some camera has no frame for them (default: {:g} percent, or {:g} s if that is more)".format(MAX_LOST_PERCENT,
+		MAX_LOST_S))
+	parser.add_argument("--crf", type=int, default=CRF, help="libx264's quality for the videos that must be re-encoded: "
+		"lower is nearer to the recorded video and larger (default: %(default)s)")
+	parser.add_argument("--force", action="store_true", help="make the copies again in place of the ones there")
+	args = parser.parse_args(argv)
+	if not 0 <= args.crf <= 51:
+		parser.error("--crf: 0 to 51")
+	try:
+		text, _ = Run(args.folder, args.leave_out, args.max_lost, args.crf, args.force,
+			progress=lambda text, fraction: print("{} ({:.0f} % of all)".format(text, 100 * fraction), flush=True))
+	except (MatchError, OSError) as e:
+		print("campy-match: not matched: {}".format(e), file=sys.stderr)
+		return 1
+	print(text[0].upper() + text[1:] + ".")
+	return 0
+
+
+if __name__ == "__main__":
+	sys.exit(Main())

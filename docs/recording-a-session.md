@@ -153,6 +153,7 @@ Below **How it went**, under **Steps after the recording**, the computer runs th
 - **Cage from the box's grid**: on a rig whose box has a 1-inch grid, after the first recording with a new calibration, works out from the videos where the box's floor and walls are, so that nobody has to draw the cage (it takes about a minute). Yellow means it didn't save one, and says why: tell the person in charge of the rig;
 - **Audio on the frames' clock**: on a rig that records sound (with Avisoft RECORDER, the program that records it): puts the sound on the cameras' clock, so the sound of each frame can be found;
 - **Tracking files for LUC3D**: writes the tracking in the files LUC3D opens (LUC3D is the program for looking at the tracking in 3D and correcting it);
+- **Matched copies of the videos**: on a rig whose settings ask for it: makes a second set of videos, in the recording's `matched` folder, in which every camera's video has the same number of frames and the same frame number is the same moment. The recorded videos stay as they are. It can take a long time when a camera missed a picture (about 11 minutes for each camera and hour of recording). If it fails, the recording is still complete: tell the person in charge of the rig what it says;
 - **Copy**: with a folder in **Copy each recording to** (filled in before the start, [step 2](#2-fill-in-the-experiment-and-check-the-list)): copies the recording there and checks the copy ([Copies](#copies), below);
 - **Extra commands**: any the rig's settings add.
 
