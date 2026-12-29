@@ -844,7 +844,7 @@ def test_what_the_page_says_of_an_update():
 	assert title == "Update campy from 2.15.0 to 2.16.0" and "h264, now &lt;b&gt;hevc" in body and "with aravis-cameras 0.1.5" in body and "x can't" in body
 	assert "Your recordings are made as before" in out["no defaults"][1] and "could not be read" in out["unread"][1]
 	assert "a &lt;file&gt; was changed" in out["refused"][1] and "by hand" not in out["refused"][1]
-	assert "Don't update by hand" in out["unfit"][1]
+	assert "don't update by hand" in out["unfit"][1] and "a config of yours" in out["unfit"][1]
 	assert out["done"][0] == "campy is updated to 2.16.0" and out["back"][0] == "campy is back at 2.15.0"
 	assert out["failed"][0] == "campy was not updated: it is still 2.15.0"
 	assert out["cut off"][0] == "The update to 2.16.0 didn't finish" and "Go back to 2.15.0 before you record" in out["cut off"][1]
