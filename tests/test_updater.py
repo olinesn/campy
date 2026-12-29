@@ -107,7 +107,8 @@ class World:
 		run(sys.executable, "-m", "venv", "--without-pip", folder)
 		python = folder / ("Scripts/python.exe" if WINDOWS else "bin/python")
 		pip, = self.wheels.glob("pip-*.whl")
-		run(python, os.path.join(str(pip), "pip"), "install", "-q", pip)
+		# From the wheel itself, by its name: Windows' pip installs itself only as python -m pip
+		run(python, "-m", "pip", "install", "-q", pip, env=dict(os.environ, PYTHONPATH=str(pip)))
 		if packages:
 			site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
 			with open(os.path.join(site, "the-tests-packages.pth"), "w") as f:
