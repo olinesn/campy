@@ -559,6 +559,9 @@ class CopyQueue:
 					gone = True
 					state, message = post.CopiedMeanwhile(job.folder, job.to, known)
 					meanwhile = message if state == "done" else None
+				elif untold := post.ThisRecordings(job.folder, post.Load(job.folder), log)[1]:
+					# An earlier recording's post.json, in the same folder, has the id that lets this one into that one's copy
+					state, message = "failed", "not copied: {}. Nothing was copied, and nothing deleted".format(untold)
 				else:
 					# Running, in post.json, before the copy's folder gets it (post.Claim, the copy program): a copy cut
 					# short never says an earlier copy's result. Under the lock, so it never replaces what Leave recorded

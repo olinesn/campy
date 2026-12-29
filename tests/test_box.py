@@ -468,6 +468,46 @@ def test_pokes_on_the_simulated_board(tmp_path, via, outputs_sim):
 	assert "pwm" in sim_log # the door's PWM
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
+def test_a_poke_before_the_arm_on_the_simulated_board(tmp_path, outputs_sim):
+	"""
+	A poke while the reward's arm is on its way, on the board's own sketch: the first arm is held up until the sketch
+	has said a poke. The board marks that poke (a link always armed) and gives no reward for it, so the task stays in
+	ready, and the next poke is rewarded. The scripted boards' order of lines (HeldArmBoard, LateArmBoard) is the sketch's.
+	"""
+	import serial
+	env = dict(os.environ, SIM_INPUT="30:500000:400000:30000:1000") # A0: a 30 ms poke every 0.4 s
+	with SimBoard(outputs_sim, tmp_path / "sim.log", "ready campy_outputs", env=env) as board:
+		def Pokes():
+			return board.read_text().count("i 0 1 ")
+
+		class HeldArmPort(serial.Serial):
+			held = False
+
+			def write(self, data):
+				if data == b"arm 1 1\n" and not self.held:
+					self.held, before = True, Pokes()
+					assert until(lambda: Pokes() > before, JOIN_S), "the simulated board said no poke"
+				return serial.Serial.write(self, data)
+
+		port = HeldArmPort(port=board.port, baudrate=outputs.BAUD, timeout=0.005, write_timeout=0.5)
+		config = Task(task__end={"trials": 1}, servos__door__speed_us_per_s=0, board__watchdog_ms=10000)
+		args = argparse.Namespace(task=None, port="", out=str(tmp_path / "box"), check=False, duration_s=30)
+		runner = box.Runner(args, box.Box(config), connection=port)
+		said = []
+		runner.say = said.append
+		code = runner.Run()
+	assert code == 0, said
+	ev = events(tmp_path)
+	early = [e["board_us"] for e in ev if e["kind"] == "input" and e.get("before_arm") == ["reward_left"]]
+	links = {name: [e["board_us"] for e in ev if e["kind"] == "link" and e["link"] == name and e["done"]]
+		for name in ("mark_pokes", "reward_left")}
+	moved = [e["board_us"] for e in ev if e["kind"] == "state" and e["state"] == "reward"]
+	assert early and set(early) <= set(links["mark_pokes"]), (early, links, said)
+	assert len(moved) == 1 and moved == links["reward_left"] and moved[0] > max(early), (moved, early, links, said)
+	assert json.load(open(str(tmp_path / "box.json")))["ended"] == "1 trials"
+
+
 @VIA
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal for the simulated board")
 def test_beside_a_pico_the_box_goes_on_between_its_bouts(tmp_path, via, outputs_sim):
@@ -958,16 +998,49 @@ def test_no_pulses_with_no_camera_ready_or_campy_stopping(tmp_path, alerts, read
 		thread.join(JOIN_S)
 
 
-def test_the_task_ending_leaves_the_cameras_running_to_the_recording_s_end(tmp_path):
-	port = FakeBoard()
+class HeldArmBoard(FakeBoard):
+	"""
+	A board whose reward arm (arm 1 1) is held up on its way: campy-box is in ready, and the arm reaches the board only
+	once the test has poked, or has looked whether the arm has gone (Sent). A test that pokes as soon as the state is
+	ready is too early here every time: most likely what failed one now and then on GitHub's Windows runner (December).
+	"""
+
+	def __init__(self):
+		FakeBoard.__init__(self)
+		self.held, self.go = False, threading.Event()
+
+	def write(self, data):
+		if data.decode().strip() == "arm 1 1":
+			self.held = True
+			assert self.go.wait(JOIN_S), "the test neither poked nor looked for the arm"
+		FakeBoard.write(self, data)
+
+	def Say(self, line):
+		FakeBoard.Say(self, line)
+		if line.startswith("i "):
+			self.go.set()
+
+	def Sent(self):
+		sent = FakeBoard.Sent(self)
+		if self.held:
+			self.go.set()
+		return sent
+
+
+@pytest.mark.parametrize("board", [FakeBoard, HeldArmBoard])
+def test_the_task_ending_leaves_the_cameras_running_to_the_recording_s_end(tmp_path, board):
+	port = board()
 	config = Task(task__end={"trials": 1})
 	runner, thread, result, said = camera_runner(tmp_path, config=config, port=port, when_ready=False)
 	try:
 		assert until(lambda: "camgo 600" in port.Sent())
 		port.Say("t 1 {}".format(port.t0 + 8333))
 		assert until(lambda: runner.state == "ready")
+		# And the reward's arm at the board: campy-box is in ready a moment before it sends it, and a poke the board
+		# hears first is rightly not rewarded and moves nothing (before_arm)
+		assert until(lambda: "arm 1 1" in port.Sent()), said
 		port.Say("i 0 1 {} 1 100".format(port.t0 + 9000))
-		assert until(lambda: runner.task_done) # the task's end: its trials
+		assert until(lambda: runner.task_done), (runner.state, runner.counts["before_arm"], said) # its trials: the end
 		time.sleep(0.5)
 		assert thread.is_alive() and "camstop" not in port.Sent() # campy-box goes on for the cameras
 		port.Say("camend 600 {}".format(port.t0 + 600 * 16666))

@@ -12,7 +12,7 @@ with only two pulses on one side of it, which one late pulse would look like, an
 nearly all of those, not every one.
 """
 
-import contextlib, copy, csv, errno, functools, json, math, os, pathlib, shutil, string, tempfile, unicodedata
+import contextlib, copy, csv, errno, functools, hashlib, json, math, os, pathlib, shutil, string, tempfile, unicodedata
 
 import numpy as np
 import pytest
@@ -276,7 +276,7 @@ def aligned(by="arrival times"):
 	campy-align's own files for three cameras: CamA grabbing before the trigger, CamB and CamC later. By arrival times
 	(campy's Arduino, which counts no pulses), CamB is placed without doubt and CamC one way or the other. By the trigger's
 	count (the box's), so are they, their frames taking too long after CamA's for arrival times to say.
-	(alignment.json's text, {camera: its aligned.csv's rows})
+	(alignment.json's text, {camera: its aligned.csv's rows}, {camera: {its frame times' files: what they hold}})
 	"""
 	folder = pathlib.Path(tempfile.mkdtemp())
 	try:
@@ -295,18 +295,20 @@ def aligned(by="arrival times"):
 		for name in ("CamA", "CamB", "CamC"):
 			with open(folder / name / "aligned.csv", newline="") as f:
 				rows[name] = list(csv.DictReader(f))
-		return (folder / "alignment.json").read_text(), rows
+		times = {name: {f: (folder / name / f).read_bytes() for f in ("frametimes.npy", "hosttimes.npy")} for name in rows}
+		return (folder / "alignment.json").read_text(), rows, times
 	finally:
 		shutil.rmtree(folder)
 
 
-def vouches(text, name, rows):
+def vouches(text, name, rows, times):
 	"""Whether alignment.json (its text) says that this aligned.csv's first trigger is certain, read as strictly as can be."""
 	try:
 		data = json.loads(text)
 		cam = data["cameras"][name]
 		ends = [cam["first_trigger"], cam["last_trigger"]]
-		same = cam["frames"] == len(rows) and all(abs(float(x) - float(r["trigger"])) <= 0.0011 for x, r in zip(ends,
+		sha = hashlib.sha256(b"".join(f.encode() + times[f] for f in ("frametimes.npy", "hosttimes.npy"))).hexdigest()
+		same = cam.get("frame_times_sha256", sha) == sha and cam["frames"] == len(rows) and all(abs(float(x) - float(r["trigger"])) <= 0.0011 for x, r in zip(ends,
 			(rows[0], rows[-1]))) # NaN is not
 		ready = data.get("ready_before_trigger")
 		against = isinstance(ready, list) and data.get("starts_from") is not None and data["starts_from"] in ready
@@ -322,6 +324,7 @@ ODD = dict(ready_before_trigger=[None, [], ["CamB"], ["CamA", "CamB"], [None], "
 	starts_from=[None, "CamB", "Cam", "", ["CamA"], 1], start_from=["ready before the trigger", "arrival times",
 	"the trigger's count", "assumed", None, 1], trigger_check=["passed", "unconfirmed", "refused", None, "", "Passed", True, 1,
 	["passed"]], start_unsure=[True, True, None, 0, 1, "", "false", []],
+	frame_times_sha256=[None, "", 0, True, "0" * 64, []],
 	frames=[570, 600, 599, 0, None, "600", 600.0, "\ud800"], first_trigger=NUMBERS, last_trigger=NUMBERS, cameras=[None, [], {}, 5])
 
 
@@ -331,12 +334,13 @@ STARTS = st.sampled_from(["arrival times", "the trigger's count"])
 @st.composite
 def alignments(draw):
 	"""alignment.json as campy-align wrote it, changed in up to two places or cut short, and a camera's rows of it or fewer."""
-	text, rows = aligned(draw(STARTS))
+	text, rows, times = aligned(draw(STARTS))
 	name = draw(st.sampled_from(["CamA", "CamB", "CamC"]))
-	data, rows = json.loads(text), rows[name]
+	data, rows, times = json.loads(text), rows[name], times[name]
 	for _ in range(draw(st.integers(0, 2))):
 		where, key = draw(st.sampled_from([(c, k) for c in ("top",) for k in ("ready_before_trigger", "starts_from", "cameras")]
-			+ [("cam", k) for k in ("start_from", "start_unsure", "trigger_check", "frames", "first_trigger", "last_trigger")]
+			+ [("cam", k) for k in ("start_from", "start_unsure", "trigger_check", "frames", "first_trigger", "last_trigger",
+			"frame_times_sha256")]
 			+ [("cameras", name)]))
 		at = data if where == "top" else data.get("cameras")
 		at = at.get(name) if where == "cam" and isinstance(at, dict) else at
@@ -353,32 +357,34 @@ def alignments(draw):
 	cut = draw(st.sampled_from([(0, 0), (0, 0), (0, 0), (1, 0), (0, 1), (1, 1)]))
 	rows = rows[cut[0]:len(rows) - cut[1]]
 	by = draw(st.sampled_from([0, 0, 0, -30, -1, 1, 5])) # as many frames, but on other triggers: another run's
-	return text, name, [dict(r, trigger=str(float(r["trigger"]) + by)) for r in rows] if by else rows
+	return text, name, [dict(r, trigger=str(float(r["trigger"]) + by)) for r in rows] if by else rows, times
 
 
-def doubted_unless_vouched_for(text, name, rows):
+def doubted_unless_vouched_for(text, name, rows, times):
 	with tempfile.TemporaryDirectory() as folder:
 		os.mkdir(os.path.join(folder, name))
+		for file, held in times.items():
+			with open(os.path.join(folder, name, file), "wb") as f:
+				f.write(held)
 		with open(os.path.join(folder, "alignment.json"), "w", encoding="utf-8") as f:
 			f.write(text)
 		alignment, unread = labsync.Alignment(folder)
 		doubt = labsync.StartDoubt(os.path.join(folder, name), alignment, unread, rows, 16_666.0)
 		slow = labsync.TriggerDoubt(os.path.join(folder, name), alignment, 16_666.0)
 	if doubt is None:
-		assert vouches(text, name, rows)
+		assert vouches(text, name, rows, times)
 		# And only campy-align's own "passed" says that the camera kept to the trigger
 		assert (slow is None) == (json.loads(text)["cameras"][name].get("trigger_check") == "passed")
 	else:
 		assert isinstance(doubt, str) and "off" in doubt and doubt.encode() # it can be printed
 		assert not (text in [strictjson.dumps(json.loads(aligned(by)[0])) for by in ("arrival times", "the trigger's count")]
-			and vouches(text, name, rows))
+			and vouches(text, name, rows, times))
 	assert slow is None or isinstance(slow, str) and "off" in slow and slow.encode()
 
 
 @given(alignments())
 def test_a_camera_whose_start_alignment_json_does_not_vouch_for_is_always_doubted(made):
-	text, name, rows = made
-	doubted_unless_vouched_for(text, name, rows)
+	doubted_unless_vouched_for(*made)
 
 
 def test_the_two_alignments_hold_a_camera_placed_in_each_way():
@@ -393,8 +399,8 @@ def test_the_two_alignments_hold_a_camera_placed_in_each_way():
 @pytest.mark.parametrize("name", ["CamA", "CamB", "CamC"])
 def test_no_single_change_to_alignment_json_or_aligned_csv_vouches_for_a_camera(name, by):
 	# Each key gone, and each value it might hold instead, one at a time; and another run's aligned.csv
-	text, rows = aligned(by)
-	rows, texts = rows[name], []
+	text, rows, times = aligned(by)
+	rows, times, texts = rows[name], times[name], []
 	for key, values in ODD.items():
 		for value in ["gone", *values]:
 			data = json.loads(text)
@@ -405,13 +411,13 @@ def test_no_single_change_to_alignment_json_or_aligned_csv_vouches_for_a_camera(
 				at[key] = value
 			texts.append(strictjson.dumps(data))
 	for changed in texts:
-		doubted_unless_vouched_for(changed, name, rows)
+		doubted_unless_vouched_for(changed, name, rows, times)
 	text = strictjson.dumps(json.loads(text))
-	doubted_unless_vouched_for(text, name, rows)
+	doubted_unless_vouched_for(text, name, rows, times)
 	for by in (-5, -1, 1, 5):
 		for part in (rows[:1], rows[-1:], rows): # its first trigger, its last, or all of them
 			doubted_unless_vouched_for(text, name, [dict(r, trigger=str(float(r["trigger"]) + (by if r in part else 0)))
-				for r in (rows[0], *rows[1:-1], rows[-1])])
+				for r in (rows[0], *rows[1:-1], rows[-1])], times)
 
 
 # ------------------------------------------------------------------ a stream's worst stretch

@@ -1110,6 +1110,7 @@ class Session:
 			# the Pico, RECORDER's avisoft.json), before campy-acquire refused it
 			try:
 				newfiles.Check(newfiles.UseSession(dict(self.config.acquire), folder))
+				newfiles.SetPostAside(folder) # with video off too, when no campy-acquire does it
 			except newfiles.WouldOverwrite as e:
 				raise SessionError(str(e))
 			os.makedirs(folder, exist_ok=True)
