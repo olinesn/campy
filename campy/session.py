@@ -1747,6 +1747,7 @@ class Session:
 				box.tail.Read()
 				time.sleep(0.1)
 			stuck = box.Running()
+			box.Check() # one that ended just now: its exit code
 			if stuck:
 				self.Problem("campy-box did not end within {:g} s of its stop file: ended. Its board makes the box safe "
 					"once it hears nothing (its watchdog).".format(BOX_END_S))
