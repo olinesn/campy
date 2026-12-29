@@ -253,6 +253,104 @@ def test_a_camera_a_frame_behind_shares_no_views(rings, picture): # noqa: F811
 		watcher.Close()
 
 
+def Fed(rings, tour, folder, frames, cameras=2, looks=2, rate=10.0): # noqa: F811
+	# What the watcher says of a recording in which every camera sees the board all over its picture (tour: found once, for
+	# the time). frames(c): camera c's frames, as (number, pulse, how late it came, s). Each frame goes into the feed when
+	# it comes, and the watcher looks once every looks-th pulse. The cameras' clocks each start at their own time
+	prefix = name()
+	writers = Feeds(rings, prefix, cameras, rate=rate)
+	watcher = boardcoverage.Watcher([livefeed.RingName(prefix, c) for c in range(cameras)], scene.BOARD, str(folder)).Open()
+	watcher.detector.Find = lambda image: tour[watcher.coverage.looked % len(tour)]
+	enough = []
+	try:
+		coming = sorted((pulse / rate + late, c, number, pulse) for c in range(cameras) for number, pulse, late in frames(c))
+		at = looks / rate
+		for time_s, c, number, pulse in coming:
+			while time_s > at + 0.01:
+				if watcher.Look():
+					enough.append(watcher.Snapshot()[0]["enough"])
+				at += looks / rate
+			writers[c].Write(scene.Empty(), number, int(time_s * 1e9), 1000.0 * c + pulse / rate)
+		watcher.Look()
+		watcher.Write(last=True)
+		return watcher.Snapshot()[0], enough
+	finally:
+		watcher.Close()
+
+
+def Pulses(n, without=(), late=None):
+	# A camera's frames of n trigger pulses: none of those in without, numbered on from the last; late: {pulse: s}
+	return [(i, p, (late or {}).get(p, 0.0)) for i, p in enumerate([p for p in range(1, n + 1) if p not in without], 1)]
+
+
+@pytest.mark.parametrize("cameras", [2, 3])
+@pytest.mark.parametrize("without, count", [([90], "a frame"), ([90, 91, 92], "3 frames"), (range(90, 110), "about 20 frames")])
+def test_a_camera_that_loses_a_frame_is_named_and_it_is_never_enough_again(rings, tour, tmp_path, cameras, without, count): # noqa: F811
+	# It was enough by then. calibrat3 would pair the rest of that camera's video with the wrong frames of the others, so
+	# the recording is to be made again, and nothing asks for more of the board
+	judged, enough = Fed(rings, tour, tmp_path, lambda c: Pulses(200, without if c == 1 else ()), cameras)
+	assert enough[40] and not any(enough[-30:])
+	assert judged["again"] and not judged["enough"] and judged["says"] == "Record this calibration again: Camera1 lost frames."
+	line, = judged["missing"]
+	assert line.startswith("Camera1 lost {}, ".format(count)) and "hold the board" not in line
+	assert judged["lost"][0]["camera"] == "Camera1" and 8 <= judged["lost"][0]["at_s"] <= 9
+	assert judged["cameras"][1]["needs"][0] == "a new recording: it lost " + count
+	report = boardcoverage.ReadReport(tmp_path)
+	assert report["again"] and report["lost"] == judged["lost"]
+
+
+def test_a_camera_that_loses_a_frame_early_is_not_asked_for_the_board(rings, tour, tmp_path): # noqa: F811
+	# It can share no more views, however long the board is held where both see it
+	judged, enough = Fed(rings, tour, tmp_path, lambda c: Pulses(60, [8] if c == 0 else ()))
+	assert not any(enough) and judged["pairs"][0][1] < LIMITS["shared"]
+	assert judged["again"] and len(judged["missing"]) == 1 and judged["missing"][0].startswith("Camera0 lost a frame")
+
+
+def test_when_every_other_camera_loses_a_frame_they_are_the_ones_named(rings, tour, tmp_path): # noqa: F811
+	judged, _ = Fed(rings, tour, tmp_path, lambda c: Pulses(100, [50] if c else ()), 3)
+	assert [k["camera"] for k in judged["lost"]] == ["Camera1", "Camera2"]
+	assert judged["says"] == "Record this calibration again: Camera1 and Camera2 lost frames."
+
+
+@pytest.mark.parametrize("what", ["late", "held", "paused"])
+def test_a_frame_that_is_only_late_is_not_a_lost_one(rings, tour, tmp_path, what): # noqa: F811
+	# One camera's frames a whole frame late for 3 s, or held by its driver for 2 s and then all at once; or the trigger
+	# pauses for every camera. By the cameras' own clocks none is missing: nothing is said, and it is enough
+	late = {p: 0.1 for p in range(60, 90)} if what == "late" else {p: 1.95 - (p - 60) / 10 + p / 1e4 for p in range(60, 80)}
+	def frames(c):
+		if what == "paused":
+			return [(n, n if n < 60 else n + 50, 0.0) for n in range(1, 151)]
+		return Pulses(150, late=late if c == 1 else None)
+	judged, _ = Fed(rings, tour, tmp_path, frames)
+	assert judged["enough"] and not judged["again"] and judged["lost"] == [], judged["missing"]
+
+
+def test_a_camera_that_runs_free_did_not_lose_a_frame(rings, tour, tmp_path): # noqa: F811
+	# 3 % slower than the trigger: recording again wouldn't help, so it asks about the trigger
+	judged, _ = Fed(rings, tour, tmp_path, lambda c: [(n, n * (1.03 if c == 1 else 1), 0.0) for n in range(1, 201)])
+	assert not judged["enough"] and not judged["again"] and "one trigger" in judged["missing"][0], judged["missing"]
+
+
+@pytest.mark.parametrize("rate, looks, at", [(10.0, 2, 6), (60.0, 12, 1)])
+def test_a_camera_unplugged_for_a_while_lost_those_frames(rings, tour, tmp_path, rate, looks, at): # noqa: F811
+	# campy numbers its frames as the others' once it is back (unicam.FrameNumberBack), but its video doesn't have them.
+	# At 60 frames a second the hole in its numbers has left the ring before the next look
+	judged, _ = Fed(rings, tour, tmp_path, lambda c: [(n, n, 0.0) for n in range(1, 241) if c == 0 or not 60 <= n < 90],
+		looks=looks, rate=rate)
+	assert judged["again"] and judged["missing"][0].startswith("Camera1 lost about 30 frames, {} s into".format(at)), \
+		judged["missing"]
+
+
+def test_a_viewer_opened_after_a_frame_was_lost_still_says_so(rings, tour, tmp_path): # noqa: F811
+	# From the first viewer's file; and a late viewer that sees a frame lost says so over an earlier one's "enough"
+	Fed(rings, tour, tmp_path, lambda c: Pulses(100, [50] if c else ()))
+	judged, _ = Fed(rings, tour, tmp_path, lambda c: Pulses(60))
+	assert judged["again"] and judged["lost"] == boardcoverage.ReadReport(tmp_path)["lost"]
+	(tmp_path / boardcoverage.FILE).write_text(json.dumps({"enough": True, "says": "a", "missing": []}))
+	Fed(rings, tour, tmp_path, lambda c: [(n + 300, p + 300, late) for n, p, late in Pulses(100, [50] if c else ())])
+	assert boardcoverage.ReadReport(tmp_path)["again"]
+
+
 def test_a_camera_that_stopped_does_not_stop_the_others_coverage(rings, picture): # noqa: F811
 	prefix = name()
 	writers = Feeds(rings, prefix, 3, slots=4)
@@ -464,7 +562,7 @@ def test_the_view_shows_a_calibrations_coverage_and_keeps_it_after_the_end(rings
 		assert viewer.board is None and viewer.readers is None
 		assert "enough for calibrat3" in viewer.PanelText(None)[0][0] # what the recording came to stays
 		assert boardcoverage.ReadReport(tmp_path / "rec") == {"enough": True, "says": text, "missing": [],
-			"partial": None} # it saw the recording to its end
+			"partial": None, "again": False, "lost": []} # it saw the recording to its end
 	finally:
 		viewer.Close()
 
@@ -558,4 +656,43 @@ def test_a_whole_calibration_recording_with_the_coverage_on_and_off(tmp_path, pi
 		report = json.loads((folder / boardcoverage.FILE).read_text())
 		assert report["cameras"][0]["views"] >= 5 and report["cameras"][0]["area"] > 0.4, log
 		assert not report["enough"] and "Camera1 has not seen the board at all." in report["missing"], log
+		assert not report["again"], log # no camera lost a frame
 	assert counts["--coverage"] == counts["--no-coverage"] == [120, 120]
+
+
+def test_a_recording_in_which_a_camera_misses_a_trigger_pulse_is_to_be_made_again(tmp_path):
+	# campy-acquire with two emulated cameras, the second missing a pulse (CAMPY_EMU_FAULTS): its own viewer sees it in
+	# the live feed, by the numbers, times and clocks campy gives real cameras' frames
+	import os, subprocess, sys
+	from campy import manifest
+	import imageio_ffmpeg
+	for camera in ("Camera0", "Camera1"):
+		(tmp_path / camera).mkdir()
+		w = imageio_ffmpeg.write_frames(str(tmp_path / camera / "calibration.mp4"), (320, 256), pix_fmt_in="gray", fps=10,
+			macro_block_size=16, ffmpeg_log_level="error")
+		w.send(None)
+		for _ in range(20):
+			w.send(np.full((256, 320), 90, np.uint8))
+		w.close()
+	env = dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), PYTHONUNBUFFERED="1",
+		CAMPY_EMU_FAULTS="1:miss@40")
+	for key in (manifest.LAUNCHER_ENV, livefeed.FEED_ENV, "IMAGEIO_FFMPEG_EXE"):
+		env.pop(key, None)
+	config = tmp_path / "config.yaml"
+	config.write_text("\n".join(["numCams: 2", 'cameraMake: "emu"', 'videoFolder: "{}"'.format(tmp_path.as_posix()),
+		'videoFilename: "emucalibration.mp4"', "frameRate: 10", "recTimeInSec: 9", "chunkLengthInSec: 1",
+		"displayFrameRate: 5", 'pixelFormatInput: "gray"', 'pixelFormatOutput: "yuv420p"', "gpuID: -1", 'codec: "h264"',
+		'preflight: "off"', 'liveFeedName: "{}"'.format(name()), "post:", "  calibrate: {calibrat3: '/not/here'}", ""]))
+	code = ("from campy import acquireview\n"
+		"args = acquireview.Args\n"
+		"acquireview.Args = lambda p: args(p) + ['--no-window', '--priority', 'normal']\n"
+		"from campy.campy import Main; Main()")
+	before = set(tmp_path.iterdir())
+	proc = subprocess.run([sys.executable, "-c", code, str(config)], cwd=str(tmp_path), env=env, capture_output=True,
+		text=True, timeout=120)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	folder, = [d for d in set(tmp_path.iterdir()) - before if d.is_dir()]
+	report = boardcoverage.ReadReport(folder)
+	assert report["again"] and [k["camera"] for k in report["lost"]] == ["Camera1"], (report,
+		(folder / "campy-live-view.log").read_text())
+	assert report["lost"][0]["frames"] == 1 and 2.5 < report["lost"][0]["at_s"] < 4.5

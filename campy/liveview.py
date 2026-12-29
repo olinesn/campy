@@ -3320,11 +3320,14 @@ class Viewer:
 		return img
 
 	def CoverageText(self):
-		# A calibration recording's coverage, for the top of the panel: enough or not, and what is missing
+		# A calibration recording's coverage, for the top of the panel: enough or not, and what is missing, or to
+		# record it again
 		covered = self.Coverage()
 		if covered is None:
 			return []
 		judged = covered[0]
+		if judged.get("again"): # a camera lost frames: no more of the board helps
+			return [(judged["says"], WARN)] + [("- " + text, TEXT) for text in judged["missing"]]
 		if self.board is not None and self.board.failed and not judged["enough"]:
 			return [("The board's coverage stopped ({}): it counts no more. The recording goes on.".format(
 				self.board.failed), WARN)]

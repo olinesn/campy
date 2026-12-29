@@ -80,6 +80,8 @@ What it asks for:
 
 A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: hold the board where Camera2 and Camera0 both see it`. If no camera has found the board after 10 s or more, it says which board it looks for.
 
+**If a camera loses a frame, record the calibration again.** The window then says so in red, even if it had said "enough" before: `Record this calibration again: Camera2 lost frames`. campy puts nothing in a lost frame's place, so that camera's video is a frame shorter than the others, and calibrat3 pairs the videos by frame number: from there on it would pair that camera's pictures with the wrong ones of the others. Showing more of the board doesn't mend that. The same goes for a camera that was unplugged and came back. If it keeps happening, look for the cause first ([lost and dropped frames](troubleshooting.md#what-a-recording-holds)).
+
 **calibrat3's own error doesn't show a poor coverage, so go by this too.** It checks a calibration only against the views it was made from. When a camera saw the board from a few places only, the calibration fits those few and is wrong elsewhere.
 
 This was tested on 28 December 2026 with 9 past recordings (3, 4, 5 and 8 cameras). From each, 38 poorer copies were made by leaving out most of what calibrat3 had found: only the first seconds, one camera with few views, few shared views, the board only in the middle or never tilted. calibrat3 calibrated every copy, and each result was checked against its whole recording. A copy counted as poor when a camera's error was over 1.25 times the whole recording's, or a camera couldn't be placed.
@@ -93,7 +95,7 @@ This was tested on 28 December 2026 with 9 past recordings (3, 4, 5 and 8 camera
 - **calibrat3's own error was small for the poor ones too**: 0.03 to 0.11 px on the first five recordings, the same as for the good ones.
 - **It is on the careful side**: about a third of the good copies were refused as well. A whole recording passes easily (all 9 did), so when it says "not yet", go on for a few more seconds.
 
-**What it can't see.** It counts views of the board, nothing else. A tenth past recording, of 18 May 2026, was covered well (the board in at least 290 of 300 sampled frames on each of its 8 cameras) and still came out at 7.2 px: something else was wrong with it. So check the error after the recording as well.
+**What it can't see.** It counts views of the board, and notices lost frames, nothing else. A tenth past recording, of 18 May 2026, was covered well (the board in at least 290 of 300 sampled frames on each of its 8 cameras) and still came out at 7.2 px: something else was wrong with it. So check the error after the recording as well. It also can't see a frame that campy itself left out because the video encoder fell too far behind; `campy-acquire` says that in its own messages, and that recording is to be made again too.
 
 **The board** is the one in the recording's `board.toml`, which campy writes as the recording starts from the `calibrate` step's `board:` settings, and which calibrat3 reads afterwards: both look for the same board. Without that step (`post: calibrate:`), there is no `board.toml` and no coverage. `campy-live-view --board <board.toml>` looks for a board in any recording, and `--no-coverage` turns it off (`view: {args: [--no-coverage]}` in a config).
 

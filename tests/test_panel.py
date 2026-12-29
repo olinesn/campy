@@ -600,7 +600,9 @@ const seen = (C, st) => { renderCoverage(C, st); return [$("coverage").hidden, $
 const less = {enough: false, says: "Not enough of the board yet: keep moving it.", missing: ["Camera1 <has> not seen the board at all."]};
 console.log(JSON.stringify([seen(null, "recording"), seen(less, "recording"), seen(less, "done"),
   seen({enough: true, says: "Covered.", missing: []}, "done"),
-  seen(Object.assign({partial: "it stopped before the recording ended"}, less), "done")]));
+  seen(Object.assign({partial: "it stopped before the recording ended"}, less), "done"),
+  ...["recording", "done"].map(st => seen({enough: false, again: true, partial: "it was opened 30 s into the recording",
+    says: "Record this calibration again: Camera1 lost frames.", missing: ["Camera1 lost a frame."]}, st))]));
 """)
 	assert out[0][0] is True
 	assert out[1][0] is False and "not yet" in out[1][1] and "keep moving it" in out[1][1]
@@ -609,6 +611,10 @@ console.log(JSON.stringify([seen(null, "recording"), seen(less, "recording"), se
 	assert "enough" in out[3][1] and "Covered." in out[3][1] and out[3][2] == ""
 	# A viewer that saw only a part can't say the recording fell short
 	assert "only a part" in out[4][1] and "it stopped before" in out[4][1] and "Record another" not in out[4][1]
+	# A camera that lost frames: the same words while it records and after, and in red, whatever the viewer missed
+	for shown in out[5:]:
+		assert "record again" in shown[1] and "Camera1 lost frames." in shown[1] and "bad" in shown[1]
+		assert "only" not in shown[1] and shown[2] == "<li>Camera1 lost a frame.</li>"
 
 
 def test_the_after_card_points_at_the_start_form_only_when_it_shows():

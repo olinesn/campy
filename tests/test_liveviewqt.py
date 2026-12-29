@@ -114,6 +114,9 @@ def test_a_calibrations_coverage_is_at_the_panels_top(qt, window):
 	viewer.covered = (dict(judged, enough=True, says="Covered.", missing=[]), None, None)
 	win.Say(None)
 	assert "Covered." in win.coverage.text() and "Camera1" not in win.coverage.text()
+	viewer.covered = (dict(judged, again=True, says="Record it again.", missing=["Camera1 lost a frame."]), None, None)
+	win.Say(None)
+	assert "Record it again." in win.coverage.text() and "Camera1 lost a frame." in win.coverage.text()
 
 
 def test_the_predictions_box_starts_unticked(qt, window):

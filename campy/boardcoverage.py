@@ -32,11 +32,16 @@ Between cameras: the views each pair shares (MIN_COMMON corners in both, as
 calibrat3 asks), and whether a chain of pairs with enough of them joins every
 camera: calibrat3 places each camera from its neighbour in that chain.
 
+A camera that loses a frame (Slips) spoils the recording, whatever the board
+does: its video is a frame shorter, and calibrat3 pairs the videos by frame
+number, so from there on it pairs that camera's pictures with the wrong ones
+of the others. The coverage then says which camera, and to record again.
+
 Judge says what is missing, and "enough" when nothing is. Its limits are
 in LIMITS, with where they come from.
 """
 
-import math, os, threading, time
+import collections, math, os, threading, time
 
 import numpy as np
 
@@ -51,6 +56,7 @@ SETS_PER_S = 5.0 # sets of frames looked at a second, at most: calibrat3 samples
 BUSY = 0.5 # of one CPU core at most: after a set that took t seconds, it rests for at least t (1 / BUSY - 1)
 WRITE_EVERY_S = 1.0 # FILE, while it changes
 LATE_S = 5.0 # the first frame looked at is later than this in the recording: the viewer was opened after its start
+SLIPPED_SETS = 3 # sets in a row a camera is the same whole number of frames late, before it is said to have lost them
 DOUBT_AFTER = 50 # sets looked at (10 s or more) with the board in none: perhaps it is another board
 # Enough, for calibrat3: from past calibration recordings of 3 to 8 cameras, each calibrated again from parts of its
 # detections and scored on all of them (docs/calibration.md gives the numbers). views and shared are what told the good
@@ -192,6 +198,7 @@ class Coverage:
 		self.last = [None] * n # each camera's last counted view
 		self.lastPair = {} # each pair's, in its first camera
 		self.now = [None] * n # each camera's view in the last set, for the drawing
+		self.lost = {} # cameras that lost frames (Slips): {camera: (how many, s into the recording, or None)}
 
 	def Moved(self, before, view, c):
 		# The board's corners moved, on average, by MOVED of camera c's width since before (or it shows others)
@@ -254,8 +261,9 @@ class Coverage:
 	def Judge(self):
 		"""
 		What there is, and what is missing, as FILE holds it: enough (bool), says (the verdict in a line), missing
-		(texts), each camera's {name, views, seen, area, tilt_deg, nearness, needs, has}, pairs, limits. Every count
-		only grows while the recording does, so enough stays enough.
+		(texts), each camera's {name, views, seen, area, tilt_deg, nearness, needs, has}, pairs, limits, lost (the
+		cameras that lost frames) and again (bool: record it again, no more of the board helps). Every count only grows
+		while the recording does, so enough stays enough, unless a camera loses a frame.
 		"""
 		cameras, missing = [], []
 		for c, name in enumerate(self.names):
@@ -314,9 +322,22 @@ class Coverage:
 			missing = ["No camera has seen the board yet." + (" Is it the one looked for: {}?".format(DescribeBoard(
 				self.board)) if self.looked >= DOUBT_AFTER else "")]
 		enough = not missing
-		return {"schema": 1, "enough": enough, "says": "The board has covered every camera: enough for calibrat3." if
-			enough else "Not enough of the board yet: keep moving it.", "missing": missing, "looked": self.looked,
-			"cameras": cameras, "pairs": self.pairs.tolist(), "limits": dict(LIMITS), "board": self.board}
+		says = "The board has covered every camera: enough for calibrat3." if enough else \
+			"Not enough of the board yet: keep moving it."
+		if self.lost: # nothing else matters: what is missing of the board would only have them go on
+			enough, missing = False, []
+			for c, (frames, at) in sorted(self.lost.items()):
+				count = "a frame" if frames == 1 else "{}{} frames".format("about " if frames > 6 else "", frames)
+				cameras[c]["needs"].insert(0, "a new recording: it lost " + count)
+				missing.append("{} lost {}{}. From there on, calibrat3 would pair its pictures with the wrong ones of the "
+					"other cameras. Showing more of the board doesn't mend that.".format(self.names[c], count,
+					"" if at is None else ", {:.0f} s into the recording".format(at)))
+			says = "Record this calibration again: {} lost frames.".format(" and ".join(self.names[c] for c in
+				sorted(self.lost)))
+		return {"schema": 1, "enough": enough, "says": says, "missing": missing, "looked": self.looked,
+			"cameras": cameras, "pairs": self.pairs.tolist(), "limits": dict(LIMITS), "board": self.board,
+			"again": bool(self.lost), "lost": [{"camera": self.names[c], "frames": frames, "at_s": at if at is None else
+			round(at, 1)} for c, (frames, at) in sorted(self.lost.items())]}
 
 	def Bare(self, c):
 		# The part of camera c's picture with the most cells no corner has been in: "top left"
@@ -331,14 +352,16 @@ class Coverage:
 def ReadReport(folder):
 	"""
 	What campy-live-view last wrote of the recording's coverage (FILE), for the panel: {enough, says, missing, partial
-	(why it counted only a part of the recording, or None)}. None when there is none (another recording, no viewer
-	open), or it is being replaced.
+	(why it counted only a part of the recording, or None), again (a camera lost frames: record it again), lost (which,
+	as Judge says it)}. None when there is none (another recording, no viewer open), or it is being replaced.
 	"""
 	try:
 		with open(os.path.join(str(folder), FILE), encoding="utf-8") as f:
 			report = strictjson.load(f)
 		return {"enough": bool(report["enough"]), "says": str(report["says"]), "missing": [str(m) for m in
-			report["missing"]], "partial": str(report["partial"]) if report.get("partial") else None}
+			report["missing"]], "partial": str(report["partial"]) if report.get("partial") else None,
+			"again": bool(report.get("again")), "lost": [{"camera": str(k["camera"]), "frames": int(k["frames"]),
+			"at_s": None if k["at_s"] is None else float(k["at_s"])} for k in report.get("lost") or []]}
 	except (OSError, ValueError, KeyError, TypeError):
 		return None
 
@@ -356,6 +379,149 @@ def Gray(image, pixelFormat=""):
 	if image.dtype != np.uint8:
 		image = (image >> 8).astype(np.uint8) if image.dtype == np.uint16 else image.astype(np.uint8)
 	return image
+
+
+class Slips:
+	"""
+	Which cameras lost frames while the recording went on, from the live feed: self.lost, {camera: (how many, the last
+	frame number it was in step at)}. campy puts nothing in a lost frame's place, so the camera's video is short from
+	there on, while calibrat3 pairs the videos by frame number.
+
+	- A frame the camera never sent: its later frames are numbered one lower than the others' (flirFramesLost), so its
+	  frame n comes a whole frame after theirs (Set). By its own clock it is a frame later too, since it was last in
+	  step: one that is only late (its driver held it, the computer was busy) isn't, and one that runs free drifts there
+	  instead of jumping. SLIPPED_SETS sets in a row, as campy-live waits (live.MISALIGNED_SETS).
+	- More of them at once than its ring holds: it goes on, and stays that far behind (Rings).
+	- A frame without a number of its own in the feed: the camera was unplugged for a while, or its timestamp couldn't
+	  be read. Its numbers go on as the others', so it has written fewer frames than their number says (Written).
+
+	A frame that campy dropped itself (the encoder too far behind) can't be seen here: campy-acquire says it.
+	"""
+
+	def __init__(self, cameras, rate=0.0, slots=8):
+		self.rate, self.slots = float(rate or 0.0), slots
+		self.lost = {}
+		self.step = [None] * cameras # the last set each camera was in step: (number, {camera: (host ns, stamp ns)})
+		self.runs = {} # {camera: (frames late, sets in a row)}
+		self.before = None # the last set: (number, its times)
+		self.periods = collections.deque(maxlen=100) # ns from a frame to the next, by the host times
+		self.newest, self.trailing = {}, {} # {camera: its newest number}, {camera: (how far behind, looks in a row)}
+		self.skipped = {} # {camera: the last looks' (its newest number less the frames written, its newest number)}
+		self.earlier = {} # {camera: the least of those: what it had skipped before the viewer was opened}
+
+	def Period(self):
+		# ns: as the frames come (a trigger can run at another rate than frameRate), or frameRate's; None: not known yet
+		if len(self.periods) >= 10:
+			return float(np.median(self.periods))
+		return 1e9 / self.rate if self.rate > 0 else None
+
+	def Lose(self, c, frames, number):
+		# The first time, from which its video is short; how many is as last counted (a pause just then upsets it)
+		self.lost[c] = frames, self.lost[c][1] if c in self.lost else number
+
+	def Gained(self, c, others, times):
+		# How many frames later than the others camera c's frame of the same number is than when it was last in step; by
+		# the cameras' own clocks, or by when the frames came for a camera without one. None: it hasn't been in step
+		if self.step[c] is None:
+			return None
+		then = self.step[c][1]
+		late = []
+		for o in others:
+			if o in then:
+				own = [times[c][1] - then[c][1], times[o][1] - then[o][1]]
+				if not np.isfinite(own).all():
+					own = [times[c][0] - then[c][0], times[o][0] - then[o][0]]
+				late.append((own[0] - own[1]) / self.Period())
+		return float(np.median(late)) if late else None
+
+	def Set(self, number, frames):
+		"""One set, {camera: its frame of this number}. Returns the cameras whose frame isn't of the others' moment."""
+		times = {c: (f.hostTime, f.timeStamp * 1e9) for c, f in frames.items()}
+		if self.before is not None and number > self.before[0]:
+			self.periods.extend((times[c][0] - h) / (number - self.before[0]) for c, (h, _) in self.before[1].items()
+				if c in times)
+		self.before = number, times
+		period = self.Period()
+		if period is None or len(times) < 2:
+			return []
+		# The most cameras whose frames came within half a frame; of two such groups, the earlier: a lost frame only
+		# ever makes a camera's later ones late
+		host = {c: t[0] for c, t in times.items()}
+		start = max(host.values(), key=lambda t: (sum(t <= h <= t + period / 2 for h in host.values()), -t))
+		together = [c for c, h in host.items() if start <= h <= start + period / 2]
+		apart = [c for c in host if c not in together]
+		late = {}
+		for c in apart:
+			gained = self.Gained(c, together, times)
+			if gained is None:
+				continue
+			k = int(round(gained))
+			if abs(gained - k) > 0.25:
+				# Between two frames: it drifts, not on the others' trigger. Past that, the trigger paused just then
+				if abs(gained) < 1:
+					self.step[c] = None
+			elif k > 0:
+				late[c] = k
+			elif k < 0: # the others lost some, all of them
+				late.update({o: -k for o in together})
+		if len(together) > 1:
+			for c in together:
+				if c not in late:
+					self.step[c] = number, times
+		self.runs = {c: (k, self.runs[c][1] + 1 if self.runs.get(c, (0, 0))[0] == k else 1) for c, k in late.items()}
+		for c, (k, sets) in self.runs.items():
+			if sets >= SLIPPED_SETS:
+				self.Lose(c, k, self.step[c][0] if self.step[c] is not None else number)
+		return apart
+
+	def Written(self, c, written, newest):
+		"""
+		At each look, how many frames camera c's feed has written, and its newest frame's number, read in that order: a
+		frame that comes between the two makes it one more for that look only.
+		"""
+		looks = self.skipped.setdefault(c, collections.deque(maxlen=SLIPPED_SETS + 1))
+		looks.append((newest - written, newest))
+		self.earlier[c] = min(self.earlier.get(c, newest - written), newest - written)
+		more = min(k for k, _ in list(looks)[-SLIPPED_SETS:]) - self.earlier[c]
+		if len(looks) > SLIPPED_SETS and more > 0:
+			self.Lose(c, more, looks[0][1])
+
+	def Rings(self, slots):
+		"""
+		At each set, {camera: its ring's frame numbers, host times and stamps (s), oldest first}. A camera further behind
+		the first than its ring holds, that goes on just as far behind, lost those frames, unless its own clock says that
+		they are only late. One that doesn't go on has only stopped, and one ever further behind runs free. Returns the
+		cameras that go on that far behind.
+		"""
+		slots = {c: s for c, s in slots.items() if len(s[0])}
+		if not slots:
+			return []
+		far = []
+		first = max(slots, key=lambda c: slots[c][0][-1])
+		for c, (numbers, _, _) in slots.items():
+			n, behind = int(numbers[-1]), int(slots[first][0][-1] - numbers[-1])
+			before = self.newest.get(c, n)
+			self.newest[c] = n
+			if behind < self.slots - 1:
+				self.trailing[c] = None
+			elif n > before:
+				far.append(c)
+				# As far behind as it was, give or take the frame that one of the two has had since: twice as long as in
+				# Set, as one that drifts by a quarter of a frame a set would pass there
+				was, sets = self.trailing.get(c) or (behind, 0)
+				self.trailing[c] = (was, sets + 1) if abs(behind - was) <= 1 else (behind, 1)
+				if self.trailing[c][1] >= 2 * SLIPPED_SETS and self.step[c] is not None and self.step[first] is not None:
+					ahead = [self.Pulses(o, slots[o]) for o in (c, first)]
+					lost = behind if None in ahead else int(round(ahead[0] - ahead[1]))
+					if lost > 0:
+						self.Lose(c, lost, self.step[c][0])
+		return far
+
+	def Pulses(self, c, slots):
+		# How many more frame periods than frames passed by camera c's own clock since it was in step; None: it has none
+		number, times = self.step[c]
+		passed = (slots[2][-1] * 1e9 - times[c][1]) / self.Period() - (slots[0][-1] - number)
+		return float(passed) if np.isfinite(passed) else None
 
 
 class Watcher:
@@ -394,6 +560,11 @@ class Watcher:
 		self.buffers = [np.empty(r.shape, r.dtype) for r in self.readers]
 		self.coverage = Coverage([r.cameraName or r.name for r in self.readers], [r.shape for r in self.readers],
 			self.board)
+		self.slips = Slips(len(self.readers), self.readers[0].Info("frameRate"), min(r.slots for r in self.readers))
+		# An earlier viewer of this recording saw a camera lose frames: that stays so
+		for k in (ReadReport(self.folder) or {}).get("lost", []) if self.folder is not None else []:
+			if k["camera"] in self.coverage.names:
+				self.coverage.lost[self.coverage.names.index(k["camera"])] = k["frames"], k["at_s"]
 		return self
 
 	def Close(self):
@@ -440,10 +611,12 @@ class Watcher:
 		live = [c for c, r in enumerate(self.readers) if not r.Ended() and not r.Lost() and r.Latest() > 0]
 		if not live:
 			return False
-		# A camera a ring's length behind the others has stopped: the others go on without it
-		top = max(self.readers[c].Latest() for c in live)
-		live = [c for c in live if self.readers[c].Latest() > top - self.readers[c].slots + 1]
-		n = min(self.readers[c].Latest() for c in live)
+		# A camera a ring's length behind the others has stopped, or lost that many frames: the others go on without it
+		written = {c: self.readers[c].Info("written") for c in live} # before their newest frame: Slips.Written
+		latest = {c: self.readers[c].Latest() for c in live}
+		top = max(latest.values())
+		live = [c for c in live if latest[c] > top - self.readers[c].slots + 1]
+		n = min(latest[c] for c in live)
 		if n <= self.last:
 			return False
 		start = time.perf_counter()
@@ -456,11 +629,13 @@ class Watcher:
 		if not self.last and rate > 0 and n > LATE_S * rate:
 			self.late = "it was opened {:.0f} s into the recording".format(n / rate)
 		self.last = n
+		for c, k in written.items():
+			self.slips.Written(c, k, latest[c])
+		far = self.slips.Rings({c: self.readers[c].Slots()[:3] for c in latest})
+		# The frames of one trigger pulse reach the computer together; a camera that lost a frame is one behind
+		apart = sorted(set(self.slips.Set(n, frames) + far))
 		if not frames:
 			return False
-		# The frames of one trigger pulse reach the computer together; a camera that lost a frame is one behind
-		middle = float(np.median([f.hostTime for f in frames.values()]))
-		apart = [c for c, f in frames.items() if rate > 0 and abs(f.hostTime - middle) > 0.5e9 / rate]
 		found = [None] * len(self.readers)
 		for c, frame in frames.items():
 			found[c] = self.detector.Find(Gray(frame.image, self.pixelFormats[c]))
@@ -468,6 +643,10 @@ class Watcher:
 				return False
 		with self.lock:
 			self.coverage.Add(found, apart)
+			for c, (count, number) in self.slips.lost.items():
+				had, period = self.coverage.lost.get(c), self.slips.Period()
+				self.coverage.lost[c] = count, had[1] if had else None if period is None else max(0, number - 1) * \
+					period / 1e9
 		self.ms.append((time.perf_counter() - start) * 1e3)
 		del self.ms[:-1000]
 		return True
@@ -495,7 +674,7 @@ class Watcher:
 		if report == self.written:
 			return
 		path = os.path.join(self.folder, FILE)
-		if self.late and not report["enough"] and self.written is None:
+		if self.late and not report["enough"] and not report["again"] and self.written is None:
 			earlier = ReadReport(self.folder)
 			if earlier is not None and earlier["enough"]:
 				return # an earlier viewer saw enough of this recording: what this one missed doesn't undo it

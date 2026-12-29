@@ -448,14 +448,15 @@ function whereLine(L, st, running, config){
     "This "+what+"'s folder: " : "Previous "+what+"'s folder: ") + L.folder;
 }
 // A calibration recording's coverage of its board (calibration_coverage.json, written by the viewer): enough, or what
-// is missing. After the recording what is missing is what it lacks, not what to do next
+// is missing. After the recording what is missing is what it lacks, not what to do next. again: a camera lost frames, so
+// no more of the board helps, while it records or after
 function renderCoverage(C, st){
   $("coverage").hidden = !C;
   if(!C) return;
   const on = st=="recording";
-  $("coversays").innerHTML = tag(C.enough ? "enough" : on ? "not yet" : "too little", C.enough ? "ok" : "warn")+" "+
-    esc(C.enough || on ? C.says : C.partial ? "The viewer counted only a part of this recording ("+C.partial+"), and too little of the board in it. Check before relying on its calibration." :
-      "This recording did not cover every camera. Record another before using its calibration.") + (on && C.partial && !C.enough ? " <span class=muted>"+esc("The viewer counts only from when it was opened: "+C.partial+".")+"</span>" : "");
+  $("coversays").innerHTML = tag(C.again ? "record again" : C.enough ? "enough" : on ? "not yet" : "too little", C.again ? "bad" : C.enough ? "ok" : "warn")+" "+
+    esc(C.again || C.enough || on ? C.says : C.partial ? "The viewer counted only a part of this recording ("+C.partial+"), and too little of the board in it. Check before relying on its calibration." :
+      "This recording did not cover every camera. Record another before using its calibration.") + (on && C.partial && !C.enough && !C.again ? " <span class=muted>"+esc("The viewer counts only from when it was opened: "+C.partial+".")+"</span>" : "");
   $("covermissing").innerHTML = C.missing.map(m => "<li>"+esc(m)+"</li>").join("");
 }
 function render(s){
