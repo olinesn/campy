@@ -363,9 +363,9 @@ def test_a_second_launch_opens_the_panel_already_open(tmp_path, home):
 
 # ------------------------------------------------------------------ the panel, over HTTP
 
-def start_panel(tmp_path, home, config):
+def start_panel(tmp_path, home, config, env=None):
 	env = dict(os.environ, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", HOME=str(home), USERPROFILE=str(home),
-		CAMPY_STATUS_DIR=str(home / "status"))
+		CAMPY_STATUS_DIR=str(home / "status"), **(env or {}))
 	env.pop("IMAGEIO_FFMPEG_EXE", None)
 	env.pop("CAMPY_LIVE_PYTHON", None)
 	proc = subprocess.Popen([sys.executable, "-m", "campy.session", "panel", str(config), "--no-browser", "--port",

@@ -122,6 +122,7 @@ button:hover{background:var(--soft)}button:disabled{opacity:.45;cursor:default;b
 input{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);width:100%}
 label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500;margin:0 0 .375rem}h3{font-size:1.0625rem;font-weight:600;margin:0 0 .25rem}
 .logo{width:3rem;height:3rem;flex:none;display:block}.okmsg{color:var(--ok);margin-left:.5rem}.gone{border-left:4px solid var(--bad)}
+.newer{border-left:4px solid var(--accent)}.newer a{color:var(--accent)}
 .failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
 .topline{display:flex;gap:.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:-.5rem 2px -.375rem}
 .version{text-align:right;font-size:.9375rem}.textsize{display:flex;gap:.375rem;align-items:center;color:var(--muted);font-size:.9375rem}
@@ -171,6 +172,10 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 </div>
 <div id="failstart" class="card failstart" role="alert" hidden><h2 id="failtitle"></h2><p id="failtext"></p><button id="failok">Stop the alarm</button></div>
 <div id="error" class="err" hidden></div>
+<div id="newer" class="card newer row" role="status" hidden><div class="grow"><b id="newertitle"></b><div id="newertext" class="muted note"></div></div>
+  <a id="newerwhat" target="_blank" rel="noopener noreferrer">What changed</a>
+  <a id="newerhow" target="_blank" rel="noopener noreferrer">How to update</a>
+  <button id="newerskip" title="Say nothing more about this version on this computer; the next one is said again">Skip this version</button></div>
 <div id="gone" class="card gone" hidden><h2 id="gonetitle"></h2><p id="gonetext" class="muted"></p></div>
 <div id="bgcopy" class="card bgcopy" hidden><div class="row" style="align-items:flex-start"><div class="grow"><b id="bgcopytitle">Copying in the background</b>
   <div id="bgcopyok" style="font-weight:500"></div>
@@ -488,6 +493,7 @@ function render(s){
   renderEphys(s.ephys);
   renderAim(s.aim);
   renderTypes(TY, st, s);
+  renderNewer(s.update, st, s.orphan || !$("left").hidden);
   $("stop").textContent = stopArmed ? "Stop now, without closing" : (stopAsked(s) ? "Stopping…" : "Stop");
   const DP = s.devices && s.devices.plan ? s.devices.pico : null;
   if(DP){ // a Pico's session: its time against its plan (campy's recTimeInSec is camera time, not the clock's)
@@ -681,6 +687,13 @@ function copyRate(j, what){
   // been done; nothing while it can't say (just begun, or done and ending)
   if(j.stalled_s!=null) return ", nothing "+what+" for the last "+dur(j.stalled_s);
   return j.speed!=null ? " at "+speedText(j.speed) : "";
+}
+function renderNewer(U, st, left){ // a newer campy is out (campy/update.py): said only while nothing records, nor is left
+  // running (an earlier panel's recording, the Pico, SpikeGLX)
+  $("newer").hidden = !(U && formShown(st) && !left); if($("newer").hidden) return;
+  $("newertitle").textContent = "campy " + U.latest + " is out";
+  $("newertext").textContent = U.text;
+  $("newerwhat").href = U.url; $("newerhow").href = U.how;
 }
 function formShown(st){ return st=="ready" || st=="done" || st=="failed"; } // the start form, above
 function afterNext(st){
@@ -1181,6 +1194,7 @@ $("close").onclick = async () => {
 $("closenow").onclick = async () => {
   if(!confirm("Close the panel now? The recordings not copied yet stay on this computer; each one's post.log says how to copy it by hand.")) return;
   const e = await post("/close", {leave: true}); if(e){ alert(e); return; } closedPage(); };
+$("newerskip").onclick = async () => { const e = await post("/update-skip"); if(e) alert(e); tick(); };
 $("keep").onclick = () => { $("stopdlg").hidden = true; };
 async function stopMode(mode){ $("stopdlg").hidden = true; const e = await post("/stop", {mode}); if(e) alert(e); tick(); }
 $("stopbout").onclick = () => stopMode("bout"); $("stopnow").onclick = () => stopMode("now");

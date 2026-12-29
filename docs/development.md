@@ -47,6 +47,8 @@ Everything lands on `dev` first. `master` is the released campy, and changes onl
   ```
   It moves `master` forward to `dev` and publishes release `v2.1.0` on that commit, with notes listing the pull requests merged since the last release. With no tag it only promotes. It changes nothing if `setup.py`'s version is not the tag's, or if `master` has a commit that `dev` lacks: promotion only ever fast-forwards, because merging or squashing `dev` into `master` would leave the two histories apart, and every later promotion would conflict.
 
+  Within a day, the panel on every computer that reaches GitHub says that this version is out, with a link to the release's page ([Updating campy](install.md#updating-campy)): so its notes start with what a user should know before updating, the changed defaults first. A pre-release is announced to nobody.
+
   It releases whatever `dev` holds at the moment it runs, and doesn't look at CI. So just before running it, check that `dev`'s newest commit is the one you mean to release (the version pull request's merge commit, unless you merged more after it on purpose), that its Tests run passed on that commit itself (the run's `headSha` is the commit `ls-remote` gives), and that `dev`'s log since the last release (here `v2.0.2`) lists the version pull request and the pull requests it names, and no others:
   ```
   git ls-remote origin refs/heads/dev

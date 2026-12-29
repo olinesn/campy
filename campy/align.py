@@ -53,7 +53,7 @@ campy-align wrote for a camera this one doesn't align is set aside
 (aligned.old.csv), so that nothing reads it.
 """
 
-import argparse, ast, csv, hashlib, json, os, sys
+import argparse, ast, csv, glob, hashlib, json, os, sys
 import numpy as np
 
 from campy import newfiles, replug, segments, strictjson, syncmatch, triggercheck
@@ -87,7 +87,7 @@ def ReadMetadata(path):
 			if len(row) == 2:
 				try:
 					meta[row[0]] = ast.literal_eval(row[1])
-				except (ValueError, SyntaxError):
+				except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError): # a damaged file's
 					meta[row[0]] = row[1]
 	return meta
 
@@ -107,6 +107,39 @@ def TimesSha256(folder):
 		except FileNotFoundError:
 			pass
 	return h.hexdigest()
+
+
+def OtherTimes(folder, alignment):
+	"""
+	The camera folders in folder whose frame times are not those that alignment (alignment.json's, already read) was made
+	from, by name: an earlier recording's, in the same folder. A camera it says no frame_times_sha256 of is not one: an
+	earlier campy-align wrote it (Unsaid). Raises OSError when frame times can't be read.
+	"""
+	return [name for name, cam_folder, said in _Said(folder, alignment) if "frame_times_sha256" in said and
+		said["frame_times_sha256"] != TimesSha256(cam_folder)]
+
+
+def Unsaid(folder, alignment):
+	"""The aligned cameras of folder that alignment doesn't say the frame times of: an earlier campy-align's."""
+	return [name for name, _, said in _Said(folder, alignment) if said.get("aligned") and "frame_times_sha256" not in said]
+
+
+def _Said(folder, alignment):
+	# [(its folder's name, its folder, alignment.json's word on it)] of every camera folder that alignment names. By its
+	# frametimes.npy or aligned.csv: a camera that saved no frame has only an earlier recording's aligned.csv
+	found = {os.path.dirname(p) for name in ("frametimes.npy", ALIGNED) for p in
+		glob.glob(os.path.join(glob.escape(str(folder)), "*", name))}
+	cameras, out = alignment.get("cameras"), []
+	for cam_folder in sorted(found):
+		name = os.path.basename(cam_folder)
+		try:
+			known = str(ReadMetadata(os.path.join(cam_folder, "metadata.csv")).get("cameraName", name))
+		except (OSError, ValueError, csv.Error):
+			known = name
+		said = cameras.get(known) if isinstance(cameras, dict) else None
+		if isinstance(said, dict):
+			out.append((name, cam_folder, said))
+	return out
 
 
 def ReadColumns(path):
@@ -743,7 +776,8 @@ def PausesText(pauses, period):
 # ------------------------------------------------------------------ output
 
 def CameraSummary(c):
-	s = {"make": c["make"], "frames": int(len(c["frame"])), "warnings": c["warnings"]}
+	s = {"make": c["make"], "frames": int(len(c["frame"])), "warnings": c["warnings"],
+		"frame_times_sha256": TimesSha256(c["folder"])}
 	if "check" in c:
 		s["trigger_check"] = c["check"]
 		if c["check_why"]:
@@ -764,7 +798,6 @@ def CameraSummary(c):
 		"start_from": c["start_how"],
 		"start_unsure": bool(c["unsure"]),
 		"period_ms_own_clock": round(c["period"] * 1e3, 5),
-		"frame_times_sha256": TimesSha256(c["folder"]),
 		})
 	if c["ratcam"]:
 		s.update({

@@ -500,6 +500,76 @@ def test_an_earlier_recordings_segments_or_later_part_stops_the_recording(tmp_pa
 		newfiles.CheckCamera(configurator.CameraParams(p, 0))
 
 
+@pytest.mark.parametrize("left", ["alignment.json", os.path.join("Camera0", "aligned.csv")])
+def test_an_earlier_recordings_alignment_stops_the_recording_and_is_named(tmp_path, left):
+	# campy-align's files, left once the recording's own were moved away: the new recording's frames are numbered 1, 2, 3,
+	# ... too, so what reads aligned.csv (scripts included) would take it for the new one's. post.json is named with them
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="0.mp4", sessionFolder=False))
+	(tmp_path / "Camera0").mkdir()
+	(tmp_path / "logs").mkdir()
+	(tmp_path / left).write_text("an earlier recording's")
+	(tmp_path / "logs" / "post.json").write_text("{}")
+	before = snapshot(tmp_path)
+	for refuses in (newfiles.Check, newfiles.Claim):
+		with pytest.raises(newfiles.WouldOverwrite) as e:
+			refuses(p)
+		assert os.path.basename(left) in str(e.value) and "  logs{}post.json".format(os.sep) in str(e.value)
+	assert snapshot(tmp_path) == before
+
+
+def test_post_json_alone_does_not_stop_a_recording(tmp_path):
+	# A start that recorded nothing leaves one (its steps skipped), and the next goes into the same folder. It is set aside:
+	# its id would let the new recording be copied over the earlier one's copy
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="0.mp4", sessionFolder=False))
+	(tmp_path / "logs").mkdir()
+	(tmp_path / "logs" / "post.json").write_text("{}")
+	newfiles.Check(p)
+	assert (tmp_path / "logs" / "post.json").exists() # Check changes nothing
+	newfiles.Release(newfiles.Claim(p))
+	assert os.listdir(tmp_path / "logs") == ["post.earlier.json"]
+
+
+def test_a_post_json_that_cannot_be_set_aside_stops_the_recording(tmp_path, monkeypatch):
+	(tmp_path / "logs").mkdir()
+	(tmp_path / "logs" / "post.json").write_text("{}")
+
+	def held(src, dst):
+		raise PermissionError(13, "in use")
+	monkeypatch.setattr(newfiles.os, "replace", held)
+	with pytest.raises(newfiles.WouldOverwrite, match="couldn't be renamed"):
+		newfiles.SetPostAside(str(tmp_path))
+
+
+def test_an_earlier_calibrations_coverage_is_not_the_new_recordings(tmp_path, monkeypatch):
+	# Without a folder for each recording: the new one's viewer and the panel would say "record again" of it from the start.
+	# Its board.toml stays: it is the board calibrat3 will look for
+	from campy import boardcoverage
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="calibration.mp4", sessionFolder=False))
+	report = {"enough": False, "says": "Record this calibration again: Camera0 lost frames.", "missing": [], "again": True,
+		"lost": [{"camera": "Camera0", "frames": 1, "at_s": 3.0}]}
+	(tmp_path / boardcoverage.FILE).write_text(json.dumps(report))
+	(tmp_path / "board.toml").write_text("board_x = 14\n")
+	assert boardcoverage.ReadReport(tmp_path)["again"]
+	newfiles.Release(newfiles.Claim(p))
+	assert boardcoverage.ReadReport(tmp_path) is None and (tmp_path / "board.toml").exists()
+	assert json.loads((tmp_path / "calibration_coverage.earlier.json").read_text()) == report
+	# One that can't be renamed stops no recording
+	(tmp_path / boardcoverage.FILE).write_text(json.dumps(report))
+	real, waits = newfiles.os.replace, []
+
+	def held(src, dst):
+		if str(src).endswith(boardcoverage.FILE):
+			raise PermissionError(13, "in use")
+		real(src, dst)
+	monkeypatch.setattr(newfiles.os, "replace", held)
+	monkeypatch.setattr(newfiles.time, "sleep", waits.append)
+	newfiles.Release(newfiles.Claim(p))
+	assert len(waits) == 10
+
+
 def test_other_videos_parts_do_not_stop_the_recording(tmp_path):
 	# Only the camera's own video's parts: another video's (1.part2.mp4) is
 	# some other file

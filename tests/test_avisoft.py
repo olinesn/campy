@@ -281,9 +281,14 @@ def test_a_recorder_that_wont_close_after_a_failed_start_is_killed_soon_not_afte
 
 
 def test_recorder_that_died_during_the_recording_is_said(tmp_path):
-	a = recorder(tmp_path, name="dies.ini")
+	# It closes when the test says, once campy has seen its audio. Before, it closed 1 s after it started: a campy (or a
+	# stand-in) held up for that second saw no .wav file grow before then, so the start failed (CI's Windows Python 3.12,
+	# 29 December 2026)
+	a = recorder(tmp_path, name="crashes.ini")
 	a.Start(str(tmp_path / "rec"))
-	time.sleep(2)
+	assert a.Running()
+	(tmp_path / "rec" / "audio" / "crash").write_text("")
+	assert a.proc.wait(10) == 4
 	assert not a.Running()
 	assert a.Stop() == "it had closed by itself during the recording (exit code 4)"
 
@@ -1179,7 +1184,7 @@ def test_recorder_closing_by_itself_is_said_at_once_not_at_the_end(tmp_path, hom
 	# Before, a RECORDER that closed during the recording was said only once the cameras had stopped (Devices.After):
 	# a 2-hour session that lost RECORDER 10 minutes in lost the rest of its audio, and nobody heard of it until the end.
 	# The stand-in closes when the test says (crashes.ini), after campy has looked at it running: campy reads a dialog
-	# only while RECORDER runs, and the one that closed by itself 1 s after it started (dies.ini) had closed before
+	# only while RECORDER runs, and a stand-in that closed by itself 1 s after it started had closed before
 	# campy's first look when a busy runner held that look up (CI's Windows Python 3.12, 18 December 2026: "0:01 into
 	# the recording", no dialog)
 	shown = []
@@ -1763,14 +1768,17 @@ def test_a_recording_with_audio(tmp_path, home):
 
 @POSIX
 def test_a_recording_whose_recorder_closes_says_it_at_once_and_records_on(tmp_path, home):
-	# RECORDER closing 1 s in: said while the cameras record (before, only after their last frame), and sent as an
-	# alert by the devices' watch (alerts-devices.log in the recording); the cameras record to the end
+	# RECORDER closing just after its start: said while the cameras record (before, only after their last frame), and
+	# sent as an alert by the devices' watch (alerts-devices.log in the recording); the cameras record to the end
 	config, clips = emu_session(tmp_path, home, 4)
-	(tmp_path / "dies.ini").write_text("")
+	(tmp_path / "crashes.ini").write_text("")
 	with open(config, "a") as f:
-		f.write("avisoft: {{config: {}, exe: {}}}\n".format(json.dumps(str(tmp_path / "dies.ini")),
+		f.write("avisoft: {{config: {}, exe: {}}}\n".format(json.dumps(str(tmp_path / "crashes.ini")),
 			json.dumps(a_program(tmp_path))))
 	proc, lines = start(tmp_path, home, config)
+	# Not before campy has seen its audio, or the start fails; the cameras start only after this line
+	assert wait_for(lines, "Audio: recording into"), "".join(lines)
+	(the_folder(clips) / "audio" / "crash").write_text("")
 	proc.wait(timeout=120)
 	out = "".join(lines)
 	assert proc.returncode == 0, out

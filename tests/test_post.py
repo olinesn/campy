@@ -1072,3 +1072,89 @@ def test_robocopy_copies_unbuffered_not_restartable():
 	command = post.Robocopy(r"D:\data\gatetest\2026-11-30_22-56-54", r"\\server\share\x")
 	assert command[:3] == ["robocopy", r"D:\data\gatetest\2026-11-30_22-56-54", r"\\server\share\x"]
 	assert "/J" in command and "/Z" not in command and "/ZB" not in command and "/E" in command
+
+
+# ------------------------------------------------------------------ another recording in the same folder
+
+def triggered(folder, **times):
+	for name in CAMERAS:
+		write_metadata(folder / name / "metadata.csv", framesWritten=40, cameraTrigger="Line3", cameraMake="flir")
+		frame_times(folder / name, frames=40, **times)
+
+
+def test_another_recordings_steps_are_not_taken_for_this_ones(tmp_path):
+	# sessionFolder false: the earlier recording's files moved away, its logs/post.json, alignment.json and aligned.csv not.
+	# "align" and "copy" were then done already for the new one: aligned by the earlier frames, and never copied
+	folder, nas = recording(tmp_path), tmp_path / "nas"
+	triggered(folder)
+	settings, only = {"copy": {"to": str(nas)}}, ["align", "copy"]
+	first = post.Run(str(folder), settings, only=only)
+	assert [first[s][0] for s in only] == ["done", "done"]
+	earlier, id_ = (nas / folder.name / "Camera0" / "frametimes.npy").read_bytes(), post.Load(str(folder))["id"]
+	assert all(r[1].startswith("done already") for r in post.Run(str(folder), settings, only=only).values())
+	triggered(folder, missed=[21]) # another recording, as many frames
+	again = post.Run(str(folder), settings, only=only)
+	assert again["align"][0] == "done" and "pulses" in again["align"][1]
+	rows = list(csv.DictReader(open(folder / "Camera0" / "aligned.csv", newline="")))
+	assert [int(r["trigger"]) for r in rows] == [k for k in range(1, 42) if k != 21]
+	# The earlier recording's copy, perhaps its only one, is not written over
+	assert again["copy"][0] == "failed" and "already holds another recording's files" in again["copy"][1]
+	assert (nas / folder.name / "Camera0" / "frametimes.npy").read_bytes() == earlier
+	assert post.Load(str(folder))["id"] != id_
+	assert "another recording's" in (folder / "logs" / "post.log").read_text()
+	assert post.Run(str(folder), settings, only=["align"])["align"][1].startswith("done already") # it is this one's now
+
+
+def test_another_recording_that_did_not_stop_cleanly_does_not_keep_the_earlier_ones_id(tmp_path):
+	folder = recording(tmp_path)
+	triggered(folder)
+	post.Run(str(folder), {}, only=["align"])
+	id_ = post.Load(str(folder))["id"]
+	triggered(folder, missed=[21])
+	(folder / "launcher.json").write_text(json.dumps({"parts": {"acquire": {"state": "ended", "exit_code": 1}}}))
+	assert post.Run(str(folder), {}, only=["align"])["align"][0] == "skipped"
+	assert post.Load(str(folder))["id"] != id_
+
+
+def test_an_older_campys_steps_stay_done_and_it_is_said_that_they_cannot_be_told(tmp_path):
+	# post.json and alignment.json as campy 2.14.0 left them: neither says of which frame times. A recording's
+	# alignment doesn't change because campy was updated
+	folder = recording(tmp_path)
+	triggered(folder)
+	post.Run(str(folder), {"run": ["exit 0"]}, only=["align", "run"])
+	state = post.Load(str(folder))
+	del state["frame_times_sha256"]
+	post.Save(str(folder), state)
+	summary = json.loads((folder / "alignment.json").read_text())
+	for c in summary["cameras"].values():
+		del c["frame_times_sha256"]
+	(folder / "alignment.json").write_text(json.dumps(summary))
+	before = (folder / "alignment.json").read_bytes()
+	again = post.Run(str(folder), {"run": ["exit 0"]}, only=["align", "run"])
+	assert all(r[1].startswith("done already") for r in again.values()) and post.Load(str(folder))["id"] == state["id"]
+	assert (folder / "alignment.json").read_bytes() == before
+	assert "doesn't say which frame times it is of" in (folder / "logs" / "post.log").read_text()
+
+
+def test_a_camera_deleted_from_a_recording_leaves_it_the_same_recording(tmp_path):
+	folder = recording(tmp_path)
+	triggered(folder)
+	post.Run(str(folder), {"run": ["exit 0"]}, only=["run"])
+	shutil.rmtree(folder / "Camera1")
+	assert post.Run(str(folder), {"run": ["exit 0"]}, only=["run"])["run"][1].startswith("done already")
+
+
+def test_frame_times_held_by_another_program_run_no_step_and_change_nothing(tmp_path, monkeypatch):
+	folder = recording(tmp_path)
+	triggered(folder)
+	post.Run(str(folder), {"run": ["exit 0"]}, only=["run"])
+	id_ = post.Load(str(folder))["id"]
+
+	def held(path):
+		raise PermissionError(13, "Permission denied")
+	monkeypatch.setattr(post.align, "TimesSha256", held)
+	monkeypatch.setattr(post, "REPLACE_WAIT_S", 0)
+	before = (folder / "logs" / "post.json").read_bytes()
+	state, why = post.Run(str(folder), {"run": ["exit 0"]}, only=["run"], force=True)["run"]
+	assert state == "failed" and "can't be read" in why and "can't be read" in (folder / "logs" / "post.log").read_text()
+	assert (folder / "logs" / "post.json").read_bytes() == before and post.Load(str(folder))["id"] == id_

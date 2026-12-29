@@ -46,9 +46,9 @@ import collections, math, os, threading, time
 
 import numpy as np
 
-from campy import livefeed, strictjson
+from campy import livefeed, newfiles, strictjson
 
-FILE = "calibration_coverage.json" # in the recording's folder: the panel reads it, and it stays with the videos
+FILE = newfiles.COVERAGE # in the recording's folder: the panel reads it, and it stays with the videos
 GRID = 8 # cells a side, as calibrat3's coverageFraction
 MIN_CORNERS = 6 # in a camera's view, for it to be usable (calibrat3's --min-corners)
 MIN_COMMON = 10 # the same corners in both cameras, for a shared view (calibrat3's --min-covisible)
