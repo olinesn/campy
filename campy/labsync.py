@@ -531,7 +531,7 @@ def CameraName(cam_folder):
 	name = os.path.basename(cam_folder)
 	try:
 		return str(align.ReadMetadata(os.path.join(cam_folder, "metadata.csv")).get("cameraName", name))
-	except OSError:
+	except (OSError, ValueError, csv.Error):
 		return name
 
 

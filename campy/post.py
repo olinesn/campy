@@ -1916,32 +1916,73 @@ def Save(folder, state):
 
 def FrameTimes(folder):
 	"""{camera's folder: its frame times' SHA-256 (align.TimesSha256)}: which recording this is. Raises OSError when they
-	can't be read."""
-	left = [REPLACE_TRIES]
-	return {os.path.basename(os.path.dirname(path)): ReadHeld(align.TimesSha256, os.path.dirname(path), left) for path in
-		sorted(glob.glob(os.path.join(glob.escape(folder), "*", "frametimes.npy")))}
+	can't be read, or a folder there can't be looked into."""
+	left, times = [REPLACE_TRIES], {}
+	for name in sorted(os.listdir(folder)):
+		path = os.path.join(folder, name)
+		try:
+			ReadHeld(os.stat, os.path.join(path, "frametimes.npy"), left)
+		except (FileNotFoundError, NotADirectoryError):
+			continue
+		times[name] = ReadHeld(align.TimesSha256, path, left)
+	return times
 
 
 def Another(before, now):
 	"""
-	Whether post.json's steps are another recording's, made in the same folder: before, the FrameTimes they ran on (None: an
-	earlier campy didn't say, so it can't be told), now, this one's. A camera deleted since leaves it the same recording.
+	Whether post.json's steps are another recording's, made in the same folder: before, the FrameTimes they ran on, now, this
+	one's. The same recording has no frame times that it hadn't then: fewer when a camera's folder was deleted since, under
+	another name when one was renamed. With no camera left it can't be told from a recording without video, and counts as
+	another: then its steps run again, and its own copy is refused, where the other mistake would replace a recording's copy.
 	"""
-	if not isinstance(before, dict) or before == now:
-		return False
-	both = set(before) & set(now)
-	return not both or any(before[name] != now[name] for name in both)
+	return before != now and (not now or not set(now.values()) <= set(before.values()))
 
 
-def AlignedNow(folder):
-	"""Whether alignment.json says that it was made from the frame times here. If not, the align step isn't done, whatever
-	post.json says: an earlier campy's names no frame times."""
+def ReadAlignment(folder):
+	"""alignment.json, or None when there is none to go by."""
 	try:
 		with open(os.path.join(folder, "alignment.json"), encoding="utf-8") as f:
 			data = strictjson.load(f)
-		return isinstance(data, dict) and not align.OtherTimes(folder, data) and not align.Unsaid(folder, data)
-	except (OSError, ValueError):
-		return False
+	except (OSError, ValueError, RecursionError): # the last: nested too deep
+		return None
+	return data if isinstance(data, dict) else None
+
+
+def AlignedNow(folder):
+	"""Whether alignment.json was made from the frame times here. If not, the align step isn't done, whatever post.json says:
+	an earlier campy's names no frame times. When they can't be read, what was done stays done."""
+	data = ReadAlignment(folder)
+	try:
+		return data is not None and not align.OtherTimes(folder, data) and not align.Unsaid(folder, data)
+	except OSError:
+		return True
+
+
+def ThisRecordings(folder, state, log):
+	"""
+	(post.json's state for the recording in folder, None), or (state, why it can't be told whose it is). Another recording's,
+	made in the same folder before, is replaced by an empty one, saved at once: Id and the copy step read it from the disk.
+	"""
+	before = state.get("frame_times_sha256")
+	before = before if isinstance(before, dict) and all(isinstance(v, str) for v in before.values()) else None
+	try:
+		times = FrameTimes(folder)
+		data = ReadAlignment(folder) if before is None else None
+		another = bool(data and align.OtherTimes(folder, data)) if before is None else Another(before, times)
+	except OSError as e:
+		return state, None if before is None else "the cameras' frame times can't be read ({}), so it can't be told whether " \
+			"logs/post.json, with what is done and which copy is this recording's, is this one's".format(e.strerror or e)
+	if another:
+		log.Say("logs/post.json is another recording's, made in this folder before: every step runs again for this one.")
+		state = {"schema": 1, "steps": {}, "frame_times_sha256": times} # a new id, so never copied into the other's copy
+		Save(folder, state)
+	elif before is None and (state.get("id") or state.get("steps")):
+		# Not stamped with these frame times: it would then say for good that it is this one's
+		log.Say("logs/post.json is an earlier campy's, and doesn't say which frame times it is of. If another recording was "
+			"made in this folder since, what it calls done is not this one's: move logs/post.json away, and run the steps again.")
+	elif before is None:
+		state["frame_times_sha256"] = times
+	return state, None
 
 
 def StepLine(step, state, message):
@@ -1983,16 +2024,11 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 	# let go by Run
 	log = Log(folder, out)
 	state = Load(folder)
-	try:
-		times = FrameTimes(folder)
-	except OSError as e:
-		log.Say("The cameras' frame times can't be read ({}), so whether logs/post.json is of this recording can't be "
-			"told.".format(e.strerror or e))
-	else:
-		if Another(state.get("frame_times_sha256"), times):
-			log.Say("logs/post.json is another recording's, made in this folder before: every step runs again for this one.")
-			state = {"schema": 1, "steps": {}} # no id either: this one is never copied into the other's copy (OtherCopy)
-		state["frame_times_sha256"] = times
+	state, untold = ThisRecordings(folder, state, log)
+	if untold:
+		log.Say("Post-steps not run: {}. Run them again once they can be read, or move logs/post.json away first to run every "
+			"step anew.".format(untold))
+		return {step: ("failed", untold) for step in STEPS if only is None or step in only} # post.json stays as it was
 	results = {}
 	copied = {} # the copy step's check (StepCopy's details)
 	counts = {"copier": None, "checked": 0} # how far the copy step has got, for its lock (CopyCount)

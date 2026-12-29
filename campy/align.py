@@ -87,7 +87,7 @@ def ReadMetadata(path):
 			if len(row) == 2:
 				try:
 					meta[row[0]] = ast.literal_eval(row[1])
-				except (ValueError, SyntaxError):
+				except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError): # a damaged file's
 					meta[row[0]] = row[1]
 	return meta
 
@@ -112,8 +112,8 @@ def TimesSha256(folder):
 def OtherTimes(folder, alignment):
 	"""
 	The camera folders in folder whose frame times are not those that alignment (alignment.json's, already read) was made
-	from, by name: an earlier recording's, in the same folder. A camera it says no frame_times_sha256 of is not one: it
-	wasn't aligned, or an earlier campy-align wrote it (Unsaid). Raises OSError when frame times can't be read.
+	from, by name: an earlier recording's, in the same folder. A camera it says no frame_times_sha256 of is not one: an
+	earlier campy-align wrote it (Unsaid). Raises OSError when frame times can't be read.
 	"""
 	return [name for name, cam_folder, said in _Said(folder, alignment) if "frame_times_sha256" in said and
 		said["frame_times_sha256"] != TimesSha256(cam_folder)]
@@ -776,7 +776,8 @@ def PausesText(pauses, period):
 # ------------------------------------------------------------------ output
 
 def CameraSummary(c):
-	s = {"make": c["make"], "frames": int(len(c["frame"])), "warnings": c["warnings"]}
+	s = {"make": c["make"], "frames": int(len(c["frame"])), "warnings": c["warnings"],
+		"frame_times_sha256": TimesSha256(c["folder"])}
 	if "check" in c:
 		s["trigger_check"] = c["check"]
 		if c["check_why"]:
@@ -797,7 +798,6 @@ def CameraSummary(c):
 		"start_from": c["start_how"],
 		"start_unsure": bool(c["unsure"]),
 		"period_ms_own_clock": round(c["period"] * 1e3, 5),
-		"frame_times_sha256": TimesSha256(c["folder"]),
 		})
 	if c["ratcam"]:
 		s.update({

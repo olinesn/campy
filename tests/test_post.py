@@ -1142,7 +1142,7 @@ def test_a_camera_deleted_from_a_recording_leaves_it_the_same_recording(tmp_path
 	assert post.Run(str(folder), {"run": ["exit 0"]}, only=["run"])["run"][1].startswith("done already")
 
 
-def test_frame_times_held_by_another_program_leave_the_steps_as_they_are(tmp_path, monkeypatch):
+def test_frame_times_held_by_another_program_run_no_step_and_change_nothing(tmp_path, monkeypatch):
 	folder = recording(tmp_path)
 	triggered(folder)
 	post.Run(str(folder), {"run": ["exit 0"]}, only=["run"])
@@ -1152,6 +1152,7 @@ def test_frame_times_held_by_another_program_leave_the_steps_as_they_are(tmp_pat
 		raise PermissionError(13, "Permission denied")
 	monkeypatch.setattr(post.align, "TimesSha256", held)
 	monkeypatch.setattr(post, "REPLACE_WAIT_S", 0)
-	assert post.Run(str(folder), {"run": ["exit 0"]}, only=["run"])["run"][1].startswith("done already")
-	assert post.Load(str(folder))["id"] == id_
-	assert "can't be read" in (folder / "logs" / "post.log").read_text()
+	before = (folder / "logs" / "post.json").read_bytes()
+	state, why = post.Run(str(folder), {"run": ["exit 0"]}, only=["run"], force=True)["run"]
+	assert state == "failed" and "can't be read" in why and "can't be read" in (folder / "logs" / "post.log").read_text()
+	assert (folder / "logs" / "post.json").read_bytes() == before and post.Load(str(folder))["id"] == id_
