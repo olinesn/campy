@@ -6,7 +6,10 @@ section), and again by hand:
 
 Each step is logged (<folder>/logs/post.log, shown as [post] lines) and its
 result kept in <folder>/logs/post.json, so running them again does only what
-is not done yet. In order:
+is not done yet. post.json also keeps which frame times they ran on
+(frame_times_sha256): when another recording was made in the same folder since
+(sessionFolder false), none of them is done, and it gets an id of its own
+(Another). In order:
 
 remux    each fragmented MP4 (fragmentedVideo, campy's default: readable after
          a crash) becomes a plain MP4, faststart, without re-encoding:
@@ -1911,6 +1914,36 @@ def Save(folder, state):
 	ReplaceRetry(tmp, path) # Windows: refused while another program has post.json open
 
 
+def FrameTimes(folder):
+	"""{camera's folder: its frame times' SHA-256 (align.TimesSha256)}: which recording this is. Raises OSError when they
+	can't be read."""
+	left = [REPLACE_TRIES]
+	return {os.path.basename(os.path.dirname(path)): ReadHeld(align.TimesSha256, os.path.dirname(path), left) for path in
+		sorted(glob.glob(os.path.join(glob.escape(folder), "*", "frametimes.npy")))}
+
+
+def Another(before, now):
+	"""
+	Whether post.json's steps are another recording's, made in the same folder: before, the FrameTimes they ran on (None: an
+	earlier campy didn't say, so it can't be told), now, this one's. A camera deleted since leaves it the same recording.
+	"""
+	if not isinstance(before, dict) or before == now:
+		return False
+	both = set(before) & set(now)
+	return not both or any(before[name] != now[name] for name in both)
+
+
+def AlignedNow(folder):
+	"""Whether alignment.json says that it was made from the frame times here. If not, the align step isn't done, whatever
+	post.json says: an earlier campy's names no frame times."""
+	try:
+		with open(os.path.join(folder, "alignment.json"), encoding="utf-8") as f:
+			data = strictjson.load(f)
+		return isinstance(data, dict) and not align.OtherTimes(folder, data) and not align.Unsaid(folder, data)
+	except (OSError, ValueError):
+		return False
+
+
 def StepLine(step, state, message):
 	"""A step's result, as its line in post.log ("copy: done, ..."): post's own (Steps), and the panel's copies'
 	(copyqueue)."""
@@ -1950,6 +1983,16 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 	# let go by Run
 	log = Log(folder, out)
 	state = Load(folder)
+	try:
+		times = FrameTimes(folder)
+	except OSError as e:
+		log.Say("The cameras' frame times can't be read ({}), so whether logs/post.json is of this recording can't be "
+			"told.".format(e.strerror or e))
+	else:
+		if Another(state.get("frame_times_sha256"), times):
+			log.Say("logs/post.json is another recording's, made in this folder before: every step runs again for this one.")
+			state = {"schema": 1, "steps": {}} # no id either: this one is never copied into the other's copy (OtherCopy)
+		state["frame_times_sha256"] = times
 	results = {}
 	copied = {} # the copy step's check (StepCopy's details)
 	counts = {"copier": None, "checked": 0} # how far the copy step has got, for its lock (CopyCount)
@@ -2030,7 +2073,7 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 			if "copy" in fresh.get("steps", {}):
 				state["steps"]["copy"] = fresh["steps"]["copy"]
 		before = state["steps"].get(step, {})
-		if before.get("state") == "done" and not force:
+		if before.get("state") == "done" and not force and (step != "align" or AlignedNow(folder)):
 			results[step] = ("done", "done already, {}".format(before.get("time")))
 			log.Say("{}: done already ({}).".format(step, before.get("message")))
 			continue

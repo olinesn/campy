@@ -1491,3 +1491,107 @@ def test_a_free_running_camera_is_left_out_without_a_word(rec):
 	align.Run(str(rec), log=lambda *_: None)
 	out, _, s = run(rec)
 	assert list(s) == ["CamA"] and out["status"] == "ok"
+
+
+# ------------------------------------------------------------------ an earlier recording's alignment, in the same folder
+
+def another_recording(rec, missed):
+	"""
+	Another recording into the folder of one that campy-align has run on (sessionFolder: false), the first one's own files
+	moved away: CamA without a frame for the triggers missed. aligned.csv and alignment.json stay. Returns {frame: its trigger}.
+	"""
+	kept = (rec / "CamA" / "aligned.csv").read_bytes()
+	for path in (rec / "CamA").iterdir():
+		path.unlink()
+	(rec / "CamA").rmdir()
+	true = triggered_camera(rec, "CamA", 1, SECONDS * 60 - 1 + len(missed), missed=missed, seed=9)
+	(rec / "CamA" / "aligned.csv").write_bytes(kept)
+	return true
+
+
+def test_an_earlier_recordings_alignment_vouches_for_no_camera_of_this_one(rec):
+	# As many frames as the earlier recording, numbered 1 to n too, so aligned.csv and alignment.json fit each other. But
+	# this one's camera missed trigger 21: every frame after it is one period off by the earlier alignment
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board, seconds=SECONDS + 1)
+	cameras(rec)
+	session(rec, board)
+	assert run(rec)[2]["CamA"]["verdict"] == "meets"
+	true = another_recording(rec, [21])
+	out, text, s = run(rec)
+	off, status = camera_off_ms(rec, "CamA", true)
+	assert off == {0.0, -16.7} and status == {"unsure"}
+	assert s["CamA"]["verdict"] == out["status"] == "not verified"
+	(w,) = s["CamA"]["not_verified"]
+	assert "alignment.json is not of CamA's frame times" in w["why"] and "Run campy-align again" in w["why"] and w["why"] in text
+	assert labsync.Main([str(rec), "--no-session"]) == 1
+	align.Run(str(rec), log=lambda *_: None) # what it says to do
+	assert run(rec)[2]["CamA"]["verdict"] == "meets"
+	assert camera_off_ms(rec, "CamA", true) == ({0.0}, {"fit"})
+
+
+def test_a_camera_that_saved_no_frame_has_no_earlier_recordings_lab_times(rec):
+	# Its empty frametimes.npy is removed as the recording ends (newfiles.Release), and the earlier aligned.csv is still there
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	for name in ("frametimes.npy", "hosttimes.npy"):
+		(rec / "CamA" / name).unlink()
+	_, _, s = run(rec)
+	assert s["CamA"]["verdict"] == "not verified"
+
+
+def test_an_alignment_of_one_cameras_earlier_frames_vouches_for_none(rec):
+	# CamB was placed by arrival times against the earlier CamA's, or is itself the earlier recording's, left behind
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board, seconds=SECONDS + 1)
+	triggered_camera(rec, "CamB", 31, SECONDS * 60 - 1, seed=5)
+	cameras(rec)
+	assert {n: c["verdict"] for n, c in run(rec)[2].items()} == dict(CamA="meets", CamB="meets")
+	another_recording(rec, [21])
+	assert {n: c["verdict"] for n, c in run(rec)[2].items()} == dict(CamA="not verified", CamB="not verified")
+
+
+def test_an_earlier_recordings_refusal_is_not_said_of_this_ones_camera(rec):
+	# The earlier CamB ran slow and was refused; this one's hasn't been looked at
+	slow_recording(rec, {"CamB": 30}, ("CamA",))
+	align.Run(str(rec), log=lambda *_: None)
+	assert "campy-align: " in run(rec)[2]["CamB"]["recorder_to_board"]["problem"]
+	another_recording(rec, [21])
+	b = run(rec)[2]["CamB"]
+	assert b["verdict"] == "no match" and b["recorder_to_board"]["problem"] == "it has no aligned.csv: run campy-align"
+
+
+def test_an_alignment_that_does_not_say_its_frame_times_keeps_its_verdict_and_says_so(rec):
+	# campy 2.14.0's: it checked the trigger, and didn't write frame_times_sha256
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+	path = rec / "alignment.json"
+	data = json.loads(path.read_text())
+	del data["cameras"]["CamA"]["frame_times_sha256"]
+	path.write_text(json.dumps(data))
+	out, text, s = run(rec)
+	assert s["CamA"]["verdict"] == "meets" and out["status"] == "ok"
+	(note,) = [n for n in s["CamA"]["notes"] if "which frame times" in n]
+	assert "Run campy-align again" in note and note in text
+	align.Run(str(rec), log=lambda *_: None)
+	assert not [n for n in run(rec)[2]["CamA"]["notes"] if "which frame times" in n]
+
+
+def test_frame_times_that_cannot_be_read_vouch_for_no_camera(rec, monkeypatch):
+	# Another program holds frametimes.npy (Windows): not a crash, nor "meets"
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	cameras(rec)
+
+	def held(folder):
+		raise PermissionError(13, "Permission denied")
+	monkeypatch.setattr(align, "TimesSha256", held)
+	_, _, s = run(rec)
+	assert s["CamA"]["verdict"] == "not verified" and "can't be read (Permission denied)" in s["CamA"]["not_verified"][0]["why"]

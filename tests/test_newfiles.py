@@ -500,6 +500,35 @@ def test_an_earlier_recordings_segments_or_later_part_stops_the_recording(tmp_pa
 		newfiles.CheckCamera(configurator.CameraParams(p, 0))
 
 
+@pytest.mark.parametrize("left", ["alignment.json", os.path.join("Camera0", "aligned.csv")])
+def test_an_earlier_recordings_alignment_stops_the_recording_and_is_named(tmp_path, left):
+	# campy-align's files, left once the recording's own were moved away: the new recording's frames are numbered 1, 2, 3,
+	# ... too, so what reads aligned.csv (scripts included) would take it for the new one's. post.json is named with them
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="0.mp4", sessionFolder=False))
+	(tmp_path / "Camera0").mkdir()
+	(tmp_path / "logs").mkdir()
+	(tmp_path / left).write_text("an earlier recording's")
+	(tmp_path / "logs" / "post.json").write_text("{}")
+	before = snapshot(tmp_path)
+	for refuses in (newfiles.Check, newfiles.Claim):
+		with pytest.raises(newfiles.WouldOverwrite) as e:
+			refuses(p)
+		assert os.path.basename(left) in str(e.value) and "  logs{}post.json".format(os.sep) in str(e.value)
+	assert snapshot(tmp_path) == before
+
+
+def test_post_json_alone_does_not_stop_a_recording(tmp_path):
+	# A start that recorded nothing leaves one (its steps skipped), and the next goes into the same folder. post itself
+	# tells another recording's (tests/test_post.py)
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="0.mp4", sessionFolder=False))
+	(tmp_path / "logs").mkdir()
+	(tmp_path / "logs" / "post.json").write_text("{}")
+	newfiles.Check(p)
+	newfiles.Release(newfiles.Claim(p))
+
+
 def test_other_videos_parts_do_not_stop_the_recording(tmp_path):
 	# Only the camera's own video's parts: another video's (1.part2.mp4) is
 	# some other file

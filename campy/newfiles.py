@@ -30,7 +30,9 @@ PC, 2026-10-18). Now:
 - campy-acquire stops before it looks for cameras when any of those files is
   there, whatever preflight is set to, and says which and what to do (Check;
   a new session folder holds none). segments.csv and the later parts count
-  too, though they are not claimed below (LaterFiles).
+  too, though they are not claimed below (LaterFiles), and so do
+  campy-align's aligned.csv and alignment.json, made from an earlier
+  recording (AlignmentFiles).
 - Before the camera processes start, it makes every one of them, empty, each
   only if it is not there (Claim, O_EXCL). Of two campys started into the
   same folder, only one gets them; the other stops, and removes only the
@@ -176,6 +178,17 @@ def LaterFiles(cam_params):
 	return found + [os.path.join(VideoFolder(cam_params), name) for _, name in sorted(parts)]
 
 
+def AlignmentFiles(params):
+	"""
+	campy-align's files already there, an earlier recording's whose own files were moved away. The new recording's frames
+	are numbered 1, 2, 3, ... too, so whatever reads aligned.csv would take it for the new one's.
+	"""
+	from campy import configurator
+	paths = [os.path.join(params["videoFolder"], "alignment.json")]
+	paths += [os.path.join(CameraFolder(configurator.CameraParams(params, n)), "aligned.csv") for n in range(params["numCams"])]
+	return [path for path in paths if os.path.lexists(path)]
+
+
 def RecordingFiles(params):
 	# Every file a recording with these params writes, as (path, n_cam), n_cam
 	# None for trigger.json, session.json, alerts.log, NOT_A_RECORDING.txt and sync.json (with syncPin)
@@ -189,12 +202,16 @@ def RecordingFiles(params):
 
 
 def Existing(params):
-	# The recording's files already there: RecordingFiles' and LaterFiles'
+	# The recording's files already there: RecordingFiles' and LaterFiles', and AlignmentFiles'. With any of them
+	# campy-session post's logs/post.json, named so that it is moved away too. Not alone: a start that recorded nothing
+	# leaves one, which must not stop the next, and post itself tells another recording's (post.Another)
 	from campy import configurator
 	existing = [path for path, n in RecordingFiles(params) if os.path.lexists(path)]
 	for n in range(params["numCams"]):
 		existing += LaterFiles(configurator.CameraParams(params, n))
-	return existing
+	existing += AlignmentFiles(params)
+	post = os.path.join(params["videoFolder"], "logs", "post.json")
+	return existing + [post] if existing and os.path.lexists(post) else existing
 
 
 def Key(path):

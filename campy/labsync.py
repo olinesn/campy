@@ -38,7 +38,10 @@ estimate and the verdict against its target (the lab clock design's accuracy tar
   not verified  part of the stream falls in a gap or holdover (the box's, or the recorder's own sync line): bridged;
                 or outside the box's fit: no lab time there; or a camera whose first trigger campy-align isn't sure of
                 (alignment.json: its start could be off by one, was assumed, or isn't tied to the trigger's start), or
-                that it couldn't clear of having run slower than the trigger (trigger_check: unconfirmed)
+                that it couldn't clear of having run slower than the trigger (trigger_check: unconfirmed); or every
+                camera, when alignment.json was made from other frame times than are here (frame_times_sha256): an
+                earlier recording's, in the same folder. One from a campy that didn't write that keeps its verdict,
+                with a note that it can't be told (TIMES_UNSAID)
   fails         the error is over the target, over the whole stream or in any one stretch of about 30 s (worst_stretch
                 says which: 30 s is under 1% of an hour, so the whole stream's 99th percentile can't show it)
   no lab time   no usable iobox-clock.json (missing, refused by the box, for another recording, or 37 s off)
@@ -96,6 +99,9 @@ OFF_RATE_PPM = 1000.0 # a recorder clock this far off its stated rate: its state
 # Beside each recorder's verdict: what neither it nor the error includes (syncmatch.NO_DATA_DELAY)
 SYNC_INPUT_ONLY = "its sync input's times only: how late its own data (sound, voltage) sits in the file against that " \
 	"input isn't measured, and isn't in the error or the verdict"
+# Beside the verdict of a camera whose alignment.json has no frame_times_sha256
+TIMES_UNSAID = "alignment.json is an earlier campy's, and doesn't say which frame times it was made from: if another " \
+	"recording was made in this folder since, these lab times are wrong. Run campy-align again to be sure"
 VERDICT_ORDER = ("meets", "reported", "not verified", "fails", "no match", "no lab time")
 
 
@@ -233,8 +239,11 @@ def Quoted(text):
 def Alignment(folder):
 	"""
 	(alignment.json, why it can't be gone by). Read once, for every camera: campy-align can be writing it again
-	meanwhile, and two readings would be of two runs.
+	meanwhile, and two readings would be of two runs. One made from other frame times than a camera's here is an earlier
+	recording's, in the same folder (sessionFolder: false), and is gone by for none of them: its cameras were placed
+	against each other. Both recordings' frames are numbered 1 to n, so nothing else in it need differ.
 	"""
+	from campy import align
 	try:
 		with open(os.path.join(folder, "alignment.json"), encoding="utf-8") as f:
 			data = strictjson.load(f)
@@ -242,8 +251,17 @@ def Alignment(folder):
 		return None, "alignment.json can't be read ({})".format(e.strerror or e)
 	except (ValueError, RecursionError): # the second: nested too deep
 		return None, "alignment.json was cut short"
-	return (data, None) if isinstance(data, dict) and isinstance(data.get("cameras"), dict) else (None,
-		"alignment.json doesn't describe the cameras")
+	if not isinstance(data, dict) or not isinstance(data.get("cameras"), dict):
+		return None, "alignment.json doesn't describe the cameras"
+	try:
+		other = align.OtherTimes(folder, data)
+	except OSError as e:
+		return None, "a camera's frame times can't be read ({}), so nothing says that alignment.json is of them".format(
+			e.strerror or e)
+	if other:
+		return None, "alignment.json is not of {} frame times (an earlier recording's, in the same folder?)".format(
+			", ".join(Quoted(name) + "'s" for name in other))
+	return data, None
 
 
 def Unplaced(folder, alignment):
@@ -942,6 +960,7 @@ def Run(argv=None, say=print):
 	if rule is None and rule_problem is None:
 		rule_problem = "neither sync.json nor campy-box's cameras.json says when the trigger's frames rise"
 	alignment, unread_alignment = Alignment(folder)
+	unsaid = align.Unsaid(folder, alignment) if alignment is not None else []
 	unplaced = Unplaced(folder, alignment)
 	cameras = [(name, cam) for name, cam in Cameras(folder) if name not in unplaced]
 	todo = [("audio", n, w, ch) for n, w, ch in AudioFiles(folder)]
@@ -953,6 +972,8 @@ def Run(argv=None, say=print):
 				[], "no match"))
 			continue
 		record, rows = CameraStream(folder, name, cam, cf, rule, alignment, unread_alignment)
+		if name in unsaid:
+			record["notes"].append(TIMES_UNSAID)
 		streams.append(record)
 		if rows:
 			files[name + SUFFIX] = rows
