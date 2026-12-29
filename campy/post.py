@@ -254,11 +254,30 @@ def NothingRecorded(folder):
 
 def CleanStop(folder):
 	"""(clean, why not): whether the recording in folder stopped cleanly."""
+	left = [REPLACE_TRIES]
+
+	def Read(read, path):
+		# A file that can't be opened for a moment (Windows: an antivirus scanner or a copy program holds it) is tried
+		# again, for ~5 s over all the files. The steps after a recording were skipped for one held as it ended
+		while True:
+			try:
+				return read(path)
+			except FileNotFoundError:
+				raise
+			except OSError:
+				left[0] -= 1
+				if left[0] <= 0:
+					raise
+				time.sleep(REPLACE_WAIT_S)
+
+	def Launcher(path):
+		with open(path) as f:
+			return strictjson.load(f)
+
 	launcher = os.path.join(folder, "launcher.json")
 	if os.path.isfile(launcher):
 		try:
-			with open(launcher) as f:
-				status = strictjson.load(f)
+			status = Read(Launcher, launcher)
 		except (OSError, ValueError) as e:
 			return False, "its launcher.json cannot be read ({})".format(e)
 		if status.get("video") is False:
@@ -283,7 +302,12 @@ def CleanStop(folder):
 	if not cameras:
 		return False, "it has no camera folders with a metadata.csv"
 	for name, meta in cameras.items():
-		values = Metadata(meta)
+		try:
+			values = Read(Metadata, meta)
+		except OSError as e:
+			problems.append("whether {} closed its video can't be told: its metadata.csv can't be read ({})".format(name,
+				e.strerror or e))
+			continue
 		if "framesWritten" not in values:
 			problems.append("{} stopped without closing (no totals in its metadata.csv)".format(name))
 		for key in ("cameraError", "videoError", "frameTimesError"):
@@ -301,14 +325,15 @@ def Cameras(folder):
 
 
 def Metadata(path):
-	# metadata.csv's key, value rows (campy writes one per line)
+	# metadata.csv's key, value rows (campy writes one per line); none without the file. OSError when it is there and
+	# can't be opened (another program holds it): that is not a camera without totals
 	values = {}
 	try:
 		with newfiles.ReadMetadataText(path) as f:
 			for row in csv.reader(f):
 				if len(row) >= 2 and row[0]:
 					values[row[0]] = row[1]
-	except (OSError, csv.Error):
+	except (FileNotFoundError, csv.Error):
 		pass
 	return values
 
