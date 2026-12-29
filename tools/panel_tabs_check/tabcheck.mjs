@@ -28,7 +28,8 @@ function check(ok, what){ log(ok ? 'PASS' : 'FAIL', what); if(!ok) failures++; }
 const config = spawnSync(PY, [path.join(HERE, 'make_config.py'), WT, run], {encoding: 'utf8'}).stdout.trim();
 const home = path.join(run, 'home');
 const browserSh = path.join(run, 'browser.sh');
-const profArg = which == 'firefox' ? `--profile "${prof}"` : `--user-data-dir="${prof}"`;
+// --use-mock-keychain: the panel runs browser.sh under a HOME with no keychain, where macOS would ask for one
+const profArg = which == 'firefox' ? `--profile "${prof}"` : `--user-data-dir="${prof}" --use-mock-keychain`;
 fs.writeFileSync(browserSh, `#!/bin/sh\necho "$(date +%T) $1" >> "${run}/opened.txt"\nexec "${BIN}" ${profArg} "$1"\n`);
 fs.chmodSync(browserSh, 0o755);
 const env = {...process.env, PYTHONPATH: WT, PYTHONUNBUFFERED: '1', HOME: home, USERPROFILE: home,
@@ -65,7 +66,7 @@ if(which == 'firefox'){
 } else {
   const json = async (p, method = 'GET') => (await fetch(`http://127.0.0.1:${DBG}${p}`, {method})).json();
   launch = async (...extra) => {
-    browser = spawn(BIN, [`--user-data-dir=${prof}`, `--remote-debugging-port=${DBG}`, '--no-first-run',
+    browser = spawn(BIN, [`--user-data-dir=${prof}`, `--remote-debugging-port=${DBG}`, '--no-first-run', '--use-mock-keychain',
       '--no-default-browser-check', '--disable-features=Translate', ...(extra.length ? extra : ['about:blank'])], {stdio: 'ignore'});
     for(let i = 0; i < 100; i++){ try { await json('/json/version'); break; } catch(e) { await sleep(200); } } };
   await launch();
