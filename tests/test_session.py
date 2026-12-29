@@ -148,7 +148,7 @@ def test_with_recorder_s_audio_the_view_opens_with_its_audio_section_shown(tmp_p
 		s.StartView()
 		[command] = started
 		assert command[:4] == ["py", "-P", "-m", "campy.liveview"]
-		return liveview.ParseArgs(command[3:]).audio
+		return liveview.ParseArgs(command[4:]).audio
 
 	audio = {"config": "lab416", "ring": True}
 	assert Shown(avisoft=audio) is True

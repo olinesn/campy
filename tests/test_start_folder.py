@@ -6,6 +6,7 @@ campy in a folder named campy, installed from there with pip install -e into an 
 no other campy.
 """
 
+import json
 import os
 import re
 import shutil
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 
 import pytest
 
@@ -32,6 +34,19 @@ def run(*command, **kwargs):
 	return r.stdout
 
 
+def PipWheel(folder):
+	for attempt in range(4):
+		try:
+			with urllib.request.urlopen("https://pypi.org/pypi/pip/json", timeout=60) as r:
+				found, = [u for u in json.load(r)["urls"] if u["packagetype"] == "bdist_wheel"]
+			urllib.request.urlretrieve(found["url"], str(folder / found["filename"]))
+			return str(folder / found["filename"])
+		except OSError:
+			if attempt == 3:
+				raise
+			time.sleep(5)
+
+
 @pytest.fixture(scope="module")
 def installed(tmp_path_factory):
 	"""(home, scripts): a home folder with campy's clone in it, and the programs of the environment it is installed in."""
@@ -40,12 +55,15 @@ def installed(tmp_path_factory):
 	clone.mkdir(parents=True)
 	shutil.copytree(os.path.join(REPO, "campy"), str(clone / "campy"), ignore=shutil.ignore_patterns("__pycache__"))
 	shutil.copy(os.path.join(REPO, "setup.py"), str(clone))
-	run(sys.executable, "-m", "venv", env)
+	# Without pip, which an Ubuntu Python can't put there (no ensurepip): from PyPI, run from its own wheel
+	run(sys.executable, "-m", "venv", "--without-pip", env)
+	pip = PipWheel(top)
 	scripts = env / ("Scripts" if WINDOWS else "bin")
 	python = scripts / ("python.exe" if WINDOWS else "python")
 	clean = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
 	# pip downloads setuptools, to build with, as it does for a newcomer
-	run(python, "-m", "pip", "install", "-q", "--retries", "10", "--no-deps", "-e", clone, env=clean, cwd=str(clone))
+	run(python, "-m", "pip", "install", "-q", "--retries", "10", "--no-deps", "-e", clone, env=dict(clean, PYTHONPATH=pip),
+		cwd=str(clone))
 	# What campy needs is this test's own: its folders alone, not the .pth files in them, which can name another campy
 	site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])", env=clean, cwd=str(top)).strip()
 	with open(os.path.join(site, "the-tests-packages.pth"), "w") as f:
