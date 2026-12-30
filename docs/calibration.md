@@ -92,10 +92,11 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 |---|---|---|
 | Views, each camera | 20 | Keep moving the board. A view counts only once the board has moved by 2% of the picture's width since the last, so a board held still is one view, however long |
 | Views shared by two cameras | 10. Every camera must be linked to the others by such pairs, directly or through other cameras | Hold the board where the two cameras the message names both see it: calibrat3 places each camera from another one that saw the board at the same moment |
+| Pairs that link the cameras | 2 between any one part of the cameras and the rest, so that no link rests on a single pair (a rig of 2 cameras has only one) | The same: hold the board where the two cameras the message names both see it. Where many cameras see it at once, several pairs are done together |
 | Area, each camera | 20% of the picture | Take the board to the part of the picture it names |
 | Tilt, each camera | 20° | Tilt the board, away from flat to the camera |
 
-A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: hold the board where Camera2 and Camera0 both see it`. If no camera has found the board after 10 s or more, it says which board it looks for.
+A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: hold the board where Camera2 and Camera0 both see it`. So are cameras that a single pair links to the rest: `Camera2 shares enough views with Camera0 only: hold the board where Camera2 and Camera1 both see it too`, or `Camera2 and Camera3 are joined to the others only by Camera2 with Camera0: ...`. If no camera has found the board after 10 s or more, it says which board it looks for.
 
 **After the recording**, look at three more things on the panel:
 - **No yellow box at the top of the page.** One can be there beside a green line and a small error: the board was then shown too little ([below](#when-the-board-was-shown-too-little)).
@@ -185,6 +186,23 @@ This was tested on 28 December 2026 with 9 past recordings (3, 4, 5 and 8 camera
 - **It is on the careful side**: about a third of the good copies were refused as well. A whole recording passes easily (all 9 did), so when it says "not yet", go on for a few more seconds.
 
 The table is from before 29 December 2026, when the lean's measure was corrected (the lens's own bend is left out) and its limit raised from 15° to 20°. The copies of 8 of these 9 recordings, and of the tenth below, were made and judged again with both. They came out nearly the same, not exactly (their number of views differs by 3 at the median). Of 351, 350 got the same verdict, and one good copy that was refused before now passes. In 9,506 views of the board from 52 cameras in those recordings, the lean it reads was within 1° of the calibration's own in 98%.
+
+#### Why no link may rest on a single pair
+
+From the first campy release after 2.14.0. When a single pair of cameras links one part of the cameras to the rest, all that is known of how the two parts stand to each other comes from those two cameras, and a small error in either moves the whole part. This was measured on 29 December 2026: 9 past recordings, and rigs of 3 to 5 cameras taken out of the larger ones, were cut down so that only one, two or three pairs linked two parts of the cameras. calibrat3 calibrated each, and the result was checked against the whole recording, whose own error is about 0.09 px.
+
+| The two parts linked by | Calibrations | The worst camera's error, median | 0.5 px or more | 1 px or more |
+|---|---|---|---|---|
+| one pair | 1,414 | 0.18 px | 17% | 7% |
+| two pairs | 1,010 | 0.11 px | 7% | 2% |
+| three pairs | 492 | 0.10 px | 5% | 0.4% |
+
+- **More views of the same pair hardly help** (0.20 px with 10 views, 0.17 px with 150). Another pair does.
+- **calibrat3's own error doesn't show it:** it was under 0.5 px in 233 of the 234 one-pair calibrations that were 0.5 px or more off.
+- **Of the 127 calibrations that were 1 px or more off, 15 pass now, and 110 passed before.** All 15 are from one recording of 2025, of 5 cameras with larger pictures (1680 × 1200), as are most of the 127. Why it is so much worse isn't known.
+- **An ordinary recording doesn't notice it:** the 9 whole recordings are "enough" at the same second as before. In each, any part of the cameras is linked to the rest by at least three pairs, where there can be three.
+
+No recording has come out linked by a single pair by itself, so it has only been measured on recordings that were cut down.
 
 #### What the coverage can't see
 
