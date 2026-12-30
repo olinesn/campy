@@ -146,8 +146,8 @@ When more than one is true, the box says them all. You answer it as before: **Do
 **What this can't see:**
 
 - All cameras moved together, for example when the whole frame was pushed. The 3D stays right then, but the [cage](live-tracking.md#the-cage-3d-outside-it-is-not-found---cage) no longer fits.
-- A small move. In a recording, a camera counts as moved from 5 px on; between two calibrations, from 1 px on.
-- A camera turned about its own axis (its picture tilts), or whose zoom changed a little: the middle of its picture hardly moves, and the check after a recording goes by the middle of what it sees. The next calibration shows it.
+- A small move. In a recording, a camera counts as moved from 5 px on; between two calibrations, from 1 px on (with only 3 cameras, a little more).
+- A camera turned about its own axis (its picture tilts), or whose zoom changed a little: the middle of its picture hardly moves, and the check after a recording goes by the middle of what it sees. With made-up cameras a tilt of 5° stayed below its limit. The next calibration shows it.
 - A camera knocked in the second half of a recording. The next recording shows it.
 
 A camera is also said to have moved when the calibration was wrong about it from the start. Its 3D is wrong then too, and the remedy is the same.

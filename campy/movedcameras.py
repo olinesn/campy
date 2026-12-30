@@ -19,7 +19,8 @@ What they promise
   which (one_of); with too little to go by, only that, and why.
 - Two bad cameras at once don't put the blame on good ones: the worst is left
   out and the rest judged again, until they agree; then each one left out is
-  judged once more, by those that do.
+  judged once more, by those that do, and it is seen whether as many others
+  agree as well (two neighbours that moved, with one that didn't).
 - "In place" is said of a camera that was judged, never of one that couldn't
   be.
 - Everything is compared where the camera sees it, in its own picture's
@@ -32,7 +33,10 @@ What they can't tell
   the cameras still agree with each other, and so does their 3D.
 - Checked goes by the middle (median) of what the animals show of a camera. A
   camera turned about its own axis, or zoomed, moves the middle of its
-  picture least; one bumped late in a recording shows only in the next one.
+  picture least (with made-up cameras a turn of 5 degrees read 4 px); one
+  bumped late in a recording shows only in the next one.
+- Compared, with 3 cameras: a move of 1 to 2 px, which the overlay can share
+  out between the three.
 - Checked calls a camera moved too when the calibration was wrong about it
   from the start: its 3D is wrong either way, and a new calibration mends it.
 - That a limit fits another rig: CALIBRATIONS_PX and ANIMALS_PX say what each
@@ -306,11 +310,17 @@ def Checked(log, calibration, names=None, leave_out=()):
 					use, off = use + [v], again
 			left = [v for v in left if v not in use]
 			off = {**off, **{v: animals.Offset(use + [v], v) for v in left}} # by those that agree, not by each other
-	agree = [v for v in told if v in use and off[v]["views"] >= MIN_VIEWS and off[v]["px"] <= ANIMALS_PX]
-	if len(agree) < 3 or 2 * len(agree) <= len(told) or bad({v: off[v] for v in use}):
+		agree = [v for v in told if v in use and off[v]["views"] >= MIN_VIEWS and off[v]["px"] <= ANIMALS_PX]
+		if len(agree) < 3 or 2 * len(agree) <= len(told) or bad({v: off[v] for v in use}):
+			for v in told:
+				out["cameras"][names[v]].update(first[v])
+			return dict(out, told=True, one_of=[names[v] for v in told])
+		others = [set(group) for group in animals.Groups(agree, [v for v in told if v in left])]
+	if others:
+		sure = set(agree).intersection(*others)
 		for v in told:
-			out["cameras"][names[v]].update(first[v])
-		return dict(out, told=True, one_of=[names[v] for v in told])
+			out["cameras"][names[v]].update(off[v], moved=False if v in sure else None)
+		return dict(out, told=True, one_of=[names[v] for v in told if v not in sure])
 	moved = [v for v in told if v in left and v in bad(off)]
 	for v in told:
 		out["cameras"][names[v]].update(off[v], moved=False if v in agree else True if v in moved else None)
@@ -366,6 +376,23 @@ class _Animals:
 		nearest = np.where(np.isfinite(away), away, np.inf).argmin(1)
 		x, y = np.nanmedian(d[np.arange(len(s)), nearest][there].reshape(-1, 2), axis=0)
 		return {"views": int(there.sum()), "px": round(math.hypot(x, y), 2), "x": round(float(x), 2), "y": round(float(y), 2)}
+
+
+	def Groups(self, agree, left):
+		"""
+		Other groups of cameras, as many as agree, that agree with each other as well: some of those left out with some of agree.
+		Two neighbours that moved can agree with one that didn't, and then nothing says which of the two groups moved. Only groups
+		where at least a third of the cameras that judge one left out were left out too: with fewer, the rest show that it moved.
+		"""
+		for n in range(1, len(left) + 1):
+			if 3 * n < len(agree) + 2:
+				continue
+			for moved in itertools.combinations(left, n):
+				for rest in itertools.combinations(agree, len(agree) - n):
+					group = list(moved + rest)
+					off = (self.Offset(group, v) for v in group) # (those left out first: they show soonest that it doesn't)
+					if all(o["views"] >= MIN_VIEWS and o["px"] <= ANIMALS_PX for o in off):
+						yield group
 
 
 def Spread(places, most):

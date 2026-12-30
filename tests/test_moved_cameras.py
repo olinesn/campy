@@ -234,6 +234,16 @@ def test_several_bad_cameras_dont_blame_the_good_ones(n, moves):
 	assert all(found["cameras"][name]["px"] < 3 for name in found["cameras"] if name not in found["moved"]), found
 
 
+def test_two_neighbours_that_moved_and_agree_with_one_that_didnt_dont_blame_the_others():
+	# One of 600 random rigs: Camera3 and Camera4, 18 and 16 px off, agreed within 4 px with Camera0, which hadn't moved, and
+	# Camera1 and Camera2, which hadn't either, were said to have
+	there = Changed(Rig(5), {3: lambda c: With(Turned(c, 1, (-0.907, -0.402, -0.128)), center=c.center + (4.42, -2.68, -1.51)),
+		4: lambda c: With(Turned(c, -1, (0.57, 0.711, 0.411)), center=c.center + (4.78, 1.0, -4.29))})
+	found = movedcameras.Checked(Rows(there, Walks(250, 1, seed=491)), Rig(5))
+	assert found["told"] and found["moved"] in ([], ["Camera3", "Camera4"]), found
+	assert found["moved"] or set(found["one_of"]) >= {"Camera3", "Camera4"} and found["cameras"]["Camera3"]["moved"] is None, found
+
+
 def test_with_3_cameras_one_moved_and_not_which():
 	assert movedcameras.Checked(Tracked(3), Rig(3))["moved"] == [] and movedcameras.Checked(Tracked(3), Rig(3))["told"]
 	for by in (1.5, 6.0): # so far off, too, that live tracking left it out and went on with the other two
