@@ -618,7 +618,7 @@ def LiveCalibration(where):
 		path, summary = calibrate.Newest(where)
 	except calibrate.Refused as e:
 		raise SessionError("live: calibration: {}".format(e))
-	doubt = calibrate.Doubt(summary, path) if path else None
+	doubt = calibrate.DoubtOf(path) if path else None
 	if doubt:
 		Say("WARNING: {} Record the calibration again before relying on the 3D. (The calibration {}: {})".format(doubt["says"],
 			doubt["about"], path))
@@ -1087,6 +1087,10 @@ class Session:
 		self.devices = devices
 		self.live_python = live_python
 		self.live_calibration = None # LiveCalibration's, found once: a campy-live started again takes the same
+		self.calibration_doubt = None # calibrate.DoubtOf that calibration
+		# The calibration a person said yes to in the panel's box, by its id ("": none was asked about). None: no page to ask
+		# on (campy-session run)
+		self.calibration_ok = None
 		self.take_lock = lock # False: the panel holds campy-session's lock (campy/panel.py)
 		# True (the panel): campy-acquire and campy-live apart from this console altogether, so that closing the
 		# panel's window never ends a recording; its Stop, and Ctrl-C here, reach campy-acquire through its stop file
@@ -1257,7 +1261,12 @@ class Session:
 			if problem:
 				raise SessionError(problem)
 			if config.live["calibration"]: # a refused one stops the start here, with nothing started yet
+				from campy import calibrate
 				self.live_calibration = LiveCalibration(config.live["calibration"])
+				self.calibration_doubt = doubt = calibrate.DoubtOf(self.live_calibration)
+				if doubt and self.calibration_ok is not None and doubt["id"] != self.calibration_ok:
+					raise SessionError("Not started: another calibration was put there since you pressed Start ({}). {} Press Start "
+						"again: the page then asks about it.".format(self.live_calibration, doubt["says"]))
 		self.MakeFolder()
 		Say("Recording into {}".format(self.folder))
 		Say("Logs: {}".format(self.logs))

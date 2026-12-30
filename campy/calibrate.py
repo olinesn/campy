@@ -391,15 +391,18 @@ def Covered(folder):
 	from campy import boardcoverage
 	report = boardcoverage.ReadReport(folder)
 	if report is None:
-		return {"measured": False, "enough": None, "short": [], "why": None}
+		there = os.path.exists(os.path.join(str(folder), boardcoverage.FILE)) # damaged: not the same as no camera window
+		return {"measured": there, "enough": None, "short": [], "why": "what the camera window counted can't be read ({})".format(
+			boardcoverage.FILE) if there else None}
 	enough, short, why = report["enough"], report["missing"], None
 	if report["again"]:
 		# A lost frame ended the count of what the cameras share, and not of what each of them saw
-		names = " and ".join(k["camera"] for k in report["lost"] + report["adrift"]) or "a camera"
+		what = ", and ".join(" and ".join(k["camera"] for k in which) + said for which, said in ((report["lost"], " lost a frame"),
+			(report["adrift"], " ran out of step with the others")) if which) or "a camera lost a frame"
 		short, links = (report["short"] or {}).get("cameras") or [], (report["short"] or {}).get("links") or []
 		enough = not short
 		if report["short"] is None or links and not short:
-			enough, why = None, "{} lost a frame, and from there on the views that the cameras share can't be counted".format(names)
+			enough, why = None, "{}, and from there on the views that the cameras share can't be counted".format(what)
 	if not enough and (report["partial"] or report["open"]):
 		# What it counted is too little, but it didn't count all of the recording
 		enough, why = None, "the camera window counted only a part of that recording ({})".format(report["partial"]) if \
@@ -415,21 +418,30 @@ def Doubt(summary, path=None):
 	enough, or nothing was counted (no camera window, or an older campy).
 	"""
 	covered = (summary or {}).get("coverage")
-	if not isinstance(covered, dict) or not covered.get("measured") or covered.get("enough"):
+	if covered is None or isinstance(covered, dict) and (covered.get("measured") is False or covered.get("enough") is True):
 		return None
-	items, why = [str(text) for text in covered.get("short") or []], str(covered.get("why") or "")
+	if isinstance(covered, dict) and covered.get("enough") in (False, None) and isinstance(covered.get("short"), list):
+		enough, items, why = covered.get("enough"), [str(text) for text in covered["short"]], str(covered.get("why") or "")
+	else: # not as campy writes it
+		enough, items, why = None, [], "what its {} says of the board can't be read".format(SUMMARY)
 	why = why[:1].upper() + why[1:] + "." if why else None
-	title = "3D may be wrong: this calibration saw too little of the board" if covered.get("enough") is False else \
+	title = "3D may be wrong: this calibration saw too little of the board" if enough is False else \
 		"3D may be wrong: whether this calibration saw enough of the board can't be told"
 	return {"id": str(summary.get("id") or summary.get("made")), "path": path, "title": title,
-		"about": "made {}".format(When(summary.get("made"))), "items": items, "why": why,
-		"says": "{}. {}".format(title, " ".join(items + ([why] if why else [])))}
+		"about": "made {}".format(When(summary["made"])) if summary.get("made") else "in {}".format(Quoted(os.path.dirname(str(
+		path)))), "items": items, "why": why, "says": "{}. {}".format(title, " ".join(items + ([why] if why else [])))}
 
 
 def DoubtOf(path):
-	"""Doubt of the calibration.toml at path, by the summary beside it; None too when that is about another file."""
+	"""
+	Doubt of the calibration.toml at path, by the summary beside it: None too when that is about another file, or there is
+	none. A summary that is there and can't be read is a doubt of its own.
+	"""
 	folder, name = os.path.split(os.path.abspath(str(path)))
 	summary = ReadSummary(folder)
+	if summary is None and os.path.exists(os.path.join(folder, SUMMARY)):
+		summary = {"id": "unreadable", "coverage": {"measured": True, "enough": None, "short": [], "why": "its {} can't be read".format(
+			SUMMARY)}}
 	return Doubt(summary, str(path)) if summary and summary.get("file", name) == name else None
 
 

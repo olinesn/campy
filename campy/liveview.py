@@ -3188,24 +3188,32 @@ class Viewer:
 		self.Lines(panel, self.PanelText(row), y)
 		return took
 
-	def DoubtBox(self, panel):
-		# A yellow box at the panel's top while the calibration in use may be wrong (calibrate.Doubt), as the recording panel's
-		# banner says it; the height it took
+	def DoubtText(self):
+		# Why the calibration in use may be wrong (calibrate.Doubt), as the recording panel's banner says it: its title, then a
+		# line for each reason. None when there is nothing to say
 		if not self.doubt or self.ended:
+			return None
+		items, why = list(self.doubt["items"]), self.doubt.get("why")
+		more = len(items) - DOUBT_ITEMS
+		return [self.doubt["title"]] + ["- " + text for text in items[:DOUBT_ITEMS]] + (["- and {} more: see the recording "
+			"panel".format(more)] if more > 0 else []) + ([why] if why else [])
+
+	def DoubtBox(self, panel):
+		# A yellow box with DoubtText at the panel's top; the height it took. At most half of the panel: what is wrong now,
+		# in red under it, has its place too
+		said, w = self.DoubtText(), panel.shape[1] - 2 * PAD
+		fit = (panel.shape[0] // 2 - 2 * PAD) // LINE
+		if not said or fit < 1 or w < 60:
 			return 0
-		w = panel.shape[1] - 2 * PAD
-		parts = [(part, 0.55, 2) for part in Wrap(self.doubt["title"], w - 2 * PAD, 0.6)] + [(part, 0.45, 1) for text in
-			self.doubt["items"][:DOUBT_ITEMS] + ([self.doubt["why"]] if self.doubt["why"] else []) for part in Wrap("- " + text, w - 2 * PAD, 0.45)]
-		more = len(self.doubt["items"]) - DOUBT_ITEMS
-		if more > 0:
-			parts.append(("- and {} more: see the recording panel".format(more), 0.45, 1))
-		height = min(LINE * len(parts) + 2 * PAD, panel.shape[0])
+		parts = [(part, 0.55, 2) for part in Wrap(said[0], w - 2 * PAD, 0.6)] + [(part, 0.45, 1) for text in said[1:] for part in
+			Wrap(text, w - 2 * PAD, 0.45)]
+		if len(parts) > fit:
+			parts = parts[:max(1, fit - 1)] + [("... see the recording panel", 0.45, 1)] * (fit > 1)
+		height = LINE * len(parts) + 2 * PAD
 		cv2.rectangle(panel, (PAD, 0), (PAD + w, height), DOUBT, -1)
 		for i, (part, size, thick) in enumerate(parts):
-			y = PAD + 14 + i * LINE
-			if y < height:
-				cv2.putText(panel, part, (2 * PAD, y), FONT, size, (0, 0, 0), thick, cv2.LINE_AA)
-		return height + PAD
+			cv2.putText(panel, part, (2 * PAD, PAD + 14 + i * LINE), FONT, size, (0, 0, 0), thick, cv2.LINE_AA)
+		return min(height + PAD, panel.shape[0])
 
 	def Lines(self, panel, lines, y):
 		# lines, (text, colour), on panel from baseline y, wrapped; where the next would go

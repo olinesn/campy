@@ -208,7 +208,7 @@ def test_the_page_asks_in_a_box_at_start_and_keeps_a_banner():
 	from campy import panelpage
 	page = panelpage.PAGE
 	assert 'id="doubt" class="card doubt" role="alert"' in page and 'role="alertdialog"' in page
-	assert "if((last||{}).calibration_doubt) return askDoubt(start, last.calibration_doubt);" in page
+	assert "if(D && D.asks) return askDoubt(start, D);" in page
 	yes, no = page.index('$("doubtyes").onclick'), page.index('$("doubtno").onclick')
 	buttons = page[no:page.index("\n", yes)]
 	how = next(line for line in page.splitlines() if line.startswith("const DOUBT_HOW = "))
@@ -216,7 +216,7 @@ def test_the_page_asks_in_a_box_at_start_and_keeps_a_banner():
 	out = run_node("""
 const els = {}; let focused = null, last = {}; const sent = [], leds = [];
 const $ = id => els[id] = els[id] || {id, hidden: true, focus(){ focused = id; }};
-function startWith(s){ sent.push(s); } function askLeds(s){ leds.push(s); } let doubtStart = null;
+function startWith(s){ sent.push(s); } function askLeds(s){ leds.push(s); } let doubtStart = null, doubtShown = null;
 """ + how + "\n" + fns + "\n" + buttons + """
 const D = {id: "thin", title: "3D <may> be wrong", about: "made 29 Dec 9:01 AM", items: ["Camera1: <12> of 20 views."], why: "It <was> closed."};
 askDoubt({notes: "a"}, D); const asked = [$("doubtdlg").hidden, focused, $("doubttitle").textContent, $("doubttext").innerHTML];

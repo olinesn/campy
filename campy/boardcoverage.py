@@ -637,6 +637,7 @@ class Watcher:
 		self.failed = None
 		self.late = None # why it saw only the recording's later part, or None
 		self.partial = None # why it saw only a part of the recording: what it misses, the cameras may have seen
+		self.shown = False # an earlier viewer of this recording saw enough of the board
 		self.thread = None
 
 	def Open(self):
@@ -654,6 +655,7 @@ class Watcher:
 		self.slips = Slips(len(self.readers), self.readers[0].Info("frameRate"), min(r.slots for r in self.readers))
 		# An earlier viewer of this recording saw a camera lose frames, or run out of step: that stays so
 		earlier = (ReadReport(self.folder) if self.folder is not None else None) or {"lost": [], "adrift": []}
+		self.shown = bool(earlier.get("enough")) or earlier.get("short") == {"cameras": [], "links": []}
 		for k in earlier["lost"] + earlier["adrift"]:
 			if k["camera"] in self.coverage.names:
 				c = self.coverage.names.index(k["camera"])
@@ -771,6 +773,8 @@ class Watcher:
 			report = self.coverage.Judge()
 		# While it goes on, only a late start is worth saying
 		report["partial"] = self.late or (self.partial if last else None)
+		if self.shown and report["again"]: # what this viewer missed doesn't undo it
+			report["short"] = {"cameras": [], "links": []}
 		report["open"] = not last # still so when the viewer was ended before its last word: the panel then says so
 		if report == self.written:
 			return

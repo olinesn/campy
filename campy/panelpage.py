@@ -1135,12 +1135,15 @@ $("start").onclick = async () => { $("starterr").textContent = "";
     copy_delete: !!$("copyto").value.trim() && $("copydelete").checked,
     all_cameras: $("allcamsbox").hidden ? null : $("allcams").checked,
     length: $("length").value || null, pico_at: $("picoat").value.trim() || null, disk_override: override};
-  // A calibration that saw too little of the board: asked at every start, whoever is at the page
-  if((last||{}).calibration_doubt) return askDoubt(start, last.calibration_doubt);
+  // A calibration that saw too little of the board: asked at every start that would use it, whoever is at the page. (Not at
+  // the start of a new calibration, though the banner is about the last one)
+  const D = (last||{}).calibration_doubt; if(D && D.asks) return askDoubt(start, D);
   startNext(start); };
 // With panel.led_power: each LED's driver current and power at the fiber tip, entered or confirmed first
-function startNext(start){ return (last||{}).led_power ? askLeds(start) : startWith(start); }
-let doubtStart = null;
+function startNext(start){
+  if((last||{}).led_power) return askLeds(start);
+  return startWith(start); }
+let doubtStart = null, doubtShown = null;
 const DOUBT_HOW = "Under <b>Experiment</b>, pick <b>Calibration recording</b> (or this rig's name for it), press <b>Start recording</b>, and move the board through the whole arena.";
 function doubtBody(D){
   // What is wrong with the calibration, for the banner and the box at Start alike
@@ -1164,7 +1167,7 @@ function doubtBanner(D, st){
 function renderDoubt(D, st){
   const B = doubtBanner(D, st); $("doubt").hidden = !B; if(!B) return;
   const html = "<h2>"+esc(B.title)+"</h2><p>"+esc(B.text)+"</p>"+doubtBody(D);
-  if($("doubt").innerHTML !== html) $("doubt").innerHTML = html; // (a screen reader reads it again only when it changes)
+  if(doubtShown !== html) $("doubt").innerHTML = doubtShown = html; // (a screen reader reads it again only when it changes)
 }
 let allCamsPicked = false; // "Start only if every camera is ready" was clicked for the next recording (then the config's again)
 $("allcams").onchange = () => { allCamsPicked = true; };

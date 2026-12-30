@@ -434,6 +434,12 @@ class Window(QtWidgets.QWidget):
 		self.cage.setFocusPolicy(Qt.NoFocus)
 		self.cage.clicked.connect(lambda checked: self.Key(ord("k")))
 		column.addWidget(self.cage)
+		self.doubt = QtWidgets.QLabel() # why the calibration in use may be wrong, in yellow; hidden when nothing says so
+		self.doubt.setWordWrap(True)
+		self.doubt.setTextFormat(Qt.RichText)
+		self.doubt.setStyleSheet("QLabel { background: #ffd84d; border: 2px solid #b98900; padding: 6px; font-size: 14px; }")
+		self.doubt.hide()
+		column.addWidget(self.doubt)
 		self.alerts = QtWidgets.QLabel() # what is wrong, in red; hidden when nothing is
 		self.alerts.setWordWrap(True)
 		self.alerts.setTextFormat(Qt.RichText)
@@ -593,6 +599,10 @@ class Window(QtWidgets.QWidget):
 		start = time.perf_counter()
 		self.saidAt, self.saidRow = time.monotonic(), row is not None
 		self.Sync() # the 3D view's box, once campy-live has said its calibration
+		doubt = self.viewer.DoubtText()
+		self.doubt.setText("<b>{}</b>".format(Html([(doubt[0], (0, 0, 0))])) + Html([(text, (0, 0, 0)) for text in doubt[1:]]) if
+			doubt else "")
+		self.doubt.setVisible(bool(doubt))
 		alerts = self.viewer.Alerts()
 		self.alerts.setText(Html(alerts))
 		self.alerts.setVisible(bool(alerts))

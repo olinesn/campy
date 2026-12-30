@@ -796,7 +796,7 @@ def CalibrationCheck(where, now=None, cage=None):
 			age = None
 	text = "3D calibration: {} ({})".format(path, calibrate.Describe(summary) if summary else "no summary beside it")
 	over = calibrate.OverLimit(summary)
-	doubt = calibrate.Doubt(summary, path)
+	doubt = calibrate.DoubtOf(path)
 	notes = ([doubt["says"][:-1]] if doubt else []) + calibrate.PassedOver(where, path) + (["In this one, " + over] if over else [])
 	note = "".join(n + ". " for n in notes) + CageNote(path, cage)
 	if age is not None and age > CALIBRATION_MAX_AGE_H:
@@ -812,10 +812,10 @@ def LiveDoubt(live):
 	if not live or not live.get("calibration"):
 		return None
 	try:
-		path, summary = calibrate.Newest(live["calibration"])
+		path = calibrate.Newest(live["calibration"])[0]
 	except calibrate.Refused: # it stops the start by itself
 		return None
-	return calibrate.Doubt(summary, path) if path else None
+	return calibrate.DoubtOf(path) if path else None
 
 
 def CageNote(calibration, option=None):
@@ -1896,13 +1896,16 @@ class Panel:
 		# runs, of the one it started with; then of the one the next would use, or, with a calibration's own config, of the one
 		# this recording gave
 		from campy import calibrate
-		if (self.session is not None or self.wanted is not None) and getattr(self, "doubted", None):
-			return self.doubted
+		if self.session is not None and getattr(self.session, "live_calibration", None):
+			return self.session.calibration_doubt
 		if self.Live() is not None:
-			return getattr(self, "doubt", None) # as the checks last found it
+			if self.session is not None or self.wanted is not None: # starting: the one Start asked about
+				return getattr(self, "doubted", None)
+			doubt = getattr(self, "doubt", None) # as the checks last found it
+			return dict(doubt, asks=True) if doubt else None # (asks: Start needs a yes to it)
 		if folder and (launcher or {}).get("calibrationRecording"):
-			summary = calibrate.ReadSummary(folder)
-			return calibrate.Doubt(summary, os.path.join(folder, calibrate.CALIBRATION)) if summary and summary.get("ok") else None
+			path = os.path.join(folder, calibrate.CALIBRATION)
+			return calibrate.DoubtOf(path) if os.path.isfile(path) else None
 		return None
 
 	def Args(self, fields):
@@ -2795,6 +2798,7 @@ class Panel:
 				self.devices.config = config
 				self.devices.Plan(self.length, fields.get("pico_at") or None)
 			s = session.Session(config, lock=False, detached=True, devices=self.devices)
+			s.calibration_ok = str(fields.get("calibration_ok") or "")
 			self.session = s
 			self.wanted = None
 			s.Run()
