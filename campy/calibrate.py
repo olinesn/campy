@@ -554,7 +554,7 @@ def MovedSince(folder):
 	try:
 		from campy import movedcameras, pose3d
 		cameras = lambda f: pose3d.LoadCalibration(os.path.join(f, CALIBRATION))
-		new, beside = cameras(folder), Folders(os.path.dirname(os.path.abspath(folder)))
+		new, beside = None, Folders(os.path.dirname(os.path.abspath(folder)))
 		own = [os.path.normcase(os.path.basename(f)) for f in beside].index(os.path.normcase(os.path.basename(os.path.abspath(folder))))
 		for earlier in beside[own + 1:]:
 			summary = ReadSummary(earlier)
@@ -564,6 +564,7 @@ def MovedSince(folder):
 				old = cameras(earlier)
 			except Exception: # gone, or not as campy writes it: the one before it
 				continue
+			new = new or cameras(folder) # (read only once there is one to compare it with: else nothing is asked of it)
 			if {c.name for c in old} == {c.name for c in new}:
 				doubts = ["{} may have seen too little of the board".format(which) for which, s in (("the earlier one", summary),
 					("this one", ReadSummary(folder))) if BoardDoubt(s)]
