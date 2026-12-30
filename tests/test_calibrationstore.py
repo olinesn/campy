@@ -22,6 +22,7 @@ from campy import calibrate, calibrationstore as store, copycheck, panel, post, 
 T0 = 1798570000.0 # some time in December 2026
 CAMERAS = ("Camera0", "Camera1")
 FOUR = ["board.toml", "calibration.toml", "calibration_summary.json", "stored.json"]
+NOTE = ["REFUSED.txt", "calibration_summary.json", "stored.json"] # a refused one's: no calibration in it
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="permission bits")
 
 
@@ -301,11 +302,49 @@ def test_a_shared_folder_on_this_computers_own_disk_is_said(tmp_path, calibrat3,
 
 # ------------------------------------------------------------------ refused, incomplete
 
-def test_one_that_is_not_good_enough_is_not_stored(tmp_path, calibrat3, share):
+def Newest(share, rig):
+	"""A rig's newest calibration, by the rule in docs/calibration.md: its folder, and whether it can be used."""
+	those = [(s["recorded"], s["made"], p) for p in share.iterdir() if not p.name.startswith(".") for s in [Read(p /
+		"stored.json")] if s["rig"] == rig]
+	there = max(those)[2]
+	return there.name, Read(there / "calibration_summary.json")["ok"] and (there / "calibration.toml").exists()
+
+
+def test_one_that_is_not_good_enough_is_not_stored_but_said(tmp_path, calibrat3, share, monkeypatch):
+	# Only missing there, an older one would be taken for the rig's newest, and nobody would know
+	made = iter("2026-12-29T15:0{}:00-05:00".format(i) for i in range(9))
+	monkeypatch.setattr(calibrate, "Stamp", lambda: next(made))
+	Make(Recorded(tmp_path, name="2026-12-28_09-00-00_calibration", seed=5), calibrat3, share)
+	assert Newest(share, "rig-a") == ("rig-a_2026-12-28_09-00-00", True)
 	calibrat3.fails = "too few views"
 	folder = Recorded(tmp_path)
-	assert Make(folder, calibrat3, share) == "not stored in the shared folder, as it isn't good enough"
-	assert Names(share) == [] and store.Waiting() == []
+	there = share / "rig-a_2026-12-29_14-30-05"
+	for _ in range(2): # refused twice: said once
+		assert Make(folder, calibrat3, share) == "not stored in the shared folder, as it isn't good enough; {} says so " \
+			"there".format(there)
+		assert Names(share) == ["rig-a_2026-12-28_09-00-00", there.name] and Names(there) == NOTE
+	assert Newest(share, "rig-a") == (there.name, False)
+	assert "Camera1" in Read(there / "calibration_summary.json")["why"] and "Camera1" in Read(there / "stored.json")["refused"][
+		"why"] and "There is no calibration here" in (there / "REFUSED.txt").read_text()
+	assert store.Waiting() == [] and Names(share / "rig-a_2026-12-28_09-00-00") == FOUR
+	calibrat3.fails = None # calibrated again, well
+	Make(folder, calibrat3, share)
+	assert Newest(share, "rig-a") == (there.name + "_2", True)
+
+
+def test_one_the_step_could_not_make_is_said_there_too(tmp_path, calibrat3, share):
+	folder = Recorded(tmp_path)
+	log = types.SimpleNamespace(Say=lambda text: None, Progress=lambda text, fraction: None)
+	settings = {"calibrate": {"calibrat3": str(tmp_path / "nowhere")}, "store_calibrations": str(share)}
+	state, text = post.StepCalibrate(folder, settings, log)
+	assert state == "failed" and "no calibrat3 checkout" in text
+	there = share / "rig-a_2026-12-29_14-30-05"
+	assert Names(there) == NOTE and "no calibrat3 checkout" in Read(there / "calibration_summary.json")["why"]
+	# A good one of this recording is there already: failing to make it again says nothing against it
+	other = Recorded(tmp_path, host="rig-b", seed=1, where="b")
+	Make(other, calibrat3, share)
+	assert post.StepCalibrate(other, settings, log)[0] == "failed" and Names(share / "rig-b_2026-12-29_14-30-05") == FOUR
+	assert len(Names(share)) == 2 and store.Said(other).startswith("stored in the shared folder too")
 
 
 def test_one_refused_after_it_was_stored_shows_there(tmp_path, calibrat3, share):
@@ -340,8 +379,8 @@ def test_a_mark_cut_short_is_finished_at_the_next_try(tmp_path, calibrat3, share
 	monkeypatch.setattr(session, "WriteJson", write)
 	text = Make(folder, calibrat3, share, clock)
 	there = share / "rig-a_2026-12-29_14-30-05"
-	assert "is marked as refused there once" in text and not (there / "calibration.toml").exists() # that first of all
-	assert "1 calibration waits to be marked as refused" in store.Lines(str(share))[0][1]
+	assert "Once that works, it is said there too" in text and not (there / "calibration.toml").exists() # that first of all
+	assert "1 refusal waits to be said there" in store.Lines(str(share))[0][1]
 	monkeypatch.setattr(session, "WriteJson", real)
 	clock.t += store.RETRY_S
 	assert store.Watch(now=clock).Step() is True and store.Waiting() == []
@@ -358,7 +397,7 @@ def test_one_refused_while_it_waits_is_never_stored(tmp_path, calibrat3, share):
 	os.rename(tmp_path / "unplugged", share.parent)
 	clock.t += store.RETRY_S
 	store.Watch(now=clock).Step()
-	assert Names(share) == [] and store.Waiting() == []
+	assert [Names(p) for p in share.iterdir()] == [NOTE] and store.Waiting() == []
 
 
 def test_a_late_refusal_does_not_mark_a_better_one_made_since(tmp_path, calibrat3, share, monkeypatch):
@@ -373,9 +412,9 @@ def test_a_late_refusal_does_not_mark_a_better_one_made_since(tmp_path, calibrat
 	monkeypatch.setattr(calibrate, "Stamp", lambda: "2026-12-29T16:00:00-05:00")
 	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer 2"))
 	Make(folder, calibrat3, share, clock)
-	assert store.MarkRefused(dict(item, to=str(share))) == []
+	assert store.Refuse(dict(item, to=str(share))) == [] and Names(share) == ["rig-a_2026-12-29_14-30-05"]
 	assert Names(share / "rig-a_2026-12-29_14-30-05") == FOUR
-	assert store.MarkRefused(dict(item, to=str(share), made="2026-12-29T17:00:00-05:00")) # a later one does
+	assert store.Refuse(dict(item, to=str(share), made="2026-12-29T17:00:00-05:00")) # a later one does
 
 
 def test_recordings_without_frame_times_are_told_apart_by_their_names(tmp_path, calibrat3, share):
@@ -460,11 +499,22 @@ def test_by_hand_it_goes_where_the_config_that_recorded_it_says(tmp_path, calibr
 	args = [folder, "--calibrat3", calibrat3.folder]
 	assert calibrate.Main(args) == 0 and "Not stored in a shared folder: this recording's config names none" in \
 		capsys.readouterr().out
+	# The recording's config as campy-session writes it into its folder; on this computer its task file isn't there
+	(tmp_path / "task.yaml").write_text("")
+	(tmp_path / "c.yaml").write_text("numCams: 2\ncameraMake: emu\nbox: {{task: {}}}\npost:\n  store_calibrations: {{to: {}, "
+		"rig: box 4}}\n".format(json.dumps(str(tmp_path / "task.yaml")), json.dumps(str(share))))
+	written = session.Config(str(tmp_path / "c.yaml")).resolved.ToYaml()
+	os.remove(tmp_path / "task.yaml")
 	os.makedirs(os.path.join(folder, "logs"))
-	with open(os.path.join(folder, "logs", "session-config.yaml"), "w") as f:
-		f.write("numCams: 2\ncameraMake: emu\npost:\n  store_calibrations: {{to: {}, rig: box 4}}\n".format(json.dumps(str(share))))
+	with open(os.path.join(folder, "logs", "session-config.yaml"), "w", encoding="utf-8") as f:
+		f.write(written)
 	assert calibrate.Main(args + ["--force"]) == 0 and "Stored in the shared folder too" in capsys.readouterr().out
 	assert Names(share) == ["box-4_2026-12-29_14-30-05"]
+	with open(os.path.join(folder, "logs", "session-config.yaml"), "w") as f:
+		f.write("post: [")
+	with pytest.raises(SystemExit):
+		calibrate.Main(args + ["--force"]) # never "names none" of one that can't be read
+	assert "session-config.yaml can't be read" in capsys.readouterr().err
 
 
 def test_by_hand_one_made_before_can_be_stored_without_making_it_again(tmp_path, calibrat3, share, capsys):

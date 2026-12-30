@@ -915,7 +915,10 @@ def StepCalibrate(folder, settings, log, stop=None):
 		summary = calibrate.Calibrate(folder, options.get("calibrat3"), board=options.get("board"),
 			target=options.get("target", calibrate.DEFAULT_TARGET), browser=options.get("browser", "chrome"),
 			say=say, force=True)
-	except calibrate.CalibrateError as e:
+	except Exception as e:
+		calibrationstore.Keep(folder, e, settings.get("store_calibrations"), log.Say)
+		if not isinstance(e, calibrate.CalibrateError):
+			raise
 		return "failed", str(e)
 	calibrationstore.Keep(folder, summary, settings.get("store_calibrations"), log.Say)
 	if not summary["ok"]:

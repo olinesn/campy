@@ -395,8 +395,8 @@ def Main(argv=None):
 	p.add_argument("--store-only", action="store_true", help="make nothing: store the calibration that is there already")
 	args = p.parse_args(argv)
 	from campy import calibrationstore
-	store = calibrationstore.SettingOf(args.folder) if args.store is None else args.store
 	try:
+		store = calibrationstore.SettingOf(args.folder) if args.store is None else args.store
 		calibrationstore.Options(store)
 	except ValueError as e:
 		p.error("--store: {}".format(e))
