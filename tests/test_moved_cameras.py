@@ -397,7 +397,7 @@ def test_the_calibrate_step_keeps_and_says_which_camera_moved(tmp_path, calibrat
 	assert any("whether a camera moved since the calibration before it can't be told: KeyError" in line for line in log.said)
 
 
-def test_the_first_calibration_says_nothing_of_the_one_before_it(tmp_path, calibrat3):
+def test_the_first_calibration_says_nothing_of_the_one_before_it(tmp_path, calibrat3): # noqa: F811
 	# There is none: one that can't be read (KeyError here) isn't "can't be told whether a camera moved" since it
 	folder = Recorded(tmp_path / "data" / "2026-12-03_09-00-00_calibration", {name: All(20) for name in NAMES[:3]})
 	calibrat3.toml, log = None, Log()
