@@ -77,8 +77,8 @@ DOUBT_AFTER = 50 # sets looked at (10 s or more) with the board in none: perhaps
 # leaned reads up to 10 degrees through real lenses, and 17 through a wide one with its centre 40 px off the picture's
 # joins: how many pairs with shared views must join any two parts of the cameras (or all there can be, when that is fewer).
 # From 2,916 calibrations of 9 recordings cut down so that 1 to 3 pairs joined two parts: with 1 pair 7 % had a camera 1 px or
-# more off, with 2 pairs 2 %. The whole recordings had 3 or more, where there can be 3. Asking for 3 would ask every two
-# cameras of a rig of 4 to see the board together
+# more off, with 2 pairs 2 % (0.8 and 0.3 % without one recording that has most of them). The whole recordings had 3 or more,
+# where there can be 3. Asking for 3 would ask every two cameras of a rig of 4 to see the board together
 LIMITS = {"views": 20, "area": 0.2, "tilt": 20.0, "shared": 10, "joins": 2}
 
 

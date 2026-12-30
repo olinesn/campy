@@ -197,9 +197,10 @@ From the first campy release after 2.14.0. When a single pair of cameras links o
 | two pairs | 1,010 | 0.11 px | 7% | 2% |
 | three pairs | 492 | 0.10 px | 5% | 0.4% |
 
+- **One recording has most of the bad ones:** one of 2025, of 5 cameras with larger pictures (1680 × 1200). Why it is so much worse isn't known. Without it, one pair gives 7% at 0.5 px or more and 0.8% at 1 px or more, and two pairs 2% and 0.3%.
 - **More views of the same pair hardly help** (0.20 px with 10 views, 0.17 px with 150). Another pair does.
 - **calibrat3's own error doesn't show it:** it was under 0.5 px in 233 of the 234 one-pair calibrations that were 0.5 px or more off.
-- **Of the 127 calibrations that were 1 px or more off, the coverage now says "enough" for 15.** With one pair asked for, as before, it said so for 110. All 15 are from one recording of 2025, of 5 cameras with larger pictures (1680 × 1200), as are most of the 127. Why it is so much worse isn't known.
+- **Of the 127 calibrations that were 1 px or more off, the coverage now says "enough" for 15.** With one pair asked for, as before, it said so for 110. All 15, and 114 of the 127, are from that one recording.
 - **An ordinary recording doesn't notice it:** the 9 whole recordings are "enough" at the same second as before. In each, any part of the cameras is linked to the rest by at least three pairs, where there can be three.
 
 No recording has come out linked by a single pair by itself, so it has only been measured on recordings that were cut down.
