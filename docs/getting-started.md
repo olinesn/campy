@@ -84,7 +84,7 @@ conda activate campy
 cd campy
 ```
 
-**Updating campy** to the newest release: `campy-update`, with the environment active, installs it next to the version you have, says what would change, and asks whether to use it; you can switch back at any time. The **Install** button on [the page in the browser](recording-a-session.md) does the same. campy 2.14.0 and older have neither: there, from inside the `campy` folder with the environment active, while nothing records (and with that page's panel closed):
+**Updating campy** to the newest release: from inside the `campy` folder with the environment active, and with the panel closed, `campy-update` installs it next to the version you have, says what would change, and asks whether to use it; you can switch back at any time. The **Install** button on [the page in the browser](recording-a-session.md) does the same. campy 2.14.0 and older have neither: there, from inside the `campy` folder with the environment active, while nothing records (and with that page's panel closed):
 ```
 git pull
 pip install -e .

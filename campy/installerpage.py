@@ -43,7 +43,7 @@ pre{font-size:.8rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem
 <p id="keep" class="small"></p>
 </main><script>
 const $ = id => document.getElementById(id), q = path => path + location.search;
-let buttonSig = "", lastSeen = Date.now(), logAtEnd = true;
+let buttonSig = "", lastSeen = Date.now(), logAtEnd = true, over = false;
 function progress(S){ // {part: 0 to 1, left: seconds or null, slow}: by time, and never past a step that isn't done
   let all = 0, done = 0, slow = false;
   for(const x of S.steps||[]){
@@ -62,7 +62,10 @@ async function press(path, body){
   let e = null;
   try { const r = await fetch(q(path), {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body||{})}); e = (await r.json()).error || null; }
   catch(x) { e = "The installer doesn't answer."; }
-  $("said").textContent = e || ""; buttonSig = ""; look();
+  $("said").textContent = e || ""; buttonSig = "";
+  if(!e && (path == "/open" || path == "/close")){ // this page has nothing more to say
+    over = true; $("buttons").replaceChildren(); $("text").textContent = (path == "/open" ? "The panel opens in a tab of its own, in a moment. " : "") + "You can close this tab.";
+  } else look();
 }
 function button(text, cls, act){ const b = document.createElement("button"); b.textContent = text; b.className = cls; b.onclick = act; $("buttons").append(b); }
 function show(S){
@@ -70,7 +73,7 @@ function show(S){
   const p = progress(S), run = S.state == "running", ended = S.state == "done";
   $("progress").hidden = !(S.steps||[]).length || S.state == "choose"; const pct = Math.round(100*(ended && !S.bad ? 1 : p.part));
   $("fill").style.width = pct + "%"; $("bar").setAttribute("aria-valuenow", pct); $("bar").className = "bar" + (S.bad ? " bad" : ended ? " done" : "");
-  $("left").textContent = run ? pct + "%" + (leftText(p) ? ", " + leftText(p) : "") : "";
+  $("left").textContent = run ? pct + "%" + (p.slow ? ". " : leftText(p) ? ", " : "") + leftText(p) : "";
   $("steps").replaceChildren(...(S.steps||[]).map(x => { const li = document.createElement("li"); li.className = x.state == "gone" ? "" : x.state; li.textContent = x.text + (x.state == "gone" ? " (it isn't there any more)" : ""); if(x.state == "now") li.setAttribute("aria-current", "step"); return li; }));
   $("notes").replaceChildren(...(S.notes||[]).map(x => { const li = document.createElement("li"); li.textContent = x; return li; }));
   const sig = JSON.stringify([S.state, S.stop, S.choices, S.opens, S.from]);
@@ -86,6 +89,7 @@ function show(S){
   $("keep").textContent = S.keep||"";
 }
 async function look(){
+  if(over) return;
   let S = null;
   try { const r = await fetch(q("/status.json"), {cache: "no-store"}); S = await r.json(); } catch(e) {}
   if(S && S.updating){ lastSeen = Date.now(); show(S.updating); return; }
