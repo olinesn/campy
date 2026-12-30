@@ -41,8 +41,9 @@ ones of the others. The coverage then says which camera, and to record again.
 half: docs/calibration.md has the numbers.)
 
 Not judged: how strong the chain of pairs is. Two halves of the cameras joined
-by one pair pass with 10 views (docs/calibration.md, "What the coverage can't
-see").
+by one pair pass with 10 views. The worst camera is then typically 0.2 px off,
+twice a whole recording's, and calibrat3's own error doesn't show it
+(docs/calibration.md, "What the coverage can't see").
 
 Judge says what is missing, and "enough" when nothing is. Its limits are
 in LIMITS, with where they come from.

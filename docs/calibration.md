@@ -192,7 +192,7 @@ It counts views of the board, and notices lost frames, nothing else.
   | two pairs | 1,010 | 0.11 px | 7% | 2% |
   | three pairs | 492 | 0.10 px | 5% | 0.4% |
 
-  More views of the same pair hardly help (0.20 px with 10, 0.17 px with 150). A second pair does. calibrat3's own error doesn't show it: it was under 0.5 px in 233 of the 234 that were 0.5 px or more off. 93 of the 103 at 1 px or more came from one recording, of 2025; why isn't known. No recording has come out joined by one pair by itself. So hold the board where cameras of both halves see it, not only one pair.
+  More views of the same pair hardly help (0.20 px with 10, 0.17 px with 150). A second pair does. calibrat3's own error doesn't show it: it was under 0.5 px in 233 of the 234 that were 0.5 px or more off. Most of the bad ones came from one recording of 2025, with 5 cameras and larger pictures (1680 × 1200); why isn't known. Without it, 7% of the one-pair calibrations were 0.5 px or more off, and 0.8% 1 px or more. No recording has come out joined by one pair by itself. So hold the board where cameras of both halves see it, not only one pair.
 - **A camera on its own clock at the trigger's very rate.** It looks like one exposed for longer, so there is only the line that says how much later its pictures come.
 - **A flat board through a wide lens whose centre is far from the picture's middle.** A lens draws a flat board in at the picture's edges as if it were tilted. That is worked out from how the board's rows bend, and left out, but such a lens leaves some: a flat board read 17° with the centre 40 of 1280 px off, in a test. The real lenses measured were at most 24 px off.
 
