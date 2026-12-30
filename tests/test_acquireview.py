@@ -61,7 +61,7 @@ def test_one_view_for_every_camera_at_display_frame_rate(tmp_path, monkeypatch):
 	assert os.environ[livefeed.FEED_ENV] == "1" and p["liveFeed"] is True
 	view.Start(popen=popen)
 	[(command, kwargs)] = popen.calls
-	assert command == ["py", "-m", "campy.liveview", "--cameras", "3", "--name", "rigfeed", "--fps", "10",
+	assert command == ["py", "-P", "-m", "campy.liveview", "--cameras", "3", "--name", "rigfeed", "--fps", "10",
 		"--pause-sec", "60.0", "--stop-sec", "900.0"]
 	assert livefeed.FEED_ENV not in kwargs["env"] # the view's own feed is campy-acquire's, not one it would make
 	assert kwargs.get("start_new_session") or kwargs.get("creationflags") # out of the console's Ctrl-C
@@ -249,8 +249,8 @@ def test_a_camera_unplugged_mid_recording_leaves_the_others_in_the_view(tmp_path
 		"args, start = acquireview.Args, acquireview.View.Start\n"
 		"acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal', '--summary', summary]\n"
 		"def Popen(command, **options):\n"
-		"	assert command[1:3] == ['-m', 'campy.liveview'], command\n"
-		"	return children.Child([command[0], view] + command[3:], **options)\n"
+		"	assert command[1:4] == ['-P', '-m', 'campy.liveview'], command\n"
+		"	return children.Child([command[0], view] + command[4:], **options)\n"
 		"acquireview.View.Start = lambda self: start(self, popen=Popen)\n"
 		"from campy.campy import Main; Main()")
 	proc = subprocess.run([sys.executable, "-c", code, str(config), str(view), str(summary)], cwd=str(tmp_path), env=env,

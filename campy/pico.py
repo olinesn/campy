@@ -75,8 +75,7 @@ class PicoError(Exception):
 
 def CampyControl():
 	# campy's own copy: <checkout>/chronicrecord/chronic_control.py
-	import campy
-	return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(campy.__file__))), "chronicrecord",
+	return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "chronicrecord",
 		"chronic_control.py")
 
 
