@@ -11,7 +11,7 @@ import csv, json, os, re, shutil, subprocess, sys
 import numpy as np
 import pytest
 
-from campy import align, match, pose3d, post, segments
+from campy import align, configurator, match, newfiles, pose3d, post, segments
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 W, H, BITS, SIDE = 320, 240, 12, 24
@@ -736,3 +736,20 @@ def test_one_missed_trigger_in_a_recording_campy_made(tmp_path):
 		after.max()))
 	assert np.median(before[:20]) < 0.5 < 3 < np.median(before[20:])
 	assert after.max() < 1.0
+
+
+def test_copies_left_from_an_earlier_recording_stop_the_next_one_in_the_folder(tmp_path):
+	# What a run really makes, the recording's own files and campy-align's moved away (sessionFolder: false)
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	for path in list(tmp_path.iterdir()):
+		if path.name != "matched":
+			shutil.rmtree(path) if path.is_dir() else path.unlink()
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="0.mp4", sessionFolder=False))
+	with pytest.raises(newfiles.WouldOverwrite) as e:
+		newfiles.Check(p)
+	assert "These files are there:\n  matched{}\n".format(os.sep) in str(e.value)
+	(tmp_path / "matched" / "matched.json").unlink() # a folder of that name that isn't campy-match's
+	newfiles.Check(p)

@@ -31,8 +31,8 @@ PC, 2026-10-18). Now:
   there, whatever preflight is set to, and says which and what to do (Check;
   a new session folder holds none). segments.csv and the later parts count
   too, though they are not claimed below (LaterFiles), and so do
-  campy-align's aligned.csv and alignment.json, made from an earlier
-  recording (AlignmentFiles).
+  what campy-align, campy-labsync and campy-match made from an earlier
+  recording (MadeFiles).
 - Before the camera processes start, it makes every one of them, empty, each
   only if it is not there (Claim, O_EXCL). Of two campys started into the
   same folder, only one gets them; the other stops, and removes only the
@@ -48,7 +48,7 @@ There is no setting to turn this off: a new recording goes into a new
 videoFolder, or the old one is moved away first.
 """
 
-import contextlib, io, os, re, time
+import contextlib, glob, io, os, re, time
 
 # metadata.csv is written as UTF-8, whatever the computer's own encoding, so that a path or name with
 # é, ü or µ in it reads back the same on every computer. One written before that, on Windows, is in
@@ -178,15 +178,21 @@ def LaterFiles(cam_params):
 	return found + [os.path.join(VideoFolder(cam_params), name) for _, name in sorted(parts)]
 
 
-def AlignmentFiles(params):
+def MadeFiles(params):
 	"""
-	campy-align's files already there, an earlier recording's whose own files were moved away. The new recording's frames
-	are numbered 1, 2, 3, ... too, so whatever reads aligned.csv would take it for the new one's.
+	What campy made from an earlier recording, already there though that one's own files were moved away: campy-align's
+	alignment.json and aligned.csv, campy-labsync's labclock.json and <stream>_labtime.csv, campy-match's matched/ (known by
+	its matched.json: another folder of that name is the user's). The new recording's frames are numbered 1, 2, 3, ... too,
+	so whatever reads these would take them for the new one's.
 	"""
 	from campy import configurator
 	paths = [os.path.join(params["videoFolder"], "alignment.json")]
 	paths += [os.path.join(CameraFolder(configurator.CameraParams(params, n)), "aligned.csv") for n in range(params["numCams"])]
-	return [path for path in paths if os.path.lexists(path)]
+	paths.append(os.path.join(params["videoFolder"], "labclock.json"))
+	paths += sorted(glob.glob(os.path.join(glob.escape(params["videoFolder"]), "*_labtime.csv")))
+	paths = [path for path in paths if os.path.lexists(path)]
+	matched = os.path.join(params["videoFolder"], "matched")
+	return paths + [matched] if os.path.isfile(os.path.join(matched, "matched.json")) else paths
 
 
 def RecordingFiles(params):
@@ -202,14 +208,14 @@ def RecordingFiles(params):
 
 
 def Existing(params):
-	# The recording's files already there: RecordingFiles' and LaterFiles', and AlignmentFiles'. With any of them
+	# The recording's files already there: RecordingFiles' and LaterFiles', and MadeFiles'. With any of them
 	# campy-session post's logs/post.json, named so that it is moved away too. Not alone: a start that recorded nothing
 	# leaves one, which must not stop the next (SetPostAside)
 	from campy import configurator
 	existing = [path for path, n in RecordingFiles(params) if os.path.lexists(path)]
 	for n in range(params["numCams"]):
 		existing += LaterFiles(configurator.CameraParams(params, n))
-	existing += AlignmentFiles(params)
+	existing += MadeFiles(params)
 	post = os.path.join(params["videoFolder"], *POST_JSON)
 	return existing + [post] if existing and os.path.lexists(post) else existing
 
@@ -231,7 +237,7 @@ def Listing(paths, root):
 	folders = {}
 	for path in paths:
 		folder, name = os.path.split(os.path.relpath(os.path.abspath(path), root))
-		folders.setdefault(folder, []).append(name + (" (empty)" if Size(path) == 0 else ""))
+		folders.setdefault(folder, []).append(name + (os.sep if os.path.isdir(path) else " (empty)" if Size(path) == 0 else ""))
 	return "\n".join("  {}{}".format(folder + os.sep if folder else "", ", ".join(names))
 		for folder, names in folders.items())
 
