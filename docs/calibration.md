@@ -78,7 +78,7 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 | In the window | On the panel | What to do |
 |---|---|---|
 | `Not enough of the board yet: keep moving it` | `not yet` | Do what the lines under it ask (below). If the recording ends first, the panel says `too little`: record again |
-| `The board has covered every camera: enough for calibrat3` (green) | `enough` | Nothing more. Let the recording stop by itself |
+| `The board has covered every camera: enough for calibrat3` (green) | `enough` | Let the recording stop by itself, and go on moving the board until then, where as many cameras as possible see it together ([why](#what-the-coverage-cant-see)) |
 | `Record this calibration again: Camera2 lost frames` (red) | `record again` | Moving the board can't mend it. Record again (below). If it happens twice, tell the person in charge of the rig |
 | `Record this calibration again: Camera2 ran out of step with the others` (red), or a line that asks `Are they all on one trigger?` | `record again`, or `not yet` | Don't change any wiring. Tell the person in charge of the rig which camera it names, and record again once it is put right |
 | A line that says a camera's pictures `come 50 ms after the others'` | the same line | Tell the person in charge of the rig. It is fine if that camera is exposed for longer than the others |
@@ -165,9 +165,22 @@ calibrat3's own error for the second kind was over 4 px in the worst camera each
 
 **Go by the coverage too.** calibrat3 checks a calibration only against the views it was made from. When a camera saw the board from a few places only, the calibration fits those few and is wrong elsewhere. The coverage is strict on purpose: when it says "not enough", believe it.
 
-#### Why a lost frame spoils a calibration
+#### Why a lost frame can spoil a calibration
 
-campy puts nothing in a lost frame's place, so that camera's video is a frame shorter than the others, and calibrat3 pairs the videos by frame number: from there on it would pair that camera's pictures with the wrong ones of the others. The same goes for a camera that was unplugged and came back, even before the window was opened. For the causes, see [lost and dropped frames](troubleshooting.md#what-a-recording-holds).
+This is why campy mends such a recording before it calibrates from it, or refuses it ([above](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)).
+
+campy puts nothing in a lost frame's place, so that camera's video is a frame shorter than the others, and calibrat3 pairs the videos by frame number: from there on it pairs that camera's pictures with the wrong ones of the others. The same goes for a camera that was unplugged and came back, even before the window was opened. For the causes, see [lost and dropped frames](troubleshooting.md#what-a-recording-holds).
+
+How much harm it does without that depends on when it happens, probably because calibrat3 leaves out the views that fit badly. This was measured on 29 December 2026: from 9 past recordings, one or three frames of one camera were taken out, calibrat3 calibrated what was left, and the result was checked against the whole recording. "Worse" is a camera's error over 1.25 times the whole recording's.
+
+| The frame was lost | Calibrations that came out worse |
+|---|---|
+| at the start (2% in) | 18 of 18 |
+| a quarter in | 4 of 18 |
+| halfway | 5 of 36 |
+| three quarters in, or later | 0 of 54 |
+
+calibrat3's own error for its worst camera (`worst` on the panel's line `Calibration (calibrat3)`) was over 6 px in all 27 that came out worse, and at most 0.3 px for the 9 recordings with no frame taken out. It was also over 1 px in 21 of the 99 that came out fine.
 
 A camera that isn't on the others' trigger takes its pictures at moments of its own, further from the others' as the recording goes on. Put every camera on one trigger ([Triggering](sync.md#camera-triggering)), or the next recording comes out the same. Now and then the window says that such a camera "lost frames" instead, so check the trigger if you see that again.
 
@@ -192,6 +205,15 @@ It counts views of the board, and notices lost frames, nothing else.
 
 - **Another fault.** A tenth past recording, of 18 May 2026, was covered well (the board in at least 290 of 300 sampled frames on each of its 8 cameras) and still came out at 7.2 px.
 - **Every lost frame.** Not one lost in the recording's last second or two, not one lost while the window was closed or after its watch stopped (unless the camera was unplugged), and not one that campy itself left out because the video encoder fell too far behind. The recording's `alignment.json` (from the `align` step, [`campy-align`](sync.md)) counts them all: `missed_by_camera` and `dropped_by_campy`, for each camera. When one is over 0, the `calibrate` step mends the recording first, or refuses it ([above](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)).
+- **Two groups of cameras joined by a single pair.** It says "enough" once a chain of pairs with 10 shared views links every camera, also when only one pair joins one half of the cameras to the other. That usually costs little, but not always. Measured on 29 December 2026: 9 past recordings, and rigs of 3 to 5 cameras taken out of the larger ones, were calibrated as if their two halves had been joined by only so many pairs, and each result was checked against the whole recording (whose own error is about 0.09 px):
+
+  | The halves joined by | Calibrations | The worst camera's error, median | 0.5 px or more | 1 px or more |
+  |---|---|---|---|---|
+  | one pair | 1,414 | 0.18 px | 17% | 7% |
+  | two pairs | 1,010 | 0.11 px | 7% | 2% |
+  | three pairs | 492 | 0.10 px | 5% | 0.4% |
+
+  More views of the same pair hardly help (0.20 px with 10, 0.17 px with 150). A second pair does. calibrat3's own error doesn't show it: it was under 0.5 px in 233 of the 234 that were 0.5 px or more off. Most of the bad ones came from one recording of 2025, with 5 cameras and larger pictures (1680 × 1200); why isn't known. Without it, 7% of the one-pair calibrations were 0.5 px or more off, and 0.8% 1 px or more. No recording has come out joined by one pair by itself. So hold the board where cameras of both halves see it, not only one pair.
 - **A camera on its own clock at the trigger's very rate.** It looks like one exposed for longer, so there is only the line that says how much later its pictures come.
 - **A flat board through a wide lens whose centre is far from the picture's middle.** A lens draws a flat board in at the picture's edges as if it were tilted. That is worked out from how the board's rows bend, and left out, but such a lens leaves some: a flat board read 17° with the centre 40 of 1280 px off, in a test. The real lenses measured were at most 24 px off.
 
@@ -258,22 +280,24 @@ calibrations/
     calibration_summary.json    each camera's error; "ok": true
     calibration_coverage.json   how well each camera saw the board (when the viewer was open)
     stored.json                 the rig, the recording, when it was made, its cameras; "refused": null
+    recording/                  the recording itself: the videos, the frames' times, the board
   rig-b_2026-12-29_14-30-05/
 ```
 
-- **No videos and no cage.** The cage is made later and can be drawn again at any time, so a copy of it would go out of date without anyone noticing.
+- **The recording is there too**, so that it can be [calibrated again](#calibrating-again-from-the-shared-folder) as calibrat3 and campy improve, also once it is gone from the rig. It is stored once for each recording: `videos` in `stored.json` names the folder it is in. Nine past ones here took 29 to 179 MB each.
+- **No cage.** It is made later and can be drawn again at any time, so a copy of it would go out of date without anyone noticing.
 - **Nothing there is ever replaced.** The same calibration again is left as it is. A different one of the same name (the same recording calibrated again) goes beside it, as `rig-a_2026-12-29_14-30-05_2`.
 - **Never half there.** The files are written into a folder whose name starts with a dot, read back and compared, and only then get their folder's name. Leave out names that start with a dot when you list the folder.
 
 **One that isn't good enough is not stored, but the folder says so.** That is a calibration that was [refused](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused), or lacks a camera, or could not be made. If it were only missing there, people would take the rig's older one for its newest.
-- **Nothing was stored from that recording before:** it gets a folder of its own with `REFUSED.txt` (why, in words), `calibration_summary.json` (`"ok": false` and why) and `stored.json` (when and why, under `refused`), and no calibration.
+- **Nothing was stored from that recording before:** it gets a folder of its own with `REFUSED.txt` (why, in words), `calibration_summary.json` (`"ok": false` and why), `stored.json` (when and why, under `refused`) and the recording, and no calibration.
 - **One was stored from that recording before** (it was calibrated again, and then refused): that one is marked. Its `calibration.toml` becomes `calibration.refused.toml`, and the same three files say why.
 
 **For a program that reads the folder:**
 - Use a calibration only when `calibration.toml` is there and `calibration_summary.json` says `"ok": true`.
 - A rig's newest is the one with the latest `recorded`, then the latest `made`, among those with its name in `stored.json`'s `rig`. If that one is not `ok`, say so and let a person choose. Don't go on to an older one by itself: a camera may have moved since.
 
-**When the shared folder can't be reached,** nothing waits for it: the step after the recording goes on after at most 10 s, and recording and live tracking don't use it at all. The calibration waits on this computer (in `~/.campy/status/calibrations-waiting`), even if its recording is deleted meanwhile. campy tries again every 5 minutes while the panel is open, and whenever another calibration is made.
+**When the shared folder can't be reached,** nothing waits for it: the step after the recording goes on after at most 10 s, and recording and live tracking don't use it at all. The calibration waits on this computer (in `~/.campy/status/calibrations-waiting`) with its recording, even if that is deleted meanwhile. The videos take no extra room while they wait when they are on the same disk as that folder. With less than 2 GB to spare on that disk, the calibration goes without them, and says so. campy tries again every 5 minutes while the panel is open, and whenever another calibration is made.
 
 **What the panel says:**
 
@@ -286,7 +310,23 @@ calibrations/
 | The same line | `NOT stored in the shared folder, and it won't be by itself` | This computer couldn't keep it (its disk is full, say). Make room, then store it by hand (below) |
 | The step's line or the checks | `on this computer's own disk: is the share connected?` | The share isn't connected, and its empty folder took the files. Connect it, then store them again (below) |
 
-By hand, `campy-calibrate` stores what it makes in the folder that the recording's own config names, or in `--store <folder>`. `campy-calibrate <recording folder> --store-only` makes nothing: it stores the calibration that is there already, and tries again whatever still waits. One from before campy refused calibrations over 1 px is not stored when it is over that.
+#### Calibrating again, from the shared folder
+
+As calibrat3 and campy improve, a recording in the shared folder can be calibrated again, on any computer that reaches the folder and has [the three pieces](#on-every-rig-once-in-the-rig-profile) calibrat3 needs:
+
+```
+campy-calibrate \\server\lab\calibrations\rig-a_2026-12-29_14-30-05 --calibrat3 C:\campy_data\live\calibrat3
+```
+
+- It copies the recording to this computer, looks for lost frames in the copy as on the rig (with `campy-align`, if that hadn't been run), calibrates it with the campy and the calibrat3 that are there, and stores what comes out beside the first one, as `rig-a_2026-12-29_14-30-05_2`. The first one stays as it is.
+- **The new one counts as the rig's newest** for that recording, because it was made later. `software` in its `calibration_summary.json` says which campy and which calibrat3 made it.
+- If the new one is not good enough, nothing changes where a good one of that recording is there. If the recording had only been refused before, a good result goes in beside the note.
+
+#### By hand, and calibrations from before
+
+By hand, `campy-calibrate` stores what it makes in the folder that the recording's own config names, or in `--store <folder>`. `campy-calibrate <recording folder> --store-only` makes nothing: it stores the calibration that is there already, and tries again whatever still waits. `--rig <name>` gives the rig's name, for a recording that doesn't say it.
+- **One from before campy refused calibrations over 1 px** goes in as refused when it is over that, with its recording.
+- **One that campy never checked** (made with sleap-anipose, say, or never calibrated) goes in with its recording and `NOT_CHECKED.txt`, not as a good one. A calibration that was there is kept as `calibration.earlier.toml`. Calibrate it from the shared folder, as above, and the result is stored beside it.
 
 ### The cage, made by itself too
 

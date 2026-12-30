@@ -19,19 +19,32 @@ its recording (rig-a_2026-12-29_14-30-05), with
   stored.json      which rig and recording it is of, when it was made, its
                    cameras, and refused: null
 
-No videos, and no cage: the cage is made later, and can be drawn again at any
-time, so a copy here would grow old without a word. What is stored never
-changes, but for one thing: a calibration refused after it was stored.
+  recording/       the calibration recording itself: its videos, its frames'
+                   times and how it was recorded (RecordingFiles), to calibrate
+                   it again from as calibrat3 and campy improve. Once for each
+                   recording: stored.json's videos names the folder it is in
+
+No cage: it is made later, and can be drawn again at any time, so a copy here
+would grow old without a word. What is stored never changes, but for one thing:
+a calibration refused after it was stored.
+
+Calibrated again. campy-calibrate <a folder in the shared one> --calibrat3 ...
+takes its recording from there (Again), works on a copy of it on this computer,
+and stores what comes out beside the one that is there, as another (<name>_2),
+made later: a rig's newest is the latest recorded, then the latest made. One that
+is refused then takes nothing away: where a good one of that recording is there,
+nothing changes. A recording from before campy judged calibrations goes in with
+--store-only too, not as a good one (NOT_CHECKED.txt) until it is calibrated.
 
 Which are good enough is campy-calibrate's to say, its summary's "ok" (for one
 made before it refused any, calibrate.OverLimit): one that isn't ok (refused, or a
-camera missing) is not stored, nor is one that couldn't be made. But that is not kept quiet, or whoever takes a
-rig's newest calibration from here would take an older one without knowing
-(Refuse). When the same recording was calibrated before, and that one stored,
+camera missing) is not stored, nor is one that couldn't be made. But that is not
+kept quiet, or whoever takes a rig's newest calibration from here would take an
+older one without knowing (Refuse). When the same recording was calibrated before, and that one stored,
 the stored one is marked: its calibration.toml is renamed
 calibration.refused.toml, its summary says ok: false and why, REFUSED.txt says
 it in words, and stored.json's refused has when and why. When none was stored,
-a folder of its own says the same, with no calibration in it. So a program reads
+a folder of its own says the same, with the recording and no calibration in it. So a program reads
 one thing, the summary's ok, and one that doesn't finds no calibration.toml.
 
 Never over another. The same calibration again (the same calibration.toml) is
@@ -43,8 +56,9 @@ with a dot (.campy-<id>.part), each read back and compared (copycheck.CopyFiles)
 and that folder then gets its name in one step.
 
 The share away. A calibration is first put into this computer's outbox
-(~/.campy/status/calibrations-waiting: copies of these few small files, so the
-recording can be moved or deleted meanwhile), then stored from there by a thread
+(~/.campy/status/calibrations-waiting: copies of these files, the videos linked
+where the disk is the same, so the recording can be moved or deleted meanwhile;
+with no room for the videos it goes without them, and says so), then stored from there by a thread
 of its own, one for each shared folder. Whoever made the calibration waits for it
 at most WAIT_S. What couldn't be stored stays in the outbox, and is tried again
 every RETRY_S while the panel is open (Watch), and whenever a calibration is made
@@ -61,7 +75,7 @@ for it (Deliver).
 Every step here was attacked before it was merged: tests/test_calibrationstore_breaks.py.
 """
 
-import hashlib, ntpath, os, platform, posixpath, re, shutil, stat, sys, threading, time, uuid
+import hashlib, ntpath, os, platform, posixpath, re, shutil, stat, sys, tempfile, threading, time, uuid
 from datetime import datetime
 
 import yaml
@@ -69,7 +83,13 @@ import yaml
 from campy import calibrate, copycheck, newfiles, strictjson
 
 STORED = "stored.json"
-REFUSED_TEXT = "REFUSED.txt"
+REFUSED_TEXT, UNCHECKED_TEXT = "REFUSED.txt", "NOT_CHECKED.txt"
+RECORDING = "recording" # in a stored calibration's folder: its recording
+# Of a recording's files, these (by extension) and the calibration videos are what calibrating it again can need
+RECORDING_KINDS = (".json", ".csv", ".npy", ".toml", ".txt", ".out")
+NOT_RECORDING = ("logs", "matched", "audio") # its folders without any
+RESULTS = (calibrate.CALIBRATION, calibrate.SUMMARY, calibrate.SET_ASIDE, newfiles.COVERAGE, "launcher.json") # nor these files
+KEEP_FREE = 2e9 # bytes left free on this computer's own disk when videos wait there
 FILES = (calibrate.CALIBRATION, calibrate.BOARD, calibrate.SUMMARY, newfiles.COVERAGE)
 NEEDED = (calibrate.CALIBRATION, calibrate.SUMMARY)
 OUTBOX, LEDGER = "calibrations-waiting", "calibrations-stored.json"
@@ -79,7 +99,7 @@ WAIT_S = 10.0 # how long the step after a recording waits for the shared folder,
 HAND_WAIT_S = 60.0 # and campy-calibrate by hand, where nothing else waits
 RETRY_S = 300.0 # what waits is tried again this often while the panel is open
 LOOK_S = 15.0 # how often the panel looks whether anything is due
-STAMP = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d")
+STAMP = re.compile(r"(\d{4})-?(\d\d)-?(\d\d)_(\d\d)-?(\d\d)-?(\d\d)") # 2026-12-29_14-30-05, and before 20261229_143005
 
 
 class Away(Exception):
@@ -118,13 +138,15 @@ def Options(value, live=None):
 	return {"to": to, "rig": rig}
 
 
-def SettingOf(folder, to=None):
+def SettingOf(folder, to=None, rig=None):
 	"""
 	post: store_calibrations: of the config that recorded folder (logs/session-config.yaml), or None. to: that folder in its
-	place, with the config's name for the rig, so that the same calibration gets the same name. Read by itself, not as a whole
+	place, with the config's name for the rig (or rig), so that the same calibration gets the same name. Read by itself, not as a whole
 	config: on another computer than the rig, that is refused for files that are only there. ValueError when it can't be read.
 	"""
 	if to is not None:
+		if to and rig:
+			return {"to": to, "rig": rig}
 		try:
 			return {"to": to, "rig": (Options(SettingOf(folder)) or {}).get("rig")} if to else None
 		except ValueError:
@@ -182,7 +204,7 @@ def Sha256(path):
 	# None: no such file
 	try:
 		with open(path, "rb") as f:
-			return hashlib.sha256(f.read()).hexdigest()
+			return hashlib.file_digest(f, "sha256").hexdigest()
 	except (FileNotFoundError, NotADirectoryError):
 		return None
 
@@ -221,7 +243,7 @@ def Recording(folder, summary, rig=None):
 		said = {}
 	host, written = said.get("host"), said.get("written")
 	at = STAMP.match(name)
-	recorded = at.group() if at else NameStamp(written.get("start") if isinstance(written, dict) else None)
+	recorded = "{}-{}-{}_{}-{}-{}".format(*at.groups()) if at else NameStamp(written.get("start") if isinstance(written, dict) else None)
 	times = summary.get("frame_times_sha256")
 	cameras = list(times) if isinstance(times, dict) else list(calibrate.CalibrationVideos(folder))
 	if not cameras or not all(os.path.isfile(os.path.join(folder, c, "frametimes.npy")) for c in cameras):
@@ -230,6 +252,39 @@ def Recording(folder, summary, rig=None):
 		times = FrameTimes(folder, cameras)
 	return {"rig": Clean(rig or (host.get("name") if isinstance(host, dict) else None) or platform.node()) or "rig",
 		"recording": name, "recorded": recorded, "frame_times_sha256": times}
+
+
+def RecordingFiles(folder):
+	"""
+	What calibrating the recording in folder again can need: {its path in the recording: the file}. The cameras' calibration
+	videos, their frames' times, how it was recorded and triggered, the board; not what was made of it.
+	"""
+	from campy import boardcoverage
+	files = {"/".join(os.path.relpath(path, folder).split(os.sep)): path for path in calibrate.CalibrationVideos(folder).values()}
+	for root, folders, names in os.walk(folder):
+		folders[:] = [f for f in folders if not f.startswith(".") and not f.startswith(NOT_RECORDING)]
+		for name in names:
+			if name.lower().endswith(RECORDING_KINDS) and not (name in RESULTS or name.startswith((".", "campy-live",
+					"calibration.refused", "calibration.earlier"))):
+				path = os.path.join(root, name)
+				files["/".join(os.path.relpath(path, folder).split(os.sep))] = path
+	if calibrate.BOARD not in files: # sleap-anipose's name for it
+		boards = [n for n in files if "/" not in n and n.lower().startswith("charuco") and n.endswith(".toml")]
+		try:
+			if len(boards) == 1 and boardcoverage.ReadBoard(files[boards[0]]):
+				files[calibrate.BOARD] = files[boards[0]]
+		except boardcoverage.BoardError:
+			pass
+	return files
+
+
+def Unchecked(folder):
+	"""The summary of a calibration recording that campy never calibrated, for Keep: what is there may be good, but campy
+	doesn't know."""
+	made = os.path.isfile(os.path.join(folder, calibrate.CALIBRATION))
+	return {"schema": 1, "made": calibrate.Stamp(), "ok": False, "refused": False, "judged": False, "cameras": {n: {} for n in
+		calibrate.CalibrationVideos(folder)}, "why": "campy has not checked it: {}".format("its calibration was made before "
+		"campy judged any, or by another program" if made else "it was never calibrated")}
 
 
 def FrameTimes(folder, cameras):
@@ -281,11 +336,12 @@ def Word(item):
 
 # ------------------------------------------------------------------ the outbox
 
-def Queue(folder, summary, options, now):
+def Queue(folder, summary, options, now, recording=True):
 	"""
 	The calibration in folder into the outbox, to be stored; or, when its summary says it isn't ok, what says so (Refuse), for
 	the shared folder and any other this recording's was stored in before. [the items]; none with the setting off (options
-	None) and nothing stored before. Raises OSError or ValueError when it can't be put there.
+	None) and nothing stored before. recording: with the recording itself, to calibrate it again from. Raises OSError or
+	ValueError when it can't be put there.
 	"""
 	from campy import post
 	folder = os.path.abspath(folder)
@@ -295,8 +351,8 @@ def Queue(folder, summary, options, now):
 	stored = {"schema": 1, "what": "A camera calibration, stored by campy (docs/calibration.md)", "rig": about["rig"],
 		"recording": about["recording"], "recorded": about["recorded"], "made": about["made"],
 		"cameras": sorted(summary.get("cameras") or {}), "frame_times_sha256": about["frame_times_sha256"],
-		"calibration_sha256": None, "refused": None}
-	waiting = Waiting()
+		"calibration_sha256": None, "refused": None, "videos": None}
+	waiting, videos = Waiting(), RecordingFiles(folder) if recording else {}
 	if summary.get("ok") is True:
 		if options is None:
 			return []
@@ -309,8 +365,17 @@ def Queue(folder, summary, options, now):
 			if Same(other["to"], options["to"]) and Intact(other):
 				return [other] # waiting already
 		items = [Put(dict(about, kind="store", to=options["to"], calibration_sha256=sha), {n: os.path.join(folder, n) for n in
-			FILES if os.path.isfile(os.path.join(folder, n))}, {STORED: dict(stored, calibration_sha256=sha)}, now)]
+			FILES if os.path.isfile(os.path.join(folder, n))}, {STORED: dict(stored, calibration_sha256=sha)}, now, videos)]
 		gone = same # damaged, or waiting for another folder: the last one named is the one meant
+	elif summary.get("judged") is False:
+		about.update(why=summary["why"], refused=False, judged=False)
+		old = os.path.join(folder, calibrate.CALIBRATION)
+		items = [Put(dict(about, kind="refuse", to=options["to"]), {calibrate.EARLIER: old} if os.path.isfile(old) else {}, {
+			calibrate.SUMMARY: summary, STORED: stored, UNCHECKED_TEXT: "Not known to be good: {}.\n{}To calibrate the recording: "
+			"campy-calibrate <this folder> --calibrat3 <calibrat3's folder>. What comes out is stored beside this one.\n".format(
+			about["why"], "{} is what was there. ".format(calibrate.EARLIER) if os.path.isfile(old) else "")}, now, videos)] if \
+			options else []
+		gone = [i for i in waiting if i.get("judged") is False and SameRecording(i, about)] if items else []
 	else:
 		about.update(why=str(summary.get("why") or "campy-calibrate doesn't say why"), refused=bool(summary.get("refused")))
 		said = {calibrate.SUMMARY: dict(summary, ok=False, refused=about["refused"], why=about["why"], file=None),
@@ -322,7 +387,7 @@ def Queue(folder, summary, options, now):
 			if entry["kind"] == "store" and entry.get("recording") == RecordingId(about) and not any(Same(entry["to"], t) for t in
 					targets):
 				targets.append(entry["to"])
-		items = [Put(dict(about, kind="refuse", to=to), {}, said, now) for to in targets]
+		items = [Put(dict(about, kind="refuse", to=to), {}, said, now, videos) for to in targets]
 		# Not stored yet: then never. (A better one made since is.) And an earlier refusal that waits is this one now
 		gone = [i for i in waiting if SameRecording(i, about) and not Later(i["made"], about["made"]) and (i["kind"] == "store" or
 			any(Same(i["to"], t) for t in targets))]
@@ -331,22 +396,27 @@ def Queue(folder, summary, options, now):
 	return items
 
 
-def Put(item, files, made, now):
+def Put(item, files, made, now, recording=()):
 	"""
 	Into the outbox whole: written beside its place, then moved there. files: {name: the file to copy}; made: {name: what to
-	write}. Its id sorts by time.
+	write}; recording: RecordingFiles, left out, and said (without), when there is no room for them. Its id sorts by time.
 	"""
 	item["id"] = "{:015d}-{}".format(int(now * 1000), uuid.uuid4().hex[:12])
 	part = os.path.join(Outbox(), ".{}.part".format(item["id"]))
 	os.makedirs(os.path.join(part, "files"))
 	try:
 		for name, source in files.items():
-			shutil.copyfile(source, os.path.join(part, "files", name))
-			with open(os.path.join(part, "files", name), "r+b") as f:
-				os.fsync(f.fileno())
+			Take(source, os.path.join(part, "files", name))
+		try:
+			for name, source in dict(recording).items():
+				Take(source, os.path.join(part, "files", RECORDING, *name.split("/")), link=name.lower().endswith(VIDEOS))
+		except OSError as e:
+			shutil.rmtree(os.path.join(part, "files", RECORDING), ignore_errors=True)
+			recording, item["without"] = {}, str(e)
 		for name, content in made.items():
 			Write(os.path.join(part, "files", name), content)
-		item["files"] = {n: Sha256(os.path.join(part, "files", n)) for n in sorted([*files, *made])}
+		item["files"] = {n: Sha256(os.path.join(part, "files", *n.split("/"))) for n in sorted([*files, *made, *(RECORDING + "/" +
+			n for n in recording)])}
 		if item["calibration_sha256"] not in (None, item["files"].get(calibrate.CALIBRATION)):
 			raise OSError("{} changed while it was copied".format(calibrate.CALIBRATION))
 		Write(os.path.join(part, ITEM), item)
@@ -355,6 +425,25 @@ def Put(item, files, made, now):
 		shutil.rmtree(part, ignore_errors=True)
 		raise
 	return dict(item, path=os.path.join(Outbox(), item["id"]))
+
+
+VIDEOS = (".mp4", ".mov", ".m4v")
+
+
+def Take(source, dest, link=False):
+	# A copy on the disk (a power cut); link: a link where the disk is the same, which takes no room, for what is never written
+	# to again
+	os.makedirs(os.path.dirname(dest), exist_ok=True)
+	if link:
+		try:
+			return os.link(source, dest)
+		except OSError:
+			free, size = shutil.disk_usage(os.path.dirname(dest)).free, os.path.getsize(source)
+			if free - size < KEEP_FREE:
+				raise OSError("there is no room for its videos on this computer ({:.1f} GB free)".format(free / 1e9))
+	shutil.copyfile(source, dest)
+	with open(dest, "r+b") as f:
+		os.fsync(f.fileno())
 
 
 def Names():
@@ -375,7 +464,7 @@ def Waiting():
 		except OSError:
 			continue # being taken out just now
 		if item is not None:
-			items.append(dict(item, path=path, tried=tried.get("tried"), problem=tried.get("problem")))
+			items.append(dict(item, path=path, tried=tried.get("tried"), problem=tried.get("problem"), copying=tried.get("copying")))
 	return items
 
 
@@ -393,7 +482,7 @@ def Damaged():
 
 
 def Intact(item):
-	return all(Sha256(os.path.join(item["path"], "files", name)) == sha for name, sha in item["files"].items())
+	return all(Sha256(os.path.join(item["path"], "files", *name.split("/"))) == sha for name, sha in item["files"].items())
 
 
 def Done(item):
@@ -404,7 +493,9 @@ def Done(item):
 		post.ReplaceRetry(item["path"], gone)
 	except FileNotFoundError:
 		return
-	shutil.rmtree(gone, ignore_errors=True)
+	for name in os.listdir(Outbox()): # and any whose video another program had open then
+		if name.endswith(".done"):
+			shutil.rmtree(os.path.join(Outbox(), name), ignore_errors=True)
 
 
 def Stored():
@@ -451,7 +542,7 @@ def PushTo(to, now=time.time, instead=None):
 				if item["to"] == to:
 					moved = True
 					Write(os.path.join(item["path"], ITEM), dict({k: v for k, v in item.items() if k not in ("path", "tried",
-						"problem")}, to=instead))
+						"problem", "copying")}, to=instead))
 		away = None # a folder that can't be reached is asked once, not for each calibration
 		for item in Waiting():
 			if item["to"] != to:
@@ -459,9 +550,10 @@ def PushTo(to, now=time.time, instead=None):
 			try:
 				if away:
 					raise Away(away)
-				where = Deliver(item)
+				where = Deliver(item, now)
 				Record({"kind": item["kind"], "folder": item["folder"], "recording": RecordingId(item), "calibration_sha256":
-					item["calibration_sha256"], "to": to, "where": where, "noted": item.get("noted", False), "at": post.Stamp(now()),
+					item["calibration_sha256"], "to": to, "where": where, "noted": item.get("noted", False), "judged": item.get("judged", True),
+					"without": item.get("without"), "at": post.Stamp(now()),
 					"own_disk": OwnDisk(to)})
 				Done(item)
 				continue
@@ -478,12 +570,12 @@ def PushTo(to, now=time.time, instead=None):
 	return PushTo(instead, now) if moved else True
 
 
-def Deliver(item):
+def Deliver(item, now=time.time):
 	"""
 	The item into its shared folder: [where it is there], for a refused one what says so (Refuse). Raises Away when the folder
 	can't be reached, OSError when something else went wrong.
 	"""
-	from campy import copyqueue
+	from campy import copyqueue, post
 	to = item["to"]
 	if not os.path.isdir(to):
 		raise Away("there is no such folder: make it, or correct post: store_calibrations: in the config" if
@@ -499,6 +591,10 @@ def Deliver(item):
 	if not Intact(item):
 		raise OSError("what this computer kept of it is damaged (a power cut?). Store it again: campy-calibrate {} "
 			"--store-only".format(Quoted(item["folder"])))
+	try:
+		Write(os.path.join(item["path"], TRIED), {"tried": post.Stamp(now()), "problem": None, "copying": True})
+	except OSError:
+		pass
 	try:
 		return Store(item) if item["kind"] == "store" else Refuse(item)
 	except OSError as e:
@@ -531,21 +627,51 @@ def Store(item):
 	while it waited here: then where that is said, and the item is a refused one.
 	"""
 	there = OfRecording(item)
+	holder = Holder(there)
 	for folder, said in there:
 		if isinstance(said.get("refused"), dict) and Later(said["refused"].get("at"), item["made"]):
 			item.update(kind="refuse", noted=True)
 			return [folder]
 	for folder, said in there:
 		if Sha256(os.path.join(folder, calibrate.CALIBRATION)) == item["calibration_sha256"]:
+			if not holder:
+				AddRecording(item, folder)
 			return [folder]
-	return [Place(item)]
+	return [Place(item, holder)]
 
 
-def Place(item):
-	"""The item's files into a folder of their own in the shared one, whole or not at all: its path."""
+def Holder(there):
+	# The one of these folders (OfRecording's) that has the recording, or None
+	return next((folder for folder, _ in there if os.path.isdir(os.path.join(folder, RECORDING))), None)
+
+
+def AddRecording(item, folder):
+	"""The recording into a calibration's folder that is there without it (there was no room for it then), whole or not at all."""
+	from campy import post
+	names = [n for n in item["files"] if n.startswith(RECORDING + "/")]
+	if not names:
+		return
+	part = os.path.join(item["to"], ".campy-{}.part".format(item["id"]))
+	try:
+		Copy(os.path.join(item["path"], "files"), part, item["to"], names)
+		post.ReplaceRetry(os.path.join(part, RECORDING), os.path.join(folder, RECORDING))
+	finally:
+		shutil.rmtree(part, ignore_errors=True)
+	said = ReadJson(os.path.join(folder, STORED)) or {}
+	Write(os.path.join(folder, STORED), dict(said, videos=os.path.basename(folder)))
+	Share(os.path.join(folder, STORED), item["to"])
+
+
+def Place(item, holder=None):
+	"""
+	The item's files into a folder of their own in the shared one, whole or not at all: its path. holder: the folder there
+	that has its recording already: then without it.
+	"""
 	from campy import post
 	to, files, n, copied = item["to"], os.path.join(item["path"], "files"), 1, False
 	part = os.path.join(to, ".campy-{}.part".format(item["id"])) # the same at every try: what one left is cleared
+	names = [n for n in item["files"] if not (holder and n.startswith(RECORDING + "/"))]
+	own = any(n.startswith(RECORDING + "/") for n in names)
 	try:
 		while True:
 			dest = os.path.join(to, item["name"] + ("_{}".format(n) if n > 1 else ""))
@@ -555,8 +681,11 @@ def Place(item):
 				n += 1
 				continue
 			if not copied:
-				Copy(files, part, to)
+				Copy(files, part, to, names)
 				copied = True
+			said = ReadJson(os.path.join(part, STORED))
+			Write(os.path.join(part, STORED), dict(said, videos=os.path.basename(holder or dest) if holder or own else None))
+			Share(os.path.join(part, STORED), to)
 			try:
 				post.ReplaceRetry(part, dest)
 			except OSError:
@@ -568,17 +697,16 @@ def Place(item):
 		shutil.rmtree(part, ignore_errors=True)
 
 
-def Copy(files, part, to):
-	# The files into part, each read back and compared there, and open to everyone the shared folder is open to
+def Copy(files, part, to, names):
+	# These files into part, each read back and compared there, and open to everyone the shared folder is open to
 	shutil.rmtree(part, ignore_errors=True)
 	os.mkdir(part)
-	names = sorted(os.listdir(files))
-	ok, why, _ = copycheck.CopyFiles(files, part, names)
+	ok, why, _ = copycheck.CopyFiles(files, part, sorted(names))
 	if not ok:
 		raise OSError(why)
-	for name in names:
-		Share(os.path.join(part, name), to)
-	Share(part, to)
+	for root, _, inside in os.walk(part):
+		for path in [root] + [os.path.join(root, name) for name in inside]:
+			Share(path, to)
 
 
 def Share(path, to):
@@ -596,12 +724,19 @@ def Refuse(item):
 	"""
 	A calibration that isn't good enough, said in the shared folder: every one stored from its recording before is marked,
 	or, with none there, a folder of its own says it (item's noted: True). [their folders]. No such folder when a better
-	calibration made from that recording since is there, or waits here to be.
+	calibration made from that recording since is there, or waits here to be. One that campy never checked says nothing
+	against any: only its recording is added, where that isn't there yet.
 	"""
 	from campy import post
 	marked, since = [], any(i["kind"] == "store" and i["id"] > item["id"] and SameRecording(i, item) and not Later(item["made"],
 		i["made"]) for i in Waiting())
-	for folder, said in OfRecording(item, everywhere=bool(item["frame_times_sha256"])):
+	there = OfRecording(item, everywhere=bool(item["frame_times_sha256"]))
+	holder = Holder(there)
+	if there and not holder:
+		AddRecording(item, there[0][0])
+	if there and item.get("judged") is False:
+		return [there[0][0]]
+	for folder, said in there:
 		if Later(said.get("made"), item["made"]):
 			since = True
 			continue
@@ -617,6 +752,8 @@ def Refuse(item):
 					(STORED, dict(said, refused={"at": item["made"], "why": item["why"]}))):
 				Write(os.path.join(folder, file), content)
 				Share(os.path.join(folder, file), item["to"])
+			if os.path.lexists(os.path.join(folder, UNCHECKED_TEXT)):
+				os.remove(os.path.join(folder, UNCHECKED_TEXT))
 		marked.append(folder)
 	calibrations = [folder for folder in marked if os.path.lexists(os.path.join(folder, calibrate.REFUSED))]
 	item["noted"] = not calibrations and not since # said in a folder of its own: now, or when it was refused before
@@ -651,18 +788,18 @@ def Quoted(path):
 	return '"{}"'.format(path) if " " in str(path) else str(path)
 
 
-def Keep(folder, summary, setting, say=print, wait_s=WAIT_S, now=time.time):
+def Keep(folder, summary, setting, say=print, wait_s=WAIT_S, now=time.time, recording=True):
 	"""
 	The calibration just made in folder (summary: calibrate.Calibrate's, or what it raised) into the shared folder of the
 	setting, or, not ok, what says so there (Refuse). Says what became of it (say) and returns it, "" when the setting is off
-	or there is nothing to say (Failed). Never raises, and never waits longer than wait_s: what isn't stored by then waits in
-	the outbox.
+	or there is nothing to say (Failed). recording: with the recording itself. Never raises, and never
+	waits longer than wait_s: what isn't stored by then waits in the outbox.
 	"""
 	try:
 		options = Options(setting)
 		if isinstance(summary, Exception):
 			summary = Failed(folder, summary) if options else None
-		items = Queue(folder, summary, options, now()) if summary is not None else []
+		items = Queue(folder, summary, options, now(), recording) if summary is not None else []
 		if not items:
 			return ""
 	except Exception as e:
@@ -685,6 +822,7 @@ def Keep(folder, summary, setting, say=print, wait_s=WAIT_S, now=time.time):
 def Pushing(to, now, instead):
 	"""PushTo in a thread that ends with the program: a share that doesn't answer can hold it for minutes, or for ever."""
 	def push():
+		copycheck.Background() # out of tracking's way: the videos of a calibration, maybe beside a recording
 		try:
 			for _ in range(50): # another campy at it just now may not have seen what was put there since: up to 10 s
 				if PushTo(to, now, instead):
@@ -718,7 +856,9 @@ def Said(folder, now=False):
 	mine = [i for i in Waiting() if Same(i["folder"], folder) and (now or Current(i))]
 	if mine:
 		item = mine[-1]
-		why = item.get("problem") or "it hasn't answered yet"
+		why = Why(item)
+		if item.get("judged") is False:
+			return "its recording waits on this computer to be stored in the shared folder. {}: {}".format(item["to"], why)
 		if item["kind"] == "store":
 			return "not in the shared folder yet. {}: {}. It waits on this computer, and is stored by itself once that " \
 				"works".format(item["to"], why)
@@ -728,11 +868,19 @@ def Said(folder, now=False):
 	if entry is None or not (now or Current(entry)):
 		return ""
 	where, own = ", ".join(entry["where"]), OWN_DISK if entry.get("own_disk") else ""
+	without = "; without its videos: {}".format(entry["without"]) if entry.get("without") else ""
+	if not entry.get("judged", True):
+		return "in the shared folder as {}{}{}. Not as a good calibration, unless one is there already: campy has not checked " \
+			"this one".format(where, own, without)
 	if entry["kind"] == "store":
-		return "stored in the shared folder too, as {}{}".format(where, own)
+		return "stored in the shared folder too, as {}{}{}".format(where, own, without)
 	return "not stored in the shared folder, as it isn't good enough" + ("; {} says so there{}".format(where, own) if
 		entry.get("noted") else ". The one stored before from this recording is marked as refused there: {}{}".format(where, own)
 		if where else "")
+
+
+def Why(item):
+	return item.get("problem") or ("it is being copied there now" if item.get("copying") else "it hasn't answered yet")
 
 
 OWN_DISK = " (which is on this computer's own disk: is the share connected?)"
@@ -765,7 +913,7 @@ def Lines(setting):
 		what = " and ".join(t for t in ("{} to be stored ({})".format(Count(len(store), "calibration"), ", ".join(store[:3]) + (
 			", ..." if len(store) > 3 else "")) if store else "", "{} to be said there".format(Count(marks, "refusal")) if marks
 			else "") if t)
-		why = next((i["problem"] for i in items if i.get("problem")), None) or "it hasn't answered yet"
+		why = Why(next((i for i in items if i.get("problem")), items[0]))
 		lines.append(("warn", "Shared calibrations: {}, since {}. {}: {}. campy tries again by itself every {:.0f} min while "
 			"this panel is open; recording and live tracking don't wait for it".format(what, calibrate.When(items[0][
 			"queued"]), to, why, RETRY_S / 60)))
@@ -842,6 +990,58 @@ class Watch:
 		return bool(due)
 
 
+def SharedOf(folder):
+	"""The stored calibration's folder that folder is, or whose recording it is; None when it is no shared folder's."""
+	folder = os.path.abspath(folder)
+	for place in (folder, os.path.dirname(folder) if os.path.basename(folder) == RECORDING else folder):
+		if os.path.isfile(os.path.join(place, STORED)):
+			return place
+	return None
+
+
+def Align(folder, say):
+	"""campy-align on Again's copy of a recording that was stored without its result: that is how a lost frame is known."""
+	from campy import align
+	times = [os.path.join(folder, camera, "frametimes.npy") for camera in calibrate.CalibrationVideos(folder)]
+	if os.path.isfile(os.path.join(folder, "alignment.json")) or not all(os.path.isfile(path) for path in times):
+		return # there already; or a recording from before campy kept its frames' times
+	try:
+		align.Run(folder, log=lambda *a: None)
+	except Exception as e: # then calibrate.Frames says that it can't be told
+		say("campy-align: {}: {}".format(type(e).__name__, e))
+
+
+def Again(place, calibrat3, say=print, **options):
+	"""
+	campy-calibrate's, on a calibration in the shared folder (place): its recording calibrated again, on a copy on this
+	computer, by the campy and the calibrat3 that are here. A good one is stored beside it; one that isn't takes nothing away
+	where a good one of the recording is there. Whether a good one came out. Raises calibrate.CalibrateError when none could be
+	made: then nothing changes there.
+	"""
+	to, said = os.path.dirname(place), ReadJson(os.path.join(place, STORED)) or {}
+	source = os.path.join(to, str(said.get("videos") or os.path.basename(place)), RECORDING)
+	if not os.path.isdir(source):
+		raise calibrate.CalibrateError("{} has no {} folder: this calibration was stored without its videos".format(place, RECORDING))
+	with tempfile.TemporaryDirectory(prefix="campy-calibrate-", ignore_cleanup_errors=True) as root:
+		folder = os.path.join(root, str(said.get("recording") or os.path.basename(place)))
+		say("Copying the recording from {}".format(source))
+		shutil.copytree(source, folder)
+		Align(folder, say)
+		summary = calibrate.Calibrate(folder, calibrat3, force=True, say=say, **options)
+		if summary["ok"]:
+			summary["folder"] = source
+			calibrate.WriteJson(os.path.join(folder, calibrate.SUMMARY), summary)
+		else:
+			item = dict(Recording(folder, summary, said.get("rig")), to=to)
+			good = [f for f, _ in OfRecording(item) if os.path.isfile(os.path.join(f, calibrate.CALIBRATION))]
+			if good or any(i["kind"] == "store" and SameRecording(i, item) for i in Waiting()):
+				say("Not stored, as it isn't good enough: {}. Nothing changed in the shared folder{}".format(summary.get("why"),
+					": the good one of this recording there, {}, stays as it is".format(good[-1]) if good else ""))
+				return False
+		text = Keep(folder, summary, {"to": to, "rig": said.get("rig")}, say=say, wait_s=HAND_WAIT_S, recording=False)
+		return summary["ok"] is True and bool(text) and not text.startswith(LOST)
+
+
 def ByHand(folder, setting, summary=None):
 	"""
 	campy-calibrate's: summary, just made, or (None, --store-only) the calibration that is in folder already. Whether it is
@@ -855,15 +1055,17 @@ def ByHand(folder, setting, summary=None):
 			print("{} can't be read: {}".format(calibrate.SUMMARY, e), file=sys.stderr)
 			return False
 		if summary is None:
-			print("{} has no {}: campy-calibrate makes it".format(folder, calibrate.SUMMARY), file=sys.stderr)
-			return False
+			if not calibrate.CalibrationVideos(folder):
+				print("{} is no calibration recording: it has no <camera>/{}/ with a video".format(folder, newfiles.CALIBRATION_FOLDER),
+					file=sys.stderr)
+				return False
+			summary = Unchecked(folder)
 		over = calibrate.OverLimit(summary) if summary.get("ok") is True else None
 		if over:
-			print("Not stored in the shared folder: {}. Calibrate the recording again (campy-calibrate --force)".format(over),
-				file=sys.stderr)
-			return False
+			summary = dict(summary, ok=False, refused=True, why=over)
 	text = Keep(folder, summary, setting, wait_s=HAND_WAIT_S)
-	if not text and summary.get("ok") is True:
+	fine = summary.get("ok") is True or summary.get("judged") is False
+	if not text and fine:
 		print("Not stored in a shared folder: this recording's config names none (post: store_calibrations:). To store it: "
 			"--store-only --store <the shared folder>")
-	return summary.get("ok") is True and bool(text) and not text.startswith(LOST)
+	return fine and bool(text) and not text.startswith(LOST)
