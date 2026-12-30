@@ -545,8 +545,7 @@ def cut_off_in_pip(world, site, job): # noqa: F811
 	print("left by the killed pip:", [n for n in os.listdir(site) if "ampy" in n])
 	assert any(n.startswith("~ampy-") for n in os.listdir(site))
 	stale(*updater.Both(job))
-	# The other version is all there, its list of files too: that is a switch that got to its end, and is said to be one
-	assert updater.Unfinished(str(world.clone)) is None and updater.Last(str(world.clone))["at"] == job["to"]["version"]
+	assert updater.Whole(job) == "to" and updater.Unfinished(str(world.clone)) # all there, and never checked
 	world.now = job["to"]["folder"]
 
 
@@ -571,7 +570,7 @@ def test_versions_can_be_switched_after_a_switch_that_was_cut_off_as_pip_tidied_
 		assert world.Run(world.Prepare(version))[1]["ok"], world.out
 	cut_off_in_pip(world, site, world.Back() if back else world.Prepare(version))
 	assert world.Runs() == ["clone" if back else version]
-	for folder in ([world.Folder(version), world.clone] if back else [world.clone, world.Folder(version)]):
+	for folder in ([world.clone, world.Folder(version)] if back else [world.Folder(version), world.clone]): # finished first
 		code, last = world.Run(world.Prepare(folder=folder))
 		assert last["ok"], "C2/C3: no version can be used any more: {}".format(last["why"])
 		assert not [n for n in os.listdir(site) if n.startswith("~ampy")]

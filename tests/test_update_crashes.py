@@ -18,7 +18,7 @@ from campy import updater
 from test_panel import call
 from test_session import home # noqa: F401 (a fixture)
 from test_update_redteam import POSIX, text
-from test_updater import OLD, run, says, source, stale, wheels, world # noqa: F401 (fixtures)
+from test_updater import OLD, needs, run, says, source, stale, wheels, world # noqa: F401 (fixtures)
 
 pytestmark = [pytest.mark.heavy, POSIX]
 CRASHES = int(os.environ.get("CAMPY_CRASHES") or 6)
@@ -49,8 +49,13 @@ def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world
 	envs = [world.Env(), world.Env("live")]
 	commands = [programs(python) for python in envs]
 	assert "campy-session" in commands[0] and "campy-acquire" in commands[1]
-	world.Release("99.1.0")
+	def adds(folder):
+		needs("campynewdep")(folder)
+		with open(str(folder / "campy" / "bookmarks.py"), "a") as f:
+			f.write("import campynewdep\n")
+	world.Release("99.1.0", adds)
 	job = world.Prepare("99.1.0")
+	assert [env["adds"]["packages"] for env in job["envs"]] == [{"campynewdep": "1.0"}] * 2
 	# The step, and how long after it begins: pip takes most of a second for each environment, and changes campy at its end
 	step = ("in the environment recording ...", "in the environment live ...", "Check that campy")[n % 3]
 	moment = (n // 3 + 0.5) / max(1, CRASHES // 3) * 1.5
@@ -75,7 +80,7 @@ def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world
 	if os.environ.get("CAMPY_CRASHES_LOG"): # where each one fell, for whoever runs many
 		with open(os.environ["CAMPY_CRASHES_LOG"], "a") as f:
 			f.write(json.dumps(dict(left, done=p.returncode == 0)) + "\n")
-	assert left["unfinished"] or left["runs"] in (["clone"] * 2, ["99.1.0"] * 2), "half done, and nothing says so: {}".format(left)
+	assert left["unfinished"] or left["runs"] == (["99.1.0"] * 2 if p.returncode == 0 else ["clone"] * 2), "half done, and nothing says so: {}".format(left)
 	with open(str(world.tmp / "icon.txt"), "wb") as f:
 		icon = subprocess.Popen([sys.executable, "-c", INSTALLER, os.path.dirname(updater.BackFile())], cwd=str(world.home), stdout=f, stderr=f)
 	try:
@@ -89,13 +94,16 @@ def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world
 		if status["state"] == "choose":
 			assert call(url, "/choose", {"folder": status["choices"][n % 2]["folder"]}) == (200, {"ok": True}) # back, and on, in turn
 			status = says(url, lambda s: s["state"] == "done")[-1]["updating"]
-			assert not status.get("why"), status
+			assert not status.get("why") and not status.get("notes"), status
 			assert world.Runs() == (["clone"] * 2 if n % 2 == 0 else ["99.1.0"] * 2)
 		assert call(url, "/close", {}) == (200, {"ok": True}) and icon.wait(timeout=30) == 0
 	finally:
 		if icon.poll() is None:
 			icon.kill()
 		print((world.tmp / "icon.txt").read_text()[-1500:])
+	for python in envs: # the package it adds: whole, or not there at all
+		code, said = run(python, "-P", "-c", "import campynewdep; from importlib.metadata import files; print(len(files('campynewdep')))", ok=False)
+		assert code == 0 or "No module named 'campynewdep'" in said, said
 	runs, = set(world.Runs())
 	want = (OLD, str(world.clone)) if runs == "clone" else ("99.1.0", str(world.Folder("99.1.0")))
 	for python, had in zip(envs, commands, strict=True): # what Python really loads, whatever is written down

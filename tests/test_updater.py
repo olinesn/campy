@@ -597,12 +597,15 @@ def test_a_switch_cut_off_half_way_is_said_and_finished_either_way(world, then, 
 	assert world.Runs() == (["clone"] * 2 if then == "back" else ["99.1.0"] * 2) and update.Halfway() is None
 
 
-def test_a_switch_cut_off_after_its_last_step_is_finished(world, monkeypatch):
+def test_a_switch_cut_off_before_its_check_was_done_is_still_said_to_be_unfinished(world, monkeypatch):
+	# The new version is everywhere, whole; whether it works was never found out, or was found not to
 	python = world.Env()
 	world.Release("99.1.0")
 	cut_off(world, world.Prepare("99.1.0"), python)
 	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.Folder("99.1.0")))
-	assert update.Halfway() is None and update.Ended()["ok"] and update.Ended()["back"]["version"] == OLD
+	assert world.Runs() == ["99.1.0"] and update.Halfway() and not update.Ended()["sure"]
+	world.now = str(world.Folder("99.1.0"))
+	assert world.Run(world.Prepare(folder=world.now))[1]["ok"] and update.Halfway() is None, world.out
 
 
 @pytest.mark.parametrize("left", ["the old link", "the new record without its list", "both, and what was put aside", "the new record with an empty list",

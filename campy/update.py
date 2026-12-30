@@ -315,7 +315,7 @@ def Itself():
 	from campy import manifest
 	path = os.environ.get("PYTHONPATH")
 	return [sys.executable, "-P", "-m", "campy.update"], dict(os.environ, PYTHONPATH=os.pathsep.join([manifest.CampyRoot()] +
-		([path] if path else [])))
+		([path] if path else [])), **{updater.USERS_PATH: path or ""})
 
 
 def Preparing(request):
