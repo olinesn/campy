@@ -182,7 +182,8 @@ def test_a_package_installed_by_hand_since_the_preparation_is_left_alone(world, 
 	job = world.Prepare("99.1.0")
 	assert job["envs"][0]["adds"]["packages"] == {"campydep": "1.0"}
 	if when != "once it is prepared":
-		cut_off(world, job) # before pip did anything
+		cut_off(world, job)
+		run(python, "-m", "pip", "uninstall", "-q", "-y", "campy") # with nothing begun there is nothing to go back from
 	campydep(world, "2.0") # a newer one is out by now
 	run(python, "-m", "pip", "install", "-q", "campydep")
 	asks = "import campydep; print(campydep.version)"
