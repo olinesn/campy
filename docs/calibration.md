@@ -71,7 +71,7 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 ![campy-live-view during a calibration, with a drawn board: two cameras covered, and one that has not seen the board](images/calibration-coverage.jpg)
 
 - **On each camera's picture**, the parts the board has been in are tinted green, and dots mark the corners found now. At its foot: how many views it has, how much of the picture they cover, how far the board was tilted, how much nearer its nearest view was than its farthest, and in yellow what that camera still **needs**. It says **covered** in green once it needs nothing.
-- **At the top of the column beside the pictures**: whether it is enough, with a line for each thing missing. Below, a table of the views each pair of cameras shares: green for enough, yellow for some, red for none.
+- **At the top of the column beside the pictures**: whether it is enough, with a line for each thing missing. Below, a table of the views each pair of cameras shares: green for enough, yellow for some, red for none. Its columns are numbered: 0 is the first camera in the list.
 
 **What to do when it says:**
 
@@ -80,7 +80,7 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 | `Not enough of the board yet: keep moving it` | `not yet` | Do what the lines under it ask (below). If the recording ends first, the panel says `too little`: record again |
 | `The board has covered every camera: enough for calibrat3` (green) | `enough` | Nothing more. Let the recording stop by itself |
 | `Record this calibration again: Camera2 lost frames` (red) | `record again` | Moving the board can't mend it. Record again (below). If it happens twice, tell the person in charge of the rig |
-| `Record this calibration again: Camera2 ran out of step with the others` (red), or a line that asks `Are they all on one trigger?` | `record again`, or `not yet` | Don't change any wiring. Tell the person in charge of the rig which camera it names, and record again once it is put right |
+| `Record this calibration again: Camera2 ran out of step with the others` (red), or a line that asks `Are they all on one trigger?` | `record again`, or `not yet` | Don't change any wiring: what the window says about the trigger is for the person in charge of the rig. Tell them which camera it names, and record again once it is put right |
 | A line that says a camera's pictures `come 50 ms after the others'` | the same line | Tell the person in charge of the rig. It is fine if that camera is exposed for longer than the others |
 | | `The viewer counted only a part of this recording` | Record again, with the window open from the start |
 
@@ -91,12 +91,12 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 | | Enough | What to do |
 |---|---|---|
 | Views, each camera | 20 | Keep moving the board. A view counts only once the board has moved by 2% of the picture's width since the last, so a board held still is one view, however long |
-| Views shared by two cameras | 10. Every camera must be linked to the others by such pairs, directly or through other cameras | Hold the board where the two cameras the message names both see it: calibrat3 places each camera from another one that saw the board at the same moment |
-| Pairs that link the cameras | 2 between any one part of the cameras and the rest, so that no link rests on a single pair (a rig of 2 cameras has only one) | The same: hold the board where the two cameras the message names both see it. Where many cameras see it at once, several pairs are done together |
+| Views shared by two cameras | 10. Every camera must be linked to the others by such pairs, directly or through other cameras | Move the board about where the two cameras the message names both see it, its printed side to both, so that dots show on both pictures: calibrat3 places each camera from another one that saw the board at the same moment. As above, it counts a view only once the board has moved. If the count doesn't rise, show both more of the board. If there is no place that both see, ask the person in charge of the rig |
+| Pairs of cameras that link one camera, or one group of cameras, to the others | 2 different pairs, each with 10 shared views (a rig of 2 cameras has only one pair, and that is enough) | The same: the message names the next pair to show the board to. Where many cameras see it at once, one place does for several pairs |
 | Area, each camera | 20% of the picture | Take the board to the part of the picture it names |
-| Tilt, each camera | 20° | Tilt the board, away from flat to the camera |
+| Tilt, each camera | 20° | Tilt the board, so that the camera doesn't see it straight on (the window says how far it `leaned`) |
 
-A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: hold the board where Camera2 and Camera0 both see it`. So are cameras that a single pair links to the rest: `Camera2 shares enough views with Camera0 only: hold the board where Camera2 and Camera1 both see it too`, or `Camera2 and Camera3 are joined to the others only by Camera2 with Camera0: ...`. If no camera has found the board after 10 s or more, it says which board it looks for.
+A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: move the board where Camera2 and Camera0 both see it (0 of 10 views)`. So are cameras that a single pair links to the others: `Camera2 shares enough views with Camera0 only: move the board where Camera2 and Camera1 both see it too (3 of 10 views)`, or `Camera2 and Camera3 are joined to the others only by Camera2 with Camera0: move the board where Camera3 and Camera1 both see it too (0 of 10 views)`. If no camera has found the board after 10 s or more, it says which board it looks for.
 
 **After the recording**, look at three more things on the panel:
 - **No yellow box at the top of the page.** One can be there beside a green line and a small error: the board was then shown too little ([below](#when-the-board-was-shown-too-little)).
@@ -199,7 +199,7 @@ From the first campy release after 2.14.0. When a single pair of cameras links o
 
 - **More views of the same pair hardly help** (0.20 px with 10 views, 0.17 px with 150). Another pair does.
 - **calibrat3's own error doesn't show it:** it was under 0.5 px in 233 of the 234 one-pair calibrations that were 0.5 px or more off.
-- **Of the 127 calibrations that were 1 px or more off, 15 pass now, and 110 passed before.** All 15 are from one recording of 2025, of 5 cameras with larger pictures (1680 × 1200), as are most of the 127. Why it is so much worse isn't known.
+- **Of the 127 calibrations that were 1 px or more off, the coverage now says "enough" for 15.** With one pair asked for, as before, it said so for 110. All 15 are from one recording of 2025, of 5 cameras with larger pictures (1680 × 1200), as are most of the 127. Why it is so much worse isn't known.
 - **An ordinary recording doesn't notice it:** the 9 whole recordings are "enough" at the same second as before. In each, any part of the cameras is linked to the rest by at least three pairs, where there can be three.
 
 No recording has come out linked by a single pair by itself, so it has only been measured on recordings that were cut down.

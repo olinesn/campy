@@ -121,7 +121,7 @@ def test_cameras_joined_only_through_a_third_are_not_enough_and_a_pair_apart_is_
 	coverage = Over("abc", joined)
 	judged = coverage.Judge()
 	assert not judged["enough"] and judged["missing"] == judged["short"]["links"] == [ # asked for once, though it mends both
-		"a shares enough views with b only: hold the board where a and c both see it too (0 of 10 views)."]
+		"a shares enough views with b only: move the board where a and c both see it too (0 of 10 views)."]
 	assert [c["needs"] for c in judged["cameras"]] == [["views shared with c too"], [], ["views shared with a too"]]
 	for found in tour[:LIMITS["shared"]]:
 		assert not coverage.Judge()["enough"]
@@ -151,12 +151,12 @@ HALVES = [p for half in ((0, 1, 2, 3), (4, 5, 6, 7)) for p in itertools.combinat
 	("ab", [(0, 1)], []), # two cameras are one pair, and can't be two
 	("abc", [(0, 1), (1, 2), (0, 2)], []),
 	# Two halves of 4, each well joined within: by one pair, however many views it shares, and by two
-	("abcdefgh", HALVES + [(3, 4)], ["e and f and g and h are joined to the others only by e with d: hold the board where f and a both "
+	("abcdefgh", HALVES + [(3, 4)], ["e and f and g and h are joined to the others only by e with d: move the board where f and a both "
 		"see it too (0 of 10 views)."]),
 	("abcdefgh", HALVES + [(3, 4), (0, 5)], []),
 	("abcdefgh", HALVES + [(3, 4), (3, 5)], []), # two pairs, of one camera
 	# One camera with one other, among cameras that are well joined
-	("abcde", HALVES[:6] + [(1, 4)], ["e shares enough views with b only: hold the board where e and a both see it too (0 of 10 views)."]),
+	("abcde", HALVES[:6] + [(1, 4)], ["e shares enough views with b only: move the board where e and a both see it too (0 of 10 views)."]),
 ])
 def test_two_parts_of_the_cameras_joined_by_a_single_pair_are_not_enough(names, pairs, missing):
 	for views in (LIMITS["shared"], 500):
@@ -167,7 +167,7 @@ def test_two_parts_of_the_cameras_joined_by_a_single_pair_are_not_enough(names, 
 def test_the_pair_to_show_it_to_next_is_the_one_that_is_furthest():
 	pairs = dict.fromkeys(HALVES + [(3, 4)], 20) | {(1, 6): 7, (0, 5): 4}
 	[line] = Joined("abcdefgh", pairs).Judge()["missing"]
-	assert line.endswith("hold the board where g and b both see it too (7 of 10 views).")
+	assert line.endswith("move the board where g and b both see it too (7 of 10 views).")
 
 
 def test_a_camera_that_has_not_seen_the_board_is_named_and_the_thin_join_of_the_others():
@@ -175,7 +175,7 @@ def test_a_camera_that_has_not_seen_the_board_is_named_and_the_thin_join_of_the_
 	coverage.seen[3] = coverage.views[3] = 0
 	missing = coverage.Judge()["missing"]
 	assert missing == ["d has not seen the board at all.", # and it isn't asked for in the other line
-		"a shares enough views with b only: hold the board where a and c both see it too (0 of 10 views)."]
+		"a shares enough views with b only: move the board where a and c both see it too (0 of 10 views)."]
 
 
 def test_a_thin_join_of_a_camera_off_the_trigger_asks_for_the_trigger():
@@ -187,7 +187,7 @@ def test_a_thin_join_of_a_camera_off_the_trigger_asks_for_the_trigger():
 	# Of the pairs that could be the second one, one of cameras on the trigger is asked for, though another is further
 	coverage = Joined("abcd", {(0, 1): 20, (1, 2): 20, (0, 2): 20, (1, 3): 20, (2, 3): 9})
 	coverage.apart[2] = 50
-	assert coverage.Judge()["missing"] == ["d shares enough views with b only: hold the board where d and a both see it too (0 of 10 views)."]
+	assert coverage.Judge()["missing"] == ["d shares enough views with b only: move the board where d and a both see it too (0 of 10 views)."]
 
 
 def Splits(n):
@@ -249,7 +249,7 @@ def test_frames_of_another_moment_share_no_view(tour):
 	judged = Over(["Camera0", "Camera1"], [[f, f] for f in tour], apart=[1]).Judge()
 	assert judged["pairs"][0][1] == 0 and judged["cameras"][1]["views"] > 20 and not judged["enough"]
 	# and moving the board can't help: it asks about the trigger, not for the board
-	assert len(judged["missing"]) == 1 and "one trigger" in judged["missing"][0] and "hold the board" not in \
+	assert len(judged["missing"]) == 1 and "one trigger" in judged["missing"][0] and "move the board" not in \
 		judged["missing"][0]
 
 
@@ -396,7 +396,7 @@ def test_a_camera_that_loses_a_frame_is_named_and_it_is_never_enough_again(rings
 	assert enough[40] and not any(enough[-30:])
 	assert judged["again"] and not judged["enough"] and judged["says"] == "Record this calibration again: Camera1 lost frames."
 	line, = judged["missing"]
-	assert line.startswith("Camera1 lost {}, ".format(count)) and "hold the board" not in line
+	assert line.startswith("Camera1 lost {}, ".format(count)) and "move the board" not in line
 	assert judged["lost"][0]["camera"] == "Camera1" and 8 <= judged["lost"][0]["at_s"] <= 9
 	assert judged["cameras"][1]["needs"][0] == "a new recording: it lost " + count
 	report = boardcoverage.ReadReport(tmp_path)
@@ -462,7 +462,7 @@ def test_a_frame_never_sent_before_the_first_look_is_told_beside_the_trigger(rin
 	judged, _ = Fed(rings, tour, tmp_path, lambda c: Pulses(120, [1] if c else ()))
 	line, = judged["missing"]
 	assert not judged["enough"] and not judged["again"] and "Are they all on one trigger?" in line
-	assert "record this calibration again" in line and "hold the board" not in line
+	assert "record this calibration again" in line and "move the board" not in line
 
 
 def test_a_viewer_opened_after_a_frame_was_lost_still_says_so(rings, tour, tmp_path): # noqa: F811

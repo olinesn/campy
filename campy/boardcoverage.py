@@ -411,7 +411,7 @@ class Coverage:
 					for c in group:
 						cameras[c]["needs"].append("the others' trigger")
 					continue
-				missing.append("{} share{} {} with {}: hold the board where {} and {} both see it ({} of {} views)."
+				missing.append("{} share{} {} with {}: move the board where {} and {} both see it ({} of {} views)."
 					.format(who, "s" if len(group) == 1 else "", "no view" if not k else "too few views",
 					"any other camera" if len(group) == 1 else "the others", self.names[a], self.names[b], k,
 					LIMITS["shared"]))
@@ -440,7 +440,7 @@ class Coverage:
 						cameras[c]["needs"].append("the others' trigger")
 					continue
 				others = [self.names[c] for c in sorted(held - set(part))]
-				missing.append("{}: hold the board where {} and {} both see it too ({} of {} views).".format(
+				missing.append("{}: move the board where {} and {} both see it too ({} of {} views).".format(
 					"{} shares enough views with {} only".format(who, " and ".join(others)) if len(part) == 1 else
 					"{} are joined to the others only by {}".format(who, " and by ".join("{} with {}".format(
 					*(self.names[c] for c in sorted(pair, key=lambda c: c not in part))) for pair in pairs)),
