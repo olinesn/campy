@@ -435,6 +435,27 @@ def recorded(folder):
 	return counts
 
 
+def test_a_calibration_recordings_board_and_its_coverage(tmp_path, home):
+	# campy-session's way: board.toml, from post: calibrate:, is in the folder before the cameras start, its viewer looks
+	# for that board in the live feed, and what it saw (none, in this clip) is in the folder for the panel
+	pytest.importorskip("cv2")
+	from campy import boardcoverage
+	config, clips = emu_session(tmp_path, home, 3, view={"args": ["--no-window"]}, feed="campy-test-board", post={
+		"remux": False, "export": False, "calibrate": {"calibrat3": str(tmp_path / "none"), "board": {"board_x": 12}}})
+	for name in NAMES:
+		shutil.copy(str(clips / name / "clip.mp4"), str(clips / name / "calibration.mp4"))
+	config.write_text(config.read_text().replace("emuclip.mp4", "emucalibration.mp4"))
+	proc, lines = start(tmp_path, home, config)
+	proc.wait(timeout=120)
+	out = "".join(lines)
+	folder, = [d for d in clips.iterdir() if d.name.endswith("_calibration")]
+	assert boardcoverage.ReadBoard(folder / "board.toml")["board_x"] == 12, out
+	log = (folder / "logs" / "campy-live-view.log").read_text()
+	assert "A calibration recording: how well the board covers each camera is shown (12 x 9 squares" in log, log
+	report = boardcoverage.ReadReport(folder)
+	assert report["enough"] is False and report["missing"][0].startswith("No camera has seen the board yet."), log
+
+
 def test_a_tracked_recording_in_one_command(tmp_path, home):
 	config, clips = emu_session(tmp_path, home, 3, live={"model": "none"})
 	proc, lines = start(tmp_path, home, config)

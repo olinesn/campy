@@ -118,6 +118,39 @@ def BoardToml(board):
 		"marker_bits", "dict_size"))
 
 
+def UsedBoard(folder, board=None):
+	"""The board calibrat3 looks for in folder: its board.toml's, else (one it doesn't say plainly) the settings'."""
+	from campy import boardcoverage
+	try:
+		found = boardcoverage.ReadBoard(os.path.join(folder, BOARD))
+	except boardcoverage.BoardError:
+		return dict(DEFAULT_BOARD, **(board or {}))
+	return {k: found[k] for k in DEFAULT_BOARD}
+
+
+def WriteBoard(folder, videoFilename, post):
+	"""
+	board.toml, written into a calibration recording's folder as it starts, when the calibrate step will calibrate it
+	(post: calibrate: {calibrat3: ...}): the board of that step's settings. calibrat3 then reads this file, and
+	campy-live-view's coverage of the board (campy/boardcoverage.py) too, so the two look for the same board. A
+	board.toml already there is kept. Its path, or None when there is none to write. campy-session writes it, whose
+	section post: is; a campy-acquire run by itself, from the same config, does too.
+	"""
+	options = (post or {}).get("calibrate")
+	if not isinstance(options, dict) or not options.get("calibrat3") or not newfiles.CalibrationNames(videoFilename):
+		return None
+	path = os.path.join(folder, BOARD)
+	if not os.path.exists(path):
+		board = options.get("board")
+		if board is not None and not isinstance(board, dict):
+			raise CalibrateError("the calibrate step's board: is {!r}, not settings such as {{board_x: 14, board_y: 9}}".format(
+				board))
+		text = BoardToml(board) # before the file is made: none is left empty
+		with open(path, "w", encoding="utf-8") as f:
+			f.write(text)
+	return path
+
+
 def Newest(where):
 	"""
 	The calibration.toml to use for where: where itself when it is a file; for a folder, the newest of its
@@ -233,7 +266,7 @@ def Calibrate(folder, calibrat3, board=None, target=DEFAULT_TARGET, browser="chr
 		say("[{:.0f} s] {}".format(time.monotonic() - t0, text))
 
 	summary = {"schema": 1, "made": None, "folder": folder, "calibrat3": os.path.abspath(calibrat3), "target": target,
-		"board": dict(DEFAULT_BOARD, **(board or {})), "cameras": {}, "ok": False}
+		"board": UsedBoard(folder, board), "cameras": {}, "ok": False}
 	try:
 		with sync_playwright() as p:
 			kind = p.chromium

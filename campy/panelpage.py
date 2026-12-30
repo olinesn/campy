@@ -277,6 +277,8 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   </div>
 </div>
 
+<div id="coverage" class="card" hidden><h2>The board's coverage</h2><div id="coversays"></div><ul id="covermissing"></ul>
+  <div class="muted note">From the viewer, which looks for the board as it records. calibrat3's own error can be small when a camera saw too little of the board, so go by this too.</div></div>
 <div id="during" hidden>
   <div class="tiles" style="margin-bottom:12px">
     <div class="tile"><label>Disk free</label>
@@ -450,6 +452,20 @@ function whereLine(L, st, running, config){
   return (running ? (calibrationShown(L) ? "Recording a calibration into " : "Recording into ") : st=="post" ?
     "This "+what+"'s folder: " : "Previous "+what+"'s folder: ") + L.folder;
 }
+// A calibration recording's coverage of its board (calibration_coverage.json, written by the viewer): enough, or what
+// is missing. After the recording what is missing is what it lacks, not what to do next. again: a camera lost frames, so
+// no more of the board helps, while it records or after
+function renderCoverage(C, st){
+  $("coverage").hidden = !C;
+  if(!C) return;
+  const on = st=="recording" || (C.open && st=="stopping"); // the viewer's last word comes as the recording ends
+  const part = C.partial || (!on && C.open ? "it was ended before the recording" : null);
+  $("coversays").innerHTML = tag(C.again ? "record again" : C.enough ? "enough" : on ? "not yet" : "too little", C.again ? "bad" : C.enough ? "ok" : "warn")+" "+
+    esc(C.again || C.enough || on ? C.says : part ? "The viewer counted only a part of this recording ("+part+"), and too little of the board in it. Check before relying on its calibration." :
+      "This recording did not cover every camera. Record another before using its calibration.") + (on && C.partial && !C.enough && !C.again ? " <span class=muted>"+esc("The viewer counts only from when it was opened: "+C.partial+".")+"</span>" :
+    C.enough && part ? " <span class=muted>"+esc("The viewer saw only a part of this recording ("+part+"): it can't tell of a frame lost in the rest.")+"</span>" : "");
+  $("covermissing").innerHTML = C.missing.concat(C.notes || []).map(m => "<li>"+esc(m)+"</li>").join("");
+}
 function render(s){
   last = s;
   // The server's clock against this page's: the largest offset of the last few statuses (a slow answer only makes it
@@ -466,6 +482,7 @@ function render(s){
   // A calibration recording says so beside its folder, while it records and after (its folder ends in _calibration)
   $("calibtag").hidden = !calibrationShown(L);
   $("where").textContent = whereLine(L, st, running, s.config);
+  renderCoverage(s.coverage, st);
   $("state").className = "tag " + (st=="recording" ? "ok" : st=="failed" ? "bad" : live ? "warn" : "");
   $("state").textContent = {ready:"Ready to record", starting:"Starting", checking:"Checking", preparing:"Starting SpikeGLX, gate check", finishing:"Finishing", "starting live":"Starting campy-live",
     recording:"Recording", stopping:"Stopping", post:"Finishing the recording's files", done:"Done", failed:"Failed"}[st] || st;

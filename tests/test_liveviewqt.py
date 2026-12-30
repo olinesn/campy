@@ -99,6 +99,26 @@ def colours(image):
 	return [int(like(image, liveview.Color(a)).sum()) for a in range(3)]
 
 
+def test_a_calibrations_coverage_is_at_the_panels_top(qt, window):
+	# What is still missing, above the bookmarks, once, and gone when there is none to show
+	win, viewer = window.win, window.viewer
+	win.Say(None)
+	assert win.coverage.isHidden() and viewer.board is None
+	judged = {"enough": False, "says": "Not enough of the board yet: keep moving it.", "missing": ["Camera1 has not seen it."],
+		"cameras": [{"name": "Camera{}".format(c)} for c in range(3)], "pairs": [[0, 12, 0], [12, 0, 3], [0, 3, 0]],
+		"limits": {"shared": 10}}
+	viewer.covered = (judged, None, None)
+	win.Say(None)
+	assert not win.coverage.isHidden() and "Not enough" in win.coverage.text() and "Camera1 has not" in win.coverage.text()
+	assert win.coverage.y() < win.mark.y() and "Not enough" not in win.status.text()
+	viewer.covered = (dict(judged, enough=True, says="Covered.", missing=[]), None, None)
+	win.Say(None)
+	assert "Covered." in win.coverage.text() and "Camera1" not in win.coverage.text()
+	viewer.covered = (dict(judged, again=True, says="Record it again.", missing=["Camera1 lost a frame."]), None, None)
+	win.Say(None)
+	assert "Record it again." in win.coverage.text() and "Camera1 lost a frame." in win.coverage.text()
+
+
 def test_the_predictions_box_starts_unticked(qt, window):
 	# The predictions (the 2D) start hidden, the reprojections and lines shown; --predictions ticks the box
 	win = window.win

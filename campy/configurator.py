@@ -862,6 +862,11 @@ def DefaultWarnings(params, sources):
 		enabled=params.get("defaultWarnings", True))
 
 
+def Sections():
+	"""The last config's sections, which other programs read ({"post": {...}, ...}: Resolved.sections)."""
+	return _last.sections if _last else {}
+
+
 def ConfigPath():
 	# The last config file read, as given (Resolved.chain has the files it extends)
 	return _last.config if _last else None

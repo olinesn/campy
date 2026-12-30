@@ -145,7 +145,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from campy import bookmarks, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
+from campy import boardcoverage, bookmarks, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
 	liveresults, pico, session, stopfile, strictjson, update
 from campy.panelpage import PORTS, TAB_SIGN # the ports the panel may take, and the size of its sign (/tab.png)
 
@@ -2271,6 +2271,8 @@ class Panel:
 			"length": self.length,
 			"bouts": self.BoutStatus(),
 			"launcher": launcher, "health": self.health.snapshot, "recording": recording,
+			# A calibration recording's coverage of its board, as campy-live-view last wrote it into the folder
+			"coverage": boardcoverage.ReadReport(folder) if folder and launcher.get("calibrationRecording") else None,
 			"models": self.picker.Status() if getattr(self, "picker", None) is not None and self.Live() is not None else None,
 			"switches": [{"name": k, "label": session.SWITCHES[k], "on": v, "disabled": "video is off" if k == "live" and
 				not self.Video() else None} for k, v in getattr(self, "switches", {}).items()],

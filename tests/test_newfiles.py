@@ -542,6 +542,34 @@ def test_a_post_json_that_cannot_be_set_aside_stops_the_recording(tmp_path, monk
 		newfiles.SetPostAside(str(tmp_path))
 
 
+def test_an_earlier_calibrations_coverage_is_not_the_new_recordings(tmp_path, monkeypatch):
+	# Without a folder for each recording: the new one's viewer and the panel would say "record again" of it from the start.
+	# Its board.toml stays: it is the board calibrat3 will look for
+	from campy import boardcoverage
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(tmp_path), numCams=1,
+		cameraNames=["Camera0"], videoFilename="calibration.mp4", sessionFolder=False))
+	report = {"enough": False, "says": "Record this calibration again: Camera0 lost frames.", "missing": [], "again": True,
+		"lost": [{"camera": "Camera0", "frames": 1, "at_s": 3.0}]}
+	(tmp_path / boardcoverage.FILE).write_text(json.dumps(report))
+	(tmp_path / "board.toml").write_text("board_x = 14\n")
+	assert boardcoverage.ReadReport(tmp_path)["again"]
+	newfiles.Release(newfiles.Claim(p))
+	assert boardcoverage.ReadReport(tmp_path) is None and (tmp_path / "board.toml").exists()
+	assert json.loads((tmp_path / "calibration_coverage.earlier.json").read_text()) == report
+	# One that can't be renamed stops no recording
+	(tmp_path / boardcoverage.FILE).write_text(json.dumps(report))
+	real, waits = newfiles.os.replace, []
+
+	def held(src, dst):
+		if str(src).endswith(boardcoverage.FILE):
+			raise PermissionError(13, "in use")
+		real(src, dst)
+	monkeypatch.setattr(newfiles.os, "replace", held)
+	monkeypatch.setattr(newfiles.time, "sleep", waits.append)
+	newfiles.Release(newfiles.Claim(p))
+	assert len(waits) == 10
+
+
 def test_other_videos_parts_do_not_stop_the_recording(tmp_path):
 	# Only the camera's own video's parts: another video's (1.part2.mp4) is
 	# some other file
