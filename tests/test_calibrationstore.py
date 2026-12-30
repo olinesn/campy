@@ -9,6 +9,7 @@ stand-in for calibrat3's page, which needs Chrome. The shared folder is a tempor
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 import threading
@@ -21,8 +22,9 @@ from campy import calibrate, calibrationstore as store, copycheck, panel, post, 
 
 T0 = 1798570000.0 # some time in December 2026
 CAMERAS = ("Camera0", "Camera1")
-FOUR = ["board.toml", "calibration.toml", "calibration_summary.json", "stored.json"]
-NOTE = ["REFUSED.txt", "calibration_summary.json", "stored.json"] # a refused one's: no calibration in it
+AGAIN = ["board.toml", "calibration.toml", "calibration_summary.json", "stored.json"] # another of a recording that is there
+FOUR = sorted(AGAIN + ["recording"])
+NOTE = ["REFUSED.txt", "calibration_summary.json", "recording", "stored.json"] # a refused one's: no calibration in it
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="permission bits")
 
 
@@ -130,9 +132,14 @@ def Read(path):
 	return json.loads(path.read_text())
 
 
+def Files(folder):
+	"""Every file in it: {its path: (what is in it, when it was written)}."""
+	return {p.relative_to(folder).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.rglob("*") if p.is_file()}
+
+
 # ------------------------------------------------------------------ stored
 
-def test_a_calibration_is_stored_once_with_what_says_whose_it_is_and_no_videos(tmp_path, calibrat3, share):
+def test_a_calibration_is_stored_once_with_its_recording_and_what_says_whose_it_is(tmp_path, calibrat3, share):
 	folder = Recorded(tmp_path)
 	(tmp_path / "data" / os.path.basename(folder) / "calibration_coverage.json").write_text('{"schema": 1}')
 	text = Make(folder, calibrat3, share)
@@ -149,16 +156,21 @@ def test_a_calibration_is_stored_once_with_what_says_whose_it_is_and_no_videos(t
 		"2026-12-29_14-30-05", "2026-12-29_14-30-05_calibration", list(CAMERAS), None)
 	assert said["made"] == Read(there / "calibration_summary.json")["made"]
 	assert store.Waiting() == [] and store.Said(folder) == text
+	# The recording: all it takes to calibrate it again, and nothing that was made of it
+	assert said["videos"] == there.name and sorted(Files(there / "recording")) == ["Camera0/calibration_images/calibration.mp4",
+		"Camera0/frametimes.npy", "Camera1/calibration_images/calibration.mp4", "Camera1/frametimes.npy", "board.toml",
+		"session.json"]
+	assert (there / "recording" / "Camera0" / "calibration_images" / "calibration.mp4").read_bytes() == b"a video"
 
 
 def test_the_same_calibration_again_is_left_as_it_is(tmp_path, calibrat3, share):
 	folder = Recorded(tmp_path)
 	Make(folder, calibrat3, share)
 	there = share / "rig-a_2026-12-29_14-30-05"
-	before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in there.iterdir()}
+	before = Files(there)
 	Make(folder, calibrat3, share)
 	assert Names(share) == [there.name]
-	assert {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in there.iterdir()} == before
+	assert Files(there) == before
 
 
 def test_another_calibration_of_the_same_name_goes_beside_it(tmp_path, calibrat3, share):
@@ -171,6 +183,9 @@ def test_another_calibration_of_the_same_name_goes_beside_it(tmp_path, calibrat3
 	assert (share / "rig-a_2026-12-29_14-30-05" / "calibration.toml").read_bytes() == first
 	assert b"second" in (share / "rig-a_2026-12-29_14-30-05_2" / "calibration.toml").read_bytes()
 	assert Make(folder, calibrat3, share) == text and len(Names(share)) == 2 # that one again: found, not a third
+	# The recording is there once
+	assert Names(share / "rig-a_2026-12-29_14-30-05_2") == AGAIN
+	assert Read(share / "rig-a_2026-12-29_14-30-05_2" / "stored.json")["videos"] == "rig-a_2026-12-29_14-30-05"
 
 
 def test_two_rigs_at_the_same_second_each_have_their_own(tmp_path, calibrat3, share):
@@ -209,7 +224,8 @@ def test_everyone_the_shared_folder_is_open_to_can_read_it_whatever_this_users_u
 		os.umask(before)
 	there = share / "rig-a_2026-12-29_14-30-05"
 	assert stat.S_IMODE(there.stat().st_mode) == 0o775
-	assert {stat.S_IMODE(p.stat().st_mode) for p in there.iterdir()} == {0o664}
+	assert {stat.S_IMODE(p.stat().st_mode) for p in there.rglob("*") if p.is_file()} == {0o664}
+	assert {stat.S_IMODE(p.stat().st_mode) for p in there.rglob("*") if p.is_dir()} == {0o775}
 
 
 # ------------------------------------------------------------------ the share away
@@ -273,7 +289,7 @@ def test_a_file_that_arrives_damaged_is_not_stored(tmp_path, calibrat3, share, m
 
 def test_a_share_that_does_not_answer_holds_nothing_up(tmp_path, calibrat3, share, monkeypatch):
 	answer, real = threading.Event(), store.Deliver
-	monkeypatch.setattr(store, "Deliver", lambda item: answer.wait(60) and real(item))
+	monkeypatch.setattr(store, "Deliver", lambda *a: answer.wait(60) and real(*a))
 	folder = Recorded(tmp_path)
 	assert Make(folder, calibrat3, share, wait_s=0).startswith("not in the shared folder yet. {}: it hasn't answered".format(
 		share))
@@ -357,7 +373,8 @@ def test_one_refused_after_it_was_stored_shows_there(tmp_path, calibrat3, share)
 	text = Make(folder, calibrat3, share)
 	there = share / "rig-a_2026-12-29_14-30-05"
 	assert "marked as refused there: {}".format(there) in text
-	assert Names(there) == ["REFUSED.txt", "board.toml", "calibration.refused.toml", "calibration_summary.json", "stored.json"]
+	assert Names(there) == ["REFUSED.txt", "board.toml", "calibration.refused.toml", "calibration_summary.json", "recording",
+		"stored.json"]
 	summary = Read(there / "calibration_summary.json")
 	assert summary["ok"] is False and "Camera1" in summary["why"] and summary["cameras"] # what it was is kept
 	assert "Don't use this calibration" in (there / "REFUSED.txt").read_text()
@@ -366,7 +383,7 @@ def test_one_refused_after_it_was_stored_shows_there(tmp_path, calibrat3, share)
 	# Calibrated well again: a new one beside it, never the refused one's name
 	calibrat3.fails = None
 	Make(folder, calibrat3, share)
-	assert Names(share / "rig-a_2026-12-29_14-30-05_2") == FOUR and "calibration.toml" not in Names(there)
+	assert Names(share / "rig-a_2026-12-29_14-30-05_2") == AGAIN and "calibration.toml" not in Names(there)
 
 
 def test_one_over_campys_limit_is_refused_there_as_in_its_own_folder(tmp_path, calibrat3, share):
@@ -392,8 +409,9 @@ def test_one_from_before_the_limit_is_not_stored_when_it_is_over_it(tmp_path, ca
 		m.setattr(calibrate, "MAX_PX", 100.0) # an earlier campy: it called this one ok
 		folder = Recorded(tmp_path)
 		assert calibrate.Calibrate(folder, calibrat3.folder, say=lambda text: None)["ok"]
-	assert calibrate.Main([folder, "--store-only", "--store", str(share)]) == 1 and Names(share) == []
-	assert "Not stored in the shared folder: its worst camera, Camera1, is 7.2 px off" in capsys.readouterr().err
+	assert calibrate.Main([folder, "--store-only", "--store", str(share)]) == 1
+	there = share / "rig-a_2026-12-29_14-30-05" # as a refused one: its recording is there to calibrate again
+	assert Names(there) == NOTE and "7.2 px off" in Read(there / "calibration_summary.json")["why"]
 
 
 def test_a_mark_cut_short_is_finished_at_the_next_try(tmp_path, calibrat3, share, monkeypatch):
@@ -566,8 +584,8 @@ def test_by_hand_it_goes_where_the_config_that_recorded_it_says(tmp_path, calibr
 
 def test_by_hand_one_made_before_can_be_stored_without_making_it_again(tmp_path, calibrat3, share, capsys):
 	folder = Recorded(tmp_path)
-	assert calibrate.Main([folder, "--store-only", "--store", str(share)]) == 1 # none there yet
-	assert "campy-calibrate makes it" in capsys.readouterr().err
+	assert calibrate.Main([str(tmp_path), "--store-only", "--store", str(share)]) == 1
+	assert "is no calibration recording" in capsys.readouterr().err and Names(share) == []
 	calibrate.Calibrate(folder, calibrat3.folder, say=lambda text: None)
 	assert calibrate.Main([folder, "--store-only", "--store", str(share)]) == 0
 	assert Names(share) == ["rig-a_2026-12-29_14-30-05"]
@@ -588,6 +606,140 @@ def test_a_refusal_that_only_raised_leaves_the_stored_one(tmp_path, calibrat3, s
 	assert calibrate.Main([Recorded(tmp_path, host="rig-b", seed=1, where="b"), "--calibrat3", str(tmp_path / "nowhere"),
 		"--store", str(share)]) == 1
 	assert Names(share / "rig-b_2026-12-29_14-30-05") == NOTE
+
+
+# ------------------------------------------------------------------ calibrated again, from the shared folder
+
+def test_a_recording_in_the_shared_folder_can_be_calibrated_again_as_the_software_improves(tmp_path, calibrat3, share, capsys):
+	folder, there = Recorded(tmp_path), share / "rig-a_2026-12-29_14-30-05"
+	Make(folder, calibrat3, share)
+	os.rename(folder, folder + ".gone") # deleted on the rig, long ago
+	before = Files(there)
+	calibrat3.toml = "a better calibrat3's"
+	(tmp_path / "calibrat3" / ".git").mkdir()
+	(tmp_path / "calibrat3" / ".git" / "HEAD").write_text("0123456789abcdef0123456789abcdef01234567\n")
+	for given in (there, there / "recording"): # either way; the second time there is nothing new
+		assert calibrate.Main([str(given), "--calibrat3", calibrat3.folder]) == 0
+		assert Names(share) == [there.name, there.name + "_2"] and Files(there) == before
+	new = share / (there.name + "_2")
+	assert Names(new) == AGAIN and "a better calibrat3's" in (new / "calibration.toml").read_text()
+	said, summary = Read(new / "stored.json"), Read(new / "calibration_summary.json")
+	assert (said["rig"], said["recording"], said["recorded"], said["videos"]) == ("rig-a", "2026-12-29_14-30-05_calibration",
+		"2026-12-29_14-30-05", there.name)
+	assert summary["software"]["calibrat3"]["commit"] == "0123456789abcdef0123456789abcdef01234567"
+	assert summary["software"]["campy"]["version"] and summary["folder"] == str(there / "recording")
+	calibrat3.toml = "the one after that" # from the second one: its recording is the first one's
+	assert calibrate.Main([str(new), "--calibrat3", calibrat3.folder]) == 0 and Names(share)[-1] == there.name + "_3"
+	assert "Stored in the shared folder too" in capsys.readouterr().out and store.Waiting() == []
+
+
+def test_calibrated_again_and_not_good_enough_takes_nothing_away(tmp_path, calibrat3, share, capsys):
+	folder, there = Recorded(tmp_path), share / "rig-a_2026-12-29_14-30-05"
+	Make(folder, calibrat3, share)
+	before = Files(share)
+	calibrat3.px = 7.2
+	assert calibrate.Main([str(there), "--calibrat3", calibrat3.folder]) == 1
+	assert "the good one of this recording there, {}, stays as it is".format(there) in capsys.readouterr().out
+	assert calibrate.Main([str(there), "--calibrat3", str(tmp_path / "nowhere")]) == 1
+	assert "Nothing changed in the shared folder" in capsys.readouterr().err
+	with pytest.raises(SystemExit):
+		calibrate.Main([str(there), "--store-only", "--store", str(share)])
+	assert Files(share) == before and store.Waiting() == []
+
+
+def test_one_refused_then_can_be_good_with_better_software(tmp_path, calibrat3, share):
+	calibrat3.px = 7.2
+	folder, there = Recorded(tmp_path), share / "rig-a_2026-12-29_14-30-05"
+	Make(folder, calibrat3, share)
+	assert Names(there) == NOTE and Read(there / "stored.json")["videos"] == there.name
+	calibrat3.px = 0.09
+	assert calibrate.Main([str(there), "--calibrat3", calibrat3.folder]) == 0
+	assert Names(there) == NOTE and Names(share / (there.name + "_2")) == AGAIN
+
+
+def test_a_recording_that_lost_a_frame_is_mended_from_the_shared_folder_too(tmp_path, calibrat3, share):
+	# Aligned and matched by campy-align and campy-match themselves: what is stored of the recording is all they need
+	import test_calibrate_refused as mended
+	folder = tmp_path / "2026-12-29_14-30-05_calibration"
+	mended.Recorded(folder, {"Camera0": mended.All(40), "Camera1": mended.All(40, 5)})
+	Make(str(folder), calibrat3, {"to": str(share), "rig": "rig-a"})
+	there = share / "rig-a_2026-12-29_14-30-05"
+	assert Read(there / "calibration_summary.json")["videos"] == "matched" and "matched" not in Names(there / "recording")
+	calibrat3.toml = "second"
+	assert calibrate.Main([str(there), "--calibrat3", calibrat3.folder]) == 0
+	summary = Read(share / (there.name + "_2") / "calibration_summary.json")
+	assert summary["videos"] == "matched" and summary["lost_frames"] == {"Camera1": 1}
+
+
+def test_one_stored_before_it_was_aligned_is_aligned_when_calibrated_again(tmp_path, calibrat3, share, capsys):
+	import test_calibrate_refused as mended
+	folder = tmp_path / "2026-12-29_14-30-05_calibration"
+	mended.Recorded(folder, {"Camera0": mended.All(40), "Camera1": mended.All(40, 5)}, aligned=False)
+	assert calibrate.Main([str(folder), "--store-only", "--store", str(share), "--rig", "rig-a"]) == 0
+	there = share / "rig-a_2026-12-29_14-30-05"
+	assert "alignment.json" not in Names(there / "recording")
+	before = Files(there)
+	assert calibrate.Main([str(there), "--calibrat3", calibrat3.folder]) == 0
+	assert "can't be told" not in capsys.readouterr().out and Files(there) == before
+	summary = Read(share / (there.name + "_2") / "calibration_summary.json")
+	assert summary["videos"] == "matched" and summary["lost_frames"] == {"Camera1": 1}
+
+
+def test_an_old_recording_that_campy_never_checked_goes_in_as_that(tmp_path, calibrat3, share, capsys):
+	# As campy recorded before, calibrated with sleap-anipose: another folder name, no frame times, the board under its name
+	folder = tmp_path / "data" / "20260713_172850-calibration"
+	for camera in CAMERAS:
+		(folder / camera / "calibration_images").mkdir(parents=True)
+		(folder / camera / "calibration_images" / "0-{}-calibration.mp4".format(camera)).write_bytes(b"a video")
+		(folder / camera / "reprojection-129.png").write_bytes(b"a picture")
+	(folder / "calibration.toml").write_text("[cam_0]\n")
+	(folder / "charuco_12x9x5.toml").write_text(calibrate.BoardToml({"board_x": 12}))
+	args = [str(folder), "--store-only", "--store", str(share), "--rig", "rig-a"]
+	assert calibrate.Main(args) == 0 and "campy has not checked this one" in capsys.readouterr().out
+	there = share / "rig-a_2026-07-13_17-28-50"
+	assert Names(share) == [there.name]
+	assert Names(there) == ["NOT_CHECKED.txt", "calibration.earlier.toml", "calibration_summary.json", "recording", "stored.json"]
+	assert sorted(Files(there / "recording")) == ["Camera0/calibration_images/0-Camera0-calibration.mp4",
+		"Camera1/calibration_images/0-Camera1-calibration.mp4", "board.toml", "charuco_12x9x5.toml"]
+	assert Newest(share, "rig-a") == (there.name, False)
+	before = Files(there)
+	assert calibrate.Main([str(there), "--calibrat3", calibrat3.folder]) == 0
+	assert Newest(share, "rig-a") == (there.name + "_2", True) and Files(there) == before
+	assert Read(share / (there.name + "_2") / "calibration_summary.json")["board"]["board_x"] == 12 # the recording's own board
+	# Stored again, that says nothing against the good one
+	before = Files(share)
+	assert calibrate.Main(args) == 0 and Files(share) == before
+
+
+def test_with_no_room_for_the_videos_it_goes_without_them_and_they_can_follow(tmp_path, calibrat3, share, monkeypatch):
+	folder, there = Recorded(tmp_path), share / "rig-a_2026-12-29_14-30-05"
+
+	def link(*a, **k):
+		raise OSError("another disk")
+	with monkeypatch.context() as m:
+		m.setattr(os, "link", link)
+		m.setattr(store.shutil, "disk_usage", lambda path: types.SimpleNamespace(free=store.KEEP_FREE))
+		text = Make(folder, calibrat3, share)
+	assert "without its videos: there is no room for its videos on this computer (2.0 GB free)" in text
+	assert Names(there) == AGAIN and Read(there / "stored.json")["videos"] is None
+	assert calibrate.Main([str(there), "--calibrat3", calibrat3.folder]) == 1 # nothing to calibrate again from
+	assert calibrate.Main([folder, "--store-only", "--store", str(share)]) == 0
+	assert Names(share) == [there.name] and Names(there) == FOUR and Read(there / "stored.json")["videos"] == there.name
+
+
+def test_videos_that_wait_take_no_room_and_outlive_their_recording(tmp_path, calibrat3, share):
+	folder, clock = Recorded(tmp_path), Clock()
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(folder, calibrat3, share, clock)
+	(item,) = store.Waiting()
+	video = os.path.join("Camera0", "calibration_images", "calibration.mp4")
+	assert os.path.samefile(os.path.join(folder, video), os.path.join(item["path"], "files", "recording", video)) # a link
+	shutil.rmtree(folder)
+	os.rename(tmp_path / "unplugged", share.parent)
+	clock.t += store.RETRY_S
+	assert store.Watch(now=clock).Step()
+	assert (share / "rig-a_2026-12-29_14-30-05" / "recording" / video).read_bytes() == b"a video"
+	assert os.listdir(store.Outbox()) == []
 
 
 # ------------------------------------------------------------------ the setting

@@ -198,8 +198,8 @@ POST = {
 		"marker_length: 15, marker_bits: 5, dict_size: 1000}, target: 300 (frames sampled), browser: chrome} "
 		"(campy/calibrate.py); {} (the default): off"),
 	"store_calibrations": ((str, dict), "", "a shared folder (on network storage) that every calibration made here is stored "
-		"in too, for everyone who can open it: <the folder>/<rig>_<date>_<time>/ with calibration.toml, board.toml and its "
-		"summary, no videos (campy/calibrationstore.py); or {to: <the folder>, rig: <the name to store them under; default: "
+		"in too, for everyone who can open it: <the folder>/<rig>_<date>_<time>/ with calibration.toml, board.toml, its "
+		"summary, and the recording to calibrate again from (campy/calibrationstore.py); or {to: <the folder>, rig: <the name to store them under; default: "
 		"the computer's>}. One that isn't good enough isn't stored, only said there; while the folder can't be reached they wait, and nothing "
 		"waits for them. \"\" (the default): off"),
 	"cage": ((dict, bool), {}, "for a box with a 1-inch grid: when campy-live tracked the recording in 3D with a "
