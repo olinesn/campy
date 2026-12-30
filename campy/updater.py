@@ -270,8 +270,7 @@ def Finished(job):
 
 def Unfinished(root):
 	"""The job of a switch that didn't finish, among this campy's versions; None when every environment is whole."""
-	half = Read(UnfinishedFile(root))
-	job = Read(os.path.join(half["job"], "job.json")) if isinstance(half, dict) and isinstance(half.get("job"), str) else None
+	job = Noted(UnfinishedFile(root))
 	if job is None or Updating():
 		return job
 	if Whole(job) in ("from", "other"): # as before it began; or somebody has mended it by hand
@@ -279,6 +278,22 @@ def Unfinished(root):
 		NoIcons()
 		return None
 	return job # also with the new version everywhere: whether it works was never found out, or it was found not to
+
+
+def Noted(path):
+	"""
+	The job that an unfinished-<...>.json names; None when there is no such file. One that is there and can't be read (a disk that
+	lost it) still says that a switch didn't finish: the newest of this campy's then.
+	"""
+	half = Read(path)
+	job = Read(os.path.join(half["job"], "job.json")) if isinstance(half, dict) and isinstance(half.get("job"), str) else None
+	if job is None and os.path.exists(path):
+		for folder in reversed(Inside(Folder())):
+			job = Read(os.path.join(folder, "job.json"))
+			if isinstance(job, dict) and "to" in job and UnfinishedFile(job["to"]["folder"]) == path:
+				return job
+		return None
+	return job
 
 
 def Whole(job):
@@ -2043,8 +2058,7 @@ def Ways():
 	"""What this user can go back to: [(the folder in use, the folder before it)], one for each campy; those that didn't finish first."""
 	out, seen = [], set()
 	for path in Inside(Folder()):
-		half = Read(path) if UNFINISHED.fullmatch(os.path.basename(path)) else None
-		job = Read(os.path.join(half["job"], "job.json")) if half else None
+		job = Noted(path) if UNFINISHED.fullmatch(os.path.basename(path)) else None
 		if job is not None and Unfinished(job["to"]["folder"]) is not None:
 			out.append((job["to"]["folder"], job["from"]["folder"], True))
 			seen.add(Place(job["to"]["folder"]))

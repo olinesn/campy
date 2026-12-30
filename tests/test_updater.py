@@ -597,6 +597,22 @@ def test_a_switch_cut_off_half_way_is_said_and_finished_either_way(world, then, 
 	assert world.Runs() == (["clone"] * 2 if then == "back" else ["99.1.0"] * 2) and update.Halfway() is None
 
 
+@pytest.mark.parametrize("damage", ["empty", "names a folder that is gone"])
+def test_a_note_of_an_unfinished_switch_that_cant_be_read_still_says_so(world, damage):
+	first, _ = world.Env(), world.Env("live")
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	cut_off(world, job, first)
+	note = updater.UnfinishedFile(str(world.clone))
+	if damage == "empty": # a disk that lost it
+		open(note, "w").close()
+	else:
+		updater.Write(note, {"job": str(world.tmp / "gone")})
+	assert updater.Unfinished(str(world.clone))["folder"] == job["folder"] and [way[2] for way in updater.Ways()] == [True]
+	world.now = str(world.Folder("99.1.0"))
+	assert world.Run(world.Back())[1]["ok"] and world.Runs() == ["clone"] * 2 and not os.path.exists(note), world.out
+
+
 def test_a_switch_cut_off_before_its_check_was_done_is_still_said_to_be_unfinished(world, monkeypatch):
 	# The new version is everywhere, whole; whether it works was never found out, or was found not to
 	python = world.Env()
