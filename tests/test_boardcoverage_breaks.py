@@ -6,7 +6,8 @@ next frame on from its last; its stamps are its own clock's; a frame that comes 
 simulated, but in the one test that runs campy-acquire.
 """
 
-import json, os, subprocess, sys
+import itertools, json, os, re, subprocess, sys
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -17,7 +18,7 @@ if not hasattr(cv2, "aruco") or not hasattr(cv2.aruco, "CharucoDetector"):
 
 import board_scene as scene
 from campy import boardcoverage, livefeed
-from test_boardcoverage import NONE, Args, Fed, Feeds, Over, Pulses, detector, picture, tour # noqa: F401 (fixtures)
+from test_boardcoverage import NONE, Args, Fed, Feeds, Joined, Over, Pulses, detector, picture, tour # noqa: F401 (fixtures)
 from test_livefeed import name, rings # noqa: F401 (rings: a fixture)
 
 
@@ -453,3 +454,60 @@ def test_random_recordings(kind):
 			assert slips.adrift or slips.lost, seed
 		else:
 			assert not slips.lost and not slips.adrift, (seed, slips.lost, slips.adrift)
+
+
+# The rule of two joining pairs (30 December 2026, campy#880): a red team found no false "enough" in 39,263 rigs, and these
+# five faults in what is said and what it costs
+
+def Blamed(judged):
+	return [c["name"] for c in judged["cameras"] if "the others' trigger" in c["needs"]]
+
+
+# R3-1. docs/calibration.md: "Tell them which camera it names". One camera's trigger cable is loose, and the board hasn't been
+# between the other two yet: those two were named, and they weren't asked for the board
+def test_a_camera_on_the_trigger_is_not_blamed_for_the_one_that_is_off_it(tour): # noqa: F811
+	coverage = Over("abc", [])
+	for k, found in enumerate(tour):
+		coverage.Add([found, found if k % 2 else NONE, NONE if k % 2 else found], apart=[0])
+	judged = coverage.Judge()
+	assert Blamed(judged) == ["a"] and len(judged["missing"]) == 2
+	assert "where b and c both see it (0 of 10 views)" in judged["missing"][0] and judged["missing"][1].startswith("a doesn't take its")
+
+
+# R3-2. "Judge runs about once a second": each view drawn asks three times, and looking for the thin joins took 4 ms with 16 cameras
+def test_the_thin_joins_are_looked_for_again_only_when_a_pair_joins():
+	names = [chr(97 + c) for c in range(16)]
+	coverage = Joined(names, list(itertools.combinations(range(16), 2)))
+	first, groups, calls = coverage.Judge(), coverage.Groups, []
+	with mock.patch.object(coverage, "Groups", lambda *a: calls.append(1) or groups(*a)):
+		for _ in range(30):
+			coverage.pairs[0, 1] = coverage.pairs[1, 0] = coverage.pairs[0, 1] + 1
+			assert coverage.Judge()["enough"] == first["enough"]
+		assert len(calls) == 30 # once each, for the groups; it was 121
+		coverage.pairs[0, 2:] = coverage.pairs[2:, 0] = 0
+		assert not coverage.Judge()["enough"] # and what changed is seen
+
+
+# R3-3. "c shares too few views with the others", of a camera that shares hundreds: it is a that hangs on one pair
+def test_the_line_about_the_trigger_is_true_of_the_counts():
+	coverage = Joined("abcd", {(0, 1): 20, (1, 2): 500, (1, 3): 500, (2, 3): 500})
+	coverage.apart[2] = coverage.apart[3] = 50
+	judged = coverage.Judge()
+	assert len(judged["missing"]) == 1 and judged["missing"][0].startswith("c and d don't take their pictures") and Blamed(judged) == ["c", "d"]
+
+
+# R3-4. One request for the trigger came as two lines, and a camera "needs" it twice
+def test_one_request_for_the_trigger_is_one_line():
+	coverage = Joined("abcd", {(0, 1): 20, (1, 2): 20, (1, 3): 20, (2, 3): 9})
+	coverage.apart[2] = coverage.apart[3] = 50
+	judged = coverage.Judge()
+	assert len(judged["missing"]) == 1 and [c["needs"].count("the others' trigger") for c in judged["cameras"]] == [0, 0, 1, 1]
+
+
+# R3-5. Nor is one for the board two lines before the cameras are joined, and every camera is asked for in some line
+def test_one_request_for_the_board_is_one_line_before_the_cameras_are_joined_too():
+	lines = Joined("abc", {(1, 2): 7}).Judge()["missing"]
+	asked = [frozenset(re.search(r"where (\w) and (\w) both see it", line).groups()) for line in lines]
+	assert asked[0] == {"b", "c"} and len(asked) == len(set(asked)) == 2 and set.union(*map(set, asked)) == set("abc")
+	# Two pairs that could join two groups are as far along: both groups ask for the same one
+	assert len(Joined("abcd", {(0, 1): 20, (2, 3): 20, (0, 3): 5, (1, 2): 5}).Judge()["missing"]) == 1

@@ -239,6 +239,7 @@ class Coverage:
 		self.pairs = np.zeros((n, n), int) # moved views each pair shares
 		self.last = [None] * n # each camera's last counted view
 		self.lastPair = {} # each pair's, in its first camera
+		self.thin = None, [] # Thin's last answer, and what it was of
 		self.now = [None] * n # each camera's view in the last set, for the drawing
 		self.lost = {} # cameras that lost frames (Slips): {camera: (how many, s into the recording, None: before the view)}
 		self.late = [collections.deque(maxlen=50) for _ in range(n)] # how long after the others' its last frames came, s
@@ -345,6 +346,8 @@ class Coverage:
 		"""
 		seen = [c for c in range(len(self.names)) if self.seen[c]]
 		joined = [(a, b) for a, b in itertools.combinations(seen, 2) if self.pairs[a, b] >= least]
+		if self.thin[0] == (seen, joined, joins): # the views drawn ask many times a second, and it seldom changes
+			return self.thin[1]
 		whole, thin = len(self.Groups(least)), []
 		for few in range(1, min(joins, len(seen) - 1)):
 			for pairs in itertools.combinations(joined, few):
@@ -354,7 +357,8 @@ class Coverage:
 				if len(groups) > whole:
 					ends = [g for g in groups if any(c in g for pair in pairs for c in pair)]
 					thin.append((pairs, ends[-1]))
-		return [(pairs, part) for pairs, part in thin if not any(set(other) < set(part) for _, other in thin)]
+		self.thin = (seen, joined, joins), [(pairs, part) for pairs, part in thin if not any(set(other) < set(part) for _, other in thin)]
+		return self.thin[1]
 
 	def Judge(self):
 		"""
@@ -396,55 +400,50 @@ class Coverage:
 		own = len(missing) # of missing, what each camera saw too little of; after it, the views they share
 		# (a camera that never saw the board is named already)
 		groups = [g for g in self.Groups(LIMITS["shared"]) if any(self.seen[c] for c in g)]
-		offTrigger = "{} share{} too few views with the others: the cameras' pictures aren't taken at the same moments. Are " \
-			"they all on one trigger? If they are, one lost a frame before this view was opened: record this calibration again."
-		if len(groups) > 1:
-			home = groups[0]
-			for group in groups[1:]:
-				others = [c for g in groups if g is not group for c in g]
-				a, b = max(((a, b) for a in group for b in others), key=lambda p: self.pairs[p])
-				k = int(self.pairs[a, b])
-				who = " and ".join(self.names[c] for c in group)
-				if self.Apart(a) or self.Apart(b):
-					# Nothing to do with the board: cameras running free, or one that lost a frame
-					missing.append(offTrigger.format(who, "s" if len(group) == 1 else ""))
-					for c in group:
-						cameras[c]["needs"].append("the others' trigger")
-					continue
-				missing.append("{} share{} {} with {}: move the board where {} and {} both see it ({} of {} views)."
-					.format(who, "s" if len(group) == 1 else "", "no view" if not k else "too few views",
-					"any other camera" if len(group) == 1 else "the others", self.names[a], self.names[b], k,
-					LIMITS["shared"]))
-				for c in group:
-					if self.seen[c]:
-						cameras[c]["needs"].append("views shared with " + self.names[b if c == a else home[0]])
-		elif groups:
-			asked = set() # one request is one line, though it mends two joins
-			for pairs, part in self.Thin(LIMITS["shared"], LIMITS["joins"]):
-				who, held = " and ".join(self.names[c] for c in part), {c for pair in pairs for c in pair}
-				# The pair to show it to next: the furthest along of those on one trigger, and rather of cameras not in one yet
-				a, b = max(((a, b) for a in part for b in groups[0] if b not in part and self.pairs[a, b] < LIMITS["shared"]),
-					key=lambda p: (not (self.Apart(p[0]) or self.Apart(p[1])), self.pairs[p], len({*p} - held)))
-				off = [c for c in (a, b) if self.Apart(c)]
-				if off:
-					who = " and ".join(self.names[c] for c in off)
-				else:
-					cameras[a]["needs"].append("views shared with {} too".format(self.names[b]))
-				request = frozenset(off or (a, b))
-				if request in asked:
-					continue
-				asked.add(request)
-				if off:
-					missing.append(offTrigger.format(who, "s" if len(off) == 1 else ""))
-					for c in off:
-						cameras[c]["needs"].append("the others' trigger")
-					continue
-				others = [self.names[c] for c in sorted(held - set(part))]
-				missing.append("{}: move the board where {} and {} both see it too ({} of {} views).".format(
-					"{} shares enough views with {} only".format(who, " and ".join(others)) if len(part) == 1 else
-					"{} are joined to the others only by {}".format(who, " and by ".join("{} with {}".format(
-					*(self.names[c] for c in sorted(pair, key=lambda c: c not in part))) for pair in pairs)),
-					self.names[a], self.names[b], int(self.pairs[a, b]), LIMITS["shared"]))
+		if len(groups) > 1: # not all joined yet: each group, the largest last, as what joins the others to it is said first
+			parts = [((), g) for g in groups[1:] + groups[:1]]
+		else:
+			parts = self.Thin(LIMITS["shared"], LIMITS["joins"])
+		seen, asked, offTrigger = sorted(c for g in groups for c in g), set(), False
+		for pairs, part in parts:
+			who, held = " and ".join(self.names[c] for c in part), {c for pair in pairs for c in pair}
+			# The pair to show it to next: the furthest along of those on one trigger, and rather of cameras not in one yet. Of
+			# equals the first two cameras, so that two parts that could ask for the same pair do
+			a, b = max(((a, b) for a in part for b in seen if b not in part and self.pairs[a, b] < LIMITS["shared"]),
+				key=lambda p: (not (self.Apart(p[0]) or self.Apart(p[1])), self.pairs[p], len({*p} - held), -min(p), -max(p)))
+			if self.Apart(a) or self.Apart(b): # nothing to do with the board: a camera running free, or one that lost a frame
+				offTrigger = True
+				continue
+			new = frozenset((a, b)) not in asked # one request is one line, though it mends two joins
+			asked.add(frozenset((a, b)))
+			if pairs:
+				cameras[a]["needs"].append("views shared with {} too".format(self.names[b]))
+			elif part is not groups[0]:
+				for c in part:
+					cameras[c]["needs"].append("views shared with " + self.names[b if c == a else groups[0][0]])
+			elif new:
+				cameras[a]["needs"].append("views shared with " + self.names[b])
+			if not new:
+				continue
+			k = int(self.pairs[a, b])
+			if not pairs:
+				line = "{} share{} {} with {}: move the board where {} and {} both see it ({} of {} views)."
+				missing.append(line.format(who, "s" if len(part) == 1 else "", "no view" if not k else "too few views",
+					"any other camera" if len(part) == 1 else "the others", self.names[a], self.names[b], k, LIMITS["shared"]))
+				continue
+			others = " and ".join(self.names[c] for c in sorted(held - set(part)))
+			by = " and by ".join("{} with {}".format(*(self.names[c] for c in sorted(pair, key=lambda c: c not in part))) for pair in
+				pairs)
+			missing.append("{}: move the board where {} and {} both see it too ({} of {} views).".format(
+				"{} shares enough views with {} only".format(who, others) if len(part) == 1 else
+				"{} are joined to the others only by {}".format(who, by), self.names[a], self.names[b], k, LIMITS["shared"]))
+		if offTrigger:
+			off = [c for c in seen if self.Apart(c)]
+			missing.append("{} {} pictures at the same moments as the others. Are all the cameras on one trigger? If they are, one "
+				"lost a frame before this view was opened: record this calibration again.".format(" and ".join(self.names[c] for c in
+				off), "doesn't take its" if len(off) == 1 else "don't take their"))
+			for c in off:
+				cameras[c]["needs"].append("the others' trigger")
 		if not any(self.seen):
 			missing = ["No camera has seen the board yet." + (" Is it the one looked for: {}?".format(DescribeBoard(
 				self.board)) if self.looked >= DOUBT_AFTER else "")]

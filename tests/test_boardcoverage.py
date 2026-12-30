@@ -182,7 +182,8 @@ def test_a_thin_join_of_a_camera_off_the_trigger_asks_for_the_trigger():
 	coverage = Joined("abc", [(0, 1), (1, 2)])
 	coverage.apart[2] = 50
 	judged = coverage.Judge()
-	assert len(judged["missing"]) == 1 and judged["missing"][0].startswith("c shares too few views") and "Are they all on one trigger?" in judged["missing"][0]
+	assert judged["missing"] == ["c doesn't take its pictures at the same moments as the others. Are all the cameras on one trigger? If they "
+		"are, one lost a frame before this view was opened: record this calibration again."]
 	assert [c["needs"] for c in judged["cameras"]] == [[], [], ["the others' trigger"]]
 	# Of the pairs that could be the second one, one of cameras on the trigger is asked for, though another is further
 	coverage = Joined("abcd", {(0, 1): 20, (1, 2): 20, (0, 2): 20, (1, 3): 20, (2, 3): 9})
@@ -461,7 +462,7 @@ def test_a_frame_never_sent_before_the_first_look_is_told_beside_the_trigger(rin
 	# Out of step from the start, as a camera on another trigger is: it can't tell which, so it says what to do in each case
 	judged, _ = Fed(rings, tour, tmp_path, lambda c: Pulses(120, [1] if c else ()))
 	line, = judged["missing"]
-	assert not judged["enough"] and not judged["again"] and "Are they all on one trigger?" in line
+	assert not judged["enough"] and not judged["again"] and "Are all the cameras on one trigger?" in line
 	assert "record this calibration again" in line and "move the board" not in line
 
 
