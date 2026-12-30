@@ -192,15 +192,18 @@ def test_campy_acquire_opens_one_view_that_reads_every_cameras_feed(tmp_path):
 	assert "campy-live-view stopped" not in out
 
 
-# campy-live-view as campy-acquire starts it, but closing its window 25 drawn views after it said that a camera is lost,
-# and then ending the recording (stopFile: "stop" beside this script)
-CLOSES_AFTER_THE_LOSS = """
+# campy-live-view as campy-acquire starts it, but closing its window 25 drawn views after it said that a camera is lost
+# (or, with "back" in the environment's CLOSES_AFTER, that it is back), and then ending the recording (stopFile: "stop"
+# beside this script)
+CLOSES_ITSELF = """
 import os
 from campy import liveview, liveviewqt, stopfile
-step, drawn = liveviewqt.Window.Step, []
+step, drawn, lost = liveviewqt.Window.Step, [], []
 def Step(self):
 	step(self)
 	if self.viewer.lost:
+		lost.append(True)
+	if lost and bool(self.viewer.lost) == (os.environ["CLOSES_AFTER"] == "loss"):
 		drawn.append(self.viewer.raw)
 		if drawn[-1] >= drawn[0] + 25:
 			self.close()
@@ -211,12 +214,41 @@ finally:
 	stopfile.Write(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stop"))
 """
 
+# campy-acquire with that view, its emulated cameras' first frame held back until the view shows the live feed: a camera
+# unplugged so many seconds into the recording is unplugged in front of the view, however long its window took to open. (It
+# took 7 s in a full suite on a Mac, 29 December 2026: the 7 s recording was over, and the camera long back)
+WATCHED = """
+import os, sys, time
+view, summary = sys.argv[2:]
+sys.argv = ['campy-acquire', sys.argv[1]]
+from campy import acquireview, children
+from campy.cameras import emu
+args, start, go, views = acquireview.Args, acquireview.View.Start, emu.StartClock, []
+acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal', '--summary', summary]
+def Popen(command, **options):
+	assert command[1:4] == ['-P', '-m', 'campy.liveview'], command
+	return children.Child([command[0], view] + command[4:], **options)
+def Start(self):
+	views.append(self)
+	return start(self, popen=Popen)
+acquireview.View.Start = Start
+def StartClock(value):
+	until = time.monotonic() + 60
+	while 'Live feed: ' not in open(views[0].log).read():
+		assert time.monotonic() < until, 'the view did not show the live feed within 60 s'
+		time.sleep(0.05)
+	go(value)
+emu.StartClock = StartClock
+from campy.campy import Main
+Main()
+"""
+
 
 def test_a_camera_unplugged_mid_recording_leaves_the_others_in_the_view(tmp_path):
 	# A real recording of 3 emulated cameras, camera 1 unplugged at its 60th frame (3 s in: CAMPY_EMU_FAULTS lost).
 	# campy records on with cameras 0 and 2, and so does the view: it says camera 1 is lost, and goes on drawing
 	# the others' frames (it used to call one camera's feed ending the recording's end, and drew nothing more).
-	# The view closes itself once it has drawn 25 views more after saying so (CLOSES_AFTER_THE_LOSS), writes its
+	# The view closes itself once it has drawn 25 views more after saying so (CLOSES_ITSELF), writes its
 	# --summary, and ends the recording: about 8 s in, of 30, so a slow start or slow drawing on a busy computer has 22 s
 	# to spare. (It used to close 5 s after it opened: on 27 December 2026, before the first frame had come.) A view that
 	# draws no more after the loss never gets there: campy ends it with the recording, and there is no summary
@@ -239,21 +271,12 @@ def test_a_camera_unplugged_mid_recording_leaves_the_others_in_the_view(tmp_path
 		'stopFile: "{}"'.format((tmp_path / "stop").as_posix()), ""]))
 	# (cameraReconnect False: its feed ends, as a camera campy can't open again does; the test below has it back)
 	summary = tmp_path / "view_summary.json"
-	env = dict(OFFSCREEN, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", CAMPY_EMU_FAULTS="1:lost@60")
+	env = dict(OFFSCREEN, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", CAMPY_EMU_FAULTS="1:lost@60", CLOSES_AFTER="loss")
 	for key in (manifest.LAUNCHER_ENV, livefeed.FEED_ENV, "IMAGEIO_FFMPEG_EXE"):
 		env.pop(key, None)
 	view = tmp_path / "view.py"
-	view.write_text(CLOSES_AFTER_THE_LOSS)
-	code = ("import sys; view, summary = sys.argv[2:]; sys.argv = ['campy-acquire', sys.argv[1]]\n"
-		"from campy import acquireview, children\n"
-		"args, start = acquireview.Args, acquireview.View.Start\n"
-		"acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal', '--summary', summary]\n"
-		"def Popen(command, **options):\n"
-		"	assert command[1:4] == ['-P', '-m', 'campy.liveview'], command\n"
-		"	return children.Child([command[0], view] + command[4:], **options)\n"
-		"acquireview.View.Start = lambda self: start(self, popen=Popen)\n"
-		"from campy.campy import Main; Main()")
-	proc = subprocess.run([sys.executable, "-c", code, str(config), str(view), str(summary)], cwd=str(tmp_path), env=env,
+	view.write_text(CLOSES_ITSELF)
+	proc = subprocess.run([sys.executable, "-c", WATCHED, str(config), str(view), str(summary)], cwd=str(tmp_path), env=env,
 		capture_output=True, text=True, timeout=120)
 	out = proc.stdout + proc.stderr
 	session, = [d for d in tmp_path.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", d.name)]
@@ -268,7 +291,8 @@ def test_a_camera_unplugged_mid_recording_leaves_the_others_in_the_view(tmp_path
 
 def test_a_camera_plugged_back_in_comes_back_into_the_view(tmp_path):
 	# 3 emulated cameras, camera 1 unplugged at its 20th frame (1 s in) and plugged back in 2 s later
-	# (cameraReconnect, the default): the view says it is lost while campy waits for it, then shows it again
+	# (cameraReconnect, the default): the view says it is lost while campy waits for it, then shows it again. The recording
+	# begins once the view is up (WATCHED), and the view ends it, about 5 s in, of 30, 25 views after it has the camera back
 	pytest.importorskip("cv2")
 	pytest.importorskip("PyQt5")
 	from test_liveviewqt import OFFSCREEN, QtStarts
@@ -282,18 +306,17 @@ def test_a_camera_plugged_back_in_comes_back_into_the_view(tmp_path):
 	config = tmp_path / "config.yaml"
 	config.write_text("\n".join([
 		"numCams: 3", 'cameraMake: "emu"', 'videoFolder: "{}"'.format(tmp_path.as_posix()), 'videoFilename: "emuclip.mp4"',
-		"frameRate: 20", "recTimeInSec: 7", "chunkLengthInSec: 1", "displayFrameRate: 10",
+		"frameRate: 20", "recTimeInSec: 30", "chunkLengthInSec: 1", "displayFrameRate: 10",
 		'pixelFormatInput: "gray"', 'pixelFormatOutput: "yuv420p"', "gpuID: -1", 'codec: "h264"',
-		'preflight: "off"', 'liveFeedName: "{}"'.format(feed), ""]))
-	env = dict(OFFSCREEN, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", CAMPY_EMU_FAULTS="1:lost@20+2")
+		'preflight: "off"', 'liveFeedName: "{}"'.format(feed),
+		'stopFile: "{}"'.format((tmp_path / "stop").as_posix()), ""]))
+	summary = tmp_path / "view_summary.json"
+	env = dict(OFFSCREEN, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", CAMPY_EMU_FAULTS="1:lost@20+2", CLOSES_AFTER="back")
 	for key in (manifest.LAUNCHER_ENV, livefeed.FEED_ENV, "IMAGEIO_FFMPEG_EXE"):
 		env.pop(key, None)
-	code = ("import sys; sys.argv = ['campy-acquire', sys.argv[1]]\n"
-		"from campy import acquireview\n"
-		"args = acquireview.Args\n"
-		"acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal']\n"
-		"from campy.campy import Main; Main()")
-	proc = subprocess.run([sys.executable, "-c", code, str(config)], cwd=str(tmp_path), env=env,
+	view = tmp_path / "view.py"
+	view.write_text(CLOSES_ITSELF)
+	proc = subprocess.run([sys.executable, "-c", WATCHED, str(config), str(view), str(summary)], cwd=str(tmp_path), env=env,
 		capture_output=True, text=True, timeout=120)
 	out = proc.stdout + proc.stderr
 	assert proc.returncode == 0, out
@@ -304,4 +327,5 @@ def test_a_camera_plugged_back_in_comes_back_into_the_view(tmp_path):
 		r"waits for it to be plugged back in\)", log)
 	back = re.search(r"Camera1 is back: its frames are shown again, from frame \d+", log)
 	assert lost and back and lost.start() < back.start(), log
-	assert "The recording ended." not in log[:back.start()], log
+	assert "The recording ended." not in log, log # its 25 views since it had the camera back were drawn, and it closed itself
+	assert summary.exists(), log
