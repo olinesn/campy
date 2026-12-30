@@ -1009,8 +1009,9 @@ def Orphan():
 def AimCommand(config_path, args, stop):
 	# campy-aim with the panel's config and its --key value options, as campy-session runs campy-acquire: this
 	# environment's python (tests replace it: a stand-in that prints and exits). stop: the file the page's Close
-	# campy-aim writes, which campy-aim looks for
-	return [session.Python(), "-m", "campy.aim", config_path, "--stop-file", stop] + list(args)
+	# campy-aim writes, which campy-aim looks for. It starts in the temporary folder (children.Child); -P: no module is taken
+	# from there
+	return [session.Python(), "-P", "-m", "campy.aim", config_path, "--stop-file", stop] + list(args)
 
 
 def AimReason(lines):
@@ -1224,7 +1225,8 @@ class EphysView:
 	def Command(self):
 		"""campy-ephys serve's command line, from the spikeglx: section."""
 		from campy import spikeglx as sglxmod
-		cmd = [sys.executable, "-m", "campy.ephyslive", "serve", "--sdk", str(self.section["sdk"]), "--host",
+		# In the temporary folder (children.Child); -P: no module is taken from there
+		cmd = [sys.executable, "-P", "-m", "campy.ephyslive", "serve", "--sdk", str(self.section["sdk"]), "--host",
 			str(self.section["host"]), "--port", str(self.section["port"]), "--parent", str(os.getpid()),
 			"--idle-s", str(EPHYS_IDLE_S)]
 		# The live sorter: templates from a Kilosort 4 sort (spikeglx.templates, campy-ephys train), and with
