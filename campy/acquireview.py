@@ -114,7 +114,8 @@ class View:
 		python, why = Python()
 		if python is None:
 			return self.Tell("No campy-live-view window: {}. Recording without it.".format(why))
-		command = [python, "-m", "campy.liveview"] + Args(self.params)
+		# In the temporary folder (children.Child); -P: no module is taken from there
+		command = [python, "-P", "-m", "campy.liveview"] + Args(self.params)
 		folder = self.folder if self.folder and os.path.isdir(self.folder) else tempfile.gettempdir()
 		self.log = os.path.join(folder, LOG)
 		try:
