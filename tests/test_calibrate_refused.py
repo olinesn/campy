@@ -164,6 +164,14 @@ def test_a_whole_recording_is_calibrated_from_its_own_videos(tmp_path, calibrat3
 	assert calibrate.ReadSummary(folder)["videos"] == "recorded" and calibrate.ReadSummary(folder)["frames_in_step"]
 
 
+def test_calibrat3_gets_the_video_campy_align_looked_at(tmp_path, calibrat3):
+	folder = Recorded(tmp_path / "rec", {"Camera0": All(20), "Camera1": All(20)})
+	other = Recorded(tmp_path / "other", {"Camera0": All(20), "Camera1": All(20, 3)})
+	os.replace(os.path.join(other, "Camera1", VIDEO), os.path.join(folder, "Camera1", "calibration_images",
+		"a-calibration.mp4")) # put beside it by hand: calibrat3 takes the first by name
+	assert Step(folder, calibrat3)[0] == "done" and calibrat3.opened == [{"Camera0": All(20), "Camera1": All(20)}]
+
+
 def test_copies_made_before_are_used_or_made_again(tmp_path, calibrat3):
 	folder = Recorded(tmp_path / "rec", {"Camera0": All(40), "Camera1": All(40, 5), "Camera2": All(40)})
 	match.Run(folder, leave_out=["Camera2"], log=lambda *a: None) # by hand, without a camera the calibration needs
@@ -255,6 +263,16 @@ def test_a_camera_missing_from_calibrat3s_file_is_noticed_whatever_its_error_say
 	state, text, _ = Step(folder, calibrat3)
 	assert state == "failed" and text.startswith("incomplete: not calibrated: Camera1")
 	assert not os.path.exists(os.path.join(folder, "calibration.toml"))
+
+
+def test_a_camera_that_recorded_nothing_is_not_left_out_without_a_word(tmp_path, calibrat3):
+	folder = Recorded(tmp_path / "rec", {"Camera0": All(20), "Camera1": All(20)})
+	cameras = [{"name": n, "folder": n, "calibrationVideo": n != "Eye"} for n in ("Camera0", "Camera1", "Camera2", "Eye")]
+	with open(os.path.join(folder, "session.json"), "w") as f:
+		json.dump({"cameras": cameras}, f)
+	state, text, _ = Step(folder, calibrat3)
+	assert state == "failed" and "no calibration video of Camera2, which session.json names" in text
+	assert not calibrate.ReadSummary(folder)["ok"] and calibrat3.opened == []
 
 
 def test_a_recording_calibrated_again_and_refused_leaves_no_calibration_toml_to_use(tmp_path, calibrat3):

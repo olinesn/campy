@@ -122,6 +122,16 @@ def CalibrationVideos(folder):
 	return found
 
 
+def Absent(folder, videos):
+	"""The cameras session.json says were to record a calibration video, and that have none: they never opened, say."""
+	try:
+		with open(os.path.join(folder, newfiles.SESSION_FILE), encoding="utf-8") as f:
+			return [str(c["name"]) for c in strictjson.load(f)["cameras"] if c.get("calibrationVideo") and
+				os.path.basename(str(c.get("folder"))) not in videos]
+	except (OSError, ValueError, KeyError, TypeError, AttributeError):
+		return [] # no session.json: another program's recording, or an earlier campy's
+
+
 # Where Playwright's "chrome" channel finds Google Chrome, as Playwright itself looks for it
 CHROME = {
 	"win32": [os.path.join(os.environ.get(v, ""), "Google", "Chrome", "Application", "chrome.exe")
@@ -373,7 +383,7 @@ def Frames(folder, videos):
 	"""
 	Whether frame i is the same trigger in every camera's calibration video, as calibrat3 takes it to be, by campy-align's
 	result: (True, False, or None when that can't be told, {camera: the frames it lost}, why it can't be told or matched).
-	A camera that did not keep to the trigger took its frames at other moments: False, whatever it lost.
+	videos, {camera: its video}, gets the files campy-align's result is about, should another be there. A camera that did not keep to the trigger took its frames at other moments: False, whatever it lost.
 	"""
 	from campy import align, match, triggercheck
 	try:
@@ -397,6 +407,7 @@ def Frames(folder, videos):
 	if not all(np.array_equal(cam.trigger, longest[:len(cam.trigger)]) for cam in cams):
 		return False, lost, None
 	untold = sorted(set(videos) - {os.path.basename(cam.folder) for cam in cams})
+	videos.update({os.path.basename(cam.folder): cam.video for cam in cams if os.path.basename(cam.folder) in videos})
 	return (None, lost, "{} on the cameras' trigger".format("{} isn't".format(untold[0]) if len(untold) == 1 else
 		"{} aren't".format(", ".join(untold)))) if untold else (True, lost, None)
 
@@ -507,6 +518,10 @@ def Made(folder, summary, calibrat3, board, target, browser, headful, step, stop
 	if len(videos) < 2:
 		raise CalibrateError("{} has {} calibration video{} (<camera>/{}/*calibration*.mp4): at least 2 cameras are "
 			"needed".format(folder, len(videos), "" if len(videos) == 1 else "s", newfiles.CALIBRATION_FOLDER))
+	absent = Absent(folder, videos)
+	if absent:
+		raise CalibrateError("no calibration video of {}, which session.json names: the calibration would lack it".format(
+			", ".join(absent)))
 	if not calibrat3 or not os.path.isfile(os.path.join(calibrat3, "index.html")):
 		raise CalibrateError("no calibrat3 checkout at {!r} (post: calibrate: calibrat3: <folder with its "
 			"index.html>)".format(calibrat3))
@@ -534,7 +549,8 @@ def Made(folder, summary, calibrat3, board, target, browser, headful, step, stop
 			return summary
 	if stop and stop():
 		raise CalibrateError("stopped (Ctrl-C)")
-	with Opened(videos, os.path.join(folder, BOARD)) if same is False else contextlib.nullcontext(folder) as root:
+	as_recorded = videos == CalibrationVideos(folder) # what calibrat3 finds in the folder by itself
+	with contextlib.nullcontext(folder) if as_recorded else Opened(videos, os.path.join(folder, BOARD)) as root:
 		info, found, intrinsics, extrinsics, reproj, toml, log_tail = Solve(root, videos, calibrat3, board, target, browser,
 			headful, step)
 	per_view = found.get("perView") or []
