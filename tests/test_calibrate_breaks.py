@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from campy import align, calibrate, match, panel, session
-from test_calibrate_refused import Made, Recorded, Refused, Step, VIDEO, WHY, calibrat3, refused # noqa: F401 (fixtures)
+from test_calibrate_refused import Made, Recorded, Refused, Step, VIDEO, WHY, calibrat3, refused # noqa: F401 (calibrat3, refused: fixtures)
 from test_match import FPS, All
 
 
@@ -74,7 +74,7 @@ def test_C3_the_same_when_the_earlier_calibration_is_an_older_campys(tmp_path, c
 	assert check[0] == "block", check
 
 
-def test_C5_a_choice_of_the_older_one_outlives_the_next_calibration_of_that_recording(refused, tmp_path, calibrat3): # noqa: F811
+def test_C5_a_choice_of_the_older_one_outlives_the_next_calibration_of_that_recording(refused, tmp_path, calibrat3):
 	shutil.rmtree(refused / "2026-12-29_09-00-00_calibration")
 	folder = Recorded(refused / "2026-12-29_09-00-00_calibration", {"Camera0": All(20), "Camera1": All(20)})
 	calibrat3.px = {"Camera0": 0.1, "Camera1": 9.0}
@@ -86,7 +86,7 @@ def test_C5_a_choice_of_the_older_one_outlives_the_next_calibration_of_that_reco
 		calibrate.Newest(str(refused))
 
 
-def test_C5_when_the_chosen_older_one_is_gone_a_still_older_one_nobody_chose_is_used(refused): # noqa: F811
+def test_C5_when_the_chosen_older_one_is_gone_a_still_older_one_nobody_chose_is_used(refused):
 	assert calibrate.Main([str(refused / "2026-12-29_09-00-00_calibration"), "--set-aside"]) == 0
 	assert "2026-12-28" in calibrate.Newest(str(refused))[0]
 	shutil.rmtree(refused / "2026-12-28_09-00-00_calibration") # an old recording cleaned up, or moved to a share
@@ -98,7 +98,7 @@ def test_C5_when_the_chosen_older_one_is_gone_a_still_older_one_nobody_chose_is_
 
 
 @pytest.mark.parametrize("prefix", ["bad_", "refused ", "x"])
-def test_C8_a_refused_recordings_folder_renamed_blocks_every_good_calibration_after_it(refused, prefix): # noqa: F811
+def test_C8_a_refused_recordings_folder_renamed_blocks_every_good_calibration_after_it(refused, prefix):
 	bad = refused / "2026-12-29_09-00-00_calibration"
 	bad.rename(refused / (prefix + bad.name))
 	Made(refused, "2026-12-30_09-00-00_calibration", "2026-12-30T09:01:00-05:00") # recorded again, as it said to, and good
@@ -151,7 +151,7 @@ def test_C6_a_calibration_toml_a_person_made_is_overwritten_by_a_good_one(tmp_pa
 
 
 @pytest.mark.parametrize("before", ["a good calibration of it", "none"])
-def test_C4_a_refusal_whose_summary_cant_be_written_lets_an_older_calibration_in(refused, calibrat3, monkeypatch, before): # noqa: F811
+def test_C4_a_refusal_whose_summary_cant_be_written_lets_an_older_calibration_in(refused, calibrat3, monkeypatch, before):
 	shutil.rmtree(refused / "2026-12-29_09-00-00_calibration")
 	folder = Recorded(refused / "2026-12-29_09-00-00_calibration", {"Camera0": All(20), "Camera1": All(20)})
 	if before != "none":
@@ -198,7 +198,7 @@ def test_C1_calibrat3_is_given_another_video_than_the_one_campy_align_judged(tmp
 		calibrate.ReadSummary(folder)["frames_in_step"], state, text)
 
 
-def test_C4_a_calibration_stopped_before_it_began_lets_an_older_one_in(refused, calibrat3): # noqa: F811
+def test_C4_a_calibration_stopped_before_it_began_lets_an_older_one_in(refused, calibrat3):
 	shutil.rmtree(refused / "2026-12-29_09-00-00_calibration")
 	folder = Recorded(refused / "2026-12-29_09-00-00_calibration", {"Camera0": All(20), "Camera1": All(20)})
 	state, text, _ = Step(folder, calibrat3, stop=lambda: True) # Ctrl-C or the page's Stop in a step before this one
@@ -274,7 +274,7 @@ def test_held_cameras_that_stopped_and_started_apart_and_one_untriggered(tmp_pat
 
 
 @pytest.mark.parametrize("how", ["relative", "slash", "link"])
-def test_held_the_folder_named_in_other_ways(refused, monkeypatch, tmp_path, how): # noqa: F811
+def test_held_the_folder_named_in_other_ways(refused, monkeypatch, tmp_path, how):
 	where = {"relative": "calibrations", "slash": str(refused) + os.sep, "link": str(tmp_path / "link")}[how]
 	os.symlink(refused, tmp_path / "link")
 	monkeypatch.chdir(tmp_path)
