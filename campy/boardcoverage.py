@@ -35,7 +35,8 @@ camera (calibrat3 places each camera from its neighbour in that chain), and
 whether it holds without any one pair: however the cameras are parted in two,
 at least two pairs must join the parts (Thin). Where a single pair does, what
 is known of one part's place beside the other rests on those two cameras, more
-views of them hardly help, and calibrat3's own error doesn't show it.
+views of them hardly help, and calibrat3's own error doesn't show it
+(docs/calibration.md, "Why no link may rest on a single pair").
 
 A camera that loses a frame, or isn't on the others' trigger (Slips), can
 spoil the recording, whatever the board does: calibrat3 pairs the videos by
@@ -43,11 +44,6 @@ frame number, so from there on it pairs that camera's pictures with the wrong
 ones of the others. The coverage then says which camera, and to record again.
 (Always for a frame lost at the start, hardly ever for one lost in the second
 half: docs/calibration.md has the numbers.)
-
-Not judged: how strong the chain of pairs is. Two halves of the cameras joined
-by one pair pass with 10 views. The worst camera is then typically 0.2 px off,
-twice a whole recording's, and calibrat3's own error doesn't show it
-(docs/calibration.md, "What the coverage can't see").
 
 Judge says what is missing, and "enough" when nothing is. Its limits are
 in LIMITS, with where they come from.
