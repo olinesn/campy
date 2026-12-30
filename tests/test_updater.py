@@ -1057,6 +1057,21 @@ def test_the_installer_answers_only_its_own_page(home): # noqa: F811
 	assert updater.Open() is None
 
 
+def test_a_button_is_answered_before_the_installer_goes_on(home, monkeypatch): # noqa: F811
+	# Close, and Open the panel, end the installer: the page said "The installer doesn't answer" when it was faster than its answer
+	it = updater.Installer(18890, "the-key")
+	order, wakes = [], it.woken.set
+	try:
+		it.Shows("done", "campy 2 is in use")
+		monkeypatch.setattr(it.woken, "set", lambda: (order.append("goes on"), wakes()))
+		real = updater.http.server.BaseHTTPRequestHandler.end_headers
+		monkeypatch.setattr(updater.http.server.BaseHTTPRequestHandler, "end_headers", lambda handler: (order.append("answers"), real(handler)))
+		assert call(it.url, "/close", {}) == (200, {"ok": True}) and it.Wait(5) == "close"
+		assert order == ["answers", "goes on"]
+	finally:
+		it.Close()
+
+
 def installer_page(*names):
 	from campy import installerpage
 	script = installerpage.PAGE.split("<script>")[1].split("</script>")[0]

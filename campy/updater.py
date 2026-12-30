@@ -1754,7 +1754,10 @@ class Installer:
 				except ValueError:
 					body = {}
 				error = it.Press(path, body if isinstance(body, dict) else {})
-				return self.Send(409 if error else 200, {"error": error} if error else {"ok": True})
+				self.Send(409 if error else 200, {"error": error} if error else {"ok": True})
+				self.wfile.flush()
+				if not error:
+					it.woken.set() # only now: Close and Open the panel end this program, and the page waits for its answer
 
 		class Server(http.server.ThreadingHTTPServer):
 			daemon_threads = True
@@ -1813,7 +1816,6 @@ class Installer:
 			self.pressed = path[1:]
 		else:
 			return "campy's version is being changed: wait until the panel is open again."
-		self.woken.set()
 		return None
 
 	def Wait(self, timeout=None):

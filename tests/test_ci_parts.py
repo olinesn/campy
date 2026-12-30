@@ -1,5 +1,5 @@
 """
-CI's test steps (.github/workflows/tests.yml) divide the tests between four jobs by their marks (tests/conftest.py). Each test
+CI's test steps (.github/workflows/tests.yml) divide the tests between five jobs by their marks (tests/conftest.py). Each test
 must be in exactly one step: one in none would never run, and CI would pass all the same.
 """
 
@@ -15,7 +15,7 @@ MARKS = ("alone", "heavy", "later", "installs", "attacks")
 def test_every_test_is_in_exactly_one_step_whatever_its_marks():
 	jobs = WORKFLOW[WORKFLOW.index("\n  pytest:"):WORKFLOW.index("\n  aravis:")]
 	steps = re.findall(r'python -m pytest [^\n]* -m "?([^"\n]+?)"? tests$', jobs, re.M)
-	assert len(steps) == jobs.count("python -m pytest ") == 8, steps
+	assert len(steps) == jobs.count("python -m pytest ") == 7, steps
 	assert {word for step in steps for word in step.split()} == {*MARKS, "and", "not"}
 	for has in itertools.product((False, True), repeat=len(MARKS)):
 		marks = dict(zip(MARKS, has))
