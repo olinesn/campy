@@ -1021,6 +1021,9 @@ def test_the_installer_answers_only_its_own_page(home): # noqa: F811
 	finally:
 		it.Close()
 	assert updater.Open() is None
+	# The file of one that was killed, whose process's number is another program's by now
+	updater.Write(updater.InstallerFile(), {"pid": os.getpid(), "url": "http://127.0.0.1:18890/?t=the-key"})
+	assert updater.Open() is None
 
 
 def installer_page(*names):

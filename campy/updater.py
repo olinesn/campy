@@ -56,6 +56,7 @@ import ast, csv, hashlib, http.server, os, re, secrets, shutil, signal, socket, 
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 from urllib.request import url2pathname
+import urllib.request
 
 if __package__:
 	from campy import children, installerpage, strictjson
@@ -1756,9 +1757,19 @@ def InstallerFile():
 
 
 def Open():
-	"""The address of the installer that is open on this computer for this user, or None."""
+	"""
+	The address of the installer that is open on this computer for this user, or None. It must answer: the file outlives an
+	installer that was killed, and after a restart its process's number is soon another program's.
+	"""
 	said = Read(InstallerFile())
-	return said["url"] if isinstance(said, dict) and children.Alive(said.get("pid") or 0) and isinstance(said.get("url"), str) else None
+	url = said.get("url") if isinstance(said, dict) else None
+	if not isinstance(url, str) or not re.match(r"http://127\.0\.0\.1:\d+/\?t=", url) or not children.Alive(said.get("pid") or 0):
+		return None
+	try: # never through a proxy
+		with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url.replace("/?", "/status.json?"), timeout=3) as r:
+			return url if "updating" in strictjson.loads(r.read().decode("utf-8")) else None
+	except (OSError, ValueError):
+		return None
 
 
 def Record(job, result):
