@@ -73,7 +73,9 @@ def source(tmp_path_factory):
 	folder.mkdir()
 	shutil.copytree(os.path.join(REPO, "campy"), str(folder / "campy"), ignore=shutil.ignore_patterns("__pycache__"))
 	shutil.copytree(os.path.join(REPO, "configs"), str(folder / "configs"), ignore=shutil.ignore_patterns("__pycache__"))
-	shutil.copy(os.path.join(REPO, "setup.py"), str(folder))
+	for name in os.listdir(REPO): # setup.py, and all that goes into campy's record with it: LICENSE, README.md
+		if os.path.isfile(os.path.join(REPO, name)) and not name.startswith("."):
+			shutil.copy(os.path.join(REPO, name), str(folder))
 	(folder / ".gitignore").write_text("*.egg-info\n__pycache__\nbuild\n")
 	(folder / ".gitattributes").write_text("* -text\n")
 	env = dict(os.environ, **WHO)
@@ -229,6 +231,16 @@ def broken(folder):
 
 
 # ------------------------------------------------------------------ a new version beside the old one, and back
+
+def test_a_real_install_of_this_campy_counts_as_whole(world):
+	# With all that setup.py's folder really holds: a licence goes into a folder of its own in the record, which for an evening
+	# made every switch on a real computer fail its check, and none here (30 December 2026)
+	python = world.Env()
+	site = run(python, "-P", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
+	record, = updater.Records(site)
+	assert os.path.isfile(os.path.join(REPO, "LICENSE")) and any(os.path.isdir(os.path.join(record, name)) for name in os.listdir(record))
+	assert updater.Orphans(site) == [] and world.Runs() == ["clone"]
+
 
 def test_a_new_version_is_installed_beside_the_old_one_and_used_and_the_old_one_again_without_internet(world):
 	world.Env(packages=True)

@@ -334,8 +334,8 @@ def Installed(record):
 		names = [row[0] for row in csv.reader(text.splitlines()) if row]
 	except (OSError, ValueError, csv.Error):
 		return None
-	own = {os.path.basename(record) + "/" + name for name in os.listdir(record)}
 	site = os.path.dirname(record)
+	own = {os.path.relpath(os.path.join(where, name), site).replace(os.sep, "/") for where, _, files in os.walk(record) for name in files} # licenses/LICENSE too
 	if not text.endswith("\n") or own - set(names) or any(not os.path.exists(os.path.join(site, *name.split("/"))) for name in names if
 			not name.endswith(".pyc")):
 		return None
