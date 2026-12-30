@@ -47,6 +47,7 @@ def programs(python):
 @pytest.mark.parametrize("n", range(CRASHES))
 def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world, n): # noqa: F811
 	envs = [world.Env(), world.Env("live")]
+	world.Wheel("campynewdep", "1.0") # a package to add, too
 	commands = [programs(python) for python in envs]
 	assert "campy-session" in commands[0] and "campy-acquire" in commands[1]
 	def adds(folder):

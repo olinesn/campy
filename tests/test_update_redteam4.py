@@ -372,6 +372,7 @@ if "install" in sys.orig_argv and "-e" in sys.orig_argv and "--dry-run" not in s
 """
 
 
+@pytest.mark.alone # an answer to its question waits until no campy program runs on the computer
 def test_the_installer_can_be_asked_again_once_the_cause_is_mended(world): # noqa: F811
 	first, second = world.Env(), world.Env("live")
 	world.Release("99.1.0")

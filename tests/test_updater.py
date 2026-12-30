@@ -1148,7 +1148,8 @@ def test_stop_leaves_the_version_that_was_in_use(world):
 	assert last["ok"] is False and last["sure"] and last["at"] == OLD and last["why"] == "Stop was pressed." and updater.Open() is None
 
 
-@pytest.mark.parametrize("times", [1, 2], ids=["once", "and again as it goes back"])
+@pytest.mark.parametrize("times", [1, pytest.param(2, marks=pytest.mark.alone)], ids=["once", "and again as it goes back"]) # an answer to its
+# question waits until no campy program runs on the computer: another test's too
 def test_a_crash_of_the_work_is_mended_by_the_installer(world, times):
 	first, _ = world.Env(), world.Env("live")
 	world.Release("99.1.0")
