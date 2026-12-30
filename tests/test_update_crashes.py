@@ -1,0 +1,92 @@
+"""
+The installer killed at many moments of a switch, one run for each: whatever is left, the desktop icon's program must bring
+every environment to one whole version, and Python must really load that one. The moments are spread over the whole switch, so
+they fall before pip, in it, between the environments, and in the check. CAMPY_CRASHES says how many (6; the stress run took 60).
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+from campy import updater
+from test_panel import call
+from test_session import home # noqa: F401 (a fixture)
+from test_update_redteam import POSIX
+from test_updater import OLD, run, says, source, stale, wheels, world # noqa: F401 (fixtures)
+
+pytestmark = [pytest.mark.heavy, POSIX]
+CRASHES = int(os.environ.get("CAMPY_CRASHES") or 6)
+LOADS = "import os; from campy import strictjson; from importlib.metadata import version; print(version('campy'), os.path.dirname(os.path.dirname(" \
+	"strictjson.__file__)))"
+# The icon's program, not kept from working by the other tests' campy programs on this computer
+INSTALLER = "import runpy, sys; sys.path.insert(0, sys.argv[1]); sys.argv = [sys.argv[1] + '/updater.py', '--installer', '--no-browser']; import updater; " \
+	"updater.Running = lambda: []; sys.exit(updater.Main(sys.argv[1:]))"
+
+
+def everything_of(pid):
+	"""A process and all it started, whatever group each is in: the pids."""
+	out, parents = [pid], {}
+	for line in subprocess.run(["ps", "-A", "-o", "pid=,ppid="], stdout=subprocess.PIPE, text=True).stdout.splitlines():
+		child, parent = map(int, line.split())
+		parents.setdefault(parent, []).append(child)
+	for p in out:
+		out += parents.get(p, [])
+	return out
+
+
+@pytest.mark.parametrize("n", range(CRASHES))
+def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world, n): # noqa: F811
+	envs = [world.Env(), world.Env("live")]
+	world.Wheel("campynewdep", "1.0") # a package to add, too
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	t0 = time.monotonic()
+	p = subprocess.Popen(updater.Launch(job), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+	# How long a whole switch takes here: the test's own first measure would be the crash's, so by the steps: about 12 s
+	moment = (n + 0.5) / CRASHES * 12
+	while p.poll() is None and time.monotonic() - t0 < moment:
+		time.sleep(0.005)
+	if p.poll() is None:
+		pids = everything_of(p.pid)
+		for sig in (signal.SIGSTOP, signal.SIGKILL):
+			for pid in pids:
+				try:
+					os.kill(pid, sig)
+				except ProcessLookupError:
+					pass
+	p.wait()
+	stale(*updater.Both(job))
+	left = {"after": round(moment, 2), "runs": world.Runs(), "unfinished": updater.Unfinished(str(world.clone)) is not None}
+	print(json.dumps(left))
+	assert left["unfinished"] or left["runs"] in (["clone"] * 2, ["99.1.0"] * 2), "half done, and nothing says so: {}".format(left)
+	with open(str(world.tmp / "icon.txt"), "wb") as f:
+		icon = subprocess.Popen([sys.executable, "-c", INSTALLER, os.path.dirname(updater.BackFile())], cwd=str(world.home), stdout=f, stderr=f)
+	try:
+		t0 = time.monotonic()
+		while updater.Open() is None:
+			assert icon.poll() is None and time.monotonic() - t0 < 60, (world.tmp / "icon.txt").read_text()
+			time.sleep(0.05)
+		url = updater.Open()
+		status = says(url, lambda s: s["state"] in ("choose", "done"))[-1]["updating"]
+		assert (status["state"] == "choose") is left["unfinished"], status
+		if status["state"] == "choose":
+			assert call(url, "/choose", {"folder": status["choices"][n % 2]["folder"]}) == (200, {"ok": True}) # back, and on, in turn
+			status = says(url, lambda s: s["state"] == "done")[-1]["updating"]
+			assert not status.get("why"), status
+			assert world.Runs() == (["clone"] * 2 if n % 2 == 0 else ["99.1.0"] * 2)
+		assert call(url, "/close", {}) == (200, {"ok": True}) and icon.wait(timeout=30) == 0
+	finally:
+		if icon.poll() is None:
+			icon.kill()
+		print((world.tmp / "icon.txt").read_text()[-1500:])
+	runs, = set(world.Runs())
+	want = (OLD, str(world.clone)) if runs == "clone" else ("99.1.0", str(world.Folder("99.1.0")))
+	for python in envs: # what Python really loads, whatever is written down
+		version, folder = run(python, "-P", "-c", LOADS).strip().split(" ", 1)
+		assert version == want[0] and os.path.samefile(folder, want[1]), (version, folder)
+	assert updater.Unfinished(str(world.clone)) is None

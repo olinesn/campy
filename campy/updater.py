@@ -839,8 +839,10 @@ def Environments(root, live=(), others=(), half=None):
 		if any(Same(asked["prefix"], f["prefix"]) for f in found):
 			continue
 		label, runs = Label(asked, live), next((v for v in here if Uses(asked, v["folder"])), None)
-		# One whose switch was cut off may have none of its own, and see another copy elsewhere (--system-site-packages)
-		none = asked["campy"] is None or not Same(os.path.dirname(asked["campy"]["beside"]), asked["site"])
+		# One whose switch was cut off may have none of its own, see another copy elsewhere
+		# (--system-site-packages), or have a record that a stopped pip hadn't finished
+		none = asked["campy"] is None or not Same(os.path.dirname(asked["campy"]["beside"]), asked["site"]) or \
+			not os.path.isfile(os.path.join(asked["campy"]["beside"], "RECORD"))
 		if python in begun and (runs is not None or none):
 			asked["label"] = label
 			found.append(asked)
