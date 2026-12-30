@@ -23,7 +23,7 @@ from campy import writer, configurator, preflight, newfiles, keepawake, stopfile
 	acquireview
 from campy.trigger import trigger
 from campy.cameras import unicam, emu
-from campy import cameranames
+from campy import calibrate, cameranames
 from campy.utils.utils import HandleKeyboardInterrupt, Say, ErrorText, StartPrinter, StopPrinter
 
 # What session.json is made from, in the main process (OpenSystems): the
@@ -277,8 +277,22 @@ def Main():
 			traceback.print_exc()
 			EndNow(130 if isinstance(e, KeyboardInterrupt) else 1)
 		raise
+	SayNewer()
 	if systemsLeftOpen:
 		EndNow(0)
+
+
+def SayNewer():
+	# Last, after a recording that ended well, in a terminal (campy-session's panel says it on its page): a newer campy
+	# is out, when this computer already knows so. campy-acquire asks nothing of the internet
+	try:
+		if sys.stdout.isatty():
+			from campy import update # here, not in each camera's process
+			line = update.Known()
+			if line:
+				Say(line)
+	except Exception: # never the recording's trouble
+		pass
 
 
 class NotStarted(Exception):
@@ -359,6 +373,13 @@ def Record():
 		if calibration:
 			Say("Calibration video (\"{}\" in videoFilename) for {}: each goes into <camera>{}{}{}.".format(
 				newfiles.CALIBRATION_WORD, ", ".join(calibration), os.sep, newfiles.CALIBRATION_FOLDER, os.sep))
+			if folder:
+				# The board calibrat3 will look for, which campy-live-view looks for too as it records
+				try:
+					calibrate.WriteBoard(folder, params.get("videoFilename", ""), configurator.Sections().get("post"))
+				except Exception as e: # whatever is wrong with it, the recording goes on
+					Say("board.toml couldn't be written into {} ({}): campy-live-view won't show the board's coverage."
+						.format(folder, ErrorText(e)))
 
 		# Every file of the recording, made empty now, each only if it is not
 		# there: of two campys started into one folder, only one records

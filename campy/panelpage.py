@@ -122,6 +122,7 @@ button:hover{background:var(--soft)}button:disabled{opacity:.45;cursor:default;b
 input{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);width:100%}
 label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500;margin:0 0 .375rem}h3{font-size:1.0625rem;font-weight:600;margin:0 0 .25rem}
 .logo{width:3rem;height:3rem;flex:none;display:block}.okmsg{color:var(--ok);margin-left:.5rem}.gone{border-left:4px solid var(--bad)}
+.newer{border-left:4px solid var(--accent)}.newer a{color:var(--accent)}
 .failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
 .topline{display:flex;gap:.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:-.5rem 2px -.375rem}
 .version{text-align:right;font-size:.9375rem}.textsize{display:flex;gap:.375rem;align-items:center;color:var(--muted);font-size:.9375rem}
@@ -171,6 +172,10 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
 </div>
 <div id="failstart" class="card failstart" role="alert" hidden><h2 id="failtitle"></h2><p id="failtext"></p><button id="failok">Stop the alarm</button></div>
 <div id="error" class="err" hidden></div>
+<div id="newer" class="card newer row" role="status" hidden><div class="grow"><b id="newertitle"></b><div id="newertext" class="muted note"></div></div>
+  <a id="newerwhat" target="_blank" rel="noopener noreferrer">What changed</a>
+  <a id="newerhow" target="_blank" rel="noopener noreferrer">How to update</a>
+  <button id="newerskip" title="Say nothing more about this version on this computer; the next one is said again">Skip this version</button></div>
 <div id="gone" class="card gone" hidden><h2 id="gonetitle"></h2><p id="gonetext" class="muted"></p></div>
 <div id="bgcopy" class="card bgcopy" hidden><div class="row" style="align-items:flex-start"><div class="grow"><b id="bgcopytitle">Copying in the background</b>
   <div id="bgcopyok" style="font-weight:500"></div>
@@ -272,6 +277,8 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   </div>
 </div>
 
+<div id="coverage" class="card" hidden><h2>The board's coverage</h2><div id="coversays"></div><ul id="covermissing"></ul>
+  <div class="muted note">From the viewer, which looks for the board as it records. calibrat3's own error can be small when a camera saw too little of the board, so go by this too.</div></div>
 <div id="during" hidden>
   <div class="tiles" style="margin-bottom:12px">
     <div class="tile"><label>Disk free</label>
@@ -445,6 +452,20 @@ function whereLine(L, st, running, config){
   return (running ? (calibrationShown(L) ? "Recording a calibration into " : "Recording into ") : st=="post" ?
     "This "+what+"'s folder: " : "Previous "+what+"'s folder: ") + L.folder;
 }
+// A calibration recording's coverage of its board (calibration_coverage.json, written by the viewer): enough, or what
+// is missing. After the recording what is missing is what it lacks, not what to do next. again: a camera lost frames, so
+// no more of the board helps, while it records or after
+function renderCoverage(C, st){
+  $("coverage").hidden = !C;
+  if(!C) return;
+  const on = st=="recording" || (C.open && st=="stopping"); // the viewer's last word comes as the recording ends
+  const part = C.partial || (!on && C.open ? "it was ended before the recording" : null);
+  $("coversays").innerHTML = tag(C.again ? "record again" : C.enough ? "enough" : on ? "not yet" : "too little", C.again ? "bad" : C.enough ? "ok" : "warn")+" "+
+    esc(C.again || C.enough || on ? C.says : part ? "The viewer counted only a part of this recording ("+part+"), and too little of the board in it. Check before relying on its calibration." :
+      "This recording did not cover every camera. Record another before using its calibration.") + (on && C.partial && !C.enough && !C.again ? " <span class=muted>"+esc("The viewer counts only from when it was opened: "+C.partial+".")+"</span>" :
+    C.enough && part ? " <span class=muted>"+esc("The viewer saw only a part of this recording ("+part+"): it can't tell of a frame lost in the rest.")+"</span>" : "");
+  $("covermissing").innerHTML = C.missing.concat(C.notes || []).map(m => "<li>"+esc(m)+"</li>").join("");
+}
 function render(s){
   last = s;
   // The server's clock against this page's: the largest offset of the last few statuses (a slow answer only makes it
@@ -461,6 +482,7 @@ function render(s){
   // A calibration recording says so beside its folder, while it records and after (its folder ends in _calibration)
   $("calibtag").hidden = !calibrationShown(L);
   $("where").textContent = whereLine(L, st, running, s.config);
+  renderCoverage(s.coverage, st);
   $("state").className = "tag " + (st=="recording" ? "ok" : st=="failed" ? "bad" : live ? "warn" : "");
   $("state").textContent = {ready:"Ready to record", starting:"Starting", checking:"Checking", preparing:"Starting SpikeGLX, gate check", finishing:"Finishing", "starting live":"Starting campy-live",
     recording:"Recording", stopping:"Stopping", post:"Finishing the recording's files", done:"Done", failed:"Failed"}[st] || st;
@@ -471,6 +493,7 @@ function render(s){
   renderEphys(s.ephys);
   renderAim(s.aim);
   renderTypes(TY, st, s);
+  renderNewer(s.update, st, s.orphan || !$("left").hidden);
   $("stop").textContent = stopArmed ? "Stop now, without closing" : (stopAsked(s) ? "Stopping…" : "Stop");
   const DP = s.devices && s.devices.plan ? s.devices.pico : null;
   if(DP){ // a Pico's session: its time against its plan (campy's recTimeInSec is camera time, not the clock's)
@@ -664,6 +687,13 @@ function copyRate(j, what){
   // been done; nothing while it can't say (just begun, or done and ending)
   if(j.stalled_s!=null) return ", nothing "+what+" for the last "+dur(j.stalled_s);
   return j.speed!=null ? " at "+speedText(j.speed) : "";
+}
+function renderNewer(U, st, left){ // a newer campy is out (campy/update.py): said only while nothing records, nor is left
+  // running (an earlier panel's recording, the Pico, SpikeGLX)
+  $("newer").hidden = !(U && formShown(st) && !left); if($("newer").hidden) return;
+  $("newertitle").textContent = "campy " + U.latest + " is out";
+  $("newertext").textContent = U.text;
+  $("newerwhat").href = U.url; $("newerhow").href = U.how;
 }
 function formShown(st){ return st=="ready" || st=="done" || st=="failed"; } // the start form, above
 function afterNext(st){
@@ -1164,6 +1194,7 @@ $("close").onclick = async () => {
 $("closenow").onclick = async () => {
   if(!confirm("Close the panel now? The recordings not copied yet stay on this computer; each one's post.log says how to copy it by hand.")) return;
   const e = await post("/close", {leave: true}); if(e){ alert(e); return; } closedPage(); };
+$("newerskip").onclick = async () => { const e = await post("/update-skip"); if(e) alert(e); tick(); };
 $("keep").onclick = () => { $("stopdlg").hidden = true; };
 async function stopMode(mode){ $("stopdlg").hidden = true; const e = await post("/stop", {mode}); if(e) alert(e); tick(); }
 $("stopbout").onclick = () => stopMode("bout"); $("stopnow").onclick = () => stopMode("now");

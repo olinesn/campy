@@ -325,6 +325,7 @@ def CheckNames(params):
 
 
 POST_JSON, POST_ASIDE = ("logs", "post.json"), ("logs", "post.earlier.json")
+COVERAGE, COVERAGE_ASIDE = "calibration_coverage.json", "calibration_coverage.earlier.json" # campy/boardcoverage.py's
 
 
 def SetPostAside(folder):
@@ -333,7 +334,18 @@ def SetPostAside(folder):
 	there: Check), becomes post.earlier.json: its steps are not done for the new one, and its id would let the new one be
 	copied over the earlier one's copy. post tells most of these by their frame times (post.Another), but a recording
 	without video has none. Raises WouldOverwrite when it can't be renamed.
+
+	So does what campy-live-view said of an earlier calibration's board: the new one's viewer would take it for its own
+	recording's, "enough" or "record again" before the board is shown. That is only feedback, so it stops nothing.
 	"""
+	for _ in range(10): # Windows refuses it while the panel reads it
+		try:
+			os.replace(os.path.join(folder, COVERAGE), os.path.join(folder, COVERAGE_ASIDE))
+			break
+		except FileNotFoundError:
+			break
+		except OSError:
+			time.sleep(0.05)
 	path = os.path.join(folder, *POST_JSON)
 	try:
 		os.replace(path, os.path.join(folder, *POST_ASIDE))
