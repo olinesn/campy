@@ -123,7 +123,7 @@ def test_the_view_without_tracking_runs_at_display_frame_rate(tmp_path, monkeypa
 	s = session.Session(session.Config(str(config)), live_python="py")
 	s.folder, s.logs = str(tmp_path), str(tmp_path / "logs")
 	s.StartView()
-	assert started == [["py", "-m", "campy.liveview", "--cameras", "2", "--name", "rig", "--fps", "7.5",
+	assert started == [["py", "-P", "-m", "campy.liveview", "--cameras", "2", "--name", "rig", "--fps", "7.5",
 		"--pause-sec", "60.0", "--stop-sec", "10.0"]] # alertNoFramesSec: campy's default
 	# With tracking, the view keeps up with campy-live's results: no --fps
 	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "displayFrameRate": 7.5}, live={"model": "none"})
@@ -147,8 +147,8 @@ def test_with_recorder_s_audio_the_view_opens_with_its_audio_section_shown(tmp_p
 		started.clear()
 		s.StartView()
 		[command] = started
-		assert command[:3] == ["py", "-m", "campy.liveview"]
-		return liveview.ParseArgs(command[3:]).audio
+		assert command[:4] == ["py", "-P", "-m", "campy.liveview"]
+		return liveview.ParseArgs(command[4:]).audio
 
 	audio = {"config": "lab416", "ring": True}
 	assert Shown(avisoft=audio) is True
@@ -1468,7 +1468,7 @@ def test_a_rig_whose_box_board_makes_the_camera_pulses_needs_its_box(tmp_path):
 	s = session.Session(c, lock=False)
 	assert s.CameraArgs() == ["--camera-fps", "60.0", "--camera-frames", "1800", "--camera-pins", "12,13",
 		"--cameras-when-ready", "--sync-pin", "9", "--sync-pulse-ms", "10", "--sync-gap-ms", "200,1000"]
-	# box.all_cameras: the pulses only with every camera ready
+	# box.all_cameras, requireAllCameras' older name: the pulses only with every camera ready
 	every = session.Config(str(write_config(tmp_path / "c.yaml", rig, box={"task": "t.yaml", "all_cameras": True})))
 	assert session.Session(every, lock=False).CameraArgs()[:8] == ["--camera-fps", "60.0", "--camera-frames", "1800",
 		"--camera-pins", "12,13", "--cameras-when-ready", "--all-cameras"]
