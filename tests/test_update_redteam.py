@@ -1,6 +1,8 @@
 """
 campy/updater.py's promises, attacked: each test here is one way in which the update broke one of them, found by a red
-team before its pull request was ready (29 December 2026). The ones that held then are here too.
+team before its pull request was ready (29 December 2026). The ones that held then are here too. Those about files in the
+user's own campy folder went with the code that moved it from one version to the next: since then each version has a folder of
+its own, and every test checks that the user's is untouched (tests/test_updater.py's World.Untouched).
 """
 
 import json
@@ -16,14 +18,10 @@ import pytest
 
 from campy import manifest, update, updater
 from test_session import home # noqa: F401 (a fixture)
-from test_updater import OLD, WINDOWS, editable_only, picky, run, source, stale, wheels, world # noqa: F401 (fixtures)
+from test_updater import OLD, WINDOWS, cut_off, picky, run, source, stale, wheels, world # noqa: F401 (fixtures)
 
 pytestmark = pytest.mark.heavy
 POSIX = pytest.mark.skipif(WINDOWS, reason="signals, a shell script or file modes, as on Linux and macOS")
-
-
-def head(world): # noqa: F811
-	return world.Git("rev-parse", "HEAD")
 
 
 def wait_for(test, timeout=120):
@@ -43,89 +41,23 @@ def text(path):
 		return ""
 
 
-def settled(world, new, old): # noqa: F811
-	"""The update's promise, whatever happened: all of it new, or all of it old and said so."""
-	last = updater.Last()
-	state = {"history": {k: last.get(k) for k in ("ok", "sure", "at", "why")}, "folder": "new" if head(world) == new else "old",
-		"installed": world.Versions()}
-	good = last["ok"] is True and head(world) == new and set(world.Versions()) == {"99.1.0"} or \
-		(last["ok"] is False or last["ok"] and last["kind"] == "back") and head(world) == old and set(world.Versions()) == {OLD}
-	assert good, "neither updated nor taken back: {}".format(json.dumps(state))
+def settled(world): # noqa: F811
+	"""The promise, whatever happened: every environment has the new version, or every one the old, and that is what is said."""
+	last = updater.Last(str(world.clone))
+	state = {"history": {k: last.get(k) for k in ("ok", "sure", "at", "why")}, "runs": world.Runs(), "installed": world.Versions()}
+	good = last["ok"] and last["at"] == "99.1.0" and set(world.Runs()) == {"99.1.0"} and set(world.Versions()) == {"99.1.0"} or \
+		last["sure"] and last["at"] == OLD and set(world.Runs()) == {"clone"} and set(world.Versions()) == {OLD}
+	assert good, "neither the new version nor the old: {}".format(json.dumps(state))
 
 
-# ---- 1. nobody's file is overwritten
-
-TRACKED = "configs/campy_config.yaml"
-
-
-def now_everyones_own(folder):
-	# A release that stops shipping a config, and ignores it from then on: each rig's own
-	(folder / TRACKED).unlink()
-	with open(str(folder / ".gitignore"), "a") as f:
-		f.write(TRACKED + "\n")
-
-
-def test_going_back_keeps_an_ignored_file_the_user_made_since(world): # noqa: F811
-	world.Env()
-	world.Release("99.1.0", now_everyones_own)
-	code, last = world.Run(world.Prepare("99.1.0"))
-	assert last["ok"], world.out
-	mine = world.clone / TRACKED
-	assert not mine.exists()
-	mine.write_text("my rig's own settings\n")
-	try:
-		code, last = world.Run(updater.Back())
-	except updater.Refused:
-		pass
-	assert mine.read_text() == "my rig's own settings\n", "--back overwrote the user's file, and said: {}".format(updater.Last()["ok"])
-
-
-@pytest.mark.parametrize("how", ["made after Prepare", "made after Prepare, and empty", "a file where a folder goes", pytest.param(
-	"a link where a folder goes", marks=POSIX)])
-def test_an_update_keeps_an_ignored_file_that_is_in_its_way(world, how): # noqa: F811
-	world.Env()
-	with open(str(world.clone / ".git" / "info" / "exclude"), "a") as f:
-		f.write("rignotes\n")
-	mine, notes = world.clone / "rignotes", "" if how.endswith("empty") else "weeks of notes\n"
-	def adds(folder):
-		if how.startswith("made after Prepare"):
-			(folder / "rignotes").write_text("campy's\n")
-		else:
-			(folder / "rignotes").mkdir()
-			(folder / "rignotes" / "README.md").write_text("campy's\n")
-	world.Release("99.1.0", adds)
-	def make():
-		if how.startswith("a link"):
-			(world.tmp / "elsewhere").mkdir()
-			mine.symlink_to(world.tmp / "elsewhere")
-		else:
-			mine.write_text(notes)
-	if not how.startswith("made after Prepare"):
-		make()
-	try:
-		job = world.Prepare("99.1.0")
-		if how.startswith("made after Prepare"):
-			make()
-		world.Run(job)
-	except updater.Refused:
-		pass
-	kept = mine.is_symlink() if how.startswith("a link") else mine.is_file() and mine.read_text() == notes
-	assert kept, "the user's file is gone, and the update said ok: {}".format(updater.Last()["ok"])
-
-
-@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
-def test_a_changed_file_hidden_from_git_status_is_kept(world, flag): # noqa: F811
-	world.Env()
-	old = head(world)
-	new = world.Release("99.1.0", lambda folder: (folder / TRACKED).write_text("campy's new one\n"))
-	world.Git("update-index", flag, TRACKED)
-	(world.clone / TRACKED).write_text("mine\n")
-	try:
-		world.Run(world.Prepare("99.1.0"))
-		settled(world, new, old)
-	except updater.Refused:
-		pass
-	assert (world.clone / TRACKED).read_text() == "mine\n"
+def stop(processes):
+	import psutil
+	for p in processes:
+		for q in p.children(recursive=True) + [p]:
+			try:
+				q.kill()
+			except psutil.Error:
+				pass
 
 
 # ---- 2. a failure while it goes back, or tells: the old version is back all the same
@@ -135,15 +67,15 @@ def test_output_that_nobody_reads_any_more_doesnt_leave_campy_half_updated(world
 	# campy-update --yes | head -3, or a tee that ended
 	world.Env()
 	world.Env("live")
-	old, new = head(world), world.Release("99.1.0")
+	world.Release("99.1.0")
 	p = subprocess.Popen(updater.Launch(world.Prepare("99.1.0")), stdout=subprocess.PIPE, stderr=open(str(world.tmp / "err.txt"), "wb"))
 	for line in p.stdout:
-		if b"Install campy in" in line:
+		if b"Use campy 99.1.0 in" in line:
 			break
 	p.stdout.close()
 	p.wait(timeout=600)
 	print(text(str(world.tmp / "err.txt"))[-1500:])
-	settled(world, new, old)
+	settled(world)
 
 
 FILLS = """
@@ -160,7 +92,7 @@ def test_a_disk_that_fills_up_doesnt_leave_campy_half_updated(world): # noqa: F8
 	# The disk of ~/.campy is full from when pip works on (its log's writes: "No space left on device"); the environments' isn't
 	python = world.Env()
 	world.Env("live")
-	old, new = head(world), world.Release("99.1.0")
+	world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
 	site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
 	with open(os.path.join(site, "the_disk_fills.py"), "w") as f:
@@ -171,7 +103,7 @@ def test_a_disk_that_fills_up_doesnt_leave_campy_half_updated(world): # noqa: F8
 	code, out = run(*updater.Launch(job), ok=False, timeout=600)
 	print(out[-1500:])
 	assert os.path.islink(os.path.join(job["folder"], "log.txt"))
-	settled(world, new, old)
+	settled(world)
 
 
 DRIVER = """
@@ -185,125 +117,17 @@ sys.exit(update.Main(sys.argv[1:]))
 @POSIX
 def test_ctrl_c_in_the_terminal_doesnt_leave_campy_half_updated(world): # noqa: F811
 	python = world.Env(packages=True)
-	old, new = head(world), world.Release("99.1.0")
+	world.Release("99.1.0")
 	out = str(world.tmp / "out.txt")
 	with open(out, "wb") as f:
 		p = subprocess.Popen([str(python), "-u", "-c", DRIVER, "--yes"], cwd=str(world.tmp), stdout=f, stderr=f, stdin=subprocess.DEVNULL,
 			start_new_session=True)
-	wait_for(lambda: "Install campy in" in text(out) or p.poll() is not None)
+	wait_for(lambda: "Use campy 99.1.0 in" in text(out) or p.poll() is not None)
 	time.sleep(0.3)
 	os.killpg(p.pid, signal.SIGINT) # what a terminal does
 	p.wait(timeout=600)
 	print(text(out)[-1500:])
-	settled(world, new, old)
-
-
-# ---- 3. git cut off as it moves the files
-
-def slow_release(world): # noqa: F811
-	"""A release whose checkout stops at docs/film.bin for as long as world.tmp/slow exists, as a big file on a slow disk does."""
-	script = world.tmp / "smudge.sh"
-	script.write_text("#!/bin/sh\nif [ -e '{0}/slow' ]; then touch '{0}/there'; exec sleep 600; fi\nexec cat\n".format(world.tmp))
-	script.chmod(0o755)
-	def change(folder):
-		with open(str(folder / "campy" / "bookmarks.py"), "a") as f:
-			f.write("NEW_IN_99 = True\n")
-		(folder / "docs").mkdir()
-		(folder / "docs" / "film.bin").write_text("film\n")
-		with open(str(folder / ".gitattributes"), "a") as f:
-			f.write("docs/film.bin filter=slow\n")
-	new = world.Release("99.1.0", change)
-	run("git", "config", "--global", "filter.slow.smudge", script)
-	return new
-
-
-def merging():
-	import psutil
-	out = []
-	for p in psutil.process_iter(["cmdline"]):
-		line = p.info["cmdline"] or []
-		if "merge" in line and "--ff-only" in line:
-			out.append(p)
-	return out
-
-
-def stop(processes):
-	import psutil
-	for p in processes:
-		for q in p.children(recursive=True) + [p]:
-			try:
-				q.kill()
-			except psutil.Error:
-				pass
-
-
-def mine_only(processes, world): # noqa: F811
-	return [p for p in processes if any(str(world.tmp) in a for a in p.info["cmdline"])]
-
-
-@POSIX
-def test_it_says_the_old_version_is_back_only_when_its_files_are(world): # noqa: F811
-	# git killed as it writes the files (out of memory, a virus scanner, its own 300 s limit on a slow share)
-	world.Env()
-	old = head(world)
-	slow_release(world)
-	job = world.Prepare("99.1.0")
-	(world.tmp / "slow").touch()
-	with open(str(world.tmp / "out.txt"), "wb") as f:
-		p = subprocess.Popen(updater.Launch(job), stdout=f, stderr=f)
-	wait_for((world.tmp / "there").exists)
-	(world.tmp / "slow").unlink()
-	stop(mine_only(merging(), world))
-	p.wait(timeout=600)
-	print(text(str(world.tmp / "out.txt"))[-1500:])
-	last = updater.Last()
-	assert head(world) == old
-	changed = world.Git("diff", "--name-only", "HEAD").split()
-	assert not (last["sure"] and changed), "it said {!r} is back and checked, with the new version's {}".format(last["at"], changed)
-
-
-@POSIX
-def test_a_power_cut_as_git_moves_the_files_can_be_taken_back(world): # noqa: F811
-	import psutil
-	world.Env()
-	old, new = head(world), slow_release(world)
-	job = world.Prepare("99.1.0")
-	(world.tmp / "slow").touch()
-	p = subprocess.Popen(updater.Launch(job), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-	wait_for((world.tmp / "there").exists)
-	(world.tmp / "slow").unlink()
-	stop([psutil.Process(p.pid)]) # all of it, git too
-	p.wait()
-	stale(world.clone)
-	ended = update.Ended()
-	assert ended["back"] == OLD # the page: "Go back to ... before you record"
-	try:
-		job = updater.Back()
-	except updater.Refused as e:
-		raise AssertionError("the way back that the page offers is refused: {}".format(e)) from None
-	world.Run(job)
-	settled(world, new, old)
-	assert world.Git("status", "--porcelain") == ""
-
-
-@POSIX
-def test_a_file_git_cant_replace_doesnt_leave_the_folder_half_new(world): # noqa: F811
-	# On Windows a file open in another program; here a folder that can't be written to (one made with sudo)
-	if os.geteuid() == 0:
-		pytest.skip("not as root")
-	world.Env()
-	old = head(world)
-	new = world.Release("99.1.0", lambda folder: (folder / TRACKED).write_text("campy's new one\n"))
-	job = world.Prepare("99.1.0")
-	os.chmod(str(world.clone / "configs"), 0o555)
-	try:
-		code, last = world.Run(job)
-	finally:
-		os.chmod(str(world.clone / "configs"), 0o755)
-	print(world.out[-1500:])
-	print("changed:", world.Git("status", "--porcelain"))
-	settled(world, new, old)
-	assert world.Git("status", "--porcelain") == ""
+	settled(world)
 
 
 # ---- 4. under the rig's lock
@@ -313,7 +137,7 @@ import os, signal, subprocess, sys, time
 command = sys.argv[sys.argv.index("--") + 1:]
 log = os.path.join(os.path.dirname(os.path.dirname(command[2])), "log.txt")
 p = subprocess.Popen(command, start_new_session=True)
-while "Install campy in" not in open(log).read() and p.poll() is None:
+while "Use campy 99.1.0 in" not in open(log).read() and p.poll() is None:
 	time.sleep(0.02)
 os.killpg(p.pid, signal.SIGKILL)
 p.wait()
@@ -325,44 +149,43 @@ sys.exit(1)
 def test_a_rig_job_stopped_half_way_isnt_told_as_nothing_was_changed(world): # noqa: F811
 	# rig.py's own stop, its hang limit, or the computer out of memory: the job ends, the program that waits for it doesn't
 	world.Env()
-	old = head(world)
+	world.Env("live")
 	world.Release("99.1.0")
 	rig = world.tmp / "rig.py"
 	rig.write_text(RIG_KILLS)
 	run(*updater.Launch(world.Prepare("99.1.0"), rig=[sys.executable, str(rig)]), ok=False, timeout=600)
-	last = updater.Last()
-	assert not (last["sure"] and head(world) != old), "campy's folder is at 99.1.0, and it said: at {}, checked; {}".format(last["at"], last["why"])
+	last, runs = updater.Last(str(world.clone)), world.Runs()
+	assert not last["sure"] or runs == ["clone"] * 2 and last["at"] == OLD, "the environments run {}, and it said: at {}, whole; {}".format(runs,
+		last["at"], last["why"])
+	assert last["sure"] or updater.Unfinished(str(world.clone))
 
 
 def test_a_way_back_that_the_rigs_lock_refused_can_be_tried_again(world): # noqa: F811
 	world.Env()
 	world.Release("99.1.0")
 	code, last = world.Run(world.Prepare("99.1.0"))
-	assert last["ok"] and updater.CanGoBack() == OLD
+	assert last["ok"] and updater.Before(world.now)["version"] == OLD
 	rig = world.tmp / "rig.py"
 	rig.write_text("import sys; sys.exit(3)\n") # someone else uses the rig
-	run(*updater.Launch(updater.Back(), rig=[sys.executable, str(rig)]), ok=False, timeout=600)
-	last = updater.Last()
-	assert last["kind"] == "back" and not last["ok"] and "nothing was changed" in last["why"] and world.Versions() == ["99.1.0"]
-	assert updater.CanGoBack() == OLD, "nothing was changed, and the way back is gone: {}".format(last["why"])
+	code, last = world.Run(world.Back(), rig=[sys.executable, str(rig)])
+	assert last["kind"] == "back" and not last["ok"] and "nothing was changed" in last["why"] and world.Runs() == ["99.1.0"]
+	before = updater.Before(world.now)
+	assert before and before["version"] == OLD, "nothing was changed, and the way back is gone: {}".format(last["why"])
 
 
 # ---- 5. campy-update never says all is well when it isn't
 
-def test_campy_update_after_a_cut_off_update_doesnt_say_nothing_to_update(world, monkeypatch, capsys): # noqa: F811
-	world.Env()
-	new = world.Release("99.1.0")
-	job = world.Prepare("99.1.0")
-	updater.Launch(job)
-	updater.Begin(job, moving=True)
-	world.Git("merge", "-q", "--ff-only", new)
-	stale(world.clone)
-	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.clone))
+def test_campy_update_after_a_cut_off_switch_doesnt_say_nothing_to_install(world, monkeypatch, capsys): # noqa: F811
+	first, _ = world.Env(), world.Env("live")
+	world.Release("99.1.0")
+	cut_off(world, world.Prepare("99.1.0"), first)
+	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.Folder("99.1.0"))) # typed in the environment that has it
 	monkeypatch.setattr(update, "Newest", lambda: "99.1.0")
 	monkeypatch.setattr(update, "Running", lambda: [])
 	code = update.Update(yes=True)
 	said = capsys.readouterr()
-	assert world.Versions() == ["99.1.0"] or code != 0, "exit code 0, {!r}, with {} installed".format(said.out.strip(), world.Versions())
+	assert code != 0 and "didn't finish" in said.err and "campy-update --use " + OLD in said.err, "exit code {}, {!r}, with {}".format(code,
+		said.out.strip(), world.Runs())
 
 
 def test_campy_update_checks_the_configs_as_the_panel_does(world, monkeypatch, capsys): # noqa: F811
@@ -405,7 +228,7 @@ def test_the_panels_key_stays_its_users_own(home): # noqa: F811
 	before = os.umask(0o022)
 	try:
 		folder = updater.NewFolder("1-to-2")
-		updater.Launch({"folder": folder, "clone": str(home), "to": {"version": "2"}}, panel={"port": 1, "key": "the-panels-key", "command": [], "cwd": "/"})
+		updater.Launch({"folder": folder, "from": {"folder": str(home)}, "to": {"folder": str(home), "version": "2"}}, panel={"port": 1, "key": "the-panels-key", "command": [], "cwd": "/"})
 	finally:
 		os.umask(before)
 	open_to_all = []
@@ -474,17 +297,17 @@ def test_an_environment_with_a_copy_of_its_own_is_left_alone(world): # noqa: F81
 	job = world.Prepare("99.1.0")
 	print("envs:", [e["label"] for e in job["envs"]], job["notes"])
 	world.Run(job)
-	world.Run(updater.Back())
+	world.Run(world.Back())
 	assert run(fixed, "-c", ask, cwd=world.home).strip() == before
 
 
 @POSIX
-def test_an_egg_info_of_roots_is_refused_or_taken_back(world): # noqa: F811
-	# left by sudo pip install -e .
+def test_an_egg_info_of_roots_is_refused_or_works(world): # noqa: F811
+	# left by sudo pip install -e . : going back to that folder would need to write there
 	if os.geteuid() == 0:
 		pytest.skip("not as root")
 	world.Env()
-	old, new = head(world), world.Release("99.1.0")
+	world.Release("99.1.0")
 	egg = world.clone / "campy.egg-info"
 	assert egg.is_dir()
 	for p in list(egg.iterdir()):
@@ -493,41 +316,44 @@ def test_an_egg_info_of_roots_is_refused_or_taken_back(world): # noqa: F811
 	try:
 		world.Run(world.Prepare("99.1.0"))
 		print(world.out[-1500:])
-		settled(world, new, old)
+		settled(world)
 	except updater.Refused as e:
 		print("refused:", e)
+		assert world.Runs() == ["clone"]
 	finally:
 		egg.chmod(0o755)
 
 
-def test_the_packages_of_a_way_back_that_didnt_finish_are_kept(world): # noqa: F811
-	world.Env()
+def test_the_folder_of_a_switch_that_didnt_finish_is_kept(world): # noqa: F811
+	first, _ = world.Env(), world.Env("live")
 	world.Release("99.1.0")
-	world.Run(world.Prepare("99.1.0"))
-	updater.Begin(updater.Back())
-	for _ in range(4): # campy-update --back, and n
-		time.sleep(1.1)
-		job = updater.Back()
-	assert os.path.isdir(job["tools"]), "what the way back installs from was deleted"
+	job = world.Prepare("99.1.0")
+	cut_off(world, job, first)
+	for _ in range(updater.KEEP + 1): # campy-update --back, and n
+		world.Back()
+	assert os.path.isfile(os.path.join(job["folder"], "job.json")) and updater.Unfinished(str(world.clone)), "what says that it didn't finish was deleted"
 
 
-def test_a_killed_pip_is_taken_back(world): # noqa: F811
+def test_a_killed_pip_is_taken_back(world, monkeypatch): # noqa: F811
 	import psutil
 	world.Env()
-	old, new = head(world), world.Release("99.1.0")
+	world.Env("live")
+	world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
 	p = subprocess.Popen(updater.Launch(job), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 	for line in p.stdout:
-		if b"Install campy in" in line:
+		if b"in the environment live" in line:
 			break
-	time.sleep(1)
+	time.sleep(0.5)
 	stop([psutil.Process(p.pid)])
 	p.wait()
+	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.clone))
 	assert update.Ended() is None # fresh yet
-	stale(world.clone)
-	assert update.Ended()["back"] == OLD
-	world.Run(updater.Back())
-	settled(world, new, old)
+	stale(*updater.Both(job))
+	ended = update.Ended()
+	assert ended is not None and ended["back"]["version"] == OLD
+	world.Run(world.Back())
+	settled(world)
 
 
 @POSIX
@@ -545,35 +371,3 @@ def test_the_panel_doesnt_prepare_beside_a_recording_from_a_terminal(home, tmp_p
 	finally:
 		page.Cancel()
 		os.kill(pid, signal.SIGKILL)
-
-
-@pytest.mark.parametrize("when", ["before the second half", "while it installs"])
-def test_a_file_changed_after_prepare_is_kept(world, when): # noqa: F811
-	world.Env()
-	old = head(world)
-	def change(folder):
-		(folder / TRACKED).write_text("campy's new one\n")
-		editable_only(folder)
-	world.Release("99.1.0", change)
-	job = world.Prepare("99.1.0")
-	if when.startswith("before"):
-		(world.clone / TRACKED).write_text("mine\n")
-	p = subprocess.Popen(updater.Launch(job), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-	for line in p.stdout:
-		print(line.decode().rstrip())
-		if b"Install campy in" in line:
-			(world.clone / TRACKED).write_text("mine\n")
-	p.wait()
-	last = updater.Last()
-	assert (world.clone / TRACKED).read_text() == "mine\n" and last["ok"] is False
-	assert not last["sure"] or head(world) == old
-
-
-def test_going_back_stays_on_the_branch_the_copy_is_on(world): # noqa: F811
-	world.Env()
-	old = head(world)
-	world.Release("99.1.0")
-	world.Run(world.Prepare("99.1.0"))
-	world.Git("checkout", "-q", "-b", "mine") # the same commit, on another branch since
-	code, last = world.Run(updater.Back())
-	assert last["ok"] and head(world) == old and world.Git("rev-parse", "--abbrev-ref", "HEAD") == "mine", world.out

@@ -1,7 +1,8 @@
 """
 campy/updater.py's promises, attacked again (29 December 2026, four attackers and a verifier, before the pull request was
 ready): each test here is one way in which the update, the way back or the notice broke one of them. The first round's are
-in tests/test_update_redteam.py.
+in tests/test_update_redteam.py. Those about files that git moves within one folder (file modes, a branch's lock, a cut-off
+merge) went with that: each version has a folder of its own now, and the user's is only read.
 """
 
 import glob
@@ -19,11 +20,9 @@ import pytest
 
 from campy import configurator, manifest, update, updater
 from test_emu import write_clip
-from test_panel import call
 from test_session import home # noqa: F401 (a fixture)
-from test_update_redteam import POSIX, head, settled, slow_release, stop
-from test_updater import OLD, REPO, broken_once_installed, close, editable_only, needs, open_panel, picky, run, source, stale, \
-	wheels, world # noqa: F401 (fixtures)
+from test_update_redteam import POSIX, settled
+from test_updater import OLD, REPO, broken_once_installed, cut_off, needs, picky, run, source, stale, wheels, world # noqa: F401 (fixtures)
 
 pytestmark = pytest.mark.heavy
 NOT_ROOT = pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="file modes, not as root")
@@ -31,36 +30,19 @@ NOT_ROOT = pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reas
 
 # ---- contract, 1
 
-@POSIX
-def test_after_a_cut_off_update_a_way_back_that_the_rigs_lock_refused_can_be_tried_again(world): # noqa: F811
-	world.Env()
-	old, new = head(world), slow_release(world)
-	job = world.Prepare("99.1.0")
-	# A power cut as git moves the files (as in test_a_power_cut_as_git_moves_the_files_can_be_taken_back)
-	(world.tmp / "slow").touch()
-	p = subprocess.Popen(updater.Launch(job), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-	wait_for((world.tmp / "there").exists)
-	(world.tmp / "slow").unlink()
-	stop([psutil.Process(p.pid)])
-	p.wait()
-	stale(world.clone)
-	assert update.Ended()["back"] == OLD and not update.Ended()["sure"] # the page: "Go back to ... before you record"
-	# Go back is pressed while someone else uses the rig: refused, nothing changed
+def test_after_a_cut_off_switch_a_way_back_that_the_rigs_lock_refused_can_be_tried_again(world, monkeypatch): # noqa: F811
+	first, _ = world.Env(), world.Env("live")
+	world.Release("99.1.0")
+	cut_off(world, world.Prepare("99.1.0"), first)
+	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.clone))
+	assert update.Ended()["back"]["version"] == OLD and not update.Ended()["sure"] # the page: "press Go back to ... before you record"
+	# It is pressed while someone else uses the rig: refused, nothing changed
 	rig = world.tmp / "rig.py"
 	rig.write_text("import sys; sys.exit(3)\n")
-	run(*updater.Launch(updater.Back(), rig=[sys.executable, str(rig)]), ok=False, timeout=600)
-	ended, half = update.Ended(), world.Git("diff", "--name-only", "HEAD").split()
-	print("the page now has:", ended, "\nfiles half moved:", half)
-	assert half and ended["back"] == OLD # still half moved, and the page still offers Go back
-	# The rig is free again: Go back
-	try:
-		job = updater.Back()
-	except updater.Refused as e:
-		raise AssertionError("C3: the way back that the page offers is refused from now on, with half of each version there "
-			"(and the page says sure={}, at {}): {}".format(ended["sure"], ended["at"], e)) from None
-	world.Run(job)
-	settled(world, new, old)
-	assert world.Git("status", "--porcelain") == ""
+	world.Run(world.Back(), rig=[sys.executable, str(rig)])
+	assert world.Runs() == ["99.1.0", "clone"] and update.Ended()["back"]["version"] == OLD and not update.Ended()["sure"]
+	world.Run(world.Back()) # the rig is free again
+	settled(world)
 
 
 # ---- contract, 2
@@ -69,25 +51,13 @@ def test_a_way_back_after_an_environment_was_deleted(world): # noqa: F811
 	world.Env()
 	world.Env("live")
 	world.Release("99.1.0")
-	code, last = world.Run(world.Prepare("99.1.0"))
-	assert code == 0 and last["ok"], world.out
+	assert world.Run(world.Prepare("99.1.0"))[1]["ok"], world.out
 	# Weeks later the live-tracking environment is deleted, to be made anew (conda env remove -n campy-live)
 	shutil.rmtree(str(world.home / "venvs" / "live"))
 	del world.envs[1]
-	for attempt in range(2):
-		try:
-			code, last = world.Run(updater.Back())
-		except updater.Refused as e: # said before anything was touched: fine too
-			print("refused:", e)
-			break
-		print(world.out[-2500:])
-		if last["ok"]:
-			break
-	last = updater.Last()
-	print("campy-update now says:", update.Halfway())
-	assert last["sure"], "C3: with one environment gone, neither the way back nor its undoing works, however often it is tried: {}".format(last["why"])
-	assert update.Halfway() is None, "C3: and no update is possible any more: {}".format(update.Halfway())
-	assert world.Versions() == [last["at"]] and last["at"] in (OLD, "99.1.0")
+	code, last = world.Run(world.Back())
+	assert code == 0 and last["ok"] and world.Runs() == ["clone"], world.out
+	assert updater.Unfinished(str(world.clone)) is None
 
 
 # ---- contract, 3
@@ -122,109 +92,56 @@ def test_an_update_after_a_git_pull_alone_installs_or_names_what_is_missing(worl
 		"setup.py's list, is neither installed nor named".format(world.out.strip().splitlines()[-2], code)
 
 
-# ---- contract, 4
-
-SHIPPED = "campy_config_ratcam_sim.yaml" # docs/ratcam.md runs it as it is
-
-
-def poll(url):
-	try:
-		return call(url, "/status.json")[1]
-	except OSError:
-		return None
-
-
-@pytest.mark.alone # it looks for every program of campy's on the computer
-def test_the_panel_opens_again_though_the_release_renamed_its_config(world): # noqa: F811
-	python = world.Env(packages=True)
-	configs = world.clone / "configs"
-	world.Release("99.1.0", lambda folder: (folder / "configs" / SHIPPED).rename(folder / "configs" / "ratcam_sim.yaml"))
-	update.Save(latest="99.1.0", checked=time.time(), tried=time.time())
-	proc, url = open_panel(world, python, configs / SHIPPED)
-	try:
-		assert call(url, "/update", {}) == (200, {"ok": True})
-		t0, page = time.monotonic(), {}
-		while page.get("state") not in ("ready", "refused") and time.monotonic() - t0 < 300:
-			page = (poll(url) or {}).get("update_page") or {}
-			time.sleep(0.2)
-		print(page)
-		if page["state"] == "refused": # said before anything changes, with the config's name: C7 kept
-			assert SHIPPED in page["text"] and world.Versions() == [OLD]
-			return
-		told = SHIPPED in str(page)
-		assert call(url, "/update-now", {}) == (200, {"ok": True})
-		t0, status = time.monotonic(), None
-		while time.monotonic() - t0 < 300 and proc.poll() is None:
-			status = poll(url)
-			if status and status.get("updated"):
-				break
-			time.sleep(0.2)
-		said = (world.tmp / "panel.txt").read_text()
-		print(said[-2500:])
-		assert proc.poll() is None and status and status.get("updated"), "C7, C10: a config that was accepted is gone, the update " \
-			"says it worked, and the panel doesn't open again (exit code {}; told before: {}): {}".format(proc.poll(), told, said[-300:])
-	finally:
-		close(world, url, proc)
-
-
 # ---- contract, 5
 
 @pytest.mark.parametrize("later", ["refused by the rig's lock", "failed, and put back"])
-def test_a_later_update_that_changed_nothing_keeps_the_way_back(world, later): # noqa: F811
+def test_a_later_switch_that_changed_nothing_keeps_the_way_back(world, later): # noqa: F811
 	world.Env(packages=True)
-	old = world.Git("rev-parse", "HEAD")
 	world.Release("99.1.0")
-	code, last = world.Run(world.Prepare("99.1.0"))
-	assert code == 0 and last["ok"] and updater.CanGoBack() == OLD, world.out
+	assert world.Run(world.Prepare("99.1.0"))[1]["ok"], world.out
 	if later.startswith("refused"):
 		world.Release("99.2.0")
 		rig = world.tmp / "rig.py"
 		rig.write_text("import sys; sys.exit(3)\n") # someone else uses the rig
-		run(*updater.Launch(world.Prepare("99.2.0"), rig=[sys.executable, str(rig)]), ok=False, timeout=600)
+		code, last = world.Run(world.Prepare("99.2.0"), rig=[sys.executable, str(rig)])
 	else:
 		world.Release("99.2.0", broken_once_installed)
-		world.Run(world.Prepare("99.2.0"))
-	last = updater.Last()
-	assert last["ok"] is False and last["sure"] and last["at"] == "99.1.0" and world.Versions() == ["99.1.0"]
-	# campy is at 99.1.0, to which it was updated from OLD: docs/install.md, "To take a finished update back: ... Later, ...
-	# campy-update --back"
-	try:
-		job = updater.Back()
-	except updater.Refused as e:
-		raise AssertionError("C2: campy is at 99.1.0, updated from {}, and --back says: {}".format(OLD, e)) from None
-	code, last = world.Run(job)
-	assert code == 0 and last["ok"] and last["at"] == OLD and world.Git("rev-parse", "HEAD") == old and world.Versions() == [OLD], world.out
+		code, last = world.Run(world.Prepare("99.2.0"))
+	assert last["ok"] is False and last["sure"] and last["at"] == "99.1.0" and world.Runs() == ["99.1.0"]
+	before = updater.Before(world.now)
+	assert before and before["version"] == OLD, "C2: campy is at 99.1.0, switched to from {}, and --back doesn't know it".format(OLD)
+	assert world.Run(world.Prepare(folder=before["folder"]))[1]["ok"] and world.Runs() == ["clone"], world.out
 
 
 # ---- contract, 6
 
-def test_after_a_cut_off_update_was_taken_back_the_page_offers_it_again(world, monkeypatch): # noqa: F811
-	world.Env(packages=True)
+def test_after_a_cut_off_switch_was_taken_back_the_page_offers_the_release_again(world, monkeypatch): # noqa: F811
+	first, _ = world.Env(packages=True), world.Env("live")
 	monkeypatch.delenv(update.OFF_ENV, raising=False) # the tests' own switch
 	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.clone))
-	new = world.Release("99.1.0")
+	monkeypatch.setattr(update, "Running", lambda: []) # other tests' programs
+	monkeypatch.setattr(updater.sys, "executable", str(first)) # the panel's own Python
+	world.Release("99.1.0")
 	update.Save(latest="99.1.0", checked=time.time(), tried=time.time())
 	watch = update.Watch()
 	watch.Look()
 	assert watch.notice["latest"] == "99.1.0"
-	# The computer goes off once campy's folder has moved (as in test_an_update_cut_off_half_way_is_said_and_taken_back)
-	job = world.Prepare("99.1.0")
-	updater.Launch(job)
-	updater.Begin(job, moving=True)
-	world.Git("merge", "-q", "--ff-only", new)
-	stale(world.clone)
-	# The page's Go back
+	cut_off(world, world.Prepare("99.1.0"), first)
 	page = update.FromPage(watch, lambda: None)
 	page.panel = lambda: None
-	monkeypatch.setattr(update, "Running", lambda: []) # other tests' programs
-	assert page.Now(back=True) is None
+	assert "didn't finish" in page.Ask() # nothing new before that is mended
+	assert page.Ask(folder=str(world.clone)) == "That version isn't on this computer any more, or is the one in use." # by what this one is
+	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.Folder("99.1.0"))) # the panel of the environment that has the new one
+	assert page.Ask(folder=update.Ended()["back"]["folder"]) is None # the page's Go back
+	wait_for(lambda: page.state["state"] != "preparing")
+	assert page.state["state"] == "ready", page.state
+	assert page.Now() is None
 	run(*page.command, timeout=600)
-	assert updater.Last()["ok"] and world.Versions() == [OLD]
-	# "Then update again if you like." Nobody pressed Skip this version
-	watch = update.Watch() # the panel that opened again
+	assert world.Runs() == ["clone", "clone"]
+	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.clone))
+	watch = update.Watch() # the panel that opened again. Nobody pressed Skip this version
 	watch.Look()
-	assert watch.notice is not None and watch.notice["latest"] == "99.1.0", "C12: the update that a power cut cut off is " \
-		"skipped for good, though nobody skipped it; the page's Update says: {}".format(update.FromPage(watch, lambda: None).Ask())
+	assert watch.notice is not None and watch.notice["latest"] == "99.1.0", "C12: a release whose switch a power cut cut off is skipped for good"
 
 
 # ---- environment, 1
@@ -242,31 +159,17 @@ def package(world, name, says): # noqa: F811
 	world.patch.setenv("PIP_FIND_LINKS", "{} {}".format(world.wheels, folder))
 
 
-@pytest.mark.parametrize("how", ["campy-update --back", "a step that failed"])
-def test_a_package_that_shares_files_with_a_new_one_comes_back_as_it_was(world, how): # noqa: F811
-	python = world.Env(packages=True) # all of campy's list, so that the new package is installed here
+def test_a_package_that_shares_files_with_a_new_one_is_left_alone(world): # noqa: F811
+	python = world.Env(packages=True) # all of campy's list, so that the new package is wanted here
 	package(world, "campycv", "the user's")
 	run(python, "-m", "pip", "install", "-q", "campycv")
 	ask = "import campycv2; print(campycv2.whose)"
-	assert run(python, "-P", "-c", ask).strip() == "the user's"
 	package(world, "campycvheadless", "the new one's")
-	def change(folder):
-		needs("campycvheadless")(folder)
-		if how == "a step that failed":
-			broken_once_installed(folder)
-	world.Release("99.1.0", change)
-	job = world.Prepare("99.1.0")
-	assert job["envs"][0]["to"]["packages"] == {"campycvheadless": "1.0"} # else nothing is written over
-	code, last = world.Run(job)
-	if how == "campy-update --back":
-		assert last["ok"], world.out
-		code, last = world.Run(updater.Back())
-		assert code == 0 and last["ok"], world.out
-	assert last["at"] == OLD and last["sure"], world.out # it says that the old version is back, checked
-	assert "campycv " in run(python, "-m", "pip", "list") # and pip still lists the user's package
-	code, said = run(python, "-P", "-c", ask, ok=False)
-	assert said.strip() == "the user's", "campy said {} is back and works as before, and the user's own package is broken: {}".format(
-		OLD, said.strip().splitlines()[-1])
+	world.Release("99.1.0", needs("campycvheadless"))
+	with pytest.raises(updater.Refused, match=r"needs campycvheadless in the environment recording, which would get in front of a package it has: "
+			r".*campycv2.__init__\.py \(campycv\)"):
+		world.Prepare("99.1.0")
+	assert run(python, "-P", "-c", ask).strip() == "the user's" and world.Runs() == ["clone"]
 
 
 # ---- environment, 2
@@ -287,7 +190,7 @@ def test_nothing_starts_during_an_update_when_the_file_servers_clock_is_another(
 	clone = tmp_path / "clone"
 	(clone / ".git").mkdir(parents=True)
 	monkeypatch.setattr(updater, "BEAT_S", 600) # one sign, whose file's time the server gives
-	beat = updater.Beat(str(clone), "99.1.0").Start() # as the update's second half does
+	beat = updater.Beat([str(clone)], "99.1.0").Start() # as the update's second half does
 	try:
 		for mark in updater.Marks(str(clone)):
 			os.utime(mark, (time.time() - ahead, time.time() - ahead))
@@ -302,38 +205,24 @@ def test_nothing_starts_during_an_update_when_the_file_servers_clock_is_another(
 
 # ---- environment, 3
 
-def test_a_copy_repaired_by_hand_after_a_cut_off_update_can_be_updated_again(world, monkeypatch, capsys): # noqa: F811
-	import psutil
-	python = world.Env()
+def test_environments_mended_by_hand_after_a_cut_off_switch_are_whole_again(world, monkeypatch, capsys): # noqa: F811
+	first, second = world.Env(), world.Env("live")
 	world.Release("99.1.0")
-	p = subprocess.Popen(updater.Launch(world.Prepare("99.1.0")), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-	for line in p.stdout:
-		if b"Install campy in" in line:
-			break
-	stop([psutil.Process(p.pid)]) # the power goes
-	p.wait()
-	stale(world.clone)
+	cut_off(world, world.Prepare("99.1.0"), first)
+	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.clone))
 	assert update.Halfway() # said, rightly
-
-	# By hand, once a next release is out
+	# By hand, once a next release is out: docs/install.md's, in the first folder
 	world.Release("99.2.0")
 	world.Git("pull", "-q")
-	run(python, "-m", "pip", "install", "-q", "--no-deps", "-e", ".", cwd=world.clone)
-	assert world.Versions() == ["99.2.0"] and world.Git("status", "--porcelain") == "" and world.Git("describe", "--tags") == "v99.2.0"
-
-	new = world.Release("99.3.0")
-	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.clone))
+	for python in (first, second):
+		run(python, "-m", "pip", "install", "-q", "--no-deps", "-e", ".", cwd=world.clone)
+	assert world.Versions() == ["99.2.0"] * 2 and update.Halfway() is None
+	world.Release("99.3.0")
 	monkeypatch.setattr(update, "Newest", lambda: "99.3.0")
 	monkeypatch.setattr(update, "Running", lambda: [])
-	capsys.readouterr()
-	if update.Update(yes=True) == 0:
-		assert world.Git("rev-parse", "HEAD") == new and world.Versions() == ["99.3.0"]
-		return
-	first = capsys.readouterr().err.strip()
-	back = update.Update(yes=True, back=True) # what it says to do first
-	second = capsys.readouterr().err.strip()
-	assert back == 0, "no way on, from a copy that is sound:\n1. campy-update: {}\n2. campy-update --back: {}".format(first, second)
+	monkeypatch.setattr(updater.sys, "executable", str(first))
 	assert update.Update(yes=True) == 0, capsys.readouterr().err
+	assert world.Runs() == ["99.3.0"] * 2
 
 
 # ---- environment, 4
@@ -352,9 +241,9 @@ os.open = _on_a_full_disk
 
 
 @pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full (Linux)")
-def test_the_terminal_and_the_page_agree_when_the_disk_is_full_at_the_end(world): # noqa: F811
+def test_the_terminal_and_the_page_agree_when_the_disk_is_full_at_the_end(world, monkeypatch): # noqa: F811
 	world.Env()
-	new = world.Release("99.1.0")
+	world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
 	(world.tmp / "site").mkdir()
 	(world.tmp / "site" / "sitecustomize.py").write_text(FULL)
@@ -364,14 +253,15 @@ def test_the_terminal_and_the_page_agree_when_the_disk_is_full_at_the_end(world)
 	out = ""
 	for line in p.stdout:
 		out += line.decode()
-		if "Install campy in" in out and not full.exists():
-			full.touch() # by now campy's folder has moved; the clone's and the environment's disk has room
+		if "Use campy 99.1.0 in" in out and not full.exists():
+			full.touch() # the environment's disk has room
 	code = p.wait(timeout=600)
 	full.unlink() # room again
-	assert world.Git("rev-parse", "HEAD") == new and world.Versions() == ["99.1.0"], out # the update itself went well
+	assert world.Runs() == ["99.1.0"], out # the switch itself went well
 	# It went well, and all that could be written says so: the terminal; and nothing says that it didn't, nor stands in a next one's way
-	assert code == 0 and "Done: campy 99.1.0." in out and "couldn't be written down" in out
-	assert updater.Last() is None and update.Ended() is None and update.Halfway() is None
+	assert code == 0 and "Done: campy 99.1.0 is in use." in out and "couldn't be written down" in out
+	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.Folder("99.1.0")))
+	assert updater.Last(str(world.clone)) is None and update.Ended() is None and update.Halfway() is None
 
 
 # ---- environment, 5
@@ -434,53 +324,27 @@ def has(python):
 
 
 @NOT_ROOT
-def test_a_finished_update_can_be_taken_back(world, system_package): # noqa: F811
+def test_a_package_the_environment_only_sees_is_left_alone(world, system_package): # noqa: F811
 	world.Release("99.1.0", needs("extra>=2"))
-	code, last = world.Run(world.Prepare("99.1.0"))
-	assert last["ok"] and has(system_package) == "2.0", world.out
-	code, last = world.Run(updater.Back())
-	print(world.out[-2500:])
-	assert last["ok"], "C3: the way back failed ({}), sure: {}, campy is at {}".format(last["why"], last["sure"], world.Versions())
-	assert world.Versions() == [OLD] and has(system_package) == "1.0"
+	with pytest.raises(updater.Refused, match="extra 2.0, and it has 1.0"):
+		world.Prepare("99.1.0")
+	assert world.Runs() == ["clone"] and has(system_package) == "1.0"
 
 
 @NOT_ROOT
-def test_a_failed_update_goes_back(world, system_package): # noqa: F811
-	def change(folder):
-		needs("extra>=2")(folder)
-		editable_only(folder)
-	world.Release("99.1.0", change)
-	code, last = world.Run(world.Prepare("99.1.0"))
-	print(world.out[-2500:])
-	assert not last["ok"] and "the made-up failure" in last["why"]
-	assert last["sure"] and last["at"] == OLD, "C3: a step failed, and the old version isn't back: {}".format(last["why"])
-	assert world.Versions() == [OLD] and has(system_package) == "1.0"
-
-
-# ---- inputs, 2
-
-@NOT_ROOT
-def test_a_file_that_only_became_executable_is_put_back(world): # noqa: F811
-	world.Env()
-	old = world.Git("rev-parse", "HEAD")
-	def change(folder):
-		os.chmod(str(folder / "campy" / "bookmarks.py"), 0o755)
-		(folder / "configs" / "campy_config.yaml").write_text("campy's new one\n")
-	world.Release("99.1.0", change)
-	job = world.Prepare("99.1.0")
-	os.chmod(str(world.clone / "configs"), 0o555) # made with sudo, say: git can't replace what is in it
-	try:
-		code, last = world.Run(job)
-	finally:
-		os.chmod(str(world.clone / "configs"), 0o755)
-	print(world.out[-2500:])
-	assert not last["ok"] and world.Git("rev-parse", "HEAD") == old
-	if not last["sure"]: # and the way back that it offers, now that nothing is in its way
-		code, again = world.Run(updater.Back())
-		print(world.out[-2500:])
-		assert again["ok"], "C3: neither the update's own way back nor --back puts the old version back: {}".format(again["why"])
-	assert world.Git("status", "--porcelain") == ""
-	assert last["sure"] and last["at"] == OLD, "C3: a step failed, and the old version isn't back: {}".format(last["why"])
+def test_a_new_package_that_would_hide_one_the_environment_only_sees_is_refused(world, system_package): # noqa: F811
+	# Another name on the package index, the same name to import
+	folder = world.Wheel("extra_fork", "1.0")
+	path = str(folder / "extra_fork-1.0-py3-none-any.whl")
+	with zipfile.ZipFile(path) as z:
+		files = {name.replace("extra_fork.py", "extra.py"): z.read(name) for name in z.namelist()}
+	with zipfile.ZipFile(path, "w") as z:
+		for name, data in files.items():
+			z.writestr(name, data.replace(b"extra_fork.py", b"extra.py"))
+	world.Release("99.1.0", needs("extra-fork"))
+	with pytest.raises(updater.Refused, match="would get in front of a package it has: extra "):
+		world.Prepare("99.1.0")
+	assert has(system_package) == "1.0"
 
 
 # ---- inputs, 3
@@ -529,7 +393,7 @@ def test_campy_update_is_refused_while_a_recording_runs(world, options, monkeypa
 		print("the recording ran when it asked:", asked, "and after the update:", alive())
 		print((world.tmp / "rec.txt").read_text()[-1500:])
 		assert asked == [True] or asked == [] # else the recording had ended by itself
-		assert code == 1 and world.Versions() == [OLD], "C5: campy was updated to {} under a recording that runs (pid {})".format(world.Versions(), pid)
+		assert code == 1 and world.Runs() == ["clone"], "C5: campy was switched to {} under a recording that runs (pid {})".format(world.Versions(), pid)
 	finally:
 		try:
 			for p in recording.children(recursive=True) + [recording]:
@@ -626,14 +490,10 @@ def test_a_clone_in_a_folder_that_ends_in_brackets(world): # noqa: F811
 	run(python, "-m", "pip", "install", "-q", "--no-deps", "-e", ".", cwd=there) # as docs/install.md says
 	assert world.Versions() == [OLD]
 	world.Release("99.1.0")
-	try:
-		job = world.Prepare("99.1.0")
-	except updater.Refused as e:
-		print("refused:", e)
-		return
-	code, last = world.Run(job)
+	code, last = world.Run(world.Prepare("99.1.0"))
 	print(world.out[-2500:])
-	assert last["ok"] or last["sure"], "C3: neither updated nor back: {}".format(last["why"])
+	assert last["ok"], last["why"]
+	assert world.Run(world.Back())[1]["ok"] and world.Versions() == [OLD], world.out
 
 
 # ---- lifecycle, 1
@@ -676,7 +536,7 @@ def a_version(site, back):
 	pytest.skip("this file system lists campy- before ~ampy- always")
 
 
-def cut_off(world, site, job): # noqa: F811
+def cut_off_in_pip(world, site, job): # noqa: F811
 	flag = world.tmp / "power"
 	flag.touch()
 	world.patch.setenv("THE_POWER_GOES", str(flag))
@@ -685,8 +545,8 @@ def cut_off(world, site, job): # noqa: F811
 	assert p.returncode == -9, p.stdout.decode()[-2000:]
 	print("left by the killed pip:", [n for n in os.listdir(site) if "ampy" in n])
 	assert any(n.startswith("~ampy-") for n in os.listdir(site))
-	stale(world.clone)
-	assert updater.CanGoBack() == OLD
+	stale(*updater.Both(job))
+	assert updater.Unfinished(str(world.clone))
 
 
 def prepared(world, back): # noqa: F811
@@ -706,32 +566,23 @@ def test_a_way_back_cut_off_in_pip_can_be_finished(world): # noqa: F811
 	site, version = prepared(world, back=True)
 	code, last = world.Run(world.Prepare(version))
 	assert last["ok"], world.out
-	cut_off(world, site, updater.Back())
-	code, last = world.Run(updater.Back()) # as the page and campy-update say to
+	cut_off_in_pip(world, site, world.Back())
+	code, last = world.Run(world.Back()) # as the page and campy-update say to
 	assert last["ok"] and last["at"] == OLD, "C3: campy can't be taken back to {} any more: {}".format(OLD, last["why"])
 
 
 @POSIX
 def test_an_update_works_after_one_that_was_cut_off_in_pip_and_taken_back(world): # noqa: F811
 	site, version = prepared(world, back=False)
-	cut_off(world, site, world.Prepare(version))
-	code, last = world.Run(updater.Back())
+	cut_off_in_pip(world, site, world.Prepare(version))
+	world.now = str(world.Folder(version))
+	code, last = world.Run(world.Back())
 	assert last["ok"] and last["at"] == OLD, world.out
 	code, last = world.Run(world.Prepare(version))
 	assert last["ok"] and last["at"] == version, "C2/C3: a release that works here can't be installed any more: {}".format(last["why"])
 
 
 # ---- lifecycle, 2
-
-def the_power_goes(process):
-	everything = [process] + process.children(recursive=True)
-	for sig in (signal.SIGSTOP, signal.SIGKILL):
-		for p in everything:
-			try:
-				p.send_signal(sig)
-			except psutil.Error:
-				pass
-
 
 def wait_for(test, timeout=120):
 	t0 = time.monotonic()
@@ -750,110 +601,23 @@ def ways_back():
 
 @POSIX
 @pytest.mark.alone # it looks for every program of campy's on the computer
-@pytest.mark.parametrize("when", ["as git writes campy's own files", "before the new version's package is installed"])
-def test_a_cut_off_update_is_taken_back_with_the_command_in_the_guide(world, when): # noqa: F811
+def test_a_cut_off_switch_is_taken_back_with_the_command_in_the_guide(world): # noqa: F811
+	# The power goes before pip is done: at the worst the environment has no campy at all, and no command of its own
 	python = world.Env(packages=True)
-	old = world.Git("rev-parse", "HEAD")
-	there, slow = world.tmp / "there", world.tmp / "slow"
-	if when.startswith("as git"):
-		script = world.tmp / "smudge.sh" # a slow disk: git is at this file for as long as slow is there
-		script.write_text("#!/bin/sh\nif [ -e '{}' ]; then touch '{}'; exec sleep 600; fi\nexec cat\n".format(slow, there))
-		script.chmod(0o755)
-		def change(folder):
-			with open(str(folder / "campy" / "update.py"), "a") as f:
-				f.write("\n# newer\n")
-			with open(str(folder / ".gitattributes"), "a") as f:
-				f.write("campy/update.py filter=slow\n")
-		world.Release("99.1.0", change)
-		run("git", "config", "--global", "filter.slow.smudge", script)
-	else:
-		world.Wheel("campynewdep", "1.0")
-		def change(folder):
-			needs("campynewdep")(folder)
-			path = folder / "campy" / "session.py"
-			text = path.read_text(encoding="utf-8")
-			assert text.count("\nimport argparse") == 1
-			path.write_text(text.replace("\nimport argparse", "\nimport campynewdep\nimport argparse"), encoding="utf-8")
-		world.Release("99.1.0", change)
+	world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
-	slow.touch()
-	out = world.tmp / "out.txt"
-	with open(str(out), "wb") as f:
-		p = subprocess.Popen(updater.Launch(job), stdout=f, stderr=f)
-	wait_for(lambda: there.exists() or "Install campy in" in out.read_text())
-	the_power_goes(psutil.Process(p.pid))
-	p.wait()
-	slow.unlink()
-	print("git status:", world.Git("status", "--porcelain")[:500])
-	stale(world.clone)
-	assert update.Ended()["back"] == OLD
+	cut_off(world, job)
+	run(python, "-m", "pip", "uninstall", "-q", "-y", "campy")
 	env = dict(os.environ, PATH=os.path.dirname(str(python)) + os.pathsep + os.environ["PATH"]) # campy's environment, active
 	said, commands = [], ways_back()
 	assert commands
 	for command in commands:
-		r = subprocess.run(command, shell=True, cwd=str(world.clone), env=env, input=b"y\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+		r = subprocess.run(command, shell=True, cwd=str(world.home), env=env, input=b"y\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
 			timeout=600)
 		said.append("{}: exit code {}: {}".format(command, r.returncode, r.stdout.decode()[-300:]))
 		if r.returncode == 0:
 			break
-	assert world.Git("rev-parse", "HEAD") == old and world.Git("status", "--porcelain") == "" and world.Versions() == [OLD], \
-		"C3: campy is left half changed, and no way back works:\n" + "\n".join(said)
-
-
-# ---- lifecycle, 3
-
-def cut_off_at_the_branch(world, job): # noqa: F811
-	"""The power goes as git, its files moved, writes where the branch is now. git's own hook for that moment tells when."""
-	slow, there = world.tmp / "slow", world.tmp / "there"
-	hook = world.clone / ".git" / "hooks" / "reference-transaction"
-	hook.parent.mkdir(exist_ok=True)
-	hook.write_text("#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\n[ -e '{0}' ] || exit 0\nif grep -q refs/heads/master; then touch '{1}'; exec sleep 600; fi\n"
-		.format(slow, there))
-	hook.chmod(0o755)
-	slow.touch()
-	p = subprocess.Popen(updater.Launch(job), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-	t0 = time.monotonic()
-	while not there.exists():
-		assert p.poll() is None and time.monotonic() - t0 < 120
-		time.sleep(0.01)
-	process = psutil.Process(p.pid)
-	everything = [process] + process.children(recursive=True)
-	for sig in (signal.SIGSTOP, signal.SIGKILL): # all of it at once
-		for q in everything:
-			q.send_signal(sig)
-	p.wait()
-	slow.unlink()
-	hook.unlink()
-	print("left by git:", [os.path.relpath(os.path.join(w, n), str(world.clone)) for w, _, names in os.walk(str(world.clone / ".git"))
-		for n in names if n.endswith(".lock")])
-	stale(world.clone)
-	assert updater.CanGoBack() == OLD
-
-
-@POSIX
-def test_a_way_back_cut_off_as_git_moved_the_branch_can_be_finished(world): # noqa: F811
-	world.Env()
-	old = world.Git("rev-parse", "HEAD")
-	world.Release("99.1.0")
-	code, last = world.Run(world.Prepare("99.1.0"))
-	assert last["ok"], world.out
-	cut_off_at_the_branch(world, updater.Back())
-	time.sleep(1.1) # another second: a folder is named by its second
-	code, last = world.Run(updater.Back())
-	assert last["ok"] and world.Git("rev-parse", "HEAD") == old and world.Versions() == [OLD], \
-		"C3: campy can't be taken back to {}: {}".format(OLD, last["why"])
-
-
-@POSIX
-def test_an_update_cut_off_as_git_moved_the_branch_can_be_taken_back(world): # noqa: F811
-	world.Env()
-	new = world.Release("99.1.0")
-	cut_off_at_the_branch(world, world.Prepare("99.1.0"))
-	code, last = world.Run(updater.Back()) # as the page and campy-update say to
-	assert last["ok"] and last["at"] == OLD and world.Versions() == [OLD], "C3: the way back fails, every time (sure: {}): {}".format(
-		last["sure"], last["why"])
-	code, last = world.Run(world.Prepare("99.1.0"))
-	assert last["ok"] and world.Git("rev-parse", "HEAD") == new, "C3: campy can't be updated any more: {}".format(last["why"])
+	assert world.Runs() == ["clone"], "C3: the environment is left without campy, and no way back works:\n" + "\n".join(said)
 
 
 # ---- lifecycle, 4
@@ -880,22 +644,28 @@ def goes_well(test, timeout=120):
 
 
 @POSIX
-@pytest.mark.parametrize("when", ["as it is prepared", "as git moves the files"])
-def test_no_recording_starts_during_an_update_stopped_with_ctrl_z(world, when): # noqa: F811
+@pytest.mark.parametrize("when", ["as it is prepared", "as it is switched"])
+def test_no_recording_starts_during_a_switch_stopped_with_ctrl_z(world, when): # noqa: F811
 	import imageio_ffmpeg
 	python = world.Env(packages=True)
 	slow, there = world.tmp / "slow", world.tmp / "there"
-	script = world.tmp / "smudge.sh" # a slow disk: git waits at docs/film.bin for as long as slow is there
-	script.write_text("#!/bin/sh\n[ -e '{}' ] || exec cat\ntouch '{}'\nwhile [ -e '{}' ]; do sleep 0.1; done\nexec cat\n".format(
-		updater.UpdatingFile() if when.startswith("as git") else slow, there, slow)) # the first: once the second half has begun
-	script.chmod(0o755)
+	if when == "as it is prepared":
+		script = world.tmp / "smudge.sh" # a slow disk: git waits at docs/film.bin for as long as slow is there
+		script.write_text("#!/bin/sh\ntouch '{}'\nwhile [ -e '{}' ]; do sleep 0.1; done\nexec cat\n".format(there, slow))
+		script.chmod(0o755)
+		run("git", "config", "--global", "filter.slow.smudge", script)
+	else: # pip waits as it installs the new version
+		with open(os.path.join(site_of(python), "a_slow_disk.py"), "w") as f:
+			f.write("import os, sys, time\nif 'install' in sys.orig_argv and '--dry-run' not in sys.orig_argv and '-e' in sys.orig_argv:\n"
+				"\topen({!r}, 'w').close()\n\twhile os.path.exists({!r}):\n\t\ttime.sleep(0.1)\n".format(str(there), str(slow)))
+		with open(os.path.join(site_of(python), "a-slow-disk.pth"), "w") as f:
+			f.write("import a_slow_disk\n")
 	def change(folder):
 		(folder / "docs").mkdir()
 		(folder / "docs" / "film.bin").write_text("film\n")
 		with open(str(folder / ".gitattributes"), "a") as f:
 			f.write("docs/film.bin filter=slow\n")
-	new = world.Release("99.1.0", change)
-	run("git", "config", "--global", "filter.slow.smudge", script)
+	world.Release("99.1.0", change)
 	videos = world.tmp / "videos"
 	(videos / "Camera1").mkdir(parents=True)
 	run(imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=20", "-t", "60",
@@ -914,7 +684,7 @@ def test_no_recording_starts_during_an_update_stopped_with_ctrl_z(world, when): 
 		os.killpg(p.pid, signal.SIGTSTP) # Ctrl-Z
 		time.sleep(1)
 		slow.unlink()
-		stale(world.clone) # a minute and a half goes by
+		stale(world.clone, world.Folder("99.1.0")) # a minute and a half goes by
 		time.sleep(12) # an update that still runs says so again every 5 s
 		if p.poll() is not None or updater.Updating():
 			return # it went on, or still keeps recordings from starting
@@ -928,9 +698,9 @@ def test_no_recording_starts_during_an_update_stopped_with_ctrl_z(world, when): 
 		if recording.poll() is not None:
 			return # it didn't start
 		os.killpg(p.pid, signal.SIGCONT) # fg
-		moved = goes_well(lambda: world.Git("rev-parse", "HEAD") == new or p.poll() is not None or recording.poll() is not None, 35)
-		during = moved and recording.poll() is None and world.Git("rev-parse", "HEAD") == new
-		assert not during, "C5: a recording started during the update, and the update then moved campy to 99.1.0 while it recorded"
+		moved = goes_well(lambda: world.Runs() == ["99.1.0"] or p.poll() is not None or recording.poll() is not None, 35)
+		during = moved and recording.poll() is None and world.Runs() == ["99.1.0"]
+		assert not during, "C5: a recording started during the switch, and campy was then switched to 99.1.0 while it recorded"
 	finally:
 		for q, sig in ((recording, signal.SIGINT), (p, signal.SIGCONT)):
 			if q is not None and q.poll() is None:
