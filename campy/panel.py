@@ -776,6 +776,9 @@ def CalibrationCheck(where, now=None, cage=None):
 	whether the cage step makes one after the recording: CageNote). Older than a day: a warning (record a calibration
 	today); none: it stops the start. So does a newest one that was refused, failed or never made: which, why and what to do, with a
 	button to choose the older one (action "older-calibration:<the refused one's folder>"), which is never used by itself.
+	One that saw too little of the board (calibrate.Doubt) is a warning here too, but the page asks about it at Start and
+	keeps it in a banner (Panel.CalibrationDoubt): a warning in this list alone gets missed. On 10 and 18 December 2026 a box
+	was tracked with calibrations 31 and 15 days old, two of its cameras moved since, below this list's yellow line.
 	"""
 	from campy import calibrate
 	try:
@@ -801,13 +804,26 @@ def CalibrationCheck(where, now=None, cage=None):
 			age = None
 	text = "3D calibration: {} ({})".format(path, calibrate.Describe(summary) if summary else "no summary beside it")
 	over = calibrate.OverLimit(summary)
-	notes = calibrate.PassedOver(where, path) + (["In this one, " + over] if over else [])
+	doubt = calibrate.DoubtOf(path)
+	notes = ([doubt["says"][:-1]] if doubt else []) + calibrate.PassedOver(where, path) + (["In this one, " + over] if over else [])
 	note = "".join(n + ". " for n in notes) + CageNote(path, cage)
 	if age is not None and age > CALIBRATION_MAX_AGE_H:
 		return ("warn", "{}: {:.0f} days old. Record a calibration today (the Calibration experiment), so the 3D "
 			"follows any camera that moved. {}".format(text, age / 24, note) if age >= 48 else
 			"{}: {:.0f} hours old. Record a calibration today (the Calibration experiment). {}".format(text, age, note))
 	return ("warn" if notes else "ok", "{}. {}".format(text, note))
+
+
+def LiveDoubt(live):
+	"""calibrate.Doubt of the calibration live: calibration: gives now, or None (no live tracking, no 3D, or no doubt)."""
+	from campy import calibrate
+	if not live or not live.get("calibration"):
+		return None
+	try:
+		path = calibrate.Newest(live["calibration"])[0]
+	except calibrate.Refused: # it stops the start by itself
+		return None
+	return calibrate.DoubtOf(path) if path else None
 
 
 def CageNote(calibration, option=None):
@@ -1644,6 +1660,7 @@ class Panel:
 		"""[(level, text) or (level, text, action)]: "block" stops a start, "warn" only warns."""
 		checks = []
 		live = self.Live()
+		self.doubt = LiveDoubt(live)
 		# A switch off is remembered for the next panel too: said where it can't be missed
 		if not self.Video():
 			checks.append(("warn", "Video is off (Record, above): no cameras record, and no live tracking; the Pico's bouts "
@@ -1852,6 +1869,15 @@ class Panel:
 				len(c) > 2 and c[2] == "disk")]
 			if blocks:
 				return "Can't start: " + "; ".join(blocks)
+			# A calibration that saw too little of the board starts only once a person has said so for this very start, in
+			# the page's box that names it (calibration_ok: its id)
+			doubt = self.doubt # (as Checks found it just now)
+			if doubt and fields.get("calibration_ok") != doubt["id"]:
+				return "Not started. {} Record the calibration again, or press Start once more and choose to use it anyway.".format(
+					doubt["says"])
+			self.doubted = doubt
+			if doubt:
+				Say("Started with a calibration that may be wrong (confirmed on the page): {}. {}".format(doubt["path"], doubt["says"]))
 			if fields.get("disk_override") and any(c[0] == "block" for c in self.checks):
 				Say("Started though the disk check says it doesn't fit (confirmed on the page): {}".format(next(
 					c[1] for c in self.checks if c[0] == "block")))
@@ -1901,6 +1927,23 @@ class Panel:
 			self.close_when_copied = False # recording again: the page's earlier Close no longer stands
 			self.wanted = fields
 			self.error = None
+		return None
+
+	def CalibrationDoubt(self, folder, launcher):
+		# For the page's banner and its box at Start: why the calibration may be wrong (calibrate.Doubt). While a recording
+		# runs, of the one it started with; then of the one the next would use, or, with a calibration's own config, of the one
+		# this recording gave
+		from campy import calibrate
+		if self.session is not None and getattr(self.session, "live_calibration", None):
+			return self.session.calibration_doubt
+		if self.Live() is not None:
+			if self.session is not None or self.wanted is not None: # starting: the one Start asked about
+				return getattr(self, "doubted", None)
+			doubt = getattr(self, "doubt", None) # as the checks last found it
+			return dict(doubt, asks=True) if doubt else None # (asks: Start needs a yes to it)
+		if folder and (launcher or {}).get("calibrationRecording"):
+			path = os.path.join(folder, calibrate.CALIBRATION)
+			return calibrate.DoubtOf(path) if os.path.isfile(path) else None
 		return None
 
 	def Args(self, fields):
@@ -2350,6 +2393,7 @@ class Panel:
 			"launcher": calibrationstore.InSteps(launcher), "health": self.health.snapshot, "recording": recording,
 			# A calibration recording's coverage of its board, as campy-live-view last wrote it into the folder
 			"coverage": boardcoverage.ReadReport(folder) if folder and launcher.get("calibrationRecording") else None,
+			"calibration_doubt": self.CalibrationDoubt(folder, launcher),
 			"models": self.picker.Status() if getattr(self, "picker", None) is not None and self.Live() is not None else None,
 			"switches": [{"name": k, "label": session.SWITCHES[k], "on": v, "disabled": "video is off" if k == "live" and
 				not self.Video() else None} for k, v in getattr(self, "switches", {}).items()],
@@ -2809,6 +2853,7 @@ class Panel:
 				self.devices.config = config
 				self.devices.Plan(self.length, fields.get("pico_at") or None)
 			s = session.Session(config, lock=False, detached=True, devices=self.devices)
+			s.calibration_ok = str(fields.get("calibration_ok") or "")
 			self.session = s
 			self.wanted = None
 			s.Run()

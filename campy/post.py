@@ -941,12 +941,13 @@ def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None):
 	if not summary["ok"]:
 		return "failed", "{}: {}{}. {}{}".format("refused" if summary.get("refused") else "incomplete", summary.get("why"), " (" +
 			untold + ")" if untold else "", AfterRefused(), lost)
-	cams = summary["cameras"]
+	cams, doubt = summary["cameras"], calibrate.Doubt(summary)
 	worst = max(cams, key=lambda n: cams[n]["median_px"])
 	return "done", "calibration.toml for {} cameras, by calibrat3{}: reprojection median {:.2f} px, worst {} {:.2f} px " \
 		"({:.0f} s){}{}".format(len(cams), ", from matched copies of the videos, as {}".format(calibrate.LostText(summary[
 		"lost_frames"])) if summary.get("videos") == "matched" else "", summary["median_px"], worst,
-		cams[worst]["median_px"], summary["seconds"], "; " + untold if untold else "", lost)
+		cams[worst]["median_px"], summary["seconds"], "; " + untold if untold else "", lost + (". {} Record the calibration again"
+		.format(doubt["says"]) if doubt else ""))
 
 
 def AfterRefused():

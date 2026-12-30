@@ -370,6 +370,7 @@ class Coverage:
 				"needs": needs, "has": "{} views, {:.0f}% of the picture{}{}".format(views, 100 * area,
 				"" if tilt is None else ", tilt to {:.0f}°".format(tilt),
 				"" if near is None else ", near/far x{:.1f}".format(near))})
+		own = len(missing) # of missing, what each camera saw too little of; after it, the views they share
 		# (a camera that never saw the board is named already)
 		groups = [g for g in self.Groups(LIMITS["shared"]) if any(self.seen[c] for c in g)]
 		if len(groups) > 1:
@@ -397,12 +398,13 @@ class Coverage:
 		if not any(self.seen):
 			missing = ["No camera has seen the board yet." + (" Is it the one looked for: {}?".format(DescribeBoard(
 				self.board)) if self.looked >= DOUBT_AFTER else "")]
+			own = 1
 		says = "Not enough of the board yet: keep moving it." if missing else \
 			"The board has covered every camera: enough for calibrat3."
 		if len(self.names) < 2:
 			says = "calibrat3 can't calibrate one camera by itself: it needs at least 2 that see the board together."
 			missing.append("This recording has only {}.".format(self.names[0]))
-		enough = not missing
+		enough, short = not missing, {"cameras": missing[:own], "links": missing[own:]}
 		if self.lost or self.adrift: # nothing else matters: what is missing of the board would only have them go on
 			enough, missing = False, []
 			for c, (frames, at) in sorted(self.lost.items()):
@@ -421,7 +423,7 @@ class Coverage:
 				(self.adrift, " ran out of step with the others")) if which]
 			says = "Record this calibration again: {}.".format(", and ".join(why))
 		return {"schema": 1, "enough": enough, "says": says, "missing": missing, "looked": self.looked,
-			"cameras": cameras, "pairs": self.pairs.tolist(), "limits": dict(LIMITS), "board": self.board,
+			"short": short, "cameras": cameras, "pairs": self.pairs.tolist(), "limits": dict(LIMITS), "board": self.board,
 			"again": bool(self.lost or self.adrift), "lost": [{"camera": self.names[c], "frames": frames, "at_s": at if at
 			is None else round(at, 1)} for c, (frames, at) in sorted(self.lost.items())], "adrift": [{"camera":
 			self.names[c], "at_s": at if at is None else round(at, 1)} for c, at in sorted(self.adrift.items())],
@@ -441,7 +443,8 @@ def ReadReport(folder):
 	"""
 	What campy-live-view last wrote of the recording's coverage (FILE), for the panel: {enough, says, missing, partial
 	(why it counted only a part of the recording, or None), again (record it again: a camera lost frames or ran out of
-	step), lost and adrift (which, as Judge says it), notes (what may be wrong), open (the viewer hasn't said its last
+	step), lost and adrift (which, as Judge says it), short (what was too little of the board, a lost frame or not: of each camera,
+	and of the views they share; None from an older viewer), notes (what may be wrong), open (the viewer hasn't said its last
 	word: it is counting, or was ended before it could)}. None when there is none (another recording, no viewer open), or
 	it is being replaced.
 	"""
@@ -453,7 +456,8 @@ def ReadReport(folder):
 			"again": bool(report.get("again")), "lost": [{"camera": str(k["camera"]), "frames": int(k["frames"]),
 			"at_s": None if k["at_s"] is None else float(k["at_s"])} for k in report.get("lost") or []],
 			"adrift": [{"camera": str(k["camera"]), "at_s": None if k["at_s"] is None else float(k["at_s"])} for k in
-			report.get("adrift") or []], "open": bool(report.get("open")), "notes": [str(k) for k in report.get("notes") or []]}
+			report.get("adrift") or []], "short": {k: [str(m) for m in report["short"][k]] for k in ("cameras", "links")} if
+			report.get("short") else None, "open": bool(report.get("open")), "notes": [str(k) for k in report.get("notes") or []]}
 	except (OSError, ValueError, KeyError, TypeError):
 		return None
 
@@ -640,6 +644,7 @@ class Watcher:
 		self.failed = None
 		self.late = None # why it saw only the recording's later part, or None
 		self.partial = None # why it saw only a part of the recording: what it misses, the cameras may have seen
+		self.shown = False # an earlier viewer of this recording saw enough of the board
 		self.thread = None
 
 	def Open(self):
@@ -657,6 +662,7 @@ class Watcher:
 		self.slips = Slips(len(self.readers), self.readers[0].Info("frameRate"), min(r.slots for r in self.readers))
 		# An earlier viewer of this recording saw a camera lose frames, or run out of step: that stays so
 		earlier = (ReadReport(self.folder) if self.folder is not None else None) or {"lost": [], "adrift": []}
+		self.shown = bool(earlier.get("enough")) or earlier.get("short") == {"cameras": [], "links": []}
 		for k in earlier["lost"] + earlier["adrift"]:
 			if k["camera"] in self.coverage.names:
 				c = self.coverage.names.index(k["camera"])
@@ -774,6 +780,8 @@ class Watcher:
 			report = self.coverage.Judge()
 		# While it goes on, only a late start is worth saying
 		report["partial"] = self.late or (self.partial if last else None)
+		if self.shown and report["again"]: # what this viewer missed doesn't undo it
+			report["short"] = {"cameras": [], "links": []}
 		report["open"] = not last # still so when the viewer was ended before its last word: the panel then says so
 		if report == self.written:
 			return

@@ -84,7 +84,7 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 | A line that says a camera's pictures `come 50 ms after the others'` | the same line | Tell the person in charge of the rig. It is fine if that camera is exposed for longer than the others |
 | | `The viewer counted only a part of this recording` | Record again, with the window open from the start |
 
-**To record again**, let the recording end, or press **Stop**. Once the page lets you start the next one, press **Start recording** (and **Start the Pico**, on a rig with one). If you can't record it again now, look at the bad recording's **Calibration (calibrat3)** line once its steps have run ([below](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)): green and *from matched copies* means that the lost frame was mended, and live tracking can use it. But after a lost frame nothing on the page says any more whether every camera saw enough of the board, so record it again when you can.
+**To record again**, let the recording end, or press **Stop**. Once the page lets you start the next one, press **Start recording** (and **Start the Pico**, on a rig with one). If you can't record it again now, look at the bad recording's **Calibration (calibrat3)** line once its steps have run ([below](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)): green and *from matched copies* means that the lost frame was mended, and live tracking can use it. If the page then has a yellow box at its top, the board was shown too little as well: record it again ([below](#when-the-board-was-shown-too-little)).
 
 **What it asks for:**
 
@@ -97,9 +97,30 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 
 A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: hold the board where Camera2 and Camera0 both see it`. If no camera has found the board after 10 s or more, it says which board it looks for.
 
-**After the recording**, look at two more things on the panel:
+**After the recording**, look at three more things on the panel:
+- **No yellow box at the top of the page.** One can be there beside a green line and a small error: the board was then shown too little ([below](#when-the-board-was-shown-too-little)).
 - **Steps after the recording**, the line **Calibration (calibrat3)**: green, and the good ones here read about 0.1 px. Red means that there is no calibration to use, and the line says why and what to do.
 - **How it went**: it may say that a camera dropped or lost frames, or missed trigger pulses, also after the window said "enough", as the window can't see every lost frame. If the **Calibration (calibrat3)** line is green, that did no harm to the calibration: the lost frames were mended (the line then says *from matched copies*), or were at the very end. (Unless the line says that this `couldn't be told`: [below](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused).) Tell the person in charge of the rig that the camera lost frames, all the same.
+
+### When the board was shown too little
+
+From the first campy release after 2.14.0. A calibration whose recording ended before the coverage said "enough" can still be used, but it may be wrong, and calibrat3's own error doesn't show it: it can be as small as a good one's. So campy says so in every place where someone would see it, until a better one has replaced it:
+
+- **At the top of the recording panel**, a yellow box: `3D may be wrong: this calibration saw too little of the board`, with each camera and what it saw too little of. It is there once the calibration is made, and with every experiment whose live tracking would use it, before, while and after it records.
+- **At every start with live tracking**, the same box opens in the middle of the page, and nothing starts until you choose. **Don't start: record the calibration again** is the safe choice: a new one takes about a minute to record and another to work out. **Start with it anyway** starts this one recording, and the next start asks again: ask the person in charge of the rig first. The videos are saved as always; the 3D may be wrong, and so may anything that reacts to it while it records.
+- **In the camera window**, a yellow box above the lines beside the pictures.
+- **After the recording:** **How it went** has a yellow line, `Tracked with a calibration made ...`, until the next recording starts.
+- **In the recording's folder, for good:** open `campy-live-session.json` in a text editor (Notepad, on Windows) and search for `"doubt"`. `null` after it means that campy had nothing to say against the calibration; otherwise what it said is there. With no `"doubt"` in the file, it was tracked by an older campy, or in 2D only.
+
+A recording started without the panel (`campy-session run`) isn't stopped: it prints the same as a `WARNING` before anything starts.
+
+`3D may be wrong: whether this calibration saw enough of the board can't be told` is the same box, for a calibration recording that was only partly counted: the camera window was opened late or closed early, or a camera lost a frame before the cameras had shared enough views.
+
+**No yellow box doesn't prove that a calibration is good.** Nothing is said when nothing was counted (no camera window: `view: false`), of an older campy's calibration, or when a camera has moved since. To check a recording that is in doubt, the person in charge of the rig can look at it as in step 4 of [Calibrating](#calibrating).
+
+**If the calibration can't be recorded again,** and an older one had enough of the board and no camera has moved since, the person in charge can name that one's `calibration.toml` in the config (`live: calibration:`), and take it out again after the next calibration.
+
+**What it does to the 3D isn't known in advance.** In the tests below, calibrations from too little of the board were anywhere from as good as the whole recording's to hundreds of pixels off.
 
 ### When a camera lost a frame, and when a calibration is refused
 
@@ -198,7 +219,7 @@ It counts views of the board, and notices lost frames, nothing else.
 
 #### How the coverage works
 
-It needs the `calibrate` step to be set (`post: calibrate:`, [below](#on-every-rig-once-in-the-rig-profile)), which is also what says which board to look for. It only gives feedback: calibrat3 makes the calibration from the videos as before. What it counted is kept in the recording's folder as `calibration_coverage.json`. With `view: false` there is no window, and nothing is counted.
+It needs the `calibrate` step to be set (`post: calibrate:`, [below](#on-every-rig-once-in-the-rig-profile)), which is also what says which board to look for. It changes nothing of how calibrat3 makes the calibration. What it counted is kept in the recording's folder as `calibration_coverage.json`, and its verdict in `calibration_summary.json` (`coverage`), from which campy says [when it was too little](#when-the-board-was-shown-too-little). With `view: false` there is no window, and nothing is counted.
 
 **The board** is the one in the recording's `board.toml`, which campy writes as the recording starts from the `calibrate` step's `board:` settings, and which calibrat3 reads afterwards: both look for the same board. Without that step (`post: calibrate:`), there is no `board.toml` and no coverage. `campy-live-view --board <board.toml>` looks for a board in any recording, and `--no-coverage` turns it off (`view: {args: [--no-coverage]}` in a config).
 
