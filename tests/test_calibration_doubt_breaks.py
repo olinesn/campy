@@ -33,7 +33,7 @@ def test_recording_the_calibration_again_is_not_held_up_by_the_box(tmp_path, hom
 	p = panel.Panel(str(config), browser=False)
 	status = p.Status()
 	assert p.Live() is None and status["calibration_doubt"]["id"] == "thin" # the banner: right
-	script, fns = page_functions("startNext", "doubtBody", "askDoubt", "esc")
+	script, fns = page_functions("startNext", "doubtBody", "doubtMoved", "doubtFile", "askDoubt", "esc")
 	start = script[script.index('$("start").onclick'):]
 	start = start[:start.index("startNext(start); };") + len("startNext(start); };")]
 	out = run_node("""

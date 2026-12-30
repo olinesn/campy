@@ -7,7 +7,7 @@ The owner, 29 December 2026: "make sure the yellow warning can't be missed". Unt
 model, and three recordings had been tracked below it with cameras that had moved.
 """
 
-import functools, json, os
+import datetime, functools, json, os
 
 import numpy as np
 import pytest
@@ -119,6 +119,7 @@ def test_the_copy_in_the_shared_folder_keeps_it_too(tmp_path, calibrat3, monkeyp
 	assert state == "done" and calibrate.DoubtOf(stored)["items"] == ["Camera2: 12 of 20 views."]
 
 
+NOON = datetime.datetime.fromisoformat("2026-12-29T12:00:00-05:00") # when these tests are, three hours after the calibration
 SHORT = {"measured": True, "enough": False, "short": ["Camera1: 12 of 20 views."], "why": None}
 
 
@@ -127,10 +128,11 @@ def rig(tmp_path, home, monkeypatch): # noqa: F811
 	"""A panel with live tracking from a folder of calibrations, the newest of which saw too little of the board."""
 	from test_session import write_config
 	root = tmp_path / "calibrations"
-	Made(root, "2026-12-28_09-00-00_calibration", "2026-12-28T09:01:00-05:00", id="good")
+	Made(root, "2026-12-28_09-00-00_calibration", "2026-12-28T21:01:00-05:00", id="good") # (over a day old, it would be a doubt too)
 	Made(root, "2026-12-29_09-00-00_calibration", "2026-12-29T09:01:00-05:00", id="thin", coverage=SHORT)
 	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
 		"recTimeInSec": 60}, live={"model": "none", "python": "python", "calibration": str(root)})
+	monkeypatch.setattr(calibrate, "Now", lambda: NOON)
 	monkeypatch.setattr(session, "CheckLiveEnv", lambda *a: {})
 	monkeypatch.setattr(session, "LiveEnvProblem", lambda *a: None)
 	monkeypatch.setattr(panel.Panel, "Free", lambda self, folder=None: 500e9)
@@ -226,7 +228,7 @@ def test_the_page_asks_in_a_box_at_start_and_keeps_a_banner():
 	yes, no = page.index('$("doubtyes").onclick'), page.index('$("doubtno").onclick')
 	buttons = page[no:page.index("\n", yes)]
 	how = next(line for line in page.splitlines() if line.startswith("const DOUBT_HOW = "))
-	_, fns = page_functions("esc", "startNext", "doubtBody", "askDoubt", "doubtBanner", "renderDoubt")
+	_, fns = page_functions("esc", "startNext", "doubtBody", "doubtMoved", "doubtFile", "askDoubt", "doubtBanner", "renderDoubt")
 	out = run_node("""
 const els = {}; let focused = null, last = {}; const sent = [], leds = [];
 const $ = id => els[id] = els[id] || {id, hidden: true, focus(){ focused = id; }};

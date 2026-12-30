@@ -725,6 +725,8 @@ def Provenance(recording, log, calibration=None):
 	# A log campy-live wrote beside itself (the feed did not say the recording's folder)
 	if live is None and os.path.isfile(path[:-4] + ".session.json"):
 		live = manifest.JsonFile(path[:-4] + ".session.json").Read()
+	if live and isinstance(live.get("calibration"), dict): # without the file's text: the .slp has its cameras already
+		live = dict(live, calibration={k: v for k, v in live["calibration"].items() if k != "text"})
 	session = found["session"]
 	provenance = {"campy-live-export": path, "session": session, "campy-live-session": live,
 		"animalIds": ((session or {}).get("experiment") or {}).get("animalIds") or []}

@@ -125,7 +125,7 @@ label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500
 button.version{background:none;border:0;cursor:pointer;text-align:right}button.version:hover{text-decoration:underline}
 .newer,.upd{border-left:4px solid var(--accent)}.newer a,.upd a{color:var(--accent)}.upd.bad{background:var(--card);color:var(--text);border-left-color:var(--bad)}
 .upd ul{padding-left:0;list-style:none}.upd p{margin:.25rem 0}.prog{height:12px;border-radius:6px;background:var(--line);overflow:hidden;margin:.5rem 0}.prog i{display:block;height:100%;background:var(--accent);transition:width .9s}
-.doubt{background:#ffd84d;color:#2b2100;border:3px solid #b98900}.doubt h2{margin:0 0 .25rem;font-size:1.5rem;color:inherit}.doubt ul{margin:.35rem 0;padding-left:1.2rem}.doubt p{margin:.35rem 0}.doubt button{white-space:normal}
+.doubt{background:#ffd84d;color:#2b2100;border:3px solid #b98900}.doubt h2{margin:0 0 .25rem;font-size:1.5rem;color:inherit}.doubt ul{margin:.35rem 0;padding-left:1.2rem}.doubt p{margin:.35rem 0}.doubt h3{margin:.6rem 0 .1rem}.doubt button{white-space:normal}
 #checks li,#doubt,#doubtdlg{overflow-wrap:anywhere}
 #doubtdlg .card{display:flex;flex-direction:column;max-height:calc(100vh - 2rem)}#doubttext{overflow:auto;min-height:0}#doubtdlg .row{flex:none}
 .failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
@@ -631,7 +631,7 @@ function render(s){
       return "<li>"+tag("running","warn")+" <b>"+STEPS[k]+"</b>"+(t!=null ? " <span class=muted>"+dur(t)+" so far</span>" : "")+(e.message ? ": "+esc(String(e.message).replace(/^\[\d+ s\] /, "")) : "")+
         (e.fraction!=null && e.fraction > 0 ? '<div class="bar copybar"><div style="width:'+(100*e.fraction).toFixed(0)+'%"></div></div>' : "")+"</li>"; }
     const idle = e.state=="skipped" && NOTHING.test(e.message||"");
-    return "<li"+(idle ? " class=muted" : "")+">"+tag(e.state, e.state=="done"||e.state=="copying"?"ok":e.state=="failed"?"bad":idle?"":"warn")+" "+STEPS[k]+": "+esc(e.message)+(e.bar||"")+"</li>"; }).join("");
+    return "<li"+(idle ? " class=muted" : "")+">"+stepTag(e, idle)+" "+STEPS[k]+": "+esc(e.message)+(e.bar||"")+"</li>"; }).join("");
   if(st=="post"){ // the header: which step of how many, and a bar of the whole
     const G = postProgress(P, plan);
     $("clock").innerHTML = "<b>Step "+G.i+" of "+G.n+"</b> <span class=muted>"+(G.running ? esc(STEPS[G.running]) : "starting")+
@@ -644,13 +644,17 @@ const PROGRAMS = {acquire: "Cameras and video files (campy-acquire)", view: "Vie
   box: "Operant box (campy-box)",
   "campy-live": "Live tracking (campy-live)"};
 const STEPS = {remux: "Video files", join: "Joined video files", align: "Cameras on the trigger's timeline", calibrate: "Calibration (calibrat3)",
-  cage: "Cage from the box's grid", audio: "Audio on the frames' clock", export: "Tracking files for LUC3D",
+  moved: "Cameras that moved", cage: "Cage from the box's grid", audio: "Audio on the frames' clock", export: "Tracking files for LUC3D",
   match: "Matched copies of the videos", copy: "Copy", run: "Extra commands"};
-const STEP_ORDER = ["remux","join","align","calibrate","cage","audio","export","match","copy","run"];
+const STEP_ORDER = ["remux","join","align","calibrate","moved","cage","audio","export","match","copy","run"];
 const FINISHED = ["done","skipped","failed"];
+function stepTag(e, idle){
+  // A step's tag. level "warn": it is done, and what it says is to be read (a camera that moved): never green
+  if(e.state=="done" && e.level=="warn") return tag("done, but read this", "warn");
+  return tag(e.state, e.state=="done"||e.state=="copying" ? "ok" : e.state=="failed" ? "bad" : idle ? "" : "warn"); }
 function since(iso){ const t = Date.parse(iso); return isNaN(t) ? null : Math.max(0, (Date.now() - t) / 1000); }
 // Steps with nothing to do: shown greyed, with why
-const NOTHING = /not a calibration recording|no camera's video is in more than one file|campy-live did not run|no commands|no copy\.to|calibrate is off|cage is off|match is off|nothing to match|has a cage already|^a calibration recording|tracked in 2D only|with --cage off/;
+const NOTHING = /not a calibration recording|no camera's video is in more than one file|campy-live did not run|no commands|no copy\.to|calibrate is off|moved is off|cage is off|match is off|nothing to match|has a cage already|^a calibration recording|tracked in 2D only|with --cage off/;
 function postProgress(P, plan){
   // How far the steps after the recording have got: finished steps, plus the running one's own progress (half way
   // when it doesn't say). {n, i (1-based, the running one), running, fraction}
@@ -1201,38 +1205,58 @@ $("start").onclick = async () => { $("starterr").textContent = "";
     copy_delete: !!$("copyto").value.trim() && $("copydelete").checked,
     all_cameras: $("allcamsbox").hidden ? null : $("allcams").checked,
     length: $("length").value || null, pico_at: $("picoat").value.trim() || null, disk_override: override};
-  // A calibration that saw too little of the board: asked at every start that would use it, whoever is at the page. (Not at
-  // the start of a new calibration, though the banner is about the last one)
+  // A calibration that may be wrong (too little of the board, a camera that moved, its age): asked at every start that would
+  // use it, whoever is at the page. (Not at the start of a new calibration, though the banner is about the last one)
   const D = (last||{}).calibration_doubt; if(D && D.asks) return askDoubt(start, D);
   startNext(start); };
 // With panel.led_power: each LED's driver current and power at the fiber tip, entered or confirmed first
 function startNext(start){
   if((last||{}).led_power) return askLeds(start);
   return startWith(start); }
-let doubtStart = null, doubtShown = null;
+let doubtStart = null, doubtAsked = null, doubtShown = null;
 const DOUBT_HOW = "Under <b>Experiment</b>, pick <b>Calibration recording</b> (or this rig's name for it), press <b>Start recording</b>, and move the board through the whole arena.";
 function doubtBody(D){
-  // What is wrong with the calibration, for the banner and the box at Start alike
-  return (D.items.length ? "<p>When you record it again, show these cameras more of the board (a view: one place where it was held):</p><ul>"+
-    D.items.map(t => "<li>"+esc(t)+"</li>").join("")+"</ul>" : "")+(D.why ? "<p>"+esc(D.why)+"</p>" : ""); }
+  // What is wrong with the calibration, for the banner and the box at Start alike: the first reason, whose title is above it,
+  // then each other one under its own
+  const one = R => (R.items.length ? (R.kind=="moved" ? "" : "<p>When you record it again, show these cameras more of the board (a view: one place where it was held):</p>")+
+    "<ul>"+R.items.map(t => "<li>"+esc(t)+"</li>").join("")+"</ul>" : "")+(R.why ? "<p>"+esc(R.why)+"</p>" : "");
+  return one(D)+(D.reasons||[]).slice(1).map(R => "<h3>"+esc(R.title)+"</h3>"+one(R)).join(""); }
+function doubtMoved(D){
+  // How many cameras it names as moved, or among which one has (0: none). Then their mounts come before a new calibration:
+  // one that is tightened afterwards has moved the camera once more
+  return (D.reasons||[D]).reduce((n, R) => n + (R.cameras||[]).length, 0); }
+function doubtFile(D){
+  // The config names this very file, not a folder of calibrations: a new calibration alone changes nothing here
+  return D.by_file ? "<p><b>A new calibration alone won't end this message.</b> This experiment always uses this one calibration file ("+esc(D.path)+"). A new calibration "+
+    "takes its place only once the person in charge of the rig has put it in the experiment's settings file (its config). If they name the folder of calibrations there instead, campy uses the newest one by itself.</p>" : ""; }
 function askDoubt(start, D){
+  const n = doubtMoved(D), body = doubtBody(D), todo = n ?
+    "<p><b>Best: don't start, and first tell the person in charge of the rig.</b> They check "+(n==1 ? "the camera's mount and tighten it (the camera's name is on its picture in the camera window)" :
+      "each of these cameras' mounts and tighten them (each camera's name is on its picture in the camera window)")+". Don't do that yourself unless they ask you to, and leave the focus and the zoom as they are. "+
+      "<b>Only then record the calibration again:</b> tightening a mount moves its camera. "+DOUBT_HOW+"</p>" :
+    "<p><b>Best: record the calibration again first</b>, about a minute to record and another to work out. "+DOUBT_HOW+"</p>";
   $("doubttitle").textContent = D.title;
-  $("doubttext").innerHTML = "<p>Live tracking would use the calibration "+esc(D.about)+". The error the page gives for it can look small all the same.</p>"+
-    "<p><b>Best: record the calibration again first</b>, about a minute to record and another to work out. "+DOUBT_HOW+"</p>"+doubtBody(D)+
-    "<p><b>If you start anyway,</b> the videos are saved as always. The 3D may be wrong, and so may anything that reacts to it while it records. Ask the person in charge of the rig first.</p>";
-  doubtStart = Object.assign({}, start, {calibration_ok: D.id}); $("doubtdlg").hidden = false; $("doubtno").focus(); }
-$("doubtno").onclick = () => { $("doubtdlg").hidden = true; doubtStart = null; $("starterr").innerHTML = "Not started. To record the calibration again: "+DOUBT_HOW; };
+  $("doubtno").textContent = n ? "Don't start: tell the person in charge of the rig" : "Don't start: record the calibration again";
+  $("doubttext").innerHTML = "<p>Live tracking would use the calibration "+esc(D.about)+"."+(D.kind=="age" ? "" : " The error the page gives for it can look small all the same.")+"</p>"+
+    (n ? body+todo+doubtFile(D) : todo+doubtFile(D)+body)+
+    "<p><b>If you start anyway,</b> the videos are saved as always. "+(D.kind=="age" ? "If a camera has moved since, the 3D is wrong, and so is" : "The 3D may be wrong, and so may")+
+    " anything that reacts to it while it records. Ask the person in charge of the rig first.</p>";
+  doubtAsked = D; doubtStart = Object.assign({}, start, {calibration_ok: D.id}); $("doubtdlg").hidden = false; $("doubtno").focus(); }
+$("doubtno").onclick = () => { $("doubtdlg").hidden = true; doubtStart = null; $("starterr").innerHTML = "Not started. "+
+  (doubtMoved(doubtAsked) ? "First tell the person in charge of the rig, who tightens the mount. Then, to record the calibration again: " : "To record the calibration again: ")+DOUBT_HOW+
+  (doubtAsked.by_file ? " Then the person in charge of the rig has to put the new calibration in this experiment's settings file: it always uses the one named there." : ""); };
 $("doubtyes").onclick = () => { $("doubtdlg").hidden = true; const start = doubtStart; doubtStart = null; if(start) startNext(start); };
 function doubtBanner(D, st){
-  // The banner over the page while the calibration in use, or the one just made, saw too little of the board: until a good
-  // one takes its place. null when there is nothing to say
+  // The banner over the page while the calibration in use, or the one just made, may be wrong: until a good one takes its
+  // place. null when there is nothing to say
   if(!D) return null;
   const on = ["starting","preparing","recording","finishing","post"].includes(st);
-  return {title: D.title, text: "Calibration "+D.about+"."+(on ? "" : " Record it again before relying on the 3D.")};
+  return {title: D.title, text: "Calibration "+D.about+"."+(on ? "" : doubtMoved(D) ? " First tell the person in charge of the rig, who checks and tightens the mount; only then record it again, before relying on the 3D." :
+    " Record it again before relying on the 3D."), file: on ? "" : doubtFile(D)};
 }
 function renderDoubt(D, st){
   const B = doubtBanner(D, st); $("doubt").hidden = !B; if(!B) return;
-  const html = "<h2>"+esc(B.title)+"</h2><p>"+esc(B.text)+"</p>"+doubtBody(D);
+  const html = "<h2>"+esc(B.title)+"</h2><p>"+esc(B.text)+"</p>"+doubtBody(D)+B.file;
   if(doubtShown !== html) $("doubt").innerHTML = doubtShown = html; // (a screen reader reads it again only when it changes)
 }
 let allCamsPicked = false; // "Start only if every camera is ready" was clicked for the next recording (then the config's again)

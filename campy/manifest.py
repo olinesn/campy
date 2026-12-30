@@ -40,8 +40,8 @@ campy-live writes <recording>/campy-live-session.json (schema
 ROCm, the GPU), the models (folder; "id", the first 12 hex digits of
 best.ckpt's SHA-256; the SHA-256s of best.ckpt and training_config.yaml;
 the training settings that describe them; model.json when the folder has
-one), the calibration (path, SHA-256), every option with where it came from,
-and at its end what it tracked. It finds the recording's folder from the
+one), the calibration (path, SHA-256, text), every option with where it came
+from, and at its end what it tracked. It finds the recording's folder from the
 live feed (livefeed.RecordingFolder); without one (a feed from an older
 campy, or a test feed) the file goes beside campy-live's log, as
 <log>.session.json. One program per file: two that rewrite the same file

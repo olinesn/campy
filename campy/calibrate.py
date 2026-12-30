@@ -36,7 +36,9 @@ folder:
                            videos: "recorded" or "matched" (the copies), and
                            lost_frames, each camera's; coverage: whether
                            the board was shown enough (Covered), and Doubt
-                           says it everywhere when it wasn't
+                           says it everywhere when it wasn't; moved_since:
+                           the cameras that moved since the calibration
+                           before it (MovedSince)
   logs/calibrate.log       what calibrat3 did, step by step
 
 With post: store_calibrations: in the config that recorded it, or --store, the
@@ -58,7 +60,7 @@ no browser download); Chrome, which decodes the recordings' H.265 and AV1
 (Playwright's own Chromium has no H.265).
 """
 
-import argparse, contextlib, datetime, functools, hashlib, importlib.util, os, re, shutil, sys, tempfile, threading, time, uuid
+import argparse, contextlib, datetime, functools, hashlib, importlib.util, os, re, shutil, sys, tempfile, threading, time, urllib.parse, uuid
 
 from campy import newfiles, strictjson
 
@@ -80,6 +82,11 @@ MAX_PX = 1.0
 DEFAULT_BOARD = {"board_x": 14, "board_y": 9, "square_length": 20.0, "marker_length": 15.0, "marker_bits": 5,
 	"dict_size": 1000}
 DEFAULT_TARGET = 300 # frames sampled for the board: of a 60 s recording at 10 fps, every other one
+# Said with what to do about a calibration the config names by its file: recording a new one alone changes nothing then
+BY_FILE = "A new calibration doesn't take this one's place by itself: this experiment always uses this one file, until the person " \
+	"in charge of the rig puts the new one, or the folder of calibrations, in its config (live: calibration:)."
+STAMP = re.compile(r"(\d{4})-?(\d\d)-?(\d\d)[_T](\d\d)-?(\d\d)-?(\d\d)") # a recording's folder: 2026-12-29_14-30-05...
+MAX_AGE_H = 24 # an older calibration is a doubt (Doubt): a camera may have moved since. One is recorded each day
 
 
 class CalibrateError(Exception):
@@ -108,8 +115,20 @@ def Quoted(path):
 	return '"{}"'.format(path) if " " in str(path) else str(path)
 
 
+def Now():
+	return datetime.datetime.now().astimezone()
+
+
 def Stamp():
-	return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+	return Now().isoformat(timespec="seconds")
+
+
+def Time(text):
+	"""An ISO time as campy writes it (one without its offset: this computer's), or None when it isn't one."""
+	try:
+		return datetime.datetime.fromisoformat(text).astimezone()
+	except (TypeError, ValueError, OverflowError, OSError):
+		return None
 
 
 def CalibrationVideos(folder):
@@ -416,13 +435,48 @@ def Covered(folder):
 	return {"measured": True, "enough": enough, "short": [] if enough else short, "why": why}
 
 
-def Doubt(summary, path=None):
+def Doubt(summary, path=None, moved=None, age_h=None, by_file=False):
 	"""
-	Why a calibration that campy uses may be wrong all the same: its board was shown too little (Covered), or that can't
-	be told. {id (the calibration's, which a person confirms), path, title, about (which calibration), items (what to show
-	more of, camera by camera), why (what kept it from being told, or None), says (all of it, in a line)}, or None: it was
-	enough, or nothing was counted (no camera window, or an older campy).
+	Why a calibration that campy uses may be wrong all the same, or None. reasons: every one that holds, the gravest first, each
+	{kind, title, items (a sentence each), why (another, or None), says (all of it, in a line)}:
+	- moved: a recording tracked with it since showed that a camera moved (moved: movedcameras.Known's);
+	- board: it was shown too little of the board (Covered), or that can't be told;
+	- age: it is over MAX_AGE_H old (age_h), so that a camera may have moved. That alone isn't "3D may be wrong".
+	With them kind, title, items and why (the first one's), says (all of them), todo (what to do, in the order to do it: ToDo), id
+	(what a person confirms: this calibration, for these reasons; SaidYes), of (its first part: which calibration), path, about (which calibration) and by_file: the config names
+	this very file, so that a new calibration doesn't take its place by itself. summary: {} for a calibration without one.
 	"""
+	reasons = [r for r in (MovedDoubt(moved), BoardDoubt(summary), AgeDoubt(age_h)) if r]
+	if not reasons:
+		return None
+	for r in reasons:
+		r["says"] = "{}.{}".format(r["title"], "".join(" " + text for text in r["items"] + ([r["why"]] if r["why"] else [])))
+	of, kinds = str(summary.get("id") or summary.get("made")), "+".join(r.pop("key", r["kind"]) for r in reasons)
+	return dict(reasons[0], id=of if kinds == "board" else "{}+{}".format(of, kinds), of=of, path=path, reasons=reasons,
+		about="made {}{}".format(When(summary["made"]), FilmedText(summary)) if summary.get("made") else "in {}".format(Quoted(
+			os.path.dirname(str(path)))),
+		says=" ".join(r["says"] for r in reasons), by_file=bool(by_file), todo=ToDo(reasons, by_file))
+
+
+def SaidYes(yes, doubt):
+	"""Whether a yes to the doubt whose id is yes covers doubt too: the same calibration, and no reason that wasn't said then."""
+	of = doubt["of"]
+	kinds = lambda text: {"board"} if text == of else set(text[len(of) + 1:].split("+")) if text.startswith(of + "+") else None
+	said = kinds(yes) if isinstance(yes, str) else None
+	return said is not None and kinds(doubt["id"]) <= said
+
+
+def ToDo(reasons, by_file=False):
+	# A mount that is tightened after the calibration has moved the camera once more: that comes first
+	cameras = [name for r in reasons for name in r.get("cameras") or []]
+	text = "First tell the person in charge of the rig, who checks and tightens {}; only then record the calibration again.".format(
+		"that camera's mount" if len(cameras) == 1 else "each of these cameras' mounts") if cameras else \
+		"Record the calibration again before relying on the 3D."
+	return text + (" " + BY_FILE if by_file else "")
+
+
+def BoardDoubt(summary):
+	# Nothing when it was enough, or nothing was counted (no camera window, or an older campy)
 	covered = (summary or {}).get("coverage")
 	if covered is None or isinstance(covered, dict) and (covered.get("measured") is False or covered.get("enough") is True):
 		return None
@@ -430,34 +484,168 @@ def Doubt(summary, path=None):
 		enough, items, why = covered.get("enough"), [str(text) for text in covered["short"]], str(covered.get("why") or "")
 	else: # not as campy writes it
 		enough, items, why = None, [], "what its {} says of the board can't be read".format(SUMMARY)
-	why = why[:1].upper() + why[1:] + "." if why else None
-	title = "3D may be wrong: this calibration saw too little of the board" if enough is False else \
-		"3D may be wrong: whether this calibration saw enough of the board can't be told"
-	return {"id": str(summary.get("id") or summary.get("made")), "path": path, "title": title,
-		"about": "made {}".format(When(summary["made"])) if summary.get("made") else "in {}".format(Quoted(os.path.dirname(str(
-		path)))), "items": items, "why": why, "says": "{}. {}".format(title, " ".join(items + ([why] if why else [])))}
+	return {"kind": "board", "title": "3D may be wrong: this calibration saw too little of the board" if enough is False else
+		"3D may be wrong: whether this calibration saw enough of the board can't be told", "items": items,
+		"why": why[:1].upper() + why[1:] + "." if why else None}
 
 
-def DoubtOf(path):
+def MovedDoubt(moved):
+	from campy import movedcameras
+	if not moved:
+		return None
+	if moved["unread"] and not (moved["moved"] or moved["one_of"]):
+		return {"kind": "unread", "title": "3D may be wrong: whether a camera has moved since this calibration can't "
+			"be told", "items": [], "why": "{}.".format(moved["unread"])}
+	seen = lambda entry: "{:.0f} px off in the recording of {}".format(entry["px"], When(entry["recorded"]))
+	names, one = sorted(moved["moved"]), moved["one_of"]
+	items = ["{}: {}.".format(name, seen(moved["moved"][name])) for name in names]
+	if one:
+		items.append("{} may have moved: {}.".format(one["cameras"][0], seen(one)) if len(one["cameras"]) == 1 else # (of several, the
+			"One or more of {}: {}. It can't be said which.".format(movedcameras.Listed(one["cameras"]), seen(one))) # rest are cleared)
+	if moved["unread"]:
+		items.append("Of others it can't be told: {}.".format(moved["unread"]))
+	title = "{} ha{} moved".format(movedcameras.Listed(names), "s" if len(names) == 1 else "ve") if names else "a camera has moved"
+	recordings = {entry["recorded"] for entry in list(moved["moved"].values()) + ([one] if one else [])}
+	key = ["{}:{}".format(what, urllib.parse.quote(name, safe="")) for what, those in (("moved", names), ("one_of", one["cameras"] if one
+		else [])) for name in those] + ["unread"] * bool(moved["unread"]) # (quoted: a name can have a + in it)
+	return {"kind": "moved", "key": "+".join(key),
+		"cameras": names + [name for name in (one["cameras"] if one else []) if name not in names], # those whose mounts to check
+		"title": "3D may be wrong: {} since this calibration".format(title), "items": items,
+		"why": "The videos of that recording are fine, but its 3D may be wrong." if len(recordings) == 1 else "The videos of those "
+			"recordings are fine, but their 3D may be wrong."}
+
+
+def AgeDoubt(age_h):
+	if age_h is None or age_h <= MAX_AGE_H:
+		return None
+	return {"kind": "age", "title": "This calibration is {}".format(AgeText(age_h)), "items": [],
+		"why": "A camera may have moved since."}
+
+
+def AgeText(age_h):
+	return "{:.0f} days old".format(age_h / 24) if age_h >= 48 else "{:.0f} hours old".format(age_h)
+
+
+def DoubtOf(path, now=None, by_file=False):
 	"""
-	Doubt of the calibration.toml at path, by the summary beside it: None too when that is about another file, or there is
-	none. A summary that is there and can't be read is a doubt of its own.
+	Doubt of the calibration.toml at path, by what is beside it: its summary (one that is about another file says nothing of
+	this one, and one that can't be read is a doubt of its own), and what recordings showed of its cameras since. now: its age
+	is judged at that time (a datetime; None: at this one). by_file: the config names the file itself, not a folder of them.
 	"""
-	folder, name = os.path.split(os.path.abspath(str(path)))
+	from campy import manifest, movedcameras
+	path = str(path)
+	folder, name = os.path.split(os.path.abspath(path))
 	summary = ReadSummary(folder)
 	if summary is None and os.path.exists(os.path.join(folder, SUMMARY)):
-		summary = {"id": "unreadable", "coverage": {"measured": True, "enough": None, "short": [], "why": "its {} can't be read".format(
+		summary = {"id": "unreadable-{}".format(str(manifest.Sha256(path))[:16]), "coverage": {"measured": True, "enough": None, "short": [], "why": "its {} can't be read".format(
 			SUMMARY)}}
-	return Doubt(summary, str(path)) if summary and summary.get("file", name) == name else None
+	elif not About(summary, path):
+		summary = {"id": "file-{}".format(str(manifest.Sha256(path))[:16])}
+	return Doubt(summary, path, movedcameras.Known(path), AgeOf(path, summary, now), by_file)
+
+
+def About(summary, path):
+	# Whether a summary is about the calibration.toml at path: not when another file was put in its place, or under another name
+	from campy import manifest
+	return bool(summary) and summary.get("file", os.path.basename(path)) == os.path.basename(path) and (not summary.get("toml_sha256")
+		or summary["toml_sha256"] == manifest.Sha256(path))
+
+
+def AgeOf(path, summary, now=None):
+	"""How old the calibration.toml at path is, in hours: by its summary, else by the file's own time; None without either."""
+	age = AgeHours(summary, now) if About(summary, path) else None
+	if age is None:
+		try:
+			age = ((now or Now()).timestamp() - os.path.getmtime(path)) / 3600
+		except OSError:
+			pass
+	return age
 
 
 def AgeHours(summary, now=None):
+	# Since its board was filmed: calibrated again later, the cameras are as they were then. An older campy's says only when it was
+	# made, right after the recording
+	times = [t for t in (Time((summary or {}).get("filmed")), Time((summary or {}).get("made"))) if t is not None]
+	return ((now or Now()) - min(times)).total_seconds() / 3600 if times else None
+
+
+def Filmed(folder):
+	"""When the calibration recording in folder was made (ISO): by its session.json, else by its folder's name; else None."""
+	from campy import manifest, strictjson
 	try:
-		made = datetime.datetime.fromisoformat(summary["made"])
-	except (KeyError, TypeError, ValueError):
+		with open(os.path.join(folder, manifest.SESSION_FILE), encoding="utf-8") as f:
+			start = strictjson.load(f)["written"]["start"]
+		if Time(start):
+			return start
+	except (OSError, ValueError, KeyError, TypeError):
+		pass
+	found = STAMP.match(os.path.basename(os.path.abspath(folder)))
+	try:
+		return datetime.datetime(*map(int, found.groups())).astimezone().isoformat(timespec="seconds") if found else None
+	except (ValueError, OverflowError, OSError): # no such day
 		return None
-	now = now or datetime.datetime.now().astimezone()
-	return (now - made).total_seconds() / 3600
+
+
+def FilmedText(summary):
+	# When its board was filmed, where that was long before it was made
+	filmed, made = Time(summary.get("filmed")), Time(summary.get("made"))
+	return " from a recording of {}".format(When(summary["filmed"])) if filmed and made and (made - filmed).total_seconds() > \
+		MAX_AGE_H * 3600 else ""
+
+
+def MovedSince(folder):
+	"""
+	Which cameras moved between the newest earlier calibration of the same cameras beside folder's (one that can be used) and
+	folder's own: movedcameras.Compared's result, with calibration (the earlier one's path), made (when) and doubts (why one of
+	the two may be wrong itself: too little of the board). None when there is no such calibration. It never raises.
+	"""
+	try:
+		from campy import movedcameras, pose3d
+		cameras = lambda f: pose3d.LoadCalibration(os.path.join(f, CALIBRATION))
+		new, beside = None, Folders(os.path.dirname(os.path.abspath(folder)))
+		own = [os.path.normcase(os.path.basename(f)) for f in beside].index(os.path.normcase(os.path.basename(os.path.abspath(folder))))
+		for earlier in beside[own + 1:]:
+			summary = ReadSummary(earlier)
+			if not summary or not summary.get("ok") or OverLimit(summary):
+				continue
+			try:
+				old = cameras(earlier)
+			except Exception: # gone, or not as campy writes it: the one before it
+				continue
+			new = new or cameras(folder) # (read only once there is one to compare it with: else nothing is asked of it)
+			if {c.name for c in old} == {c.name for c in new}:
+				doubts = ["{} may have seen too little of the board".format(which) for which, s in (("the earlier one", summary),
+					("this one", ReadSummary(folder))) if BoardDoubt(s)]
+				return dict(movedcameras.Compared(new, old), calibration=os.path.join(earlier, CALIBRATION), made=summary.get("made"),
+					doubts=doubts)
+	except Exception as e:
+		return {"told": False, "why": "{}: {}".format(type(e).__name__, e), "moved": [], "one_of": []}
+	return None
+
+
+def MovedText(since):
+	"""What is said of MovedSince's result, in the calibrate step's line; "" when no camera moved, or that can't be told."""
+	if not since or not (since["moved"] or since["one_of"]):
+		return ""
+	from campy import movedcameras
+	px = lambda n: "{:.1f} px".format(since["cameras"][n]["px"])
+	names, when = since["moved"], When(since["made"])
+	if names:
+		text = "{} ha{} moved since the calibration of {} ({})".format(movedcameras.Listed(names), "s" if len(names) == 1 else "ve", when,
+			", ".join(px(n) if len(names) == 1 else "{} {}".format(n, px(n)) for n in names))
+	else:
+		text = "{} has moved since the calibration of {} (up to {}; it can't be said which)".format(movedcameras.Listed(since["one_of"],
+			"or"), when, px(max(since["one_of"], key=lambda n: since["cameras"][n]["px"])))
+	one = len(names) == 1
+	if since["doubts"]:
+		text += ", unless that is an error of the calibrations: " + " and ".join(since["doubts"])
+	if any(d.startswith("this one") for d in since["doubts"]): # then it may be this one that is wrong about the camera
+		return "{}. So it can't be said which of the two is right: record the calibration again before relying on the 3D. Tell the person " \
+			"in charge of the rig first: {} may be loose, and tightening {} afterwards would spoil the new calibration".format(text,
+			"the camera's mount" if one else "their mounts", "it" if one else "one of them")
+	return "{}. This calibration has it right, but recordings tracked with that one since may be affected. Tell the person in charge " \
+		"of the rig: {} may be loose. If you tighten or move {} now, record the calibration again".format(text, "the camera's mount" if
+		one else "their mounts", "it" if one else "one of them")
 
 
 # ------------------------------------------------------------------ calibrat3, served here
@@ -606,7 +794,7 @@ def Calibrate(folder, calibrat3, board=None, target=DEFAULT_TARGET, browser="chr
 	def step(text):
 		say("[{:.0f} s] {}".format(time.monotonic() - t0, text))
 
-	summary = {"schema": 1, "id": uuid.uuid4().hex, "made": None, "folder": folder, "calibrat3": os.path.abspath(calibrat3 or ""),
+	summary = {"schema": 1, "id": uuid.uuid4().hex, "made": None, "filmed": Filmed(folder), "folder": folder, "calibrat3": os.path.abspath(calibrat3 or ""),
 		"software": Software(calibrat3), "target": target,
 		"board": None, "cameras": {}, "ok": False, "refused": False, "file": None, "limit_px": MAX_PX,
 		"frame_times_sha256": {name: align.TimesSha256(os.path.join(folder, name)) for name in CalibrationVideos(folder)}}
@@ -716,6 +904,14 @@ def Made(folder, summary, calibrat3, board, target, browser, headful, step, stop
 		summary["why"] = why
 	Write(folder, toml, summary)
 	step(Describe(summary) + ("" if summary["ok"] else "; {}{}".format("refused: " if refused else "", why)))
+	if summary["ok"]: # it can be used, whatever comes of this
+		summary["moved_since"] = since = MovedSince(folder)
+		try:
+			WriteJson(os.path.join(folder, SUMMARY), summary)
+		except OSError as e:
+			step("which cameras moved since the calibration before it isn't kept in {} ({})".format(SUMMARY, e))
+		if since and not since["told"]:
+			step("whether a camera moved since the calibration before it can't be told: {}".format(since["why"]))
 	return summary
 
 
