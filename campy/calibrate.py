@@ -10,23 +10,39 @@ The folder is a campy calibration recording: each camera's video is in
 docs/calibration.md says), so calibrat3 opens it as it opens a session
 folder chosen on its page. Then it does what a person does on the page:
 detect the board in --target sampled frames, each camera's intrinsics, the
-cameras' positions (extrinsics), and the bundle adjustment (SBA). It writes
-into the folder:
+cameras' positions (extrinsics), and the bundle adjustment (SBA).
+
+calibrat3 pairs the videos by frame number, so after a frame that one camera
+lost it pairs different moments. So campy-align's result is asked first
+(Frames): when frame i isn't the same trigger in every camera, the calibration
+is made from campy-match's copies, in which it is (<folder>/matched). A
+recording those can't be made for is refused, and so is a calibration whose
+worst camera is over MAX_PX off, by calibrat3's own error. It writes into the
+folder:
 
   board.toml               the board (unless one is there), which calibrat3
                            reads from beside the videos
   calibration.toml         anipose's format, as calibrat3's Export writes it;
-                           campy-live --calibration reads it
+                           campy-live --calibration reads it. Only a
+                           calibration that is good enough gets this name: a
+                           refused or incomplete one is
+                           calibration.refused.toml, and one that was there
+                           before is kept as calibration.earlier.toml
   calibration_summary.json each camera's reprojection error (median, p95, in
                            pixels), the frames where it saw the board, its
                            intrinsics' RMS; ok: whether every camera made it
-                           into calibration.toml
+                           into calibration.toml, none over limit_px; why not;
+                           videos: "recorded" or "matched" (the copies), and
+                           lost_frames, each camera's
   logs/calibrate.log       what calibrat3 did, step by step
 
 campy-session runs it as the post step "calibrate" (post: calibrate:
 {calibrat3: <checkout>}), after remux and align. A live: calibration: that
 names a folder of such recordings uses the newest one's calibration.toml
-(Newest).
+(Newest). When that one was refused, failed or was never made, nothing is used
+by itself, the older ones included: record again, or choose the older one
+yourself (the panel's button, or campy-calibrate <the newest one's folder>
+--set-aside).
 
 Needs: a calibrat3 checkout; Playwright's Python package in this environment
 (pip install playwright; it drives the installed Chrome, --browser chrome, so
@@ -34,7 +50,7 @@ no browser download); Chrome, which decodes the recordings' H.265 and AV1
 (Playwright's own Chromium has no H.265).
 """
 
-import argparse, datetime, functools, importlib.util, os, sys, threading, time
+import argparse, contextlib, datetime, functools, hashlib, importlib.util, os, re, shutil, sys, tempfile, threading, time, uuid
 
 from campy import newfiles, strictjson
 
@@ -42,6 +58,14 @@ SUMMARY = "calibration_summary.json"
 CALIBRATION = "calibration.toml"
 BOARD = "board.toml"
 LOG = "calibrate.log"
+REFUSED = "calibration.refused.toml"        # a calibration that isn't good enough: never under calibration.toml's name
+EARLIER = "calibration.earlier.toml"        # the calibration.toml that was there when a new one was refused
+SET_ASIDE = "calibration_set_aside.json"    # in such a one's folder: a person chose the older one instead
+
+# The most a calibration's worst camera may be off, by calibrat3's own error (its median, px). Measured on 29 December 2026
+# on 9 past recordings with frames taken out (docs/calibration.md): over 6 px in all 27 calibrations that came out worse, at
+# most 0.3 px in the whole recordings
+MAX_PX = 1.0
 
 # The lab's board (calib.io's 300 x 200 mm ChArUco, docs/calibration.md): 14 x 9 squares of 20 mm, 15 mm markers,
 # DICT_5X5_1000. calibrat3 reads board.toml's keys, as sleap-anipose writes them
@@ -52,6 +76,28 @@ DEFAULT_TARGET = 300 # frames sampled for the board: of a 60 s recording at 10 f
 
 class CalibrateError(Exception):
 	pass
+
+
+class Refused(CalibrateError):
+	"""
+	The newest calibration isn't good enough, failed or was never made, and no other is used in its place by itself. what:
+	which, and why, in a sentence or two; folders: its recording's folder, and those of older ones like it, up to the one
+	offered; older: the (calibration.toml, summary) a person can choose instead, or None.
+	"""
+
+	def __init__(self, what, folders, older=None):
+		super().__init__("{} Live tracking doesn't start with it{}. Record the calibration again{}.".format(what, ", nor with "
+			"an older one by itself" if older else "", ", or choose the older one ({}, {}) yourself: campy-calibrate {} "
+			"--set-aside".format(older[0], Describe(older[1]), Quoted(folders[0])) if older else ""))
+		self.what, self.folders, self.older = what, folders, older
+
+
+class CantMatch(Exception):
+	"""A camera lost frames, and campy-match can't make copies without those moments: why."""
+
+
+def Quoted(path):
+	return '"{}"'.format(path) if " " in str(path) else str(path)
 
 
 def Stamp():
@@ -74,6 +120,16 @@ def CalibrationVideos(folder):
 		if videos:
 			found[name] = os.path.join(sub, videos[0])
 	return found
+
+
+def Absent(folder, videos):
+	"""The cameras session.json says were to record a calibration video, and that have none: they never opened, say."""
+	try:
+		with open(os.path.join(folder, newfiles.SESSION_FILE), encoding="utf-8") as f:
+			return [str(c["name"]) for c in strictjson.load(f)["cameras"] if c.get("calibrationVideo") and
+				os.path.basename(str(c.get("folder"))) not in videos]
+	except (OSError, ValueError, KeyError, TypeError, AttributeError):
+		return [] # no session.json: another program's recording, or an earlier campy's
 
 
 # Where Playwright's "chrome" channel finds Google Chrome, as Playwright itself looks for it
@@ -151,36 +207,134 @@ def WriteBoard(folder, videoFilename, post):
 	return path
 
 
+def ReadSummary(folder):
+	"""A calibration recording's calibration_summary.json, or None (none, or not one)."""
+	try:
+		with open(os.path.join(folder, SUMMARY), encoding="utf-8") as f:
+			summary = strictjson.load(f)
+	except (OSError, ValueError):
+		return None
+	return summary if isinstance(summary, dict) else None
+
+
 def Newest(where):
 	"""
 	The calibration.toml to use for where: where itself when it is a file; for a folder, the newest of its
 	recordings (by folder name, which starts with the date and time: <date_time>_calibration after 2.12.0, <date_time>
 	before, so both sort together) whose calibration_summary.json says ok, with
-	that summary. (path, summary or None), or (None, None) when there is none.
+	that summary. (path, summary or None), or (None, None) when there is none. Raises Refused when that summary says it
+	isn't ok, or, for a folder, when a newer recording's does or was never calibrated: an older calibration is used only once
+	a person chose it (SetAside).
 	"""
 	where = str(where or "")
-	if os.path.isfile(where):
-		summary = None
-		try:
-			with open(os.path.join(os.path.dirname(where), SUMMARY)) as f:
-				summary = strictjson.load(f)
-		except (OSError, ValueError):
-			pass
-		return where, summary
-	try:
-		names = sorted(os.listdir(where), reverse=True)
-	except OSError:
-		return None, None
-	for name in names:
-		path = os.path.join(where, name, CALIBRATION)
-		try:
-			with open(os.path.join(where, name, SUMMARY)) as f:
-				summary = strictjson.load(f)
-		except (OSError, ValueError):
-			continue
-		if summary.get("ok") and os.path.isfile(path):
+	if not os.path.isdir(where):
+		folder, name = os.path.split(where)
+		summary = ReadSummary(folder) if name else None
+		here = os.path.isfile(where)
+		if summary is not None and not summary.get("ok") and name in ((summary.get("file"),) if here else (CALIBRATION,)):
+			raise Refused(NotOk(folder, summary), [folder])
+		if here and summary is not None and summary.get("file", name) != name:
+			summary = None # it is about another file: this one was put beside it by hand
+		return (where, summary) if here else (None, None)
+	refused = []
+	for folder in Folders(where):
+		summary = ReadSummary(folder)
+		path = os.path.join(folder, CALIBRATION)
+		if summary is not None and summary.get("ok") and os.path.isfile(path):
+			refused = [(f, s) for f, s in refused if Chosen(f, s) != os.path.basename(folder)]
+			if refused:
+				raise Refused(NotOk(*refused[0]), [f for f, _ in refused], (path, summary))
 			return path, summary
+		if summary is not None or Uncalibrated(folder):
+			refused.append((folder, summary))
+	if refused:
+		raise Refused(NotOk(*refused[0]), [f for f, _ in refused])
 	return None, None
+
+
+def Folders(where):
+	# The recordings' folders in where, the newest first: by the date and time in their names (first in them, unless someone
+	# put a word before it: a bad one renamed bad_<date_time> would otherwise be the newest for good), else by when their
+	# calibration was made
+	def When(name):
+		found = re.search(r"(\d{4})-?(\d\d)-?(\d\d)[_T](\d\d)[-:]?(\d\d)[-:]?(\d\d)", name) or re.match(
+			r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)", str((ReadSummary(os.path.join(where, name)) or {}).get("made")))
+		return found.groups() if found else ()
+	try:
+		return [os.path.join(where, name) for name in sorted(os.listdir(where), key=lambda n: (When(n), n), reverse=True)]
+	except OSError:
+		return []
+
+
+def Result(summary):
+	# Which result a summary is: its id, or for an earlier campy's its time (in whole seconds)
+	return (summary or {}).get("id") or (summary or {}).get("made")
+
+
+def Chosen(folder, summary):
+	"""
+	The folder's name of the older calibration a person chose instead of folder's (SetAside), or None. The choice was made of
+	one result: calibrated again, it is judged anew.
+	"""
+	try:
+		with open(os.path.join(folder, SET_ASIDE), encoding="utf-8") as f:
+			choice = strictjson.load(f)
+		return os.path.basename(os.path.dirname(choice["instead"].replace("\\", "/"))) if choice["of"] == Result(
+			summary) else None
+	except (OSError, ValueError, KeyError, TypeError, AttributeError):
+		return None
+
+
+def Uncalibrated(folder):
+	# Whether folder is a calibration recording, for one with no summary: not a start that requireAllCameras refused
+	from campy import manifest
+	return bool(CalibrationVideos(folder)) and not manifest.NotStarted(folder)
+
+
+def NotOk(folder, summary):
+	"""What is said of a calibration that can't be used: which one, and why. summary: None when it has none."""
+	if summary is None or summary.get("ok"):
+		return "The newest calibration recording ({}) has no calibration: {}.".format(os.path.basename(os.path.abspath(
+			folder)), "its {} is gone".format(CALIBRATION) if summary else "it wasn't calibrated, as when it didn't stop "
+			"cleanly (campy-session post {} --only align,calibrate --force makes it)".format(Quoted(folder)))
+	return "The newest calibration ({}, {}) {}: {}.".format(os.path.basename(os.path.abspath(folder)),
+		When(summary.get("made")), "was refused" if summary.get("refused") else "failed", str(summary.get("why") or
+		"its {} doesn't say why".format(SUMMARY)).rstrip("."))
+
+
+def PassedOver(where, path):
+	"""
+	The recordings in the folder where that are newer than path (Newest's) and that a person set aside for it, each as a
+	sentence. [] when where is a file.
+	"""
+	said = []
+	for folder in Folders(where) if os.path.isdir(str(where)) else []:
+		if os.path.dirname(path) == folder:
+			break
+		if Chosen(folder, ReadSummary(folder)):
+			said.append("{} is newer and can't be used, and this older one was chosen by hand".format(os.path.basename(folder)))
+	return said
+
+
+def SetAside(refused):
+	"""A person's choice of the older calibration that a Refused offers: the newer ones, not good enough, are passed over
+	from now on. A calibration made after them is used as always."""
+	if not refused.older:
+		raise CalibrateError("there is no older calibration to use instead of {}'s: record the calibration again".format(
+			os.path.basename(refused.folders[0])))
+	for folder in refused.folders:
+		WriteJson(os.path.join(folder, SET_ASIDE), {"schema": 1, "at": Stamp(), "of": Result(ReadSummary(folder)),
+			"what": "A person chose to track with an "
+			"older calibration instead of this one, which couldn't be used. Delete this file to undo it.",
+			"instead": refused.older[0]})
+
+
+def WriteJson(path, content):
+	# Whole or not at all: a summary cut short would read as none
+	from campy import post
+	with open(path + ".tmp", "w", encoding="utf-8") as f:
+		strictjson.dump(content, f, indent=1)
+	post.ReplaceRetry(path + ".tmp", path) # (Windows refuses it while another program holds the file)
 
 
 def Describe(summary):
@@ -194,7 +348,15 @@ def Describe(summary):
 		worst = max(errors, key=errors.get)
 		text += ", {} cameras, reprojection median {:.2f}-{:.2f} px (worst {})".format(len(errors),
 			min(errors.values()), max(errors.values()), worst)
+	if summary.get("videos") == "matched":
+		text += ", from the matched copies ({})".format(LostText(summary.get("lost_frames") or {}))
 	return text
+
+
+def LostText(lost):
+	# {camera: frames} as it is said: "Camera1 lost 1 frame, Camera3 lost 12"
+	return ", ".join("{} lost {:,}{}".format(name, n, "" if i else " frame" if n == 1 else " frames") for i, (name, n) in
+		enumerate(lost.items())) or "the cameras' frames were not in step"
 
 
 def When(stamp):
@@ -204,6 +366,17 @@ def When(stamp):
 	except ValueError:
 		return str(stamp or "?")
 	return "{} {} {}:{:02d} {}".format(t.day, t.strftime("%b"), t.hour % 12 or 12, t.minute, "AM" if t.hour < 12 else "PM")
+
+
+def OverLimit(summary):
+	"""What is said of a calibration made before campy refused those over MAX_PX, when its worst camera is, else None."""
+	errors = {n: c.get("median_px") for n, c in ((summary or {}).get("cameras") or {}).items()}
+	over = {n: e for n, e in errors.items() if e is not None and not e <= MAX_PX}
+	if not over:
+		return None
+	worst = max(over, key=over.get)
+	return "its worst camera, {}, is {:.1f} px off, and a new calibration over {:g} px would be refused".format(worst,
+		over[worst], MAX_PX)
 
 
 def AgeHours(summary, now=None):
@@ -234,39 +407,272 @@ def Server(root):
 	return server, "http://127.0.0.1:{}".format(server.server_address[1])
 
 
+def Frames(folder, videos):
+	"""
+	Whether frame i is the same trigger in every camera's calibration video, as calibrat3 takes it to be, by campy-align's
+	result: (True, False, or None when that can't be told, {camera: the frames it lost}, why it can't be told or matched).
+	videos, {camera: its video}, gets the files campy-align's result is about, should another be there. A camera that did not
+	keep to the trigger took its frames at other moments: False, whatever it lost. So is one that stopped long before the
+	others (campy-match's limits), though its frames are in step: a camera with 6 of 300 frames had an error of 0.04 to
+	0.40 px by calibrat3, and a true one of up to 1.08 px.
+	"""
+	from campy import align, match, triggercheck
+	try:
+		alignment = match.ReadAlignment(folder)
+		if align.OtherTimes(folder, alignment):
+			return None, {}, "its alignment.json is another recording's: run campy-align again"
+	except (match.MatchError, OSError) as e:
+		return None, {}, str(e)
+	lost = {}
+	for name, said in alignment["cameras"].items():
+		n = sum(k for k in (said.get("missed_by_camera"), said.get("dropped_by_campy")) if isinstance(k, int))
+		if n:
+			lost[name] = n
+	try:
+		cams, _, _ = match.ReadCameras(folder)
+	except (match.MatchError, OSError) as e:
+		said = [c for c in alignment["cameras"].values() if c.get("make") != "ratcam"]
+		apart = any(c.get("trigger_check") == triggercheck.REFUSED for c in said) or len(set(c["first_trigger"] for c in said if
+			match.Doubt(c) is None)) > 1 # of the cameras it is sure of, one began later
+		return False if lost or apart else None, lost, str(e) # known, though not which frames belong together
+	longest = max((cam.trigger for cam in cams), key=len)
+	import numpy as np
+	if not all(np.array_equal(cam.trigger, longest[:len(cam.trigger)]) for cam in cams):
+		return False, lost, None
+	try:
+		plan = match.Plan(cams)
+	except match.MatchError as e:
+		return False, lost, str(e)
+	try: # in step as far as each goes; one that stopped long before the others lost those frames all the same
+		plan.Check(float(alignment["trigger_period_s"]))
+	except match.MatchError as e:
+		return False, {name: n for name, n in plan.without.items() if n}, str(e)
+	untold = sorted(set(videos) - {os.path.basename(cam.folder) for cam in cams})
+	videos.update({os.path.basename(cam.folder): cam.video for cam in cams if os.path.basename(cam.folder) in videos})
+	return (None, lost, "{} on the cameras' trigger".format("{} isn't".format(untold[0]) if len(untold) == 1 else
+		"{} aren't".format(", ".join(untold)))) if untold else (True, lost, None)
+
+
+def Matched(folder, videos, say, stop=None, ffmpeg=None):
+	"""{camera: its copy} by campy-match, frame i the same trigger in all of them. CantMatch when they can't be made."""
+	from campy import match
+	options = dict(log=say, progress=lambda text, fraction: say(text), stop=stop, ffmpeg=ffmpeg)
+	try:
+		try:
+			_, made = match.Run(folder, **options)
+		except match.Stopped as e:
+			raise CalibrateError(str(e)) from None
+		except match.MatchError:
+			if not os.path.isdir(os.path.join(folder, match.MATCHED)):
+				raise
+			_, made = match.Run(folder, force=True, **options) # there already, with other cameras or settings
+	except (match.MatchError, OSError) as e:
+		raise CantMatch(str(e)) from None
+	copies = {c["file"].split("/")[0]: os.path.join(folder, match.MATCHED, *c["file"].split("/")) for c in
+		made["cameras"].values()}
+	missing = sorted(set(videos) - set(copies))
+	if missing:
+		raise CantMatch("none of {}'s: {}".format(", ".join(missing), "; ".join("{}: {}".format(*kv) for kv in
+			made["cameras_not_matched"].items())))
+	return {name: copies[name] for name in videos}
+
+
+@contextlib.contextmanager
+def Opened(videos, board):
+	"""A folder calibrat3 opens as a calibration recording, holding these videos and this board.toml, while it is used."""
+	with tempfile.TemporaryDirectory(prefix="campy-calibrate-", ignore_cleanup_errors=True) as root:
+		shutil.copy(board, os.path.join(root, BOARD))
+		for name, path in videos.items():
+			sub = os.path.join(root, name, newfiles.CALIBRATION_FOLDER)
+			os.makedirs(sub)
+			try:
+				os.link(path, os.path.join(sub, os.path.basename(path)))
+			except OSError: # another disk, or one without hard links
+				shutil.copy(path, sub)
+		yield root
+
+
+def Judge(cameras, toml, videos):
+	"""
+	(refused, why) a calibration isn't used, or (False, None). cameras: the summary's. refused: calibrat3 finished it, and it
+	isn't good enough; False with a why: it lacks a camera.
+	"""
+	import tomllib
+	try:
+		placed = {c.get("name") for c in tomllib.loads(toml or "").values() if isinstance(c, dict)}
+	except tomllib.TOMLDecodeError as e:
+		return False, "calibrat3's calibration.toml can't be read ({})".format(e)
+	if not toml:
+		return False, "calibrat3 calibrated no camera"
+	names = sorted(set(videos) | set(cameras))
+	failed = [n for n in names if n not in placed or n not in cameras or cameras[n]["error"] or
+		cameras[n]["median_px"] is None]
+	if failed:
+		return False, "not calibrated: {}".format(", ".join(failed))
+	over = {n: cameras[n]["median_px"] for n in names if not cameras[n]["median_px"] <= MAX_PX} # (NaN is over it too)
+	if not over:
+		return False, None
+	worst = max(over, key=lambda n: float("inf") if over[n] != over[n] else over[n])
+	return True, "its worst camera, {}, is {:.1f} px off by calibrat3's own error, and over {:g} px it isn't used (a good " \
+		"one is near 0.1)".format(worst, over[worst], MAX_PX)
+
+
 def Calibrate(folder, calibrat3, board=None, target=DEFAULT_TARGET, browser="chrome", headful=False, say=print,
-		force=False):
+		force=False, stop=None, ffmpeg=None):
 	"""
-	Calibrates the cameras of the calibration recording in folder (the module's doc). Returns the summary;
-	raises CalibrateError when it can't, saying why.
+	Calibrates the cameras of the calibration recording in folder (the module's doc). Returns the summary, whose ok says
+	whether the calibration can be used; raises CalibrateError when there is none, saying why, which the summary in the
+	folder then says too.
 	"""
+	from campy import align
 	folder = os.path.abspath(folder)
-	videos = CalibrationVideos(folder)
-	if len(videos) < 2:
-		raise CalibrateError("{} has {} calibration video{} (<camera>/{}/*calibration*.mp4): at least 2 cameras are "
-			"needed".format(folder, len(videos), "" if len(videos) == 1 else "s", newfiles.CALIBRATION_FOLDER))
 	out = os.path.join(folder, CALIBRATION)
 	if os.path.exists(out) and not force:
 		raise CalibrateError("{} is there already: --force makes it again".format(out))
-	if not calibrat3 or not os.path.isfile(os.path.join(calibrat3, "index.html")):
-		raise CalibrateError("no calibrat3 checkout at {!r} (post: calibrate: calibrat3: <folder with its "
-			"index.html>)".format(calibrat3))
-	try:
-		from playwright.sync_api import sync_playwright
-	except ImportError:
-		raise CalibrateError("Playwright's Python package isn't in this environment ({}): pip install playwright "
-			"(it drives the installed Chrome; no browser download needed)".format(sys.executable))
-	if not os.path.exists(os.path.join(folder, BOARD)):
-		with open(os.path.join(folder, BOARD), "w") as f:
-			f.write(BoardToml(board))
-	server, base = Server(calibrat3)
 	t0 = time.monotonic()
 
 	def step(text):
 		say("[{:.0f} s] {}".format(time.monotonic() - t0, text))
 
-	summary = {"schema": 1, "made": None, "folder": folder, "calibrat3": os.path.abspath(calibrat3), "target": target,
-		"board": UsedBoard(folder, board), "cameras": {}, "ok": False}
+	summary = {"schema": 1, "id": uuid.uuid4().hex, "made": None, "folder": folder, "calibrat3": os.path.abspath(calibrat3 or ""), "target": target,
+		"board": None, "cameras": {}, "ok": False, "refused": False, "file": None, "limit_px": MAX_PX,
+		"frame_times_sha256": {name: align.TimesSha256(os.path.join(folder, name)) for name in CalibrationVideos(folder)}}
+	try:
+		return Made(folder, summary, calibrat3, board, target, browser, headful, step, stop, ffmpeg)
+	except Exception as e:
+		if not Stands(folder, summary["frame_times_sha256"]):
+			summary.update(made=Stamp(), seconds=round(time.monotonic() - t0, 1), why=str(e) if isinstance(e, CalibrateError)
+				else "{}: {}".format(type(e).__name__, e))
+			try:
+				Write(folder, None, summary)
+			except OSError:
+				pass # the error itself is what is said
+		raise
+
+
+def Stands(folder, times=None):
+	"""
+	Whether folder's calibration.toml is a good one of the recording there now, not of an earlier one in the same folder.
+	times: the recording's frame_times_sha256. An earlier campy's summary doesn't say it: then by whether anything of the
+	recording is newer than it.
+	"""
+	from campy import align
+	summary = ReadSummary(folder)
+	if not summary or not summary.get("ok") or not os.path.isfile(os.path.join(folder, CALIBRATION)):
+		return False
+	videos = CalibrationVideos(folder)
+	if "frame_times_sha256" in summary:
+		return summary["frame_times_sha256"] == (times or {n: align.TimesSha256(os.path.join(folder, n)) for n in videos})
+	try:
+		made = datetime.datetime.fromisoformat(summary["made"]).timestamp()
+		files = [path for name, video in videos.items() for path in (video, os.path.join(folder, name, "frametimes.npy"),
+			os.path.join(folder, name, "hosttimes.npy"))]
+		return all(os.path.getmtime(path) <= made for path in files if os.path.exists(path))
+	except (OSError, KeyError, TypeError, ValueError):
+		return False
+
+
+def Made(folder, summary, calibrat3, board, target, browser, headful, step, stop, ffmpeg):
+	# Calibrate's work: the summary, written with the calibration it is about
+	t0 = time.monotonic()
+	videos = CalibrationVideos(folder)
+	if len(videos) < 2:
+		raise CalibrateError("{} has {} calibration video{} (<camera>/{}/*calibration*.mp4): at least 2 cameras are "
+			"needed".format(folder, len(videos), "" if len(videos) == 1 else "s", newfiles.CALIBRATION_FOLDER))
+	absent = Absent(folder, videos)
+	if absent:
+		raise CalibrateError("no calibration video of {}, which session.json names: the calibration would lack it".format(
+			", ".join(absent)))
+	if not calibrat3 or not os.path.isfile(os.path.join(calibrat3, "index.html")):
+		raise CalibrateError("no calibrat3 checkout at {!r} (post: calibrate: calibrat3: <folder with its "
+			"index.html>)".format(calibrat3))
+	if not os.path.exists(os.path.join(folder, BOARD)):
+		with open(os.path.join(folder, BOARD), "w") as f:
+			f.write(BoardToml(board))
+	same, lost, why = Frames(folder, videos)
+	summary.update(board=UsedBoard(folder, board), videos="recorded" if same or same is None else "matched",
+		lost_frames=lost, frames_in_step=same)
+	if same is None:
+		summary["frames_untold"] = why
+		step("whether a camera lost a frame can't be told: {}".format(why))
+	if same is False:
+		try:
+			if why:
+				raise CantMatch(why)
+			step("{}: calibrating from matched copies of the videos (campy-match), without those moments".format(LostText(
+				lost)))
+			videos = Matched(folder, videos, step, stop, ffmpeg)
+		except CantMatch as e:
+			summary.update(made=Stamp(), seconds=round(time.monotonic() - t0, 1), refused=True, why="{}, and that can't be "
+				"mended: no matched copies of the videos could be made ({})".format(LostText(lost), e))
+			Write(folder, None, summary)
+			step("refused: {}".format(summary["why"]))
+			return summary
+	if stop and stop():
+		raise CalibrateError("stopped (Ctrl-C)")
+	as_recorded = videos == CalibrationVideos(folder) # what calibrat3 finds in the folder by itself
+	with contextlib.nullcontext(folder) if as_recorded else Opened(videos, os.path.join(folder, BOARD)) as root:
+		info, found, intrinsics, extrinsics, reproj, toml, log_tail = Solve(root, videos, calibrat3, board, target, browser,
+			headful, step)
+	per_view = found.get("perView") or []
+	for i, name in enumerate(info["views"]):
+		r = (reproj.get("perView") or [None] * len(info["views"]))[i] or {}
+		summary["cameras"][name] = {"median_px": r.get("median"), "p95_px": r.get("p95"),
+			"board_frames": per_view[i] if i < len(per_view) else None,
+			"intrinsics_rms_px": (intrinsics[i] or {}).get("rms") if i < len(intrinsics) else None,
+			"error": extrinsics[i] if i < len(extrinsics) else None}
+	overall = reproj.get("overall") or {}
+	summary.update(made=Stamp(), seconds=round(time.monotonic() - t0, 1), median_px=overall.get("median"),
+		p95_px=overall.get("p95"))
+	with open(os.path.join(folder, "logs", LOG) if os.path.isdir(os.path.join(folder, "logs")) else
+			os.path.join(folder, LOG), "a", encoding="utf-8") as f:
+		f.write("\n".join(log_tail) + "\n")
+	refused, why = Judge(summary["cameras"], toml, videos)
+	summary.update(ok=why is None, refused=refused, file=(CALIBRATION if why is None else REFUSED) if toml else None)
+	if why:
+		summary["why"] = why
+	Write(folder, toml, summary)
+	step(Describe(summary) + ("" if summary["ok"] else "; {}{}".format("refused: " if refused else "", why)))
+	return summary
+
+
+def Sha256(path):
+	with open(path, "rb") as f:
+		return hashlib.sha256(f.read()).hexdigest()
+
+
+def Write(folder, toml, summary):
+	"""
+	The calibration (toml, or None) and its summary into folder: the calibration first, under calibration.toml's name only when
+	it is ok. A calibration.toml that is there is then moved aside, so nothing goes on using it, unless it is an earlier run's
+	and this one is ok too: that one is replaced. One a person put there is never overwritten.
+	"""
+	path, earlier = os.path.join(folder, CALIBRATION), ReadSummary(folder) or {}
+	if os.path.exists(path) and not (summary["ok"] and earlier.get("ok") and earlier.get("toml_sha256") == Sha256(path)):
+		earlier, n = os.path.join(folder, EARLIER), 1
+		while os.path.exists(earlier):
+			n += 1
+			earlier = os.path.join(folder, "{}-{}.toml".format(EARLIER[:-len(".toml")], n))
+		os.replace(path, earlier)
+	if toml:
+		path = os.path.join(folder, summary["file"])
+		with open(path + ".tmp", "w", encoding="utf-8") as f:
+			f.write(toml)
+		os.replace(path + ".tmp", path)
+		summary["toml_sha256"] = Sha256(path)
+	if summary["ok"] and os.path.exists(os.path.join(folder, REFUSED)):
+		os.remove(os.path.join(folder, REFUSED)) # an earlier run's, of this recording
+	WriteJson(os.path.join(folder, SUMMARY), summary)
+
+
+def Solve(root, videos, calibrat3, board, target, browser, headful, step):
+	"""calibrat3's run on the folder root (its page, in this computer's Chrome): what it found, as the page has it."""
+	try:
+		from playwright.sync_api import sync_playwright
+	except ImportError:
+		raise CalibrateError("Playwright's Python package isn't in this environment ({}): pip install playwright "
+			"(it drives the installed Chrome; no browser download needed)".format(sys.executable))
+	server, base = Server(calibrat3)
 	try:
 		with sync_playwright() as p:
 			kind = p.chromium
@@ -295,7 +701,7 @@ def Calibrate(folder, calibrat3, board=None, target=DEFAULT_TARGET, browser="chr
 
 				page.goto(base + "/index.html", wait_until="load")
 				wait("() => document.getElementById('workerStatus').classList.contains('ok')", 180, "starting")
-				page.set_input_files("#folderInput", folder)
+				page.set_input_files("#folderInput", root)
 				wait("() => window.__calibrat3.state.views.length >= 2 && window.__calibrat3.state.totalFrames > 0",
 					600, "opening the videos")
 				info = page.evaluate("() => { const s = window.__calibrat3.state; return {views: s.views.map(v => "
@@ -343,34 +749,7 @@ def Calibrate(folder, calibrat3, board=None, target=DEFAULT_TARGET, browser="chr
 	finally:
 		server.shutdown()
 		server.server_close()
-	per_view = found.get("perView") or []
-	for i, name in enumerate(info["views"]):
-		r = (reproj.get("perView") or [None] * len(info["views"]))[i] or {}
-		summary["cameras"][name] = {"median_px": r.get("median"), "p95_px": r.get("p95"),
-			"board_frames": per_view[i] if i < len(per_view) else None,
-			"intrinsics_rms_px": (intrinsics[i] or {}).get("rms") if i < len(intrinsics) else None,
-			"error": extrinsics[i] if i < len(extrinsics) else None}
-	overall = reproj.get("overall") or {}
-	summary.update(made=Stamp(), seconds=round(time.monotonic() - t0, 1), median_px=overall.get("median"),
-		p95_px=overall.get("p95"))
-	failed = [n for n, c in summary["cameras"].items() if c["error"] or c["median_px"] is None]
-	with open(os.path.join(folder, "logs", LOG) if os.path.isdir(os.path.join(folder, "logs")) else
-			os.path.join(folder, LOG), "a", encoding="utf-8") as f:
-		f.write("\n".join(log_tail) + "\n")
-	if not toml:
-		summary["why"] = "calibrat3 calibrated no camera"
-	elif failed:
-		summary["why"] = "not calibrated: {}".format(", ".join(failed))
-	else:
-		summary["ok"] = True
-	if toml:
-		with open(out + ".tmp", "w", encoding="utf-8") as f:
-			f.write(toml)
-		os.replace(out + ".tmp", out)
-	with open(os.path.join(folder, SUMMARY), "w", encoding="utf-8") as f:
-		strictjson.dump(summary, f, indent=1)
-	step(Describe(summary) + ("" if summary["ok"] else "; " + summary["why"]))
-	return summary
+	return info, found, intrinsics, extrinsics, reproj, toml, log_tail
 
 
 # ------------------------------------------------------------------ the command
@@ -379,7 +758,7 @@ def Main(argv=None):
 	p = argparse.ArgumentParser(prog="campy-calibrate", description="The cameras' calibration (calibration.toml) "
 		"from a campy calibration recording, by calibrat3 in this computer's Chrome, headless.")
 	p.add_argument("folder", help="the calibration recording's folder")
-	p.add_argument("--calibrat3", required=True, help="the calibrat3 checkout (the folder with its index.html)")
+	p.add_argument("--calibrat3", default="", help="the calibrat3 checkout (the folder with its index.html)")
 	p.add_argument("--target", type=int, default=DEFAULT_TARGET, help="frames to sample for the board")
 	for key, value in DEFAULT_BOARD.items():
 		p.add_argument("--" + key.replace("_", "-"), type=type(value), default=value, help="the board's " + key)
@@ -387,7 +766,13 @@ def Main(argv=None):
 		"default), msedge, or '' for Playwright's own Chromium")
 	p.add_argument("--headful", action="store_true", help="show the page while it works")
 	p.add_argument("--force", action="store_true", help="make calibration.toml again when there is one")
+	p.add_argument("--set-aside", action="store_true", help="make nothing: this recording's calibration can't be used "
+		"(refused, failed or never made), and you choose to track with the older one until a new one is made")
 	args = p.parse_args(argv)
+	if args.set_aside:
+		return SetAsideMain(os.path.abspath(args.folder))
+	if not args.calibrat3:
+		p.error("the following arguments are required: --calibrat3")
 	board = {k: getattr(args, k) for k in DEFAULT_BOARD}
 	try:
 		summary = Calibrate(args.folder, args.calibrat3, board=board, target=args.target, browser=args.browser,
@@ -396,6 +781,26 @@ def Main(argv=None):
 		print("campy-calibrate: {}".format(e), file=sys.stderr)
 		return 1
 	return 0 if summary["ok"] else 1
+
+
+def SetAsideMain(folder):
+	try:
+		Newest(os.path.dirname(folder))
+		why = "live tracking doesn't wait for it"
+	except Refused as e:
+		if os.path.normcase(e.folders[0]) == os.path.normcase(folder):
+			try:
+				SetAside(e)
+			except (CalibrateError, OSError) as problem:
+				print("campy-calibrate: nothing set aside: {}".format(problem), file=sys.stderr)
+				return 1
+			print("Set aside. Live tracking uses {} ({}) until a new calibration is made.".format(e.older[0], Describe(
+				e.older[1])))
+			return 0
+		why = str(e)
+	print("campy-calibrate: nothing set aside: {} isn't the newest calibration there, or can be used ({})".format(folder,
+		why), file=sys.stderr)
+	return 1
 
 
 if __name__ == "__main__":

@@ -112,7 +112,8 @@ LIVE = {
 		"calibration); 0: campy-live's default (5); "
 		"campy-session panel's page can set it for each recording (Animals to track)"),
 	"calibration": ((str,), "", "calibration.toml, for 3D (--calibration); or a folder of calibration recordings: "
-		"the newest one's calibration.toml that campy-calibrate made whole (campy/calibrate.py's Newest)"),
+		"the newest one's calibration.toml, made by campy-calibrate; when that one was refused, failed or never made, live tracking "
+		"doesn't start until a new one is recorded, or a person chooses the older one (campy/calibrate.py's Newest)"),
 	"frame_shape": ((str,), "", "--frame-shape, if not the cameras' frameHeight x frameWidth"),
 	"args": ((list,), [], "more campy-live options, as a list: [\"--engine\", \"off\"]"),
 	"env": ((dict,), {}, "environment variables for campy-live: {CUDA_VISIBLE_DEVICES: \"0\"}"),
@@ -239,13 +240,14 @@ BOX = {
 	"ready_timeout_s": ((int, float), 30, "how long to wait for campy-box to set the board up"),
 	"end_recording": ((bool,), False, "when the task ends by itself (its end: trials or minutes, or an end: true "
 		"state), stop the recording too; false: the recording goes on to its own end"),
-	"all_cameras": ((bool,), False, "with triggerController: box: true: the board's camera pulses start only if every "
-		"camera is ready, else the recording gets no frames (and an alert says so); false: once campy-acquire stops "
-		"waiting for the cameras (readyTimeoutSec), with those that are ready, the others named in a critical alert. "
-		"requireAllCameras, campy's setting for any trigger, ends such a recording at once instead of leaving it without "
-		"frames; where the config says it (True or False), it decides, and this is not read"),
+	"all_cameras": ((bool,), False, "the older name, with triggerController: box, of campy's setting for any trigger, "
+		"requireAllCameras. true: no recording unless every camera is ready (it ends at once, SpikeGLX's run and the audio "
+		"too); false: once campy-acquire stops waiting for the cameras (readyTimeoutSec), the board's camera pulses start "
+		"with those that are ready, the others named in a critical alert. Where the config says requireAllCameras (True or "
+		"False), that decides, and this is not read"),
 	"args": ((list,), [], "more campy-box options, as a list"),
 	}
+BY_BOX = "by the config's box.all_cameras: true" # where requireAllCameras came from (Config.Resolve)
 VIEW["python"] = ((str,), "", "the python that runs campy-live-view (default: campy-live's, when the config has a "
 	"live: section or campy-live's environment is registered; else this one)")
 POST_DEFAULTS = {key: default for key, (kinds, default, _) in POST.items()}
@@ -547,6 +549,16 @@ class Config:
 			for name, _, _ in sets:
 				if name not in self.switched_off:
 					self.switched_off.append(name)
+		box = resolved.sections.get("box")
+		if isinstance(box, dict) and box.get("all_cameras") is True and \
+				resolved.sources["requireAllCameras"].kind == configurator.Source.DEFAULT and \
+				configurator.Board(resolved.params["triggerController"]) == "box":
+			# The older setting, for a box's board alone: requireAllCameras, where nothing else says that one. So campy-acquire,
+			# campy-box, the page and the saved configs all have one answer
+			by = resolved.section_sources.get("box", {}).get("all_cameras")
+			resolved.params["requireAllCameras"] = True
+			resolved.sources["requireAllCameras"] = configurator.Source(getattr(by, "kind", configurator.Source.FILE),
+				getattr(by, "path", None), getattr(by, "line", None), note=BY_BOX)
 		return resolved
 
 	def Value(self, key, default=None):
@@ -555,16 +567,12 @@ class Config:
 
 	def AllCameras(self):
 		"""
-		Whether a recording gets pulses only with every camera ready. One answer
-		from two settings: requireAllCameras where the config, its profile or the
-		command line says it, True or False; else box.all_cameras, the older one,
-		for a box's board alone. So the two can't contradict each other.
+		Whether there is a recording only with every camera ready. One answer
+		from two settings (Resolve): requireAllCameras where the config, its
+		profile or the command line says it, True or False; else box.all_cameras,
+		the older one, for a box's board alone. So the two can't contradict each other.
 		"""
-		from campy import configurator
-		if self.resolved.sources["requireAllCameras"].kind != "default":
-			return bool(self.Value("requireAllCameras"))
-		return self.box is not None and bool(self.box["all_cameras"]) and \
-			configurator.Board(self.Value("triggerController", "arduino")) == "box"
+		return bool(self.Value("requireAllCameras"))
 
 	def DisplayRate(self):
 		# displayFrameRate: the view's frames per second without tracking; 0, no view unless view: says so
@@ -602,12 +610,18 @@ class Config:
 def LiveCalibration(where):
 	"""
 	live: calibration: as campy-live takes it: a calibration.toml as it is; a folder of calibration recordings, the
-	newest one campy-calibrate made whole (campy/calibrate.py). SessionError when that folder has none.
+	newest one campy-calibrate made whole (campy/calibrate.py). SessionError when that folder has none, and when the newest
+	was refused, failed or never made: an older one isn't used by itself.
 	"""
+	from campy import calibrate
+	try:
+		path, summary = calibrate.Newest(where)
+	except calibrate.Refused as e:
+		raise SessionError("live: calibration: {}".format(e))
 	if not os.path.isdir(str(where)):
 		return str(where)
-	from campy import calibrate
-	path, summary = calibrate.Newest(where)
+	for text in calibrate.PassedOver(where, path) if path else []:
+		Say("live: calibration: using {}: {}.".format(path, text))
 	if path is None:
 		raise SessionError("live: calibration: {} holds no calibration campy-calibrate made whole (a recording folder "
 			"with calibration.toml and calibration_summary.json saying ok). Record one (videoFilename with "
@@ -625,8 +639,7 @@ def EnvsFile():
 
 def FeedCode():
 	# What the two environments must share: the live feed's and results' layout
-	import campy
-	here = os.path.dirname(os.path.abspath(campy.__file__))
+	here = os.path.dirname(os.path.abspath(__file__)) # not campy.__file__: see AcquireOptions
 	digest = hashlib.sha1()
 	for name in ("livefeed.py", "liveresults.py"):
 		with open(os.path.join(here, name), "rb") as f:
@@ -681,8 +694,9 @@ def Release(version):
 def Probe(python, env=None, timeout=120):
 	# What campy the environment of python runs, and whether it has torch and sleap-nn
 	try:
-		# From the temp folder: python -c imports from its folder first, and a campy checkout there would win
-		out = subprocess.run([python, "-c", PROBE], capture_output=True, text=True, timeout=timeout, env=env,
+		# From the temp folder: python -c imports from its folder first, and a campy checkout there would win. -P: nor from
+		# the temp folder, which on Linux everyone on the computer can write to
+		out = subprocess.run([python, "-P", "-c", PROBE], capture_output=True, text=True, timeout=timeout, env=env,
 			cwd=tempfile.gettempdir())
 	except (OSError, subprocess.TimeoutExpired) as e:
 		raise SessionError("Could not run campy-live's python {}: {}".format(python, e))
@@ -1047,6 +1061,19 @@ def Python():
 ACQUIRE = "import sys; sys.argv = ['campy-acquire'] + sys.argv[1:]; from campy.campy import Main; Main()"
 
 
+def AcquireOptions():
+	"""
+	Python's options for campy-acquire, started in this program's folder (a config's relative paths are from there).
+	python -c imports from that folder first. In the one that holds campy's clone (git clone makes a folder named campy), that
+	folder, which has no __init__.py, was taken for the package campy, and campy.campy for the package inside it: "cannot
+	import name 'Main' from 'campy.campy'". -P leaves the folder out. Not where this campy itself is: one that isn't installed
+	is found only there, and its campy-acquire must not be another, installed campy's.
+	(python -m campy.session does start there: an editable install finds campy's modules, but campy.__file__ is None.)
+	"""
+	here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+	return [] if os.path.samefile(os.getcwd(), here) else ["-P"]
+
+
 class Session:
 	"""One run of campy-session: run() starts the programs, waits, ends them, and returns campy-acquire's exit code."""
 
@@ -1055,6 +1082,7 @@ class Session:
 		# The Pico, SpikeGLX, Windows' settings (campy/devices.py): the panel's, or None
 		self.devices = devices
 		self.live_python = live_python
+		self.live_calibration = None # LiveCalibration's, found once: a campy-live started again takes the same
 		self.take_lock = lock # False: the panel holds campy-session's lock (campy/panel.py)
 		# True (the panel): campy-acquire and campy-live apart from this console altogether, so that closing the
 		# panel's window never ends a recording; its Stop, and Ctrl-C here, reach campy-acquire through its stop file
@@ -1159,7 +1187,8 @@ class Session:
 			if not any(str(a) == "--max-instances" or str(a).startswith("--max-instances=") for a in live["args"]):
 				command += ["--max-instances", str(MaxInstancesFor(live["animals"], live["calibration"]))]
 		if live["calibration"]:
-			command += ["--calibration", LiveCalibration(live["calibration"])]
+			self.live_calibration = self.live_calibration or LiveCalibration(live["calibration"])
+			command += ["--calibration", self.live_calibration]
 		shape = live["frame_shape"] or self.FrameShape()
 		if shape and "--frame-shape" not in live["args"]:
 			command += ["--frame-shape", shape]
@@ -1223,6 +1252,8 @@ class Session:
 			problem = LiveEnvProblem(self.live_python, found, config.live["model"])
 			if problem:
 				raise SessionError(problem)
+			if config.live["calibration"]: # a refused one stops the start here, with nothing started yet
+				self.live_calibration = LiveCalibration(config.live["calibration"])
 		self.MakeFolder()
 		Say("Recording into {}".format(self.folder))
 		Say("Logs: {}".format(self.logs))
@@ -1276,8 +1307,8 @@ class Session:
 		env = dict(os.environ, PYTHONUNBUFFERED="1")
 		env[LAUNCHER_ENV] = VERSION
 		env.pop(newfiles.SESSION_ENV, None)
-		acquire = self.acquire = Part("acquire", [Python(), "-c", ACQUIRE, self.acquireConfig, "--sessionPath", self.folder,
-			"--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
+		acquire = self.acquire = Part("acquire", [Python()] + AcquireOptions() + ["-c", ACQUIRE, self.acquireConfig,
+			"--sessionPath", self.folder, "--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
 			cwd=os.getcwd(), apart="console" if self.detached else False)
 		acquire.Start()
 		keeper = getattr(self.devices, "keeper", None)
@@ -1491,6 +1522,8 @@ class Session:
 		campy-acquire has sent the alert; it is sent here if it could not.
 		"""
 		self.Problem(self.refused["why"])
+		if self.config.resolved.sources["requireAllCameras"].note == BY_BOX:
+			Say("(requireAllCameras is on here {}.)".format(BY_BOX))
 		if self.devices is not None:
 			self.devices.Step("Cameras", "failed", "; ".join("{}: {}".format(name, why) for name, why in
 				self.refused["missing"].items()) or self.refused["why"])
@@ -1531,7 +1564,8 @@ class Session:
 			keep_awake=bool(self.config.Value("keepAwake", True)))
 
 	def StartView(self):
-		view = Part("view", [self.ViewPython(), "-m", "campy.liveview", "--cameras", str(self.config.Cameras()[0]),
+		# In the temporary folder (children.Child); -P: no module is taken from there
+		view = Part("view", [self.ViewPython(), "-P", "-m", "campy.liveview", "--cameras", str(self.config.Cameras()[0]),
 			"--name", str(self.config.Value("liveFeedName", "campy-live"))] + self.RateArgs() + self.PauseArgs() +
 			self.AudioArgs() + [str(a) for a in self.config.view["args"]],
 			os.path.join(self.logs, "campy-live-view.log"), env=self.ViewEnv(), tied=True)

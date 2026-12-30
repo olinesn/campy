@@ -1266,7 +1266,7 @@ class Runner:
 		if not ready or missing and self.box.cameras.all_cameras:
 			if missing and ready and not self.cams_held:
 				self.cams_held = True
-				text = ("campy-box: no camera pulses for this recording, so no frames: box.all_cameras (--all-cameras) "
+				text = ("campy-box: no camera pulses for this recording, so no frames: --all-cameras "
 					"starts them only with every camera, and campy stopped waiting without {}. Stop, and start "
 					"again.".format(Missing(missing)))
 				self.say(text)
@@ -1313,8 +1313,8 @@ class Runner:
 		if missing:
 			text = ("campy-box started the camera pulses with {} of {} cameras, without {}. The recording goes on "
 				"without {}; one that comes up later joins at a later pulse, and campy-align places it from its "
-				"arrival times. To record with every camera, stop and start again (box.all_cameras: true holds the "
-				"pulses instead).").format(len(ready or []), len(ready or []) + len(missing), Missing(missing),
+				"arrival times. To record with every camera, stop and start again (with requireAllCameras: True, campy "
+				"doesn't record without one).").format(len(ready or []), len(ready or []) + len(missing), Missing(missing),
 				"it" if len(missing) == 1 else "them")
 			self.say(text)
 			self.Alert("session/campy-box-cameras", text)

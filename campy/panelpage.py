@@ -514,10 +514,11 @@ function render(s){
   if(s.orphan) $("orphan").textContent = "A recording an earlier panel started is still running, in " + s.orphan.folder +
     " (its window was closed; the recording went on). Stop it, or wait for it to end, before starting another.";
   $("checks").innerHTML = s.checks.map(c => "<li>"+tag(c.level=="block"?"stops the start":c.level=="warn"?"warning":"ok",
-    c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':c.action=="linux-setup"?' <button onclick="linuxSetup(this)">Fix</button>':"")+"</li>").join("");
+    c.level=="block"?"bad":c.level=="warn"?"warn":"ok")+" "+esc(c.text)+(c.action=="pause-updates"?' <button onclick="pauseUpdates(this)">Pause Windows Update</button>':c.action=="linux-setup"?' <button onclick="linuxSetup(this)">Fix</button>':
+    String(c.action||"").startsWith("older-calibration:")?' <button data-refused="'+esc(c.action.slice(18))+'" onclick="olderCalibration(this)">Use the older one</button>':"")+"</li>").join("");
   renderSwitches(s.switches); renderModels(s.models); renderAnimals(s.animals);
   $("allcamsbox").hidden = s.video === false; if(!allCamsPicked) $("allcams").checked = !!s.fields.all_cameras; // the config's, until it is clicked
-  $("allcamsnote").textContent = allCamsNote(!!s.fields.all_cameras_held, !!(s.devices && s.devices.pico));
+  $("allcamsnote").textContent = allCamsNote(!!(s.devices && s.devices.pico));
   // Video off: no cameras record (the next recording's, or the one recording now)
   const L0v = s.launcher; $("cams").hidden = (L0v && L0v.video === false) || (!L0v || ["done","failed"].includes(L0v.state)) && s.video === false;
   const LP = s.led_power; ledPower = LP; $("ledlast").hidden = !LP;
@@ -740,11 +741,9 @@ function stopText(st, D){
   return on ? (P.bout ? "After this bout: the Pico finishes bout "+P.bout+" (its gate falls on time, so SpikeGLX's file closes as planned), then campy and SpikeGLX stop." : "After this bout: the Pico is between bouts, so it stops at once, before the next bout starts, then campy and SpikeGLX stop.")+" Now: the Pico stops at once, then campy, then SpikeGLX." :
     "campy stops (each camera closes its video)"+(D.spikeglx?", then SpikeGLX's run":"")+".";
 }
-function allCamsNote(held, pico){
-  // What "Start only if every camera is ready" does here. held: the config's older box.all_cameras ticks it, which gives
-  // no camera pulse but doesn't end the recording. A Pico starts only once every camera is ready, ticked or not
-  return (held ? "Ticked by this rig's box.all_cameras: if a camera isn't ready, the cameras get no pulses, so nothing is recorded, and an alert says which one: press Stop then." :
-    "Ticked: if a camera isn't ready, nothing is recorded, and this page says which one and why.")+" "+
+function allCamsNote(pico){
+  // What "Start only if every camera is ready" does here. A Pico starts only once every camera is ready, ticked or not
+  return "Ticked: if a camera isn't ready, nothing is recorded, and this page says which one and why. "+
     (pico ? "Not ticked: the recording waits, but the Pico starts only once every camera is ready." : "Not ticked: the cameras that are ready record, without the others.")+
     " A change is for the next recording only.";
 }
@@ -1056,6 +1055,9 @@ function renderDevices(s, st){
   $("stoppico").hidden = !picoLeft; $("stopsglx").hidden = !sglxLeft || picoLeft;
 }
 async function linuxSetup(b){ b.disabled = true; b.textContent = "This computer asks for your password…"; const e = await post("/linux-setup"); if(e) alert(e); tick(); }
+async function olderCalibration(b){ // the refused calibration's check: the older one is used only when a person says so
+  if(!confirm("Track with the older calibration? Do this only if no camera has moved since it was made. It is used until a new calibration is recorded.")) return;
+  b.disabled = true; const e = await post("/older-calibration", {refused: b.dataset.refused}); if(e) alert(e); tick(); }
 async function pauseUpdates(b){ b.disabled = true; b.textContent = "Windows asks for administrator rights…"; const e = await post("/pause-updates"); if(e) alert(e); tick(); }
 function gone(title, text){ // the page can't reach its panel: say so plainly, above everything, until it can again
   $("gone").hidden = !title; if(!title) return;
