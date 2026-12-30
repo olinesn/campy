@@ -7,12 +7,12 @@ The owner, 29 December 2026: "make sure the yellow warning can't be missed". Unt
 model, and three recordings had been tracked below it with cameras that had moved.
 """
 
-import json, os
+import functools, json, os
 
 import numpy as np
 import pytest
 
-from campy import boardcoverage, calibrate, endsummary, manifest, panel, post, session
+from campy import boardcoverage, calibrate, calibrationstore, endsummary, manifest, panel, post, session
 from test_calibrate_refused import All, Log, Made, Recorded, calibrat3 # noqa: F401 (calibrat3: a fixture)
 from test_panel import home, page_functions, run_node # noqa: F401 (home: a fixture)
 
@@ -105,10 +105,12 @@ def test_the_calibrate_step_keeps_it_and_says_it(tmp_path, calibrat3): # noqa: F
 	assert state == "done" and "3D may be wrong" not in text and calibrate.DoubtOf(os.path.join(folder, "calibration.toml")) is None
 
 
-def test_the_copy_in_the_shared_folder_keeps_it_too(tmp_path, calibrat3): # noqa: F811
+def test_the_copy_in_the_shared_folder_keeps_it_too(tmp_path, calibrat3, monkeypatch): # noqa: F811
 	# post: store_calibrations: (campy/calibrationstore.py): whoever takes the calibration from there can see it
 	folder = Recorded(tmp_path / "2026-12-29_09-00-00_calibration", {"Camera0": All(40), "Camera1": All(40), "Camera2": All(40)})
 	Report(folder, views=12)
+	# Until the copy ends, not the step's own 10 s (tests/test_calibrationstore.py's ENDS_S says why)
+	monkeypatch.setattr(calibrationstore, "Keep", functools.partial(calibrationstore.Keep, wait_s=120))
 	(tmp_path / "shared").mkdir() # (one that isn't there is a share that is away: the store waits for it)
 	state, _ = post.StepCalibrate(folder, {"calibrate": {"calibrat3": calibrat3.folder}, "store_calibrations": {"to":
 		str(tmp_path / "shared"), "rig": "Rig 1"}}, Log())

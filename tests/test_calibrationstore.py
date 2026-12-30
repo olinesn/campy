@@ -6,6 +6,7 @@ The calibrations are made by campy's own calibrate.Calibrate (so calibration_sum
 stand-in for calibrat3's page, which needs Chrome. The shared folder is a temporary one, the clock a number.
 """
 
+import functools
 import json
 import os
 import re
@@ -25,6 +26,9 @@ CAMERAS = ("Camera0", "Camera1")
 AGAIN = ["board.toml", "calibration.toml", "calibration_summary.json", "stored.json"] # another of a recording that is there
 FOUR = sorted(AGAIN + ["recording"])
 NOTE = ["REFUSED.txt", "calibration_summary.json", "recording", "stored.json"] # a refused one's: no calibration in it
+# A copy is waited for until it ends, which is at once here. This is only when a test gives up on one that never does: a busy
+# CI runner took over 1.5 s for one, at the low priority they are copied with (Windows, 30 December 2026)
+ENDS_S = 120
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="permission bits")
 
 
@@ -92,6 +96,9 @@ def calibrat3(tmp_path, monkeypatch):
 	monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
 	nothing = types.SimpleNamespace(shutdown=lambda: None, server_close=lambda: None) # half a second to stop, each time
 	monkeypatch.setattr(calibrate, "Server", lambda root: (nothing, "http://127.0.0.1:0"))
+	# What campy itself gives up after, too: the step's 10 s, and the panel's look
+	monkeypatch.setattr(store, "Keep", functools.partial(store.Keep, wait_s=ENDS_S))
+	monkeypatch.setattr(store, "LOOK_S", ENDS_S)
 	return stand
 
 
@@ -114,7 +121,7 @@ def Recorded(tmp_path, name="2026-12-29_14-30-05_calibration", host="rig-a", see
 	return str(folder)
 
 
-def Make(folder, calibrat3, setting, now=None, wait_s=10):
+def Make(folder, calibrat3, setting, now=None, wait_s=ENDS_S):
 	"""The calibration, by campy's real writer, then into the shared folder: what campy says of it there."""
 	summary = calibrate.Calibrate(folder, calibrat3.folder, say=lambda text: None, force=True)
 	said = []
