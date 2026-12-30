@@ -3672,10 +3672,10 @@ class SessionFile:
 			session = manifest.LiveSession(manifest.LiveSession.Place(self.recording, out), say=Say)
 			calibration = None
 			if names is not None:
-				calibration = manifest.FileRecord(args.calibration)
+				calibration = manifest.FileRecord(args.calibration, text=True) # (movedcameras' check, whatever becomes of the file)
 				calibration["cameraNames"] = names
 				from campy import calibrate
-				calibration["doubt"] = calibrate.DoubtOf(args.calibration) # too little of the board, or None
+				calibration["doubt"] = calibrate.DoubtOf(args.calibration) # why it may be wrong, or None
 			known = facts.Get()
 			session.Start(args, Parser(), getattr(args, "argv", None) or [], self.recording, known["models"],
 				calibration, warnings, extra=self.extra, facts=known)
@@ -3707,7 +3707,7 @@ def Publish(args, log, names, cameras, model, tracker, frameRate, interrupts=Non
 		rings=names, nodes=getattr(model, "nodeNames", None), edges=getattr(model, "edges", None),
 		calibration=os.path.abspath(args.calibration) if tracker else None,
 		calibration_names=tracker.names if tracker else None, animals=tracker.animals if tracker else 0,
-		cage=tracker.cagePath if tracker else None, frame_rate=frameRate, pid=os.getpid(), gpu_interrupt_cpus=(interrupts or {}).get("cpus", []))
+		cage=tracker.cagePath if tracker else None, frame_rate=frameRate, pid=os.getpid(), started=manifest.Now(), gpu_interrupt_cpus=(interrupts or {}).get("cpus", []))
 	if results.writer is not None:
 		Say("Results in shared memory {} too, for campy-live-view.".format(name))
 	return results

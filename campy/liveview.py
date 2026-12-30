@@ -2186,7 +2186,9 @@ class Viewer:
 		path = self.args.calibration or d.get("calibration")
 		if path:
 			from campy import calibrate
-			self.doubt = calibrate.DoubtOf(path) # it saw too little of the board: said at the top of the panel, in yellow
+			# Why it may be wrong: said at the top of the panel, in yellow. As it was when the recording began, as the
+			# recording panel has it, also in a window opened a day later
+			self.doubt = calibrate.DoubtOf(path, calibrate.Time(d.get("started")))
 			if self.doubt:
 				Say("WARNING: {}".format(self.doubt["says"]))
 			names = self.args.calibration_names.split(",") if self.args.calibration_names else d.get("calibration_names")
@@ -3189,14 +3191,16 @@ class Viewer:
 		return took
 
 	def DoubtText(self):
-		# Why the calibration in use may be wrong (calibrate.Doubt), as the recording panel's banner says it: its title, then a
-		# line for each reason. None when there is nothing to say
+		# Why the calibration in use may be wrong (calibrate.Doubt), as the recording panel's banner says it: every reason's title
+		# (a small window cuts what comes last), then their lines. None when there is nothing to say
 		if not self.doubt or self.ended:
 			return None
-		items, why = list(self.doubt["items"]), self.doubt.get("why")
+		reasons = self.doubt.get("reasons") or [self.doubt]
+		items = [text for r in reasons for text in r["items"]]
 		more = len(items) - DOUBT_ITEMS
-		return [self.doubt["title"]] + ["- " + text for text in items[:DOUBT_ITEMS]] + (["- and {} more: see the recording "
-			"panel".format(more)] if more > 0 else []) + ([why] if why else [])
+		return [reasons[0]["title"]] + ["Also: {}.".format(r["title"]) for r in reasons[1:]] + ["- " + text for text in
+			items[:DOUBT_ITEMS]] + (["- and {} more: see the recording panel".format(more)] if more > 0 else []) + [r["why"] for r in
+			reasons if r.get("why")]
 
 	def DoubtBox(self, panel):
 		# A yellow box with DoubtText at the panel's top; the height it took. At most half of the panel: what is wrong now,

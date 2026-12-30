@@ -190,6 +190,8 @@ POST = {
 		"without re-encoding, checked packet by packet"),
 	"align": ((bool,), True, "campy-align: every camera on the trigger's timeline (aligned.csv, alignment.json), and "
 		"where the trigger paused"),
+	"moved": ((bool,), True, "when campy-live tracked the recording in 3D: whether a camera moved since the calibration it used, by "
+		"the animals themselves (campy/movedcameras.py; moved_cameras.json). The next start then asks about that calibration"),
 	"audio": ((bool,), True, "with RECORDER's audio (avisoft:) and the trigger's sync line (syncPin): campy-syncmatch "
 		"puts every camera frame on the audio's clock (audio/ch1/<wav>_frames.csv)"),
 	"export": ((bool,), True, "campy-live-export, when campy-live ran"),
@@ -1089,8 +1091,8 @@ class Session:
 		self.live_calibration = None # LiveCalibration's, found once: a campy-live started again takes the same
 		self.calibration_doubt = None # calibrate.DoubtOf that calibration
 		# The calibration a person said yes to in the panel's box, by its id ("": none was asked about). None: no page to ask
-		# on (campy-session run)
-		self.calibration_ok = None
+		# on (campy-session run). calibration_at: when that was, so that one that turns a day old meanwhile stops nothing
+		self.calibration_ok = self.calibration_at = None
 		self.take_lock = lock # False: the panel holds campy-session's lock (campy/panel.py)
 		# True (the panel): campy-acquire and campy-live apart from this console altogether, so that closing the
 		# panel's window never ends a recording; its Stop, and Ctrl-C here, reach campy-acquire through its stop file
@@ -1263,10 +1265,10 @@ class Session:
 			if config.live["calibration"]: # a refused one stops the start here, with nothing started yet
 				from campy import calibrate
 				self.live_calibration = LiveCalibration(config.live["calibration"])
-				self.calibration_doubt = doubt = calibrate.DoubtOf(self.live_calibration)
+				self.calibration_doubt = doubt = calibrate.DoubtOf(self.live_calibration, self.calibration_at)
 				if doubt and self.calibration_ok is not None and doubt["id"] != self.calibration_ok:
-					raise SessionError("Not started: another calibration was put there since you pressed Start ({}). {} Press Start "
-						"again: the page then asks about it.".format(self.live_calibration, doubt["says"]))
+					raise SessionError("Not started: another calibration was put there since you pressed Start, or something new is "
+						"known of it ({}). {} Press Start again: the page then asks about it.".format(self.live_calibration, doubt["says"]))
 		self.MakeFolder()
 		Say("Recording into {}".format(self.folder))
 		Say("Logs: {}".format(self.logs))

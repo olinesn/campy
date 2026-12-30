@@ -33,7 +33,7 @@ be checked.
 
 import collections, glob, os, re
 
-from campy import manifest, notify, post, strictjson
+from campy import manifest, movedcameras, notify, post, strictjson
 
 # The recording watch's (campy/watch.py), the devices' watch's (devicewatch.LOG) and campy-watch's (campy/livewatch.py)
 ALERT_LOGS = ("alerts.log", "alerts-devices.log", "alerts-live.log")
@@ -325,16 +325,29 @@ def NoVideo(folder):
 
 
 def CalibrationLines(folder):
-	"""A line when the recording was tracked with a calibration that may be wrong (calibrate.Doubt, kept by campy-live)."""
+	"""
+	A line when the recording was tracked with a calibration that may be wrong (calibrate.Doubt, kept by campy-live), and one when
+	the recording itself then showed that a camera had moved (the post step "moved").
+	"""
+	lines = []
 	for path in LiveFiles(folder):
 		try:
 			with open(path, encoding="utf-8") as f:
 				doubt = (strictjson.load(f).get("calibration") or {}).get("doubt")
 			if doubt:
-				return [("warn", "Tracked with a calibration {}. {}".format(doubt["about"], doubt["says"]))]
+				lines.append(("warn", "Tracked with a calibration {}. {}".format(doubt["about"], doubt["says"])))
+				break
 		except (OSError, ValueError, KeyError, TypeError, AttributeError):
 			pass # an older campy's, or one that ended before it had written it: the next one's says it
-	return []
+	try:
+		with open(os.path.join(folder, movedcameras.FILE), encoding="utf-8") as f:
+			result = strictjson.load(f)
+		if result["moved"] or result["one_of"]:
+			text = movedcameras.Says(result)
+			lines.append(("warn", text[:1].upper() + text[1:] + "."))
+	except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+		pass # not checked (no live tracking, or before that step), or damaged: the step's own line says what it found
+	return lines
 
 
 def LiveFiles(folder):
@@ -380,7 +393,8 @@ def Summary(folder):
 
 def Signature(folder):
 	# What Summary reads, by size and time: a summary is made again only when one of them changed
-	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json", manifest.SESSION_FILE)] + LiveFiles(folder)
+	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json", manifest.SESSION_FILE,
+		movedcameras.FILE)] + LiveFiles(folder)
 	paths += list(post.Cameras(folder).values())
 	sig = [folder]
 	for path in paths:

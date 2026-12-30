@@ -123,7 +123,7 @@ input{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(--
 label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500;margin:0 0 .375rem}h3{font-size:1.0625rem;font-weight:600;margin:0 0 .25rem}
 .logo{width:3rem;height:3rem;flex:none;display:block}.okmsg{color:var(--ok);margin-left:.5rem}.gone{border-left:4px solid var(--bad)}
 .newer{border-left:4px solid var(--accent)}.newer a{color:var(--accent)}
-.doubt{background:#ffd84d;color:#2b2100;border:3px solid #b98900}.doubt h2{margin:0 0 .25rem;font-size:1.5rem;color:inherit}.doubt ul{margin:.35rem 0;padding-left:1.2rem}.doubt p{margin:.35rem 0}.doubt button{white-space:normal}
+.doubt{background:#ffd84d;color:#2b2100;border:3px solid #b98900}.doubt h2{margin:0 0 .25rem;font-size:1.5rem;color:inherit}.doubt ul{margin:.35rem 0;padding-left:1.2rem}.doubt p{margin:.35rem 0}.doubt h3{margin:.6rem 0 .1rem}.doubt button{white-space:normal}
 #checks li,#doubt,#doubtdlg{overflow-wrap:anywhere}
 #doubtdlg .card{display:flex;flex-direction:column;max-height:calc(100vh - 2rem)}#doubttext{overflow:auto;min-height:0}#doubtdlg .row{flex:none}
 .failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
@@ -631,14 +631,14 @@ let typeSig = "", listSig = "", choosing = false, refill = false;
 const PROGRAMS = {acquire: "Cameras and video files (campy-acquire)", view: "Viewer window", watch: "Alerts (campy-watch)",
   box: "Operant box (campy-box)",
   "campy-live": "Live tracking (campy-live)"};
-const STEPS = {remux: "Video files", join: "Joined video files", align: "Cameras on the trigger's timeline", calibrate: "Calibration (calibrat3)",
+const STEPS = {remux: "Video files", join: "Joined video files", align: "Cameras on the trigger's timeline", moved: "Cameras that moved", calibrate: "Calibration (calibrat3)",
   cage: "Cage from the box's grid", audio: "Audio on the frames' clock", export: "Tracking files for LUC3D",
   match: "Matched copies of the videos", copy: "Copy", run: "Extra commands"};
-const STEP_ORDER = ["remux","join","align","calibrate","cage","audio","export","match","copy","run"];
+const STEP_ORDER = ["remux","join","align","moved","calibrate","cage","audio","export","match","copy","run"];
 const FINISHED = ["done","skipped","failed"];
 function since(iso){ const t = Date.parse(iso); return isNaN(t) ? null : Math.max(0, (Date.now() - t) / 1000); }
 // Steps with nothing to do: shown greyed, with why
-const NOTHING = /not a calibration recording|no camera's video is in more than one file|campy-live did not run|no commands|no copy\.to|calibrate is off|cage is off|match is off|nothing to match|has a cage already|^a calibration recording|tracked in 2D only|with --cage off/;
+const NOTHING = /not a calibration recording|no camera's video is in more than one file|campy-live did not run|no commands|no copy\.to|calibrate is off|moved is off|cage is off|match is off|nothing to match|has a cage already|^a calibration recording|tracked in 2D only|with --cage off/;
 function postProgress(P, plan){
   // How far the steps after the recording have got: finished steps, plus the running one's own progress (half way
   // when it doesn't say). {n, i (1-based, the running one), running, fraction}
@@ -1135,8 +1135,8 @@ $("start").onclick = async () => { $("starterr").textContent = "";
     copy_delete: !!$("copyto").value.trim() && $("copydelete").checked,
     all_cameras: $("allcamsbox").hidden ? null : $("allcams").checked,
     length: $("length").value || null, pico_at: $("picoat").value.trim() || null, disk_override: override};
-  // A calibration that saw too little of the board: asked at every start that would use it, whoever is at the page. (Not at
-  // the start of a new calibration, though the banner is about the last one)
+  // A calibration that may be wrong (too little of the board, a camera that moved, its age): asked at every start that would
+  // use it, whoever is at the page. (Not at the start of a new calibration, though the banner is about the last one)
   const D = (last||{}).calibration_doubt; if(D && D.asks) return askDoubt(start, D);
   startNext(start); };
 // With panel.led_power: each LED's driver current and power at the fiber tip, entered or confirmed first
@@ -1146,20 +1146,23 @@ function startNext(start){
 let doubtStart = null, doubtShown = null;
 const DOUBT_HOW = "Under <b>Experiment</b>, pick <b>Calibration recording</b> (or this rig's name for it), press <b>Start recording</b>, and move the board through the whole arena.";
 function doubtBody(D){
-  // What is wrong with the calibration, for the banner and the box at Start alike
-  return (D.items.length ? "<p>When you record it again, show these cameras more of the board (a view: one place where it was held):</p><ul>"+
-    D.items.map(t => "<li>"+esc(t)+"</li>").join("")+"</ul>" : "")+(D.why ? "<p>"+esc(D.why)+"</p>" : ""); }
+  // What is wrong with the calibration, for the banner and the box at Start alike: the first reason, whose title is above it,
+  // then each other one under its own
+  const one = R => (R.items.length ? (R.kind=="moved" ? "" : "<p>When you record it again, show these cameras more of the board (a view: one place where it was held):</p>")+
+    "<ul>"+R.items.map(t => "<li>"+esc(t)+"</li>").join("")+"</ul>" : "")+(R.why ? "<p>"+esc(R.why)+"</p>" : "");
+  return one(D)+(D.reasons||[]).slice(1).map(R => "<h3>"+esc(R.title)+"</h3>"+one(R)).join(""); }
 function askDoubt(start, D){
   $("doubttitle").textContent = D.title;
   $("doubttext").innerHTML = "<p>Live tracking would use the calibration "+esc(D.about)+". The error the page gives for it can look small all the same.</p>"+
     "<p><b>Best: record the calibration again first</b>, about a minute to record and another to work out. "+DOUBT_HOW+"</p>"+doubtBody(D)+
-    "<p><b>If you start anyway,</b> the videos are saved as always. The 3D may be wrong, and so may anything that reacts to it while it records. Ask the person in charge of the rig first.</p>";
+    "<p><b>If you start anyway,</b> the videos are saved as always. "+(D.kind=="age" ? "If a camera has moved since, the 3D is wrong, and so is" : "The 3D may be wrong, and so may")+
+    " anything that reacts to it while it records. Ask the person in charge of the rig first.</p>";
   doubtStart = Object.assign({}, start, {calibration_ok: D.id}); $("doubtdlg").hidden = false; $("doubtno").focus(); }
 $("doubtno").onclick = () => { $("doubtdlg").hidden = true; doubtStart = null; $("starterr").innerHTML = "Not started. To record the calibration again: "+DOUBT_HOW; };
 $("doubtyes").onclick = () => { $("doubtdlg").hidden = true; const start = doubtStart; doubtStart = null; if(start) startNext(start); };
 function doubtBanner(D, st){
-  // The banner over the page while the calibration in use, or the one just made, saw too little of the board: until a good
-  // one takes its place. null when there is nothing to say
+  // The banner over the page while the calibration in use, or the one just made, may be wrong: until a good one takes its
+  // place. null when there is nothing to say
   if(!D) return null;
   const on = ["starting","preparing","recording","finishing","post"].includes(st);
   return {title: D.title, text: "Calibration "+D.about+"."+(on ? "" : " Record it again before relying on the 3D.")};
