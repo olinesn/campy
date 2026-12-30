@@ -66,7 +66,7 @@ campy-match ./test/2026-10-18_17-30-05
 | `campy-live-export`, `campy-label-pack` | put each camera's tracking on its own right frame. LUC3D still shows the project's videos by frame number |
 | `campy-infer`, `campy-cage` | take one video at a time |
 
-The `calibrate` step after a calibration recording also uses the recorded videos, not the copies. After a missed trigger in a calibration recording, open its `matched` folder in calibrat3 by hand, or record the calibration again.
+The `calibrate` step after a calibration recording makes these copies by itself when a camera lost a frame, whatever `match:` says, and calibrates from them ([Calibration](calibration.md#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)). They stay in the recording's `matched` folder. In campy 2.14.0 and older it always used the recorded videos: there, open the `matched` folder in calibrat3 by hand, or record the calibration again.
 
 In LUC3D, open the `matched` folder itself. Don't mix the copies with the recording's tracking files or labels: those count the recorded videos' frames, and `frames.csv` translates between the two.
 
