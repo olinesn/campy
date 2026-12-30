@@ -87,13 +87,13 @@ def test_a_pair_that_shares_too_little_is_said_with_what_to_do(tmp_path):
 
 
 def test_two_parts_of_the_cameras_joined_by_a_single_pair_bring_up_the_box(tmp_path):
-	# Camera2 shares 20 views with each other camera in Report; here with Camera0 alone
+	# Every two cameras share 20 views in Report; here Camera1 and Camera2 share 3, so each hangs on Camera0 alone
 	report = Report(tmp_path)
 	assert report["short"] == {"cameras": [], "links": []}
 	Report(tmp_path, pairs=[20, 3])
 	doubt = calibrate.Doubt({"id": "a1", "made": "x", "coverage": calibrate.Covered(tmp_path)})
-	assert doubt["title"] == TITLE and doubt["items"] == ["Camera2 shares enough views with Camera0 only: hold the board where Camera2 and "
-		"Camera1 both see it too (3 of 10 views)."]
+	assert doubt["title"] == TITLE and doubt["items"] == ["Camera1 shares enough views with Camera0 only: hold the board where Camera1 and "
+		"Camera2 both see it too (3 of 10 views)."]
 
 
 def test_no_camera_window_and_an_older_campys_calibration_are_no_doubt(tmp_path):

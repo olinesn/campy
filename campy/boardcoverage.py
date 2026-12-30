@@ -419,14 +419,25 @@ class Coverage:
 					if self.seen[c]:
 						cameras[c]["needs"].append("views shared with " + self.names[b if c == a else home[0]])
 		elif groups:
+			asked = set() # one request is one line, though it mends two joins
 			for pairs, part in self.Thin(LIMITS["shared"], LIMITS["joins"]):
 				who, held = " and ".join(self.names[c] for c in part), {c for pair in pairs for c in pair}
 				# The pair to show it to next: the furthest along of those on one trigger, and rather of cameras not in one yet
 				a, b = max(((a, b) for a in part for b in groups[0] if b not in part and self.pairs[a, b] < LIMITS["shared"]),
 					key=lambda p: (not (self.Apart(p[0]) or self.Apart(p[1])), self.pairs[p], len({*p} - held)))
-				if self.Apart(a) or self.Apart(b):
-					missing.append(offTrigger.format(who, "s" if len(part) == 1 else ""))
-					cameras[a]["needs"].append("the others' trigger")
+				off = [c for c in (a, b) if self.Apart(c)]
+				if off:
+					who = " and ".join(self.names[c] for c in off)
+				else:
+					cameras[a]["needs"].append("views shared with {} too".format(self.names[b]))
+				request = frozenset(off or (a, b))
+				if request in asked:
+					continue
+				asked.add(request)
+				if off:
+					missing.append(offTrigger.format(who, "s" if len(off) == 1 else ""))
+					for c in off:
+						cameras[c]["needs"].append("the others' trigger")
 					continue
 				others = [self.names[c] for c in sorted(held - set(part))]
 				missing.append("{}: hold the board where {} and {} both see it too ({} of {} views).".format(
@@ -434,7 +445,6 @@ class Coverage:
 					"{} are joined to the others only by {}".format(who, " and by ".join("{} with {}".format(
 					*(self.names[c] for c in sorted(pair, key=lambda c: c not in part))) for pair in pairs)),
 					self.names[a], self.names[b], int(self.pairs[a, b]), LIMITS["shared"]))
-				cameras[a]["needs"].append("views shared with {} too".format(self.names[b]))
 		if not any(self.seen):
 			missing = ["No camera has seen the board yet." + (" Is it the one looked for: {}?".format(DescribeBoard(
 				self.board)) if self.looked >= DOUBT_AFTER else "")]

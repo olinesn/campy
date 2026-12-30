@@ -120,9 +120,8 @@ def test_cameras_joined_only_through_a_third_are_not_enough_and_a_pair_apart_is_
 	joined = [[f, f, NONE] for f in tour] + [[NONE, f, f] for f in tour]
 	coverage = Over("abc", joined)
 	judged = coverage.Judge()
-	assert not judged["enough"] and judged["missing"] == judged["short"]["links"] == [
-		"a shares enough views with b only: hold the board where a and c both see it too (0 of 10 views).",
-		"c shares enough views with b only: hold the board where c and a both see it too (0 of 10 views)."]
+	assert not judged["enough"] and judged["missing"] == judged["short"]["links"] == [ # asked for once, though it mends both
+		"a shares enough views with b only: hold the board where a and c both see it too (0 of 10 views)."]
 	assert [c["needs"] for c in judged["cameras"]] == [["views shared with c too"], [], ["views shared with a too"]]
 	for found in tour[:LIMITS["shared"]]:
 		assert not coverage.Judge()["enough"]
@@ -175,15 +174,16 @@ def test_a_camera_that_has_not_seen_the_board_is_named_and_the_thin_join_of_the_
 	coverage = Joined("abcd", [(0, 1), (1, 2)])
 	coverage.seen[3] = coverage.views[3] = 0
 	missing = coverage.Judge()["missing"]
-	assert missing[0] == "d has not seen the board at all." and len(missing) == 3
-	assert all("d" not in line.split(":")[1].split("(")[0].replace("hold the board", "").split() for line in missing[1:]) # and it isn't asked for
+	assert missing == ["d has not seen the board at all.", # and it isn't asked for in the other line
+		"a shares enough views with b only: hold the board where a and c both see it too (0 of 10 views)."]
 
 
 def test_a_thin_join_of_a_camera_off_the_trigger_asks_for_the_trigger():
 	coverage = Joined("abc", [(0, 1), (1, 2)])
 	coverage.apart[2] = 50
-	missing = coverage.Judge()["missing"]
-	assert len(missing) == 2 and all("Are they all on one trigger?" in line for line in missing)
+	judged = coverage.Judge()
+	assert len(judged["missing"]) == 1 and judged["missing"][0].startswith("c shares too few views") and "Are they all on one trigger?" in judged["missing"][0]
+	assert [c["needs"] for c in judged["cameras"]] == [[], [], ["the others' trigger"]]
 	# Of the pairs that could be the second one, one of cameras on the trigger is asked for, though another is further
 	coverage = Joined("abcd", {(0, 1): 20, (1, 2): 20, (0, 2): 20, (1, 3): 20, (2, 3): 9})
 	coverage.apart[2] = 50
