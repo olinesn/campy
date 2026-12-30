@@ -359,11 +359,50 @@ def test_an_emulated_camera_unplugged_and_plugged_back_in(monkeypatch, held_up_s
 	assert emu.Reopen(params, camera) is camera
 	clock.sleep(held_up_s)
 	grab = emu.GrabFrame(camera, 3)
-	n = emu.GetImageArray(grab) # the next pulse's frame, not frame 3's
-	assert n == (38 if held_up_s else 28)
-	# Its clock from 0 as it was plugged back in, and the frame stamped on its pulse, though it was read 2 ms after it
-	assert clock.t == pytest.approx(started + n / 100.0 + 0.002)
-	assert emu.GetTimeStamp(grab) == pytest.approx(held_up_s + 0.005)
+	n = emu.GetImageArray(grab) # the next pulse's frame, not frame 3's: the next once the clip is read on to it, past pulse 28
+	assert n == (39 if held_up_s else 29)
+	# Its clock from 0 as it was plugged back in, and the frame stamped on its pulse, though it was read 6 ms after it
+	assert clock.t == pytest.approx(started + n / 100.0 + 0.006)
+	assert emu.GetTimeStamp(grab) == pytest.approx(held_up_s + 0.015)
+
+
+@pytest.mark.parametrize("decode_ms", [0.05, 1.5, 4])
+def test_the_first_frames_after_a_replug_are_not_late_however_long_the_clip_takes_to_catch_up(monkeypatch, decode_ms):
+	# Gone for 5 s at 30 fps, the clip has 150 frames to read on: 8 ms on a quiet computer, 0.2 to 0.6 s on a busy one. Read
+	# after the pulse was chosen, they made the first frames back late, all four that campy tells their pulse by, and campy
+	# numbered them too high (test_align_replug.py's real recording, twice on 29 December 2026). On a clock of the test's own
+	from campy.cameras import unicam
+	clock = FakeClock()
+	monkeypatch.setattr(emu, "time", clock)
+
+	class Clip: # as emu.Clip: to give a frame, it reads every one before it
+		pos = 0
+
+		def get_data(self, n):
+			assert n >= self.pos # going back would start its ffmpeg again
+			clock.sleep((n - self.pos) * decode_ms / 1e3)
+			self.pos = n
+			return n
+	camera = emu.EmulatedCamera(Clip(), 30.0, None, emu.Faults(1, "1:lost@60+5"))
+	for n in range(60):
+		camera.get_data(n)
+	with pytest.raises(unicam.CameraLost):
+		camera.get_data(60)
+	clock.sleep(5.001)
+	assert emu.Reopen({"cameraName": "Camera1"}, camera) is camera
+	back, held = clock.t, []
+	for _ in range(unicam.BACK_FRAMES):
+		grab = emu.GrabFrame(camera, 60)
+		n = emu.GetImageArray(grab)
+		due = camera.startTime + n / 30.0
+		assert due - 1e-9 <= clock.t <= due + decode_ms / 1e3 + 1e-9 # on its pulse, but for reading the frame itself
+		assert emu.GetTimeStamp(grab) == pytest.approx(due - back)
+		held.append((grab, int(round(clock.t * 1e9))))
+	first = emu.GetImageArray(held[0][0])
+	assert [emu.GetImageArray(g) for g, _ in held] == list(range(first, first + len(held)))
+	# So campy's own reading of the first one's pulse is that pulse
+	pulse = unicam.Resume(60, None, None, 1 / 30.0, 0.0).FirstPulse(emu, held)
+	assert round((pulse / 1e9 - camera.startTime) * 30.0) == first
 
 
 def test_after_a_replug_the_emulated_camera_keeps_to_its_own_pulses_whatever_number_campy_gives():

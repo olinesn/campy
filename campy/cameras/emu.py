@@ -64,6 +64,9 @@ WAIT_FOR_START_SEC = 0.05
 # triggered camera's waits for its pulse, so a poll a busy computer holds up does not make that frame late
 STALL_WAKE_SEC = 0.25
 
+# Plugged back in: how often its clip is read on to the present before its next pulse is chosen (each time there is less left)
+CATCH_UPS = 10
+
 # Frame 0 comes this long after campy's main process says go (StartClock), so
 # that every camera process has read the start before it is due
 START_LEAD_SEC = 0.1
@@ -252,6 +255,19 @@ class EmulatedCamera:
 				return True
 		return False
 
+	def NextPulse(self, frameNumber, start):
+		# The next pulse, once the clip has been read on to it: the frames of the time it was gone, 150 for 5 s at 30 fps.
+		# (They were read after the pulse was chosen, so on a busy computer, where that took 0.2 to 0.5 s and not 10 ms,
+		# the first frames back were all late, as no camera's are, and campy numbered them up to 16 too high, 29 December 2026)
+		read = frameNumber
+		for _ in range(CATCH_UPS):
+			pulse = max(frameNumber, int(np.ceil((time.perf_counter() - start) / self.framePeriod)))
+			if pulse <= read:
+				break
+			self.clip.get_data(pulse - 1)
+			read = pulse
+		return pulse
+
 	def get_data(self, frameNumber):
 		start = self.Start()
 		if self.faults:
@@ -260,7 +276,7 @@ class EmulatedCamera:
 		if self.resume and self.framePeriod > 0:
 			# Back after it was unplugged: the trigger went on meanwhile, so its next frame is the next pulse's
 			self.resume = False
-			self.pulse = max(frameNumber, int(np.ceil((time.perf_counter() - start) / self.framePeriod)))
+			self.pulse = self.NextPulse(frameNumber, start)
 		if self.pulse is not None:
 			# Since then, one pulse a frame, its own, whatever number campy asks for: a real camera keeps to its
 			# pulses, so a first frame back that campy numbered off stays that far off the other cameras' frames of
