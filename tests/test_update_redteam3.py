@@ -379,7 +379,7 @@ def test_a_recording_from_the_first_campy_folder_is_made_by_the_version_in_use(w
 	assert world.Run(world.Prepare("99.1.0"))[1]["ok"], world.out
 	videos = world.tmp / "videos"
 	(videos / "Camera0").mkdir(parents=True)
-	write_clip(str(videos / "Camera0" / "clip.mp4"), frames=40)
+	write_clip(str(videos / "Camera0" / "clip.mp4"), frames=20)
 	config = world.clone / "my_camera.yaml"
 	config.write_text("numCams: 1\ncameraMake: emu\nvideoFilename: emuclip.mp4\nframeRate: 20\nrecTimeInSec: 1\ngpuID: -1\ndisplayFrameRate: 0\n"
 		"preflight: \"off\"\nvideoFolder: {}\n".format(videos.as_posix()))
