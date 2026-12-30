@@ -699,8 +699,8 @@ function renderVersions(V, U, st){ // the list behind the version number
   $("vers").hidden = !versOpen; $("version").setAttribute("aria-expanded", versOpen); if(!versOpen) return;
   const idle = formShown(st), more = U && !V.some(v => v.version == U.latest) ? U.latest : null;
   const sig = JSON.stringify([V, more, idle]); if(sig == versSig) return; versSig = sig;
-  $("verslist").innerHTML = (more ? "<li>"+tag("out","warn")+" <b>"+esc(more)+"</b> <button data-new"+(idle ? "" : " disabled")+">Install next to "+esc(inUse(V))+"</button></li>" : "")+
-    V.map((v, i) => "<li>"+tag(v.now ? "in use" : "here", v.now ? "ok" : "warn")+" <b>"+esc(v.version)+"</b> "+(v.now ? "" : '<button data-v="'+i+'"'+(idle ? "" : " disabled")+">Use "+esc(v.version)+"</button> ")+'<span class="mono muted note">'+esc(v.folder)+"</span></li>").join("");
+  $("verslist").innerHTML = (more ? "<li><b>"+esc(more)+"</b> is out <button data-new"+(idle ? "" : " disabled")+">Install next to "+esc(inUse(V))+"</button></li>" : "")+
+    V.map((v, i) => "<li>"+(v.now ? tag("in use", "ok")+" " : "")+"<b>"+esc(v.version)+"</b> "+(v.now ? "" : '<button data-v="'+i+'"'+(idle ? "" : " disabled")+">Use "+esc(v.version)+"</button> ")+'<span class="mono muted note">'+esc(v.folder)+"</span></li>").join("");
   const go = async (path, b) => { const e = await post(path, b); $("verserr").textContent = e || ""; if(!e) versOpen = false; tick(); };
   $("verslist").querySelectorAll("[data-v]").forEach(b => { b.onclick = () => go("/update-use", {folder: V[+b.dataset.v].folder}); });
   $("verslist").querySelectorAll("[data-new]").forEach(b => { b.onclick = () => go("/update"); });
@@ -711,7 +711,7 @@ function updText(P, E){ // the card's title and its body (HTML), for a version b
   if(P && P.state=="preparing") return ["Getting campy "+P.to+" ready", "<p>"+esc(P.text)+"…</p><p class='muted'>Nothing is changed yet. You can start a recording: that stops this.</p>"];
   if(P && P.state=="refused") return ["campy "+P.to+" can't be used from here", "<p>"+esc(P.text)+"</p>"+(P.unfit ? "<p>Stay with the version you have for now, and don't update by hand: campy would stop working here. If it names a config of yours, change what it says, press OK, then try again. Otherwise tell campy's developers.</p>" : "")];
   if(P && P.state=="closing") return ["Switching to campy "+P.to, "<p>The panel closes…</p>"];
-  if(P) return ["Use campy "+P.to+" now?", "<p>campy <b>"+esc(P.to)+"</b> is on this computer. campy <b>"+esc(P.from)+"</b> stays too, untouched"+(P.kind=="update" ? ": if you don't like "+esc(P.to)+", go back to it with one click" : ", so you can switch again")+". Later, "+AGAIN+".</p>"+
+  if(P) return ["Use campy "+P.to+" now?", "<p>campy <b>"+esc(P.to)+"</b> is on this computer. campy <b>"+esc(P.from)+"</b> stays too, untouched"+(P.kind=="update" ? ". If you don't like "+esc(P.to)+", you can go back" : ". You can switch again")+" at any time: "+AGAIN+".</p>"+
     "<p class='muted'>To switch, the panel closes for a minute or two and opens again by itself. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are.</p>"+
     "<h3>Settings whose default is different</h3><ul>"+(P.defaults==null ? "<li>"+tag("read","warn")+" They could not be read: see What changed.</li>" : P.defaults.length ? P.defaults.map(d => "<li>"+tag("read","warn")+" <b>"+esc(d.key)+"</b>: "+esc(d.was)+" now, "+esc(d.now)+" with "+esc(P.to)+", where a config doesn't set it. "+esc(d.effect)+"</li>").join("") : "<li>"+tag("none","ok")+" Your recordings are made as before.</li>")+"</ul>"+
     "<h3>What will run it</h3><ul>"+P.envs.map(e => "<li>"+tag("ok","ok")+" "+esc(e.label)+(e.packages.length ? ", with "+esc(e.packages.join(", "))+" added" : "")+"</li>").join("")+"</ul>"+(P.notes.length ? "<h3>Good to know</h3>"+some(P.notes) : "")];

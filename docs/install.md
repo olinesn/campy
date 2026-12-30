@@ -104,11 +104,11 @@ For each encoder the config's cameras use, it records a short test ramp of every
 
 ## Updating campy
 
-campy never updates itself: it stays at the version you installed until you press **Update** or type the commands below.
+A new version of campy is installed **next to** the one you have, each in a folder of its own. You choose which one is used, and if you don't like the new one, you go back to the old one with one click. campy never installs or switches anything by itself: only when you press the button or type the command below.
 
-**How you hear of a new version.** On campy newer than 2.14.0, the [panel](recording-a-session.md) says `campy 2.16.0 is out` (with the new version's number) near the top of its page, while nothing records. **What changed** opens the release's page and **How to update** this one. **Skip this version** says nothing more until the next version.
+**How you hear of a new version.** On campy newer than 2.14.0, the [panel](recording-a-session.md) says `campy 2.16.0 is out` (with the new version's number) near the top of its page, while nothing records. **What changed** opens the release's page and **How this works** this one. **Skip this version** says nothing more until the next version.
 
-![The line on the panel's page: campy 2.16.0 is out, this computer has 2.15.0, with What changed, How to update, Update and Skip this version](images/panel-newer-release.png)
+![The line on the panel's page: campy 2.16.0 is out, this computer has 2.15.0, with What changed, How this works, Install 2.16.0 next to 2.15.0, and Skip this version](images/panel-newer-release.png)
 
 You can also ask at any time, in a terminal with campy's environment active (campy 2.14.0 and older don't have this command yet: if it is `not recognized`, or `command not found`, though the prompt starts with `(campy)`, yours is one of those: update it [by hand](#updating-by-hand), this once):
 ```
@@ -116,20 +116,42 @@ campy-update --check
 ```
 After a check has found a newer version, `campy-acquire` also says so in one line, once a recording has ended well.
 
-**Before you update,** read what changed, on the [releases page](https://github.com/olinesn/campy/releases), for every release newer than yours (`pip show campy` says which you have), including what a release asks you to do after installing it. Update between experiments, not during one.
+**Before you use a new version,** read what changed, on the [releases page](https://github.com/olinesn/campy/releases), for every release newer than yours (the panel's top right corner says which you have), including what a release asks you to do after installing it. Switch between experiments, not during one.
 
 ### With the panel's button
 
-Open the panel (the **campy recording** icon, or, in a terminal with campy's environment active, in the folder that holds your config (after [Getting started](getting-started.md), `cd campy`): `campy-session panel my_camera.yaml`), and press **Update**. Nothing changes yet: campy downloads the new version, tries it in a folder of its own, and then says what the update will do.
+Open the panel (the **campy recording** icon, or, in a terminal with campy's environment active, in the folder that holds your config (after [Getting started](getting-started.md), `cd campy`): `campy-session panel my_camera.yaml`), and press **Install 2.16.0 next to 2.15.0**. campy downloads the new version into a folder of its own and tries it. The version you have stays in use. Then it asks whether to use the new one:
 
-![The panel's page before an update: the settings whose default changes, the environments it updates, and the buttons Update now and Not now](images/panel-update-ready.png)
+![The panel's page once a new version is installed: Use campy 2.16.0 now?, that 2.15.0 stays, the settings whose default is different, the environments that will run it, and the buttons Use 2.16.0 now and Not now](images/panel-update-ready.png)
 
 (An example: the setting and the package in this picture are made up.)
 
-- **Settings whose default changes:** these change your recordings when your config doesn't set them. To keep the old behaviour, set the old value in your config.
-- **What it updates:** every Python environment on this computer that runs this copy of campy, the one for live tracking too. An environment it can't update is named, with the command to type.
+- **Settings whose default is different:** these change your recordings when your config doesn't set them. To keep the old behaviour, set the old value in your config.
+- **What will run it:** every Python environment on this computer that runs the version in use now, the one for live tracking too.
+- **Good to know,** when there is something: an environment it can't change, with the command to type, for example.
 
-Press **Update now**. The panel closes, the page shows each step, and the panel opens again by itself, usually within a few minutes. On Windows, a second black window opens for the update: leave it open, since the panel runs in it afterwards. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are.
+Press **Use 2.16.0 now**. The panel closes, the page shows each step, and the panel opens again by itself, usually within a minute or two. On Windows, a second black window opens for this: leave it open, since the panel runs in it afterwards. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are. **Not now** leaves the old version in use; the new one stays installed for later.
+
+### Going back, and switching between versions
+
+**Right after switching,** the panel's page has a button for it: **Go back to 2.15.0**.
+
+**At any later time,** click the version number at the top right of the panel's page. It lists every version on this computer, says which is in use, and has a **Use** button for each of the others:
+
+![The list behind the version number: 2.16.0 in use, 2.15.0 with the button Use 2.15.0, and each one's folder](images/panel-versions.png)
+
+Either way, campy tries that version first, says what will be different, and asks. Neither needs the internet.
+
+**In a terminal,** with the panel closed and campy's environment active:
+```
+campy-update --versions
+campy-update --use 2.15.0
+```
+The first lists the versions, the second switches to one. (`campy-update --back` switches to the one that was in use before.)
+
+**What the versions share.** All of them run in the same Python environments, because camera software such as PySpin is installed there by hand. So a new version may add a package that is missing, which then stays, but never replaces one you have. If it needs that, it says so, and gives the command for doing it yourself.
+
+**Where they are.** Next to the `campy` folder that `git clone` made, in `campy-versions`: `campy-versions/2.16.0`, for example, 15 to 60 MB each. A version that isn't in use can be deleted there. Keep the first folder, `campy`: your configs may be in it.
 
 ### With one command
 
@@ -138,13 +160,13 @@ Without the panel, or with the panel closed, in a terminal: go to the folder tha
 conda activate campy
 campy-update
 ```
-It says the same as the page does, then asks `Go on? [y/N]`: type `y` and press Enter (Enter alone changes nothing). Wait for `Done: campy 2.16.0.`
+It installs the newest release next to yours, says the same as the page does, then asks `Use campy 2.16.0 now? [y/N]`: type `y` and press Enter (Enter alone keeps the version in use). Wait for `Done: campy 2.16.0 is in use.`
 
-### If it fails, and going back
+### If it fails, or is cut off
 
-**If a step fails,** campy puts back the version you had, checks that it works as before, and says what went wrong and where the log is.
+**If a step fails,** campy goes back to the version you had, checks that it works as before, and says what went wrong and where the log is.
 
-**If an update is cut off,** by a power cut for example, the page and `campy-update` say that it `didn't finish`. Go back before you record: press **Go back** on the page. If the page doesn't open, or that doesn't help, close the panel, open a terminal (on Windows, Miniforge Prompt), type `conda activate campy`, then this line, then `y`. On Windows:
+**If switching is cut off,** by a power cut for example, the page and `campy-update` say that it `didn't finish`. Both versions are still complete; a Python environment may be without campy. Before you record, press **Go back to 2.15.0** on the page. If the page doesn't open, or that doesn't help, close the panel, open a terminal (on Windows, Miniforge Prompt), type `conda activate campy`, then this line, then `y`. On Windows:
 ```
 python "%USERPROFILE%\.campy\updates\back\updater.py" --back
 ```
@@ -152,25 +174,24 @@ On a Mac or Linux:
 ```
 python ~/.campy/updates/back/updater.py --back
 ```
-(It is a copy of the way back that each update keeps for this, and works when campy itself doesn't start.) Then update again if you like.
-
-**To take a finished update back:** press **Go back to 2.15.0** on the panel's page, which is there after an update until someone presses **OK**. Later, close the panel, and in a terminal with campy's environment active type `campy-update --back`, then `y`. Neither needs the internet. The panel then says nothing more about the version you went back from; `campy-update` still installs it when you want it. (After an update that was cut off, it does offer that version again.)
+(It is a copy of the way back that is kept for this, and works when campy itself doesn't start.) Then try the new version again if you like.
 
 ### When it says it can't
 
 It changes nothing, and says why:
 
 - **A program of campy's is running,** a recording, a step after one, a copy, or (for the command) the panel: let it finish, or close it, and try again.
-- **A file that came with campy was changed,** often an example config. Keep your version under a new name, then put the original back: [Files of campy's that you changed](#files-of-campys-that-you-changed), below. Then, on the page, press **OK** and **Update** again.
-- **The new version doesn't work on this computer,** needs a newer Python, or no longer takes one of your configs. Stay with the version you have, and don't update by hand: campy would stop working. If it names a config of yours, change the line it names, then try again (on the page, **OK**, then **Update**). Otherwise please [say so](https://github.com/olinesn/campy/issues), with the message.
+- **A file that came with campy was changed,** often an example config: a new version wouldn't have your change. Keep your version under a new name, then put the original back: [Files of campy's that you changed](#files-of-campys-that-you-changed), below. Then, on the page, press **OK**, and try again.
+- **The new version doesn't work on this computer,** needs a newer Python, or no longer takes one of your configs. Stay with the version you have, and don't update by hand: campy would stop working. If it names a config of yours, change the line it names, then try again. Otherwise please [say so](https://github.com/olinesn/campy/issues), with the message.
+- **It needs another version of a package that you have,** or one that would get in front of it. The new version is installed, and it says what to type if you want to use it all the same; campy can't put the old package back afterwards.
 - **GitHub can't be reached.** Try again later.
 - **campy's folder didn't come from `https://github.com/olinesn/campy`,** isn't a git clone, has changes of its own that were committed, or can't be written to by you: ask whoever installed it.
 
-It moves any copy of campy that is simply older than the release, whatever branch it is on, to the release and no further.
+It works from any copy of campy that is simply older than the release, whatever branch it is on.
 
 ### Updating by hand
 
-You need this once, on campy 2.14.0 or older, which has no **Update** button.
+You need this once, on campy 2.14.0 or older, which has no **Install** button. It replaces the version you have, in the same folder.
 
 **To update,** close the panel, with nothing recording. Open a new terminal (on Windows, Miniforge Prompt) and go into your `campy` folder, the one `git clone` made:
 
@@ -218,12 +239,12 @@ and, if you have it, in the environment for live tracking, `pip install --no-dep
 
 ### Files of campy's that you changed
 
-campy's own files, such as the example configs, are replaced by an update, so it stops when one was edited, rather than lose your edit. For each file it names, keep your version under a new name, then put the original back. Open a terminal (on Windows, Miniforge Prompt) and go into your `campy` folder, as under [Updating by hand](#updating-by-hand). For `configs/campy_config_1cam_flir.yaml`, say, on Windows (type `\` where the message has `/`):
+A new version has campy's own files, such as the example configs, as they were released, without your edits, so campy asks you to keep an edited one under a name of your own first. For each file it names, keep your version under a new name, then put the original back. Open a terminal (on Windows, Miniforge Prompt) and go into your `campy` folder, as under [Updating by hand](#updating-by-hand). For `configs/campy_config_1cam_flir.yaml`, say, on Windows (type `\` where the message has `/`):
 ```
 copy configs\campy_config_1cam_flir.yaml my_flir.yaml
 git checkout -- configs\campy_config_1cam_flir.yaml
 ```
-(On a Mac or Linux, `cp` instead of `copy`, and `/` as printed.) Then update again, and record with your copy from now on, `my_flir.yaml` here: the original has the example's settings again. If a config names a file you did this to, change it to your copy's name there: with a Basler camera, `cameraSettings:` names a `.pfs` file. If a desktop icon opens one, make the icon again for your copy ([For the person who sets up the rig](recording-a-session.md#for-the-person-who-sets-up-the-rig)).
+(On a Mac or Linux, `cp` instead of `copy`, and `/` as printed.) Then try again, and record with your copy from now on, `my_flir.yaml` here: the original has the example's settings again. If a config names a file you did this to, change it to your copy's name there: with a Basler camera, `cameraSettings:` names a `.pfs` file. If a desktop icon opens one, make the icon again for your copy ([For the person who sets up the rig](recording-a-session.md#for-the-person-who-sets-up-the-rig)).
 
 ### What the panel's check sends
 

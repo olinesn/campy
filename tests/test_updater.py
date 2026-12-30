@@ -1001,8 +1001,8 @@ def test_what_the_page_says_of_the_versions():
 		")) out[k] = updText(v[0], v[1]); console.log(JSON.stringify(out));")
 	title, body = out["ready"]
 	assert title == "Use campy 2.16.0 now?" and "h264 now, &lt;b&gt;hevc with 2.16.0" in body and "with aravis-cameras 0.1.5 added" in body and "x can't" in body
-	assert "<b>2.15.0</b> stays too, untouched: if you don't like 2.16.0, go back to it with one click" in body and "click the version number" in body
-	assert out["ready back"][0] == "Use campy 2.15.0 now?" and "so you can switch again" in out["ready back"][1]
+	assert "<b>2.15.0</b> stays too, untouched. If you don't like 2.16.0, you can go back at any time: click the version number" in body
+	assert out["ready back"][0] == "Use campy 2.15.0 now?" and "You can switch again at any time" in out["ready back"][1]
 	assert "Your recordings are made as before" in out["no defaults"][1] and "could not be read" in out["unread"][1]
 	assert "a &lt;file&gt; was changed" in out["refused"][1] and "by hand" not in out["refused"][1]
 	assert "don't update by hand" in out["unfit"][1] and "a config of yours" in out["unfit"][1]
