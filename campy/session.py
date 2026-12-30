@@ -239,13 +239,14 @@ BOX = {
 	"ready_timeout_s": ((int, float), 30, "how long to wait for campy-box to set the board up"),
 	"end_recording": ((bool,), False, "when the task ends by itself (its end: trials or minutes, or an end: true "
 		"state), stop the recording too; false: the recording goes on to its own end"),
-	"all_cameras": ((bool,), False, "with triggerController: box: true: the board's camera pulses start only if every "
-		"camera is ready, else the recording gets no frames (and an alert says so); false: once campy-acquire stops "
-		"waiting for the cameras (readyTimeoutSec), with those that are ready, the others named in a critical alert. "
-		"requireAllCameras, campy's setting for any trigger, ends such a recording at once instead of leaving it without "
-		"frames; where the config says it (True or False), it decides, and this is not read"),
+	"all_cameras": ((bool,), False, "the older name, with triggerController: box, of campy's setting for any trigger, "
+		"requireAllCameras. true: no recording unless every camera is ready (it ends at once, SpikeGLX's run and the audio "
+		"too); false: once campy-acquire stops waiting for the cameras (readyTimeoutSec), the board's camera pulses start "
+		"with those that are ready, the others named in a critical alert. Where the config says requireAllCameras (True or "
+		"False), that decides, and this is not read"),
 	"args": ((list,), [], "more campy-box options, as a list"),
 	}
+BY_BOX = "by the config's box.all_cameras: true" # where requireAllCameras came from (Config.Resolve)
 VIEW["python"] = ((str,), "", "the python that runs campy-live-view (default: campy-live's, when the config has a "
 	"live: section or campy-live's environment is registered; else this one)")
 POST_DEFAULTS = {key: default for key, (kinds, default, _) in POST.items()}
@@ -547,6 +548,16 @@ class Config:
 			for name, _, _ in sets:
 				if name not in self.switched_off:
 					self.switched_off.append(name)
+		box = resolved.sections.get("box")
+		if isinstance(box, dict) and box.get("all_cameras") is True and \
+				resolved.sources["requireAllCameras"].kind == configurator.Source.DEFAULT and \
+				configurator.Board(resolved.params["triggerController"]) == "box":
+			# The older setting, for a box's board alone: requireAllCameras, where nothing else says that one. So campy-acquire,
+			# campy-box, the page and the saved configs all have one answer
+			by = resolved.section_sources.get("box", {}).get("all_cameras")
+			resolved.params["requireAllCameras"] = True
+			resolved.sources["requireAllCameras"] = configurator.Source(getattr(by, "kind", configurator.Source.FILE),
+				getattr(by, "path", None), getattr(by, "line", None), note=BY_BOX)
 		return resolved
 
 	def Value(self, key, default=None):
@@ -555,16 +566,12 @@ class Config:
 
 	def AllCameras(self):
 		"""
-		Whether a recording gets pulses only with every camera ready. One answer
-		from two settings: requireAllCameras where the config, its profile or the
-		command line says it, True or False; else box.all_cameras, the older one,
-		for a box's board alone. So the two can't contradict each other.
+		Whether there is a recording only with every camera ready. One answer
+		from two settings (Resolve): requireAllCameras where the config, its
+		profile or the command line says it, True or False; else box.all_cameras,
+		the older one, for a box's board alone. So the two can't contradict each other.
 		"""
-		from campy import configurator
-		if self.resolved.sources["requireAllCameras"].kind != "default":
-			return bool(self.Value("requireAllCameras"))
-		return self.box is not None and bool(self.box["all_cameras"]) and \
-			configurator.Board(self.Value("triggerController", "arduino")) == "box"
+		return bool(self.Value("requireAllCameras"))
 
 	def DisplayRate(self):
 		# displayFrameRate: the view's frames per second without tracking; 0, no view unless view: says so
@@ -1145,6 +1152,12 @@ class Session:
 		self.acquireConfig = os.path.join(self.logs, "campy-acquire.yaml")
 		if not self.config.video:
 			return folder # no campy-acquire
+		from campy import calibrate
+		try:
+			calibrate.WriteBoard(folder, self.config.Value("videoFilename", ""), self.config.post)
+		except Exception as e: # whatever is wrong with it, the recording goes on
+			self.Problem("board.toml couldn't be written into {} ({}): campy-live-view won't show the board's coverage."
+				.format(folder, e))
 		with open(self.acquireConfig, "w", encoding="utf-8") as f:
 			f.write("# What campy-acquire ran{}.\n".format(" (liveFeed on: campy-session reads it)" if self.config.Feed()
 				and not self.config.Value("liveFeed") else ""))
@@ -1501,6 +1514,8 @@ class Session:
 		campy-acquire has sent the alert; it is sent here if it could not.
 		"""
 		self.Problem(self.refused["why"])
+		if self.config.resolved.sources["requireAllCameras"].note == BY_BOX:
+			Say("(requireAllCameras is on here {}.)".format(BY_BOX))
 		if self.devices is not None:
 			self.devices.Step("Cameras", "failed", "; ".join("{}: {}".format(name, why) for name, why in
 				self.refused["missing"].items()) or self.refused["why"])

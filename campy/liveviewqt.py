@@ -440,6 +440,12 @@ class Window(QtWidgets.QWidget):
 		self.alerts.setStyleSheet("QLabel { background: #3a1212; border: 1px solid #ff2828; padding: 4px; }")
 		self.alerts.hide()
 		column.addWidget(self.alerts)
+		self.coverage = QtWidgets.QLabel() # a calibration recording's coverage of the board: enough, or what is missing
+		self.coverage.setWordWrap(True)
+		self.coverage.setTextFormat(Qt.RichText)
+		self.coverage.setStyleSheet("QLabel { font-size: 15px; border: 1px solid #555; padding: 6px; }")
+		self.coverage.hide()
+		column.addWidget(self.coverage)
 		self.strips = QtWidgets.QLabel() # the tracking strip (Viewer.Strips), drawn as the OpenCV panel's
 		self.strips.hide()
 		column.addWidget(self.strips)
@@ -590,6 +596,9 @@ class Window(QtWidgets.QWidget):
 		alerts = self.viewer.Alerts()
 		self.alerts.setText(Html(alerts))
 		self.alerts.setVisible(bool(alerts))
+		coverage = self.viewer.CoverageText()
+		self.coverage.setText(Html(coverage))
+		self.coverage.setVisible(bool(coverage))
 		ratio = self.devicePixelRatioF()
 		image = self.viewer.Strips(int(round((PANEL_WIDTH - 24) * ratio)))
 		if image is None:

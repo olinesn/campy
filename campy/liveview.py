@@ -277,6 +277,7 @@ BOX = (25, 25, 25)
 BUTTON_ON = (90, 70, 20) # a button that is on (BGR: dark blue)
 PICKED = (255, 200, 80) # the outline of the camera picked, in the grid (light blue)
 WARN = (40, 40, 255) # what is wrong: red
+COVERED, UNCOVERED = (90, 230, 90), (60, 200, 255) # a calibration's coverage: enough (green), not yet (yellow)
 FINE = (90, 200, 90) # green
 FAIR = (0, 200, 230) # yellow
 NO_3D = (75, 75, 75)
@@ -915,6 +916,63 @@ PLACE_MM = 10.0 # Places: the animals' middles, by the cube this wide (mm) each 
 PLACES = 20000 # Places: cubes kept at most (mice in a 25 x 46 cm box went through 2,000-2,900 in 5-11 minutes)
 PLACE_MOST = 30 # Places.Floor: a cube counts as at most this many middles (1 s of one mouse at 30 a second)
 FLOOR_SPREAD_MM = 70.0 # Places.Floor: levelled once the middle half of the places spans this much (mm) its narrower way
+
+
+def DrawCoverage(tile, covered, c, shape, scale, origin, words=None):
+	"""
+	The board's coverage on camera c's tile: the parts of its picture the board has been in, tinted green, the corners
+	found now, and at its foot what it has and still needs. covered: boardcoverage.Watcher's Snapshot; shape: the
+	frame's; scale, origin: the tile's (Zoom.Window).
+	"""
+	judged, cells, corners = covered
+	h, w = tile.shape[:2]
+	n = cells[c].shape[0]
+	tint = np.zeros((n, n, 3), np.uint8)
+	tint[cells[c] > 0] = (0, 70, 0)
+	# Cell (column, row) of the picture to the tile's pixels, whatever its zoom: pixel centres half a pixel in
+	(kx, ky), (ox, oy) = np.broadcast_to(scale, 2), origin
+	sx, sy = shape[1] / n * kx, shape[0] / n * ky
+	to = np.array([[sx, 0, (sx - 1) / 2 - ox * kx], [0, sy, (sy - 1) / 2 - oy * ky]], float)
+	cv2.add(tile, cv2.warpAffine(tint, to, (w, h), flags=cv2.INTER_NEAREST), dst=tile)
+	if corners[c] is not None:
+		for ok, at in zip(*Points(corners[c], scale, origin)):
+			if ok:
+				cv2.circle(tile, at, 2 << SHIFT, COVERED, -1, cv2.LINE_AA, SHIFT)
+	camera = judged["cameras"][c]
+	y = h - 8
+	needs = camera["needs"]
+	Text(tile, "needs " + ", ".join(needs) if needs else "covered", (PAD, y), UNCOVERED if needs else COVERED, 0.5,
+		words=words)
+	Text(tile, camera["has"], (PAD, y - 20), TEXT, 0.45, words=words)
+
+
+def PairTable(judged, width):
+	"""
+	The views each pair of cameras shares, as a table width px wide (BGR): green with enough for calibrat3 to place one
+	from the other, yellow with some, red with none.
+	"""
+	names = [c["name"] for c in judged["cameras"]]
+	n, enough = len(names), judged["limits"]["shared"]
+	label = 92
+	cell = max(14, min(44, (width - label) // max(1, n)))
+	img = np.empty((18 * (n + 2), width, 3), np.uint8)
+	img.fill(BOX[0])
+	Text(img, "Views shared by each pair (needs {})".format(enough), (2, 12), TEXT, 0.4, box=False)
+	for a in range(n):
+		y = 18 * (a + 2)
+		Text(img, names[a][:12], (2, y + 13), TEXT, 0.38, box=False)
+		Text(img, str(a), (label + a * cell + cell // 2 - 4, 31), DIM, 0.38, box=False)
+		for b in range(n):
+			x = label + b * cell
+			if a == b:
+				continue
+			k = judged["pairs"][a][b]
+			color = (40, 110, 40) if k >= enough else (20, 110, 130) if k else (40, 40, 130)
+			cv2.rectangle(img, (x + 1, y + 1), (x + cell - 2, y + 16), color, -1)
+			(tw, _), _ = cv2.getTextSize(str(k), FONT, 0.36, 1)
+			if tw < cell:
+				Text(img, str(k), (x + (cell - tw) // 2, y + 13), TEXT, 0.36, box=False)
+	return img
 
 
 class Trail:
@@ -1947,6 +2005,10 @@ class Viewer:
 		self.showAudio = False
 		self.audioShowMs = deque(maxlen=KEPT) # the window's showing of its picture (Qt's), not in drawMs
 		self.audioPaintMs = deque(maxlen=KEPT) # ... and Qt's painting of it (liveviewqt.AudioView)
+		# A calibration recording's coverage of the board (campy/boardcoverage.py), found by a thread of its own
+		self.board = None # boardcoverage.Watcher, while such a recording's feed is there
+		self.covered = None # its last Snapshot: the recording's result stays on the panel after it ended
+		self.boardFailed = None # and why its Watcher had stopped by then, or None
 		if args.audio:
 			self.ToggleAudio()
 
@@ -1971,6 +2033,7 @@ class Viewer:
 				self.ended = True
 				self.endedAt, self.lost = {}, {}
 				Say("The recording ended.")
+				self.StopBoard()
 				self.FinishCage("the recording ended") # a cage being drawn isn't lost with the recording
 			else:
 				for c, (reader, gone) in enumerate(zip(self.readers, ended)):
@@ -2049,6 +2112,38 @@ class Viewer:
 			self.recording = RecordingFolder(there)
 			Say("Live feed: {}. Bookmarks (m) go to {}.".format(", ".join("{} {}x{}".format(r.cameraName or r.name,
 				r.shape[1], r.shape[0]) for r in there), self.bookmarks.Where(self.recording)))
+			self.StartBoard(readers)
+
+	def StartBoard(self, readers):
+		# A calibration recording's coverage: its folder holds the board.toml calibrat3 will read (calibrate.WriteBoard),
+		# or --board names one. Every camera must be there: one missing from the start is said by its tile
+		self.board = self.covered = self.boardFailed = None
+		path = self.args.board or (os.path.join(self.recording, "board.toml") if self.recording else "")
+		if not self.args.coverage or not path or not (self.args.board or os.path.isfile(path)) or \
+				any(isinstance(r, GoneReader) for r in readers):
+			return
+		from campy import boardcoverage
+		try:
+			board = boardcoverage.ReadBoard(path)
+			self.board = boardcoverage.Watcher([r.name for r in readers], board, self.recording, say=Say).Start()
+		except boardcoverage.BoardError as e:
+			Say("The board's coverage can't be shown: {}.".format(e))
+		else:
+			Say("A calibration recording: how well the board covers each camera is shown ({}, from {}).".format(
+				boardcoverage.DescribeBoard(board), path))
+
+	def StopBoard(self):
+		if self.board is not None:
+			self.board.Stop()
+			self.covered = self.board.Snapshot() or self.covered
+			self.boardFailed = self.board.failed # what an ended recording's coverage is shown with
+			self.board = None
+
+	def Coverage(self):
+		# The coverage now (boardcoverage.Watcher.Snapshot), or an ended recording's last; None when there is none
+		if self.board is not None:
+			self.covered = self.board.Snapshot() or self.covered
+		return self.covered
 
 	def LostText(self, c):
 		# The panel's line for camera c, lost
@@ -2462,6 +2557,7 @@ class Viewer:
 
 	def Close(self):
 		self.FinishCage("the view closed")
+		self.StopBoard()
 		if self.audio is not None:
 			self.audio.Stop()
 		for r in self.readers or ():
@@ -2664,6 +2760,7 @@ class Viewer:
 		self.cells = []
 		bad = self.Dimmed(row)
 		trailS = 0.0
+		covered = self.Coverage() if self.board is not None else None
 		for k, (c, frame) in enumerate(zip(shown, frames)):
 			y, x = layout.Cell(k)
 			words = self.words.Tile(("camera", k), y + oy, x + ox, *layout.tile) if self.words is not None else None
@@ -2675,6 +2772,8 @@ class Viewer:
 			if c in self.lost: # its last frame, not live: dimmed, and said across it
 				tile //= 3
 				self.LostMark(tile, c, words)
+			if covered is not None and c < len(covered[2]):
+				DrawCoverage(tile, covered, c, frame.image.shape, scale, origin, words)
 			text = self.Header(c, frame, row, cameraNames, calibNames, zoom, rig)
 			header = TextBox(text, (PAD, PAD + 12), 0.5, words)
 			health = time.perf_counter()
@@ -3166,7 +3265,8 @@ class Viewer:
 		ended (its last 10 s are not now's).
 		"""
 		if self.tracking is None or self.ended:
-			return None
+			covered = self.Coverage()
+			return PairTable(covered[0], width) if covered is not None else None
 		got = self.tracking.Arrays()
 		animals = self.tracking.animals or (got[1].shape[1] if got is not None else 0)
 		sw = width - STRIP_LABEL
@@ -3221,6 +3321,25 @@ class Viewer:
 		Text(img, "now", (width - 24, y), DIM, 0.35, box=False)
 		return img
 
+	def CoverageText(self):
+		# A calibration recording's coverage, for the top of the panel: enough or not, and what is missing, or to
+		# record it again
+		covered = self.Coverage()
+		if covered is None:
+			return []
+		judged = covered[0]
+		if judged.get("again"): # a camera lost frames: no more of the board helps
+			return [(judged["says"], WARN)] + [("- " + text, TEXT) for text in judged["missing"]]
+		if self.board is not None and self.board.failed and not judged["enough"]:
+			return [("The board's coverage stopped ({}): it counts no more. The recording goes on.".format(
+				self.board.failed), WARN)]
+		notes = [(text, UNCOVERED) for text in judged.get("notes", ())]
+		if judged["enough"]:
+			failed = self.board.failed if self.board is not None else self.boardFailed
+			return [(judged["says"], COVERED)] + notes + ([("Its watch over the cameras stopped then ({}): a frame lost since "
+				"isn't seen.".format(failed), WARN)] if failed else [])
+		return [(judged["says"], UNCOVERED)] + [("- " + text, TEXT) for text in judged["missing"]] + notes
+
 	def RigText(self):
 		# The rig's line for the panel: how long the recording has gone, each camera's frames a second, how far
 		# apart their host times are, and what they lost since the view began
@@ -3241,7 +3360,7 @@ class Viewer:
 
 	def PanelText(self, row):
 		# The panel's lines, (text, colour): the rig, the row drawn, campy-live, and the keys
-		lines = self.CageText()
+		lines = (self.CoverageText() if self.panel else []) + self.CageText() # Qt's window has it at its panel's top
 		rig = self.RigText()
 		if rig is not None:
 			lines.append(rig)
@@ -3809,6 +3928,10 @@ def ParseArgs(argv=None):
 		"kHz (mice's ultrasonic calls: 30-110 kHz; the high end at most the file's Nyquist, 125 kHz at 250 kHz).")
 	p.add_argument("--audio-range-db", type=float, default=liveaudio.RANGE_DB, help="The spectrogram's colours: black "
 		"at each channel's floor, white this many dB above it.")
+	p.add_argument("--coverage", action=argparse.BooleanOptionalAction, default=True, help="In a calibration recording "
+		"(its folder holds a board.toml, which campy writes there when the calibrate step will calibrate it), show how "
+		"well the board has covered each camera and which cameras share too few views of it.")
+	p.add_argument("--board", default="", help="A board.toml to look for in any recording, instead of its folder's.")
 	p.add_argument("--bookmarks", default="campy-live-view_bookmarks.csv", help="The bookmarks' file (m) when the "
 		"cameras' feeds do not say the recording's folder (campy-acquire from before this campy); else bookmarks.csv "
 		"there.")

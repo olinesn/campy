@@ -67,8 +67,8 @@ which `campy-syncmatch` already reads as no hold).
 - **Start**: once every camera is ready. `campy-box` reads that from the recording's `session.json` (each camera's
   `ready`), as the panel does for the Pico, and starts the pulses. Nothing to press. (Since pull request 478: once
   campy-acquire stops waiting for the cameras, with those that are ready, as it starts its own trigger, and an alert
-  naming the others; `box.all_cameras: true` keeps every camera or nothing, and since December 2026
-  `requireAllCameras: True` does for any trigger, ending the recording at once.)
+  naming the others; `box.all_cameras: true` keeps every camera or nothing, as `requireAllCameras: True` does for any
+  trigger since December 2026, and both end the recording at once.)
 - **Stop**: the planned count; or a stop from the panel or Ctrl-C (`campy-box` asks the board to stop at the next
   period boundary, campy-acquire's stop file stops the cameras); or the recording's end.
 

@@ -105,6 +105,8 @@ A calibration recording (a `videoFilename` with "calibration" in it, so each cam
 - **`session.json`** has `"calibrationRecording": true` (`false` for any other recording), whatever the folder is called. (Not to be confused with `calibration` in [campy-live-session.json](#campy-live-sessionjson), which names the calibration a recording was tracked with.)
 - **The recording panel** shows a grey **Calibration recording** label at the top of the page, beside the folder's path, while it records and after. Below, the box about the recording that ended is titled **Previous calibration recording: …** (**After the calibration recording** while its steps run).
 
+A calibration recording that calibrat3 will calibrate (`post: calibrate:`) also holds `board.toml`, the board it looks for, from its start, and `calibration_coverage.json`, how well the board was shown to each camera, when `campy-live-view` was open ([Is it enough?](calibration.md#is-it-enough-the-boards-coverage-live)).
+
 Calibration folders named by the date and time only are older ones (campy 2.12.0 and before). They still work as before: a `live: calibration:` folder finds the newest calibration by date among old and new names alike, and calibrat3, `campy-cage` and LUC3D find a calibration's videos by `calibration_images/`, not by the folder's name.
 
 ## session.json
