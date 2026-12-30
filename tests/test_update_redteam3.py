@@ -243,12 +243,13 @@ def test_a_version_can_be_gone_back_to_weeks_later(world, since, when): # noqa: 
 
 # In the environment's own pip: as it copies the new package's last module. What started it goes too
 CUT = """
-import os, signal, sys
+import os, signal, subprocess, sys
 if os.path.exists(os.environ.get("THE_POWER_GOES", "")) and "--dry-run" not in sys.orig_argv and "install" in sys.orig_argv:
 	def hook(event, args):
 		if event == "open" and str(args[0]).endswith(os.path.join("campydep", "zones.py")) and "w" in str(args[1]):
-			os.kill(os.getppid(), signal.SIGKILL)
-			os.kill(os.getpid(), signal.SIGKILL)
+			installer = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(os.getppid())], stdout=subprocess.PIPE).stdout)
+			for pid in ([] if os.environ.get("ONLY_THE_WORK") else [installer]) + [os.getppid(), os.getpid()]:
+				os.kill(pid, signal.SIGKILL)
 	sys.addaudithook(hook)
 """
 
@@ -267,7 +268,7 @@ def package(world, version, files): # noqa: F811
 
 
 @POSIX
-@pytest.mark.parametrize("then", ["back", "on"])
+@pytest.mark.parametrize("then", ["back", "on", "the installer mends it"])
 def test_a_new_package_that_was_half_copied_is_taken_away_or_finished(world, then): # noqa: F811
 	python = world.Env(packages=True)
 	package(world, "2.0", {"campydep/__init__.py": "import nothing_yet\n", "campydep/reader/__init__.py": "version = '2.0'\n", "campydep/zones.py": "",
@@ -283,21 +284,25 @@ def test_a_new_package_that_was_half_copied_is_taken_away_or_finished(world, the
 	flag = world.tmp / "power"
 	flag.touch()
 	world.patch.setenv("THE_POWER_GOES", str(flag))
-	p = subprocess.run(updater.Launch(job), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+	mends = then.startswith("the installer") # only the work dies, not the installer that watches it
+	p = subprocess.run(updater.Launch(job), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
+		env=dict(os.environ, ONLY_THE_WORK="1" if mends else ""))
 	flag.unlink()
+	def left():
+		return [n for n in os.listdir(site) if "campydep" in n]
+	if mends:
+		assert p.returncode == 1 and world.Runs() == ["clone"] and not left(), p.stdout.decode()[-2000:]
+		assert updater.Last(str(world.clone))["sure"] and updater.Unfinished(str(world.clone)) is None
+		return
 	assert p.returncode == -signal.SIGKILL, p.stdout.decode()[-2000:]
 	stale(*updater.Both(job))
-	assert os.path.isdir(os.path.join(site, "campydep")) # left by the killed pip, which has written down nothing of it
-	assert updater.Unfinished(str(world.clone)) is None and world.Runs() == ["clone"] # campy itself hadn't begun to change
+	assert left() and updater.Unfinished(str(world.clone)) # a part of it, which pip has written down nothing of
 	if then == "on":
-		assert world.Run(world.Prepare("99.1.0"))[1]["ok"], world.out # what is left isn't somebody else's: not in the way
-		assert run(python, "-P", "-c", "import campydep.reader", ok=False)[0] and "nothing_yet" in run(python, "-P", "-c", "import campydep", ok=False)[1]
-		assert "campydep" in run(python, "-m", "pip", "list")
+		assert world.Run(world.Prepare(folder=world.Folder("99.1.0")))[1]["ok"], world.out
 	else:
-		updater.Begin(job) # cut off a moment later
-		run(python, "-m", "pip", "uninstall", "-q", "-y", "campy")
-		assert world.Run(world.Back())[1]["ok"] and world.Runs() == ["clone"], world.out
-		assert not [n for n in os.listdir(site) if "campydep" in n], "C2/C6: half a package is left, which Python takes for one"
+		assert world.Run(world.Back())[1]["ok"], world.out
+	assert world.Runs() == ["clone" if then == "back" else "99.1.0"]
+	assert not left() or then == "on", "C2/C6: half a package is left, which Python takes for one"
 
 
 # ---- lifecycle, 4: a borrowed pip, whose environment was deleted

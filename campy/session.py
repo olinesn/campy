@@ -1070,19 +1070,6 @@ def AcquireOptions():
 ACQUIRE = "import sys; sys.argv = ['campy-acquire'] + sys.argv[1:]; from campy.campy import Main; Main()"
 
 
-def AcquireOptions():
-	"""
-	Python's options for campy-acquire, started in this program's folder (a config's relative paths are from there).
-	python -c imports from that folder first. In the one that holds campy's clone (git clone makes a folder named campy), that
-	folder, which has no __init__.py, was taken for the package campy, and campy.campy for the package inside it: "cannot
-	import name 'Main' from 'campy.campy'". -P leaves the folder out. Not where this campy itself is: one that isn't installed
-	is found only there, and its campy-acquire must not be another, installed campy's.
-	(python -m campy.session does start there: an editable install finds campy's modules, but campy.__file__ is None.)
-	"""
-	here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-	return [] if os.path.samefile(os.getcwd(), here) else ["-P"]
-
-
 class Session:
 	"""One run of campy-session: run() starts the programs, waits, ends them, and returns campy-acquire's exit code."""
 

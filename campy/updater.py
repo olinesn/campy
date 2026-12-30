@@ -268,7 +268,10 @@ def Whole(job):
 	Which version the job's environments all have, whole: "to", "from" or "other"; None when they don't have the same one, or
 	one has none. Read from what pip wrote there, its list of files last: cheap, since the page asks each second.
 	"""
-	runs = [Runs(env["site"]) for env in job["envs"] if os.path.isfile(env["python"])]
+	envs = [env for env in job["envs"] if os.path.isfile(env["python"])]
+	if any(HalfThere(env) for env in envs):
+		return None
+	runs = [Runs(env["site"]) for env in envs]
 	if None in runs or not runs or any(not Same(runs[0], folder) for folder in runs):
 		return None
 	return next((side for side in ("to", "from") if Same(runs[0], job[side]["folder"])), "other")
@@ -1107,7 +1110,12 @@ def NewFolder(name):
 	# A folder for this switch; the oldest ones go, but for one that didn't finish
 	Home()
 	old = sorted(n for n in os.listdir(Folder()) if re.match(r"\d{8}-\d{6}-", n))
-	needed = {os.path.basename((Read(path) or {}).get("job") or "") for path in Inside(Folder()) if UNFINISHED.fullmatch(os.path.basename(path))}
+	needed = set()
+	for path in Inside(Folder()):
+		at = (Read(path) or {}).get("job") if UNFINISHED.fullmatch(os.path.basename(path)) else None
+		for env in (Read(os.path.join(at, "job.json")) or {}).get("envs", []) if at else []: # its packages may be an earlier one's
+			needed |= {os.path.relpath(wheels, Folder()).split(os.sep)[0] for wheels in (env.get("left"), env["adds"]["wheels"]) if wheels}
+		needed |= {os.path.basename(at)} if at else set()
 	for n in old[:-KEEP]:
 		if n not in needed:
 			shutil.rmtree(os.path.join(Folder(), n), ignore_errors=True)
@@ -1218,6 +1226,18 @@ def Files(env, wheel):
 						for program, module in re.findall(r"^\s*([^\s=#]+)\s*=\s*([\w.]+)", body, re.M):
 							out.append((os.path.join(env["scripts"], program + (".exe" if sys.platform == "win32" else "")), module.encode(), "made"))
 	return out
+
+
+def HalfThere(env):
+	"""Whether a pip that was stopped has left a part of a package it was adding: files, without the list that it writes last."""
+	for wheel in [wheel for wheels in (env.get("left"), env["adds"]["wheels"]) if wheels for wheel in Inside(wheels) if wheel.endswith(".whl")]:
+		with zipfile.ZipFile(wheel) as z:
+			names = [name for name in z.namelist() if not name.endswith("/") and not re.match(r"[^/]+\.data/", name)]
+		info = next(name.split("/")[0] for name in names if name.endswith(".dist-info/METADATA"))
+		if not os.path.isfile(os.path.join(env["site"], info, "RECORD")) and any(os.path.isfile(os.path.join(env["site"], *name.split("/")))
+				for name in names):
+			return True
+	return False
 
 
 def Its(path, data, how):

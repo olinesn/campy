@@ -499,12 +499,12 @@ def test_a_clone_in_a_folder_that_ends_in_brackets(world): # noqa: F811
 
 # In the environment's own pip: the power goes as pip deletes what it had put aside. The update that started it goes too
 CUT = """
-import os, signal, sys
+import os, signal, subprocess, sys
 if os.path.exists(os.environ.get("THE_POWER_GOES", "")) and "install" in sys.orig_argv and "-e" in sys.orig_argv:
 	def hook(event, args):
 		if event == "shutil.rmtree" and os.path.basename(str(args[0])).startswith("~ampy-"):
-			os.kill(os.getppid(), signal.SIGKILL)
-			os.kill(os.getpid(), signal.SIGKILL)
+			for pid in (int(subprocess.run(["ps", "-o", "ppid=", "-p", str(os.getppid())], stdout=subprocess.PIPE).stdout), os.getppid(), os.getpid()):
+				os.kill(pid, signal.SIGKILL) # the installer, the work it watches, and pip: the power
 	sys.addaudithook(hook)
 """
 

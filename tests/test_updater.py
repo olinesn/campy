@@ -1035,6 +1035,9 @@ def in_pip(world, python, do, times=1):
 # The process that does the work dies, pip with it: nothing says why. As by a crash, or the computer out of memory
 DIES = """if left:
 		open(flag, "w").write(str(left - 1))
+		import glob, shutil, sysconfig
+		for path in glob.glob(os.path.join(sysconfig.get_paths()["purelib"], "campy-*.dist-info")):
+			shutil.rmtree(path) # at the worst moment: the old campy is out, and the new one isn't in
 		if sys.platform == "win32":
 			import subprocess
 			subprocess.run(["taskkill", "/F", "/PID", str(os.getppid())])

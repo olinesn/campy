@@ -329,8 +329,12 @@ def test_the_folder_of_a_switch_that_didnt_finish_is_kept(world): # noqa: F811
 	world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
 	cut_off(world, job, first)
+	job["envs"][0]["adds"]["wheels"] = os.path.join(job["folder"], "packages-1", "wheels")
+	os.makedirs(job["envs"][0]["adds"]["wheels"])
+	updater.Begin(updater.Toward(job, "to")) # tried again, with the packages of the first one
 	for _ in range(updater.KEEP + 1): # campy-update --back, and n
 		world.Back()
+	assert os.path.isdir(job["envs"][0]["adds"]["wheels"]), "what finishing it needs was deleted"
 	assert os.path.isfile(os.path.join(job["folder"], "job.json")) and updater.Unfinished(str(world.clone)), "what says that it didn't finish was deleted"
 
 
