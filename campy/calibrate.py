@@ -36,6 +36,9 @@ folder:
                            lost_frames, each camera's
   logs/calibrate.log       what calibrat3 did, step by step
 
+With post: store_calibrations: in the config that recorded it, or --store, the
+calibration is stored in a shared folder too (campy/calibrationstore.py).
+
 campy-session runs it as the post step "calibrate" (post: calibrate:
 {calibrat3: <checkout>}), after remux and align. A live: calibration: that
 names a folder of such recordings uses the newest one's calibration.toml
@@ -768,9 +771,22 @@ def Main(argv=None):
 	p.add_argument("--force", action="store_true", help="make calibration.toml again when there is one")
 	p.add_argument("--set-aside", action="store_true", help="make nothing: this recording's calibration can't be used "
 		"(refused, failed or never made), and you choose to track with the older one until a new one is made")
+	p.add_argument("--store", default=None, help="a shared folder to store the calibration in too (default: post: "
+		"store_calibrations: of the config that recorded it)")
+	p.add_argument("--store-only", action="store_true", help="make nothing: store the calibration that is there already")
 	args = p.parse_args(argv)
 	if args.set_aside:
 		return SetAsideMain(os.path.abspath(args.folder))
+	from campy import calibrationstore
+	try:
+		store = calibrationstore.SettingOf(args.folder, args.store)
+		calibrationstore.Options(store)
+	except ValueError as e:
+		if args.store is not None or args.store_only:
+			p.error("--store: {}".format(e))
+		store = e # the recording's config can't be used for it: the calibration is made all the same, and Keep says so
+	if args.store_only:
+		return 0 if calibrationstore.ByHand(args.folder, store) else 1
 	if not args.calibrat3:
 		p.error("the following arguments are required: --calibrat3")
 	board = {k: getattr(args, k) for k in DEFAULT_BOARD}
@@ -779,7 +795,9 @@ def Main(argv=None):
 			headful=args.headful, force=args.force)
 	except CalibrateError as e:
 		print("campy-calibrate: {}".format(e), file=sys.stderr)
+		calibrationstore.Keep(args.folder, e, store, wait_s=calibrationstore.HAND_WAIT_S)
 		return 1
+	calibrationstore.ByHand(args.folder, store, summary)
 	return 0 if summary["ok"] else 1
 
 
