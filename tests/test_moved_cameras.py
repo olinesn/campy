@@ -459,6 +459,14 @@ def test_a_recording_that_couldnt_tell_takes_nothing_back(tmp_path, calibration)
 	assert calibrate.DoubtOf(calibration, SAME_DAY)["kind"] == "moved"
 
 
+def test_the_calibrations_text_stays_out_of_the_tracking_file(tmp_path, calibration):
+	# (it has the cameras themselves, and what it says of the recording has a size limit)
+	from campy import liveexport
+	folder = Recording(tmp_path, calibration, sets=5)
+	kept = liveexport.Provenance(str(folder), str(folder / "campy-live.npy"))["campy-live-session"]["calibration"]
+	assert "text" not in kept and kept["sha256"] == manifest.Sha256(str(calibration)) and kept["cameraNames"] == NAMES[:4]
+
+
 def test_a_check_by_hand_writes_nothing(tmp_path, calibration):
 	folder = Recording(tmp_path, calibration, ((2, "turned", 2.0),))
 	before = sorted(os.listdir(folder)), sorted(os.listdir(calibration.parent))
