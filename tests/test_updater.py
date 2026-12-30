@@ -605,6 +605,51 @@ def test_a_switch_cut_off_after_its_last_step_is_finished(world, monkeypatch):
 	assert update.Halfway() is None and update.Ended()["ok"] and update.Ended()["back"]["version"] == OLD
 
 
+@pytest.mark.parametrize("left", ["the old link", "the new record without its list", "both, and what was put aside"])
+@pytest.mark.parametrize("then", ["back", "on"])
+def test_what_a_stopped_pip_leaves_of_campy_is_taken_away(world, left, then):
+	# The old link alone: Python went on loading the old campy, with the new one said to be in use (29 December 2026)
+	python = world.Env()
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	site = run(python, "-P", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
+	old, = [n for n in os.listdir(site) if n.startswith("campy-") and n.endswith(".dist-info")]
+	links = [n for n in os.listdir(site) if n.startswith("__editable__") and "campy" in n]
+	assert links
+	cut_off(world, job)
+	if "aside" in left:
+		os.rename(os.path.join(site, old), os.path.join(site, "~" + old[1:]))
+	else:
+		shutil.rmtree(os.path.join(site, old))
+	if left != "the old link":
+		os.mkdir(os.path.join(site, "campy-99.1.0.dist-info"))
+		with open(os.path.join(site, "campy-99.1.0.dist-info", "METADATA"), "w") as f:
+			f.write("Metadata-Version: 2.1\nName: campy\nVersion: 99.1.0\n")
+		if left == "the new record without its list":
+			for name in links:
+				os.remove(os.path.join(site, name))
+	assert world.Runs() == [None] and updater.Unfinished(str(world.clone))
+	code, last = world.Run(world.Back() if then == "back" else world.Prepare(folder=world.Folder("99.1.0")))
+	assert code == 0 and last["ok"], world.out
+	loads = run(python, "-P", "-c", "from campy import strictjson; print(strictjson.__file__)").strip()
+	assert updater.Same(os.path.dirname(os.path.dirname(loads)), world.clone if then == "back" else world.Folder("99.1.0")), loads
+	assert world.Runs() == ["clone" if then == "back" else "99.1.0"] and not [n for n in os.listdir(site) if n.startswith("~")]
+
+
+def test_an_environment_whose_python_loads_another_campy_is_named(world):
+	# A link of somebody's own, before the installed campy: a switch wouldn't change what runs there
+	world.Env()
+	other = world.Env("other")
+	site = run(other, "-P", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
+	with open(os.path.join(site, "0-mine.pth"), "w") as f:
+		f.write(str(world.work) + "\n")
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	assert [e["label"] for e in job["envs"]] == ["the environment recording"]
+	note, = job["notes"]
+	assert "the environment other has campy {} installed, and Python loads another one there, from {}".format(OLD, world.work) in note
+
+
 @pytest.mark.alone
 def test_the_way_back_works_where_a_switch_was_cut_off_with_campy_uninstalled(world):
 	# pip takes the old campy out before it puts the new one in: cut off between the two, there is no campy-update command

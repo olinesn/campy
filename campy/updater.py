@@ -280,10 +280,27 @@ def Whole(job):
 def Runs(site):
 	"""The folder that an environment's campy runs from (pip install -e), when it is whole; else None."""
 	found = [path for path in Inside(site) if re.fullmatch(r"campy-[^-]+\.dist-info", os.path.basename(path).lower())]
-	if len(found) != 1 or not os.path.isfile(os.path.join(found[0], "RECORD")):
+	if len(found) != 1 or not os.path.isfile(os.path.join(found[0], "RECORD")) or Orphans(site):
 		return None
 	url = (Read(os.path.join(found[0], "direct_url.json")) or {}).get("url") or ""
 	return PathOf(url) if url.startswith("file:") else None
+
+
+def Orphans(site):
+	"""
+	What a pip that was stopped has left of campy: its record without the list that pip writes last, which no pip can uninstall;
+	and the links to a campy folder that no record lists, by which Python goes on loading that version.
+	"""
+	inside, out, listed = Inside(site), [], ""
+	for path in inside:
+		if re.fullmatch(r"campy-[^-]+\.dist-info", os.path.basename(path).lower()):
+			try:
+				with open(os.path.join(path, "RECORD"), encoding="utf-8") as f:
+					listed += f.read()
+			except OSError:
+				out.append(path)
+	return out + [path for path in inside if re.fullmatch(r"__editable__\.campy-.+\.pth|__editable___campy_.+_finder\.py", os.path.basename(path)) and
+		os.path.basename(path) not in listed]
 
 
 class Beat:
@@ -646,7 +663,11 @@ for d in metadata.distributions():
 		if key == "campy":
 			url = json.loads(d.read_text("direct_url.json") or "{}")
 			campy = {"version": d.version, "url": url.get("url"), "editable": bool(url.get("dir_info", {}).get("editable")), "beside": beside, "requires": d.requires or []}
-print("campy-ask:" + json.dumps({"prefix": sys.prefix, "site": sysconfig.get_paths()["purelib"], "scripts": sysconfig.get_paths()["scripts"],
+try:
+	here = util.find_spec("campy.strictjson")
+except Exception: # no campy at all
+	here = None
+print("campy-ask:" + json.dumps({"loads": here and here.origin, "prefix": sys.prefix, "site": sysconfig.get_paths()["purelib"], "scripts": sysconfig.get_paths()["scripts"],
 	"python": "%d.%d.%d" % sys.version_info[:3], "pip": util.find_spec("pip") is not None, "have": have, "campy": campy}))
 """
 
@@ -691,6 +712,11 @@ def Ask(python):
 		if line.startswith("campy-ask:"):
 			return dict(strictjson.loads(line[10:]), exe=python)
 	return None
+
+
+def Loads(asked):
+	"""The folder that an environment's Python really loads campy from, whatever its record says; None: from none."""
+	return os.path.dirname(os.path.dirname(asked["loads"])) if asked["loads"] else None
 
 
 def Same(a, b):
@@ -815,7 +841,13 @@ def Environments(root, live=(), others=(), half=None):
 		label, runs = Label(asked, live), next((v for v in here if Uses(asked, v["folder"])), None)
 		# One whose switch was cut off may have none of its own, and see another copy elsewhere (--system-site-packages)
 		none = asked["campy"] is None or not Same(os.path.dirname(asked["campy"]["beside"]), asked["site"])
-		if runs is not None and Same(runs["folder"], root) or python in begun and (runs is not None or none):
+		if python in begun and (runs is not None or none):
+			asked["label"] = label
+			found.append(asked)
+		elif runs is not None and not Same(Loads(asked) or "", runs["folder"]):
+			notes.append("{} has campy {} installed, and Python loads another one there, from {}: left as it is.".format(label, runs["version"],
+				Loads(asked)))
+		elif runs is not None and Same(runs["folder"], root):
 			asked["label"] = label
 			found.append(asked)
 		elif runs is not None: # somebody chose that
@@ -1309,7 +1341,9 @@ def Cleared(env, wheels):
 
 
 def Leftovers(site):
-	"""What a pip that was stopped had put aside of campy (~ampy-2.14.0.dist-info): Python may take it for campy."""
+	"""Takes away what a pip that was stopped has left of campy: Orphans, and what it had put aside (~ampy-2.14.0.dist-info)."""
+	for path in Orphans(site):
+		(Away if os.path.isdir(path) else os.remove)(path)
 	for path in Inside(site):
 		if os.path.basename(path).startswith("~") and path.endswith(".dist-info"):
 			try:
@@ -1535,6 +1569,8 @@ class Work:
 			if asked is None or not Uses(asked, want["folder"]) or asked["campy"]["version"] != want["version"]:
 				raise Failed("{} says it has campy {}, not {}".format(env["label"], ((asked or {}).get("campy") or {}).get("version"),
 					want["version"]))
+			if not Loads(asked) or not Same(Loads(asked), want["folder"]):
+				raise Failed("{} has campy {} installed, and Python loads campy from {} there".format(env["label"], want["version"], Loads(asked)))
 			works = Probe(env["python"], modules)
 			self.Log("{}: works: {} of {}. Not: {}".format(env["label"], sum(v is None for v in works.values()), len(works),
 				{k: v for k, v in works.items() if v is not None}))
@@ -1797,7 +1833,7 @@ def Switch(job, installer=None):
 				shows(back, "Going back to campy {}".format(job["from"]["version"]), why=result["why"], stop=False)
 				again = Attempt(back, installer)
 				if again["ok"]:
-					result = dict(result, at=again["at"], sure=True, lost=again["lost"], checked=not again["lost"])
+					result = dict(result, ok=False, at=again["at"], sure=True, lost=again["lost"], checked=not again["lost"])
 				else:
 					result = dict(result, why="{} Going back didn't work either: {}".format(result["why"], again["why"]))
 		try:
