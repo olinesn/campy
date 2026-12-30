@@ -63,6 +63,9 @@ def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world
 	stale(*updater.Both(job))
 	left = {"after": round(moment, 2), "runs": world.Runs(), "unfinished": updater.Unfinished(str(world.clone)) is not None}
 	print(json.dumps(left))
+	if os.environ.get("CAMPY_CRASHES_LOG"): # where each one fell, for whoever runs many
+		with open(os.environ["CAMPY_CRASHES_LOG"], "a") as f:
+			f.write(json.dumps(dict(left, done=p.returncode == 0, log=open(os.path.join(job["folder"], "log.txt")).read().count("\n> "))) + "\n")
 	assert left["unfinished"] or left["runs"] in (["clone"] * 2, ["99.1.0"] * 2), "half done, and nothing says so: {}".format(left)
 	with open(str(world.tmp / "icon.txt"), "wb") as f:
 		icon = subprocess.Popen([sys.executable, "-c", INSTALLER, os.path.dirname(updater.BackFile())], cwd=str(world.home), stdout=f, stderr=f)
