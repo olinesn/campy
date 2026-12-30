@@ -61,6 +61,7 @@ Next to them, under **Checks**, is a list of checks:
 
 - **ok** (green): fine.
 - **warning** (yellow): you can still record, but read it. The usual one: less free disk space than usual.
+- **A yellow box at the top of the page**, `3D may be wrong: ...` (from the first campy release after 2.14.0): the cameras' calibration was made from too little of the calibration board, so the animals' positions in 3D may be wrong. It comes back in the middle of the page when you press **Start recording**. Best press **Don't start: record the calibration again**, and record one first ([how](calibration.md#a-calibration-every-day-made-by-itself-calibrat3)). If you can't, ask the person in charge of the rig before you press **Start with it anyway**.
 - For ChronicRecord sessions the disk line instead compares the free space with what the chosen length needs, and a length that doesn't fit stops the start ([below](#chronicrecord-sessions-the-pico-and-spikeglx)).
 - **stops the start** (red): the recording can't start until it is fixed. Ask the person in charge of the rig.
 
