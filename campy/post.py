@@ -73,10 +73,21 @@ calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibra
          made first. A recording those can't be made for, or a calibration
          whose worst camera is over 1 px off, is refused: the step fails, and
          live tracking doesn't start with it, nor with an older one by itself
-         (campy/calibrate.py's Newest).
+         (campy/calibrate.py's Newest). It says which cameras moved since the
+         calibration before it.
          With post: store_calibrations:, it is then stored in that shared
          folder too (campy/calibrationstore.py), which the step waits for at
          most 10 s: what can't be stored yet is tried again by the panel.
+moved    whether a camera moved since the calibration that campy-live tracked
+         the recording in 3D with, by the animals themselves
+         (campy/movedcameras.py): each camera is hidden in turn, and where
+         the others put the animals is compared with where it saw them. The
+         result goes into the folder (moved_cameras.json) and beside that
+         calibration (<calibration>.moved.json), so that the next start
+         asks about it (calibrate.DoubtOf); a later recording with every
+         camera in place takes it back. A few seconds. Skipped without
+         campy-live or 3D, and when it can't be told, said why (fewer than 3
+         cameras, too few animals).
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
          no cage yet (post: cage: {size: [W, D]}, inches): so the first
@@ -175,7 +186,7 @@ from campy import align, avisoft, copycheck, keepawake, manifest, newfiles, segm
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
-STEPS = ("remux", "join", "align", "calibrate", "cage", "audio", "export", "match", "copy", "run")
+STEPS = ("remux", "join", "align", "calibrate", "moved", "cage", "audio", "export", "match", "copy", "run")
 # A recording with the panel's Video switch off (no cameras: the Pico and SpikeGLX): the steps that don't need videos
 NO_VIDEO_STEPS = ("copy", "run")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov")
@@ -777,6 +788,31 @@ def StepAlign(folder, settings, log, stop=None):
 	return "done", text
 
 
+def StepMoved(folder, settings, log, stop=None, details=None):
+	"""
+	Which cameras aren't where the calibration campy-live tracked the recording with has them (campy/movedcameras.py). details: gets
+	level "warn" when one isn't, or found next to none of the animals: the step is done, and what it says is to be read (Steps).
+	"""
+	if settings.get("moved", True) is False:
+		return "skipped", "moved is off"
+	used = UsedCalibration(folder)
+	if used is None:
+		return "skipped", "campy-live did not run (no campy-live.npy)"
+	from campy import calibrate, movedcameras
+	result = movedcameras.CheckRecording(folder)
+	if result is None:
+		return "skipped", "campy-live tracked in 2D only (no calibration)" if used["known"] else \
+			"campy-live's files don't say which calibration it used"
+	if not result["told"]:
+		return "skipped", "whether a camera moved can't be told: {}".format(result["why"])
+	moved = bool(result["moved"] or result["one_of"])
+	if details is not None and (moved or result["blind"]):
+		details["level"] = "warn"
+	unkept = "" if not result["unkept"] else "The next start won't know it" if moved else \
+		"The yellow box at the next start stays all the same" if movedcameras.Known(result["calibration"]) else ""
+	return "done", movedcameras.Says(result) + (". {}: {}".format(unkept, result["unkept"]) if unkept else "")
+
+
 def Triggers(folder):
 	"""How many trigger pulses the cameras' frames reach: alignment.json's last trigger, else the most frames."""
 	try:
@@ -896,7 +932,7 @@ def DropoutsSaid(dropouts, pulses=None):
 		n, "s" if n > 1 else "", "them" if n > 1 else "it", items)
 
 
-def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None):
+def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None, details=None):
 	"""
 	A calibration recording (its videos in <camera>/calibration_images/): calibrat3, headless in this computer's
 	Chrome, makes calibration.toml (campy/calibrate.py), when the post: section asks for it (calibrate: {calibrat3:
@@ -941,13 +977,15 @@ def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None):
 	if not summary["ok"]:
 		return "failed", "{}: {}{}. {}{}".format("refused" if summary.get("refused") else "incomplete", summary.get("why"), " (" +
 			untold + ")" if untold else "", AfterRefused(), lost)
-	cams, doubt = summary["cameras"], calibrate.Doubt(summary)
+	cams, doubt, moved = summary["cameras"], calibrate.Doubt(summary), calibrate.MovedText(summary.get("moved_since"))
 	worst = max(cams, key=lambda n: cams[n]["median_px"])
+	if details is not None and (doubt or moved): # as StepMoved's
+		details["level"] = "warn"
 	return "done", "calibration.toml for {} cameras, by calibrat3{}: reprojection median {:.2f} px, worst {} {:.2f} px " \
 		"({:.0f} s){}{}".format(len(cams), ", from matched copies of the videos, as {}".format(calibrate.LostText(summary[
 		"lost_frames"])) if summary.get("videos") == "matched" else "", summary["median_px"], worst,
 		cams[worst]["median_px"], summary["seconds"], "; " + untold if untold else "", lost + (". {} Record the calibration again"
-		.format(doubt["says"]) if doubt else ""))
+		.format(doubt["says"]) if doubt else "") + (". " + moved if moved else ""))
 
 
 def AfterRefused():
@@ -2041,7 +2079,7 @@ def StepLine(step, state, message):
 
 
 def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None, stop=None, out=None, delete=False,
-		keep_awake=True):
+		keep_awake=True, levels=None):
 	"""
 	Runs the post-steps on folder: those of only (all by default), each
 	unless done already (force: again, and after an unclean stop too).
@@ -2055,12 +2093,15 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 	keep_awake: the config's keepAwake. While the steps run, the computer is
 	kept out of sleep and standby, as campy-acquire keeps it while it
 	records; the request is let go when they end, fail or are stopped.
+	levels: gets {step: "warn"} for each step that is done and says something to
+	be read (a camera that moved): the page's tag for it is yellow, not green.
 	"""
 	folder = os.path.abspath(folder)
 	lock = CopyLock(folder)
 	awake = keepawake.KeepAwake(keep_awake, reason=AWAKE_REASON) # started by Steps, after a clean stop only
 	try:
-		return Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake)
+		return Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake,
+			{} if levels is None else levels)
 	finally:
 		try:
 			lock.Release()
@@ -2068,7 +2109,7 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 			awake.Stop()
 
 
-def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake):
+def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake, levels):
 	# Run's, the copy step's lock (CopyLock) taken here and let go by Run, and the keepAwake request started here and
 	# let go by Run
 	log = Log(folder, out)
@@ -2160,13 +2201,14 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 		before = state["steps"].get(step, {})
 		if before.get("state") == "done" and not force and (step != "align" or AlignedNow(folder)):
 			results[step] = ("done", "done already, {}".format(before.get("time")))
+			levels.update({step: before["level"]} if before.get("level") else {})
 			log.Say("{}: done already ({}).".format(step, before.get("message")))
 			continue
 		if stop and stop():
 			results[step] = ("skipped", "stopped (Ctrl-C)")
 			continue
 		t0 = time.monotonic()
-		interrupted = None
+		interrupted, details = None, {}
 		state["running"] = step
 		state["steps"][step] = {"state": "running", "message": "", "time": Stamp(), "fraction": 0.0}
 		Save(folder, state)
@@ -2178,10 +2220,12 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 				result = StepJoin(folder, settings, log, ffmpeg=ffmpeg, stop=stop)
 			elif step == "align":
 				result = StepAlign(folder, settings, log, stop=stop)
+			elif step == "moved":
+				result = StepMoved(folder, settings, log, stop=stop, details=details)
 			elif step == "audio":
 				result = StepAudio(folder, settings, log, stop=stop)
 			elif step == "calibrate":
-				result = StepCalibrate(folder, settings, log, stop=stop, ffmpeg=ffmpeg)
+				result = StepCalibrate(folder, settings, log, stop=stop, ffmpeg=ffmpeg, details=details)
 			elif step == "cage":
 				result = StepCage(folder, settings, log, stop=stop)
 			elif step == "export":
@@ -2203,6 +2247,8 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 		state["running"] = None
 		state["steps"][step] = {"state": result[0], "message": result[1], "time": Stamp(),
 			"seconds": round(time.monotonic() - t0, 1)}
+		if result[0] == "done" and details.get("level"):
+			levels[step] = state["steps"][step]["level"] = details["level"]
 		if step == "copy" and copied.get("files") is not None:
 			state["steps"][step].update({k: copied[k] for k in COPY_DETAILS if k in copied})
 		Save(folder, state)
@@ -2225,7 +2271,7 @@ def Main(argv=None):
 	"""campy-session post <folder>: the post-steps again, by hand."""
 	from campy import session
 	p = argparse.ArgumentParser(prog="campy-session post", description="Run the steps after a recording (remux, "
-		"join, align, calibrate, cage, audio, export, match, copy, run) on its folder, those not done yet; python -m pydoc campy.post "
+		"join, align, calibrate, moved, cage, audio, export, match, copy, run) on its folder, those not done yet; python -m pydoc campy.post "
 		"says what each does.")
 	p.add_argument("folder", help="the recording's folder")
 	p.add_argument("--config", default="", help="the config whose post: section to use (default: the one "

@@ -792,8 +792,12 @@ def _record(prefix, cameras, frames, rate, delay, trigger=None, lose=None, hold=
 	# and a campy-live already waiting attaches meanwhile. A short recording
 	# started at once could end between campy-live's looks for the feed
 	# (every 20 ms), and it would wait for the next one. With hold (an Event),
-	# the frames after the first wait for it, then go on at rate.
-	time.sleep(delay)
+	# the frames after the first wait for it, then go on at rate. delay: seconds, or an
+	# Event to wait for.
+	if isinstance(delay, threading.Event):
+		delay.wait(60)
+	else:
+		time.sleep(delay)
 	writers = [livefeed.RingWriter(livefeed.RingName(prefix, c), (16, 20), np.uint8, slots=4, frameRate=rate,
 		camera=c, cameraName="Camera{}".format(c)) for c in range(cameras)]
 	try:
@@ -830,7 +834,7 @@ def test_campy_live_reads_a_recording_to_its_end(tmp_path, capsys):
 	# and ends with the recording, with a summary
 	out = str(tmp_path / "live")
 	code = run_live(name(), out, ["--model", "none", "--report-sec", "0", "--wait-sec", "30"], frames=120,
-		delay=0.5)
+		delay=None)
 	assert code == 0
 	rows = np.load(out + ".npy")
 	summary = json.load(open(out + ".json"))
@@ -1047,13 +1051,14 @@ def seeing(tmp_path, monkeypatch):
 
 def run_live(prefix, out, args, frames=60, rate=200, delay=0.3, triggered=True, lose=None, hold=None):
 	# campy-live on a recording of 3 cameras' frames, from a thread: its rings
-	# made after delay, its frames from when campy-live has attached to them
+	# made after delay (None: once campy-live says that it waits for them, however
+	# long it takes to start), its frames from when campy-live has attached to them
 	# (triggered), or else from when the rings are made, as cameras without a
 	# trigger send them; with hold, the frames after the first wait for it
-	trigger = threading.Event()
-	t = threading.Thread(target=_record, args=(prefix, 3, frames, rate, delay, trigger if triggered else None, lose,
-		hold))
-	attach = live.Cameras.Attach
+	trigger, waiting = threading.Event(), threading.Event()
+	t = threading.Thread(target=_record, args=(prefix, 3, frames, rate, waiting if delay is None else delay, trigger if
+		triggered else None, lose, hold))
+	attach, say = live.Cameras.Attach, live.Say
 
 	def Attach(cameras, *a, **k):
 		try:
@@ -1061,14 +1066,21 @@ def run_live(prefix, out, args, frames=60, rate=200, delay=0.3, triggered=True, 
 		finally:
 			trigger.set()
 
+	def Say(text, *a, **k):
+		say(text, *a, **k)
+		if text.startswith("Waiting for the live feed"):
+			waiting.set()
+
 	t.start()
 	try:
 		with pytest.MonkeyPatch.context() as m:
 			m.setattr(live.Cameras, "Attach", Attach)
+			m.setattr(live, "Say", Say)
 			# --cpus none: the tests' own process stays where it is, on any CPU
 			return live.Run(live.ParseArgs(["--cameras", "3", "--name", prefix, "--out", out, "--cpus", "none"] + args))
 	finally:
 		trigger.set()
+		waiting.set()
 		if hold is not None:
 			hold.set() # campy-live over (or failed) before its first set: the recording goes on, and ends
 		t.join()
@@ -1495,7 +1507,7 @@ def test_campy_live_makes_its_model_before_the_feed_comes(tmp_path, monkeypatch,
 	monkeypatch.setitem(live.MODELS, "made", Model)
 	out = str(tmp_path / "live")
 	assert run_live(name(), out, ["--model", "made", "--report-sec", "0", "--wait-sec", "30",
-		"--frame-shape", "32x40"], delay=0.5) == 0
+		"--frame-shape", "32x40"], delay=None) == 0
 	assert made == [(3, (32, 40, 1)), (3, (16, 20, 1))]
 	text = capsys.readouterr().out
 	assert text.index("Model: ") < text.index("Waiting for the live feed") < text.index("making it again")

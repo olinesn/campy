@@ -282,7 +282,7 @@ def test_break_C5_a_share_that_never_answers_does_not_keep_another_from_its_cali
 	monkeypatch.setattr(os.path, "isdir", isdir)
 	try:
 		Make(Recorded(tmp_path, where="before"), calibrat3, old, Clock(), wait_s=0)
-		text = Make(Recorded(tmp_path), calibrat3, share, Clock(), wait_s=1.5)
+		text = Make(Recorded(tmp_path), calibrat3, share, Clock()) # until its own copy ends: not the old one's
 		assert Good(share) == [NAME], text
 	finally:
 		answer.set()
