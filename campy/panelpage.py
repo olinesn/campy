@@ -125,6 +125,7 @@ label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500
 .newer{border-left:4px solid var(--accent)}.newer a{color:var(--accent)}
 .doubt{background:#ffd84d;color:#2b2100;border:3px solid #b98900}.doubt h2{margin:0 0 .25rem;font-size:1.5rem;color:inherit}.doubt ul{margin:.35rem 0;padding-left:1.2rem}.doubt p{margin:.35rem 0}.doubt button{white-space:normal}
 #checks li,#doubt,#doubtdlg{overflow-wrap:anywhere}
+#doubtdlg .card{display:flex;flex-direction:column;max-height:calc(100vh - 2rem)}#doubttext{overflow:auto;min-height:0}#doubtdlg .row{flex:none}
 .failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
 .topline{display:flex;gap:.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:-.5rem 2px -.375rem}
 .version{text-align:right;font-size:.9375rem}.textsize{display:flex;gap:.375rem;align-items:center;color:var(--muted);font-size:.9375rem}
