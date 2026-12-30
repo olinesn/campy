@@ -69,6 +69,9 @@ audio    with RECORDER's audio (an avisoft: section, campy/avisoft.py: audio/)
          gets the header it lacks (avisoft.Mended); one that can't fails
          the step, said why and what to do.
 calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
+         With post: store_calibrations:, it is then stored in that shared
+         folder too (campy/calibrationstore.py), which the step waits for at
+         most 10 s: what can't be stored yet is tried again by the panel.
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
          no cage yet (post: cage: {size: [W, D]}, inches): so the first
@@ -894,7 +897,7 @@ def StepCalibrate(folder, settings, log, stop=None):
 	Chrome, makes calibration.toml (campy/calibrate.py), when the post: section asks for it (calibrate: {calibrat3:
 	<checkout>, board: {...}, target: 300, browser: chrome}).
 	"""
-	from campy import calibrate
+	from campy import calibrate, calibrationstore
 	videos = calibrate.CalibrationVideos(folder)
 	if not videos:
 		return "skipped", "not a calibration recording"
@@ -914,6 +917,7 @@ def StepCalibrate(folder, settings, log, stop=None):
 			say=say, force=True)
 	except calibrate.CalibrateError as e:
 		return "failed", str(e)
+	calibrationstore.Keep(folder, summary, settings.get("store_calibrations"), log.Say)
 	if not summary["ok"]:
 		return "failed", "calibration.toml incomplete: {}".format(summary.get("why"))
 	cams = summary["cameras"]

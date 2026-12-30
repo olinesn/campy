@@ -23,6 +23,9 @@ into the folder:
                            into calibration.toml
   logs/calibrate.log       what calibrat3 did, step by step
 
+With post: store_calibrations: in the config that recorded it, or --store, the
+calibration is stored in a shared folder too (campy/calibrationstore.py).
+
 campy-session runs it as the post step "calibrate" (post: calibrate:
 {calibrat3: <checkout>}), after remux and align. A live: calibration: that
 names a folder of such recordings uses the newest one's calibration.toml
@@ -379,7 +382,7 @@ def Main(argv=None):
 	p = argparse.ArgumentParser(prog="campy-calibrate", description="The cameras' calibration (calibration.toml) "
 		"from a campy calibration recording, by calibrat3 in this computer's Chrome, headless.")
 	p.add_argument("folder", help="the calibration recording's folder")
-	p.add_argument("--calibrat3", required=True, help="the calibrat3 checkout (the folder with its index.html)")
+	p.add_argument("--calibrat3", default="", help="the calibrat3 checkout (the folder with its index.html)")
 	p.add_argument("--target", type=int, default=DEFAULT_TARGET, help="frames to sample for the board")
 	for key, value in DEFAULT_BOARD.items():
 		p.add_argument("--" + key.replace("_", "-"), type=type(value), default=value, help="the board's " + key)
@@ -387,7 +390,20 @@ def Main(argv=None):
 		"default), msedge, or '' for Playwright's own Chromium")
 	p.add_argument("--headful", action="store_true", help="show the page while it works")
 	p.add_argument("--force", action="store_true", help="make calibration.toml again when there is one")
+	p.add_argument("--store", default=None, help="a shared folder to store the calibration in too (default: post: "
+		"store_calibrations: of the config that recorded it)")
+	p.add_argument("--store-only", action="store_true", help="make nothing: store the calibration that is there already")
 	args = p.parse_args(argv)
+	from campy import calibrationstore
+	store = calibrationstore.SettingOf(args.folder) if args.store is None else args.store
+	try:
+		calibrationstore.Options(store)
+	except ValueError as e:
+		p.error("--store: {}".format(e))
+	if args.store_only:
+		return 0 if calibrationstore.ByHand(args.folder, store) else 1
+	if not args.calibrat3:
+		p.error("the following arguments are required: --calibrat3")
 	board = {k: getattr(args, k) for k in DEFAULT_BOARD}
 	try:
 		summary = Calibrate(args.folder, args.calibrat3, board=board, target=args.target, browser=args.browser,
@@ -395,6 +411,7 @@ def Main(argv=None):
 	except CalibrateError as e:
 		print("campy-calibrate: {}".format(e), file=sys.stderr)
 		return 1
+	calibrationstore.ByHand(args.folder, store, summary)
 	return 0 if summary["ok"] else 1
 
 
