@@ -911,22 +911,27 @@ def StepCalibrate(folder, settings, log, stop=None):
 		fraction = next((f for word, f in (("board found", 0.45), ("positions", 0.75), ("made ", 1.0), ("cameras (", 0.1))
 			if word in text), None)
 		log.Progress("  " + text, fraction)
+	def shared(summary):
+		# Into the shared folder: where it is there, or that it waits, the panel says as it is by then (InSteps). Only one that
+		# doesn't even wait is said in the step's result
+		text = calibrationstore.Keep(folder, summary, settings.get("store_calibrations"), log.Say)
+		return "; " + text if text.startswith(calibrationstore.LOST) else ""
 	try:
 		summary = calibrate.Calibrate(folder, options.get("calibrat3"), board=options.get("board"),
 			target=options.get("target", calibrate.DEFAULT_TARGET), browser=options.get("browser", "chrome"),
 			say=say, force=True)
 	except Exception as e:
-		calibrationstore.Keep(folder, e, settings.get("store_calibrations"), log.Say)
+		lost = shared(e)
 		if not isinstance(e, calibrate.CalibrateError):
 			raise
-		return "failed", str(e)
-	calibrationstore.Keep(folder, summary, settings.get("store_calibrations"), log.Say)
+		return "failed", str(e) + lost
+	lost = shared(summary)
 	if not summary["ok"]:
-		return "failed", "calibration.toml incomplete: {}".format(summary.get("why"))
+		return "failed", "calibration.toml incomplete: {}{}".format(summary.get("why"), lost)
 	cams = summary["cameras"]
 	worst = max(cams, key=lambda n: cams[n]["median_px"])
 	return "done", "calibration.toml for {} cameras, by calibrat3: reprojection median {:.2f} px, worst {} {:.2f} px " \
-		"({:.0f} s)".format(len(cams), summary["median_px"], worst, cams[worst]["median_px"], summary["seconds"])
+		"({:.0f} s){}".format(len(cams), summary["median_px"], worst, cams[worst]["median_px"], summary["seconds"], lost)
 
 
 # ------------------------------------------------------------------ cage

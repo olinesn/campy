@@ -396,7 +396,7 @@ def Main(argv=None):
 	args = p.parse_args(argv)
 	from campy import calibrationstore
 	try:
-		store = calibrationstore.SettingOf(args.folder) if args.store is None else args.store
+		store = calibrationstore.SettingOf(args.folder, args.store)
 		calibrationstore.Options(store)
 	except ValueError as e:
 		p.error("--store: {}".format(e))

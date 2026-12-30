@@ -629,6 +629,9 @@ def LiveCalibration(where):
 		raise SessionError("live: calibration: {} holds no calibration campy-calibrate made whole (a recording folder "
 			"with calibration.toml and calibration_summary.json saying ok). Record one (videoFilename with "
 			"\"calibration\" in it, post: calibrate: on), or name a calibration.toml.".format(where))
+	from campy import calibrationstore
+	if calibrationstore.FromShared(path):
+		raise SessionError("live: calibration: {}.".format(calibrationstore.NOT_LIVE.format(where)))
 	return path
 
 

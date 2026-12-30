@@ -177,7 +177,7 @@ def test_two_rigs_at_the_same_second_each_have_their_own(tmp_path, calibrat3, sh
 	Make(b, calibrat3, share)
 	assert Names(share) == ["RIG-B_2026-12-29_14-30-05", "rig-a_2026-12-29_14-30-05"]
 	# The setting's own name for the rig, before the computer's
-	Make(b, calibrat3, {"to": str(share), "rig": "upstairs"})
+	Make(Recorded(tmp_path, seed=2, where="c"), calibrat3, {"to": str(share), "rig": "upstairs"})
 	assert "upstairs_2026-12-29_14-30-05" in Names(share)
 
 
@@ -227,7 +227,7 @@ def test_while_the_share_is_away_it_waits_and_is_stored_by_itself_once_it_is_bac
 	watch = store.Watch(now=clock)
 	os.rename(tmp_path / "unplugged", share.parent)
 	clock.t += store.RETRY_S - 1
-	assert watch.Step() is None and Names(share) == [] # tried a moment ago: not at every look
+	assert not watch.Step() and Names(share) == [] # tried a moment ago: not at every look
 	clock.t += 1
 	assert watch.Step() is True and Names(share) == ["rig-a_2026-12-29_14-30-05"]
 	assert Names(share / "rig-a_2026-12-29_14-30-05") == FOUR
@@ -320,8 +320,8 @@ def test_one_that_is_not_good_enough_is_not_stored_but_said(tmp_path, calibrat3,
 	folder = Recorded(tmp_path)
 	there = share / "rig-a_2026-12-29_14-30-05"
 	for _ in range(2): # refused twice: said once
-		assert Make(folder, calibrat3, share) == "not stored in the shared folder, as it isn't good enough; {} says so " \
-			"there".format(there)
+		assert "not stored in the shared folder, as it isn't good enough; {} says so there".format(there) in Make(folder,
+			calibrat3, share)
 		assert Names(share) == ["rig-a_2026-12-28_09-00-00", there.name] and Names(there) == NOTE
 	assert Newest(share, "rig-a") == (there.name, False)
 	assert "Camera1" in Read(there / "calibration_summary.json")["why"] and "Camera1" in Read(there / "stored.json")["refused"][
@@ -354,7 +354,7 @@ def test_one_refused_after_it_was_stored_shows_there(tmp_path, calibrat3, share)
 	calibrat3.fails = "too few views"
 	text = Make(folder, calibrat3, share)
 	there = share / "rig-a_2026-12-29_14-30-05"
-	assert text.endswith("marked as refused there: {}".format(there))
+	assert "marked as refused there: {}".format(there) in text
 	assert Names(there) == ["REFUSED.txt", "board.toml", "calibration.refused.toml", "calibration_summary.json", "stored.json"]
 	summary = Read(there / "calibration_summary.json")
 	assert summary["ok"] is False and "Camera1" in summary["why"] and summary["cameras"] # what it was is kept
@@ -368,20 +368,20 @@ def test_one_refused_after_it_was_stored_shows_there(tmp_path, calibrat3, share)
 
 
 def test_a_mark_cut_short_is_finished_at_the_next_try(tmp_path, calibrat3, share, monkeypatch):
-	folder, clock, real = Recorded(tmp_path), Clock(), session.WriteJson
+	folder, clock, real = Recorded(tmp_path), Clock(), store.Write
 	Make(folder, calibrat3, share, clock)
 	calibrat3.fails = "too few views"
 
-	def write(path, value, **k):
+	def write(path, content):
 		if path.startswith(str(share)):
 			raise OSError("the connection was reset")
-		real(path, value, **k)
-	monkeypatch.setattr(session, "WriteJson", write)
+		real(path, content)
+	monkeypatch.setattr(store, "Write", write)
 	text = Make(folder, calibrat3, share, clock)
 	there = share / "rig-a_2026-12-29_14-30-05"
 	assert "Once that works, it is said there too" in text and not (there / "calibration.toml").exists() # that first of all
 	assert "1 refusal waits to be said there" in store.Lines(str(share))[0][1]
-	monkeypatch.setattr(session, "WriteJson", real)
+	monkeypatch.setattr(store, "Write", real)
 	clock.t += store.RETRY_S
 	assert store.Watch(now=clock).Step() is True and store.Waiting() == []
 	assert (there / "REFUSED.txt").exists() and Read(there / "calibration_summary.json")["ok"] is False

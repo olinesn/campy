@@ -775,6 +775,8 @@ def CalibrationCheck(where, now=None, cage=None):
 		return ("block", "3D calibration: none in {} that campy-calibrate made whole: record a calibration (the "
 			"Calibration experiment) first".format(where) if os.path.isdir(str(where)) else
 			"3D calibration: {} isn't there".format(where))
+	if os.path.isdir(str(where)) and calibrationstore.FromShared(path):
+		return ("block", "3D calibration: " + calibrationstore.NOT_LIVE.format(where))
 	age = calibrate.AgeHours(summary, now) if summary else None
 	if age is None:
 		try:
@@ -1371,7 +1373,8 @@ class Panel:
 		self.version = VersionLabel() # which campy this panel runs, for the page's top right corner
 		# Whether a newer one is out (campy/update.py), looked for while the panel is open
 		self.updates = update.Watch(busy=lambda: self.Busy() is not None, runs=None if self.version["release"] else self.version["text"])
-		self.calibrations = calibrationstore.Watch() # calibrations that wait for the shared folder: tried again by itself
+		# Calibrations that wait for the shared folder: tried again by themselves
+		self.calibrations = calibrationstore.Watch(setting=lambda: (self.config.post or {}).get("store_calibrations"))
 		self.error = None # why the last start failed, before it recorded
 		self.wanted = None # the Start button's fields, for the main thread
 		self.lock = threading.Lock()
