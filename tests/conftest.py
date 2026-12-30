@@ -146,6 +146,11 @@ def copies_end_with_their_test(monkeypatch):
 LATER = {"test_avisoft.py", "test_chronic_control.py", "test_copycheck.py", "test_ffmpeg_restart.py", "test_labsync.py",
 	"test_labsync_properties.py", "test_recorderkeep.py", "test_triggercheck_properties.py", "test_watch_acquire.py"}
 
+# campy's installer (campy/updater.py): in two jobs of their own, about as long as each other. Every test of these files makes a
+# real environment
+INSTALLS = {"test_updater.py", "test_update_crashes.py", "test_update_redteam4.py"}
+ATTACKS = {"test_update_redteam.py", "test_update_redteam2.py", "test_update_redteam3.py"}
+
 
 def pytest_configure(config):
 	config.addinivalue_line("markers", "alone: needs the machine to itself (a frame writer kept to 100 fps needs a "
@@ -154,13 +159,16 @@ def pytest_configure(config):
 		"OpenCV's cage pictures). CI runs these in jobs of their own, on runners apart from the rest, so they don't "
 		"hold up the tests timed against the clock (emulated cameras, the simulated boards)")
 	config.addinivalue_line("markers", "later: CI runs it in the CPU-heavy job, after the heavy tests (LATER, above)")
+	config.addinivalue_line("markers", "installs: a test of campy's installer: a job of its own in CI (INSTALLS, above)")
+	config.addinivalue_line("markers", "attacks: the same, one of the red teams' (ATTACKS, above)")
 
 
 @pytest.hookimpl(tryfirst=True) # before -m picks among the marks
 def pytest_collection_modifyitems(config, items):
 	for item in items:
-		if item.path.name in LATER:
-			item.add_marker("later")
+		for names, mark in ((LATER, "later"), (INSTALLS, "installs"), (ATTACKS, "attacks")):
+			if item.path.name in names:
+				item.add_marker(mark)
 	# Run in parallel (pytest -n, pytest-xdist), the other workers are Python processes, some with ffmpegs, that hold
 	# up the viewer test's 100 fps frame writer. There it is skipped, and runs on its own after: pytest -m alone tests
 	# (.github/workflows/tests.yml, docs/development.md)

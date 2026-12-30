@@ -68,7 +68,7 @@ jobs:
           fi
 
   pytest:
-    name: Python ${{ matrix.python }}${{ matrix.os == 'windows-latest' && ' on Windows' || '' }}${{ matrix.os == 'ubuntu-24.04-arm' && ' on ARM' || '' }}${{ matrix.part == 'heavy' && ', CPU-heavy tests' || '' }}
+    name: Python ${{ matrix.python }}${{ matrix.os == 'windows-latest' && ' on Windows' || '' }}${{ matrix.os == 'ubuntu-24.04-arm' && ' on ARM' || '' }}${{ matrix.part == 'heavy' && ', CPU-heavy tests' || '' }}${{ matrix.part == 'installs' && ', installer tests' || '' }}${{ matrix.part == 'attacks' && ', attacks on the installer' || '' }}
     needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -84,7 +84,10 @@ jobs:
         # CPU-heavy ones, and "heavy", the tests marked heavy (tests/conftest.py). They used to run one after the
         # other in one job (about 290 s, then 140 s); beside each other on one runner, tests timed against the clock
         # missed their deadlines (the Test steps' notes, below)
-        part: [main, heavy]
+        # "installs" and "attacks": those of campy's installer (INSTALLS and ATTACKS there), each of which makes a real Python
+        # environment and runs git and pip in it several times. In the heavy job they took it past its 20 minutes
+        # (30 December 2026); in two jobs, since one would take twice as long as any other
+        part: [main, heavy, installs, attacks]
         include:
           # Windows rigs, at the Python docs/install.md installs
           - os: windows-latest
@@ -93,6 +96,12 @@ jobs:
           - os: windows-latest
             python: "3.12"
             part: heavy
+          - os: windows-latest
+            python: "3.12"
+            part: installs
+          - os: windows-latest
+            python: "3.12"
+            part: attacks
           # ARM64 (as on an NVIDIA Jetson), where the CPU may reorder memory: the live
           # feed's fences (campy/livefeed.py) are tested there
           - os: ubuntu-24.04-arm
@@ -101,6 +110,12 @@ jobs:
           - os: ubuntu-24.04-arm
             python: "3.12"
             part: heavy
+          - os: ubuntu-24.04-arm
+            python: "3.12"
+            part: installs
+          - os: ubuntu-24.04-arm
+            python: "3.12"
+            part: attacks
     defaults:
       run:
         # Git Bash on Windows too, so ${NIREYECAM_TOKEN} below expands the same way
@@ -197,22 +212,36 @@ jobs:
         # keep more than one core busy (numba's threads); with test_ephystemplates.py and test_cagegrid.py, 62%. The
         # other tests mostly wait
         run: |
-          python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=0 --durations-min=1 -m "not alone and not heavy and not later" tests
+          python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=0 --durations-min=1 -m "not alone and not heavy and not later and not installs and not attacks" tests
       - name: Test (CPU-heavy, apart)
         # The tests marked heavy (tests/conftest.py), on 3 workers among themselves, in a job of their own: they are
         # bound by the CPU, so more workers than the runner's 4 threads would only take turns
         if: matrix.part == 'heavy' && needs.changes.outputs.code == 'true'
-        run: python -m pytest -q -rs -n 3 --dist worksteal --durations=10 -m "heavy and not alone" tests
+        run: python -m pytest -q -rs -n 3 --dist worksteal --durations=10 -m "heavy and not alone and not installs and not attacks" tests
       - name: Test (the rest of the main job's, once the heavy ones are done)
         # The files named in tests/conftest.py's LATER, so that a platform's two jobs finish together: the main job took
         # over twice the heavy one's time. After the heavy tests, never beside them. As many at once as in the main job
         # (tests/test_ci_parts.py checks that every test is in exactly one of these steps)
         if: matrix.part == 'heavy' && (success() || failure()) && needs.changes.outputs.code == 'true'
         run: |
-          python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=0 --durations-min=1 -m "later and not alone and not heavy" tests
+          python -m pytest -q -rs -n ${{ matrix.os == 'windows-latest' && 4 || 6 }} --dist worksteal --durations=0 --durations-min=1 -m "later and not alone and not heavy and not installs and not attacks" tests
       - name: Test (the viewer's 100 fps test, alone)
         if: matrix.part == 'main' && (success() || failure()) && needs.changes.outputs.code == 'true'
-        run: python -m pytest -q -rs --durations=10 -m alone tests
+        run: python -m pytest -q -rs --durations=10 -m "alone and not installs and not attacks" tests
+      - name: Test (the installer)
+        # Bound by the CPU, most of it Python starting: as many workers as the runner has threads
+        if: matrix.part == 'installs' && needs.changes.outputs.code == 'true'
+        run: python -m pytest -q -rs -n 4 --dist worksteal --durations=10 -m "installs and not alone" tests
+      - name: Test (the installer, one at a time)
+        # It waits until no program of campy's runs on the computer: another test's too
+        if: matrix.part == 'installs' && (success() || failure()) && needs.changes.outputs.code == 'true'
+        run: python -m pytest -q -rs --durations=10 -m "installs and alone" tests
+      - name: Test (attacks on the installer)
+        if: matrix.part == 'attacks' && needs.changes.outputs.code == 'true'
+        run: python -m pytest -q -rs -n 4 --dist worksteal --durations=10 -m "attacks and not alone" tests
+      - name: Test (attacks on the installer, one at a time)
+        if: matrix.part == 'attacks' && (success() || failure()) && needs.changes.outputs.code == 'true'
+        run: python -m pytest -q -rs --durations=10 -m "attacks and alone" tests
 
   aravis:
     # flirBackend "aravis" through the real Aravis (Ubuntu 24.04's 0.8.30, the EVO-X2's and the Jetson's), against

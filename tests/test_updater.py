@@ -1128,8 +1128,11 @@ DIES = """if left:
 		for path in glob.glob(os.path.join(sysconfig.get_paths()["purelib"], "campy-*.dist-info")):
 			shutil.rmtree(path) # at the worst moment: the old campy is out, and the new one isn't in
 		if sys.platform == "win32":
-			import subprocess
-			subprocess.run(["taskkill", "/F", "/PID", str(os.getppid())])
+			import json, subprocess
+			# (its parent is the environment's own small python.exe there, not the work)
+			begun = max(glob.glob(os.path.expanduser("~/.campy/updates/*/begun")), key=os.path.getmtime)
+			with open(begun) as f:
+				subprocess.run(["taskkill", "/F", "/PID", str(json.load(f)["pid"])])
 			os._exit(1)
 		os.kill(os.getppid(), signal.SIGKILL)
 		os._exit(1)"""
