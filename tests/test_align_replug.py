@@ -393,14 +393,14 @@ def test_a_real_recording_of_emulated_cameras(tmp_path, service, held):
 	summary = align.Run(str(session), log=lambda *_: None)
 	cams = summary["cameras"]
 	assert [cams[n]["trigger_check"] for n in names] == ["passed"] * 3, cams
-	(pause,), (was,) = summary["trigger_pauses"], cams["Camera1"]["unplugged"]
-	assert pause["first_trigger"] == 91 and pause["triggers"] == 90 and was["placed_by"] == "the other cameras"
 	got = {n: np.array([int(r["trigger"]) for r in aligned(session, n)]) for n in names}
 	pictures = {n: shown(session / n / "emuclip.mp4") for n in names}
 	# Picture n is pulse n + 1's. The two whose trigger paused go on after it with the picture they had come to; Camera1, back
 	# from being unplugged, with the picture of the pulse it is
 	true = {n: p + 1 + (90 * (p >= 90) if n != "Camera1" else 0) for n, p in pictures.items()}
 	assert {n: len(got[n]) == len(true[n]) and set((got[n] - true[n]).tolist()) for n in names} == dict.fromkeys(names, {0})
+	(pause,), (was,) = summary["trigger_pauses"], cams["Camera1"]["unplugged"]
+	assert pause["first_trigger"] == 91 and pause["triggers"] == 90 and was["placed_by"] == "the other cameras"
 	assert len(got["Camera1"]) > 120 and was["last_frame"] == 60 and was["triggers_between"] == true["Camera1"][60] - 61
 	if held: # campy's number for its first frame back is too high, against the other cameras' frame of that pulse
 		assert was["first_frame"] > true["Camera1"][60] - 90
