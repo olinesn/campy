@@ -671,6 +671,20 @@ def test_a_recording_that_lost_a_frame_is_mended_from_the_shared_folder_too(tmp_
 	assert summary["videos"] == "matched" and summary["lost_frames"] == {"Camera1": 1}
 
 
+def test_one_stored_before_it_was_aligned_is_aligned_when_calibrated_again(tmp_path, calibrat3, share, capsys):
+	import test_calibrate_refused as mended
+	folder = tmp_path / "2026-12-29_14-30-05_calibration"
+	mended.Recorded(folder, {"Camera0": mended.All(40), "Camera1": mended.All(40, 5)}, aligned=False)
+	assert calibrate.Main([str(folder), "--store-only", "--store", str(share), "--rig", "rig-a"]) == 0
+	there = share / "rig-a_2026-12-29_14-30-05"
+	assert "alignment.json" not in Names(there / "recording")
+	before = Files(there)
+	assert calibrate.Main([str(there), "--calibrat3", calibrat3.folder]) == 0
+	assert "can't be told" not in capsys.readouterr().out and Files(there) == before
+	summary = Read(share / (there.name + "_2") / "calibration_summary.json")
+	assert summary["videos"] == "matched" and summary["lost_frames"] == {"Camera1": 1}
+
+
 def test_an_old_recording_that_campy_never_checked_goes_in_as_that(tmp_path, calibrat3, share, capsys):
 	# As campy recorded before, calibrated with sleap-anipose: another folder name, no frame times, the board under its name
 	folder = tmp_path / "data" / "20260713_172850-calibration"

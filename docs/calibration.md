@@ -275,7 +275,7 @@ As calibrat3 and campy improve, a recording in the shared folder can be calibrat
 campy-calibrate \\server\lab\calibrations\rig-a_2026-12-29_14-30-05 --calibrat3 C:\campy_data\live\calibrat3
 ```
 
-- It copies the recording to this computer, calibrates the copy with the campy and the calibrat3 that are there, and stores what comes out beside the first one, as `rig-a_2026-12-29_14-30-05_2`. The first one stays as it is.
+- It copies the recording to this computer, looks for lost frames in the copy as on the rig (with `campy-align`, if that hadn't been run), calibrates it with the campy and the calibrat3 that are there, and stores what comes out beside the first one, as `rig-a_2026-12-29_14-30-05_2`. The first one stays as it is.
 - **The new one counts as the rig's newest** for that recording, because it was made later. `software` in its `calibration_summary.json` says which campy and which calibrat3 made it.
 - If the new one is not good enough, nothing changes where a good one of that recording is there. If the recording had only been refused before, a good result goes in beside the note.
 

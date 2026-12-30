@@ -999,6 +999,18 @@ def SharedOf(folder):
 	return None
 
 
+def Align(folder, say):
+	"""campy-align on Again's copy of a recording that was stored without its result: that is how a lost frame is known."""
+	from campy import align
+	times = [os.path.join(folder, camera, "frametimes.npy") for camera in calibrate.CalibrationVideos(folder)]
+	if os.path.isfile(os.path.join(folder, "alignment.json")) or not all(os.path.isfile(path) for path in times):
+		return # there already; or a recording from before campy kept its frames' times
+	try:
+		align.Run(folder, log=lambda *a: None)
+	except Exception as e: # then calibrate.Frames says that it can't be told
+		say("campy-align: {}: {}".format(type(e).__name__, e))
+
+
 def Again(place, calibrat3, say=print, **options):
 	"""
 	campy-calibrate's, on a calibration in the shared folder (place): its recording calibrated again, on a copy on this
@@ -1014,6 +1026,7 @@ def Again(place, calibrat3, say=print, **options):
 		folder = os.path.join(root, str(said.get("recording") or os.path.basename(place)))
 		say("Copying the recording from {}".format(source))
 		shutil.copytree(source, folder)
+		Align(folder, say)
 		summary = calibrate.Calibrate(folder, calibrat3, force=True, say=say, **options)
 		if summary["ok"]:
 			summary["folder"] = source
