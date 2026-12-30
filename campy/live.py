@@ -3674,6 +3674,8 @@ class SessionFile:
 			if names is not None:
 				calibration = manifest.FileRecord(args.calibration)
 				calibration["cameraNames"] = names
+				from campy import calibrate
+				calibration["doubt"] = calibrate.DoubtOf(args.calibration) # too little of the board, or None
 			known = facts.Get()
 			session.Start(args, Parser(), getattr(args, "argv", None) or [], self.recording, known["models"],
 				calibration, warnings, extra=self.extra, facts=known)

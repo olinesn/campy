@@ -123,6 +123,8 @@ input{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(--
 label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500;margin:0 0 .375rem}h3{font-size:1.0625rem;font-weight:600;margin:0 0 .25rem}
 .logo{width:3rem;height:3rem;flex:none;display:block}.okmsg{color:var(--ok);margin-left:.5rem}.gone{border-left:4px solid var(--bad)}
 .newer{border-left:4px solid var(--accent)}.newer a{color:var(--accent)}
+.doubt{background:#ffd84d;color:#2b2100;border:3px solid #b98900}.doubt h2{margin:0 0 .25rem;font-size:1.5rem;color:inherit}.doubt ul{margin:.35rem 0;padding-left:1.2rem}.doubt p{margin:.35rem 0}.doubt button{white-space:normal}
+#checks li,#doubt,#doubtdlg{overflow-wrap:anywhere}
 .failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
 .topline{display:flex;gap:.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:-.5rem 2px -.375rem}
 .version{text-align:right;font-size:.9375rem}.textsize{display:flex;gap:.375rem;align-items:center;color:var(--muted);font-size:.9375rem}
@@ -170,6 +172,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   <button id="stop" class="stop" hidden>Stop</button>
   <button id="close" hidden title="Close the panel (nothing is recording)">Close the panel</button>
 </div>
+<div id="doubt" class="card doubt" role="alert" hidden></div>
 <div id="failstart" class="card failstart" role="alert" hidden><h2 id="failtitle"></h2><p id="failtext"></p><button id="failok">Stop the alarm</button></div>
 <div id="error" class="err" hidden></div>
 <div id="newer" class="card newer row" role="status" hidden><div class="grow"><b id="newertitle"></b><div id="newertext" class="muted note"></div></div>
@@ -318,6 +321,8 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
     the fiber is connected to the animal. Enter both, or check that the last ones still hold. They are saved with the recording (its session.json).</p>
   <div id="ledrows" class="ledrows"></div><div id="ledwhen" class="muted note"></div><div id="lederr" class="err"></div>
   <div class="row" style="margin-top:.5rem"><button id="ledno">Cancel</button><button id="ledyes" class="go">Confirm and start</button></div></div></div>
+<div id="doubtdlg" class="modal" hidden><div class="card doubt" role="alertdialog" aria-labelledby="doubttitle"><h2 id="doubttitle"></h2><div id="doubttext"></div>
+  <div class="row" style="margin-top:.75rem"><button id="doubtno" class="go">Don't start: record the calibration again</button><button id="doubtyes">Start with it anyway</button></div></div></div>
 <div id="picodlg" class="modal" hidden><div class="card"><h2>Start the Pico?</h2>
   <p class="muted" id="picotext"></p>
   <div class="row"><button id="picono">Not yet</button><button id="picoyes" class="go">Start the Pico</button></div></div></div>
@@ -482,7 +487,7 @@ function render(s){
   // A calibration recording says so beside its folder, while it records and after (its folder ends in _calibration)
   $("calibtag").hidden = !calibrationShown(L);
   $("where").textContent = whereLine(L, st, running, s.config);
-  renderCoverage(s.coverage, st);
+  renderCoverage(s.coverage, st); renderDoubt(s.calibration_doubt, st);
   $("state").className = "tag " + (st=="recording" ? "ok" : st=="failed" ? "bad" : live ? "warn" : "");
   $("state").textContent = {ready:"Ready to record", starting:"Starting", checking:"Checking", preparing:"Starting SpikeGLX, gate check", finishing:"Finishing", "starting live":"Starting campy-live",
     recording:"Recording", stopping:"Stopping", post:"Finishing the recording's files", done:"Done", failed:"Failed"}[st] || st;
@@ -1131,9 +1136,34 @@ $("start").onclick = async () => { $("starterr").textContent = "";
     copy_delete: !!$("copyto").value.trim() && $("copydelete").checked,
     all_cameras: $("allcamsbox").hidden ? null : $("allcams").checked,
     length: $("length").value || null, pico_at: $("picoat").value.trim() || null, disk_override: override};
-  // With panel.led_power: each LED's driver current and power at the fiber tip, entered or confirmed first
-  if((last||{}).led_power) return askLeds(start);
-  startWith(start); };
+  // A calibration that saw too little of the board: asked at every start, whoever is at the page
+  if((last||{}).calibration_doubt) return askDoubt(start, last.calibration_doubt);
+  startNext(start); };
+// With panel.led_power: each LED's driver current and power at the fiber tip, entered or confirmed first
+function startNext(start){ return (last||{}).led_power ? askLeds(start) : startWith(start); }
+let doubtStart = null;
+function doubtBody(D){
+  // What is wrong with the calibration, for the banner and the box at Start alike
+  return "<ul>"+D.items.map(t => "<li>"+esc(t)+"</li>").join("")+"</ul>"; }
+function askDoubt(start, D){
+  $("doubttitle").textContent = D.title;
+  $("doubttext").innerHTML = "<p>Live tracking would use the calibration "+esc(D.about)+". While it was recorded:</p>"+doubtBody(D)+
+    "<p>Its error can look small all the same. A new calibration (the Calibration experiment) takes about a minute to record and another to work out.</p>";
+  doubtStart = Object.assign({}, start, {calibration_ok: D.id}); $("doubtdlg").hidden = false; $("doubtno").focus(); }
+$("doubtno").onclick = () => { $("doubtdlg").hidden = true; doubtStart = null; $("starterr").textContent = "Not started: record the calibration again first."; };
+$("doubtyes").onclick = () => { $("doubtdlg").hidden = true; const start = doubtStart; doubtStart = null; if(start) startNext(start); };
+function doubtBanner(D, st){
+  // The banner over the page while the calibration in use, or the one just made, saw too little of the board: until a good
+  // one takes its place. null when there is nothing to say
+  if(!D) return null;
+  const on = ["starting","preparing","recording","finishing","post"].includes(st);
+  return {title: D.title, text: "Calibration "+D.about+"."+(on ? "" : " Record it again before relying on the 3D.")};
+}
+function renderDoubt(D, st){
+  const B = doubtBanner(D, st); $("doubt").hidden = !B; if(!B) return;
+  const html = "<h2>"+esc(B.title)+"</h2><p>"+esc(B.text)+"</p>"+doubtBody(D);
+  if($("doubt").innerHTML !== html) $("doubt").innerHTML = html; // (a screen reader reads it again only when it changes)
+}
 let allCamsPicked = false; // "Start only if every camera is ready" was clicked for the next recording (then the config's again)
 $("allcams").onchange = () => { allCamsPicked = true; };
 async function startWith(start){

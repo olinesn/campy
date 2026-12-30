@@ -277,6 +277,7 @@ BOX = (25, 25, 25)
 BUTTON_ON = (90, 70, 20) # a button that is on (BGR: dark blue)
 PICKED = (255, 200, 80) # the outline of the camera picked, in the grid (light blue)
 WARN = (40, 40, 255) # what is wrong: red
+DOUBT, DOUBT_ITEMS = (77, 216, 255), 4 # the yellow box over a calibration that may be wrong, and how many reasons it lists
 COVERED, UNCOVERED = (90, 230, 90), (60, 200, 255) # a calibration's coverage: enough (green), not yet (yellow)
 FINE = (90, 200, 90) # green
 FAIR = (0, 200, 230) # yellow
@@ -1928,6 +1929,7 @@ class Viewer:
 		self.results = None # liveresults.Results
 		self.description = {}
 		self.calibration = None # each feed camera's pose3d.Camera, or None (2D only)
+		self.doubt = None # why that calibration may be wrong (calibrate.Doubt), or None
 		self.buffers = None
 		self.selected = args.camera # None: every camera (the grid); a camera's index: that one (single view)
 		self.current = args.camera or 0 # the camera last picked: single view starts with it
@@ -2180,9 +2182,13 @@ class Viewer:
 				for r in self.readers:
 					r.Close()
 				self.readers = None
-		self.calibration = self.scene = None
+		self.calibration = self.scene = self.doubt = None
 		path = self.args.calibration or d.get("calibration")
 		if path:
+			from campy import calibrate
+			self.doubt = calibrate.DoubtOf(path) # it saw too little of the board: said at the top of the panel, in yellow
+			if self.doubt:
+				Say("WARNING: {}".format(self.doubt["says"]))
 			names = self.args.calibration_names.split(",") if self.args.calibration_names else d.get("calibration_names")
 			try:
 				from campy import pose3d
@@ -3160,6 +3166,7 @@ class Viewer:
 		# Returns the seconds the warnings and the strip took
 		y0, x0, h, w = layout.panel
 		top = self.Buttons(canvas, y0, x0, w)
+		top += self.DoubtBox(canvas[y0 + top:y0 + h, x0:x0 + w])
 		y0, h = y0 + top, h - top
 		panel = canvas[y0:y0 + h, x0:x0 + w]
 		start = time.perf_counter()
@@ -3180,6 +3187,25 @@ class Viewer:
 				panel = panel[:h]
 		self.Lines(panel, self.PanelText(row), y)
 		return took
+
+	def DoubtBox(self, panel):
+		# A yellow box at the panel's top while the calibration in use may be wrong (calibrate.Doubt), as the recording panel's
+		# banner says it; the height it took
+		if not self.doubt or self.ended:
+			return 0
+		w = panel.shape[1] - 2 * PAD
+		parts = [(part, 0.55, 2) for part in Wrap(self.doubt["title"], w - 2 * PAD, 0.6)] + [(part, 0.45, 1) for text in
+			self.doubt["items"][:DOUBT_ITEMS] for part in Wrap("- " + text, w - 2 * PAD, 0.45)]
+		more = len(self.doubt["items"]) - DOUBT_ITEMS
+		if more > 0:
+			parts.append(("- and {} more: see the recording panel".format(more), 0.45, 1))
+		height = min(LINE * len(parts) + 2 * PAD, panel.shape[0])
+		cv2.rectangle(panel, (PAD, 0), (PAD + w, height), DOUBT, -1)
+		for i, (part, size, thick) in enumerate(parts):
+			y = PAD + 14 + i * LINE
+			if y < height:
+				cv2.putText(panel, part, (2 * PAD, y), FONT, size, (0, 0, 0), thick, cv2.LINE_AA)
+		return height + PAD
 
 	def Lines(self, panel, lines, y):
 		# lines, (text, colour), on panel from baseline y, wrapped; where the next would go

@@ -324,6 +324,16 @@ def NoVideo(folder):
 		status.get("video") is False else None
 
 
+def CalibrationLines(folder):
+	"""A line when the recording was tracked with a calibration that may be wrong (calibrate.Doubt, kept by campy-live)."""
+	try:
+		with open(os.path.join(folder, manifest.LIVE_FILE), encoding="utf-8") as f:
+			doubt = (strictjson.load(f).get("calibration") or {}).get("doubt")
+		return [("warn", "Tracked with a calibration {}. {}".format(doubt["about"], doubt["says"]))] if doubt else []
+	except (OSError, ValueError, KeyError, TypeError, AttributeError):
+		return [] # no live tracking, or an older campy's
+
+
 def Summary(folder):
 	"""The recording's summary (the module's doc), or None without a folder."""
 	if not folder or not os.path.isdir(folder):
@@ -353,6 +363,7 @@ def Summary(folder):
 		lines = CameraLines(cams, apart) if cams else [("bad", "No camera saved anything: no camera folder with a metadata.csv")]
 	if session:
 		lines.append(("warn", session))
+	lines += CalibrationLines(folder)
 	lines += AlertLines(folder, read)
 	level = min((level for level, _ in lines), key=ORDER.get)
 	summary = {"level": level, "lines": [{"level": level_, "text": text} for level_, text in lines], "cameras": len(cams)}
@@ -361,7 +372,8 @@ def Summary(folder):
 
 def Signature(folder):
 	# What Summary reads, by size and time: a summary is made again only when one of them changed
-	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json", manifest.SESSION_FILE)]
+	paths = [os.path.join(folder, name) for name in ALERT_LOGS + (ACQUIRE_LOG, "launcher.json", manifest.SESSION_FILE,
+		manifest.LIVE_FILE)]
 	paths += list(post.Cameras(folder).values())
 	sig = [folder]
 	for path in paths:

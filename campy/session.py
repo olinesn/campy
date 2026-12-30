@@ -611,6 +611,10 @@ def LiveCalibration(where):
 		path, summary = calibrate.Newest(where)
 	except calibrate.Refused as e:
 		raise SessionError("live: calibration: {}".format(e))
+	doubt = calibrate.Doubt(summary, path) if path else None
+	if doubt:
+		Say("WARNING: {}. The calibration ({}): {}. {} Record the calibration again before relying on the 3D.".format(doubt["title"],
+			doubt["about"], path, " ".join(doubt["items"])))
 	if not os.path.isdir(str(where)):
 		return str(where)
 	for text in calibrate.PassedOver(where, path) if path else []:
