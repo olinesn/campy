@@ -1,7 +1,8 @@
 """
 The installer killed at many moments of a switch, one run for each: whatever is left, the desktop icon's program must bring
-every environment to one whole version, and Python must really load that one. The moments are spread over the whole switch, so
-they fall before pip, in it, between the environments, and in the check. CAMPY_CRASHES says how many (6; the stress run took 60).
+every environment to one whole version, and Python must really load that one. The moments go by the switch's own steps, a little
+later in each step for every run, so they fall in it however fast the computer is: as pip works in the first environment, in the
+second, and in the check. (By the clock alone 48 of 60 came after the end.) CAMPY_CRASHES says how many (6; the stress run: 180).
 """
 
 import json
@@ -16,7 +17,7 @@ import pytest
 from campy import updater
 from test_panel import call
 from test_session import home # noqa: F401 (a fixture)
-from test_update_redteam import POSIX
+from test_update_redteam import POSIX, text
 from test_updater import OLD, run, says, source, stale, wheels, world # noqa: F401 (fixtures)
 
 pytestmark = [pytest.mark.heavy, POSIX]
@@ -45,12 +46,15 @@ def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world
 	world.Wheel("campynewdep", "1.0") # a package to add, too
 	world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
-	t0 = time.monotonic()
+	# The step, and how long after it begins: pip takes most of a second for each environment, and changes campy at its end
+	step = ("in the environment recording ...", "in the environment live ...", "Check that campy")[n % 3]
+	moment = (n // 3 + 0.5) / max(1, CRASHES // 3) * 1.5
 	p = subprocess.Popen(updater.Launch(job), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-	# How long a whole switch takes here: the test's own first measure would be the crash's, so by the steps: about 12 s
-	moment = (n + 0.5) / CRASHES * 12
+	while p.poll() is None and step not in text(os.path.join(job["folder"], "log.txt")):
+		time.sleep(0.002)
+	t0 = time.monotonic()
 	while p.poll() is None and time.monotonic() - t0 < moment:
-		time.sleep(0.005)
+		time.sleep(0.002)
 	if p.poll() is None:
 		pids = everything_of(p.pid)
 		for sig in (signal.SIGSTOP, signal.SIGKILL):
@@ -61,11 +65,11 @@ def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world
 					pass
 	p.wait()
 	stale(*updater.Both(job))
-	left = {"after": round(moment, 2), "runs": world.Runs(), "unfinished": updater.Unfinished(str(world.clone)) is not None}
+	left = {"step": step, "after": round(moment, 3), "runs": world.Runs(), "unfinished": updater.Unfinished(str(world.clone)) is not None}
 	print(json.dumps(left))
 	if os.environ.get("CAMPY_CRASHES_LOG"): # where each one fell, for whoever runs many
 		with open(os.environ["CAMPY_CRASHES_LOG"], "a") as f:
-			f.write(json.dumps(dict(left, done=p.returncode == 0, log=open(os.path.join(job["folder"], "log.txt")).read().count("\n> "))) + "\n")
+			f.write(json.dumps(dict(left, done=p.returncode == 0)) + "\n")
 	assert left["unfinished"] or left["runs"] in (["clone"] * 2, ["99.1.0"] * 2), "half done, and nothing says so: {}".format(left)
 	with open(str(world.tmp / "icon.txt"), "wb") as f:
 		icon = subprocess.Popen([sys.executable, "-c", INSTALLER, os.path.dirname(updater.BackFile())], cwd=str(world.home), stdout=f, stderr=f)
