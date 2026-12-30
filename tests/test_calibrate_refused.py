@@ -193,9 +193,18 @@ def test_more_lost_than_campy_match_takes_out_is_refused(tmp_path, calibrat3, mo
 	folder = Recorded(tmp_path / "rec", {"Camera0": All(40), "Camera1": All(40, *range(5, 15))})
 	state, text, _ = Step(folder, calibrat3)
 	assert state == "failed" and calibrat3.opened == [] # calibrat3 isn't given frames that don't belong together
-	assert text.startswith("refused: Camera1 lost 10 frames, so calibrat3 would pair pictures of different moments, and no "
-		"matched copies of the videos could be made (matching would take 10 of 40 triggers")
+	assert text.startswith("refused: Camera1 lost 10 frames, and that can't be mended: no matched copies of the videos could be "
+		"made (matching would take 10 of 40 triggers")
 	assert "record the calibration again" in text
+	Refused(folder)
+
+
+def test_a_camera_that_stopped_after_its_first_frames_is_refused(tmp_path, calibrat3, monkeypatch):
+	# Its few frames are in step, and calibrat3's own error can be small (0.04 to 0.40 px, measured 29 December 2026)
+	monkeypatch.setattr(match, "MAX_LOST_S", 0.2)
+	folder = Recorded(tmp_path / "rec", {"Camera0": All(40), "Camera1": All(6), "Camera2": All(40)})
+	state, text, _ = Step(folder, calibrat3)
+	assert state == "failed" and calibrat3.opened == [] and text.startswith("refused: Camera1 lost 34 frames, and that can't be")
 	Refused(folder)
 
 
@@ -255,6 +264,15 @@ def test_a_calibration_over_1_px_is_refused_by_its_worst_camera(tmp_path, calibr
 	assert os.path.isfile(os.path.join(folder, "calibration.refused.toml")) == (not ok) # kept, under a name nothing reads
 	if not ok:
 		assert "its worst camera, Camera1, is" in Refused(folder)["why"] and text.startswith("refused: its worst camera, Camera1")
+
+
+def test_a_camera_calibrat3_gives_no_error_for_is_never_taken_for_a_good_one(tmp_path, calibrat3):
+	# Seen on real recordings after 30 lost frames: no error for the wrong camera, at most 0.09 px for the others
+	folder = Recorded(tmp_path / "rec", {"Camera0": All(20), "Camera1": All(20)})
+	calibrat3.px = {"Camera0": 0.09, "Camera1": None}
+	state, text, _ = Step(folder, calibrat3)
+	assert state == "failed" and text.startswith("incomplete: not calibrated: Camera1") and not calibrate.ReadSummary(folder)["ok"]
+	assert not os.path.exists(os.path.join(folder, "calibration.toml"))
 
 
 def test_a_camera_missing_from_calibrat3s_file_is_noticed_whatever_its_error_says(tmp_path, calibrat3):

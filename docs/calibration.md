@@ -107,7 +107,7 @@ From the first campy release after 2.14.0. calibrat3 pairs the cameras' videos b
 
 - **Every camera's frames are in step:** calibrat3 calibrates from the recorded videos, as before.
 - **A camera lost a frame, or began a pulse later than the others:** the step makes [matched copies](recordings.md#copies-whose-frames-match-campy-match) of the videos first, in which a moment that one camera missed is left out of every copy, and calibrates from those. The line says so: `calibration.toml for 8 cameras, by calibrat3, from matched copies of the videos, as Camera1_topC lost 1 frame: ...`. Such a calibration is as good as any other: use it.
-- **The copies can't be made:** too much was lost (over 1% of the recording and over 5 s, such as a camera unplugged for a while), a camera did not keep to the trigger, or `campy-align` isn't sure which pulse a lost frame was. The calibration is **refused**.
+- **The copies can't be made:** too much was lost (over 1% of the recording and over 5 s, such as a camera unplugged for a while, or one that stopped long before the others), a camera did not keep to the trigger, or `campy-align` isn't sure which pulse a lost frame was. The calibration is **refused**.
 - **Nobody can tell**, because the cameras aren't on a trigger or `campy-align` had no result: calibrat3 calibrates from the recorded videos, and the line says that a lost frame couldn't be ruled out.
 
 Whichever way it was made, **a calibration whose worst camera is over 1 px off, by calibrat3's own error, is refused too**, and so is one that lacks a camera.

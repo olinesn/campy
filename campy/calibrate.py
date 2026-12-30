@@ -383,7 +383,10 @@ def Frames(folder, videos):
 	"""
 	Whether frame i is the same trigger in every camera's calibration video, as calibrat3 takes it to be, by campy-align's
 	result: (True, False, or None when that can't be told, {camera: the frames it lost}, why it can't be told or matched).
-	videos, {camera: its video}, gets the files campy-align's result is about, should another be there. A camera that did not keep to the trigger took its frames at other moments: False, whatever it lost.
+	videos, {camera: its video}, gets the files campy-align's result is about, should another be there. A camera that did not
+	keep to the trigger took its frames at other moments: False, whatever it lost. So is one that stopped long before the
+	others (campy-match's limits), though its frames are in step: a camera with 6 of 300 frames had an error of 0.04 to
+	0.40 px by calibrat3, and a true one of up to 1.08 px.
 	"""
 	from campy import align, match, triggercheck
 	try:
@@ -406,6 +409,14 @@ def Frames(folder, videos):
 	import numpy as np
 	if not all(np.array_equal(cam.trigger, longest[:len(cam.trigger)]) for cam in cams):
 		return False, lost, None
+	try:
+		plan = match.Plan(cams)
+	except match.MatchError as e:
+		return False, lost, str(e)
+	try: # in step as far as each goes; one that stopped long before the others lost those frames all the same
+		plan.Check(float(alignment["trigger_period_s"]))
+	except match.MatchError as e:
+		return False, {name: n for name, n in plan.without.items() if n}, str(e)
 	untold = sorted(set(videos) - {os.path.basename(cam.folder) for cam in cams})
 	videos.update({os.path.basename(cam.folder): cam.video for cam in cams if os.path.basename(cam.folder) in videos})
 	return (None, lost, "{} on the cameras' trigger".format("{} isn't".format(untold[0]) if len(untold) == 1 else
@@ -542,8 +553,8 @@ def Made(folder, summary, calibrat3, board, target, browser, headful, step, stop
 				lost)))
 			videos = Matched(folder, videos, step, stop, ffmpeg)
 		except CantMatch as e:
-			summary.update(made=Stamp(), seconds=round(time.monotonic() - t0, 1), refused=True, why="{}, so calibrat3 would pair "
-				"pictures of different moments, and no matched copies of the videos could be made ({})".format(LostText(lost), e))
+			summary.update(made=Stamp(), seconds=round(time.monotonic() - t0, 1), refused=True, why="{}, and that can't be "
+				"mended: no matched copies of the videos could be made ({})".format(LostText(lost), e))
 			Write(folder, None, summary)
 			step("refused: {}".format(summary["why"]))
 			return summary
