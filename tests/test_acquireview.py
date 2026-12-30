@@ -153,7 +153,8 @@ def test_its_python_has_opencv(monkeypatch):
 def test_campy_acquire_opens_one_view_that_reads_every_cameras_feed(tmp_path):
 	# A real recording: 2 emulated cameras, liveFeed left False, displayFrameRate 5. Its campy-live-view, in Qt's
 	# window (on Qt's offscreen platform here) drawn with this environment's OpenCV (headless in the tests), reads
-	# both cameras' feeds, which the camera processes made from the environment.
+	# both cameras' feeds, which the camera processes made from the environment. Its 4 s start once the view shows
+	# them (WATCHED): on a Mac, 29 December 2026, they were over before the window was up
 	pytest.importorskip("cv2")
 	pytest.importorskip("PyQt5")
 	from test_liveviewqt import OFFSCREEN, QtStarts
@@ -173,12 +174,7 @@ def test_campy_acquire_opens_one_view_that_reads_every_cameras_feed(tmp_path):
 	env = dict(OFFSCREEN, PYTHONPATH=REPO, PYTHONUNBUFFERED="1")
 	for key in (manifest.LAUNCHER_ENV, livefeed.FEED_ENV, "IMAGEIO_FFMPEG_EXE"):
 		env.pop(key, None)
-	code = ("import sys; sys.argv = ['campy-acquire', sys.argv[1]]\n"
-		"from campy import acquireview\n"
-		"args = acquireview.Args\n"
-		"acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal']\n"
-		"from campy.campy import Main; Main()")
-	proc = subprocess.run([sys.executable, "-c", code, str(config)], cwd=str(tmp_path), env=env,
+	proc = subprocess.run([sys.executable, "-c", WATCHED, str(config)], cwd=str(tmp_path), env=env,
 		capture_output=True, text=True, timeout=120)
 	out = proc.stdout
 	assert proc.returncode == 0, out + proc.stderr
@@ -216,21 +212,22 @@ finally:
 
 # campy-acquire with that view, its emulated cameras' first frame held back until the view shows the live feed: a camera
 # unplugged so many seconds into the recording is unplugged in front of the view, however long its window took to open. (It
-# took 7 s in a full suite on a Mac, 29 December 2026: the 7 s recording was over, and the camera long back)
+# took 7 s in a full suite on a Mac, 29 December 2026: the 7 s recording was over, and the camera long back.) Without that
+# view's script and its --summary file, campy-live-view as campy-acquire starts it
 WATCHED = """
 import os, sys, time
-view, summary = sys.argv[2:]
+view, summary = sys.argv[2:] or (None, None)
 sys.argv = ['campy-acquire', sys.argv[1]]
 from campy import acquireview, children
 from campy.cameras import emu
 args, start, go, views = acquireview.Args, acquireview.View.Start, emu.StartClock, []
-acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal', '--summary', summary]
+acquireview.Args = lambda p: args(p) + ['--gui', 'qt', '--priority', 'normal'] + (['--summary', summary] if view else [])
 def Popen(command, **options):
 	assert command[1:4] == ['-P', '-m', 'campy.liveview'], command
 	return children.Child([command[0], view] + command[4:], **options)
 def Start(self):
 	views.append(self)
-	return start(self, popen=Popen)
+	return start(self, popen=Popen) if view else start(self)
 acquireview.View.Start = Start
 def StartClock(value):
 	until = time.monotonic() + 60
