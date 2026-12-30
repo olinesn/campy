@@ -78,7 +78,7 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 | In the window | On the panel | What to do |
 |---|---|---|
 | `Not enough of the board yet: keep moving it` | `not yet` | Do what the lines under it ask (below). If the recording ends first, the panel says `too little`: record again |
-| `The board has covered every camera: enough for calibrat3` (green) | `enough` | Nothing more. Let the recording stop by itself |
+| `The board has covered every camera: enough for calibrat3` (green) | `enough` | Let the recording stop by itself, and go on moving the board until then, where as many cameras as possible see it together ([why](#what-the-coverage-cant-see)) |
 | `Record this calibration again: Camera2 lost frames` (red) | `record again` | Moving the board can't mend it. Record again (below). If it happens twice, tell the person in charge of the rig |
 | `Record this calibration again: Camera2 ran out of step with the others` (red), or a line that asks `Are they all on one trigger?` | `record again`, or `not yet` | Don't change any wiring. Tell the person in charge of the rig which camera it names, and record again once it is put right |
 | A line that says a camera's pictures `come 50 ms after the others'` | the same line | Tell the person in charge of the rig. It is fine if that camera is exposed for longer than the others |
@@ -144,9 +144,22 @@ calibrat3's own error for the second kind was over 4 px in the worst camera each
 
 **Go by the coverage too.** calibrat3 checks a calibration only against the views it was made from. When a camera saw the board from a few places only, the calibration fits those few and is wrong elsewhere. The coverage is strict on purpose: when it says "not enough", believe it.
 
-#### Why a lost frame spoils a calibration
+#### Why a lost frame can spoil a calibration
 
-campy puts nothing in a lost frame's place, so that camera's video is a frame shorter than the others, and calibrat3 pairs the videos by frame number: from there on it would pair that camera's pictures with the wrong ones of the others. The same goes for a camera that was unplugged and came back, even before the window was opened. For the causes, see [lost and dropped frames](troubleshooting.md#what-a-recording-holds).
+This is why campy mends such a recording before it calibrates from it, or refuses it ([above](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)).
+
+campy puts nothing in a lost frame's place, so that camera's video is a frame shorter than the others, and calibrat3 pairs the videos by frame number: from there on it pairs that camera's pictures with the wrong ones of the others. The same goes for a camera that was unplugged and came back, even before the window was opened. For the causes, see [lost and dropped frames](troubleshooting.md#what-a-recording-holds).
+
+How much harm it does without that depends on when it happens, probably because calibrat3 leaves out the views that fit badly. This was measured on 29 December 2026: from 9 past recordings, one or three frames of one camera were taken out, calibrat3 calibrated what was left, and the result was checked against the whole recording. "Worse" is a camera's error over 1.25 times the whole recording's.
+
+| The frame was lost | Calibrations that came out worse |
+|---|---|
+| at the start (2% in) | 18 of 18 |
+| a quarter in | 4 of 18 |
+| halfway | 5 of 36 |
+| three quarters in, or later | 0 of 54 |
+
+calibrat3's own error for its worst camera (`worst` on the panel's line `Calibration (calibrat3)`) was over 6 px in all 27 that came out worse, and at most 0.3 px for the 9 recordings with no frame taken out. It was also over 1 px in 21 of the 99 that came out fine.
 
 A camera that isn't on the others' trigger takes its pictures at moments of its own, further from the others' as the recording goes on. Put every camera on one trigger ([Triggering](sync.md#camera-triggering)), or the next recording comes out the same. Now and then the window says that such a camera "lost frames" instead, so check the trigger if you see that again.
 
@@ -171,6 +184,15 @@ It counts views of the board, and notices lost frames, nothing else.
 
 - **Another fault.** A tenth past recording, of 18 May 2026, was covered well (the board in at least 290 of 300 sampled frames on each of its 8 cameras) and still came out at 7.2 px.
 - **Every lost frame.** Not one lost in the recording's last second or two, not one lost while the window was closed or after its watch stopped (unless the camera was unplugged), and not one that campy itself left out because the video encoder fell too far behind. The recording's `alignment.json` (from the `align` step, [`campy-align`](sync.md)) counts them all: `missed_by_camera` and `dropped_by_campy`, for each camera. When one is over 0, the `calibrate` step mends the recording first, or refuses it ([above](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)).
+- **Two groups of cameras joined by a single pair.** It says "enough" once a chain of pairs with 10 shared views links every camera, also when only one pair joins one half of the cameras to the other. That usually costs little, but not always. Measured on 29 December 2026: 9 past recordings, and rigs of 3 to 5 cameras taken out of the larger ones, were calibrated as if their two halves had been joined by only so many pairs, and each result was checked against the whole recording (whose own error is about 0.09 px):
+
+  | The halves joined by | Calibrations | The worst camera's error, median | 0.5 px or more | 1 px or more |
+  |---|---|---|---|---|
+  | one pair | 1,414 | 0.18 px | 17% | 7% |
+  | two pairs | 1,010 | 0.11 px | 7% | 2% |
+  | three pairs | 492 | 0.10 px | 5% | 0.4% |
+
+  More views of the same pair hardly help (0.20 px with 10, 0.17 px with 150). A second pair does. calibrat3's own error doesn't show it: it was under 0.5 px in 233 of the 234 that were 0.5 px or more off. Most of the bad ones came from one recording of 2025, with 5 cameras and larger pictures (1680 × 1200); why isn't known. Without it, 7% of the one-pair calibrations were 0.5 px or more off, and 0.8% 1 px or more. No recording has come out joined by one pair by itself. So hold the board where cameras of both halves see it, not only one pair.
 - **A camera on its own clock at the trigger's very rate.** It looks like one exposed for longer, so there is only the line that says how much later its pictures come.
 - **A flat board through a wide lens whose centre is far from the picture's middle.** A lens draws a flat board in at the picture's edges as if it were tilted. That is worked out from how the board's rows bend, and left out, but such a lens leaves some: a flat board read 17° with the centre 40 of 1280 px off, in a test. The real lenses measured were at most 24 px off.
 
