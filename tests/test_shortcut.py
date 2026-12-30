@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from campy import shortcut
+from campy import manifest, shortcut
 
 ODD = "Lab $HOME rig's \"configs\"" if sys.platform != "win32" else "Lab $HOME rig's configs" # Windows: no " in names
 
@@ -87,7 +87,9 @@ def test_a_windows_shortcut(tmp_path):
 		"CreateShortcut('{}'); $s.TargetPath; $s.Arguments".format(path)], capture_output=True, text=True)
 	target, arguments = out.stdout.strip().splitlines()[:2]
 	assert target.lower().endswith("python.exe")
-	assert arguments == subprocess.list2cmdline(["-m", "campy.session", "panel", str(config)])
+	# -P where campy is installed: the version in use, whatever folder of campy's the icon starts in
+	safe = ["-P"] if manifest.PackageVersion("campy") else []
+	assert arguments == subprocess.list2cmdline(safe + ["-m", "campy.session", "panel", str(config)])
 
 
 def test_one_icon_for_a_folder_of_configs(tmp_path):
@@ -100,3 +102,15 @@ def test_one_icon_for_a_folder_of_configs(tmp_path):
 		assert str(folder) in text and "panel" in text
 	with pytest.raises(OSError, match="no config or folder"):
 		shortcut.Make(str(tmp_path / "missing"), folder=str(tmp_path))
+
+
+@pytest.mark.parametrize("installed", ["2.16.0", None])
+def test_an_icon_starts_the_installed_campy_and_not_the_one_of_its_folder(tmp_path, monkeypatch, installed):
+	config = tmp_path / "rig.yaml"
+	config.write_text("numCams: 1\n")
+	made = []
+	monkeypatch.setattr(manifest, "PackageVersion", lambda name: installed)
+	for system in ("Windows", "Mac", "Linux"):
+		monkeypatch.setattr(shortcut, system, lambda path, python, arguments, folder, name: made.append(arguments))
+	shortcut.Make(str(config), folder=str(tmp_path / "desk"))
+	assert made and all(a == (["-P"] if installed else []) + ["-m", "campy.session", "panel", str(config)] for a in made)

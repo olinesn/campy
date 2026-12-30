@@ -832,6 +832,9 @@ class Lock:
 		self.held = False
 
 	def Take(self):
+		from campy import updater
+		if updater.Updating():
+			raise SessionError(updater.Updating())
 		os.makedirs(os.path.dirname(self.path), exist_ok=True)
 		for attempt in range(2):
 			try:
@@ -1075,9 +1078,6 @@ def Python():
 	return exe
 
 
-ACQUIRE = "import sys; sys.argv = ['campy-acquire'] + sys.argv[1:]; from campy.campy import Main; Main()"
-
-
 def AcquireOptions():
 	"""
 	Python's options for campy-acquire, started in this program's folder (a config's relative paths are from there).
@@ -1089,6 +1089,9 @@ def AcquireOptions():
 	"""
 	here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 	return [] if os.path.samefile(os.getcwd(), here) else ["-P"]
+
+
+ACQUIRE = "import sys; sys.argv = ['campy-acquire'] + sys.argv[1:]; from campy.campy import Main; Main()"
 
 
 class Session:
@@ -2337,6 +2340,9 @@ def Main(argv=None):
 
 
 if __name__ == "__main__":
+	from campy import updater
+	if updater.Elsewhere(): # started in a campy folder that isn't the version in use: an icon, say
+		sys.exit(updater.Instead("campy.session", sys.argv[1:]))
 	# As campy.session, not __main__: campy/devices.py imports campy.session, and a second copy of this module would have
 	# a SessionError of its own, which Steps' except clauses don't catch (a device's refusal then crashed with a traceback)
 	from campy import session as _session
