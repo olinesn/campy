@@ -400,6 +400,16 @@ def test_one_refused_while_it_waits_is_never_stored(tmp_path, calibrat3, share):
 	assert [Names(p) for p in share.iterdir()] == [NOTE] and store.Waiting() == []
 
 
+def test_one_refused_while_it_waits_for_another_folder_is_never_stored_there(tmp_path, calibrat3, share):
+	folder, clock, old = Recorded(tmp_path), Clock(), tmp_path / "old server" / "calibrations"
+	Make(folder, calibrat3, old, clock)
+	calibrat3.fails = "too few views"
+	Make(folder, calibrat3, share, clock) # the config names another folder by now
+	assert store.Waiting() == [] and [Names(p) for p in share.iterdir()] == [NOTE]
+	old.mkdir(parents=True)
+	assert store.Push(clock) and Names(old) == []
+
+
 def test_a_late_refusal_does_not_mark_a_better_one_made_since(tmp_path, calibrat3, share, monkeypatch):
 	# Refused on one computer while its share was away; calibrated well on another meanwhile, and stored from there
 	folder, clock = Recorded(tmp_path), Clock()
@@ -510,6 +520,10 @@ def test_by_hand_it_goes_where_the_config_that_recorded_it_says(tmp_path, calibr
 		f.write(written)
 	assert calibrate.Main(args + ["--force"]) == 0 and "Stored in the shared folder too" in capsys.readouterr().out
 	assert Names(share) == ["box-4_2026-12-29_14-30-05"]
+	other = tmp_path / "share" / "other"
+	other.mkdir()
+	assert calibrate.Main([folder, "--store-only", "--store", str(other)]) == 0
+	assert Names(other) == ["box-4_2026-12-29_14-30-05"] # another folder, and still the config's name for the rig
 	with open(os.path.join(folder, "logs", "session-config.yaml"), "w") as f:
 		f.write("post: [")
 	with pytest.raises(SystemExit):
