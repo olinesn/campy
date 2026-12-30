@@ -20,7 +20,7 @@ Calibration holds only as long as focus and zoom stay put, so set the lenses fir
 ## Calibrating
 
 There are two ways:
-- **On a rig with the recording panel** (the **campy recording** icon, [Recording a session](recording-a-session.md)): double-click the icon, pick *Calibration recording* (or your rig's name for it) under **Experiment**, press **Start recording** (and **Start the Pico**, on a rig with one, once the cameras are ready), and move the board through the whole arena, turning and tilting it, until the recording stops by itself. [Is it enough?](#is-it-enough-the-boards-coverage-live) says what to watch for meanwhile. The panel makes the `calibration.toml` by itself afterwards. **You are done when**, on the page, **The board's coverage** says `enough` and, under **Steps after the recording**, **Calibration (calibrat3)** is green. After a lost frame the coverage says `record again` instead: do that if you can; if you can't, a green line can still be used. If that line is red, see [what to do](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused). Skip the numbered steps below: they are for the other way, by hand. To set a rig up for this, see [A calibration every day, made by itself](#a-calibration-every-day-made-by-itself-calibrat3).
+- **On a rig with the recording panel** (the **campy recording** icon, [Recording a session](recording-a-session.md)): double-click the icon, pick *Calibration recording* (or your rig's name for it) under **Experiment**, press **Start recording** (and **Start the Pico**, on a rig with one, once the cameras are ready), and move the board through the whole arena, turning and tilting it, until the recording stops by itself. [Is it enough?](#is-it-enough-the-boards-coverage-live) says what to watch for meanwhile. The panel makes the `calibration.toml` by itself afterwards. **You are done when**, on the page, **The board's coverage** says `enough` and, under **Steps after the recording**, **Calibration (calibrat3)** is green (or yellow, `done, but read this`, only because a camera has moved since the calibration before). After a lost frame the coverage says `record again` instead: do that if you can; if you can't, a green line can still be used. If that line is red, see [what to do](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused). Skip the numbered steps below: they are for the other way, by hand. To set a rig up for this, see [A calibration every day, made by itself](#a-calibration-every-day-made-by-itself-calibrat3).
 - **By hand**, with `campy-acquire`: the steps below. `campy-acquire` only records. It never makes the `calibration.toml`: you do, in step 2.
 
 Either way, the cameras must take their pictures at the same moments, so put them all on one trigger ([Triggering](sync.md#camera-triggering)).
@@ -84,7 +84,7 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 | A line that says a camera's pictures `come 50 ms after the others'` | the same line | Tell the person in charge of the rig. It is fine if that camera is exposed for longer than the others |
 | | `The viewer counted only a part of this recording` | Record again, with the window open from the start |
 
-**To record again**, let the recording end, or press **Stop**. Once the page lets you start the next one, press **Start recording** (and **Start the Pico**, on a rig with one). If you can't record it again now, look at the bad recording's **Calibration (calibrat3)** line once its steps have run ([below](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)): green and *from matched copies* means that the lost frame was mended, and live tracking can use it. If the page then has a yellow box at its top, the board was shown too little as well: record it again ([below](#when-the-board-was-shown-too-little)).
+**To record again**, let the recording end, or press **Stop**. Once the page lets you start the next one, press **Start recording** (and **Start the Pico**, on a rig with one). If you can't record it again now, look at the bad recording's **Calibration (calibrat3)** line once its steps have run ([below](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)): green or yellow, and *from matched copies*, means that the lost frame was mended, and live tracking can use it. If the page then has a yellow box at its top, the board was shown too little as well: record it again ([below](#when-the-board-was-shown-too-little)).
 
 **What it asks for:**
 
@@ -98,16 +98,16 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: hold the board where Camera2 and Camera0 both see it`. If no camera has found the board after 10 s or more, it says which board it looks for.
 
 **After the recording**, look at three more things on the panel:
-- **No yellow box at the top of the page.** One can be there beside a green line and a small error: the board was then shown too little ([below](#when-the-board-was-shown-too-little)).
-- **Steps after the recording**, the line **Calibration (calibrat3)**: green, and the good ones here read about 0.1 px. Red means that there is no calibration to use, and the line says why and what to do. If it goes on to say that a camera `has moved since the calibration of` an earlier day, this calibration is fine, but tell the person in charge of the rig ([below](#when-a-camera-has-moved-or-the-calibration-is-old)).
-- **How it went**: it may say that a camera dropped or lost frames, or missed trigger pulses, also after the window said "enough", as the window can't see every lost frame. If the **Calibration (calibrat3)** line is green, that did no harm to the calibration: the lost frames were mended (the line then says *from matched copies*), or were at the very end. (Unless the line says that this `couldn't be told`: [below](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused).) Tell the person in charge of the rig that the camera lost frames, all the same.
+- **No yellow box at the top of the page.** One can be there although the calibration was made and its error is small: the board was then shown too little ([below](#when-the-board-was-shown-too-little)).
+- **Steps after the recording**, the line **Calibration (calibrat3)**: green, and the good ones here read about 0.1 px. Red means that there is no calibration to use, and the line says why and what to do. Yellow, `done, but read this`, means that there is one, and that the line says something about it: the board was shown too little, or a camera `has moved since the calibration of` an earlier day. In that case this calibration is fine, but tell the person in charge of the rig ([below](#when-a-camera-has-moved-or-the-calibration-is-old)).
+- **How it went**: it may say that a camera dropped or lost frames, or missed trigger pulses, also after the window said "enough", as the window can't see every lost frame. If the **Calibration (calibrat3)** line is green or yellow, that did no harm to the calibration: the lost frames were mended (the line then says *from matched copies*), or were at the very end. (Unless the line says that this `couldn't be told`: [below](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused).) Tell the person in charge of the rig that the camera lost frames, all the same.
 
 ### When the board was shown too little
 
 From the first campy release after 2.14.0. A calibration whose recording ended before the coverage said "enough" can still be used, but it may be wrong, and calibrat3's own error doesn't show it: it can be as small as a good one's. So campy says so in every place where someone would see it, until a better one has replaced it:
 
 - **At the top of the recording panel**, a yellow box: `3D may be wrong: this calibration saw too little of the board`, with each camera and what it saw too little of. It is there once the calibration is made, and with every experiment whose live tracking would use it, before, while and after it records.
-- **At every start with live tracking**, the same box opens in the middle of the page, and nothing starts until you choose. **Don't start: record the calibration again** is the safe choice: a new one takes about a minute to record and another to work out. **Start with it anyway** starts this one recording, and the next start asks again: ask the person in charge of the rig first. The videos are saved as always; the 3D may be wrong, and so may anything that reacts to it while it records.
+- **At every start with live tracking**, the same box opens in the middle of the page, and nothing starts until you choose. **Don't start: record the calibration again** is the safe choice (after a camera has moved, the button says **Don't start: tell the person in charge of the rig**): a new one takes about a minute to record and another to work out. **Start with it anyway** starts this one recording, and the next start asks again: ask the person in charge of the rig first. The videos are saved as always; the 3D may be wrong, and so may anything that reacts to it while it records.
 - **In the camera window**, a yellow box above the lines beside the pictures.
 - **After the recording:** **How it went** has a yellow line, `Tracked with a calibration made ...`, until the next recording starts.
 - **In the recording's folder, for good:** open `campy-live-session.json` in a text editor (Notepad, on Windows) and search for `"doubt"`. `null` after it means that campy had nothing to say against the calibration; otherwise what it said is there. With no `"doubt"` in the file, it was tracked by an older campy, or in 2D only.
@@ -128,20 +128,25 @@ From the first campy release after 2.14.0. A calibration is right only as long a
 
 | The yellow box says | What it means | What to do |
 |---|---|---|
-| `3D may be wrong: Camera6_sideR has moved since this calibration` | In an earlier recording, the animals were not where this camera should have seen them. The box says by how many pixels, and in which recording | Check that the camera's mount is tight. Then record the calibration again |
-| `3D may be wrong: a camera has moved since this calibration` | The same, but campy can't tell which of the cameras it names. That is always so on a rig with 3 cameras | Check each camera's mount. Then record the calibration again |
+| `3D may be wrong: Camera6_sideR has moved since this calibration` | In an earlier recording, the animals were not where this camera should have seen them. The box says by how many pixels, and in which recording. That recording's videos are fine, but its 3D may be wrong | First tell the person in charge of the rig, who checks that camera's mount and tightens it. Only then record the calibration again |
+| `3D may be wrong: a camera has moved since this calibration` | The same, but campy can't tell which of the cameras it names. That is always so on a rig with 3 cameras | The same, for the mount of each camera it names |
 | `This calibration is 15 days old` (or `30 hours old`) | It is more than a day old. Nothing is known to be wrong, but a camera may have moved since | Record the calibration again |
-| `3D may be wrong: whether a camera has moved since this calibration can't be told` | The file in which campy keeps this is damaged | Record the calibration again. The next recording with live tracking mends the file too |
+| `3D may be wrong: whether a camera has moved since this calibration can't be told` | The file in which campy keeps this is damaged | Record the calibration again |
 
-When more than one is true, the box says them all. You answer it as before: **Don't start: record the calibration again** is the safe choice, and **Start with it anyway** starts this one recording. The same is said in the camera window, in **How it went**, and in the recording's `campy-live-session.json`.
+**The mount comes before the calibration**, because tightening a mount moves its camera a little: done afterwards, it spoils the new calibration. To find the camera, look at the camera window (the one with the cameras' pictures): each camera's name is on its picture. Leave the mounts to the person in charge of the rig, and nobody should touch the focus or the zoom.
+
+When more than one is true, the box says them all. You answer it as before: the button that begins with **Don't start** is the safe choice, and **Start with it anyway** starts this one recording. The same is said in the camera window, in **How it went**, and in the recording's `campy-live-session.json`.
+
+If the box also says `A new calibration alone won't end this message`, a new calibration isn't enough: ask the person in charge of the rig ([below](#an-experiment-that-always-uses-one-calibration-file)).
 
 **After each recording with live tracking,** the step **Cameras that moved** checks the cameras by the animals themselves. It hides one camera at a time, works out from the others where the animals were in 3D, and compares where the hidden camera should have seen them with where it did. It takes a few seconds, and says one of these:
 
-- `8 of 8 cameras are where the calibration has them (at most 3 px off)`: all is well. If the yellow box said that a camera had moved, for example because someone has put it back, it goes away.
-- `Camera6_sideR has moved since the calibration this recording was tracked with (75 px)`: this recording's 3D may be wrong. **How it went** says it in yellow too, and the box comes up at the next start. The videos are fine: once there is a new calibration, the person in charge of the rig can work out the 3D again from them. (That holds if the camera moved *before* this recording and hasn't since.)
+- `8 of 8 cameras are where the calibration has them (at most 3 px off)`: all is well. If the camera has been put back where it was, the yellow box goes away.
+- `Camera6_sideR has moved since the calibration this recording was tracked with (75 px)`, with a yellow tag, `done, but read this`: this recording's videos are fine, but its 3D may be wrong. **How it went** says it too, and the yellow box comes up at the next start. What to do is in the table above.
+- `one or more of Camera0, Camera1 and Camera2 moved since the calibration this recording was tracked with (up to 12 px), and it can't be said which`, with the same yellow tag: the same, for all the cameras it names.
 - `whether a camera moved can't be told`, and why: there were fewer than 3 cameras, or too few moments when 3 of them saw an animal, or the animal stayed in one place. This says nothing about the cameras, good or bad.
 
-**After each new calibration,** campy compares it with the one before in the same folder, and the line **Calibration (calibrat3)** then says, for example, `Camera1_topC has moved since the calibration of 24 Nov 5:07 PM (6.8 px)`. The new calibration is right about that camera, so no box comes up. But the recordings tracked with the older calibration since then may be affected, and a camera that moved once may move again: check its mount.
+**After each new calibration,** campy compares it with the one before in the same folder. When a camera has moved in between, the line **Calibration (calibrat3)** has the yellow tag too, and says, for example, `Camera1_topC has moved since the calibration of 24 Nov 5:07 PM (6.8 px)`. The new calibration is right about that camera, so no box comes up. But the recordings tracked with the older calibration since then may be affected, and a mount that moved once may be loose: tell the person in charge of the rig. **If you tighten or move it now, record the calibration again.**
 
 **What this can't see:**
 
@@ -152,7 +157,45 @@ When more than one is true, the box says them all. You answer it as before: **Do
 
 A camera is also said to have moved when the calibration was wrong about it from the start. Its 3D is wrong then too, and the remedy is the same.
 
-**For the person in charge of the rig.** The step is `moved` ([its setting](live-tracking.md#in-one-command-campy-session)), and it leaves two files: `moved_cameras.json` in the recording's folder, with each camera's shift in pixels and how many animals it was judged by, and `calibration.moved.json` beside the calibration, with the latest result for each camera, which the next start reads. Deleting the second makes campy forget it. To check an earlier recording: `campy-session post <its folder> --only moved --force`. An older recording never overrules what a newer one found. The limits come from one 8-camera rig with mice, on 29 December 2026: over its recordings, cameras that hadn't moved were at most 3.3 px off and those that had 7.7 px or more; over its calibrations, at most 0.7 px, and a turn of about 0.1° was 1.3 px. They haven't been tried on another rig.
+#### An experiment that always uses one calibration file
+
+For the person in charge of the rig. `live: calibration:` in an experiment's config names either a folder of calibrations or one file, and that decides what a new calibration does:
+
+```yaml
+live:
+  calibration: 'C:\campy_data\calibrations'   # a folder: each recording uses the newest calibration in it, by itself
+```
+```yaml
+live:
+  calibration: 'C:\campy_data\calibrations\2026-12-18_14-30-05_calibration\calibration.toml'   # one file: always this one
+```
+
+With one file, a new calibration changes nothing until its path is put there, so the yellow box comes back at every start, however often someone records the calibration again. The box then says so. To end it, name the folder instead:
+
+1. Open the experiment's config in a text editor. If it has no `calibration:` under `live:`, the line is in the rig profile it `extends:`.
+2. Put the folder that holds the calibration recordings' folders there, which is the `videoFolder` of the *Calibration recording* experiment, and save.
+3. Close the panel and open it again. The line **3D calibration** in its checks names the calibration that the next recording uses.
+
+A folder finds only calibrations that `campy-calibrate` made. For one made with another tool, keep naming its file, and change the path after each new calibration.
+
+#### The check's files, and turning it off
+
+For the person in charge of the rig. The step is `moved` ([its setting](live-tracking.md#in-one-command-campy-session)). It leaves two files:
+
+- `moved_cameras.json` in the recording's folder: each camera's shift in pixels, and how many animals it was judged by;
+- `calibration.moved.json` beside the calibration: the latest result for each camera, which the next start reads. An older recording checked again never overrules what a newer one found.
+
+**What can be turned off.** `moved: false` under `post:` stops only the check after a recording. A `calibration.moved.json` that is there already still raises the box: delete it to clear an old verdict. The box about a calibration that is more than a day old has no setting.
+
+**To check an earlier recording,** open a terminal on the rig's computer with campy's environment active (its prompt begins with `(campy)`, or that environment's name), and give one recording's folder at a time:
+
+```
+campy-session post <the recording's folder> --only moved --force
+```
+
+The answer is the line that begins with `[post] moved: done` (or `skipped`, with the reason), and is also in that folder's `moved_cameras.json`. It needs a recording that was tracked live in 3D. For one made with campy 2.14.0 or older, the calibration file it was tracked with must also still be where it was, unchanged.
+
+**The limits** were measured on 30 December 2026 with campy's own code, on 6 recordings of one 8-camera rig with mice. Cameras that were in place read up to 1.9 px (one up to 3.4 px, against calibrations it had moved 1.6 px from), and cameras that had moved 7.2 px and more. Between two of its calibrations (8 pairs), cameras in place were up to 0.6 px off, and those that had moved 1.6 px and more. With 4 of the 8 cameras moved, campy said that it couldn't tell which. They haven't been tried on another rig.
 
 ### When a camera lost a frame, and when a calibration is refused
 

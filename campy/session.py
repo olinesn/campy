@@ -630,10 +630,9 @@ def LiveCalibration(where):
 		path, summary = calibrate.Newest(where)
 	except calibrate.Refused as e:
 		raise SessionError("live: calibration: {}".format(e))
-	doubt = calibrate.DoubtOf(path) if path else None
+	doubt = calibrate.DoubtOf(path, by_file=not os.path.isdir(str(where))) if path else None
 	if doubt:
-		Say("WARNING: {} Record the calibration again before relying on the 3D. (The calibration {}: {})".format(doubt["says"],
-			doubt["about"], path))
+		Say("WARNING: {} {} (The calibration {}: {})".format(doubt["says"], doubt["todo"], doubt["about"], path))
 	if not os.path.isdir(str(where)):
 		return str(where)
 	for text in calibrate.PassedOver(where, path) if path else []:
@@ -1130,7 +1129,7 @@ class Session:
 		# start then ends with nothing recorded, as at Ctrl-C (presses). stop_lock keeps it apart from campy-acquire's start
 		self.stop_asked = 0
 		self.stop_lock = threading.Lock()
-		self.post_results = {}
+		self.post_results, self.post_levels = {}, {} # (post_levels: "warn" for a step that is done, and says what is to be read)
 		self.post_plan = None # the steps after the recording, in order, once they have started
 		self.recording_span = [None, None] # video off: when the recording started and ended (NoVideo)
 		self.no_video_end = None # video off: {clean, why, text}, once it has ended (post.CleanStop)
@@ -1278,7 +1277,8 @@ class Session:
 			if config.live["calibration"]: # a refused one stops the start here, with nothing started yet
 				from campy import calibrate
 				self.live_calibration = LiveCalibration(config.live["calibration"])
-				self.calibration_doubt = doubt = calibrate.DoubtOf(self.live_calibration, self.calibration_at)
+				self.calibration_doubt = doubt = calibrate.DoubtOf(self.live_calibration, self.calibration_at,
+					by_file=not os.path.isdir(str(config.live["calibration"])))
 				if doubt and self.calibration_ok is not None and doubt["id"] != self.calibration_ok:
 					raise SessionError("Not started: another calibration was put there since you pressed Start, or something new is "
 						"known of it ({}). {} Press Start again: the page then asks about it.".format(self.live_calibration, doubt["says"]))
@@ -1589,7 +1589,7 @@ class Session:
 		pressed = self.presses
 		self.post_results = post.Run(self.folder, self.config.post, live_python=self.live_python,
 			stop=lambda: self.presses > pressed, only=None if self.config.video else post.NO_VIDEO_STEPS,
-			keep_awake=bool(self.config.Value("keepAwake", True)))
+			keep_awake=bool(self.config.Value("keepAwake", True)), levels=self.post_levels)
 
 	def StartView(self):
 		# In the temporary folder (children.Child); -P: no module is taken from there
@@ -2238,9 +2238,10 @@ class Session:
 			state = post.Load(self.folder)
 			steps = state.get("steps") or {}
 			self.post_plan = state.get("plan") or self.post_plan
-			return {step: {k: v for k, v in entry.items() if k in ("state", "message", "fraction", "time", "seconds")}
+			return {step: {k: v for k, v in entry.items() if k in ("state", "message", "fraction", "time", "seconds", "level")}
 				for step, entry in steps.items()}
-		return {step: {"state": state, "message": message} for step, (state, message) in self.post_results.items()}
+		return {step: dict({"state": state, "message": message}, **({"level": self.post_levels[step]} if step in self.post_levels else
+			{})) for step, (state, message) in self.post_results.items()}
 
 	def Calibration(self):
 		# Whether this is a calibration recording (newfiles.CalibrationRecording): its videos are calibration videos

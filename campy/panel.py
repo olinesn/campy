@@ -793,12 +793,15 @@ def CalibrationCheck(where, now=None, cage=None):
 	age = calibrate.AgeOf(path, summary, now)
 	text = "3D calibration: {} ({})".format(path, calibrate.Describe(summary) if summary else "no summary beside it")
 	over = calibrate.OverLimit(summary)
-	doubts = [r["says"][:-1] for r in (calibrate.DoubtOf(path, now) or {"reasons": []})["reasons"] if r["kind"] != "age"] # (its age: below)
-	notes = doubts + calibrate.PassedOver(where, path) + (["In this one, " + over] if over else [])
+	doubt = calibrate.DoubtOf(path, now, by_file=not os.path.isdir(str(where)))
+	reasons = doubt["reasons"] if doubt else []
+	moved = any(r.get("cameras") for r in reasons) # then a mount comes first: what to do, in that order
+	notes = [r["says"][:-1] for r in reasons if r["kind"] != "age"] + ([doubt["todo"][:-1]] if moved else [calibrate.BY_FILE[:-1]] if
+		doubt and doubt["by_file"] else []) + calibrate.PassedOver(where, path) + (["In this one, " + over] if over else [])
 	note = "".join(n + ". " for n in notes) + CageNote(path, cage)
 	if age is not None and age > calibrate.MAX_AGE_H:
-		return ("warn", "{}: {}. Record a calibration today (the Calibration experiment){}. {}".format(text, calibrate.AgeText(age),
-			", so the 3D follows any camera that moved" if age >= 48 else "", note))
+		return ("warn", "{}: {}. {}{}".format(text, calibrate.AgeText(age), "" if moved else "Record a calibration today (the Calibration "
+			"experiment){}. ".format(", so the 3D follows any camera that moved" if age >= 48 else ""), note))
 	return ("warn" if notes else "ok", "{}. {}".format(text, note))
 
 
@@ -811,7 +814,7 @@ def LiveDoubt(live, now=None):
 		path = calibrate.Newest(live["calibration"])[0]
 	except calibrate.Refused: # it stops the start by itself
 		return None
-	return calibrate.DoubtOf(path, now) if path else None
+	return calibrate.DoubtOf(path, now, by_file=not os.path.isdir(str(live["calibration"]))) if path else None
 
 
 def CageNote(calibration, option=None):
@@ -1839,8 +1842,7 @@ class Panel:
 			# page's box that names it and why (calibration_ok: its id)
 			doubt = self.doubt # (as Checks found it just now)
 			if doubt and fields.get("calibration_ok") != doubt["id"]:
-				return "Not started. {} Record the calibration again, or press Start once more and choose to use it anyway.".format(
-					doubt["says"])
+				return "Not started. {} {} Or press Start once more and choose to use it anyway.".format(doubt["says"], doubt["todo"])
 			self.doubted, self.doubted_at = doubt, self.doubt_at
 			if doubt:
 				Say("Started with this calibration all the same (confirmed on the page): {}. {}".format(doubt["path"], doubt["says"]))

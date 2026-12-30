@@ -788,8 +788,11 @@ def StepAlign(folder, settings, log, stop=None):
 	return "done", text
 
 
-def StepMoved(folder, settings, log, stop=None):
-	"""Which cameras aren't where the calibration campy-live tracked the recording with has them (campy/movedcameras.py)."""
+def StepMoved(folder, settings, log, stop=None, details=None):
+	"""
+	Which cameras aren't where the calibration campy-live tracked the recording with has them (campy/movedcameras.py). details: gets
+	level "warn" when one isn't: the step is done, and what it says is to be read (Steps).
+	"""
 	if settings.get("moved", True) is False:
 		return "skipped", "moved is off"
 	used = UsedCalibration(folder)
@@ -802,6 +805,8 @@ def StepMoved(folder, settings, log, stop=None):
 			"campy-live's files don't say which calibration it used"
 	if not result["told"]:
 		return "skipped", "whether a camera moved can't be told: {}".format(result["why"])
+	if details is not None and (result["moved"] or result["one_of"]):
+		details["level"] = "warn"
 	return "done", movedcameras.Says(result) + (". The next start won't know it: {}".format(result["unkept"]) if
 		result["unkept"] and (result["moved"] or result["one_of"]) else "")
 
@@ -925,7 +930,7 @@ def DropoutsSaid(dropouts, pulses=None):
 		n, "s" if n > 1 else "", "them" if n > 1 else "it", items)
 
 
-def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None):
+def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None, details=None):
 	"""
 	A calibration recording (its videos in <camera>/calibration_images/): calibrat3, headless in this computer's
 	Chrome, makes calibration.toml (campy/calibrate.py), when the post: section asks for it (calibrate: {calibrat3:
@@ -972,6 +977,8 @@ def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None):
 			untold + ")" if untold else "", AfterRefused(), lost)
 	cams, doubt, moved = summary["cameras"], calibrate.Doubt(summary), calibrate.MovedText(summary.get("moved_since"))
 	worst = max(cams, key=lambda n: cams[n]["median_px"])
+	if details is not None and (doubt or moved): # as StepMoved's
+		details["level"] = "warn"
 	return "done", "calibration.toml for {} cameras, by calibrat3{}: reprojection median {:.2f} px, worst {} {:.2f} px " \
 		"({:.0f} s){}{}".format(len(cams), ", from matched copies of the videos, as {}".format(calibrate.LostText(summary[
 		"lost_frames"])) if summary.get("videos") == "matched" else "", summary["median_px"], worst,
@@ -2069,7 +2076,7 @@ def StepLine(step, state, message):
 
 
 def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None, stop=None, out=None, delete=False,
-		keep_awake=True):
+		keep_awake=True, levels=None):
 	"""
 	Runs the post-steps on folder: those of only (all by default), each
 	unless done already (force: again, and after an unclean stop too).
@@ -2083,12 +2090,15 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 	keep_awake: the config's keepAwake. While the steps run, the computer is
 	kept out of sleep and standby, as campy-acquire keeps it while it
 	records; the request is let go when they end, fail or are stopped.
+	levels: gets {step: "warn"} for each step that is done and says something to
+	be read (a camera that moved): the page's tag for it is yellow, not green.
 	"""
 	folder = os.path.abspath(folder)
 	lock = CopyLock(folder)
 	awake = keepawake.KeepAwake(keep_awake, reason=AWAKE_REASON) # started by Steps, after a clean stop only
 	try:
-		return Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake)
+		return Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake,
+			{} if levels is None else levels)
 	finally:
 		try:
 			lock.Release()
@@ -2096,7 +2106,7 @@ def Run(folder, settings, live_python=None, only=None, force=False, ffmpeg=None,
 			awake.Stop()
 
 
-def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake):
+def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete, lock, awake, levels):
 	# Run's, the copy step's lock (CopyLock) taken here and let go by Run, and the keepAwake request started here and
 	# let go by Run
 	log = Log(folder, out)
@@ -2188,13 +2198,14 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 		before = state["steps"].get(step, {})
 		if before.get("state") == "done" and not force and (step != "align" or AlignedNow(folder)):
 			results[step] = ("done", "done already, {}".format(before.get("time")))
+			levels.update({step: before["level"]} if before.get("level") else {})
 			log.Say("{}: done already ({}).".format(step, before.get("message")))
 			continue
 		if stop and stop():
 			results[step] = ("skipped", "stopped (Ctrl-C)")
 			continue
 		t0 = time.monotonic()
-		interrupted = None
+		interrupted, details = None, {}
 		state["running"] = step
 		state["steps"][step] = {"state": "running", "message": "", "time": Stamp(), "fraction": 0.0}
 		Save(folder, state)
@@ -2207,11 +2218,11 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 			elif step == "align":
 				result = StepAlign(folder, settings, log, stop=stop)
 			elif step == "moved":
-				result = StepMoved(folder, settings, log, stop=stop)
+				result = StepMoved(folder, settings, log, stop=stop, details=details)
 			elif step == "audio":
 				result = StepAudio(folder, settings, log, stop=stop)
 			elif step == "calibrate":
-				result = StepCalibrate(folder, settings, log, stop=stop, ffmpeg=ffmpeg)
+				result = StepCalibrate(folder, settings, log, stop=stop, ffmpeg=ffmpeg, details=details)
 			elif step == "cage":
 				result = StepCage(folder, settings, log, stop=stop)
 			elif step == "export":
@@ -2233,6 +2244,8 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 		state["running"] = None
 		state["steps"][step] = {"state": result[0], "message": result[1], "time": Stamp(),
 			"seconds": round(time.monotonic() - t0, 1)}
+		if result[0] == "done" and details.get("level"):
+			levels[step] = state["steps"][step]["level"] = details["level"]
 		if step == "copy" and copied.get("files") is not None:
 			state["steps"][step].update({k: copied[k] for k in COPY_DETAILS if k in copied})
 		Save(folder, state)

@@ -353,7 +353,8 @@ def test_a_new_calibration_is_compared_with_the_newest_usable_one_before_it(tmp_
 	px = since["cameras"]["Camera1"]["px"]
 	assert 5 < px < 10
 	assert calibrate.MovedText(since) == "Camera1 has moved since the calibration of 24 Nov 5:07 PM ({:.1f} px). This calibration has " \
-		"it right, but recordings tracked with that one since may be affected. Check the camera's mount".format(px)
+		"it right, but recordings tracked with that one since may be affected. Tell the person in charge of the rig: the camera's mount " \
+		"may be loose. If you tighten or move it now, record the calibration again".format(px)
 	assert calibrate.MovedSince(str(tmp_path / "2026-11-09_17-00-00")) is None # the first one
 	same = calibrate.MovedSince(str(tmp_path / "2026-11-24_17-07-20"))
 	assert same["told"] and same["moved"] == ["Camera1"] and calibrate.MovedText(None) == ""
@@ -379,14 +380,15 @@ def test_the_calibrate_step_keeps_and_says_which_camera_moved(tmp_path, calibrat
 	folder = Recorded(root / "2026-12-03_09-00-00_calibration", {name: All(20) for name in NAMES[:3]})
 	options = {"calibrate": {"calibrat3": calibrat3.folder}}
 	calibrat3.toml = Toml(Elsewhere(Changed(Rig(3), {1: lambda c: Turned(c, 1, (1, 0, 0))})))
-	state, text = post.StepCalibrate(folder, options, Log())
-	assert state == "done" and "Camera1 has moved since the calibration of 24 Nov 5:07 PM (" in text, text
+	details = {}
+	state, text = post.StepCalibrate(folder, options, Log(), details=details)
+	assert state == "done" and "Camera1 has moved since the calibration of 24 Nov 5:07 PM (" in text and details == {"level": "warn"}, text
 	summary = calibrate.ReadSummary(folder)
 	assert summary["ok"] and summary["moved_since"]["moved"] == ["Camera1"]
 	doubt = calibrate.DoubtOf(os.path.join(folder, "calibration.toml"))
 	assert doubt is None # the new one is right about it
-	calibrat3.toml = Toml(Elsewhere(Rig(3)))
-	assert "moved" not in post.StepCalibrate(folder, options, Log())[1]
+	calibrat3.toml, details = Toml(Elsewhere(Rig(3))), {}
+	assert "moved" not in post.StepCalibrate(folder, options, Log(), details=details)[1] and details == {}
 	# A calibration it can't read, or can't compare, is as good as any other
 	calibrat3.toml = None
 	log = Log()
@@ -440,8 +442,11 @@ Later = dict(name="2026-12-11_10-00-00", began="2026-12-11T10:00:05-05:00")
 
 def test_the_step_says_it_keeps_it_and_a_later_recording_takes_it_back(tmp_path, calibration):
 	folder = Recording(tmp_path, calibration, ((2, "turned", 2.0),))
-	state, text = post.StepMoved(str(folder), {}, Log())
+	details = {}
+	state, text = post.StepMoved(str(folder), {}, Log(), details=details)
 	assert state == "done" and text.startswith("Camera2 has moved since the calibration this recording was tracked with ("), text
+	assert "this recording's videos are fine, but its 3D may be wrong. First tell the person in charge of the rig, who checks and " \
+		"tightens the camera's mount; then record the calibration again" in text and details == {"level": "warn"}
 	kept = json.loads((folder / movedcameras.FILE).read_text())
 	assert kept["moved"] == ["Camera2"] and kept["cameras"]["Camera2"]["views"] >= 100 and kept["unkept"] is None
 	lines = [line for line in endsummary.Summary(str(folder))["lines"] if "Camera2 has moved" in line["text"]]
@@ -450,13 +455,14 @@ def test_the_step_says_it_keeps_it_and_a_later_recording_takes_it_back(tmp_path,
 	doubt = calibrate.DoubtOf(calibration, SAME_DAY)
 	assert doubt["title"] == "3D may be wrong: Camera2 has moved since this calibration" and doubt["kind"] == "moved"
 	assert doubt["items"] == ["Camera2: {} px off in the recording of 10 Dec 5:29 PM.".format(px)]
-	assert doubt["says"] == doubt["title"] + ". " + doubt["items"][0] + " Check that the camera's mount is tight, then record the " \
-		"calibration again."
+	assert doubt["says"] == doubt["title"] + ". " + doubt["items"][0] + " The videos of that recording are fine, but its 3D may be wrong."
+	assert doubt["todo"] == "First tell the person in charge of the rig, who checks and tightens that camera's mount; only then record " \
+		"the calibration again."
 	assert doubt["id"] == "2026-12-09+moved:Camera2" and doubt["about"] == "made 9 Dec 9:00 AM"
 	# The mount is put back as it was; the next recording finds every camera in place
-	again = Recording(tmp_path, calibration, **Later)
-	state, text = post.StepMoved(str(again), {}, Log())
-	assert state == "done" and text.startswith("4 of 4 cameras are where the calibration has them (at most "), text
+	again, details = Recording(tmp_path, calibration, **Later), {}
+	state, text = post.StepMoved(str(again), {}, Log(), details=details)
+	assert details == {} and state == "done" and text.startswith("4 of 4 cameras are where the calibration has them (at most "), text
 	assert calibrate.DoubtOf(calibration, SAME_DAY) is None
 	# The first one's check done again by hand, later: it is still the older recording
 	assert post.StepMoved(str(folder), {}, Log())[0] == "done"
@@ -734,30 +740,151 @@ def test_a_camera_window_opened_a_day_later_says_what_the_recording_began_with(r
 		viewer.Close()
 
 
-def test_the_page_shows_every_reason_in_the_box_and_the_banner():
+def Entry(px=76.0, recorded="2026-12-10T17:29:20-05:00"):
+	return {"moved": True, "px": px, "recording": "a <recording>", "recorded": recorded}
+
+
+def Page(doubts, st="ready"):
+	"""What the page makes of each doubt: [{title, box, no (the first button), banner, refused (the line after that button), ok}]."""
 	from campy import panelpage
-	how = next(line for line in panelpage.PAGE.splitlines() if line.startswith("const DOUBT_HOW = "))
-	_, fns = page_functions("esc", "doubtBody", "askDoubt", "doubtBanner", "renderDoubt")
-	moved = {"kind": "moved", "title": "3D may be wrong: Camera1 has moved", "items": ["Camera1: <12> px off."], "why": "Check its mount."}
-	board = {"kind": "board", "title": TITLE, "items": ["Camera0: 12 of 20 views."], "why": None}
-	age = {"kind": "age", "title": "This calibration is 15 days old", "items": [], "why": "A camera may have moved since."}
-	doubt = lambda *reasons: dict(reasons[0], id="x", about="made 14 Dec 9:01 AM", reasons=list(reasons))
-	out = run_node("""
-const els = {}; const $ = id => els[id] = els[id] || {id, hidden: true, focus(){}}; let doubtStart = null, doubtShown = null;
-""" + how + "\n" + fns + "\nconst Ds = " + json.dumps([doubt(moved, board, age), doubt(age), doubt(moved)]) + """;
-console.log(JSON.stringify(Ds.map(D => { askDoubt({}, D); renderDoubt(D, "ready");
-  return [$("doubttitle").textContent, $("doubttext").innerHTML, $("doubt").innerHTML, doubtStart.calibration_ok]; })));
+	page = panelpage.PAGE
+	how = next(line for line in page.splitlines() if line.startswith("const DOUBT_HOW = "))
+	no = page[page.index('$("doubtno").onclick'):page.index('$("doubtyes").onclick')]
+	_, fns = page_functions("esc", "doubtBody", "doubtMoved", "doubtFile", "askDoubt", "doubtBanner", "renderDoubt")
+	return run_node("""
+const els = {}; let focused = null; const $ = id => els[id] = els[id] || {id, hidden: true, focus(){ focused = id; }};
+let doubtStart = null, doubtAsked = null, doubtShown = null;
+""" + how + "\n" + fns + "\n" + no + "\nconst Ds = " + json.dumps(doubts) + ", st = " + json.dumps(st) + """;
+console.log(JSON.stringify(Ds.map(D => { askDoubt({}, D); renderDoubt(D, st);
+  const out = {title: $("doubttitle").textContent, box: $("doubttext").innerHTML, no: $("doubtno").textContent, focused, banner: $("doubt").innerHTML, ok: doubtStart.calibration_ok};
+  $("doubtno").onclick(); return Object.assign(out, {refused: $("starterr").innerHTML}); })));
 """)
-	for title, box, banner in [o[:3] for o in out[:1]]:
-		assert title == moved["title"] and "<h2>" + moved["title"] in banner
-		for html in (box, banner):
-			assert "<li>Camera1: &lt;12&gt; px off.</li>" in html and "<p>Check its mount.</p>" in html
-			assert "<h3>" + TITLE + "</h3><p>When you record it again, show these cameras more of the board" in html
-			assert "<h3>This calibration is 15 days old</h3><p>A camera may have moved since.</p>" in html
-	title, box, banner, yes = out[1]
-	assert title == "This calibration is 15 days old" and "may be wrong" not in box + banner and yes == "x"
-	assert "If a camera has moved since, the 3D is wrong" in box and "more of the board" not in box
-	assert "more of the board" not in out[2][1] and "The 3D may be wrong" in out[2][1]
+
+
+SUMMARY = {"id": "x", "made": "2026-12-03T09:01:00-05:00"}
+
+
+def test_the_page_shows_every_reason_in_the_box_and_the_banner():
+	known = {"moved": {"Camera1": Entry()}, "one_of": None, "unread": None}
+	every = calibrate.Doubt(dict(SUMMARY, coverage=dict(SHORT, short=["Camera0: <12> of 20 views."])), "c.toml", known, 15 * 24)
+	[out] = Page([every])
+	assert out["title"] == every["title"] and "<h2>" + every["title"] in out["banner"] and out["ok"] == every["id"]
+	for html in (out["box"], out["banner"]):
+		assert "<li>Camera1: 76 px off in the recording of 10 Dec 5:29 PM.</li></ul><p>The videos of that recording are fine, but its 3D " \
+			"may be wrong.</p>" in html
+		assert "<h3>" + TITLE + "</h3><p>When you record it again, show these cameras more of the board" in html and "&lt;12&gt;" in html
+		assert "<h3>This calibration is 15 days old</h3><p>A camera may have moved since.</p>" in html
+
+
+def test_the_age_alone_is_said_as_that():
+	[out] = Page([calibrate.Doubt(SUMMARY, "c.toml", None, 15 * 24)])
+	assert out["title"] == "This calibration is 15 days old" and "may be wrong" not in out["box"] + out["banner"]
+	assert "If a camera has moved since, the 3D is wrong" in out["box"] and "more of the board" not in out["box"]
+	assert "can look small" not in out["box"] # its error has nothing to do with its age
+	assert "<b>Best: record the calibration again first</b>" in out["box"] and "mount" not in out["box"] + out["banner"] + out["refused"]
+	assert out["no"] == "Don't start: record the calibration again" and out["focused"] == "doubtno"
+
+
+@pytest.mark.parametrize("known, mount", [
+	({"moved": {"Camera1": Entry()}, "one_of": None}, "the camera's mount"),
+	({"moved": {"Camera1": Entry(), "Camera3": Entry()}, "one_of": None}, "each of these cameras' mounts"),
+	({"moved": {}, "one_of": dict(Entry(), cameras=["Camera0", "Camera1", "Camera2"])}, "each of these cameras' mounts")])
+def test_a_mount_is_tightened_before_the_calibration_is_recorded_again(known, mount):
+	# Tightened after it, it has moved the camera once more, and the new calibration is wrong as well
+	doubt = calibrate.Doubt(SUMMARY, "c.toml", dict(known, unread=None))
+	[out] = Page([doubt])
+	first = out["box"].index("first tell the person in charge of the rig")
+	assert first < out["box"].index(mount) < out["box"].index("Only then record the calibration again") < out["box"].index("pick <b>Calibration recording</b>")
+	assert out["box"].count("record the calibration again") == 1 and "name is on its picture in the camera window" in out["box"]
+	assert "leave the focus and the zoom as they are" in out["box"] and "more of the board" not in out["box"]
+	assert out["no"] == "Don't start: tell the person in charge of the rig" and out["focused"] == "doubtno"
+	assert out["refused"].index("First tell the person in charge") < out["refused"].index("record the calibration again")
+	assert out["banner"].index("First tell the person in charge") < out["banner"].index("record it again")
+	assert doubt["todo"].index("First tell") < doubt["todo"].index("tightens") < doubt["todo"].index("record the calibration again")
+
+
+def test_a_file_that_cant_be_read_sends_nobody_to_a_mount():
+	doubt = calibrate.Doubt(SUMMARY, "c.toml", {"moved": {}, "one_of": None, "unread": "calibration.moved.json can't be read"})
+	[out] = Page([doubt])
+	assert "mount" not in out["box"] + out["banner"] + doubt["todo"] and "calibration.moved.json can't be read." in out["box"]
+
+
+@pytest.mark.parametrize("known, age", [(None, 48.5), ({"moved": {"Camera1": Entry()}, "one_of": None, "unread": None}, None)])
+def test_a_calibration_named_by_its_file_isnt_replaced_by_a_new_one_and_the_page_says_so(known, age):
+	by_file, by_folder = (calibrate.Doubt(SUMMARY, "D:/rigs/calibration<4>.toml", known, age, by_file=by) for by in (True, False))
+	assert by_file["id"] == by_folder["id"] # the same yes
+	file, folder = Page([by_file, by_folder])
+	for html in (file["box"], file["banner"]):
+		assert "A new calibration alone won't end this message." in html and "always uses this one calibration file (D:/rigs/calibration&lt;4&gt;.toml)" in html
+		assert "only once the person in charge of the rig has put it in the experiment's settings file" in html
+		assert "If they name the folder of calibrations there instead, campy uses the newest one by itself" in html
+	assert "has to put the new calibration in this experiment's settings file" in file["refused"] and calibrate.BY_FILE in by_file["todo"]
+	assert not any("settings file" in text for text in folder.values()) and calibrate.BY_FILE not in by_folder["todo"]
+	assert "alone won't end this message" not in Page([by_file], "recording")[0]["banner"] # (nothing to do about it just then)
+
+
+def test_whether_the_config_names_a_file_or_a_folder_reaches_the_box_from_it(rig, tmp_path, capsys, monkeypatch): # noqa: F811
+	from test_session import write_config
+	p, root = rig
+	path = root / "2026-12-29_09-00-00_calibration" / "calibration.toml"
+	def Panel(where):
+		config = write_config(tmp_path / "other.yaml", {"numCams": 2, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
+			"recTimeInSec": 60}, live={"model": "none", "python": "python", "calibration": str(where)})
+		return panel.Panel(str(config), browser=False)
+	monkeypatch.setattr(session, "LivePython", lambda live: ("python", "here"))
+	for where, by_file in ((path, True), (root, False)):
+		p = Panel(where)
+		doubt = p.Status()["calibration_doubt"]
+		assert doubt["id"] == "thin" and doubt["by_file"] is by_file
+		assert (calibrate.BY_FILE in p.Start({})) is by_file
+		[check] = [c for c in p.checks if c[1].startswith("3D calibration")]
+		assert check[0] == "warn" and (calibrate.BY_FILE in check[1]) is by_file
+		capsys.readouterr()
+		session.LiveCalibration(str(where))
+		assert (calibrate.BY_FILE in capsys.readouterr().out) is by_file
+		got = []
+		def Folder(self): # as far as this test goes
+			got.append(self.calibration_doubt["by_file"])
+			raise session.SessionError("far enough")
+		monkeypatch.setattr(session.Session, "MakeFolder", Folder)
+		assert p.Start({"calibration_ok": "thin"}) is None
+		p.Record()
+		assert got == [by_file], p.error # the banner while it records
+	# A file whose age alone is the matter comes back at every start, a new calibration or not
+	monkeypatch.setattr(calibrate, "Now", lambda: NOON + datetime.timedelta(days=30))
+	p = Panel(root / "2026-12-28_09-00-00_calibration" / "calibration.toml")
+	Calibrations(root, ("2027-01-28_09-00-00_calibration", Rig(3)[:2], {"id": "new"}))
+	said = p.Start({})
+	assert "This calibration is 31 days old. A camera may have moved since. Record the calibration again before relying on the 3D. A new " \
+		"calibration doesn't take this one's place by itself" in said and Panel(root).Start({}) is None
+
+
+def test_a_step_that_found_a_move_has_a_yellow_tag_wherever_its_result_is_read(tmp_path, calibration):
+	from test_post import write_metadata
+	folder = Recording(tmp_path, calibration, ((2, "turned", 2.0),))
+	for name in NAMES[:4]:
+		(folder / name).mkdir()
+		write_metadata(folder / name / "metadata.csv", framesWritten=300)
+	with open(os.devnull, "w") as out:
+		levels, again = {}, {}
+		results = post.Run(str(folder), {}, only=["align", "moved"], out=out, levels=levels, keep_awake=False)
+		assert results["moved"][0] == "done" and "Camera2 has moved" in results["moved"][1] and levels == {"moved": "warn"}, results
+		kept = post.Load(str(folder))["steps"]
+		assert kept["moved"]["level"] == "warn" and "level" not in kept["align"]
+		assert post.Run(str(folder), {}, only=["moved"], out=out, levels=again, keep_awake=False)["moved"][1].startswith("done already")
+		assert again == {"moved": "warn"}
+	s = session.Session.__new__(session.Session)
+	s.folder, s.post_plan, s.post_results, s.post_levels = str(folder), None, results, levels
+	seen = []
+	for s.state in ("post", "done"): # while the steps run, from post.json; then from their results
+		seen.append(s.PostStatus())
+		assert seen[-1]["moved"]["level"] == "warn" and "level" not in seen[-1]["align"]
+	_, fns = page_functions("esc", "tag", "stepTag")
+	tags = run_node(fns + "\nconsole.log(JSON.stringify([" + ", ".join("stepTag({}, false)".format(json.dumps(step)) for step in (
+		seen[0]["moved"], seen[1]["moved"], {"state": "done"}, {"state": "copying"}, {"state": "failed", "level": "warn"},
+		{"state": "skipped"})) + ", stepTag({state: 'skipped'}, true)]))")
+	assert tags == ['<span class="tag {}">{}</span>'.format(*t) for t in (("warn", "done, but read this"), ("warn", "done, but read this"),
+		("ok", "done"), ("ok", "copying"), ("bad", "failed"), ("warn", "skipped"), ("", "skipped"))]
 
 
 def test_the_pages_steps_have_this_one():

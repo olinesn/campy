@@ -63,12 +63,12 @@ import numpy as np
 
 from campy import manifest, strictjson
 
-# Compared: a camera this many pixels off has moved. Measured on 29 December 2026 on the past calibrations of one 8-camera
-# rig: cameras that hadn't moved were within 0.7 px, also between two solvers' results of one recording; a turn of about
-# 0.1 degree was 1.3 px
+# Compared: a camera this many pixels off has moved. Measured on 30 December 2026 with this code, on 8 pairs of past
+# calibrations of one 8-camera rig: cameras in place were up to 0.6 px off, those that had moved 1.6 px and more
 CALIBRATIONS_PX = 1.0
-# Checked: likewise. Measured the same day on past recordings of that rig (mice, 1280 x 1024 pictures): cameras that hadn't
-# moved read up to 3.3 px (a body point seen from one side isn't quite the one seen from another), those that had 7.7 px and
+# Checked: likewise. Measured the same day with this code, on 6 recordings of that rig (mice, 1280 x 1024 pictures), each against
+# several of its calibrations, 24 pairings: cameras in place read up to 1.9 px (a body point seen from one side isn't quite the one
+# seen from another), one up to 3.4 px against calibrations it had moved 1.6 px from; those that had moved read 7.2 px and
 # more. One rig, one kind of animal, and nothing in between to try it on: it separated what there was, and isn't a tested limit
 ANIMALS_PX = 5.0
 
@@ -509,8 +509,9 @@ def Says(result):
 		judged = [name for name in cameras if cameras[name]["moved"] is False]
 		return "{} of {} cameras are where the calibration has them (at most {} off){}".format(len(judged), len(cameras),
 			px(max(judged, key=lambda n: cameras[n]["px"])), untold)
-	return "{}: this recording's 3D may be wrong. Check the mount, and record the calibration again before the next one{}".format(
-		text, untold)
+	return "{}: this recording's videos are fine, but its 3D may be wrong. First tell the person in charge of the rig, who checks and " \
+		"tightens {}; then record the calibration again, before the next recording{}".format(text, "the camera's mount" if
+		len(result["moved"]) == 1 else "each of these cameras' mounts", untold)
 
 
 # ------------------------------------------------------------------ what is kept beside a calibration

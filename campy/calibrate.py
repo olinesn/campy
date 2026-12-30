@@ -79,6 +79,9 @@ MAX_PX = 1.0
 DEFAULT_BOARD = {"board_x": 14, "board_y": 9, "square_length": 20.0, "marker_length": 15.0, "marker_bits": 5,
 	"dict_size": 1000}
 DEFAULT_TARGET = 300 # frames sampled for the board: of a 60 s recording at 10 fps, every other one
+# Said with what to do about a calibration the config names by its file: recording a new one alone changes nothing then
+BY_FILE = "A new calibration doesn't take this one's place by itself: this experiment always uses this one file, until the person " \
+	"in charge of the rig puts the new one, or the folder of calibrations, in its config (live: calibration:)."
 MAX_AGE_H = 24 # an older calibration is a doubt (Doubt): a camera may have moved since. One is recorded each day
 
 
@@ -428,15 +431,16 @@ def Covered(folder):
 	return {"measured": True, "enough": enough, "short": [] if enough else short, "why": why}
 
 
-def Doubt(summary, path=None, moved=None, age_h=None):
+def Doubt(summary, path=None, moved=None, age_h=None, by_file=False):
 	"""
 	Why a calibration that campy uses may be wrong all the same, or None. reasons: every one that holds, the gravest first, each
 	{kind, title, items (a sentence each), why (another, or None), says (all of it, in a line)}:
 	- moved: a recording tracked with it since showed that a camera moved (moved: movedcameras.Known's);
 	- board: it was shown too little of the board (Covered), or that can't be told;
 	- age: it is over MAX_AGE_H old (age_h), so that a camera may have moved. That alone isn't "3D may be wrong".
-	With them kind, title, items and why (the first one's), says (all of them), id (what a person confirms: this calibration,
-	for these reasons), path and about (which calibration). summary: {} for a calibration without one.
+	With them kind, title, items and why (the first one's), says (all of them), todo (what to do, in the order to do it: ToDo), id
+	(what a person confirms: this calibration, for these reasons), path, about (which calibration) and by_file: the config names
+	this very file, so that a new calibration doesn't take its place by itself. summary: {} for a calibration without one.
 	"""
 	reasons = [r for r in (MovedDoubt(moved), BoardDoubt(summary), AgeDoubt(age_h)) if r]
 	if not reasons:
@@ -446,7 +450,16 @@ def Doubt(summary, path=None, moved=None, age_h=None):
 	of, kinds = str(summary.get("id") or summary.get("made")), "+".join(r.pop("key", r["kind"]) for r in reasons)
 	return dict(reasons[0], id=of if kinds == "board" else "{}+{}".format(of, kinds), path=path, reasons=reasons,
 		about="made {}".format(When(summary["made"])) if summary.get("made") else "in {}".format(Quoted(os.path.dirname(str(path)))),
-		says=" ".join(r["says"] for r in reasons))
+		says=" ".join(r["says"] for r in reasons), by_file=bool(by_file), todo=ToDo(reasons, by_file))
+
+
+def ToDo(reasons, by_file=False):
+	# A mount that is tightened after the calibration has moved the camera once more: that comes first
+	cameras = [name for r in reasons for name in r.get("cameras") or []]
+	text = "First tell the person in charge of the rig, who checks and tightens {}; only then record the calibration again.".format(
+		"that camera's mount" if len(cameras) == 1 else "each of these cameras' mounts") if cameras else \
+		"Record the calibration again before relying on the 3D."
+	return text + (" " + BY_FILE if by_file else "")
 
 
 def BoardDoubt(summary):
@@ -468,7 +481,7 @@ def MovedDoubt(moved):
 	if not moved:
 		return None
 	if moved["unread"]:
-		return {"kind": "moved", "key": "moved?", "title": "3D may be wrong: whether a camera has moved since this calibration can't "
+		return {"kind": "unread", "title": "3D may be wrong: whether a camera has moved since this calibration can't "
 			"be told", "items": [], "why": "{}.".format(moved["unread"])}
 	seen = lambda entry: "{:.0f} px off in the recording of {}".format(entry["px"], When(entry["recorded"]))
 	names, one = sorted(moved["moved"]), moved["one_of"]
@@ -476,10 +489,12 @@ def MovedDoubt(moved):
 	if one:
 		items.append("One or more of {}: {}. It can't be said which.".format(movedcameras.Listed(one["cameras"]), seen(one)))
 	title = "{} ha{} moved".format(movedcameras.Listed(names), "s" if len(names) == 1 else "ve") if names else "a camera has moved"
+	recordings = {entry["recorded"] for entry in list(moved["moved"].values()) + ([one] if one else [])}
 	return {"kind": "moved", "key": "moved:" + ",".join(names) + ("|" + ",".join(one["cameras"]) if one else ""),
+		"cameras": names + [name for name in (one["cameras"] if one else []) if name not in names], # those whose mounts to check
 		"title": "3D may be wrong: {} since this calibration".format(title), "items": items,
-		"why": "Check that {} mount is tight, then record the calibration again.".format("the camera's" if len(names) == 1 else
-		"each camera's")}
+		"why": "The videos of that recording are fine, but its 3D may be wrong." if len(recordings) == 1 else "The videos of those "
+			"recordings are fine, but their 3D may be wrong."}
 
 
 def AgeDoubt(age_h):
@@ -493,11 +508,11 @@ def AgeText(age_h):
 	return "{:.0f} days old".format(age_h / 24) if age_h >= 48 else "{:.0f} hours old".format(age_h)
 
 
-def DoubtOf(path, now=None):
+def DoubtOf(path, now=None, by_file=False):
 	"""
 	Doubt of the calibration.toml at path, by what is beside it: its summary (one that is about another file says nothing of
 	this one, and one that can't be read is a doubt of its own), and what recordings showed of its cameras since. now: its age
-	is judged at that time (a datetime; None: at this one).
+	is judged at that time (a datetime; None: at this one). by_file: the config names the file itself, not a folder of them.
 	"""
 	from campy import manifest, movedcameras
 	path = str(path)
@@ -508,7 +523,7 @@ def DoubtOf(path, now=None):
 			SUMMARY)}}
 	elif summary is None or summary.get("file", name) != name:
 		summary = {"id": "file-{}".format(str(manifest.Sha256(path))[:16])}
-	return Doubt(summary, path, movedcameras.Known(path), AgeOf(path, summary, now))
+	return Doubt(summary, path, movedcameras.Known(path), AgeOf(path, summary, now), by_file)
 
 
 def AgeOf(path, summary, now=None):
@@ -569,8 +584,12 @@ def MovedText(since):
 	else:
 		text = "{} has moved since the calibration of {} (up to {}; it can't be said which)".format(movedcameras.Listed(since["one_of"],
 			"or"), when, px(max(since["one_of"], key=lambda n: since["cameras"][n]["px"])))
-	return "{}{}. This calibration has it right, but recordings tracked with that one since may be affected. Check the camera's " \
-		"mount".format(text, ", unless that is an error of the calibrations: " + " and ".join(since["doubts"]) if since["doubts"] else "")
+	one = len(names) == 1
+	if since["doubts"]:
+		text += ", unless that is an error of the calibrations: " + " and ".join(since["doubts"])
+	return "{}. This calibration has it right, but recordings tracked with that one since may be affected. Tell the person in charge " \
+		"of the rig: {} may be loose. If you tighten or move {} now, record the calibration again".format(text, "the camera's mount" if
+		one else "their mounts", "it" if one else "one of them")
 
 
 # ------------------------------------------------------------------ calibrat3, served here

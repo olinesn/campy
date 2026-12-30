@@ -226,7 +226,7 @@ def test_the_page_asks_in_a_box_at_start_and_keeps_a_banner():
 	yes, no = page.index('$("doubtyes").onclick'), page.index('$("doubtno").onclick')
 	buttons = page[no:page.index("\n", yes)]
 	how = next(line for line in page.splitlines() if line.startswith("const DOUBT_HOW = "))
-	_, fns = page_functions("esc", "startNext", "doubtBody", "askDoubt", "doubtBanner", "renderDoubt")
+	_, fns = page_functions("esc", "startNext", "doubtBody", "doubtMoved", "doubtFile", "askDoubt", "doubtBanner", "renderDoubt")
 	out = run_node("""
 const els = {}; let focused = null, last = {}; const sent = [], leds = [];
 const $ = id => els[id] = els[id] || {id, hidden: true, focus(){ focused = id; }};
