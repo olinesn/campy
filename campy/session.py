@@ -112,7 +112,7 @@ LIVE = {
 		"calibration); 0: campy-live's default (5); "
 		"campy-session panel's page can set it for each recording (Animals to track)"),
 	"calibration": ((str,), "", "calibration.toml, for 3D (--calibration); or a folder of calibration recordings: "
-		"the newest one's calibration.toml, made by campy-calibrate; when that one was refused or failed, live tracking "
+		"the newest one's calibration.toml, made by campy-calibrate; when that one was refused, failed or never made, live tracking "
 		"doesn't start until a new one is recorded, or a person chooses the older one (campy/calibrate.py's Newest)"),
 	"frame_shape": ((str,), "", "--frame-shape, if not the cameras' frameHeight x frameWidth"),
 	"args": ((list,), [], "more campy-live options, as a list: [\"--engine\", \"off\"]"),
@@ -604,7 +604,7 @@ def LiveCalibration(where):
 	"""
 	live: calibration: as campy-live takes it: a calibration.toml as it is; a folder of calibration recordings, the
 	newest one campy-calibrate made whole (campy/calibrate.py). SessionError when that folder has none, and when the newest
-	was refused or failed: an older one isn't used by itself.
+	was refused, failed or never made: an older one isn't used by itself.
 	"""
 	from campy import calibrate
 	try:

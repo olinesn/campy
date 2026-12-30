@@ -39,9 +39,10 @@ folder:
 campy-session runs it as the post step "calibrate" (post: calibrate:
 {calibrat3: <checkout>}), after remux and align. A live: calibration: that
 names a folder of such recordings uses the newest one's calibration.toml
-(Newest). When that one was refused or failed, nothing is used by itself, the
-older ones included: record again, or choose the older one yourself (the
-panel's button, or campy-calibrate <the refused one's folder> --set-aside).
+(Newest). When that one was refused, failed or was never made, nothing is used
+by itself, the older ones included: record again, or choose the older one
+yourself (the panel's button, or campy-calibrate <the newest one's folder>
+--set-aside).
 
 Needs: a calibrat3 checkout; Playwright's Python package in this environment
 (pip install playwright; it drives the installed Chrome, --browser chrome, so
@@ -59,7 +60,7 @@ BOARD = "board.toml"
 LOG = "calibrate.log"
 REFUSED = "calibration.refused.toml"        # a calibration that isn't good enough: never under calibration.toml's name
 EARLIER = "calibration.earlier.toml"        # the calibration.toml that was there when a new one was refused
-SET_ASIDE = "calibration_set_aside.json"    # in a refused one's folder: a person chose the older one instead
+SET_ASIDE = "calibration_set_aside.json"    # in such a one's folder: a person chose the older one instead
 
 # The most a calibration's worst camera may be off, by calibrat3's own error (its median, px). Measured on 29 December 2026
 # on 9 past recordings with frames taken out (docs/calibration.md): over 6 px in all 27 calibrations that came out worse, at
@@ -79,9 +80,9 @@ class CalibrateError(Exception):
 
 class Refused(CalibrateError):
 	"""
-	The newest calibration isn't good enough, or failed, and no other is used in its place by itself. what: which, and why,
-	in a sentence or two; folders: its recording's folder, and those of older refused ones up to the one offered; older: the
-	(calibration.toml, summary) a person can choose instead, or None.
+	The newest calibration isn't good enough, failed or was never made, and no other is used in its place by itself. what:
+	which, and why, in a sentence or two; folders: its recording's folder, and those of older ones like it, up to the one
+	offered; older: the (calibration.toml, summary) a person can choose instead, or None.
 	"""
 
 	def __init__(self, what, folders, older=None):
@@ -212,8 +213,8 @@ def Newest(where):
 	recordings (by folder name, which starts with the date and time: <date_time>_calibration after 2.12.0, <date_time>
 	before, so both sort together) whose calibration_summary.json says ok, with
 	that summary. (path, summary or None), or (None, None) when there is none. Raises Refused when that summary says it
-	isn't ok, or, for a folder, when a newer one's does: an older calibration is used only once a person chose it
-	(SetAside). A newer recording with no summary (not calibrated) is passed over: PassedOver says which.
+	isn't ok, or, for a folder, when a newer recording's does or was never calibrated: an older calibration is used only once
+	a person chose it (SetAside).
 	"""
 	where = str(where or "")
 	if not os.path.isdir(where):
@@ -228,16 +229,12 @@ def Newest(where):
 	refused = []
 	for folder in Folders(where):
 		summary = ReadSummary(folder)
-		if summary is None:
-			continue
 		path = os.path.join(folder, CALIBRATION)
-		if summary.get("ok"):
-			if not os.path.isfile(path):
-				continue
+		if summary is not None and summary.get("ok") and os.path.isfile(path):
 			if refused:
 				raise Refused(NotOk(*refused[0]), [f for f, _ in refused], (path, summary))
 			return path, summary
-		if not os.path.isfile(os.path.join(folder, SET_ASIDE)):
+		if (summary is not None or Uncalibrated(folder)) and not os.path.isfile(os.path.join(folder, SET_ASIDE)):
 			refused.append((folder, summary))
 	if refused:
 		raise Refused(NotOk(*refused[0]), [f for f, _ in refused])
@@ -252,8 +249,18 @@ def Folders(where):
 		return []
 
 
+def Uncalibrated(folder):
+	# Whether folder is a calibration recording, for one with no summary: not a start that requireAllCameras refused
+	from campy import manifest
+	return bool(CalibrationVideos(folder)) and not manifest.NotStarted(folder)
+
+
 def NotOk(folder, summary):
-	"""What is said of a calibration that its summary says isn't ok: which one, and why."""
+	"""What is said of a calibration that can't be used: which one, and why. summary: None when it has none."""
+	if summary is None or summary.get("ok"):
+		return "The newest calibration recording ({}) has no calibration: {}.".format(os.path.basename(os.path.abspath(
+			folder)), "its {} is gone".format(CALIBRATION) if summary else "it wasn't calibrated, as when it didn't stop "
+			"cleanly (campy-session post {} --only align,calibrate --force makes it)".format(Quoted(folder)))
 	return "The newest calibration ({}, {}) {}: {}.".format(os.path.basename(os.path.abspath(folder)),
 		When(summary.get("made")), "was refused" if summary.get("refused") else "failed", str(summary.get("why") or
 		"its {} doesn't say why".format(SUMMARY)).rstrip("."))
@@ -261,18 +268,15 @@ def NotOk(folder, summary):
 
 def PassedOver(where, path):
 	"""
-	The recordings in the folder where that are newer than path (Newest's) and not used, each as a sentence: one never
-	calibrated, or refused and set aside by a person. [] when where is a file.
+	The recordings in the folder where that are newer than path (Newest's) and that a person set aside for it, each as a
+	sentence. [] when where is a file.
 	"""
 	said = []
 	for folder in Folders(where) if os.path.isdir(str(where)) else []:
-		if path and os.path.samefile(folder, os.path.dirname(path)):
+		if os.path.dirname(path) == folder:
 			break
-		name, summary = os.path.basename(folder), ReadSummary(folder)
-		if summary is not None and not summary.get("ok"):
-			said.append("{} was refused, and the older one chosen by hand".format(name))
-		elif summary is not None or CalibrationVideos(folder):
-			said.append("{} is newer and has no {} (campy-calibrate makes it)".format(name, CALIBRATION))
+		if os.path.isfile(os.path.join(folder, SET_ASIDE)):
+			said.append("{} is newer and can't be used, and this older one was chosen by hand".format(os.path.basename(folder)))
 	return said
 
 
@@ -284,7 +288,7 @@ def SetAside(refused):
 			os.path.basename(refused.folders[0])))
 	for folder in refused.folders:
 		WriteJson(os.path.join(folder, SET_ASIDE), {"schema": 1, "at": Stamp(), "what": "A person chose to track with an "
-			"older calibration instead of this one, which was refused or failed. Delete this file to undo it.",
+			"older calibration instead of this one, which couldn't be used. Delete this file to undo it.",
 			"instead": refused.older[0]})
 
 
@@ -678,8 +682,8 @@ def Main(argv=None):
 		"default), msedge, or '' for Playwright's own Chromium")
 	p.add_argument("--headful", action="store_true", help="show the page while it works")
 	p.add_argument("--force", action="store_true", help="make calibration.toml again when there is one")
-	p.add_argument("--set-aside", action="store_true", help="make nothing: this recording's calibration was refused or "
-		"failed, and you choose to track with the older one until a new one is made")
+	p.add_argument("--set-aside", action="store_true", help="make nothing: this recording's calibration can't be used "
+		"(refused, failed or never made), and you choose to track with the older one until a new one is made")
 	args = p.parse_args(argv)
 	if args.set_aside:
 		return SetAsideMain(os.path.abspath(args.folder))
@@ -710,7 +714,7 @@ def SetAsideMain(folder):
 				e.older[1])))
 			return 0
 		why = str(e)
-	print("campy-calibrate: nothing set aside: {} isn't the newest calibration there, refused or failed ({})".format(folder,
+	print("campy-calibrate: nothing set aside: {} isn't the newest calibration there, or can be used ({})".format(folder,
 		why), file=sys.stderr)
 	return 1
 

@@ -4,11 +4,12 @@ first is calibrated from campy-match's copies, in which frame i is the same trig
 is over 1 px off by calibrat3's own error, is refused, and live tracking then uses neither it nor, by itself, an older one.
 
 The recordings are aligned and matched by campy-align and campy-match themselves, on videos whose pictures say their own
-trigger (tests/test_match.py). calibrat3 needs Chrome, so a stand-in takes its place (Solve): it reads the videos it is given
-as calibrat3 does, frame i with frame i, and its error is large when those are different triggers.
+trigger (tests/test_match.py). calibrat3 needs Chrome, so a stand-in for its page takes its place (Page), which campy drives as
+it drives the real one: it reads the videos of the folder it is given as calibrat3 does, frame i with frame i, and its error
+is large when those are different triggers.
 """
 
-import datetime, json, os, subprocess
+import datetime, json, os, subprocess, sys, types
 
 import numpy as np
 import pytest
@@ -45,33 +46,79 @@ def Recorded(root, cameras, aligned=True):
 	return str(root)
 
 
+class Page:
+	"""calibrat3's page, as far as campy/calibrate.py drives it (through Playwright)."""
+
+	def __init__(self, stand):
+		self.stand, self.names = stand, []
+
+	def on(self, *a):
+		pass
+
+	goto = fill = dispatch_event = click = wait_for_selector = lambda self, *a, **k: None
+
+	def set_input_files(self, selector, root):
+		if self.stand.fails:
+			raise calibrate.CalibrateError(self.stand.fails)
+		seen = calibrate.CalibrationVideos(root) # as calibrat3 finds them (loading/folder-loader.js)
+		assert os.path.isfile(os.path.join(root, calibrate.BOARD))
+		numbers = {name: Numbers(path) for name, path in seen.items()}
+		self.stand.opened.append(numbers)
+		self.names = names = sorted(seen)
+		self.n = min(len(v) for v in numbers.values())
+		wrong = {c: any(numbers[c][i] != sorted(numbers[k][i] for k in names)[len(names) // 2] for i in range(self.n)) for c in
+			names}
+		self.px = self.stand.px or {c: 14.02 if wrong[c] else 0.08 for c in names}
+
+	def evaluate(self, js):
+		names = self.names
+		if "errorMsg" in js or "__campyBefore = " in js:
+			return None
+		if "s.totalFrames, fps" in js:
+			return {"views": names, "frames": self.n, "fps": 20, "board": {}}
+		if "detections.summary(" in js:
+			return {"perView": [self.n] * len(names)}
+		if "rmsError" in js:
+			return [{"rms": 0.5, "used": self.n}] * len(names)
+		if "extrinsics.map" in js:
+			return [None] * len(names)
+		if js.endswith("overall.median"):
+			return 0.26
+		if js.endswith("reproj.summary"):
+			return {"perView": [{"median": self.px[c], "p95": 0.3} for c in names], "overall": {"median": 0.08, "p95": 0.3}}
+		if "buildToml" in js:
+			return "".join('[cam_{}]\nname = "{}"\n'.format(i, c) for i, c in enumerate(names)) if self.stand.toml is None else \
+				self.stand.toml
+		if "#logBody" in js:
+			return ["done"]
+		return True # each of the page's conditions campy waits for
+
+
 @pytest.fixture
 def calibrat3(tmp_path, monkeypatch):
-	"""A checkout, and calibrat3's stand-in: .opened, what each run was given; .px, each camera's error instead of the videos'."""
+	"""
+	A checkout, and its page's stand-in: .opened, the triggers of each run's videos; .px, each camera's error instead of the
+	videos'; .toml, the calibration it exports; .fails, what goes wrong as it opens the videos.
+	"""
 	checkout = tmp_path / "calibrat3"
 	checkout.mkdir()
 	(checkout / "index.html").write_text("<html></html>")
+	(checkout / "server.py").write_text("from http.server import SimpleHTTPRequestHandler as Handler\n")
+	stand = types.SimpleNamespace(folder=str(checkout), opened=[], px=None, toml=None, fails=None)
 
-	class Stand:
-		folder, opened, px, toml, fails = str(checkout), [], None, None, None
+	class Playwright:
+		def __enter__(self):
+			browser = types.SimpleNamespace(new_page=lambda **k: Page(stand), close=lambda: None)
+			return types.SimpleNamespace(chromium=types.SimpleNamespace(launch=lambda **k: browser))
 
-	def Solve(root, videos, calibrat3, board, target, browser, headful, step):
-		if Stand.fails:
-			raise calibrate.CalibrateError(Stand.fails)
-		seen = calibrate.CalibrationVideos(root) # what calibrat3 opens in the folder it is given
-		assert sorted(seen) == sorted(videos) and os.path.isfile(os.path.join(root, calibrate.BOARD))
-		numbers = {name: Numbers(path) for name, path in seen.items()}
-		Stand.opened.append(numbers)
-		names = sorted(seen)
-		n = min(len(v) for v in numbers.values())
-		wrong = {c: any(numbers[c][i] != sorted(numbers[k][i] for k in names)[len(names) // 2] for i in range(n)) for c in names}
-		px = Stand.px or {c: 14.02 if wrong[c] else 0.08 for c in names}
-		toml = "".join('[cam_{}]\nname = "{}"\n'.format(i, c) for i, c in enumerate(names)) if Stand.toml is None else Stand.toml
-		return ({"views": names}, {"perView": [n] * len(names)}, [{"rms": 0.5}] * len(names), [None] * len(names),
-			{"perView": [{"median": px[c], "p95": 0.3} for c in names], "overall": {"median": 0.08, "p95": 0.3}}, toml, ["done"])
+		def __exit__(self, *a):
+			return False
 
-	monkeypatch.setattr(calibrate, "Solve", Solve)
-	return Stand
+	api = types.ModuleType("playwright.sync_api")
+	api.sync_playwright = Playwright
+	monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+	monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
+	return stand
 
 
 def Step(folder, calibrat3, **options):
@@ -247,7 +294,7 @@ def Made(root, name, made, px=(0.07, 0.09), why=None, **summary):
 		(folder / camera / VIDEO).write_bytes(b"")
 	ok = why is None
 	record = dict({"schema": 1, "made": made, "ok": ok, "refused": not ok, "file": calibrate.CALIBRATION if ok else
-		calibrate.REFUSED, "cameras": {"Camera{}".format(i): {"median_px": e} for i, e in enumerate(px)}}, **summary)
+		"calibration.refused.toml", "cameras": {"Camera{}".format(i): {"median_px": e} for i, e in enumerate(px)}}, **summary)
 	if why:
 		record["why"] = why
 	(folder / record["file"]).write_text("[cam_0]\n")
@@ -331,12 +378,42 @@ def test_a_person_chooses_the_older_one_until_a_new_one_is_made(refused):
 	assert calibrate.Main([e.value.folders[0], "--set-aside"]) == 0 # both bad ones, in one go
 	assert calibrate.Newest(str(refused))[0] == older and session.LiveCalibration(str(refused)) == older
 	level, text = panel.CalibrationCheck(str(refused), now=datetime.datetime.fromisoformat("2026-12-28T20:00:00-05:00"))
-	assert level == "warn" and "2026-12-29_10-00-00_calibration was refused, and the older one chosen by hand" in text
+	assert level == "warn" and "2026-12-29_10-00-00_calibration is newer and can't be used, and this older one was chosen by " \
+		"hand" in text
 	Made(refused, "2026-12-29_11-00-00_calibration", "2026-12-29T11:01:00-05:00", px=(0.1, 9.0), why=WHY)
 	with pytest.raises(calibrate.Refused): # the choice was for those two, not for the next one refused
 		calibrate.Newest(str(refused))
 	Made(refused, "2026-12-29_12-00-00_calibration", "2026-12-29T12:01:00-05:00")
 	assert "2026-12-29_12-00-00" in calibrate.Newest(str(refused))[0]
+
+
+@pytest.mark.parametrize("what", ["never calibrated", "its calibration.toml gone"])
+def test_a_newer_recording_without_a_calibration_stops_the_start_too(tmp_path, what):
+	# As when it didn't stop cleanly, so that no step ran after it: the older one was used without a word
+	root = tmp_path / "calibrations"
+	Made(root, "2026-12-28_09-00-00_calibration", "2026-12-28T09:01:00-05:00")
+	newer = Made(root, "2026-12-29_09-00-00_calibration", "2026-12-29T09:01:00-05:00")
+	(newer / "calibration.toml").unlink()
+	if what == "never calibrated":
+		(newer / calibrate.SUMMARY).unlink()
+	check = panel.CalibrationCheck(str(root))
+	assert check[0] == "block" and check[2:] == ("older-calibration:2026-12-29_09-00-00_calibration",)
+	assert "recording (2026-12-29_09-00-00_calibration) has no calibration: " in check[1]
+	with pytest.raises(session.SessionError, match="has no calibration"):
+		session.LiveCalibration(str(root))
+	assert calibrate.Main([str(newer), "--set-aside"]) == 0
+	assert "2026-12-28" in calibrate.Newest(str(root))[0]
+
+
+def test_a_recording_that_never_started_or_has_no_videos_doesnt_stop_live_tracking(tmp_path):
+	root = tmp_path / "calibrations"
+	older = Made(root, "2026-12-28_09-00-00_calibration", "2026-12-28T09:01:00-05:00")
+	(root / "2026-12-29_08-00-00_calibration" / "logs").mkdir(parents=True) # a start that failed before the cameras opened
+	refused = Made(root, "2026-12-29_09-00-00_calibration", "2026-12-29T09:01:00-05:00")
+	(refused / "calibration.toml").unlink()
+	(refused / calibrate.SUMMARY).unlink()
+	(refused / "session.json").write_text(json.dumps({"status": "not_started", "end": {"notStarted": {"why": "a camera"}}}))
+	assert calibrate.Newest(str(root))[0] == str(older / "calibration.toml")
 
 
 def test_a_calibration_from_before_the_rule_is_used_and_said_when_over_it(tmp_path):

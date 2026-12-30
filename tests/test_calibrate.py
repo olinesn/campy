@@ -44,11 +44,9 @@ def test_the_newest_whole_calibration_of_a_folder(tmp_path):
 	root = tmp_path / "calibrations"
 	calibration_recording(str(root / "2026-11-08_09-00-00"), made="2026-11-08T09:01:00-05:00")
 	calibration_recording(str(root / "2026-11-09_09-00-00"), made="2026-11-09T09:01:00-05:00")
-	calibration_recording(str(root / "2026-11-10_09-00-00"), toml=False) # not calibrated (yet): passed over, and said
+	(root / "2026-11-10_09-00-00" / "logs").mkdir(parents=True) # a start that recorded nothing
 	path, summary = calibrate.Newest(str(root))
 	assert path == str(root / "2026-11-09_09-00-00" / "calibration.toml") and summary["ok"]
-	assert calibrate.PassedOver(str(root), path) == ["2026-11-10_09-00-00 is newer and has no calibration.toml "
-		"(campy-calibrate makes it)"]
 	assert session.LiveCalibration(str(root)) == path
 	assert session.LiveCalibration(path) == path # a file, as it is
 	assert calibrate.Newest(str(tmp_path / "nothing")) == (None, None)

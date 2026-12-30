@@ -768,7 +768,7 @@ def CalibrationCheck(where, now=None, cage=None):
 	The check line for live: calibration: which calibration.toml the next recording uses (a folder of calibration
 	recordings: the newest whole one), how old, its cameras' reprojection error, and its cage (cage: post: cage:,
 	whether the cage step makes one after the recording: CageNote). Older than a day: a warning (record a calibration
-	today); none: it stops the start. So does a newest one that was refused or failed: which, why and what to do, with a
+	today); none: it stops the start. So does a newest one that was refused, failed or never made: which, why and what to do, with a
 	button to choose the older one (action "older-calibration:<the refused one's folder>"), which is never used by itself.
 	"""
 	from campy import calibrate
