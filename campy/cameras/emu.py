@@ -33,6 +33,11 @@ camera a camera index or * (every camera), from its frame-th frame on:
 	        again, cameraReconnect), its clock started again at 0 as a
 	        FLIR camera's is, its next frame on the next pulse, and its
 	        own pulses from there, whatever numbers campy gives its frames
+	held    the camera's process is held up for <seconds> just as the
+	        frame comes, as by a busy computer: campy reads it, and the
+	        frames due meanwhile, late and all at once, each with its own
+	        pulse's timestamp. At the frame a "lost" camera went at, it is
+	        its first frame back
 	late    the camera takes <seconds> more to open, so it is ready late (its frame: 0, not used). One that fails to
 	        open needs no fault: leave its clip out. It says so once its process takes a Ctrl-C (LATE)
 	free    the camera runs free: its frames come from when it is ready,
@@ -63,6 +68,9 @@ WAIT_FOR_START_SEC = 0.05
 # A stall's last no-frame grab is this long before its frame is due: the grab after it waits for the frame, as a
 # triggered camera's waits for its pulse, so a poll a busy computer holds up does not make that frame late
 STALL_WAKE_SEC = 0.25
+
+# Plugged back in: how often its clip is read on to the present before its next pulse is chosen (each time there is less left)
+CATCH_UPS = 10
 
 # Frame 0 comes this long after campy's main process says go (StartClock), so
 # that every camera process has read the start before it is due
@@ -252,7 +260,21 @@ class EmulatedCamera:
 				return True
 		return False
 
+	def NextPulse(self, frameNumber, start):
+		# The next pulse, once the clip has been read on to it: the frames of the time it was gone, 150 for 5 s at 30 fps.
+		# (They were read after the pulse was chosen, so on a busy computer, where that took 0.2 to 0.5 s and not 10 ms,
+		# the first frames back were all late, as no camera's are, and campy numbered them up to 16 too high, 29 December 2026)
+		read = frameNumber
+		for _ in range(CATCH_UPS):
+			pulse = max(frameNumber, int(np.ceil((time.perf_counter() - start) / self.framePeriod)))
+			if pulse <= read:
+				break
+			self.clip.get_data(pulse - 1)
+			read = pulse
+		return pulse
+
 	def get_data(self, frameNumber):
+		asked = frameNumber
 		start = self.Start()
 		if self.faults:
 			self.Fault(frameNumber)
@@ -260,7 +282,7 @@ class EmulatedCamera:
 		if self.resume and self.framePeriod > 0:
 			# Back after it was unplugged: the trigger went on meanwhile, so its next frame is the next pulse's
 			self.resume = False
-			self.pulse = max(frameNumber, int(np.ceil((time.perf_counter() - start) / self.framePeriod)))
+			self.pulse = self.NextPulse(frameNumber, start)
 		if self.pulse is not None:
 			# Since then, one pulse a frame, its own, whatever number campy asks for: a real camera keeps to its
 			# pulses, so a first frame back that campy numbered off stays that far off the other cameras' frames of
@@ -275,6 +297,9 @@ class EmulatedCamera:
 		delay = due - time.perf_counter()
 		if delay > 0:
 			time.sleep(delay)
+		for fault in [f for f in self.faults if f[0] == "held" and asked >= f[1]]:
+			self.faults.remove(fault)
+			time.sleep(fault[2])
 		# Its timestamp: when it was due, as a triggered camera's is its pulse's, however late it is read. (It was the
 		# time campy read it: on a busy computer every frame read a little late stretched a recording's timestamps,
 		# and campy-align found a period 1.8% long and a camera's 63-pulse gap 62 pulses, on GitHub's Windows

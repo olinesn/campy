@@ -4184,7 +4184,11 @@ def ParseArgs(argv=None):
 
 
 def Main(argv=None):
-	sys.exit(Run(ParseArgs(argv)))
+	args = ParseArgs(argv)
+	from campy import updater
+	if updater.Updating(): # campy-update moves campy's own files: nothing of campy's starts meanwhile
+		raise SystemExit(updater.Updating())
+	sys.exit(Run(args))
 
 
 if __name__ == "__main__":

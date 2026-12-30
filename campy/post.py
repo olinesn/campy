@@ -1145,7 +1145,8 @@ def StepCage(folder, settings, log, stop=None, run=None):
 	for path in (out, out + ".old"):
 		if os.path.exists(path):
 			os.remove(path) # left by a step that was stopped
-	command = [sys.executable, "-m", "campy.cagegrid", calibration, folder, "--out", out]
+	from campy import session
+	command = [sys.executable] + session.AcquireOptions() + ["-m", "campy.cagegrid", calibration, folder, "--out", out]
 	if options["size"]:
 		command += ["--size", "{:g},{:g}".format(*options["size"])]
 	if options["height"]:
