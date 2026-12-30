@@ -462,9 +462,10 @@ def Refuse(item):
 		marked.append(folder)
 	if not os.path.isdir(item["to"]): # a share that went away can look like an empty folder
 		raise Away("it went away part way through")
+	calibrations = [folder for folder in marked if os.path.lexists(os.path.join(folder, REFUSED_TOML))]
+	item["noted"] = not calibrations and not since # said in a folder of its own: now, or when it was refused before
 	if marked or since:
-		return marked
-	item["noted"] = True
+		return calibrations or marked
 	return [Store(item)]
 
 
