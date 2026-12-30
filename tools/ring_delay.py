@@ -25,7 +25,9 @@ from the ring's first sample, seen_ns, prev_poll_ns: the poll before, which hadn
 format; polls; opens that failed, and why; lapped; went_back: a ring begun again; pointer_torn: polls whose pointer,
 read again, wasn't what it first was; pointer_unsure: polls whose pointer read differently every time, which found
 nothing and left it to the next; samples found changed after they were read, which should never happen), and stops
-after --seconds, on Ctrl+C, or once the file has been gone for --gone-s (campy removes it after RECORDER closes).
+after --seconds, on Ctrl+C, or once the file has been gone for --gone-s (campy removes it after RECORDER closes). It
+opens the file anew at each poll, since Windows won't remove one that is held open: if this program is held up as the
+recording ends, what was written after its last poll before the removal is never read.
 
 delay: once the recording's post step has matched the sync pulses (campy-syncmatch: <wav>_syncmatch.csv, and
 <wav>_frames.csv with every frame's trigger on the audio's clock), works out when each pulse happened on the host
