@@ -1142,15 +1142,18 @@ $("start").onclick = async () => { $("starterr").textContent = "";
 // With panel.led_power: each LED's driver current and power at the fiber tip, entered or confirmed first
 function startNext(start){ return (last||{}).led_power ? askLeds(start) : startWith(start); }
 let doubtStart = null;
+const DOUBT_HOW = "Under <b>Experiment</b>, pick <b>Calibration recording</b> (or this rig's name for it), press <b>Start recording</b>, and move the board through the whole arena.";
 function doubtBody(D){
   // What is wrong with the calibration, for the banner and the box at Start alike
-  return "<ul>"+D.items.map(t => "<li>"+esc(t)+"</li>").join("")+"</ul>"; }
+  return (D.items.length ? "<p>When you record it again, show these cameras more of the board (a view: one place where it was held):</p><ul>"+
+    D.items.map(t => "<li>"+esc(t)+"</li>").join("")+"</ul>" : "")+(D.why ? "<p>"+esc(D.why)+"</p>" : ""); }
 function askDoubt(start, D){
   $("doubttitle").textContent = D.title;
-  $("doubttext").innerHTML = "<p>Live tracking would use the calibration "+esc(D.about)+". While it was recorded:</p>"+doubtBody(D)+
-    "<p>Its error can look small all the same. A new calibration (the Calibration experiment) takes about a minute to record and another to work out.</p>";
+  $("doubttext").innerHTML = "<p>Live tracking would use the calibration "+esc(D.about)+". The error the page gives for it can look small all the same.</p>"+
+    "<p><b>Best: record the calibration again first</b>, about a minute to record and another to work out. "+DOUBT_HOW+"</p>"+doubtBody(D)+
+    "<p><b>If you start anyway,</b> the videos are saved as always. The 3D may be wrong, and so may anything that reacts to it while it records. Ask the person in charge of the rig first.</p>";
   doubtStart = Object.assign({}, start, {calibration_ok: D.id}); $("doubtdlg").hidden = false; $("doubtno").focus(); }
-$("doubtno").onclick = () => { $("doubtdlg").hidden = true; doubtStart = null; $("starterr").textContent = "Not started: record the calibration again first."; };
+$("doubtno").onclick = () => { $("doubtdlg").hidden = true; doubtStart = null; $("starterr").innerHTML = "Not started. To record the calibration again: "+DOUBT_HOW; };
 $("doubtyes").onclick = () => { $("doubtdlg").hidden = true; const start = doubtStart; doubtStart = null; if(start) startNext(start); };
 function doubtBanner(D, st){
   // The banner over the page while the calibration in use, or the one just made, saw too little of the board: until a good

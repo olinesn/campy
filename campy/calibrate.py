@@ -392,37 +392,38 @@ def Covered(folder):
 	report = boardcoverage.ReadReport(folder)
 	if report is None:
 		return {"measured": False, "enough": None, "short": [], "why": None}
-	enough, short = report["enough"], report["missing"]
-	why = "the camera window counted only a part of it ({})".format(report["partial"]) if report["partial"] else \
-		"the camera window was ended before it had counted all of it" if report["open"] else None
+	enough, short, why = report["enough"], report["missing"], None
 	if report["again"]:
 		# A lost frame ended the count of what the cameras share, and not of what each of them saw
 		names = " and ".join(k["camera"] for k in report["lost"] + report["adrift"]) or "a camera"
-		own, links = (report["short"] or {}).get("cameras") or [], (report["short"] or {}).get("links") or []
-		short = own + links
-		enough = None if report["short"] is None or links and not own else not own
-		if enough is None:
-			short, why = own, "{} lost a frame, and from there on the views that the cameras share can't be counted".format(names)
-	return {"measured": True, "enough": enough, "short": [] if enough else short, "why": None if enough else why}
+		short, links = (report["short"] or {}).get("cameras") or [], (report["short"] or {}).get("links") or []
+		enough = not short
+		if report["short"] is None or links and not short:
+			enough, why = None, "{} lost a frame, and from there on the views that the cameras share can't be counted".format(names)
+	if not enough and (report["partial"] or report["open"]):
+		# What it counted is too little, but it didn't count all of the recording
+		enough, why = None, "the camera window counted only a part of that recording ({})".format(report["partial"]) if \
+			report["partial"] else "the camera window was ended before it had counted all of that recording"
+	return {"measured": True, "enough": enough, "short": [] if enough else short, "why": why}
 
 
 def Doubt(summary, path=None):
 	"""
 	Why a calibration that campy uses may be wrong all the same: its board was shown too little (Covered), or that can't
-	be told. {id (the calibration's, which a person confirms), path, title, about (which calibration), items, says (all of
-	it, in a line)}, or None: it was enough, or nothing was counted (no camera window, or an older campy).
+	be told. {id (the calibration's, which a person confirms), path, title, about (which calibration), items (what to show
+	more of, camera by camera), why (what kept it from being told, or None), says (all of it, in a line)}, or None: it was
+	enough, or nothing was counted (no camera window, or an older campy).
 	"""
 	covered = (summary or {}).get("coverage")
 	if not isinstance(covered, dict) or not covered.get("measured") or covered.get("enough"):
 		return None
-	items = [str(text) for text in covered.get("short") or []]
-	if covered.get("why"):
-		why = str(covered["why"])
-		items.append(why[:1].upper() + why[1:] + ".")
+	items, why = [str(text) for text in covered.get("short") or []], str(covered.get("why") or "")
+	why = why[:1].upper() + why[1:] + "." if why else None
 	title = "3D may be wrong: this calibration saw too little of the board" if covered.get("enough") is False else \
 		"3D may be wrong: whether this calibration saw enough of the board can't be told"
 	return {"id": str(summary.get("id") or summary.get("made")), "path": path, "title": title,
-		"about": "made {}".format(When(summary.get("made"))), "items": items, "says": "{}. {}".format(title, " ".join(items))}
+		"about": "made {}".format(When(summary.get("made"))), "items": items, "why": why,
+		"says": "{}. {}".format(title, " ".join(items + ([why] if why else [])))}
 
 
 def DoubtOf(path):

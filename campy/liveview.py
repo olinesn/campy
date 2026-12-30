@@ -3195,7 +3195,7 @@ class Viewer:
 			return 0
 		w = panel.shape[1] - 2 * PAD
 		parts = [(part, 0.55, 2) for part in Wrap(self.doubt["title"], w - 2 * PAD, 0.6)] + [(part, 0.45, 1) for text in
-			self.doubt["items"][:DOUBT_ITEMS] for part in Wrap("- " + text, w - 2 * PAD, 0.45)]
+			self.doubt["items"][:DOUBT_ITEMS] + ([self.doubt["why"]] if self.doubt["why"] else []) for part in Wrap("- " + text, w - 2 * PAD, 0.45)]
 		more = len(self.doubt["items"]) - DOUBT_ITEMS
 		if more > 0:
 			parts.append(("- and {} more: see the recording panel".format(more), 0.45, 1))

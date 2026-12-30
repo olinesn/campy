@@ -56,11 +56,12 @@ def test_what_was_too_little_is_kept_a_lost_frame_or_not(tmp_path):
 @pytest.mark.parametrize("given, enough, items", [
 	({}, True, None),
 	({"views": 12}, False, ["Camera2: 12 of 20 views."]),
-	({"views": 12, "partial": "it was opened 30 s into the recording"}, False, ["Camera2: 12 of 20 views.",
-		"The camera window counted only a part of it (it was opened 30 s into the recording)."]),
+	# Too little in the part it counted: what it didn't count can't be told
+	({"views": 12, "partial": "it was opened 30 s into the recording"}, None, ["Camera2: 12 of 20 views.",
+		"The camera window counted only a part of that recording (it was opened 30 s into the recording)."]),
 	({"partial": "it was opened 30 s into the recording"}, True, None), # enough was seen in the part it counted
-	({"views": 12, "done": False}, False, ["Camera2: 12 of 20 views.",
-		"The camera window was ended before it had counted all of it."]),
+	({"views": 12, "done": False}, None, ["Camera2: 12 of 20 views.",
+		"The camera window was ended before it had counted all of that recording."]),
 	# A lost frame is mended by campy-match before calibrat3 runs: what matters is what the board was shown
 	({"lost": 0}, True, None),
 	({"lost": 0, "views": 12}, False, ["Camera2: 12 of 20 views."]),
@@ -74,7 +75,7 @@ def test_the_calibrations_own_summary_says_whether_the_board_was_shown_enough(tm
 	if items is None:
 		assert doubt is None
 		return
-	assert doubt["items"] == items and doubt["id"] == "a1" and doubt["about"] == "made 29 Dec 5:03 PM" and doubt["path"] == "there"
+	assert doubt["items"] + [doubt["why"]] * bool(doubt["why"]) == items and doubt["id"] == "a1" and doubt["about"] == "made 29 Dec 5:03 PM" and doubt["path"] == "there"
 	assert doubt["title"] == (TITLE if enough is False else "3D may be wrong: whether this calibration saw enough of the board can't be told")
 	assert doubt["says"] == doubt["title"] + ". " + " ".join(items)
 
@@ -210,15 +211,16 @@ def test_the_page_asks_in_a_box_at_start_and_keeps_a_banner():
 	assert "if((last||{}).calibration_doubt) return askDoubt(start, last.calibration_doubt);" in page
 	yes, no = page.index('$("doubtyes").onclick'), page.index('$("doubtno").onclick')
 	buttons = page[no:page.index("\n", yes)]
+	how = next(line for line in page.splitlines() if line.startswith("const DOUBT_HOW = "))
 	_, fns = page_functions("esc", "startNext", "doubtBody", "askDoubt", "doubtBanner", "renderDoubt")
 	out = run_node("""
 const els = {}; let focused = null, last = {}; const sent = [], leds = [];
 const $ = id => els[id] = els[id] || {id, hidden: true, focus(){ focused = id; }};
 function startWith(s){ sent.push(s); } function askLeds(s){ leds.push(s); } let doubtStart = null;
-""" + fns + "\n" + buttons + """
-const D = {id: "thin", title: "3D <may> be wrong", about: "made 29 Dec 9:01 AM", items: ["Camera1: <12> of 20 views."]};
+""" + how + "\n" + fns + "\n" + buttons + """
+const D = {id: "thin", title: "3D <may> be wrong", about: "made 29 Dec 9:01 AM", items: ["Camera1: <12> of 20 views."], why: "It <was> closed."};
 askDoubt({notes: "a"}, D); const asked = [$("doubtdlg").hidden, focused, $("doubttitle").textContent, $("doubttext").innerHTML];
-$("doubtno").onclick(); const refused = [$("doubtdlg").hidden, sent.length, $("starterr").textContent];
+$("doubtno").onclick(); const refused = [$("doubtdlg").hidden, sent.length, $("starterr").innerHTML];
 askDoubt({notes: "a"}, D); $("doubtyes").onclick(); $("doubtyes").onclick(); // (a second click starts nothing more)
 last = {led_power: {}}; askDoubt({notes: "b"}, D); $("doubtyes").onclick();
 const banner = ["ready", "recording"].map(st => { renderDoubt(D, st); return [$("doubt").hidden, $("doubt").innerHTML]; });
@@ -227,8 +229,9 @@ console.log(JSON.stringify({asked, refused, sent, leds, banner, gone: $("doubt")
 """)
 	hidden, focused, title, text = out["asked"]
 	assert not hidden and focused == "doubtno" and title == "3D <may> be wrong" # Enter alone starts nothing
-	assert "made 29 Dec 9:01 AM" in text and "<li>Camera1: &lt;12&gt; of 20 views.</li>" in text and "Its error can look small" in text
-	assert out["refused"] == [True, 0, "Not started: record the calibration again first."]
+	assert "made 29 Dec 9:01 AM" in text and "<li>Camera1: &lt;12&gt; of 20 views.</li>" in text and "<p>It &lt;was&gt; closed.</p>" in text and "can look small all the same" in text
+	assert "pick <b>Calibration recording</b>" in text and "the videos are saved as always" in text
+	assert out["refused"][:2] == [True, 0] and out["refused"][2].startswith("Not started. To record the calibration again: Under <b>Experiment</b>, pick")
 	assert out["sent"] == [{"notes": "a", "calibration_ok": "thin"}] and out["leds"] == [{"notes": "b", "calibration_ok": "thin"}]
 	(ready, html), (recording, during) = out["banner"]
 	assert not ready and not recording and "3D &lt;may&gt; be wrong" in html and "Record it again" in html and "Record it again" not in during
