@@ -32,6 +32,8 @@ import argparse, os, re, shlex, subprocess, sys
 
 
 def Desktop():
+	if os.environ.get("CAMPY_DESKTOP"): # the tests': nothing on the real one
+		return os.environ["CAMPY_DESKTOP"]
 	if sys.platform == "win32":
 		try:
 			out = subprocess.run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],

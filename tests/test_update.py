@@ -372,20 +372,22 @@ def test_the_page_a_message_sends_people_to_has_that_heading(url):
 # ------------------------------------------------------------------ the page
 
 def test_the_page_says_it_only_while_nothing_records():
-	script, fns = page_functions("renderNewer", "formShown")
+	script, fns = page_functions("inUse", "renderNewer", "formShown")
 	assert 'renderNewer(s.update, st, s.orphan || !$("left").hidden || s.update_page || s.updated, s.versions || [])' in script
 	assert script.index("renderDevices(s, st);") < script.index("renderNewer(s.update") # which sets "left"
 	out = run_node("""
 const E = {}; const $ = id => E[id] = E[id] || {hidden: false};
 """ + fns + """
 const U = {latest: "2.15.0", text: "This computer has 2.14.0.", url: "https://x/v2.15.0", how: "https://x/how"}, shown = {};
-for(const st of ["ready","done","failed","starting","checking","recording","stopping","post","finishing"]){ renderNewer(U, st); shown[st] = !E.newer.hidden; }
-renderNewer(U, "ready"); const said = [E.newertitle.textContent, E.newertext.textContent, E.newerwhat.href, E.newerhow.href];
-renderNewer(null, "ready"); shown.none = !E.newer.hidden;
-renderNewer(U, "ready", {folder: "x"}); shown.orphan = !E.newer.hidden; // an earlier panel's recording still runs
+const V = [{version: "2.14.0", now: true}];
+for(const st of ["ready","done","failed","starting","checking","recording","stopping","post","finishing"]){ renderNewer(U, st, false, V); shown[st] = !E.newer.hidden; }
+renderNewer(U, "ready", false, V); const said = [E.newertitle.textContent, E.newertext.textContent, E.newerwhat.href, E.newerhow.href];
+renderNewer(null, "ready", false, V); shown.none = !E.newer.hidden;
+renderNewer(U, "ready", {folder: "x"}, V); shown.orphan = !E.newer.hidden; // an earlier panel's recording still runs
 console.log(JSON.stringify({shown, said}));""")
 	assert {k for k, v in out["shown"].items() if v} == {"ready", "done", "failed"}
-	assert out["said"] == ["campy 2.15.0 is out", "This computer has 2.14.0.", "https://x/v2.15.0", "https://x/how"]
+	assert out["said"] == ["campy 2.15.0 is out", "This computer has 2.14.0. Installing 2.15.0 leaves 2.14.0 as it is: both stay on this computer, and you can switch "
+		"between them at any time.", "https://x/v2.15.0", "https://x/how"]
 
 
 def test_the_pages_links_dont_give_its_key_away():

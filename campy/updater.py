@@ -17,6 +17,13 @@ The work is in two halves:
             copy of this file outside campy (standard library only), given a job file. If a step fails, every environment
             goes back to the version before, without the internet. Then the panel opens again.
 
+The second half is an installer (Main): while the panel is closed it serves a page of its own at the panel's address
+(Installer, campy/installerpage.py), with the steps, how far it is, and Stop. The work itself runs in another process that it
+watches (Attempt): when that one crashes, is killed or stopped, the installer goes back, and asks only when that fails too.
+When the installer itself is gone (the computer went off), the desktop has an icon, "Finish installing campy", put there
+before the first change and taken away once every environment is whole: it opens the installer again, from a sound copy of
+this file, whether or not any campy starts.
+
 Which copies (Copy): a clone whose origin is github.com/olinesn/campy, with no changed files and no commits of its own,
 whose commit is an ancestor of the release's, and the release's an ancestor of the official master.
 
@@ -39,25 +46,28 @@ configs campy-config accepts. "import campy" alone proves nothing: its __init__ 
 - history.json: how each one ended, for the page, and for campy-update --back (Before);
 - updating.json while one runs, with the time in it, by this computer's clock, every few seconds (Updating): campy-acquire,
   campy-live and campy-session then don't start. A second one is in the versions' .git, for the other users of the same copy;
-- back/, a sound copy of this file: python back/updater.py --back also when campy itself can't start.
+- installer.json while an installer is open: its page's address;
+- back/, a sound copy of this file: python back/updater.py --installer (the desktop icon's) or --back (a terminal's), which
+  work also when campy itself can't start.
 The folder is its user's alone: the panel's key is in it.
 """
 
-import ast, hashlib, http.server, os, re, secrets, shutil, signal, socket, subprocess, sys, sysconfig, tempfile, threading, time, zipfile
+import ast, hashlib, http.server, os, re, secrets, shutil, signal, socket, subprocess, sys, sysconfig, tempfile, threading, time, webbrowser, zipfile
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 from urllib.request import url2pathname
 
 if __package__:
-	from campy import children, strictjson
-else: # run as a copy of this file (Launch), with copies of these two beside it: never the campy being changed
-	import children, strictjson
+	from campy import children, installerpage, strictjson
+else: # run as a copy of this file (Launch), with copies of these beside it: never the campy being changed
+	import children, installerpage, strictjson
 
 OFFICIAL = "github.com/olinesn/campy"
 FRESH_S = 60 # an updating.json touched this recently: an update runs
 BEAT_S = 5
 MOST_CONFIGS = 500 # tried with a new version
 KEEP = 3 # switches whose folders (their logs) are kept
+INSTALL_S = 10 # what pip takes for an environment, about
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -1017,7 +1027,9 @@ def Fill(job, envs, half, configs, fresh, say):
 			env["works"] = [name for name, why in probe.items() if why is None]
 			# What it was installed with, by its own record: setup.py there may be newer (a git pull without pip install)
 			env["requires"] = [line for line in asked["campy"]["requires"] if "extra ==" not in line]
+		began = time.monotonic()
 		lost = Lost(env["works"], Probe(asked["exe"], new, to["folder"]))
+		env["probe_s"] = round(time.monotonic() - began, 1) # the check after the switch takes as long
 		if update:
 			changed = [line for line in after if Plainly(line) not in {Plainly(b) for b in env["requires"]}]
 			all_of_it = all(Name(line) in asked["have"] for line in env["requires"])
@@ -1311,16 +1323,55 @@ def Launch(job, panel=None, rig=None):
 	os.makedirs(run, exist_ok=True)
 	back = os.path.dirname(BackFile())
 	os.makedirs(back, exist_ok=True)
-	for name in ("updater.py", "strictjson.py", "children.py"):
+	for name in ("updater.py", "installerpage.py", "strictjson.py", "children.py"):
 		for folder in (run, back):
 			if not Same(here, folder): # back/ is where this may be running from
 				shutil.copyfile(os.path.join(here, name), os.path.join(folder, name))
 	path = os.path.join(run, "job.json")
-	Write(path, dict(job, panel=panel, rig=rig))
 	if Updating(): # another one, begun since this was asked for
 		raise Refused(Updating())
+	Write(path, dict(job, panel=panel, rig=rig, icons=Icons()))
 	Announce(Both(job), job["to"]["version"])
 	return [sys.executable, os.path.join(run, "updater.py"), path]
+
+
+ICON = "Finish installing campy"
+
+
+def Icons():
+	"""
+	The way out for somebody whose computer goes off in the middle of it: an icon on the desktop that opens the installer
+	again. Its files; [] where none can be made, or there is no desktop: that keeps nobody from switching.
+	"""
+	if not __package__: # the way back by itself: it may have no campy to make one with, and there is one already
+		return [path for path in ((Read(os.path.join(Folder(), "icons.json")) or [])) if os.path.exists(path)]
+	from campy import shortcut
+	try:
+		desktop = shortcut.Desktop()
+		if not os.path.isdir(desktop):
+			return []
+		path = os.path.join(desktop, ICON + {"win32": ".lnk", "darwin": ".command"}.get(sys.platform, ".desktop"))
+		{"win32": shortcut.Windows, "darwin": shortcut.Mac}.get(sys.platform, shortcut.Linux)(path, shortcut.Python(),
+			[BackFile(), "--installer"], Folder(), ICON)
+		Write(os.path.join(Folder(), "icons.json"), [path])
+		return [path]
+	except Exception:
+		return []
+
+
+def NotAfterAll(job):
+	"""Takes back what Launch announced: something of campy's had started meanwhile."""
+	Free(Both(job))
+	NoIcons({"icons": Read(os.path.join(Folder(), "icons.json"))})
+
+
+def NoIcons(job):
+	"""Every environment has a whole campy: the icon has nothing left to do."""
+	for path in job.get("icons") or []:
+		try:
+			os.remove(path)
+		except OSError:
+			pass
 
 
 def HandOver(command):
@@ -1365,7 +1416,8 @@ class Work:
 			enumerate(job["envs"])] + [["check", "Check that campy {} works".format(job["to"]["version"])]] + \
 			([["open", "Open the panel again"]] if job.get("panel") else [])
 		self.state = {name: "" for name, _ in self.steps}
-		self.back = None
+		self.expect = {"check": 3 + sum(env.get("probe_s") or 15 for env in job["envs"]), "open": 8}
+		self.began, self.back = {}, None
 
 	# None of these three may stop the work, least of all the way back: a full disk, a terminal that is gone
 
@@ -1385,11 +1437,11 @@ class Work:
 		if name:
 			self.state[name] = state
 			if state == "now":
+				self.began[name] = time.time()
 				self.Say(dict(self.steps)[name] + " ...")
 		try:
-			Write(os.path.join(self.job["folder"], "status.json"), {"from": self.job["from"]["version"], "to": self.job["to"]["version"],
-				"kind": self.job["kind"], "back": self.back, "log": self.logged,
-				"steps": [{"text": text, "state": self.state[key]} for key, text in self.steps]})
+			Write(os.path.join(self.job["folder"], "status.json"), {"back": self.back, "steps": [{"text": text, "state": self.state[key],
+				"expect": self.expect.get(key, INSTALL_S), "began": self.began.get(key)} for key, text in self.steps]})
 		except OSError:
 			pass
 
@@ -1414,9 +1466,11 @@ class Work:
 			self.Say("That didn't work: {}".format(why))
 		self.back = why
 		self.Say("Going back to campy {} ...".format(job["from"]["version"]))
+		self.steps = Turned(self.steps, job)
+		self.state = {name: "" for name, _ in self.steps}
 		self.Show()
 		try:
-			lost = self.Go("from", False, quiet=True)
+			lost = self.Go("from", False)
 			Finished(job)
 			self.Say("campy {} is in use again{}".format(job["from"]["version"], ". This worked before and doesn't now: " + Listed(lost) if lost
 				else ", and works as before."))
@@ -1426,16 +1480,13 @@ class Work:
 			return {"ok": False, "why": "{} Going back to {} didn't work either: {}".format(why, job["from"]["version"], e),
 				"at": None, "sure": False, "lost": []}
 
-	def Go(self, side, strict, quiet=False):
+	def Go(self, side, strict):
 		"""
 		One side's campy in every environment, then the check: what worked before and doesn't now, as text ([]: all does);
 		strict: Failed when anything does. A campy's own files are never changed, so what doesn't work with the version it worked
 		with before isn't the switch's doing (a package that somebody has uninstalled since): that is said, and stops nothing.
 		"""
-		def show(name, state):
-			if not quiet:
-				self.Show(name, state)
-		want, envs = self.job[side], []
+		show, want, envs = self.Show, self.job[side], []
 		if About(want["folder"]) is None:
 			raise Failed("campy {}'s folder isn't there any more: {}".format(want["version"], want["folder"]))
 		for n, env in enumerate(self.job["envs"]):
@@ -1480,21 +1531,32 @@ class Work:
 		return lost
 
 
-class Page:
+def Turned(steps, job):
+	"""The steps of the way back, for the page."""
+	new, old = job["to"]["version"], job["from"]["version"]
+	return [[name, text.replace("Use campy " + new, "Use campy " + old).replace("campy {} works".format(new), "campy {} works".format(old))]
+		for name, text in steps if name != "open"]
+
+
+class Installer:
 	"""
-	The panel's address while the panel is closed for the update: its open tab goes on asking there, with the same key, and
-	shows the steps. It takes no orders. This computer only, as the panel (campy/panel.py's Refused).
+	The installer's page (campy/installerpage.py) and what is pressed on it. In the panel's place it is at the panel's address,
+	with the panel's key, so the open tab stays; opened by the icon, at an address of its own. This computer only, as the panel
+	(campy/panel.py's Refused): the right key, by this computer's name, and no other page's request.
 	"""
 
-	def __init__(self, port, key, path):
-		self.server = None
+	def __init__(self, port=None, key=None):
+		self.key, self.server = key or secrets.token_urlsafe(18), None
+		self.view, self.work = {"state": "running", "title": "One moment", "steps": []}, None # work: the folder of what runs now
+		self.stopped, self.pressed, self.woken = False, None, threading.Event()
+		it = self
 
 		class Handler(http.server.BaseHTTPRequestHandler):
 			def log_message(self, *args):
 				pass
 
 			def Send(self, code, body, kind="application/json"):
-				data = body.encode("utf-8")
+				data = (body if isinstance(body, str) else strictjson.dumps(body)).encode("utf-8")
 				self.send_response(code)
 				self.send_header("Content-Type", kind + "; charset=utf-8")
 				self.send_header("Content-Length", str(len(data)))
@@ -1502,23 +1564,35 @@ class Page:
 				self.end_headers()
 				self.wfile.write(data)
 
-			def do_GET(self):
-				url = urlparse(self.path)
-				given = parse_qs(url.query).get("t", [""])[0]
+			def Path(self):
+				# The path that is asked for, by somebody who may ask; else None
+				url, given = urlparse(self.path), parse_qs(urlparse(self.path).query).get("t", [""])[0]
 				host = (self.headers.get("Host") or "127.0.0.1").strip().lower()
-				host = host[:host.find("]") + 1] if host.startswith("[") else host.split(":")[0]
-				if host not in ("127.0.0.1", "localhost", "[::1]") or self.headers.get("Origin") or not given.isascii() or \
-						not secrets.compare_digest(given, key):
-					return self.Send(403, '{"error": "wrong key"}')
-				if url.path == "/status.json":
-					return self.Send(200, strictjson.dumps({"updating": Read(path) or {"steps": []}}))
-				if url.path == "/":
-					return self.Send(200, PAGE, "text/html")
-				return self.Send(404, '{"error": "campy is being updated"}')
+				name = host[:host.find("]") + 1] if host.startswith("[") else host.split(":")[0]
+				ours = name in ("127.0.0.1", "localhost", "[::1]") and self.headers.get("Origin") in (None, "http://" + host)
+				return url.path if ours and given.isascii() and secrets.compare_digest(given, it.key) else None
+
+			def do_GET(self):
+				path = self.Path()
+				if path is None:
+					return self.Send(403, {"error": "wrong key"})
+				if path == "/status.json":
+					return self.Send(200, {"updating": it.Status()})
+				if path == "/":
+					return self.Send(200, installerpage.PAGE, "text/html")
+				return self.Send(404, {"error": "campy's version is being changed"})
 
 			def do_POST(self):
-				self.rfile.read(max(0, int(self.headers.get("Content-Length") or 0)))
-				self.Send(409, '{"error": "campy is being updated: wait until the panel is open again"}')
+				data = self.rfile.read(min(100000, max(0, int(self.headers.get("Content-Length") or 0))))
+				path = self.Path()
+				if path is None:
+					return self.Send(403, {"error": "wrong key"})
+				try:
+					body = strictjson.loads(data.decode("utf-8")) if data else {}
+				except ValueError:
+					body = {}
+				error = it.Press(path, body if isinstance(body, dict) else {})
+				return self.Send(409 if error else 200, {"error": error} if error else {"ok": True})
 
 		class Server(http.server.ThreadingHTTPServer):
 			daemon_threads = True
@@ -1528,31 +1602,81 @@ class Page:
 				def server_bind(self):
 					self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
 					super().server_bind()
-		for attempt in range(50): # the panel is only just letting go of it
+		for attempt in range(50): # the panel is only just letting go of its own
 			try:
-				self.server = Server(("127.0.0.1", port), Handler)
+				self.server = Server(("127.0.0.1", port or 0), Handler)
 				break
 			except OSError:
 				time.sleep(0.2)
 		if self.server is not None:
+			self.url = "http://127.0.0.1:{}/?t={}".format(self.server.server_address[1], self.key)
 			threading.Thread(target=self.server.serve_forever, daemon=True).start()
+			try:
+				Home()
+				Write(InstallerFile(), {"pid": os.getpid(), "url": self.url})
+			except OSError:
+				pass
+
+	def Status(self):
+		said = dict(self.view, now=time.time())
+		if self.work is not None:
+			said.update(Read(os.path.join(self.work, "status.json")) or {})
+			if said.get("back"): # a step failed, and it goes back
+				said.update(title="Going back to campy {}".format(said["from"]), why="That didn't work: " + said["back"], stop=False)
+			said["logfile"] = os.path.join(self.work, "log.txt")
+			try:
+				with open(said["logfile"], encoding="utf-8", errors="replace") as f:
+					said["log"] = "".join(f.readlines()[-60:])[-6000:]
+			except OSError:
+				pass
+		return said
+
+	def Shows(self, state, title, work=None, **more):
+		self.work, self.stopped, self.pressed = work, False, None
+		self.woken.clear()
+		self.view = dict({"state": state, "title": title, "steps": []}, **more)
+
+	def Press(self, path, body):
+		"""A button: an error text, or None."""
+		said = self.Status()
+		if path == "/stop":
+			if said["state"] != "running" or not said.get("stop"):
+				return "It can't be stopped now."
+			self.stopped = True
+		elif path == "/choose" and said["state"] == "choose":
+			if body.get("folder") not in [c["folder"] for c in said["choices"]]:
+				return "That isn't one of the two versions."
+			self.pressed = body["folder"]
+		elif path in ("/open", "/close") and said["state"] == "done":
+			self.pressed = path[1:]
+		else:
+			return "campy's version is being changed: wait until the panel is open again."
+		self.woken.set()
+		return None
+
+	def Wait(self, timeout=None):
+		"""What is pressed, once it is; None after timeout seconds."""
+		self.woken.wait(timeout)
+		return self.pressed
 
 	def Close(self):
 		if self.server is not None:
 			self.server.shutdown()
 			self.server.server_close()
+			try:
+				os.remove(InstallerFile())
+			except OSError:
+				pass
 
 
-# A tab opened, or loaded again, during the update
-PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>campy: updating</title>
-<meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark">
-<style>body{font:17px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem}</style></head><body>
-<h1 style="font-size:1.4rem">campy is being updated</h1><ul id="s"></ul><p>The panel opens here by itself afterwards.</p><script>
-setInterval(async () => { try { const r = await fetch("/status.json" + location.search), j = await r.json();
-  if(!j.updating){ location.reload(); return; }
-  const s = document.getElementById("s"); s.textContent = "";
-  for(const x of j.updating.steps){ const li = document.createElement("li"); li.textContent = x.text + (x.state ? ": " + x.state : ""); s.appendChild(li); }
-} catch(e) {} }, 1000);</script></body></html>"""
+def InstallerFile():
+	return os.path.join(Folder(), "installer.json")
+
+
+def Open():
+	"""The address of the installer that is open on this computer for this user, or None."""
+	said = Read(InstallerFile())
+	return said["url"] if isinstance(said, dict) and children.Alive(said.get("pid") or 0) and isinstance(said.get("url"), str) else None
 
 
 def Record(job, result):
@@ -1568,27 +1692,134 @@ def Record(job, result):
 CUT_OFF = {"ok": None, "why": "It was cut off: the computer went off, or its window was closed.", "at": None, "sure": False, "lost": []}
 
 
-def UnderRig(job, path):
-	# The work as a job of the rig's own lock (rig.py run --no-wait): never beside somebody else's
-	whole = not job["half"]
+def Attempt(job, installer=None):
+	"""
+	The work, in a process of its own: its crash, or Stop, isn't the installer's. Where the panel holds a rig's lock, as a job
+	of that lock (rig.py run --no-wait): never beside somebody else's. Its result, also when it left none.
+	"""
+	whole, folder = not job["half"], job["folder"]
+	path, rig = os.path.join(folder, "work.json"), job.get("rig")
+	Write(path, job)
 	for attempt in range(24): # what the closed panel left is still ending
-		code = subprocess.call(job["rig"] + ["--", sys.executable, os.path.abspath(__file__), path, "--inside"])
-		result = Read(os.path.join(job["folder"], "result.json"))
+		p = subprocess.Popen((rig + ["--"] if rig else []) + [sys.executable, os.path.abspath(__file__), path, "--inside"])
+		while p.poll() is None:
+			time.sleep(0.1)
+			if installer is not None and installer.stopped:
+				EndWork(folder)
+		result = Read(os.path.join(folder, "result.json"))
 		if result is not None:
 			return result
-		if os.path.exists(os.path.join(job["folder"], "begun")):
+		if not rig or os.path.exists(os.path.join(folder, "begun")):
 			side = Whole(job)
 			if side in ("to", "from"): # only its result couldn't be written, or it was ended before or after all of the work
 				Finished(job)
-				return {"ok": side == "to", "why": None if side == "to" else "It was ended, or a step failed: see the log.",
-					"at": job[side]["version"], "sure": True, "lost": []}
-			return dict(CUT_OFF, why="The rig's lock ended it before it was done (exit code {}).".format(code))
-		if code != 75: # EX_TEMPFAIL: busy
+				return {"ok": side == "to", "why": None if side == "to" else STOPPED if installer is not None and installer.stopped else
+					"It was ended, or a step failed: see the log.", "at": job[side]["version"], "sure": True, "lost": []}
+			return dict(CUT_OFF, why=STOPPED if installer is not None and installer.stopped else "The work ended before it was done (exit code "
+				"{}).".format(p.returncode))
+		if p.returncode != 75: # EX_TEMPFAIL: busy
 			break
 		time.sleep(5)
 	return {"ok": False, "why": "The rig's lock didn't let it run ({}), so nothing was changed{}.".format("someone else uses the rig" if
-		code == 75 else "exit code {}".format(code), "" if whole else ": an environment may still be without campy"),
+		p.returncode == 75 else "exit code {}".format(p.returncode), "" if whole else ": an environment may still be without campy"),
 		"at": job["from"]["version"] if whole else None, "sure": whole, "lost": []}
+
+
+STOPPED = "Stop was pressed."
+
+
+def EndWork(folder):
+	# The work and all it started (pip, python): it is a group of its own (Main's --inside)
+	pid = (Read(os.path.join(folder, "begun")) or {}).get("pid")
+	if not pid:
+		return # not there yet: asked again in a moment
+	try:
+		if sys.platform == "win32":
+			subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+		else:
+			os.killpg(pid, signal.SIGKILL)
+	except OSError:
+		pass
+
+
+def Toward(job, side):
+	"""A new job after one that left things half done: to one of its two versions, whichever each environment has now."""
+	other = "from" if side == "to" else "to"
+	new = dict(job, half=True, defaults=None, **{"to": job[side], "from": job[other]})
+	new["kind"] = "update" if Later(new["to"]["version"], new["from"]["version"]) else "back"
+	new["envs"] = [dict(env, left=env["adds"]["wheels"] or env.get("left"), adds=env["adds"] if side == "to" else {"packages": {}, "wheels": None})
+		for env in job["envs"]]
+	new["folder"] = NewFolder("{}-to-{}".format(new["from"]["version"], new["to"]["version"]))
+	Write(os.path.join(new["folder"], "job.json"), {k: v for k, v in new.items() if k != "panel"})
+	return new
+
+
+def Switch(job, installer=None):
+	"""A job to its end: (its result, written down). The work; and when it left things half done, the way back, afresh."""
+	beat = Beat(Both(job), job["to"]["version"])
+	def shows(what, title, **more):
+		if installer is not None:
+			installer.Shows("running", title, what["folder"], **dict({"from": what["from"]["version"], "to": what["to"]["version"],
+				"opens": bool(what.get("panel")), "keep": KEEPS if what.get("icons") else ""}, **more))
+	try:
+		try:
+			beat.Start()
+		except OSError as e:
+			whole = not job["half"]
+			result = {"ok": False, "why": "Nothing was changed: {}.".format(e), "at": job["from"]["version"] if whole else None, "sure": whole,
+				"lost": []}
+		else:
+			shows(job, "Switching to campy {}".format(job["to"]["version"]), stop=not job["half"])
+			result = Attempt(job, installer)
+			if not result["sure"] and not (job.get("rig") and "lock didn't let" in result["why"]):
+				Print("{} Going back to campy {} ...".format(result["why"], job["from"]["version"]))
+				back = Toward(job, "from")
+				shows(back, "Going back to campy {}".format(job["from"]["version"]), why=result["why"], stop=False)
+				again = Attempt(back, installer)
+				if again["ok"]:
+					result = dict(result, at=again["at"], sure=True, lost=again["lost"], checked=not again["lost"])
+				else:
+					result = dict(result, why="{} Going back didn't work either: {}".format(result["why"], again["why"]))
+		try:
+			Record(job, result)
+		except OSError as e:
+			Print("This couldn't be written down ({}): campy-update --back won't know of it, campy-update --use does.".format(e))
+	finally:
+		beat.Stop()
+	if result["sure"]:
+		NoIcons(job)
+	return result
+
+
+KEEPS = "You can close this page: the installer goes on, and the panel's icon opens it again. If the computer goes off in the middle, " \
+	"double-click “Finish installing campy” on the desktop once it is on again."
+
+
+def Told(job, result):
+	"""How it ended, for a terminal."""
+	Print("Done: campy {} is in use.".format(result["at"]) if result["ok"] else "campy {} is not in use. {}".format(job["to"]["version"],
+		result["why"]))
+	if result["lost"]:
+		Print("This worked before and doesn't now: {}".format(Listed(result["lost"])))
+	if result["ok"]:
+		Print("campy {} is still here: campy-update --use {} goes back to it.".format(job["from"]["version"], job["from"]["version"]))
+	elif result["sure"]:
+		Print("campy {} is in use{}.".format(result["at"], ", and works as before" if result.get("checked") else ""))
+	else:
+		Print("An environment may be without campy now. Both versions are whole on this computer. To finish it:  {}".format(
+			BackCommand(job["to"]["folder"])))
+	Print("Its log: {}".format(os.path.join(job["folder"], "log.txt")))
+
+
+def Asks(job, result, installer):
+	"""The page's question after a switch that left things half done: the job that somebody chooses. It waits as long as it takes."""
+	choices = [{"folder": job["from"]["folder"], "version": job["from"]["version"], "label": "Go back to {}".format(job["from"]["version"])},
+		{"folder": job["to"]["folder"], "version": job["to"]["version"], "label": "Finish switching to {}".format(job["to"]["version"])}]
+	installer.Shows("choose", "Switching to campy {} didn't finish".format(job["to"]["version"]), why=result["why"], choices=choices,
+		text="A Python environment may be without campy now, so don't record yet. Both versions are complete on this computer. Which one do you want "
+		"to use?", logfile=os.path.join(job["folder"], "log.txt"), keep=KEEPS if job.get("icons") else "")
+	folder = installer.Wait()
+	return Toward(job, "from" if folder == job["from"]["folder"] else "to")
 
 
 def Print(text):
@@ -1691,7 +1922,7 @@ def ByItself(argv):
 		stop()
 		command = Launch(job)
 		if Running(): # looked for before and after nothing more can start
-			Free(Both(job))
+			NotAfterAll(job)
 			stop()
 	except (Refused, Failed, OSError) as e:
 		print(e, file=sys.stderr)
@@ -1706,64 +1937,128 @@ def LastEnvironments(root):
 	return list(dict.fromkeys(job.get("live", []) + job.get("others", []) + [env["python"] for env in job.get("envs", [])]))
 
 
-def Main(argv):
-	if "--back" in argv:
-		return ByItself(argv)
-	path = argv[0]
-	Deaf()
-	job = Read(path)
-	work = Work(job)
-	if "--inside" in argv:
-		Write(os.path.join(job["folder"], "begun"), {}) # from here on, no result means that it was cut off
-		Write(os.path.join(job["folder"], "result.json"), work.Run())
-		return 0
-	Print("campy {} is being switched to {}. Don't close this window: it takes a minute or two.".format(job["from"]["version"],
-		job["to"]["version"]))
-	beat, page = Beat(Both(job), job["to"]["version"]), None
+def ByIcon(argv):
+	"""
+	python back/updater.py --installer: what the desktop icon opens after a switch that was cut off. It says what happened, asks
+	which of the two versions to use, and finishes it, in a browser, with nothing of campy's needed.
+	"""
+	there = Open()
+	if there: # it runs already: its page
+		Print("The installer is open: {}".format(there))
+		return Browse(there, argv)
+	installer = Installer()
+	if installer.server is None:
+		Print("The installer's page can't be opened on this computer. In a terminal:  python \"{}\" --back".format(BackFile()))
+		return 1
+	Print("campy's installer: {}\nLeave this window open until it is done.".format(installer.url))
+	Browse(installer.url, argv)
 	try:
-		if "--after" in argv:
-			Gone(int(argv[argv.index("--after") + 1]))
-		work.Show()
-		if job["panel"]:
-			page = Page(job["panel"]["port"], job["panel"]["key"], os.path.join(job["folder"], "status.json"))
-		try:
-			beat.Start()
-		except OSError as e:
-			whole = not job["half"]
-			result = {"ok": False, "why": "Nothing was changed: {}.".format(e), "at": job["from"]["version"] if whole else None, "sure": whole,
-				"lost": []}
-		else:
-			result = UnderRig(job, path) if job["rig"] else work.Run() # which never raises
-		try:
-			Record(job, result)
-		except OSError as e:
-			Print("This couldn't be written down ({}): campy-update --back won't know of it, campy-update --use does.".format(e))
-		Print("Done: campy {} is in use.".format(result["at"]) if result["ok"] else "campy {} is not in use. {}".format(job["to"]["version"],
-			result["why"]))
-		if result["lost"]:
-			Print("This worked before and doesn't now: {}".format(Listed(result["lost"])))
-		if result["ok"]:
-			Print("campy {} is still here: campy-update --use {} goes back to it.".format(job["from"]["version"], job["from"]["version"]))
-		Print("Its log: {}".format(work.logged))
-		if job["panel"]:
-			work = Work(job)
-			work.back = None if result["ok"] else result["why"]
-			work.state = {name: "now" if name == "open" else "done" if result["ok"] else "" for name, _ in work.steps}
-			work.Show()
-			time.sleep(1.5) # the tab asks once a second: it has seen the end
+		job, why = next((Unfinished(root) for root, _, half in Ways() if half), None), None
+		if job is None:
+			NoIcons({"icons": Read(os.path.join(Folder(), "icons.json"))})
+			installer.Shows("done", "There is nothing to finish", text="Every Python environment has a whole campy. Open the panel with its own icon.")
+			installer.Wait(IDLE_S)
+			return 0
+		more = Read(os.path.join(job["folder"], "run", "job.json")) or {}
+		job = dict(job, panel=more.get("panel"), icons=more.get("icons"), rig=more.get("rig"))
+		result = {"why": "The computer went off, or the installer was closed, before it was done."}
+		while True:
+			job = Asks(job, dict(result, why=why or result["why"]), installer)
+			running = Running()
+			if running or Updating():
+				why = Updating() or "These programs of campy's are running: {}. Stop them, then choose again.".format(Listed(running))
+				continue
+			result, why = Switch(job, installer), None
+			Told(job, result)
+			if result["sure"]:
+				break
+		again = job.get("panel")
+		installer.Shows("done", "campy {} is in use".format(result["at"]), why=None if result["ok"] else result["why"], notes=result["lost"],
+			text="Everything is in order again.", opens=bool(again))
+		if installer.Wait(IDLE_S) == "open" and again:
+			installer.Close()
+			return Reopen(again)
+		return 0
 	finally:
-		beat.Stop()
-		if page is not None:
-			page.Close()
+		installer.Close()
+
+
+IDLE_S = 900 # how long the installer's last page stays, with nobody pressing anything
+
+
+def Browse(url, argv):
+	if "--no-browser" not in argv:
+		try:
+			webbrowser.open(url)
+		except Exception:
+			pass # its address is in the window
+	return 0
+
+
+def Reopen(panel):
+	"""The panel again, in this program's place."""
+	command, cwd = panel["command"], panel["cwd"]
 	for key in KEYS: # the panel's own again
 		signal.signal(key, signal.SIG_DFL)
-	if not job["panel"]:
-		return 0 if result["ok"] else 1
-	command, cwd = job["panel"]["command"], job["panel"]["cwd"]
 	if sys.platform == "win32":
 		return subprocess.call(command, cwd=cwd)
 	os.chdir(cwd)
 	os.execv(command[0], command)
+
+
+def Main(argv):
+	if "--back" in argv:
+		return ByItself(argv)
+	if "--installer" in argv:
+		return ByIcon(argv)
+	path = argv[0]
+	Deaf()
+	job = Read(path)
+	if "--inside" in argv: # the work itself, in a process of its own (Attempt)
+		try:
+			if sys.platform != "win32":
+				os.setpgrp() # EndWork ends it with all it started
+		except OSError: # it is the first of its session, and so of a group
+			pass
+		beat = Beat(Both(job), job["to"]["version"]) # its own sign too: it goes on when the installer is gone
+		try:
+			Write(os.path.join(job["folder"], "begun"), {"pid": os.getpid()}) # from here on, no result means that it was cut off
+			beat.Start()
+		except OSError:
+			pass
+		result = Work(job).Run()
+		beat.done.set() # the installer takes the sign away
+		try:
+			Write(os.path.join(job["folder"], "result.json"), result)
+		except OSError: # a full disk: the installer looks for itself (Whole)
+			pass
+		return 0
+	Print("campy {} is being switched to {}. Don't close this window: it takes a minute or two.".format(job["from"]["version"],
+		job["to"]["version"]))
+	installer = None
+	try:
+		if "--after" in argv:
+			Gone(int(argv[argv.index("--after") + 1]))
+		if job["panel"]:
+			installer = Installer(job["panel"]["port"], job["panel"]["key"])
+			if installer.server is None: # somebody else took the panel's address: without a page, then
+				installer = None
+		result = Switch(job, installer)
+		Told(job, result)
+		while installer is not None and not result["sure"]:
+			job = Asks(job, result, installer)
+			result = Switch(job, installer)
+			Told(job, result)
+		if installer is not None:
+			installer.Shows("running", "campy {} is in use".format(result["at"]), text="The panel opens here by itself.", steps=[{"text":
+				"Open the panel again", "state": "now", "expect": 8, "began": time.time()}])
+			time.sleep(1.5) # the tab asks once a second: it has seen the end
+	finally:
+		if installer is not None:
+			installer.Close()
+	if not job["panel"]:
+		return 0 if result["ok"] else 1
+	return Reopen(job["panel"])
 
 
 if __name__ == "__main__":

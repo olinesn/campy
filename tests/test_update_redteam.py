@@ -135,7 +135,7 @@ def test_ctrl_c_in_the_terminal_doesnt_leave_campy_half_updated(world): # noqa: 
 RIG_KILLS = """
 import os, signal, subprocess, sys, time
 command = sys.argv[sys.argv.index("--") + 1:]
-log = os.path.join(os.path.dirname(os.path.dirname(command[2])), "log.txt")
+log = os.path.join(os.path.dirname(command[2]), "log.txt")
 p = subprocess.Popen(command, start_new_session=True)
 while "Use campy 99.1.0 in" not in open(log).read() and p.poll() is None:
 	time.sleep(0.02)

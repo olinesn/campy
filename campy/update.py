@@ -378,7 +378,7 @@ class FromPage:
 			if self.process is not None:
 				return None
 			version = chosen["version"] if chosen else self.watch.notice["latest"]
-			self.job, self.state = None, {"state": "preparing", "to": version, "text": "Starting"}
+			self.job, self.state = None, {"state": "preparing", "to": version, "text": "Starting", "part": 0.01}
 			command, env = Itself()
 			self.process = subprocess.Popen(command + ["--preparing"], env=env, stdin=subprocess.PIPE,
 				stdout=subprocess.PIPE, creationflags=updater.NO_WINDOW, cwd=tempfile.gettempdir())
@@ -406,7 +406,7 @@ class FromPage:
 				if self.process is not process:
 					break # cancelled
 				if "say" in said:
-					self.state = dict(self.state, text=said["say"])
+					self.state = dict(self.state, text=said["say"], part=Part(said["say"], self.state["part"]))
 					running = Running()
 					if running: # a recording started in a terminal, say: it comes first
 						self.process, self.state = None, {"state": "refused", "to": version, "help": HELP, "unfit": False, "text": Wait(running)}
@@ -461,11 +461,22 @@ class FromPage:
 				running = Running()
 			if running:
 				self.command = None
-				updater.Free(updater.Both(job))
+				updater.NotAfterAll(job)
 				return Wait(running)
 			self.state = dict(Summary(job), state="closing")
 			Quiet(job)
 		return None
+
+
+# How far the preparation is as it says these, roughly by how long each takes: the download is most of it
+PARTS = (("Looking at this copy", 0.03), ("Downloading campy", 0.1), ("Looking for the environments", 0.45), ("Downloading what installing", 0.5),
+	("Trying campy", 0.55), ("Checking your configs", 0.95))
+
+
+def Part(text, before):
+	"""How far it is (0 to 1), for the page's bar: never less than before. Each environment it is tried in takes half of what is left."""
+	part = next((part for start, part in PARTS if text.startswith(start)), before)
+	return round(before + (0.93 - before) / 2 if text.startswith("Trying campy") and before >= part else max(before, part), 3)
 
 
 def End(process):
@@ -687,7 +698,7 @@ def Update(yes=False, use=None, back=False, hand=None):
 		return 1
 	running = Running()
 	if running:
-		updater.Free(updater.Both(job))
+		updater.NotAfterAll(job)
 		print("campy-update: {}".format(Wait(running)), file=sys.stderr)
 		return 1
 	Quiet(job)

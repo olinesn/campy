@@ -124,7 +124,7 @@ label{font-size:.9375rem;color:var(--muted)}h2{font-size:1.25rem;font-weight:500
 .logo{width:3rem;height:3rem;flex:none;display:block}.okmsg{color:var(--ok);margin-left:.5rem}.gone{border-left:4px solid var(--bad)}
 button.version{background:none;border:0;cursor:pointer;text-align:right}button.version:hover{text-decoration:underline}
 .newer,.upd{border-left:4px solid var(--accent)}.newer a,.upd a{color:var(--accent)}.upd.bad{background:var(--card);color:var(--text);border-left-color:var(--bad)}
-.upd ul{padding-left:0;list-style:none}.upd p{margin:.25rem 0}body.updating main>*{display:none!important}body.updating main>#upd{display:block!important}
+.upd ul{padding-left:0;list-style:none}.upd p{margin:.25rem 0}.prog{height:12px;border-radius:6px;background:var(--line);overflow:hidden;margin:.5rem 0}.prog i{display:block;height:100%;background:var(--accent);transition:width .9s}
 .failstart{background:var(--badbg);color:var(--bad);border:3px solid var(--bad)}.failstart h2{margin:0 0 .25rem;font-size:1.5rem}
 .topline{display:flex;gap:.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:-.5rem 2px -.375rem}
 .version{text-align:right;font-size:.9375rem}.textsize{display:flex;gap:.375rem;align-items:center;color:var(--muted);font-size:.9375rem}
@@ -725,11 +725,11 @@ function renderVersions(V, U, st){ // the list behind the version number
 const RELEASES = "https://github.com/olinesn/campy/releases/tag/v", AGAIN = "click the version number at the top right of this page";
 function updText(P, E){ // the card's title and its body (HTML), for a version being asked for (P) or a switch that ended (E)
   const some = L => "<ul>"+L.map(x => "<li>"+tag("not","warn")+" "+esc(x)+"</li>").join("")+"</ul>";
-  if(P && P.state=="preparing") return ["Getting campy "+P.to+" ready", "<p>"+esc(P.text)+"…</p><p class='muted'>Nothing is changed yet. You can start a recording: that stops this.</p>"];
+  if(P && P.state=="preparing") return ["Getting campy "+P.to+" ready", "<div class='prog' role='progressbar' aria-valuemin='0' aria-valuemax='100' aria-valuenow='"+Math.round(100*(P.part||0))+"'><i style='width:"+Math.round(100*(P.part||0))+"%'></i></div><p>"+esc(P.text)+"…</p><p class='muted'>Nothing is changed yet. You can start a recording: that stops this.</p>"];
   if(P && P.state=="refused") return ["campy "+P.to+" can't be used from here", "<p>"+esc(P.text)+"</p>"+(P.unfit ? "<p>Stay with the version you have for now, and don't update by hand: campy would stop working here. If it names a config of yours, change what it says, press OK, then try again. Otherwise tell campy's developers.</p>" : "")];
-  if(P && P.state=="closing") return ["Switching to campy "+P.to, "<p>The panel closes…</p>"];
+  if(P && P.state=="closing") return ["Switching to campy "+P.to, "<p>The panel closes, and the installer opens here…</p>"];
   if(P) return ["Use campy "+P.to+" now?", "<p>campy <b>"+esc(P.to)+"</b> is on this computer. campy <b>"+esc(P.from)+"</b> stays too, untouched"+(P.kind=="update" ? ". If you don't like "+esc(P.to)+", you can go back" : ". You can switch again")+" at any time: "+AGAIN+".</p>"+
-    "<p class='muted'>To switch, the panel closes for a minute or two and opens again by itself. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are.</p>"+
+    "<p class='muted'>To switch, the panel closes for a minute or two, and the installer takes its place in this tab: it shows how far it is, can be stopped, and opens the panel again. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are.</p>"+
     "<h3>Settings whose default is different</h3><ul>"+(P.defaults==null ? "<li>"+tag("read","warn")+" They could not be read: see What changed.</li>" : P.defaults.length ? P.defaults.map(d => "<li>"+tag("read","warn")+" <b>"+esc(d.key)+"</b>: "+esc(d.was)+" now, "+esc(d.now)+" with "+esc(P.to)+", where a config doesn't set it. "+esc(d.effect)+"</li>").join("") : "<li>"+tag("none","ok")+" Your recordings are made as before.</li>")+"</ul>"+
     "<h3>What will run it</h3><ul>"+P.envs.map(e => "<li>"+tag("ok","ok")+" "+esc(e.label)+(e.packages.length ? ", with "+esc(e.packages.join(", "))+" added" : "")+"</li>").join("")+"</ul>"+(P.notes.length ? "<h3>Good to know</h3>"+some(P.notes) : "")];
   const lost = (E.lost||[]).length ? "<p>This worked before and doesn't now:</p>"+some(E.lost) : "", notes = (E.notes||[]).map(n => "<p>"+esc(n)+"</p>").join(""), log = "<p class='muted note'>Its log: "+esc(E.log)+"</p>";
@@ -757,16 +757,7 @@ function renderUpdate(P, E, st, V){
   $("updhow").hidden = !(P && P.state=="refused"); if(P && P.help) $("updhow").href = P.help;
   for(const b of ["updyes","updno","updback","updpick"]) $(b).disabled = false;
 }
-// TAB.updating: when this tab last knew that campy is being updated (ms): the panel is closed meanwhile, and not gone
-function renderUpdating(U){ // campy/updater.py's own answers, while the panel is closed
-  document.body.classList.add("updating"); $("state").textContent = "Switching";
-  $("updtitle").textContent = "Switching to campy " + (U.to || "another version");
-  $("updbody").innerHTML = "<ul>"+(U.steps||[]).map(x => "<li"+(x.state ? "" : " class='muted'")+">"+(x.state ? tag(x.state, x.state=="done" ? "ok" : "warn")+" " : "")+esc(x.text)+"</li>").join("")+"</ul>"+
-    (U.back ? "<p class='err'>That didn't work: "+esc(U.back)+"</p><p>Going back to campy "+esc(U.from)+"…</p>" : "")+
-    "<p class='muted note'>Closing this page doesn't stop it. Its log: "+esc(U.log||"")+"</p>";
-  $("upd").classList.toggle("bad", !!U.back);
-  for(const b of ["updyes","updno","updback","updpick","updwhat","updhow"]) $(b).hidden = true;
-}
+// TAB.updating: when this tab last knew that the panel closes for the installer (ms): it is not gone
 function formShown(st){ return st=="ready" || st=="done" || st=="failed"; } // the start form, above
 function afterNext(st){
   // The after-recording card's last sentence: while the steps run, the start form is hidden and Start is refused
@@ -1140,9 +1131,8 @@ async function tick(){
   if(TAB.out) return;
   if(r && r.ok){
     const s = await r.json().catch(() => null);
-    if(s && s.updating){ TAB.updating = Date.now(); TAB.shows = "update"; tabAlive(true); gone(null); renderUpdating(s.updating); return; }
+    if(s && s.updating){ location.reload(); return; } // the installer is at this address now: its own page
     if(s){
-      if(TAB.shows == "update"){ location.reload(); return; } // the panel again, after the update
       if(s.update_page && s.update_page.state=="closing") TAB.updating = Date.now();
       // The panel open again after this page's Close (its page was cleared), or as another campy (its page may differ):
       // the page afresh

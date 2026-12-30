@@ -135,9 +135,9 @@ released (campy/update.py's Watch): GitHub is asked once a day, in a thread
 of its own, never during a recording, and sent nothing about this computer.
 Its Install button (update.FromPage) puts that version in a folder of its own,
 next to the one in use, tries it, and says what using it will change. Use it
-now then closes the panel, hands over to a program of its own
-(campy/updater.py), which answers this page's open tab with its steps
-meanwhile, and opens the panel again. The version number at the top right
+now then closes the panel and hands over to an installer (campy/updater.py):
+its own page takes this one's place in the open tab, with the steps, how far
+it is and Stop, and opens the panel again. The version number at the top right
 lists every version on this computer, and switches to any of them the same way.
 
 Only the standard library and numpy (campy's recording environment): the
@@ -2920,6 +2920,15 @@ def Main(argv=None):
 		"panel's is used again, so a tab left open keeps working): tabs with the old one stop working")
 	argv = sys.argv[1:] if argv is None else list(argv)
 	args, rest = p.parse_known_args(argv)
+	installer = updater.Open()
+	if installer is not None: # a switch between versions of campy is under way: its page, which opens the panel afterwards
+		Say("campy's version is being changed: {}".format(installer))
+		if not args.no_browser:
+			try:
+				webbrowser.open(installer)
+			except Exception:
+				pass
+		return 0
 	running = Running()
 	if running is not None:
 		# Opened again (the desktop icon, its page closed): that panel's page, not a second panel

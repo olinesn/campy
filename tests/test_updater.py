@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -107,6 +108,7 @@ class World:
 		run("git", "config", "--global", "url.{}.insteadOf".format(self.github.as_posix()), "https://github.com/olinesn/campy")
 		self.clone = tmp_path / "campy"
 		run("git", "clone", "-q", "-b", "master", "https://github.com/olinesn/campy", self.clone)
+		monkeypatch.setenv("CAMPY_DESKTOP", str(home / "Desktop")) # there is none, unless a test makes it
 		self.envs, self.now = [], None # now: the folder in use, once it isn't the clone
 
 	def Git(self, *args):
@@ -822,7 +824,7 @@ def test_the_panels_button_installs_and_uses_a_version_and_opens_the_panel_again
 		assert world.Versions() == [OLD] and status["state"] == "ready"
 		assert call(url, "/update-now", {}) == (200, {"ok": True})
 		seen = until(url, lambda s: s.get("updated")) # the same address and key all along
-		steps = [s["updating"]["steps"] for s in seen if "updating" in s]
+		steps = [s["updating"]["steps"] for s in seen if "updating" in s and s["updating"].get("steps")]
 		assert steps and steps[-1][-1]["text"] == "Open the panel again", seen[-3:]
 		status, did = seen[-1], "refuses" not in rig
 		assert status["updated"]["ok"] is did and status["state"] == "ready"
@@ -936,51 +938,230 @@ def test_a_program_that_runs_is_put_aside_for_pip(tmp_path):
 	assert not old.exists() and running.exists()
 
 
-def test_the_update_answers_only_the_panels_page(tmp_path):
-	path = tmp_path / "status.json"
-	updater.Write(str(path), {"to": "99.1.0", "steps": [{"text": "x", "state": "now"}]})
-	page = updater.Page(18890, "the-key", str(path))
+def test_the_installer_answers_only_its_own_page(home): # noqa: F811
+	it = updater.Installer(18890, "the-key")
 	try:
-		def ask(where, **headers):
-			request = urllib.request.Request("http://127.0.0.1:18890" + where, headers={k.replace("_", "-"): v for k, v in headers.items()})
+		def ask(where, data=None, **headers):
+			request = urllib.request.Request("http://127.0.0.1:18890" + where, data=data, headers={k.replace("_", "-"): v for k, v in headers.items()})
 			try:
 				with urllib.request.urlopen(request, timeout=10) as r:
 					return r.status, r.read().decode()
 			except urllib.error.HTTPError as e:
 				return e.code, e.read().decode()
+		it.Shows("running", "Switching", stop=True, **{"from": "1", "to": "2"})
 		code, said = ask("/status.json?t=the-key")
-		assert code == 200 and json.loads(said)["updating"]["steps"][0]["state"] == "now"
-		assert ask("/?t=the-key")[0] == 200 and "campy is being updated" in ask("/?t=the-key")[1]
+		assert code == 200 and json.loads(said)["updating"]["title"] == "Switching"
+		assert ask("/?t=the-key")[0] == 200 and "campy installer" in ask("/?t=the-key")[1]
 		assert ask("/status.json")[0] == ask("/status.json?t=other")[0] == ask("/status.json?t=%C3%A9")[0] == 403
 		assert ask("/status.json?t=the-key", Host="evil.example")[0] == 403
 		assert ask("/status.json?t=the-key", Origin="https://evil.example")[0] == 403
-		assert call("http://127.0.0.1:18890/?t=the-key", "/start", {})[0] == 409 # it takes no orders
+		assert ask("/stop?t=the-key", b"{}", Origin="https://evil.example")[0] == ask("/stop?t=other", b"{}")[0] == 403 and not it.stopped
+		for path in ("/start", "/choose", "/open", "/close"): # nothing that isn't on the page now
+			assert ask(path + "?t=the-key", b"{}")[0] == 409
+		assert ask("/stop?t=the-key", b"{}", Origin="http://127.0.0.1:18890") == (200, '{"ok": true}') and it.stopped
+		it.Shows("choose", "Which?", choices=[{"folder": "/a", "version": "1", "label": "x"}])
+		assert ask("/choose?t=the-key", b'{"folder": "/etc"}')[0] == 409 and it.pressed is None
+		assert ask("/choose?t=the-key", b'{"folder": "/a"}')[0] == 200 and it.Wait(1) == "/a"
+		assert updater.Open() == it.url
 	finally:
-		page.Close()
+		it.Close()
+	assert updater.Open() is None
 
 
-def test_an_open_tab_goes_through_the_update_with_the_panel():
-	# The panel says it closes; nobody answers; the update does; nobody; then the panel again, as before (it went back): the
-	# page afresh, and never "The panel is closed" on the way. An update that never answers again: said after three minutes
+def installer_page(*names):
+	from campy import installerpage
+	script = installerpage.PAGE.split("<script>")[1].split("</script>")[0]
+	return "\n".join(re.search(r"^function " + name + r"\(.*?^}", script, re.M | re.S).group(0) for name in names)
+
+
+def test_the_installers_bar_never_says_that_a_step_is_done_before_it_is():
+	got = run_node(installer_page("progress", "leftText") + """
+const steps = (a, b, began) => [{state: a, expect: 10, began}, {state: b, expect: 30, began}];
+const at = (a, b, t) => { const p = progress({steps: steps(a, b, 100), now: 100 + t}); return [Math.round(100*p.part), p.left, leftText(p)]; };
+console.log(JSON.stringify([at("", "", 0), at("now", "", 0), at("now", "", 5), at("now", "", 500), at("done", "now", 0), at("done", "now", 15), at("done", "now", 29),
+  at("done", "now", 60), at("done", "now", 71), at("done", "done", 0), at("gone", "now", 0), progress({steps: []})]));""")
+	assert [g[0] for g in got[:-1]] == [0, 0, 12, 24, 25, 62, 96, 96, 96, 100, 25] or [g[0] for g in got[:-1]] == [0, 0, 13, 24, 25, 63, 96, 96, 96, 100, 25]
+	assert got[1][2] == "about 40 s left" and got[5][2] == "about 15 s left"
+	assert got[8][1:] == [None, "This step takes longer than usual. It may still finish by itself."] and got[3][1] is None
+	assert got[-1] == {"part": 0, "left": None, "slow": False}
+
+
+def test_an_open_tab_goes_to_the_installer_and_isnt_told_that_the_panel_is_closed():
+	# The panel says it closes; nobody answers; the installer does: its page is loaded, at the same address. One that never
+	# answers: said after three minutes
 	from test_panel_tabs import page_tick
 	got = page_tick(r"""
 const said = [], real = Date.now; let at = real();
 Date.now = () => at;
 gone = title => { if(title) said.push(title); };
-globalThis.renderUpdating = U => said.push("update " + U.to);
 const v = {version: {text: "v2.15.0"}}, step = async a => { answer = a; at += 1000; await tick(); };
 await step(v);
 await step({...v, update_page: {state: "closing"}});
 await step("down"); await step("down");
-await step({updating: {to: "2.16.0"}}); await step({updating: {to: "2.16.0"}});
-await step("down");
-const quiet = said.slice(), early = reloads;
-await step(v);
-const back = reloads;
-TAB.shows = null; at += 200000; await step("down"); // much later, with nobody there
-console.log(JSON.stringify([quiet, early, back, said.slice(quiet.length)]));
+const early = reloads;
+await step({updating: {to: "2.16.0"}});
+const loaded = reloads, quiet = said.slice();
+at += 200000; await step("down");
+console.log(JSON.stringify([quiet, early, loaded, said]));
 """)
-	assert got == [["update 2.16.0", "update 2.16.0"], 0, 1, ["The panel is closed"]]
+	assert got == [[], 0, 1, ["The panel is closed"]]
+
+
+# ------------------------------------------------------------------ the installer, when something goes wrong
+
+IN_PIP = """
+import os, signal, sys, time
+flag, there = {flag!r}, {there!r}
+if os.path.exists(flag) and "install" in sys.orig_argv and "--dry-run" not in sys.orig_argv and "-e" in sys.orig_argv:
+	with open(flag) as f:
+		left = int(f.read())
+	{do}
+"""
+
+
+def in_pip(world, python, do, times=1):
+	"""What the environment's own pip does as it installs a campy: do, for the first so many times. The path it says so at."""
+	site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
+	flag, there = str(world.tmp / "in-pip"), str(world.tmp / "pip-is-there")
+	with open(flag, "w") as f:
+		f.write(str(times))
+	with open(os.path.join(site, "in_pip.py"), "w") as f:
+		f.write(IN_PIP.format(flag=flag, there=there, do=do))
+	with open(os.path.join(site, "in-pip.pth"), "w") as f:
+		f.write("import in_pip\n")
+	return there
+
+
+# The process that does the work dies, pip with it: nothing says why. As by a crash, or the computer out of memory
+DIES = """if left:
+		open(flag, "w").write(str(left - 1))
+		if sys.platform == "win32":
+			import subprocess
+			subprocess.run(["taskkill", "/F", "/PID", str(os.getppid())])
+			os._exit(1)
+		os.kill(os.getppid(), signal.SIGKILL)
+		os._exit(1)"""
+WAITS = """if left:
+		open(flag, "w").write("0")
+		open(there, "w").close()
+		time.sleep(600)"""
+
+
+@contextlib.contextmanager
+def installing(world, job, python):
+	"""The second half with a panel to open afterwards (it only says so): (its address, what it said)."""
+	port = 19000 + os.getpid() % 90 * 10
+	opened = world.tmp / "panel-opened.txt"
+	panel = {"port": port, "key": "the-key", "cwd": str(world.home), "command": [str(python), "-P", "-c",
+		"import sys; from campy import manifest; open(sys.argv[1], 'a').write(manifest.SetupVersion(manifest.CampyRoot()) + '\\n')", str(opened)]}
+	with open(str(world.tmp / "installer.txt"), "wb") as f:
+		p = subprocess.Popen(updater.Launch(job, panel=panel), stdout=f, stderr=f, stdin=subprocess.DEVNULL)
+	try:
+		yield "http://127.0.0.1:{}/?t=the-key".format(port), p, opened
+	finally:
+		if p.poll() is None:
+			p.kill()
+		print((world.tmp / "installer.txt").read_text(errors="replace")[-3000:])
+
+
+def says(url, test, timeout=180):
+	return until(url, lambda s: "updating" in s and test(s["updating"]), timeout)
+
+
+def test_stop_leaves_the_version_that_was_in_use(world):
+	first, _ = world.Env(), world.Env("live")
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	there = in_pip(world, first, WAITS)
+	with world.Untouched(), installing(world, job, first) as (url, p, opened):
+		status = says(url, lambda s: os.path.exists(there))[-1]["updating"]
+		assert status["title"] == "Switching to campy 99.1.0" and status["stop"] and [x["state"] for x in status["steps"]] == ["now", "", "", ""]
+		assert status["steps"][0]["text"] == "Use campy 99.1.0 in the environment recording" and "pip" not in status["title"] and status["log"]
+		assert call(url, "/stop", {}) == (200, {"ok": True})
+		p.wait(timeout=180)
+	assert opened.read_text() == OLD + "\n" and world.Runs() == ["clone", "clone"] # the panel opened again, as it was
+	last = updater.Last(str(world.clone))
+	assert last["ok"] is False and last["sure"] and last["at"] == OLD and last["why"] == "Stop was pressed." and updater.Open() is None
+
+
+@pytest.mark.parametrize("times", [1, 2], ids=["once", "and again as it goes back"])
+def test_a_crash_of_the_work_is_mended_by_the_installer(world, times):
+	first, _ = world.Env(), world.Env("live")
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	in_pip(world, first, DIES, times)
+	with world.Untouched(), installing(world, job, first) as (url, p, opened):
+		if times == 2: # even its way back crashed: it asks, and stays for as long as it takes
+			status = says(url, lambda s: s["state"] == "choose")[-1]["updating"]
+			assert status["title"] == "Switching to campy 99.1.0 didn't finish" and "don't record yet" in status["text"]
+			assert [c["label"] for c in status["choices"]] == ["Go back to " + OLD, "Finish switching to 99.1.0"]
+			assert not opened.exists() and updater.Unfinished(str(world.clone))
+			assert call(url, "/choose", {"folder": status["choices"][1]["folder"]}) == (200, {"ok": True})
+		p.wait(timeout=240)
+	assert world.Runs() == (["99.1.0"] * 2 if times == 2 else ["clone"] * 2)
+	assert opened.read_text() == ("99.1.0" if times == 2 else OLD) + "\n"
+	last = updater.Last(str(world.clone))
+	assert last["sure"] and last["ok"] is (times == 2) and updater.Unfinished(str(world.clone)) is None
+
+
+@pytest.mark.alone # the installer looks for every program of campy's on the computer
+@pytest.mark.parametrize("choice", ["back", "on"])
+def test_the_desktop_icon_finishes_what_a_power_cut_left(world, choice):
+	python = world.Env(packages=True)
+	world.Release("99.1.0")
+	(world.home / "Desktop").mkdir()
+	job = world.Prepare("99.1.0")
+	cut_off(world, job)
+	run(python, "-m", "pip", "uninstall", "-q", "-y", "campy") # as pip takes the old one out before it puts the new one in
+	icon, = (world.home / "Desktop").iterdir()
+	assert icon.name.startswith("Finish installing campy")
+	if WINDOWS:
+		command = [python, updater.BackFile(), "--installer"] # a .lnk isn't read here
+	else:
+		command = shlex.split(re.search(r"^Exec=(.*)$|&& exec (.*)$", icon.read_text(), re.M).group(1 if icon.suffix == ".desktop" else 2))
+		assert os.path.samefile(command[0], sys.executable) and command[1:] == [updater.BackFile(), "--installer"]
+		command[0] = str(python) # this test's stand-in for the panel's own Python
+	with open(str(world.tmp / "icon.txt"), "wb") as f:
+		p = subprocess.Popen(command + ["--no-browser"], cwd=str(world.home), stdout=f, stderr=f, stdin=subprocess.DEVNULL)
+	try:
+		t0 = time.monotonic()
+		while updater.Open() is None:
+			assert p.poll() is None and time.monotonic() - t0 < 60, (world.tmp / "icon.txt").read_text()
+			time.sleep(0.1)
+		url = updater.Open()
+		status = says(url, lambda s: s["state"] == "choose")[-1]["updating"]
+		assert "The computer went off" in status["why"]
+		chosen = status["choices"][0 if choice == "back" else 1]
+		assert call(url, "/choose", {"folder": chosen["folder"]}) == (200, {"ok": True})
+		status = says(url, lambda s: s["state"] == "done")[-1]["updating"]
+		assert status["title"] == "campy {} is in use".format(OLD if choice == "back" else "99.1.0"), status
+		assert call(url, "/close", {}) == (200, {"ok": True})
+		assert p.wait(timeout=30) == 0
+	finally:
+		if p.poll() is None:
+			p.kill()
+		print((world.tmp / "icon.txt").read_text()[-2000:])
+	assert world.Runs() == ["clone" if choice == "back" else "99.1.0"] and not list((world.home / "Desktop").iterdir())
+
+
+def test_the_panels_icon_opens_an_installer_that_runs(home, tmp_path, monkeypatch, capsys): # noqa: F811
+	from campy import panel
+	opened = []
+	monkeypatch.setattr(panel.webbrowser, "open", opened.append)
+	it = updater.Installer()
+	try:
+		assert panel.Main([str(tmp_path / "rig.yaml")]) == 0 and opened == [it.url]
+	finally:
+		it.Close()
+
+
+def test_how_far_the_preparation_is_never_goes_back():
+	at, seen = 0.01, []
+	for text in ["Looking at this copy of campy", "Downloading campy 2.16.0", "Looking for the environments that run it", "Downloading what installing it needs"] + \
+			["Trying campy 2.16.0 in the environment {}".format(n) for n in range(6)] + ["Something else", "Checking your configs"]:
+		at = update.Part(text, at)
+		seen.append(at)
+	assert seen == sorted(seen) and len(set(seen)) == 11 and seen[-1] == 0.95 and all(0 < x < 1 for x in seen)
 
 
 def test_what_the_page_says_of_the_versions():
@@ -991,6 +1172,7 @@ def test_what_the_page_says_of_the_versions():
 	cases = {
 		"ready": [ready, None], "ready back": [dict(ready, kind="back", **{"from": "2.16.0", "to": "2.15.0"}), None],
 		"no defaults": [dict(ready, defaults=[]), None], "unread": [dict(ready, defaults=None), None],
+		"preparing": [{"state": "preparing", "to": "2.16.0", "text": "Downloading campy 2.16.0", "part": 0.45}, None],
 		"refused": [{"state": "refused", "to": "2.16.0", "text": "a <file> was changed"}, None],
 		"unfit": [{"state": "refused", "to": "2.16.0", "text": "x", "unfit": True}, None],
 		"done": [None, ended], "back": [None, dict(ended, kind="back", back=None, lost=["campy.panel (gone)"], **{"from": "2.16.0", "to": "2.15.0"})],
@@ -1000,6 +1182,7 @@ def test_what_the_page_says_of_the_versions():
 	out = run_node("const AGAIN = 'click the version number';\n" + fns + "\nconst out = {}; for(const [k, v] of Object.entries(" + json.dumps(cases) +
 		")) out[k] = updText(v[0], v[1]); console.log(JSON.stringify(out));")
 	title, body = out["ready"]
+	assert out["preparing"][1].count("width:45%") == 1 and "aria-valuenow='45'" in out["preparing"][1] and "Nothing is changed yet" in out["preparing"][1]
 	assert title == "Use campy 2.16.0 now?" and "h264 now, &lt;b&gt;hevc with 2.16.0" in body and "with aravis-cameras 0.1.5 added" in body and "x can't" in body
 	assert "<b>2.15.0</b> stays too, untouched. If you don't like 2.16.0, you can go back at any time: click the version number" in body
 	assert out["ready back"][0] == "Use campy 2.15.0 now?" and "You can switch again at any time" in out["ready back"][1]
