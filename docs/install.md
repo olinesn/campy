@@ -136,7 +136,7 @@ Press **Use 2.16.0 now**, or **Not now** to keep the old version in use. The new
 
 ![The installer's page: Switching to campy 2.16.0, a progress bar at 31%, about 45 s left, the four steps, and the button Stop, and stay with 2.15.0](images/campy-installer.png)
 
-Then the panel opens again there by itself. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are. **Stop, and stay with 2.15.0** ends it at any moment, and leaves you with the version you had. You can close the page: the installer goes on, and the panel's icon shows it again. On Windows, a second black window opens for this: leave it open, since the panel runs in it afterwards.
+Then the panel opens again there by itself. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are. **Stop, and stay with 2.15.0** ends it at any moment. That can take a minute: the installer first puts 2.15.0 back everywhere (it says `Going back to campy 2.15.0`), then the panel opens and says that 2.16.0 is not in use. Press **OK** there. You can close the page: the installer goes on, and the panel's icon shows it again. On Windows, a second black window opens for this: leave it open, since the panel runs in it afterwards.
 
 ### Going back, and switching between versions
 
@@ -174,9 +174,9 @@ It installs the newest release next to yours, says the same as the page does, th
 
 **If a step fails, or the installer's work crashes,** it goes back to the version you had by itself, checks that it works as before, and opens the panel, which says what went wrong and where the log is.
 
-**If it can't do that either,** the installer stays open and asks: **Go back to 2.15.0** or **Finish switching to 2.16.0**. Both versions are still complete on the computer; what may be missing is the link between them and Python. Don't record before you have chosen one and it says that it is in use.
+**If it can't do that either,** the installer stays open and asks: **Go back to 2.15.0** or **Finish switching to 2.16.0**. Both versions are still complete on the computer; what may be missing is the link between them and Python. Don't record before you have chosen one and it says that it is in use. **If you aren't sure, choose Go back to 2.15.0:** you recorded with it before, and you can switch to the new one again at any time.
 
-**If the computer goes off in the middle,** by a power cut for example, there is an icon on the desktop once it is on again: **Finish installing campy**. Double-click it. The installer opens in the browser and asks the same question. The icon goes away by itself once everything is in order. (If the panel opens, its page says that switching `didn't finish`, and **Go back to 2.15.0**, then **Use 2.15.0 now**, does the same.)
+**If the computer goes off in the middle,** by a power cut for example, or its black window is closed, there is an icon on the desktop: **Finish installing campy**. Double-click it. The installer opens in the browser and asks the same question. When it says `campy 2.15.0 is in use` and `Everything is in order again`, press **Open the panel** (or close it, and open the panel with its own icon). The icon goes away by itself. (If the panel opens, its page says that switching `didn't finish`, and **Go back to 2.15.0**, then **Use 2.15.0 now**, does the same.)
 
 **Without a desktop,** or when the icon doesn't help: close the panel, open a terminal (on Windows, Miniforge Prompt), type `conda activate campy`, then this line. At `Go on? [y/N]` type `y`, and wait for `Done: campy 2.15.0 is in use.` On Windows:
 ```
@@ -205,7 +205,14 @@ It works from any copy of campy that is simply older than the release, whatever 
 
 You need this once, on campy 2.14.0 or older, which has no **Install** button. It replaces the version you have, in the same folder.
 
-**To update,** close the panel, with nothing recording. Write down which version you have, in case you need to go back to it: `pip show campy` says it, with campy's environment active (here it is 2.14.0). Open a new terminal (on Windows, Miniforge Prompt) and go into your `campy` folder, the one `git clone` made:
+**First, write down which version you have,** in case you want to go back to it. Close the panel, with nothing recording, open a new terminal (on Windows, Miniforge Prompt), and type:
+```
+conda activate campy
+pip show campy
+```
+It is the number after `Version:` (here 2.14.0).
+
+**To update,** in the same terminal, go into your `campy` folder, the one `git clone` made:
 
 - if you followed [Getting started](getting-started.md) or the [Quickstart](quickstart.md): `cd campy`
 - if you followed step 4 at the top of this page: `cd %USERPROFILE%\Documents\campy\campy`
@@ -243,8 +250,9 @@ git merge --ff-only v2.16.0
 ```
 (On `dev`, `git pull` would install work that isn't released yet. If the second line stops with `Not possible to fast-forward`, the copy has changes of its own: ask whoever made them.)
 
-**If `pip install -e .` fails, or the new version doesn't take a config** and you can't change it: go back to the version you had, the one you wrote down (here 2.14.0), in the same folder and environment:
+**To go back after an update by hand,** because `pip install -e .` failed, a config isn't taken any more, or you simply don't like the new version, today or later: the version you had is the one you wrote down (here 2.14.0). It isn't in the panel's list of versions, since an update by hand replaces it. In the same folder:
 ```
+conda activate campy
 git checkout v2.14.0
 pip install -e .
 ```

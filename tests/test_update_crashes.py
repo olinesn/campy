@@ -48,6 +48,7 @@ def programs(python):
 def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world, n): # noqa: F811
 	envs = [world.Env(), world.Env("live")]
 	world.Wheel("campynewdep", "1.0") # a package to add, too
+	(world.home / "Desktop").mkdir()
 	commands = [programs(python) for python in envs]
 	assert "campy-session" in commands[0] and "campy-acquire" in commands[1]
 	def adds(folder):
@@ -81,7 +82,9 @@ def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world
 	if os.environ.get("CAMPY_CRASHES_LOG"): # where each one fell, for whoever runs many
 		with open(os.environ["CAMPY_CRASHES_LOG"], "a") as f:
 			f.write(json.dumps(dict(left, done=p.returncode == 0)) + "\n")
-	assert left["unfinished"] or left["runs"] == (["99.1.0"] * 2 if p.returncode == 0 else ["clone"] * 2), "half done, and nothing says so: {}".format(left)
+	last = updater.Last(str(world.clone)) or {}
+	assert left["unfinished"] or left["runs"] == ["clone"] * 2 and not last.get("ok") or left["runs"] == ["99.1.0"] * 2 and last["ok"], \
+		"half done, or done, and nothing says so: {}, {}".format(left, last)
 	with open(str(world.tmp / "icon.txt"), "wb") as f:
 		icon = subprocess.Popen([sys.executable, "-c", INSTALLER, os.path.dirname(updater.BackFile())], cwd=str(world.home), stdout=f, stderr=f)
 	try:
@@ -111,4 +114,4 @@ def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world
 		assert programs(python) == had, "commands of campy's are missing"
 		version, folder = run(python, "-P", "-c", LOADS).strip().split(" ", 1)
 		assert version == want[0] and os.path.samefile(folder, want[1]), (version, folder)
-	assert updater.Unfinished(str(world.clone)) is None
+	assert updater.Unfinished(str(world.clone)) is None and not list((world.home / "Desktop").iterdir()) # the icon has gone, too

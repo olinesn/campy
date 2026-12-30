@@ -1597,8 +1597,7 @@ class Work:
 				"lost": []}
 		try:
 			lost = self.Go("to", job["kind"] == "update" and whole)
-			Finished(job)
-			return {"ok": True, "why": None, "at": job["to"]["version"], "sure": True, "lost": lost}
+			return self.Ends({"ok": True, "why": None, "at": job["to"]["version"], "sure": True, "lost": lost})
 		except Exception as e: # whatever it was: back
 			why = str(e) or type(e).__name__
 			self.Say("That didn't work: {}".format(why))
@@ -1609,14 +1608,28 @@ class Work:
 		self.Show()
 		try:
 			lost = self.Go("from", False)
-			Finished(job)
 			self.Say("campy {} is in use again{}".format(job["from"]["version"], ". This worked before and doesn't now: " + Listed(lost) if lost
 				else ", and works as before."))
-			return {"ok": False, "why": why, "at": job["from"]["version"], "sure": True, "lost": lost, "checked": True}
+			return self.Ends({"ok": False, "why": why, "at": job["from"]["version"], "sure": True, "lost": lost, "checked": True})
 		except Exception as e:
 			self.Say("Going back didn't work either: {}".format(e))
 			return {"ok": False, "why": "{} Going back to {} didn't work either: {}".format(why, job["from"]["version"], e),
 				"at": None, "sure": False, "lost": []}
+
+	def Ends(self, result):
+		"""
+		Every environment is whole, and checked. That is written down here, and only then is the note of an unfinished switch taken
+		away: whatever ends the installer in between, the way back is known, or it is asked about.
+		"""
+		if not self.job.get("mends"): # part of another one's end, which the installer writes down
+			try:
+				Record(self.job, result)
+				result = dict(result, written=True)
+			except OSError:
+				pass
+		Finished(self.job)
+		NoIcons()
+		return result
 
 	def Go(self, side, strict):
 		"""
@@ -1937,7 +1950,7 @@ def Switch(job, installer=None):
 			if not result["sure"] and not (job.get("rig") and "lock didn't let" in result["why"]):
 				Print("{} Going back to campy {} ...".format(result["why"], job["from"]["version"]))
 				try:
-					back = Toward(job, "from")
+					back = dict(Toward(job, "from"), mends=True)
 				except OSError as e:
 					back = None
 					result = dict(result, why="{} Going back can't begin: {}.".format(result["why"], e))
@@ -1947,11 +1960,12 @@ def Switch(job, installer=None):
 				shows(back, "Going back to campy {}".format(job["from"]["version"]), why=result["why"], stop=False)
 				again = Attempt(back, installer)
 				if again["ok"]:
-					result = dict(result, ok=False, at=again["at"], sure=True, lost=again["lost"], checked=not again["lost"])
+					result = dict(result, ok=False, at=again["at"], sure=True, lost=again["lost"], checked=not again["lost"], written=False)
 				else:
 					result = dict(result, why="{} Going back didn't work either: {}".format(result["why"], again["why"]))
 		try:
-			Record(job, result)
+			if not result.pop("written", False):
+				Record(job, result)
 		except OSError as e:
 			Print("This couldn't be written down ({}): campy-update --back won't know of it, campy-update --use does.".format(e))
 	finally:
@@ -1987,7 +2001,7 @@ def Asks(job, result, installer):
 		{"folder": job["to"]["folder"], "version": job["to"]["version"], "label": "Finish switching to {}".format(job["to"]["version"])}]
 	installer.Shows("choose", "Switching to campy {} didn't finish".format(job["to"]["version"]), why=result["why"], choices=choices,
 		text="A Python environment may be without campy now, or with one that wasn't checked, so don't record yet. Both versions are complete on this computer. Which one do you want "
-		"to use?", logfile=os.path.join(job["folder"], "log.txt"), keep=KEEPS if job.get("icons") else "")
+		"to use? If you aren't sure, go back to {}: you recorded with it before, and can switch again at any time.".format(job["from"]["version"]), logfile=os.path.join(job["folder"], "log.txt"), keep=KEEPS if job.get("icons") else "")
 	folder = installer.Wait()
 	running = Running()
 	if running or Updating():
@@ -2203,10 +2217,9 @@ def Main(argv):
 		try:
 			Write(os.path.join(job["folder"], "result.json"), result)
 			if not children.Alive(job["installer"]): # its window was closed: nobody else writes it down, and cleans up
-				Record(job, result)
+				if not result.get("written"):
+					Record(job, result)
 				Free(Both(job))
-				if result["sure"]:
-					NoIcons()
 		except OSError: # a full disk: the installer looks for itself (Whole)
 			pass
 		return 0
