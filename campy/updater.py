@@ -864,7 +864,7 @@ def Environments(root, live=(), others=(), half=None):
 		# One whose switch was cut off may have none of its own, see another copy elsewhere
 		# (--system-site-packages), or have a record that a stopped pip hadn't finished
 		none = asked["campy"] is None or not Same(os.path.dirname(asked["campy"]["beside"]), asked["site"]) or \
-			not os.path.isfile(os.path.join(asked["campy"]["beside"], "RECORD"))
+			Installed(asked["campy"]["beside"]) is None
 		if python in begun and (runs is not None or none):
 			asked["label"] = label
 			found.append(asked)
