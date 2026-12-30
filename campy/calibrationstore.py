@@ -91,9 +91,11 @@ class Away(Exception):
 def Options(value, live=None):
 	"""
 	post: store_calibrations: as {to, rig}, or None when it is off. live: the config's live: calibration:, which must not
-	be the same folder. ValueError says what is wrong.
+	be the same folder. ValueError says what is wrong (value itself, when it is one: a setting that couldn't be read).
 	"""
 	from campy import post
+	if isinstance(value, ValueError):
+		raise value
 	if not value:
 		return None
 	if isinstance(value, str):
@@ -664,7 +666,8 @@ def Keep(folder, summary, setting, say=print, wait_s=WAIT_S, now=time.time):
 		if not items:
 			return ""
 	except Exception as e:
-		text = "{}, and it won't be by itself: {}. To store it: campy-calibrate {} --store-only".format(LOST, e, Quoted(folder))
+		text = "{}, and it won't be by itself: {}. To store it: campy-calibrate {} --store-only --store <the shared " \
+			"folder>".format(LOST, e, Quoted(folder))
 		say(text)
 		return text
 	mine = {i["to"] for i in items}

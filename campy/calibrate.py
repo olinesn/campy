@@ -782,7 +782,9 @@ def Main(argv=None):
 		store = calibrationstore.SettingOf(args.folder, args.store)
 		calibrationstore.Options(store)
 	except ValueError as e:
-		p.error("--store: {}".format(e))
+		if args.store is not None or args.store_only:
+			p.error("--store: {}".format(e))
+		store = e # the recording's config can't be used for it: the calibration is made all the same, and Keep says so
 	if args.store_only:
 		return 0 if calibrationstore.ByHand(args.folder, store) else 1
 	if not args.calibrat3:

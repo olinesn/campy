@@ -555,8 +555,12 @@ def test_by_hand_it_goes_where_the_config_that_recorded_it_says(tmp_path, calibr
 	assert Names(other) == ["box-4_2026-12-29_14-30-05"] # another folder, and still the config's name for the rig
 	with open(os.path.join(folder, "logs", "session-config.yaml"), "w") as f:
 		f.write("post: [")
-	with pytest.raises(SystemExit):
-		calibrate.Main(args + ["--force"]) # never "names none" of one that can't be read
+	os.remove(os.path.join(folder, "calibration.toml"))
+	assert calibrate.Main(args) == 0 and os.path.isfile(os.path.join(folder, "calibration.toml")) # that never stops it
+	out = capsys.readouterr().out
+	assert "NOT stored in the shared folder" in out and "session-config.yaml can't be read" in out and "names none" not in out
+	with pytest.raises(SystemExit): # to store is all it was asked to
+		calibrate.Main([folder, "--store-only"])
 	assert "session-config.yaml can't be read" in capsys.readouterr().err
 
 
