@@ -33,9 +33,9 @@ folder:
                            intrinsics' RMS; ok: whether every camera made it
                            into calibration.toml, none over limit_px; why not;
                            videos: "recorded" or "matched" (the copies), and
-                           coverage: whether the board was shown enough
-                           (Covered; Doubt is what is said when it wasn't);
-                           lost_frames, each camera's
+                           lost_frames, each camera's; coverage: whether
+                           the board was shown enough (Covered), and Doubt
+                           says it everywhere when it wasn't
   logs/calibrate.log       what calibrat3 did, step by step
 
 campy-session runs it as the post step "calibrate" (post: calibrate:
