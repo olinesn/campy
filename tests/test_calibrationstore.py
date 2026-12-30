@@ -60,7 +60,8 @@ class Page:
 		if js.endswith("overall.median"):
 			return 0.26
 		if js.endswith("reproj.summary"):
-			return {"perView": [{"median": 0.08, "p95": 0.3}] * n, "overall": {"median": 0.08, "p95": 0.3}}
+			return {"perView": [{"median": 0.08, "p95": 0.3}] * (n - 1) + [{"median": self.stand.px, "p95": 0.3}], "overall": {
+				"median": 0.08, "p95": 0.3}}
 		if "buildToml" in js:
 			return "# {}\n".format(self.stand.toml) + "".join('[cam_{}]\nname = "{}"\n'.format(i, c) for i, c in
 				enumerate(CAMERAS))
@@ -69,11 +70,12 @@ class Page:
 
 @pytest.fixture
 def calibrat3(tmp_path, monkeypatch):
-	"""A checkout and its page's stand-in. .toml: a word in the calibration it exports; .fails: why its last camera isn't placed."""
+	"""A checkout and its page's stand-in. .toml: a word in the calibration it exports; .fails: why its last camera isn't placed;
+	.px: that camera's error."""
 	checkout = tmp_path / "calibrat3"
 	checkout.mkdir()
 	(checkout / "index.html").write_text("<html></html>")
-	stand = types.SimpleNamespace(folder=str(checkout), toml="first", fails=None)
+	stand = types.SimpleNamespace(folder=str(checkout), toml="first", fails=None, px=0.09)
 
 	class Playwright:
 		def __enter__(self):
@@ -367,6 +369,33 @@ def test_one_refused_after_it_was_stored_shows_there(tmp_path, calibrat3, share)
 	assert Names(share / "rig-a_2026-12-29_14-30-05_2") == FOUR and "calibration.toml" not in Names(there)
 
 
+def test_one_over_campys_limit_is_refused_there_as_in_its_own_folder(tmp_path, calibrat3, share):
+	# campy-calibrate's own refusal (over 1 px, #873), through the step
+	log = types.SimpleNamespace(Say=lambda text: None, Progress=lambda text, fraction: None)
+	settings = {"calibrate": {"calibrat3": calibrat3.folder}, "store_calibrations": str(share)}
+	folder, there = Recorded(tmp_path), share / "rig-a_2026-12-29_14-30-05"
+	assert post.StepCalibrate(folder, settings, log)[0] == "done" and Names(there) == FOUR
+	calibrat3.px = 7.2
+	state, text = post.StepCalibrate(folder, settings, log)
+	assert state == "failed" and text.startswith("refused: its worst camera, Camera1, is 7.2 px off")
+	summary = Read(there / "calibration_summary.json")
+	assert (summary["ok"], summary["refused"], summary["file"]) == (False, True, "calibration.refused.toml")
+	assert "7.2 px off" in summary["why"] and not (there / "calibration.toml").exists() and (there / summary["file"]).exists()
+	assert "is marked as refused there: {}".format(there) in store.Said(folder)
+	with pytest.raises(calibrate.Refused, match="7.2 px off"): # and campy itself, given that very file
+		calibrate.Newest(str(there / "calibration.toml"))
+
+
+def test_one_from_before_the_limit_is_not_stored_when_it_is_over_it(tmp_path, calibrat3, share, monkeypatch, capsys):
+	calibrat3.px = 7.2
+	with monkeypatch.context() as m:
+		m.setattr(calibrate, "MAX_PX", 100.0) # an earlier campy: it called this one ok
+		folder = Recorded(tmp_path)
+		assert calibrate.Calibrate(folder, calibrat3.folder, say=lambda text: None)["ok"]
+	assert calibrate.Main([folder, "--store-only", "--store", str(share)]) == 1 and Names(share) == []
+	assert "Not stored in the shared folder: its worst camera, Camera1, is 7.2 px off" in capsys.readouterr().err
+
+
 def test_a_mark_cut_short_is_finished_at_the_next_try(tmp_path, calibrat3, share, monkeypatch):
 	folder, clock, real = Recorded(tmp_path), Clock(), store.Write
 	Make(folder, calibrat3, share, clock)
@@ -551,6 +580,10 @@ def test_a_refusal_that_only_raised_leaves_the_stored_one(tmp_path, calibrat3, s
 	Make(folder, calibrat3, share)
 	assert calibrate.Main([folder, "--calibrat3", str(tmp_path / "nowhere"), "--force", "--store", str(share)]) == 1
 	assert Names(share / "rig-a_2026-12-29_14-30-05") == FOUR
+	# With none made before, it is said there: as in the recording's own folder
+	assert calibrate.Main([Recorded(tmp_path, host="rig-b", seed=1, where="b"), "--calibrat3", str(tmp_path / "nowhere"),
+		"--store", str(share)]) == 1
+	assert Names(share / "rig-b_2026-12-29_14-30-05") == NOTE
 
 
 # ------------------------------------------------------------------ the setting

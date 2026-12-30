@@ -23,9 +23,9 @@ No videos, and no cage: the cage is made later, and can be drawn again at any
 time, so a copy here would grow old without a word. What is stored never
 changes, but for one thing: a calibration refused after it was stored.
 
-Which are good enough is campy-calibrate's to say, its summary's "ok": one that
-isn't ok (refused, or a camera missing) is not stored, nor is one that the
-panel's step failed to make. But that is not kept quiet, or whoever takes a
+Which are good enough is campy-calibrate's to say, its summary's "ok" (for one
+made before it refused any, calibrate.OverLimit): one that isn't ok (refused, or a
+camera missing) is not stored, nor is one that couldn't be made. But that is not kept quiet, or whoever takes a
 rig's newest calibration from here would take an older one without knowing
 (Refuse). When the same recording was calibrated before, and that one stored,
 the stored one is marked: its calibration.toml is renamed
@@ -69,7 +69,6 @@ import yaml
 from campy import calibrate, copycheck, newfiles, strictjson
 
 STORED = "stored.json"
-REFUSED_TOML = "calibration.refused.toml" # what a stored calibration.toml is called once it is refused
 REFUSED_TEXT = "REFUSED.txt"
 FILES = (calibrate.CALIBRATION, calibrate.BOARD, calibrate.SUMMARY, newfiles.COVERAGE)
 NEEDED = (calibrate.CALIBRATION, calibrate.SUMMARY)
@@ -268,12 +267,10 @@ def Failed(folder, why):
 	The summary of a calibration that couldn't be made (calibrate.Calibrate raised why), for Keep; None when that says nothing
 	of this recording: it isn't a calibration recording, or a good calibration made from it before is there still.
 	"""
-	cameras = list(calibrate.CalibrationVideos(folder))
-	said = ReadJson(os.path.join(folder, calibrate.SUMMARY)) or {}
-	stands = said.get("ok") is True and os.path.isfile(os.path.join(folder, calibrate.CALIBRATION)) and \
-		said.get("frame_times_sha256") in (None, FrameTimes(folder, cameras))
-	return None if stands or not cameras else {"schema": 1, "made": calibrate.Stamp(), "ok": False, "refused": False,
-		"why": str(why) or type(why).__name__, "cameras": {}}
+	if calibrate.Stands(folder) or not calibrate.CalibrationVideos(folder):
+		return None
+	return {"schema": 1, "made": calibrate.Stamp(), "ok": False, "refused": False, "why": str(why) or type(why).__name__,
+		"cameras": {}}
 
 
 def Word(item):
@@ -609,17 +606,17 @@ def Refuse(item):
 		if not said.get("refused"): # stored.json is written last: cut short, it is all done again
 			toml = os.path.join(folder, calibrate.CALIBRATION)
 			if os.path.lexists(toml):
-				post.ReplaceRetry(toml, os.path.join(folder, REFUSED_TOML))
+				post.ReplaceRetry(toml, os.path.join(folder, calibrate.REFUSED))
 			summary = ReadJson(os.path.join(folder, calibrate.SUMMARY)) or {}
 			for file, content in (
-					(calibrate.SUMMARY, dict(summary, ok=False, refused=bool(item.get("refused")), why=item["why"], file=REFUSED_TOML)),
+					(calibrate.SUMMARY, dict(summary, ok=False, refused=bool(item.get("refused")), why=item["why"], file=calibrate.REFUSED)),
 					(REFUSED_TEXT, "Don't use this calibration. When its recording was calibrated again ({}), that {}:\n{}.\n{} is "
-					"kept only to look at.\n".format(item["made"], Word(item), item["why"].rstrip("."), REFUSED_TOML)),
+					"kept only to look at.\n".format(item["made"], Word(item), item["why"].rstrip("."), calibrate.REFUSED)),
 					(STORED, dict(said, refused={"at": item["made"], "why": item["why"]}))):
 				Write(os.path.join(folder, file), content)
 				Share(os.path.join(folder, file), item["to"])
 		marked.append(folder)
-	calibrations = [folder for folder in marked if os.path.lexists(os.path.join(folder, REFUSED_TOML))]
+	calibrations = [folder for folder in marked if os.path.lexists(os.path.join(folder, calibrate.REFUSED))]
 	item["noted"] = not calibrations and not since # said in a folder of its own: now, or when it was refused before
 	if marked or since:
 		return calibrations or marked
@@ -856,6 +853,11 @@ def ByHand(folder, setting, summary=None):
 			return False
 		if summary is None:
 			print("{} has no {}: campy-calibrate makes it".format(folder, calibrate.SUMMARY), file=sys.stderr)
+			return False
+		over = calibrate.OverLimit(summary) if summary.get("ok") is True else None
+		if over:
+			print("Not stored in the shared folder: {}. Calibrate the recording again (campy-calibrate --force)".format(over),
+				file=sys.stderr)
 			return False
 	text = Keep(folder, summary, setting, wait_s=HAND_WAIT_S)
 	if not text and summary.get("ok") is True:

@@ -44,8 +44,7 @@ def test_the_newest_whole_calibration_of_a_folder(tmp_path):
 	root = tmp_path / "calibrations"
 	calibration_recording(str(root / "2026-11-08_09-00-00"), made="2026-11-08T09:01:00-05:00")
 	calibration_recording(str(root / "2026-11-09_09-00-00"), made="2026-11-09T09:01:00-05:00")
-	calibration_recording(str(root / "2026-11-09_17-00-00"), made="2026-11-09T17:01:00-05:00", ok=False) # incomplete
-	calibration_recording(str(root / "2026-11-10_09-00-00"), toml=False) # not calibrated (yet)
+	(root / "2026-11-10_09-00-00" / "logs").mkdir(parents=True) # a start that recorded nothing
 	path, summary = calibrate.Newest(str(root))
 	assert path == str(root / "2026-11-09_09-00-00" / "calibration.toml") and summary["ok"]
 	assert session.LiveCalibration(str(root)) == path
@@ -133,8 +132,8 @@ def test_the_post_step_only_for_a_calibration_recording_and_when_asked(tmp_path,
 		"cameras, by calibrat3: reprojection median 0.08 px, worst Camera1_topC 0.09 px (37 s)")
 	monkeypatch.setattr(calibrate, "Calibrate", lambda folder, calibrat3, **kw: {"ok": False, "why": "not calibrated: "
 		"Camera1_topC"})
-	assert post.StepCalibrate(rec, {"calibrate": {"calibrat3": "c3"}}, Log()) == ("failed", "calibration.toml "
-		"incomplete: not calibrated: Camera1_topC")
+	state, text = post.StepCalibrate(rec, {"calibrate": {"calibrat3": "c3"}}, Log())
+	assert state == "failed" and text.startswith("incomplete: not calibrated: Camera1_topC. Live tracking won't start with")
 	assert post.STEPS.index("calibrate") == post.STEPS.index("align") + 1
 
 

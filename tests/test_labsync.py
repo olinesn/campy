@@ -11,13 +11,13 @@ of its samples, from the real sync.json's plan, and campy-labsync reads it with 
 simulated time: nothing waits.
 """
 
-import builtins, csv, errno, json, os, unicodedata, wave
+import builtins, csv, errno, json, os, shutil, unicodedata, wave
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pytest
 
-from campy import align, box, configurator, labsync, manifest, syncmatch
+from campy import align, box, configurator, labsync, manifest, newfiles, syncmatch
 from campy.iobox import clockfile
 from campy.trigger import arduino, trigger
 from labclock_sim import Board, DAY_NS, LAB0_NS
@@ -1595,3 +1595,27 @@ def test_frame_times_that_cannot_be_read_vouch_for_no_camera(rec, monkeypatch):
 	monkeypatch.setattr(align, "TimesSha256", held)
 	_, _, s = run(rec)
 	assert s["CamA"]["verdict"] == "not verified" and "can't be read (Permission denied)" in s["CamA"]["not_verified"][0]["why"]
+
+
+def test_its_files_left_from_an_earlier_recording_stop_the_next_one_in_the_folder(rec):
+	# What a run really writes, the recording's own files and campy-align's moved away (sessionFolder: false)
+	sync = start(rec)
+	clock(rec, sync, Board())
+	cameras(rec)
+	audio(rec, sync)
+	run(rec)
+	for path in list(rec.iterdir()):
+		if path.is_dir():
+			shutil.rmtree(path)
+		elif path.name != "labclock.json" and not path.name.endswith("_labtime.csv"):
+			path.unlink()
+	left = sorted(p.name for p in rec.iterdir())
+	assert left == ["CamA_labtime.csv", "audio_labtime.csv", "labclock.json"]
+	p = configurator.FillCameraLists(dict(configurator.DefaultParams(), videoFolder=str(rec), numCams=1, cameraNames=["CamA"],
+		videoFilename="0.mp4", sessionFolder=False))
+	for i, name in enumerate(left): # each stops it, the last one alone too
+		with pytest.raises(newfiles.WouldOverwrite) as e:
+			newfiles.Check(p)
+		assert all(n in str(e.value) for n in left[i:])
+		(rec / name).unlink()
+	newfiles.Check(p)
