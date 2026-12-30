@@ -34,7 +34,7 @@ camera a camera index or * (every camera), from its frame-th frame on:
 	        FLIR camera's is, its next frame on the next pulse, and its
 	        own pulses from there, whatever numbers campy gives its frames
 	late    the camera takes <seconds> more to open, so it is ready late (its frame: 0, not used). One that fails to
-	        open needs no fault: leave its clip out
+	        open needs no fault: leave its clip out. It says so once its process takes a Ctrl-C (LATE)
 	free    the camera runs free: its frames come from when it is ready,
 	        not from campy's start (its frame: 0, not used)
 "*:stall@60+5" pauses every camera after 60 frames for 5 s; "1:lost@20+5"
@@ -46,6 +46,7 @@ from campy.cameras import unicam
 from campy.utils.utils import Say
 from campy import startup
 import os
+import signal
 import time
 import logging
 import sys
@@ -66,6 +67,9 @@ STALL_WAKE_SEC = 0.25
 # Frame 0 comes this long after campy's main process says go (StartClock), so
 # that every camera process has read the start before it is due
 START_LEAD_SEC = 0.1
+
+# What a camera with the fault "late" says as it begins to open
+LATE = "emulated: it takes longer to open"
 
 # Set in each camera process (campy.RunCamera): the start its frames are timed
 # from, shared with campy's main process (a multiprocessing Value of
@@ -365,7 +369,15 @@ def ClipFrames(path, timeout=30):
 
 def OpenCamera(cam_params):
 	faults = Faults(cam_params.get("n_cam", 0))
-	time.sleep(sum(seconds for kind, _, seconds in faults if kind == "late"))
+	late = sum(seconds for kind, _, seconds in faults if kind == "late")
+	if late > 0:
+		# Said once a Ctrl-C stops this camera cleanly (writer.WriteFrames sets that up as the camera opens): before, it ends
+		# the process where it is, and a test that pressed it then failed on a busy computer (CI, 29 December 2026)
+		until = time.monotonic() + late
+		while signal.getsignal(signal.SIGINT) is signal.default_int_handler and time.monotonic() < until:
+			time.sleep(0.01)
+		Say("{}: {} ({:g} s).".format(cam_params["cameraName"], LATE, late))
+		time.sleep(max(0.0, until - time.monotonic()))
 
 	# Open video reader for emulation
 	full_file_name = ClipPath(cam_params)

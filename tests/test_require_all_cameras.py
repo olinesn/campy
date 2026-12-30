@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from campy import box, configurator, endsummary, manifest, newfiles, panel, post, session, status
-from campy.cameras import unicam
+from campy.cameras import emu, unicam
 from simboard import SimBoard
 from test_endsummary import texts
 from test_late_camera_and_held_files import Held, Refused, saved, slept # noqa: F401 (slept: a fixture)
@@ -227,7 +227,8 @@ def test_without_the_setting_a_late_camera_joins_late(tmp_path):
 
 @POSIX
 def test_ctrl_c_while_waiting_is_a_stop_not_a_refusal(tmp_path):
-	# record's interrupt waits for frames, which never come here: pressed once Camera0 says it is ready
+	# record's interrupt waits for frames, which never come here: pressed once Camera0 says it is ready, and Camera1 that it
+	# is opening (a process still starting has nothing yet to stop at a Ctrl-C with: it dies of it, and campy ends with 1)
 	from test_emu import write_clip
 	for name in NAMES:
 		(tmp_path / name).mkdir()
@@ -243,8 +244,10 @@ def test_ctrl_c_while_waiting_is_a_stop_not_a_refusal(tmp_path):
 			PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), CAMPY_EMU_FAULTS="1:late@0+20"))
 	try:
 		t0 = time.monotonic()
-		while "Camera0 ready to trigger" not in log.read_text() and time.monotonic() - t0 < 60:
+		signs = ("Camera0 ready to trigger", "Camera1: " + emu.LATE)
+		while not all(sign in log.read_text() for sign in signs) and time.monotonic() - t0 < 60:
 			time.sleep(0.1)
+		assert all(sign in log.read_text() for sign in signs), log.read_text()
 		os.killpg(proc.pid, signal.SIGINT)
 		code = proc.wait(timeout=90)
 	finally:
