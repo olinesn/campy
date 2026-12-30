@@ -862,7 +862,7 @@ def test_the_post_section_is_checked(tmp_path):
 		).post["cage"] == {"size": [18, 10]}
 	c = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1})))
 	assert c.post == {"remux": True, "join": True, "align": True, "moved": True, "calibrate": {}, "cage": {}, "audio": True, "export": True,
-		"match": False, "copy": {}, "run": [], "ffmpeg": ""}
+		"store_calibrations": "", "match": False, "copy": {}, "run": [], "ffmpeg": ""}
 
 
 def test_a_campy_live_that_hangs_is_stopped_to_be_started_again(tmp_path, monkeypatch):
