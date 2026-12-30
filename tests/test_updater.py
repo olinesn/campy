@@ -605,7 +605,8 @@ def test_a_switch_cut_off_after_its_last_step_is_finished(world, monkeypatch):
 	assert update.Halfway() is None and update.Ended()["ok"] and update.Ended()["back"]["version"] == OLD
 
 
-@pytest.mark.parametrize("left", ["the old link", "the new record without its list", "both, and what was put aside"])
+@pytest.mark.parametrize("left", ["the old link", "the new record without its list", "both, and what was put aside", "the new record with an empty list",
+	"the old record without its link", "the old record without its commands"])
 @pytest.mark.parametrize("then", ["back", "on"])
 def test_what_a_stopped_pip_leaves_of_campy_is_taken_away(world, left, then):
 	# The old link alone: Python went on loading the old campy, with the new one said to be in use (29 December 2026)
@@ -617,15 +618,22 @@ def test_what_a_stopped_pip_leaves_of_campy_is_taken_away(world, left, then):
 	links = [n for n in os.listdir(site) if n.startswith("__editable__") and "campy" in n]
 	assert links
 	cut_off(world, job)
-	if "aside" in left:
+	if left.startswith("the old record"): # pip had only begun to take the old one away
+		for name in links if "link" in left else []:
+			os.remove(os.path.join(site, name))
+		for name in [] if "link" in left else [n for n in os.listdir(os.path.dirname(python)) if n.startswith("campy-")]:
+			os.remove(os.path.join(os.path.dirname(python), name))
+	elif "aside" in left:
 		os.rename(os.path.join(site, old), os.path.join(site, "~" + old[1:]))
 	else:
 		shutil.rmtree(os.path.join(site, old))
-	if left != "the old link":
+	if left != "the old link" and not left.startswith("the old record"):
 		os.mkdir(os.path.join(site, "campy-99.1.0.dist-info"))
 		with open(os.path.join(site, "campy-99.1.0.dist-info", "METADATA"), "w") as f:
 			f.write("Metadata-Version: 2.1\nName: campy\nVersion: 99.1.0\n")
-		if left == "the new record without its list":
+		if "empty" in left: # what the stress test met: pip was stopped as it wrote it
+			open(os.path.join(site, "campy-99.1.0.dist-info", "RECORD"), "w").close()
+		if left != "both, and what was put aside":
 			for name in links:
 				os.remove(os.path.join(site, name))
 	assert world.Runs() == [None] and updater.Unfinished(str(world.clone))
@@ -634,6 +642,8 @@ def test_what_a_stopped_pip_leaves_of_campy_is_taken_away(world, left, then):
 	loads = run(python, "-P", "-c", "from campy import strictjson; print(strictjson.__file__)").strip()
 	assert updater.Same(os.path.dirname(os.path.dirname(loads)), world.clone if then == "back" else world.Folder("99.1.0")), loads
 	assert world.Runs() == ["clone" if then == "back" else "99.1.0"] and not [n for n in os.listdir(site) if n.startswith("~")]
+	assert len([n for n in os.listdir(site) if n.startswith("campy-")]) == 1 # one record, and not a second beside it
+	assert any(n.startswith("campy-session") for n in os.listdir(os.path.dirname(python)))
 
 
 def test_an_environment_whose_python_loads_another_campy_is_named(world):

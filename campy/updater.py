@@ -52,7 +52,7 @@ configs campy-config accepts. "import campy" alone proves nothing: its __init__ 
 The folder is its user's alone: the panel's key is in it.
 """
 
-import ast, hashlib, http.server, os, re, secrets, shutil, signal, socket, subprocess, sys, sysconfig, tempfile, threading, time, webbrowser, zipfile
+import ast, csv, hashlib, http.server, os, re, secrets, shutil, signal, socket, subprocess, sys, sysconfig, tempfile, threading, time, webbrowser, zipfile
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 from urllib.request import url2pathname
@@ -279,28 +279,50 @@ def Whole(job):
 
 def Runs(site):
 	"""The folder that an environment's campy runs from (pip install -e), when it is whole; else None."""
-	found = [path for path in Inside(site) if re.fullmatch(r"campy-[^-]+\.dist-info", os.path.basename(path).lower())]
-	if len(found) != 1 or not os.path.isfile(os.path.join(found[0], "RECORD")) or Orphans(site):
+	found = Records(site)
+	if len(found) != 1 or Orphans(site):
 		return None
 	url = (Read(os.path.join(found[0], "direct_url.json")) or {}).get("url") or ""
 	return PathOf(url) if url.startswith("file:") else None
 
 
+def Records(site):
+	return [path for path in Inside(site) if re.fullmatch(r"campy-[^-]+\.dist-info", os.path.basename(path).lower())]
+
+
+def Installed(record):
+	"""
+	The files that pip says it installed with a campy, when all of them are there; None when they aren't, or the list isn't whole:
+	pip writes it last, and removes what is on it first of all, so a stop in either leaves one of the two.
+	"""
+	try:
+		with open(os.path.join(record, "RECORD"), encoding="utf-8", newline="") as f:
+			text = f.read()
+		names = [row[0] for row in csv.reader(text.splitlines()) if row]
+	except (OSError, ValueError, csv.Error):
+		return None
+	own = {os.path.basename(record) + "/" + name for name in os.listdir(record)}
+	site = os.path.dirname(record)
+	if not text.endswith("\n") or own - set(names) or any(not os.path.exists(os.path.join(site, *name.split("/"))) for name in names if
+			not name.endswith(".pyc")):
+		return None
+	return names
+
+
 def Orphans(site):
 	"""
-	What a pip that was stopped has left of campy: its record without the list that pip writes last, which no pip can uninstall;
-	and the links to a campy folder that no record lists, by which Python goes on loading that version.
+	What a pip that was stopped has left of campy: a record whose list isn't whole or whose files aren't all there, which pip can't
+	uninstall as it should; and the links to a campy folder that no whole record lists, by which Python goes on loading that version.
 	"""
-	inside, out, listed = Inside(site), [], ""
-	for path in inside:
-		if re.fullmatch(r"campy-[^-]+\.dist-info", os.path.basename(path).lower()):
-			try:
-				with open(os.path.join(path, "RECORD"), encoding="utf-8") as f:
-					listed += f.read()
-			except OSError:
-				out.append(path)
-	return out + [path for path in inside if re.fullmatch(r"__editable__\.campy-.+\.pth|__editable___campy_.+_finder\.py", os.path.basename(path)) and
-		os.path.basename(path) not in listed]
+	out, listed = [], set()
+	for record in Records(site):
+		names = Installed(record)
+		if names is None:
+			out.append(record)
+		else:
+			listed |= set(names)
+	return out + [path for path in Inside(site) if re.fullmatch(r"__editable__\.campy-.+\.pth|__editable___campy_.+_finder\.py",
+		os.path.basename(path)) and os.path.basename(path) not in listed]
 
 
 class Beat:
@@ -1573,6 +1595,8 @@ class Work:
 					want["version"]))
 			if not Loads(asked) or not Same(Loads(asked), want["folder"]):
 				raise Failed("{} has campy {} installed, and Python loads campy from {} there".format(env["label"], want["version"], Loads(asked)))
+			if not Same(Runs(env["site"]) or "", want["folder"]):
+				raise Failed("{}'s campy {} isn't whole: {}".format(env["label"], want["version"], Listed(Orphans(env["site"]) + Records(env["site"]))))
 			works = Probe(env["python"], modules)
 			self.Log("{}: works: {} of {}. Not: {}".format(env["label"], sum(v is None for v in works.values()), len(works),
 				{k: v for k, v in works.items() if v is not None}))

@@ -40,10 +40,15 @@ def everything_of(pid):
 	return out
 
 
+def programs(python):
+	return sorted(name for name in os.listdir(os.path.dirname(str(python))) if name.startswith("campy-"))
+
+
 @pytest.mark.parametrize("n", range(CRASHES))
 def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world, n): # noqa: F811
 	envs = [world.Env(), world.Env("live")]
-	world.Wheel("campynewdep", "1.0") # a package to add, too
+	commands = [programs(python) for python in envs]
+	assert "campy-session" in commands[0] and "campy-acquire" in commands[1]
 	world.Release("99.1.0")
 	job = world.Prepare("99.1.0")
 	# The step, and how long after it begins: pip takes most of a second for each environment, and changes campy at its end
@@ -93,7 +98,8 @@ def test_whatever_moment_the_power_goes_the_icon_brings_back_a_whole_campy(world
 		print((world.tmp / "icon.txt").read_text()[-1500:])
 	runs, = set(world.Runs())
 	want = (OLD, str(world.clone)) if runs == "clone" else ("99.1.0", str(world.Folder("99.1.0")))
-	for python in envs: # what Python really loads, whatever is written down
+	for python, had in zip(envs, commands, strict=True): # what Python really loads, whatever is written down
+		assert programs(python) == had, "commands of campy's are missing"
 		version, folder = run(python, "-P", "-c", LOADS).strip().split(" ", 1)
 		assert version == want[0] and os.path.samefile(folder, want[1]), (version, folder)
 	assert updater.Unfinished(str(world.clone)) is None
