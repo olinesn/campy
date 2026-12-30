@@ -377,17 +377,18 @@ def shown(path):
 	return ((squares > 128) << np.arange(BITS)).sum(axis=1)
 
 
-@pytest.mark.parametrize("held", [False, True], ids=["on time", "back as the computer is held up"])
+@pytest.mark.parametrize("held", [False, True], ids=["on time", "back as the computer is held up for 2.5 s"])
 def test_a_real_recording_of_emulated_cameras(tmp_path, service, held):
 	# Camera1 unplugged at 2 s and plugged back in 5 s later; the trigger pauses from 3 to 6 s, seen by the other two only.
 	# Which pulse each frame is of is read from its picture, never from campy's frame numbers: when the computer is held up
-	# as Camera1 comes back, its first frames reach campy all at once and campy numbers them too high (docs/alerts.md).
-	# Going by that number, this test failed on a busy computer, where campy-align was right (29 December 2026)
+	# as Camera1 comes back, its first frames reach campy all at once, and held up for this long campy numbers them too high
+	# (docs/alerts.md). Going by that number, this test failed on a busy computer, where campy-align was right (29 December
+	# 2026; held up for 0.15 s, which campy numbers right since: test_watch_acquire.py)
 	names = ("Camera0", "Camera1", "Camera2")
 	for n in names:
 		numbered_clip(tmp_path / n / "clip.mp4", 450) # 15 s, longer than the recording and its pause: no picture twice
 	code, out = Finish(Start(tmp_path, service, names=names, rec=10, faults="1:lost@60+5;0:stall@90+3;2:stall@90+3" +
-		(";1:held@60+0.165" if held else ""), cameraTrigger='"Line0"'))
+		(";1:held@60+2.5" if held else ""), cameraTrigger='"Line0"'))
 	assert code == 0 and "Camera1: back, plugged in again" in out, out
 	session = Session(tmp_path)
 	summary = align.Run(str(session), log=lambda *_: None)
@@ -402,8 +403,8 @@ def test_a_real_recording_of_emulated_cameras(tmp_path, service, held):
 	(pause,), (was,) = summary["trigger_pauses"], cams["Camera1"]["unplugged"]
 	assert pause["first_trigger"] == 91 and pause["triggers"] == 90 and was["placed_by"] == "the other cameras"
 	assert len(got["Camera1"]) > 120 and was["last_frame"] == 60 and was["triggers_between"] == true["Camera1"][60] - 61
-	if held: # campy's number for its first frame back is too high, against the other cameras' frame of that pulse
-		assert was["first_frame"] > true["Camera1"][60] - 90
+	if held: # campy's number for its first frame back is too high, against the other cameras' frame of that pulse, and it says so
+		assert was["first_frame"] > true["Camera1"][60] - 90 and "maybe a few too high" in out, out
 
 
 def test_the_only_camera_across_a_gap_between_bouts_is_not_sure_by_a_clock_nobody_measured(tmp_path):

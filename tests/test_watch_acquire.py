@@ -320,14 +320,17 @@ def test_a_camera_system_that_does_not_close_ends_campy_with_its_own_exit_code(t
 	assert code == 0, (code, out)
 
 
-def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service):
+@pytest.mark.parametrize("held", ["", ";1:held@60+0.165"], ids=["on time", "back as the computer is held up"])
+def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service, held):
 	# Camera 1 unplugged at its frame 60 (2 s in at 30 fps), plugged back in 2 s later (its clock from 0, as a FLIR
 	# camera's after it powers up). It rejoins the recording on the pulse it comes back on: its frame numbers skip the
 	# time it was gone, numbered as the other cameras', its timestamps carried on across the gap, and campy-align
-	# puts every frame of it on the same trigger pulse as the other cameras' frame of that number
+	# puts every frame of it on the same trigger pulse as the other cameras' frame of that number. Also when the computer is
+	# held up for 5 frames just as it comes back, so that its first frames reach campy late, all at once: it was numbered 2
+	# pulses too high (29 December 2026)
 	from campy import align, endsummary
 	names = ("Camera0", "Camera1", "Camera2")
-	code, out = Finish(Start(tmp_path, service, names=names, rec=8, faults="1:lost@60+2", cameraTrigger='"Line0"'))
+	code, out = Finish(Start(tmp_path, service, names=names, rec=8, faults="1:lost@60+2" + held, cameraTrigger='"Line0"'))
 	assert code == 0, out
 	assert re.search(r"Camera1: back, plugged in again after \d+\.\d s: its frames go on from frame \d+ \(\d+ frames "
 		r"while it was gone\)\.", out), out
@@ -383,9 +386,9 @@ def test_a_camera_unplugged_and_plugged_back_in(tmp_path, service):
 	# 1.8% longer than the period, and campy-align counted the 63 pulses across the gap as 62 (29 November 2026); and
 	# camera 0's frames wandered by up to 2 triggers (2026-11-12). Camera 0 has no fault, so every frame of it is on
 	# its own number's trigger. Camera 1 on camera 0's trigger for each number: what load can still move is the first
-	# frame back's number, from its host time against the other cameras' (unicam.Resume.Number), a pulse off when the
-	# runner holds that one frame up over half a period; that camera 1 is on camera 0's pulses is checked by host time
-	# above, and with real cameras in docs/alerts.md
+	# frame back's number, from when its frames came against the other cameras' (unicam.Resume), when the runner holds
+	# its process up for over half its buffers (50 frames, 1.7 s); that camera 1 is on camera 0's pulses is checked by
+	# host time above, and with real cameras in docs/alerts.md
 	a1 = aligned["Camera1"]
 	k = int(np.nonzero(a1[:, 0] == before)[0][0])
 	assert int(a1[k + 1, 0]) == after and int(a1[k + 1, 1] - a1[k, 1]) == after - before, a1[k:k + 2]

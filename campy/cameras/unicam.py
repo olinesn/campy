@@ -814,8 +814,14 @@ RECONNECT_REPORT_S = 30.0
 MATCH_S = 1.0
 MATCH_WAIT_S = 0.25
 # Its own first frame's pulse time: from the first BACK_FRAMES frames it sends once it is back (the first, held
-# while the next ones come: a tenth of a second at 30 fps), the earliest to arrive as PulseClock takes it
+# while the next ones come: a tenth of a second at 30 fps), the earliest to arrive as PulseClock takes it. While they
+# all came late (the computer held up as the camera came back), more: until BACK_AGREE in a row came as soon as the
+# soonest, to BACK_NEAR of a frame period, for BACK_HOLD_S at most, and never more than half the camera's buffers, which
+# held frames keep
 BACK_FRAMES = 4
+BACK_AGREE = 3
+BACK_NEAR = 0.4
+BACK_HOLD_S = 1.0
 # PulseClock's windows: a frame's pulse time is by the earliest arrival in the last 1 to 2 windows
 PULSE_WINDOW_S = 5.0
 
@@ -908,24 +914,39 @@ class Resume:
 	step: campy-align takes how long it was from hosttimes.npy (campy/replug.py).
 	"""
 
-	def __init__(self, lastFrame, lastHostNs, lastStamp, period, lostAt):
-		# lastHostNs: its last frame's pulse time (PulseClock)
+	def __init__(self, lastFrame, lastHostNs, lastStamp, period, lostAt, buffers=None):
+		# lastHostNs: its last frame's pulse time (PulseClock). buffers: how many frames the camera's buffers take
 		self.lastFrame, self.lastHostNs, self.lastStamp = lastFrame, lastHostNs, lastStamp
 		self.period, self.lostAt = period, lostAt
+		self.most = max(BACK_FRAMES, int(buffers or 0) // 2) # frames held at once
 		self.why = None # Number: why it was numbered by its own last frame's time (Unmatched), or None
+		self.allLate = False # Hold: the frames held didn't agree on when they came
 
 	def Hold(self, cam, camera, frameNumber, first, hostNs):
 		"""
-		The first frame back and the ones that come after it, up to
-		BACK_FRAMES in all: [(grab result, host time ns)], and last, what the
-		camera raised if it stopped them (CameraLost: the camera thread raises
-		it once it gets there). Each waited for as long as its pulse can take,
-		and a few frame periods more: a FLIR camera's grab gives up after
-		50 ms, before a 10 fps trigger's next pulse.
+		The first frame back and the ones that come after it, BACK_FRAMES in
+		all: [(grab result, host time ns)], and last, what the camera raised
+		if it stopped them (CameraLost: the camera thread raises it once it
+		gets there). Each waited for as long as its pulse can take, and a few
+		frame periods more: a FLIR camera's grab gives up after 50 ms, before
+		a 10 fps trigger's next pulse.
+
+		More of them while every one came late: this process was held up as
+		the camera came back, and reads all the frames that came meanwhile at
+		once, each a period less late than the one before it. Once it has
+		caught up, they agree (Agree). (It took the 4 that came first: held up
+		for 5 frames, the camera was numbered 2 pulses too high for the rest
+		of the recording, in a test on a busy computer, 29 December 2026.)
 		"""
-		held = [(first, hostNs)]
-		deadline = time.monotonic() + BACK_FRAMES * max(self.period, 0.0) + 0.1
-		while len(held) < BACK_FRAMES and time.monotonic() < deadline:
+		held, lags = [(first, hostNs)], []
+		self.Lag(cam, first, hostNs, lags)
+		wait = BACK_FRAMES * max(self.period, 0.0) + 0.1
+		started = time.monotonic()
+		deadline = started + wait
+		while time.monotonic() < deadline:
+			if len(held) >= BACK_FRAMES and (self.Agree(lags) or len(held) >= self.most or
+					time.monotonic() - started > BACK_HOLD_S):
+				break
 			try:
 				grab = cam.GrabFrame(camera, frameNumber)
 			except CameraLost as e:
@@ -935,7 +956,30 @@ class Resume:
 				time.sleep(0.001) # no frame yet
 				continue
 			held.append((grab, clock.HostNs()))
+			self.Lag(cam, *held[-1], lags)
+			deadline = time.monotonic() + wait
+		self.allLate = len(lags) > 1 and not self.Agree(lags)
 		return held
+
+	def Lag(self, cam, grab, hostNs, lags):
+		# How late a held frame came, by the camera's clock (ns, from a zero of its own), into lags
+		try:
+			lags.append(hostNs - int(round(cam.GetTimeStamp(grab) * 1e9)))
+		except Exception:
+			pass # no timestamp
+
+	def Agree(self, lags):
+		# Whether some of the held frames, BACK_AGREE in a row, came as soon after their pulses as the soonest: then this
+		# process was reading them as they came. Not any that far apart: two read at once in two hold-ups can be as late as
+		# each other. Without timestamps nothing says
+		if not lags:
+			return True
+		row, most = 0, min(lags) + BACK_NEAR * self.period * 1e9
+		for lag in lags:
+			row = row + 1 if lag < most else 0
+			if row == BACK_AGREE:
+				return True
+		return False
 
 	def FirstPulse(self, cam, held):
 		"""
@@ -956,15 +1000,29 @@ class Resume:
 					return frames[0][1] # the first frame's timestamp: none
 		return frames[0][1] - (lags[0] - min(lags))
 
-	def Number(self, hostNs, others=None):
-		# others: a function giving the other cameras' newest frames, asked again for up to MATCH_WAIT_S
+	def Ahead(self, cam, held):
+		# How long after the first held frame's pulse the newest one's came (ns), by the camera's timestamps
+		frames = [h for h in held if not isinstance(h, BaseException)]
+		try:
+			return max(0, int(round((cam.GetTimeStamp(frames[-1][0]) - cam.GetTimeStamp(frames[0][0])) * 1e9)))
+		except Exception:
+			return 0
+
+	def Number(self, hostNs, others=None, aheadNs=0):
+		# others: a function giving the other cameras' newest frames, asked again for up to MATCH_WAIT_S. aheadNs: the
+		# newest frame held came this long after the first (Ahead). By that one's pulse, then counted back: after a long
+		# hold-up the first one's is over MATCH_S before the others' newest frames
 		# Asked again until one matches, for up to MATCH_WAIT_S: none may have matched yet because the others' frames
 		# of this pulse are not in, or because a camera was storing a frame each time its row was read (status.Camera.
 		# Others leaves it out). With no other camera grabbing, that wait is all it costs, once
 		deadline = time.monotonic() + MATCH_WAIT_S
 		while True:
 			found = others() if others is not None else []
-			number, matched = FrameNumberBack(hostNs, self.period, found, self.lastFrame, self.lastHostNs)
+			number, matched = FrameNumberBack(hostNs + aheadNs, self.period, found, self.lastFrame, self.lastHostNs)
+			if matched and aheadNs:
+				number = max(number - int(round(aheadNs / 1e9 / self.period)), self.lastFrame + 1)
+			elif not matched:
+				number, matched = FrameNumberBack(hostNs, self.period, found, self.lastFrame, self.lastHostNs)
 			if matched or others is None or time.monotonic() >= deadline:
 				self.why = None if matched else Unmatched(hostNs, found)
 				return number, matched
@@ -1100,7 +1158,8 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 					break
 				camera = back
 				# (lastGrabStamp: as frametimes.npy has it, any earlier offset in)
-				resume = Resume(frameNumber, lastPulseNs, grabdata["lastGrabStamp"], grabdata["framePeriod"], lostAt)
+				resume = Resume(frameNumber, lastPulseNs, grabdata["lastGrabStamp"], grabdata["framePeriod"], lostAt,
+					cam_params.get("bufferSize"))
 				if gaps is not None:
 					gaps.Restart()
 				pulses.Restart() # its clock started again
@@ -1126,8 +1185,8 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 				# its timestamps carried on (Resume). By its pulse's time, from the next few frames too (Hold): its
 				# host time alone was late by as long as this process was held up as the frame came
 				held.extend(resume.Hold(cam, camera, frameNumber, grabResult, hostTime)[1:])
-				number, matched = resume.Number(resume.FirstPulse(cam, [(grabResult, hostTime)] + list(held)),
-					mine.Others)
+				back = [(grabResult, hostTime)] + list(held)
+				number, matched = resume.Number(resume.FirstPulse(cam, back), mine.Others, resume.Ahead(cam, back))
 				try:
 					stamp = cam.GetTimeStamp(grabResult)
 					stampOffset = resume.Offset(number, stamp)
@@ -1140,8 +1199,10 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 				grabdata["secondsGone"] += seconds
 				mine.Reconnected(len(grabdata["reconnects"]), grabdata["framesWhileGone"])
 				Say("{}: back, plugged in again after {:.1f} s: its frames go on from frame {} ({} frames while it was "
-					"gone){}.".format(cam_params["cameraName"], seconds, number, missed, "" if matched else
-					", numbered by its own last frame's time, {}: off if the trigger paused meanwhile".format(resume.why)))
+					"gone){}{}.".format(cam_params["cameraName"], seconds, number, missed, "" if matched else
+					", numbered by its own last frame's time, {}: off if the trigger paused meanwhile".format(resume.why),
+					", and maybe a few too high, as its first frames all came late (a busy computer?): campy-align goes by "
+					"when they came" if resume.allLate else ""))
 				frameNumber = number - 1
 				resume = None
 				mine.State(status.GRABBING)

@@ -801,6 +801,99 @@ def test_a_camera_back_is_numbered_as_the_others_when_its_process_is_held_up(mon
 	assert resume.Number(pulse(301) + 2_000_000, back.Others) == (302, True)
 
 
+class HeldUpRig:
+	"""
+	Another camera recording and one that is back, on a time of its own (nothing waits): the one that is back has its first frame
+	for pulse `first`, and its process is held up for held_s just as that frame comes, and for again_s once it has read two.
+	Every frame of either is there 2 ms after its pulse. The other camera's number of a pulse is the pulse's + 1.
+	"""
+
+	def __init__(self, monkeypatch, fps, held_s, again_s=0.0, first=301):
+		from campy import status
+		self.period, self.first, self.read, self.again_s, self.t0 = 1 / fps, first, 0, again_s, 10**15
+		rows = [0] * (2 * status.WIDTH)
+		self.other, self.mine = status.Camera(rows, 0), status.Camera(rows, 1)
+		self.other.State(status.GRABBING)
+		self.clock, self.others, self.now = unicam.PulseClock(), 0, 0.0
+		self.Go(first * self.period + 0.002 + held_s)
+		monkeypatch.setattr(unicam, "time", types.SimpleNamespace(monotonic=lambda: self.now, sleep=lambda s: self.Go(self.now + s)))
+		monkeypatch.setattr(unicam.clock, "HostNs", lambda: self.Host(self.now))
+
+	def Host(self, s):
+		return self.t0 + int(round(s * 1e9))
+
+	def Go(self, until):
+		while self.others * self.period + 0.002 <= until: # the other camera's process isn't held up
+			k = self.others
+			self.other.Frame(k + 1, 0, self.clock.Add(self.Host(k * self.period + 0.002), 5000.0 + k * self.period))
+			self.others += 1
+		self.now = max(self.now, until)
+
+	def GrabFrame(self, camera=None, frameNumber=None):
+		if self.read == 2:
+			self.Go(self.now + self.again_s)
+		k = self.first + self.read
+		self.Go(max(self.now + 1e-4, k * self.period + 0.002)) # there already, or waited for
+		self.read += 1
+		return k
+
+	def GetTimeStamp(self, k):
+		return (k - self.first) * self.period + 3.0 # its clock started again
+
+	def Back(self, buffers=100):
+		resume = unicam.Resume(100, self.Host(99 * self.period), 3.0, self.period, 0.0, buffers)
+		grab = self.GrabFrame()
+		held = resume.Hold(self, None, 100, grab, unicam.clock.HostNs())
+		assert [g for g, _ in held] == list(range(self.first, self.first + len(held))) # every frame, in order
+		number, matched = resume.Number(resume.FirstPulse(self, held), self.mine.Others, resume.Ahead(self, held))
+		return resume, held, number, matched
+
+
+@pytest.mark.parametrize("fps, held_s", [(30, 0.0), (30, 0.05), (30, 0.165), (30, 0.5), (30, 1.5), (60, 0.03), (60, 0.165),
+	(60, 0.78), (200, 0.0), (200, 0.03), (200, 0.23)])
+def test_a_camera_back_as_the_computer_is_held_up_has_the_others_number(monkeypatch, fps, held_s):
+	# Its first frames all come at once, each late. By the first 4 of them it was numbered too high for the rest of the
+	# recording: by 2 when held up for 0.165 s at 30 fps (a test on a busy computer, 29 December 2026)
+	rig = HeldUpRig(monkeypatch, fps, held_s)
+	resume, held, number, matched = rig.Back()
+	assert (number, matched, resume.allLate) == (302, True, False), (number, matched, len(held))
+	assert len(held) <= max(unicam.BACK_FRAMES, held_s * fps + 4) # no longer than it takes
+
+
+@pytest.mark.parametrize("fps", [30, 60, 200])
+def test_a_camera_back_held_up_twice_has_the_others_number(monkeypatch, fps):
+	# Two of its frames, of either hold-up, can be as late as each other: that isn't having caught up (at 60 fps, held up for
+	# 0.1 s and again for 0.12 s, it was numbered 5 too high)
+	for first in np.arange(0.0, 6.0, 0.5): # in frame periods
+		for again in np.arange(0.0, 12.0, 0.23):
+			with monkeypatch.context() as m:
+				resume, held, number, matched = HeldUpRig(m, fps, first / fps, again_s=again / fps).Back()
+			assert (number, matched, resume.allLate) == (302, True, False), (first, again, number, len(held))
+
+
+@pytest.mark.parametrize("buffers, most", [(100, 50), (20, 10), (4, 4), (None, 4)])
+def test_a_camera_back_never_holds_more_than_half_its_buffers(monkeypatch, buffers, most):
+	# Held frames keep the camera's buffers, and a FLIR camera with none left stops sending: held up for longer than that,
+	# the number can be too high, and it says so
+	rig = HeldUpRig(monkeypatch, 60, 1.6)
+	resume, held, number, matched = rig.Back(buffers)
+	assert len(held) == most and resume.allLate and matched and number > 302
+
+
+def test_a_camera_back_whose_trigger_stops_again_is_not_waited_for(monkeypatch):
+	# One frame, and no more: numbered by it, a few frame periods later
+	rig = HeldUpRig(monkeypatch, 30, 0.0)
+	first = rig.GrabFrame()
+	def None_(camera, frameNumber):
+		raise RuntimeError("no frame")
+	rig.GrabFrame = None_
+	resume = unicam.Resume(100, rig.Host(99 / 30), 3.0, 1 / 30, 0.0, 100)
+	start = rig.now
+	held = resume.Hold(rig, None, 100, first, unicam.clock.HostNs())
+	assert len(held) == 1 and rig.now - start < 0.3 and not resume.allLate
+	assert resume.Number(resume.FirstPulse(rig, held), rig.mine.Others, resume.Ahead(rig, held)) == (302, True)
+
+
 def test_the_other_cameras_counters_are_read_as_one_frames():
 	# status.Camera.Others pairs a camera's frame number with that frame's own pulse time: never one frame's number
 	# with the next one's time, while the camera thread is storing it, or when the next frame is stored as they are read
