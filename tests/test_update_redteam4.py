@@ -50,6 +50,14 @@ def test_stop_in_the_check_leaves_the_version_that_was_in_use(world): # noqa: F8
 
 # ---- contract, 2: a check that failed, and an end before the way back began
 
+# The first pip install -e does its work; the second, the way back's, is only just starting
+THE_WAY_BACK_STARTS = """if left:
+		open(flag, "w").write(str(left - 1))
+		if left == 1:
+			open(there, "w").close()
+			time.sleep(600)"""
+
+
 def broken_with_a_new_package(folder): # what is wrong shows only once the package is in: the preparation can't tell
 	needs("campynewdep")(folder)
 	with open(str(folder / "campy" / "bookmarks.py"), "a") as f:
