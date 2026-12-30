@@ -241,7 +241,7 @@ calibrations/
   rig-b_2026-12-29_14-30-05/
 ```
 
-- **The recording is there too**, so that it can be [calibrated again](#calibrating-again-from-the-shared-folder) as calibrat3 and campy improve, also once it is gone from the rig. It is stored once for each recording: `videos` in `stored.json` names the folder it is in. The calibration recordings here took 40 to 190 MB each.
+- **The recording is there too**, so that it can be [calibrated again](#calibrating-again-from-the-shared-folder) as calibrat3 and campy improve, also once it is gone from the rig. It is stored once for each recording: `videos` in `stored.json` names the folder it is in. Nine past ones here took 29 to 179 MB each.
 - **No cage.** It is made later and can be drawn again at any time, so a copy of it would go out of date without anyone noticing.
 - **Nothing there is ever replaced.** The same calibration again is left as it is. A different one of the same name (the same recording calibrated again) goes beside it, as `rig-a_2026-12-29_14-30-05_2`.
 - **Never half there.** The files are written into a folder whose name starts with a dot, read back and compared, and only then get their folder's name. Leave out names that start with a dot when you list the folder.
