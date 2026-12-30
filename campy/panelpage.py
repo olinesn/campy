@@ -183,7 +183,7 @@ select{font:inherit;padding:.375em .5em;border-radius:8px;border:1px solid var(-
   <p class="muted">Each one is complete, in a folder of its own. Switching takes a minute or two and changes only which one is used: your configs, recordings, calibrations and models stay as they are, and you can switch back at any time.</p>
   <ul id="verslist"></ul><div id="verserr" class="err"></div></div>
 <div id="upd" class="card upd" role="status" hidden><h2 id="updtitle"></h2><div id="updbody"></div>
-  <div class="row" style="margin-top:.5rem"><button id="updyes" class="go" hidden></button><button id="updno" hidden></button><button id="updback" hidden></button>
+  <div class="row" style="margin-top:.5rem"><button id="updyes" class="go" hidden></button><button id="updno" hidden></button><button id="updback" hidden></button><select id="updpick" style="width:auto" aria-label="The version to go back to" hidden></select>
     <a id="updwhat" target="_blank" rel="noopener noreferrer" hidden>What changed</a><a id="updhow" target="_blank" rel="noopener noreferrer" hidden>What to do</a></div>
   <div id="upderr" class="err"></div></div>
 <div id="gone" class="card gone" hidden><h2 id="gonetitle"></h2><p id="gonetext" class="muted"></p></div>
@@ -505,7 +505,7 @@ function render(s){
   renderTypes(TY, st, s);
   renderNewer(s.update, st, s.orphan || !$("left").hidden || s.update_page || s.updated, s.versions || []);
   renderVersions(s.versions || [], s.update, st);
-  renderUpdate(s.update_page, s.updated, st);
+  renderUpdate(s.update_page, s.updated, st, s.versions || []);
   $("stop").textContent = stopArmed ? "Stop now, without closing" : (stopAsked(s) ? "Stopping…" : "Stop");
   const DP = s.devices && s.devices.plan ? s.devices.pico : null;
   if(DP){ // a Pico's session: its time against its plan (campy's recTimeInSec is camera time, not the clock's)
@@ -738,19 +738,24 @@ function updText(P, E){ // the card's title and its body (HTML), for a version b
   return ["Switching to campy "+E.to+" didn't finish", "<p>"+esc(E.why)+"</p><p>A Python environment may be without campy now. Both versions are complete on this computer: "+(E.back ? "press Go back to "+esc(E.back.version)+" before you record" : "ask for help before you record, with the log")+".</p>"+(E.command ? "<p class='muted'>If that doesn't work, close the panel and type this in a terminal, with campy's environment active: <span class='mono'>"+esc(E.command)+"</span></p>" : "")+log];
 }
 let updSig = "";
-function renderUpdate(P, E, st){
+function backTo(E, V){ // the versions that Go back offers: the one before, first chosen, and with more than two here all the others
+  return [E.back].concat(V.filter(v => v.version != E.to && v.folder != E.back.folder));
+}
+function renderUpdate(P, E, st, V){
   const show = formShown(st) && (P || E); $("upd").hidden = !show; if(!show) return;
-  const sig = JSON.stringify([P, E]); if(sig == updSig) return; updSig = sig;
+  const sig = JSON.stringify([P, E, V]); if(sig == updSig) return; updSig = sig;
   const [title, body] = updText(P, P ? null : E), done = !P;
   $("updtitle").textContent = title; $("updbody").innerHTML = body; $("upderr").textContent = "";
   $("upd").classList.toggle("bad", done ? !E.ok : P.state=="refused");
   $("updyes").hidden = !(P && P.state=="ready"); $("updyes").textContent = P ? "Use "+P.to+" now" : "";
   // (A switch that didn't finish has no OK: it stays said until every environment has a whole campy)
   $("updno").hidden = P ? P.state=="closing" : !E.sure; $("updno").textContent = done || P.state=="refused" ? "OK" : P.state=="preparing" ? "Cancel" : "Not now";
-  $("updback").hidden = !(done && E.back); $("updback").textContent = done && E.back ? "Go back to "+E.back.version : "";
+  const to_ = done && E.back ? backTo(E, V) : [], many = to_.length > 1; // a list where there is a choice, else the button says which
+  $("updback").hidden = !to_.length; $("updback").textContent = many ? "Go back to" : to_.length ? "Go back to "+to_[0].version : "";
+  $("updpick").hidden = !many; $("updpick").innerHTML = to_.map((v, i) => '<option value="'+esc(v.folder)+'">'+esc(v.version)+(many && !i ? " (used before)" : "")+"</option>").join("");
   const to = done ? (E.kind=="back" ? null : E.to) : P.kind=="back" ? null : P.to; $("updwhat").hidden = !to; if(to) $("updwhat").href = RELEASES + to;
   $("updhow").hidden = !(P && P.state=="refused"); if(P && P.help) $("updhow").href = P.help;
-  for(const b of ["updyes","updno","updback"]) $(b).disabled = false;
+  for(const b of ["updyes","updno","updback","updpick"]) $(b).disabled = false;
 }
 // TAB.updating: when this tab last knew that campy is being updated (ms): the panel is closed meanwhile, and not gone
 function renderUpdating(U){ // campy/updater.py's own answers, while the panel is closed
@@ -760,7 +765,7 @@ function renderUpdating(U){ // campy/updater.py's own answers, while the panel i
     (U.back ? "<p class='err'>That didn't work: "+esc(U.back)+"</p><p>Going back to campy "+esc(U.from)+"…</p>" : "")+
     "<p class='muted note'>Closing this page doesn't stop it. Its log: "+esc(U.log||"")+"</p>";
   $("upd").classList.toggle("bad", !!U.back);
-  for(const b of ["updyes","updno","updback","updwhat","updhow"]) $(b).hidden = true;
+  for(const b of ["updyes","updno","updback","updpick","updwhat","updhow"]) $(b).hidden = true;
 }
 function formShown(st){ return st=="ready" || st=="done" || st=="failed"; } // the start form, above
 function afterNext(st){
@@ -1264,12 +1269,12 @@ $("closenow").onclick = async () => {
   if(!confirm("Close the panel now? The recordings not copied yet stay on this computer; each one's post.log says how to copy it by hand.")) return;
   const e = await post("/close", {leave: true}); if(e){ alert(e); return; } closedPage(); };
 async function upd(path, b){ // one of the card's buttons
-  for(const x of ["updyes","updno","updback"]) $(x).disabled = true;
-  const e = await post(path, b); if(e){ $("upderr").textContent = e; for(const x of ["updyes","updno","updback"]) $(x).disabled = false; } else { updSig = ""; tick(); } }
+  for(const x of ["updyes","updno","updback","updpick"]) $(x).disabled = true;
+  const e = await post(path, b); if(e){ $("upderr").textContent = e; for(const x of ["updyes","updno","updback","updpick"]) $(x).disabled = false; } else { updSig = ""; tick(); } }
 $("newergo").onclick = async () => { $("newergo").disabled = true; const e = await post("/update"); $("newergo").disabled = false; if(e) alert(e); tick(); };
 $("updyes").onclick = () => upd("/update-now");
 $("updno").onclick = () => upd((last||{}).update_page ? "/update-cancel" : "/update-seen");
-$("updback").onclick = () => upd("/update-use", {folder: (((last||{}).updated||{}).back||{}).folder}); // it says what that changes, and asks
+$("updback").onclick = () => upd("/update-use", {folder: $("updpick").value}); // it says what that changes, and asks
 $("version").onclick = () => { versOpen = !versOpen; versSig = ""; $("verserr").textContent = ""; tick(); };
 $("newerskip").onclick = async () => { const e = await post("/update-skip"); if(e) alert(e); tick(); };
 $("keep").onclick = () => { $("stopdlg").hidden = true; };

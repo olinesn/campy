@@ -134,7 +134,7 @@ Press **Use 2.16.0 now**. The panel closes, the page shows each step, and the pa
 
 ### Going back, and switching between versions
 
-**Right after switching,** the panel's page has a button for it: **Go back to 2.15.0**.
+**Right after switching,** the panel's page has a button for it: **Go back to 2.15.0**. With more than two versions on the computer, it is a list to pick from, with the one you used before already chosen.
 
 **At any later time,** click the version number at the top right of the panel's page. It lists every version on this computer, says which is in use, and has a **Use** button for each of the others:
 

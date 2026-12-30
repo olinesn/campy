@@ -405,12 +405,12 @@ def test_a_copy_that_cant_simply_move_forward_is_refused_and_left_alone(world, n
 	world.Release("99.1.0", lambda folder: (folder / "campy" / "newer.py").write_text("# campy's\n"))
 	do, said = REFUSED[name]
 	do(world)
-	before = everything(world.clone)
+	before, there = everything(world.clone), updater.About(str(world.clone))["version"]
 	with pytest.raises(updater.Refused) as e:
 		world.Prepare("99.1.0")
 	assert said in str(e.value) and "secret" not in str(e.value)
 	assert everything(world.clone) == before and world.Versions() == [OLD]
-	assert [v["version"] for v in updater.Versions(str(world.clone))] == (["99.1.0", OLD] if name == "no package index" else [OLD])
+	assert [v["version"] for v in updater.Versions(str(world.clone))] == (["99.1.0", OLD] if name == "no package index" else [there])
 	assert not list(world.tmp.glob("*-versions/*" + updater.PART + "*"))
 	assert [n for n in os.listdir(updater.Folder()) if n[0].isdigit()] == [] if os.path.isdir(updater.Folder()) else True
 
@@ -1021,6 +1021,31 @@ function formShown(st){ return st == "ready"; }
 const post = async (path, b) => { posts.push([path, b || null]); return null; }, tick = () => {};
 let versOpen = false, versSig = "";
 """
+
+
+@pytest.mark.parametrize("others", [1, 2, 3])
+def test_go_back_is_a_list_where_there_is_more_than_one_version_to_go_back_to(others):
+	script, fns = page_functions("esc", "tag", "updText", "backTo", "renderUpdate")
+	V = [{"version": "2.16.0", "folder": "/c/2.16.0", "now": True}] + [{"version": v, "folder": "/c/" + v, "now": False} for v in
+		("2.15.0", "2.14.0", "2.13.1")[:others]]
+	# From 2.14.0 where it is here: the one used before is chosen, though it isn't the newest of the others
+	before = V[min(2, others)]
+	E = {"kind": "update", "ok": True, "sure": True, "from": before["version"], "to": "2.16.0", "at": "2.16.0", "lost": [], "log": "l",
+		"back": {"version": before["version"], "folder": before["folder"]}}
+	got = run_node(r"""
+const els = {}, $ = id => els[id] ||= {classList: {toggle(){}}};
+const RELEASES = "r", AGAIN = "click the version number"; let updSig = "";
+function formShown(st){ return st == "ready"; }
+""" + fns + "\nconst E = " + json.dumps(E) + ", V = " + json.dumps(V) + r""";
+renderUpdate(null, E, "ready", V);
+const options = [...$("updpick").innerHTML.matchAll(/<option value="([^"]*)">([^<]*)/g)].map(m => [m[1], m[2]]);
+console.log(JSON.stringify([$("updback").hidden, $("updback").textContent, $("updpick").hidden, options]));
+""")
+	if others == 1:
+		assert got == [False, "Go back to 2.15.0", True, [["/c/2.15.0", "2.15.0"]]]
+	else:
+		rest = [v for v in ("2.15.0", "2.13.1")[:others - 1]]
+		assert got == [False, "Go back to", False, [["/c/2.14.0", "2.14.0 (used before)"]] + [["/c/" + v, v] for v in rest]]
 
 
 def test_the_page_lists_the_versions_and_offers_the_new_one_beside_them():

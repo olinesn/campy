@@ -373,7 +373,7 @@ def test_the_page_a_message_sends_people_to_has_that_heading(url):
 
 def test_the_page_says_it_only_while_nothing_records():
 	script, fns = page_functions("renderNewer", "formShown")
-	assert 'renderNewer(s.update, st, s.orphan || !$("left").hidden || s.update_page || s.updated)' in script
+	assert 'renderNewer(s.update, st, s.orphan || !$("left").hidden || s.update_page || s.updated, s.versions || [])' in script
 	assert script.index("renderDevices(s, st);") < script.index("renderNewer(s.update") # which sets "left"
 	out = run_node("""
 const E = {}; const $ = id => E[id] = E[id] || {hidden: false};

@@ -365,7 +365,8 @@ class FromPage:
 		with self.lock:
 			chosen = None
 			if folder is not None:
-				chosen = next((v for v in Here() if v["folder"] == folder and not v["now"]), None)
+				# After a switch that didn't finish, this panel's own version too: it isn't every environment's
+				chosen = next((v for v in Here() if v["folder"] == folder and (not v["now"] or Halfway())), None)
 				if chosen is None:
 					return "That version isn't on this computer any more, or is the one in use."
 			elif self.watch.notice is None:

@@ -130,9 +130,8 @@ def test_after_a_cut_off_switch_was_taken_back_the_page_offers_the_release_again
 	page = update.FromPage(watch, lambda: None)
 	page.panel = lambda: None
 	assert "didn't finish" in page.Ask() # nothing new before that is mended
-	assert page.Ask(folder=str(world.clone)) == "That version isn't on this computer any more, or is the one in use." # by what this one is
-	monkeypatch.setattr(manifest, "CampyRoot", lambda: str(world.Folder("99.1.0"))) # the panel of the environment that has the new one
-	assert page.Ask(folder=update.Ended()["back"]["folder"]) is None # the page's Go back
+	assert page.Ask(folder=str(world.tmp)) == "That version isn't on this computer any more, or is the one in use."
+	assert page.Ask(folder=update.Ended()["back"]["folder"]) is None # the page's Go back: to this panel's own version, which the other one lacks
 	wait_for(lambda: page.state["state"] != "preparing")
 	assert page.state["state"] == "ready", page.state
 	assert page.Now() is None
@@ -295,7 +294,7 @@ def test_github_is_asked_once_a_day_when_the_answer_cant_be_kept(home, monkeypat
 @pytest.fixture(params=[True, False], ids=["with a list of its files", "without one"])
 def system_package(world, request): # noqa: F811
 	"""The environment sees extra 1.0 in a folder that isn't its own and that this user can't write to, as /usr/lib/python3/dist-packages."""
-	python = world.Env()
+	python = world.Env(packages=True) # all of campy's list: a new package of it is wanted here
 	outside = world.tmp / "usr-lib-python3-dist-packages"
 	outside.mkdir()
 	folder = world.Wheel("extra", "1.0")
@@ -546,7 +545,9 @@ def cut_off_in_pip(world, site, job): # noqa: F811
 	print("left by the killed pip:", [n for n in os.listdir(site) if "ampy" in n])
 	assert any(n.startswith("~ampy-") for n in os.listdir(site))
 	stale(*updater.Both(job))
-	assert updater.Unfinished(str(world.clone))
+	# The other version is all there, its list of files too: that is a switch that got to its end, and is said to be one
+	assert updater.Unfinished(str(world.clone)) is None and updater.Last(str(world.clone))["at"] == job["to"]["version"]
+	world.now = job["to"]["folder"]
 
 
 def prepared(world, back): # noqa: F811
@@ -562,24 +563,18 @@ def prepared(world, back): # noqa: F811
 
 
 @POSIX
-def test_a_way_back_cut_off_in_pip_can_be_finished(world): # noqa: F811
-	site, version = prepared(world, back=True)
-	code, last = world.Run(world.Prepare(version))
-	assert last["ok"], world.out
-	cut_off_in_pip(world, site, world.Back())
-	code, last = world.Run(world.Back()) # as the page and campy-update say to
-	assert last["ok"] and last["at"] == OLD, "C3: campy can't be taken back to {} any more: {}".format(OLD, last["why"])
-
-
-@POSIX
-def test_an_update_works_after_one_that_was_cut_off_in_pip_and_taken_back(world): # noqa: F811
-	site, version = prepared(world, back=False)
-	cut_off_in_pip(world, site, world.Prepare(version))
-	world.now = str(world.Folder(version))
-	code, last = world.Run(world.Back())
-	assert last["ok"] and last["at"] == OLD, world.out
-	code, last = world.Run(world.Prepare(version))
-	assert last["ok"] and last["at"] == version, "C2/C3: a release that works here can't be installed any more: {}".format(last["why"])
+@pytest.mark.parametrize("back", [False, True], ids=["to the new version", "back"])
+def test_versions_can_be_switched_after_a_switch_that_was_cut_off_as_pip_tidied_up(world, back): # noqa: F811
+	# What the killed pip leaves, ~ampy-2.14.0.dist-info, is taken for campy's own record by Python, and came first
+	site, version = prepared(world, back=back)
+	if back:
+		assert world.Run(world.Prepare(version))[1]["ok"], world.out
+	cut_off_in_pip(world, site, world.Back() if back else world.Prepare(version))
+	assert world.Runs() == ["clone" if back else version]
+	for folder in ([world.Folder(version), world.clone] if back else [world.clone, world.Folder(version)]):
+		code, last = world.Run(world.Prepare(folder=folder))
+		assert last["ok"], "C2/C3: no version can be used any more: {}".format(last["why"])
+		assert not [n for n in os.listdir(site) if n.startswith("~ampy")]
 
 
 # ---- lifecycle, 2
