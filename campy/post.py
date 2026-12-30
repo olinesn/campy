@@ -74,6 +74,9 @@ calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibra
          whose worst camera is over 1 px off, is refused: the step fails, and
          live tracking doesn't start with it, nor with an older one by itself
          (campy/calibrate.py's Newest).
+         With post: store_calibrations:, it is then stored in that shared
+         folder too (campy/calibrationstore.py), which the step waits for at
+         most 10 s: what can't be stored yet is tried again by the panel.
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
          no cage yet (post: cage: {size: [W, D]}, inches): so the first
@@ -900,7 +903,7 @@ def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None):
 	<checkout>, board: {...}, target: 300, browser: chrome}). Failed when there is none, and when it was refused: what to
 	do is said with it.
 	"""
-	from campy import calibrate
+	from campy import calibrate, calibrationstore
 	videos = calibrate.CalibrationVideos(folder)
 	if not videos:
 		return "skipped", "not a calibration recording"
@@ -914,27 +917,36 @@ def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None):
 		fraction = next((f for word, f in (("board found", 0.45), ("positions", 0.75), ("made ", 1.0), ("cameras (", 0.1))
 			if word in text), None)
 		log.Progress("  " + text, fraction)
+	def shared(summary):
+		# Into the shared folder: where it is there, or that it waits, the panel says as it is by then (InSteps). Only one that
+		# doesn't even wait is said in the step's result
+		text = calibrationstore.Keep(folder, summary, settings.get("store_calibrations"), log.Say)
+		return "; " + text if text.startswith(calibrationstore.LOST) else ""
 	try:
 		summary = calibrate.Calibrate(folder, options.get("calibrat3"), board=options.get("board"),
 			target=options.get("target", calibrate.DEFAULT_TARGET), browser=options.get("browser", "chrome"),
 			say=say, force=True, stop=stop, ffmpeg=Ffmpeg(ffmpeg or settings.get("ffmpeg")))
-	except calibrate.CalibrateError as e:
+	except Exception as e:
+		lost = shared(e)
+		if not isinstance(e, calibrate.CalibrateError):
+			raise
 		if calibrate.Stands(folder):
 			return "failed", "not calibrated again: {}. The calibration made of this recording before is still there, and is " \
 				"used".format(e)
-		return "failed", "no calibration: {}. The recording may be fine: tell the person in charge of the rig. {}".format(e,
-			AfterRefused())
+		return "failed", "no calibration: {}. The recording may be fine: tell the person in charge of the rig. {}{}".format(e,
+			AfterRefused(), lost)
+	lost = shared(summary)
 	untold = "whether a camera lost a frame couldn't be told: {}".format(summary["frames_untold"]) if summary.get(
 		"frames_untold") else ""
 	if not summary["ok"]:
-		return "failed", "{}: {}{}. {}".format("refused" if summary.get("refused") else "incomplete", summary.get("why"), " (" +
-			untold + ")" if untold else "", AfterRefused())
+		return "failed", "{}: {}{}. {}{}".format("refused" if summary.get("refused") else "incomplete", summary.get("why"), " (" +
+			untold + ")" if untold else "", AfterRefused(), lost)
 	cams, doubt = summary["cameras"], calibrate.Doubt(summary)
 	worst = max(cams, key=lambda n: cams[n]["median_px"])
 	return "done", "calibration.toml for {} cameras, by calibrat3{}: reprojection median {:.2f} px, worst {} {:.2f} px " \
-		"({:.0f} s){}".format(len(cams), ", from matched copies of the videos, as {}".format(calibrate.LostText(summary[
+		"({:.0f} s){}{}".format(len(cams), ", from matched copies of the videos, as {}".format(calibrate.LostText(summary[
 		"lost_frames"])) if summary.get("videos") == "matched" else "", summary["median_px"], worst,
-		cams[worst]["median_px"], summary["seconds"], ("; " + untold if untold else "") + (". {} Record the calibration again"
+		cams[worst]["median_px"], summary["seconds"], "; " + untold if untold else "", lost + (". {} Record the calibration again"
 		.format(doubt["says"]) if doubt else ""))
 
 

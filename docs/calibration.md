@@ -232,6 +232,62 @@ Each computer that records needs, once:
 
 **The Dell Pro Max Slim FCS1250, 10 November 2026** (4 FLIR Blackfly S, H.265 on Quick Sync, the Pico's pulses at 10 fps for 60 s): the first calibration made by the panel itself on that computer, headless Chrome decoding the H.265 videos on Windows. It took 47 s: the board in 251–253 of 300 sampled frames on each camera, each camera's reprojection error 0.07–0.08 px at the median and 0.20–0.23 px at p95. Against the calibration of 26 October, once each camera was compared under its own serial number: the lenses agreed (focal lengths within 0.5%, image centres within 2.2 px), and so did the distances between three of the cameras (within 1.4 mm). The fourth camera's distances to the others had changed by 5–15 cm: it had been moved since, and the October calibration no longer held for it.
 
+### Stored for everyone: one shared folder
+
+With `post: store_calibrations:`, every calibration made on the computer is also stored, by itself, in one shared folder on network storage, for everyone who can open that folder. It stays in the recording's folder too, and the `copy` step works as before. Off when unset. Put it in the rig profile, beside `calibrate`:
+
+```yaml
+post:
+  calibrate:
+    calibrat3: 'C:\campy_data\live\calibrat3'
+  store_calibrations: '\\server\lab\calibrations'
+  # or with a name for the rig (default: the computer's name):
+  # store_calibrations: {to: '\\server\lab\calibrations', rig: rig-a}
+```
+
+- **Make the folder first.** campy doesn't make it, so that a wrong address is noticed. Once the address is put right in the config, what waited for the wrong one goes to the right one.
+- **It can't be the folder that `live: calibration:` names.** The shared one holds every rig's calibrations, and live tracking could take another rig's, so it doesn't start with it. It can use one `calibration.toml` in there that you name.
+
+**What is stored:** one folder for each calibration, named by the rig and by the recording's date and time.
+
+```
+calibrations/
+  rig-a_2026-12-29_14-30-05/
+    calibration.toml            the calibration
+    board.toml                  the board it was made with
+    calibration_summary.json    each camera's error; "ok": true
+    calibration_coverage.json   how well each camera saw the board (when the viewer was open)
+    stored.json                 the rig, the recording, when it was made, its cameras; "refused": null
+  rig-b_2026-12-29_14-30-05/
+```
+
+- **No videos and no cage.** The cage is made later and can be drawn again at any time, so a copy of it would go out of date without anyone noticing.
+- **Nothing there is ever replaced.** The same calibration again is left as it is. A different one of the same name (the same recording calibrated again) goes beside it, as `rig-a_2026-12-29_14-30-05_2`.
+- **Never half there.** The files are written into a folder whose name starts with a dot, read back and compared, and only then get their folder's name. Leave out names that start with a dot when you list the folder.
+
+**One that isn't good enough is not stored, but the folder says so.** That is a calibration that was [refused](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused), or lacks a camera, or could not be made. If it were only missing there, people would take the rig's older one for its newest.
+- **Nothing was stored from that recording before:** it gets a folder of its own with `REFUSED.txt` (why, in words), `calibration_summary.json` (`"ok": false` and why) and `stored.json` (when and why, under `refused`), and no calibration.
+- **One was stored from that recording before** (it was calibrated again, and then refused): that one is marked. Its `calibration.toml` becomes `calibration.refused.toml`, and the same three files say why.
+
+**For a program that reads the folder:**
+- Use a calibration only when `calibration.toml` is there and `calibration_summary.json` says `"ok": true`.
+- A rig's newest is the one with the latest `recorded`, then the latest `made`, among those with its name in `stored.json`'s `rig`. If that one is not `ok`, say so and let a person choose. Don't go on to an older one by itself: a camera may have moved since.
+
+**When the shared folder can't be reached,** nothing waits for it: the step after the recording goes on after at most 10 s, and recording and live tracking don't use it at all. The calibration waits on this computer (in `~/.campy/status/calibrations-waiting`), even if its recording is deleted meanwhile. campy tries again every 5 minutes while the panel is open, and whenever another calibration is made.
+
+**What the panel says:**
+
+| Where | It says | What to do |
+|---|---|---|
+| **Steps after the recording**, the line `Calibration (calibrat3)` | `stored in the shared folder too, as ...` | Nothing |
+| The same line | `not stored in the shared folder, as it isn't good enough` | Record the calibration again |
+| The same line | `not in the shared folder yet`, and why | Nothing at once. The line changes by itself once it is stored |
+| The checks, **Shared calibrations** (yellow) | How many wait, since when, and why | If it stays for more than a day, see whether you can open the shared folder on that computer. On Windows, open it once in File Explorer |
+| The same line | `NOT stored in the shared folder, and it won't be by itself` | This computer couldn't keep it (its disk is full, say). Make room, then store it by hand (below) |
+| The step's line or the checks | `on this computer's own disk: is the share connected?` | The share isn't connected, and its empty folder took the files. Connect it, then store them again (below) |
+
+By hand, `campy-calibrate` stores what it makes in the folder that the recording's own config names, or in `--store <folder>`. `campy-calibrate <recording folder> --store-only` makes nothing: it stores the calibration that is there already, and tries again whatever still waits. One from before campy refused calibrations over 1 px is not stored when it is over that.
+
 ### The cage, made by itself too
 
 With the `cage` step on, nobody draws the cage. The first live recording after each new calibration makes it, and every later recording with that calibration uses it. Put it in the rig profile, beside `calibrate`, on a rig whose box has a 1-inch grid on its floor and walls:

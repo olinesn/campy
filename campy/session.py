@@ -197,6 +197,11 @@ POST = {
 		"calibration.toml: {calibrat3: <its checkout>, board: {board_x: 14, board_y: 9, square_length: 20, "
 		"marker_length: 15, marker_bits: 5, dict_size: 1000}, target: 300 (frames sampled), browser: chrome} "
 		"(campy/calibrate.py); {} (the default): off"),
+	"store_calibrations": ((str, dict), "", "a shared folder (on network storage) that every calibration made here is stored "
+		"in too, for everyone who can open it: <the folder>/<rig>_<date>_<time>/ with calibration.toml, board.toml and its "
+		"summary, no videos (campy/calibrationstore.py); or {to: <the folder>, rig: <the name to store them under; default: "
+		"the computer's>}. One that isn't good enough isn't stored, only said there; while the folder can't be reached they wait, and nothing "
+		"waits for them. \"\" (the default): off"),
 	"cage": ((dict, bool), {}, "for a box with a 1-inch grid: when campy-live tracked the recording in 3D with a "
 		"calibration that has no cage yet, campy-cage makes it from the recording's videos (campy/cagegrid.py), so the "
 		"first recording after each new calibration makes the cage for every later one: {size: [W, D] (the floor, "
@@ -463,6 +468,11 @@ class Config:
 			post.CageOptions(self.post["cage"])
 		except ValueError as e:
 			raise SessionError("post.cage: {}.".format(e))
+		from campy import calibrationstore
+		try:
+			calibrationstore.Options(self.post["store_calibrations"], live=(self.live or {}).get("calibration"))
+		except ValueError as e:
+			raise SessionError("post.store_calibrations: {}.".format(e))
 		for name, keys in DeviceSections().items():
 			setattr(self, name, Section(name, sections[name], keys) if name in sections else None)
 		self.CheckPicker()
@@ -630,6 +640,9 @@ def LiveCalibration(where):
 		raise SessionError("live: calibration: {} holds no calibration campy-calibrate made whole (a recording folder "
 			"with calibration.toml and calibration_summary.json saying ok). Record one (videoFilename with "
 			"\"calibration\" in it, post: calibrate: on), or name a calibration.toml.".format(where))
+	from campy import calibrationstore
+	if calibrationstore.FromShared(path):
+		raise SessionError("live: calibration: {}.".format(calibrationstore.NOT_LIVE.format(where)))
 	return path
 
 
