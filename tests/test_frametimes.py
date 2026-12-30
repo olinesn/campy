@@ -880,18 +880,23 @@ def test_a_camera_back_never_holds_more_than_half_its_buffers(monkeypatch, buffe
 	assert len(held) == most and resume.allLate and matched and number > 302
 
 
-def test_a_camera_back_whose_trigger_stops_again_is_not_waited_for(monkeypatch):
-	# One frame, and no more: numbered by it, a few frame periods later
-	rig = HeldUpRig(monkeypatch, 30, 0.0)
-	first = rig.GrabFrame()
-	def None_(camera, frameNumber):
-		raise RuntimeError("no frame")
-	rig.GrabFrame = None_
+@pytest.mark.parametrize("frames, held_s", [(1, 0.0), (2, 0.0), (3, 0.0), (2, 0.1), (3, 0.1)])
+def test_a_camera_back_whose_trigger_stops_again_is_not_waited_for(monkeypatch, frames, held_s):
+	# A few frames, and no more: numbered by them, a few frame periods later. That they were late is said only when they were
+	# (on time, two of them were said to be: architect review)
+	rig = HeldUpRig(monkeypatch, 30, held_s)
+	first, grab = rig.GrabFrame(), rig.GrabFrame
+	def Few(camera, frameNumber):
+		if rig.read == frames:
+			raise RuntimeError("no frame")
+		return grab()
+	rig.GrabFrame = Few
 	resume = unicam.Resume(100, rig.Host(99 / 30), 3.0, 1 / 30, 0.0, 100)
 	start = rig.now
 	held = resume.Hold(rig, None, 100, first, unicam.clock.HostNs())
-	assert len(held) == 1 and rig.now - start < 0.3 and not resume.allLate
-	assert resume.Number(resume.FirstPulse(rig, held), rig.mine.Others, resume.Ahead(rig, held)) == (302, True)
+	assert len(held) == frames and rig.now - start < 0.4 and resume.allLate == (held_s > 0)
+	if not held_s:
+		assert resume.Number(resume.FirstPulse(rig, held), rig.mine.Others, resume.Ahead(rig, held)) == (302, True)
 
 
 def test_the_other_cameras_counters_are_read_as_one_frames():

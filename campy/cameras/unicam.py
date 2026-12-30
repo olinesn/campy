@@ -958,7 +958,7 @@ class Resume:
 			held.append((grab, clock.HostNs()))
 			self.Lag(cam, *held[-1], lags)
 			deadline = time.monotonic() + wait
-		self.allLate = len(lags) > 1 and not self.Agree(lags)
+		self.allLate = not self.Agree(lags)
 		return held
 
 	def Lag(self, cam, grab, hostNs, lags):
@@ -969,7 +969,7 @@ class Resume:
 			pass # no timestamp
 
 	def Agree(self, lags):
-		# Whether some of the held frames, BACK_AGREE in a row, came as soon after their pulses as the soonest: then this
+		# Whether some of the held frames, BACK_AGREE in a row (all of them, when no more came), came as soon after their pulses as the soonest: then this
 		# process was reading them as they came. Not any that far apart: two read at once in two hold-ups can be as late as
 		# each other. Without timestamps nothing says
 		if not lags:
@@ -977,7 +977,7 @@ class Resume:
 		row, most = 0, min(lags) + BACK_NEAR * self.period * 1e9
 		for lag in lags:
 			row = row + 1 if lag < most else 0
-			if row == BACK_AGREE:
+			if row == min(BACK_AGREE, len(lags)):
 				return True
 		return False
 
