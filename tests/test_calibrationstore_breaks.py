@@ -13,7 +13,7 @@ import threading
 import pytest
 
 from campy import calibrate, calibrationstore as store, copycheck, panel, post, session
-from test_calibrationstore import FOUR, Clock, Make, Names, POSIX, Read, Recorded, calibrat3, share # noqa: F401 (fixtures)
+from test_calibrationstore import AGAIN, Clock, Make, Names, POSIX, Read, Recorded, calibrat3, share # noqa: F401 (fixtures)
 
 NAME = "rig-a_2026-12-29_14-30-05"
 
@@ -317,7 +317,7 @@ def Whole(share):
 		said, summary = store.ReadJson(str(there / "stored.json")), store.ReadJson(str(there / "calibration_summary.json"))
 		assert said and summary, name
 		if (there / "calibration.toml").exists():
-			assert set(FOUR) <= set(Names(there)) and summary["ok"] is True
+			assert set(AGAIN) <= set(Names(there)) and summary["ok"] is True
 			assert store.Sha256(str(there / "calibration.toml")) == said["calibration_sha256"]
 
 

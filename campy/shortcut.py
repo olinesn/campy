@@ -32,6 +32,8 @@ import argparse, os, re, shlex, subprocess, sys
 
 
 def Desktop():
+	if os.environ.get("CAMPY_DESKTOP"): # the tests': nothing on the real one
+		return os.environ["CAMPY_DESKTOP"]
 	if sys.platform == "win32":
 		try:
 			out = subprocess.run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
@@ -92,6 +94,7 @@ def Mac(path, python, arguments, folder, name):
 
 def Make(config, name=None, folder=None, extra=(), python=None):
 	"""Makes the shortcut; returns the paths it wrote. config: a config, or a folder of configs."""
+	from campy import manifest
 	config = os.path.abspath(config)
 	many = os.path.isdir(config)
 	if not many and not os.path.isfile(config):
@@ -101,7 +104,8 @@ def Make(config, name=None, folder=None, extra=(), python=None):
 	folder = folder or Desktop()
 	os.makedirs(folder, exist_ok=True)
 	python = python or Python()
-	arguments = ["-m", "campy.session", "panel", config] + list(extra)
+	# -P: the installed campy, whichever version is in use, and not that of the folder it starts in, often campy's own
+	arguments = (["-P"] if manifest.PackageVersion("campy") else []) + ["-m", "campy.session", "panel", config] + list(extra)
 	where = config if many else os.path.dirname(config) # relative paths in a config (videoFolder) mean what they mean
 	# beside it
 	paths = []

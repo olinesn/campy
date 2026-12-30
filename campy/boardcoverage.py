@@ -33,10 +33,17 @@ Between cameras: the views each pair shares (MIN_COMMON corners in both, as
 calibrat3 asks), and whether a chain of pairs with enough of them joins every
 camera: calibrat3 places each camera from its neighbour in that chain.
 
-A camera that loses a frame, or isn't on the others' trigger (Slips), spoils
-the recording, whatever the board does: calibrat3 pairs the videos by frame
-number, so from there on it pairs that camera's pictures with the wrong ones
-of the others. The coverage then says which camera, and to record again.
+A camera that loses a frame, or isn't on the others' trigger (Slips), can
+spoil the recording, whatever the board does: calibrat3 pairs the videos by
+frame number, so from there on it pairs that camera's pictures with the wrong
+ones of the others. The coverage then says which camera, and to record again.
+(Always for a frame lost at the start, hardly ever for one lost in the second
+half: docs/calibration.md has the numbers.)
+
+Not judged: how strong the chain of pairs is. Two halves of the cameras joined
+by one pair pass with 10 views. The worst camera is then typically 0.2 px off,
+twice a whole recording's, and calibrat3's own error doesn't show it
+(docs/calibration.md, "What the coverage can't see").
 
 Judge says what is missing, and "enough" when nothing is. Its limits are
 in LIMITS, with where they come from.

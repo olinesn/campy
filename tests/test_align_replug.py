@@ -9,13 +9,13 @@ campy's own (unicam.PulseClock, unicam.Resume), its files frametimes.FrameTimes'
 waits, but in the last test, a real recording of emulated cameras.
 """
 
-import csv
+import csv, subprocess
 
 import numpy as np
 import pytest
 
 import test_triggercheck as made
-from campy import align, frametimes, match
+from campy import align, frametimes, match, segments
 from campy.cameras import unicam
 from test_align import HOST0, aligned, ratcam, write_meta
 from test_watch_acquire import Finish, Session, Start, service # noqa: F401 (service: a fixture)
@@ -356,22 +356,55 @@ def test_a_pulse_the_only_other_camera_missed_meanwhile_is_no_pause(tmp_path, mi
 	assert summary["trigger_pauses"] == [] and summary["cameras"]["CamA"]["missed_by_camera"] == missed
 
 
-def test_a_real_recording_of_emulated_cameras(tmp_path, service):
-	# Camera1 unplugged at 2 s and plugged back in 5 s later; the trigger pauses from 3 to 6 s, seen by the other two only
+WIDE, HIGH, BITS = 160, 32, 10 # a picture that says its number, in black and white squares
+
+
+def numbered_clip(path, count):
+	"""A clip whose picture n says n, counted from 0."""
+	bits = np.arange(count)[:, None] >> np.arange(BITS) & 1
+	pictures = np.repeat(np.repeat(np.where(bits, 235, 20).astype(np.uint8), WIDE // BITS, axis=1)[:, None], HIGH, axis=1)
+	path.parent.mkdir(exist_ok=True)
+	subprocess.run([segments.FfmpegExe(), "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "{}x{}".format(WIDE, HIGH),
+		"-r", "30", "-i", "-", "-c:v", "libx264", "-qp", "10", "-pix_fmt", "yuv420p", str(path)], input=pictures.tobytes(),
+		check=True)
+
+
+def shown(path):
+	"""The number each of a video's pictures says."""
+	out = subprocess.run([segments.FfmpegExe(), "-v", "error", "-i", str(path), "-fps_mode", "passthrough", "-f", "rawvideo",
+		"-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+	squares = np.frombuffer(out, np.uint8).reshape(-1, HIGH, BITS, WIDE // BITS).mean(axis=(1, 3))
+	return ((squares > 128) << np.arange(BITS)).sum(axis=1)
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["on time", "back as the computer is held up for 2.5 s"])
+def test_a_real_recording_of_emulated_cameras(tmp_path, service, held):
+	# Camera1 unplugged at 2 s and plugged back in 5 s later; the trigger pauses from 3 to 6 s, seen by the other two only.
+	# Which pulse each frame is of is read from its picture, never from campy's frame numbers: when the computer is held up
+	# as Camera1 comes back, its first frames reach campy all at once, and held up for this long campy numbers them too high
+	# (docs/alerts.md). Going by that number, this test failed on a busy computer, where campy-align was right (29 December
+	# 2026; held up for 0.15 s, which campy numbers right since: test_watch_acquire.py)
 	names = ("Camera0", "Camera1", "Camera2")
-	code, out = Finish(Start(tmp_path, service, names=names, rec=10, faults="1:lost@60+5;0:stall@90+3;2:stall@90+3",
-		cameraTrigger='"Line0"'))
+	for n in names:
+		numbered_clip(tmp_path / n / "clip.mp4", 450) # 15 s, longer than the recording and its pause: no picture twice
+	code, out = Finish(Start(tmp_path, service, names=names, rec=10, faults="1:lost@60+5;0:stall@90+3;2:stall@90+3" +
+		(";1:held@60+2.5" if held else ""), cameraTrigger='"Line0"'))
 	assert code == 0 and "Camera1: back, plugged in again" in out, out
 	session = Session(tmp_path)
 	summary = align.Run(str(session), log=lambda *_: None)
 	cams = summary["cameras"]
 	assert [cams[n]["trigger_check"] for n in names] == ["passed"] * 3, cams
+	got = {n: np.array([int(r["trigger"]) for r in aligned(session, n)]) for n in names}
+	pictures = {n: shown(session / n / "emuclip.mp4") for n in names}
+	# Picture n is pulse n + 1's. The two whose trigger paused go on after it with the picture they had come to; Camera1, back
+	# from being unplugged, with the picture of the pulse it is
+	true = {n: p + 1 + (90 * (p >= 90) if n != "Camera1" else 0) for n, p in pictures.items()}
+	assert {n: len(got[n]) == len(true[n]) and set((got[n] - true[n]).tolist()) for n in names} == dict.fromkeys(names, {0})
 	(pause,), (was,) = summary["trigger_pauses"], cams["Camera1"]["unplugged"]
 	assert pause["first_trigger"] == 91 and pause["triggers"] == 90 and was["placed_by"] == "the other cameras"
-	assert was["last_frame"] == 60 and was["triggers_between"] == was["first_frame"] - 61 + 90
-	of = {n: {int(r["frame"]): int(r["trigger"]) for r in aligned(session, n)} for n in names}
-	assert max(of["Camera1"]) > was["first_frame"] + 60
-	assert of["Camera0"] == of["Camera2"] and {of["Camera0"][f] - k for f, k in of["Camera1"].items() if f in of["Camera0"]} == {0}
+	assert len(got["Camera1"]) > 120 and was["last_frame"] == 60 and was["triggers_between"] == true["Camera1"][60] - 61
+	if held: # campy's number for its first frame back is too high, against the other cameras' frame of that pulse, and it says so
+		assert was["first_frame"] > true["Camera1"][60] - 90 and "maybe too high" in out, out
 
 
 def test_the_only_camera_across_a_gap_between_bouts_is_not_sure_by_a_clock_nobody_measured(tmp_path):

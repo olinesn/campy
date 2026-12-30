@@ -84,12 +84,12 @@ conda activate campy
 cd campy
 ```
 
-**Updating campy** to the newest release, from inside the `campy` folder with the environment active, while nothing records (and with the panel closed, if you record from [the page in the browser](recording-a-session.md)):
+**Updating campy** to the newest release: from inside the `campy` folder with the environment active, and with the panel closed, `campy-update` installs it next to the version you have, says what would change, and asks whether to use it; you can switch back at any time. The **Install** button on [the page in the browser](recording-a-session.md) does the same. campy 2.14.0 and older have neither: there, from inside the `campy` folder with the environment active, while nothing records (and with that page's panel closed), first type `pip show campy` and write down the number after `Version:`, in case you want to go back to it; then:
 ```
 git pull
 pip install -e .
 ```
-[Updating campy](install.md#updating-campy) says how you hear of a new release, what to do if `git pull` stops, and how to update the environment for live tracking, if you have one.
+[Updating campy](install.md#updating-campy) says how you hear of a new release, what to do if either stops, and how to update the environment for live tracking by hand, if you have one.
 
 ## 3. Camera basics
 

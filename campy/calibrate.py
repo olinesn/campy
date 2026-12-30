@@ -30,7 +30,8 @@ folder:
                            before is kept as calibration.earlier.toml
   calibration_summary.json each camera's reprojection error (median, p95, in
                            pixels), the frames where it saw the board, its
-                           intrinsics' RMS; ok: whether every camera made it
+                           intrinsics' RMS; software: which campy and
+                           calibrat3 made it; ok: whether every camera made it
                            into calibration.toml, none over limit_px; why not;
                            videos: "recorded" or "matched" (the copies), and
                            lost_frames, each camera's; coverage: whether
@@ -41,7 +42,9 @@ folder:
   logs/calibrate.log       what calibrat3 did, step by step
 
 With post: store_calibrations: in the config that recorded it, or --store, the
-calibration is stored in a shared folder too (campy/calibrationstore.py).
+calibration is stored in a shared folder too, with its recording
+(campy/calibrationstore.py). Given a folder in there, campy-calibrate calibrates
+that recording again and stores the result beside it.
 
 campy-session runs it as the post step "calibrate" (post: calibrate:
 {calibrat3: <checkout>}), after remux and align. A live: calibration: that
@@ -738,7 +741,8 @@ def Calibrate(folder, calibrat3, board=None, target=DEFAULT_TARGET, browser="chr
 	def step(text):
 		say("[{:.0f} s] {}".format(time.monotonic() - t0, text))
 
-	summary = {"schema": 1, "id": uuid.uuid4().hex, "made": None, "folder": folder, "calibrat3": os.path.abspath(calibrat3 or ""), "target": target,
+	summary = {"schema": 1, "id": uuid.uuid4().hex, "made": None, "folder": folder, "calibrat3": os.path.abspath(calibrat3 or ""),
+		"software": Software(calibrat3), "target": target,
 		"board": None, "cameras": {}, "ok": False, "refused": False, "file": None, "limit_px": MAX_PX,
 		"frame_times_sha256": {name: align.TimesSha256(os.path.join(folder, name)) for name in CalibrationVideos(folder)}}
 	try:
@@ -752,6 +756,15 @@ def Calibrate(folder, calibrat3, board=None, target=DEFAULT_TARGET, browser="chr
 			except OSError:
 				pass # the error itself is what is said
 		raise
+
+
+def Software(calibrat3):
+	"""Which campy and which calibrat3 make a calibration, for its summary: the same recording can be calibrated again as they
+	improve."""
+	from campy import manifest
+	campy, gitdir = manifest.CampyInfo(), manifest.GitDir(calibrat3) if calibrat3 else None
+	return {"campy": {k: campy.get(k) for k in ("version", "commit", "dirty")}, "calibrat3": {"commit": manifest.ReadHead(gitdir)[0]
+		if gitdir else None}}
 
 
 def Stands(folder, times=None):
@@ -983,23 +996,36 @@ def Main(argv=None):
 		"(refused, failed or never made), and you choose to track with the older one until a new one is made")
 	p.add_argument("--store", default=None, help="a shared folder to store the calibration in too (default: post: "
 		"store_calibrations: of the config that recorded it)")
-	p.add_argument("--store-only", action="store_true", help="make nothing: store the calibration that is there already")
+	p.add_argument("--store-only", action="store_true", help="make nothing: store the calibration that is there already, with its "
+		"videos; one that campy never checked is stored as that, to be calibrated from there")
+	p.add_argument("--rig", default=None, help="with --store: the rig's name to store it under (default: the config's, else the "
+		"computer's that recorded it)")
 	args = p.parse_args(argv)
 	if args.set_aside:
 		return SetAsideMain(os.path.abspath(args.folder))
 	from campy import calibrationstore
 	try:
-		store = calibrationstore.SettingOf(args.folder, args.store)
+		store = calibrationstore.SettingOf(args.folder, args.store, args.rig)
 		calibrationstore.Options(store)
 	except ValueError as e:
 		if args.store is not None or args.store_only:
 			p.error("--store: {}".format(e))
 		store = e # the recording's config can't be used for it: the calibration is made all the same, and Keep says so
+	if args.store_only and calibrationstore.SharedOf(args.folder):
+		p.error("--store-only: {} is in a shared folder already".format(args.folder))
 	if args.store_only:
 		return 0 if calibrationstore.ByHand(args.folder, store) else 1
 	if not args.calibrat3:
 		p.error("the following arguments are required: --calibrat3")
 	board = {k: getattr(args, k) for k in DEFAULT_BOARD}
+	shared = calibrationstore.SharedOf(args.folder)
+	if shared: # one in a shared folder: from its recording there, on a copy, and what comes out beside it
+		try:
+			return 0 if calibrationstore.Again(shared, args.calibrat3, board=board, target=args.target, browser=args.browser,
+				headful=args.headful) else 1
+		except (CalibrateError, OSError) as e:
+			print("campy-calibrate: {}. Nothing changed in the shared folder".format(e), file=sys.stderr)
+			return 1
 	try:
 		summary = Calibrate(args.folder, args.calibrat3, board=board, target=args.target, browser=args.browser,
 			headful=args.headful, force=args.force)

@@ -200,8 +200,8 @@ POST = {
 		"marker_length: 15, marker_bits: 5, dict_size: 1000}, target: 300 (frames sampled), browser: chrome} "
 		"(campy/calibrate.py); {} (the default): off"),
 	"store_calibrations": ((str, dict), "", "a shared folder (on network storage) that every calibration made here is stored "
-		"in too, for everyone who can open it: <the folder>/<rig>_<date>_<time>/ with calibration.toml, board.toml and its "
-		"summary, no videos (campy/calibrationstore.py); or {to: <the folder>, rig: <the name to store them under; default: "
+		"in too, for everyone who can open it: <the folder>/<rig>_<date>_<time>/ with calibration.toml, board.toml, its "
+		"summary, and the recording to calibrate again from (campy/calibrationstore.py); or {to: <the folder>, rig: <the name to store them under; default: "
 		"the computer's>}. One that isn't good enough isn't stored, only said there; while the folder can't be reached they wait, and nothing "
 		"waits for them. \"\" (the default): off"),
 	"cage": ((dict, bool), {}, "for a box with a 1-inch grid: when campy-live tracked the recording in 3D with a "
@@ -833,6 +833,9 @@ class Lock:
 		self.held = False
 
 	def Take(self):
+		from campy import updater
+		if updater.Updating():
+			raise SessionError(updater.Updating())
 		os.makedirs(os.path.dirname(self.path), exist_ok=True)
 		for attempt in range(2):
 			try:
@@ -1076,9 +1079,6 @@ def Python():
 	return exe
 
 
-ACQUIRE = "import sys; sys.argv = ['campy-acquire'] + sys.argv[1:]; from campy.campy import Main; Main()"
-
-
 def AcquireOptions():
 	"""
 	Python's options for campy-acquire, started in this program's folder (a config's relative paths are from there).
@@ -1090,6 +1090,9 @@ def AcquireOptions():
 	"""
 	here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 	return [] if os.path.samefile(os.getcwd(), here) else ["-P"]
+
+
+ACQUIRE = "import sys; sys.argv = ['campy-acquire'] + sys.argv[1:]; from campy.campy import Main; Main()"
 
 
 class Session:
@@ -2340,6 +2343,9 @@ def Main(argv=None):
 
 
 if __name__ == "__main__":
+	from campy import updater
+	if updater.Elsewhere(): # started in a campy folder that isn't the version in use: an icon, say
+		sys.exit(updater.Instead("campy.session", sys.argv[1:]))
 	# As campy.session, not __main__: campy/devices.py imports campy.session, and a second copy of this module would have
 	# a SessionError of its own, which Steps' except clauses don't catch (a device's refusal then crashed with a traceback)
 	from campy import session as _session

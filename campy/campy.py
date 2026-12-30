@@ -20,7 +20,7 @@ import os, time, sys, copy, logging, threading, queue, traceback
 from collections import deque
 import multiprocessing as mp
 from campy import writer, configurator, preflight, newfiles, keepawake, stopfile, defaults, manifest, status, watch, statusline, \
-	acquireview
+	acquireview, updater
 from campy.trigger import trigger
 from campy.cameras import unicam, emu
 from campy import calibrate, cameranames
@@ -44,6 +44,10 @@ def OpenSystems():
 		print(e, flush=True)
 		sys.exit(1)
 	if mp.current_process().name == "MainProcess":
+		updating = updater.Updating() # campy-update moves campy's own files: no recording starts meanwhile
+		if updating:
+			print(updating, flush=True)
+			sys.exit(1)
 		probe = manifest.Probe()
 		# where each value came from: "default", "file" (the config, or a file it extends) or
 		# "command line" (configurator.Resolved.sources has the file and line)
