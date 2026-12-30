@@ -145,7 +145,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from campy import boardcoverage, bookmarks, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
+from campy import boardcoverage, bookmarks, calibrationstore, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
 	liveresults, pico, session, stopfile, strictjson, update
 from campy.panelpage import PORTS, TAB_SIGN # the ports the panel may take, and the size of its sign (/tab.png)
 
@@ -785,6 +785,8 @@ def CalibrationCheck(where, now=None, cage=None):
 		return ("block", "3D calibration: none in {} that campy-calibrate made whole: record a calibration (the "
 			"Calibration experiment) first".format(where) if os.path.isdir(str(where)) else
 			"3D calibration: {} isn't there".format(where))
+	if os.path.isdir(str(where)) and calibrationstore.FromShared(path):
+		return ("block", "3D calibration: " + calibrationstore.NOT_LIVE.format(where))
 	age = calibrate.AgeHours(summary, now) if summary else None
 	if age is None:
 		try:
@@ -1383,6 +1385,8 @@ class Panel:
 		self.version = VersionLabel() # which campy this panel runs, for the page's top right corner
 		# Whether a newer one is out (campy/update.py), looked for while the panel is open
 		self.updates = update.Watch(busy=lambda: self.Busy() is not None, runs=None if self.version["release"] else self.version["text"])
+		# Calibrations that wait for the shared folder: tried again by themselves
+		self.calibrations = calibrationstore.Watch(setting=lambda: (self.config.post or {}).get("store_calibrations"))
 		self.error = None # why the last start failed, before it recorded
 		self.wanted = None # the Start button's fields, for the main thread
 		self.lock = threading.Lock()
@@ -2297,7 +2301,8 @@ class Panel:
 			"update": self.updates.notice if getattr(self, "updates", None) is not None else None,
 			"types": self.types.Status(self.config.path) if getattr(self, "types", None) is not None else None,
 			"orphan": Orphan() if s is None else None,
-			"checks": [{"level": c[0], "text": c[1], "action": c[2] if len(c) > 2 else None} for c in self.checks],
+			"checks": [{"level": c[0], "text": c[1], "action": c[2] if len(c) > 2 else None} for c in self.checks +
+				calibrationstore.Lines((self.config.post or {}).get("store_calibrations"))],
 			"devices": (launcher or {}).get("devices") if s is not None and s.folder else
 				self.devices.Status() if self.devices is not None else None,
 			"lengths": [{"name": l["name"], "seconds": l["seconds"], "text": l["plan"].get("text") or l["plan"].get("error"),
@@ -2305,7 +2310,7 @@ class Panel:
 				"copyBox": self.CopyDefault(l["seconds"], typed) if l.get("copyTo") else None} for l in self.lengths],
 			"length": self.length,
 			"bouts": self.BoutStatus(),
-			"launcher": launcher, "health": self.health.snapshot, "recording": recording,
+			"launcher": calibrationstore.InSteps(launcher), "health": self.health.snapshot, "recording": recording,
 			# A calibration recording's coverage of its board, as campy-live-view last wrote it into the folder
 			"coverage": boardcoverage.ReadReport(folder) if folder and launcher.get("calibrationRecording") else None,
 			"models": self.picker.Status() if getattr(self, "picker", None) is not None and self.Live() is not None else None,
@@ -2614,6 +2619,7 @@ class Panel:
 			self.health.Start()
 			url = self.Serve()
 			self.updates.Start()
+			self.calibrations.Start()
 			try:
 				session.WriteJson(PanelFile(), {"pid": os.getpid(), "url": url, "config": self.opened, "started": datetime.now().astimezone().isoformat(timespec="seconds")}, private=True)
 			except OSError as e:
@@ -2649,6 +2655,7 @@ class Panel:
 					self.recording = False
 		finally:
 			self.updates.Stop()
+			self.calibrations.Stop()
 			self.AimEnd()
 			self.health.Stop()
 			if getattr(self, "ephys", None) is not None:
