@@ -1473,7 +1473,8 @@ def Icons():
 		path = os.path.join(desktop, ICON + {"win32": ".lnk", "darwin": ".command"}.get(sys.platform, ".desktop"))
 		{"win32": shortcut.Windows, "darwin": shortcut.Mac}.get(sys.platform, shortcut.Linux)(path, shortcut.Python(),
 			[BackFile(), "--installer"], Folder(), ICON)
-		Write(os.path.join(Folder(), "icons.json"), [path])
+		Lasting(path)
+		Write(os.path.join(Folder(), "icons.json"), [path], lasting=True)
 		return [path]
 	except Exception:
 		return []
@@ -1897,7 +1898,7 @@ def Toward(job, side):
 	new["envs"] = [dict(env, left=env["adds"]["wheels"] or env.get("left"), adds=env["adds"] if side == "to" else {"packages": {}, "wheels": None})
 		for env in job["envs"]]
 	new["folder"] = NewFolder("{}-to-{}".format(new["from"]["version"], new["to"]["version"]))
-	Write(os.path.join(new["folder"], "job.json"), {k: v for k, v in new.items() if k != "panel"}, lasting=True)
+	Write(os.path.join(new["folder"], "job.json"), new, lasting=True) # its panel and its rig's lock too, for the icon (ByIcon)
 	return new
 
 
@@ -2121,7 +2122,7 @@ def ByIcon(argv):
 			installer.Wait(IDLE_S)
 			return 0
 		more = Read(os.path.join(job["folder"], "run", "job.json")) or {}
-		job = dict(job, panel=more.get("panel"), icons=more.get("icons"), rig=more.get("rig"))
+		job = dict({"panel": more.get("panel"), "icons": more.get("icons"), "rig": more.get("rig")}, **job)
 		result = {"why": "The computer went off, or the installer was closed, before it was done."}
 		while True:
 			job = Asks(job, result, installer)

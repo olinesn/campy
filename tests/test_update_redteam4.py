@@ -5,6 +5,7 @@ to carry a switch through a crash: ten ways in which that broke one of them, bef
 
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -13,13 +14,18 @@ import time
 import psutil
 import pytest
 
+try:
+	import pty
+except ImportError: # Windows
+	pty = None
+
 from campy import manifest, update, updater
 from test_emu import write_clip
 from test_panel import call
 from test_session import home # noqa: F401 (a fixture)
 from test_update_crashes import everything_of
 from test_update_redteam import POSIX
-from test_update_redteam2 import STARTER, wait_for
+from test_update_redteam2 import FULL, STARTER, wait_for
 from test_update_redteam3 import package
 from test_updater import DIES, OLD, cut_off, in_pip, installing, needs, run, says, source, stale, wheels, world # noqa: F401 (fixtures)
 
@@ -186,3 +192,339 @@ def test_a_package_installed_by_hand_since_the_preparation_is_left_alone(world, 
 	works, out = run(python, "-P", "-c", asks, ok=False)
 	assert (works, out.strip()) == (0, "2.0"), "C7: the user's own campydep 2.0 was replaced or damaged by the switch: {}".format(out.strip()[-300:])
 	assert updater.Unfinished(str(world.clone)) is None
+
+
+# ---- lifecycle, 1: Stop, as pip takes the old campy out
+
+# In the environment's own pip, as it installs (-e): it waits at the moment before the old campy's record is moved away. Only a
+# wait: every file is where pip itself had put it by then
+HOLD = """
+import os, sys, time
+there = {there!r}
+def look(event, args):
+	if event == "os.rename" and os.path.basename(str(args[0]).rstrip("/")).startswith("campy-") and str(args[0]).rstrip("/").endswith(".dist-info") \\
+			and not os.path.exists(there):
+		open(there, "w").close()
+		time.sleep(600)
+if "install" in sys.orig_argv and "-e" in sys.orig_argv and "--dry-run" not in sys.orig_argv:
+	sys.addaudithook(look)
+"""
+
+
+@POSIX
+def test_stop_as_pip_takes_the_old_campy_out_leaves_a_campy_that_starts(world): # noqa: F811
+	python = world.Env()
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
+	there = str(world.tmp / "pip-is-there")
+	with open(os.path.join(site, "hold.py"), "w") as f:
+		f.write(HOLD.format(there=there))
+	with open(os.path.join(site, "hold.pth"), "w") as f:
+		f.write("import hold\n")
+	with installing(world, job, python) as (url, p, opened):
+		says(url, lambda s: os.path.exists(there))
+		assert call(url, "/stop", {}) == (200, {"ok": True}) # "Stop, and stay with <the old version>"
+		try:
+			p.wait(timeout=240)
+		except subprocess.TimeoutExpired:
+			pass # it asks: then it doesn't say that all is well
+	last = updater.Last(str(world.clone)) or {}
+	code, out = run(python, "-P", "-c", "from campy import strictjson; print(strictjson.__file__)", ok=False)
+	programs = [n for n in os.listdir(os.path.dirname(str(python))) if n.startswith("campy-")]
+	print(last, code, out[-300:], programs, updater.Unfinished(str(world.clone)) is not None)
+	assert not last.get("sure") or code == 0 and "campy-acquire" in programs, "C2, C3: it says that every environment has a whole campy " \
+		"({} in use), but campy's programs there are {}, and Python says: {}".format(last["at"], programs, out.strip()[-200:])
+
+
+# ---- lifecycle, 2: a power cut, and what was not on the disk itself yet
+
+# In every Python of the switch: which files were synced, by their number on the disk (a rename keeps it)
+SYNCED = """
+import os
+_log = os.environ.get("SYNCED_LOG")
+if _log:
+	def _said(what):
+		fd = os.open(_log, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+		os.write(fd, (what + "\\n").encode())
+		os.close(fd)
+	def _wrap(real):
+		def sync(fd):
+			real(fd)
+			_said(str(os.fstat(fd if isinstance(fd, int) else fd.fileno()).st_ino))
+		return sync
+	os.fsync = _wrap(os.fsync)
+	if hasattr(os, "fdatasync"):
+		os.fdatasync = _wrap(os.fdatasync)
+	_sync = os.sync
+	def _all():
+		_sync()
+		import time
+		_said("all {}".format(time.time_ns()))
+	os.sync = _all
+"""
+# In the environment's own pip: it waits once the old campy's record is out of the way
+HOLD_ONCE = """
+import os, sys, time
+there, flag, rename = {there!r}, {flag!r}, os.rename
+def waits(src, dst, *more, **named):
+	rename(src, dst, *more, **named)
+	if os.path.basename(str(src).rstrip("/")).startswith("campy-") and str(src).rstrip("/").endswith(".dist-info"):
+		open(there, "w").close()
+		time.sleep(600)
+if os.path.exists(flag) and "install" in sys.orig_argv and "-e" in sys.orig_argv and "--dry-run" not in sys.orig_argv:
+	os.rename = waits
+"""
+
+
+def files(*folders):
+	return {os.path.join(at, name) for folder in folders for at, _, names in os.walk(str(folder)) for name in names}
+
+
+@POSIX
+@pytest.mark.parametrize("which", ["the first switch", "a later one"])
+def test_after_a_power_cut_the_icon_finishes_the_switch(world, which, monkeypatch): # noqa: F811
+	python = world.Env()
+	(world.home / "Desktop").mkdir()
+	if which == "a later one": # back/updater.py is there already, whole
+		world.Release("99.0.0")
+		assert world.Run(world.Prepare("99.0.0"))[1]["ok"], world.out
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
+	there, flag, log = str(world.tmp / "pip-is-there"), str(world.tmp / "hold-pip"), str(world.tmp / "synced.txt")
+	with open(os.path.join(site, "hold.py"), "w") as f:
+		f.write(HOLD_ONCE.format(there=there, flag=flag))
+	with open(os.path.join(site, "hold.pth"), "w") as f:
+		f.write("import hold\n")
+	open(flag, "w").close()
+	(world.tmp / "site").mkdir()
+	(world.tmp / "site" / "sitecustomize.py").write_text(SYNCED)
+	before = files(updater.Folder(), world.home / "Desktop")
+	# Launch runs in campy-update's or the panel's own process: this one here
+	monkeypatch.setenv("SYNCED_LOG", log)
+	for name in ("fsync", "fdatasync", "sync"):
+		if hasattr(os, name):
+			monkeypatch.setattr(os, name, getattr(os, name)) # put back afterwards
+	exec(SYNCED, {})
+	p = subprocess.Popen(updater.Launch(job), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ,
+		PYTHONPATH=str(world.tmp / "site")))
+	t0 = time.monotonic()
+	while not os.path.exists(there):
+		assert p.poll() is None and time.monotonic() - t0 < 120
+		time.sleep(0.05)
+	pids = everything_of(p.pid) # the power goes
+	for sig in (signal.SIGSTOP, signal.SIGKILL):
+		for pid in pids:
+			try:
+				os.kill(pid, sig)
+			except ProcessLookupError:
+				pass
+	p.wait()
+	os.remove(flag)
+	assert world.Runs() == [None] # campy is out, and none is in
+	assert updater.Unfinished(str(world.clone)), "not this test's subject: it wasn't said even before the power cut's own loss"
+	said = open(log).read().split("\n") if os.path.exists(log) else []
+	synced, all_of_it = {int(x) for x in said if x.isdigit()}, max([int(x[4:]) for x in said if x.startswith("all ")] or [0])
+	lost = []
+	for path in sorted(files(updater.Folder(), world.home / "Desktop") - before):
+		at = os.lstat(path)
+		if at.st_ino not in synced and at.st_mtime_ns > all_of_it and at.st_size:
+			os.truncate(path, 0)
+			lost.append(os.path.relpath(path, str(world.home)))
+	print("emptied:", json.dumps(lost, indent=1))
+	stale(*updater.Both(job))
+	# The computer is on again: the person double-clicks "Finish installing campy"
+	with open(str(world.tmp / "icon.txt"), "wb") as f:
+		icon = subprocess.Popen([sys.executable, updater.BackFile(), "--installer", "--no-browser"], cwd=str(world.home), stdout=f, stderr=f)
+	status = {}
+	try:
+		t0 = time.monotonic()
+		while icon.poll() is None and updater.Open() is None and time.monotonic() - t0 < 60:
+			time.sleep(0.1)
+		while icon.poll() is None and updater.Open() and time.monotonic() - t0 < 60 and status.get("state") not in ("choose", "done"):
+			status = call(updater.Open(), "/status.json")[1]["updating"]
+			time.sleep(0.2)
+	finally:
+		code = icon.poll()
+		if code is None:
+			icon.kill()
+			icon.wait()
+	assert status.get("state") == "choose", "C3: the environment has no campy, and after a power cut the icon's program {}; emptied: {}".format(
+		"says: {}. {}".format(status.get("title"), status.get("text")) if status else "ends without a word (exit code {})".format(code), lost)
+
+
+# ---- lifecycle, 3: the installer asked again and again
+
+# In the environments' own pip: while the trouble (a file) is there, pip fails before it changes anything, with its own words for a
+# disk that is full, or a file that a virus scanner holds. begins: the trouble begins with this environment's first one
+TROUBLE = """
+import os, sys
+trouble, begins, once = {trouble!r}, {begins!r}, {once!r}
+if "install" in sys.orig_argv and "-e" in sys.orig_argv and "--dry-run" not in sys.orig_argv:
+	if begins and not os.path.exists(once):
+		open(once, "w").close()
+		open(trouble, "w").close()
+	if os.path.exists(trouble):
+		print("ERROR: Could not install packages due to an OSError: [Errno 13] Permission denied", flush=True)
+		os._exit(1)
+"""
+
+
+def test_the_installer_can_be_asked_again_once_the_cause_is_mended(world): # noqa: F811
+	first, second = world.Env(), world.Env("live")
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	trouble = str(world.tmp / "trouble")
+	for python, begins in ((first, False), (second, True)): # the first gets the new version; then nothing works any more
+		site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
+		with open(os.path.join(site, "trouble.py"), "w") as f:
+			f.write(TROUBLE.format(trouble=trouble, begins=begins, once=str(world.tmp / "once")))
+		with open(os.path.join(site, "trouble.pth"), "w") as f:
+			f.write("import trouble\n")
+	whys = []
+	with installing(world, job, first) as (url, p, opened):
+		for n in range(3):
+			status = says(url, lambda s: s["state"] == "choose")[-1]["updating"]
+			whys.append(status["why"])
+			assert world.Runs() == ["99.1.0", "clone"] or n == 2
+			if n == 2:
+				break
+			if n == 1: # they have mended it
+				os.remove(trouble)
+			assert call(url, "/choose", {"folder": status["choices"][1]["folder"]}) == (200, {"ok": True})
+			# The question is gone, and it works; then the next question, or the end
+			try:
+				says(url, lambda s: s["state"] != "choose", timeout=30)
+			except AssertionError:
+				pass
+			if n == 1:
+				try:
+					p.wait(timeout=60)
+					break
+				except Exception: # still open: it asks again
+					pass
+	runs = world.Runs()
+	print("\n".join(whys))
+	assert runs == ["99.1.0"] * 2, "C3: nothing is in the way any more, and Finish switching to 99.1.0 fails all the same; the environments " \
+		"run {} and the page says: {}; the installer's own program {} is {}".format(runs, whys[-1], os.path.join(job["folder"], "run", "updater.py"),
+		"there" if os.path.exists(os.path.join(job["folder"], "run", "updater.py")) else "deleted")
+
+
+# ---- lifecycle, 4: the terminal's window closed, and the work goes on
+
+@POSIX
+def test_a_switch_that_went_on_after_its_window_was_closed_can_be_gone_back_from(world): # noqa: F811
+	python = world.Env() # (without psutil: the guide's command then can't be kept by another test's campy programs)
+	world.Release("99.1.0")
+	(world.home / "Desktop").mkdir()
+	job = world.Prepare("99.1.0")
+	command = updater.Launch(job)
+	pid, window = pty.fork() # a terminal, with campy-update's second half in it
+	if pid == 0:
+		try:
+			os.execv(command[0], command)
+		finally:
+			os._exit(1)
+	said, t0 = b"", time.monotonic()
+	while b"Use campy 99.1.0 in" not in said: # the first step has begun
+		assert time.monotonic() - t0 < 120, said
+		if select.select([window], [], [], 1)[0]:
+			said += os.read(window, 4096)
+	os.close(window) # the window is closed: the system sends SIGHUP to what runs in it
+	ended = os.waitpid(pid, 0)[1]
+	print("the installer:", ended, said.decode(errors="replace")[-300:])
+	begun = updater.Read(os.path.join(job["folder"], "begun"))
+	t0 = time.monotonic()
+	while begun and subprocess.run(["ps", "-o", "stat=", "-p", str(begun["pid"])], stdout=subprocess.PIPE, text=True).stdout.strip()[:1] not in ("", "Z"):
+		assert time.monotonic() - t0 < 180
+		time.sleep(0.2)
+	print("the work's result:", updater.Read(os.path.join(job["folder"], "result.json")))
+	stale(*updater.Both(job)) # a minute later
+	if world.Runs() != ["99.1.0"]: # a fix may end the work with the window: then it must say so
+		assert world.Runs() == ["clone"] or updater.Unfinished(str(world.clone))
+		return
+	icons, last = [path.name for path in (world.home / "Desktop").iterdir()], updater.Last(str(world.clone))
+	code, out = run(python, updater.BackFile(), "--back", "--yes", cwd=world.home, ok=False, timeout=600)
+	assert code == 0 and world.Runs() == ["clone"], "C3: campy 99.1.0 is in use, and the guide's way back from it says (exit code {}): {} " \
+		"(history.json's last: {}; on the desktop: {})".format(code, out.strip()[-300:], last, icons)
+
+
+# ---- lifecycle, 5: a disk that is full both ways
+
+# In the environments' own pip, with the disk full: it can't install, and says so in its own words, with nothing of the old campy lost
+# (it puts back what it had moved). fills: the disk fills up as this environment's pip works
+NO_ROOM = """
+import os, sys
+full, fills = {full!r}, {fills!r}
+if "install" in sys.orig_argv and "-e" in sys.orig_argv and "--dry-run" not in sys.orig_argv:
+	if fills:
+		open(full, "w").close()
+	if os.path.exists(full):
+		print("ERROR: Could not install packages due to an OSError: [Errno 28] No space left on device", flush=True)
+		os._exit(1)
+"""
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full (Linux)")
+def test_a_disk_that_is_full_both_ways_leaves_the_installer_open_with_its_question(world): # noqa: F811
+	first, second = world.Env(), world.Env("live")
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	full = str(world.tmp / "disk-is-full")
+	for python, fills in ((first, False), (second, True)): # the first gets the new version; then the disk is full
+		site = run(python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
+		with open(os.path.join(site, "no_room.py"), "w") as f:
+			f.write(NO_ROOM.format(full=full, fills=fills))
+		with open(os.path.join(site, "no-room.pth"), "w") as f:
+			f.write("import no_room\n")
+	(world.tmp / "site").mkdir()
+	(world.tmp / "site" / "sitecustomize.py").write_text(FULL) # /dev/full for each new file of ~/.campy/updates, as the suite's own test
+	world.patch.setenv("PYTHONPATH", str(world.tmp / "site"))
+	world.patch.setenv("DISK_FULL", full)
+	world.patch.setenv("DISK_FOLDER", updater.Folder())
+	state = None
+	with installing(world, job, first) as (url, p, opened):
+		while p.poll() is None and state != "choose":
+			try:
+				state = call(url, "/status.json")[1]["updating"]["state"]
+			except (OSError, KeyError):
+				pass
+			try:
+				p.wait(timeout=0.3)
+			except Exception:
+				pass
+	said = (world.tmp / "installer.txt").read_text(errors="replace")
+	assert world.Runs() == ["99.1.0", "clone"], said # half done: two versions
+	assert state == "choose" or updater.BackFile() in said, "C3: the environments run two versions, and the installer ended (exit code {}), with no " \
+		"question, no way on told, and the panel {}: {}".format(p.returncode, "opened" if opened.exists() else "not opened", said.strip()[-500:])
+
+
+# ---- more: a way back that was cut off, too
+
+@pytest.mark.alone # the icon's program looks for every program of campy's on the computer
+def test_the_icon_opens_the_panel_after_a_way_back_that_was_cut_off_too(world): # noqa: F811
+	# The way back is a job of its own: it keeps how the panel is opened again, and its rig's lock
+	python = world.Env(packages=True)
+	world.Env("live")
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	cut_off(world, job, python)
+	opened = world.tmp / "panel-opened.txt"
+	back = updater.Toward(dict(job, rig=None, icons=[], panel={"port": 1, "key": "k", "cwd": str(world.home), "command": [str(python), "-c",
+		"open({!r}, 'w').close()".format(str(opened))]}), "from")
+	updater.Begin(back)
+	p = subprocess.Popen([str(python), updater.BackFile(), "--installer", "--no-browser"], cwd=str(world.home), stdout=subprocess.DEVNULL,
+		stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+	try:
+		wait_for(updater.Open)
+		url = updater.Open()
+		status = says(url, lambda s: s["state"] == "choose")[-1]["updating"]
+		assert call(url, "/choose", {"folder": str(world.clone)})[0] == 200, status
+		assert says(url, lambda s: s["state"] == "done")[-1]["updating"]["opens"] is True
+		assert call(url, "/open", {}) == (200, {"ok": True})
+		p.wait(timeout=60)
+	finally:
+		if p.poll() is None:
+			p.kill()
+	assert opened.exists() and world.Runs() == ["clone", "clone"]
