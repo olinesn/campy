@@ -50,7 +50,7 @@ no browser download); Chrome, which decodes the recordings' H.265 and AV1
 (Playwright's own Chromium has no H.265).
 """
 
-import argparse, contextlib, datetime, functools, hashlib, importlib.util, os, re, shutil, sys, tempfile, threading, time
+import argparse, contextlib, datetime, functools, hashlib, importlib.util, os, re, shutil, sys, tempfile, threading, time, uuid
 
 from campy import newfiles, strictjson
 
@@ -266,6 +266,11 @@ def Folders(where):
 		return []
 
 
+def Result(summary):
+	# Which result a summary is: its id, or for an earlier campy's its time (in whole seconds)
+	return (summary or {}).get("id") or (summary or {}).get("made")
+
+
 def Chosen(folder, summary):
 	"""
 	The folder's name of the older calibration a person chose instead of folder's (SetAside), or None. The choice was made of
@@ -274,8 +279,8 @@ def Chosen(folder, summary):
 	try:
 		with open(os.path.join(folder, SET_ASIDE), encoding="utf-8") as f:
 			choice = strictjson.load(f)
-		return os.path.basename(os.path.dirname(choice["instead"].replace("\\", "/"))) if choice["of"] == (summary or {}).get(
-			"made") else None
+		return os.path.basename(os.path.dirname(choice["instead"].replace("\\", "/"))) if choice["of"] == Result(
+			summary) else None
 	except (OSError, ValueError, KeyError, TypeError, AttributeError):
 		return None
 
@@ -318,7 +323,7 @@ def SetAside(refused):
 		raise CalibrateError("there is no older calibration to use instead of {}'s: record the calibration again".format(
 			os.path.basename(refused.folders[0])))
 	for folder in refused.folders:
-		WriteJson(os.path.join(folder, SET_ASIDE), {"schema": 1, "at": Stamp(), "of": (ReadSummary(folder) or {}).get("made"),
+		WriteJson(os.path.join(folder, SET_ASIDE), {"schema": 1, "at": Stamp(), "of": Result(ReadSummary(folder)),
 			"what": "A person chose to track with an "
 			"older calibration instead of this one, which couldn't be used. Delete this file to undo it.",
 			"instead": refused.older[0]})
@@ -529,7 +534,7 @@ def Calibrate(folder, calibrat3, board=None, target=DEFAULT_TARGET, browser="chr
 	def step(text):
 		say("[{:.0f} s] {}".format(time.monotonic() - t0, text))
 
-	summary = {"schema": 1, "made": None, "folder": folder, "calibrat3": os.path.abspath(calibrat3 or ""), "target": target,
+	summary = {"schema": 1, "id": uuid.uuid4().hex, "made": None, "folder": folder, "calibrat3": os.path.abspath(calibrat3 or ""), "target": target,
 		"board": None, "cameras": {}, "ok": False, "refused": False, "file": None, "limit_px": MAX_PX,
 		"frame_times_sha256": {name: align.TimesSha256(os.path.join(folder, name)) for name in CalibrationVideos(folder)}}
 	try:
@@ -548,7 +553,8 @@ def Calibrate(folder, calibrat3, board=None, target=DEFAULT_TARGET, browser="chr
 def Stands(folder, times=None):
 	"""
 	Whether folder's calibration.toml is a good one of the recording there now, not of an earlier one in the same folder.
-	times: the recording's frame_times_sha256. An earlier campy's summary doesn't say it: then by when both were made.
+	times: the recording's frame_times_sha256. An earlier campy's summary doesn't say it: then by whether anything of the
+	recording is newer than it.
 	"""
 	from campy import align
 	summary = ReadSummary(folder)
@@ -559,7 +565,9 @@ def Stands(folder, times=None):
 		return summary["frame_times_sha256"] == (times or {n: align.TimesSha256(os.path.join(folder, n)) for n in videos})
 	try:
 		made = datetime.datetime.fromisoformat(summary["made"]).timestamp()
-		return all(os.path.getmtime(path) <= made for path in videos.values())
+		files = [path for name, video in videos.items() for path in (video, os.path.join(folder, name, "frametimes.npy"),
+			os.path.join(folder, name, "hosttimes.npy"))]
+		return all(os.path.getmtime(path) <= made for path in files if os.path.exists(path))
 	except (OSError, KeyError, TypeError, ValueError):
 		return False
 

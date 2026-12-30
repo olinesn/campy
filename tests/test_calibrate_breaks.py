@@ -65,7 +65,7 @@ def test_C3_the_same_when_the_earlier_calibration_is_an_older_campys(tmp_path, c
 	folder = Recorded(root / "fixed", {"Camera0": All(20), "Camera1": All(20)})
 	assert Step(folder, calibrat3)[0] == "done"
 	path = os.path.join(folder, calibrate.SUMMARY)
-	summary = {k: v for k, v in json.load(open(path)).items() if k not in ("file", "refused", "frame_times_sha256")}
+	summary = {k: v for k, v in json.load(open(path)).items() if k not in ("id", "file", "refused", "frame_times_sha256")}
 	json.dump(summary, open(path, "w"))
 	Later(folder)
 	calibrat3.fails = "the board was found in no frame of Camera1"

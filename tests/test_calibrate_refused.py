@@ -320,6 +320,38 @@ def test_a_run_that_fails_leaves_the_calibration_made_of_the_same_recording(tmp_
 	assert Step(folder, calibrat3)[0] == "failed" and not calibrate.ReadSummary(folder)["ok"]
 
 
+def test_an_older_campys_calibration_of_the_same_recording_stands_when_a_new_run_fails(tmp_path, calibrat3):
+	folder = Recorded(tmp_path / "rec", {"Camera0": All(20), "Camera1": All(20)})
+	assert Step(folder, calibrat3)[0] == "done"
+	path = os.path.join(folder, calibrate.SUMMARY)
+	summary = {k: v for k, v in json.load(open(path)).items() if k not in ("id", "file", "refused", "frame_times_sha256")}
+	summary["made"] = "2026-11-09T09:01:00-05:00"
+	json.dump(summary, open(path, "w"))
+	made = datetime.datetime.fromisoformat(summary["made"]).timestamp()
+	for name in ("Camera0", "Camera1"): # recorded a minute before it was calibrated
+		for part in (VIDEO, "frametimes.npy", "hosttimes.npy"):
+			os.utime(os.path.join(folder, name, part), (made - 60, made - 60))
+	calibrat3.fails = "could not start chrome for calibrat3"
+	state, text, _ = Step(folder, calibrat3)
+	assert state == "failed" and text.endswith("The calibration made of this recording before is still there, and is used")
+	assert calibrate.ReadSummary(folder)["ok"] and os.path.isfile(os.path.join(folder, "calibration.toml"))
+	os.utime(os.path.join(folder, "Camera1", "hosttimes.npy"), (made + 60, made + 60)) # another recording's, in the same folder
+	assert "no calibration: could not start chrome" in Step(folder, calibrat3)[1] and not calibrate.ReadSummary(folder)["ok"]
+
+
+def test_a_choice_is_of_one_result_though_the_next_is_made_in_the_same_second(tmp_path, calibrat3, monkeypatch):
+	root = tmp_path / "calibrations"
+	Made(root, "2026-12-28_09-00-00_calibration", "2026-12-28T09:01:00-05:00")
+	folder = Recorded(root / "2026-12-29_09-00-00_calibration", {"Camera0": All(20), "Camera1": All(20)})
+	monkeypatch.setattr(calibrate, "Stamp", lambda: "2026-12-29T09:01:00-05:00")
+	calibrat3.px = {"Camera0": 0.1, "Camera1": 9.0}
+	assert Step(folder, calibrat3)[0] == "failed" and calibrate.Main([folder, "--set-aside"]) == 0
+	assert "2026-12-28" in calibrate.Newest(str(root))[0]
+	assert Step(folder, calibrat3)[0] == "failed"
+	with pytest.raises(calibrate.Refused):
+		calibrate.Newest(str(root))
+
+
 # ------------------------------------------------------------------ it fails loudly: live tracking, and the panel
 
 def Made(root, name, made, px=(0.07, 0.09), why=None, **summary):
