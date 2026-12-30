@@ -202,7 +202,13 @@ calibrations/
 - **Nothing there is ever replaced.** The same calibration again is left as it is. A different one of the same name (the same recording calibrated again) goes beside it, as `rig-a_2026-12-29_14-30-05_2`.
 - **Never half there.** The files are written into a folder whose name starts with a dot, read back and compared, and only then get their folder's name. Leave out names that start with a dot when you list the folder.
 
-**One that isn't good enough is not stored**: a calibration that `campy-calibrate` doesn't call `ok`. If a recording is calibrated again and then refused, the one stored from it before is marked: `calibration.toml` becomes `calibration.refused.toml`, `calibration_summary.json` says `"ok": false` and why, `stored.json` says when and why under `refused`, and `REFUSED.txt` says it in words. A program that reads the folder needs one rule: use a calibration only when `calibration.toml` is there and `calibration_summary.json` says `"ok": true`. For a rig's newest, take the ones with its name in `stored.json`'s `rig`, and of those the latest `recorded`, then the latest `made`.
+**One that isn't good enough is not stored, but the folder says so.** That is a calibration that `campy-calibrate` doesn't call `ok`, or one that the `calibrate` step could not make. If it were only missing there, people would take the rig's older one for its newest.
+- **Nothing was stored from that recording before:** it gets a folder of its own with `REFUSED.txt` (why, in words), `calibration_summary.json` (`"ok": false` and why) and `stored.json` (when and why, under `refused`), and no calibration.
+- **One was stored from that recording before** (it was calibrated again, and then refused): that one is marked. Its `calibration.toml` becomes `calibration.refused.toml`, and the same three files say why.
+
+**For a program that reads the folder:**
+- Use a calibration only when `calibration.toml` is there and `calibration_summary.json` says `"ok": true`.
+- A rig's newest is the one with the latest `recorded`, then the latest `made`, among those with its name in `stored.json`'s `rig`. If that one is not `ok`, say so and let a person choose. Don't go on to an older one by itself: a camera may have moved since.
 
 **When the shared folder can't be reached,** nothing waits for it: the step after the recording goes on after at most 10 s, and recording and live tracking don't use it at all. The calibration waits on this computer (in `~/.campy/status/calibrations-waiting`), even if its recording is deleted meanwhile. campy tries again every 5 minutes while the panel is open, and whenever another calibration is made.
 
@@ -211,6 +217,7 @@ calibrations/
 | Where | It says | What to do |
 |---|---|---|
 | **Steps after the recording**, the line `Calibration (calibrat3)` | `stored in the shared folder too, as ...` | Nothing |
+| The same line | `not stored in the shared folder, as it isn't good enough` | Record the calibration again |
 | The same line | `not in the shared folder yet`, and why | Nothing at once. The line changes by itself once it is stored |
 | The checks, **Shared calibrations** (yellow) | How many wait, since when, and why | If it stays for more than a day, see whether you can open the shared folder on that computer. On Windows, open it once in File Explorer |
 | Either | `on this computer's own disk: is the share connected?` | The share isn't connected, and its empty folder took the files. Connect it, then store them again (below) |
