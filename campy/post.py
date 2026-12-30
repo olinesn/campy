@@ -69,6 +69,14 @@ audio    with RECORDER's audio (an avisoft: section, campy/avisoft.py: audio/)
          gets the header it lacks (avisoft.Mended); one that can't fails
          the step, said why and what to do.
 calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
+         When a camera lost a frame (align's result), from campy-match's copies,
+         made first. A recording those can't be made for, or a calibration
+         whose worst camera is over 1 px off, is refused: the step fails, and
+         live tracking doesn't start with it, nor with an older one by itself
+         (campy/calibrate.py's Newest).
+         With post: store_calibrations:, it is then stored in that shared
+         folder too (campy/calibrationstore.py), which the step waits for at
+         most 10 s: what can't be stored yet is tried again by the panel.
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
          no cage yet (post: cage: {size: [W, D]}, inches): so the first
@@ -888,13 +896,14 @@ def DropoutsSaid(dropouts, pulses=None):
 		n, "s" if n > 1 else "", "them" if n > 1 else "it", items)
 
 
-def StepCalibrate(folder, settings, log, stop=None):
+def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None):
 	"""
 	A calibration recording (its videos in <camera>/calibration_images/): calibrat3, headless in this computer's
 	Chrome, makes calibration.toml (campy/calibrate.py), when the post: section asks for it (calibrate: {calibrat3:
-	<checkout>, board: {...}, target: 300, browser: chrome}).
+	<checkout>, board: {...}, target: 300, browser: chrome}). Failed when there is none, and when it was refused: what to
+	do is said with it.
 	"""
-	from campy import calibrate
+	from campy import calibrate, calibrationstore
 	videos = calibrate.CalibrationVideos(folder)
 	if not videos:
 		return "skipped", "not a calibration recording"
@@ -908,18 +917,41 @@ def StepCalibrate(folder, settings, log, stop=None):
 		fraction = next((f for word, f in (("board found", 0.45), ("positions", 0.75), ("made ", 1.0), ("cameras (", 0.1))
 			if word in text), None)
 		log.Progress("  " + text, fraction)
+	def shared(summary):
+		# Into the shared folder: where it is there, or that it waits, the panel says as it is by then (InSteps). Only one that
+		# doesn't even wait is said in the step's result
+		text = calibrationstore.Keep(folder, summary, settings.get("store_calibrations"), log.Say)
+		return "; " + text if text.startswith(calibrationstore.LOST) else ""
 	try:
 		summary = calibrate.Calibrate(folder, options.get("calibrat3"), board=options.get("board"),
 			target=options.get("target", calibrate.DEFAULT_TARGET), browser=options.get("browser", "chrome"),
-			say=say, force=True)
-	except calibrate.CalibrateError as e:
-		return "failed", str(e)
+			say=say, force=True, stop=stop, ffmpeg=Ffmpeg(ffmpeg or settings.get("ffmpeg")))
+	except Exception as e:
+		lost = shared(e)
+		if not isinstance(e, calibrate.CalibrateError):
+			raise
+		if calibrate.Stands(folder):
+			return "failed", "not calibrated again: {}. The calibration made of this recording before is still there, and is " \
+				"used".format(e)
+		return "failed", "no calibration: {}. The recording may be fine: tell the person in charge of the rig. {}{}".format(e,
+			AfterRefused(), lost)
+	lost = shared(summary)
+	untold = "whether a camera lost a frame couldn't be told: {}".format(summary["frames_untold"]) if summary.get(
+		"frames_untold") else ""
 	if not summary["ok"]:
-		return "failed", "calibration.toml incomplete: {}".format(summary.get("why"))
+		return "failed", "{}: {}{}. {}{}".format("refused" if summary.get("refused") else "incomplete", summary.get("why"), " (" +
+			untold + ")" if untold else "", AfterRefused(), lost)
 	cams = summary["cameras"]
 	worst = max(cams, key=lambda n: cams[n]["median_px"])
-	return "done", "calibration.toml for {} cameras, by calibrat3: reprojection median {:.2f} px, worst {} {:.2f} px " \
-		"({:.0f} s)".format(len(cams), summary["median_px"], worst, cams[worst]["median_px"], summary["seconds"])
+	return "done", "calibration.toml for {} cameras, by calibrat3{}: reprojection median {:.2f} px, worst {} {:.2f} px " \
+		"({:.0f} s){}{}".format(len(cams), ", from matched copies of the videos, as {}".format(calibrate.LostText(summary[
+		"lost_frames"])) if summary.get("videos") == "matched" else "", summary["median_px"], worst,
+		cams[worst]["median_px"], summary["seconds"], "; " + untold if untold else "", lost)
+
+
+def AfterRefused():
+	return "Live tracking won't start with this recording's calibration, nor with an older one by itself: record the " \
+		"calibration again (or, before the next live recording, choose an older one yourself, on the panel)"
 
 
 # ------------------------------------------------------------------ cage
@@ -2148,7 +2180,7 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 			elif step == "audio":
 				result = StepAudio(folder, settings, log, stop=stop)
 			elif step == "calibrate":
-				result = StepCalibrate(folder, settings, log, stop=stop)
+				result = StepCalibrate(folder, settings, log, stop=stop, ffmpeg=ffmpeg)
 			elif step == "cage":
 				result = StepCage(folder, settings, log, stop=stop)
 			elif step == "export":

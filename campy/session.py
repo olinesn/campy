@@ -112,7 +112,8 @@ LIVE = {
 		"calibration); 0: campy-live's default (5); "
 		"campy-session panel's page can set it for each recording (Animals to track)"),
 	"calibration": ((str,), "", "calibration.toml, for 3D (--calibration); or a folder of calibration recordings: "
-		"the newest one's calibration.toml that campy-calibrate made whole (campy/calibrate.py's Newest)"),
+		"the newest one's calibration.toml, made by campy-calibrate; when that one was refused, failed or never made, live tracking "
+		"doesn't start until a new one is recorded, or a person chooses the older one (campy/calibrate.py's Newest)"),
 	"frame_shape": ((str,), "", "--frame-shape, if not the cameras' frameHeight x frameWidth"),
 	"args": ((list,), [], "more campy-live options, as a list: [\"--engine\", \"off\"]"),
 	"env": ((dict,), {}, "environment variables for campy-live: {CUDA_VISIBLE_DEVICES: \"0\"}"),
@@ -196,6 +197,11 @@ POST = {
 		"calibration.toml: {calibrat3: <its checkout>, board: {board_x: 14, board_y: 9, square_length: 20, "
 		"marker_length: 15, marker_bits: 5, dict_size: 1000}, target: 300 (frames sampled), browser: chrome} "
 		"(campy/calibrate.py); {} (the default): off"),
+	"store_calibrations": ((str, dict), "", "a shared folder (on network storage) that every calibration made here is stored "
+		"in too, for everyone who can open it: <the folder>/<rig>_<date>_<time>/ with calibration.toml, board.toml and its "
+		"summary, no videos (campy/calibrationstore.py); or {to: <the folder>, rig: <the name to store them under; default: "
+		"the computer's>}. One that isn't good enough isn't stored, only said there; while the folder can't be reached they wait, and nothing "
+		"waits for them. \"\" (the default): off"),
 	"cage": ((dict, bool), {}, "for a box with a 1-inch grid: when campy-live tracked the recording in 3D with a "
 		"calibration that has no cage yet, campy-cage makes it from the recording's videos (campy/cagegrid.py), so the "
 		"first recording after each new calibration makes the cage for every later one: {size: [W, D] (the floor, "
@@ -462,6 +468,11 @@ class Config:
 			post.CageOptions(self.post["cage"])
 		except ValueError as e:
 			raise SessionError("post.cage: {}.".format(e))
+		from campy import calibrationstore
+		try:
+			calibrationstore.Options(self.post["store_calibrations"], live=(self.live or {}).get("calibration"))
+		except ValueError as e:
+			raise SessionError("post.store_calibrations: {}.".format(e))
 		for name, keys in DeviceSections().items():
 			setattr(self, name, Section(name, sections[name], keys) if name in sections else None)
 		self.CheckPicker()
@@ -609,16 +620,25 @@ class Config:
 def LiveCalibration(where):
 	"""
 	live: calibration: as campy-live takes it: a calibration.toml as it is; a folder of calibration recordings, the
-	newest one campy-calibrate made whole (campy/calibrate.py). SessionError when that folder has none.
+	newest one campy-calibrate made whole (campy/calibrate.py). SessionError when that folder has none, and when the newest
+	was refused, failed or never made: an older one isn't used by itself.
 	"""
+	from campy import calibrate
+	try:
+		path, summary = calibrate.Newest(where)
+	except calibrate.Refused as e:
+		raise SessionError("live: calibration: {}".format(e))
 	if not os.path.isdir(str(where)):
 		return str(where)
-	from campy import calibrate
-	path, summary = calibrate.Newest(where)
+	for text in calibrate.PassedOver(where, path) if path else []:
+		Say("live: calibration: using {}: {}.".format(path, text))
 	if path is None:
 		raise SessionError("live: calibration: {} holds no calibration campy-calibrate made whole (a recording folder "
 			"with calibration.toml and calibration_summary.json saying ok). Record one (videoFilename with "
 			"\"calibration\" in it, post: calibrate: on), or name a calibration.toml.".format(where))
+	from campy import calibrationstore
+	if calibrationstore.FromShared(path):
+		raise SessionError("live: calibration: {}.".format(calibrationstore.NOT_LIVE.format(where)))
 	return path
 
 
@@ -1078,6 +1098,7 @@ class Session:
 		# The Pico, SpikeGLX, Windows' settings (campy/devices.py): the panel's, or None
 		self.devices = devices
 		self.live_python = live_python
+		self.live_calibration = None # LiveCalibration's, found once: a campy-live started again takes the same
 		self.take_lock = lock # False: the panel holds campy-session's lock (campy/panel.py)
 		# True (the panel): campy-acquire and campy-live apart from this console altogether, so that closing the
 		# panel's window never ends a recording; its Stop, and Ctrl-C here, reach campy-acquire through its stop file
@@ -1182,7 +1203,8 @@ class Session:
 			if not any(str(a) == "--max-instances" or str(a).startswith("--max-instances=") for a in live["args"]):
 				command += ["--max-instances", str(MaxInstancesFor(live["animals"], live["calibration"]))]
 		if live["calibration"]:
-			command += ["--calibration", LiveCalibration(live["calibration"])]
+			self.live_calibration = self.live_calibration or LiveCalibration(live["calibration"])
+			command += ["--calibration", self.live_calibration]
 		shape = live["frame_shape"] or self.FrameShape()
 		if shape and "--frame-shape" not in live["args"]:
 			command += ["--frame-shape", shape]
@@ -1246,6 +1268,8 @@ class Session:
 			problem = LiveEnvProblem(self.live_python, found, config.live["model"])
 			if problem:
 				raise SessionError(problem)
+			if config.live["calibration"]: # a refused one stops the start here, with nothing started yet
+				self.live_calibration = LiveCalibration(config.live["calibration"])
 		self.MakeFolder()
 		Say("Recording into {}".format(self.folder))
 		Say("Logs: {}".format(self.logs))

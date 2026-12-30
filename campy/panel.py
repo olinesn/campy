@@ -151,7 +151,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from campy import boardcoverage, bookmarks, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
+from campy import boardcoverage, bookmarks, calibrationstore, children, clock, copyqueue, ctrlc, devices, endsummary, livefeed, livehealth, livemodels, \
 	liveresults, pico, session, stopfile, strictjson, update, updater
 from campy.panelpage import PORTS, TAB_SIGN # the ports the panel may take, and the size of its sign (/tab.png)
 
@@ -765,6 +765,7 @@ def Alerts(folder, keep=200):
 	return open_, resolved
 
 
+OLDER_CALIBRATION = "older-calibration:" # a check's action: the page's button to choose the older calibration (Panel.OlderCalibration)
 CALIBRATION_MAX_AGE_H = 24 # a 3D calibration older than this is a warning: one is recorded each day
 
 
@@ -773,14 +774,25 @@ def CalibrationCheck(where, now=None, cage=None):
 	The check line for live: calibration: which calibration.toml the next recording uses (a folder of calibration
 	recordings: the newest whole one), how old, its cameras' reprojection error, and its cage (cage: post: cage:,
 	whether the cage step makes one after the recording: CageNote). Older than a day: a warning (record a calibration
-	today); none: it stops the start.
+	today); none: it stops the start. So does a newest one that was refused, failed or never made: which, why and what to do, with a
+	button to choose the older one (action "older-calibration:<the refused one's folder>"), which is never used by itself.
 	"""
 	from campy import calibrate
-	path, summary = calibrate.Newest(where)
+	try:
+		path, summary = calibrate.Newest(where)
+	except calibrate.Refused as e:
+		text = "3D calibration: {} Live tracking doesn't start with it{}. Record the calibration again (the Calibration " \
+			"experiment)".format(e.what, ", nor with the older one by itself" if e.older else "")
+		if e.older is None:
+			return ("block", text + ". There is no older one to use instead.")
+		return ("block", "{}, or use the older one: {} ({}).".format(text, os.path.basename(os.path.dirname(e.older[0])),
+			calibrate.Describe(e.older[1])), OLDER_CALIBRATION + os.path.basename(e.folders[0]))
 	if path is None:
 		return ("block", "3D calibration: none in {} that campy-calibrate made whole: record a calibration (the "
 			"Calibration experiment) first".format(where) if os.path.isdir(str(where)) else
 			"3D calibration: {} isn't there".format(where))
+	if os.path.isdir(str(where)) and calibrationstore.FromShared(path):
+		return ("block", "3D calibration: " + calibrationstore.NOT_LIVE.format(where))
 	age = calibrate.AgeHours(summary, now) if summary else None
 	if age is None:
 		try:
@@ -788,12 +800,14 @@ def CalibrationCheck(where, now=None, cage=None):
 		except OSError:
 			age = None
 	text = "3D calibration: {} ({})".format(path, calibrate.Describe(summary) if summary else "no summary beside it")
-	note = CageNote(path, cage)
+	over = calibrate.OverLimit(summary)
+	notes = calibrate.PassedOver(where, path) + (["In this one, " + over] if over else [])
+	note = "".join(n + ". " for n in notes) + CageNote(path, cage)
 	if age is not None and age > CALIBRATION_MAX_AGE_H:
 		return ("warn", "{}: {:.0f} days old. Record a calibration today (the Calibration experiment), so the 3D "
 			"follows any camera that moved. {}".format(text, age / 24, note) if age >= 48 else
 			"{}: {:.0f} hours old. Record a calibration today (the Calibration experiment). {}".format(text, age, note))
-	return ("ok", "{}. {}".format(text, note))
+	return ("warn" if notes else "ok", "{}. {}".format(text, note))
 
 
 def CageNote(calibration, option=None):
@@ -1378,6 +1392,8 @@ class Panel:
 		# Whether a newer one is out (campy/update.py), looked for while the panel is open
 		self.updates = update.Watch(busy=lambda: self.Busy() is not None, runs=None if self.version["release"] else self.version["text"])
 		self.from_page = update.FromPage(self.updates, self.CantUpdate, self.ConfigsHere) # the page's Update button
+		# Calibrations that wait for the shared folder: tried again by themselves
+		self.calibrations = calibrationstore.Watch(setting=lambda: (self.config.post or {}).get("store_calibrations"))
 		self.error = None # why the last start failed, before it recorded
 		self.wanted = None # the Start button's fields, for the main thread
 		self.lock = threading.Lock()
@@ -2005,6 +2021,28 @@ class Panel:
 		self.checks = self.Checks()
 		return None if ok else "The cameras' settings were not made: {}".format(said)
 
+	def OlderCalibration(self, name):
+		# The calibration check's button: a person chooses the older calibration in place of the refused one in folder name,
+		# the one the page showed. A new calibration, once it is made, is used as always
+		from campy import calibrate
+		if self.session is not None or self.wanted is not None:
+			return "A recording is running: choose the calibration for the next one once it has ended."
+		error = None
+		try:
+			calibrate.Newest((self.Live() or {}).get("calibration"))
+		except calibrate.Refused as e:
+			if os.path.basename(e.folders[0]) != name:
+				error = "Nothing chosen: another calibration was refused since this page showed {}. Read the check again.".format(
+					name)
+			else:
+				try:
+					calibrate.SetAside(e)
+					Say("Live tracking uses the older calibration {}, chosen on the page: {}".format(e.older[0], e.what))
+				except (calibrate.CalibrateError, OSError) as problem:
+					error = "The older calibration was not chosen: {}".format(problem)
+		self.checks = self.Checks()
+		return error
+
 	def Models(self, body, scan=False):
 		# The page's model pick ({set} or {centroid[, instance]}), or a look through panel.models again
 		if self.picker is None:
@@ -2300,7 +2338,8 @@ class Panel:
 			"versions": self.from_page.Versions() if getattr(self, "from_page", None) is not None else [],
 			"types": self.types.Status(self.config.path) if getattr(self, "types", None) is not None else None,
 			"orphan": Orphan() if s is None else None,
-			"checks": [{"level": c[0], "text": c[1], "action": c[2] if len(c) > 2 else None} for c in self.checks],
+			"checks": [{"level": c[0], "text": c[1], "action": c[2] if len(c) > 2 else None} for c in self.checks +
+				calibrationstore.Lines((self.config.post or {}).get("store_calibrations"))],
 			"devices": (launcher or {}).get("devices") if s is not None and s.folder else
 				self.devices.Status() if self.devices is not None else None,
 			"lengths": [{"name": l["name"], "seconds": l["seconds"], "text": l["plan"].get("text") or l["plan"].get("error"),
@@ -2308,7 +2347,7 @@ class Panel:
 				"copyBox": self.CopyDefault(l["seconds"], typed) if l.get("copyTo") else None} for l in self.lengths],
 			"length": self.length,
 			"bouts": self.BoutStatus(),
-			"launcher": launcher, "health": self.health.snapshot, "recording": recording,
+			"launcher": calibrationstore.InSteps(launcher), "health": self.health.snapshot, "recording": recording,
 			# A calibration recording's coverage of its board, as campy-live-view last wrote it into the folder
 			"coverage": boardcoverage.ReadReport(folder) if folder and launcher.get("calibrationRecording") else None,
 			"models": self.picker.Status() if getattr(self, "picker", None) is not None and self.Live() is not None else None,
@@ -2542,6 +2581,8 @@ class Panel:
 					error = panel.PauseUpdates()
 				elif url.path == "/linux-setup":
 					error = panel.LinuxSetup()
+				elif url.path == "/older-calibration":
+					error = panel.OlderCalibration(body.get("refused"))
 				elif url.path == "/length":
 					if panel.session is not None or panel.devices is None:
 						error = "Not now."
@@ -2625,6 +2666,7 @@ class Panel:
 			self.health.Start()
 			url = self.Serve()
 			self.updates.Start()
+			self.calibrations.Start()
 			try:
 				session.WriteJson(PanelFile(), {"pid": os.getpid(), "url": url, "config": self.opened, "started": datetime.now().astimezone().isoformat(timespec="seconds")}, private=True)
 			except OSError as e:
@@ -2661,6 +2703,7 @@ class Panel:
 		finally:
 			self.updates.Stop()
 			self.from_page.Cancel()
+			self.calibrations.Stop()
 			self.AimEnd()
 			self.health.Stop()
 			if getattr(self, "ephys", None) is not None:
