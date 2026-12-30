@@ -184,7 +184,15 @@ It counts views of the board, and notices lost frames, nothing else.
 
 - **Another fault.** A tenth past recording, of 18 May 2026, was covered well (the board in at least 290 of 300 sampled frames on each of its 8 cameras) and still came out at 7.2 px.
 - **Every lost frame.** Not one lost in the recording's last second or two, not one lost while the window was closed or after its watch stopped (unless the camera was unplugged), and not one that campy itself left out because the video encoder fell too far behind. The recording's `alignment.json` (from the `align` step, [`campy-align`](sync.md)) counts them all: `missed_by_camera` and `dropped_by_campy`, for each camera. When one is over 0, the `calibrate` step mends the recording first, or refuses it ([above](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)).
-- **Two groups of cameras joined by a single pair.** It says "enough" once a chain of pairs with 10 shared views links every camera, also when only one pair joins one half of the cameras to the other. So hold the board where cameras of both halves see it, not only one pair.
+- **Two groups of cameras joined by a single pair.** It says "enough" once a chain of pairs with 10 shared views links every camera, also when only one pair joins one half of the cameras to the other. That usually costs little, but not always. Measured on 29 December 2026: 9 past recordings, and rigs of 3 to 5 cameras taken out of the larger ones, were calibrated as if their two halves had been joined by only so many pairs, and each result was checked against the whole recording (whose own error is about 0.09 px):
+
+  | The halves joined by | Calibrations | The worst camera's error, median | 0.5 px or more | 1 px or more |
+  |---|---|---|---|---|
+  | one pair | 1,414 | 0.18 px | 17% | 7% |
+  | two pairs | 1,010 | 0.11 px | 7% | 2% |
+  | three pairs | 492 | 0.10 px | 5% | 0.4% |
+
+  More views of the same pair hardly help (0.20 px with 10, 0.17 px with 150). A second pair does. calibrat3's own error doesn't show it: it was under 0.5 px in 233 of the 234 that were 0.5 px or more off. 93 of the 103 at 1 px or more came from one recording, of 2025; why isn't known. No recording has come out joined by one pair by itself. So hold the board where cameras of both halves see it, not only one pair.
 - **A camera on its own clock at the trigger's very rate.** It looks like one exposed for longer, so there is only the line that says how much later its pictures come.
 - **A flat board through a wide lens whose centre is far from the picture's middle.** A lens draws a flat board in at the picture's edges as if it were tilted. That is worked out from how the board's rows bend, and left out, but such a lens leaves some: a flat board read 17° with the centre 40 of 1280 px off, in a test. The real lenses measured were at most 24 px off.
 
