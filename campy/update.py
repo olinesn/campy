@@ -1,8 +1,11 @@
 """
-campy-update: whether a newer campy has been released, and the update to it.
+campy-update: whether a newer campy has been released; installing it next to the one you have; and switching between them.
 
-  campy-update                    updates campy to the newest release, after saying what will change and asking (--yes: without)
-  campy-update --back             takes the last update back: the version before it, without the internet
+  campy-update                    installs the newest release in a folder of its own, says what using it will change, and asks
+                                  whether to use it now (--yes: without asking)
+  campy-update --versions         the versions on this computer, and which one is in use
+  campy-update --use 2.14.0       uses another of them, without the internet
+  campy-update --back             the same, with the one that was in use before this one
   campy-update --check            asks GitHub now whether there is a newer one, and says
   campy-update --alerts off       this computer isn't told of newer releases any more (on: told again, of a skipped one too)
 
@@ -28,9 +31,9 @@ version before that release is made. "Skip this version", on the page, is kept i
 Off, for a computer: --alerts off (kept in updates.json), or CAMPY_UPDATE_CHECK=off in the environment. Then the panel
 and campy-acquire neither ask nor tell. --check still does: it was asked to.
 
-The update itself is campy/updater.py's: which copies of campy it takes, what it does to them, and how it goes back.
-Nothing is ever updated unless somebody asked for it here or on the panel's page (FromPage), and never while one of campy's
-programs runs (Running): they would be left with half of each version.
+The rest is campy/updater.py's: where a version goes, how it is tried, and what using it changes. No version is ever moved,
+replaced or deleted. Nothing is ever installed or switched unless somebody asked for it here or on the panel's page (FromPage), and never while one of campy's
+programs runs (Running): they start programs of the other version.
 """
 
 import argparse, os, re, shutil, subprocess, sys, tempfile, threading, time
@@ -49,6 +52,7 @@ LOOK_S = 60 # the panel's thread looks this often whether it is time to ask (and
 FIRST_S = 5 # the panel opens first
 TIMEOUT_S = 10
 HOPS = 4 # redirects followed: a repository that was renamed sends one more
+HERE_S = 5
 OFF_ENV = "CAMPY_UPDATE_CHECK"
 NEWER, NO_ANSWER = 10, 1 # --check's exit codes, beside 0: this computer has the newest release (or a newer copy)
 
@@ -254,7 +258,10 @@ class Watch:
 	def Look(self):
 		with self.lock:
 			installed = Installed()
-			latest = ToTell(dict(self.answer, **Load()), installed)
+			known = Load()
+			if self.answer.get("checked", 0) > (known.get("checked") if isinstance(known.get("checked"), (int, float)) else 0):
+				known.update(self.answer) # it couldn't be written down
+			latest = ToTell(known, installed)
 			self.notice = None if latest is None else {"latest": latest, "url": ReleasePage(latest), "how": HOW,
 				"text": "This computer has {}.".format(self.runs or installed)}
 
@@ -322,7 +329,7 @@ def Preparing(request):
 	from campy import manifest
 	try:
 		job = updater.Prepare(manifest.CampyRoot(), request["version"], live=request["live"], others=request["others"],
-			configs=request["configs"], opened=request["opened"], say=lambda text: out(say=text))
+			configs=request["configs"], folder=request["folder"], say=lambda text: out(say=text))
 		out(job=os.path.join(job["folder"], "job.json"))
 	except (updater.Refused, updater.Failed) as e:
 		out(refused=str(e), unfit=isinstance(e, updater.Unfit))
@@ -333,42 +340,56 @@ def Preparing(request):
 
 class FromPage:
 	"""
-	The update from the panel's page: Ask (prepares it, and says what it will change), Cancel, Now (hands it over: the
-	panel then closes), Back. The page gives no version or address: the version is the one the panel itself was told of by
-	GitHub (Watch). busy: why the panel can't be closed now, or None. configs: the panel's configs, the pythons they
-	name, and the one config it was opened with (None: a folder of them). state: what the page shows.
+	Another version from the panel's page: Ask (gets the new release, or takes one that is here, tries it, and says what using
+	it will change), Cancel, Now (hands it over: the panel then closes). The page gives no address: the new release is the one
+	the panel itself was told of by GitHub (Watch), and any other is one of the panel's own list of what is on this computer
+	(Here), of which the page says which. busy: why the panel can't be closed now, or None. configs: the panel's configs, and
+	the pythons they name. state: what the page shows.
 	"""
 
-	def __init__(self, watch, busy, configs=lambda: ([], [], None)):
+	def __init__(self, watch, busy, configs=lambda: ([], [])):
 		self.watch, self.busy, self.configs = watch, busy, configs
 		self.lock = threading.RLock()
 		self.state, self.process, self.job, self.command = None, None, None, None
 		self.panel, self.rig = None, None # how to open the panel again, and the rig's lock (campy/panel.py)
+		self.listed, self.looked = [], None
 
-	def Ask(self):
-		"""An error text, or None: it is being prepared."""
+	def Versions(self):
+		"""Here(), for the page, which asks each second: looked for every few seconds."""
+		if self.looked is None or time.monotonic() - self.looked > HERE_S:
+			self.listed, self.looked = Here(), time.monotonic()
+		return self.listed
+
+	def Ask(self, folder=None):
+		"""An error text, or None: it is being prepared. folder: one of Here()'s, for a version that is on this computer."""
 		with self.lock:
-			if self.watch.notice is None:
-				return "There is no newer release to update to."
+			chosen = None
+			if folder is not None:
+				chosen = next((v for v in Here() if v["folder"] == folder and not v["now"]), None)
+				if chosen is None:
+					return "That version isn't on this computer any more, or is the one in use."
+			elif self.watch.notice is None:
+				return "There is no newer release to install."
 			running = Running()
-			why = self.busy() or updater.Updating() or Halfway() or (Wait(running) if running else None)
+			why = self.busy() or updater.Updating() or (None if chosen else Halfway()) or (Wait(running) if running else None)
 			if why:
 				return why
 			if self.process is not None:
 				return None
-			version = self.watch.notice["latest"]
+			version = chosen["version"] if chosen else self.watch.notice["latest"]
 			self.job, self.state = None, {"state": "preparing", "to": version, "text": "Starting"}
 			command, env = Itself()
 			self.process = subprocess.Popen(command + ["--preparing"], env=env, stdin=subprocess.PIPE,
 				stdout=subprocess.PIPE, creationflags=updater.NO_WINDOW, cwd=tempfile.gettempdir())
-			threading.Thread(target=self.Read, args=(self.process, version), name="campy update", daemon=True).start()
+			threading.Thread(target=self.Read, args=(self.process, version, chosen and chosen["folder"]), name="campy update",
+				daemon=True).start()
 		return None
 
-	def Read(self, process, version):
+	def Read(self, process, version, folder=None):
 		live = LivePython()
-		configs, pythons, opened = self.configs()
-		request = {"version": version, "live": live, "others": [p for p in pythons if p not in live], "configs": configs,
-			"opened": opened}
+		configs, pythons = self.configs()
+		request = {"version": version, "folder": folder, "live": live, "others": [p for p in pythons if p not in live],
+			"configs": configs}
 		try:
 			process.stdin.write(strictjson.dumps(request).encode("utf-8"))
 			process.stdin.close()
@@ -396,11 +417,16 @@ class FromPage:
 		with self.lock:
 			if self.process is not process:
 				return
-			self.process = None
+			self.process = self.looked = None
 			job = updater.Read(end["job"]) if end and "job" in end else None
 			if job is None:
 				self.state = {"state": "refused", "to": version, "help": HELP, "unfit": bool((end or {}).get("unfit")), "text": (end or {}).get("refused") or
 					"The preparation ended without a word (exit code {}). Nothing was changed.".format(process.returncode)}
+				return
+			if not any(updater.SamePython(env["python"], sys.executable) for env in job["envs"]):
+				self.state = {"state": "refused", "to": version, "help": HELP, "unfit": False, "text": "The Python this panel runs with, {}, has no "
+					"campy installed from this folder, so the panel couldn't open again. Install it first (pip install -e . in campy's folder), or "
+					"type campy-update in a terminal.".format(sys.executable)}
 				return
 			self.job = job
 			self.state = dict(Summary(job), state="ready")
@@ -413,34 +439,31 @@ class FromPage:
 			End(process)
 		return None
 
-	def Now(self, back=False):
+	def Now(self):
 		"""An error text; or None, and command is what the panel hands over to once it has closed."""
 		with self.lock:
 			why = self.busy()
 			if why:
 				return why
 			if self.panel is None:
-				return "This panel was started inside a job of the rig's lock, so it can't close for an update and open again: " \
-					"close it, and type campy-update in a terminal."
-			if back:
-				try:
-					self.job = updater.Back()
-				except (updater.Refused, updater.Failed) as e:
-					return str(e)
+				return "This panel was started inside a job of the rig's lock, so it can't close for this and open again: close it, and " \
+					"type campy-update in a terminal."
 			if self.job is None:
-				return "There is no update prepared."
+				return "There is nothing prepared."
 			job = self.job
 			running = Running() # looked for before and after nothing more can start
 			if not running:
-				self.command = updater.Launch(job, panel=self.panel(), rig=self.rig)
+				try:
+					self.command = updater.Launch(job, panel=self.panel(), rig=self.rig)
+				except (updater.Refused, OSError) as e:
+					return str(e)
 				running = Running()
 			if running:
 				self.command = None
-				updater.Free(job["clone"])
+				updater.Free(updater.Both(job))
 				return Wait(running)
 			self.state = dict(Summary(job), state="closing")
-			if back and not job["half"]: # one that never finished may be tried again: the page says so
-				Quiet(job["from"]["version"])
+			Quiet(job)
 		return None
 
 
@@ -459,12 +482,13 @@ def End(process):
 	process.wait()
 
 
-def Quiet(version):
-	# A version taken back isn't said again at once
-	try:
-		Save(skip=version)
-	except OSError:
-		pass
+def Quiet(job):
+	# A version that somebody goes back from isn't said again at once. (One that didn't finish may be tried again)
+	if job["kind"] == "back" and not job["half"]:
+		try:
+			Save(skip=job["from"]["version"])
+		except OSError:
+			pass
 
 
 def ConfigsNear():
@@ -495,51 +519,62 @@ def PythonsNamed(configs, args=()):
 	return pythons
 
 
+def Here():
+	"""Every version of campy on this computer that belongs with this one (updater.Versions), for the page and --versions."""
+	from campy import manifest
+	return updater.Versions(manifest.CampyRoot())
+
+
 def Halfway():
-	"""Why nothing else can be done first: the last update, or way back, didn't finish. None when campy is whole."""
-	half = updater.Unfinished()
-	return half and ("The last update of campy didn't finish, and campy may be left half changed. Go back to {} first: campy-update --back, "
-		"or, when that doesn't start:  {}".format(half[0]["from"]["version"], updater.BackCommand()))
+	"""Why nothing new can be installed first: a switch didn't finish. None when every environment has a whole campy."""
+	from campy import manifest
+	half = updater.Unfinished(manifest.CampyRoot())
+	return half and ("The last switch between versions of campy didn't finish, and an environment may be without campy. Finish it first: "
+		"campy-update --use {}  (or {}), or, when that doesn't start:  {}".format(half["from"]["version"], half["to"]["version"],
+		updater.BackCommand(half["to"]["folder"])))
 
 
 def Summary(job):
-	"""What an update will do, for a person to say yes to."""
-	return {"from": job["from"]["version"], "to": job["to"]["version"], "defaults": job.get("defaults"), "notes": job.get("notes") or [],
-		"envs": [{"label": env["label"], "packages": ["{} {}".format(name, version) if version else "without " + name
-			for name, version in env["to"]["packages"].items()]} for env in job["envs"]]}
+	"""What using a version will change, for a person to say yes to."""
+	return {"kind": job["kind"], "from": job["from"]["version"], "to": job["to"]["version"], "folder": job["to"]["folder"],
+		"stays": job["from"]["folder"], "defaults": job["defaults"], "notes": job["notes"], "envs": [{"label": env["label"],
+		"packages": ["{} {}".format(name, version) for name, version in env["adds"]["packages"].items()]} for env in job["envs"]]}
 
 
 def Seen():
-	"""The page's OK under the last update's end."""
-	path = os.path.join(updater.Folder(), "history.json")
-	history = updater.Read(path, [])
-	if history:
-		history[-1]["seen"] = True
+	"""The page's OK under the last switch's end."""
+	from campy import manifest
+	history, last = updater.History(), updater.Last(manifest.CampyRoot())
+	if last is not None:
+		history[history.index(last)]["seen"] = True
 		try:
-			updater.Write(path, history)
+			updater.Write(os.path.join(updater.Folder(), "history.json"), history)
 		except OSError as e:
-			return "Could not write {}: {}.".format(path, e)
+			return "Could not write {}: {}.".format(updater.Folder(), e)
 	return None
 
 
 def Ended():
 	"""
-	What the page says of the last update: {kind, from, to, ok, why, sure, at, log, notes, back (the version to go back to)}.
-	One that didn't finish, for as long as campy isn't whole; else how the last one ended, until the page's OK.
+	What the page says of the last switch: {kind, from, to, ok, why, sure, at, log, notes, lost, back (the version to go back
+	to: version, folder)}. One that didn't finish, until every environment has a whole campy; else how it ended, until OK.
 	"""
+	from campy import manifest
 	if updater.Updating():
 		return None
-	half, last = updater.Unfinished(), updater.Last()
-	if half is not None:
-		job = half[0]
-		mine = last if last is not None and last.get("base") == job["folder"] and not last.get("ok") else {}
-		return {"kind": "update", "ok": None, "sure": False, "at": None, "why": mine.get("why") or updater.CUT_OFF["why"], "notes": [],
-			"log": mine.get("log") or os.path.join(job["folder"], "log.txt"), "from": job["from"]["version"], "to": job["to"]["version"],
-			"back": job["from"]["version"], "command": updater.BackCommand()}
+	root = manifest.CampyRoot()
+	job, last = updater.Unfinished(root), updater.Last(root)
+	if job is not None:
+		log = os.path.join(job["folder"], "log.txt")
+		mine = last if last is not None and last.get("log") == log and not last.get("ok") else {}
+		return {"kind": job["kind"], "ok": None, "sure": False, "at": None, "why": mine.get("why") or updater.CUT_OFF["why"], "notes": [],
+			"lost": [], "log": log, "from": job["from"]["version"], "to": job["to"]["version"], "command": updater.BackCommand(
+			job["to"]["folder"]), "back": {k: job["from"][k] for k in ("version", "folder")}}
 	if last is None or last.get("seen"):
 		return None
-	return dict({k: last.get(k) for k in ("kind", "ok", "why", "sure", "at", "log", "notes")}, back=updater.CanGoBack(),
-		**{"from": last["from"]["version"], "to": last["to"]["version"]})
+	back = updater.Before(root) if last["kind"] == "update" and last["ok"] else None
+	return dict({k: last.get(k) for k in ("kind", "ok", "why", "sure", "at", "log", "notes", "lost", "checked")}, back=back and {k: back[k] for k in
+		("version", "folder")}, **{"from": last["from"]["version"], "to": last["to"]["version"]})
 
 
 # ------------------------------------------------------------------ campy-update
@@ -560,7 +595,31 @@ def Apart(argv):
 	return code if command is None else updater.WaitFor(command)
 
 
-def Update(yes=False, back=False, hand=None):
+def Chosen(use=None, back=False):
+	"""The folder of the version that --use or --back means. Refused when there is none, or more than one."""
+	from campy import manifest
+	root, here = manifest.CampyRoot(), Here()
+	if back:
+		half, before = updater.Unfinished(root), updater.Before(root)
+		if half is not None:
+			return half["from"]["folder"]
+		if before is None:
+			raise updater.Refused("Which version was in use before this one isn't known here. Those on this computer, for --use:\n" + Table(here))
+		return before["folder"]
+	found = [v for v in here if v["version"] == use.lstrip("v") or updater.Same(v["folder"], use)]
+	if len(found) > 1: # the one in use among them isn't what somebody asks for
+		found = [v for v in found if not v["now"]]
+	if len(found) != 1:
+		raise updater.Refused("{} Those on this computer:\n{}".format("campy {} is here more than once: give its folder.".format(use) if found else
+			"campy {} isn't on this computer (campy-update installs the newest release).".format(use), Table(here)))
+	return found[0]["folder"]
+
+
+def Table(here):
+	return "\n".join("  {:<12} {:<7} {}".format(v["version"], "in use" if v["now"] else "", v["folder"]) for v in here)
+
+
+def Update(yes=False, use=None, back=False, hand=None):
 	"""campy-update's, and its exit code. hand: a file to leave the second half's command in, for Apart, instead of running it."""
 	from campy import manifest
 	try:
@@ -569,8 +628,9 @@ def Update(yes=False, back=False, hand=None):
 			raise updater.Refused(Wait(running))
 		if updater.Updating():
 			raise updater.Refused(updater.Updating())
-		if back:
-			job = updater.Back()
+		folder = latest = None
+		if use is not None or back:
+			folder = Chosen(use, back)
 		else:
 			if Halfway():
 				raise updater.Refused(Halfway())
@@ -582,44 +642,54 @@ def Update(yes=False, back=False, hand=None):
 			if not Newer(latest, installed):
 				if NotFinished():
 					raise updater.Refused(NotFinished())
-				print("campy {} is on this computer, and the newest release is {}: nothing to update.".format(installed, latest))
+				print("campy {} is on this computer, and the newest release is {}: nothing to install.".format(installed, latest))
 				return 0
-			configs = ConfigsNear()
-			def say(text):
-				if Running(): # a recording started in another terminal meanwhile: it comes first
-					raise updater.Refused(Wait(Running()))
-				print(text + " ...", flush=True)
-			job = updater.Prepare(manifest.CampyRoot(), latest, live=LivePython(), others=PythonsNamed(configs), configs=configs, say=say)
+		configs = ConfigsNear()
+		def say(text):
+			if Running(): # a recording started in another terminal meanwhile: it comes first
+				raise updater.Refused(Wait(Running()))
+			print(text + " ...", flush=True)
+		job = updater.Prepare(manifest.CampyRoot(), latest, folder=folder, live=LivePython(), others=PythonsNamed(configs),
+			configs=configs, say=say)
 	except (updater.Refused, updater.Failed, OSError) as e: # OSError: a full disk, say, as it was prepared
 		print("campy-update: {}".format(e), file=sys.stderr)
 		return 1
 	what = Summary(job)
-	print("\ncampy {} to {}{}".format(what["from"], what["to"], "" if back else ". What changed: " + ReleasePage(what["to"])))
+	print("\ncampy {} is on this computer: {}".format(what["to"], what["folder"]))
+	print("campy {} stays as it is, next to it: {}".format(what["from"], what["stays"]))
+	if what["kind"] == "update":
+		print("What changed: " + ReleasePage(what["to"]))
+	print("Using {} changes:".format(what["to"]))
 	for env in what["envs"]:
-		print("  in {}{}".format(env["label"], ", with " + ", ".join(env["packages"]) if env["packages"] else ""))
+		print("  {} runs campy {}{}".format(env["label"], what["to"], ", with " + ", ".join(env["packages"]) + " added" if env["packages"] else ""))
 	for note in what["notes"]:
-		print("  Not: " + note)
-	if what["defaults"] is None and not back:
-		print("  Which defaults change could not be read: see the release's page.")
+		print("  Note: " + note)
+	if what["defaults"] is None:
+		print("  Which defaults differ could not be read: see the release's page.")
 	for d in what["defaults"] or []:
-		print("  A default changes: {}, from {} to {}, for a config that doesn't set it. {}".format(d["key"], d["was"], d["now"], d["effect"]))
-	print("Configs, profiles, calibrations and models stay as they are. If a step fails, campy goes back to {}.".format(what["from"]))
+		print("  A default is different: {}, {} instead of {}, for a config that doesn't set it. {}".format(d["key"], d["now"], d["was"],
+			d["effect"]))
+	print("Configs, profiles, calibrations and models stay as they are.")
+	later = "campy {} stays in use. To use {} later:  campy-update --use {}".format(what["from"], what["to"], what["to"])
 	if not yes:
 		try:
-			if input("Go on? [y/N] ").strip().lower() not in ("y", "yes"):
-				print("Nothing was changed.")
+			if input("Use campy {} now? [y/N] ".format(what["to"])).strip().lower() not in ("y", "yes"):
+				print(later)
 				return 1
 		except EOFError:
-			print("\nNothing was changed: there is nobody to ask here (--yes goes on without asking).")
+			print("\nThere is nobody to ask here (--yes goes on without asking). " + later)
 			return 1
-	command = updater.Launch(job)
+	try:
+		command = updater.Launch(job)
+	except (updater.Refused, OSError) as e:
+		print("campy-update: {}".format(e), file=sys.stderr)
+		return 1
 	running = Running()
 	if running:
-		updater.Free(job["clone"])
+		updater.Free(updater.Both(job))
 		print("campy-update: {}".format(Wait(running)), file=sys.stderr)
 		return 1
-	if back and not job["half"]:
-		Quiet(job["from"]["version"])
+	Quiet(job)
 	if hand:
 		updater.Write(hand, {"command": command})
 		return 0
@@ -656,10 +726,13 @@ def Check():
 
 
 def Main(argv=None):
-	p = argparse.ArgumentParser(prog="campy-update", description="Update campy, or say whether a newer one has been released (python -m "
-		"pydoc campy.update). Alone, it updates campy to it: it says what will change, and asks first.")
-	p.add_argument("--yes", action="store_true", help="update without asking")
-	p.add_argument("--back", action="store_true", help="take the last update back: the version before it, without the internet")
+	p = argparse.ArgumentParser(prog="campy-update", description="Install a newer release of campy next to the one you have, switch "
+		"between them, or say whether a newer one is out (python -m pydoc campy.update). Alone, it installs the newest release in "
+		"a folder of its own, says what using it will change, and asks first.")
+	p.add_argument("--yes", action="store_true", help="use it without asking")
+	p.add_argument("--versions", action="store_true", help="the versions on this computer, and which is in use")
+	p.add_argument("--use", metavar="VERSION", help="use another version that is on this computer, without the internet")
+	p.add_argument("--back", action="store_true", help="use the version that was in use before this one, without the internet")
 	p.add_argument("--preparing", action="store_true", help=argparse.SUPPRESS) # the panel's (Preparing)
 	p.add_argument("--hand", help=argparse.SUPPRESS) # Apart's
 	p.add_argument("--check", action="store_true", help="ask GitHub now, and say. Exit code {}: a newer one is out; 0: "
@@ -669,10 +742,13 @@ def Main(argv=None):
 	args = p.parse_args(argv)
 	if args.preparing:
 		return Preparing(strictjson.loads(sys.stdin.buffer.read().decode("utf-8")))
+	if args.versions:
+		print(Table(Here()))
+		return 0
 	if not args.check and args.alerts is None:
 		if sys.platform == "win32" and not args.hand:
 			return Apart(sys.argv[1:] if argv is None else argv)
-		return Update(yes=args.yes, back=args.back, hand=args.hand)
+		return Update(yes=args.yes, use=args.use, back=args.back, hand=args.hand)
 	if args.alerts is not None:
 		try:
 			Save(**({"alerts": True, "skip": None} if args.alerts == "on" else {"alerts": False}))

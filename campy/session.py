@@ -1047,6 +1047,19 @@ def Python():
 	return exe
 
 
+def AcquireOptions():
+	"""
+	Python's options for campy-acquire, started in this program's folder (a config's relative paths are from there).
+	python -c imports from that folder first. In the one that holds campy's clone (git clone makes a folder named campy), that
+	folder, which has no __init__.py, was taken for the package campy, and campy.campy for the package inside it: "cannot
+	import name 'Main' from 'campy.campy'". -P leaves the folder out. Not where this campy itself is: one that isn't installed
+	is found only there, and its campy-acquire must not be another, installed campy's.
+	(python -m campy.session does start there: an editable install finds campy's modules, but campy.__file__ is None.)
+	"""
+	here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+	return [] if os.path.samefile(os.getcwd(), here) else ["-P"]
+
+
 ACQUIRE = "import sys; sys.argv = ['campy-acquire'] + sys.argv[1:]; from campy.campy import Main; Main()"
 
 
@@ -1273,8 +1286,8 @@ class Session:
 		env = dict(os.environ, PYTHONUNBUFFERED="1")
 		env[LAUNCHER_ENV] = VERSION
 		env.pop(newfiles.SESSION_ENV, None)
-		acquire = self.acquire = Part("acquire", [Python(), "-c", ACQUIRE, self.acquireConfig, "--sessionPath", self.folder,
-			"--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
+		acquire = self.acquire = Part("acquire", [Python()] + AcquireOptions() + ["-c", ACQUIRE, self.acquireConfig,
+			"--sessionPath", self.folder, "--stopFile", self.stopFile], os.path.join(self.logs, "campy-acquire.log"), env=env,
 			cwd=os.getcwd(), apart="console" if self.detached else False)
 		acquire.Start()
 		keeper = getattr(self.devices, "keeper", None)
@@ -2274,6 +2287,9 @@ def Main(argv=None):
 
 
 if __name__ == "__main__":
+	from campy import updater
+	if updater.Elsewhere(): # started in a campy folder that isn't the version in use: an icon, say
+		sys.exit(updater.Instead("campy.session", sys.argv[1:]))
 	# As campy.session, not __main__: campy/devices.py imports campy.session, and a second copy of this module would have
 	# a SessionError of its own, which Steps' except clauses don't catch (a device's refusal then crashed with a traceback)
 	from campy import session as _session

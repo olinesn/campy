@@ -133,10 +133,12 @@ crash, a restart with the browser bringing its tabs back):
 While nothing records, the page also says when a newer campy has been
 released (campy/update.py's Watch): GitHub is asked once a day, in a thread
 of its own, never during a recording, and sent nothing about this computer.
-Its Update button (update.FromPage) first prepares the update and says what
-it will change; Update now then closes the panel, hands over to a program of
-its own (campy/updater.py), which answers this page's open tab with its steps
-meanwhile, and opens the panel again.
+Its Install button (update.FromPage) puts that version in a folder of its own,
+next to the one in use, tries it, and says what using it will change. Use it
+now then closes the panel, hands over to a program of its own
+(campy/updater.py), which answers this page's open tab with its steps
+meanwhile, and opens the panel again. The version number at the top right
+lists every version on this computer, and switches to any of them the same way.
 
 Only the standard library and numpy (campy's recording environment): the
 page is one file of HTML and JavaScript (campy/panelpage.py), no build step.
@@ -1574,12 +1576,12 @@ class Panel:
 		# The panel's configs, which the new version must take as this one does, and the pythons they name
 		paths = [self.config.path] + ([c["path"] for c in self.types.configs] if self.types is not None else [])
 		configs = [path for n, path in enumerate(paths) if not any(Same(path, p) for p in paths[:n])]
-		return configs, update.PythonsNamed(configs, self.args), None if self.types is not None else self.opened
+		return configs, update.PythonsNamed(configs, self.args)
 
-	def UpdateNow(self, back=False):
-		# The page's Update now, or Go back: the panel closes, and Main hands over to the update
+	def UpdateNow(self):
+		# The page's Use it now: the panel closes, and Main hands over to the switch
 		with self.lock:
-			error = self.from_page.Now(back=back)
+			error = self.from_page.Now()
 			if error is None:
 				self.closing = True
 		return error
@@ -2294,6 +2296,7 @@ class Panel:
 			"update": self.updates.notice if getattr(self, "updates", None) is not None else None,
 			"update_page": self.from_page.state if getattr(self, "from_page", None) is not None else None,
 			"updated": update.Ended() if s is None else None,
+			"versions": self.from_page.Versions() if getattr(self, "from_page", None) is not None else [],
 			"types": self.types.Status(self.config.path) if getattr(self, "types", None) is not None else None,
 			"orphan": Orphan() if s is None else None,
 			"checks": [{"level": c[0], "text": c[1], "action": c[2] if len(c) > 2 else None} for c in self.checks],
@@ -2523,14 +2526,14 @@ class Panel:
 					error = panel.StopLeft(str(body.get("what")))
 				elif url.path == "/update-skip":
 					error = panel.updates.Skip()
-				elif url.path == "/update": # what the page sends with any of these is not read: no version, no address
+				elif url.path == "/update": # the release that GitHub told this panel of: what the page sends is not read
 					error = panel.from_page.Ask()
+				elif url.path == "/update-use": # one that is on this computer: which, of the panel's own list
+					error = panel.from_page.Ask(str(body.get("folder")))
 				elif url.path == "/update-cancel":
 					error = panel.from_page.Cancel()
 				elif url.path == "/update-now":
 					error = panel.UpdateNow()
-				elif url.path == "/update-back":
-					error = panel.UpdateNow(back=True)
 				elif url.path == "/update-seen":
 					error = update.Seen()
 				elif url.path == "/pause-updates":
@@ -2884,7 +2887,7 @@ def UnderRig(rig_lock, owner, name, argv):
 	allow = {k for k in os.environ.get("RIG_ALLOW", "").split(",") if k.strip()} | {"ephys"}
 	updater.Left() # one from a panel that never got to it
 	code = subprocess.call([session.Python(), rig, "run", "--log-dir", logs, owner or "panel", tag, "--",
-		session.Python(), "-m", "campy.session", "panel"] + list(argv), env=dict(os.environ, RIG_ALLOW=",".join(sorted(allow)),
+		session.Python()] + session.AcquireOptions() + ["-m", "campy.session", "panel"] + list(argv), env=dict(os.environ, RIG_ALLOW=",".join(sorted(allow)),
 		**{updater.OUTER_ENV: "1"}))
 	command = updater.Left() # the page's Update now: the panel has closed, and the lock is free
 	return code if command is None else updater.HandOver(command)
@@ -2899,7 +2902,7 @@ def OpensAgain(p, argv, rig_lock, owner):
 		return # in somebody's own job, which would end with this panel: the page says to update from a terminal
 	cwd = os.getcwd()
 	p.from_page.panel = lambda: {"port": p.port, "key": p.token, "cwd": cwd,
-		"command": [session.Python(), "-m", "campy.session", "panel"] + list(argv)}
+		"command": [session.Python(), "-P", "-m", "campy.session", "panel"] + list(argv)} # -P: the version in use by then
 	if rig_lock and os.environ.get("RIG_JOB"):
 		p.from_page.rig = [session.Python(), RigPy(rig_lock), "run", "--no-wait", "--log-dir", os.path.join(session.CampyFolder(),
 			"logs"), owner or "panel", "campy-update-{}".format(datetime.now().strftime("%Y%m%d-%H%M%S"))]
