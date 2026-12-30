@@ -50,7 +50,7 @@ no browser download); Chrome, which decodes the recordings' H.265 and AV1
 (Playwright's own Chromium has no H.265).
 """
 
-import argparse, contextlib, datetime, functools, importlib.util, os, shutil, sys, tempfile, threading, time
+import argparse, contextlib, datetime, functools, hashlib, importlib.util, os, re, shutil, sys, tempfile, threading, time
 
 from campy import newfiles, strictjson
 
@@ -241,10 +241,11 @@ def Newest(where):
 		summary = ReadSummary(folder)
 		path = os.path.join(folder, CALIBRATION)
 		if summary is not None and summary.get("ok") and os.path.isfile(path):
+			refused = [(f, s) for f, s in refused if Chosen(f, s) != os.path.basename(folder)]
 			if refused:
 				raise Refused(NotOk(*refused[0]), [f for f, _ in refused], (path, summary))
 			return path, summary
-		if (summary is not None or Uncalibrated(folder)) and not os.path.isfile(os.path.join(folder, SET_ASIDE)):
+		if summary is not None or Uncalibrated(folder):
 			refused.append((folder, summary))
 	if refused:
 		raise Refused(NotOk(*refused[0]), [f for f, _ in refused])
@@ -252,11 +253,31 @@ def Newest(where):
 
 
 def Folders(where):
-	# The recordings' folders in where, the newest first (their names start with the date and time)
+	# The recordings' folders in where, the newest first: by the date and time in their names (first in them, unless someone
+	# put a word before it: a bad one renamed bad_<date_time> would otherwise be the newest for good), else by when their
+	# calibration was made
+	def When(name):
+		found = re.search(r"(\d{4})-?(\d\d)-?(\d\d)[_T](\d\d)[-:]?(\d\d)[-:]?(\d\d)", name) or re.match(
+			r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)", str((ReadSummary(os.path.join(where, name)) or {}).get("made")))
+		return found.groups() if found else ()
 	try:
-		return [os.path.join(where, name) for name in sorted(os.listdir(where), reverse=True)]
+		return [os.path.join(where, name) for name in sorted(os.listdir(where), key=lambda n: (When(n), n), reverse=True)]
 	except OSError:
 		return []
+
+
+def Chosen(folder, summary):
+	"""
+	The folder's name of the older calibration a person chose instead of folder's (SetAside), or None. The choice was made of
+	one result: calibrated again, it is judged anew.
+	"""
+	try:
+		with open(os.path.join(folder, SET_ASIDE), encoding="utf-8") as f:
+			choice = strictjson.load(f)
+		return os.path.basename(os.path.dirname(choice["instead"].replace("\\", "/"))) if choice["of"] == (summary or {}).get(
+			"made") else None
+	except (OSError, ValueError, KeyError, TypeError, AttributeError):
+		return None
 
 
 def Uncalibrated(folder):
@@ -285,7 +306,7 @@ def PassedOver(where, path):
 	for folder in Folders(where) if os.path.isdir(str(where)) else []:
 		if os.path.dirname(path) == folder:
 			break
-		if os.path.isfile(os.path.join(folder, SET_ASIDE)):
+		if Chosen(folder, ReadSummary(folder)):
 			said.append("{} is newer and can't be used, and this older one was chosen by hand".format(os.path.basename(folder)))
 	return said
 
@@ -297,16 +318,18 @@ def SetAside(refused):
 		raise CalibrateError("there is no older calibration to use instead of {}'s: record the calibration again".format(
 			os.path.basename(refused.folders[0])))
 	for folder in refused.folders:
-		WriteJson(os.path.join(folder, SET_ASIDE), {"schema": 1, "at": Stamp(), "what": "A person chose to track with an "
+		WriteJson(os.path.join(folder, SET_ASIDE), {"schema": 1, "at": Stamp(), "of": (ReadSummary(folder) or {}).get("made"),
+			"what": "A person chose to track with an "
 			"older calibration instead of this one, which couldn't be used. Delete this file to undo it.",
 			"instead": refused.older[0]})
 
 
 def WriteJson(path, content):
 	# Whole or not at all: a summary cut short would read as none
+	from campy import post
 	with open(path + ".tmp", "w", encoding="utf-8") as f:
 		strictjson.dump(content, f, indent=1)
-	os.replace(path + ".tmp", path)
+	post.ReplaceRetry(path + ".tmp", path) # (Windows refuses it while another program holds the file)
 
 
 def Describe(summary):
@@ -403,7 +426,9 @@ def Frames(folder, videos):
 	try:
 		cams, _, _ = match.ReadCameras(folder)
 	except (match.MatchError, OSError) as e:
-		apart = any(said.get("trigger_check") == triggercheck.REFUSED for said in alignment["cameras"].values())
+		said = [c for c in alignment["cameras"].values() if c.get("make") != "ratcam"]
+		apart = any(c.get("trigger_check") == triggercheck.REFUSED for c in said) or len(set(c["first_trigger"] for c in said if
+			match.Doubt(c) is None)) > 1 # of the cameras it is sure of, one began later
 		return False if lost or apart else None, lost, str(e) # known, though not which frames belong together
 	longest = max((cam.trigger for cam in cams), key=len)
 	import numpy as np
@@ -510,16 +535,33 @@ def Calibrate(folder, calibrat3, board=None, target=DEFAULT_TARGET, browser="chr
 	try:
 		return Made(folder, summary, calibrat3, board, target, browser, headful, step, stop, ffmpeg)
 	except Exception as e:
-		earlier = ReadSummary(folder)
-		if not (earlier and earlier.get("ok") and os.path.isfile(out) and earlier.get("frame_times_sha256", summary.get(
-				"frame_times_sha256")) == summary.get("frame_times_sha256")): # else what was made of this recording stands
+		if not Stands(folder, summary["frame_times_sha256"]):
 			summary.update(made=Stamp(), seconds=round(time.monotonic() - t0, 1), why=str(e) if isinstance(e, CalibrateError)
 				else "{}: {}".format(type(e).__name__, e))
 			try:
-				WriteJson(os.path.join(folder, SUMMARY), summary)
+				Write(folder, None, summary)
 			except OSError:
 				pass # the error itself is what is said
 		raise
+
+
+def Stands(folder, times=None):
+	"""
+	Whether folder's calibration.toml is a good one of the recording there now, not of an earlier one in the same folder.
+	times: the recording's frame_times_sha256. An earlier campy's summary doesn't say it: then by when both were made.
+	"""
+	from campy import align
+	summary = ReadSummary(folder)
+	if not summary or not summary.get("ok") or not os.path.isfile(os.path.join(folder, CALIBRATION)):
+		return False
+	videos = CalibrationVideos(folder)
+	if "frame_times_sha256" in summary:
+		return summary["frame_times_sha256"] == (times or {n: align.TimesSha256(os.path.join(folder, n)) for n in videos})
+	try:
+		made = datetime.datetime.fromisoformat(summary["made"]).timestamp()
+		return all(os.path.getmtime(path) <= made for path in videos.values())
+	except (OSError, KeyError, TypeError, ValueError):
+		return False
 
 
 def Made(folder, summary, calibrat3, board, target, browser, headful, step, stop, ffmpeg):
@@ -586,13 +628,19 @@ def Made(folder, summary, calibrat3, board, target, browser, headful, step, stop
 	return summary
 
 
+def Sha256(path):
+	with open(path, "rb") as f:
+		return hashlib.sha256(f.read()).hexdigest()
+
+
 def Write(folder, toml, summary):
 	"""
-	The calibration and its summary into folder: the calibration first, under calibration.toml's name only when it is ok. One
-	that isn't takes that name from what an earlier run left there, so nothing goes on using that.
+	The calibration (toml, or None) and its summary into folder: the calibration first, under calibration.toml's name only when
+	it is ok. A calibration.toml that is there is then moved aside, so nothing goes on using it, unless it is an earlier run's
+	and this one is ok too: that one is replaced. One a person put there is never overwritten.
 	"""
-	path = os.path.join(folder, CALIBRATION)
-	if not summary["ok"] and os.path.exists(path):
+	path, earlier = os.path.join(folder, CALIBRATION), ReadSummary(folder) or {}
+	if os.path.exists(path) and not (summary["ok"] and earlier.get("ok") and earlier.get("toml_sha256") == Sha256(path)):
 		earlier, n = os.path.join(folder, EARLIER), 1
 		while os.path.exists(earlier):
 			n += 1
@@ -603,6 +651,7 @@ def Write(folder, toml, summary):
 		with open(path + ".tmp", "w", encoding="utf-8") as f:
 			f.write(toml)
 		os.replace(path + ".tmp", path)
+		summary["toml_sha256"] = Sha256(path)
 	if summary["ok"] and os.path.exists(os.path.join(folder, REFUSED)):
 		os.remove(os.path.join(folder, REFUSED)) # an earlier run's, of this recording
 	WriteJson(os.path.join(folder, SUMMARY), summary)

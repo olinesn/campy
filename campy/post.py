@@ -919,17 +919,22 @@ def StepCalibrate(folder, settings, log, stop=None, ffmpeg=None):
 			target=options.get("target", calibrate.DEFAULT_TARGET), browser=options.get("browser", "chrome"),
 			say=say, force=True, stop=stop, ffmpeg=Ffmpeg(ffmpeg or settings.get("ffmpeg")))
 	except calibrate.CalibrateError as e:
-		return "failed", "no calibration: {}. {}".format(e, AfterRefused())
-	if not summary["ok"]:
-		return "failed", "{}: {}. {}".format("refused" if summary.get("refused") else "incomplete", summary.get("why"),
+		if calibrate.Stands(folder):
+			return "failed", "not calibrated again: {}. The calibration made of this recording before is still there, and is " \
+				"used".format(e)
+		return "failed", "no calibration: {}. The recording may be fine: tell the person in charge of the rig. {}".format(e,
 			AfterRefused())
+	untold = "whether a camera lost a frame couldn't be told: {}".format(summary["frames_untold"]) if summary.get(
+		"frames_untold") else ""
+	if not summary["ok"]:
+		return "failed", "{}: {}{}. {}".format("refused" if summary.get("refused") else "incomplete", summary.get("why"), " (" +
+			untold + ")" if untold else "", AfterRefused())
 	cams = summary["cameras"]
 	worst = max(cams, key=lambda n: cams[n]["median_px"])
 	return "done", "calibration.toml for {} cameras, by calibrat3{}: reprojection median {:.2f} px, worst {} {:.2f} px " \
 		"({:.0f} s){}".format(len(cams), ", from matched copies of the videos, as {}".format(calibrate.LostText(summary[
 		"lost_frames"])) if summary.get("videos") == "matched" else "", summary["median_px"], worst,
-		cams[worst]["median_px"], summary["seconds"], "; whether a camera lost a frame couldn't be told: {}".format(
-		summary["frames_untold"]) if summary.get("frames_untold") else "")
+		cams[worst]["median_px"], summary["seconds"], "; " + untold if untold else "")
 
 
 def AfterRefused():
