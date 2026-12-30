@@ -214,7 +214,7 @@ class _Overlay:
 			d = camera.Project(x) - self.P[name]
 			gone = (x @ camera.R.T + camera.t)[:, 2] <= 0 # it looks the other way now
 		d[gone | ~np.isfinite(d).all(1)] = far
-		return np.clip(d, -far, far)
+		return d * np.minimum(1, far / np.maximum(np.linalg.norm(d, axis=1), 1e-9))[:, None]
 
 	def Px(self, place, name):
 		return float(np.median(np.linalg.norm(self.Shifts(place, name), axis=1)))
@@ -285,6 +285,12 @@ def Checked(log, calibration, names=None, leave_out=()):
 		for v in use:
 			out["cameras"][names[v]]["views"] = first[v]["views"]
 		if len(told) < 3:
+			# Of 3 cameras, one far off is left out of the tracking, and the other two alone can say so. Which of the 3 it is they can't
+			seeing = [v for v in use if v in told or (animals.members[:, v] >= 0).sum() >= MIN_VIEWS]
+			if len(seeing) >= 3 and any(first[v]["px"] > ANIMALS_PX for v in told):
+				for v in told:
+					out["cameras"][names[v]].update(first[v])
+				return dict(out, told=True, one_of=[names[v] for v in seeing])
 			return dict(out, why="too few animals that 3 cameras saw at once, in different places: {} camera{} could be judged, and "
 				"it takes 3".format(len(told) or "no", "" if len(told) == 1 else "s"))
 		bad = lambda off: [v for v in told if v in off and off[v]["views"] >= MIN_VIEWS and off[v]["px"] > ANIMALS_PX]
@@ -299,7 +305,7 @@ def Checked(log, calibration, names=None, leave_out=()):
 				if again[v]["views"] >= MIN_VIEWS and not bad(again):
 					use, off = use + [v], again
 			left = [v for v in left if v not in use]
-			off = dict(off, **{v: animals.Offset(use + [v], v) for v in left}) # by those that agree, not by each other
+			off = {**off, **{v: animals.Offset(use + [v], v) for v in left}} # by those that agree, not by each other
 	agree = [v for v in told if v in use and off[v]["views"] >= MIN_VIEWS and off[v]["px"] <= ANIMALS_PX]
 	if len(agree) < 3 or 2 * len(agree) <= len(told) or bad({v: off[v] for v in use}):
 		for v in told:

@@ -794,7 +794,7 @@ def test_after_a_clean_stop_the_post_steps_run(tmp_path, home):
 	status = json.loads((folder / "launcher.json").read_text())
 	assert status["state"] == "done"
 	assert {k: v["state"] for k, v in status["post"].items()} == {"remux": "done", "join": "done", "align": "skipped",
-		"calibrate": "skipped", "cage": "skipped", "audio": "skipped", "export": "skipped", "match": "skipped",
+		"calibrate": "skipped", "moved": "skipped", "cage": "skipped", "audio": "skipped", "export": "skipped", "match": "skipped",
 		"copy": "done", "run": "done"}
 
 
@@ -861,7 +861,7 @@ def test_the_post_section_is_checked(tmp_path):
 	assert session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1}, post={"cage": {"size": [18, 10]}}))
 		).post["cage"] == {"size": [18, 10]}
 	c = session.Config(str(write_config(tmp_path / "c.yaml", {"numCams": 1})))
-	assert c.post == {"remux": True, "join": True, "align": True, "calibrate": {}, "cage": {}, "audio": True, "export": True,
+	assert c.post == {"remux": True, "join": True, "align": True, "moved": True, "calibrate": {}, "cage": {}, "audio": True, "export": True,
 		"match": False, "copy": {}, "run": [], "ffmpeg": ""}
 
 

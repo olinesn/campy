@@ -7,7 +7,7 @@ The owner, 29 December 2026: "make sure the yellow warning can't be missed". Unt
 model, and three recordings had been tracked below it with cameras that had moved.
 """
 
-import json, os
+import datetime, json, os
 
 import numpy as np
 import pytest
@@ -105,6 +105,7 @@ def test_the_calibrate_step_keeps_it_and_says_it(tmp_path, calibrat3): # noqa: F
 	assert state == "done" and "3D may be wrong" not in text and calibrate.DoubtOf(os.path.join(folder, "calibration.toml")) is None
 
 
+NOON = datetime.datetime.fromisoformat("2026-12-29T12:00:00-05:00") # when these tests are, three hours after the calibration
 SHORT = {"measured": True, "enough": False, "short": ["Camera1: 12 of 20 views."], "why": None}
 
 
@@ -113,10 +114,11 @@ def rig(tmp_path, home, monkeypatch): # noqa: F811
 	"""A panel with live tracking from a folder of calibrations, the newest of which saw too little of the board."""
 	from test_session import write_config
 	root = tmp_path / "calibrations"
-	Made(root, "2026-12-28_09-00-00_calibration", "2026-12-28T09:01:00-05:00", id="good")
+	Made(root, "2026-12-28_09-00-00_calibration", "2026-12-28T21:01:00-05:00", id="good") # (over a day old, it would be a doubt too)
 	Made(root, "2026-12-29_09-00-00_calibration", "2026-12-29T09:01:00-05:00", id="thin", coverage=SHORT)
 	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "frameRate": 60, "videoFolder": str(tmp_path / "data"),
 		"recTimeInSec": 60}, live={"model": "none", "python": "python", "calibration": str(root)})
+	monkeypatch.setattr(calibrate, "Now", lambda: NOON)
 	monkeypatch.setattr(session, "CheckLiveEnv", lambda *a: {})
 	monkeypatch.setattr(session, "LiveEnvProblem", lambda *a: None)
 	monkeypatch.setattr(panel.Panel, "Free", lambda self, folder=None: 500e9)

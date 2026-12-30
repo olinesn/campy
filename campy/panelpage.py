@@ -631,10 +631,10 @@ let typeSig = "", listSig = "", choosing = false, refill = false;
 const PROGRAMS = {acquire: "Cameras and video files (campy-acquire)", view: "Viewer window", watch: "Alerts (campy-watch)",
   box: "Operant box (campy-box)",
   "campy-live": "Live tracking (campy-live)"};
-const STEPS = {remux: "Video files", join: "Joined video files", align: "Cameras on the trigger's timeline", moved: "Cameras that moved", calibrate: "Calibration (calibrat3)",
-  cage: "Cage from the box's grid", audio: "Audio on the frames' clock", export: "Tracking files for LUC3D",
+const STEPS = {remux: "Video files", join: "Joined video files", align: "Cameras on the trigger's timeline", calibrate: "Calibration (calibrat3)",
+  moved: "Cameras that moved", cage: "Cage from the box's grid", audio: "Audio on the frames' clock", export: "Tracking files for LUC3D",
   match: "Matched copies of the videos", copy: "Copy", run: "Extra commands"};
-const STEP_ORDER = ["remux","join","align","moved","calibrate","cage","audio","export","match","copy","run"];
+const STEP_ORDER = ["remux","join","align","calibrate","moved","cage","audio","export","match","copy","run"];
 const FINISHED = ["done","skipped","failed"];
 function since(iso){ const t = Date.parse(iso); return isNaN(t) ? null : Math.max(0, (Date.now() - t) / 1000); }
 // Steps with nothing to do: shown greyed, with why

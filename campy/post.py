@@ -68,6 +68,13 @@ audio    with RECORDER's audio (an avisoft: section, campy/avisoft.py: audio/)
          .wav file that RECORDER never finished (it was killed or crashed)
          gets the header it lacks (avisoft.Mended); one that can't fails
          the step, said why and what to do.
+calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
+         When a camera lost a frame (align's result), from campy-match's copies,
+         made first. A recording those can't be made for, or a calibration
+         whose worst camera is over 1 px off, is refused: the step fails, and
+         live tracking doesn't start with it, nor with an older one by itself
+         (campy/calibrate.py's Newest). It says which cameras moved since the
+         calibration before it.
 moved    whether a camera moved since the calibration that campy-live tracked
          the recording in 3D with, by the animals themselves
          (campy/movedcameras.py): each camera is hidden in turn, and where
@@ -78,13 +85,6 @@ moved    whether a camera moved since the calibration that campy-live tracked
          camera in place takes it back. A few seconds. Skipped without
          campy-live or 3D, and when it can't be told, said why (fewer than 3
          cameras, too few animals).
-calibrate  a calibration recording's calibration.toml, by calibrat3 (StepCalibrate).
-         When a camera lost a frame (align's result), from campy-match's copies,
-         made first. A recording those can't be made for, or a calibration
-         whose worst camera is over 1 px off, is refused: the step fails, and
-         live tracking doesn't start with it, nor with an older one by itself
-         (campy/calibrate.py's Newest). It says which cameras moved since the
-         calibration before it.
 cage     the cage from the box's own 1-inch grid (campy-cage, campy/cagegrid.py),
          when campy-live tracked the recording in 3D and that calibration has
          no cage yet (post: cage: {size: [W, D]}, inches): so the first
@@ -183,7 +183,7 @@ from campy import align, avisoft, copycheck, keepawake, manifest, newfiles, segm
 
 POST_LOG, POST_JSON = "post.log", "post.json"
 POST_OWN = ("logs/" + POST_LOG, "logs/" + POST_JSON, "logs/" + POST_JSON + ".tmp") # written to as the copy runs
-STEPS = ("remux", "join", "align", "moved", "calibrate", "cage", "audio", "export", "match", "copy", "run")
+STEPS = ("remux", "join", "align", "calibrate", "moved", "cage", "audio", "export", "match", "copy", "run")
 # A recording with the panel's Video switch off (no cameras: the Pico and SpikeGLX): the steps that don't need videos
 NO_VIDEO_STEPS = ("copy", "run")
 VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov")
@@ -2243,7 +2243,7 @@ def Main(argv=None):
 	"""campy-session post <folder>: the post-steps again, by hand."""
 	from campy import session
 	p = argparse.ArgumentParser(prog="campy-session post", description="Run the steps after a recording (remux, "
-		"join, align, moved, calibrate, cage, audio, export, match, copy, run) on its folder, those not done yet; python -m pydoc campy.post "
+		"join, align, calibrate, moved, cage, audio, export, match, copy, run) on its folder, those not done yet; python -m pydoc campy.post "
 		"says what each does.")
 	p.add_argument("folder", help="the recording's folder")
 	p.add_argument("--config", default="", help="the config whose post: section to use (default: the one "
