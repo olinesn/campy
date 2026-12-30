@@ -72,7 +72,6 @@ def calibrat3(tmp_path, monkeypatch):
 	checkout = tmp_path / "calibrat3"
 	checkout.mkdir()
 	(checkout / "index.html").write_text("<html></html>")
-	(checkout / "server.py").write_text("from http.server import SimpleHTTPRequestHandler as Handler\n")
 	stand = types.SimpleNamespace(folder=str(checkout), toml="first", fails=None)
 
 	class Playwright:
@@ -86,6 +85,8 @@ def calibrat3(tmp_path, monkeypatch):
 	api.sync_playwright = Playwright
 	monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
 	monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
+	nothing = types.SimpleNamespace(shutdown=lambda: None, server_close=lambda: None) # half a second to stop, each time
+	monkeypatch.setattr(calibrate, "Server", lambda root: (nothing, "http://127.0.0.1:0"))
 	return stand
 
 
@@ -216,6 +217,7 @@ def test_while_the_share_is_away_it_waits_and_is_stored_by_itself_once_it_is_bac
 	text = Make(folder, calibrat3, share, clock)
 	assert text.startswith("not in the shared folder yet. {}: it can't be reached".format(share))
 	assert os.path.isfile(os.path.join(folder, "calibration.toml")) # the calibration itself is made all the same
+	Make(folder, calibrat3, share, clock) # made again, the same: it waits once
 	(level, line), = store.Lines(str(share))
 	assert level == "warn" and "1 calibration waits to be stored (rig-a_2026-12-29_14-30-05), since" in line and \
 		"can't be reached" in line and "every 5 min" in line
@@ -377,8 +379,8 @@ def test_a_late_refusal_does_not_mark_a_better_one_made_since(tmp_path, calibrat
 
 
 def test_recordings_without_frame_times_are_told_apart_by_their_names(tmp_path, calibrat3, share):
-	# Their times' SHA-256 is that of no file, the same for every such recording
-	a, b = Recorded(tmp_path), Recorded(tmp_path, name="2026-12-29_15-00-00_calibration")
+	# Their times' SHA-256 is that of no file, the same for every such recording: here two rigs', at the same second
+	a, b = Recorded(tmp_path), Recorded(tmp_path, host="rig-b", where="b")
 	for folder in (a, b):
 		for camera in CAMERAS:
 			os.remove(os.path.join(folder, camera, "frametimes.npy"))
@@ -435,6 +437,22 @@ def test_the_panels_page_says_what_waits_and_its_recordings_step_does_too(tmp_pa
 	assert store.Push()
 	assert "; stored in the shared folder too" in p.Status()["launcher"]["post"]["calibrate"]["message"]
 	assert "The last: rig-a_2026-12-29_14-30-05" in lines()[0]["text"]
+
+
+def test_a_panel_that_opens_stores_what_an_earlier_one_could_not(tmp_path, calibrat3, share, monkeypatch):
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share)
+	os.rename(tmp_path / "unplugged", share.parent)
+	(tmp_path / "c.yaml").write_text("numCams: 2\ncameraMake: emu\nvideoFolder: {}\n".format(json.dumps(str(tmp_path))))
+	monkeypatch.setenv("HOME", str(tmp_path))
+	monkeypatch.setenv("USERPROFILE", str(tmp_path))
+	p = panel.Panel(str(tmp_path / "c.yaml"), browser=False)
+	monkeypatch.setattr(p, "Serve", lambda: "http://127.0.0.1:0")
+	stored = threading.Event()
+	monkeypatch.setattr(store.Watch, "Step", lambda self, real=store.Watch.Step: (real(self), stored.set()))
+	monkeypatch.setattr(p, "Idle", lambda: setattr(p, "closing", stored.wait(60)))
+	assert p.Run() == 0 and p.calibrations.stopped.is_set()
+	assert Names(share) == ["rig-a_2026-12-29_14-30-05"]
 
 
 def test_by_hand_it_goes_where_the_config_that_recorded_it_says(tmp_path, calibrat3, share, capsys):

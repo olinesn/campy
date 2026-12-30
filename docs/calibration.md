@@ -170,6 +170,53 @@ Each computer that records needs, once:
 
 **The Dell Pro Max Slim FCS1250, 10 November 2026** (4 FLIR Blackfly S, H.265 on Quick Sync, the Pico's pulses at 10 fps for 60 s): the first calibration made by the panel itself on that computer, headless Chrome decoding the H.265 videos on Windows. It took 47 s: the board in 251–253 of 300 sampled frames on each camera, each camera's reprojection error 0.07–0.08 px at the median and 0.20–0.23 px at p95. Against the calibration of 26 October, once each camera was compared under its own serial number: the lenses agreed (focal lengths within 0.5%, image centres within 2.2 px), and so did the distances between three of the cameras (within 1.4 mm). The fourth camera's distances to the others had changed by 5–15 cm: it had been moved since, and the October calibration no longer held for it.
 
+### Stored for everyone: one shared folder
+
+With `post: store_calibrations:`, every calibration made on the computer is also stored, by itself, in one shared folder on network storage, for everyone who can open that folder. It stays in the recording's folder too, and the `copy` step works as before. Off when unset. Put it in the rig profile, beside `calibrate`:
+
+```yaml
+post:
+  calibrate:
+    calibrat3: 'C:\campy_data\live\calibrat3'
+  store_calibrations: '\\server\lab\calibrations'
+  # or with a name for the rig (default: the computer's name):
+  # store_calibrations: {to: '\\server\lab\calibrations', rig: rig-a}
+```
+
+Make the folder first: campy doesn't make it, so that a wrong address is noticed. It can't be the folder that `live: calibration:` names. The shared one holds every rig's calibrations, and live tracking would take another rig's.
+
+**What is stored:** one folder for each calibration, named by the rig and by the recording's date and time.
+
+```
+calibrations/
+  rig-a_2026-12-29_14-30-05/
+    calibration.toml            the calibration
+    board.toml                  the board it was made with
+    calibration_summary.json    each camera's error; "ok": true
+    calibration_coverage.json   how well each camera saw the board (when the viewer was open)
+    stored.json                 the rig, the recording, when it was made, its cameras; "refused": null
+  rig-b_2026-12-29_14-30-05/
+```
+
+- **No videos and no cage.** The cage is made later and can be drawn again at any time, so a copy of it would go out of date without anyone noticing.
+- **Nothing there is ever replaced.** The same calibration again is left as it is. A different one of the same name (the same recording calibrated again) goes beside it, as `rig-a_2026-12-29_14-30-05_2`.
+- **Never half there.** The files are written into a folder whose name starts with a dot, read back and compared, and only then get their folder's name. Leave out names that start with a dot when you list the folder.
+
+**One that isn't good enough is not stored**: a calibration that `campy-calibrate` doesn't call `ok`. If a recording is calibrated again and then refused, the one stored from it before is marked: `calibration.toml` becomes `calibration.refused.toml`, `calibration_summary.json` says `"ok": false` and why, `stored.json` says when and why under `refused`, and `REFUSED.txt` says it in words. A program that reads the folder needs one rule: use a calibration only when `calibration.toml` is there and `calibration_summary.json` says `"ok": true`. For a rig's newest, take the ones with its name in `stored.json`'s `rig`, and of those the latest `recorded`, then the latest `made`.
+
+**When the shared folder can't be reached,** nothing waits for it: the step after the recording goes on after at most 10 s, and recording and live tracking don't use it at all. The calibration waits on this computer (in `~/.campy/status/calibrations-waiting`), even if its recording is deleted meanwhile. campy tries again every 5 minutes while the panel is open, and whenever another calibration is made.
+
+**What the panel says:**
+
+| Where | It says | What to do |
+|---|---|---|
+| **Steps after the recording**, the line `Calibration (calibrat3)` | `stored in the shared folder too, as ...` | Nothing |
+| The same line | `not in the shared folder yet`, and why | Nothing at once. The line changes by itself once it is stored |
+| The checks, **Shared calibrations** (yellow) | How many wait, since when, and why | If it stays for more than a day, see whether you can open the shared folder on that computer. On Windows, open it once in File Explorer |
+| Either | `on this computer's own disk: is the share connected?` | The share isn't connected, and its empty folder took the files. Connect it, then store them again (below) |
+
+By hand, `campy-calibrate` stores what it makes in the folder that the recording's own config names, or in `--store <folder>`. `campy-calibrate <recording folder> --store-only` makes nothing: it stores the calibration that is there already, and tries again whatever still waits.
+
 ### The cage, made by itself too
 
 With the `cage` step on, nobody draws the cage. The first live recording after each new calibration makes it, and every later recording with that calibration uses it. Put it in the rig profile, beside `calibrate`, on a rig whose box has a 1-inch grid on its floor and walls:
