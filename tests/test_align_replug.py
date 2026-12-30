@@ -404,7 +404,7 @@ def test_a_real_recording_of_emulated_cameras(tmp_path, service, held):
 	assert pause["first_trigger"] == 91 and pause["triggers"] == 90 and was["placed_by"] == "the other cameras"
 	assert len(got["Camera1"]) > 120 and was["last_frame"] == 60 and was["triggers_between"] == true["Camera1"][60] - 61
 	if held: # campy's number for its first frame back is too high, against the other cameras' frame of that pulse, and it says so
-		assert was["first_frame"] > true["Camera1"][60] - 90 and "maybe a few too high" in out, out
+		assert was["first_frame"] > true["Camera1"][60] - 90 and "maybe too high" in out, out
 
 
 def test_the_only_camera_across_a_gap_between_bouts_is_not_sure_by_a_clock_nobody_measured(tmp_path):

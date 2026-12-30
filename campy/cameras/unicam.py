@@ -1201,7 +1201,7 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 				Say("{}: back, plugged in again after {:.1f} s: its frames go on from frame {} ({} frames while it was "
 					"gone){}{}.".format(cam_params["cameraName"], seconds, number, missed, "" if matched else
 					", numbered by its own last frame's time, {}: off if the trigger paused meanwhile".format(resume.why),
-					", and maybe a few too high, as its first frames all came late (a busy computer?): campy-align goes by "
+					", and maybe too high, as its first frames all came late (a busy computer?): campy-align goes by "
 					"when they came" if resume.allLate else ""))
 				frameNumber = number - 1
 				resume = None
