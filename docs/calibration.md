@@ -54,8 +54,8 @@ Cameras get bumped. On 9 November 2026 the Dell Pro Tower Plus's 8-camera box wa
    ```
    Start it, and move the board through the whole arena for the 60 s, turning and tilting it, so every camera sees it from many angles.
    The viewer shows as you go what each camera has seen of the board, and says when it is enough ([below](#is-it-enough-the-boards-coverage-live)). If the 60 s end before that, record it again.
-2. **After the recording**, the `calibrate` step (after `remux` and `align`) runs `campy-calibrate` on the folder. It opens the folder in calibrat3, as you would on its page, and does what you would do there: finds the board in 300 sampled frames, then each camera's intrinsics, the cameras' positions and the bundle adjustment. It writes into the folder `calibration.toml`, `board.toml`, `calibration_summary.json` (each camera's reprojection error, median and p95 in pixels, and the frames where it saw the board) and `logs/calibrate.log`. The panel shows the result under **Steps after the recording**, for example `Calibration (calibrat3): calibration.toml for 8 cameras, by calibrat3: reprojection median 0.08 px, worst Camera2_mid 0.09 px (40 s)`. A camera calibrat3 couldn't place makes the step fail, naming it, so a calibration never silently leaves out a camera. By hand: `campy-calibrate <folder> --calibrat3 <checkout>` (`--headful` shows the page while it works).
-3. **The live configs** name the folder instead of a file, `live: calibration: 'C:\campy_data\calibrations'`: each recording then uses the newest calibration there that `campy-calibrate` made whole, by the date and time its folder's name starts with (`2026-12-18_14-30-05_calibration`, or `2026-11-20_09-00-00` for one recorded before calibration folders were marked). The panel's checks say which one, and its cameras' errors, and turn yellow when it is more than a day old (`Record a calibration today`). A folder with none stops the start. The same line says whether that calibration has a cage yet (below).
+2. **After the recording**, the `calibrate` step (after `remux` and `align`) runs `campy-calibrate` on the folder. It opens the folder in calibrat3, as you would on its page, and does what you would do there: finds the board in 300 sampled frames, then each camera's intrinsics, the cameras' positions and the bundle adjustment. It writes into the folder `calibration.toml`, `board.toml`, `calibration_summary.json` (each camera's reprojection error, median and p95 in pixels, and the frames where it saw the board) and `logs/calibrate.log`. The panel shows the result under **Steps after the recording**, for example `Calibration (calibrat3): calibration.toml for 8 cameras, by calibrat3: reprojection median 0.08 px, worst Camera2_mid 0.09 px (40 s)`. A camera calibrat3 couldn't place makes the step fail, naming it, so a calibration never silently leaves out a camera. When a camera lost a frame, the step mends that first, and a calibration that isn't good enough is refused ([below](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)). By hand: `campy-calibrate <folder> --calibrat3 <checkout>` (`--headful` shows the page while it works).
+3. **The live configs** name the folder instead of a file, `live: calibration: 'C:\campy_data\calibrations'`: each recording then uses the newest calibration there that `campy-calibrate` made whole, by the date and time its folder's name starts with (`2026-12-18_14-30-05_calibration`, or `2026-11-20_09-00-00` for one recorded before calibration folders were marked). The panel's checks say which one, and its cameras' errors, and turn yellow when it is more than a day old (`Record a calibration today`). A folder with none stops the start, and so does a newest calibration that was refused or failed: an older one is never used by itself ([what to do then](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)). The same line says whether that calibration has a cage yet (below).
 4. **The cage.** A new calibration has no cage. For a box with a 1-inch grid, the `cage` step makes it after the first live recording with that calibration ([The cage, made by itself too](#the-cage-made-by-itself-too)). Otherwise make it from that recording by hand, once, with `campy-cage <calibration.toml> <that recording's folder> --size W,D`, or draw it (`k`) during that recording. The calibration recording itself makes poor pictures for `campy-cage`: the board held over the middle of the floor stays in the median (`--percentile 25` worked once, on a board brighter than the floor, but a recording with animals is the better source). The cage is saved beside that calibration (a drawn one with Enter, when you stop drawing, or when the recording ends), and every later recording that uses the same calibration uses it. So give every live experiment of a rig the same `live: calibration:` folder: an experiment that names another calibration has no cage of its own until one is made for it.
 
 The first one on that box (9 November, 8 cameras, AV1) took 68 s: the board in 281–300 of 300 sampled frames on every camera, each camera's reprojection error 0.09–0.11 px at the median. Triangulating the same 5-minute, 2-mouse live recording again with it, each camera's 2D poses were 2.6–5.4 px from the 3D poses at the median, against 6.0–56.7 px with the July calibration (Camera6_sideR 56.7 → 3.4 px). A 5-minute live recording right after, with it, 2 mice: every set tracked, both mice in 3D in 17,996 of 18,000 sets, each camera's 2D poses 2.5–4.9 px from the 3D poses at the median, and the 3D step faster too: each set's 3D poses 13.6 ms after its frames at the median and 17.6 at p99, against 15.5 and 20.6 with the July calibration, because the cameras now agree on where each mouse is.
@@ -84,7 +84,7 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 | A line that says a camera's pictures `come 50 ms after the others'` | the same line | Tell the person in charge of the rig. It is fine if that camera is exposed for longer than the others |
 | | `The viewer counted only a part of this recording` | Record again, with the window open from the start |
 
-**To record again**, let the recording end, or press **Stop**. Once the page lets you start the next one, press **Start recording** (and **Start the Pico**, on a rig with one). **Don't rely on the calibration from the bad recording**: calibrat3 makes one from it all the same, the panel shows it in green, and live tracking uses the newest calibration there is. So don't record live tracking until a good one has replaced it.
+**To record again**, let the recording end, or press **Stop**. Once the page lets you start the next one, press **Start recording** (and **Start the Pico**, on a rig with one). If you can't record it again now, look at the bad recording's **Calibration (calibrat3)** line once its steps have run ([below](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)): green and *from matched copies* means that the lost frame was mended. That line can't say whether the board was shown enough: for that, go by the coverage.
 
 **What it asks for:**
 
@@ -98,10 +98,47 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: hold the board where Camera2 and Camera0 both see it`. If no camera has found the board after 10 s or more, it says which board it looks for.
 
 **After the recording**, look at two more things on the panel:
-- **How it went**: if it says that a camera dropped or lost frames, or missed trigger pulses, record the calibration again, whatever the coverage said. The window can't see every lost frame.
-- **Steps after the recording**, the line `Calibration (calibrat3)`: the good ones here read about 0.1 px. One that reads several px is wrong: tell the person in charge of the rig.
+- **Steps after the recording**, the line **Calibration (calibrat3)**: green, and the good ones here read about 0.1 px. Red means that there is no calibration to use, and the line says why and what to do.
+- **How it went**: if it says that a camera dropped or lost frames, or missed trigger pulses, the **Calibration (calibrat3)** line should say *from matched copies*: the lost frames were mended. The window can't see every lost frame, so this can happen after it said "enough".
 
-**A small error there doesn't show that the coverage was good, so go by both.** calibrat3 checks a calibration only against the views it was made from. When a camera saw the board from a few places only, the calibration fits those few and is wrong elsewhere. The coverage is strict on purpose: when it says "not enough", believe it.
+### When a camera lost a frame, and when a calibration is refused
+
+From the first campy release after 2.14.0. calibrat3 pairs the cameras' videos by frame number, so after a frame that one camera lost it pairs pictures of different moments. The `calibrate` step therefore asks `campy-align`'s result first, which knows the trigger pulse behind every frame:
+
+- **Every camera's frames are in step:** calibrat3 calibrates from the recorded videos, as before.
+- **A camera lost a frame, or began a pulse later than the others:** the step makes [matched copies](recordings.md#copies-whose-frames-match-campy-match) of the videos first, in which a moment that one camera missed is left out of every copy, and calibrates from those. The line says so: `calibration.toml for 8 cameras, by calibrat3, from matched copies of the videos, as Camera1_topC lost 1 frame: ...`. Such a calibration is as good as any other: use it.
+- **The copies can't be made:** too much was lost (over 1% of the recording and over 5 s, such as a camera unplugged for a while), a camera did not keep to the trigger, or `campy-align` isn't sure which pulse a lost frame was. The calibration is **refused**.
+- **Nobody can tell**, because the cameras aren't on a trigger or `campy-align` had no result: calibrat3 calibrates from the recorded videos, and the line says that a lost frame couldn't be ruled out.
+
+Whichever way it was made, **a calibration whose worst camera is over 1 px off, by calibrat3's own error, is refused too**, and so is one that lacks a camera.
+
+**What you see.** The step's line is red, `failed`, with the reason: `refused: its worst camera, Camera1_topC, is 14.0 px off by calibrat3's own error, and over 1 px it isn't used`. After that, no recording starts with live tracking: the checks list has a red **stops the start** line that says which calibration was refused, why, and what to do. campy doesn't use the older one by itself, because the cameras may have moved since it was made.
+
+**What to do**, one of these:
+
+1. **Record the calibration again** (the *Calibration recording* experiment). The new one is used by itself once it is made.
+2. **Use the older one**, only if you know that no camera has moved since: press **Use the older one** beside that red line, and answer the question it asks. The line then names the older calibration, in yellow, until a new one is made. Without the panel: `campy-calibrate <the refused recording's folder> --set-aside`.
+3. **Record without live tracking:** untick **Live tracking** at the top of the page.
+
+If the line says that the step *failed* for another reason (`could not start chrome`, say), the recording may be fine: tell the person in charge of the rig, who can run the step again with `campy-session post <the recording's folder> --only calibrate`.
+
+**What is in the folder.** Only a calibration that can be used is called `calibration.toml`. A refused one is kept as `calibration.refused.toml`, for looking into it, and a `calibration.toml` that was there before as `calibration.earlier.toml`. `calibration_summary.json` says which videos were used (`videos`: `recorded` or `matched`), what each camera lost (`lost_frames`), whether it can be used (`ok`), and why not (`why`).
+
+**Calibrations made before this rule** are used as before. If the newest one's worst camera is over 1 px, the panel says so in yellow. A config that names a file (`live: calibration: '...\\calibration.toml'`) uses that file, unless it is a refused one.
+
+**How it was checked** (29 December 2026). From three past calibration recordings (3, 4 and 8 cameras) one or three frames were taken out near the start, from one camera or from two. Each was put through `campy-align`, `campy-match` and calibrat3, and every calibration was measured on the whole, unchanged recording's views of the board:
+
+| | Each camera's error on the whole recording |
+|---|---|
+| The whole recording's own calibration | 0.05 to 0.11 px |
+| From the matched copies (12 cases) | 0.05 to 0.11 px, each camera within 0.011 px of the whole recording's |
+| From the recorded videos, the frame missing (12 cases) | 0.31 to 7.5 px |
+
+calibrat3's own error for the second kind was over 4 px in the worst camera each time, so the 1 px rule would have caught each one. In an earlier test with one camera's frames taken out, it was over 6 px in all 27 calibrations that came out worse, and at most 0.3 px in the 9 good recordings. The limit has not been tried on recordings it hadn't seen, and none of the 12 past calibration recordings looked at had lost a frame.
+
+**What it can't tell.** A small error doesn't show that a calibration is good:
+
+**Go by the coverage too.** calibrat3 checks a calibration only against the views it was made from. When a camera saw the board from a few places only, the calibration fits those few and is wrong elsewhere. The coverage is strict on purpose: when it says "not enough", believe it.
 
 #### Why a lost frame spoils a calibration
 
