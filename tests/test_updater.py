@@ -238,7 +238,7 @@ def test_a_real_install_of_this_campy_counts_as_whole(world):
 	python = world.Env()
 	site = run(python, "-P", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])").strip()
 	record, = updater.Records(site)
-	assert os.path.isfile(os.path.join(REPO, "LICENSE")) and any(os.path.isdir(os.path.join(record, name)) for name in os.listdir(record))
+	assert any(name.startswith("LICENSE") for name in os.listdir(REPO)) and any(os.path.isdir(os.path.join(record, name)) for name in os.listdir(record))
 	assert updater.Orphans(site) == [] and world.Runs() == ["clone"]
 
 
