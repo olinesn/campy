@@ -1870,8 +1870,9 @@ class Panel:
 				return "Can't start: " + "; ".join(blocks)
 			# A calibration that may be wrong (calibrate.Doubt) starts only once a person has said so for this very start, in the
 			# page's box that names it and why (calibration_ok: its id)
+			from campy import calibrate
 			doubt = self.doubt # (as Checks found it just now)
-			if doubt and fields.get("calibration_ok") != doubt["id"]:
+			if doubt and not calibrate.SaidYes(fields.get("calibration_ok"), doubt):
 				return "Not started. {} {} Or press Start once more and choose to use it anyway.".format(doubt["says"], doubt["todo"])
 			self.doubted, self.doubted_at = doubt, self.doubt_at
 			if doubt:

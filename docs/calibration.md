@@ -130,8 +130,8 @@ From the first campy release after 2.14.0. A calibration is right only as long a
 |---|---|---|
 | `3D may be wrong: Camera6_sideR has moved since this calibration` | In an earlier recording, the animals were not where this camera should have seen them. The box says by how many pixels, and in which recording. That recording's videos are fine, but its 3D may be wrong | First tell the person in charge of the rig, who checks that camera's mount and tightens it. Only then record the calibration again |
 | `3D may be wrong: a camera has moved since this calibration` | The same, but campy can't tell which of the cameras it names. That is always so on a rig with 3 cameras | The same, for the mount of each camera it names |
-| `This calibration is 15 days old` (or `30 hours old`) | It is more than a day old. Nothing is known to be wrong, but a camera may have moved since | Record the calibration again |
-| `3D may be wrong: whether a camera has moved since this calibration can't be told` | The file in which campy keeps this is damaged | Record the calibration again |
+| `This calibration is 15 days old` (or `30 hours old`) | Its board was filmed more than a day ago. Nothing is known to be wrong, but a camera may have moved since. An old recording that is calibrated again today still counts as old | Record the calibration again |
+| `3D may be wrong: whether a camera has moved since this calibration can't be told` | The file in which campy keeps this was damaged, for example by a power cut, and no recording since has shown every camera in place | Record the calibration again |
 
 **The mount comes before the calibration**, because tightening a mount moves its camera a little: done afterwards, it spoils the new calibration. To find the camera, look at the camera window (the one with the cameras' pictures): each camera's name is on its picture. Leave the mounts to the person in charge of the rig, and nobody should touch the focus or the zoom.
 
@@ -141,12 +141,13 @@ If the box also says `A new calibration alone won't end this message`, a new cal
 
 **After each recording with live tracking,** the step **Cameras that moved** checks the cameras by the animals themselves. It hides one camera at a time, works out from the others where the animals were in 3D, and compares where the hidden camera should have seen them with where it did. It takes a few seconds, and says one of these:
 
-- `8 of 8 cameras are where the calibration has them (at most 3 px off)`: all is well. If the camera has been put back where it was, the yellow box goes away.
+- `8 of 8 cameras are where the calibration has them (at most 3 px off)`: all is well. If the camera has been put back where it was, the yellow box goes away. If campy can't write that down, for example because the calibrations' folder can't be written to, the line says that the box stays, and why.
 - `Camera6_sideR has moved since the calibration this recording was tracked with (75 px)`, with a yellow tag, `done, but read this`: this recording's videos are fine, but its 3D may be wrong. **How it went** says it too, and the yellow box comes up at the next start. What to do is in the table above.
 - `one or more of Camera0, Camera1 and Camera2 moved since the calibration this recording was tracked with (up to 12 px), and it can't be said which`, with the same yellow tag: the same, for all the cameras it names.
+- `Camera3_top found next to none of the animals that should be in its picture`, with the same yellow tag: look at that camera's video. Either the camera was knocked right out of place, or something is in its way. No yellow box comes up for this.
 - `whether a camera moved can't be told`, and why: there were fewer than 3 cameras, or too few moments when 3 of them saw an animal, or the animal stayed in one place. This says nothing about the cameras, good or bad.
 
-**After each new calibration,** campy compares it with the one before in the same folder. When a camera has moved in between, the line **Calibration (calibrat3)** has the yellow tag too, and says, for example, `Camera1_topC has moved since the calibration of 24 Nov 5:07 PM (6.8 px)`. The new calibration is right about that camera, so no box comes up. But the recordings tracked with the older calibration since then may be affected, and a mount that moved once may be loose: tell the person in charge of the rig. **If you tighten or move it now, record the calibration again.**
+**After each new calibration,** campy compares it with the one before in the same folder. When a camera has moved in between, the line **Calibration (calibrat3)** has the yellow tag too, and says, for example, `Camera1_topC has moved since the calibration of 24 Nov 5:07 PM (6.8 px)`. The new calibration is right about that camera, so no box comes up. (If the new one saw too little of the board, it may itself be the wrong one: the line then says to record it again.) But the recordings tracked with the older calibration since then may be affected, and a mount that moved once may be loose: tell the person in charge of the rig. **If you tighten or move it now, record the calibration again.**
 
 **What this can't see:**
 
@@ -183,7 +184,7 @@ A folder finds only calibrations that `campy-calibrate` made. For one made with 
 For the person in charge of the rig. The step is `moved` ([its setting](live-tracking.md#in-one-command-campy-session)). It leaves two files:
 
 - `moved_cameras.json` in the recording's folder: each camera's shift in pixels, and how many animals it was judged by;
-- `calibration.moved.json` beside the calibration: the latest result for each camera, which the next start reads. An older recording checked again never overrules what a newer one found.
+- `calibration.moved.json` beside the calibration: the latest result for each camera, which the next start reads. An older recording checked again never overrules what a newer one found. "Older" goes by the computer's clock: if the clock was ahead for one recording, a camera that moves soon after may not be kept there, and the step's line then says `The next start won't know it`.
 
 **What can be turned off.** `moved: false` under `post:` stops only the check after a recording. A `calibration.moved.json` that is there already still raises the box: delete it to clear an old verdict. The box about a calibration that is more than a day old has no setting.
 
@@ -195,7 +196,7 @@ campy-session post <the recording's folder> --only moved --force
 
 The answer is the line that begins with `[post] moved: done` (or `skipped`, with the reason), and is also in that folder's `moved_cameras.json`. It needs a recording that was tracked live in 3D. For one made with campy 2.14.0 or older, the calibration file it was tracked with must also still be where it was, unchanged.
 
-**The limits** were measured on 30 December 2026 with campy's own code, on 6 recordings of one 8-camera rig with mice. Cameras that were in place read up to 1.9 px (one up to 3.4 px, against calibrations it had moved 1.6 px from), and cameras that had moved 7.2 px and more. Between two of its calibrations (8 pairs), cameras in place were up to 0.6 px off, and those that had moved 1.6 px and more. With 4 of the 8 cameras moved, campy said that it couldn't tell which. They haven't been tried on another rig.
+**The limits** were measured on 30 December 2026 with campy's own code, on 6 recordings of one 8-camera rig with mice. Cameras that were in place read up to 1.9 px (one up to 3.4 px, against calibrations it had moved 1.6 px from), and cameras that had moved 7.2 px and more. Between two of its calibrations (8 pairs), cameras in place were up to 0.6 px off, and those that had moved 1.6 px and more. With 4 of the 8 cameras moved, campy said that it couldn't tell which. An opaque wall between two mice doesn't mislead it (tried with made-up cameras, walls of 10 to 30 cm). They haven't been tried on another rig.
 
 ### When a camera lost a frame, and when a calibration is refused
 

@@ -791,7 +791,7 @@ def StepAlign(folder, settings, log, stop=None):
 def StepMoved(folder, settings, log, stop=None, details=None):
 	"""
 	Which cameras aren't where the calibration campy-live tracked the recording with has them (campy/movedcameras.py). details: gets
-	level "warn" when one isn't: the step is done, and what it says is to be read (Steps).
+	level "warn" when one isn't, or found next to none of the animals: the step is done, and what it says is to be read (Steps).
 	"""
 	if settings.get("moved", True) is False:
 		return "skipped", "moved is off"
@@ -805,10 +805,12 @@ def StepMoved(folder, settings, log, stop=None, details=None):
 			"campy-live's files don't say which calibration it used"
 	if not result["told"]:
 		return "skipped", "whether a camera moved can't be told: {}".format(result["why"])
-	if details is not None and (result["moved"] or result["one_of"]):
+	moved = bool(result["moved"] or result["one_of"])
+	if details is not None and (moved or result["blind"]):
 		details["level"] = "warn"
-	return "done", movedcameras.Says(result) + (". The next start won't know it: {}".format(result["unkept"]) if
-		result["unkept"] and (result["moved"] or result["one_of"]) else "")
+	unkept = "" if not result["unkept"] else "The next start won't know it" if moved else \
+		"The yellow box at the next start stays all the same" if movedcameras.Known(result["calibration"]) else ""
+	return "done", movedcameras.Says(result) + (". {}: {}".format(unkept, result["unkept"]) if unkept else "")
 
 
 def Triggers(folder):

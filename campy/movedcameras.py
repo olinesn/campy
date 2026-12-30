@@ -22,7 +22,10 @@ What they promise
   judged once more, by those that do, and it is seen whether as many others
   agree as well (two neighbours that moved, with one that didn't).
 - "In place" is said of a camera that was judged, never of one that couldn't
-  be.
+  be. One that found next to none of the animals that should be in its
+  picture is named (blind): knocked right away, or something is in front.
+- An animal that a camera can't see, behind a wall or a house, isn't taken for
+  another one that it can.
 - Everything is compared where the camera sees it, in its own picture's
   pixels, lens centre and bend included (pose3d.Camera.Project). Leaving the
   lens centre out gave wrong shifts.
@@ -44,11 +47,12 @@ What they can't tell
 
 What Checked found is kept in the recording's folder (FILE), and beside the
 calibration (Path: calibration.moved.json, by Keep), so that the next start
-knows it (Known, which calibrate.DoubtOf says everywhere). Each camera's entry
-there is the latest recording's that could judge it, by when that was made:
-one that finds the camera in place clears it, one that couldn't tell clears
-nothing, and an old recording checked again by hand changes nothing that a
-newer one found.
+knows it (Known, which calibrate.DoubtOf says everywhere). Each camera has an
+entry of its own there, the latest recording's that said something of it, by
+when that was made: that it moved, that it is one of several of which one or
+more did, or that it is in place. One that finds it in place clears it, one
+that couldn't tell clears nothing, and an old recording checked again by hand
+changes nothing that a newer one found.
 
 By hand, on a recording's folder, writing nothing: CheckRecording(folder,
 keep=False).
@@ -78,6 +82,7 @@ LOOKED, VIEWS = 3000, 600 # Checked: how many sets are looked through for animal
 # would otherwise judge a camera by how it sees that corner
 PLACE, PER_PLACE = 0.05, 20
 MIN_VIEWS = 100 # a camera with fewer animals to judge it by can't be told; with PER_PLACE, they were in 5 places at least
+BLIND = 0.05 # Checked: a camera that found an animal in fewer than this share of the pictures that should show one is blind
 MIN_POINTS = 20 # Compared: likewise, of the 125 points where the cameras look
 
 FILE = "moved_cameras.json" # Checked's result, in the recording's folder
@@ -264,14 +269,15 @@ def Checked(log, calibration, names=None, leave_out=()):
 	Each camera is hidden in turn. The others put the animals' body points in 3D, and where those are in the hidden camera's
 	picture is compared with the nearest animal it found there, whether or not live tracking had counted it as the same: a
 	camera that moved is often left out. The middle of those offsets, x and y each with its sign, is near 0 for a camera in
-	its place, whatever the noise. Compared's result, with views: how many animals each camera was judged by.
+	its place, whatever the noise. Compared's result, with views: how many animals each camera was judged by, and blind: [names],
+	the cameras that found next to none of the animals that were in their picture by the calibration.
 	"""
 	if isinstance(calibration, (str, os.PathLike)) and names is None:
 		names = Names(log)
 	cams = Cameras(calibration, names)
 	rows = np.load(log, mmap_mode="r") if isinstance(log, (str, os.PathLike)) else log
 	names = [c.name for c in cams]
-	out = Untold(names, ANIMALS_PX)
+	out = dict(Untold(names, ANIMALS_PX), blind=[])
 	for camera in out["cameras"].values():
 		camera["views"] = 0
 	if "members" not in (rows.dtype.names or ()):
@@ -288,6 +294,7 @@ def Checked(log, calibration, names=None, leave_out=()):
 		told = [v for v in use if first[v]["views"] >= MIN_VIEWS]
 		for v in use:
 			out["cameras"][names[v]]["views"] = first[v]["views"]
+		out["blind"] = [names[v] for v in use if v not in told and animals.Blind(use, v)]
 		if len(told) < 3:
 			# Of 3 cameras, one far off is left out of the tracking, and the other two alone can say so. Which of the 3 it is they can't
 			seeing = [v for v in use if v in told or (animals.members[:, v] >= 0).sum() >= MIN_VIEWS]
@@ -296,7 +303,7 @@ def Checked(log, calibration, names=None, leave_out=()):
 					out["cameras"][names[v]].update(first[v])
 				return dict(out, told=True, one_of=[names[v] for v in seeing])
 			return dict(out, why="too few animals that 3 cameras saw at once, in different places: {} camera{} could be judged, and "
-				"it takes 3".format(len(told) or "no", "" if len(told) == 1 else "s"))
+				"it takes 3{}".format(len(told) or "no", "" if len(told) == 1 else "s", ". " + BlindText(out) if out["blind"] else ""))
 		bad = lambda off: [v for v in told if v in off and off[v]["views"] >= MIN_VIEWS and off[v]["px"] > ANIMALS_PX]
 		left = []
 		while bad(off) and sum(v in off for v in told) > 3:
@@ -352,24 +359,33 @@ class _Animals:
 			xy = self.found[n, v, np.maximum(self.members[:, v], 0)]
 			self.rays.append(camera.Normalize(np.where((self.members[:, v] >= 0)[:, None, None], xy, np.nan)))
 		self.rays = np.stack(self.rays)
+		# Whose each found animal is, going by where live tracking has all of the set's animals: the nearest one's, whoever it
+		# counted it as. One that the camera can't see, behind a wall, is then not compared with the one on this side of it
+		self.own = np.ones(self.found.shape[:3], bool) # (animals, cameras, the camera's animals)
+		if members.shape[1] > 1 and len(s):
+			points = np.asarray(rows["points3d"][at[s]], float) # (animals, the set's animals, body points, 3)
+			points[(members[s] >= 0).sum(-1) < 2] = np.nan # (what isn't an animal of this set)
+			for v, camera in enumerate(cams):
+				p, seen = Seen(camera, points)
+				p[~seen] = np.nan
+				away = np.nanmedian(np.linalg.norm(self.found[:, v, :, None] - p[:, None], axis=-1), axis=-1)
+				away = np.where(np.isfinite(away), away, np.inf) # (animals, the camera's animals, the set's animals)
+				self.own[:, v] = away[n, :, a] <= away.min(-1)
 
 	def Offset(self, use, v):
 		"""
 		Camera v against the others in use: {views, px, x, y}. An animal counts when 3 others saw it, or 2 where live tracking
 		had v see it too, or where there are only 2 others.
 		"""
-		from campy import pose3d
 		rest = [u for u in use if u != v]
 		n = (self.members[:, rest] >= 0).sum(1)
 		s = np.nonzero((n >= 3) | (n == 2) & ((self.members[:, v] >= 0) | (len(rest) == 2)))[0]
 		nothing = {"views": 0, "px": None, "x": None, "y": None}
 		if not len(s):
 			return nothing
-		X, _, used = pose3d.TriangulateChecked(self.rays[rest][:, s], [self.cams[u] for u in rest], reproj_threshold=DROP_PX)
-		p, seen = Seen(self.cams[v], X)
-		p[~seen | (used < 2)] = np.nan
-		d = self.found[s, v] - p[:, None] # (animals, the camera's animals, body points, 2)
+		d = self.found[s, v] - self.Projected(rest, v, s)[:, None] # (animals, the camera's animals, body points, 2)
 		away = np.nanmedian(np.linalg.norm(d, axis=-1), axis=-1)
+		away[~self.own[s, v]] = np.nan
 		there = np.isfinite(away).any(1)
 		if not there.any():
 			return nothing
@@ -377,10 +393,27 @@ class _Animals:
 		x, y = np.nanmedian(d[np.arange(len(s)), nearest][there].reshape(-1, 2), axis=0)
 		return {"views": int(there.sum()), "px": round(math.hypot(x, y), 2), "x": round(float(x), 2), "y": round(float(y), 2)}
 
+	def Projected(self, rest, v, s):
+		# Where the cameras in rest have the body points of animals s in camera v's picture; nan where they aren't in it
+		from campy import pose3d
+		X, _, used = pose3d.TriangulateChecked(self.rays[rest][:, s], [self.cams[u] for u in rest], reproj_threshold=DROP_PX)
+		p, seen = Seen(self.cams[v], X)
+		p[~seen | (used < 2)] = np.nan
+		return p
+
+	def Blind(self, use, v):
+		"""Whether camera v found no animal at all in nearly all of the pictures that should show one, by 2 others or more."""
+		rest = [u for u in use if u != v]
+		s = np.nonzero((self.members[:, rest] >= 0).sum(1) >= 2)[0]
+		if not len(s):
+			return False
+		s = s[np.isfinite(self.Projected(rest, v, s)).all(-1).mean(-1) >= 0.5] # most of the animal is in its picture
+		return len(s) >= MIN_VIEWS and np.isfinite(self.found[s, v]).any((1, 2, 3)).mean() < BLIND
 
 	def Groups(self, agree, left):
 		"""
 		Other groups of cameras, as many as agree, that agree with each other as well: some of those left out with some of agree.
+		(Every combination is tried: 1.4 s in all with 8 cameras of which 3 moved, 20 s with 12 and 5, 6 minutes with 16 and 7.)
 		Two neighbours that moved can agree with one that didn't, and then nothing says which of the two groups moved. Only groups
 		where at least a third of the cameras that judge one left out were left out too: with fewer, the rest show that it moved.
 		"""
@@ -459,12 +492,13 @@ def CheckRecording(folder, keep=True):
 		return None
 	log = max(post.LivePartLogs(folder), key=os.path.getsize)
 	path, now = used["path"], manifest.Sha256(used["path"])
-	names, wrong = used["names"], []
-	try:
-		with open(os.path.splitext(log)[0] + ".json", encoding="utf-8") as f:
-			wrong = [c["camera"] for c in strictjson.load(f).get("calibration_size_mismatch") or []]
-	except (OSError, ValueError, KeyError, TypeError, AttributeError):
-		pass # it was ended before it wrote its summary
+	names, wrong = used["names"], set()
+	for other in post.LivePartLogs(folder): # one that crashed has no summary; the one started again has the same cameras
+		try:
+			with open(os.path.splitext(other)[0] + ".json", encoding="utf-8") as f:
+				wrong |= {c["camera"] for c in strictjson.load(f).get("calibration_size_mismatch") or []}
+		except (OSError, ValueError, KeyError, TypeError, AttributeError):
+			pass
 	try:
 		names = names or Names(log)
 		if used["text"]:
@@ -478,8 +512,8 @@ def CheckRecording(folder, keep=True):
 		else:
 			cameras = Cameras(path, names)
 		result = Checked(log, cameras, leave_out=wrong)
-	except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
-		result = dict(Untold(names or [], ANIMALS_PX), why=str(e) if type(e) is ValueError else "{}: {}".format(type(e).__name__, e))
+	except (OSError, EOFError, ValueError, KeyError, TypeError, IndexError) as e: # (EOFError: a log of no bytes)
+		result = dict(Untold(names or [], ANIMALS_PX), blind=[], why=str(e) if type(e) is ValueError else "{}: {}".format(type(e).__name__, e))
 	result.update(recording=os.path.basename(folder), recorded=used["recorded"], calibration=path, sha256=used["sha256"], unkept=None)
 	if not keep:
 		return result
@@ -492,12 +526,21 @@ def CheckRecording(folder, keep=True):
 	return result
 
 
+def BlindText(result):
+	names = result["blind"]
+	return "{} found next to none of the animals that should be in {}: look at {}. Knocked out of place, or with something in its " \
+		"way, a camera looks like that".format(Listed(names), "its picture" if len(names) == 1 else "their pictures",
+		"its video" if len(names) == 1 else "their videos")
+
+
 def Says(result):
 	"""A told result of CheckRecording, in a sentence without its full stop."""
 	cameras = result["cameras"]
 	px = lambda name: "{:.0f} px".format(cameras[name]["px"])
-	unjudged = [name for name in cameras if cameras[name]["moved"] is None and name not in result["one_of"]]
+	blind = result.get("blind") or []
+	unjudged = [name for name in cameras if cameras[name]["moved"] is None and name not in result["one_of"] and name not in blind]
 	untold = "; not judged, for too few animals or another picture size: {}".format(Listed(unjudged)) if unjudged else ""
+	untold += ". " + BlindText(result) if blind else ""
 	if result["moved"]:
 		text = "{} ha{} moved since the calibration this recording was tracked with ({})".format(Listed(result["moved"]), "s" if
 			len(result["moved"]) == 1 else "ve", ", ".join(px(n) if len(result["moved"]) == 1 else "{} {}".format(n, px(n)) for n in
@@ -519,9 +562,11 @@ def Says(result):
 def Keep(calibration, result):
 	"""
 	What CheckRecording found, into the file beside the calibration (Path), which keeps for each camera the latest recording's
-	that could judge it. Why it wasn't, or None. Raises OSError when it can't be written: what was there then stays.
+	that said something of it: {moved: true, false, or null (one or more of the cameras with null did), px, recording,
+	recorded}. px null: what was kept of the camera was lost when the file was damaged. Why it wasn't kept, or None. Raises
+	OSError when it can't be written: what was there then stays.
 	"""
-	from campy import calibrate
+	from campy import calibrate, post
 	now = manifest.Sha256(calibration)
 	if now is None:
 		return "the calibration isn't there any more ({})".format(calibration)
@@ -529,24 +574,27 @@ def Keep(calibration, result):
 		return "campy-live didn't say which calibration.toml it read ({} may be another one by now)".format(calibration)
 	if now != result["sha256"]:
 		return "the calibration was replaced since ({})".format(calibration)
+	path, said = Path(calibration), {"recording": result["recording"], "recorded": result["recorded"]}
 	try:
-		note = Read(calibration)
+		note = post.ReadHeld(lambda _: Read(calibration), path) # (Windows: a scanner may hold it for a moment)
+		lost = False
+	except OSError as e: # what it says is there still: nothing is written over it
+		return "{} can't be read just now ({})".format(path, e.strerror or e)
 	except ValueError:
-		note = None # damaged: what it said is lost, and this says it anew
-	note = note if note and note["sha256"] == now else {"schema": 1, "sha256": now, "cameras": {}, "one_of": None}
-	said = {"recording": result["recording"], "recorded": result["recorded"]}
-	newer = lambda entry: entry is None or calibrate.Time(entry["recorded"]) <= calibrate.Time(said["recorded"])
+		note, lost = None, True
+	if not note or note["sha256"] != now:
+		# Of a damaged one, nothing is known of any camera until a recording says it anew
+		note = {"schema": 1, "sha256": now, "cameras": {name: dict(said, moved=None, px=None) for name in result["cameras"]} if lost
+			else {}}
+	unsaid = []
 	for name, camera in result["cameras"].items():
-		if camera["moved"] is not None and newer(note["cameras"].get(name)):
-			note["cameras"][name] = dict(said, moved=camera["moved"], px=camera["px"])
-	if newer(note["one_of"]):
-		judged = {name for name, camera in result["cameras"].items() if camera["moved"] is not None}
-		if result["one_of"]:
-			note["one_of"] = dict(said, cameras=list(result["one_of"]), px=max(result["cameras"][n]["px"] or 0 for n in
-				result["one_of"]))
-		elif note["one_of"] and judged >= set(note["one_of"]["cameras"]):
-			note["one_of"] = None
-	path = Path(calibration)
+		if camera["moved"] is None and name not in result["one_of"]:
+			continue # it couldn't be judged
+		before = note["cameras"].get(name)
+		if before is None or calibrate.Time(before["recorded"]) <= calibrate.Time(said["recorded"]):
+			note["cameras"][name] = dict(said, moved=camera["moved"], px=camera["px"] or 0.0)
+		elif camera["moved"] is not False and before["moved"] is False:
+			unsaid.append((name, before))
 	try:
 		calibrate.WriteJson(path, note)
 	except OSError:
@@ -555,40 +603,53 @@ def Keep(calibration, result):
 		except OSError:
 			pass
 		raise
+	return "a recording that is later by its time, {} ({}), found {} in place".format(unsaid[0][1]["recording"], calibrate.When(
+		unsaid[0][1]["recorded"]), Listed(name for name, _ in unsaid)) if unsaid else None
 
 
 def Read(calibration):
-	"""The file beside a calibration, checked, whatever calibration.toml it is about; None without one. ValueError: it can't be
-	read."""
+	"""The file beside a calibration, checked, whatever calibration.toml it is about; None without one. ValueError: it is damaged;
+	OSError: it can't be opened (now)."""
 	from campy import calibrate
 	try:
 		with open(Path(calibration), encoding="utf-8") as f:
 			note = strictjson.load(f)
-		for entry in list(note["cameras"].values()) + ([note["one_of"]] if note["one_of"] else []):
-			if calibrate.Time(entry["recorded"]) is None or not isinstance(entry["px"], (int, float)):
+		for entry in note["cameras"].values():
+			if calibrate.Time(entry["recorded"]) is None or not (entry["moved"] is None or isinstance(entry["moved"], bool)) or \
+					not isinstance(entry["px"], (int, float)) and (entry["moved"] is not None or entry["px"] is not None):
 				raise ValueError("not as campy writes it")
-		if not all(isinstance(entry["moved"], bool) for entry in note["cameras"].values()) or not isinstance(note["sha256"], str) \
-				or note["one_of"] and not all(isinstance(name, str) for name in note["one_of"]["cameras"]):
+			entry["recording"]
+		if not isinstance(note["sha256"], str):
 			raise ValueError("not as campy writes it")
 		return note
 	except FileNotFoundError:
 		return None
-	except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+	except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
 		raise ValueError("{} can't be read ({})".format(os.path.basename(Path(calibration)), e)) from None
 
 
 def Known(calibration):
 	"""
 	What recordings tracked with this calibration showed of its cameras since: {moved: {name: {px, recording, recorded}},
-	one_of: {cameras, px, recording, recorded} or None (one or more of these moved), unread: why it can't be told, or None}.
-	None when none is known to have moved: every camera that was judged was in place, none was yet, or the file beside it is
-	about another calibration.toml, there before.
+	one_of: {cameras, px, recording, recorded} or None (one or more of these moved; px the most, recorded the latest), unread:
+	why it can't be told of some or all, or None}. None when none is known to have moved: every camera that was judged was in
+	place, none was yet, or the file beside it is about another calibration.toml, there before.
 	"""
+	from campy import calibrate
 	try:
 		note = Read(calibration)
 	except ValueError as e:
 		return {"moved": {}, "one_of": None, "unread": str(e)}
+	except OSError as e:
+		return {"moved": {}, "one_of": None, "unread": "{} can't be read ({})".format(os.path.basename(Path(calibration)), e.strerror or e)}
 	if note is None or note["sha256"] != manifest.Sha256(calibration):
 		return None
-	moved = {name: entry for name, entry in note["cameras"].items() if entry["moved"]}
-	return {"moved": moved, "one_of": note["one_of"], "unread": None} if moved or note["one_of"] else None
+	cameras = note["cameras"]
+	moved = {name: entry for name, entry in cameras.items() if entry["moved"]}
+	some = {name: entry for name, entry in cameras.items() if entry["moved"] is None and entry["px"] is not None}
+	lost = [name for name, entry in cameras.items() if entry["moved"] is None and entry["px"] is None]
+	one_of = dict(max(some.values(), key=lambda entry: calibrate.Time(entry["recorded"])), cameras=list(some), px=max(entry["px"] for
+		entry in some.values())) if some else None
+	unread = "what {} said of {} was lost when it was damaged, and no recording since could judge {}".format(os.path.basename(Path(
+		calibration)), Listed(lost), "it" if len(lost) == 1 else "them") if lost else None
+	return {"moved": moved, "one_of": one_of, "unread": unread} if moved or one_of or unread else None

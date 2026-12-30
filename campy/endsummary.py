@@ -342,7 +342,7 @@ def CalibrationLines(folder):
 	try:
 		with open(os.path.join(folder, movedcameras.FILE), encoding="utf-8") as f:
 			result = strictjson.load(f)
-		if result["moved"] or result["one_of"]:
+		if result["moved"] or result["one_of"] or result.get("blind"):
 			text = movedcameras.Says(result)
 			lines.append(("warn", text[:1].upper() + text[1:] + "."))
 	except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):

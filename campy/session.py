@@ -1282,7 +1282,7 @@ class Session:
 				self.live_calibration = LiveCalibration(config.live["calibration"])
 				self.calibration_doubt = doubt = calibrate.DoubtOf(self.live_calibration, self.calibration_at,
 					by_file=not os.path.isdir(str(config.live["calibration"])))
-				if doubt and self.calibration_ok is not None and doubt["id"] != self.calibration_ok:
+				if doubt and self.calibration_ok is not None and not calibrate.SaidYes(self.calibration_ok, doubt):
 					raise SessionError("Not started: another calibration was put there since you pressed Start, or something new is "
 						"known of it ({}). {} Press Start again: the page then asks about it.".format(self.live_calibration, doubt["says"]))
 		self.MakeFolder()

@@ -385,7 +385,7 @@ def test_the_calibrate_step_keeps_and_says_which_camera_moved(tmp_path, calibrat
 	assert state == "done" and "Camera1 has moved since the calibration of 24 Nov 5:07 PM (" in text and details == {"level": "warn"}, text
 	summary = calibrate.ReadSummary(folder)
 	assert summary["ok"] and summary["moved_since"]["moved"] == ["Camera1"]
-	doubt = calibrate.DoubtOf(os.path.join(folder, "calibration.toml"))
+	doubt = calibrate.DoubtOf(os.path.join(folder, "calibration.toml"), datetime.datetime(2026, 12, 3, 20).astimezone()) # that evening
 	assert doubt is None # the new one is right about it
 	calibrat3.toml, details = Toml(Elsewhere(Rig(3))), {}
 	assert "moved" not in post.StepCalibrate(folder, options, Log(), details=details)[1] and details == {}
