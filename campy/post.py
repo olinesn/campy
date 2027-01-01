@@ -619,23 +619,27 @@ def JoinLogs(logs, out):
 WHOLE = ("-fflags", "+discardcorrupt")
 
 
-def PacketList(ffmpeg, path):
+def PacketList(ffmpeg, path, whole=True):
 	"""
-	(the codec header's line, [(size, hash) of each video packet]), from ffmpeg's framemd5 of the video stream. Without the
-	frame a file was cut in the middle of (WHOLE).
+	(the codec header's line, [(size, hash) of each video packet], when the last of them ends, s), from ffmpeg's framemd5
+	of the video stream. Without the frame a file was cut in the middle of (WHOLE), unless whole is False.
 	"""
-	out = subprocess.run([ffmpeg, "-v", "error", "-nostdin", *WHOLE, "-i", path, "-map", "0:v:0", "-c", "copy", "-f",
-		"framemd5", "-"], capture_output=True, text=True)
+	out = subprocess.run([ffmpeg, "-v", "error", "-nostdin", *(WHOLE if whole else ()), "-i", path, "-map", "0:v:0", "-c",
+		"copy", "-f", "framemd5", "-"], capture_output=True, text=True)
 	if out.returncode != 0:
 		raise PostError("ffmpeg could not read {}: {}".format(path, out.stderr.strip()[-500:]))
-	header, packets = None, []
+	header, packets, end, tick = None, [], 0, 0.0
 	for line in out.stdout.splitlines():
 		if line.startswith("#extradata 0"): # "#extradata 0,   44, <md5>": its size and hash
 			header = " ".join(line.split(",", 1)[1].split())
+		elif line.startswith("#tb 0:"): # "#tb 0: 1/12800": one tick of its times, s
+			num, den = line.split(":", 1)[1].split("/")
+			tick = int(num) / int(den)
 		elif line and not line.startswith("#"):
 			fields = [f.strip() for f in line.split(",")]
 			packets.append((fields[4], fields[5]))
-	return header, packets
+			end = max(end, int(fields[2]) + int(fields[3])) # its time and how long it is shown
+	return header, packets, end * tick
 
 
 def Join(camera, ffmpeg, log=None):
@@ -677,12 +681,13 @@ def Join(camera, ffmpeg, log=None):
 		raise PostError("not enough free space to join {}'s video files ({:.1f} GB needed, {:.1f} GB free): "
 			"skipped".format(camera, (size + SPARE_BYTES) / 1e9, free / 1e9))
 	parts = [PacketList(ffmpeg, p) for p in paths]
-	headers = set(h for h, _ in parts)
+	headers = set(h for h, _, _ in parts)
 	if len(headers) > 1:
 		raise PostError("{}: its video files' codec headers differ ({}), and a join without re-encoding keeps only "
 			"the first's: not joined. Each file is whole on its own".format(camera, " against ".join(sorted(
 			str(h) for h in headers))))
-	expected = [packet for _, packets in parts for packet in packets]
+	expected = [packet for _, packets, _ in parts for packet in packets]
+	cut = [len(PacketList(ffmpeg, p, whole=False)[1]) - len(packets) for p, (_, packets, _) in zip(paths, parts)]
 	if held is not None:
 		kept = int(held.keep.sum())
 		# The packets: a frame for each row kept, and those past the last row
@@ -703,15 +708,17 @@ def Join(camera, ffmpeg, log=None):
 	t0 = time.monotonic()
 	try:
 		with open(listing, "w", encoding="utf-8") as f:
-			for p in paths:
+			for p, n, (_, _, end) in zip(paths, cut, parts):
 				f.write("file '{}'\n".format(os.path.abspath(p).replace("'", "'\\''")))
+				if n: # the next file starts where its last whole frame ends. Else the cut one leaves a gap, and what reads
+					f.write("duration {:.6f}\n".format(end)) # a video by time is a frame off from there on
 		fmt = "mov" if ext.lower() == ".mov" else "mp4"
 		out = subprocess.run([ffmpeg, "-v", "error", "-nostdin", *WHOLE, "-f", "concat", "-safe", "0", "-auto_convert", "0",
 			"-i", listing, "-map", "0", "-c", "copy", "-movflags", "+faststart", "-f", fmt, tmp], capture_output=True,
 			text=True)
 		if out.returncode != 0:
 			raise PostError("ffmpeg could not join {}'s video files: {}".format(camera, out.stderr.strip()[-500:]))
-		header, packets = PacketList(ffmpeg, tmp)
+		header, packets, _ = PacketList(ffmpeg, tmp, whole=False)
 		if packets != expected or header not in headers:
 			first = next((i for i, (a, b) in enumerate(zip(expected, packets)) if a != b), min(len(expected),
 				len(packets)))
@@ -727,6 +734,9 @@ def Join(camera, ffmpeg, log=None):
 					pass
 	said = "{}: {} files joined into {}, {} frames, the same packets, {:.1f} s".format(os.path.basename(camera),
 		len(files), os.path.basename(joined), len(expected), time.monotonic() - t0)
+	if any(cut):
+		said += ". Without {}, cut in the middle as its ffmpeg was killed".format("1 frame" if sum(cut) == 1 else
+			"{} frames".format(sum(cut)))
 	if held is not None and held.Details():
 		said += ". It did not close its recording; {}. The tools that read it (campy-live-export, campy-label-pack) " \
 			"leave those rows out too".format(held.Details())

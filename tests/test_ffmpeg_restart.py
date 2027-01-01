@@ -407,7 +407,8 @@ class Said(list):
 
 
 def JoinedRight(root):
-	# Joins Camera0's files, and holds every frame of the joined video against its row in campy-live-export's reader
+	# Joins Camera0's files, and holds every frame of the joined video against its row in campy-live-export's reader. A
+	# recording cut short can have frames past its last row, whose frame times were never written
 	from campy import liveexport, post
 	log = Said()
 	state, _ = post.StepJoin(str(root), {}, log)
@@ -415,8 +416,11 @@ def JoinedRight(root):
 	camera = liveexport.Camera(str(root), "Camera0")
 	path = os.path.join(str(root), "Camera0", "0.joined.mp4")
 	levels = Levels(path)
-	assert camera.video == "0.joined.mp4" and len(levels) == len(camera.frames) == Packets(path) > 0
-	assert [(n, lv) for n, lv in zip(camera.frames.tolist(), levels) if not Near(lv, n)] == []
+	beyond = camera.held.beyond if camera.held else 0
+	# (Levels reads the video by time: a gap in it would be filled with a frame more)
+	assert camera.video == "0.joined.mp4" and len(levels) == len(camera.frames) + beyond == Packets(path)
+	numbers = camera.frames.tolist() + [camera.frames[-1] + 1 + i for i in range(beyond)]
+	assert len(numbers) > 200 and [(n, lv) for n, lv in zip(numbers, levels) if not Near(lv, n)] == []
 	return camera, log
 
 
@@ -428,7 +432,7 @@ def test_a_restarted_camera_cut_short_is_joined_right(tmp_path, monkeypatch, fir
 	# ffmpeg takes a frame when that file is short. Every row was then taken for the last file's. With frames in the first
 	# file the join was refused for good; with none (ffmpeg stopped in its first second), each frame of the joined video
 	# got another frame's number and time, and the join said "done"
-	ffmpeg_process, kill, found = Killer({250})
+	ffmpeg_process, kill, found = Killer({330}) # (not 250: 257 frames off is 1 gray level off, as levels repeat after 256)
 	monkeypatch.setattr(writer, "FfmpegProcess", ffmpeg_process)
 	rec, left = tmp_path / "rec", tmp_path / "left"
 
@@ -449,7 +453,8 @@ def test_a_restarted_camera_cut_short_is_joined_right(tmp_path, monkeypatch, fir
 	segments.Write(folder, rows)
 	if cut_last:
 		CutAFrame(os.path.join(folder, "0.part2.mp4"), 600)
-	camera, _ = JoinedRight(left)
+	camera, log = JoinedRight(left)
+	assert ("Without 1 frame, cut in the middle" in log[0]) == cut_last
 	assert camera.frames[-1] > rows[0]["last_frame"] and not set(camera.frames.tolist()) & segments.LostFrames(folder)
 
 
@@ -473,7 +478,8 @@ def test_a_file_cut_in_a_frame_is_joined_without_that_frame(tmp_path, monkeypatc
 	files = [os.path.join(run.Folder(), name) for name in segments.Files(run.Folder())]
 	rows = run.FrameTimes()[0]
 	assert sum(map(Packets, files)) == len(rows) + 1 # the cut one is in its file, and has no row
-	camera, _ = JoinedRight(tmp_path)
+	camera, log = JoinedRight(tmp_path)
+	assert log[0].endswith(". Without 1 frame, cut in the middle as its ffmpeg was killed")
 	assert camera.frames.tolist() == [int(n) for n in rows]
 
 
