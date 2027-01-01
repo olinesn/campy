@@ -360,6 +360,9 @@ def pps_clock(folder, sync, board, seconds=SECONDS):
 		"sync_seed": sync["seed"], "t0_board_us": T0, "folder": folder.name}, **GOOD)
 
 
+UNSURE = "a camera unsure of its first trigger" # it wasn't grabbing before the trigger started, as far as anyone knows
+
+
 def said_by(source, rec, sync, board):
 	"""The recording's files with one thing in them that says how long the trigger ran (240 s), or none."""
 	if source == "the box's stamps":
@@ -368,17 +371,17 @@ def said_by(source, rec, sync, board):
 		pps_clock(rec, sync, board, SECONDS + 100) # the box ran on
 	if source == "campy-box's log":
 		box_log(rec, sync)
-	if source == "a camera":
+	if source in ("a camera", UNSURE):
 		cameras(rec)
 	session(rec, board)
 
 
-@pytest.mark.parametrize("source", ["campy-box's log", "the box's stamps", "a camera"])
+@pytest.mark.parametrize("source", ["campy-box's log", "the box's stamps", "a camera", UNSURE])
 @pytest.mark.parametrize("unplug", [(60, SECONDS), (0, 180)], ids=["out-to-the-end", "in-late"])
 def test_a_sync_line_out_at_an_end_of_a_recorders_file_is_not_verified(rec, unplug, source):
 	# The audio's sync cable came out at 60 s and stayed out, or went in at 180 s. Holes were looked for only between two
 	# matched pulses, so the audio read "meets" over the whole stream, and nothing named the 180 s without one
-	sync = start(rec)
+	sync = start(rec, ready=() if source == UNSURE else ("CamA",))
 	board = Board()
 	said_by(source, rec, sync, board)
 	audio(rec, sync, unplug=unplug)
@@ -393,20 +396,21 @@ def test_a_sync_line_out_at_an_end_of_a_recorders_file_is_not_verified(rec, unpl
 	assert [hole["from_lab_ns"], hole["to_lab_ns"]] == pytest.approx(ends, abs=1.1e9)
 	if unplug[0]:
 		assert {"campy-box's log": "campy-box's log has its end", "the box's stamps": "the box stamped", "a camera":
-			"CamA has frames"}[source] in hole["why"]
+			"CamA has frames", UNSURE: "CamA has frames"}[source] in hole["why"]
 
 
-@pytest.mark.parametrize("source", ["campy-box's log", "the box's stamps", "a camera"])
+@pytest.mark.parametrize("source", ["campy-box's log", "the box's stamps", "a camera", UNSURE])
 def test_a_recorder_that_starts_before_the_trigger_and_ends_after_it_misses_no_pulse(rec, source):
 	# 30 s before the trigger's first pulse and 60 s after its last, none is due: the trigger stopped at 240 s
-	sync = start(rec)
+	sync = start(rec, ready=() if source == UNSURE else ("CamA",))
 	board = Board()
 	said_by(source, rec, sync, board)
 	path = audio(rec, sync, seconds=SECONDS + 60, start_s=-30.0, unplug=(SECONDS, SECONDS + 60))
 	with wave.open(str(path)) as w:
 		assert w.getnframes() / w.getframerate() == pytest.approx(SECONDS + 90, abs=0.1)
 	out, text, s = run(rec)
-	assert s["audio"]["verdict"] == "meets" and s["audio"]["not_verified"] == [] and out["status"] == "ok"
+	assert s["audio"]["verdict"] == "meets" and s["audio"]["not_verified"] == [] and out["status"] == ("ok" if source != UNSURE else
+		"not verified") # the camera itself
 	# Only campy-box's log has the trigger's very end: by the others it ran at least that long, which is said
 	assert any("runs on for" in n for n in s["audio"]["notes"]) == (source != "campy-box's log")
 

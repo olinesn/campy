@@ -587,10 +587,21 @@ def StartDoubt(cam_folder, alignment, unread, rows, period_us):
 		any_number)
 
 
+def Describes(alignment, cam_folder, rows):
+	"""Whether alignment.json has this camera, and as these rows of its aligned.csv: as many frames, from and to the same triggers."""
+	try:
+		cam = alignment["cameras"][CameraName(cam_folder)]
+		return cam["frames"] == len(rows) and all(abs(float(cam[key]) - float(row["trigger"])) <= 0.001 for key, row in
+			(("first_trigger", rows[0]), ("last_trigger", rows[-1])))
+	except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+		return False
+
+
 def CameraStream(folder, name, cam_folder, cf, rule, alignment, unread, seen=None):
 	"""
 	One camera's frames on lab time: (record, rows). seen: a list for (the board us of the last trigger it has a frame of,
-	its name), when its triggers aren't in doubt (TriggerRan).
+	its name), for TriggerRan: when it kept to the trigger, and alignment.json describes this aligned.csv. Not knowing for
+	certain which trigger its first frame is doesn't matter for that: it is off by one at most, or counted from too late.
 	"""
 	from campy.iobox import clockfile
 	source = os.path.relpath(os.path.join(cam_folder, "aligned.csv"), folder)
@@ -613,7 +624,7 @@ def CameraStream(folder, name, cam_folder, cf, rule, alignment, unread, seen=Non
 		rule.Describe(), ", if its frames' triggers are right" if slow is not None else "" if doubt is None else
 		", if its first frame's trigger is right"), start_doubt=doubt, trigger_doubt=slow))
 	outside = np.array([r.get("between_pulses", "1") != "1" for r in rows], bool) # a RatCam's, before or after its pulses
-	if seen is not None and not doubts and not outside.all():
+	if seen is not None and slow is None and Describes(alignment, cam_folder, rows) and not outside.all():
 		seen.append((int(board_us[~outside].max()), name))
 	if cf is None:
 		return Finish(record, None, [], "no lab time"), None

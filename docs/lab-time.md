@@ -87,7 +87,7 @@ One pulse that comes a little late on its own doesn't count, since it hardly mov
 A recorder that starts before the trigger, or runs on after it stops, misses no pulse, and isn't marked down. The trigger starts at board time 0. When it stopped is read from the recording, never from the recorder being judged:
 
 - `campy-box`'s log has the end of the camera pulses (`cameras_end` in `box/campy-box.events.jsonl`), and the sync line stops with them;
-- without it, the trigger ran at least as long as the box stamped its own copy of the sync line (route a), and as the last trigger that a camera has a frame of (one whose triggers aren't in doubt). When a file runs on past all of these, its last pulse is taken as the trigger's last, and a note beside the verdict says so;
+- without it, the trigger ran at least as long as the box stamped its own copy of the sync line (route a), and as the last trigger that a camera has a frame of (one that kept to the trigger; that its first trigger isn't certain doesn't matter here). When a file runs on past all of these, its last pulse is taken as the trigger's last, and a note beside the verdict says so;
 - with none of these, a pulled cable and a stopped trigger look the same: a file that runs on for 5 s or more past its last pulse is "not verified", with that reason.
 
 How long the recorder ran comes from its own file: a `.wav`'s samples, or the sample numbers of an Open Ephys stream's continuous data. A `.npy` or `.csv` of edge times doesn't say, nor does a Record Node that saved only events. Such a stream keeps its verdict, with a note when its pulses start or end 5 s or more from the trigger's.
