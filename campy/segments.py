@@ -253,13 +253,11 @@ class Held:
 	HeldRows' answer: keep, a bool per row of frametimes.npy, True where
 	the camera's video holds that frame; files, [(file, frames it holds)] in
 	order; beyond, frames the last file holds past the rows (its frame times
-	never reached the disk); corrupt, packets in the files that hold no
-	whole frame (cut in the middle); counted, the files that were read.
+	never reached the disk); counted, the files that were read.
 	"""
 
-	def __init__(self, keep, files, beyond, counted, corrupt=0):
+	def __init__(self, keep, files, beyond, counted):
 		self.keep, self.files, self.beyond, self.counted = keep, files, beyond, counted
-		self.corrupt = corrupt
 
 	@property
 	def left_out(self):
@@ -291,10 +289,14 @@ def HeldRows(folder, frames, video=None, ffmpeg=None):
 	(packets only, no decoding). video: the file, when the video is in one
 	(no segments.csv). A file's frames are the rows of the frames given to
 	its ffmpeg, in order: frame numbers first_frame to last_frame (segments.
-	csv), to the end for the last. A file counted already (segments.csv
-	has its frames) keeps the rows of all but its lost_frames. Raises
-	Uncounted when a file could not be read. No frameRate in metadata.csv:
-	one frame's time is the first packet's duration.
+	csv), to the end for the last. The last file's first_frame can be empty:
+	campy writes segments.csv as the new ffmpeg starts, before it has a
+	frame (writer.Parts.Add), and may have been cut short before it wrote it
+	again. Its frames are then those after the last one given to the files
+	before it. A file counted already (segments.csv has its frames) keeps
+	the rows of all but its lost_frames. Raises Uncounted when a file could
+	not be read. No frameRate in metadata.csv: one frame's time is the first
+	packet's duration.
 	"""
 	import numpy as np
 	frames = np.asarray(frames, np.int64)
@@ -304,15 +306,22 @@ def HeldRows(folder, frames, video=None, ffmpeg=None):
 		rows = [dict(file=video or (rows[0]["file"] if rows else None), first_frame=None, last_frame=None,
 			frames=None, lost_frames="")]
 	rate = FrameRate(folder)
-	files, beyond, counted, corrupt = [], 0, [], 0
+	files, beyond, counted = [], 0, []
 	lost = LostFrames(folder)
+	before = None # the last frame given to the files before this one
 	for k, row in enumerate(rows):
 		last = k == len(rows) - 1
 		inside = np.ones(len(frames), bool)
 		if row.get("first_frame") is not None and len(rows) > 1:
 			inside &= frames >= row["first_frame"]
-		if not last and row.get("last_frame") is not None:
-			inside &= frames <= row["last_frame"]
+		elif before is not None:
+			inside &= frames > before
+		if not last:
+			if row.get("last_frame") is not None:
+				inside &= frames <= row["last_frame"]
+				before = row["last_frame"]
+			elif row.get("first_frame") is None:
+				inside[:] = False # its ffmpeg stopped before it was given a frame
 		place = np.nonzero(inside)[0]
 		past = []
 		if row.get("frames") is not None and not last:
@@ -330,15 +339,14 @@ def HeldRows(folder, frames, video=None, ffmpeg=None):
 				files.append((row["file"], 0))
 				counted.append(row["file"])
 				continue
-			cut = []
-			mask = CountFrames(path, rate, len(place), ffmpeg=ffmpeg, beyond=past if last else None, corrupt=cut)
+			# corrupt: the frame it was cut in the middle of is not held
+			mask = CountFrames(path, rate, len(place), ffmpeg=ffmpeg, beyond=past if last else None, corrupt=[])
 			held = np.frombuffer(bytes(mask), np.uint8).astype(bool)
 			beyond += len(past)
-			corrupt += len(cut)
 			counted.append(row["file"])
 		keep[place] = held
 		files.append((row["file"], int(held.sum()) + len(past)))
-	return Held(keep, files, beyond, counted, corrupt)
+	return Held(keep, files, beyond, counted)
 
 
 def FfmpegExe():
