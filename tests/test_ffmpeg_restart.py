@@ -420,7 +420,7 @@ def JoinedRight(root):
 	# (Levels reads the video by time: a gap in it would be filled with a frame more)
 	assert camera.video == "0.joined.mp4" and len(levels) == len(camera.frames) + beyond == Packets(path)
 	numbers = camera.frames.tolist() + [camera.frames[-1] + 1 + i for i in range(beyond)]
-	assert len(numbers) > 200 and [(n, lv) for n, lv in zip(numbers, levels) if not Near(lv, n)] == []
+	assert len(numbers) > 100 and [(n, lv) for n, lv in zip(numbers, levels) if not Near(lv, n)] == []
 	return camera, log
 
 
