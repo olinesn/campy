@@ -1880,8 +1880,6 @@ class Work:
 				continue
 			envs.append(env)
 			show("install {}".format(n), "now")
-			if sys.platform == "win32":
-				Aside(env["scripts"])
 			adds = env["adds"]
 			for wheels in WheelsOf(env):
 				Cleared(env, wheels)
@@ -1899,7 +1897,14 @@ class Work:
 			if self.Has(env, want): # as it was before a step failed elsewhere: pip may fail here too, with nothing wrong here
 				self.Log("{} has campy {} already.".format(env["label"], want["version"]))
 			else: # from the folder itself, by ".": its own name may be one that pip reads as something else (campy[rig2])
-				Pip(env["pip"], "install", *Offline(self.job["tools"]), "-e", ".", log=self.Log, cwd=want["folder"])
+				aside = Aside(env["scripts"]) if sys.platform == "win32" else {} # (not before Has and Leftovers: a file is missing then)
+				try:
+					Pip(env["pip"], "install", *Offline(self.job["tools"]), "-e", ".", log=self.Log, cwd=want["folder"])
+				except Failed:
+					for path, old in aside.items(): # pip left all as it was: so is this
+						if not os.path.exists(path):
+							os.replace(old, path)
+					raise
 			show("install {}".format(n), "done")
 		self.Stops(side)
 		show("check", "now")
@@ -2360,7 +2365,9 @@ def Aside(scripts):
 	"""
 	Windows: a program that runs can't be replaced or deleted, but its file can be renamed: campy-update.exe itself, which
 	waits for this, and any other of campy's that still runs. pip then writes a new one. The ones left by an earlier update go.
+	Returns those renamed: {the program's path: where it is now}.
 	"""
+	moved = {}
 	for name in os.listdir(scripts) if os.path.isdir(scripts) else []:
 		path = os.path.join(scripts, name)
 		if re.fullmatch(r"(campy-[a-z-]+|iobox-d)\.exe\.old-[0-9a-f]+", name):
@@ -2372,7 +2379,9 @@ def Aside(scripts):
 			try:
 				open(path, "r+b").close()
 			except OSError:
-				os.replace(path, "{}.old-{}".format(path, secrets.token_hex(4)))
+				moved[path] = "{}.old-{}".format(path, secrets.token_hex(4))
+				os.replace(path, moved[path])
+	return moved
 
 
 def Ways():

@@ -35,7 +35,7 @@ from test_update_redteam import POSIX
 from test_update_redteam2 import STARTER, site_of, wait_for
 from test_update_redteam3 import package
 from test_update_redteam4 import NO_ROOM, THE_WAY_BACK_STARTS, TROUBLE, broken_with_a_new_package, slow_to_load
-from test_updater import OLD, broken_once_installed, cut_off, editable_only, in_pip, installing, needs, run, says, source, stale, wheels, world # noqa: F401 (fixtures)
+from test_updater import OLD, WINDOWS, broken_once_installed, cut_off, editable_only, in_pip, installing, needs, run, says, source, stale, wheels, world # noqa: F401 (fixtures)
 
 pytestmark = pytest.mark.heavy
 
@@ -669,6 +669,38 @@ def test_a_pip_that_fails_before_it_changes_anything_leaves_nothing_to_ask(world
 	code, last = world.Run(job)
 	assert code == 1 and not last["ok"] and last["sure"] and last["at"] == OLD and last["checked"] and "No space left" in last["why"], world.out
 	assert world.Runs() == ["clone"] * 2 and updater.Unfinished(str(world.clone)) is None and "works as before" in world.out
+
+
+# In the environment's own Python, for the program that the test starts
+HOLDS = """
+import os, time
+if os.environ.get("HOLDS"):
+	open(os.environ["HOLDS"], "w").close()
+	time.sleep(600)
+"""
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows: a program that runs can't be replaced, and is renamed for pip")
+def test_a_pip_that_fails_beside_a_program_of_campys_that_runs_leaves_it_all_as_it_was(world): # noqa: F811
+	# campy-update.exe itself waits for the switch: renamed for pip, its file was missing, and campy's record was taken for half a one
+	python = world.Env()
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	for name, text in (("holds.py", HOLDS), ("holds.pth", "import holds\n")):
+		with open(os.path.join(site_of(python), name), "w") as f:
+			f.write(text)
+	program, holds = os.path.join(os.path.dirname(str(python)), "campy-update.exe"), str(world.tmp / "it-runs")
+	p = subprocess.Popen([program, "--versions"], env=dict(os.environ, HOLDS=holds), stdin=subprocess.DEVNULL)
+	try:
+		wait_for(lambda: os.path.exists(holds))
+		in_pip(world, python, NEVER, times=9)
+		code, last = world.Run(job)
+		assert code == 1 and last["sure"] and last["at"] == OLD and "No space left" in last["why"], world.out
+		assert world.Runs() == ["clone"] and os.path.exists(program) and updater.Unfinished(str(world.clone)) is None
+		assert not [name for name in os.listdir(os.path.dirname(program)) if ".old-" in name]
+	finally:
+		for q in psutil.Process(p.pid).children(recursive=True) + [p]:
+			q.kill()
 
 
 def test_a_version_that_cant_be_built_is_refused_while_the_panel_is_still_open(world): # noqa: F811
