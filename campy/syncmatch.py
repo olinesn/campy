@@ -72,6 +72,7 @@ CHUNK = 256 # rises searched together
 SEGMENT_S = 30.0 # a line per this many board seconds, when one line does not fit
 PLAN_PAST_S = 6 * 3600 # planned at first: the recorder's own length and this much more, as it may have started late
 FURTHEST_S = 14 * 86400 # a recorder that isn't in that plan is looked for this far into the train (Match)
+FURTHEST_PULSES = 6_100_000 # or as far as so many of the shortest gaps reach, if that is less: 14 days at 200 ms, 7 at 100
 # Before the first and after the last stretch of pulses that gaps place in the plan (Ends): a rise within EDGE_S of it can still
 # be any planned pulse it is near; further off, only one it is within CLOSE_US of, and EDGE_S from the last such at most
 EDGE_S = 10.0
@@ -643,7 +644,7 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	clock, so the residuals are of rises_s less rounding_s. until_s: how far into
 	the train to plan. By default as far as the recorder's pulses go: its own
 	length and PLAN_PAST_S more, and further when it started later than that (one
-	of the later files of a long recording), up to FURTHEST_S into the train.
+	of the later files of a long recording), up to FURTHEST_S into the train (FURTHEST_PULSES).
 	"""
 	rises = np.asarray(rises_s, np.float64) - rounding_s
 	falls_s = None if falls_s is None else np.asarray(falls_s, np.float64) - rounding_s
@@ -671,7 +672,8 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	if not said:
 		at = planned
 		if not pairs: # nowhere in it. So far on, chance alone can place a window or two: three must agree
-			at = PlannedRises(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], FURTHEST_S * 1e6)
+			at = PlannedRises(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], min(FURTHEST_S * 1e6, FURTHEST_PULSES *
+				sync["min_gap_ms"] * 1000))
 			pairs, rates = Place(at, agree=3)
 		needed = Reach(at, pairs, rates) if pairs else 0
 		if needed > until_us: # the plan ended before the recorder's pulses did
@@ -790,7 +792,8 @@ def Run(argv=None):
 		"--line-us, else 30)")
 	parser.add_argument("--line-us", type=float, default=100, help="how close one line must fit (default 100 us)")
 	parser.add_argument("--until-s", type=float, help="how far into the board's train to plan (default: as far as the "
-		"edges go; a recorder that started more than {:g} days after the trigger needs it)".format(FURTHEST_S / 86400))
+		"edges go; a recorder that started more than {:g} days after the trigger needs it, fewer with sync gaps under 200 "
+		"ms)".format(FURTHEST_S / 86400))
 	parser.add_argument("--frames", type=int, help="also write the first N camera frames' trigger times on the recorder's clock")
 	parser.add_argument("--out", help="where the files go, and their name's start (default: next to the edges file)")
 	parser.add_argument("--wav-channel", type=int, default=1, help="a .wav file's channel with the sync line (default 1)")

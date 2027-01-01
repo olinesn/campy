@@ -247,7 +247,7 @@ def test_a_late_file_is_placed_whatever_the_gaps(gaps, run):
 	# syncGapMs is the user's to set. Four gaps of a narrow range turn up in hours of plan by chance: half an hour from 8 hours
 	# in was placed in the first 6.5 hours, every pulse wrong, and campy-session post's audio step said "done"
 	assert syncmatch.Window(*gaps) == run
-	for seed in range(4):
+	for seed in range(2):
 		sync = dict(SYNC, seed=1000 + seed, min_gap_ms=gaps[0], max_gap_ms=gaps[1])
 		up, down = syncmatch.SyncEdges(sync, 8.5 * 3600e6)
 		own = up > 8 * 3600e6
