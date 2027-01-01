@@ -241,6 +241,24 @@ def test_a_recorder_started_any_time_in_two_weeks_has_every_pulse_matched(start_
 	assert not len(result["missing"])
 
 
+@pytest.mark.parametrize("gaps,run", [((200, 1000), 4), ((200, 5000), 4), ((200, 400), 6), ((200, 300), 6), ((500, 600), 6),
+	((100, 300), 6), ((200, 350), 6), ((100, 200), 6), ((40, 60), 9)])
+def test_a_late_file_is_placed_whatever_the_gaps(gaps, run):
+	# syncGapMs is the user's to set. Four gaps of a narrow range turn up in hours of plan by chance: half an hour from 8 hours
+	# in was placed in the first 6.5 hours, every pulse wrong, and campy-session post's audio step said "done"
+	assert syncmatch.Window(*gaps) == run
+	for seed in range(4):
+		sync = dict(SYNC, seed=1000 + seed, min_gap_ms=gaps[0], max_gap_ms=gaps[1])
+		up, down = syncmatch.SyncEdges(sync, 8.5 * 3600e6)
+		own = up > 8 * 3600e6
+		rec = lambda t: np.ceil((t[own] / 1e6 - 8 * 3600) * (1 + 40e-6) * 25000) / 25000
+		result = syncmatch.Match(rec(up), sync, rec(down))
+		assert np.array_equal(result["pulse"], np.flatnonzero(own)), (seed, result["pulse"][:3], np.flatnonzero(own)[:3])
+		other = syncmatch.SyncEdges(dict(sync, seed=99), 900e6)
+		with pytest.raises(SystemExit, match="Too few sync pulses"):
+			syncmatch.Match(other[0] / 1e6, sync, other[1] / 1e6)
+
+
 def test_a_recorder_of_another_recordings_train_is_placed_nowhere_in_two_weeks():
 	up, down = syncmatch.SyncEdges(dict(SYNC, seed=SYNC["seed"] + 1), 2 * 3600e6)
 	with pytest.raises(SystemExit, match="Too few sync pulses"):

@@ -41,7 +41,7 @@ What it does:
   FrameRule); with trigger.ino, each edge that it held back from a camera edge
   (Hold) where it was made;
 - finds the board's clock rate first: any four gaps in a row (each one of 801
-  values) say where in the plan they are, read at rates within
+  values; more gaps of a narrower range) say where in the plan they are, read at rates within
   --max-rate-error of nominal (3% by default: a board run from a ceramic
   resonator, 0.5%, or an internal oscillator, 1-2%, as well as a crystal);
 - fits recorder time = a + b x board time through every matched pulse: one
@@ -65,7 +65,7 @@ import numpy as np
 from campy import strictjson
 
 GAMMA = np.uint64(0x9E3779B97F4A7C15)
-RUN = 4 # gaps in a row that place a stretch of pulses in the plan
+RUN = 4 # gaps in a row that place a stretch of pulses in the plan: of the default's 801 values (200 to 1000 ms) each (Window)
 GAP_TOLERANCE_MS = 0.3 # how far from a whole millisecond a gap may read
 RATE_STEP = 1e-4 # the rate search's step: 0.05 ms at most on a 1 s gap
 CHUNK = 256 # rises searched together
@@ -443,33 +443,45 @@ def _Read(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream
 
 # ------------------------------------------------------------------ matching
 
-def Keys(gaps, base):
-	"""The plan's keys: key k encodes the RUN gaps from pulse k on (gaps[k+1..k+RUN], gaps[0] being pulse 0's)."""
-	n = len(gaps) - RUN
+def Window(min_ms, max_ms):
+	"""
+	How many gaps in a row place a stretch of pulses in the plan. RUN of them say where among 800**4 places, which hours of
+	plan come nowhere near filling. Of a narrower range (syncGapMs), more are needed to say as much: four gaps of 200 to
+	300 ms match some place in 7 hours of plan by chance at every other rate tried, and a file was placed hours off by it.
+	"""
+	run = RUN
+	while (max_ms - min_ms + 1) ** run < 801 ** RUN and (max_ms + 1) ** (run + 1) < 2 ** 62: # a key fits 62 bits
+		run += 1
+	return run
+
+
+def Keys(gaps, base, run=RUN):
+	"""The plan's keys: key k encodes the run gaps from pulse k on (gaps[k+1..k+run], gaps[0] being pulse 0's)."""
+	n = len(gaps) - run
 	keys = np.zeros(max(n, 0), np.int64)
-	for j in range(RUN - 1, -1, -1):
+	for j in range(run - 1, -1, -1):
 		keys = keys * base + gaps[1 + j:1 + j + n]
 	order = np.argsort(keys, kind="stable")
 	return keys[order], order
 
 
-def SearchChunk(rises, keys, order, min_ms, max_ms, rates):
+def SearchChunk(rises, keys, order, min_ms, max_ms, rates, run=RUN):
 	"""
-	Anchors in one stretch of rises: for each rate tried, the windows of RUN
+	Anchors in one stretch of rises: for each rate tried, the windows of run
 	gaps that read as whole ms and match one place in the plan. Returns
 	(rate index, first rise index, pulse) arrays.
 	"""
 	d = np.diff(rises) * 1000 # recorder ms
-	if len(d) < RUN:
+	if len(d) < run:
 		return np.zeros(0, int), np.zeros(0, int), np.zeros(0, int)
 	ms = d[None, :] / rates[:, None]
 	whole = np.round(ms).astype(np.int64)
 	usable = (np.abs(ms - whole) < GAP_TOLERANCE_MS) & (whole >= min_ms) & (whole <= max_ms)
 	base = max_ms + 1
-	m = len(d) - RUN + 1
+	m = len(d) - run + 1
 	key = np.zeros((len(rates), m), np.int64)
 	ok = np.ones((len(rates), m), bool)
-	for j in range(RUN - 1, -1, -1):
+	for j in range(run - 1, -1, -1):
 		key = key * base + np.where(usable[:, j:j + m], whole[:, j:j + m], 0)
 		ok &= usable[:, j:j + m]
 	ri, wi = np.nonzero(ok)
@@ -490,14 +502,15 @@ def Anchors(rises, planned_us, gaps, sync, max_rate_error, agree=1):
 	min_ms, max_ms = int(sync["min_gap_ms"]), int(sync["max_gap_ms"])
 	if (max_ms + 1) ** RUN >= 2 ** 62:
 		raise SystemExit("max_gap_ms {} is too large to match on".format(max_ms))
-	keys, order = Keys(gaps, max_ms + 1)
+	run = Window(min_ms, max_ms)
+	keys, order = Keys(gaps, max_ms + 1, run)
 	steps = int(np.ceil(max_rate_error / RATE_STEP))
 	every = 1 + RATE_STEP * np.arange(-steps, steps + 1)
 	pairs, found_rates, last = [], [], None
-	for start in range(0, max(len(rises) - RUN, 0), CHUNK - RUN):
+	for start in range(0, max(len(rises) - run, 0), CHUNK - run):
 		chunk = rises[start:start + CHUNK]
 		for rates in ([last + RATE_STEP * np.arange(-10, 11)] if last else []) + [every]:
-			ri, wi, k = SearchChunk(chunk, keys, order, min_ms, max_ms, rates)
+			ri, wi, k = SearchChunk(chunk, keys, order, min_ms, max_ms, rates, run)
 			if len(ri) == 0:
 				continue
 			# The true rate gives the most windows; a window that matches by chance is a lone one
@@ -519,7 +532,7 @@ def Anchors(rises, planned_us, gaps, sync, max_rate_error, agree=1):
 			if keep.sum() < agree:
 				continue
 			for w, kk in zip(w[keep], kk[keep]):
-				pairs += [(start + int(w) + j, int(kk) + j) for j in range(RUN + 1)]
+				pairs += [(start + int(w) + j, int(kk) + j) for j in range(run + 1)]
 			found_rates.append(float(rate))
 			last = float(rate)
 			break
@@ -637,9 +650,10 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 		if needed > until_us: # the plan ended before the recorder's pulses did
 			planned, _ = SyncEdges(sync, needed)
 			pairs, rates = Place(planned)
-	if len(pairs) < RUN + 1:
+	run = Window(int(sync["min_gap_ms"]), int(sync["max_gap_ms"]))
+	if len(pairs) < run + 1:
 		raise SystemExit("Too few sync pulses to match: no stretch of {} gaps in a row fits the plan at any rate within "
-			"{:g}%. Is this the sync line, and is that its sync.json (seed {})?".format(RUN, max_rate_error * 100,
+			"{:g}%. Is this the sync line, and is that its sync.json (seed {})?".format(run, max_rate_error * 100,
 			sync["seed"]))
 	idx = np.array([use[i] for i, k in pairs])
 	pk = np.array([k for i, k in pairs])
