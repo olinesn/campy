@@ -754,8 +754,8 @@ def CheckLiveEnv(python, env=None):
 def OtherCampy(python, found):
 	"""A line when campy-live's environment (CheckLiveEnv's found) runs the campy of another folder than this one; else None."""
 	from campy import updater
-	here, there = [os.path.dirname(folder) for folder in (FeedCode()[0], found["campy"])]
-	if updater.Same(here, there):
+	here, there = os.path.dirname(FeedCode()[0]), os.path.dirname(found.get("campy") or "")
+	if not there or updater.Same(here, there):
 		return None
 	mine, its = [(updater.About(folder) or {}).get("version") or "?" for folder in (here, there)]
 	return "Live tracking runs campy {} ({}), and recording campy {} ({}): its environment was made from another folder, or left as " \
