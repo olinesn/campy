@@ -11,6 +11,7 @@ a calibration video.
 import csv
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -375,6 +376,111 @@ def test_a_join_that_does_not_match_frametimes_is_not_kept(tmp_path, monkeypatch
 	with pytest.raises(post.PostError, match=r"its video files hold \d+ frames, and frametimes\.npy has \d+ rows"):
 		post.Join(folder, post.Ffmpeg())
 	assert sorted(f for f in os.listdir(folder) if f.endswith(".mp4")) == ["0.mp4", "0.part2.mp4"]
+
+
+def Packets(path):
+	# How many frames a player that counts packets finds: the cut one too, if it is there
+	out = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "quiet", "-i", path, "-map", "0:v:0", "-c", "copy", "-f",
+		"framecrc", "-"], capture_output=True, check=True).stdout
+	return sum(line.startswith(b"0,") for line in out.splitlines())
+
+
+def CutAFrame(path, given):
+	# The file as a killed ffmpeg leaves it when it was writing its last fragment (32 KB at a time): cut in the middle of
+	# a frame of it
+	count, size = segments.CountFrames, os.path.getsize(path)
+	for end in range(size - 5, size // 4, -5):
+		os.truncate(path, end)
+		cut = []
+		try:
+			count(path, 100, given, beyond=[], corrupt=cut)
+		except segments.Uncounted:
+			continue
+		if cut:
+			return
+	raise AssertionError("no cut frame made")
+
+
+class Said(list):
+	def Say(self, text):
+		self.append(text)
+
+
+def JoinedRight(root):
+	# Joins Camera0's files, and holds every frame of the joined video against its row in campy-live-export's reader. A
+	# recording cut short can have frames past its last row, whose frame times were never written
+	from campy import liveexport, post
+	log = Said()
+	state, _ = post.StepJoin(str(root), {}, log)
+	assert state == "done", log
+	camera = liveexport.Camera(str(root), "Camera0")
+	path = os.path.join(str(root), "Camera0", "0.joined.mp4")
+	levels = Levels(path)
+	beyond = camera.held.beyond if camera.held else 0
+	# (Levels reads the video by time: a gap in it would be filled with a frame more)
+	assert camera.video == "0.joined.mp4" and len(levels) == len(camera.frames) + beyond == Packets(path)
+	numbers = camera.frames.tolist() + [camera.frames[-1] + 1 + i for i in range(beyond)]
+	assert len(numbers) > 100 and [(n, lv) for n, lv in zip(numbers, levels) if not Near(lv, n)] == []
+	return camera, log
+
+
+@pytest.mark.parametrize("cut_last", [False, True]) # True: the kill also cut the last file in the middle of a frame
+@pytest.mark.parametrize("first_file", ["holds frames", "holds none"])
+def test_a_restarted_camera_cut_short_is_joined_right(tmp_path, monkeypatch, first_file, cut_last):
+	# A restart, and then campy is killed (or the power fails) before segments.csv has the new file's first frame: it was
+	# written as the new ffmpeg started, and again only once the stopped file was counted, which is sooner than the new
+	# ffmpeg takes a frame when that file is short. Every row was then taken for the last file's. With frames in the first
+	# file the join was refused for good; with none (ffmpeg stopped in its first second), each frame of the joined video
+	# got another frame's number and time, and the join said "done"
+	ffmpeg_process, kill, found = Killer({330}) # (not 250: 257 frames off is 1 gray level off, as levels repeat after 256)
+	monkeypatch.setattr(writer, "FfmpegProcess", ffmpeg_process)
+	rec, left = tmp_path / "rec", tmp_path / "left"
+
+	def on_frame(n):
+		kill(n)
+		if n == 599: # what a kill here leaves
+			shutil.copytree(rec, left)
+	run = CameraProcess(monkeypatch, params(rec, recTimeInSec=6, restartFfmpeg=True), FakeCamera(on_frame=on_frame))
+	run.Run(timeout=60)
+	folder = str(left / "Camera0")
+	assert run.recording.restarts == 1 and not segments.Closed(folder)
+	rows = segments.Read(folder)
+	assert [r["file"] for r in rows] == ["0.mp4", "0.part2.mp4"] and rows[0]["frames"] > 0
+	if first_file == "holds none": # as campy has it for an ffmpeg killed before it wrote a fragment
+		os.truncate(os.path.join(folder, "0.mp4"), 0)
+		rows[0].update(frames=0, lost=rows[0]["last_frame"], lost_frames="1-{}".format(rows[0]["last_frame"]))
+	rows[1].update(first_frame=None) # as Parts.Add wrote it: the count can also end just after the next one's first frame
+	segments.Write(folder, rows)
+	if cut_last:
+		CutAFrame(os.path.join(folder, "0.part2.mp4"), 600)
+	camera, log = JoinedRight(left)
+	assert ("Without 1 frame, cut in the middle" in log[0]) == cut_last
+	assert camera.frames[-1] > rows[0]["last_frame"] and not set(camera.frames.tolist()) & segments.LostFrames(folder)
+
+
+def test_a_file_cut_in_a_frame_is_joined_without_that_frame(tmp_path, monkeypatch):
+	# The stopped ffmpeg was killed as it wrote a fragment: campy counts the cut frame as lost, and the join counted its
+	# packet, so it refused the recording for good ("hold 433 frames, and frametimes.npy has 432 rows")
+	ffmpeg_process, on_frame, found = Killer({250})
+	monkeypatch.setattr(writer, "FfmpegProcess", ffmpeg_process)
+	real, cut = segments.CountFrames, []
+
+	def count(path, rate, given, **k): # its ffmpeg has ended, and nothing has read the file yet
+		if not cut:
+			cut.append(path)
+			monkeypatch.setattr(segments, "CountFrames", real)
+			CutAFrame(path, given)
+		return real(path, rate, given, **k)
+	monkeypatch.setattr(segments, "CountFrames", count)
+	run = CameraProcess(monkeypatch, params(tmp_path, recTimeInSec=5, restartFfmpeg=True), FakeCamera(on_frame=on_frame))
+	run.Run(timeout=60)
+	assert run.recording.restarts == 1 and run.recording.Failures() == [] and segments.Closed(run.Folder())
+	files = [os.path.join(run.Folder(), name) for name in segments.Files(run.Folder())]
+	rows = run.FrameTimes()[0]
+	assert sum(map(Packets, files)) == len(rows) + 1 # the cut one is in its file, and has no row
+	camera, log = JoinedRight(tmp_path)
+	assert log[0].endswith(". Without 1 frame, cut in the middle as its ffmpeg was killed")
+	assert camera.frames.tolist() == [int(n) for n in rows]
 
 
 def test_a_plain_mp4_cut_off_holds_nothing(tmp_path, monkeypatch, capsys):
