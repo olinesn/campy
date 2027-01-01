@@ -375,7 +375,8 @@ def ReadSync(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_str
 	{"sample_rate_hz": its own rate (a .wav's, an Open Ephys stream's), else None; "edge_rounding_s": how late its samples
 	show an edge on average, for Match to take off; "edge_rounding_from": where that comes from, in words; "data_delay_us":
 	None, since no recorder's is measured (NO_DATA_DELAY); "span_s": when the recording started and ended, on the edges' own
-	clock (s), or None where the file doesn't say (a list of edge times); and for Open Ephys "stream"}. campy-syncmatch and
+	clock (s), or None where the file doesn't say (a list of edge times); "span_unread": why a file that says it can't be
+	read (a copy cut short), or None; and for Open Ephys "stream"}. campy-syncmatch and
 	campy-labsync both read a recorder here, so both take off the same rounding.
 
 	A sampled line (a .wav's bit, an Open Ephys TTL line) is read once per sample, so it shows each edge at its first
@@ -383,9 +384,10 @@ def ReadSync(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_str
 	Edges given in seconds, or as sample numbers with --sample-rate, get none: campy can't tell first samples from times
 	already corrected.
 	"""
-	rises, falls, rate, stream, span = _Read(path, sample_rate, wav_channel, wav_bit, oe_line, oe_stream)
+	rises, falls, rate, stream, span, unread = _Read(path, sample_rate, wav_channel, wav_bit, oe_line, oe_stream)
 	recorder = dict(sample_rate_hz=float(rate) if rate else None, edge_rounding_s=EDGE_ROUNDING_SAMPLES / float(rate) if
-		rate else 0.0, edge_rounding_from=SAID_ROUNDING if rate else SAID_NO_ROUNDING, data_delay_us=None, span_s=span)
+		rate else 0.0, edge_rounding_from=SAID_ROUNDING if rate else SAID_NO_ROUNDING, data_delay_us=None, span_s=span,
+		span_unread=unread)
 	if stream is not None:
 		recorder["stream"] = stream
 	return rises, falls, recorder
@@ -394,17 +396,17 @@ def ReadSync(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_str
 def _Read(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream=None):
 	"""
 	(rises, falls or None, the recorder's own sample rate or None, an Open Ephys stream's name or None, when it started
-	and ended or None).
+	and ended or None, why that can't be read or None).
 	"""
 	from campy import openephys
 	if openephys.IsOpenEphys(path):
 		rises, falls, info = openephys.ReadTtl(path, oe_line, oe_stream, sample_rate)
-		return rises, falls, info["sample_rate"], info["stream"], info["span_s"]
+		return rises, falls, info["sample_rate"], info["stream"], info["span_s"], info["span_unread"]
 	if path.lower().endswith(".wav"):
 		rises, falls, rate, samples = _ReadWavBit(path, wav_channel, wav_bit)
 		if sample_rate and float(sample_rate) != rate:
 			raise SystemExit("{}: its samples are {:g} a second, not --sample-rate {:g}".format(path, rate, sample_rate))
-		return rises / float(rate), falls / float(rate), rate, None, (0.0, samples / float(rate))
+		return rises / float(rate), falls / float(rate), rate, None, (0.0, samples / float(rate)), None
 	if path.lower().endswith(".npy"):
 		data = np.asarray(np.load(path), np.float64)
 	else:
@@ -436,7 +438,7 @@ def _Read(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream
 		rises = rises / float(sample_rate)
 		falls = None if falls is None else falls / float(sample_rate)
 	order = np.argsort(rises, kind="stable")
-	return rises[order], (None if falls is None else falls[order]), None, None, None
+	return rises[order], (None if falls is None else falls[order]), None, None, None, None
 
 
 # ------------------------------------------------------------------ matching

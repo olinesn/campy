@@ -743,9 +743,9 @@ def EndHoles(span, rec_s, board_us, strays, cmap, ran):
 	if span is None:
 		if board_us[0] < HOLE_S * 1e6 and ends is not None and ends - board_us[-1] < HOLE_S * 1e6:
 			return [], []
-		return [], ["its edges are a list of times, which doesn't say when the recorder started and stopped: whether its sync line "
-			"was out before its first pulse (board time {:.1f} s) or after its last ({:.1f} s) can't be told".format(board_us[0] / 1e6,
-			board_us[-1] / 1e6)]
+		return [], ["its file doesn't say when the recorder started and stopped (a list of edge times, or a Record Node's events "
+			"alone): whether its sync line was out before its first pulse (board time {:.1f} s) or after its last ({:.1f} s) can't be "
+			"told".format(board_us[0] / 1e6, board_us[-1] / 1e6)]
 	holes, notes = [], []
 	starts, stops = cmap.ToBoard(np.array(span, np.float64)) * 1e6
 	No = lambda a, b: "the recorder's sync line: no pulse{}".format(" of the plan" if ((strays > a) & (strays < b)).any() else "")
@@ -793,6 +793,8 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 			record.update(stream=recorder["stream"], line=oe_line)
 		record.update(edge_rounding_us=round(recorder["edge_rounding_s"] * 1e6, 3), edge_rounding_from=recorder[
 			"edge_rounding_from"], data_delay_us=recorder["data_delay_us"], data_delay=syncmatch.NO_DATA_DELAY)
+		if recorder["span_unread"]: # the stream's own files again: how long it recorded can't be told
+			raise ValueError(recorder["span_unread"])
 		result = syncmatch.Match(rises, sync, falls, max_rate_error=max_rate_error, rounding_s=recorder["edge_rounding_s"])
 	except SystemExit as e:
 		why = str(e.code if e.code is not None else e)

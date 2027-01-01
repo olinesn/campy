@@ -470,7 +470,7 @@ def test_an_open_ephys_sync_line_out_to_the_recordings_end_is_not_verified(rec):
 	(rec.parent / "gone").mkdir()
 	shutil.move(str(node / "experiment1" / "recording1" / "continuous"), str(rec.parent / "gone"))
 	_, text, s = run(rec, "--stream", "openephys:probeA={}".format(node))
-	assert s["probeA"]["not_verified"] == [] and "doesn't say when the recorder started and stopped" in text
+	assert s["probeA"]["not_verified"] == [] and "doesn't say when the recorder started and stopped" in text and "list of edge times, or" in text
 
 
 LONG_H = 9 # hours
@@ -514,6 +514,36 @@ def test_a_wav_copied_only_in_part_is_no_match(rec, capsys):
 		syncmatch.Run([str(path), "--sync", str(rec / "sync.json")])
 	path.write_bytes(whole) # copied again
 	assert run(rec)[2]["audio"]["verdict"] == "meets"
+
+
+@pytest.mark.parametrize("case", ["cut short", "held by another program"])
+def test_an_open_ephys_stream_whose_sample_numbers_cannot_be_read_is_no_match(rec, monkeypatch, case):
+	# The sync line came out at 60 s of 230. A copy of the continuous data's sample numbers stopped partway: the stream read
+	# "meets", and the note beside it called it a list of times
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	box_log(rec, sync)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS - 10)
+	(numbers,) = node.glob("experiment1/recording1/continuous/*/sample_numbers.npy")
+	stream = "openephys:probeA={}".format(node)
+	assert run(rec, "--stream", stream)[2]["probeA"]["verdict"] == "meets"
+	if case == "cut short":
+		whole = numbers.read_bytes()
+		numbers.write_bytes(whole[:len(whole) // 2])
+	else:
+		load = np.load
+		def held(file, *a, **k):
+			if str(file) == str(numbers):
+				raise PermissionError(errno.EACCES, "Permission denied", str(file))
+			return load(file, *a, **k)
+		monkeypatch.setattr(np, "load", held)
+	_, text, s = run(rec, "--stream", stream)
+	assert s["probeA"]["verdict"] == "no match" and "sample_numbers.npy" in s["probeA"]["recorder_to_board"]["problem"]
+	assert "cut short?" in text and ("Permission denied" in text) == (case != "cut short")
+	summary, _ = syncmatch.Run([str(node), "--sync", str(rec / "sync.json")]) # which needs no more than the events
+	assert summary["matched"] == summary["rises"]
 
 
 def test_box_holdover_is_named_and_what_falls_in_it_is_not_verified(rec):
