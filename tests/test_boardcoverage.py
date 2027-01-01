@@ -3,10 +3,12 @@ How well a calibration recording has covered its cameras with the board (campy/b
 says is missing, and that the cameras never wait for it. The board is drawn (board_scene.py).
 """
 
-import json, threading, time
+import itertools, json, re, threading, time
+from unittest import mock
 
 import numpy as np
 import pytest
+from hypothesis import given, settings, strategies as st
 
 cv2 = pytest.importorskip("cv2")
 if not hasattr(cv2, "aruco") or not hasattr(cv2.aruco, "CharucoDetector"):
@@ -112,14 +114,153 @@ def test_two_cameras_that_share_no_views_are_named(tour):
 	assert "where right and left both see it" in judged["missing"][0]
 
 
-def test_cameras_joined_through_a_third_are_enough_and_a_pair_apart_is_named(tour):
-	# a-b and b-c share views, a-c none: the chain joins all three. d-e share only with each other
+def test_cameras_joined_only_through_a_third_are_not_enough_and_a_pair_apart_is_named(tour):
+	# a-b and b-c share views, a-c none: one pair is all that joins a to the others, and one all that joins c, until the
+	# board is held where a and c both see it. d-e share only with each other
 	joined = [[f, f, NONE] for f in tour] + [[NONE, f, f] for f in tour]
-	assert Over("abc", joined).Judge()["enough"]
+	coverage = Over("abc", joined)
+	judged = coverage.Judge()
+	assert not judged["enough"] and judged["missing"] == judged["short"]["links"] == [ # asked for once, though it mends both
+		"a shares enough views with b only: move the board where a and c both see it too (0 of 10 views)."]
+	assert [c["needs"] for c in judged["cameras"]] == [["views shared with c too"], [], ["views shared with a too"]]
+	for found in tour[:LIMITS["shared"]]:
+		assert not coverage.Judge()["enough"]
+		coverage.Add([found, NONE, found])
+	assert coverage.Judge()["enough"]
 	apart = [[f, f, f, NONE, NONE] for f in tour] + [[NONE] * 3 + [f, f] for f in tour]
 	judged = Over("abcde", apart).Judge()
 	assert not judged["enough"] and len(judged["missing"]) == 1
 	assert judged["missing"][0].startswith("d and e share no view with the others")
+
+
+def Joined(names, pairs, views=20):
+	# Cameras that each saw the board well, and share that many views: pairs, as (camera, camera), or {(camera, camera): views}
+	coverage = Over(names, [])
+	coverage.looked, coverage.seen[:], coverage.views[:] = 60, [60] * len(names), [30] * len(names)
+	coverage.cells[:] = 9
+	coverage.Lean = lambda c: (35.0, 1.8)
+	for a, b in pairs:
+		coverage.pairs[a, b] = coverage.pairs[b, a] = pairs[a, b] if isinstance(pairs, dict) else views
+	return coverage
+
+
+HALVES = [p for half in ((0, 1, 2, 3), (4, 5, 6, 7)) for p in itertools.combinations(half, 2)]
+
+
+@pytest.mark.parametrize("names, pairs, missing", [
+	("ab", [(0, 1)], []), # two cameras are one pair, and can't be two
+	("abc", [(0, 1), (1, 2), (0, 2)], []),
+	# Two halves of 4, each well joined within: by one pair, however many views it shares, by two, and by three
+	("abcdefgh", HALVES + [(3, 4)], ["e and f and g and h are joined to the others only by e with d: move the board where f and a both "
+		"see it too (0 of 10 views)."]),
+	("abcdefgh", HALVES + [(3, 4), (0, 5)], ["e and f and g and h are joined to the others only by f with a and by e with d: move the board "
+		"where g and b both see it too (0 of 10 views)."]),
+	("abcdefgh", HALVES + [(3, 4), (3, 5)], ["e and f and g and h are joined to the others only by e with d and by f with d: move the board "
+		"where g and a both see it too (0 of 10 views)."]), # one view that d, e and f share gives these two
+	("abcdefgh", HALVES + [(3, 4), (0, 5), (1, 6)], []),
+	("abcdefgh", HALVES + [(3, 4), (2, 4), (3, 5)], []), # two such views, c with d and e, and d with e and f
+	# A group of two cameras, the smallest there is; and four in a ring, each with its two neighbours: one pair of those that
+	# face each other has to see it together
+	("abcdef", HALVES[:6] + [(4, 5), (0, 4), (1, 5)], ["e and f are joined to the others only by e with a and by f with b: move the board "
+		"where e and c both see it too (0 of 10 views)."]),
+	("abcdef", HALVES[:6] + [(4, 5), (0, 4), (1, 5), (2, 4)], []),
+	("abcd", [(0, 1), (1, 2), (2, 3), (0, 3)], ["b and c are joined to the others only by b with a and by c with d: move the board where c "
+		"and a both see it too (0 of 10 views)."]),
+	("abcd", [(0, 1), (1, 2), (2, 3), (0, 3), (0, 2)], []),
+	# One camera with one other, among cameras that are well joined
+	("abcde", HALVES[:6] + [(1, 4)], ["e shares enough views with b only: move the board where e and a both see it too (0 of 10 views)."]),
+	("abcde", HALVES[:6] + [(1, 4), (2, 4)], []), # two pairs are enough for one camera
+])
+def test_one_camera_needs_two_pairs_with_the_others_and_a_group_three(names, pairs, missing):
+	for views in (LIMITS["shared"], 500):
+		judged = Joined(names, pairs, views).Judge()
+		assert judged["missing"] == judged["short"]["links"] == missing and judged["enough"] == (not missing)
+
+
+def test_the_pair_to_show_it_to_next_is_the_one_that_is_furthest():
+	pairs = dict.fromkeys(HALVES + [(3, 4)], 20) | {(1, 6): 7, (0, 5): 4}
+	[line] = Joined("abcdefgh", pairs).Judge()["missing"]
+	assert line.endswith("move the board where g and b both see it too (7 of 10 views).")
+
+
+def test_a_camera_that_has_not_seen_the_board_is_named_and_the_thin_join_of_the_others():
+	coverage = Joined("abcd", [(0, 1), (1, 2)])
+	coverage.seen[3] = coverage.views[3] = 0
+	missing = coverage.Judge()["missing"]
+	assert missing == ["d has not seen the board at all.", # and it isn't asked for in the other line
+		"a shares enough views with b only: move the board where a and c both see it too (0 of 10 views)."]
+
+
+def test_a_thin_join_of_a_camera_off_the_trigger_asks_for_the_trigger():
+	coverage = Joined("abc", [(0, 1), (1, 2)])
+	coverage.apart[2] = 50
+	judged = coverage.Judge()
+	assert judged["missing"] == ["c doesn't take its pictures at the same moments as the others. Are all the cameras on one trigger? If they "
+		"are, one lost a frame before this view was opened: record this calibration again."]
+	assert [c["needs"] for c in judged["cameras"]] == [[], [], ["the others' trigger"]]
+	# Of the pairs that could be the second one, one of cameras on the trigger is asked for, though another is further
+	coverage = Joined("abcd", {(0, 1): 20, (1, 2): 20, (0, 2): 20, (1, 3): 20, (2, 3): 9})
+	coverage.apart[2] = 50
+	assert coverage.Judge()["missing"] == ["d shares enough views with b only: move the board where d and a both see it too (0 of 10 views)."]
+
+
+def Splits(n):
+	for m in range(1, 2 ** (n - 1)):
+		yield [c for c in range(n) if m >> c & 1], [c for c in range(n) if not m >> c & 1]
+
+
+@st.composite
+def shared(draw):
+	n = draw(st.integers(2, 6))
+	return n, {p: draw(st.sampled_from([0, 3, 9, 10, 40])) for p in itertools.combinations(range(n), 2)}
+
+
+@settings(max_examples=300, deadline=None)
+@given(shared(), st.integers(1, 3), st.integers(1, 3))
+def test_it_is_enough_when_every_way_to_part_the_cameras_is_joined_by_that_many_pairs(cameras, one, group):
+	# Counted here over every split, one by one; and doing what the lines say ends in enough
+	n, pairs = cameras
+	coverage = Joined("abcdef"[:n], pairs)
+
+	def Counted():
+		return all((coverage.pairs[np.ix_(A, B)] >= LIMITS["shared"]).sum() >= min(one if min(len(A), len(B)) == 1 else group,
+			len(A) * len(B)) for A, B in Splits(n))
+	with mock.patch.dict(LIMITS, joins=one, group_joins=group):
+		for _ in range(n * n):
+			judged = coverage.Judge()
+			assert judged["enough"] == Counted() == (not judged["missing"])
+			if judged["enough"]:
+				break
+			a, b = ("abcdef".index(k) for k in re.search(r"where (\w) and (\w) both see it", judged["missing"][0]).groups())
+			assert coverage.pairs[a, b] < LIMITS["shared"] # it asks for one that isn't there yet
+			coverage.pairs[a, b] = coverage.pairs[b, a] = LIMITS["shared"]
+		assert judged["enough"]
+
+
+def test_eighteen_cameras_are_judged_as_a_count_over_every_way_to_part_them():
+	n, rng = 18, np.random.default_rng(880)
+	parts = (np.arange(1, 2 ** (n - 1))[:, None] >> np.arange(n) & 1).astype(bool)
+	small = np.minimum(parts.sum(1), n - parts.sum(1))
+	found = []
+	for _ in range(24): # two to four groups, each well joined within, and a few pairs between them
+		group = rng.integers(0, rng.integers(2, 5), n)
+		pairs = [(a, b) for a, b in itertools.combinations(range(n), 2) if rng.random() < (0.9 if group[a] == group[b] else 0.06)]
+		across = sum((parts[:, a] != parts[:, b]).astype(int) for a, b in pairs)
+		found.append(bool((across >= np.where(small == 1, LIMITS["joins"], LIMITS["group_joins"])).all()))
+		assert Joined([chr(97 + c) for c in range(n)], pairs).Judge()["enough"] == found[-1]
+	assert 6 <= sum(found) <= 18 # both verdicts came up
+
+
+def test_no_limit_asks_for_more_pairs_than_thin_can_miss():
+	# Thin finds the parts that one or two pairs hold. Asked for 4, a part held by 3 would be "enough" without a word
+	assert 1 <= min(LIMITS["joins"], LIMITS["group_joins"]) and max(LIMITS["joins"], LIMITS["group_joins"]) <= 3
+
+
+def test_groups_that_overlap_are_not_each_asked_for():
+	# Eight cameras in a ring, each with its two neighbours: every two beside each other hang on two pairs. Four lines, not eight
+	judged = Joined("abcdefgh", [(c, (c + 1) % 8) for c in range(7)] + [(0, 7)]).Judge()
+	named = [re.match(r"(\w) and (\w) are joined to the others only by", line).groups() for line in judged["missing"]]
+	assert len(named) == 4 and set.union(*map(set, named)) == set("abcdefgh")
 
 
 def test_a_board_held_still_is_one_view_however_long(tour):
@@ -149,7 +290,7 @@ def test_frames_of_another_moment_share_no_view(tour):
 	judged = Over(["Camera0", "Camera1"], [[f, f] for f in tour], apart=[1]).Judge()
 	assert judged["pairs"][0][1] == 0 and judged["cameras"][1]["views"] > 20 and not judged["enough"]
 	# and moving the board can't help: it asks about the trigger, not for the board
-	assert len(judged["missing"]) == 1 and "one trigger" in judged["missing"][0] and "hold the board" not in \
+	assert len(judged["missing"]) == 1 and "one trigger" in judged["missing"][0] and "move the board" not in \
 		judged["missing"][0]
 
 
@@ -296,7 +437,7 @@ def test_a_camera_that_loses_a_frame_is_named_and_it_is_never_enough_again(rings
 	assert enough[40] and not any(enough[-30:])
 	assert judged["again"] and not judged["enough"] and judged["says"] == "Record this calibration again: Camera1 lost frames."
 	line, = judged["missing"]
-	assert line.startswith("Camera1 lost {}, ".format(count)) and "hold the board" not in line
+	assert line.startswith("Camera1 lost {}, ".format(count)) and "move the board" not in line
 	assert judged["lost"][0]["camera"] == "Camera1" and 8 <= judged["lost"][0]["at_s"] <= 9
 	assert judged["cameras"][1]["needs"][0] == "a new recording: it lost " + count
 	report = boardcoverage.ReadReport(tmp_path)
@@ -361,8 +502,8 @@ def test_a_frame_never_sent_before_the_first_look_is_told_beside_the_trigger(rin
 	# Out of step from the start, as a camera on another trigger is: it can't tell which, so it says what to do in each case
 	judged, _ = Fed(rings, tour, tmp_path, lambda c: Pulses(120, [1] if c else ()))
 	line, = judged["missing"]
-	assert not judged["enough"] and not judged["again"] and "Are they all on one trigger?" in line
-	assert "record this calibration again" in line and "hold the board" not in line
+	assert not judged["enough"] and not judged["again"] and "Are all the cameras on one trigger?" in line
+	assert "record this calibration again" in line and "move the board" not in line
 
 
 def test_a_viewer_opened_after_a_frame_was_lost_still_says_so(rings, tour, tmp_path): # noqa: F811

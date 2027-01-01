@@ -83,7 +83,17 @@ def test_the_calibrations_own_summary_says_whether_the_board_was_shown_enough(tm
 def test_a_pair_that_shares_too_little_is_said_with_what_to_do(tmp_path):
 	Report(tmp_path, pairs=3)
 	[item] = calibrate.Doubt({"made": "x", "coverage": calibrate.Covered(tmp_path)})["items"]
-	assert item.startswith("Camera2 shares too few views with any other camera: hold the board where Camera2 and Camera0 both see it (3 of 10")
+	assert item.startswith("Camera2 shares too few views with any other camera: move the board where Camera2 and Camera0 both see it (3 of 10")
+
+
+def test_two_parts_of_the_cameras_joined_by_a_single_pair_bring_up_the_box(tmp_path):
+	# Every two cameras share 20 views in Report; here Camera1 and Camera2 share 3, so each hangs on Camera0 alone
+	report = Report(tmp_path)
+	assert report["short"] == {"cameras": [], "links": []}
+	Report(tmp_path, pairs=[20, 3])
+	doubt = calibrate.Doubt({"id": "a1", "made": "x", "coverage": calibrate.Covered(tmp_path)})
+	assert doubt["title"] == TITLE and doubt["items"] == ["Camera1 shares enough views with Camera0 only: move the board where Camera1 and "
+		"Camera2 both see it too (3 of 10 views)."]
 
 
 def test_no_camera_window_and_an_older_campys_calibration_are_no_doubt(tmp_path):

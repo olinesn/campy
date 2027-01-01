@@ -71,16 +71,16 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 ![campy-live-view during a calibration, with a drawn board: two cameras covered, and one that has not seen the board](images/calibration-coverage.jpg)
 
 - **On each camera's picture**, the parts the board has been in are tinted green, and dots mark the corners found now. At its foot: how many views it has, how much of the picture they cover, how far the board was tilted, how much nearer its nearest view was than its farthest, and in yellow what that camera still **needs**. It says **covered** in green once it needs nothing.
-- **At the top of the column beside the pictures**: whether it is enough, with a line for each thing missing. Below, a table of the views each pair of cameras shares: green for enough, yellow for some, red for none.
+- **At the top of the column beside the pictures**: whether it is enough, with a line for each thing missing. Below, a table of the views each pair of cameras shares: green for enough, yellow for some, red for none. Its columns are numbered: 0 is the first camera in the list.
 
 **What to do when it says:**
 
 | In the window | On the panel | What to do |
 |---|---|---|
 | `Not enough of the board yet: keep moving it` | `not yet` | Do what the lines under it ask (below). If the recording ends first, the panel says `too little`: record again |
-| `The board has covered every camera: enough for calibrat3` (green) | `enough` | Let the recording stop by itself, and go on moving the board until then, where as many cameras as possible see it together ([why](#what-the-coverage-cant-see)) |
+| `The board has covered every camera: enough for calibrat3` (green) | `enough` | Let the recording stop by itself, and go on moving the board until then, where as many cameras as possible see it together ([why](#how-many-pairs-must-link-the-cameras-and-why)) |
 | `Record this calibration again: Camera2 lost frames` (red) | `record again` | Moving the board can't mend it. Record again (below). If it happens twice, tell the person in charge of the rig |
-| `Record this calibration again: Camera2 ran out of step with the others` (red), or a line that asks `Are they all on one trigger?` | `record again`, or `not yet` | Don't change any wiring. Tell the person in charge of the rig which camera it names, and record again once it is put right |
+| `Record this calibration again: Camera2 ran out of step with the others` (red), or a line that asks `Are all the cameras on one trigger?` | `record again`, or `not yet` | Don't change any wiring: what the window says about the trigger is for the person in charge of the rig. Tell them which camera it names, and record again once it is put right |
 | A line that says a camera's pictures `come 50 ms after the others'` | the same line | Tell the person in charge of the rig. It is fine if that camera is exposed for longer than the others |
 | | `The viewer counted only a part of this recording` | Record again, with the window open from the start |
 
@@ -91,11 +91,12 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 | | Enough | What to do |
 |---|---|---|
 | Views, each camera | 20 | Keep moving the board. A view counts only once the board has moved by 2% of the picture's width since the last, so a board held still is one view, however long |
-| Views shared by two cameras | 10. Every camera must be linked to the others by such pairs, directly or through other cameras | Hold the board where the two cameras the message names both see it: calibrat3 places each camera from another one that saw the board at the same moment |
+| Views shared by two cameras | 10. Every camera must be linked to the others by such pairs, directly or through other cameras | Move the board about where the two cameras the message names both see it, its printed side to both, so that dots show on both pictures: calibrat3 places each camera from another one that saw the board at the same moment. As above, it counts a view only once the board has moved. If the count doesn't rise, show both more of the board. If there is no place that both see, keep to the camera the message begins with (or one of them, if it begins with several), and show the board to it and any camera that isn't one of those; if there is none, ask the person in charge of the rig |
+| Pairs of cameras that link one camera, or one group of cameras, to the others | One camera: 2 different pairs. A group of two cameras or more: 3. Each pair with 10 shared views (a rig of 2 cameras has only one pair, and that is enough). A group is cameras that are linked to each other but hardly to the rest, wherever they hang; the message names the smaller side | Move the board about where the two cameras the message names both see it, as above. If there is no such place, another pair does as well, as long as one of its cameras is named at the start of the message, the other isn't, and the message doesn't list the two as linked already. Where many cameras see it at once, one place does for several pairs |
 | Area, each camera | 20% of the picture | Take the board to the part of the picture it names |
-| Tilt, each camera | 20° | Tilt the board, away from flat to the camera |
+| Tilt, each camera | 20° | Tilt the board, so that the camera doesn't see it straight on (the window says how far it `leaned`) |
 
-A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: hold the board where Camera2 and Camera0 both see it`. If no camera has found the board after 10 s or more, it says which board it looks for.
+A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: move the board where Camera2 and Camera0 both see it (0 of 10 views)`. So are cameras that too few pairs link to the others: `Camera2 shares enough views with Camera0 only: move the board where Camera2 and Camera1 both see it too (3 of 10 views)`, or `Camera2 and Camera3 are joined to the others only by Camera2 with Camera0 and by Camera3 with Camera1: move the board where Camera2 and Camera1 both see it too (6 of 10 views)`. If no camera has found the board after 10 s or more, it says which board it looks for.
 
 **After the recording**, look at three more things on the panel:
 - **No yellow box at the top of the page.** One can be there although the calibration was made and its error is small: the board was then shown too little ([below](#when-the-board-was-shown-too-little)).
@@ -275,21 +276,45 @@ This was tested on 28 December 2026 with 9 past recordings (3, 4, 5 and 8 camera
 
 The table is from before 29 December 2026, when the lean's measure was corrected (the lens's own bend is left out) and its limit raised from 15° to 20°. The copies of 8 of these 9 recordings, and of the tenth below, were made and judged again with both. They came out nearly the same, not exactly (their number of views differs by 3 at the median). Of 351, 350 got the same verdict, and one good copy that was refused before now passes. In 9,506 views of the board from 52 cameras in those recordings, the lean it reads was within 1° of the calibration's own in 98%.
 
+#### How many pairs must link the cameras, and why
+
+From the first campy release after 2.14.0. When a single pair of cameras links one part of the cameras to the rest, all that is known of how the two parts stand to each other comes from those two cameras, and a small error in either moves the whole part. For one camera by itself a second pair mends that: a third made it no better. Two groups of cameras, of two or more each, are still worse with two pairs than with three, as the first table shows, so they need a third pair. That is what was measured; why it takes three isn't known.
+
+This was measured from 29 December 2026 to 1 January 2027, on 13 past recordings: 9 of 3 to 8 cameras, and 4 of one 18-camera rig. They, and rigs of 3 to 5 cameras taken out of the larger ones, were cut down so that only a few pairs linked two parts of the cameras. calibrat3 calibrated each, and the result was checked against the whole recording. These are the 4,496 that had enough of everything else. The error is the worst camera's. The median is the middle one of those calibrations: half were better. The percentages say how many of them were 1 px or more off:
+
+| | Linked by | 3 to 8 cameras: median error | 1 px or more off | 18 cameras: median error | 1 px or more off |
+|---|---|---|---|---|---|
+| **One camera to the rest** | one pair | 0.15 px | 4.6% | 0.84 px | 42% |
+| | two pairs | 0.09 px | 0.3% | 0.34 px | 1.9% |
+| | three or more | 0.10 px | 0% | 0.39 px | 0% |
+| **Two groups** | one pair | 0.19 px | 8.6% | 0.67 px | 23% |
+| | two pairs | 0.15 px | 4.4% | 0.48 px | 8.2% |
+| | three or more | 0.11 px | 0.3% | 0.36 px | 0.5% |
+
+Of these, 230 were 1 px or more off. This is how many of them each rule would have called "enough". (The few bad ones of two groups with three pairs or more also had a single camera that only two pairs linked, so "three pairs everywhere" stops them too.)
+
+| What is asked for | 3 to 8 cameras (130) | 18 cameras (100) |
+|---|---|---|
+| One pair, as before | 130 | 100 |
+| Two pairs everywhere | 18 | 23 |
+| **Two for one camera, three between groups (what campy asks for)** | 4 | 4 |
+| Three pairs everywhere | 0 | 0 |
+
+- **Three everywhere isn't asked for:** in a rig of 4, every two cameras would have to see the board together, also those that face each other. As it is, one facing pair has to when each of the 4 shares the board only with its two neighbours. The board is printed on one side: hold it flat, printed side up, where both look down on it.
+- **One view can do for several pairs:** a board that three cameras see at once links each two of them. Between two groups, one place that two cameras of each group see is enough, or two places that three cameras see, if it isn't the same three. Each pair still needs its 10 views, so move the board about there.
+- **More views of the same pair hardly help:** in the smaller recordings, the median error with one pair was 0.20 px with 10 views and 0.17 px with 150. Another pair does.
+- **calibrat3's own error doesn't show it:** in the 9 smaller recordings it was under 0.5 px in 233 of the 234 one-pair calibrations that were 0.5 px or more off.
+- **One recording has most of the bad ones of 3 to 8 cameras**, 125 of 130: one of 2025, of 5 cameras with larger pictures (1680 × 1200). Why it is so much worse isn't known. Without it, one camera linked by one pair or by two was never 1 px or more off, two groups linked by one pair were in 0.6%, and by two in 0.2%. Of the 5 bad ones left, two pairs everywhere let 1 through, and what campy asks for none.
+- **An ordinary recording doesn't notice it:** the 13 whole recordings are "enough" at the same moment as when one pair was asked for, 1 s later at most. In each, any part of the cameras is linked to the rest by at least three pairs, where there can be three.
+
+No recording has come out linked by so few pairs by itself, so it has only been measured on recordings that were cut down.
+
 #### What the coverage can't see
 
 It counts views of the board, and notices lost frames, nothing else.
 
 - **Another fault.** A tenth past recording, of 18 May 2026, was covered well (the board in at least 290 of 300 sampled frames on each of its 8 cameras) and still came out at 7.2 px.
 - **Every lost frame.** Not one lost in the recording's last second or two, not one lost while the window was closed or after its watch stopped (unless the camera was unplugged), and not one that campy itself left out because the video encoder fell too far behind. The recording's `alignment.json` (from the `align` step, [`campy-align`](sync.md)) counts them all: `missed_by_camera` and `dropped_by_campy`, for each camera. When one is over 0, the `calibrate` step mends the recording first, or refuses it ([above](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused)).
-- **Two groups of cameras joined by a single pair.** It says "enough" once a chain of pairs with 10 shared views links every camera, also when only one pair joins one half of the cameras to the other. That usually costs little, but not always. Measured on 29 December 2026: 9 past recordings, and rigs of 3 to 5 cameras taken out of the larger ones, were calibrated as if their two halves had been joined by only so many pairs, and each result was checked against the whole recording (whose own error is about 0.09 px):
-
-  | The halves joined by | Calibrations | The worst camera's error, median | 0.5 px or more | 1 px or more |
-  |---|---|---|---|---|
-  | one pair | 1,414 | 0.18 px | 17% | 7% |
-  | two pairs | 1,010 | 0.11 px | 7% | 2% |
-  | three pairs | 492 | 0.10 px | 5% | 0.4% |
-
-  More views of the same pair hardly help (0.20 px with 10, 0.17 px with 150). A second pair does. calibrat3's own error doesn't show it: it was under 0.5 px in 233 of the 234 that were 0.5 px or more off. Most of the bad ones came from one recording of 2025, with 5 cameras and larger pictures (1680 × 1200); why isn't known. Without it, 7% of the one-pair calibrations were 0.5 px or more off, and 0.8% 1 px or more. No recording has come out joined by one pair by itself. So hold the board where cameras of both halves see it, not only one pair.
 - **A camera on its own clock at the trigger's very rate.** It looks like one exposed for longer, so there is only the line that says how much later its pictures come.
 - **A flat board through a wide lens whose centre is far from the picture's middle.** A lens draws a flat board in at the picture's edges as if it were tilted. That is worked out from how the board's rows bend, and left out, but such a lens leaves some: a flat board read 17° with the centre 40 of 1280 px off, in a test. The real lenses measured were at most 24 px off.
 

@@ -30,8 +30,14 @@ out as the board's rows show it (Poses), so they need no calibration of the
 lens, which is what is being made.
 
 Between cameras: the views each pair shares (MIN_COMMON corners in both, as
-calibrat3 asks), and whether a chain of pairs with enough of them joins every
-camera: calibrat3 places each camera from its neighbour in that chain.
+calibrat3 asks), whether a chain of pairs with enough of them joins every
+camera (calibrat3 places each camera from its neighbour in that chain), and
+whether enough pairs hold it together: however the cameras are parted in two,
+at least two pairs must join one camera to the rest, and three two groups
+(Thin). Where fewer do, what is known of one part's place beside the other
+rests on those few cameras, more views of them hardly help, and calibrat3's own
+error doesn't show it (docs/calibration.md, "How many pairs must link the
+cameras, and why"). One view that three cameras share counts for each pair of them.
 
 A camera that loses a frame, or isn't on the others' trigger (Slips), can
 spoil the recording, whatever the board does: calibrat3 pairs the videos by
@@ -40,16 +46,11 @@ ones of the others. The coverage then says which camera, and to record again.
 (Always for a frame lost at the start, hardly ever for one lost in the second
 half: docs/calibration.md has the numbers.)
 
-Not judged: how strong the chain of pairs is. Two halves of the cameras joined
-by one pair pass with 10 views. The worst camera is then typically 0.2 px off,
-twice a whole recording's, and calibrat3's own error doesn't show it
-(docs/calibration.md, "What the coverage can't see").
-
 Judge says what is missing, and "enough" when nothing is. Its limits are
 in LIMITS, with where they come from.
 """
 
-import collections, math, os, threading, time
+import collections, itertools, math, os, threading, time
 
 import numpy as np
 
@@ -78,7 +79,12 @@ DOUBT_AFTER = 50 # sets looked at (10 s or more) with the board in none: perhaps
 # detections and scored on all of them (docs/calibration.md gives the numbers). views and shared are what told the good
 # from the bad; area and tilt are floors under every good recording (the least were 0.31 and 37 degrees). A board that never
 # leaned reads up to 10 degrees through real lenses, and 17 through a wide one with its centre 40 px off the picture's
-LIMITS = {"views": 20, "area": 0.2, "tilt": 20.0, "shared": 10}
+# joins, group_joins: how many pairs with shared views must join one camera to the rest, and two groups of cameras (or all there
+# can be, when that is fewer). From 4,496 calibrations of 13 recordings of 3 to 18 cameras, cut down so that few pairs joined two
+# parts of them: 230 had a camera 1 px or more off. With 2 pairs asked for everywhere, 41 of them were "enough", with 2 and 3
+# 8, with 3 everywhere none. Whole recordings have these at the same moment. 3 everywhere would ask every two cameras of a
+# rig of 4 to see the board together. Neither can be over 3: Thin looks for parts that one or two pairs hold, no more
+LIMITS = {"views": 20, "area": 0.2, "tilt": 20.0, "shared": 10, "joins": 2, "group_joins": 3}
 
 
 class BoardError(Exception):
@@ -238,6 +244,7 @@ class Coverage:
 		self.pairs = np.zeros((n, n), int) # moved views each pair shares
 		self.last = [None] * n # each camera's last counted view
 		self.lastPair = {} # each pair's, in its first camera
+		self.thin = None, [] # Thin's last answer, and what it was of
 		self.now = [None] * n # each camera's view in the last set, for the drawing
 		self.lost = {} # cameras that lost frames (Slips): {camera: (how many, s into the recording, None: before the view)}
 		self.late = [collections.deque(maxlen=50) for _ in range(n)] # how long after the others' its last frames came, s
@@ -318,8 +325,11 @@ class Coverage:
 					"longer. If it isn't, it is not on their trigger: check that, and record again.".format(name, 1e3 * late))
 		return notes
 
-	def Groups(self, least):
-		"""The cameras in groups joined by pairs sharing at least least views (camera indices), the largest first."""
+	def Groups(self, least, without=()):
+		"""
+		The cameras in groups joined by pairs sharing at least least views (camera indices), the largest first. without:
+		pairs (a, b), a before b, that are not to count.
+		"""
 		left, groups = set(range(len(self.names))), []
 		while left:
 			group, edge = set(), [min(left)]
@@ -328,10 +338,46 @@ class Coverage:
 				if a in group:
 					continue
 				group.add(a)
-				edge += [b for b in left - group if self.pairs[a, b] >= least]
+				edge += [b for b in left - group if self.pairs[a, b] >= least and (min(a, b), max(a, b)) not in without]
 			left -= group
 			groups.append(sorted(group))
 		return sorted(groups, key=lambda g: (-len(g), g))
+
+	def Thin(self, least):
+		"""
+		Where cameras that are all joined (Groups) are held together by too few pairs (LIMITS: joins for one camera and the
+		rest, group_joins for two groups): [(those pairs, the smaller of the two parts they join)], the fewest pairs first. Of
+		parts that overlap one is named, the thinnest, then the smallest: what mends it may mend the other too. Two parts can be
+		joined by no more pairs than there are of a camera in each: of 2 cameras one is enough.
+		"""
+		seen = [c for c in range(len(self.names)) if self.seen[c]]
+		joined = [(a, b) for a, b in itertools.combinations(seen, 2) if self.pairs[a, b] >= least]
+		if self.thin[0] == (seen, joined): # the views drawn ask many times a second, and it seldom changes
+			return self.thin[1]
+		# A tree of pairs that joins them all. Taking a pair out of it parts the cameras in two, side and the rest: across are the
+		# pairs outside the tree that still join those. Every way to part them that one or two pairs hold together is one of
+		# these with at most one across, or lies between two with the same across: no need to try each way (131,071 of 18 cameras)
+		order, up = seen[:1], dict.fromkeys(seen[:1])
+		for a in order: # it grows meanwhile
+			for b in seen:
+				if b not in up and self.pairs[a, b] >= least:
+					up[b] = a
+					order.append(b)
+		side = {c: {c} for c in order}
+		for c in order[:0:-1]:
+			side[up[c]] |= side[c]
+		tree = {(min(c, up[c]), max(c, up[c])): side[c] for c in order[1:]}
+		across = {pair: {p for p in joined if p not in tree and (p[0] in part) != (p[1] in part)} for pair, part in tree.items()}
+		cuts = [((pair, *across[pair]), part) for pair, part in tree.items() if len(across[pair]) < 2]
+		cuts += [((p, q), tree[p] ^ tree[q]) for p, q in itertools.combinations(tree, 2) if across[p] and across[p] == across[q]]
+		smaller = lambda part: max(sorted(part), sorted(set(seen) - part), key=lambda g: (-len(g), g))
+		thin = []
+		for pairs, part in sorted(((tuple(sorted(pairs)), smaller(part)) for pairs, part in cuts), key=lambda c: (len(c[0]), len(c[1]), c)):
+			need = LIMITS["joins" if len(part) == 1 else "group_joins"]
+			if len(pairs) < min(need, len(part) * (len(seen) - len(part))) and not any(set(part) & set(other) for _, other in thin):
+				thin.append((pairs, part))
+		self.thin = (seen, joined), thin
+		return thin
 
 	def Judge(self):
 		"""
@@ -373,28 +419,52 @@ class Coverage:
 		own = len(missing) # of missing, what each camera saw too little of; after it, the views they share
 		# (a camera that never saw the board is named already)
 		groups = [g for g in self.Groups(LIMITS["shared"]) if any(self.seen[c] for c in g)]
-		if len(groups) > 1:
-			home = groups[0]
-			for group in groups[1:]:
-				others = [c for g in groups if g is not group for c in g]
-				a, b = max(((a, b) for a in group for b in others), key=lambda p: self.pairs[p])
-				k = int(self.pairs[a, b])
-				who = " and ".join(self.names[c] for c in group)
-				if self.Apart(a) or self.Apart(b):
-					# Nothing to do with the board: cameras running free, or one that lost a frame
-					missing.append("{} share{} too few views with the others: the cameras' pictures aren't taken at the "
-						"same moments. Are they all on one trigger? If they are, one lost a frame before this view was opened: "
-						"record this calibration again.".format(who, "s" if len(group) == 1 else ""))
-					for c in group:
-						cameras[c]["needs"].append("the others' trigger")
-					continue
-				missing.append("{} share{} {} with {}: hold the board where {} and {} both see it ({} of {} views)."
-					.format(who, "s" if len(group) == 1 else "", "no view" if not k else "too few views",
-					"any other camera" if len(group) == 1 else "the others", self.names[a], self.names[b], k,
-					LIMITS["shared"]))
-				for c in group:
-					if self.seen[c]:
-						cameras[c]["needs"].append("views shared with " + self.names[b if c == a else home[0]])
+		if len(groups) > 1: # not all joined yet: each group, the largest last, as what joins the others to it is said first
+			parts = [((), g) for g in groups[1:] + groups[:1]]
+		else:
+			parts = self.Thin(LIMITS["shared"])
+		seen, asked, offTrigger = sorted(c for g in groups for c in g), set(), False
+		for pairs, part in parts:
+			who, held = " and ".join(self.names[c] for c in part), {c for pair in pairs for c in pair}
+			# The pair to show it to next: the furthest along of those on one trigger, and rather of cameras not in one yet. Of
+			# equals the first two cameras, so that two parts that could ask for the same pair do
+			a, b = max(((a, b) for a in part for b in seen if b not in part and self.pairs[a, b] < LIMITS["shared"]),
+				key=lambda p: (not (self.Apart(p[0]) or self.Apart(p[1])), self.pairs[p], len({*p} - held), -min(p), -max(p)))
+			if self.Apart(a) or self.Apart(b): # nothing to do with the board: a camera running free, or one that lost a frame
+				offTrigger = True
+				continue
+			new = frozenset((a, b)) not in asked # one request is one line, though it mends two joins
+			asked.add(frozenset((a, b)))
+			if pairs:
+				cameras[a]["needs"].append("views shared with {} too".format(self.names[b]))
+			elif part is not groups[0]:
+				for c in part: # the one the line names: on the trigger, as far as there is one
+					if not self.Apart(c):
+						cameras[c]["needs"].append("views shared with " + self.names[b])
+			elif new:
+				cameras[a]["needs"].append("views shared with " + self.names[b])
+			if not new:
+				continue
+			k = int(self.pairs[a, b])
+			if not pairs:
+				none = not any(self.pairs[c, d] for c in part for d in seen if d not in part) # k is of the pair asked for alone
+				line = "{} share{} {} with {}: move the board where {} and {} both see it ({} of {} views)."
+				missing.append(line.format(who, "s" if len(part) == 1 else "", "no view" if none else "too few views",
+					"any other camera" if len(part) == 1 else "the others", self.names[a], self.names[b], k, LIMITS["shared"]))
+				continue
+			others = " and ".join(self.names[c] for c in sorted(held - set(part)))
+			by = " and by ".join("{} with {}".format(*(self.names[c] for c in sorted(pair, key=lambda c: c not in part))) for pair in
+				pairs)
+			missing.append("{}: move the board where {} and {} both see it too ({} of {} views).".format(
+				"{} shares enough views with {} only".format(who, others) if len(part) == 1 else
+				"{} are joined to the others only by {}".format(who, by), self.names[a], self.names[b], k, LIMITS["shared"]))
+		if offTrigger:
+			off = [c for c in seen if self.Apart(c)]
+			missing.append("{} {} pictures at the same moments as the others. Are all the cameras on one trigger? If they are, one "
+				"lost a frame before this view was opened: record this calibration again.".format(" and ".join(self.names[c] for c in
+				off), "doesn't take its" if len(off) == 1 else "don't take their"))
+			for c in off:
+				cameras[c]["needs"].append("the others' trigger")
 		if not any(self.seen):
 			missing = ["No camera has seen the board yet." + (" Is it the one looked for: {}?".format(DescribeBoard(
 				self.board)) if self.looked >= DOUBT_AFTER else "")]
