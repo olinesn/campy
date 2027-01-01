@@ -97,6 +97,72 @@ def run(root):
 	return summary, "\n".join(out)
 
 
+def no_frames(root, name, **settings):
+	"""A camera that opened and never got a frame (its trigger cable out): its folder as campy itself leaves it."""
+	from campy import configurator
+	from campy.cameras import unicam
+	params = configurator.DefaultParams()
+	params.update(dict(dict(cameraMake="flir", cameraName=name, n_cam=0, videoFolder=str(root), videoFilename="0.mp4",
+		frameRate=60, recTimeInSec=5, cameraTrigger="Line0"), **settings))
+	unicam.WriteMetadata(params) # as it starts grabbing
+	unicam.SaveMetadata(params, unicam.GrabData(params), unicam.Recording()) # as it ends
+	assert (root / name / "metadata.csv").is_file() and not (root / name / "frametimes.npy").exists()
+
+
+def test_a_camera_that_recorded_no_frame_is_named(tmp_path):
+	# It was left out of the list and of alignment.json without a word, and the post step said "2 of 2 cameras"
+	from campy import labsync, match, post
+	for name, first in (("CamA", 1), ("CamC", 3)):
+		triggered_camera(tmp_path, name, first, 300, missed=(50,) if name == "CamA" else ())
+	alone, _ = run(tmp_path)
+	rows = {name: aligned(tmp_path, name) for name in ("CamA", "CamC")}
+
+	no_frames(tmp_path, "CamB")
+	(tmp_path / "CamB" / "aligned.csv").write_text("frame,trigger,t_s\n1,1,0.000000\n") # an earlier recording's
+	summary, text = run(tmp_path)
+	with open(tmp_path / "alignment.json") as f:
+		assert json.load(f) == summary
+	camera = summary["cameras"].pop("CamB")
+	assert (camera["frames"], camera["aligned"]) == (0, False)
+	assert camera["warnings"][0] == "it recorded no frame (it has no frametimes.npy)"
+	assert "  CamB  flir    no frames: not aligned\n" in text
+	assert not (tmp_path / "CamB" / "aligned.csv").exists() # set aside, as for any camera that isn't aligned
+	# The others are placed as they were without it
+	assert summary == alone
+	assert {name: aligned(tmp_path, name) for name in rows} == rows
+
+	class Log:
+		def Say(self, text):
+			pass
+	state, said = post.StepAlign(str(tmp_path), {}, Log())
+	assert state == "done" and said.startswith("2 of 3 cameras on the trigger's timeline")
+	assert said.endswith("; recorded no frame: CamB") and "no trigger pulse without a frame" not in said
+	# What else reads alignment.json
+	with pytest.raises(match.MatchError, match="CamB: it has no frame times .*: it took no frame"):
+		match.ReadCameras(str(tmp_path))
+	alignment, why = labsync.Alignment(str(tmp_path))
+	assert why is None
+	assert labsync.Unplaced(str(tmp_path), alignment)["CamB"].startswith("campy-align could not align it: it recorded no frame")
+
+
+def test_a_camera_without_frames_hides_none_of_the_same_name(tmp_path):
+	# An older folder of the camera, renamed by hand, or a metadata.csv nobody can read: the others are aligned as before
+	triggered_camera(tmp_path, "CamA", 1, 300)
+	no_frames(tmp_path, "CamA_old")
+	write_meta(tmp_path / "CamA_old", cameraName="CamA", cameraMake="flir")
+	(tmp_path / "CamX").mkdir()
+	(tmp_path / "CamX" / "metadata.csv").write_text("note," + "x" * 200000 + "\n") # past csv's limit for a field
+	summary, text = run(tmp_path)
+	assert summary["cameras"]["CamA"]["aligned"] and summary["cameras"]["CamA"]["frames"] == 300
+	assert summary["cameras"]["CamX"]["aligned"] is False and "CamX" in text
+
+
+def test_only_cameras_without_frames_is_still_an_error(tmp_path):
+	no_frames(tmp_path, "CamA")
+	with pytest.raises(align.AlignError, match="no camera folders"):
+		align.Run(str(tmp_path), log=lambda text: None)
+
+
 def test_every_camera_from_the_first_trigger(tmp_path):
 	a = triggered_camera(tmp_path, "CamA", 1, 600, missed={100}, dropped={200, 201})
 	b = triggered_camera(tmp_path, "CamB", 1, 600, ppm=-40, lag_ms=7, seed=2)

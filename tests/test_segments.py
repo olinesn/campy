@@ -67,6 +67,27 @@ def test_held_rows_keep_each_files_first_and_last_frame(tmp_path, monkeypatch):
 	assert held.keep.all() and held.files == [("0.mp4", 10), ("0.part2.mp4", 10)]
 
 
+def test_the_last_file_s_frames_when_segments_csv_was_written_before_it_had_one(tmp_path, monkeypatch):
+	# campy killed after a restart, before it wrote segments.csv again: the last file's first_frame is empty. Its frames are
+	# those after the last one given to the files before it, not all of them. 0.part2.mp4's ffmpeg was given no frame
+	segments.Write(str(tmp_path), [
+		dict(file="0.mp4", first_frame=1, last_frame=10, frames=7, lost=3, lost_frames="8-10", ended="ffmpeg stopped"),
+		dict(file="0.part2.mp4", frames=0, lost=0, lost_frames="", ended="ffmpeg stopped"),
+		dict(file="0.part3.mp4")])
+	for name in ("0.mp4", "0.part2.mp4", "0.part3.mp4"):
+		(tmp_path / name).write_bytes(b"video")
+	given = []
+
+	def count(path, rate, n, **k): # the last file holds all but the last 2 frames given to it
+		given.append((os.path.basename(path), n))
+		return bytearray(b"\x01" * (n - 2) + b"\x00" * 2)
+	monkeypatch.setattr(segments, "CountFrames", count)
+	held = segments.HeldRows(str(tmp_path), np.arange(1, 21))
+	assert given == [("0.part3.mp4", 10)]
+	assert list(np.flatnonzero(held.keep) + 1) == [1, 2, 3, 4, 5, 6, 7] + list(range(11, 19))
+	assert held.files == [("0.mp4", 7), ("0.part2.mp4", 0), ("0.part3.mp4", 8)]
+
+
 def test_the_last_file_is_read_even_when_segments_csv_counted_it(tmp_path, monkeypatch):
 	# segments.csv's last row was filled in, but the recording wasn't closed: what its file holds is read from it
 	two_files(tmp_path, last_frames=10)

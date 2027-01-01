@@ -613,9 +613,18 @@ def JoinLogs(logs, out):
 
 # ------------------------------------------------------------------ join
 
+# ffmpeg's input option that leaves out the packets it flags corrupt: the frame a file was cut in the middle of, its ffmpeg
+# killed as it wrote it. No decoder gives it, and it has no row in frametimes.npy (segments.CountFrames), but a copy has it
+# as a whole packet, which a player that counts packets takes for a frame
+WHOLE = ("-fflags", "+discardcorrupt")
+
+
 def PacketList(ffmpeg, path):
-	"""(the codec header's line, [(size, hash) of each video packet]), from ffmpeg's framemd5 of the video stream."""
-	out = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-i", path, "-map", "0:v:0", "-c", "copy", "-f",
+	"""
+	(the codec header's line, [(size, hash) of each video packet]), from ffmpeg's framemd5 of the video stream. Without the
+	frame a file was cut in the middle of (WHOLE).
+	"""
+	out = subprocess.run([ffmpeg, "-v", "error", "-nostdin", *WHOLE, "-i", path, "-map", "0:v:0", "-c", "copy", "-f",
 		"framemd5", "-"], capture_output=True, text=True)
 	if out.returncode != 0:
 		raise PostError("ffmpeg could not read {}: {}".format(path, out.stderr.strip()[-500:]))
@@ -676,13 +685,11 @@ def Join(camera, ffmpeg, log=None):
 	expected = [packet for _, packets in parts for packet in packets]
 	if held is not None:
 		kept = int(held.keep.sum())
-		# The packets: a frame for each row kept, those past the last row, and a frame cut in the middle (at the
-		# end of a file cut short), which no decoder gives, so it has no row
-		if kept + held.beyond + held.corrupt != len(expected):
+		# The packets: a frame for each row kept, and those past the last row
+		if kept + held.beyond != len(expected):
 			raise PostError("{}: its video files hold {} frames, and {} of frametimes.npy's rows are frames they "
-				"hold{}{}: not joined".format(camera, len(expected), kept, " (and {} past the last row)".format(
-				held.beyond) if held.beyond else "", " ({} cut in the middle)".format(held.corrupt) if held.corrupt
-				else ""))
+				"hold{}: not joined".format(camera, len(expected), kept, " (and {} past the last row)".format(
+				held.beyond) if held.beyond else ""))
 	elif os.path.isfile(rows_npy):
 		import numpy as np
 		frames = np.load(rows_npy)[0]
@@ -699,7 +706,7 @@ def Join(camera, ffmpeg, log=None):
 			for p in paths:
 				f.write("file '{}'\n".format(os.path.abspath(p).replace("'", "'\\''")))
 		fmt = "mov" if ext.lower() == ".mov" else "mp4"
-		out = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-f", "concat", "-safe", "0", "-auto_convert", "0",
+		out = subprocess.run([ffmpeg, "-v", "error", "-nostdin", *WHOLE, "-f", "concat", "-safe", "0", "-auto_convert", "0",
 			"-i", listing, "-map", "0", "-c", "copy", "-movflags", "+faststart", "-f", fmt, tmp], capture_output=True,
 			text=True)
 		if out.returncode != 0:
@@ -772,6 +779,7 @@ def StepAlign(folder, settings, log, stop=None):
 			"trigger: {}".format("it" if len(off) == 1 else "they", ", ".join(off)) if off else "")
 	pauses = summary.get("trigger_pauses") or []
 	missed = {name: c["missed_by_camera"] for name, c in cams.items() if c.get("missed_by_camera")}
+	empty = [name for name, c in cams.items() if c.get("frames") == 0 and not c.get("aligned")]
 	text = "{} of {} cameras on the trigger's timeline (alignment.json, aligned.csv)".format(len(aligned), len(cams))
 	if pauses:
 		n = sum(p["triggers"] for p in pauses)
@@ -779,7 +787,9 @@ def StepAlign(folder, settings, log, stop=None):
 			"" if len(pauses) == 1 else "s", n, sum(p["seconds"] for p in pauses))
 	if missed:
 		text += "; pulses missed by one camera: {}".format(", ".join("{} {}".format(k, v) for k, v in missed.items()))
-	if not pauses and not missed:
+	if empty:
+		text += "; recorded no frame: {}".format(", ".join(empty))
+	elif not pauses and not missed:
 		text += "; no trigger pulse without a frame"
 	if off:
 		text += "; did not keep to the trigger, so not aligned: {}".format(", ".join(off))
