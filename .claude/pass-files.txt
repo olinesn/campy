@@ -1,0 +1,37 @@
+# The files whose faults can go unnoticed: they judge a recording or a calibration, give data its time, or move or delete
+# recorded data. A change to one gets a red-team attack, at once or at the release (CLAUDE.md, "Before a pull request").
+# One pattern a line, "*" for any text. Each "# area:" line names the group below it.
+
+# area: lab time
+campy/labsync.py
+campy/iobox/clockfile.py
+campy/clock.py
+campy/frametimes.py
+campy/syncmatch.py
+campy/openephys.py
+
+# area: which trigger a frame belongs to
+campy/align.py
+campy/triggercheck.py
+campy/replug.py
+campy/match.py
+campy/segments.py
+campy/synctest.py
+campy/trigger/*
+
+# area: copies and folders
+campy/copycheck.py
+campy/copyqueue.py
+campy/copyrigcheck.py
+campy/post.py
+campy/newfiles.py
+
+# area: calibration
+campy/boardcoverage.py
+campy/calibrate.py
+campy/calibrationstore.py
+campy/movedcameras.py
+
+# area: recording watch
+campy/watch.py
+campy/cameras/framecount.py
