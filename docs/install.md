@@ -136,7 +136,7 @@ Press **Use 2.16.0 now**, or **Not now** to keep the old version in use. The new
 
 ![The installer's page: Switching to campy 2.16.0, a progress bar at 31%, about 45 s left, the four steps, and the button Stop, and stay with 2.15.0](images/campy-installer.png)
 
-Then the panel opens again there by itself. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are. **Stop, and stay with 2.15.0** ends it at any moment. That can take a minute: the installer first puts 2.15.0 back everywhere (it says `Going back to campy 2.15.0`), then the panel opens and says that 2.16.0 is not in use. Press **OK** there. You can close the page: the installer goes on, and the panel's icon shows it again. On Windows, a second black window opens for this: leave it open, since the panel runs in it afterwards.
+Then the panel opens again there by itself. No recording can start meanwhile. Your configs, profiles, calibrations and models stay as they are. **Stop, and stay with 2.15.0** ends it. That can take a minute: the step that is running is finished first (it says `Stopping`), then 2.15.0 is put back everywhere (`Going back to campy 2.15.0`), then the panel opens and says that 2.16.0 is not in use. At the very end, once 2.16.0 has been checked, it says that it can't be stopped any more: go back from it instead. Press **OK** there. You can close the page: the installer goes on, and the panel's icon shows it again. On Windows, a second black window opens for this: leave it open, since the panel runs in it afterwards.
 
 ### Going back, and switching between versions
 
@@ -157,6 +157,8 @@ campy-update --use 2.15.0
 ```
 The third line lists the versions. The last switches to one: type `y` when it asks, and wait for `Done: campy 2.15.0 is in use.` (`campy-update --back` switches to the one that was in use before.)
 
+**An environment that stays behind.** An environment that already runs another version than the one in use is left as it is, and named. Live tracking's can get there without anybody meaning it: when it is made, or made again, after a switch, from the first `campy` folder. The panel then says `Live tracking runs campy 2.15.0 ..., and recording campy 2.16.0 ...`, with the line to type. Whenever a guide says `<campy folder>`, use the folder of the version in use: `campy-update --versions` prints it, and so does the list behind the version number. `campy-acquire` and `campy-live` also say so in one line as they start, in an environment that a switch didn't find.
+
 **What the versions share.** All of them run in the same Python environments, because camera software such as PySpin is installed there by hand. So a new version may add a package that is missing, which then stays, but never replaces one you have. If it needs that, it says so, and gives the command for doing it yourself.
 
 **Where they are.** Next to the `campy` folder that `git clone` made, in `campy-versions`: `campy-versions/2.16.0`, for example, 15 to 60 MB each. A version that isn't in use can be deleted there. Look in it first for configs or recordings of your own, and move them out. Never delete the first folder, `campy`: your configs, and even campy's Python environment, may be in it.
@@ -172,7 +174,7 @@ It installs the newest release next to yours, says the same as the page does, th
 
 ### If it fails, or is cut off
 
-**If a step fails, or the installer's work crashes,** it goes back to the version you had by itself, checks that it works as before, and opens the panel, which says what went wrong and where the log is.
+**If a step fails, or the installer's work crashes,** it goes back to the version you had by itself, checks that it works as before, and opens the panel, which says what went wrong and where the log is. If something worked before the switch and doesn't now, it says what.
 
 **If it can't do that either,** the installer stays open and asks: **Go back to 2.15.0** or **Finish switching to 2.16.0**. Both versions are still complete on the computer; what may be missing is the link between them and Python. Don't record before you have chosen one and it says that it is in use. **If you aren't sure, choose Go back to 2.15.0:** you recorded with it before, and you can switch to the new one again at any time.
 
@@ -194,7 +196,7 @@ It changes nothing, and says why:
 
 - **A program of campy's is running,** a recording, a step after one, a copy, or (for the command) the panel: let it finish, or close it, and try again.
 - **A file that came with campy was changed,** often an example config: a new version wouldn't have your change. Keep your version under a new name, then put the original back: [Files of campy's that you changed](#files-of-campys-that-you-changed), below. Then, on the page, press **OK**, and try again.
-- **The new version doesn't work on this computer,** needs a newer Python, or no longer takes one of your configs. Stay with the version you have, and don't update by hand: campy would stop working. If it names a config of yours, change the line it names, then try again. Otherwise please [say so](https://github.com/olinesn/campy/issues), with the message.
+- **The new version doesn't work on this computer,** can't be installed in one of its environments, needs a newer Python, or no longer takes one of your configs. Stay with the version you have, and don't update by hand: campy would stop working. If it names a config of yours, change the line it names, then try again. Otherwise please [say so](https://github.com/olinesn/campy/issues), with the message.
 - **It needs another version of a package that you have,** or one whose files would replace or hide one that you have. The new version is installed, and it says what to type if you want to use it all the same; campy can't put the old package back afterwards.
 - **GitHub can't be reached.** Try again later.
 - **campy's folder didn't come from `https://github.com/olinesn/campy`,** isn't a git clone, has changes of its own that were committed, or can't be written to by you: ask whoever installed it.
@@ -203,7 +205,7 @@ It works from any copy of campy that is simply older than the release, whatever 
 
 ### Updating by hand
 
-You need this once, on campy 2.14.0 or older, which has no **Install** button. It replaces the version you have, in the same folder.
+You need this once, on campy 2.14.0 or older, which has no **Install** button; and on a newer one, if the button itself doesn't work: each version is installed by the button of the one you have, so a fault in that one can't be mended with it. It replaces the version you have, in the same folder. (If you have used the button before, the version in use is in a folder of its own: do all this in the first folder, `campy`, and it is the one in use afterwards. `campy-update --versions` says so.)
 
 **First, write down which version you have,** in case you want to go back to it. Close the panel, with nothing recording, open a new terminal (on Windows, Miniforge Prompt), and type:
 ```

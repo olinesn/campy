@@ -1228,7 +1228,10 @@ def Fill(job, envs, half, configs, fresh, say):
 		raise Refused("What campy {} needs can't be read from its setup.py: {}".format(to["version"], e)) from None
 	was = job["from"] if About(job["from"]["folder"]) else here # what worked, worked with this one
 	modules, new = Modules(was["folder"]), Modules(to["folder"])
-	Builds(job, envs, fresh, say, log)
+	# Both versions of a switch that is finished or taken back were tried when it was prepared: what fails now would only keep somebody from
+	# the way back
+	known = half is not None and Same(half["to"]["folder"], job["to"]["folder"])
+	Builds(job, [] if known else envs, envs[0]["run"], fresh and not known, say, log)
 	coming = []
 	for asked in envs:
 		say("Trying campy {} in {}".format(to["version"], asked["label"]))
@@ -1291,13 +1294,13 @@ def Text(folder, *name):
 		return f.read()
 
 
-def Builds(job, envs, fresh, say, log):
+def Builds(job, envs, run, fresh, say, log):
 	"""
-	Tries the step that a switch is made of, in every environment: pip install -e, all of it, but into a folder of its own, which is
+	Gets what pip builds campy with, and tries the step that a switch is made of, in every environment: pip install -e, all of it, but into a folder of its own, which is
 	then deleted. (pip's --dry-run doesn't build: a version that can't be was found out once the panel had closed.) Unfit when it fails.
 	"""
 	to, trial, error = Goal(job), os.path.join(job["folder"], "trial"), None
-	for links in Tools(job["tools"], os.path.join(job["folder"], "tools"), envs[0]["run"], fresh, say, log):
+	for links in Tools(job["tools"], os.path.join(job["folder"], "tools"), run, fresh, say, log):
 		for asked in envs:
 			try: # --ignore-installed: what is there is neither looked at nor taken out
 				Pip(asked["run"], "install", "--ignore-installed", "--no-user", "--prefix", trial, *Offline(links), "-e", ".", log=log, cwd=to["folder"])
@@ -1829,8 +1832,8 @@ class Work:
 			return self.Ends({"ok": not why, "why": why, "at": job["from"]["version"], "sure": True, "lost": lost, "checked": not lost})
 		except Exception as e:
 			self.Say("Going back didn't work{}: {}".format(" either" if why else "", e))
-			return {"ok": False, "why": "{} Going back to {} didn't work either: {}".format(why, job["from"]["version"], e) if why else str(e) or
-				type(e).__name__, "at": None, "sure": False, "lost": []}
+			return {"ok": False, "why": "{} Going back to {} didn't work either: {}".format(why, job["from"]["version"], e) if why else "Going back to {} "
+				"didn't work: {}".format(job["from"]["version"], str(e) or type(e).__name__), "at": None, "sure": False, "lost": []}
 
 	def Stops(self, side):
 		"""Between two steps: whether Stop was pressed. The way back isn't stopped."""

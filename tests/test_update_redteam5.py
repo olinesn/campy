@@ -268,7 +268,10 @@ def test_a_way_back_that_failed_once_changes_nothing_of_what_the_two_choices_mea
 		one = says(url, lambda s: s["state"] == "choose")[-1]["updating"]
 		print("FIRST:", one["title"], [c["label"] for c in one["choices"]], one["text"][-130:], world.Runs())
 		assert call(url, "/choose", {"folder": str(world.clone)}) == (200, {"ok": True})
-		says(url, lambda s: s["state"] != "choose", timeout=60)
+		try: # it may ask again at once
+			says(url, lambda s: s["state"] != "choose" or s["why"] != one["why"], timeout=60)
+		except AssertionError:
+			pass
 		two = says(url, lambda s: s["state"] == "choose")[-1]["updating"]
 		print("SECOND:", two["title"], [c["label"] for c in two["choices"]], two["text"][-130:], two.get("why"), world.Runs())
 		if "go back to 99.1.0: you recorded with it before" in two["text"]:
@@ -359,7 +362,7 @@ def test_nobody_else_can_read_the_installers_key(world): # noqa: F811
 		print(line, stat.filemode(mode), "installer.json:", stat.filemode(os.stat(updater.InstallerFile()).st_mode))
 		assert mode & stat.S_IROTH # what ps shows to everybody
 		taken = next((arg for arg in line if arg.startswith("http")), None)
-		pressed = taken and call(taken, "/choose", {"folder": str(world.clone)}) # as another user's program, with what it read there
+		pressed = taken and "?t=" in taken and call(taken, "/choose", {"folder": str(world.clone)}) # as another user's program, with what it read there
 		assert not any(key in arg for arg in line), "C9: the installer's key is on the browser's command line, for every user of this " \
 			"computer to read: {}; with it, the button was pressed: {}".format(line, pressed)
 		# What is there opens the page once, for the browser it was made for
