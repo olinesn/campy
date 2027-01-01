@@ -11,6 +11,8 @@ campy/labsync.py
 campy/iobox/clockfile.py
 campy/clock.py
 campy/frametimes.py
+campy/cameras/unicam.py
+campy/writer.py
 campy/syncmatch.py
 campy/openephys.py
 
