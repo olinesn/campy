@@ -2191,8 +2191,8 @@ def Attempt(job, installer=None, back=None):
 			"--inside", told])
 		while p.poll() is None:
 			time.sleep(0.1)
-			if stopped() and time.monotonic() - installer.stopped > STOP_S: # a step that doesn't end
-				EndWork(folder)
+			if stopped() and time.monotonic() - installer.stopped > STOP_S and not (Read(os.path.join(folder, "status.json")) or {}).get("back"):
+				EndWork(folder) # a step that doesn't end. Once it goes back it has heard of Stop, and takes the time that it needs
 		result = Read(os.path.join(folder, "result.json"))
 		if result is not None:
 			return result

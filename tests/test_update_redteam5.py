@@ -713,6 +713,37 @@ def test_stop_waits_for_the_step_that_runs(world): # noqa: F811
 	assert world.Runs() == ["clone"] * 2 and last["why"] == "Stop was pressed." and last["sure"] and last["at"] == OLD and opened.read_text() == OLD + "\n"
 
 
+# In the first environment's own pip: the way back takes longer than Stop waits for a step
+SLOW_BACK = """
+import os, sys, time
+there = {there!r}
+if "install" in sys.orig_argv and "-e" in sys.orig_argv and os.path.exists(there):
+	import atexit
+	time.sleep({seconds})
+	atexit.register(lambda: open(there + "-back-ended", "w").close())
+"""
+
+
+def test_a_way_back_that_takes_long_is_not_ended_by_stop(world): # noqa: F811
+	first, live = world.Env(), world.Env("live")
+	world.Release("99.1.0")
+	job = world.Prepare("99.1.0")
+	there = in_pip(world, live, TAKES_A_WHILE) # the first has the new version by then
+	with open(os.path.join(site_of(first), "slow_back.py"), "w") as f:
+		f.write(SLOW_BACK.format(there=there, seconds=updater.STOP_S + 5))
+	with open(os.path.join(site_of(first), "slow-back.pth"), "w") as f:
+		f.write("import slow_back\n")
+	with world.Untouched(), installing(world, job, first) as (url, p, opened):
+		says(url, lambda s: os.path.exists(there))
+		assert call(url, "/stop", {}) == (200, {"ok": True})
+		status = says(url, lambda s: s["title"].startswith("Going back"))[-1]["updating"]
+		assert status["why"] == "Stop was pressed." and not status["stop"]
+		p.wait(timeout=180)
+	last = updater.Last(str(world.clone))
+	assert os.path.exists(there + "-back-ended"), "the way back was killed as it worked"
+	assert world.Runs() == ["clone"] * 2 and last["sure"] and last["at"] == OLD and last["checked"]
+
+
 def test_stop_comes_either_before_the_end_or_not_at_all(home, tmp_path): # noqa: F811
 	it = updater.Installer()
 	try:
