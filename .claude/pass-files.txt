@@ -2,6 +2,10 @@
 # recorded data. A change to one gets a red-team attack, at once or at the release (CLAUDE.md, "Before a pull request").
 # One pattern a line, "*" for any text. Each "# area:" line names the group below it.
 
+# at once: new program files in campy/
+# at once: more than 150 changed lines
+# size: small
+
 # area: lab time
 campy/labsync.py
 campy/iobox/clockfile.py
