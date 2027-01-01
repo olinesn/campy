@@ -495,6 +495,27 @@ def test_an_hour_from_late_in_a_long_recording_is_all_put_on_lab_time(rec, start
 	assert np.abs(lab - board.Lab((up[own] * 1e6).astype(np.int64))).max() < 50_000 # a sample is 40 us
 
 
+def test_a_wav_copied_only_in_part_is_no_match(rec, capsys):
+	# Its header says 240 s, and it holds 60: a network share dropped out. It read "meets" over the whole stream, with nothing
+	# said, and campy-session post's audio step said "done"
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	box_log(rec, sync)
+	path = audio(rec, sync)
+	whole = path.read_bytes()
+	path.write_bytes(whole[:len(whole) // 4])
+	assert labsync.Main([str(rec)]) == 1
+	_, _, s = run(rec)
+	assert s["audio"]["verdict"] == "no match" and "cut short: it holds 60.0 s, and its header says 240.0 s" in s["audio"][
+		"recorder_to_board"]["problem"]
+	with pytest.raises(SystemExit, match="cut short"):
+		syncmatch.Run([str(path), "--sync", str(rec / "sync.json")])
+	path.write_bytes(whole) # copied again
+	assert run(rec)[2]["audio"]["verdict"] == "meets"
+
+
 def test_box_holdover_is_named_and_what_falls_in_it_is_not_verified(rec):
 	sync = start(rec)
 	board = Board()

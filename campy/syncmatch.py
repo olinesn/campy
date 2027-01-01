@@ -317,7 +317,7 @@ def ReadWavBit(path, channel=1, bit=0):
 
 
 def _ReadWavBit(path, channel, bit):
-	"""ReadWavBit's, and how many samples the file holds (a copy cut short holds fewer than its header says)."""
+	"""ReadWavBit's, and how many samples the file holds. A copy cut short, which holds fewer than its header says, is refused."""
 	try:
 		f = wave.open(path, "rb")
 	except (wave.Error, EOFError) as e:
@@ -346,6 +346,9 @@ def _ReadWavBit(path, channel, bit):
 			falls.append(np.flatnonzero(step == -1) + base)
 			changes += len(rises[-1]) + len(falls[-1])
 			prev, at = level[-1], at + n
+	if at < total:
+		raise SystemExit("{}: cut short: it holds {:.1f} s, and its header says {:.1f} s. Did a copy of it stop partway? Copy it "
+			"again.".format(path, at / rate, total / rate))
 	rises = np.concatenate(rises) if rises else np.zeros(0, np.int64)
 	falls = np.concatenate(falls) if falls else np.zeros(0, np.int64)
 	if len(falls) and (not len(rises) or falls[0] < rises[0]):
