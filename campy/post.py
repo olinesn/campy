@@ -368,6 +368,11 @@ def CleanStop(folder):
 	return (not problems), "; ".join(problems)
 
 
+def NoFrames(folder):
+	"""The cameras that closed without having saved a single frame (framesWritten 0): their trigger's cable out, say."""
+	return [name for name, meta in Cameras(folder).items() if str(Metadata(meta).get("framesWritten")) == "0"]
+
+
 def Cameras(folder):
 	# camera name: its metadata.csv, for each camera folder of the recording
 	found = {}
@@ -2152,6 +2157,9 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 			state["steps"][step] = {"state": "skipped", "message": results[step][1], "time": Stamp()}
 		Save(folder, state)
 		return results
+	for name in NoFrames(folder): # a clean stop all the same: the other cameras' steps run
+		log.Say("WARNING: {} saved no frames in the whole recording (did the trigger reach it?): the steps below are of the "
+			"other cameras.".format(name))
 	# The computer stays awake until the steps have ended (Run lets it go): campy-acquire's request ended with the
 	# recording, and a PC whose sleep timeout isn't Never would otherwise sleep through them (12 December 2026: 21
 	# hours, on a Dell Pro Tower Plus with Modern Standby). The screen too, as while recording: Windows' documents

@@ -18,7 +18,7 @@ import pytest
 
 import yaml
 
-from campy import avisoft, keepawake, post, session
+from campy import avisoft, endsummary, keepawake, post, session
 from test_emu import write_clip
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -180,6 +180,45 @@ def test_every_camera_video_is_found_calibration_ones_too(tmp_path):
 
 
 # ------------------------------------------------------------------ a clean stop
+
+def test_a_recording_with_a_camera_that_got_no_frame_is_processed_and_says_so(tmp_path):
+	# campy-acquire with two emulated cameras, the second without a single trigger pulse (CAMPY_EMU_FAULTS), stopped as the
+	# panel stops it. Both closed, and campy found nothing wrong (exit code 0), but campy-session post skipped every step: the
+	# second "stopped without closing", it said
+	for name in ("Camera0", "Camera1"):
+		(tmp_path / name).mkdir()
+		write_clip(str(tmp_path / name / "clip.mp4"))
+	config, stop = tmp_path / "config.yaml", tmp_path / "stop"
+	config.write_text("\n".join(["numCams: 2", 'cameraMake: "emu"', "cameraNames: [Camera0, Camera1]",
+		'videoFolder: "{}"'.format(tmp_path.as_posix()), 'videoFilename: "emuclip.mp4"', "frameRate: 20", "recTimeInSec: 600",
+		"displayFrameRate: 0", 'pixelFormatInput: "gray"', 'pixelFormatOutput: "yuv420p"', "gpuID: -1", 'codec: "h264"',
+		'preflight: "off"', "alerts: False", 'stopFile: "{}"'.format(stop.as_posix()), ""]))
+	env = dict(os.environ, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", CAMPY_EMU_FAULTS="1:stop@0")
+	env.pop("IMAGEIO_FFMPEG_EXE", None)
+	with open(tmp_path / "said.txt", "w+") as said:
+		acquire = subprocess.Popen([sys.executable, "-c", "import sys; sys.argv = ['campy-acquire', sys.argv[1]]; from campy.campy "
+			"import Main; Main()", str(config)], cwd=str(tmp_path), env=env, stdout=said, stderr=subprocess.STDOUT)
+		try:
+			deadline = time.monotonic() + 60
+			while not any(p.stat().st_size for p in tmp_path.glob("2*/Camera0/hosttimes.npy")):
+				assert acquire.poll() is None and time.monotonic() < deadline, open(said.name).read()
+				time.sleep(0.05)
+			stop.touch()
+			code = acquire.wait(60)
+		finally:
+			acquire.kill()
+			acquire.wait()
+		out = open(said.name).read()
+	assert code == 0 and "Camera1 saved no frames." in out, out
+	folder, = tmp_path.glob("2*")
+	assert [c["framesWritten"] for c in json.loads((folder / "session.json").read_text())["end"]["cameras"]][1] == 0
+	post_log = io.StringIO()
+	results = post.Run(str(folder), {"remux": True, "export": False}, out=post_log)
+	text = post_log.getvalue()
+	assert results["remux"][0] == "done" and "stopped without closing" not in text, text
+	assert "WARNING: Camera1 saved no frames in the whole recording" in text and "Camera0 saved" not in text
+	assert ("bad", "Camera1 saved no frames") in endsummary.CameraLines(endsummary.Cameras(str(folder)))
+
 
 def test_what_a_clean_stop_is(tmp_path):
 	assert post.CleanStop(str(recording(tmp_path / "a"))) == (True, "")
