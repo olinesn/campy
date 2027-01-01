@@ -48,6 +48,8 @@ def OpenSystems():
 		if updating:
 			print(updating, flush=True)
 			sys.exit(1)
+		if updater.NotInUse():
+			print(updater.NotInUse(), flush=True)
 		probe = manifest.Probe()
 		# where each value came from: "default", "file" (the config, or a file it extends) or
 		# "command line" (configurator.Resolved.sources has the file and line)

@@ -498,7 +498,7 @@ def Quiet(job):
 	# A version that somebody goes back from isn't said again at once. (One that didn't finish may be tried again)
 	if job["kind"] == "back" and not job["half"]:
 		try:
-			Save(skip=job["from"]["version"])
+			Save(skip=updater.Other(job)["version"])
 		except OSError:
 			pass
 
@@ -540,7 +540,10 @@ def Here():
 def Halfway():
 	"""Why nothing new can be installed first: a switch didn't finish. None when every environment has a whole campy."""
 	from campy import manifest
-	half = updater.Unfinished(manifest.CampyRoot())
+	try:
+		half = updater.Unfinished(manifest.CampyRoot())
+	except updater.TooNew as e:
+		return str(e)
 	return half and ("The last switch between versions of campy didn't finish, and an environment may be without campy. Finish it first: "
 		"campy-update --use {}  (or {}), or, when that doesn't start:  {}".format(half["from"]["version"], half["to"]["version"],
 		updater.BackCommand(half["to"]["folder"])))
@@ -548,15 +551,16 @@ def Halfway():
 
 def Summary(job):
 	"""What using a version will change, for a person to say yes to."""
-	return {"kind": job["kind"], "from": job["from"]["version"], "to": job["to"]["version"], "folder": job["to"]["folder"],
-		"stays": job["from"]["folder"], "defaults": job["defaults"], "notes": job["notes"], "envs": [{"label": env["label"],
-		"packages": ["{} {}".format(name, version) for name, version in env["adds"]["packages"].items()]} for env in job["envs"]]}
+	to, other, side = updater.Goal(job), updater.Other(job), job["side"]
+	return {"kind": job["kind"], "from": other["version"], "to": to["version"], "folder": to["folder"],
+		"stays": other["folder"], "defaults": job["defaults"], "notes": job["notes"], "envs": [{"label": env["label"],
+		"packages": ["{} {}".format(name, version) for name, version in env["adds"]["packages"].items() if side == "to"]} for env in job["envs"]]}
 
 
 def Seen():
 	"""The page's OK under the last switch's end."""
 	from campy import manifest
-	history, last = updater.History(), updater.Last(manifest.CampyRoot())
+	history, last = updater.Entries(), updater.Last(manifest.CampyRoot())
 	if last is not None:
 		history[history.index(last)]["seen"] = True
 		try:
@@ -575,7 +579,11 @@ def Ended():
 	if updater.Updating():
 		return None
 	root = manifest.CampyRoot()
-	job, last = updater.Unfinished(root), updater.Last(root)
+	try:
+		job, last = updater.Unfinished(root), updater.Last(root)
+	except updater.TooNew as e:
+		return {"kind": "back", "ok": None, "sure": False, "at": None, "why": str(e), "notes": [], "lost": [], "log": updater.Folder(), "from": "?",
+			"to": "(a newer version)", "command": None, "back": None}
 	if job is not None:
 		log = os.path.join(job["folder"], "log.txt")
 		mine = last if last is not None and last.get("log") == log and not last.get("ok") else {}

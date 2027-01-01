@@ -51,7 +51,10 @@ def test_a_tab_on_screen_is_seen_and_one_out_of_sight_or_with_another_key_is_not
 
 def test_a_panel_opens_a_tab_only_when_none_on_screen_shows_it(monkeypatch):
 	opened = []
-	monkeypatch.setattr(panel.webbrowser, "open", lambda url: opened.append(url))
+	def browser(url): # it goes where the address leads (updater.ForBrowser)
+		with urllib.request.urlopen(url, timeout=10) as r:
+			opened.append(r.url)
+	monkeypatch.setattr(panel.webbrowser, "open", browser)
 	panels = []
 	try:
 		# No tab asks: one is opened once the wait is over

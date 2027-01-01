@@ -17,9 +17,17 @@ The work is in two halves:
             copy of this file outside campy (standard library only), given a job file. If a step fails, every environment
             goes back to the version before, without the internet. Then the panel opens again.
 
+One record for each switch: its job.json. It holds the two versions, "from", which was in use and worked, and "to", the other
+one, and both keep their places for as long as the switch isn't finished, however often it is tried and in whichever
+direction (side): "from" is always the one that is safe to go back to. Nothing rewrites it once the switch has begun. What an
+environment has now is read from what pip wrote there (Whole). (Until 1 January 2027 the way back was a job of its own, with
+the two changed about: the version whose check had failed was then taken for the one that had worked.)
+
 The second half is an installer (Main): while the panel is closed it serves a page of its own at the panel's address
 (Installer, campy/installerpage.py), with the steps, how far it is, and Stop. The work itself runs in another process that it
-watches (Attempt): when that one crashes, is killed or stopped, the installer goes back, and asks only when that fails too.
+watches (Attempt). There is one way back: the work's own, in the same process (and the same job of a rig's lock) when a step
+fails or Stop was pressed; the installer starts the work again for it only when that process has died. When the way back fails
+as well, the installer asks. Stop waits for the step that runs: a pip that is killed leaves half a campy.
 When the installer itself is gone (the computer went off), the desktop has an icon, "Finish installing campy", put there
 before the first change and taken away once every environment is whole: it opens the installer again, from a sound copy of
 this file, whether or not any campy starts.
@@ -41,7 +49,8 @@ What is checked (Probe, Takes): in each environment, which of campy's modules im
 configs campy-config accepts. "import campy" alone proves nothing: its __init__ imports nothing.
 
 ~/.campy/updates/ holds:
-- a folder for each switch: job.json, status.json, log.txt, the packages it added;
+- a folder for each switch: job.json; the packages it adds; log.txt; and, while it runs, status.json (what the page shows), begun
+  (the work's process), stop, and result.json;
 - unfinished-<...>.json, from before the first change until every environment has a whole campy again (Unfinished);
 - history.json: how each one ended, for the page, and for campy-update --back (Before);
 - updating.json while one runs, with the time in it, by this computer's clock, every few seconds (Updating): campy-acquire,
@@ -50,9 +59,13 @@ configs campy-config accepts. "import campy" alone proves nothing: its __init__ 
 - back/, a sound copy of this file: python back/updater.py --installer (the desktop icon's) or --back (a terminal's), which
   work also when campy itself can't start.
 The folder is its user's alone: the panel's key is in it.
+
+These files, and campy-versions/versions.json, are read by every version of campy on the computer, older ones too: each says
+"format". Something new in them needs no new number; a change to what is there does (FORMAT), and a reader that meets a higher
+one than its own says so, or passes it over, instead of guessing (docs/development.md).
 """
 
-import ast, csv, hashlib, http.server, os, re, secrets, shutil, signal, socket, subprocess, sys, sysconfig, tempfile, threading, time, webbrowser, zipfile
+import ast, base64, csv, hashlib, http.server, os, re, secrets, shutil, signal, socket, subprocess, sys, sysconfig, tempfile, threading, time, webbrowser, zipfile
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 from urllib.request import url2pathname
@@ -67,13 +80,19 @@ OFFICIAL = "github.com/olinesn/campy"
 FRESH_S = 60 # an updating.json touched this recently: an update runs
 BEAT_S = 5
 MOST_CONFIGS = 500 # tried with a new version
-KEEP = 3 # switches whose folders (their logs) are kept
+KEEP = 3 # switches whose folders (their logs) are kept, and as many that were prepared and never begun
+FORMAT = 1 # of the files that other versions of campy read too
+STOP_S = 30 # Stop waits this long for the step that runs, which then is ended
 INSTALL_S = 10 # what pip takes for an environment, about
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class Refused(Exception):
 	"""This copy can't be updated, and nothing was changed: why, and what to do."""
+
+
+class TooNew(Refused):
+	"""A file that a newer campy wrote, in a way that this one doesn't know."""
 
 
 class Unfit(Refused):
@@ -146,6 +165,12 @@ def Read(path, default=None):
 			return strictjson.load(f)
 	except (OSError, ValueError):
 		return default
+
+
+def Known(said):
+	"""Whether this campy knows the way in which a file that it has read (said) was written."""
+	at = said.get("format", 1) if isinstance(said, dict) else 1
+	return isinstance(at, int) and at <= FORMAT
 
 
 def Write(path, value, mode=0o600, lasting=False):
@@ -255,25 +280,49 @@ def UnfinishedFile(root):
 def Begin(job):
 	"""An environment may be without a whole campy from now on, until Finished."""
 	Home()
+	note = {"format": FORMAT, "job": job["folder"]}
+	if Read(UnfinishedFile(job["to"]["folder"])) == note:
+		return # said already, by an earlier try: that one is on the disk, which may be full by now
 	if hasattr(os, "sync"):
 		os.sync() # the new version's own files too: git doesn't wait for the disk
-	Write(UnfinishedFile(job["to"]["folder"]), {"job": job["folder"]}, lasting=True)
+	Write(UnfinishedFile(job["to"]["folder"]), note, lasting=True)
 
 
 def Finished(job):
-	"""Every environment has a whole campy again. (A file taken away: that works on a full disk too.)"""
-	try:
-		os.remove(UnfinishedFile(job["to"]["folder"]))
-	except FileNotFoundError:
-		pass
+	"""
+	Every environment has a whole campy again. What pip wrote is on the disk itself before the note goes: a power cut in the next
+	seconds would else leave empty files, and nothing that says so. (A file taken away: that works on a full disk too.)
+	"""
+	path = UnfinishedFile(job["to"]["folder"])
+	if os.path.exists(path):
+		Settle(job)
+		try:
+			os.remove(path)
+		except FileNotFoundError:
+			pass
+
+
+def Settle(job):
+	"""campy's files in each environment, and those of the packages that were added, on the disk itself."""
+	for env in job["envs"]:
+		paths = [env["site"], env["scripts"]]
+		for record in Inside(env["site"]):
+			name = os.path.basename(record)
+			if name.endswith(".dist-info") and Name(name.split("-")[0]) in {"campy"} | {Name(n) for n in env["adds"]["packages"]}:
+				paths += [record] + [os.path.join(env["site"], *row[0].split("/")) for row in Rows(record) or []]
+		for path in paths:
+			try:
+				Lasting(path)
+			except OSError: # a program that runs, on Windows; or one of no importance that somebody has deleted
+				pass
 
 
 def Unfinished(root):
-	"""The job of a switch that didn't finish, among this campy's versions; None when every environment is whole."""
+	"""The job of a switch that didn't finish, among this campy's versions; None when every environment is whole. May raise TooNew."""
 	job = Noted(UnfinishedFile(root))
 	if job is None or Updating():
 		return job
-	if Whole(job) in ("from", "other"): # as before it began; or somebody has mended it by hand
+	if Whole(job) in ("from", "other"): # the version that worked before it began; or somebody has mended it by hand
 		Finished(job)
 		NoIcons()
 		return None
@@ -287,10 +336,13 @@ def Noted(path):
 	"""
 	half = Read(path)
 	job = Read(os.path.join(half["job"], "job.json")) if isinstance(half, dict) and isinstance(half.get("job"), str) else None
+	if not Known(half) or not Known(job):
+		raise TooNew("A newer campy than this one has begun to switch between versions, and it didn't finish. Finish it with the icon "
+			"“{}” on the desktop, or in a terminal:  python \"{}\" --back".format(ICON, BackFile()))
 	if job is None and os.path.exists(path):
 		for folder in reversed(Inside(Folder())):
 			job = Read(os.path.join(folder, "job.json"))
-			if isinstance(job, dict) and "to" in job and UnfinishedFile(job["to"]["folder"]) == path:
+			if isinstance(job, dict) and "to" in job and Known(job) and UnfinishedFile(job["to"]["folder"]) == path:
 				return job
 		return None
 	return job
@@ -323,23 +375,40 @@ def Records(site):
 	return [path for path in Inside(site) if re.fullmatch(r"campy-[^-]+\.dist-info", os.path.basename(path).lower())]
 
 
-def Installed(record):
-	"""
-	The files that pip says it installed with a campy, when all of them are there; None when they aren't, or the list isn't whole:
-	pip writes it last, and removes what is on it first of all, so a stop in either leaves one of the two.
-	"""
+def Rows(record):
+	"""pip's list of a package's files: [[path, hash, size]]; None when it can't be read, or isn't whole."""
 	try:
 		with open(os.path.join(record, "RECORD"), encoding="utf-8", newline="") as f:
 			text = f.read()
-		names = [row[0] for row in csv.reader(text.splitlines()) if row]
+		return [(row + ["", ""])[:3] for row in csv.reader(text.splitlines()) if row] if text.endswith("\n") else None
 	except (OSError, ValueError, csv.Error):
 		return None
-	site = os.path.dirname(record)
-	own = {os.path.relpath(os.path.join(where, name), site).replace(os.sep, "/") for where, _, files in os.walk(record) for name in files} # licenses/LICENSE too
-	if not text.endswith("\n") or own - set(names) or any(not os.path.exists(os.path.join(site, *name.split("/"))) for name in names if
-			not name.endswith(".pyc")):
+
+
+def Installed(record):
+	"""
+	The files that pip says it installed with a campy, when all of them are there, as it wrote them; None when they aren't, or the
+	list isn't whole: pip writes it last, and removes what is on it first of all, so a stop in either leaves one of the two. A
+	power cut can leave a file that is there, and empty: so each is held against its hash on the list.
+	"""
+	rows, site = Rows(record), os.path.dirname(record)
+	if rows is None:
 		return None
-	return names
+	own = {os.path.relpath(os.path.join(where, name), site).replace(os.sep, "/") for where, _, files in os.walk(record) for name in files} # licenses/LICENSE too
+	if own - {name for name, _, _ in rows}:
+		return None
+	for name, told, _ in rows:
+		if name.endswith(".pyc"):
+			continue
+		try:
+			with open(os.path.join(site, *name.split("/")), "rb") as f:
+				data = f.read()
+		except OSError:
+			return None
+		kind, _, digest = told.partition("=")
+		if kind == "sha256" and base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=") != digest.rstrip("="):
+			return None
+	return [name for name, _, _ in rows]
 
 
 def Orphans(site):
@@ -516,7 +585,7 @@ def Get(root, here, version, say=lambda text: None):
 			if PART in os.path.basename(path) and time.time() - os.path.getmtime(path) > STALE_S:
 				Away(path)
 		if not Read(os.path.join(where, "versions.json")):
-			Write(os.path.join(where, "versions.json"), {"first": root}, mode=0o644)
+			Write(os.path.join(where, "versions.json"), {"format": FORMAT, "first": root}, mode=0o644)
 		with open(os.path.join(where, "READ ME.txt"), "w", encoding="utf-8") as f:
 			f.write(READ_ME.format(root))
 	except OSError as e:
@@ -647,6 +716,37 @@ def Elsewhere():
 	return runs is not None and not Same(runs, mine) and Place(runs) == Place(mine)
 
 
+def InUse(folder, version):
+	"""Writes down which version was chosen, for the programs of an environment that wasn't taken along (NotInUse)."""
+	path = os.path.join(Where(folder), "versions.json")
+	kept = Read(path)
+	if isinstance(kept, dict) and "first" in kept and Known(kept):
+		try:
+			Write(path, dict(kept, inUse={"folder": folder, "version": version, "since": time.time()}), mode=0o644)
+		except OSError: # somebody else's folder, a full disk: it is only for a line of text
+			pass
+
+
+def NotInUse():
+	"""
+	A line for a program of campy's that isn't the version that was chosen last on this computer, or None: its environment is where
+	none is looked for, or was left on purpose. Nothing when somebody has installed campy there by hand since.
+	"""
+	try:
+		mine = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+		kept = Read(os.path.join(Where(mine), "versions.json"))
+		chosen = kept.get("inUse") if isinstance(kept, dict) and Known(kept) else None
+		if chosen is None or Same(chosen["folder"], mine) or About(chosen["folder"]) is None:
+			return None
+		if any(os.path.getmtime(os.path.join(record, "RECORD")) > chosen["since"] for record in Records(sysconfig.get_paths()["purelib"])):
+			return None
+		return "This is campy {}, from {}. The version chosen last on this computer is {}, from {}. If this environment was forgotten, " \
+			"this has it run that one too:  \"{}\" -m pip install --no-deps -e \"{}\"".format((About(mine) or {}).get("version"), mine,
+			chosen["version"], chosen["folder"], sys.executable, chosen["folder"])
+	except Exception: # never a recording's trouble
+		return None
+
+
 def Instead(module, argv):
 	"""The same program of the version in use, in this one's place: its exit code (on Linux and macOS this doesn't return)."""
 	command = [sys.executable, "-P", "-m", module] + list(argv)
@@ -659,7 +759,7 @@ def Instead(module, argv):
 def Before(root):
 	"""The version that was in use before this one, as far as this user's switches say, while it is still here; or None."""
 	for entry in reversed(History(root)):
-		if entry.get("ok") and Same(entry["to"]["folder"], root):
+		if entry.get("ok") and not entry.get("undone") and Same(entry["to"]["folder"], root):
 			about = About(entry["from"]["folder"])
 			return about if about is not None and not Same(about["folder"], root) else None
 	return None
@@ -872,11 +972,12 @@ def Label(asked, live=()):
 	return ("the live-tracking environment, {}" if any(SamePython(asked["exe"], p) for p in live) else "the environment {}").format(name)
 
 
-def Environments(root, live=(), others=(), half=None):
+def Environments(root, live=(), others=(), half=None, goal=None):
 	"""
 	Every environment whose campy is this folder, this program's own first: [asked, with label]; and what else was named
 	(live, others: the registered and the configs' pythons), or runs another of the versions here: [text]. half: the job of a
-	switch that didn't finish: its environments too, whichever of the versions they have now, or none.
+	switch that didn't finish: its environments too, whichever of the versions they have now, or none. goal: the version that is
+	wanted, for the command that takes the live-tracking environment along.
 	"""
 	found, notes, seen, here = [], [], [], Versions(root)
 	folders = [v["folder"] for v in here]
@@ -909,7 +1010,9 @@ def Environments(root, live=(), others=(), half=None):
 			asked["label"] = label
 			found.append(asked)
 		elif runs is not None: # somebody chose that
-			notes.append("{} runs another version, campy {}: left as it is.".format(label, runs["version"]))
+			notes.append("{} runs another version, campy {}: left as it is.".format(label, runs["version"]) + (" If live tracking is to run campy "
+				"{} too, type this once the switch is done:  {}".format(goal["version"], Command(asked, goal["folder"])) if goal and python in live and
+				not Same(runs["folder"], goal["folder"]) else ""))
 		elif any(Copied(asked, folder) for folder in folders):
 			notes.append("{} has a copy of its own, made by pip install without -e: left as it is.".format(label))
 		elif named:
@@ -1039,6 +1142,24 @@ def Command(asked, folder):
 
 # ------------------------------------------------------------------ the first half: nothing changes yet
 
+def Goal(job):
+	"""The version that is asked for: job["to"]; or, as a switch that didn't finish is taken back, job["from"]."""
+	return job[job["side"]]
+
+
+def Other(job):
+	return job["from" if job["side"] == "to" else "to"]
+
+
+def Kind(job):
+	return "update" if Later(Goal(job)["version"], Other(job)["version"]) else "back"
+
+
+def WheelsOf(env):
+	"""The folders of wheels that an earlier try of this switch, or a switch that it took over, had begun to add to an environment."""
+	return list(dict.fromkeys(wheels for wheels in (env.get("left") or []) + [env["adds"]["wheels"]] if wheels))
+
+
 def Prepare(root, version=None, folder=None, live=(), others=(), configs=(), say=lambda text: None):
 	"""
 	All that can be done while campy still runs, for using another version than root, the folder in use: release version, which
@@ -1055,21 +1176,24 @@ def Prepare(root, version=None, folder=None, live=(), others=(), configs=(), say
 		here, to = About(root), About(folder)
 		if to is None:
 			raise Refused("There is no campy in {} any more.".format(folder))
-	if half is not None: # from the other one of the two that it was between, to which it goes back if this fails too
-		here = next(side for side in (half["to"], half["from"]) if not Same(side["folder"], to["folder"]))
-	if Same(here["folder"], to["folder"]):
+	side = "to"
+	if half is not None: # the one that worked before it stays the one to go back to, whichever is asked for now
+		here = half["from"]
+		if Same(here["folder"], to["folder"]):
+			side, to = "from", half["to"]
+	elif Same(here["folder"], to["folder"]):
 		raise Refused("campy {} is the one in use.".format(to["version"]))
-	kind = "update" if Later(to["version"], here["version"]) else "back"
+	goal = to if side == "to" else here
 	say("Looking for the environments that run it")
-	envs, notes = Environments(root, live, others, half)
+	envs, notes = Environments(root, live, others, half, goal)
 	if not envs:
 		raise Refused("No Python environment runs campy from {}: install it first (pip install -e . there).".format(root))
 	for path in (os.environ.get(USERS_PATH) or ("" if USERS_PATH in os.environ else os.environ.get("PYTHONPATH", ""))).split(os.pathsep):
 		if path and About(path):
 			notes.append("PYTHONPATH on this computer names {}, a campy folder: what is started with it goes on running that one.".format(path))
-	job = {"kind": kind, "from": here, "to": to, "half": half is not None, "notes": notes, "envs": [], "live": list(live),
-		"others": list(others), "tools": os.path.join(Where(root), "tools"),
-		"folder": NewFolder("{}-to-{}".format(here["version"], to["version"]))}
+	job = {"format": FORMAT, "from": here, "to": to, "side": side, "half": half is not None, "notes": notes, "envs": [], "live": list(live),
+		"others": list(others), "tools": os.path.join(Where(root), "tools")}
+	job.update(kind=Kind(job), folder=NewFolder("{}-to-{}".format(Other(job)["version"], goal["version"])))
 	try:
 		return Fill(job, envs, half, configs, folder is None, say)
 	except BaseException:
@@ -1085,7 +1209,7 @@ def Later(a, b):
 
 
 def Fill(job, envs, half, configs, fresh, say):
-	here, to, folder, notes, update = job["from"], job["to"], job["folder"], job["notes"], job["kind"] == "update"
+	here, to, folder, notes, update = Other(job), Goal(job), job["folder"], job["notes"], job["kind"] == "update"
 	def log(text):
 		with open(os.path.join(folder, "log.txt"), "a", encoding="utf-8") as f:
 			f.write(text + "\n")
@@ -1098,23 +1222,19 @@ def Fill(job, envs, half, configs, fresh, say):
 			envs.remove(asked)
 	if not envs:
 		raise Refused("campy {} is on this computer, but can't be used from here. ".format(to["version"]) + " ".join(notes))
-	Tools(job["tools"], envs[0]["run"], fresh, say, log)
 	try:
 		after = Setup(Text(to["folder"], "setup.py"))["requires"]
 	except (OSError, ValueError, KeyError) as e:
 		raise Refused("What campy {} needs can't be read from its setup.py: {}".format(to["version"], e)) from None
-	was = half["from"] if half and About(half["from"]["folder"]) else here # what worked, worked with this one
+	was = job["from"] if About(job["from"]["folder"]) else here # what worked, worked with this one
 	modules, new = Modules(was["folder"]), Modules(to["folder"])
+	Builds(job, envs, fresh, say, log)
+	coming = []
 	for asked in envs:
 		say("Trying campy {} in {}".format(to["version"], asked["label"]))
-		try: # its Python version, and that it builds at all
-			Pip(asked["run"], "install", "--dry-run", *Offline(job), "-e", ".", log=log, cwd=to["folder"])
-		except Failed as e:
-			raise Unfit("campy {} can't be installed in {} (Python {}), and nothing was changed. {}".format(to["version"],
-				asked["label"], asked["python"], e)) from None
 		begun = next((env for env in (half or {}).get("envs", []) if SamePython(env["python"], asked["exe"])), None)
 		env = {"python": asked["exe"], "label": asked["label"], "pip": asked["run"], "scripts": asked["scripts"], "site": asked["site"],
-			"prefix": asked["prefix"], "adds": {"packages": {}, "wheels": None}, "left": begun and begun["adds"]["wheels"]}
+			"prefix": asked["prefix"], "adds": {"packages": {}, "wheels": None}, "left": WheelsOf(begun) if begun else []}
 		# What works with the version in use. After a switch that was cut off what is installed may be no whole campy: then from
 		# the folder of the one that was
 		probe = Probe(asked["exe"], modules, was["folder"] if half else None)
@@ -1126,13 +1246,22 @@ def Fill(job, envs, half, configs, fresh, say):
 		began = time.monotonic()
 		lost = Lost(env["works"], Probe(asked["exe"], new, to["folder"]))
 		env["probe_s"] = round(time.monotonic() - began, 1) # the check after the switch takes as long
-		if update:
+		# A switch that is finished adds what it was to add: that is here already, without the internet. It is job["to"]'s, and kept
+		# also as it is taken back, for somebody who finishes it after all
+		if job["side"] == "from":
+			env["adds"] = begun["adds"] if begun else env["adds"]
+		elif begun and Same(half["to"]["folder"], to["folder"]) and begun["adds"]["packages"] and os.path.isdir(begun["adds"]["wheels"]):
+			env["adds"] = begun["adds"]
+		elif update:
 			changed = [line for line in after if Plainly(line) not in {Plainly(b) for b in env["requires"]}]
 			all_of_it = all(Name(line) in asked["have"] for line in env["requires"])
 			lines = [line for line in changed if lost or all_of_it or Name(line) in asked["have"]]
 			if lines:
 				env["adds"] = Adds(asked, lines, to, os.path.join(folder, "packages-{}".format(len(job["envs"]) + 1)), log)
-		if lost and update and not env["adds"]["packages"]: # with new packages, what it lost may be theirs: told once they are in
+		comes = [name for name in env["adds"]["packages"] if name not in asked["have"]] if job["side"] == "to" else []
+		if not job["envs"]:
+			coming = comes # the configs are tried in the first one
+		if lost and update and not comes: # with new packages, what it lost may be theirs: told once they are in
 			raise Unfit("campy {} doesn't work in {}, so nothing was changed. This works now and wouldn't: {}".format(to["version"],
 				asked["label"], Listed(lost, 3)))
 		if lost and not update: # somebody wants this one: it is said
@@ -1144,7 +1273,7 @@ def Fill(job, envs, half, configs, fresh, say):
 			MOST_CONFIGS, len(configs), to["version"]))
 	python, configs = envs[0]["exe"], list(configs)[:MOST_CONFIGS]
 	job["configs"] = [path for path, why in Takes(python, configs, was["folder"] if half else None).items() if why is None]
-	if not job["envs"][0]["adds"]["packages"]:
+	if not coming:
 		refused = {path: why for path, why in Takes(python, job["configs"], to["folder"]).items() if why}
 		for path, why in refused.items():
 			if update:
@@ -1162,32 +1291,81 @@ def Text(folder, *name):
 		return f.read()
 
 
-def Tools(tools, run, fresh, say, log):
+def Builds(job, envs, fresh, say, log):
 	"""
-	What pip makes an editable install with, kept beside the versions: it would fetch them each time, and so neither a switch
-	nor the way back needs the internet. fresh: newer ones are looked for, too.
+	Tries the step that a switch is made of, in every environment: pip install -e, all of it, but into a folder of its own, which is
+	then deleted. (pip's --dry-run doesn't build: a version that can't be was found out once the panel had closed.) Unfit when it fails.
 	"""
+	to, trial, error = Goal(job), os.path.join(job["folder"], "trial"), None
+	for links in Tools(job["tools"], os.path.join(job["folder"], "tools"), envs[0]["run"], fresh, say, log):
+		for asked in envs:
+			try: # --ignore-installed: what is there is neither looked at nor taken out
+				Pip(asked["run"], "install", "--ignore-installed", "--no-user", "--prefix", trial, *Offline(links), "-e", ".", log=log, cwd=to["folder"])
+			except Failed as e:
+				error = Unfit("campy {} can't be installed in {} (Python {}), and nothing was changed. {}".format(to["version"],
+					asked["label"], asked["python"], e))
+				break
+			finally:
+				shutil.rmtree(trial, ignore_errors=True)
+		else:
+			if links != job["tools"]: # the newer ones did it: every later switch's, from now on
+				for path in Inside(links): # (in one step: it may be another disk)
+					there = os.path.join(job["tools"], os.path.basename(path))
+					shutil.copyfile(path, there + ".part")
+					Lasting(there + ".part")
+					os.replace(there + ".part", there)
+			return
+	raise error
+
+
+def Tools(tools, aside, run, fresh, say, log):
+	"""
+	What pip makes an editable install with (setuptools, wheel), kept beside the versions: it would fetch them each time, and so
+	neither a switch nor the way back needs the internet. The folders to try, in turn. fresh: newer ones are looked for too, and come
+	into a folder aside, so that neither half a file, nor ones that this campy can't be built with, get among those that work.
+	"""
+	for path in Inside(tools):
+		if path.endswith(".whl") and not Sound(path):
+			os.remove(path) # half a file: pip would take it for the newest
 	have = [os.path.basename(path) for path in Inside(tools)]
 	whole = all(any(name.startswith(tool + "-") and name.endswith(".whl") for name in have) for tool in ("setuptools", "wheel"))
 	if whole and not fresh:
-		return
+		return [tools]
 	say("Downloading what installing it needs")
 	try:
-		Pip(run, "download", "--no-deps", "-d", tools, "setuptools", "wheel", log=log)
-	except Failed as e:
+		Pip(run, "download", "--no-deps", "-d", aside, "setuptools", "wheel", log=log)
+		for path in Inside(aside):
+			if not Sound(path):
+				raise Failed("{} didn't arrive whole".format(os.path.basename(path)))
+		os.makedirs(tools, exist_ok=True)
+	except (Failed, OSError) as e:
 		if not whole:
 			raise Refused("What installing campy needs could not be downloaded, and nothing was changed. {}".format(e)) from None
+		return [tools]
+	return [aside, tools] if whole else [aside]
 
 
-def Offline(job):
-	return ["--no-deps", "--no-index", "--find-links", job["tools"]]
+def Sound(wheel):
+	try:
+		with zipfile.ZipFile(wheel) as z:
+			return z.testzip() is None
+	except (OSError, zipfile.BadZipFile, EOFError, NotImplementedError):
+		return False
+
+
+def Offline(tools):
+	return ["--no-deps", "--no-index", "--find-links", tools]
+
+
+def Entries():
+	# history.json as it is, those of a newer campy too: what is written back loses none
+	history = Read(os.path.join(Folder(), "history.json"), [])
+	return [entry for entry in history if isinstance(entry, dict) and "where" in entry] if isinstance(history, list) else []
 
 
 def History(root=None):
-	"""How this user's switches ended, the newest last; root: only those among this campy's versions."""
-	history = Read(os.path.join(Folder(), "history.json"), [])
-	history = [entry for entry in history if isinstance(entry, dict) and "where" in entry] if isinstance(history, list) else []
-	return history if root is None else [entry for entry in history if entry["where"] == Place(root)]
+	"""How this user's switches ended, the newest last, as far as this campy can read them; root: only those among this campy's versions."""
+	return [entry for entry in Entries() if Known(entry) and (root is None or entry["where"] == Place(root))]
 
 
 def Place(root):
@@ -1195,21 +1373,29 @@ def Place(root):
 
 
 def Last(root):
-	"""history.json's newest entry for this campy's versions, or None."""
-	return (History(root) or [None])[-1]
+	"""history.json's newest entry for this campy's versions, or None: there is none, or a newer campy wrote it in its own way."""
+	last = ([entry for entry in Entries() if entry["where"] == Place(root)] or [None])[-1]
+	return last if Known(last) else None
 
 
 def NewFolder(name):
-	# A folder for this switch; the oldest ones go, but for one that didn't finish
+	# A folder for this switch. The oldest ones go: of those that were begun, and of those that were only prepared (Not now), each
+	# by themselves. What is still needed stays: a switch that didn't finish, the last one among each campy's versions (its list of
+	# environments is all that back/updater.py --back has), and the one whose installer is open
 	Home()
 	old = sorted(n for n in os.listdir(Folder()) if re.match(r"\d{8}-\d{6}-", n))
 	needed = {os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))} # this program's own (Launch), if it is there
 	for path in Inside(Folder()):
 		at = (Read(path) or {}).get("job") if UNFINISHED.fullmatch(os.path.basename(path)) else None
 		for env in (Read(os.path.join(at, "job.json")) or {}).get("envs", []) if at else []: # its packages may be an earlier one's
-			needed |= {os.path.relpath(wheels, Folder()).split(os.sep)[0] for wheels in (env.get("left"), env["adds"]["wheels"]) if wheels}
+			needed |= {os.path.relpath(wheels, Folder()).split(os.sep)[0] for wheels in WheelsOf(env)}
 		needed |= {os.path.basename(at)} if at else set()
-	for n in old[:-KEEP]:
+	needed |= {os.path.basename(os.path.dirname(entry["log"])) for entry in {entry["where"]: entry for entry in Entries()}.values() if entry.get("log")}
+	there = Read(InstallerFile()) or {}
+	if isinstance(there.get("folder"), str) and children.Alive(there.get("pid") or 0):
+		needed.add(os.path.basename(there["folder"]))
+	begun = [n for n in old if os.path.isdir(os.path.join(Folder(), n, "run"))]
+	for n in begun[:-KEEP] + [n for n in old if n not in begun][:-KEEP]:
 		if n not in needed:
 			shutil.rmtree(os.path.join(Folder(), n), ignore_errors=True)
 	folder = os.path.join(Folder(), "{}-{}".format(datetime.now().strftime("%Y%m%d-%H%M%S"), name))
@@ -1323,7 +1509,7 @@ def Files(env, wheel):
 
 def Added(env):
 	# The wheels of the packages that a switch adds to an environment, or that an earlier one had begun to
-	return [wheel for wheels in (env.get("left"), env["adds"]["wheels"]) if wheels for wheel in Inside(wheels) if wheel.endswith(".whl")]
+	return [wheel for wheels in WheelsOf(env) for wheel in Inside(wheels) if wheel.endswith(".whl")]
 
 
 def HalfThere(env, wheel):
@@ -1462,11 +1648,11 @@ def Launch(job, panel=None, rig=None):
 			if not Same(here, folder): # back/ is where this may be running from
 				shutil.copyfile(os.path.join(here, name), os.path.join(folder, name))
 				Lasting(os.path.join(folder, name))
-	path = os.path.join(run, "job.json")
+	path = os.path.join(job["folder"], "job.json")
 	if Updating(): # another one, begun since this was asked for
 		raise Refused(Updating())
-	Write(path, dict(job, panel=panel, rig=rig, icons=Icons()))
-	Announce(Both(job), job["to"]["version"])
+	Write(path, dict(job, panel=panel, rig=rig, icons=Icons()), lasting=True) # the last time that it is written
+	Announce(Both(job), Goal(job)["version"])
 	return [sys.executable, os.path.join(run, "updater.py"), path]
 
 
@@ -1544,18 +1730,46 @@ def Left():
 	return (left or {}).get("command")
 
 
+STOPPED = "Stop was pressed."
+
+
+def StopFile(folder):
+	"""
+	Made by whichever comes first: Stop (the installer's page), which the work then finds before its next step; or the work, once the new
+	version's check has passed, after which there is nothing left to stop.
+	"""
+	return os.path.join(folder, "stop")
+
+
+def MakeStop(folder):
+	os.close(os.open(StopFile(folder), os.O_CREAT | os.O_EXCL | os.O_WRONLY)) # FileExistsError: the other one was first
+
+
+def Untouched(job, why):
+	"""The result of a try that changed nothing."""
+	whole = not job["half"]
+	return {"ok": False, "why": why, "at": job["from"]["version"] if whole else None, "sure": whole, "lost": []}
+
+
 class Work:
-	"""A job's switch to job["to"], and to job["from"] again when that fails: pip install -e in each environment, then the check."""
+	"""
+	A switch to one of its two versions (job["side"]), and the one way back: to job["from"] when a step fails, or Stop was pressed. pip
+	install -e in each environment, then the check. job["back"]: why it goes back at once (the process that tried it has died).
+	"""
 
 	def __init__(self, job):
 		self.job = job
 		self.logged = os.path.join(job["folder"], "log.txt")
-		self.steps = [["install {}".format(n), "Use campy {} in {}".format(job["to"]["version"], env["label"])] for n, env in
-			enumerate(job["envs"])] + [["check", "Check that campy {} works".format(job["to"]["version"])]] + \
-			([["open", "Open the panel again"]] if job.get("panel") else [])
-		self.state = {name: "" for name, _ in self.steps}
 		self.expect = {"check": 3 + sum(env.get("probe_s") or 15 for env in job["envs"]), "open": 8}
 		self.began, self.back = {}, None
+		self.Steps(job["side"])
+
+	def Steps(self, side):
+		version = self.job[side]["version"]
+		self.steps = [["install {}".format(n), "Use campy {} in {}".format(version, env["label"])] for n, env in enumerate(self.job["envs"])] + \
+			[["check", "Check that campy {} works".format(version)]] + ([["open", "Open the panel again"]] if self.job.get("panel") and
+			not self.back else [])
+		self.state = {name: "" for name, _ in self.steps}
 
 	# None of these three may stop the work, least of all the way back: a full disk, a terminal that is gone
 
@@ -1588,45 +1802,60 @@ class Work:
 		The result: {ok, why, at (the version in use now), sure (whether every environment has a whole campy), lost (what worked
 		before and doesn't now, as text: only when somebody chose that version, or no way back mended it)}.
 		"""
-		job, whole = self.job, not self.job["half"]
-		self.Show()
+		job, why = self.job, self.job.get("back")
+		if not why:
+			self.Show()
 		try:
 			Begin(job)
 		except OSError as e:
-			return {"ok": False, "why": "Nothing was changed: {}.".format(e), "at": job["from"]["version"] if whole else None, "sure": whole,
-				"lost": []}
-		try:
-			lost = self.Go("to", job["kind"] == "update" and whole)
-			return self.Ends({"ok": True, "why": None, "at": job["to"]["version"], "sure": True, "lost": lost})
-		except Exception as e: # whatever it was: back
-			why = str(e) or type(e).__name__
-			self.Say("That didn't work: {}".format(why))
-		self.back = why
-		self.Say("Going back to campy {} ...".format(job["from"]["version"]))
-		self.steps = Turned(self.steps, job)
-		self.state = {name: "" for name, _ in self.steps}
-		self.Show()
+			return Untouched(job, "Nothing was changed: {}.".format(e))
+		if job["side"] == "to" and not why:
+			try:
+				lost = self.Go("to", job["kind"] == "update" and not job["half"])
+				self.NoMoreStop()
+				return self.Ends({"ok": True, "why": None, "at": job["to"]["version"], "sure": True, "lost": lost})
+			except Exception as e: # whatever it was: back
+				why = str(e) or type(e).__name__
+				self.Say(why if why == STOPPED else "That didn't work: {}".format(why))
+		if why:
+			self.back = why
+			self.Say("Going back to campy {} ...".format(job["from"]["version"]))
+			self.Steps("from")
+			self.Show()
 		try:
 			lost = self.Go("from", False)
 			self.Say("campy {} is in use again{}".format(job["from"]["version"], ". This worked before and doesn't now: " + Listed(lost) if lost
 				else ", and works as before."))
-			return self.Ends({"ok": False, "why": why, "at": job["from"]["version"], "sure": True, "lost": lost, "checked": True})
+			return self.Ends({"ok": not why, "why": why, "at": job["from"]["version"], "sure": True, "lost": lost, "checked": not lost})
 		except Exception as e:
-			self.Say("Going back didn't work either: {}".format(e))
-			return {"ok": False, "why": "{} Going back to {} didn't work either: {}".format(why, job["from"]["version"], e),
-				"at": None, "sure": False, "lost": []}
+			self.Say("Going back didn't work{}: {}".format(" either" if why else "", e))
+			return {"ok": False, "why": "{} Going back to {} didn't work either: {}".format(why, job["from"]["version"], e) if why else str(e) or
+				type(e).__name__, "at": None, "sure": False, "lost": []}
+
+	def Stops(self, side):
+		"""Between two steps: whether Stop was pressed. The way back isn't stopped."""
+		if side == "to" and os.path.exists(StopFile(self.job["folder"])):
+			raise Failed(STOPPED)
+
+	def NoMoreStop(self):
+		try:
+			MakeStop(self.job["folder"])
+		except FileExistsError:
+			raise Failed(STOPPED) from None
+		except OSError: # a full disk: no Stop could be written down either
+			pass
 
 	def Ends(self, result):
 		"""
 		Every environment is whole, and checked. That is written down here, and only then is the note of an unfinished switch taken
 		away: whatever ends the installer in between, the way back is known, or it is asked about.
 		"""
-		if not self.job.get("mends"): # part of another one's end, which the installer writes down
-			try:
-				Record(self.job, result)
-				result = dict(result, written=True)
-			except OSError:
-				pass
+		try:
+			Record(self.job, result)
+			result = dict(result, written=True)
+		except OSError:
+			pass
+		InUse(self.job["to" if result["ok"] and self.job["side"] == "to" else "from"]["folder"], result["at"])
 		Finished(self.job)
 		NoIcons()
 		return result
@@ -1641,6 +1870,7 @@ class Work:
 		if About(want["folder"]) is None:
 			raise Failed("campy {}'s folder isn't there any more: {}".format(want["version"], want["folder"]))
 		for n, env in enumerate(self.job["envs"]):
+			self.Stops(side)
 			if not os.path.isfile(env["python"]):
 				self.Say("{} isn't there any more ({}): left out.".format(env["label"], env["python"]))
 				show("install {}".format(n), "gone")
@@ -1650,7 +1880,7 @@ class Work:
 			if sys.platform == "win32":
 				Aside(env["scripts"])
 			adds = env["adds"]
-			for wheels in (env.get("left"), adds["wheels"]):
+			for wheels in WheelsOf(env):
 				Cleared(env, wheels)
 			missing = {}
 			if side == "to" and adds["packages"]:
@@ -1663,12 +1893,16 @@ class Work:
 				Pip(env["pip"], "install", "--no-deps", "--no-index", "--find-links", adds["wheels"],
 					*["{}=={}".format(name, version) for name, version in missing.items()], log=self.Log)
 			Leftovers(env["site"])
-			# From the folder itself, by ".": its own name may be one that pip reads as something else (campy[rig2])
-			Pip(env["pip"], "install", *Offline(self.job), "-e", ".", log=self.Log, cwd=want["folder"])
+			if self.Has(env, want): # as it was before a step failed elsewhere: pip may fail here too, with nothing wrong here
+				self.Log("{} has campy {} already.".format(env["label"], want["version"]))
+			else: # from the folder itself, by ".": its own name may be one that pip reads as something else (campy[rig2])
+				Pip(env["pip"], "install", *Offline(self.job["tools"]), "-e", ".", log=self.Log, cwd=want["folder"])
 			show("install {}".format(n), "done")
+		self.Stops(side)
 		show("check", "now")
 		modules, lost = Modules(want["folder"]), []
 		for env in envs:
+			self.Stops(side)
 			asked = Ask(env["python"])
 			if asked is None or not Uses(asked, want["folder"]) or asked["campy"]["version"] != want["version"]:
 				raise Failed("{} says it has campy {}, not {}".format(env["label"], ((asked or {}).get("campy") or {}).get("version"),
@@ -1692,12 +1926,10 @@ class Work:
 		show("check", "done")
 		return lost
 
-
-def Turned(steps, job):
-	"""The steps of the way back, for the page."""
-	new, old = job["to"]["version"], job["from"]["version"]
-	return [[name, text.replace("Use campy " + new, "Use campy " + old).replace("campy {} works".format(new), "campy {} works".format(old))]
-		for name, text in steps if name != "open"]
+	def Has(self, env, want):
+		"""Whether an environment has this version already, whole, and pip's record there says so too."""
+		return Same(Runs(env["site"]) or "", want["folder"]) and \
+			[os.path.basename(path).lower() for path in Records(env["site"])] == ["campy-{}.dist-info".format(want["version"]).lower()]
 
 
 class Installer:
@@ -1707,10 +1939,10 @@ class Installer:
 	(campy/panel.py's Refused): the right key, by this computer's name, and no other page's request.
 	"""
 
-	def __init__(self, port=None, key=None):
-		self.key, self.server = key or secrets.token_urlsafe(18), None
+	def __init__(self, port=None, key=None, folder=None):
+		self.key, self.server, self.tickets = key or secrets.token_urlsafe(18), None, Tickets()
 		self.view, self.work = {"state": "running", "title": "One moment", "steps": []}, None # work: the folder of what runs now
-		self.stopped, self.pressed, self.woken = False, None, threading.Event()
+		self.stopped, self.pressed, self.woken = None, None, threading.Event() # stopped: when Stop was pressed
 		it = self
 
 		class Handler(http.server.BaseHTTPRequestHandler):
@@ -1726,18 +1958,24 @@ class Installer:
 				self.end_headers()
 				self.wfile.write(data)
 
+			def Ours(self):
+				host = (self.headers.get("Host") or "127.0.0.1").strip().lower()
+				name = host[:host.find("]") + 1] if host.startswith("[") else host.split(":")[0]
+				return name in ("127.0.0.1", "localhost", "[::1]") and self.headers.get("Origin") in (None, "http://" + host)
+
 			def Path(self):
 				# The path that is asked for, by somebody who may ask; else None
 				url, given = urlparse(self.path), parse_qs(urlparse(self.path).query).get("t", [""])[0]
-				host = (self.headers.get("Host") or "127.0.0.1").strip().lower()
-				name = host[:host.find("]") + 1] if host.startswith("[") else host.split(":")[0]
-				ours = name in ("127.0.0.1", "localhost", "[::1]") and self.headers.get("Origin") in (None, "http://" + host)
-				return url.path if ours and given.isascii() and secrets.compare_digest(given, it.key) else None
+				return url.path if self.Ours() and given.isascii() and secrets.compare_digest(given, it.key) else None
 
 			def do_GET(self):
 				path = self.Path()
+				if path is None and self.Ours() and it.tickets.Takes(self.path):
+					return ToPage(self, it.key)
 				if path is None:
 					return self.Send(403, {"error": "wrong key"})
+				if path == "/ticket":
+					return self.Send(200, {"ticket": it.tickets.Give()})
 				if path == "/status.json":
 					return self.Send(200, {"updating": it.Status()})
 				if path == "/":
@@ -1776,18 +2014,26 @@ class Installer:
 		if self.server is not None:
 			self.url = "http://127.0.0.1:{}/?t={}".format(self.server.server_address[1], self.key)
 			threading.Thread(target=self.server.serve_forever, daemon=True).start()
-			try:
-				Home()
-				Write(InstallerFile(), {"pid": os.getpid(), "url": self.url})
-			except OSError:
-				pass
+			self.Keeps(folder)
+
+	def Keeps(self, folder):
+		"""Says that it is open, and which switch's folder it needs: NewFolder deletes none that an open installer runs from."""
+		try:
+			Home()
+			Write(InstallerFile(), {"pid": os.getpid(), "url": self.url, "folder": folder})
+		except OSError:
+			pass
 
 	def Status(self):
 		said = dict(self.view, now=time.time())
 		if self.work is not None:
 			said.update(Read(os.path.join(self.work, "status.json")) or {})
 			if said.get("back"): # a step failed, and it goes back
-				said.update(title="Going back to campy {}".format(said["from"]), why="That didn't work: " + said["back"], stop=False)
+				said.update(title="Going back to campy {}".format(said["from"]), why=said["back"] if said["back"] == STOPPED else
+					"That didn't work: " + said["back"], stop=False)
+			elif self.stopped is not None and said["state"] == "running":
+				said.update(title="Stopping", text="It stops when the step that runs is done, in half a minute at most, and stays with campy "
+					"{}.".format(said["from"]), stop=False)
 			said["logfile"] = os.path.join(self.work, "log.txt")
 			try:
 				with open(said["logfile"], encoding="utf-8", errors="replace") as f:
@@ -1797,7 +2043,7 @@ class Installer:
 		return said
 
 	def Shows(self, state, title, work=None, **more):
-		self.work, self.stopped, self.pressed = work, False, None
+		self.work, self.stopped, self.pressed = work, None, None
 		self.woken.clear()
 		self.view = dict({"state": state, "title": title, "steps": []}, **more)
 
@@ -1807,7 +2053,15 @@ class Installer:
 		if path == "/stop":
 			if said["state"] != "running" or not said.get("stop"):
 				return "It can't be stopped now."
-			self.stopped = True
+			at = time.monotonic()
+			try:
+				if self.work is not None:
+					MakeStop(self.work)
+			except FileExistsError:
+				return "It can't be stopped any more: campy {} is in use in a moment. You can go back from it.".format(said.get("to"))
+			except OSError: # a full disk: the work can't be told, and is ended now
+				at -= STOP_S
+			self.stopped = at
 		elif path == "/choose" and said["state"] == "choose":
 			if body.get("folder") not in [c["folder"] for c in said["choices"]]:
 				return "That isn't one of the two versions."
@@ -1837,6 +2091,49 @@ def InstallerFile():
 	return os.path.join(Folder(), "installer.json")
 
 
+# A browser is started with the address on its command line, which on Linux every user of the computer can read: so that one holds a
+# ticket, good for one visit, and its answer sends the browser on to the page's own address, with the key. The panel's too
+TICKET_S = 120
+
+
+class Tickets:
+	def __init__(self):
+		self.given, self.lock = {}, threading.Lock()
+
+	def Give(self):
+		ticket = secrets.token_urlsafe(18)
+		with self.lock:
+			self.given[ticket] = time.monotonic()
+		return ticket
+
+	def Takes(self, path):
+		"""Whether an address (/?ticket=...) holds a ticket that is good: once."""
+		url = urlparse(path)
+		ticket = parse_qs(url.query).get("ticket", [""])[0]
+		with self.lock:
+			at = self.given.pop(ticket, None) if url.path == "/" else None
+		return at is not None and time.monotonic() - at < TICKET_S
+
+
+def ToPage(handler, key):
+	"""The answer to a good ticket."""
+	handler.send_response(303)
+	handler.send_header("Location", "/?t=" + key)
+	handler.send_header("Content-Length", "0")
+	handler.send_header("Cache-Control", "no-store")
+	handler.send_header("Referrer-Policy", "no-referrer")
+	handler.end_headers()
+
+
+def ForBrowser(url):
+	"""The address to start a browser with for a page of campy's (/?t=<key>), the key not in it; url itself when the page gives no ticket."""
+	try: # never through a proxy
+		with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url.replace("/?", "/ticket?"), timeout=3) as r:
+			return "{}/?ticket={}".format(url.partition("/?")[0], strictjson.loads(r.read().decode("utf-8"))["ticket"])
+	except (OSError, ValueError, KeyError, TypeError): # an older campy's
+		return url
+
+
 def Open():
 	"""
 	The address of the installer that is open on this computer for this user, or None. It must answer: the file outlives an
@@ -1855,55 +2152,65 @@ def Open():
 
 def Record(job, result):
 	"""The switch's end, for the page, and for campy-update --back: history.json's newest entry."""
-	entry = {"kind": job["kind"], "from": job["from"], "to": job["to"], "where": Place(job["to"]["folder"]), "ended": Stamp(),
+	entry = {"format": FORMAT, "kind": job["kind"], "from": Other(job), "to": Goal(job), "where": Place(job["to"]["folder"]), "ended": Stamp(),
 		"log": os.path.join(job["folder"], "log.txt"), "notes": job["notes"], "seen": False}
+	if job["side"] == "from": # the version it went back from was never in use, as far as anybody knows: not one to go back to (Before)
+		entry["undone"] = True
 	entry.update(result)
 	path = os.path.join(Folder(), "history.json")
-	Write(path, (History() + [entry])[-50:])
+	Write(path, (Entries() + [entry])[-50:])
 	return entry
 
 
 CUT_OFF = {"ok": None, "why": "It was cut off: the computer went off, or its window was closed.", "at": None, "sure": False, "lost": []}
 
 
-def Attempt(job, installer=None):
+def Fresh(folder):
+	"""Takes away what an earlier try of this switch left in its folder. (Not as the try begins: Stop may be there by then.)"""
+	for name in ("begun", "result.json", "status.json", "stop"):
+		try:
+			os.remove(os.path.join(folder, name))
+		except OSError:
+			pass
+
+
+def Attempt(job, installer=None, back=None):
 	"""
-	The work, in a process of its own: its crash, or Stop, isn't the installer's. Where the panel holds a rig's lock, as a job
-	of that lock (rig.py run --no-wait): never beside somebody else's. Its result, also when it left none.
+	The work, in a process of its own: its crash isn't the installer's. Where the panel holds a rig's lock, as a job of that lock
+	(rig.py run --no-wait): never beside somebody else's. Its result, also when it left none (crashed: then). back: why it only goes
+	back. What differs from one try to the next is on its command line: nothing is written for it, which a full disk would refuse.
 	"""
-	whole, folder = not job["half"], job["folder"]
-	path, rig = os.path.join(folder, "work.json"), job.get("rig")
-	try:
-		Write(path, dict(job, installer=os.getpid()))
-	except OSError as e:
-		return {"ok": False, "why": "It can't begin: {}.".format(e), "at": job["from"]["version"] if whole else None, "sure": whole, "lost": []}
+	folder, rig = job["folder"], job.get("rig")
+	told = strictjson.dumps({"side": job["side"], "half": job["half"] or back is not None, "back": back, "installer": os.getpid()})
+	stopped = lambda: installer is not None and installer.stopped is not None
 	for attempt in range(24): # what the closed panel left is still ending
-		p = subprocess.Popen((rig + ["--"] if rig else []) + [sys.executable, os.path.abspath(__file__), path, "--inside"])
+		p = subprocess.Popen((rig + ["--"] if rig else []) + [sys.executable, os.path.abspath(__file__), os.path.join(folder, "job.json"),
+			"--inside", told])
 		while p.poll() is None:
 			time.sleep(0.1)
-			if installer is not None and installer.stopped:
+			if stopped() and time.monotonic() - installer.stopped > STOP_S: # a step that doesn't end
 				EndWork(folder)
 		result = Read(os.path.join(folder, "result.json"))
 		if result is not None:
 			return result
 		if not rig or os.path.exists(os.path.join(folder, "begun")):
-			side, stop = Whole(job), installer is not None and installer.stopped
+			side, why = Whole(job), back or (STOPPED if stopped() else None)
 			checked = not os.path.exists(UnfinishedFile(job["to"]["folder"])) # taken away once the check has passed (Finished)
-			if side == "from" or side == "to" and checked and not stop: # it hadn't begun; or only its result couldn't be written
+			if side == "from" or side == "to" and checked and not why: # it hadn't begun; or only its result couldn't be written
 				Finished(job)
-				return {"ok": side == "to", "why": None if side == "to" else STOPPED if stop else "It was ended, or a step failed: see the log.",
-					"at": job[side]["version"], "sure": True, "lost": []}
-			return dict(CUT_OFF, why=STOPPED if installer is not None and installer.stopped else "The work ended before it was done (exit code "
-				"{}).".format(p.returncode))
+				ok = side == job["side"] and not why
+				return {"ok": ok, "why": None if ok else why or "It was ended, or a step failed: see the log.", "at": job[side]["version"],
+					"sure": True, "lost": []}
+			return dict(CUT_OFF, why=STOPPED if stopped() else "The work ended before it was done (exit code {}).".format(p.returncode), crashed=True)
+		if stopped():
+			return Untouched(job, STOPPED)
 		if p.returncode != 75: # EX_TEMPFAIL: busy
 			break
 		time.sleep(5)
-	return {"ok": False, "why": "The rig's lock didn't let it run ({}), so nothing was changed{}.".format("someone else uses the rig" if
-		p.returncode == 75 else "exit code {}".format(p.returncode), "" if whole else ": an environment may still be without campy"),
-		"at": job["from"]["version"] if whole else None, "sure": whole, "lost": []}
-
-
-STOPPED = "Stop was pressed."
+	whole = not job["half"] and back is None
+	return dict(Untouched(job, "The rig's lock didn't let it run ({}), so nothing was changed{}.".format("someone else uses the rig" if
+		p.returncode == 75 else "exit code {}".format(p.returncode), "" if whole else ": an environment may still be without campy")),
+		at=job["from"]["version"] if whole else None, sure=whole)
 
 
 def EndWork(folder):
@@ -1921,50 +2228,39 @@ def EndWork(folder):
 
 
 def Toward(job, side):
-	"""A new job after one that left things half done: to one of its two versions, whichever each environment has now."""
-	other = "from" if side == "to" else "to"
-	new = dict(job, half=True, defaults=None, **{"to": job[side], "from": job[other]})
-	new["kind"] = "update" if Later(new["to"]["version"], new["from"]["version"]) else "back"
-	new["envs"] = [dict(env, left=env["adds"]["wheels"] or env.get("left"), adds=env["adds"] if side == "to" else {"packages": {}, "wheels": None})
-		for env in job["envs"]]
-	new["folder"] = NewFolder("{}-to-{}".format(new["from"]["version"], new["to"]["version"]))
-	Write(os.path.join(new["folder"], "job.json"), new, lasting=True) # its panel and its rig's lock too, for the icon (ByIcon)
-	return new
+	"""A switch that didn't finish, tried again in one of its two directions, whichever version each environment has now."""
+	new = dict(job, side=side, half=True, defaults=None)
+	return dict(new, kind=Kind(new))
 
 
 def Switch(job, installer=None):
-	"""A job to its end: (its result, written down). The work; and when it left things half done, the way back, afresh."""
-	beat = Beat(Both(job), job["to"]["version"])
-	def shows(what, title, **more):
+	"""
+	A try of a switch to its end: (its result, written down). The work goes back by itself when a step fails; it is started again for
+	that here only when its process has died. When somebody took the switch back (side: from) and that fails, there is nothing to go
+	back to: it is asked about.
+	"""
+	beat, before = Beat(Both(job), Goal(job)["version"]), Deaf() # the work goes on without this program: so its sign must stay, too
+	def tries(title, back=None, **more):
+		Fresh(job["folder"])
 		if installer is not None:
-			installer.Shows("running", title, what["folder"], **dict({"from": what["from"]["version"], "to": what["to"]["version"],
-				"opens": bool(what.get("panel")), "keep": KEEPS if what.get("icons") else ""}, **more))
+			installer.Shows("running", title, job["folder"], **dict({"from": job["from"]["version"], "to": job["to"]["version"],
+				"opens": bool(job.get("panel")), "keep": KEEPS if job.get("icons") else ""}, **more))
+		result = Attempt(job, installer, back)
+		return result, result.pop("crashed", False)
 	try:
 		try:
 			beat.Start()
 		except OSError as e:
-			whole = not job["half"]
-			result = {"ok": False, "why": "Nothing was changed: {}.".format(e), "at": job["from"]["version"] if whole else None, "sure": whole,
-				"lost": []}
+			result = Untouched(job, "Nothing was changed: {}.".format(e))
 		else:
-			shows(job, "Switching to campy {}".format(job["to"]["version"]), stop=not job["half"])
-			result = Attempt(job, installer)
-			if not result["sure"] and not (job.get("rig") and "lock didn't let" in result["why"]):
-				Print("{} Going back to campy {} ...".format(result["why"], job["from"]["version"]))
-				try:
-					back = dict(Toward(job, "from"), mends=True)
-				except OSError as e:
-					back = None
-					result = dict(result, why="{} Going back can't begin: {}.".format(result["why"], e))
-			else:
-				back = None
-			if back is not None:
-				shows(back, "Going back to campy {}".format(job["from"]["version"]), why=result["why"], stop=False)
-				again = Attempt(back, installer)
-				if again["ok"]:
-					result = dict(result, ok=False, at=again["at"], sure=True, lost=again["lost"], checked=not again["lost"], written=False)
-				else:
-					result = dict(result, why="{} Going back didn't work either: {}".format(result["why"], again["why"]))
+			result, died = tries("Going back to campy {}".format(job["from"]["version"]) if job["side"] == "from" else
+				"Switching to campy {}".format(job["to"]["version"]), stop=not job["half"])
+			if died and job["side"] == "to":
+				why = result["why"]
+				Print("{} Going back to campy {} ...".format(why, job["from"]["version"]))
+				result, _ = tries("Going back to campy {}".format(job["from"]["version"]), why, why=why, stop=False)
+				if not result["sure"] and not result["why"].startswith(why):
+					result = dict(result, why="{} Going back didn't work either: {}".format(why, result["why"]))
 		try:
 			if not result.pop("written", False):
 				Record(job, result)
@@ -1972,6 +2268,7 @@ def Switch(job, installer=None):
 			Print("This couldn't be written down ({}): campy-update --back won't know of it, campy-update --use does.".format(e))
 	finally:
 		beat.Stop()
+		Heard(before)
 	if result["sure"]:
 		NoIcons()
 	return result
@@ -1983,14 +2280,15 @@ KEEPS = "You can close this page: the installer goes on, and the panel's icon op
 
 def Told(job, result):
 	"""How it ended, for a terminal."""
-	Print("Done: campy {} is in use.".format(result["at"]) if result["ok"] else "campy {} is not in use. {}".format(job["to"]["version"],
+	Print("Done: campy {} is in use.".format(result["at"]) if result["ok"] else "campy {} is not in use. {}".format(Goal(job)["version"],
 		result["why"]))
 	if result["lost"]:
 		Print("This worked before and doesn't now: {}".format(Listed(result["lost"])))
 	if result["ok"]:
-		Print("campy {} is still here: campy-update --use {} goes back to it.".format(job["from"]["version"], job["from"]["version"]))
+		Print("campy {0} is still here: campy-update --use {0} {1} it.".format(Other(job)["version"], "goes back to" if job["side"] == "to" else
+			"switches to"))
 	elif result["sure"]:
-		Print("campy {} is in use{}.".format(result["at"], ", and works as before" if result.get("checked") else ""))
+		Print("campy {} is in use{}.".format(result["at"], ", and works as before" if result.get("checked") and not result["lost"] else ""))
 	else:
 		Print("An environment may be without campy now. Both versions are whole on this computer. To finish it:  {}".format(
 			BackCommand(job["to"]["folder"])))
@@ -2001,18 +2299,17 @@ def Asks(job, result, installer):
 	"""The page's question after a switch that left things half done: the job that somebody chooses. It waits as long as it takes."""
 	choices = [{"folder": job["from"]["folder"], "version": job["from"]["version"], "label": "Go back to {}".format(job["from"]["version"])},
 		{"folder": job["to"]["folder"], "version": job["to"]["version"], "label": "Finish switching to {}".format(job["to"]["version"])}]
-	installer.Shows("choose", "Switching to campy {} didn't finish".format(job["to"]["version"]), why=result["why"], choices=choices,
-		text="A Python environment may be without campy now, or with one that wasn't checked, so don't record yet. Both versions are complete on this computer. Which one do you want "
-		"to use? If you aren't sure, go back to {}: you recorded with it before, and can switch again at any time.".format(job["from"]["version"]), logfile=os.path.join(job["folder"], "log.txt"), keep=KEEPS if job.get("icons") else "")
-	folder = installer.Wait()
-	running = Running()
-	if running or Updating():
-		return Asks(job, dict(result, why=Updating() or "These programs of campy's are running: {}. Stop them, or let them finish, then choose "
-			"again.".format(Listed(running))), installer)
-	try:
-		return Toward(job, "from" if folder == job["from"]["folder"] else "to")
-	except OSError as e:
-		return Asks(job, dict(result, why="It can't begin: {}. Make some room, then choose again.".format(e)), installer)
+	while True:
+		installer.Shows("choose", "Switching to campy {} didn't finish".format(job["to"]["version"]), why=result["why"], choices=choices,
+			text="A Python environment may be without campy now, or with one that wasn't checked, so don't record yet. Both versions are "
+			"complete on this computer. Which one do you want to use? If you aren't sure, go back to {}: you recorded with it before, and "
+			"can switch again at any time.".format(job["from"]["version"]), logfile=os.path.join(job["folder"], "log.txt"),
+			keep=KEEPS if job.get("icons") else "")
+		folder, running = installer.Wait(), Running()
+		if not running and not Updating():
+			return Toward(job, "from" if folder == job["from"]["folder"] else "to")
+		result = dict(result, why=Updating() or "These programs of campy's are running: {}. Stop them, or let them finish, then choose "
+			"again.".format(Listed(running)))
 
 
 def Print(text):
@@ -2034,14 +2331,19 @@ def Deaf():
 	return {key: signal.signal(key, signal.SIG_IGN) for key in KEYS}
 
 
+def Heard(before):
+	"""Ctrl-C and Ctrl-Z do again what they did before Deaf."""
+	for key, did in before.items():
+		signal.signal(key, did)
+
+
 def WaitFor(command):
 	"""Runs the second half, and waits for it."""
 	before = Deaf()
 	try:
 		return subprocess.call(command)
 	finally:
-		for key, did in before.items():
-			signal.signal(key, did)
+		Heard(before)
 
 
 def Gone(pid, timeout=60):
@@ -2105,7 +2407,7 @@ def ByItself(argv):
 				in ways))
 		root, folder, _ = ways[0]
 		job = Prepare(root, folder=folder, live=LastEnvironments(root), say=lambda text: print(text + " ...", flush=True))
-		print("campy goes back to {} ({}), in {}.".format(job["to"]["version"], folder, Listed([env["label"] for env in job["envs"]])))
+		print("campy goes back to {} ({}), in {}.".format(Goal(job)["version"], folder, Listed([env["label"] for env in job["envs"]])))
 		for note in job["notes"]:
 			print("  Note: " + note)
 		if not yes and input("Go on? [y/N] ").strip().lower() not in ("y", "yes"):
@@ -2145,14 +2447,18 @@ def ByIcon(argv):
 	Print("campy's installer: {}\nLeave this window open until it is done.".format(installer.url))
 	Browse(installer.url, argv)
 	try:
-		job = next((Unfinished(root) for root, _, half in Ways() if half), None)
+		try:
+			job = next((Unfinished(root) for root, _, half in Ways() if half), None)
+		except TooNew as e:
+			installer.Shows("done", "The switch can't be finished from here", text=str(e), bad=True)
+			installer.Wait(IDLE_S)
+			return 1
 		if job is None:
 			NoIcons()
 			installer.Shows("done", "There is nothing to finish", text="Every Python environment has a whole campy. Open the panel with its own icon.")
 			installer.Wait(IDLE_S)
 			return 0
-		more = Read(os.path.join(job["folder"], "run", "job.json")) or {}
-		job = dict({"panel": more.get("panel"), "icons": more.get("icons"), "rig": more.get("rig")}, **job)
+		installer.Keeps(job["folder"])
 		result = {"why": "The computer went off, or the installer was closed, before it was done."}
 		while True:
 			job = Asks(job, result, installer)
@@ -2162,7 +2468,8 @@ def ByIcon(argv):
 				break
 		again = job.get("panel")
 		installer.Shows("done", "campy {} is in use".format(result["at"]), why=None if result["ok"] else result["why"], notes=result["lost"],
-			text="Everything is in order again.", opens=bool(again))
+			text="Every Python environment has a whole campy again. This worked before the switch, and doesn't now:" if result["lost"] else
+			"Everything is in order again.", opens=bool(again))
 		if installer.Wait(IDLE_S) == "open" and again:
 			installer.Close()
 			return Reopen(again)
@@ -2177,7 +2484,7 @@ IDLE_S = 900 # how long the installer's last page stays, with nobody pressing an
 def Browse(url, argv):
 	if "--no-browser" not in argv:
 		try:
-			webbrowser.open(url)
+			webbrowser.open(ForBrowser(url))
 		except Exception:
 			pass # its address is in the window
 	return 0
@@ -2203,12 +2510,13 @@ def Main(argv):
 	Deaf()
 	job = Read(path)
 	if "--inside" in argv: # the work itself, in a process of its own (Attempt)
+		job = dict(job, **strictjson.loads(argv[argv.index("--inside") + 1]))
 		try:
 			if sys.platform != "win32":
 				os.setpgrp() # EndWork ends it with all it started
 		except OSError: # it is the first of its session, and so of a group
 			pass
-		beat = Beat(Both(job), job["to"]["version"]) # its own sign too: it goes on when the installer is gone
+		beat = Beat(Both(job), Goal(job)["version"]) # its own sign too: it goes on when the installer is gone
 		try:
 			Write(os.path.join(job["folder"], "begun"), {"pid": os.getpid()}) # from here on, no result means that it was cut off
 			beat.Start()
@@ -2225,14 +2533,14 @@ def Main(argv):
 		except OSError: # a full disk: the installer looks for itself (Whole)
 			pass
 		return 0
-	Print("campy {} is being switched to {}. Don't close this window: it takes a minute or two.".format(job["from"]["version"],
-		job["to"]["version"]))
+	Print("campy {} is being switched to {}. Don't close this window: it takes a minute or two.".format(Other(job)["version"],
+		Goal(job)["version"]))
 	installer = None
 	try:
 		if "--after" in argv:
 			Gone(int(argv[argv.index("--after") + 1]))
 		if job["panel"]:
-			installer = Installer(job["panel"]["port"], job["panel"]["key"])
+			installer = Installer(job["panel"]["port"], job["panel"]["key"], job["folder"])
 			if installer.server is None: # somebody else took the panel's address: without a page, then
 				installer = None
 		result = Switch(job, installer)

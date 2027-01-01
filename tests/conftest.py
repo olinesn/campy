@@ -149,7 +149,8 @@ LATER = {"test_avisoft.py", "test_chronic_control.py", "test_copycheck.py", "tes
 # campy's installer (campy/updater.py): in jobs of their own. Every test of these files makes a real environment, and is marked
 # heavy; those marked alone too run in a third job, one at a time
 INSTALLS = {"test_updater.py"}
-ATTACKS = {"test_update_crashes.py", "test_update_redteam.py", "test_update_redteam2.py", "test_update_redteam3.py", "test_update_redteam4.py"}
+ATTACKS = {"test_update_crashes.py", "test_update_redteam.py", "test_update_redteam2.py", "test_update_redteam3.py", "test_update_redteam4.py",
+	"test_update_redteam5.py"}
 
 
 def pytest_configure(config):

@@ -751,6 +751,18 @@ def CheckLiveEnv(python, env=None):
 	return found
 
 
+def OtherCampy(python, found):
+	"""A line when campy-live's environment (CheckLiveEnv's found) runs the campy of another folder than this one; else None."""
+	from campy import updater
+	here, there = [os.path.dirname(folder) for folder in (FeedCode()[0], found["campy"])]
+	if updater.Same(here, there):
+		return None
+	mine, its = [(updater.About(folder) or {}).get("version") or "?" for folder in (here, there)]
+	return "Live tracking runs campy {} ({}), and recording campy {} ({}): its environment was made from another folder, or left as " \
+		"it was when the version was switched. To have it run this one too:  \"{}\" -m pip install --no-deps -e \"{}\"".format(its, there, mine,
+		here, python, here)
+
+
 def Register(argv=None):
 	p = argparse.ArgumentParser(prog="campy-session register-live", description="Run in campy-live's environment: "
 		"campy-session then starts campy-live, campy-live-view and campy-live-export with this python.")
@@ -1277,6 +1289,9 @@ class Session:
 			problem = LiveEnvProblem(self.live_python, found, config.live["model"])
 			if problem:
 				raise SessionError(problem)
+			other = OtherCampy(self.live_python, found)
+			if other:
+				Say(other)
 			if config.live["calibration"]: # a refused one stops the start here, with nothing started yet
 				from campy import calibrate
 				self.live_calibration = LiveCalibration(config.live["calibration"])
