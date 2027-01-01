@@ -36,8 +36,8 @@ whether enough pairs hold it together: however the cameras are parted in two,
 at least two pairs must join one camera to the rest, and three two groups
 (Thin). Where fewer do, what is known of one part's place beside the other
 rests on those few cameras, more views of them hardly help, and calibrat3's own
-error doesn't show it (docs/calibration.md, "Why no link may rest on a single
-pair"). One view that three cameras share counts for each pair of them.
+error doesn't show it (docs/calibration.md, "How many pairs must link the
+cameras, and why"). One view that three cameras share counts for each pair of them.
 
 A camera that loses a frame, or isn't on the others' trigger (Slips), can
 spoil the recording, whatever the board does: calibrat3 pairs the videos by
@@ -83,7 +83,7 @@ DOUBT_AFTER = 50 # sets looked at (10 s or more) with the board in none: perhaps
 # can be, when that is fewer). From 4,496 calibrations of 13 recordings of 3 to 18 cameras, cut down so that few pairs joined two
 # parts of them: 230 had a camera 1 px or more off. With 2 pairs asked for everywhere, 41 of them were "enough", with 2 and 3
 # 8, with 3 everywhere none. Whole recordings have these at the same moment. 3 everywhere would ask every two cameras of a
-# rig of 4 to see the board together
+# rig of 4 to see the board together. Neither can be over 3: Thin looks for parts that one or two pairs hold, no more
 LIMITS = {"views": 20, "area": 0.2, "tilt": 20.0, "shared": 10, "joins": 2, "group_joins": 3}
 
 
@@ -438,16 +438,18 @@ class Coverage:
 			if pairs:
 				cameras[a]["needs"].append("views shared with {} too".format(self.names[b]))
 			elif part is not groups[0]:
-				for c in part:
-					cameras[c]["needs"].append("views shared with " + self.names[b if c == a else groups[0][0]])
+				for c in part: # the one the line names: on the trigger, as far as there is one
+					if not self.Apart(c):
+						cameras[c]["needs"].append("views shared with " + self.names[b])
 			elif new:
 				cameras[a]["needs"].append("views shared with " + self.names[b])
 			if not new:
 				continue
 			k = int(self.pairs[a, b])
 			if not pairs:
+				none = not any(self.pairs[c, d] for c in part for d in seen if d not in part) # k is of the pair asked for alone
 				line = "{} share{} {} with {}: move the board where {} and {} both see it ({} of {} views)."
-				missing.append(line.format(who, "s" if len(part) == 1 else "", "no view" if not k else "too few views",
+				missing.append(line.format(who, "s" if len(part) == 1 else "", "no view" if none else "too few views",
 					"any other camera" if len(part) == 1 else "the others", self.names[a], self.names[b], k, LIMITS["shared"]))
 				continue
 			others = " and ".join(self.names[c] for c in sorted(held - set(part)))

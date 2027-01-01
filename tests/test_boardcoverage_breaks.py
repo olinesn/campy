@@ -6,7 +6,7 @@ next frame on from its last; its stamps are its own clock's; a frame that comes 
 simulated, but in the one test that runs campy-acquire.
 """
 
-import itertools, json, os, re, subprocess, sys
+import itertools, json, os, re, subprocess, sys, types
 from unittest import mock
 
 import numpy as np
@@ -514,3 +514,41 @@ def test_one_request_for_the_board_is_one_line_before_the_cameras_are_joined_too
 	assert asked[0] == {"b", "c"} and len(asked) == len(set(asked)) == 2 and set.union(*map(set, asked)) == set("abc")
 	# Two pairs that could join two groups are as far along: both groups ask for the same one
 	assert len(Joined("abcd", {(0, 1): 20, (2, 3): 20, (0, 3): 5, (1, 2): 5}).Judge()["missing"]) == 1
+
+
+# The rule of two and three pairs (1 January 2027, campy#880): a second red team found no false "enough" in 54,126 rigs, and two
+# faults in what is said when a camera's frames mostly come late (Slips.Late: apart, but neither lost nor adrift)
+
+PERIOD = 0.1 # s, 10 frames a second
+
+
+def Recorded(names, tour, sees): # noqa: F811
+	# Two tours of the board, looked at by Slips as by the Watcher. sees(k): the cameras that see it then. The first camera's
+	# frames come 0.9 of a period late, and in every fourth look 0.3
+	coverage, slips, n = Over(names, []), boardcoverage.Slips(len(names), 1 / PERIOD), len(names)
+	for k, view in enumerate(tour + tour):
+		numbers = np.arange(2 * k + 2, 2 * k + 10)
+		late = [(0.3 if k % 4 == 0 else 0.9) * PERIOD] + [0.0] * (n - 1)
+		frames = {c: (numbers, ((numbers * PERIOD + late[c]) * 1e9).astype(np.int64), numbers * PERIOD) for c in range(n)}
+		apart = slips.Look({c: types.SimpleNamespace(hostTime=int(frames[c][1][-1])) for c in range(n)}, frames)
+		assert apart == ([0] if k % 4 else [])
+		coverage.Add([view if c in sees(k) else NONE for c in range(n)], apart)
+	assert not slips.lost and not slips.adrift # so it never says to record again
+	return coverage
+
+
+# R4-1. "left shares no view with any other camera", of one that shares 8 with the camera that is late: 0 was the count of the pair asked for
+def test_cameras_that_share_views_with_a_late_one_are_not_said_to_share_none(tour): # noqa: F811
+	judged = Recorded(["top", "left", "right"], tour, lambda k: {0, 1} if k < 32 else {1} if k % 2 else {2}).Judge()
+	assert judged["pairs"][1] == [8, 0, 0] and judged["apart"] == ["top"] # as set up
+	assert "left shares too few views with any other camera: move the board where left and right both see it (0 of 10 views)." in judged["missing"]
+	judged = Recorded("abcd", tour, lambda k: {0, 2, 3} if k < 32 else {0, 1} if k < 100 else {2, 3}).Judge()
+	assert judged["pairs"][0][2:] == [8, 8] and judged["apart"] == ["a"]
+	assert [line for line in judged["missing"] if line.startswith("c and d share too few views with the others")]
+
+
+# R4-2. d's picture asked for views with a, the one camera that is late, where the line beside it asks for c and b
+def test_no_picture_asks_for_views_with_the_camera_that_is_off_the_trigger(tour): # noqa: F811
+	judged = Recorded("abcd", tour, lambda k: {0, 1} if k < 80 else {2, 3}).Judge()
+	assert judged["apart"] == ["a"] and ["where c and b both see it" in line for line in judged["missing"]] == [True]
+	assert [c["needs"] for c in judged["cameras"]] == [[], [], ["views shared with b"], ["views shared with b"]]

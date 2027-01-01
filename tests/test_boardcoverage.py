@@ -251,6 +251,11 @@ def test_eighteen_cameras_are_judged_as_a_count_over_every_way_to_part_them():
 	assert 6 <= sum(found) <= 18 # both verdicts came up
 
 
+def test_no_limit_asks_for_more_pairs_than_thin_can_miss():
+	# Thin finds the parts that one or two pairs hold. Asked for 4, a part held by 3 would be "enough" without a word
+	assert 1 <= min(LIMITS["joins"], LIMITS["group_joins"]) and max(LIMITS["joins"], LIMITS["group_joins"]) <= 3
+
+
 def test_groups_that_overlap_are_not_each_asked_for():
 	# Eight cameras in a ring, each with its two neighbours: every two beside each other hang on two pairs. Four lines, not eight
 	judged = Joined("abcdefgh", [(c, (c + 1) % 8) for c in range(7)] + [(0, 7)]).Judge()
