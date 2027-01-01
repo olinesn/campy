@@ -216,18 +216,42 @@ def test_a_pulse_too_wide_is_not_the_sync_pulse():
 	assert result["good"].sum() == n
 
 
-def test_a_recorder_started_hours_into_a_long_session_matches_with_ends_us():
-	# A ChronicRecord session: the Pico's sync file says when its train ended (ends_us), and a recorder started
-	# 7 hours in (past the 6 hours planned by default) is still placed in the train
+@pytest.mark.parametrize("ends_us", [int(7.2 * 3600e6), None])
+def test_a_recorder_started_hours_into_a_long_session_is_placed(ends_us):
+	# A ChronicRecord session: the Pico's sync file says when its train ended (ends_us), and a recorder started 7 hours in
+	# is placed in the train. campy's own sync.json is written at the start and has no end: without one, the train was
+	# planned for 6 hours and the recorder's length, and the recorder's pulses matched nothing
 	sync = dict(seed=11, width_us=10000, min_gap_ms=200, max_gap_ms=1000)
 	up, _ = syncmatch.SyncEdges(sync, 7.2 * 3600e6)
 	skip = int((up < 7 * 3600e6).sum())
 	r, f, n = recorder(sync, hours=7.2, offset_s=-25200.0, skip=skip)
-	with pytest.raises(SystemExit, match="Too few sync pulses"):
-		syncmatch.Match(r, sync, f)
-	result = syncmatch.Match(r, dict(sync, ends_us=int(7.2 * 3600e6)), f)
+	result = syncmatch.Match(r, dict(sync, ends_us=ends_us) if ends_us else sync, f)
 	assert (result["pulse"] >= 0).sum() == n
 	assert result["pulse"][0] == skip
+
+
+@pytest.mark.parametrize("start_h", [0.1, 5.5, 6.4, 6.6, 31, 300])
+def test_a_recorder_started_any_time_in_two_weeks_has_every_pulse_matched(start_h):
+	# An hour of a crystal 40 ppm fast, from before and after the 6 hours first planned, and across their end
+	up, down = syncmatch.SyncEdges(SYNC, (start_h + 1) * 3600e6)
+	own = up > start_h * 3600e6
+	rec = lambda t: (t[own] / 1e6 - start_h * 3600) * (1 + 40e-6)
+	result = syncmatch.Match(rec(up), SYNC, rec(down))
+	assert np.array_equal(result["pulse"], np.flatnonzero(own)) and np.nanmax(np.abs(result["residual_us"])) < 1
+	assert not len(result["missing"])
+
+
+def test_a_recorder_of_another_recordings_train_is_placed_nowhere_in_two_weeks():
+	up, down = syncmatch.SyncEdges(dict(SYNC, seed=SYNC["seed"] + 1), 2 * 3600e6)
+	with pytest.raises(SystemExit, match="Too few sync pulses"):
+		syncmatch.Match(up / 1e6, SYNC, down / 1e6)
+
+
+def test_an_end_given_by_hand_is_the_plans_end():
+	# --until-s: no pulse past it is planned, however far the recorder goes
+	up, down = syncmatch.SyncEdges(SYNC, 1200e6)
+	result = syncmatch.Match(up / 1e6, SYNC, down / 1e6, until_s=600)
+	assert result["planned_us"][-1] <= 600e6 and (result["pulse"] >= 0).sum() == (up <= 600e6).sum()
 
 
 def test_reading_edges_files(tmp_path):

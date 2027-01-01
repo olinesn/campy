@@ -70,6 +70,8 @@ GAP_TOLERANCE_MS = 0.3 # how far from a whole millisecond a gap may read
 RATE_STEP = 1e-4 # the rate search's step: 0.05 ms at most on a 1 s gap
 CHUNK = 256 # rises searched together
 SEGMENT_S = 30.0 # a line per this many board seconds, when one line does not fit
+PLAN_PAST_S = 6 * 3600 # planned at first: the recorder's own length and this much more, as it may have started late
+FURTHEST_S = 14 * 86400 # a recorder that isn't in that plan is looked for this far into the train (Match)
 # trigger.ino's hold: a sync edge due within GUARD us before a camera edge, or on it, waits until AFTER us after it
 HOLD_GUARD_US = 50
 HOLD_AFTER_US = 10
@@ -463,12 +465,13 @@ def SearchChunk(rises, keys, order, min_ms, max_ms, rates):
 	return ri[one], wi[one], order[lo[one]]
 
 
-def Anchors(rises, planned_us, gaps, sync, max_rate_error):
+def Anchors(rises, planned_us, gaps, sync, max_rate_error, agree=1):
 	"""
 	(rise index, pulse) pairs that place the recorder's rises in the plan, and
 	the rate the search found in each stretch (recorder s per board s). Each
 	stretch tries the rate before it first (a clock's rate moves slowly), then
-	every rate within max_rate_error.
+	every rate within max_rate_error. agree: how many windows must name one and
+	the same stretch of the plan for it to count.
 	"""
 	min_ms, max_ms = int(sync["min_gap_ms"]), int(sync["max_gap_ms"])
 	if (max_ms + 1) ** RUN >= 2 ** 62:
@@ -499,6 +502,8 @@ def Anchors(rises, planned_us, gaps, sync, max_rate_error):
 			dt_plan = (planned_us[kk] - planned_us[kk[ref]]) / 1e6
 			dt_rec = chunk[w] - chunk[w[ref]]
 			keep = np.abs(dt_rec - rate * dt_plan) < 0.002 + 3 * RATE_STEP * np.abs(dt_plan)
+			if keep.sum() < agree:
+				continue
 			for w, kk in zip(w[keep], kk[keep]):
 				pairs += [(start + int(w) + j, int(kk) + j) for j in range(RUN + 1)]
 			found_rates.append(float(rate))
@@ -581,7 +586,10 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	of the right width), the planned rises (board us), and the summary numbers.
 	rounding_s: how late the recorder's samples show an edge (ReadSync's edge_rounding_s):
 	the map is from board time to when the edge itself fell on the recorder's
-	clock, so the residuals are of rises_s less rounding_s.
+	clock, so the residuals are of rises_s less rounding_s. until_s: how far into
+	the train to plan. By default as far as the recorder's pulses go: its own
+	length and PLAN_PAST_S more, and further when it started later than that (one
+	of the later files of a long recording), up to FURTHEST_S into the train.
 	"""
 	rises = np.asarray(rises_s, np.float64) - rounding_s
 	falls_s = None if falls_s is None else np.asarray(falls_s, np.float64) - rounding_s
@@ -592,13 +600,29 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	else:
 		good = np.ones(len(rises), bool)
 	use = np.flatnonzero(good)
-	if until_s is None:
-		span = (rises[-1] - rises[0]) if len(rises) else 0
-		until_s = span * (1 + max_rate_error) + 6 * 3600 # the recorder may have started hours after the trigger
-	until_us = sync.get("ends_us") or until_s * 1e6
+
+	def Place(planned, agree=1):
+		gaps = Gaps(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], len(planned)) # gaps[k]: the one that ends at pulse k
+		return Anchors(rises[use], planned, gaps, sync, max_rate_error, agree)
+
+	def Reach(planned, pairs, rates): # about when the recorder's last pulse fell, board us, and a second more
+		i, k = pairs[0]
+		return planned[k] + (rises[use[-1]] - rises[use[i]]) / rates[0] * (1 + 10 * RATE_STEP) * 1e6 + 1e6
+
+	said = sync.get("ends_us") or (None if until_s is None else until_s * 1e6)
+	span = (rises[-1] - rises[0]) if len(rises) else 0
+	until_us = said or (span * (1 + max_rate_error) + PLAN_PAST_S) * 1e6
 	planned, _ = SyncEdges(sync, until_us)
-	gaps = Gaps(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], len(planned)) # gaps[k]: the one that ends at pulse k
-	pairs, rates = Anchors(rises[use], planned, gaps, sync, max_rate_error)
+	pairs, rates = Place(planned)
+	if not said:
+		at = planned
+		if not pairs: # nowhere in it. So far on, chance alone can place a window or two: three must agree
+			at = PlannedRises(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], FURTHEST_S * 1e6)
+			pairs, rates = Place(at, agree=3)
+		needed = Reach(at, pairs, rates) if pairs else 0
+		if needed > until_us: # the plan ended before the recorder's pulses did
+			planned, _ = SyncEdges(sync, needed)
+			pairs, rates = Place(planned)
 	if len(pairs) < RUN + 1:
 		raise SystemExit("Too few sync pulses to match: no stretch of {} gaps in a row fits the plan at any rate within "
 			"{:g}%. Is this the sync line, and is that its sync.json (seed {})?".format(RUN, max_rate_error * 100,
@@ -704,8 +728,8 @@ def Run(argv=None):
 		help="one line per this many seconds of board time; 0: one line for all (default: one line if it fits to "
 		"--line-us, else 30)")
 	parser.add_argument("--line-us", type=float, default=100, help="how close one line must fit (default 100 us)")
-	parser.add_argument("--until-s", type=float, help="how far into the board's train to plan (default: the edges' span "
-		"plus 6 hours, for a recorder started after the trigger)")
+	parser.add_argument("--until-s", type=float, help="how far into the board's train to plan (default: as far as the "
+		"edges go; a recorder that started more than {:g} days after the trigger needs it)".format(FURTHEST_S / 86400))
 	parser.add_argument("--frames", type=int, help="also write the first N camera frames' trigger times on the recorder's clock")
 	parser.add_argument("--out", help="where the files go, and their name's start (default: next to the edges file)")
 	parser.add_argument("--wav-channel", type=int, default=1, help="a .wav file's channel with the sync line (default 1)")

@@ -343,6 +343,28 @@ def test_pulses_that_match_nothing_in_the_plan_are_not_verified_and_another_reco
 	assert mic["verdict"] == "meets" and mic["recorder_to_board"]["extra"] >= 5 and "gap" not in to_next
 
 
+LONG_H = 9 # hours
+
+
+@pytest.mark.parametrize("start_h", [5.0, 7.0, 7.5])
+def test_an_hour_from_late_in_a_long_recording_is_all_put_on_lab_time(rec, start_h):
+	# A long recording's later files start hours in. The sync line was planned for the file's own length and 6 hours: the
+	# file from 7 h got lab times for its first 2 minutes and still read "meets", and the one from 7.5 h read "no match"
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board, seconds=LONG_H * 3600)
+	session(rec, board)
+	up, down = (e / 1e6 for e in syncmatch.SyncEdges(sync, (start_h + 1) * 3600e6))
+	own = up > start_h * 3600
+	edges_ = np.c_[up[own], down[own]] - start_h * 3600
+	np.save(rec.parent / "T0000008.npy", np.ceil(edges_ * (1 + 40e-6) * FS) / FS)
+	_, _, s = run(rec, "--stream", "audio:T0000008={}".format(rec.parent / "T0000008.npy"))
+	a = s["T0000008"]
+	assert a["verdict"] == "meets" and a["recorder_to_board"]["matched"] == a["recorder_to_board"]["rises"] == len(edges_)
+	lab = np.array([int(r["lab_ns"]) for r in rows(rec, "T0000008")], np.int64)
+	assert np.abs(lab - board.Lab((up[own] * 1e6).astype(np.int64))).max() < 50_000 # a sample is 40 us
+
+
 def test_box_holdover_is_named_and_what_falls_in_it_is_not_verified(rec):
 	sync = start(rec)
 	board = Board()
