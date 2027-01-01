@@ -137,8 +137,11 @@ def _Json(folder, path):
 	return record if isinstance(record, dict) else None
 
 
-def CamerasEnd(folder):
-	"""campy-box's record of the camera pulses' end ({frames, board_us, host_ns, ...}), or None without one."""
+def CamerasEnd(folder, unread=None):
+	"""
+	campy-box's record of the camera pulses' end ({frames, board_us, host_ns, ...}), or None without one. unread: a list for the
+	error, when the log is there and can't be read: that isn't a log without an end.
+	"""
 	end = None
 	try:
 		with open(os.path.join(folder, *BOX_EVENTS.split("/")), encoding="utf-8", errors="replace") as f:
@@ -148,8 +151,11 @@ def CamerasEnd(folder):
 						end = strictjson.loads(line)
 					except ValueError:
 						pass # cut short
-	except OSError:
+	except FileNotFoundError:
 		pass
+	except OSError as e:
+		if unread is not None:
+			unread.append(e)
 	return end
 
 
