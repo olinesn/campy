@@ -32,11 +32,12 @@ lens, which is what is being made.
 Between cameras: the views each pair shares (MIN_COMMON corners in both, as
 calibrat3 asks), whether a chain of pairs with enough of them joins every
 camera (calibrat3 places each camera from its neighbour in that chain), and
-whether it holds without any one pair: however the cameras are parted in two,
-at least two pairs must join the parts (Thin). Where a single pair does, what
-is known of one part's place beside the other rests on those two cameras, more
-views of them hardly help, and calibrat3's own error doesn't show it
-(docs/calibration.md, "Why no link may rest on a single pair").
+whether enough pairs hold it together: however the cameras are parted in two,
+at least two pairs must join one camera to the rest, and three two groups
+(Thin). Where fewer do, what is known of one part's place beside the other
+rests on those few cameras, more views of them hardly help, and calibrat3's own
+error doesn't show it (docs/calibration.md, "Why no link may rest on a single
+pair"). One view that three cameras share counts for each pair of them.
 
 A camera that loses a frame, or isn't on the others' trigger (Slips), can
 spoil the recording, whatever the board does: calibrat3 pairs the videos by
@@ -78,11 +79,12 @@ DOUBT_AFTER = 50 # sets looked at (10 s or more) with the board in none: perhaps
 # detections and scored on all of them (docs/calibration.md gives the numbers). views and shared are what told the good
 # from the bad; area and tilt are floors under every good recording (the least were 0.31 and 37 degrees). A board that never
 # leaned reads up to 10 degrees through real lenses, and 17 through a wide one with its centre 40 px off the picture's
-# joins: how many pairs with shared views must join any two parts of the cameras (or all there can be, when that is fewer).
-# From 2,916 calibrations of 9 recordings cut down so that 1 to 3 pairs joined two parts: with 1 pair 7 % had a camera 1 px or
-# more off, with 2 pairs 2 % (0.8 and 0.3 % without one recording that has most of them). The whole recordings had 3 or more,
-# where there can be 3. Asking for 3 would ask every two cameras of a rig of 4 to see the board together
-LIMITS = {"views": 20, "area": 0.2, "tilt": 20.0, "shared": 10, "joins": 2}
+# joins, group_joins: how many pairs with shared views must join one camera to the rest, and two groups of cameras (or all there
+# can be, when that is fewer). From 4,496 calibrations of 13 recordings of 3 to 18 cameras, cut down so that few pairs joined two
+# parts of them: 230 had a camera 1 px or more off. With 2 pairs asked for everywhere, 41 of them were "enough", with 2 and 3
+# 8, with 3 everywhere none. Whole recordings have these at the same moment. 3 everywhere would ask every two cameras of a
+# rig of 4 to see the board together
+LIMITS = {"views": 20, "area": 0.2, "tilt": 20.0, "shared": 10, "joins": 2, "group_joins": 3}
 
 
 class BoardError(Exception):
@@ -341,27 +343,41 @@ class Coverage:
 			groups.append(sorted(group))
 		return sorted(groups, key=lambda g: (-len(g), g))
 
-	def Thin(self, least, joins):
+	def Thin(self, least):
 		"""
-		Where cameras that are all joined (Groups) are held together by fewer than joins pairs: [(those pairs, the smaller
-		of the two parts they join)], the thinnest first. Of parts within one another only the innermost is named: what mends it
-		may mend the outer one too. A camera can be in no more pairs than there are other cameras: of 2 cameras one is enough.
+		Where cameras that are all joined (Groups) are held together by too few pairs (LIMITS: joins for one camera and the
+		rest, group_joins for two groups): [(those pairs, the smaller of the two parts they join)], the fewest pairs first. Of
+		parts that overlap one is named, the thinnest, then the smallest: what mends it may mend the other too. Two parts can be
+		joined by no more pairs than there are of a camera in each: of 2 cameras one is enough.
 		"""
 		seen = [c for c in range(len(self.names)) if self.seen[c]]
 		joined = [(a, b) for a, b in itertools.combinations(seen, 2) if self.pairs[a, b] >= least]
-		if self.thin[0] == (seen, joined, joins): # the views drawn ask many times a second, and it seldom changes
+		if self.thin[0] == (seen, joined): # the views drawn ask many times a second, and it seldom changes
 			return self.thin[1]
-		whole, thin = len(self.Groups(least)), []
-		for few in range(1, min(joins, len(seen) - 1)):
-			for pairs in itertools.combinations(joined, few):
-				if any(set(fewer) <= set(pairs) for fewer, _ in thin):
-					continue
-				groups = self.Groups(least, pairs)
-				if len(groups) > whole:
-					ends = [g for g in groups if any(c in g for pair in pairs for c in pair)]
-					thin.append((pairs, ends[-1]))
-		self.thin = (seen, joined, joins), [(pairs, part) for pairs, part in thin if not any(set(other) < set(part) for _, other in thin)]
-		return self.thin[1]
+		# A tree of pairs that joins them all. Taking a pair out of it parts the cameras in two, side and the rest: across are the
+		# pairs outside the tree that still join those. Every way to part them that one or two pairs hold together is one of
+		# these with at most one across, or lies between two with the same across: no need to try each way (131,071 of 18 cameras)
+		order, up = seen[:1], dict.fromkeys(seen[:1])
+		for a in order: # it grows meanwhile
+			for b in seen:
+				if b not in up and self.pairs[a, b] >= least:
+					up[b] = a
+					order.append(b)
+		side = {c: {c} for c in order}
+		for c in order[:0:-1]:
+			side[up[c]] |= side[c]
+		tree = {(min(c, up[c]), max(c, up[c])): side[c] for c in order[1:]}
+		across = {pair: {p for p in joined if p not in tree and (p[0] in part) != (p[1] in part)} for pair, part in tree.items()}
+		cuts = [((pair, *across[pair]), part) for pair, part in tree.items() if len(across[pair]) < 2]
+		cuts += [((p, q), tree[p] ^ tree[q]) for p, q in itertools.combinations(tree, 2) if across[p] and across[p] == across[q]]
+		smaller = lambda part: max(sorted(part), sorted(set(seen) - part), key=lambda g: (-len(g), g))
+		thin = []
+		for pairs, part in sorted(((tuple(sorted(pairs)), smaller(part)) for pairs, part in cuts), key=lambda c: (len(c[0]), len(c[1]), c)):
+			need = LIMITS["joins" if len(part) == 1 else "group_joins"]
+			if len(pairs) < min(need, len(part) * (len(seen) - len(part))) and not any(set(part) & set(other) for _, other in thin):
+				thin.append((pairs, part))
+		self.thin = (seen, joined), thin
+		return thin
 
 	def Judge(self):
 		"""
@@ -406,7 +422,7 @@ class Coverage:
 		if len(groups) > 1: # not all joined yet: each group, the largest last, as what joins the others to it is said first
 			parts = [((), g) for g in groups[1:] + groups[:1]]
 		else:
-			parts = self.Thin(LIMITS["shared"], LIMITS["joins"])
+			parts = self.Thin(LIMITS["shared"])
 		seen, asked, offTrigger = sorted(c for g in groups for c in g), set(), False
 		for pairs, part in parts:
 			who, held = " and ".join(self.names[c] for c in part), {c for pair in pairs for c in pair}

@@ -92,11 +92,11 @@ While a calibration records, `campy-live-view` (the window with the cameras' pic
 |---|---|---|
 | Views, each camera | 20 | Keep moving the board. A view counts only once the board has moved by 2% of the picture's width since the last, so a board held still is one view, however long |
 | Views shared by two cameras | 10. Every camera must be linked to the others by such pairs, directly or through other cameras | Move the board about where the two cameras the message names both see it, its printed side to both, so that dots show on both pictures: calibrat3 places each camera from another one that saw the board at the same moment. As above, it counts a view only once the board has moved. If the count doesn't rise, show both more of the board. If there is no place that both see, another camera beside either of them does as well; if there is none, ask the person in charge of the rig |
-| Pairs of cameras that link one camera, or one group of cameras, to the others | 2 different pairs, each with 10 shared views (a rig of 2 cameras has only one pair, and that is enough) | The same: the message names the next pair to show the board to. Where many cameras see it at once, one place does for several pairs |
+| Pairs of cameras that link one camera, or one group of cameras, to the others | One camera: 2 different pairs. A group of two cameras or more: 3. Each pair with 10 shared views (a rig of 2 cameras has only one pair, and that is enough) | The same: the message names the next pair to show the board to. Where many cameras see it at once, one place does for several pairs |
 | Area, each camera | 20% of the picture | Take the board to the part of the picture it names |
 | Tilt, each camera | 20° | Tilt the board, so that the camera doesn't see it straight on (the window says how far it `leaned`) |
 
-A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: move the board where Camera2 and Camera0 both see it (0 of 10 views)`. So are cameras that a single pair links to the others: `Camera2 shares enough views with Camera0 only: move the board where Camera2 and Camera1 both see it too (3 of 10 views)`, or `Camera2 and Camera3 are joined to the others only by Camera2 with Camera0: move the board where Camera3 and Camera1 both see it too (0 of 10 views)`. If no camera has found the board after 10 s or more, it says which board it looks for.
+A camera that has not seen the board at all, and cameras that share too few views with the others, are named: `Camera3 has not seen the board at all`, `Camera2 shares no view with any other camera: move the board where Camera2 and Camera0 both see it (0 of 10 views)`. So are cameras that too few pairs link to the others: `Camera2 shares enough views with Camera0 only: move the board where Camera2 and Camera1 both see it too (3 of 10 views)`, or `Camera2 and Camera3 are joined to the others only by Camera2 with Camera0 and by Camera3 with Camera1: move the board where Camera2 and Camera1 both see it too (6 of 10 views)`. If no camera has found the board after 10 s or more, it says which board it looks for.
 
 **After the recording**, look at three more things on the panel:
 - **No yellow box at the top of the page.** One can be there although the calibration was made and its error is small: the board was then shown too little ([below](#when-the-board-was-shown-too-little)).
@@ -278,21 +278,36 @@ The table is from before 29 December 2026, when the lean's measure was corrected
 
 #### Why no link may rest on a single pair
 
-From the first campy release after 2.14.0. When a single pair of cameras links one part of the cameras to the rest, all that is known of how the two parts stand to each other comes from those two cameras, and a small error in either moves the whole part. This was measured on 29 December 2026: 9 past recordings, and rigs of 3 to 5 cameras taken out of the larger ones, were cut down so that only one, two or three pairs linked two parts of the cameras. calibrat3 calibrated each, and the result was checked against the whole recording, whose own error is about 0.09 px.
+From the first campy release after 2.14.0. When a single pair of cameras links one part of the cameras to the rest, all that is known of how the two parts stand to each other comes from those two cameras, and a small error in either moves the whole part. A second pair is enough for one camera by itself. Two groups of cameras need a third.
 
-| The two parts linked by | Calibrations | The worst camera's error, median | 0.5 px or more | 1 px or more |
-|---|---|---|---|---|
-| one pair | 1,414 | 0.18 px | 17% | 7% |
-| two pairs | 1,010 | 0.11 px | 7% | 2% |
-| three pairs | 492 | 0.10 px | 5% | 0.4% |
+This was measured from 29 December 2026 to 1 January 2027, on 13 past recordings: 9 of 3 to 8 cameras, and 4 of one 18-camera rig. They, and rigs of 3 to 5 cameras taken out of the larger ones, were cut down so that only a few pairs linked two parts of the cameras. calibrat3 calibrated each, and the result was checked against the whole recording. These are the 4,496 that had enough of everything else. The error is the worst camera's:
 
-- **One recording has most of the bad ones:** one of 2025, of 5 cameras with larger pictures (1680 × 1200). Why it is so much worse isn't known. Without it, one pair gives 7% at 0.5 px or more and 0.8% at 1 px or more, and two pairs 2% and 0.3%.
+| | Linked by | 3 to 8 cameras: median | 1 px or more | 18 cameras: median | 1 px or more |
+|---|---|---|---|---|---|
+| **One camera to the rest** | one pair | 0.15 px | 4.6% | 0.84 px | 42% |
+| | two pairs | 0.09 px | 0.3% | 0.34 px | 1.9% |
+| | three or more | 0.10 px | 0% | 0.39 px | 0% |
+| **Two groups** | one pair | 0.19 px | 8.6% | 0.67 px | 23% |
+| | two pairs | 0.15 px | 4.4% | 0.48 px | 8.2% |
+| | three or more | 0.11 px | 0.3% | 0.36 px | 0.5% |
+
+Of these, 230 were 1 px or more off. This is how many of them each rule would have called "enough":
+
+| What is asked for | 3 to 8 cameras (130) | 18 cameras (100) |
+|---|---|---|
+| One pair, as before | 130 | 100 |
+| Two pairs everywhere | 18 | 23 |
+| **Two for one camera, three between groups (what campy asks for)** | 4 | 4 |
+| Three pairs everywhere | 0 | 0 |
+
+- **Three everywhere isn't asked for:** in a rig of 4, every two cameras would have to see the board together, also those that face each other. As it is, one facing pair of a ring of 4 has to.
+- **One view can do for several pairs:** a board that three cameras see at once links each two of them. Two places where three cameras see it, or one where two cameras of each group do, are enough between two groups.
 - **More views of the same pair hardly help** (0.20 px with 10 views, 0.17 px with 150). Another pair does.
-- **calibrat3's own error doesn't show it:** it was under 0.5 px in 233 of the 234 one-pair calibrations that were 0.5 px or more off.
-- **Of the 127 calibrations that were 1 px or more off, the coverage now says "enough" for 15.** With one pair asked for, as before, it said so for 110. All 15, and 114 of the 127, are from that one recording.
-- **An ordinary recording doesn't notice it:** the 9 whole recordings are "enough" at the same second as before. In each, any part of the cameras is linked to the rest by at least three pairs, where there can be three.
+- **calibrat3's own error doesn't show it:** in the 9 smaller recordings it was under 0.5 px in 233 of the 234 one-pair calibrations that were 0.5 px or more off.
+- **One recording has most of the bad ones of 3 to 8 cameras**, 125 of 130: one of 2025, of 5 cameras with larger pictures (1680 × 1200). Why it is so much worse isn't known. Without it, two pairs everywhere let 1 of the other 5 through, and what campy asks for none.
+- **An ordinary recording doesn't notice it:** the 13 whole recordings are "enough" at the same moment as when one pair was asked for, 1 s later at most. In each, any part of the cameras is linked to the rest by at least three pairs, where there can be three.
 
-No recording has come out linked by a single pair by itself, so it has only been measured on recordings that were cut down.
+No recording has come out linked by so few pairs by itself, so it has only been measured on recordings that were cut down.
 
 #### What the coverage can't see
 

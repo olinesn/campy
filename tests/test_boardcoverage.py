@@ -150,15 +150,28 @@ HALVES = [p for half in ((0, 1, 2, 3), (4, 5, 6, 7)) for p in itertools.combinat
 @pytest.mark.parametrize("names, pairs, missing", [
 	("ab", [(0, 1)], []), # two cameras are one pair, and can't be two
 	("abc", [(0, 1), (1, 2), (0, 2)], []),
-	# Two halves of 4, each well joined within: by one pair, however many views it shares, and by two
+	# Two halves of 4, each well joined within: by one pair, however many views it shares, by two, and by three
 	("abcdefgh", HALVES + [(3, 4)], ["e and f and g and h are joined to the others only by e with d: move the board where f and a both "
 		"see it too (0 of 10 views)."]),
-	("abcdefgh", HALVES + [(3, 4), (0, 5)], []),
-	("abcdefgh", HALVES + [(3, 4), (3, 5)], []), # two pairs, of one camera
+	("abcdefgh", HALVES + [(3, 4), (0, 5)], ["e and f and g and h are joined to the others only by f with a and by e with d: move the board "
+		"where g and b both see it too (0 of 10 views)."]),
+	("abcdefgh", HALVES + [(3, 4), (3, 5)], ["e and f and g and h are joined to the others only by e with d and by f with d: move the board "
+		"where g and a both see it too (0 of 10 views)."]), # one view that d, e and f share gives these two
+	("abcdefgh", HALVES + [(3, 4), (0, 5), (1, 6)], []),
+	("abcdefgh", HALVES + [(3, 4), (2, 4), (3, 5)], []), # two such views, c with d and e, and d with e and f
+	# A group of two cameras, the smallest there is; and four in a ring, each with its two neighbours: one pair of those that
+	# face each other has to see it together
+	("abcdef", HALVES[:6] + [(4, 5), (0, 4), (1, 5)], ["e and f are joined to the others only by e with a and by f with b: move the board "
+		"where e and c both see it too (0 of 10 views)."]),
+	("abcdef", HALVES[:6] + [(4, 5), (0, 4), (1, 5), (2, 4)], []),
+	("abcd", [(0, 1), (1, 2), (2, 3), (0, 3)], ["b and c are joined to the others only by b with a and by c with d: move the board where c "
+		"and a both see it too (0 of 10 views)."]),
+	("abcd", [(0, 1), (1, 2), (2, 3), (0, 3), (0, 2)], []),
 	# One camera with one other, among cameras that are well joined
 	("abcde", HALVES[:6] + [(1, 4)], ["e shares enough views with b only: move the board where e and a both see it too (0 of 10 views)."]),
+	("abcde", HALVES[:6] + [(1, 4), (2, 4)], []), # two pairs are enough for one camera
 ])
-def test_two_parts_of_the_cameras_joined_by_a_single_pair_are_not_enough(names, pairs, missing):
+def test_one_camera_needs_two_pairs_with_the_others_and_a_group_three(names, pairs, missing):
 	for views in (LIMITS["shared"], 500):
 		judged = Joined(names, pairs, views).Judge()
 		assert judged["missing"] == judged["short"]["links"] == missing and judged["enough"] == (not missing)
@@ -203,15 +216,16 @@ def shared(draw):
 
 
 @settings(max_examples=300, deadline=None)
-@given(shared(), st.integers(1, 3))
-def test_it_is_enough_when_every_way_to_part_the_cameras_is_joined_by_that_many_pairs(cameras, joins):
+@given(shared(), st.integers(1, 3), st.integers(1, 3))
+def test_it_is_enough_when_every_way_to_part_the_cameras_is_joined_by_that_many_pairs(cameras, one, group):
 	# Counted here over every split, one by one; and doing what the lines say ends in enough
 	n, pairs = cameras
 	coverage = Joined("abcdef"[:n], pairs)
 
 	def Counted():
-		return all((coverage.pairs[np.ix_(A, B)] >= LIMITS["shared"]).sum() >= min(joins, len(A) * len(B)) for A, B in Splits(n))
-	with mock.patch.dict(LIMITS, joins=joins):
+		return all((coverage.pairs[np.ix_(A, B)] >= LIMITS["shared"]).sum() >= min(one if min(len(A), len(B)) == 1 else group,
+			len(A) * len(B)) for A, B in Splits(n))
+	with mock.patch.dict(LIMITS, joins=one, group_joins=group):
 		for _ in range(n * n):
 			judged = coverage.Judge()
 			assert judged["enough"] == Counted() == (not judged["missing"])
@@ -221,6 +235,27 @@ def test_it_is_enough_when_every_way_to_part_the_cameras_is_joined_by_that_many_
 			assert coverage.pairs[a, b] < LIMITS["shared"] # it asks for one that isn't there yet
 			coverage.pairs[a, b] = coverage.pairs[b, a] = LIMITS["shared"]
 		assert judged["enough"]
+
+
+def test_eighteen_cameras_are_judged_as_a_count_over_every_way_to_part_them():
+	n, rng = 18, np.random.default_rng(880)
+	parts = (np.arange(1, 2 ** (n - 1))[:, None] >> np.arange(n) & 1).astype(bool)
+	small = np.minimum(parts.sum(1), n - parts.sum(1))
+	found = []
+	for _ in range(24): # two to four groups, each well joined within, and a few pairs between them
+		group = rng.integers(0, rng.integers(2, 5), n)
+		pairs = [(a, b) for a, b in itertools.combinations(range(n), 2) if rng.random() < (0.9 if group[a] == group[b] else 0.06)]
+		across = sum((parts[:, a] != parts[:, b]).astype(int) for a, b in pairs)
+		found.append(bool((across >= np.where(small == 1, LIMITS["joins"], LIMITS["group_joins"])).all()))
+		assert Joined([chr(97 + c) for c in range(n)], pairs).Judge()["enough"] == found[-1]
+	assert 6 <= sum(found) <= 18 # both verdicts came up
+
+
+def test_groups_that_overlap_are_not_each_asked_for():
+	# Eight cameras in a ring, each with its two neighbours: every two beside each other hang on two pairs. Four lines, not eight
+	judged = Joined("abcdefgh", [(c, (c + 1) % 8) for c in range(7)] + [(0, 7)]).Judge()
+	named = [re.match(r"(\w) and (\w) are joined to the others only by", line).groups() for line in judged["missing"]]
+	assert len(named) == 4 and set.union(*map(set, named)) == set("abcdefgh")
 
 
 def test_a_board_held_still_is_one_view_however_long(tour):

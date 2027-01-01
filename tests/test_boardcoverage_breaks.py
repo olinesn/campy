@@ -484,6 +484,9 @@ def test_the_thin_joins_are_looked_for_again_only_when_a_pair_joins():
 			coverage.pairs[0, 1] = coverage.pairs[1, 0] = coverage.pairs[0, 1] + 1
 			assert coverage.Judge()["enough"] == first["enough"]
 		assert len(calls) == 30 # once each, for the groups; it was 121
+		thin = coverage.Thin(10)
+		coverage.pairs[0, 1] = coverage.pairs[1, 0] = 900
+		assert coverage.Thin(10) is thin # kept, not worked out again
 		coverage.pairs[0, 2:] = coverage.pairs[2:, 0] = 0
 		assert not coverage.Judge()["enough"] # and what changed is seen
 
