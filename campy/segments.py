@@ -389,6 +389,52 @@ def _Lines(proc, deadline):
 		yield line
 
 
+def FileRates(frame_rate):
+	"""
+	The frame rates a camera's video can be at, for a config's frameRate: that, and that to two decimals, which is what
+	imageio-ffmpeg 0.6.0 gives ffmpeg (0.7.0 and later give it all). At 33.3333 such a file is at 33.33: its frames'
+	times are a hundredth of a frame off the config's rate after 100 frames, and a whole frame after 10,000. Nothing in the
+	recording says which version wrote it. Empty for a rate that isn't known.
+	"""
+	if frame_rate is None:
+		return []
+	rates = [float(frame_rate), float("{:.2f}".format(float(frame_rate)))]
+	return rates if rates[1] not in (rates[0], 0) else rates[:1]
+
+
+class _Places:
+	"""
+	Which of the frames given to an ffmpeg its file holds, if the file is at one frame rate: each packet's place from its
+	time (CountFrames). bad: why it can't be at that rate, or its frames can't be told. tb: the file's time base.
+	"""
+
+	def __init__(self, rate, tb, given, beyond, corrupt):
+		self.rate, self.tb, self.given, self.held = rate, tb, given, bytearray(given)
+		self.beyond, self.corrupt = [] if beyond else None, [] if corrupt else None
+		self.bad = None
+		# How far off a whole frame a packet's time may be, in frames. A timestamp is a whole number of ticks:
+		# Matroska's are 1 ms, 0.06 of a frame at 60 fps
+		self.tolerance = max(0.01, tb[0] * rate / tb[1])
+		if self.tolerance >= 0.5:
+			self.bad = "its time base ({}/{} s) is too coarse to tell frames {:g} a second apart".format(tb[0], tb[1], rate)
+
+	def Add(self, pts, flagged):
+		place = pts * self.tb[0] * self.rate / self.tb[1] # its place, from its time
+		i = int(round(place))
+		if abs(place - i) > self.tolerance:
+			self.bad = "a packet's timestamp ({}) is not a whole frame".format(pts)
+		elif flagged and self.corrupt is not None:
+			self.corrupt.append(i)
+		elif i >= self.given and self.beyond is not None:
+			self.beyond.append(i)
+		elif not 0 <= i < self.given:
+			self.bad = "a packet's timestamp ({}, frame {}) is outside the {} frames given".format(pts, i, self.given)
+		elif self.held[i]:
+			self.bad = "two packets for frame {}".format(i)
+		else:
+			self.held[i] = 1
+
+
 def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, corrupt=None):
 	"""
 	Which of the frames given to a video's ffmpeg are in the file: a
@@ -402,7 +448,8 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 	a plain one cut off holds none (it has no index: "moov atom not
 	found"). Raises Uncounted when the file could not be read, or its
 	timestamps are not one frame each. frame_rate None: one frame's time is
-	the first packet's duration. beyond: a list, to count frames past
+	the first packet's duration. Else the file is at that rate or at the same to
+	two decimals (FileRates). beyond: a list, to count frames past
 	the given ones in instead (one item each: their place), for a recording
 	cut short whose video got further than its frame times. corrupt: a
 	list, to put the places of packets ffmpeg flags as corrupt in instead
@@ -413,12 +460,11 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 	have no timestamps.
 	"""
 	import tempfile
-	held = bytearray(given)
 	command = [ffmpeg or FfmpegExe(), "-v", "error", "-nostdin", "-i", path, "-map", "0:v:0", "-c", "copy",
 		"-f", "framecrc", "-"]
 	deadline = time.monotonic() + timeout
 	tb = None
-	tolerance = None # how far off a whole frame a packet's time may be, in frames
+	places = None # the packets' places at each rate the file can be at (FileRates), from the first packet on
 	bad = None
 	with tempfile.TemporaryFile() as errors:
 		try:
@@ -447,34 +493,20 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 					if pts == -2 ** 63: # AV_NOPTS_VALUE: AVI keeps no packet's time, only their order
 						bad = "its packets have no timestamps (as in an .avi file), so which frames it holds can't be told"
 						continue
-					if frame_rate is None: # not known: the first packet's duration is one frame's
-						duration = int(fields[3])
-						if duration <= 0:
-							bad = "no frame rate, and the first packet has no duration"
-							continue
-						frame_rate = tb[1] / float(tb[0] * duration)
-					if tolerance is None:
-						# A timestamp is a whole number of ticks: Matroska's are 1 ms, 0.06 of a frame at 60 fps
-						tolerance = max(0.01, tb[0] * float(frame_rate) / tb[1])
-						if tolerance >= 0.5:
-							bad = "its time base ({}/{} s) is too coarse to tell frames {:g} a second apart".format(
-								tb[0], tb[1], frame_rate)
-							continue
-					place = pts * tb[0] * float(frame_rate) / tb[1] # its place, from its time
-					i = int(round(place))
-					if abs(place - i) > tolerance:
-						bad = "a packet's timestamp ({}) is not a whole frame".format(pts)
-					elif corrupt is not None and any(f.strip().startswith(b"F=") and int(f.strip()[2:], 16) & 2
-							for f in fields[6:]): # AV_PKT_FLAG_CORRUPT
-						corrupt.append(i)
-					elif i >= given and beyond is not None:
-						beyond.append(i)
-					elif not 0 <= i < given:
-						bad = "a packet's timestamp ({}, frame {}) is outside the {} frames given".format(pts, i, given)
-					elif held[i]:
-						bad = "two packets for frame {}".format(i)
-					else:
-						held[i] = 1
+					if places is None:
+						rates = FileRates(frame_rate)
+						if not rates: # not known: the first packet's duration is one frame's
+							duration = int(fields[3])
+							if duration <= 0:
+								bad = "no frame rate, and the first packet has no duration"
+								continue
+							rates = [tb[1] / float(tb[0] * duration)]
+						places = [_Places(rate, tb, given, beyond is not None, corrupt is not None) for rate in rates]
+					flagged = corrupt is not None and any(f.strip().startswith(b"F=") and int(f.strip()[2:], 16) & 2
+						for f in fields[6:]) # AV_PKT_FLAG_CORRUPT
+					for p in places:
+						if p.bad is None:
+							p.Add(pts, flagged)
 			code = proc.wait(max(1.0, deadline - time.monotonic()))
 		finally:
 			if proc.poll() is None:
@@ -489,9 +521,18 @@ def CountFrames(path, frame_rate, given, ffmpeg=None, timeout=600, beyond=None, 
 		if "moov atom not found" in stderr:
 			return bytearray(given) # a plain MP4 cut off before ffmpeg wrote its index: nothing in it can be read
 		raise Uncounted("ffmpeg could not read {}: {}".format(path, stderr.strip()[-300:]))
+	fits = next((p for p in places or () if p.bad is None), None)
+	if bad is None and places and fits is None:
+		bad = places[0].bad
 	if bad is not None:
 		raise Uncounted("{}: {}".format(path, bad))
-	return held
+	if fits is None: # no packet in it
+		return bytearray(given)
+	if beyond is not None:
+		beyond += fits.beyond
+	if corrupt is not None:
+		corrupt += fits.corrupt
+	return fits.held
 
 
 def Missing(held):
