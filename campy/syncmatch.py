@@ -74,7 +74,8 @@ PLAN_PAST_S = 6 * 3600 # planned at first: the recorder's own length and this mu
 FURTHEST_S = 14 * 86400 # a recorder that isn't in that plan is looked for this far into the train (Match)
 FURTHEST_PULSES = 6_100_000 # or as far as so many of the shortest gaps reach, if that is less: 14 days at 200 ms, 7 at 100
 # Before the first and after the last stretch of pulses that gaps place in the plan (Ends): a rise within EDGE_S of it can still
-# be any planned pulse it is near; further off, only one it is within CLOSE_US of, and EDGE_S from the last such at most
+# be any planned pulse it is near; further off, only one it is within CLOSE_US of (or twice what the placed stretch itself
+# scatters by, when a slow recorder's samples make that more), and EDGE_S from the last such at most
 EDGE_S = 10.0
 CLOSE_US = 300.0
 # trigger.ino's hold: a sync edge due within GUARD us before a camera edge, or on it, waits until AFTER us after it
@@ -617,10 +618,12 @@ def Ends(ok, off_us, rises, first, last):
 	rise is from its planned pulse.
 	"""
 	ok = ok.copy()
+	placed = np.abs(off_us[first:last + 1][ok[first:last + 1]])
+	close = max(CLOSE_US, 2 * float(np.percentile(placed, 95))) if len(placed) else CLOSE_US
 	for edge, step in ((first, -1), (last, 1)):
 		at, i = edge, edge + step # at: the last one taken
 		while 0 <= i < len(ok) and abs(rises[i] - rises[at]) <= EDGE_S:
-			if ok[i] and (abs(rises[i] - rises[edge]) <= EDGE_S or abs(off_us[i]) <= CLOSE_US):
+			if ok[i] and (abs(rises[i] - rises[edge]) <= EDGE_S or abs(off_us[i]) <= close):
 				at = i
 			else:
 				ok[i] = False
@@ -689,7 +692,7 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	first, last = pairs[0][0], pairs[-1][0] # of the rises used, the ones at either end that gaps placed
 	back = np.maximum.accumulate(planned[pk]) - planned[pk]
 	if back.max() > EDGE_S * 1e6:
-		raise SystemExit("This sync line starts over in it, at {:.1f} s: two recordings with one sync seed (syncSeed set in the "
+		raise SystemExit("This sync line starts over in it, by {:.1f} s: two recordings with one sync seed (syncSeed set in the "
 			"config) in one file, and nothing says which of them is this one. Cut the file between them, and match the part that is "
 			"this recording's.".format(rises[idx[np.argmax(back > EDGE_S * 1e6)]]))
 	tol_us = sync["min_gap_ms"] * 1000 / 4

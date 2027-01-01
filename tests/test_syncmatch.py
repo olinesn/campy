@@ -251,12 +251,26 @@ def test_a_late_file_is_placed_whatever_the_gaps(gaps, run):
 		sync = dict(SYNC, seed=1000 + seed, min_gap_ms=gaps[0], max_gap_ms=gaps[1])
 		up, down = syncmatch.SyncEdges(sync, 8.5 * 3600e6)
 		own = up > 8 * 3600e6
-		rec = lambda t: np.ceil((t[own] / 1e6 - 8 * 3600) * (1 + 40e-6) * 25000) / 25000
+		rec = lambda t: np.ceil((t[own] / 1e6 - 8 * 3600) * (1 + 40e-6) * 25000) / 25000 # 25 kHz, 40 ppm fast
 		result = syncmatch.Match(rec(up), sync, rec(down))
 		assert np.array_equal(result["pulse"], np.flatnonzero(own)), (seed, result["pulse"][:3], np.flatnonzero(own)[:3])
 		other = syncmatch.SyncEdges(dict(sync, seed=99), 900e6)
 		with pytest.raises(SystemExit, match="Too few sync pulses"):
 			syncmatch.Match(other[0] / 1e6, sync, other[1] / 1e6)
+
+
+@pytest.mark.parametrize("gaps", [(200, 1000), (200, 300)])
+@pytest.mark.parametrize("hz", [1000, 2000, 10_000])
+@pytest.mark.parametrize("start_h", [0, 8])
+def test_a_slow_recorders_pulses_are_all_matched(hz, gaps, start_h):
+	# A DAQ or a photometry system can sample the line a thousand times a second: each edge is up to 1 ms late, so few stretches
+	# of gaps read as whole ms, and those nearest the file's ends can be a minute in
+	sync = dict(SYNC, min_gap_ms=gaps[0], max_gap_ms=gaps[1])
+	up, down = syncmatch.SyncEdges(sync, (start_h + 0.5) * 3600e6)
+	own = up > start_h * 3600e6
+	rec = lambda t: np.ceil((t[own] / 1e6 - start_h * 3600) * (1 + 40e-6) * hz) / hz
+	result = syncmatch.Match(rec(up), sync, rec(down), rounding_s=0.5 / hz)
+	assert np.array_equal(result["pulse"], np.flatnonzero(own)) and np.nanmax(np.abs(result["residual_us"])) < 1.1e6 / hz
 
 
 def test_pulses_past_the_last_placed_stretch_are_taken_only_near_it():
