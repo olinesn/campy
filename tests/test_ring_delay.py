@@ -159,7 +159,26 @@ def test_a_file_that_is_no_ring_or_is_gone(tmp_path):
 	assert reader.stats["open_failed"] == 1
 
 
-def test_read_logs_the_rises_and_stops_once_the_ring_is_removed(tmp_path):
+def Until(true, what, limit_s=60):
+	"""Waits for true(): however long a busy computer holds the reader's thread up, to a limit only a fault reaches."""
+	end = time.monotonic() + limit_s
+	while not true():
+		assert time.monotonic() < end, "not within {} s: {}".format(limit_s, what)
+		time.sleep(0.005)
+
+
+def test_read_logs_the_rises_and_stops_once_the_ring_is_removed(tmp_path, monkeypatch):
+	# The reader opens the ring anew at each poll, so what no poll came for before the file is removed is never read.
+	# This test removed it 0.1 s after the last block, and failed once on a busy computer (CI's Windows runner, 29
+	# December 2026: the last 15 rises missing). So it follows how far the reader is, and removes the ring after that
+	readers = []
+
+	class Followed(ring_delay.Reader):
+		def __init__(self, *args):
+			super().__init__(*args)
+			readers.append(self)
+
+	monkeypatch.setattr(ring_delay, "Reader", Followed)
 	path = str(tmp_path / "rec" / "audio" / "ring.wav")
 	os.makedirs(os.path.dirname(path))
 	out = str(tmp_path / "reader")
@@ -168,24 +187,27 @@ def test_read_logs_the_rises_and_stops_once_the_ring_is_removed(tmp_path):
 	ring = Ring(path, 65536) # more than twice what is written: however late a poll on a busy computer, no lap
 	done = {}
 	t = threading.Thread(target=lambda: done.update(code=ring_delay.Main(["read", str(tmp_path / "rec" / "*" /
-		"ring.wav"), "--out", out, "--poll-ms", "7", "--gone-s", "0.2", "--find-s", "5"])))
+		"ring.wav"), "--out", out, "--poll-ms", "7", "--gone-s", "0.2", "--find-s", "5"])), daemon=True)
 	t.start()
+	Until(lambda: readers and readers[0].stats["first_frame"] is not None, "the reader's first look at the ring")
 	for start in range(0, 24000, 1000): # a block every 13 ms, so blocks land between polls
 		ring.Write(audio[start:start + 1000])
 		time.sleep(0.013)
-	time.sleep(0.1)
-	for _ in range(50): # Windows won't remove a file another thread has open: again
+	Until(lambda: readers[0].at == ring.written, "everything written read")
+
+	def Removed():
 		try:
 			os.remove(path)
-			break
-		except PermissionError:
-			time.sleep(0.01)
-	t.join(10)
+		except PermissionError: # Windows won't remove a file another thread has open: again
+			return False
+		return True
+	Until(Removed, "the ring removed")
+	t.join(60)
 	assert not t.is_alive() and done["code"] == 0
 	stats = json.load(open(os.path.join(out, "ring-stats.json")))
 	with open(os.path.join(out, "ring-rises.csv")) as f:
 		rows = list(csv.DictReader(f))
-	assert [int(r["frame"]) for r in rows] == [r for r in rises if r > stats["first_frame"]]
+	assert stats["first_frame"] == 0 and [int(r["frame"]) for r in rows] == rises
 	assert [int(r["rise"]) for r in rows] == list(range(1, len(rows) + 1)) and stats["rises"] == len(rows)
 	assert all(int(r["seen_ns"]) > int(r["prev_poll_ns"]) for r in rows if r["prev_poll_ns"])
 	assert stats["format"]["rate"] == RATE and stats["lapped"] == 0 and stats["changed_after_read"] == 0

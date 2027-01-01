@@ -11,7 +11,7 @@ import pytest
 from campy import boardcoverage, calibrate, live, manifest, panel, post, session
 from test_boardcoverage import Fed, Pulses, detector, picture, tour # noqa: F401 (fixtures)
 from test_calibrate_refused import All, Log, Made, Recorded, calibrat3 # noqa: F401 (calibrat3: a fixture)
-from test_calibration_doubt import SHORT, TITLE, Report, rig # noqa: F401 (rig: a fixture)
+from test_calibration_doubt import NOON, SHORT, TITLE, Report, rig # noqa: F401 (rig: a fixture)
 from test_livefeed import name, rings # noqa: F401 (rings: a fixture)
 from test_liveviewqt import qt, window # noqa: F401 (fixtures)
 from test_panel import home, page_functions, run_node # noqa: F401 (home: a fixture)
@@ -30,6 +30,7 @@ def test_recording_the_calibration_again_is_not_held_up_by_the_box(tmp_path, hom
 	config = write_config(tmp_path / "c.yaml", {"numCams": 2, "frameRate": 10, "videoFolder": str(tmp_path / "calibrations"),
 		"videoFilename": "calibration.mp4", "recTimeInSec": 60})
 	monkeypatch.setattr(panel.Panel, "Free", lambda self, folder=None: 500e9)
+	monkeypatch.setattr(calibrate, "Now", lambda: NOON) # (over a day old, it would be a doubt too)
 	p = panel.Panel(str(config), browser=False)
 	status = p.Status()
 	assert p.Live() is None and status["calibration_doubt"]["id"] == "thin" # the banner: right
@@ -64,7 +65,7 @@ def test_qts_window_shows_the_doubt_too(qt, window, tmp_path): # noqa: F811
 	folder = Made(tmp_path / "calibrations", "2026-12-29_09-00-00_calibration", "2026-12-29T09:01:00-05:00", id="thin", coverage=SHORT)
 	win, viewer = window.win, window.viewer
 	kept = viewer.calibration, viewer.scene
-	viewer.Describe(dict(viewer.description, calibration=str(folder / "calibration.toml")))
+	viewer.Describe(dict(viewer.description, calibration=str(folder / "calibration.toml"), started=NOON.isoformat()))
 	viewer.calibration, viewer.scene = kept
 	assert viewer.doubt["id"] == "thin"
 	window.Result(9)
