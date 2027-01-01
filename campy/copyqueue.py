@@ -18,7 +18,8 @@ With the page's "Delete each recording from this computer once its copy is
 checked" ticked (off by default; the config's post copy.delete_after_verify
 ticks it), a recording whose every file is the same in the copy is then
 deleted here: never a recording that didn't stop cleanly (post.CleanStop:
-campy-acquire failed, a camera's error), and not while a program has a file in it open, while it is still
+campy-acquire failed, a camera's error) or in which a camera saved no frames
+(post.NoFrames), and not while a program has a file in it open, while it is still
 wanted (a recording into it, a copy of it waiting), when anything in it
 changed since the check, or when its copy is on the recording's own disk
 (the share's mount point, the share not mounted) or on this computer's own
@@ -627,6 +628,10 @@ class CopyQueue:
 			# Kept on purpose, but the disk isn't freed and the recording failed: said where it is seen away from the page
 			self.Alert("copy/" + job.name, "{} didn't stop cleanly, so it was copied into {} and checked, but kept on "
 				"this computer though the box to delete it is ticked ({}). Look at its logs, then delete it by "
+				"hand.".format(job.folder, job.to, job.local))
+		elif job.delete and local != "deleted" and (job.local or "").startswith(post.FRAMELESS_KEPT):
+			self.Alert("copy/" + job.name, "{} was copied into {} and checked, but kept on this computer though the box to delete "
+				"it is ticked ({}). Check that camera's trigger cable before the next recording; then delete the folder by "
 				"hand.".format(job.folder, job.to, job.local))
 		elif job.delete and unchecked:
 			# Not checked, so not deleted: the box can't free the disk with an rsync address
