@@ -773,7 +773,10 @@ def EndHoles(span, rec_s, board_us, strays, cmap, ran):
 
 
 def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_channel=1, oe_line=1, oe_stream=None, ran=None):
-	"""One recorder's sync line matched to the plan and put on lab time: (record, rows). ran: TriggerRan's."""
+	"""
+	One recorder's sync line matched to the plan and put on lab time: (record, rows). ran: TriggerRan's. When it has the
+	trigger's very end, no pulse is planned after it: what comes later on the line is another recording's.
+	"""
 	from campy import syncmatch
 	record = dict(name=name, kind=kind, source=os.path.relpath(path, folder) if os.path.abspath(path).startswith(
 		os.path.abspath(folder) + os.sep) else path)
@@ -795,7 +798,8 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 			"edge_rounding_from"], data_delay_us=recorder["data_delay_us"], data_delay=syncmatch.NO_DATA_DELAY)
 		if recorder["span_unread"]: # the stream's own files again: how long it recorded can't be told
 			raise ValueError(recorder["span_unread"])
-		result = syncmatch.Match(rises, sync, falls, max_rate_error=max_rate_error, rounding_s=recorder["edge_rounding_s"])
+		result = syncmatch.Match(rises, sync, falls, max_rate_error=max_rate_error, rounding_s=recorder["edge_rounding_s"],
+			until_s=ran[0] / 1e6 if ran is not None and ran[2] else None)
 	except SystemExit as e:
 		why = str(e.code if e.code is not None else e)
 		if "Too few sync pulses" in why or "fits the plan" in why:

@@ -72,6 +72,10 @@ CHUNK = 256 # rises searched together
 SEGMENT_S = 30.0 # a line per this many board seconds, when one line does not fit
 PLAN_PAST_S = 6 * 3600 # planned at first: the recorder's own length and this much more, as it may have started late
 FURTHEST_S = 14 * 86400 # a recorder that isn't in that plan is looked for this far into the train (Match)
+# Before the first and after the last stretch of pulses that gaps place in the plan (Ends): a rise within EDGE_S of it can still
+# be any planned pulse it is near; further off, only one it is within CLOSE_US of, and EDGE_S from the last such at most
+EDGE_S = 10.0
+CLOSE_US = 300.0
 # trigger.ino's hold: a sync edge due within GUARD us before a camera edge, or on it, waits until AFTER us after it
 HOLD_GUARD_US = 50
 HOLD_AFTER_US = 10
@@ -445,9 +449,9 @@ def _Read(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream
 
 def Window(min_ms, max_ms):
 	"""
-	How many gaps in a row place a stretch of pulses in the plan. RUN of them say where among 800**4 places, which hours of
-	plan come nowhere near filling. Of a narrower range (syncGapMs), more are needed to say as much: four gaps of 200 to
-	300 ms match some place in 7 hours of plan by chance at every other rate tried, and a file was placed hours off by it.
+	How many gaps in a row place a stretch of pulses in the plan. RUN gaps of the default range have 801**4 values, which days
+	of plan come nowhere near using up. Of a narrower range (syncGapMs), more are needed to say as much: four gaps of 200 to
+	300 ms turn up in 7 hours of plan by chance at one rate or another, and placed a file hours off.
 	"""
 	run = RUN
 	while (max_ms - min_ms + 1) ** run < 801 ** RUN and (max_ms + 1) ** (run + 1) < 2 ** 62: # a key fits 62 bits
@@ -604,6 +608,29 @@ def Nearest(planned, board):
 	return k, board - planned[k]
 
 
+def Ends(ok, off_us, rises, first, last):
+	"""
+	ok (which rises are near a planned pulse), less those further out than the recording's own pulses go. A recorder left
+	running takes the next recording's pulses too, and before its start the last one's: one in six of those is within 50 ms
+	of some planned pulse, by chance. first and last: the rises at either end that gaps placed (Anchors). off_us: how far each
+	rise is from its planned pulse.
+	"""
+	ok = ok.copy()
+	for edge, step in ((first, -1), (last, 1)):
+		at, i = edge, edge + step # at: the last one taken
+		while 0 <= i < len(ok) and abs(rises[i] - rises[at]) <= EDGE_S:
+			if ok[i] and (abs(rises[i] - rises[edge]) <= EDGE_S or abs(off_us[i]) <= CLOSE_US):
+				at = i
+			else:
+				ok[i] = False
+			i += step
+		if step > 0:
+			ok[i:] = False
+		else:
+			ok[:i + 1] = False
+	return ok
+
+
 def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line_us=None, until_s=None, rounding_s=0.0):
 	"""
 	The recorder's rises (seconds) matched to the board's plan. segment_s: None
@@ -657,6 +684,12 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 			sync["seed"]))
 	idx = np.array([use[i] for i, k in pairs])
 	pk = np.array([k for i, k in pairs])
+	first, last = pairs[0][0], pairs[-1][0] # of the rises used, the ones at either end that gaps placed
+	back = np.maximum.accumulate(planned[pk]) - planned[pk]
+	if back.max() > EDGE_S * 1e6:
+		raise SystemExit("This sync line starts over in it, at {:.1f} s: two recordings with one sync seed (syncSeed set in the "
+			"config) in one file, and nothing says which of them is this one. Cut the file between them, and match the part that is "
+			"this recording's.".format(rises[idx[np.argmax(back > EDGE_S * 1e6)]]))
 	tol_us = sync["min_gap_ms"] * 1000 / 4
 	line_us = 100.0 if line_us is None else float(line_us)
 
@@ -674,7 +707,7 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	for round_ in range(4):
 		board = cmap.ToBoard(rises[use]) * 1e6
 		k, d = Nearest(planned, board)
-		ok = np.abs(d) < tol_us
+		ok = Ends(np.abs(d) < tol_us, d, rises[use], first, last)
 		pulse = np.where(ok, k, -1)
 		# Two rises on one planned pulse: the nearer one is it
 		best = {}
@@ -697,7 +730,7 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	residual = np.full(len(rises), np.nan)
 	residual[matched] = (rises[matched] - cmap.ToRecorder(planned[all_pulse[matched]] / 1e6)) * 1e6
 	# Planned pulses within the recorder's stretch of the train that it doesn't have
-	lo_b, hi_b = cmap.ToBoard(rises[[0, -1]]) * 1e6
+	lo_b, hi_b = cmap.ToBoard(rises[matched][[0, -1]]) * 1e6
 	inside = np.flatnonzero((planned > lo_b + tol_us) & (planned < hi_b - tol_us))
 	missing = np.setdiff1d(inside, all_pulse[matched])
 	rate = cmap.Rate()

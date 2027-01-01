@@ -259,6 +259,16 @@ def test_a_late_file_is_placed_whatever_the_gaps(gaps, run):
 			syncmatch.Match(other[0] / 1e6, sync, other[1] / 1e6)
 
 
+def test_pulses_past_the_last_placed_stretch_are_taken_only_near_it():
+	# Ends: near the placed stretch a rise counts as before, however late; further out only on the fit, and in reach of the last
+	t = np.array([-25.0, -12.0, -4.0, 0.0, 1.0, 2.0, 5.0, 9.0, 14.0, 23.0, 40.0])
+	near = np.array([0, 100, 20_000, 0, 0, 0, 0, 30_000, 200, 400, 0], float)
+	ok = syncmatch.Ends(np.ones(11, bool), near, t, 3, 5)
+	assert list(np.flatnonzero(ok)) == [1, 2, 3, 4, 5, 6, 7, 8] # -25 s: out of reach; 23 s: 0.4 ms off; 40 s: out of reach
+	ok = syncmatch.Ends(np.arange(11) != 8, near, t, 3, 5)
+	assert list(np.flatnonzero(ok)) == [1, 2, 3, 4, 5, 6, 7] and list(near[:2]) == [0, 100]
+
+
 def test_a_recorder_of_another_recordings_train_is_placed_nowhere_in_two_weeks():
 	up, down = syncmatch.SyncEdges(dict(SYNC, seed=SYNC["seed"] + 1), 2 * 3600e6)
 	with pytest.raises(SystemExit, match="Too few sync pulses"):

@@ -546,6 +546,50 @@ def test_an_open_ephys_stream_whose_sample_numbers_cannot_be_read_is_no_match(re
 	assert summary["matched"] == summary["rises"]
 
 
+def wav_of(path, edges, seconds):
+	"""A sync channel's .wav with these (rise, fall) times, s, on its line."""
+	level = np.zeros(int(seconds * FS), "<i2")
+	for a, b in np.ceil(edges * FS).astype(np.int64):
+		level[a:b] = 1
+	path.parent.mkdir(parents=True, exist_ok=True)
+	with wave.open(str(path), "wb") as w:
+		w.setparams((1, 2, FS, 0, "NONE", None))
+		w.writeframes(level.tobytes())
+
+
+@pytest.mark.parametrize("source", ["campy-box's log", "the box's stamps", "a camera"])
+@pytest.mark.parametrize("where", ["after", "before"])
+def test_another_recordings_pulses_in_the_file_mark_nothing_down(rec, where, source):
+	# The recorder was left running: the next recording's sync line is in its file too, 5 minutes on, or the last one's before
+	# this one. One in six of those pulses is within 50 ms of a planned one, and was taken for it: the audio, with every
+	# pulse of this recording, read "fails", 36 ms off
+	sync = start(rec)
+	board = Board()
+	said_by(source, rec, sync, board)
+	edges_ = lambda s: np.stack(syncmatch.SyncEdges(s, SECONDS * 1e6), 1) / 1e6
+	own, other = edges_(sync), edges_(dict(sync, seed=sync["seed"] + 1))
+	both = np.concatenate([own, other + SECONDS + 300] if where == "after" else [other, own + SECONDS + 300])
+	wav_of(rec / "audio" / "ch1" / "T0000001.wav", both, 2 * SECONDS + 330)
+	out, _, s = run(rec)
+	a = s["audio"]
+	assert a["verdict"] == "meets" and out["status"] == "ok", (a["not_verified"], a.get("worst_stretch"))
+	m = a["recorder_to_board"]
+	assert (m["matched"], m["missing"], m["extra"]) == (len(own), 0, len(other)) and m["residual_max_us"] < 50
+	assert len(rows(rec, "audio")) == len(own)
+
+
+def test_two_recordings_of_one_seed_in_a_file_are_said(rec):
+	# A rig whose config fixes syncSeed: nothing in the file says which of the two is this recording
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	own = np.stack(syncmatch.SyncEdges(sync, SECONDS * 1e6), 1) / 1e6
+	wav_of(rec / "audio" / "ch1" / "T0000001.wav", np.concatenate([own, own + SECONDS + 300]), 2 * SECONDS + 330)
+	a = run(rec)[2]["audio"]
+	assert a["verdict"] == "no match" and "starts over in it, at 540" in a["recorder_to_board"]["problem"]
+
+
 def test_box_holdover_is_named_and_what_falls_in_it_is_not_verified(rec):
 	sync = start(rec)
 	board = Board()
