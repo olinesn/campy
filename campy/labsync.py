@@ -28,6 +28,12 @@ frame could be a whole number of frame periods off: not verified). to_next: "gap
 no pulse for HOLE_S or more before the next row (unplugged?): bridged, not verified. A stream that gets no lab time has
 no such file: one an earlier run left is removed.
 
+A recorder's sync line can be out at an end of its file too: it came out and stayed out, or went in late. No row says so
+(there are none there), so labclock.json does (not_verified). A pulse is due from the trigger's start, board time 0, to
+its end, and a recorder that starts before the one or runs on past the other misses none. The trigger's end is campy-box's
+(box/campy-box.events.jsonl). Without that, the trigger ran at least as long as the box stamped its sync line (route a) and
+as a camera that kept to it has frames (TriggerRan).
+
 Then <recording>/labclock.json ("campy-labclock/1", written last, so that it always describes the files beside it): the box's clock (its route, holdover, gaps, residuals, and
 the checks below), and for each stream its match, its start and end on lab time, what is not verified, the error
 estimate and the verdict against its target (the lab clock design's accuracy targets, at the 99th percentile):
@@ -36,6 +42,8 @@ estimate and the verdict against its target (the lab clock design's accuracy tar
 
   meets         the error is within the target, over the whole stream and in every stretch of about 30 s
   not verified  part of the stream falls in a gap or holdover (the box's, or the recorder's own sync line): bridged;
+                or the recorder's file starts or ends with its sync line out while the trigger ran, or runs on past its
+                last pulse with nothing to say that the trigger had stopped;
                 or outside the box's fit: no lab time there; or a camera whose first trigger campy-align isn't sure of
                 (alignment.json: its start could be off by one, was assumed, or isn't tied to the trigger's start), or
                 that it couldn't clear of having run slower than the trigger (trigger_check: unconfirmed); or every
@@ -579,8 +587,11 @@ def StartDoubt(cam_folder, alignment, unread, rows, period_us):
 		any_number)
 
 
-def CameraStream(folder, name, cam_folder, cf, rule, alignment, unread):
-	"""One camera's frames on lab time: (record, rows)."""
+def CameraStream(folder, name, cam_folder, cf, rule, alignment, unread, seen=None):
+	"""
+	One camera's frames on lab time: (record, rows). seen: a list for (the board us of the last trigger it has a frame of,
+	its name), when its triggers aren't in doubt (TriggerRan).
+	"""
 	from campy.iobox import clockfile
 	source = os.path.relpath(os.path.join(cam_folder, "aligned.csv"), folder)
 	try:
@@ -601,6 +612,9 @@ def CameraStream(folder, name, cam_folder, cf, rule, alignment, unread):
 	record = dict(name=name, kind="camera", source=source, frames=int(len(frames)), recorder_to_board=dict(how="the trigger plan ({}): exact on the board{}".format(
 		rule.Describe(), ", if its frames' triggers are right" if slow is not None else "" if doubt is None else
 		", if its first frame's trigger is right"), start_doubt=doubt, trigger_doubt=slow))
+	outside = np.array([r.get("between_pulses", "1") != "1" for r in rows], bool) # a RatCam's, before or after its pulses
+	if seen is not None and not doubts and not outside.all():
+		seen.append((int(board_us[~outside].max()), name))
 	if cf is None:
 		return Finish(record, None, [], "no lab time"), None
 	lab, status = cf.Lab(board_us)
@@ -612,7 +626,6 @@ def CameraStream(folder, name, cam_folder, cf, rule, alignment, unread):
 		status = np.where(status == "fit", "unsure", status)
 	# A RatCam's frames before its first SYNC pulse or after its last: campy-align carries those on at the rate of its pulses
 	# on the camera's own clock. For REACH_S that is as good as the box's own fit past its ends; further off, nothing verifies it
-	outside = np.array([r.get("between_pulses", "1") != "1" for r in rows], bool)
 	if outside.any():
 		pulsed = board_us[~outside]
 		near = np.zeros(len(rows), bool) if not len(pulsed) else (board_us >= pulsed.min() - clockfile.REACH_S * 1e6) & (
@@ -684,8 +697,72 @@ def Runs(which):
 	return np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1) if len(idx) else []
 
 
-def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_channel=1, oe_line=1, oe_stream=None):
-	"""One recorder's sync line matched to the plan and put on lab time: (record, rows)."""
+def TriggerRan(folder, sync, cf, seen=()):
+	"""
+	How long the trigger made its pulses, by what says so apart from the recorder being judged: (until, board us; who says
+	it; whether that is the trigger's very end), or None when nothing does. campy-box's log has the end. Without it, the
+	trigger ran at least to the last sync pulse the box itself stamped (route a) and to the last trigger that a camera has
+	a frame of (seen: CameraStream's).
+	"""
+	from campy import syncmatch, triggercheck
+	found, end = [], triggercheck.CamerasEnd(folder)
+	try:
+		until = int(end["board_us"]) - int(sync["t0_board_us"])
+		if abs(until - int(end["frames"]) * syncmatch.FrameRule.Read(sync).MeanPeriodUs()) < 1e6: # else another recording's
+			found.append((until, "campy-box's log has its end at board time {:.1f} s".format(until / 1e6), True))
+	except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+		pass # no such record, or one that isn't as campy-box writes it
+	stamped = [] if cf is None else (cf.data["fits"].get("a") or {}).get("segments") or []
+	if stamped:
+		until = max(int(s["to_board_us"]) for s in stamped)
+		found.append((until, "the box stamped its sync pulses to board time {:.1f} s".format(until / 1e6), False))
+	found += [(until, "{} has frames of its pulses to board time {:.1f} s".format(camera, until / 1e6), False) for until, camera
+		in seen]
+	return max(found, key=lambda f: (f[0], f[2])) if found else None
+
+
+def EndHoles(span, rec_s, board_us, strays, cmap, ran):
+	"""
+	Where a recorder's sync line was out at its file's start or end while the trigger ran: [(from, to: recorder s; from, to:
+	board us; why)], and what of its ends can't be told, for its notes. span: when its file starts and ends (recorder s;
+	None: it doesn't say); rec_s and board_us: its matched pulses; strays: its other pulses (recorder s); ran: TriggerRan's.
+	The trigger starts at board time 0. A file's start before that, or its end after the trigger's, misses no pulse.
+	"""
+	ends = None if ran is None else ran[0]
+	if span is None:
+		if board_us[0] < HOLE_S * 1e6 and ends is not None and ends - board_us[-1] < HOLE_S * 1e6:
+			return [], []
+		return [], ["its edges are a list of times, which doesn't say when the recorder started and stopped: whether its sync line "
+			"was out before its first pulse (board time {:.1f} s) or after its last ({:.1f} s) can't be told".format(board_us[0] / 1e6,
+			board_us[-1] / 1e6)]
+	holes, notes = [], []
+	starts, stops = cmap.ToBoard(np.array(span, np.float64)) * 1e6
+	No = lambda a, b: "the recorder's sync line: no pulse{}".format(" of the plan" if ((strays > a) & (strays < b)).any() else "")
+	due = max(starts, 0.0)
+	if board_us[0] - due >= HOLE_S * 1e6:
+		at = max(span[0], float(cmap.ToRecorder(due / 1e6)))
+		holes.append((at, rec_s[0], due, board_us[0], "{} in the first {:.1f} s that its file and the trigger both ran (plugged in "
+			"late?)".format(No(at, rec_s[0]), (board_us[0] - due) / 1e6)))
+	over = (stops - board_us[-1]) / 1e6
+	if over < HOLE_S:
+		return holes, notes
+	if ran is None:
+		holes.append((rec_s[-1], span[1], board_us[-1], stops, "{} in the last {:.1f} s of its file, and nothing says whether the "
+			"trigger had stopped by then: campy-box's log doesn't have its end, the box stamped no sync pulse, and no camera is known "
+			"to have kept to it".format(No(rec_s[-1], span[1]), over)))
+	elif min(stops, ends) - board_us[-1] >= HOLE_S * 1e6:
+		until = min(stops, ends)
+		at = min(span[1], float(cmap.ToRecorder(until / 1e6)))
+		holes.append((rec_s[-1], at, board_us[-1], until, "{} in the last {:.1f} s that its file and the trigger both ran "
+			"(unplugged?): {}".format(No(rec_s[-1], at), (until - board_us[-1]) / 1e6, ran[1])))
+	elif not ran[2]:
+		notes.append("its file runs on for {:.1f} s after its last pulse. campy-box's log doesn't say when the trigger stopped; that is "
+			"taken as after it, since {}, and nothing has it running later".format(over, ran[1]))
+	return holes, notes
+
+
+def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_channel=1, oe_line=1, oe_stream=None, ran=None):
+	"""One recorder's sync line matched to the plan and put on lab time: (record, rows). ran: TriggerRan's."""
 	from campy import syncmatch
 	record = dict(name=name, kind=kind, source=os.path.relpath(path, folder) if os.path.abspath(path).startswith(
 		os.path.abspath(folder) + os.sep) else path)
@@ -747,11 +824,15 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 			return "the recorder's sync line: no pulse for {:.1f} s (unplugged?)".format(apart[i])
 		return "the recorder stopped sampling for about {:.1f} s and its file goes straight on: no time in the {:.1f} s of it " \
 			"between these two pulses is right".format(lost[i], apart[i])
+	out_at_ends, said = EndHoles(recorder["span_s"], rec_s, board, np.sort(rises[~matched & result["good"]]), result["map"], ran)
+	notes += said
 	windows = []
 	if cf is None:
 		for i in holes:
 			windows.append(dict(from_recorder_s=round(float(rec_s[i]), 6), to_recorder_s=round(float(rec_s[i + 1]), 6),
 				why=HoleWhy(i)))
+		windows += [dict(from_recorder_s=round(float(a), 6), to_recorder_s=round(float(b), 6), why=why) for a, b, _, _, why in
+			out_at_ends]
 		return Finish(record, None, windows, "no lab time", notes), None
 	lab, status = cf.Lab(board_us)
 	windows = ClockWindows(cf, board_us, status, lab)
@@ -759,6 +840,11 @@ def RecorderStream(folder, kind, name, path, sync, cf, max_rate_error, wav_chann
 		start, end = (int(lab[j]) if status[j] != "none" else None for j in (i, i + 1))
 		windows.append(dict(from_lab_ns=start, to_lab_ns=end, from_recorder_s=round(float(rec_s[i]), 6),
 			to_recorder_s=round(float(rec_s[i + 1]), 6), why=HoleWhy(i)))
+	for a, b, *on_board_us, why in out_at_ends:
+		ends, known = cf.Lab(np.rint(on_board_us).astype(np.int64))
+		start, end = (int(t) if k != "none" else None for t, k in zip(ends, known))
+		windows.append(dict(from_lab_ns=start, to_lab_ns=end, from_recorder_s=round(float(a), 6), to_recorder_s=round(float(b), 6),
+			why=why))
 	to_next = np.full(len(rec_s), "fit", object)
 	to_next[holes] = "gap"
 	row = {int(r): i for i, r in enumerate(np.flatnonzero(matched)[order])}
@@ -966,12 +1052,13 @@ def Run(argv=None, say=print):
 	todo = [("audio", n, w, ch) for n, w, ch in AudioFiles(folder)]
 	todo += [(k, n, pth, 1) for k, n, pth in (ParseStream(s) for s in args.stream)]
 	CheckNames([name for name, _ in cameras] + list(unplaced) + [t[1] for t in todo])
+	seen = [] # the last trigger each camera has a frame of (TriggerRan)
 	for name, cam in cameras:
 		if rule is None:
 			streams.append(Finish(dict(name=name, kind="camera", recorder_to_board=dict(problem=rule_problem)), None,
 				[], "no match"))
 			continue
-		record, rows = CameraStream(folder, name, cam, cf, rule, alignment, unread_alignment)
+		record, rows = CameraStream(folder, name, cam, cf, rule, alignment, unread_alignment, seen)
 		if name in unsaid:
 			record["notes"].append(TIMES_UNSAID)
 		streams.append(record)
@@ -980,9 +1067,10 @@ def Run(argv=None, say=print):
 			record["file"] = name + SUFFIX
 	streams += [Finish(dict(name=name, kind="camera", recorder_to_board=dict(problem=why)), None, [], "no match")
 		for name, why in unplaced.items()]
+	ran = TriggerRan(folder, sync, cf, seen)
 	for kind, name, path, channel in todo:
 		record, rows = RecorderStream(folder, kind, name, path, sync, cf, args.max_rate_error, channel, args.oe_line,
-			args.oe_stream)
+			args.oe_stream, ran)
 		streams.append(record)
 		if rows:
 			files[name + SUFFIX] = rows

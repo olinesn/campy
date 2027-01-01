@@ -137,18 +137,8 @@ def _Json(folder, path):
 	return record if isinstance(record, dict) else None
 
 
-def BoxRecord(folder):
-	"""The operant box's board (triggerController: box): its count, or the rate it was set to; None if it made no pulses."""
-	record = _Json(folder, BOX_RECORD)
-	if record is None:
-		return None
-	try:
-		rule = syncmatch.FrameRule.Read(record, "period_us")
-	except (ValueError, TypeError, OverflowError):
-		rule = None # said by campy-align (ReadFrameRule)
-	if rule is None:
-		return None
-	by, period = "the operant box's board", rule.MeanPeriodUs() / 1e6
+def CamerasEnd(folder):
+	"""campy-box's record of the camera pulses' end ({frames, board_us, host_ns, ...}), or None without one."""
 	end = None
 	try:
 		with open(os.path.join(folder, *BOX_EVENTS.split("/")), encoding="utf-8", errors="replace") as f:
@@ -160,6 +150,21 @@ def BoxRecord(folder):
 						pass # cut short
 	except OSError:
 		pass
+	return end
+
+
+def BoxRecord(folder):
+	"""The operant box's board (triggerController: box): its count, or the rate it was set to; None if it made no pulses."""
+	record = _Json(folder, BOX_RECORD)
+	if record is None:
+		return None
+	try:
+		rule = syncmatch.FrameRule.Read(record, "period_us")
+	except (ValueError, TypeError, OverflowError):
+		rule = None # said by campy-align (ReadFrameRule)
+	if rule is None:
+		return None
+	by, period, end = "the operant box's board", rule.MeanPeriodUs() / 1e6, CamerasEnd(folder)
 	why = "campy-box didn't write how many pulses the board made (did it stop first?)"
 	try:
 		n, b0, b1 = int(end["frames"]), int(record["t0_board_us"]), int(end["board_us"])
