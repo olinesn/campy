@@ -43,13 +43,16 @@ Pages read on GitHub show `dev`, the default branch, so a docs fix reaches reade
 
 Run `ruff check .` from the repository's folder: it must pass (bugs only, no style; `ruff.toml` lists the checks, and CI runs it too). A finding that is intended gets `# noqa: <code> (why)` on its line, never a blanket ignore.
 
-A pull request gets a red-team pass before it is marked ready when it adds a tool that promises never to be silently wrong, or changes how such a tool decides that a result is good. Today those are `campy-labsync`, the I/O box's clock file (`campy/iobox/clockfile.py`), the copy check that comes before a delete, the calibration's coverage (`campy/boardcoverage.py`, which says "enough") and whatever decides that a calibration is good enough to use (`campy/calibrate.py`). Other timing or recording code doesn't need one, and neither does a fix for a fault that a red team found: its own fail-before test covers it.
+The red team attacks a change with the skill `conductor:pass`. `.claude/pass-files.txt` lists, by area, the files whose faults can go unnoticed.
 
 A tool that judges a recording is held to something other than the recording. Before writing one, list every file that says what it should have been, apart from what is being judged (for the cameras: `campy/triggercheck.py`'s `Read`), and test the case where every input is wrong together: eight cameras at 27 of 40 frames a second agreed with each other, and passed. A change to which cameras `campy-align` puts on the trigger is also run on each rig's longest recordings with `tools/align_compare.py`; a good camera refused or doubted there blocks the merge.
 
-- **The pass is one attacker:** a `redteam:red-team` agent on the `contract` lens, given the tool's promises (from its docstring and `docs/`) and a worktree of the branch. Confirm each fault it reports by running its test, then fix it in the same pull request or list it under "Not checked".
-- **The full `/redteam:attack`** (four attackers, a verifier, and a pull request per fault) is only for when the owner asks: it needs a spending limit from them, and suits code that is already merged.
-- "Checks run" says what the pass found and what became of each fault. The author's own tests on the author's own simulator don't count as a pass.
-- Why: the lab-time tools (#756 to #759) were merged without one. A red team the same day, 21 December 2026, confirmed 11 faults in them, and two of those graded a wrong time as good.
+- **At once, before the pull request is ready:** a new program file inside `campy/` that could be silently wrong, or more than 150 changed lines in listed files. One attacker with all four lenses (inputs, environment, lifecycle, contract), then one on the fixes: small size, also where its script says full.
+- **At the release, before the version pull request is ready:** every other change to a listed file. One such attacker for each area changed since the last release and not covered by a pass since. Its pull request says in "Checks run": `Attack left for the release: <area>`.
+- **No attack:** a new program file outside `campy/` only, and a new file that can't be silently wrong, with the skill's one-line reason.
+- **A fix for a red-team fault is not exempt:** its own test doesn't show that it broke nothing else.
+- Serious faults are fixed in the same pull request, the rest listed for a follow-up. Four attackers only when the owner asks.
+- **Until conductor 0.1.4 is installed,** this section wins where the script asks for a pass on a small change. For the release, list the files with `decide.py --base v<last release> --head origin/dev --list-file .claude/pass-files.txt`.
+- Why: the lab-time tools, merged without a pass, had 11 faults; #851 was marked ready without one, and the pass then asked for found 18.
 
 A change to the panel page's tab script (`TABS` in `campy/panelpage.py`) is checked in real browsers with `tools/panel_tabs_check/` before its PR is marked ready, since CI has no browsers: `tabcheck.mjs` on the Mac (Chrome, Edge, Firefox), under the rig lock with the browser lock inside, and `tabcheck_win.py` for Chrome on Windows, on a machine that isn't a rig PC (the Windows 11 VM) unless the owner OKs a rig. The PR gives each browser's result.
