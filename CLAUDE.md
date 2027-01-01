@@ -47,7 +47,7 @@ The red team attacks a change with the skill `conductor:pass`. `.claude/pass-fil
 
 A tool that judges a recording is held to something other than the recording. Before writing one, list every file that says what it should have been, apart from what is being judged (for the cameras: `campy/triggercheck.py`'s `Read`), and test the case where every input is wrong together: eight cameras at 27 of 40 frames a second agreed with each other, and passed. A change to which cameras `campy-align` puts on the trigger is also run on each rig's longest recordings with `tools/align_compare.py`; a good camera refused or doubted there blocks the merge.
 
-- **At once, before the pull request is ready:** a new program file inside `campy/`, or more than 150 changed lines in listed files. One attacker with all four lenses (inputs, environment, lifecycle, contract), then one on the fixes: the skill's small size, also where its script says full.
+- **At once, before the pull request is ready:** a new program file inside `campy/` that could be silently wrong, or more than 150 changed lines in listed files. One attacker with all four lenses (inputs, environment, lifecycle, contract), then one on the fixes: small size, also where its script says full.
 - **At the release, before the version pull request is ready:** every other change to a listed file. One such attacker for each area changed since the last release and not covered by a pass since. Its pull request says in "Checks run": `Attack left for the release: <area>`.
 - **No attack:** a new program file outside `campy/` only, and a new file that can't be silently wrong, with the skill's one-line reason.
 - **A fix for a red-team fault is not exempt:** its own test doesn't show that it broke nothing else.
