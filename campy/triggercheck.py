@@ -816,7 +816,8 @@ def AgainstBouts(cams, record, shared):
 		# A camera with a whole bout kept to the pulses, so its period says how the clocks run; two of its frames far apart
 		# say it better still
 		some = zip(stayed, errors, rates, lends if longest else [w if n == i else [] for n, w in enumerate(ends)], paces)
-		runs_at[i] = min(((not there, e, r) for there, e, r, w, pace in some if w and pace and abs(r) < CAMERA_OFF), default=(0, *runs_at[i]))[1:]
+		# (by one that was unplugged, only if it says so better than the first guess)
+		runs_at[i] = min([(not there, e, r) for there, e, r, w, pace in some if w and pace and abs(r) < CAMERA_OFF] + [(True, *runs_at[i])])[1:]
 		if tied[-1][0] - tied[0][0] > APART_S:
 			runs_at[i] = 2e-4 / (tied[-1][0] - tied[0][0]), (tied[-1][1] - tied[0][1]) / (tied[-1][0] - tied[0][0])
 		clock = BoutClock(theirs, runs_at[i][1])
@@ -867,7 +868,7 @@ def AgainstBouts(cams, record, shared):
 			for j in c.get("joins", ()): # unplugged in one bout and back in another: the log says how many pulses went by
 				if j["row"] == a and j["at"] is not None and not j["unplaced"]:
 					j.update(sure=True, by="the trigger's count")
-			if a == 0 and settled[i]:
+			if a == 0 and settled[i] and all(0 <= its and its + k[y - 1] - k[x] < m for (x, y, its), (m, _) in zip(bouts, runs) if y > x):
 				c["first_pulse"] = number + late
 		c["k"] = k + moved - (k[0] + moved[0])
 	_Borne(cams, found, times, runs, period, settled)

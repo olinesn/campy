@@ -13,12 +13,12 @@ import numpy as np
 import pytest
 
 from test_align_replug import replugged, triggers
-from test_align_replug_breaks import checks, run
+from test_align_replug_breaks import checks, run, stall
 from test_align_replug_breaks import closed as totals
 from test_triggercheck import FPS, bout_pulses, camera, pico_record
 
 
-def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078, after=None, closed=False, good_lag_s=0.007, wander=0.0):
+def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078, after=None, closed=False, good_lag_s=0.007, wander=0.0, stalls=()):
 	"""
 	A recording with a Pico in which Back was unplugged: gone [(its last frame before, its first back)], places in the pulses.
 	late: (which of those times, for how long before it its frames came late (s), by how much (s)). good: each other camera's places.
@@ -49,6 +49,9 @@ def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=
 		host, back = np.load(root / "Back" / "hosttimes.npy"), gone[0][1]
 		host[(mine >= back) & (pulses[mine - 1] < pulses[back - 1] + after[0])] += int(after[1] * 1e9)
 		np.save(root / "Back" / "hosttimes.npy", host)
+	for at, seconds in stalls: # the computer was held up: every camera's frames meanwhile were read as it went on
+		for c in places:
+			stall(root, c, at, seconds)
 	pico_record(root, bouts)
 	if closed: # else it was killed, and metadata.csv doesn't say when it was unplugged
 		totals(root, *places)
@@ -168,6 +171,26 @@ def test_a_whole_bout_read_late_before_the_replug_moves_no_other_camera(tmp_path
 	cams, off = recorded(tmp_path, bouts, [(1149, 1151)], (0, 2.0, 1.25), good=good)
 	assert all(cams[c]["trigger_check"] == "passed" and off[c] == [0] for c in ("Cam0", "Cam1")), (off, checks(cams))
 	right_or_said(cams, off)
+
+
+def test_a_clock_read_over_a_replug_without_a_time_moves_no_other_camera(tmp_path):
+	# Back's half a second before the replug is too short to say when it went, and its only whole bout is two hours later. The clock by it
+	# was 2 millionths off and seemed sure: Cam0 passed with its first bout a trigger off, past that bout's end
+	places = np.arange(1, 274)
+	cams, off = recorded(tmp_path, [(153, 5.0), (120, 7207.55)], [(32, 153)], good=[np.setdiff1d(places, [20, 90, 180, 200])], ppm=2.0, closed=True)
+	assert cams["Cam0"]["trigger_check"] == "unconfirmed" or len(off["Cam0"]) == 1, (off, checks(cams))
+	right_or_said(cams, off)
+
+
+def test_a_first_pulse_that_puts_the_last_one_past_the_bouts_end_is_not_known(tmp_path):
+	# Neither camera has a whole bout, and nearly all of the first one was read late. Cam0's frames were put a pulse too far in every bout, and its start was "known" all the same: two cameras
+	# that passed gave one pulse two triggers
+	bouts = [(660, 5.0), (191, 65.0), (120, 71.183333), (256, 91.183333)]
+	good = np.setdiff1d(np.arange(1, 1228), [50, 200, 300, 400, 500, 620, 640, 650, 700, 860, 1000, 1100, 1200])
+	cams, off = recorded(tmp_path, bouts, [(114, 552), (692, 973)], good=[good], ppm=30.0, begins=552,
+		stalls=[(-0.12, 9.0), (8.88, 2.0)])
+	known = [c for c in cams if cams[c]["trigger_check"] == "passed" and not cams[c]["start_unsure"]]
+	assert len({tuple(off[c]) for c in known}) < 2, (off, checks(cams))
 
 
 def test_gone_twice_and_back_for_part_of_a_bout_beside_another_camera(tmp_path):
