@@ -300,6 +300,25 @@ def test_a_slow_recorder_loses_no_pulse_where_few_gaps_read_as_whole_ms(hz, gaps
 	assert np.array_equal(result["pulse"], np.arange(len(up)))
 
 
+@pytest.mark.parametrize("clock", [lambda s: 7.5 + s - 0.3 * (s > 1800), lambda s: 7.5 + s - 2.0 * (s > 1800),
+	lambda s: 7.5 + s + 200e-6 * 3600 / (2 * np.pi) * (1 - np.cos(2 * np.pi * s / 3600))],
+	ids=["0.3 s of samples lost once", "2 s of samples lost once", "a resonator's clock, 200 ppm with the temperature"])
+def test_a_longer_next_recording_in_the_file_costs_this_one_none_of_its_pulses(clock):
+	# A recorder left running: two thirds of the file's pulses are another recording's. They once made this one's look few, so
+	# that one straight line went through all of it: 1,142 of 5,985 pulses were right where samples had been lost
+	own = np.stack(syncmatch.SyncEdges(SYNC, 3600e6)) / 1e6
+	later = np.stack(syncmatch.SyncEdges(dict(SYNC, seed=5), 7200e6)) / 1e6 + own[0, -1] + 60
+	n = own.shape[1]
+
+	def right(edges):
+		rises, falls = np.ceil(clock(edges) * 30000) / 30000
+		pulse = syncmatch.Match(rises, SYNC, falls)["pulse"]
+		assert (pulse[n:] < 0).sum() >= len(pulse[n:]) - 2
+		return int((pulse[:n] == np.arange(n)).sum())
+	alone = right(own)
+	assert alone > 0.98 * n and right(np.concatenate([own, later], axis=1)) >= alone - 5
+
+
 def test_between_the_few_placed_stretches_the_clock_is_followed():
 	# Between: three stretches of seven pulses, each edge up to 1.6 ms off, over ten minutes of a clock 40 ppm fast that gains
 	# 5 ms more by the middle: everywhere within a few ms, where a line through one stretch would be 100s of ms off
