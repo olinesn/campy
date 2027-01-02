@@ -278,7 +278,7 @@ def test_the_page_says_the_notes_of_a_switch_that_went_back():
 	ended = {"kind": "update", "from": "2.14.0", "to": "99.1.0", "ok": False, "sure": True, "at": "2.14.0", "why": "It was cut off.", "notes": [
 		"live runs 2.14.0"], "lost": [], "log": "log.txt", "checked": False, "back": None}
 	_, fns = page_functions("esc", "tag", "updText")
-	out = run_node("const AGAIN = '';\n" + "\n".join(fns) + "\nconsole.log(JSON.stringify(updText(null, {})));".format(json.dumps(ended)))
+	out = run_node("const AGAIN = '';\n" + fns + "\nconsole.log(JSON.stringify(updText(null, {})));".format(json.dumps(ended)))
 	assert out[0] == "campy 99.1.0 is not in use: it is still 2.14.0" and "<p>live runs 2.14.0</p>" in out[1]
 
 
