@@ -1183,6 +1183,19 @@ def test_a_camera_deleted_from_a_recording_leaves_it_the_same_recording(tmp_path
 	assert post.Run(str(folder), {"run": ["exit 0"]}, only=["run"])["run"][1].startswith("done already")
 
 
+def test_the_plain_files_beside_the_cameras_are_not_waited_for(tmp_path, monkeypatch):
+	# Every recording has some (session.json). Linux and macOS call session.json/frametimes.npy NotADirectoryError, which was
+	# tried again for 5 s as if another program held it: at the start of the steps after every recording, and of its copy
+	folder = recording(tmp_path)
+	triggered(folder)
+	for name in ("session.json", "trigger.json"):
+		(folder / name).write_text("{}")
+	slept = []
+	monkeypatch.setattr(post.time, "sleep", slept.append)
+	assert sorted(post.FrameTimes(str(folder))) == sorted(p.parent.name for p in folder.glob("*/frametimes.npy")) != []
+	assert slept == []
+
+
 def test_frame_times_held_by_another_program_run_no_step_and_change_nothing(tmp_path, monkeypatch):
 	folder = recording(tmp_path)
 	triggered(folder)

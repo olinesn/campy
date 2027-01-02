@@ -58,6 +58,11 @@ _SYSTEM_REQUIRED = 1
 _EXECUTION_REQUIRED = 3
 
 
+# How long the command that keeps the computer awake is watched for a refusal, before it counts as held. The tests shorten it
+# (CAMPY_TEST_AWAKE_S, seconds; tests/conftest.py); nothing else sets it
+REFUSED_S = float(os.environ.get("CAMPY_TEST_AWAKE_S") or 0.5)
+
+
 class KeepAwake:
 	# with KeepAwake(): ... keeps the computer awake inside the block.
 	# whole=False asks only that this process not be throttled (Windows), as
@@ -157,7 +162,7 @@ class KeepAwake:
 			stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 		# A lock refused (systemd-inhibit: "Access denied") ends the command at once
 		try:
-			process.wait(timeout=0.5)
+			process.wait(timeout=REFUSED_S)
 		except subprocess.TimeoutExpired:
 			process.stderr.close()
 			self._process = process

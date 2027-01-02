@@ -1,4 +1,4 @@
-import os, shutil, subprocess, sys, time, warnings
+import os, shutil, socketserver, subprocess, sys, time, warnings
 
 import pytest
 from hypothesis import HealthCheck, Phase, settings
@@ -17,6 +17,16 @@ settings.register_profile("explore", max_examples=5000, derandomize=False, deadl
 # the same inputs as ci, so the same verdicts, sooner
 settings.register_profile("mutation", parent=settings.get_profile("ci"), phases=set(Phase) - {Phase.shrink})
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
+
+# Waits that no test needs at their full length, several hundred of each in a run (2 January 2027: about 4 minutes of the workers'
+# time on Linux). Set before campy is imported, and the programs the tests start inherit them.
+# keepAwake watches the command it starts for a refusal for 0.5 s (campy/keepawake.py): tests/test_keepawake.py, which tests
+# that, puts the 0.5 s back. SpikeGLX gets 3 s to close its last file (campy/devices.py): its stand-in closes it at once
+os.environ.setdefault("CAMPY_TEST_AWAKE_S", "0.05")
+os.environ.setdefault("CAMPY_TEST_SGLX_CLOSE_S", "0.1")
+# A server's shutdown() returns when its serve_forever next looks, twice a second by default: the servers in the tests' own
+# processes (a stand-in for GitHub, the panel, calibrat3's) look 20 times
+socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKETCH = os.path.join(os.path.dirname(HERE), "campy", "trigger", "trigger.ino")
@@ -139,12 +149,15 @@ def copies_end_with_their_test(monkeypatch):
 
 # The files whose tests CI runs in the CPU-heavy job, once the heavy tests are done, so that a platform's two jobs take about
 # as long as each other: on Windows, the slowest, the main job took 10:52 and the heavy one 4:17; with these moved, 7:44 and
-# 7:14 (28 December 2026). Most of them wait more than they compute, as the main job's do; the random-input ones are here for
-# Windows, where they take five times as long as on Linux. Nothing here may need ffprobe or nireyecam, which only the main job
+# 7:14 (28 December 2026). By 2 January 2027 they took 12.2 and 7.9 minutes there, and six more files moved (the last two lines).
+# Many of them wait more than they compute, as the main job's do; those that compute (random inputs, whole recordings made up)
+# are here for Windows, where they take up to five times as long as on Linux. Nothing here may need ffprobe or nireyecam, which only the main job
 # installs. When tools/ci_time.py's weekly look says a job has grown, move a file: each job's log ends with its tests of 1 s
 # or more
 LATER = {"test_avisoft.py", "test_chronic_control.py", "test_copycheck.py", "test_ffmpeg_restart.py", "test_labsync.py",
-	"test_labsync_properties.py", "test_recorderkeep.py", "test_triggercheck_properties.py", "test_watch_acquire.py"}
+	"test_labsync_properties.py", "test_recorderkeep.py", "test_triggercheck_properties.py", "test_watch_acquire.py",
+	"test_align_replug_breaks.py", "test_align_replug_properties.py", "test_boardcoverage_breaks.py", "test_calibrationstore_breaks.py",
+	"test_moved_cameras.py", "test_syncmatch.py"}
 
 # campy's installer (campy/updater.py): in jobs of their own. Every test of these files makes a real environment, and is marked
 # heavy; those marked alone too run in one more job, one at a time. Each job is stopped after 20 minutes: on Windows, the slowest,
