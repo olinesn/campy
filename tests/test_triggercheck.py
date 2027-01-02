@@ -831,6 +831,69 @@ def test_two_pauses_of_half_periods_are_as_long_for_a_camera_that_saw_neither_en
 	assert [(c["trigger_check"], c["last_trigger"]) for c in cams.values()] == [("passed", 606.0)] * 2
 
 
+def numbers_apart(root, kept):
+	"""How far apart the cameras' trigger numbers of one pulse are at most. kept: {camera: which pulses it has a frame for}."""
+	got = {}
+	for name, keep in kept.items():
+		for pulse, row in zip(np.flatnonzero(keep).tolist(), aligned(root, name)):
+			got.setdefault(pulse, set()).add(int(row["trigger"]))
+	return max(max(x) - min(x) for x in got.values())
+
+
+def paused_cameras(root, pauses, missed, n=601, **how):
+	"""Cameras on a trigger paused for so many periods after a pulse ({place from 0: periods}), each lacking these pulses."""
+	gaps = np.ones(n - 1)
+	for at, periods in pauses.items():
+		gaps[at] = periods
+	pulses = np.concatenate([[0], np.cumsum(gaps)]) * PERIOD
+	kept = {}
+	for i, (name, lost) in enumerate(missed.items()):
+		kept[name] = np.ones(n, bool)
+		kept[name][np.r_[lost].astype(int)] = False
+		camera(root, name, pulses[kept[name]], ppm=0.0, lag_s=0.0078 if i % 2 else 0.006, seed=i, **how)
+	return pulses, kept
+
+
+def all_as_one(root, kept):
+	s = align.Run(str(root), log=lambda *_: None)
+	assert {c["trigger_check"] for c in s["cameras"].values()} == {"passed"}, {n: c.get("trigger_check_why") for n, c in
+		s["cameras"].items()}
+	assert numbers_apart(root, kept) == 0
+
+
+@pytest.mark.parametrize("at", [60, 141, 170, 201, 300])
+def test_a_camera_that_missed_a_stretch_across_an_uneven_pause_is_as_good_as_the_others(tmp_path, at):
+	# 3.5 periods, which one clock takes for 3 and the next for 4. CamC, with the most frames, lacks 200 pulses around it (from
+	# at on), and had counted the pause for all of them: when it lay far from the middle of its gap, the others didn't find
+	# theirs in it, and CamC was unconfirmed (found by a property test, 30 December 2026)
+	_, kept = paused_cameras(tmp_path, {60: 3.0, 340: 3.5}, {"CamA": [100, 150, 220, *range(401, 601)], "CamB": [0, *range(401, 601)],
+		"CamC": range(at, at + 200)})
+	all_as_one(tmp_path, kept)
+
+
+def test_a_pause_all_but_whole_after_an_uneven_one_is_one_length(tmp_path):
+	# A camera counts on with what the pause before was off: 207.97 periods were 207 for one and 208 for the next
+	_, kept = paused_cameras(tmp_path, {90: 37.52, 280: 207.97, 400: 15.53, 530: 8.5}, {"CamA": range(401, 515), "CamB": range(88, 265),
+		"CamC": [*range(82, 92), *range(241, 345)], "CamD": range(531, 560)})
+	all_as_one(tmp_path, kept)
+
+
+def test_two_pauses_in_one_cameras_gap_while_another_was_away_are_counted_alike(tmp_path):
+	# No camera sees the first pause itself: CamB comes back only between the two, and CamA after both
+	_, kept = paused_cameras(tmp_path, {300: 40.5, 380: 27.5}, {"CamA": range(290, 390), "CamB": range(250, 320)})
+	all_as_one(tmp_path, kept)
+
+
+def test_a_camera_on_a_clock_of_its_own_fills_no_pause(tmp_path):
+	# As fast as the trigger to 0.3 %, and with frames all through its pauses: the other cameras still count those alike
+	pulses, kept = paused_cameras(tmp_path, {150: 40.5, 300: 33.5, 450: 21.5}, {"CamA": range(140, 180), "CamB": range(430, 452),
+		"CamC": []})
+	camera(tmp_path, "Free", np.arange(0.004, pulses[-1], PERIOD * 1.003), seed=9)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert [cams[n]["trigger_check"] for n in kept] == ["passed"] * 3 and cams["Free"]["trigger_check"] != "passed", cams
+	assert numbers_apart(tmp_path, kept) == 0
+
+
 # ------------------------------------------------------------------ the files
 
 def test_an_earlier_aligned_csv_of_a_refused_camera_is_set_aside(tmp_path):

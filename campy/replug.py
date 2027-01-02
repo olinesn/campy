@@ -169,11 +169,6 @@ def Rows(cam):
 	return np.array([j["row"] for j in cam.get("joins", ())], np.int64)
 
 
-def Gone(cam):
-	"""How many frames a camera would have had, by its numbers, while it was unplugged."""
-	return sum(j["first"] - j["last"] - 1 for j in cam.get("joins", ()))
-
-
 def Settle(cams, record):
 	"""The pulses in each join's step, into the camera's count (k). cams: those that have a count (align.CountTriggers)."""
 	replugged = [c for c in cams if c.get("joins")]
