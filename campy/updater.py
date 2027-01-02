@@ -1366,9 +1366,12 @@ def Builds(job, envs, run, fresh, say, log):
 	(job["tools"]), since the newest ones may do for the new version and no longer for the one before, which is the way back.
 	"""
 	side, where, aside = job["side"], os.path.join(Where(job["to"]["folder"]), "tools"), os.path.join(job["folder"], "tools")
-	sets, used = Tools(where, aside, run, fresh, say, log), {}
+	sets, used, did = Tools(where, aside, run, fresh, say, log), {}, []
 	def tried(version, folder, links):
 		for asked in envs:
+			recipe = BuiltBy(version["folder"], asked["python"])
+			if version is other and recipe in (Read(os.path.join(links, "built.json")) or []):
+				continue # it was installed with these once, mostly as it was switched to
 			trial = os.path.join(job["folder"], "trial")
 			try: # --ignore-installed: what is there is neither looked at nor taken out
 				Pip(asked["run"], "install", "--ignore-installed", "--no-user", "--prefix", trial, *Offline(links), "-e", ".", log=log, cwd=folder)
@@ -1376,6 +1379,7 @@ def Builds(job, envs, run, fresh, say, log):
 				return "campy {} can't be installed in {} (Python {})".format(version["version"], asked["label"], asked["python"]), e
 			finally:
 				shutil.rmtree(trial, ignore_errors=True)
+			did.append((links, recipe))
 		return None
 	to, other = Goal(job), Other(job)
 	for which, version in ((side, to), ("from" if side == "to" else "to", other)):
@@ -1395,8 +1399,8 @@ def Builds(job, envs, run, fresh, say, log):
 			job["notes"].append("{} again, with what there is now to install it with: there may be no way back to it. {}".format(*error))
 			used[which] = sets[0]
 	shutil.rmtree(os.path.join(job["folder"], "other"), ignore_errors=True)
+	keep = os.path.join(where, SetOf(aside))
 	if aside in used.values(): # the newer ones did it: they are kept, for every later switch
-		keep = os.path.join(where, SetOf(aside))
 		os.makedirs(keep, exist_ok=True)
 		for path in Inside(aside): # (in one step: it may be another disk)
 			there = os.path.join(keep, os.path.basename(path))
@@ -1405,6 +1409,24 @@ def Builds(job, envs, run, fresh, say, log):
 			os.replace(there + ".part", there)
 		used = {which: keep if links == aside else links for which, links in used.items()}
 	job["tools"] = used
+	for links in set(used.values()):
+		path = os.path.join(links, "built.json")
+		try:
+			Write(path, sorted(set(Read(path) or []) | {recipe for at, recipe in did if at == links or at == aside and links == keep}), mode=0o644)
+		except OSError: # it only saves a trial
+			pass
+
+
+def BuiltBy(folder, python):
+	"""What decides whether a campy can be built with a set of tools: its setup.py (and pyproject.toml), and the version of Python."""
+	said = hashlib.sha256()
+	for name in ("setup.py", "pyproject.toml"):
+		try:
+			with open(os.path.join(folder, name), "rb") as f:
+				said.update(name.encode() + f.read())
+		except OSError:
+			pass
+	return "{} {}".format(said.hexdigest(), python)
 
 
 def CopyOf(folder, to):

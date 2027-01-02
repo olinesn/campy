@@ -90,11 +90,15 @@ def test_a_version_that_cant_be_installed_again_is_said_before_it_is_left(world)
 
 def test_build_tools_that_are_here_already_arent_kept_twice(world): # noqa: F811
 	world.Env()
+	trials = []
 	for version in ("99.1.0", "99.2.0"):
 		world.Release(version)
 		job = world.Prepare(version)
+		with open(os.path.join(job["folder"], "log.txt"), encoding="utf-8") as f:
+			trials.append(sum("--prefix" in line and line.startswith("> ") for line in f))
 	kept, = world.Folder("tools").iterdir()
-	assert job["tools"] == {"from": str(kept), "to": str(kept)} and len(list(kept.iterdir())) == 2
+	assert job["tools"] == {"from": str(kept), "to": str(kept)} and sum(path.suffix == ".whl" for path in kept.iterdir()) == 2
+	assert trials == [2, 1] # the one in use is tried once with them, not each time
 	assert not os.path.exists(os.path.join(job["folder"], "other")) # the copy that the one in use was tried from
 
 
