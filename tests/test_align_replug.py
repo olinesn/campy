@@ -26,12 +26,13 @@ RECORDS = ["external", "arduino", "box", "pico", "ratcam"]
 
 
 def replugged(root, name, pulses, gone, ppm=-15.0, seed=1, lag_s=0.006, fps=60, others=True, say=True, late=(), pc_ppm=PC_PPM,
-		had=None):
+		had=None, notes=False):
 	"""
 	A camera's folder. gone: [(the last frame before it was unplugged, its first back)], as places in pulses (from 1), which
 	are the other cameras' frame numbers. others: whether one was recording to number it by, or that one's number for a place.
 	had: the places it took a frame of while it was plugged in (every one). say: metadata.csv's
-	cameraReconnects, which a recording that was killed doesn't have. late: [(place, s)] frames that reached the computer late.
+	cameraReconnects, which a recording that was killed doesn't have. notes: its replugs.csv, which one from before campy wrote
+	them down as they happen doesn't have either. late: [(place, s)] frames that reached the computer late.
 	Returns the place in pulses of each of its frames.
 	"""
 	rng = np.random.default_rng(seed)
@@ -69,7 +70,13 @@ def replugged(root, name, pulses, gone, ppm=-15.0, seed=1, lag_s=0.006, fps=60, 
 		newest = pulse.Add(h, stamp)
 		rows.append((number, stamp, h))
 	times = frametimes.FrameTimes(str(folder), fps)
+	if notes: # as unicam.GrabFrames
+		times.Begin()
+	came = {r[1]: r for r in resumed}
 	for row in rows:
+		if notes and row[0] in came:
+			times.Gone(came[row[0]][0])
+			times.Back(*came[row[0]])
 		times.Add(*row)
 	times.Close()
 	assert times.error is None

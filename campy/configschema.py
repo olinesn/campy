@@ -304,7 +304,7 @@ SETTINGS = [
 			record on. Its video, frametimes.npy and live feed go on from the trigger pulse it comes back on: \
 			the frames while it was gone are a gap in its frame numbers, as dropped frames are, and its \
 			timestamps are carried on across the gap, so campy-align puts every later frame on its pulse. \
-			metadata.csv's cameraReconnects says when. False ends its recording when it is unplugged, as \
+			replugs.csv says when, as it happens, and metadata.csv's cameraReconnects at the end. False ends its recording when it is unplugged, as \
 			before. See docs/alerts.md."),
 	Setting("restartFfmpeg", False, bool, section=ALERTS, per_camera=ONE,
 		help="When a camera's ffmpeg stops mid-recording (killed, crashed, an encoder error), start a new \

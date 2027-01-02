@@ -20,6 +20,7 @@ campy/openephys.py
 campy/align.py
 campy/triggercheck.py
 campy/replug.py
+campy/replugnotes.py
 campy/match.py
 campy/segments.py
 campy/synctest.py

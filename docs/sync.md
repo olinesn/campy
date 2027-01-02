@@ -355,7 +355,8 @@ The camera is `unconfirmed` when none can say. The other cameras are not held ag
 - its frames just before or just after are too few (about a second is needed), or all of them reached the computer late (it was held up just then), or later than its frames did earlier, by a third of a period or more, for good or for some seconds just then;
 - every camera was gone at once, while the trigger paused for no whole number of periods;
 - the only cameras left had no frame for more than 2.5 hours of that time themselves;
-- the recording stopped without closing, and nothing tells a camera that was gone from one whose frames only came late (below).
+- the recording stopped without closing, has no `replugs.csv`, and nothing tells a camera that was gone from one whose frames only came late (below);
+- its `replugs.csv` is damaged, or says that it was unplugged when its `metadata.csv`, in a recording that closed, doesn't.
 
 Every time in this is taken from frames that reached the computer on time. A frame is only ever late, never early, so two half seconds of frames that were equally quick say when the ones near them were taken. Frames that are seen to have been late place nothing: not the camera that was gone, nor another one by it, nor how fast a camera's clock runs.
 
@@ -363,9 +364,26 @@ A camera that was unplugged before its first frame is placed the same way, by th
 
 **What it can't see:** frames that take longer to arrive once the camera is back, by about a whole period (16.7 ms at 60 fps, 5 ms at 200), as from a slower USB port. They look like frames of the next pulse, and the camera passes one trigger off. Plug it back into the port it came from. The same goes for any stretch between two replugs in which every frame came equally late, and for frames that came a period or two late in the last minutes before the camera was unplugged, when it had few on time before those.
 
-A recording that stopped without closing (a power cut) doesn't say in `metadata.csv` that a camera was unplugged. `campy-align` still sees it: the step that campy put into the camera's timestamps is a whole number of 1/`frameRate`, exactly, and a camera's own clock seldom makes one that exact. At 50, 80, 100 or 200 frames a second it can do so often. So when the camera's frames also come later from there on, the other cameras have to agree that it was gone: they had few frames meanwhile, as the trigger paused, or its frame number went on as theirs did. If they had frames all along that its number doesn't count, it was never gone, and its frames only came late. The only camera of such a recording is `unconfirmed` then. When campy also dropped the camera's last frames before it was gone or its first ones after, that sign is lost. The camera's frames then come later from there on if the trigger paused meanwhile, and it is marked `unconfirmed`.
+**A recording that stopped without closing** (a power cut, campy killed) doesn't say in `metadata.csv` that a camera was unplugged: that goes in at the end. So campy (the versions after 2.14.0) also writes it down as it happens, in a small text file in each camera's folder, `replugs.csv`:
 
-In such a recording, a camera whose first frame isn't number 1, while another camera's has a lower number, is placed by when its frames came too: it may have been unplugged before it.
+```
+campy replugs,1                  written as the camera starts: this recording notes each time it is unplugged
+gone,1200                        unplugged, after its frame 1200
+back,1200,1382,6.067,45.25       back: its last frame before, its first after, the seconds gone, and what campy adds to its timestamps since (s)
+```
+
+In such a recording `campy-align` goes by that file, and works nothing out from the frame times:
+
+- **The first line and nothing else:** the camera was never unplugged. Its frame numbers are right, also when its first frames are missing because campy dropped them or an ffmpeg that stopped lost them.
+- **`gone` and `back`:** it is placed as in a recording that closed, by the other cameras, or it is `unconfirmed`. So are cameras that were lost together, through one USB hub.
+- **`gone` alone:** the camera hadn't come back, and its frames up to then are good. If it has later frames all the same, it did come back and the second note is missing: the first of those frames is where.
+- **No file, or an empty one:** nothing is known, and `campy-align` works it out as for an older recording (below).
+
+Each note is on the disk itself before the times of any frame after it are. (The video doesn't wait: after a power cut it can hold frames from after the camera came back that no other file has.) If the disk won't take a note, campy says so and tries again. If the camera is back and there is still no note, campy empties the file, so that it never says less than what happened. If that fails too, that camera's new frame times wait in memory until one of the two works, or until the recording ends: then `metadata.csv` has it. A disk that can't say when something is surely on it (some network and virtual machine shares) gets an empty file from the start, and campy says so. A disk that could say so at the start and answers that it can't as the recording ends (a server that changes its answer, say; not one that fails) gets those frame times all the same: if the power fails within seconds of that, the file can say less than what happened. The same goes, in any power cut, for a disk that says it has written something while it still holds it in a memory of its own. Nothing in the recording would show either.
+
+A recording from before that file is harder. `campy-align` still sees that a camera was unplugged: the step that campy put into the camera's timestamps is a whole number of 1/`frameRate`, exactly, and a camera's own clock seldom makes one that exact. At 50, 80, 100 or 200 frames a second it can do so often. So when the camera's frames also come later from there on, the other cameras have to agree that it was gone: they had few frames meanwhile, as the trigger paused, or its frame number went on as theirs did. If they had frames all along that its number doesn't count, it was never gone, and its frames only came late. The only camera of such a recording is `unconfirmed` then. When campy also dropped the camera's last frames before it was gone or its first ones after, that sign is lost. The camera's frames then come later from there on if the trigger paused meanwhile, and it is marked `unconfirmed`.
+
+In such an older recording, a camera whose first frame isn't number 1, while another camera's has a lower number, is placed by when its frames came too: it may have been unplugged before it. When no camera there can place it, it is `unconfirmed`, also if campy had only dropped its first frames.
 
 A recording aligned by campy 2.14.0 or older, with a camera that was unplugged while the trigger paused or for minutes: run `campy-align` on it again.
 

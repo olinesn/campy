@@ -16,6 +16,7 @@ Each run of `campy-acquire` records into a new folder inside `videoFolder`, name
     hosttimes.npy             when each frame reached the computer
     frametimes.mat            the same as frametimes.npy, for MATLAB
     metadata.csv              the camera's settings and totals
+    replugs.csv               each time the camera was unplugged and came back, written as it happens
   Camera1/ ...
 ```
 

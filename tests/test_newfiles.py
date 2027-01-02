@@ -29,7 +29,7 @@ from test_emu import write_clip
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CAMERA_FILES = ("0.mp4", "frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv",
-	"ratcam_frames.csv", "ratcam_sync.csv")
+	"replugs.csv", "ratcam_frames.csv", "ratcam_sync.csv")
 
 
 def config(tmp_path, folder, preflight="off", recTimeInSec=1, name="config.yaml", session=False, video="0.mp4"):
@@ -170,7 +170,7 @@ def test_a_calibration_video_goes_into_calibration_images():
 		videoFilename="0-calibration.mp4")
 	assert newfiles.VideoPath(p) == os.path.join("data", "test", "Camera0", "calibration_images", "0-calibration.mp4")
 	assert newfiles.CameraFiles(p)[1:] == [os.path.join("data", "test", "Camera0", name)
-		for name in ("frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv")]
+		for name in ("frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv", "replugs.csv")]
 	# A folder named calibration does not make one
 	p.update(videoFolder=os.path.join("data", "calibration"), videoFilename="0.mp4")
 	assert newfiles.VideoPath(p) == os.path.join("data", "calibration", "Camera0", "0.mp4")
@@ -649,7 +649,7 @@ def test_check_camera(tmp_path):
 		newfiles.CheckCamera(p)
 
 
-@pytest.mark.parametrize("existing", ["0.mp4", "frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv"])
+@pytest.mark.parametrize("existing", ["0.mp4", "frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv", "replugs.csv"])
 def test_a_camera_writes_over_no_file(tmp_path, monkeypatch, existing):
 	# The camera's own writers, without campy-acquire's checks before them:
 	# each refuses a file that holds something

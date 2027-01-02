@@ -17,8 +17,8 @@ and sleap-anipose look for a camera's calibration video. The camera's other
 files stay in <cameraName>/.
 
 A recording writes, for each camera, into <videoFolder>/<cameraName>/: its
-video (videoFilename), frametimes.npy, hosttimes.npy, frametimes.mat and
-metadata.csv, and for a RatCam ratcam_frames.csv and ratcam_sync.csv; after
+video (videoFilename), frametimes.npy, hosttimes.npy, frametimes.mat,
+metadata.csv and replugs.csv (campy/replugnotes.py), and for a RatCam ratcam_frames.csv and ratcam_sync.csv; after
 an ffmpeg restart (restartFfmpeg) also segments.csv and the video's later
 parts (0.part2.mp4, ...: campy/segments.py); and trigger.json, session.json
 (campy/manifest.py) and alerts.log (campy/watch.py) into videoFolder.
@@ -48,7 +48,7 @@ There is no setting to turn this off: a new recording goes into a new
 videoFolder, or the old one is moved away first.
 """
 
-import contextlib, glob, io, os, re, time
+import contextlib, errno, glob, io, os, re, time
 
 # metadata.csv is written as UTF-8, whatever the computer's own encoding, so that a path or name with
 # é, ü or µ in it reads back the same on every computer. One written before that, on Windows, is in
@@ -92,6 +92,7 @@ NOT_A_RECORDING = "NOT_A_RECORDING.txt"
 ALERTS_FILE = "alerts.log" # what the recording watch found: watch.Watch. Its alone: campy-session's devices' watch writes
 # alerts-devices.log (devicewatch.LOG) and campy-watch alerts-live.log, which are no files of the recording's
 RATCAM_FILES = ("ratcam_frames.csv", "ratcam_sync.csv") # ratcam.Logs
+REPLUGS_FILE = "replugs.csv" # each time the camera was unplugged, as it happens: replugnotes.Notes
 SEGMENTS_FILE = "segments.csv" # segments.SEGMENTS_FILE (segments imports this module, so not the other way)
 # campy-box's logs in a recording's folder, as campy-session starts it (its --out): <BOX_LOGS>.events.jsonl,
 # .json, .cameras.json (the camera pulses' start, which campy-align reads), ...
@@ -155,7 +156,7 @@ def VideoPath(cam_params):
 
 def CameraFiles(cam_params):
 	# Every file one camera's recording writes
-	names = ["frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv"]
+	names = ["frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv", REPLUGS_FILE]
 	if cam_params.get("cameraMake") == "ratcam":
 		names += list(RATCAM_FILES)
 	return [VideoPath(cam_params)] + [os.path.join(CameraFolder(cam_params), name) for name in names]
@@ -487,6 +488,25 @@ def Replace(path, mode="w", **kwargs):
 		except OSError:
 			pass
 		raise
+
+
+# What os.fsync says on a file system that can't flush a file, or a folder (some network and virtual machine shares)
+NO_FLUSH = {errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
+def OnDisk(path):
+	"""Has a file that was written and closed, and its name in its folder, on the disk itself, for a power cut. (Windows writes
+	a folder's list of names by itself, and opens none.) Raises OSError when it can't; not on a file system that has no such thing
+	(NO_FLUSH): the file is written there all the same."""
+	for at in (path,) if os.name == "nt" else (path, os.path.dirname(os.path.abspath(path))):
+		handle = os.open(at, os.O_RDWR if os.name == "nt" else os.O_RDONLY)
+		try:
+			os.fsync(handle)
+		except OSError as e:
+			if e.errno not in NO_FLUSH:
+				raise
+		finally:
+			os.close(handle)
 
 
 def Take(path):

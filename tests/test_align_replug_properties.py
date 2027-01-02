@@ -20,6 +20,7 @@ from hypothesis import strategies as st
 from test_align import HOST0
 from test_align_replug import replugged, triggers
 from test_align_replug_breaks import closed, stall
+from test_align_replug_notes import note
 from test_triggercheck import camera
 from test_triggercheck_properties import PPM, RECORDS, blind, good, pulses_of, run, said_blind, worst, write_record
 
@@ -32,8 +33,9 @@ def without(root):
 
 
 @pytest.mark.parametrize("record", RECORDS)
-@given(data=st.data(), n=st.integers(0, 3), twice=st.booleans(), say=st.sampled_from([True, True, True, False]))
+@given(data=st.data(), n=st.integers(0, 3), twice=st.booleans(), say=st.sampled_from([True, True, "notes", "notes", False]))
 def test_a_replugged_camera_is_on_its_pulses_or_said(data, record, n, twice, say):
+	# say: metadata.csv's word on it, as the recording closed; its replugs.csv alone, when it was killed ("notes"); or nothing
 	pulses, bouts = data.draw(pulses_of(record))
 	cams = [data.draw(good(pulses, record)) for _ in range(n)]
 	keep, ppm, _, lag = data.draw(good(pulses, record))
@@ -52,7 +54,10 @@ def test_a_replugged_camera_is_on_its_pulses_or_said(data, record, n, twice, say
 		names = ["Cam{}".format(i) for i in range(n)]
 		for i, (k, its_ppm, jitter, its_lag) in enumerate(cams):
 			camera(root, names[i], pulses[k[0]], ppm=its_ppm, jitter_s=jitter, lag_s=its_lag, seed=i, pc_ppm=pc)
-		places = replugged(root, "Back", pulses, gone, ppm=ppm, lag_s=lag, others=number, say=say, pc_ppm=pc, had=keep[0])
+			if say == "notes":
+				note(root, names[i])
+		places = replugged(root, "Back", pulses, gone, ppm=ppm, lag_s=lag, others=number, say=say is True, pc_ppm=pc, had=keep[0],
+			notes=say == "notes")
 		write_record(root, record, pulses, bouts, names + ["Back"], pc)
 		said = run(root)
 		mine = np.zeros(len(pulses), bool)

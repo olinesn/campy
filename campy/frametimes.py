@@ -44,10 +44,15 @@ rows the files do have are the video's first frames, one for one. Before,
 the first failed write stopped every later one for the rest of the
 recording, without a failure: frametimes.npy ended there while the video
 went on, and campy exited 0.
+
+The same thread writes replugs.csv (campy/replugnotes.py): each time the
+camera was unplugged, on the disk before the frame times of any frame after
+it. Those wait in memory, as after a failed write, while that can be
+neither written nor taken back.
 """
 import collections, logging, os, queue, struct, threading, time
 import numpy as np
-from campy import newfiles
+from campy import newfiles, replugnotes
 from campy.utils.utils import Say, ErrorText
 
 HEADER_BYTES = 128 # the whole .npy header: a multiple of 64, as numpy writes it, with room for any shape
@@ -351,6 +356,26 @@ class FrameTimes:
 		self.error = None # once closed: what the files lack, or None when they have every frame of the video
 		self.saved = (0, 0) # once closed: the rows each file holds
 		self.writer = Writer("frametimes " + self.name, "the frame times in {}".format(folder))
+		self.notes = replugnotes.Notes(folder, self.name) # the writer thread's, once Begin is done
+
+	def Begin(self):
+		# Before the first frame, on the camera's thread: replugs.csv says that it notes each time the camera is unplugged
+		self.notes.Begin()
+
+	def Gone(self, last):
+		# The camera is unplugged (cameraReconnect), after its frame last. The frames before it go in first, in a batch of
+		# their own: the ones after it may have to wait for its note
+		self.Write()
+		self.writer.Do(self.notes.Gone, last)
+
+	def Away(self):
+		# While it is gone, about every second: a note that could not be written is tried again
+		if self.notes.pending:
+			self.writer.Do(self.notes.Try)
+
+	def Back(self, last, first, seconds, offset):
+		# It is back: before its first frame is added
+		self.writer.Do(self.notes.Back, last, first, seconds, offset)
 
 	def Add(self, frameNumber, timeStamp, hostTime):
 		if self.first is None:
@@ -382,10 +407,12 @@ class FrameTimes:
 
 	def Flush(self):
 		# Writes the frames waiting, file by file, first made with the first
-		# batch. One that fails keeps its frames waiting, for the next try.
-		failed = None
+		# batch. One that fails keeps its frames waiting, for the next try; so
+		# does a replug that is not on the disk yet (replugnotes.Notes.Safe).
+		safe = self.notes.Safe()
+		failed = None if safe else (newfiles.REPLUGS_FILE, self.notes.error)
 		for i, (file_name, dtype, rows) in enumerate(self.FILES):
-			if not self.waiting[i]:
+			if not self.waiting[i] or not safe:
 				continue
 			values = np.concatenate(self.waiting[i]) if len(self.waiting[i]) > 1 else self.waiting[i][0]
 			self.waiting[i][:] = [values]
@@ -425,7 +452,10 @@ class FrameTimes:
 		# Until every batch handed to the writer is in the files, or waiting
 		self.writer.Wait()
 
-	def Close(self, keep=None, drop=()):
+	def Close(self, keep=None, drop=(), tell=None):
+		# tell: a function that has metadata.csv say each time the camera was
+		# unplugged, on the disk, and says whether it does: asked when frames
+		# still wait because replugs.csv can't.
 		# keep: how many frames to keep, from the first, when the video took
 		# fewer than were added (its ffmpeg stopped). The rest are dropped from
 		# both files. None keeps them all. drop: the places (0 = the first
@@ -445,6 +475,10 @@ class FrameTimes:
 				break
 			time.sleep(CLOSE_WAIT_S)
 			self.Flush()
+		if any(self.Waiting()) and not self.notes.Safe() and tell is not None and tell():
+			self.notes.Elsewhere()
+			self.Flush()
+		self.notes.Close()
 		if keep is not None and keep < self.count:
 			self.count = max(0, int(keep))
 		drop = sorted(set(int(p) for p in drop or () if 0 <= int(p) < self.count))
