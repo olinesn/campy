@@ -683,7 +683,7 @@ def PushTo(to, now=time.time, instead=None, decided=False):
 				Record({"kind": item["kind"], "folder": item["folder"], "recording": RecordingId(item), "calibration_sha256":
 					item["calibration_sha256"], "to": to, "where": where, "noted": item.get("noted", False), "judged": item.get("judged", True),
 					"without": item.get("without"), "closed": item.get("closed"), "at": post.Stamp(now()),
-					"own_disk": OwnDisk(to), "rig": item["rig"]})
+					"own_disk": OwnDisk(to)})
 				Done(item)
 				continue
 			except Away as e:
@@ -953,8 +953,9 @@ def NotLive(where, path, setting=None):
 		mine = (Options(setting) or {}).get("rig")
 	except ValueError:
 		mine = None # the config's own check has said so
-	rigs = {Clean(mine or platform.node())} | {e["rig"] for e in Stored() if e.get("rig")} # (what was stored from here)
-	return "" if said.get("rig") in rigs else "{} (its newest is {}'s)".format(NOT_LIVE.format(where), said.get("rig"))
+	# (Not by what was stored from here: that can be another rig's recording, calibrated on this computer)
+	return "" if said.get("rig") in (Clean(mine or ""), Clean(platform.node())) else "{} (its newest is {}'s)".format(
+		NOT_LIVE.format(where), said.get("rig"))
 
 
 NOT_LIVE = "{} is a shared folder with every rig's calibrations (post: store_calibrations:), so live tracking could take " \

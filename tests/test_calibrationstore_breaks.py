@@ -1042,19 +1042,17 @@ def Live(tmp_path, where, setting=None):
 		return shown[0], str(e)
 
 
-@pytest.mark.parametrize("known_by", ["what was stored from here", "the config's name for it", "the computer's name"])
+@pytest.mark.parametrize("known_by", ["the config's name for it", "the computer's name"])
 def test_a_rigs_own_calibration_copied_back_from_the_share_can_be_used(tmp_path, calibrat3, share, monkeypatch, known_by):
 	# Its disk was replaced, say. The rig's own folder was then "a shared folder with every rig's calibrations"
 	own, setting = Folder(tmp_path, "rig's own"), None
 	Make(Recorded(tmp_path), calibrat3, share)
 	shutil.copytree(share / NAME, own / NAME)
-	if known_by != "what was stored from here": # (a new disk: no notes)
-		monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "new disk"))
-		assert Live(tmp_path, own)[0] == "block"
-		if known_by == "the config's name for it":
-			setting = {"to": str(share), "rig": "rig-a"}
-		else:
-			monkeypatch.setattr(store.platform, "node", lambda: "rig-a")
+	assert Live(tmp_path, own)[0] == "block" # stored from here, which says nothing: it can be another rig's recording
+	if known_by == "the config's name for it":
+		setting = {"to": str(share), "rig": "rig-a"}
+	else:
+		monkeypatch.setattr(store.platform, "node", lambda: "rig-a")
 	level, used = Live(tmp_path, own, setting)
 	assert level != "block" and used == str(own / NAME / "calibration.toml")
 
