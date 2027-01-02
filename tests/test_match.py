@@ -512,6 +512,52 @@ def test_the_disk_is_looked_at_while_a_whole_video_is_read_too(tmp_path, monkeyp
 	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json"]
 
 
+def test_what_ffmpeg_has_written_already_is_not_asked_for_again(tmp_path, monkeypatch):
+	# Two thirds of the first copy are there, and room for half of it is left: enough
+	Three(tmp_path)
+	Aligned(tmp_path)
+	free, real, looks = [1e12], subprocess.Popen, []
+	size = os.path.getsize(tmp_path / "Camera0" / "0.mp4")
+
+	go = tmp_path / "go"
+
+	def popen(command, **k): # it writes two thirds, and waits with the rest until the disk was looked at twice
+		if "+faststart" not in command or looks:
+			return real(command, **k)
+		looks.append(0)
+		return real([sys.executable, "-c", "import os, subprocess, sys, time\nwith open(sys.argv[-1], 'wb') as f:\n\tf.write(bytes({}))\n"
+			"while not os.path.exists(sys.argv[1]):\n\ttime.sleep(0.01)\nsys.exit(subprocess.call(sys.argv[2:]))".format(size * 2 // 3),
+			str(go), *command], **k)
+
+	def usage(path):
+		there = tmp_path / match.WRITING / "Camera0" / "0.matched.mp4"
+		if looks and looks[0] < 2 and there.exists() and there.stat().st_size >= size * 2 // 3:
+			looks[0] += 1
+			free[0] = match.KEEP_FREE_BYTES + size // 2
+			if looks[0] == 2:
+				go.touch()
+		return match.shutil._ntuple_diskusage(1, 1, free[0])
+
+	def log(text):
+		if text.startswith("Camera0: "):
+			free[0] = 1e12
+	monkeypatch.setattr(match.shutil, "disk_usage", usage)
+	monkeypatch.setattr(match.subprocess, "Popen", popen)
+	monkeypatch.setattr(match, "LOOK_EVERY_S", 0.05)
+	match.Run(str(tmp_path), log=log)
+	assert looks == [2] and Numbers(tmp_path / "matched" / "Camera0" / "0.matched.mp4") == All(30)
+
+
+def test_a_video_that_is_re_encoded_may_get_larger_and_room_is_asked_for_that(tmp_path, monkeypatch):
+	Camera(tmp_path, "Camera0", All(30))
+	Camera(tmp_path, "Camera1", All(30, 11))
+	Aligned(tmp_path)
+	size = sum(os.path.getsize(tmp_path / name / "0.mp4") for name in ("Camera0", "Camera1"))
+	monkeypatch.setattr(match.shutil, "disk_usage", lambda p: match.shutil._ntuple_diskusage(1, 1, match.KEEP_FREE_BYTES + size * 1.3))
+	with pytest.raises(match.MatchError, match="not enough free space"):
+		Match(tmp_path)
+
+
 def test_what_a_killed_run_left_does_not_keep_the_next_one_out_of_the_disk(tmp_path, monkeypatch):
 	# Measured before it was removed, 5 GB of a killed run's copies kept every later run out (red team, 30 December 2026)
 	Three(tmp_path)
@@ -1107,6 +1153,64 @@ def test_a_copy_that_is_gone_is_not_matched_already(tmp_path):
 		Match(tmp_path)
 	Match(tmp_path, force=True)
 	assert (tmp_path / "matched/Camera1/0.matched.mp4").exists()
+
+
+def test_a_copy_that_is_longer_than_it_was_made_is_not_whole(tmp_path):
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	with open(tmp_path / "matched/Camera1/0.matched.mp4", "ab") as f:
+		f.write(b"more")
+	with pytest.raises(match.MatchError, match="lacks a copy: --force"):
+		Match(tmp_path)
+
+
+def test_what_macos_and_windows_leave_there_by_themselves_stops_nothing(tmp_path):
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	for name in (".DS_Store", "Camera0/._0.matched.mp4", "Camera1/Thumbs.db", "desktop.ini"):
+		(tmp_path / "matched" / name).write_bytes(b"a picture of it")
+	Match(tmp_path, force=True)
+	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json", "matched"]
+	assert sorted(os.listdir(tmp_path / "matched")) == ["Camera0", "Camera1", "Camera2", "frames.csv", "matched.json"]
+
+
+def test_copies_that_cannot_be_removed_yet_are_still_known_for_ours_later(tmp_path, monkeypatch):
+	# A program plays one of them (Windows): matched.json stays with it, as it says which are campy-match's
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	real, aside = os.remove, tmp_path / match.REPLACED
+
+	def remove(path, **k):
+		if str(path) == str(aside / "Camera1" / "0.matched.mp4"):
+			raise PermissionError(13, "in use", str(path))
+		real(path, **k)
+	with monkeypatch.context() as m:
+		m.setattr(os, "remove", remove)
+		_, _, said = Match(tmp_path, force=True)
+	assert any("delete it by hand" in s for s in said)
+	assert sorted(p.relative_to(aside).as_posix() for p in aside.rglob("*") if p.is_file()) == ["Camera1/0.matched.mp4", "matched.json"]
+	Match(tmp_path, force=True)
+	assert not aside.exists()
+
+
+def test_a_process_that_cannot_be_looked_at_is_not_taken_for_ended(tmp_path, monkeypatch):
+	Three(tmp_path)
+	Aligned(tmp_path)
+	left = tmp_path / match.WRITING
+	left.mkdir()
+	(left / match.OWNER).write_text(json.dumps({"host": match.platform.node(), "pid": os.getpid(), "started": 1.0}))
+
+	def denied(pid):
+		raise match.psutil.AccessDenied(pid)
+	with monkeypatch.context() as m:
+		m.setattr(match, "psutil", type("psutil", (), {"Process": staticmethod(denied), "Error": match.psutil.Error,
+			"NoSuchProcess": match.psutil.NoSuchProcess, "pid_exists": staticmethod(match.psutil.pid_exists)}))
+		with pytest.raises(match.MatchError, match="another campy-match is making them now"):
+			Match(tmp_path)
+	assert (left / match.OWNER).exists()
 
 
 def test_a_folder_of_that_name_that_is_not_ours_is_never_touched(tmp_path):
