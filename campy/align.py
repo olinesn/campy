@@ -528,9 +528,11 @@ def SharedBy(lead, cam, lead_t, cam_t, theirs, mine, lead_settled, settled):
 	more = ((mine[gaps + 1] - theirs[after]) - (mine[gaps] - theirs[before])) / lead["period"]
 	seen &= np.abs(more - np.rint(more)) < UNSETTLED
 	seen &= np.searchsorted(back, after, side="right") == np.searchsorted(back, before, side="right") # there all along
+	steps, theirs = np.diff(cam["k"]), count[after] - count[before] + np.rint(more).astype(np.int64)
+	# It can round a pause the other way, no more: further apart, this camera's frames beside the gap all came late
+	seen &= np.abs(theirs - own[gaps]) < 1.5 + triggercheck.CLOCKS * own[gaps]
 	settled[gaps[seen]] = True
-	steps = np.diff(cam["k"])
-	steps[gaps[seen]] = (count[after] - count[before] + np.rint(more).astype(np.int64))[seen]
+	steps[gaps[seen]] = theirs[seen]
 	cam["k"] = np.concatenate([[0], np.cumsum(steps)])
 
 
@@ -579,9 +581,10 @@ def Starts(cams, period, ready=None):
 		c["ahead"] = 0 if c["ratcam"] or not len(c["frame"]) else max(0, int(c["frame"][0]) - 1)
 		if "anchor_ns" in c and not c.get("begun_late"):
 			c["anchor_ns"] -= c["ahead"] * period * 1e9
-	for c in cams:
-		if c.get("begun_late") and "anchor_ns" in c:
-			replug.Begin(c, cams, period)
+	known = [c for c in cams if not c.get("begun_late")]
+	for c in sorted((c for c in cams if c.get("begun_late") and "anchor_ns" in c), key=lambda c: c["anchor_ns"]):
+		replug.Begin(c, known, period)
+		known += [c] if c.get("begin_doubt") is None else []
 
 	anchored = [c for c in cams if "anchor_ns" in c]
 	armed = [c for c in anchored if c["ready"]]
