@@ -26,7 +26,7 @@ ALWAYS = ["main", "heavy"]
 INSTALLER = ["installs", "attacks", "newest", "solo"]
 
 # Files of docs/ that a test reads: a change to one is not docs only
-READ_BY_TESTS = {"docs/config-reference.md", "docs/quickstart.md", "docs/install.md"}
+READ_BY_TESTS = {"docs/config-reference.md", "docs/getting-started.md", "docs/quickstart.md", "docs/install.md"}
 # and the one that the installer's tests read, for its commands
 READ_BY_THE_INSTALLERS = {"docs/install.md"}
 
