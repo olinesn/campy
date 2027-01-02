@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from campy import align
-from test_align import aligned
+from test_align import aligned, ratcam
 from test_triggercheck import PERIOD, camera
 
 N = 3600 # a minute
@@ -75,3 +75,17 @@ def test_a_late_pulse_is_no_pause_for_a_camera_on_every_third_pulse(tmp_path):
 	number = {name: dict(zip(keep.tolist(), (int(r["trigger"]) for r in aligned(tmp_path, name)))) for name, keep in kept.items()}
 	for name in ("CamB", "CamC"):
 		assert {number["CamA"][pulse] - got for pulse, got in number[name].items() if pulse not in late} == {0}, name
+
+
+@pytest.mark.parametrize("how_many", [6, 36])
+def test_late_pulses_that_a_ratcam_recorded_make_no_camera_doubtful(tmp_path, how_many):
+	# Its pulses and the cameras' frames are counted alike, on two clocks: 12 such pulses once had every camera refused
+	late = np.arange(1, how_many + 1) * (3500 // (how_many + 1))
+	pulses = np.arange(N, dtype=float)
+	pulses[late] += np.random.default_rng(how_many).uniform(0.05, 0.95, how_many)
+	for i, name in enumerate(("CamA", "CamB")):
+		camera(tmp_path, name, pulses * PERIOD, ppm=10.0 * i, seed=i)
+	ratcam(tmp_path, "Eye", 1, N, duration_s=55.0, pulse_times=list(pulses * PERIOD))
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert {c["trigger_check"] for c in cams.values()} == {"passed"}, {n: c["warnings"] for n, c in cams.items()}
+	assert [off(tmp_path, name, late) for name in ("CamA", "CamB")] == [0, 0]

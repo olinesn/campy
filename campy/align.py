@@ -403,8 +403,8 @@ def OnBeat(ratio, clean, own=True):
 	late = (many <= IN_A_ROW) & (np.abs(took - np.rint(took)) <= clean) & (long[last] - long[first] < 2)
 	rows = np.flatnonzero(uneven)[np.repeat(late, many)]
 	start = np.repeat(time[first[late]], many[late])
-	# By where they end, each at its own pulse or after it, never before: 1.5 and 0.5 are 1 and 1, whatever the jitter
-	ratio[rows] = np.floor(time[rows + 1] - start + clean) - np.floor(time[rows] - start + clean)
+	# By where they end: 1.5 and 0.5 are 2 together, never 1 or 3. To the nearest, as triggercheck holds a count against the time
+	ratio[rows] = np.rint(time[rows + 1] - start) - np.rint(time[rows] - start)
 	uneven[rows] = False
 	uneven &= np.convolve(uneven, np.ones(9))[4:4 + len(ratio)] <= 3 # of the rest, many close together are a rate of its own
 	# A pause of 3.5 and its first frame half a period late are 4 and 0.5: a longer step beside such a short one is in it too
@@ -422,7 +422,7 @@ def OnBeat(ratio, clean, own=True):
 		# At either end of the recording, nothing says that a short one wasn't a late frame
 		pauses[pause] = abs(left) > clean and (ratio[pause] > paused or 0 < run[0] and run[-1] < len(ratio) - 1)
 		after[run >= pause] -= left # whole again, whichever way the pause itself is rounded
-		ratio[run] = np.diff(np.floor(after + clean), prepend=0)
+		ratio[run] = np.diff(np.rint(after), prepend=0) # by where they end
 		ratio[pause] += left if pauses[pause] else 0
 	return ratio, pauses
 

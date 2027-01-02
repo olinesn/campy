@@ -179,11 +179,12 @@ LATE = st.floats(0.05, 0.44) | st.floats(0.56, 0.95)
 
 
 @given(late=st.dictionaries(st.integers(2, 898), LATE, max_size=12), n=st.integers(2, 4),
-	lost=st.sampled_from([0, 0.01, 0.05]), pause=st.none() | st.integers(3, 60).map(lambda whole: whole + 0.5))
-@example(late={300: 0.3, 304: 0.7}, n=2, lost=0, pause=None)
-@example(late={300: 0.5, 600: 0.5}, n=3, lost=0.01, pause=None)
-@example(late={300: 0.5, 600: 0.5}, n=3, lost=0.01, pause=20.5)
-def test_a_pulse_that_came_late_is_one_pulse(late, n, lost, pause):
+	lost=st.sampled_from([0, 0.01, 0.05]), pause=st.none() | st.integers(3, 60).map(lambda whole: whole + 0.5), eye=st.booleans())
+@example(late={300: 0.3, 304: 0.7}, n=2, lost=0, pause=None, eye=False)
+@example(late={300: 0.5, 600: 0.5}, n=3, lost=0.01, pause=None, eye=False)
+@example(late={300: 0.5, 600: 0.5}, n=3, lost=0.01, pause=20.5, eye=False)
+@example(late={70 * i: 0.9 for i in range(1, 13)}, n=2, lost=0, pause=None, eye=True)
+def test_a_pulse_that_came_late_is_one_pulse(late, n, lost, pause, eye):
 	# A trigger timed by a program: now and then a pulse comes late, and the next one is on the beat again
 	late = {at: by for at, by in late.items() if abs(at - 450) > 8 and not any(0 < at - other < 4 for other in late)}
 	pulses = np.arange(900) * PERIOD
@@ -197,6 +198,8 @@ def test_a_pulse_that_came_late_is_one_pulse(late, n, lost, pause):
 			keep = np.flatnonzero(np.random.default_rng(i).random(900) >= lost)
 			camera(root, "Cam{}".format(i), pulses[keep], ppm=10.0 * i, seed=i)
 			number.append(keep)
+		if eye:
+			ratcam(root, "Eye", 1, 900, duration_s=pulses[-1] + 1, pulse_times=list(pulses))
 		said = run(root)
 		assert {c["trigger_check"] for c in said.values()} == {"passed"}, said
 		on_time = ~np.isin(np.arange(900), list(late))
