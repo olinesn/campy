@@ -813,6 +813,16 @@ def test_the_step_over_a_camera_unplugged_is_no_missed_pulses():
 	assert gaps.Add(134 / 30, 134) == 2 and gaps.missed == 2 # and pulses missed after it still are
 
 
+def test_frames_that_came_on_time_count_only_in_a_row():
+	# A camera that is back: its process reads its frames as they come once BACK_AGREE in a row came as soon as the soonest. Two
+	# read at once in each of several hold-ups are as late as each other, not on time
+	period = 1 / 60
+	resume, n = unicam.Resume(60, None, None, period, 0.0), unicam.BACK_AGREE
+	late = lambda *frames: [int(x * period * 1e9) for x in frames]
+	assert resume.Agree(late(5, 4, 3, *[0] * n)) and not resume.Agree(late(*[0, 2] * (n + 1)))
+	assert resume.Agree([]) and resume.Agree(late(0)) # nothing says, or no more came
+
+
 def test_a_camera_back_is_numbered_as_the_other_cameras():
 	# unicam.FrameNumberBack: by the other cameras' newest frames within a second (the median), else its own last
 	period = 1 / 30

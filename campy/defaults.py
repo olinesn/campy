@@ -37,8 +37,8 @@ environment of its own, uses it too.
 
 import re
 
-# The version the next release is planned as, for changes made since 2.14.0
-NEXT = "2.14.1"
+# The version the next release is planned as, for changes made since 2.15.0
+NEXT = "2.15.1"
 
 
 class Change:

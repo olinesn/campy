@@ -740,8 +740,10 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	cmap = ClockMap.Fit(planned[pk] / 1e6, rises[idx], seg)
 	for round_ in range(4):
 		board = cmap.ToBoard(rises[use]) * 1e6
-		if round_ == 0 and 2 * len(np.unique(idx)) < len(use):
-			board = Between(planned[pk], rises[idx], rises[use]) # few placed: too few in most segments for a line of their own
+		# Few placed, of the stretch they span: too few in most segments for a line of their own. Not of the whole file: a longer
+		# next recording's pulses in it would count against this one's
+		if round_ == 0 and 2 * len(np.unique(idx)) < last - first + 1:
+			board = Between(planned[pk], rises[idx], rises[use])
 		k, d = Nearest(planned, board)
 		ok = Ends(np.abs(d) < tol_us, d, rises[use], first, last, sync["max_gap_ms"] / 1000)
 		pulse = np.where(ok, k, -1)

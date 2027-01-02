@@ -279,6 +279,16 @@ def test_a_camera_unplugged(tmp_path, service):
 		"there; the other cameras go on. It needs a replug, and a new recording." in Texts(service), Texts(service)
 
 
+def test_a_camera_stuck_as_it_opens_is_in_an_alert(tmp_path, service):
+	# Camera1 takes 20 s to open; campy waits 3 s for it (readyTimeoutSec), and records with Camera0
+	code, out = Finish(Start(tmp_path, service, rec=10, faults="1:late@0+20", readyTimeoutSec=3, extra="watch.FIRST_FRAME_S = 3.0\n"),
+		timeout=150)
+	assert "1 of 2 cameras are ready. Not ready: Camera1 (not ready after 3 s" in out, out
+	log, = tmp_path.glob("2*/alerts.log")
+	said = [entry for entry in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if entry.get("key") == "Camera1/no-frames"]
+	assert said and said[0]["severity"] == "critical" and "Camera1: still not ready, 3 s after campy stopped waiting" in said[0]["text"]
+
+
 def test_a_camera_unplugged_and_never_back(tmp_path, service):
 	# cameraReconnect (the default): waited for to the recording's end, and said not to have come back
 	code, out = Finish(Start(tmp_path, service, rec=4, faults="1:lost@40"))

@@ -169,6 +169,173 @@ def test_a_camera_that_starts_after_the_others_has_its_own_10_s(monkeypatch, tmp
 	assert critical(rig) == {"Camera2/no-frames": "Camera2: no frame yet, 50 s after the others' first"}
 
 
+@pytest.mark.parametrize("frames_at_once", [True, False])
+def test_a_camera_stuck_as_it_opens_is_said(monkeypatch, tmp_path, frames_at_once):
+	# campy names it once on the console, when readyTimeoutSec is over, and records without it. Slack counted it in ("started: 3
+	# cameras"), and said nothing more however long the others recorded
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	rig.rows[2].State(status.WAITING)
+	rig.Run(watch.FIRST_FRAME_S - 2, cameras=[0, 1])
+	assert not rig.watch.Open()
+	rig.Run(1800, cameras=[0, 1])
+	assert list(critical(rig)) == ["Camera2/no-frames"]
+	assert "Camera2: still not ready, 10 s after campy stopped waiting for it (readyTimeoutSec)" in rig.Sent()[1]
+	rig.rows[2].State(status.GRABBING) # its first frame comes at once, or only later
+	rig.Run(20, cameras=None if frames_at_once else [0, 1])
+	assert "Camera2: ready after all, " + ("and recording (frame 60)" if frames_at_once else "1810 s after") in rig.Sent()[2]
+	assert list(critical(rig)) == ([] if frames_at_once else ["Camera2/no-frames"]) # it then has 10 s of its own
+	rig.Run(20)
+	assert not rig.watch.Open()
+	rig.Run(60, cameras=[0, 1]) # from then on it is as any other: no frames is a problem that stays open
+	assert list(critical(rig)) == ["Camera2/no-frames"] and "Camera2: no frame for" in rig.Sent()[-1]
+
+
+def test_a_camera_whose_process_ended_as_it_opened_is_not_said_to_be_still_opening(monkeypatch, tmp_path):
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	rig.rows[2].State(status.WAITING) # as it was left
+	rig.cameras.failures["Camera2"] = ["its camera process stopped (exit code 1)"]
+	rig.Run(60, cameras=[0, 1])
+	assert not any("still not ready" in text for text in rig.Sent())
+
+
+def test_a_camera_that_fails_as_it_opens_is_not_said_to_be_ready(monkeypatch, tmp_path):
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	rig.rows[2].State(status.WAITING)
+	rig.Run(60, cameras=[0, 1])
+	rig.rows[2].State(status.NOT_STARTED)
+	rig.Run(10, cameras=[0, 1])
+	assert list(critical(rig)) == ["Camera2/ended"]
+	assert not any("ready after all" in text for text in rig.Sent())
+
+
+def test_a_camera_lost_again_is_not_said_to_be_back_when_the_group_ends(monkeypatch, tmp_path):
+	# A hub drops two cameras; Camera1 comes back, and its plug is out again before Camera2 is back. The newest message, green,
+	# said "Camera1: back, plugged in again: recording again"
+	def plug(c, state):
+		if state == status.GRABBING:
+			back[c] += 1
+			rig.rows[c].Reconnected(back[c], 0)
+		rig.rows[c].State(state)
+	back = [0, 0, 0]
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	rig.Run(60)
+	plug(1, status.LOST), plug(2, status.LOST)
+	rig.Run(60, cameras=[0])
+	assert "2 cameras at once: their recordings have ended" in rig.Sent()[-1]
+	plug(1, status.GRABBING)
+	rig.Run(300, cameras=[0, 1])
+	plug(1, status.LOST)
+	rig.Run(60, cameras=[0])
+	assert "Camera1: the camera is gone" in rig.Sent()[-1]
+	plug(2, status.GRABBING)
+	rig.Run(60, cameras=[0, 2])
+	last = rig.Sent()[-1]
+	assert "Camera1: was over, but is there again" in last and "Camera2: back" in last and "Camera1: back" not in last
+	assert list(critical(rig)) == ["Camera1/ended"]
+	plug(1, status.GRABBING) # back for good, by its own message
+	rig.Run(10)
+	assert "Camera1: back" in rig.Sent()[-1] and not rig.watch.Open()
+
+
+def test_a_camera_without_frames_again_is_not_said_to_have_them_when_the_group_ends(monkeypatch, tmp_path):
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	rig.Run(60)
+	rig.Run(30, cameras=[0])
+	assert "2 cameras at once: no frames" in rig.Sent()[-1]
+	rig.Run(300, cameras=[0, 1])
+	rig.Run(30, cameras=[0])
+	rig.Run(6, cameras=[0, 2])
+	last, = (text for text in rig.Sent() if "Camera2: frames again" in text)
+	assert "Camera1: was over, but is there again" in last and "Camera1: frames again" not in last
+
+
+def plugs(rig):
+	# unplug(c) and back(c), as the camera's process says it
+	times = [0] * len(rig.rows)
+
+	def back(c):
+		times[c] += 1
+		rig.rows[c].Reconnected(times[c], 0)
+		rig.rows[c].State(status.GRABBING)
+	return lambda c: rig.rows[c].State(status.LOST), back
+
+
+def test_a_group_counts_each_camera_once_however_often_it_goes(monkeypatch, tmp_path):
+	# A hub drops two; one is back at the next check, and gone again at the one after: two cameras, and nothing is "over already"
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR, FLIR)
+	unplug, back = plugs(rig)
+	rig.Run(60)
+	unplug(1), unplug(2)
+	rig.Run(2, cameras=[0, 3])
+	back(1)
+	rig.Run(2, cameras=[0, 1, 3])
+	group, = rig.watch.groups
+	assert list(group.members) == ["Camera2/ended"] and list(group.cleared) == ["Camera1/ended"]
+	text = rig.watch.GroupText("ended", [rig.watch.problems["Camera2/ended"]], [2], rig.watch.Over(group))
+	assert text.startswith("2 cameras at once: ") and "- Over already: Camera1: back" in text # both are counted, both are named
+	unplug(1)
+	rig.Run(2, cameras=[0, 3])
+	assert sorted(group.members) == ["Camera1/ended", "Camera2/ended"] and not group.cleared
+
+
+def test_a_camera_that_goes_as_the_recording_ends_is_named_too(monkeypatch, tmp_path):
+	# A group's message waits a few seconds for more cameras: one that joined it just before the end was in no message
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR, FLIR)
+	unplug, _ = plugs(rig)
+	rig.Run(60)
+	unplug(1), unplug(2)
+	rig.Run(2, cameras=[0, 3])
+	unplug(3)
+	rig.Run(2, cameras=[0])
+	before = len(rig.Sent())
+	rig.watch.Group(rig.clock.now, final=True)
+	assert any("3 cameras at once" in text and "Camera3: the camera is gone" in text for text in rig.Sent()[before:]), rig.Sent()
+
+
+def test_a_camera_that_is_back_in_the_same_moment_is_said_to_be(monkeypatch, tmp_path):
+	# Camera1's other problem ends at the very check at which the group's last one does: then nothing is wrong with it any more
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	unplug, back = plugs(rig)
+	rig.Run(60)
+	rig.Run(30, cameras=[0])
+	rig.Run(120, cameras=[0, 1])
+	unplug(1)
+	rig.Run(60, cameras=[0])
+	back(1)
+	rig.Run(2)
+	last, = (text for text in rig.Sent() if "Camera2: frames again" in text)
+	assert "Camera1: frames again" in last and "nothing now" not in last and not rig.watch.Open()
+
+
+@pytest.mark.parametrize("first, then", [("frames", "plug"), ("plug", "frames")], ids=["unplugged, after it had none", "without frames, after it was back"])
+def test_a_camera_with_another_problem_by_then_is_not_said_to_record_when_the_group_ends(monkeypatch, tmp_path, first, then):
+	# Camera1's frames were back, and its plug came out as somebody saw to the hub: the message said "Camera1: frames again"
+	rig, back = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR), [0, 0, 0]
+
+	def plug(c, state):
+		back[c] += state == status.GRABBING
+		rig.rows[c].Reconnected(back[c], 0)
+		rig.rows[c].State(state)
+	rig.Run(60)
+	if first == "plug":
+		plug(1, status.LOST), plug(2, status.LOST)
+	rig.Run(60, cameras=[0]) # the hub takes both
+	assert "2 cameras at once: " in rig.Sent()[-1]
+	if first == "plug":
+		plug(1, status.GRABBING)
+	rig.Run(300, cameras=[0, 1])
+	if then == "plug":
+		plug(1, status.LOST)
+	rig.Run(60, cameras=[0])
+	if first == "plug":
+		plug(2, status.GRABBING)
+	rig.Run(60, cameras=[0, 2])
+	last, = (text for text in rig.Sent() if "resolved" in text and "Camera2: " in text)
+	assert "Camera1: was over, but it records nothing now (see its own message)" in last
+	assert "Camera2: " + ("back" if first == "plug" else "frames again") in last
+	assert list(critical(rig)) == ["Camera1/ended" if then == "plug" else "Camera1/no-frames"]
+
+
 @pytest.mark.parametrize("beside", [RATCAM, FREE], ids=["a RatCam", "a free-running camera"])
 def test_waiting_for_an_external_trigger_beside_a_camera_that_free_runs(monkeypatch, tmp_path, beside):
 	# Its frames were taken for the trigger's: after 10 s of waiting, every camera on the trigger was critical

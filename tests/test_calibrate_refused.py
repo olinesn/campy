@@ -341,6 +341,19 @@ def test_a_recording_calibrated_again_and_refused_leaves_no_calibration_toml_to_
 	assert Step(folder, calibrat3)[0] == "done" and not os.path.exists(os.path.join(folder, "calibration.refused.toml"))
 
 
+def test_a_calibration_edited_by_hand_is_set_aside_not_written_over(tmp_path, calibrat3):
+	# An earlier run was fine and this one is too, but what is there isn't the earlier run's any more
+	folder = Recorded(tmp_path / "rec", {"Camera0": All(20), "Camera1": All(20)})
+	path, aside = os.path.join(folder, "calibration.toml"), os.path.join(folder, "calibration.earlier.toml")
+	assert Step(folder, calibrat3)[0] == "done" and Step(folder, calibrat3)[0] == "done"
+	assert not os.path.exists(aside) # the run's own is replaced
+	with open(path, "a") as f:
+		f.write("# the scale put right by hand\n")
+	edited = open(path).read()
+	assert Step(folder, calibrat3)[0] == "done"
+	assert open(aside).read() == edited and open(path).read() != edited
+
+
 def test_a_run_that_fails_leaves_the_calibration_made_of_the_same_recording(tmp_path, calibrat3):
 	folder = Recorded(tmp_path / "rec", {"Camera0": All(20), "Camera1": All(20)})
 	calibrat3.fails = "could not start chrome for calibrat3"

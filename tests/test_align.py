@@ -146,6 +146,17 @@ def test_a_camera_that_recorded_no_frame_is_named(tmp_path):
 	assert labsync.Unplaced(str(tmp_path), alignment)["CamB"].startswith("campy-align could not align it: it recorded no frame")
 
 
+def test_the_align_step_doesnt_say_that_all_is_well_beside_a_camera_without_frames(monkeypatch):
+	# No pause, and no pulse that the others missed: "no trigger pulse without a frame" is then true of them alone
+	from campy import post
+	cams = {"CamA": {"aligned": True, "frames": 300}, "CamB": {"aligned": False, "frames": 0}}
+	monkeypatch.setattr(align, "Run", lambda folder, log: {"cameras": cams})
+	state, said = post.StepAlign("", {}, None)
+	assert state == "done" and said.endswith("; recorded no frame: CamB") and "without a frame" not in said
+	cams["CamB"] = {"aligned": True, "frames": 300}
+	assert post.StepAlign("", {}, None)[1].endswith("; no trigger pulse without a frame")
+
+
 def test_a_camera_without_frames_hides_none_of_the_same_name(tmp_path):
 	# An older folder of the camera, renamed by hand, or a metadata.csv nobody can read: the others are aligned as before
 	triggered_camera(tmp_path, "CamA", 1, 300)
@@ -811,3 +822,10 @@ def test_lost_frames_in_a_recording_killed_before_its_last_arrival_times(tmp_pat
 	assert cam["frame"].tolist() == kept
 	rows = [i for i, n in enumerate(sorted(b)) if not 100 <= n <= 160]
 	assert np.array_equal(cam["host_ns"], host[rows[:len(cam["host_ns"])]])
+
+
+def test_an_exposure_of_up_to_a_minute_is_a_cameras_own():
+	# A long one most of all: unknown, its frames aren't taken to come that much later, and it is put one trigger late
+	said = lambda us, **more: align.ExposureUs(dict({"cameraMake": "flir", "exposureTimeInUs": us}, **more))
+	assert said("80000") == 80000.0 and said("2000") == 2000.0
+	assert said("0") is None and said("nan") is None and said("60000000") is None and said("80000", cameraMake="basler") is None

@@ -1220,3 +1220,11 @@ def test_frame_times_held_by_another_program_run_no_step_and_change_nothing(tmp_
 	state, why = post.Run(str(folder), {"run": ["exit 0"]}, only=["run"], force=True)["run"]
 	assert state == "failed" and "can't be read" in why and "can't be read" in (folder / "logs" / "post.log").read_text()
 	assert (folder / "logs" / "post.json").read_bytes() == before and post.Load(str(folder))["id"] == id_
+
+
+def test_a_video_files_packets_end_when_its_last_frame_does(tmp_path):
+	# Where the next file of a joined video begins: at when the last frame began, it would start a frame too early
+	from test_emu import write_clip
+	write_clip(str(tmp_path / "clip.mp4"), frames=10) # at 20 fps
+	header, packets, end = post.PacketList(post.Ffmpeg(), str(tmp_path / "clip.mp4"))
+	assert len(packets) == 10 and end == pytest.approx(0.5)

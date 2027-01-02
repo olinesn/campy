@@ -328,6 +328,7 @@ class Watch:
 		self.restartsSaid = collections.defaultdict(int) # camera: ffmpeg restarts said
 		self.writeFrom = {} # camera: (when frames were first seen going to its ffmpeg, that ffmpeg's restarts count)
 		self.countedSaid = collections.defaultdict(int) # camera: stopped ffmpegs' files counted, as said
+		self.opening = set() # cameras said to be still opening, that still are
 		self.lostSaid = collections.defaultdict(int) # camera: frames lost in them, as said
 		self.missedSaid = collections.defaultdict(int) # camera: trigger pulses without a frame, as said
 		self.pauses = [] # the trigger's pauses: (pulses, the frame after)
@@ -525,12 +526,26 @@ class Watch:
 				# A camera of the group that is over already is still in it: one that joined and came back before the message
 				# went was named nowhere
 				over = [self.Name(k) for k in group.cleared]
-				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras, group.cleared.values()),
+				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras, self.Over(group)),
 					max((p.severity for p in members), key=notify.LEVELS.get), remind=any(p.remind for p in members),
 					names=[self.names[c] for c in cameras] + over, wait=now - group.began <= GROUP_S and not final)
 
 	def Name(self, key):
 		return key.rpartition("/")[0]
+
+	def Over(self, group):
+		# What each camera of the group that is over said as it ended; not of one that has the problem again since, or that by now
+		# records nothing for another reason: lost a second time, it was said to be back, and unplugged, to have frames again
+		isopen = lambda key: key in self.problems and self.problems[key].clearSince is None
+		said = []
+		for key, text in group.cleared.items():
+			name = self.Name(key)
+			if isopen(key):
+				text = "{}: was over, but is there again (see its own message)".format(name)
+			elif isopen(name + "/ended") or isopen(name + "/no-frames"):
+				text = "{}: was over, but it records nothing now (see its own message)".format(name)
+			said.append(text)
+		return said
 
 	def GroupText(self, kind, members, cameras, over=()):
 		# over: what each camera of the group that is over said
@@ -565,7 +580,7 @@ class Watch:
 					if not group.members:
 						self.groups.remove(group)
 						self.notifier.Resolved(group.key, "\n".join(["{} cameras:".format(len(group.cleared))] +
-							["- " + t for t in group.cleared.values()]))
+							["- " + t for t in self.Over(group)]))
 
 	def Open(self):
 		return dict(self.problems)
@@ -593,8 +608,8 @@ class Watch:
 			if row["grabbed"] > 0:
 				gaps[c] = ((ns - row["frameNs"]) / 1e9, row["frameNs"])
 				if gaps[c][0] <= self.noFramesSec:
-					self.Clear("{}/no-frames".format(name), "{}: frames again (frame {})".format(name, row["grabbed"]),
-						now)
+					self.Clear("{}/no-frames".format(name), "{}: {} (frame {})".format(name, "ready after all, and recording"
+						if c in self.opening else "frames again", row["grabbed"]), now)
 			self.CheckDrops(c, name, row, now)
 			self.CheckQueue(c, name, row, now, c in gaps and gaps[c][0] > self.noFramesSec)
 		self.CheckQuiet(rows, gaps, now)
@@ -1154,6 +1169,22 @@ class Watch:
 			self.Clear("trigger/first", "The first frames came", now)
 		elif any(c in self.pulsed for c in waiting):
 			self.NoFirstFrame(now - started)
+		failures = self.Failures()
+		for c, row in enumerate(rows):
+			# Still opening: campy had waited for it (readyTimeoutSec) before this watch began, and records without it. Once it is
+			# ready that is over, and it has its own FIRST_FRAME_S, as any other (below)
+			key, name = "{}/no-frames".format(self.names[c]), self.names[c]
+			if row["state"] == camstatus.WAITING and name not in failures:
+				if now - started >= FIRST_FRAME_S:
+					self.opening.add(c)
+					self.Raise(key, notify.CRITICAL, "{}: still not ready, {:.0f} s after campy stopped waiting for it "
+						"(readyTimeoutSec). It is opening, or stuck in its driver, and records nothing; the other cameras go on.".format(
+						name, now - started))
+			elif c in self.opening:
+				self.opening.discard(c)
+				self.Clear(key, "{}: ready after all, {:.0f} s after campy stopped waiting for it".format(name,
+					now - started) if row["state"] == camstatus.GRABBING else "{}: no longer opening (see its own message)".format(
+					name), now)
 		for c in waiting:
 			key, name = "{}/no-frames".format(self.names[c]), self.names[c]
 			if c not in self.pulsed:

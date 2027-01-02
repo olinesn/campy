@@ -15,6 +15,7 @@ from test_calibration_doubt import SHORT, rig # noqa: F401 (rig: a fixture)
 from test_moved_cameras import NAMES, SAME_DAY, Blind, Calibrations, Changed, Later, Note, Recording, Rig, Rows, Toml, Turned, Walks
 from test_moved_cameras import calibration # noqa: F401 (a fixture)
 from test_panel import home # noqa: F401 (home: a fixture)
+from test_pose3d import animal
 
 
 def Found(path, day, place=(), moved=(), one_of=(), n=4, hour=10):
@@ -44,6 +45,42 @@ def test_an_older_recording_checked_again_doesnt_bring_back_one_of(tmp_path):
 	assert newer["told"] and not newer["one_of"] and Moved(path) is None
 	movedcameras.CheckRecording(older) # campy-session post <the older one> --only moved --force
 	assert Moved(path) is None, "the older recording, checked again, overruled the newer one: " + Moved(path)
+
+
+def test_which_recording_is_the_later_one_goes_by_the_time_not_by_its_text(calibration): # noqa: F811
+	# The night the clocks went back: 2:10 by winter time is after 2:50 by summer time
+	def kept(recorded, moved):
+		result = movedcameras.Untold(NAMES[:3], movedcameras.ANIMALS_PX)
+		for name in NAMES[:3]:
+			result["cameras"][name].update(px=12.0 if name in moved else 1.0, moved=name in moved)
+		result.update(told=True, moved=moved, one_of=[], recording=recorded, recorded=recorded, sha256=manifest.Sha256(str(calibration)))
+		movedcameras.Keep(str(calibration), result)
+		with open(movedcameras.Path(calibration)) as f:
+			return json.load(f)["cameras"]["Camera1"]["moved"]
+	assert kept("2026-10-25T02:50:00+02:00", ["Camera1"]) is True
+	assert kept("2026-10-25T02:10:00+01:00", []) is False # the later one found it in place
+	assert kept("2026-10-25T02:55:00+02:00", ["Camera1"]) is False # an older one, checked again, changes nothing
+
+
+def test_of_a_tracking_that_was_restarted_the_longest_log_is_checked(tmp_path, calibration, monkeypatch): # noqa: F811
+	folder, checked = Recording(tmp_path, calibration), []
+	rows = np.load(folder / "campy-live.npy")
+	np.save(folder / "campy-live.part2.npy", rows[:5]) # started again just before the end
+	real = movedcameras.Checked
+	monkeypatch.setattr(movedcameras, "Checked", lambda log, *a, **k: checked.append(os.path.basename(str(log))) or real(log, *a, **k))
+	assert movedcameras.CheckRecording(folder, keep=False)["told"] and checked == ["campy-live.npy"]
+
+
+@pytest.mark.parametrize("a, b", [(1, 3), (0, 4)])
+def test_two_that_moved_are_each_measured_by_the_cameras_that_didnt(a, b):
+	# Each moved less than what leaves a view out of the 3D (DROP_PX): judged by each other too, each pulls the other's 3D along
+	was, there = Rig(5), lambda c: Turned(c, 0.8)
+	now, x = Changed(was, {a: there, b: there}), Roams(400, 1)
+	found = movedcameras.Checked(Rows(now, x, noise=1.0), was)
+	assert found["moved"] == [NAMES[a], NAMES[b]], found
+	for c in (a, b):
+		true = np.hypot(*np.median((now[c].Project(x[::10].reshape(-1, 3)) - was[c].Project(x[::10].reshape(-1, 3))), axis=0))
+		assert abs(found["cameras"][NAMES[c]]["px"] - true) < 0.5, (NAMES[c], found["cameras"][NAMES[c]], true)
 
 
 def test_a_camera_among_one_of_stays_until_something_finds_it_in_place(calibration): # noqa: F811
@@ -334,6 +371,98 @@ def test_a_wall_between_two_mice_moves_no_camera(n, high):
 def test_nor_does_it_hide_one_that_moved(n, high):
 	found = Walled(n, high, {2: lambda c: Turned(c, 1.0)})
 	assert found["moved"] == ["Camera2"], found
+
+
+def Roams(sets, seed, low=(-180, -180), high=(180, 180)):
+	"""An animal's body points (sets, 1, 15, 3), walking from one random place between low and high (mm) to the next."""
+	rng, out = np.random.default_rng(seed), np.empty((sets, 1, 15, 3))
+	at, to = rng.uniform(low, high), rng.uniform(low, high)
+	for s in range(sets):
+		if np.linalg.norm(to - at) < 8:
+			to = rng.uniform(low, high)
+		step = to - at
+		at = at + step * min(1, rng.uniform(2, 14) / max(np.linalg.norm(step), 1e-9))
+		out[s, 0] = animal(np.array([*at, rng.uniform(0, 5)]), np.arctan2(step[1], step[0]))
+	return out
+
+
+def Housed(n, v, wide, high, moves=None, roaming=1, sets=500, inside=1, seed=0):
+	"""An opaque house in the corner nearest to camera v, its open side to it: animals in it that v alone sees, the others round it."""
+	cameras, half = Changed(Rig(n), moves or {}), wide / 2
+	mid = np.sign(Rig(n)[v].center[:2]) * (200 - half)
+	X = np.concatenate([Roams(sets, seed + i) for i in range(roaming)] + [Roams(sets, seed + 9 + i, mid - half + 25, mid + half - 25) for i in
+		range(inside)], 1)
+	X = X[~(np.abs(X[:, :roaming, :, :2].mean(2) - mid) < half + 20).all(2).any(1)]
+	behind = Blocked(cameras, (*(mid - half), 0), (*(mid + half), high))
+	sees = lambda c, x: c == v if (np.abs(x[:, :2].mean(0) - mid) < half).all() else behind(c, x)
+	return movedcameras.Checked(Filmed(cameras, X, sees), Rig(n))
+
+
+@pytest.mark.parametrize("n, v, wide, high, roaming", [(4, 2, 200, 130, 1), (4, 0, 200, 200, 1), (6, 2, 200, 200, 1), (8, 5, 200, 200, 1),
+	(8, 6, 200, 130, 1), (6, 4, 250, 200, 1), (8, 2, 200, 200, 2)])
+def test_an_animal_in_a_house_isnt_taken_for_the_one_that_the_house_hides(n, v, wide, high, roaming):
+	# Camera v sees the one in the house, which has no place in 3D (no other camera does), where it can't see the other: it was
+	# said to have moved, by 6 to 127 px. Too seldom in sight of the other, and it isn't judged
+	found = Housed(n, v, wide, high, roaming=roaming)
+	assert found["told"] and not found["moved"] and not found["one_of"], (found["moved"], found["one_of"], found["cameras"][NAMES[v]])
+	assert found["cameras"][NAMES[v]]["moved"] is False or found["cameras"][NAMES[v]]["views"] < movedcameras.MIN_VIEWS
+
+
+@pytest.mark.parametrize("n, v, wide, seed", [(4, 2, 200, 0), (6, 2, 160, 1), (8, 5, 200, 2), (5, 0, 250, 3)])
+def test_nor_is_one_of_two_in_the_house(n, v, wide, seed):
+	# With two finds the nearer one seemed to go along with the animal outside
+	found = Housed(n, v, wide, 200, inside=2, sets=700, seed=100 * seed)
+	assert found["told"] and not found["moved"] and not found["one_of"], (found["moved"], found["one_of"], found["cameras"][NAMES[v]])
+
+
+def Placed(c, at): # camera c with its own lens, on the mount of camera at
+	return pose3d.Camera(c.name, c.K, c.dist, at.R, at.t, c.size)
+
+
+def Round(c, degrees): # carried round the box's middle, looking at it as before
+	turn = pose3d.Rodrigues(np.radians(degrees) * np.array([0, 0, 1.0]))
+	return pose3d.Camera(c.name, c.K, c.dist, c.R @ turn.T, c.t, c.size)
+
+
+@pytest.mark.parametrize("there", [lambda c: Turned(Turned(c, 90, (0, 0, 1)), 5), lambda c: Turned(Turned(c, 180, (0, 0, 1)), 5),
+	lambda c: Round(c, 90), lambda c: Round(c, 180)], ids=["a quarter turn round on its mount", "upside down", "carried a quarter round",
+	"on the other side"])
+def test_a_camera_put_back_another_way_round_has_moved(there):
+	# What it finds goes another way in its picture than the animal should: that was taken for another animal
+	assert movedcameras.Checked(Rows(Changed(Rig(4), {2: there}), Roams(500, 1)), Rig(4))["moved"] == ["Camera2"]
+
+
+def test_two_animals_arent_mixed_up_in_a_camera_that_moved_a_little():
+	# Moved by about as much as a find may be off its animal's place (DROP_PX): of two animals, one is often taken to be in its place
+	# and the other not. The one in its place was then held against the other's find, and nearly half of the views were thrown away
+	# (319 left of these 577). Of 1,000 random rigs, two lost a camera that had moved so
+	x = np.concatenate([Roams(300, 1), Roams(300, 2)], 1)
+	found = movedcameras.Checked(Rows(Changed(Rig(6), {1: lambda c: Turned(c, 1.3)}), x), Rig(6))
+	assert found["moved"] == ["Camera1"] and found["cameras"]["Camera1"]["views"] > 500, found["cameras"]["Camera1"]
+
+
+@pytest.mark.parametrize("round", [False, True], ids=["turned by a degree", "upside down too"])
+def test_a_few_finds_far_off_dont_hide_a_camera_that_moved(round):
+	# What a few false finds, or the lens's formula far outside the picture, put thousands of pixels away pulled the line to them
+	there = lambda c: Turned(Turned(c, 180, (0, 0, 1)) if round else c, 1.5)
+	rows = Rows(Changed(Rig(4), {2: there}), Roams(500, 1))
+	rows["keypoints"][::40, 2] *= 50
+	assert movedcameras.Checked(rows, Rig(4))["moved"] == ["Camera2"]
+
+
+@pytest.mark.parametrize("n, a, b", [(5, 0, 2), (6, 3, 0), (8, 4, 0)])
+def test_two_cameras_that_changed_places_have_moved(n, a, b):
+	was = Rig(n)
+	found = movedcameras.Checked(Rows(Changed(was, {a: lambda c: Placed(c, was[b]), b: lambda c: Placed(c, was[a])}), Roams(500, 1)), was)
+	assert {NAMES[a], NAMES[b]} <= set(found["moved"]) | set(found["one_of"]), found
+
+
+@pytest.mark.parametrize("n, v", [(4, 2), (6, 4), (8, 5)])
+@pytest.mark.parametrize("degrees", [1, 5])
+def test_nor_does_the_house_hide_a_camera_that_moved(n, v, degrees):
+	# (on paths on which it sees the other animal often enough to be judged: in MIN_VIEWS places)
+	found = Housed(n, v, 200, 130, {v: lambda c: Turned(c, degrees)}, sets=1000, seed=50)
+	assert found["moved"] == [NAMES[v]] and found["cameras"][NAMES[v]]["views"] >= movedcameras.MIN_VIEWS
 
 
 @pytest.mark.parametrize("known, by_file", [(True, True), (True, False), (False, True)])

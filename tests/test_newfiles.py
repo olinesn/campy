@@ -722,3 +722,12 @@ def test_the_encode_tools_open_writers_as_before(tmp_path):
 	with pytest.raises(newfiles.WouldOverwrite, match="1.mp4 is already there"):
 		writer.OpenWriter(dict(p, videoFilename="1.mp4"), [], new=True)
 	assert (tmp_path / "Camera0" / "1.mp4").read_bytes() == b"an earlier recording's video"
+
+
+def test_an_earlier_recordings_lab_times_are_found_in_a_folder_with_brackets_in_its_name(tmp_path):
+	# [ ] in a path are a pattern's to glob: the files weren't found, and the new recording would have gone beside them
+	folder = tmp_path / "mouse[3]"
+	folder.mkdir()
+	(folder / "Camera0_labtime.csv").write_text("frame,lab_s\n")
+	params = {"videoFolder": str(folder), "numCams": 1, "cameraNames": ["Camera0"], "videoFilename": "0.mp4"}
+	assert newfiles.MadeFiles(params) == [str(folder / "Camera0_labtime.csv")]
