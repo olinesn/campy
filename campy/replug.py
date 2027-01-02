@@ -39,6 +39,7 @@ STALL_S = 20.0    # for this long: frames that were only held up catch up sooner
 GONE, LATE, EITHER, UNSEEN = "gone", "late", "either", "unseen" # what the other cameras say of such a step (_Gone)
 LEAST_S = 1.0     # campy takes longer to have a camera back, from the last frame it read of it
 COMMON = 0.05     # a larger share of a camera's own steps that are campy's to EXACT: one more says nothing of a replug
+SHORT = 6         # frames: a shorter gap is a pulse or a few that a camera missed, not the trigger's pause (_Gone)
 TOLD_BY = 3       # frames: when a camera is this many later from a step on, the others' frames tell gone from late
 BESIDE_S = 2.0    # another camera's frames this near the camera's own can say which pulse it was
 WHOLE = triggercheck.UNSURE # periods: a step this far from a whole number of them could be one more or less
@@ -150,7 +151,7 @@ def _Gone(cam, before, after, others):
 		return UNSEEN
 	if later < TOLD_BY:
 		return EITHER
-	pause = row + int(np.argmax(np.append(np.diff(t[row:after[1]]) * rate > max(1.5, later / 4), True))) # its first long step since
+	pause = row + int(np.argmax(np.append(np.diff(t[row:after[1]]) * rate > max(SHORT, later / 4), True))) # its first long step since
 	said, numbered = [], False
 	for o in others:
 		i, j = Nearest(o, a), Nearest(o, b)
@@ -168,7 +169,9 @@ def _Gone(cam, before, after, others):
 			continue
 		theirs = (j[1] - i[1] - float(o["t"][j[0]] - o["t"][i[0]])) * rate
 		uncounted = int(o["frame"][j[0]] - o["frame"][i[0]]) - int(cam["frame"][row] - cam["frame"][row - 1])
-		if theirs > later / 2 or min(uncounted, behind) > later / 2:
+		if theirs > later / 2:
+			return LATE
+		if min(uncounted, behind) > later / 2:
 			said.append(LATE)
 		else:
 			said.append(GONE if uncounted <= later / 2 else EITHER) # its numbers were behind already, by about as much

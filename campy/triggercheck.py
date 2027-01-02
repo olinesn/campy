@@ -356,7 +356,10 @@ def Pace(t, host, period):
 	if len(ends) < 2 or (ends[1][0] - ends[0][0]) * CLOCKS <= ARRIVALS_S:
 		return None
 	lasted = ends[1][0] - ends[0][0]
-	return ((ends[1][1] - ends[0][1]) / 1e9 - ends[1][2] + ends[0][2]) / lasted, min(ARRIVALS_S, UNSURE / 2 * period) / lasted
+	rate = ((ends[1][1] - ends[0][1]) / 1e9 - ends[1][2] + ends[0][2]) / lasted
+	if abs(rate - 1) > CAMERA_OFF: # its frames came later, and stayed so
+		return None
+	return rate, min(ARRIVALS_S, UNSURE / 2 * period) / lasted
 
 
 def Drift(t, host_ns, most=CAMERA_OFF):
@@ -845,20 +848,33 @@ def _PartsOfBouts(cam, bouts, runs, period):
 	spell = lambda row: sum(r <= row for r in back)
 	off = lambda pulses: abs(pulses) * (cam["period_error"] + WANDER)
 	whole = [(a, start) for (a, b, _), (n, start) in zip(bouts, runs) if b - a == n and spell(a) == spell(b - 1)]
-	first, said = False, []
-	for i, ((a, b, late), (n, start)) in enumerate(zip(bouts, runs)):
-		if b <= a or (a, start) in whole:
-			continue
-		near = min((w for w in whole if spell(w[0]) == spell(a)), key=lambda w: abs(w[0] - a), default=None)
-		if near is not None and steady:
-			own = float(t[a] - t[near[0]]) / cam["period"]
-			pulse = own + (near[1] - start) / period
-			if off(own) + abs(pulse - np.rint(pulse)) < UNSURE and 0 <= np.rint(pulse) < n:
-				bouts[i], first = (a, b, int(np.rint(pulse))), first or a == 0
-				continue
-		end = min([r for r in back if r > a] + [n_host])
-		if a < end and not OnTime(t[a:end], host[a:end], 1.0, CLOCKS, cam["period"])[1] and not OnTime(t[:min(b, end)][::-1], host[:min(
-				b, end)][::-1], 1.0, CLOCKS, cam["period"])[1]:
+	parts = [i for i, ((a, b, _), (_, start)) in enumerate(zip(bouts, runs)) if b > a and (a, start) not in whole]
+
+	def Came(i): # whether frames near the bout came on time, so that it was placed by those
+		a, b = bouts[i][:2]
+		begin, end = max([r for r in back if r <= a] + [0]), min([r for r in back if r > a] + [n_host])
+		return a >= end or any(OnTime(t[part], host[part], 1.0, CLOCKS, cam["period"])[1] for part in (slice(a, end), slice(min(b, end) - 1,
+			begin - 1 if begin else None, -1)))
+
+	def Place(i, known): # by its own clock from the nearest of those bouts
+		(a, b, _), (n, start) = bouts[i], runs[i]
+		near = min((w for w in known if spell(w[0]) == spell(a)), key=lambda w: abs(w[0] - a), default=None)
+		if near is None or not steady:
+			return False
+		own = float(t[a] - t[near[0]]) / cam["period"]
+		pulse = own + (near[1] - start) / period
+		if off(own) + abs(pulse - np.rint(pulse)) >= UNSURE or not 0 <= np.rint(pulse) < n:
+			return False
+		bouts[i] = a, b, int(np.rint(pulse))
+		return True
+	placed = {i for i in parts if Place(i, whole)}
+	came = [i for i in parts if i not in placed and Came(i)]
+	known = [(bouts[i][0], runs[i][1] + bouts[i][2] * period) for i in came]
+	placed |= {i for i in parts if i not in placed and i not in came and Place(i, known)}
+	first, said = any(bouts[i][0] == 0 for i in placed), []
+	for i in parts:
+		(a, b, _), start = bouts[i], runs[i][1]
+		if i not in placed and i not in came:
 			_Say(cam, UNCONFIRMED, "it has only some frames of a bout, and all of those reached the computer late, so nothing says to the "
 				"pulse where they are", int(cam["frame"][a]))
 		said += [(row, spell(row), start + (int(k[row] - k[a]) + bouts[i][2]) * period) for row in [a] + [r for r in back if a < r < b]]

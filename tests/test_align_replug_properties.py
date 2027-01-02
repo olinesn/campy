@@ -14,7 +14,7 @@ import pathlib, shutil, tempfile
 
 import numpy as np
 import pytest
-from hypothesis import assume, given
+from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 
 from test_align import HOST0
@@ -94,10 +94,11 @@ def together(root, said, places, pulses):
 
 
 @pytest.mark.parametrize("record", RECORDS)
+@settings(suppress_health_check=[HealthCheck.filter_too_much])
 @given(data=st.data(), n=st.integers(0, 3), twice=st.booleans(), say=st.booleans(), early=st.booleans())
 def test_a_replug_beside_a_hold_up_of_the_computer(data, record, n, twice, say, early):
 	pulses, bouts = data.draw(pulses_of(record))
-	cams = [data.draw(good(pulses, record)) for _ in range(n)]
+	cams, early = [data.draw(good(pulses, record)) for _ in range(n)], early and n > 0
 	pc = data.draw(PPM)
 	# Near a bout's (or the recording's) ends, as often as anywhere: its frames beside the replug are few then
 	edges = np.concatenate([[1], np.flatnonzero(np.diff(pulses) > 1) + 1, [len(pulses)]])
