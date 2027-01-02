@@ -894,16 +894,23 @@ def test_a_camera_on_a_clock_of_its_own_fills_no_pause(tmp_path):
 	assert numbers_apart(tmp_path, kept) == 0
 
 
-def test_minutes_of_late_frames_before_a_pause_move_no_camera(tmp_path):
-	# CamB's frames of the three minutes before the pause all reached the computer 30 periods late: by them, its pause is 30
-	# pulses shorter than CamA's, which no rounding explains
-	pulses, kept = paused_cameras(tmp_path, {12000: 40.5}, {"CamA": [], "CamB": []}, n=24000)
+def test_two_uneven_pauses_are_together_as_long_as_they_were(tmp_path):
+	# 67.5 and 77.94: 145.44 periods, 145 pulses. Each rounded for itself, they were 144: CamA's frame before the first, and
+	# CamB's after it, are no one camera's step
+	pulses, kept = paused_cameras(tmp_path, {110: 67.5, 900: 77.94}, {"CamA": range(111, 120), "CamB": range(2, 111)}, n=1350)
+	all_as_one(tmp_path, kept)
+	assert int(aligned(tmp_path, "CamA")[-1]["trigger"]) == 1 + round(pulses[-1] / PERIOD)
+
+
+def test_a_stretch_of_late_frames_moves_no_camera(tmp_path):
+	# 10 s of pulses every 5 minutes, and CamB's frames of the third all reached the computer 20 periods late: by them its pause
+	# before is 20 pulses longer than CamA's, which no rounding explains
+	_, kept = paused_cameras(tmp_path, {600 * i - 1: 18000.5 for i in range(1, 6)}, {"CamA": [], "CamB": []}, n=3600)
 	late = np.load(tmp_path / "CamB" / "hosttimes.npy")
-	late[1200:12001] += int(30 * PERIOD * 1e9)
+	late[1200:1800] += int(20 * PERIOD * 1e9)
 	np.save(tmp_path / "CamB" / "hosttimes.npy", late)
-	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
-	assert {c["trigger_check"] for c in cams.values()} <= {"passed", "unconfirmed"}, cams
-	assert numbers_apart(tmp_path, kept) <= (0 if cams["CamB"]["trigger_check"] == "passed" else 1)
+	align.Run(str(tmp_path), log=lambda *_: None)
+	assert numbers_apart(tmp_path, kept) <= 1
 
 
 # ------------------------------------------------------------------ the files

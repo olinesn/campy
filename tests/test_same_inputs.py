@@ -15,8 +15,8 @@ import conftest
 from hypothesis import given, strategies as st
 seen = []
 @given(st.integers(0, 10 ** 6), st.floats(0, 1000), st.text(max_size=8))
-def draw(*values):
-	seen.append(values)
+def draw(whole, number, text):
+	seen.append((whole, number, text))
 draw()
 print(len(seen), hashlib.sha256(repr(seen).encode()).hexdigest())
 """

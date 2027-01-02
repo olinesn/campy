@@ -509,12 +509,14 @@ def SharePauses(cams, nominal):
 		beside = [c for c in clean if near(lead, c)]
 		if not any(np.any(breaks[id(c)] & ~settled[id(c)]) for c in (beside if i == 0 else [lead])):
 			continue
-		on = {id(c): at[id(c)] - _Later(at[id(c)], at[id(lead)], lead["period"]) for c in cameras if near(lead, c)}
-		beat = Beat([(on[id(c)], c["k"], np.flatnonzero(breaks[id(c)])) for c in [lead] + [c for c in beside if c is not lead]],
-			lead["period"])
+		mine = at[id(lead)]
+		period = lead["period"] * (mine[-1] - mine[0]) / (lead["t"][-1] - lead["t"][0]) # on the computer's clock
+		on = {id(c): at[id(c)] - _Later(at[id(c)], mine, period) for c in cameras if near(lead, c)}
+		beat = Beat([(on[id(c)], np.diff(c["t"]) / c["period"], np.flatnonzero(breaks[id(c)])) for c in [lead] + [c for c in
+			beside if c is not lead]], period)
 		for c in cameras:
 			if id(c) in on:
-				TakePauses(c, on[id(c)], beat, lead["period"], settled[id(c)])
+				TakePauses(c, on[id(c)], beat, period, settled[id(c)])
 
 
 def CountedBy(eye, cam, theirs, mine, settled):
@@ -581,29 +583,32 @@ def _Later(mine, theirs, period):
 def Beat(cameras, period):
 	"""
 	The trigger's beat as these cameras' frames show it together: [[from, to, pulses since the stretch before]], in time. Between
-	two stretches no camera has a frame: a pause, or pulses they all missed. cameras: [(times on one clock, counts, where the
-	beat may have broken)]; each one after the first fills what those before it left open.
+	two stretches no camera has a frame: a pause, or pulses they all missed. What one is rounded by is carried to the next, as
+	in Steps. cameras: [(times on one clock, each step in its own periods, after which frames the beat may have broken)]; each
+	one after the first fills what those before it left open.
 	"""
 	beat = []
-	for times, count, breaks in cameras:
+	for times, steps, breaks in cameras:
 		before, beat = beat, []
-		for start, end, pulses in before + [[None, None, None]]:
-			left = beat[-1][1] if beat else None
-			inside = _Inside(times, count, breaks, left, start, period)
-			for stretch in inside + ([[start, end, pulses]] if start is not None else []):
-				if inside and beat and (stretch is inside[0] or stretch[0] == start):
-					stretch[2] = int(np.rint((stretch[0] - beat[-1][1]) / period))
-				if beat and stretch[0] - beat[-1][1] < 1.5 * period:
-					beat[-1][1] = max(beat[-1][1], stretch[1]) # the next pulse: the beat went on
+		for stretch in before + [None]:
+			left, right = beat[-1][1] if beat else None, stretch[0] if stretch else None
+			inside = _Inside(times, steps, breaks, left, right, period)
+			for new in inside + ([stretch] if stretch else []):
+				if inside and beat and (new is inside[0] or new is stretch): # no camera's own step: from one's frame to another's
+					new[2] = (new[0] - beat[-1][1]) / period
+				if beat and new[0] - beat[-1][1] < 1.5 * period:
+					beat[-1][1] = max(beat[-1][1], new[1]) # the next pulse: the beat went on
 				else:
-					beat.append(stretch)
-	return beat
+					beat.append(new)
+	pulses = np.diff(np.rint(np.cumsum([0.0] + [b[2] for b in beat[1:]])), prepend=0).astype(np.int64)
+	return [[a, b, int(n)] for (a, b, _), n in zip(beat, pulses)]
 
 
-def _Inside(times, count, breaks, left, right, period):
+def _Inside(times, steps, breaks, left, right, period):
 	"""
-	A camera's stretches between two of the beat's (None: before the first, after the last). None of them when one begins or
-	ends nearer to those than a period: a camera on a clock of its own, with frames all through a pause.
+	A camera's stretches between two of the beat's (None: before the first, after the last), each with the periods since its
+	one before. None of them when one begins or ends nearer to those than a period: a camera on a clock of its own, with
+	frames all through a pause.
 	"""
 	a = 0 if left is None else int(np.searchsorted(times, left + period / 2))
 	b = len(times) if right is None else int(np.searchsorted(times, right - period / 2))
@@ -614,7 +619,7 @@ def _Inside(times, count, breaks, left, right, period):
 			return []
 	ends = breaks[np.searchsorted(breaks, a):np.searchsorted(breaks, b - 1)].tolist() + [b - 1]
 	starts = [a] + [i + 1 for i in ends[:-1]]
-	return [[float(times[i]), float(times[j]), int(count[i] - count[i - 1]) if i > a else None] for i, j in zip(starts, ends)]
+	return [[float(times[i]), float(times[j]), float(steps[i - 1]) if i > a else 0.0] for i, j in zip(starts, ends)]
 
 
 def TakePauses(cam, times, beat, period, settled):
