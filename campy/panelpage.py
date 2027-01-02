@@ -745,7 +745,7 @@ function updText(P, E){ // the card's title and its body (HTML), for a version b
     "<h3>What will run it</h3><ul>"+P.envs.map(e => "<li>"+tag("ok","ok")+" "+esc(e.label)+(e.packages.length ? ", with "+esc(e.packages.join(", "))+" added" : "")+"</li>").join("")+"</ul>"+(P.notes.length ? "<h3>Good to know</h3>"+some(P.notes) : "")];
   const lost = (E.lost||[]).length ? "<p>This worked before and doesn't now:</p>"+some(E.lost) : "", notes = (E.notes||[]).map(n => "<p>"+esc(n)+"</p>").join(""), log = "<p class='muted note'>Its log: "+esc(E.log)+"</p>";
   if(E.ok) return ["campy "+E.to+" is in use"+(E.kind=="back" ? " again" : ""), "<p>campy "+esc(E.from)+" is still on this computer. "+(E.back ? "If you don't like "+esc(E.to)+", go back to it here, or later: " : "To use it again: ")+AGAIN+".</p>"+lost+notes+log];
-  if(E.sure) return ["campy "+E.to+" is not in use: it is still "+E.at, "<p>"+esc(E.why)+"</p>"+lost+(E.checked && !lost ? "<p>campy "+esc(E.at)+" was checked, and works as before.</p>" : "")+log];
+  if(E.sure) return ["campy "+E.to+" is not in use: it is still "+E.at, "<p>"+esc(E.why)+"</p>"+lost+(E.checked && !lost ? "<p>campy "+esc(E.at)+" was checked, and works as before.</p>" : "")+notes+log];
   return ["Switching to campy "+E.to+" didn't finish", "<p>"+esc(E.why)+"</p><p>A Python environment may be without campy now. Both versions are complete on this computer: "+(E.back ? "press Go back to "+esc(E.back.version)+" before you record" : "ask for help before you record, with the log")+".</p>"+(E.command ? "<p class='muted'>If that doesn't work, close the panel and type this in a terminal, with campy's environment active: <span class='mono'>"+esc(E.command)+"</span></p>" : "")+log];
 }
 let updSig = "";

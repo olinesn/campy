@@ -18,6 +18,8 @@ The recording and the inference run in separate environments, because one needs 
   ```
   pip install --no-deps -e <campy folder>
   ```
+  `<campy folder>` is the one that recording uses: once a version has been installed with the panel's button, that is a folder in `campy-versions`, and `campy-update --versions`, in the recording environment, says which. With another one, live tracking runs another version of campy than the recording does; the panel then says so, with the line to type.
+
   `campy-live` imports only numpy and campy's own feed modules, besides torch and sleap-nn.
 - **Optionally numba** in the inference environment (`pip install numba`, or campy's `fast3d` extra), with 3D tracking (`--calibration`): `campy-live` then runs the 3D step's two busiest loops compiled, with the same numbers to the last bit, and says so in its log ("3D: in numba ...'s compiled loops"). Inside `campy-live` the 3D step took a quarter to two-fifths less time on every rig (table below; offline, on the step alone, a third less on the Jetson AGX Orin and almost half less on the EVO-X2: pull request 421, [Jetson AGX Orin](jetson.md#the-cpus-share-which-cores-and-numpys-threads-12-november)). Without numba, or with `CAMPY_NUMBA=0` set, it runs in numpy. Loading the compiled loops takes about a second (a few the first time, while numba compiles them); `campy-live` starts it as it starts, while its models load.
 
@@ -1835,7 +1837,7 @@ With `liveFeed: True` (or `--liveFeed True`), each camera process also copies ev
 
 `campy-live` reads the feed and runs a SLEAP top-down model (sleap-nn) on the cameras' frames as campy records. Each time, it takes the newest set of frames that every camera has (the same frame number on each), runs the model on the set as one batch, logs the keypoints, and goes straight back to the newest set. A set that came while it was busy is skipped and counted, never queued, so it is never more than one set behind. It runs in its own Python environment, the one with torch and sleap-nn: it imports only numpy and campy's `livefeed`, `liveresults` and `frametimes` modules, so the camera drivers are not needed there. In that environment:
 ```
-pip install --no-deps -e <campy folder>     # or: PYTHONPATH=<campy folder> python -m campy.live ...
+pip install --no-deps -e <campy folder>     # recording's: campy-update --versions. Or: PYTHONPATH=<campy folder> python -m campy.live ...
 campy-live --cameras 3                                      # random-weight models of the benchmark's sizes
 campy-live --cameras 3 --model sleap --centroid <centroid model folder> --instance <centered-instance model folder>
 ```

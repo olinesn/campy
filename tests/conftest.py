@@ -147,9 +147,12 @@ LATER = {"test_avisoft.py", "test_chronic_control.py", "test_copycheck.py", "tes
 	"test_labsync_properties.py", "test_recorderkeep.py", "test_triggercheck_properties.py", "test_watch_acquire.py"}
 
 # campy's installer (campy/updater.py): in jobs of their own. Every test of these files makes a real environment, and is marked
-# heavy; those marked alone too run in a third job, one at a time
+# heavy; those marked alone too run in one more job, one at a time. Each job is stopped after 20 minutes: on Windows, the slowest,
+# INSTALLS take 10, ATTACKS 15, and NEWEST would take either past it, so they have their own there (1 January 2027)
 INSTALLS = {"test_updater.py"}
-ATTACKS = {"test_update_crashes.py", "test_update_redteam.py", "test_update_redteam2.py", "test_update_redteam3.py", "test_update_redteam4.py"}
+ATTACKS = {"test_update_crashes.py", "test_update_redteam.py", "test_update_redteam2.py", "test_update_redteam3.py", "test_update_redteam4.py",
+	"test_update_redteam5.py"}
+NEWEST = {"test_update_redteam6.py"}
 
 
 def pytest_configure(config):
@@ -161,12 +164,13 @@ def pytest_configure(config):
 	config.addinivalue_line("markers", "later: CI runs it in the CPU-heavy job, after the heavy tests (LATER, above)")
 	config.addinivalue_line("markers", "installs: a test of campy's installer: a job of its own in CI (INSTALLS, above)")
 	config.addinivalue_line("markers", "attacks: the same, one of the red teams' (ATTACKS, above)")
+	config.addinivalue_line("markers", "newest: the same, one of the newest red team's (NEWEST, above)")
 
 
 @pytest.hookimpl(tryfirst=True) # before -m picks among the marks
 def pytest_collection_modifyitems(config, items):
 	for item in items:
-		for names, mark in ((LATER, "later"), (INSTALLS, "installs"), (ATTACKS, "attacks")):
+		for names, mark in ((LATER, "later"), (INSTALLS, "installs"), (ATTACKS, "attacks"), (NEWEST, "newest")):
 			if item.path.name in names:
 				item.add_marker(mark)
 	# Run in parallel (pytest -n, pytest-xdist), the other workers are Python processes, some with ffmpegs, that hold

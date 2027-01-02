@@ -4188,6 +4188,8 @@ def Main(argv=None):
 	from campy import updater
 	if updater.Updating(): # campy-update moves campy's own files: nothing of campy's starts meanwhile
 		raise SystemExit(updater.Updating())
+	if updater.NotInUse():
+		Say(updater.NotInUse())
 	sys.exit(Run(args))
 
 

@@ -1,6 +1,6 @@
 """Encoder settings (writer.EncoderArgs) and the ffmpeg command they make."""
 
-import os, subprocess, types
+import os, platform, subprocess, types
 
 import numpy as np
 import pytest
@@ -273,9 +273,10 @@ def test_h265_in_mp4_or_mov_is_tagged_hvc1(make):
 		assert "-tag:v" not in writer.EncoderArgs(cam(codec="h265", videoFilename=name, **gpu))["output_params"]
 
 
-def test_libx265_closes_its_gops():
+def test_libx265_closes_its_gops(monkeypatch):
 	# Open-GOP keyframes, libx265's default, made Apple's decoder fail and
 	# seeks to the frame before a keyframe give the keyframe
+	monkeypatch.setattr(platform, "machine", lambda: "x86_64")
 	params = writer.EncoderArgs(cam(codec="h265"))["output_params"]
 	assert params[params.index("-x265-params") + 1] == "open-gop=0"
 	for make in (None, "nvidia", "amd", "intel", "vaapi"):
@@ -283,6 +284,55 @@ def test_libx265_closes_its_gops():
 		for codec in ("h264", "h265", "av1"):
 			if (make, codec) != (None, "h265"):
 				assert "-x265-params" not in writer.EncoderArgs(cam(codec=codec, **gpu))["output_params"]
+
+
+@pytest.mark.parametrize("machine, x265", [("aarch64", "open-gop=0:early-skip=0"), ("arm64", "open-gop=0:early-skip=0"),
+	("ARM64", "open-gop=0:early-skip=0"), ("x86_64", "open-gop=0"), ("AMD64", "open-gop=0")])
+def test_libx265_skips_no_block_early_on_arm(monkeypatch, machine, x265):
+	# ARM64 and AMD64: Windows' names. Only libx265's command depends on the computer
+	monkeypatch.setattr(platform, "machine", lambda: machine)
+	params = writer.EncoderArgs(cam(codec="h265", preset="veryfast"))["output_params"]
+	assert params.count("-x265-params") == 1 and params[params.index("-x265-params") + 1] == x265
+	for other in ({}, {"codec": "h265", "gpuID": 0, "gpuMake": "nvidia"}, {"codec": "h265", "gpuID": 0, "gpuMake": "vaapi"}):
+		assert not any("early-skip" in str(p) for p in writer.EncoderArgs(cam(**other))["output_params"])
+
+
+def FlashingBlocks(seed, n):
+	"""n frames with rows of 8x8 blocks side by side, each black or white, 5% of them changing at every frame, on a
+	gray that changes too."""
+	rng = np.random.default_rng(seed)
+	frames = np.empty((n, 256, 320), np.uint8)
+	on = rng.random((8, 40)) < 0.5
+	for k in range(n):
+		on ^= rng.random(on.shape) < 0.05
+		frames[k] = (k + 1) * 7 % 200 + 20
+		for r in range(8):
+			frames[k, r * 32:r * 32 + 8] = np.repeat(on[r], 8) * 255
+	return frames
+
+
+@pytest.mark.parametrize("preset", ["None", "ultrafast", "superfast", "veryfast", "faster", "medium"])
+def test_libx265_keeps_every_block_that_flashes(tmp_path, preset):
+	# x265 4.3 on ARM left 16 to 257 of these blocks as they were a frame before, at every preset but None (fast):
+	# white where the camera saw black
+	exe = imageio_ffmpeg.get_ffmpeg_exe()
+	if "libx265" not in (preflight.FfmpegEncoders(exe) or ()):
+		pytest.skip("this ffmpeg has no libx265")
+	frames = FlashingBlocks(5, 150)
+	params = cam(codec="h265", preset=preset, colorRange="full", frameWidth=320, frameHeight=256, frameRate=60,
+		videoFolder=str(tmp_path), videoFilename="v.mp4")
+	ffmpeg, writing, _ = writer.OpenWriter(params, [])
+	assert writing
+	for f in frames:
+		ffmpeg.send(f)
+	ffmpeg.close()
+	reader = imageio_ffmpeg.read_frames(str(tmp_path / "Camera0" / "v.mp4"), pix_fmt="gray", bits_per_pixel=8)
+	next(reader)
+	video = np.stack([np.frombuffer(f, np.uint8).reshape(256, 320) for f in reader])
+	assert video.shape == frames.shape
+	blocks = lambda v: v.reshape(len(v), 32, 8, 40, 8).mean((2, 4)) # noqa: E731
+	wrong = np.argwhere(~(np.abs(blocks(video) - blocks(frames)) < 60))
+	assert len(wrong) == 0, "{} blocks wrong, the first at frame {}, row {}, column {}".format(len(wrong), *wrong[0])
 
 
 def test_libx265_video_is_hvc1_and_seeks_exactly(tmp_path):
