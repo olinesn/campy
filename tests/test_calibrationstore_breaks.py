@@ -412,8 +412,10 @@ def test_after_a_move_to_a_new_server_the_panels_command_sends_what_waits_there(
 		str(new))[0][1]
 	assert calibrate.Main([str(share), "--move-waiting-to", str(new)]) == 1 # nothing waits for it any more
 	assert "Nothing waits on this computer for {}".format(share) in capsys.readouterr().out
-	with pytest.raises(SystemExit):
-		calibrate.Main([str(share), "--move-waiting-to", "not/a/whole/path"])
+	for wrong, said in (("not/a/whole/path", "is not a whole path"), ("", "name the shared folder that they go to")):
+		with pytest.raises(SystemExit):
+			calibrate.Main([str(share), "--move-waiting-to", wrong])
+		assert said in capsys.readouterr().err
 
 
 @POSIX
@@ -453,6 +455,23 @@ def test_a_move_that_a_full_disk_stops_says_so(tmp_path, calibrat3, share, monke
 		assert calibrate.Main([str(share), "--move-waiting-to", str(usb)]) == 1
 	said = capsys.readouterr().out
 	assert "Not all moved: OSError" in said and "No space left" in said and "Close its panel" not in said
+	assert [i["to"] for i in store.Waiting()] == [str(share)]
+
+
+def test_a_move_while_another_campy_is_at_that_folder_says_so(tmp_path, calibrat3, share, monkeypatch, capsys):
+	usb = Folder(tmp_path)
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share)
+	lock = post.CopyLock(os.path.join(store.Outbox(), store.Digest(str(share)))) # the panel's, held by a share that hangs
+	assert lock.Take("a test")
+	capsys.readouterr()
+	monkeypatch.setattr(store.time, "sleep", lambda s: None)
+	try:
+		assert calibrate.Main([str(share), "--move-waiting-to", str(usb)]) == 1
+	finally:
+		lock.Release()
+	assert "Not all moved: another campy on this computer is trying {} just now: close its panel".format(share) in \
+		capsys.readouterr().out
 	assert [i["to"] for i in store.Waiting()] == [str(share)]
 
 
@@ -657,6 +676,9 @@ def test_break_C5_a_refusal_waits_for_the_folder_that_has_what_was_refused_also_
 	store.Watch(now=clock, setting=lambda: str(year)).Step()
 	((level, text),) = store.Lines(str(year))
 	assert level == "warn" and "1 refusal waits to be said there" in text and "--move-waiting-to" in text
+	(item,) = store.Waiting() # beside one that goes by itself, it still has to be said
+	assert "--move-waiting-to" in store.Elsewhere(str(share), {"to": str(year)}, [item, dict(item, bound=False)])
+	assert store.Elsewhere(str(share), {"to": str(year)}, [dict(item, bound=False)]) == ""
 	os.rename(share.parent / "calibrations 2026", share)
 	clock.t += store.RETRY_S
 	store.Watch(now=clock, setting=lambda: str(year)).Step()
@@ -674,6 +696,7 @@ def test_break_C2_what_was_tried_once_in_a_wrong_folder_is_not_trapped_there(tmp
 	if moved: # by hand, to one that is mistyped again
 		shutil.rmtree(wrong)
 		assert calibrate.Main([str(wrong), "--move-waiting-to", str(share.parent / "calibrtions")]) == 0
+		assert [i["reached"] for i in store.Waiting()] == [False] # that was the other folder
 		clock.t = store.time.time()
 	else:
 		wrong.rmdir()
@@ -694,6 +717,37 @@ def test_held_a_new_server_under_the_same_address_is_the_shared_folder_from_then
 	calibrat3.toml = "second"
 	Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, share)
 	assert Good(new) == [LATER] and store.Waiting() == []
+
+
+def test_an_empty_folder_is_no_proof_that_what_should_be_in_it_does_not_exist(tmp_path):
+	# A share's own, which isn't connected
+	assert not store.Nowhere(str(tmp_path / "calibrations"))
+	(tmp_path / "another").mkdir()
+	assert store.Nowhere(str(tmp_path / "calibrations")) and not store.Nowhere(str(tmp_path / "another"))
+
+
+def test_a_whole_copy_takes_a_damaged_ones_place_in_the_outbox(tmp_path, calibrat3, share):
+	folder = Recorded(tmp_path)
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(folder, calibrat3, share)
+	with open(os.path.join(store.Waiting()[0]["path"], "files", "calibration.toml"), "w"):
+		pass
+	Make(folder, calibrat3, share)
+	assert [store.Intact(i) for i in store.Waiting()] == [True]
+
+
+def test_a_folder_that_is_not_there_is_not_noted_as_found_by_hand(tmp_path, calibrat3, share):
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share)
+	calibrate.Main([str(share), "--move-waiting-to", str(share)])
+	assert store.Known(str(share)) is None and len(store.Waiting()) == 1
+
+
+def test_the_ledger_keeps_the_last_ones(monkeypatch):
+	monkeypatch.setattr(store, "KEEP", 3)
+	for n in range(5):
+		store.Record({"kind": "store", "to": "/share", "at": n})
+	assert [e["at"] for e in store.Stored()] == [2, 3, 4]
 
 
 def test_break_C4_two_shared_folders_stored_into_at_once_both_note_it(tmp_path, calibrat3, monkeypatch):

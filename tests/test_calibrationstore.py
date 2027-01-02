@@ -476,7 +476,8 @@ def test_a_late_refusal_does_not_mark_a_better_one_made_since(tmp_path, calibrat
 	monkeypatch.setattr(calibrate, "Stamp", lambda: "2026-12-29T16:00:00-05:00")
 	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer 2"))
 	Make(folder, calibrat3, share, clock)
-	assert store.Refuse(dict(item, to=str(share))) == [] and Names(share) == ["rig-a_2026-12-29_14-30-05"]
+	late = dict(item, to=str(share))
+	assert store.Refuse(late) == [] and Names(share) == ["rig-a_2026-12-29_14-30-05"] and late["noted"] is False # nothing says it
 	assert Names(share / "rig-a_2026-12-29_14-30-05") == FOUR
 	assert store.Refuse(dict(item, to=str(share), made="2026-12-29T17:00:00-05:00")) # a later one does
 
