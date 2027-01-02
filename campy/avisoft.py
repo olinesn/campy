@@ -55,7 +55,8 @@ and any dialog it had shown with it (read at every look, 0.1-0.2 s apart,
 hidden ones too: Listed); and a RECORDER that still runs but has written
 nothing for avisoft.still_s (Written: its ring buffer's write pointer with
 avisoft.ring, else its .wav files' sizes) is said as hung, until it writes
-again. The panel's Audio step turns red, and the devices' watch sends an
+again, as is one whose audio folder campy can't read for that long (its disk
+or share dropped out). The panel's Audio step turns red, and the devices' watch sends an
 alert (campy/devicewatch.py).
 
 After campy ends (Devices.After): RECORDER is asked to close (WM_CLOSE to
@@ -976,8 +977,9 @@ class Avisoft:
 		("ring", bytes) with avisoft.ring, its ring buffer's write pointer
 		(RingWritten: it moved every 33 ms on a Dell Pro Tower Plus); else, or
 		while ring.wav has no pointer, ("wav", bytes) of its channels' .wav
-		files (Wavs: the sizes Start waits on to grow). None when there is
-		nothing to tell by yet.
+		files (Wavs: the sizes Start waits on to grow). None when there is no
+		such file: before RECORDER has made one, or when the folder can't be
+		read (its disk or share dropped out).
 		"""
 		if self.folder is None:
 			return None

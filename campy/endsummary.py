@@ -8,9 +8,12 @@ the same for a page opened again, or a panel started again, later:
     frames grabbed; framesWritten, the video's; framesDropped,
     framesLostInEncoder, flirFramesLost, ...; framesWhileGone, while it was
     unplugged) and its errors (cameraError, videoError, frameTimesError);
-  - logs/campy-acquire.log's end line for a camera whose metadata.csv has no
-    totals ("Camera2 grabbed 3285 frames at 60 fps; its video holds 2784
-    (501 dropped).");
+  - logs/campy-acquire.log, for a camera whose metadata.csv has no totals:
+    its end line ("Camera2 grabbed 3285 frames at 60 fps; its video holds
+    2784 (501 dropped).") and, in campy-acquire's last lines, why it did not
+    record to the end ("  Camera2: the camera is gone, after frame 2784:
+    ..."). Its errors are in no metadata.csv then, so a camera read from its
+    end line alone is never one that saved every frame: that line can't say;
   - alerts.log, alerts-devices.log and alerts-live.log (JSON lines:
     notify.Notifier.Log; campy-acquire's recording watch, campy-session's
     devices' watch and campy-watch write one each): each critical alert
@@ -50,6 +53,9 @@ GRABBED = re.compile(r"(\S+) grabbed ([\d,]+) frames at [^;]*; (?:its video hold
 SAVED = re.compile(r"(\S+) saved ([\d,]+) frames at ")
 UNPLUGGED = re.compile(r"; unplugged \d+ times?, (\d+) s and (\d+) frames in all") # in it, for a camera that came back
 STOPPED = re.compile(r"([\d,]+) after its ffmpeg stopped") # among the first's reasons
+# ... and its last lines, when a camera failed (campy.Main): this one, then "  Camera0: why; why" for each of those
+FAILED = re.compile(r"\d+ of \d+ cameras did not record to the end:$")
+WHY = re.compile(r"(?:\[\w+\] )?  (\S+): (.+)$")
 ORDER = {"bad": 0, "warn": 1, "note": 2, "ok": 3}
 
 
@@ -76,15 +82,22 @@ def Unread(what, e):
 # ------------------------------------------------------------------ the cameras
 
 def LogTotals(folder):
-	"""{camera: {grabbed, held, dropped, lost, ...}} from campy-acquire.log's end lines (the last line for each)."""
-	out = {}
+	"""
+	{camera: {grabbed, held, dropped, lost, ...}} from campy-acquire.log's end lines (the last line for each), with why it
+	failed from its last lines (errors, and listed: True).
+	"""
+	out, failed = {}, False # failed: in the list of the cameras that did not record to the end
 	try:
 		f = open(os.path.join(folder, ACQUIRE_LOG), encoding="utf-8", errors="replace")
 	except FileNotFoundError:
 		return out
 	with f:
 		for line in f:
-			if " frames at " not in line:
+			why = WHY.match(line) if failed else None
+			failed = bool(why) or bool(FAILED.search(line))
+			if why and why.group(1) in out:
+				out[why.group(1)].update(errors=[why.group(2)], listed=True)
+			if why or " frames at " not in line:
 				continue
 			m = GRABBED.search(line)
 			if m:
@@ -117,7 +130,8 @@ def Cameras(folder):
 	totals found), grabbed, held, dropped, lost (in stopped ffmpegs),
 	camera_lost (before reaching campy, by metadata.csv's camera_lost_key),
 	gone and gone_s (the frames, and seconds, it was unplugged for before it
-	came back), incomplete, errors, queue_s (writeQueueMaxSec), unread ((the
+	came back), incomplete, errors, untold (its totals are the log's, which
+	doesn't say whether it failed), queue_s (writeQueueMaxSec), unread ((the
 	file, the error) of one of its files that can't be opened just now, else
 	None)}.
 	"""
@@ -136,7 +150,7 @@ def Cameras(folder):
 			"gone": Int(v.get("framesWhileGone")) or 0, "gone_s": Int(v.get("secondsGone")) or 0,
 			"incomplete": (Int(v.get("flirFramesIncomplete")) or 0) + (Int(v.get("baslerFramesIncomplete")) or 0),
 			"errors": [v[k] for k in ("cameraError", "videoError", "frameTimesError") if v.get(k)],
-			"queue_s": v.get("writeQueueMaxSec"), "unread": unread}
+			"untold": False, "queue_s": v.get("writeQueueMaxSec"), "unread": unread}
 		if not cam["closed"]:
 			# No totals in metadata.csv (it could not be written, or the camera never closed): its end line, if it said one
 			if log is None:
@@ -146,7 +160,7 @@ def Cameras(folder):
 					log, held = {}, (ACQUIRE_LOG, e)
 			said = log.get(name) or log.get(v.get("cameraName"))
 			if said:
-				cam.update(said, closed=True)
+				cam.update(said, closed=True, untold=not said.get("listed") and not unread)
 			cam["unread"] = unread or held
 		cams.append(cam)
 	return cams
@@ -207,6 +221,9 @@ def CameraLines(cams, apart=False):
 	for c in cams:
 		for error in c["errors"]:
 			lines.append(("bad", "{}: {}".format(c["name"], error)))
+		if c["untold"]:
+			lines.append(("bad", "{}: its totals are not in its metadata.csv, so what went wrong may be missing here: see {}"
+				.format(c["name"], ACQUIRE_LOG)))
 		if not c["closed"]:
 			if c["unread"]:
 				continue # it may well have closed

@@ -30,7 +30,14 @@ out for a moment, a file an antivirus or Windows Search holds) is kept in
 memory, and written first, before the next batch's frames, by the next write
 that works: the files stay one row per video frame, in order, and come out
 whole once the disk takes writes again (24 bytes a frame wait, 7 MB an hour
-at 80 fps). Close tries again a few times. Frame times still not written
+at 80 fps). A disk that dropped out can come back without the last writes it
+had taken: the computer, or the disk, had only cached them. So each file's
+latest rows (KEEP_ROWS) stay in memory too, and when it is opened again after
+a failed write, those it no longer has are written again from there. Rows
+lost from before those can't be: the file then ends at the last row it still
+has, and that is the camera's frameTimesError too. Before, the lost rows were
+zeros, and campy said that the files had every frame.
+Close tries again a few times. Frame times still not written
 then are the camera's frameTimesError: campy's recording failed (exit code
 1), and the error says how many of the video's frames each file has. The
 rows the files do have are the video's first frames, one for one. Before,
@@ -38,7 +45,7 @@ the first failed write stopped every later one for the rest of the
 recording, without a failure: frametimes.npy ended there while the video
 went on, and campy exited 0.
 """
-import logging, os, queue, struct, threading, time
+import collections, logging, os, queue, struct, threading, time
 import numpy as np
 from campy import newfiles
 from campy.utils.utils import Say, ErrorText
@@ -51,15 +58,29 @@ CLOSE_WAIT_S = 1.0
 
 COPY_BYTES = 16 << 20 # GrowingNpy.Drop copies a file this much at a time
 
+# The latest rows of a camera's files that stay in memory once written: 2.4 MB a camera, over 15 minutes at 100 fps.
+# What the computer cached is usually on the disk far sooner (Linux writes it after about 30 s, unless told otherwise)
+KEEP_ROWS = 100000
+
+
+class RowsLost(OSError):
+	"""A file came back without rows that are no longer in memory: nothing more goes into it, as it would be in their place."""
+
 
 class GrowingNpy:
 	"""
 	An .npy file that grows. rows None: a 1-D array, appended to value by
-	value. rows n: an n x N array, appended to column by column.
+	value. rows n: an n x N array, appended to column by column. keep: how
+	many of the latest values (or columns) stay in memory, for a disk that
+	comes back without them (Mend).
 	"""
 
-	def __init__(self, path, dtype, rows=None, header_bytes=HEADER_BYTES):
+	def __init__(self, path, dtype, rows=None, header_bytes=HEADER_BYTES, keep=0):
 		self.path = path
+		self.keep, self.kept = keep, collections.deque() # kept: arrays, the last of them ending with the file's last value
+		self.keptCount = 0 # the values in kept
+		self.restored = 0 # values the file had lost, written again from kept
+		self.lost = None # RowsLost, once it lacks values that kept doesn't have
 		self.dtype, self.rows, self.count = np.dtype(dtype), rows, 0 # count: the values (or columns) it surely holds
 		self.header_bytes = header_bytes # a multiple of 64, with room for the shape to grow
 		self.broken = False # a write failed: Mend, before the next
@@ -92,6 +113,8 @@ class GrowingNpy:
 		# (Mend cuts it off), so the same values can be written again.
 		values = np.asarray(values, self.dtype)
 		self.Mend()
+		if self.lost is not None:
+			raise self.lost
 		count = self.count + len(values)
 		try:
 			self.file.write(values.tobytes())
@@ -101,12 +124,45 @@ class GrowingNpy:
 			self.broken = True
 			raise
 		self.count = count
+		if self.keep:
+			self.kept.append(values[-self.keep:].copy())
+			self.keptCount += len(self.kept[-1])
+			while self.keptCount - len(self.kept[0]) >= self.keep:
+				self.keptCount -= len(self.kept.popleft())
+
+	def Forget(self):
+		# None of the file's values in memory any more
+		self.kept.clear()
+		self.keptCount = 0
+
+	def Held(self, kept):
+		# How many of its count values the file just opened again has: up to the first that isn't there or isn't kept's.
+		# When all of kept's are gone, so are any zeros before them (a file can come back as long as it was, without what
+		# was in it): no frame's row is all zeros, as frames are numbered from 1
+		first, width = self.count - len(kept), self.Width()
+		size = self.file.seek(0, os.SEEK_END)
+		held = min(self.count, max(0, size - self.header_bytes) // width)
+		if held > first:
+			self.file.seek(self.header_bytes + first * width)
+			there = np.frombuffer(self.file.read((held - first) * width), np.uint8).reshape(-1, width)
+			wrong = (there != np.frombuffer(kept.tobytes(), np.uint8).reshape(-1, width)[:len(there)]).any(axis=1)
+			held = first + (int(wrong.argmax()) if wrong.any() else len(there))
+		while 0 < held <= first and held < self.count:
+			self.file.seek(self.header_bytes + (held - 1) * width)
+			if any(self.file.read(width)):
+				break
+			held -= 1
+		return held
 
 	def Mend(self):
 		# After a write that failed: the file object may still hold part of it,
 		# which it would write wherever it next could, and the file may hold a
 		# part, or a header that says more than it has. So it is opened again,
 		# what the old one held left out, and cut back to its count values.
+		# A disk that dropped out may have come back without the last of
+		# those: they are written again from kept, or, when kept doesn't go
+		# back that far, the file ends at the last it holds, for good (lost).
+		# Never lengthened by truncate, whose zeros would be read as values.
 		if not self.broken:
 			return
 		try:
@@ -114,10 +170,23 @@ class GrowingNpy:
 		except Exception:
 			pass # closed all the same: what it still held is left out
 		self.file = open(self.path, "r+b") # this process's own file (newfiles.Open made it)
+		kept = np.concatenate(self.kept) if self.kept else np.empty((0, self.rows or 1), self.dtype)
+		held, first, restored = self.Held(kept), self.count - len(kept), 0
+		if held < first:
+			self.lost = RowsLost("its disk came back without rows {:,} to {:,}, and only the last {:,} were still in "
+				"memory".format(held + 1, self.count, len(kept)))
+			self.count = held
+			self.Forget()
+		elif held < self.count:
+			restored = self.count - held
+			self.file.seek(self.header_bytes + held * self.Width())
+			self.file.write(kept[held - first:].tobytes())
+			self.file.flush()
 		self.file.truncate(self.header_bytes + self.count * self.Width())
 		self.WriteHeader()
 		self.file.flush()
 		self.broken = False
+		self.restored += restored
 
 	def Truncate(self, count):
 		# Keeps the first count values (or columns), and drops the rest. The
@@ -131,6 +200,7 @@ class GrowingNpy:
 			self.WriteHeader(count)
 			self.file.flush()
 			self.count = count # the file surely holds this many, whatever else it holds past them
+			self.Forget() # they no longer end with its last value
 			self.file.truncate(self.header_bytes + count * self.Width())
 			self.file.flush()
 		except BaseException:
@@ -183,6 +253,7 @@ class GrowingNpy:
 				self.file = open(path, "r+b") # this process's own file, as in Mend
 				self.file.seek(0, os.SEEK_END)
 		self.count = count - len(places)
+		self.Forget()
 
 	def Close(self):
 		self.file.close()
@@ -256,7 +327,9 @@ class FrameTimes:
 	A write that fails leaves its frames waiting, in memory, and the next
 	write puts them in first (Flush), each file on its own: the files stay
 	one row per frame, in order. Close tries again (CLOSE_TRIES), and then
-	says, as error, what the files still lack.
+	says, as error, what the files still lack. A file whose disk came back
+	without rows that can't be written again (RowsLost) ends there: the
+	frames after them are left out of it.
 	"""
 
 	FILES = (("frametimes.npy", np.float64, 2), ("hosttimes.npy", np.int64, None))
@@ -274,6 +347,7 @@ class FrameTimes:
 		self.waiting = ([], [])
 		self.failedWrites = 0 # writes that failed, their frames written later or never
 		self.failing = None # what the latest write that failed said, while frames wait
+		self.lost = [None, None] # for each file, why it ends before the recording does (RowsLost)
 		self.error = None # once closed: what the files lack, or None when they have every frame of the video
 		self.saved = (0, 0) # once closed: the rows each file holds
 		self.writer = Writer("frametimes " + self.name, "the frame times in {}".format(folder))
@@ -318,9 +392,15 @@ class FrameTimes:
 			try:
 				if self.files[i] is None:
 					os.makedirs(self.folder, exist_ok=True)
-					self.files[i] = GrowingNpy(os.path.join(self.folder, file_name), dtype, rows=rows)
+					self.files[i] = GrowingNpy(os.path.join(self.folder, file_name), dtype, rows=rows, keep=KEEP_ROWS)
 				self.files[i].Append(values)
 				self.waiting[i].clear()
+			except RowsLost as e:
+				self.waiting[i].clear()
+				if self.lost[i] is None:
+					self.lost[i] = "{}: {}".format(file_name, e)
+					Say("{}: {} ({}) lost frame times: {}. It keeps the first {:,} frames' rows, and takes no more.".format(
+						self.name, file_name, self.folder, e, self.files[i].count))
 			except Exception as e:
 				failed = failed or (file_name, e)
 		if failed is not None:
@@ -331,8 +411,15 @@ class FrameTimes:
 			self.failing = "{}: {}".format(failed[0], ErrorText(failed[1]))
 		elif self.failing is not None:
 			self.failing = None
-			Say("{}: frame times written again, after {} failed write{}: frametimes.npy and hosttimes.npy have every "
-				"frame so far.".format(self.name, self.failedWrites, "" if self.failedWrites == 1 else "s"))
+			whole = [self.FILES[i][0] for i in range(2) if self.lost[i] is None]
+			restored = max(f.restored for f in self.files)
+			for f in self.files:
+				f.restored = 0
+			if whole:
+				Say("{}: frame times written again, after {} failed write{}: {} every frame so far{}.".format(self.name,
+					self.failedWrites, "" if self.failedWrites == 1 else "s", " and ".join(whole) + (" have" if len(whole) > 1
+					else " has"), " (the disk came back without the last {:,}: put back from memory)".format(restored)
+					if restored else ""))
 
 	def Wait(self):
 		# Until every batch handed to the writer is in the files, or waiting
@@ -382,7 +469,7 @@ class FrameTimes:
 		self.saved = tuple(f.count if f is not None else 0 for f in self.files)
 		short = [(self.FILES[i][0], n) for i, n in enumerate(self.saved) if n < self.count]
 		if short:
-			why = self.failing or (problems[0] if problems else "?")
+			why = self.lost[0] or self.lost[1] or self.failing or (problems[0] if problems else "?")
 			if len(short) == 2 and short[0][1] == short[1][1]:
 				has = "frametimes.npy and hosttimes.npy have {} of the video's {} frames".format(short[0][1], self.count)
 			else:

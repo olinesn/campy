@@ -8,6 +8,8 @@ import csv
 import json
 import os
 
+import pytest
+
 from campy import endsummary, panel
 
 NAMES = ["Camera0_topB", "Camera1_topC", "Camera2_mid", "Camera3_sideC", "Camera4_topR", "Camera5_topL",
@@ -16,6 +18,10 @@ NAMES = ["Camera0_topB", "Camera1_topC", "Camera2_mid", "Camera3_sideC", "Camera
 # each camera, and these dropped
 DROPPED = {"Camera1_topC": 506, "Camera2_mid": 501, "Camera3_sideC": 556, "Camera5_topL": 563, "Camera6_sideR": 536,
 	"Camera7_sideL": 539}
+
+
+# A camera whose totals are only in the log, which doesn't say whether it failed
+UNTOLD = "{}: its totals are not in its metadata.csv, so what went wrong may be missing here: see " + endsummary.ACQUIRE_LOG
 
 
 def metadata(folder, name, **totals):
@@ -109,7 +115,95 @@ def test_a_camera_without_totals_takes_them_from_the_acquire_log(tmp_path):
 		"1 of 8 cameras dropped frames: Camera2_mid 501 of 3,285 (the video encoder fell more than 5 s behind: "
 		"writeQueueMaxSec)",
 		"1 of 8 cameras lost frames in a stopped ffmpeg: Camera2_mid 84 of 3,285",
-		"Camera4_topR stopped without closing (no totals in its metadata.csv)"]
+		UNTOLD.format("Camera2_mid"), "Camera4_topR stopped without closing (no totals in its metadata.csv)"]
+
+
+# A sitecustomize for campy-acquire's processes: Camera0's totals can't be written, and something else happens to it: from
+# its 20th frame on, or for its ffmpeg its 60th, when its video holds some
+NO_TOTALS = """
+import os
+import psutil
+from campy import frametimes
+from campy.cameras import emu, unicam
+what, name, written = os.environ["CAMPY_TEST_FAILS"], [], []
+open_, grab, write, append = emu.OpenCamera, emu.GrabFrame, unicam.WriteMetadata, frametimes.GrowingNpy.Append
+frametimes.CLOSE_WAIT_S = 0.05
+
+def OpenCamera(cam_params):
+	name.append(cam_params["cameraName"])
+	return open_(cam_params)
+
+def GrabFrame(camera, n):
+	if name == ["Camera0"] and what == "lost" and n == 20:
+		raise unicam.CameraLost("device removed")
+	if name == ["Camera0"] and what == "ffmpeg" and n == 60:
+		for child in psutil.Process().children(recursive=True):
+			if any("emuclip.mp4" in arg for arg in child.cmdline()): # the one that writes the video
+				child.kill()
+	return grab(camera, n)
+
+def WriteMetadata(cam_params):
+	if cam_params["cameraName"] == "Camera0":
+		written.append(1)
+		if "framesWritten" in cam_params:
+			raise OSError(5, "Input/output error")
+	write(cam_params)
+
+def Append(npy, values):
+	if what == "frame times" and name == ["Camera0"] and npy.count >= 20:
+		raise OSError(5, "Input/output error")
+	append(npy, values)
+
+emu.OpenCamera, emu.GrabFrame, unicam.WriteMetadata, frametimes.GrowingNpy.Append = OpenCamera, GrabFrame, WriteMetadata, \
+	Append
+"""
+
+
+@pytest.mark.parametrize("fails, reason", [(None, None), ("totals", None),
+	("frame times", "could not write all its frame times: frametimes.npy and hosttimes.npy have 20 of the video's 40 frames"),
+	("lost", "the camera is gone, after frame 20: device removed"), ("ffmpeg", "ffmpeg stopped after taking ")],
+	ids=["nothing", "totals only", "frame times", "camera lost", "ffmpeg stopped"])
+def test_a_camera_that_failed_and_has_no_totals_is_never_every_frame_saved(tmp_path, fails, reason):
+	# Found by a red-team pass of 27 December 2026: its errors are in the log alone then, and the card took its end line
+	# ("Camera0 saved 20 frames at 20 fps.") for a whole recording. Here campy-acquire's own files and output, 2 emulated
+	# cameras for 2 s: its output is what campy-session keeps as logs/campy-acquire.log
+	import test_manifest
+	hook = tmp_path / "hook"
+	hook.mkdir()
+	if fails:
+		(hook / "sitecustomize.py").write_text(NO_TOTALS)
+	proc, out, folder = test_manifest.record(tmp_path, pythonpath=[str(hook)], environ={"CAMPY_TEST_FAILS": fails or ""},
+		seconds=4 if fails == "ffmpeg" else 2, extra=["cameraReconnect: False"])
+	(folder / "logs").mkdir(exist_ok=True)
+	(folder / "logs" / "campy-acquire.log").write_text(out, encoding="utf-8")
+	s = endsummary.Summary(str(folder))
+	if not fails:
+		assert proc.returncode == 0 and s["level"] == "ok", out
+		assert texts(s) == ["All 2 cameras: every frame saved (40 frames each)"]
+		return
+	assert proc.returncode == 1, out
+	assert "framesWritten" not in (folder / "Camera0" / "metadata.csv").read_text()
+	why = json.loads((folder / "session.json").read_text())["end"]["failures"]
+	assert list(why) == ["Camera0"] and "could not write its totals into " in why["Camera0"][-1]
+	assert len(why["Camera0"]) == (2 if reason else 1) and why["Camera0"][0].startswith(reason or "could not write its")
+	said = texts(s, "bad")
+	assert s["level"] == "bad" and "Camera0: " + "; ".join(why["Camera0"]) in said, (said, out)
+	assert not any("every frame" in text or "Camera1" in text or "may be missing" in text for text in texts(s)), texts(s)
+
+
+def test_another_recordings_failures_in_the_same_log_are_not_this_ones(tmp_path):
+	# sessionFolder: False, and the log is added to. The list's end is its first other line
+	folder = str(tmp_path)
+	metadata(folder, "Camera0")
+	metadata(folder, "Camera1")
+	os.makedirs(os.path.join(folder, "logs"))
+	before = "Camera0 saved 20 frames at 20 fps.\n1 of 2 cameras did not record to the end:\n  Camera0: did not start " \
+		"grabbing\n"
+	now = "Camera0 saved 40 frames at 20 fps.\nCamera1 saved 40 frames at 20 fps.\n1 of 2 cameras did not record to the " \
+		"end:\n  Camera1: could not write its totals\nSomething else\n  Camera0: no such line\n"
+	with open(os.path.join(folder, "logs", "campy-acquire.log"), "w") as f:
+		f.write(before + now)
+	assert texts(endsummary.Summary(folder)) == [UNTOLD.format("Camera0"), "Camera1: could not write its totals"]
 
 
 def test_errors_lost_frames_and_no_cameras(tmp_path):
