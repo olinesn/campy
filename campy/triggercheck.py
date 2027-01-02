@@ -758,9 +758,7 @@ def AgainstBouts(cams, record, shared):
 	# First guess: the first frame of any camera is a bout's first pulse, the first bout's unless a later one fits better;
 	# the clocks' rates by the cameras' own periods. Then each bout is found from the one before
 	begin = min(float(at[0]) for at in times)
-	# While a camera was unplugged its times are the computer's. Where those couldn't be read, by one time it was plugged in (replug.Pace)
-	paces = [(1.0, 0.0) if not shared else c["pace"] if any(j["at"] is None or j["unplaced"] for j in c.get("joins", ())) else Pace(c["t"][
-		:len(c["host_ns"])], c["host_ns"][:len(c["t"])], c["period"]) for c in cams]
+	paces = [Pace(c["t"][:len(c["host_ns"])], c["host_ns"][:len(c["t"])], c["period"]) if shared else (1.0, 0.0) for c in cams]
 	rates = [c["period"] / period * pace[0] - 1 if pace else 0.0 for c, pace in zip(cams, paces)]
 	# How well each says so. Over the time a camera was unplugged, its times are the computer's, and say nothing of its clock
 	errors = [max(c["period_error"], sum(j["off_s"] or CLOCKS * j["gone_s"] for j in c.get("joins", ())) / max(at[-1] - at[0],
@@ -792,32 +790,41 @@ def AgainstBouts(cams, record, shared):
 		cams, found, times)]
 	# All of a whole bout's frames can have come late: which pulse each is of is known all the same, but not how the clocks compare
 	ends = whole if not shared else [[x for x in w if _CameThen(c, at, x, pace)] for c, at, w, pace in zip(cams, times, whole, paces)]
-	# For the others, by one time that a camera was plugged in: its frames can take longer to arrive since it was back
-	apart = [[j["row"] for j in c.get("joins", ())] for c in cams]
-	spells = [[x for x in w if sum(float(at[r]) <= x[0] + x[1] + period / 2 for r in rows) == n] for at, w, rows in zip(times, ends, apart) for n in
-		range(len(rows) + 1)]
-	longest = max(spells, key=lambda w: w[-1][0] - w[0][0] if w else -1.0)
+
+	def AtOne(c, at, w):
+		# Whether the whole bouts of a camera that was unplugged say the same of the two clocks each time it was plugged in. Else the
+		# last ones before came late, or it takes longer since: then the others are placed as if it weren't there
+		back = [float(at[j["row"]]) for j in c["joins"]]
+		for n in range(len(back) + 1):
+			mine = [sum(r <= s + o + period / 2 for r in back) == n for s, o in w]
+			one, rest = [x for x, m in zip(w, mine) if m], [x for x, m in zip(w, mine) if not m]
+			if one and rest:
+				lasted = one[-1][0] - one[0][0]
+				clock = BoutClock(one, (one[-1][1] - one[0][1]) / lasted if lasted > APART_S else rate)
+				if any(abs(float(clock.Offset(s)) - o) >= UNSURE * period for s, o in rest):
+					return False
+		return True
+	stayed = [not c.get("joins") for c in cams] # never unplugged
+	lends = [w if there or w and AtOne(c, at, w) else [] for c, at, w, there in zip(cams, times, ends, stayed)]
+	longest = max(lends, key=lambda w: w[-1][0] - w[0][0] if w else -1.0)
 	settled = [bool(w) for w in whole] # whose first pulse is known
-	early = set() # (camera, bout): by the clock its frames began before the bout did, so the clock is wrong there
-	if longest:
+	runs_at = [(rate_error, rate)] * len(cams) # by what share that can be off, and how fast the other clock runs, for each camera
+	for i, at in enumerate(times):
+		theirs, tied = ends[i] or (longest if shared else None), longest or ends[i]
+		if not theirs:
+			continue
 		# A camera with a whole bout kept to the pulses, so its period says how the clocks run; two of its frames far apart
 		# say it better still
-		rate_error, rate = min(((e, r) for e, r, w, pace in zip(errors, rates, ends, paces) if w and pace and abs(r) < CAMERA_OFF),
-			default=(rate_error, rate))
-		if longest[-1][0] - longest[0][0] > APART_S:
-			rate_error = 2e-4 / (longest[-1][0] - longest[0][0])
-			rate = (longest[-1][1] - longest[0][1]) / (longest[-1][0] - longest[0][0])
-		for i, at in enumerate(times):
-			theirs = ends[i] or (longest if shared else None)
-			if theirs:
-				found[i] = _Bouts(at, BoutClock(theirs, rate), record)
-			if ends[i]:
-				early |= {(i, j) for j, (_, _, late) in enumerate(found[i]) if late < 0}
-				found[i] = [(a, b, max(late, 0)) for a, b, late in found[i]]
-			if theirs and not ends[i]:
-				settled[i] = _Phase(found[i], at, BoutClock(theirs, rate), record) or settled[i]
-				_Within([(found[i], cams[i]["k"])], record)
-	elif any(whole):
+		some = zip(stayed, errors, rates, lends if longest else [w if n == i else [] for n, w in enumerate(ends)], paces)
+		runs_at[i] = min(((not there, e, r) for there, e, r, w, pace in some if w and pace and abs(r) < CAMERA_OFF), default=(0, *runs_at[i]))[1:]
+		if tied[-1][0] - tied[0][0] > APART_S:
+			runs_at[i] = 2e-4 / (tied[-1][0] - tied[0][0]), (tied[-1][1] - tied[0][1]) / (tied[-1][0] - tied[0][0])
+		clock = BoutClock(theirs, runs_at[i][1])
+		found[i] = _Bouts(at, clock, record)
+		if not ends[i]:
+			settled[i] = _Phase(found[i], at, clock, record) or settled[i]
+			_Within([(found[i], cams[i]["k"])], record)
+	if not longest and any(w for w, there in zip(whole, stayed) if there):
 		for c in (c for c, w in zip(cams, whole) if not w):
 			_Say(c, UNCONFIRMED, "every bout that some camera has whole reached the computer late, so nothing says to the pulse where this "
 				"one's frames are")
@@ -829,6 +836,7 @@ def AgainstBouts(cams, record, shared):
 			settled[i] = True
 	numbers = record.Numbers()
 	for i, (c, bouts, at) in enumerate(zip(cams, found, times)):
+		rate_error, rate = runs_at[i]
 		# How far each bout is from one that ties the two clocks together, or (with none) from the bout before it
 		known = np.array([s for s, _ in whole[i] or (longest if shared else ())])
 		there = [(j, runs[j][1]) for j, (a, b, _) in enumerate(bouts) if b > a]
@@ -862,11 +870,11 @@ def AgainstBouts(cams, record, shared):
 			if a == 0 and settled[i]:
 				c["first_pulse"] = number + late
 		c["k"] = k + moved - (k[0] + moved[0])
-	_Borne(cams, found, times, runs, period, early, settled)
+	_Borne(cams, found, times, runs, period, settled)
 	return True
 
 
-def _Borne(cams, found, times, runs, period, early, settled):
+def _Borne(cams, found, times, runs, period, settled):
 	"""
 	Whether what the clock says of a camera that was unplugged is borne out. From one time it was plugged in to the next only the
 	computer's clock ties its frames to the Pico's log, and how fast that runs is told by two moments. Where all frames of one of
@@ -876,7 +884,7 @@ def _Borne(cams, found, times, runs, period, early, settled):
 	pulse, as it does for a camera that is left plugged in; or that it begins at the first, and the camera was plugged in before; or
 	the camera's own clock, from another part that is borne out; or, once it was plugged back in, another camera's frames of
 	then (Same). Else it is unconfirmed (Replugged). So it is when its frames take longer to arrive since it was back, beside the other cameras' (Moved).
-	early, settled: see AgainstBouts.
+	settled: see AgainstBouts.
 	"""
 	backs = [[j["row"] for j in c.get("joins", ())] for c in cams]
 	aside = [0] * len(cams)
@@ -899,7 +907,7 @@ def _Borne(cams, found, times, runs, period, early, settled):
 					outside.add((i, j, x))
 					continue
 				begins, ends = pulse(i, j, row) == 0 and (row > start or x == 0 and not c.get("begun_late")), pulse(i, j, last) == runs[j][0] - 1
-				if c["k"][last] - c["k"][row] == runs[j][0] - 1 or (i, j) not in early and (begins or ends): # with every pulse, no clock is needed
+				if c["k"][last] - c["k"][row] == runs[j][0] - 1 or begins or ends: # with every pulse, no clock is needed
 					borne.add((i, j, x))
 
 	def ByItself(i, j, x): # by the camera's own clock. It needn't say which pulse (_PartsOfBouts), only that it isn't the one before or after
@@ -936,12 +944,8 @@ def _Borne(cams, found, times, runs, period, early, settled):
 		said = []
 		for o in (o for o in range(len(cams)) if o != i and cams[o]["check"] == PASSED and all(found[o][j][1] > found[o][j][0] for j in (one[1],
 				other[1]))):
-			beside = []
-			for part in (one, other): # by the frames of it that came soonest: late ones moved nothing
-				row, last = parts[part]
-				seen = [Later(i, o, part[1], r) for r in range(row, last + 1, max(1, (last - row) // 20))]
-				beside += [min((than for than, known in seen if known), key=abs, default=None)]
-			if None not in beside and max(map(abs, beside)) < BRIEF:
+			beside = [than for than, known in (Later(i, o, part[1], parts[part][0]) for part in (one, other)) if known]
+			if len(beside) == 2 and max(map(abs, beside)) < BRIEF: # (by more, they came late)
 				# Put a pulse aside to make up for it, they seem to have moved by less: then one of the two is most of a period
 				said.append(abs(beside[0] - beside[1]) >= (UNSURE if max(map(abs, beside)) < ALIKE else ARRIVALS_S / period))
 		return sum(said) > len(said) / 2
@@ -1071,8 +1075,8 @@ def _Within(found, record):
 
 def _Bouts(at, clock, record, follow=False):
 	"""
-	Each bout's frames in at, [(first, end, pulses of the bout before its first frame)], by a BoutClock: fewer than none when it
-	puts that frame before the bout. follow: the clock is a guess, so each bout is looked for where the one before it says.
+	Each bout's frames in at, [(first, end, pulses of the bout before its first frame)], by a BoutClock. follow: the clock is
+	a guess, so each bout is looked for where the one before it says.
 	"""
 	period, runs = record.period_s, record.runs
 	ends = [start + (n - 1) * period for n, start in runs]
@@ -1088,6 +1092,8 @@ def _Bouts(at, clock, record, follow=False):
 			late = 0 if b - a == n else int(np.rint((at[a] - first - start) / period))
 			if follow:
 				more += float(at[a]) - start - first - late * period
+			else:
+				late = max(late, 0)
 		bouts.append((a, b, late))
 	return bouts
 
