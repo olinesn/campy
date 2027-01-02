@@ -369,7 +369,7 @@ post:
 ```
 
 - **Make the folder first.** campy doesn't make it, so that a wrong address is noticed. Once the address is put right in the config, what waited for the wrong one goes to the right one when the panel opens.
-- **Only an address that campy has never found counts as a wrong one.** What waits for a folder that it has found before waits for that one, however long it is away. That holds also when the config names another by then, or you store something elsewhere by hand. After a move to a new server, see [below](#after-a-move-to-a-new-server).
+- **Only an address that campy has never found counts as a wrong one.** What waits for a folder that it has found before waits for that one, however long it is away. That holds also when the config names another by then, or you store something elsewhere by hand. After a move to a new server, see [below](#after-a-move-to-a-new-server). The one exception is a folder that was only ever on this computer's own disk and was deleted there: new calibrations that wait for it follow the config too.
 - **It can't be the folder that `live: calibration:` names.** The shared one holds every rig's calibrations, and live tracking could take another rig's, so it doesn't start with it. It can use one `calibration.toml` in there that you name.
 
 **What is stored:** one folder for each calibration, named by the rig and by the recording's date and time.

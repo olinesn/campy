@@ -12,6 +12,7 @@ import multiprocessing
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import threading
 
@@ -21,6 +22,8 @@ from campy import calibrate, calibrationstore as store, copycheck, panel, post, 
 from test_calibrationstore import AGAIN, Clock, Make, Names, POSIX, Read, Recorded, calibrat3, share # noqa: F401 (fixtures)
 
 NAME = "rig-a_2026-12-29_14-30-05"
+NOT_ROOT = pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+	reason="permission bits, which root passes over")
 
 
 def Good(share):
@@ -403,13 +406,54 @@ def test_after_a_move_to_a_new_server_the_panels_command_sends_what_waits_there(
 	capsys.readouterr()
 	Command(text)
 	said = capsys.readouterr().out
-	assert "{}: stored in the shared folder too, as {}".format(LATER, new / LATER) in said and "marked as refused there" in said
+	assert "{}: stored in {}\n".format(LATER, new / LATER) in said and "{}: not good enough, and said so in {}\n".format(NAME, new /
+		NAME) in said
 	assert Good(new) == [LATER] and store.Waiting() == [] and store.Lines(str(new))[0][0] != "warn" or "own disk" in store.Lines(
 		str(new))[0][1]
 	assert calibrate.Main([str(share), "--move-waiting-to", str(new)]) == 1 # nothing waits for it any more
 	assert "Nothing waits on this computer for {}".format(share) in capsys.readouterr().out
 	with pytest.raises(SystemExit):
 		calibrate.Main([str(share), "--move-waiting-to", "not/a/whole/path"])
+
+
+@POSIX
+@pytest.mark.parametrize("lab", ["R&D", "Smith's", "lab (old)"])
+def test_the_command_given_reaches_campy_whole_in_a_terminal(tmp_path, calibrat3, lab):
+	old, new, clock = tmp_path / lab / "calibrations", Folder(tmp_path, "new"), Clock()
+	old.mkdir(parents=True)
+	Make(Recorded(tmp_path), calibrat3, old, clock)
+	shutil.rmtree(old.parent)
+	Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, old, clock)
+	((_, text),) = store.Lines(str(new))
+	command = text[text.rindex("campy-calibrate "):]
+	said = subprocess.run(["sh", "-c", command.replace("campy-calibrate", "printf '%s\\n'", 1)], capture_output=True, text=True).stdout
+	assert said.splitlines() == [str(old), "--move-waiting-to", str(new)], command
+	Command(text[text.rindex("campy-calibrate "):])
+	assert Good(new) == [LATER] and store.Waiting() == []
+
+
+@pytest.mark.parametrize("platform, path, given", [("win32", "Z:\\", "Z:\\"), ("win32", r"\\server\lab$\cal", r"\\server\lab$\cal"),
+	("win32", "D:\\R&D data\\", '"D:\\R&D data"'), ("win32", "D:\\R&D", '"D:\\R&D"'), ("linux", "/mnt/lab/", "/mnt/lab"),
+	("linux", "/", "/"), ("linux", "/mnt/a b", "'/mnt/a b'")])
+def test_the_command_is_given_as_a_terminal_takes_it(monkeypatch, platform, path, given):
+	monkeypatch.setattr(store.sys, "platform", platform)
+	assert store.MoveCommand(path, "<the right one>") == "campy-calibrate {} --move-waiting-to <the right one>".format(given)
+
+
+def test_a_move_that_a_full_disk_stops_says_so(tmp_path, calibrat3, share, monkeypatch, capsys):
+	usb = Folder(tmp_path)
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share)
+
+	def full(path, content):
+		raise OSError(errno.ENOSPC, "No space left on device")
+	capsys.readouterr()
+	with monkeypatch.context() as m:
+		m.setattr(store, "Write", full)
+		assert calibrate.Main([str(share), "--move-waiting-to", str(usb)]) == 1
+	said = capsys.readouterr().out
+	assert "Not all moved: OSError" in said and "No space left" in said and "Close its panel" not in said
+	assert [i["to"] for i in store.Waiting()] == [str(share)]
 
 
 def test_what_waits_goes_on_waiting_for_the_new_one_when_that_is_not_there_either(tmp_path, calibrat3, share, capsys):
@@ -516,12 +560,21 @@ def test_held_a_share_emptied_by_a_person_is_still_the_one(tmp_path, calibrat3, 
 	assert Good(share) == [NAME] and store.Waiting() == []
 
 
+@POSIX
 @pytest.mark.parametrize("disks, own", [({"status": 1, "/": 1, "to": 1}, True), ({"status": 1, "/": 2, "to": 2}, True), ({"status": 1,
 	"/": 2, "to": 3}, False), ({"status": 1, "/": 2, "to": 1}, True)])
 def test_a_mount_point_is_on_this_computers_own_disk_also_when_home_folders_are_on_another(tmp_path, monkeypatch, disks, own):
 	monkeypatch.setattr(copycheck, "Device", lambda path: disks["status" if path == store.Outbox() else "to" if path == str(
 		tmp_path) else "/"])
 	assert store.OwnDisk(str(tmp_path)) is own
+
+
+def test_on_windows_the_drive_that_campy_is_started_in_says_nothing_of_the_share(tmp_path, monkeypatch):
+	# There "\\" is the current drive's root: started in the share's own drive, campy took that for the computer's own disk
+	asked = []
+	monkeypatch.setattr(copycheck, "Device", lambda path: asked.append(str(path)) or len(asked))
+	monkeypatch.setattr(store.sys, "platform", "win32")
+	assert store.OwnDisk(str(tmp_path)) is False and set(asked) == {store.Outbox(), str(tmp_path)}
 
 
 def test_break_C5_one_stored_by_hand_elsewhere_still_goes_to_the_share_it_waits_for(tmp_path, calibrat3, share, capsys):
@@ -569,6 +622,78 @@ def test_break_C5_one_stored_by_hand_elsewhere_still_goes_to_a_share_that_was_ne
 def Ledgers(fd):
 	return os.fstat(fd).st_ino in [os.stat(path).st_ino for path in glob.glob(glob.escape(store.LedgerFile()) + ".*") if
 		os.path.exists(path)]
+
+
+def test_break_C8_a_full_disk_here_keeps_nothing_from_a_share_that_is_back(tmp_path, calibrat3, share, monkeypatch):
+	clock, real = Clock(), os.fsync
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	mine = os.path.dirname(store.Outbox())
+
+	def fsync(fd): # of what campy writes for itself here
+		if os.fstat(fd).st_ino in [os.stat(p).st_ino for p in glob.glob(glob.escape(mine) + "/**/*.tmp", recursive=True) if
+				os.path.exists(p)]:
+			raise OSError(errno.ENOSPC, "No space left on device")
+		return real(fd)
+	with monkeypatch.context() as m:
+		m.setattr(os, "fsync", fsync)
+		Back(share, clock)
+		Ended()
+		assert Good(share) == [NAME] and len(store.Waiting()) == 1 # (it waits still, as it couldn't be noted)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock).Step()
+	assert Good(share) == Names(share) == [NAME] and store.Waiting() == []
+
+
+def test_break_C5_a_refusal_waits_for_the_folder_that_has_what_was_refused_also_on_this_computers_own_disk(tmp_path, calibrat3,
+		share):
+	# The computer that serves the folder to the others: it is renamed for a while, and the config names another beside it
+	folder, clock, year = Recorded(tmp_path), Clock(), Folder(share.parent, "calibrations 2027")
+	Make(folder, calibrat3, share, clock)
+	os.rename(share, share.parent / "calibrations 2026")
+	calibrat3.fails = "too few views"
+	Make(folder, calibrat3, year, clock)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(year)).Step()
+	((level, text),) = store.Lines(str(year))
+	assert level == "warn" and "1 refusal waits to be said there" in text and "--move-waiting-to" in text
+	os.rename(share.parent / "calibrations 2026", share)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(year)).Step()
+	assert Good(share) == [] and store.Waiting() == []
+
+
+@NOT_ROOT
+@pytest.mark.parametrize("moved", [False, True])
+def test_break_C2_what_was_tried_once_in_a_wrong_folder_is_not_trapped_there(tmp_path, calibrat3, share, moved):
+	# It was there, and this user could not write into it; then it is put right: its name, its rights, and the config
+	clock, wrong = Clock(), Folder(share.parent, "calibratoins")
+	wrong.chmod(0o555)
+	assert "ermission denied" in Make(Recorded(tmp_path), calibrat3, wrong, clock)
+	wrong.chmod(0o755)
+	if moved: # by hand, to one that is mistyped again
+		shutil.rmtree(wrong)
+		assert calibrate.Main([str(wrong), "--move-waiting-to", str(share.parent / "calibrtions")]) == 0
+		clock.t = store.time.time()
+	else:
+		wrong.rmdir()
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(share)).Step()
+	assert Good(share) == [NAME] and store.Waiting() == []
+
+
+@POSIX
+def test_held_a_new_server_under_the_same_address_is_the_shared_folder_from_then_on(tmp_path, calibrat3, monkeypatch):
+	share, old, new, real = tmp_path / "calibrations", Folder(tmp_path, "old"), Folder(tmp_path, "new"), os.path.ismount
+	OnItsOwnDisk(monkeypatch)
+	monkeypatch.setattr(os.path, "ismount", lambda path: str(path) in (os.path.realpath(old), os.path.realpath(new)) or real(path))
+	os.symlink(old, share)
+	Make(Recorded(tmp_path), calibrat3, share)
+	share.unlink()
+	os.symlink(new, share) # its folder is empty still
+	calibrat3.toml = "second"
+	Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, share)
+	assert Good(new) == [LATER] and store.Waiting() == []
 
 
 def test_break_C4_two_shared_folders_stored_into_at_once_both_note_it(tmp_path, calibrat3, monkeypatch):
@@ -658,10 +783,6 @@ def private(share):
 	yield make
 	for folder in made:
 		os.chmod(folder, 0o700)
-
-
-NOT_ROOT = pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
-	reason="permission bits, which root passes over")
 
 
 @NOT_ROOT

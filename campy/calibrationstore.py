@@ -73,7 +73,7 @@ gone for good. A person can, and then sends what waits to the new one (MoveWaiti
 command that the panel's line gives). Only a folder that it has never found can be a
 mistyped address, or one that was found only on this computer's own disk and is gone
 from there (Free): what waits for one goes to the folder that the panel's config names
-by now, if that one is there.
+by now, if that one is there. But never a refusal of what is stored in it (bound).
 
 A share that isn't connected can leave its empty folder behind, on this computer's
 own disk (OwnDisk). The first calibration stored into one is stored, and that is
@@ -83,7 +83,7 @@ place is not taken for it (NotTheOne).
 Every step here was attacked before it was merged: tests/test_calibrationstore_breaks.py.
 """
 
-import errno, hashlib, ntpath, os, platform, posixpath, re, shutil, stat, sys, tempfile, threading, time, uuid
+import errno, hashlib, ntpath, os, platform, posixpath, re, shlex, shutil, stat, sys, tempfile, threading, time, uuid
 from datetime import datetime
 
 import yaml
@@ -396,15 +396,13 @@ def Queue(folder, summary, options, now, recording=True):
 			STORED: dict(stored, refused={"at": about["made"], "why": about["why"]}), REFUSED_TEXT: "There is no calibration here: "
 			"the one of this recording ({}) {}:\n{}.\nThis rig's older ones may not hold any more: record the calibration again, "
 			"or choose an older one knowingly.\n".format(about["made"], Word(about), about["why"].rstrip("."))}
-		targets = [options["to"]] if options else []
-		for entry in Stored():
-			if entry["kind"] == "store" and entry.get("recording") == RecordingId(about) and not any(Same(entry["to"], t) for t in
-					targets):
-				targets.append(entry["to"])
-		for i in waiting: # it can be there, when noting that failed
-			if i["kind"] == "store" and i["reached"] and SameRecording(i, about) and not any(Same(i["to"], t) for t in targets):
-				targets.append(i["to"])
-		items = [Put(dict(about, kind="refuse", to=to), {}, said, now, videos) for to in targets]
+		targets, bound = [options["to"]] if options else [], [] # bound: what is refused is in those: nowhere else is it to be marked
+		for to in [e["to"] for e in Stored() if e["kind"] == "store" and e.get("recording") == RecordingId(about)] + [i["to"] for i in
+				waiting if i["kind"] == "store" and i["reached"] and SameRecording(i, about)]: # (it can be there, when noting that failed)
+			bound.append(to)
+			if not any(Same(to, t) for t in targets):
+				targets.append(to)
+		items = [Put(dict(about, kind="refuse", to=to, bound=any(Same(to, b) for b in bound)), {}, said, now, videos) for to in targets]
 		# Not stored yet: then never. (A better one made since is.) And an earlier refusal that waits is this one now
 		gone = [i for i in waiting if SameRecording(i, about) and not Later(i["made"], about["made"]) and (i["kind"] == "store" or
 			any(Same(i["to"], t) for t in targets))]
@@ -470,8 +468,8 @@ def Names():
 		return []
 
 
-# What TRIED says of an item. reached: its folder was there at some try, so that it can be in there though that wasn't noted
-TRY = ("tried", "problem", "copying", "mistyped", "reached")
+TRY = ("tried", "problem", "copying", "mistyped") # what TRIED says of an item
+REACHED = "reached" # an empty file of an item's: its folder was there at some try, so that it can be in there though that wasn't noted
 
 
 def Waiting():
@@ -485,7 +483,7 @@ def Waiting():
 		except OSError:
 			continue # being taken out just now
 		if item is not None:
-			items.append(dict(item, path=path, **{k: tried.get(k) for k in TRY}))
+			items.append(dict(item, path=path, reached=os.path.exists(os.path.join(path, REACHED)), **{k: tried.get(k) for k in TRY}))
 	return items
 
 
@@ -629,7 +627,9 @@ def NotTheOne(item, own):
 	if known is None:
 		return False
 	now = Seen(to, own)
-	if known.get("elsewhere") and own or known.get("mount") and not now.get("mount"):
+	if now.get("mount"): # one is connected right there: a new server's too
+		return False
+	if known.get("elsewhere") and own or known.get("mount"):
 		return True
 	another = known.get("id") != now.get("id") or known.get("elsewhere") and known.get("disk") != now.get("disk")
 	return bool(another) and not os.listdir(to) and any(e["kind"] == "store" and Same(e["to"], to) and (known.get("elsewhere") or
@@ -654,13 +654,14 @@ def PushTo(to, now=time.time, instead=None, decided=False):
 	if not lock.Take("storing calibrations in the shared folder", stop=lambda: True):
 		return False
 	try:
-		if instead and not Same(instead, to) and (decided or not os.path.isdir(to) and os.path.isdir(instead) and Free(to) and
-				not any(i["reached"] for i in Waiting() if i["to"] == to)):
+		if instead and not Same(instead, to) and (decided or not os.path.isdir(to) and os.path.isdir(instead) and Free(to)):
 			for item in Waiting():
-				if item["to"] == to:
+				if item["to"] == to and (decided or not item.get("bound")):
 					moved = True
-					Write(os.path.join(item["path"], ITEM), dict({k: v for k, v in item.items() if k not in ("path", *TRY)},
-						to=instead))
+					Write(os.path.join(item["path"], ITEM), dict({k: v for k, v in item.items() if k not in ("path", "reached", *TRY)},
+						to=instead, bound=False))
+					if item["reached"]: # that was the other folder
+						os.remove(os.path.join(item["path"], REACHED))
 		away = None # a folder that can't be reached is asked once, not for each calibration
 		for item in Waiting():
 			if item["to"] != to:
@@ -681,7 +682,7 @@ def PushTo(to, now=time.time, instead=None, decided=False):
 				problem = str(e) or type(e).__name__
 			try:
 				Write(os.path.join(item["path"], TRIED), {"tried": post.Stamp(now()), "problem": problem, "mistyped": bool(away and
-					away.mistyped), "reached": item.get("reached")})
+					away.mistyped)})
 			except OSError:
 				pass # taken out meanwhile (Queue), or no room: it still waits, only without why
 	finally:
@@ -711,8 +712,12 @@ def Deliver(item, now=time.time):
 	if not Intact(item):
 		raise OSError("what this computer kept of it is damaged (a power cut?). Store it again: campy-calibrate {} "
 			"--store-only".format(Quoted(item["folder"])))
-	item["reached"] = True # noted before anything is put there, or nothing is: a refusal later has to know where to mark it
-	Write(os.path.join(item["path"], TRIED), {"tried": post.Stamp(now()), "problem": None, "copying": True, "reached": True})
+	try: # noted before anything is put there: a refusal later has to know where to mark it
+		with open(os.path.join(item["path"], REACHED), "w"):
+			pass
+		Write(os.path.join(item["path"], TRIED), {"tried": post.Stamp(now()), "problem": None, "copying": True})
+	except OSError:
+		pass # this computer's disk is full, say: that keeps nothing from the shared folder
 	try:
 		return Store(item) if item["kind"] == "store" else Refuse(item)
 	except OSError as e:
@@ -903,7 +908,7 @@ def OwnDisk(to):
 	Whether the shared folder is on this computer's own disk: a share's empty mount point, the share not mounted. That is where
 	campy keeps its status, or the system's: home folders can be on a disk of their own, and mount points aren't there.
 	"""
-	for own in (Outbox(), os.path.abspath(os.sep)):
+	for own in (Outbox(),) if sys.platform == "win32" else (Outbox(), "/"): # (Windows: a share's drive is gone with the share)
 		try:
 			if copycheck.SameDisk(own, to):
 				return True
@@ -961,7 +966,7 @@ def Keep(folder, summary, setting, say=print, wait_s=WAIT_S, now=time.time, reco
 	return text
 
 
-def Pushing(to, now, instead=None, decided=False):
+def Pushing(to, now, instead=None, decided=False, failed=None):
 	"""PushTo in a thread that ends with the program: a share that doesn't answer can hold it for minutes, or for ever."""
 	def push():
 		copycheck.Background() # out of tracking's way: the videos of a calibration, maybe beside a recording
@@ -971,6 +976,8 @@ def Pushing(to, now, instead=None, decided=False):
 					return
 				time.sleep(0.2)
 		except Exception as e: # it waits in the outbox
+			if failed is not None:
+				return failed.append(e)
 			print("campy: the shared calibrations folder: {}: {}".format(type(e).__name__, e), file=sys.stderr)
 	thread = threading.Thread(target=push, name="campy shared calibrations", daemon=True)
 	thread.start()
@@ -1064,9 +1071,9 @@ def Lines(setting):
 			", ..." if len(store) > 3 else "")) if store else "", "{} to be said there".format(Count(marks, "refusal")) if marks
 			else "") if t)
 		why = Why(next((i for i in items if i.get("problem")), items[0]))
-		lines.append(("warn", "Shared calibrations: {}, since {}. {}: {}. campy tries again by itself every {:.0f} min while "
-			"this panel is open; recording and live tracking don't wait for it{}".format(what, calibrate.When(items[0][
-			"queued"]), to, why, RETRY_S / 60, Elsewhere(to, options, items))))
+		lines.append(("warn", "Shared calibrations: {}, since {}. campy tries again by itself every {:.0f} min while this panel is "
+			"open; recording and live tracking don't wait for it. {}: {}{}".format(what, calibrate.When(items[0]["queued"]),
+			RETRY_S / 60, to, why, Elsewhere(to, options, items))))
 	if lines or options is None:
 		return lines
 	last = next((e for e in reversed(Stored()) if e["kind"] == "store" and e["to"] == options["to"]), None)
@@ -1080,7 +1087,7 @@ def Lines(setting):
 def Elsewhere(to, options, items):
 	"""For Lines: what to do when the config names another folder by now than the one that these wait for (Free: nothing)."""
 	try:
-		if options is None or Same(to, options["to"]) or Known(to) is None or items[-1]["mistyped"]:
+		if options is None or Same(to, options["to"]) or Known(to) is None or all(i["mistyped"] and not i.get("bound") for i in items):
 			return ""
 	except OSError:
 		return ""
@@ -1089,9 +1096,16 @@ def Elsewhere(to, options, items):
 
 
 def MoveCommand(old, new):
-	# (a \\ just before the closing quote would take the quote with it, in Windows' consoles)
-	return "campy-calibrate {} --move-waiting-to {}".format(*(p if p.startswith("<") else Quoted(p.rstrip("\\/") or p) for p in (old,
-		new)))
+	"""The command, as a terminal of this computer takes it. new can be a "<word>", to be filled in."""
+	def One(path):
+		if path.startswith("<"):
+			return path
+		path = path.rstrip("\\/") or path # (one just before a closing quote would take the quote with it, in Windows' consoles)
+		path += "\\" if path.endswith(":") else "" # a drive
+		if sys.platform != "win32":
+			return shlex.quote(path)
+		return path if re.fullmatch(r"[\w:\\/.$-]+", path) else '"{}"'.format(path)
+	return "campy-calibrate {} --move-waiting-to {}".format(One(old), One(new))
 
 
 def MoveWaiting(old, new, now=time.time, say=print):
@@ -1106,20 +1120,27 @@ def MoveWaiting(old, new, now=time.time, say=print):
 		say("Nothing waits on this computer for {}{}".format(old, ". What waits is for {}".format(" and ".join(others)) if others
 			else ""))
 		return False
+	failed = []
 	if Same(old, new) and os.path.isdir(new):
-		Record(found={Key(new): Seen(new, OwnDisk(new))})
+		try:
+			Record(found={Key(new): Seen(new, OwnDisk(new))})
+		except OSError as e:
+			failed.append(e)
 	deadline = time.monotonic() + HAND_WAIT_S
-	for thread in [Pushing(to, now, new, decided=True) for to in sorted({i["to"] for i in those})]:
+	for thread in [Pushing(to, now, new, True, failed) for to in sorted({i["to"] for i in those})]:
 		thread.join(max(0, deadline - time.monotonic()))
-	left = {i["id"]: i for i in Waiting()}
+	left, stored = {i["id"]: i for i in Waiting()}, Stored()
 	for item in those:
 		waits = left.get(item["id"])
-		say("{}: {}".format(item["name"], "waits for {}: {}".format(waits["to"], Why(waits)) if waits else Said(item["folder"],
-			now=True) or "done"))
+		entry = next((e for e in reversed(stored) if Same(e["to"], new) and e.get("recording") == RecordingId(item) and e.get(
+			"calibration_sha256") == item["calibration_sha256"]), None)
+		say("{}: {}".format(item["name"], "waits for {}: {}".format(waits["to"], Why(waits)) if waits else "done" if entry is None else
+			"{} {}".format("stored in" if entry["kind"] == "store" else "not good enough, and said so in", ", ".join(entry["where"]) or new)))
 	stuck = not Same(old, new) and any(Same(i["to"], old) for i in left.values())
-	if stuck:
-		say("Not moved: another campy on this computer is trying {} just now. Close its panel, then run this again".format(old))
-	return not stuck
+	if stuck or failed:
+		say("Not {}: {}. Then run this again".format("all moved" if stuck else "all done", "; ".join("{}: {}".format(type(e).__name__,
+			e) for e in failed) if failed else "another campy on this computer is trying {} just now: close its panel".format(old)))
+	return not stuck and not failed
 
 
 def Count(n, what):
