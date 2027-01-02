@@ -411,7 +411,11 @@ def test_trigger_starts_once_after_every_camera_is_grabbing(tmp_path, request, b
 	sim = request.getfixturevalue(board)
 	current = board == "sim"
 	log_path = tmp_path / "sim.log"
-	with SimBoard(sim, log_path, "Set baudrate to ") as arduino_sim:
+	# SIM_CLOCK=host for the older sketches: campy waits START_AFTER_CHECK_S by the computer's clock, and below that wait is read
+	# from the board's. By default the simulated board's stands still while a busy computer holds the simulator up: it counted
+	# 7.7 and 7.9 of the 8 s on a GitHub runner (2 January 2027). A real board's clock goes on
+	env = None if current else dict(os.environ, SIM_CLOCK="host")
+	with SimBoard(sim, log_path, "Set baudrate to ", env=env) as arduino_sim:
 		for name in ("Camera0", "Camera1"):
 			(tmp_path / name).mkdir()
 			write_clip(str(tmp_path / name / "clip.mp4")) # emu reads videoFilename minus its first 3 characters

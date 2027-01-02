@@ -29,7 +29,7 @@ import os, queue, re, shutil, subprocess, sys, threading
 
 import numpy as np
 
-from campy import segments
+from campy import newfiles, segments
 
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".avi")
 
@@ -528,6 +528,9 @@ def FindVideos(inputs):
 				raise SystemExit("{} Or give its files by name, each its own .slp (each numbers its frames from "
 					"its own first frame, not campy's).".format(e))
 			names = [f for f in names if f not in parts]
+		if os.path.basename(folder) == newfiles.CALIBRATION_FOLDER: # the camera's folder, looked at before it, says which are parts
+			parts = segments.Files(os.path.dirname(folder))
+			names = [f for f in names if len(parts) < 2 or os.path.join(newfiles.CALIBRATION_FOLDER, f) not in parts]
 		return [os.path.join(folder, f) for f in names]
 	videos = []
 	for item in inputs:
