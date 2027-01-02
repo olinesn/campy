@@ -14,7 +14,8 @@ camera that was gone, nor another one by it, nor how fast its clock runs.
 
 Join, as campy-align reads a recording: where each camera was gone (metadata.csv's cameraReconnects), and its times (t) moved
 	so that the step there is as long as it was. A recording that stopped without closing (no totalFrames) has no
-	cameraReconnects: then campy's own step shows where, and the other cameras whether it was gone or only late (Unsaid).
+	cameraReconnects: then its replugs.csv says, written as it happened (Noted). One from before campy wrote that file has
+	neither: campy's own step shows where, and the other cameras whether it was gone or only late (Unsaid).
 Settle, once each camera's pulses are counted: the pulses in that step. By the box's board's count of them; else by a
 	RatCam's, or by the other cameras that recorded all through it, from their frame of the same pulse before it and after
 	it; else by the camera's own clock. The Pico's log places every bout itself (triggercheck.AgainstBouts), so what is
@@ -59,20 +60,57 @@ def Told(meta):
 	return out
 
 
+def Noted(cam):
+	"""
+	Where a camera was unplugged, as Told, from metadata.csv, or for a recording that stopped without closing, from its
+	replugs.csv (cam["notes"]: replugnotes.Said, or None without its sign). None when neither says: then the frame times have to
+	(Signs). Sets the camera's notes_doubt: why what these two say can't be relied on, or None.
+
+	A note without its second half ("gone" alone): the camera came back if it has frames numbered past that one, and its first of
+	those is where; else it never did. Once the recording has closed, metadata.csv is the one that says: it has every replug,
+	and the notes can lack one that the disk wouldn't take.
+	"""
+	told, notes, frames = Told(cam["meta"]), cam.get("notes"), cam["frame"]
+	cam["notes_doubt"] = None
+	closed = bool(told) or "totalFrames" in cam["meta"]
+	if notes is None:
+		return told if closed else None
+	noted = []
+	for last, first, seconds, _ in notes.replugs:
+		since = int(np.searchsorted(frames, last, side="right"))
+		if first is not None or since < len(frames):
+			noted.append((last, int(frames[since]) if first is None else first, seconds))
+		elif not closed:
+			cam["warnings"].append("was unplugged after frame {}, and had not come back when the recording stopped (or has no frame "
+				"from since)".format(last))
+	if not closed:
+		if notes.damaged:
+			cam["notes_doubt"] = "its replugs.csv, which says when it was unplugged, is damaged: {}".format(notes.damaged)
+		return noted
+	more = [last for last, first, seconds in noted if not any(last == a and (seconds is None or first == b) for a, b, _ in told)]
+	if more:
+		cam["notes_doubt"] = "its replugs.csv says that it was unplugged after frame {}, and its metadata.csv doesn't".format(more[0])
+	elif notes.damaged or len(noted) < len(told) or any(seconds is None for _, _, seconds in noted):
+		cam["warnings"].append("its replugs.csv doesn't have all that its metadata.csv says of when it was unplugged ({}): "
+			"metadata.csv's is used".format(notes.damaged or "the disk didn't take a note?"))
+	return told
+
+
 def Join(cams):
 	"""Each triggered camera's joins, and its times (t) with the steps across them as long as they were."""
 	for c in cams:
 		c["joins"] = []
 	everyone, cams = cams, [c for c in cams if c["triggered"] and len(c["frame"]) > 1]
 	for c in cams:
-		seconds = {}
-		for _, first, gone in Told(c["meta"]):
+		seconds, c["replugs"] = {}, Noted(c)
+		for _, first, gone in c["replugs"] or ():
 			row = int(np.searchsorted(c["frame"], first)) # the first frames back can be ones campy dropped
 			if 0 < row < len(c["frame"]):
-				seconds[row] = seconds.get(row, 0.0) + gone # gone again with no frame saved between
+				seconds[row] = None if gone is None or seconds.get(row, 0.0) is None else seconds.get(row, 0.0) + gone # gone again with no
+				# frame saved between
 		c["joins"] = [dict(row=row, seconds=s) for row, s in sorted(seconds.items())]
-		c["begun_late"] = any(1 < first <= c["frame"][0] for _, first, _ in Told(c["meta"])) # unplugged before its first frame: Begin
-	killed = [c for c in cams if not Told(c["meta"]) and "totalFrames" not in c["meta"]]
+		c["begun_late"] = any(1 < first <= c["frame"][0] for _, first, _ in c["replugs"] or ()) # unplugged before its first frame: Begin
+	killed = [c for c in cams if c["replugs"] is None]
 	for c in killed:
 		c["joins"] = Signs(c)
 	for c, joins in [(c, Unsaid(c, cams)) for c in killed]: # each by what the others' files show, not by what is made of it here
@@ -281,7 +319,7 @@ def Settle(cams, record):
 	replugged = [c for c in cams if c.get("joins")]
 	if not replugged:
 		return
-	leads = [(c, _Clock(c)) for c in cams if _Clock(c) is not None]
+	leads = [(c, _Clock(c)) for c in cams if not c.get("notes_doubt") and _Clock(c) is not None]
 	for c in replugged:
 		steps = np.diff(c["k"])
 		for j in c["joins"]:
@@ -386,7 +424,7 @@ def Begin(cam, cams, period):
 		cam["anchor_ns"] = some[len(some) // 2]
 	if not sure or not best[0] or some[-1] - some[0] > period * 1e9 / 2:
 		cam["begin_doubt"] = "it {} before its first frame, and {}, so where it begins can't be told for sure".format("was unplugged"
-			if Told(cam["meta"]) else "may have been unplugged", "its first frames are too few, or all reached the computer late"
+			if cam.get("replugs") else "may have been unplugged", "its first frames are too few, or all reached the computer late"
 			if not sure else "no other camera says to the pulse when that was")
 
 

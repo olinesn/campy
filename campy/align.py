@@ -57,7 +57,7 @@ campy-align wrote for a camera this one doesn't align is set aside
 import argparse, ast, csv, glob, hashlib, json, os, sys
 import numpy as np
 
-from campy import newfiles, replug, segments, strictjson, syncmatch, triggercheck
+from campy import newfiles, replug, replugnotes, segments, strictjson, syncmatch, triggercheck
 from campy.triggercheck import ClockMap, OwnPeriod
 
 
@@ -162,6 +162,10 @@ def LoadCamera(folder):
 		"meta": meta,
 		"warnings": [],
 		}
+	try:
+		cam["notes"] = replugnotes.Read(folder) # each time it was unplugged, as it happened (replug.Noted)
+	except OSError as e:
+		cam["notes"] = replugnotes.Said([], "it can't be read ({})".format(e.strerror or e))
 	frametimes = np.load(os.path.join(folder, "frametimes.npy"))
 	cam["frame"] = frametimes[0].astype(np.int64)
 	cam["t"] = frametimes[1].astype(float) # seconds on the camera's clock, from its first frame

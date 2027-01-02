@@ -23,7 +23,7 @@ import argparse, csv, glob, json, os, shutil, subprocess, sys, tempfile
 import numpy as np
 
 SMALL = ("trigger.json", "sync.json", "session.json", "box/campy-box.cameras.json", "box/campy-box.events.jsonl",
-	"pico/*/timestamps.txt", "*/metadata.csv", "*/frametimes.npy", "*/hosttimes.npy", "*/segments.csv", "*/ratcam_frames.csv",
+	"pico/*/timestamps.txt", "*/metadata.csv", "*/frametimes.npy", "*/hosttimes.npy", "*/replugs.csv", "*/segments.csv", "*/ratcam_frames.csv",
 	"*/ratcam_sync.csv")
 RUN = "import json, sys; from campy import align; print(json.dumps(align.Run(sys.argv[1], log=lambda *_: None)))"
 SLOW = {"at two thirds of the trigger's rate": 0.677, "4 % slow": 0.96}

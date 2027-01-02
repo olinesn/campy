@@ -577,6 +577,8 @@ def Replugged(cam):
 		if not j["sure"]:
 			_Say(cam, UNCONFIRMED, "it was unplugged and plugged back in, and how many pulses went by meanwhile can't be told for "
 				"sure: {}".format(j["why"]), j["first"])
+	if cam.get("notes_doubt"):
+		_Say(cam, UNCONFIRMED, cam["notes_doubt"])
 
 
 def FramesPerSecond(cam):
@@ -992,7 +994,7 @@ def AgainstEachOther(cams, series, nominal, record, shared):
 	if not left:
 		return set_s
 	near = lambda c, limit: abs(of(c).period / (set_s or nominal) - 1) <= limit
-	unsure = [c for c in left if any(not j["sure"] for j in c.get("joins", ()))] # said (Replugged): its count can be off since
+	unsure = [c for c in left if c.get("notes_doubt") or any(not j["sure"] for j in c.get("joins", ()))] # said (Replugged): its count can be off since
 	pool = [c for c in left if c not in unsure] or left
 	pool = [c for c in pool if c["usual"] == 1] or pool # a slow camera's step can look like every other pulse of a trigger
 	pool = [c for c in pool if near(c, NEAR)] or [c for c in pool if near(c, SLOW)] or pool
