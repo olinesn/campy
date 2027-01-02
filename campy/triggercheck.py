@@ -376,17 +376,46 @@ def Pace(t, host, period):
 	return rate, min(ARRIVALS_S, UNSURE / 2 * period) / lasted
 
 
-def Drift(t, host_ns, most=CAMERA_OFF):
+def ClockMoved(cams):
+	"""
+	Whether the computer's own clock was put right while these cameras recorded; None when nothing can tell (one camera). NTP moves
+	Linux's CLOCK_MONOTONIC little by little: then, from one minute to the next, the soonest frames of every camera come later than its own
+	clock says, or sooner, by more than two clocks part in that time. Late frames of one camera don't show in the others. A camera that was
+	unplugged is asked only when there is no other: its times across that are the computer's (replug), and can hide it.
+	"""
+	timed = [c for c in cams if not c["ratcam"] and c.get("host_ns") is not None and len(c["host_ns"])]
+	if len(timed) < 2:
+		return None
+	stayed = [c for c in timed if not c.get("joins")]
+	timed = stayed if len(stayed) > 1 else timed
+	start = min(int(c["host_ns"][0]) for c in timed)
+	least = []
+	for c in timed:
+		n = min(len(c["t"]), len(c["host_ns"]))
+		after = (np.asarray(c["host_ns"][:n]) - start) / 1e9
+		minute = (after // DRIFT_S).astype(np.int64)
+		soonest = np.full(int(minute.max()) + 1, np.inf)
+		np.minimum.at(soonest, minute, after - np.asarray(c["t"][:n], float))
+		soonest[np.bincount(minute) < WINDOW] = np.inf
+		least.append(soonest)
+	least = np.array([s[:min(map(len, least))] for s in least])
+	have = np.flatnonzero(np.isfinite(least).all(0))
+	step, limit = np.diff(least[:, have], axis=1), CLOCKS * DRIFT_S * np.diff(have)
+	return bool(np.any((step > limit).all(0) | (step < -limit).all(0)))
+
+
+def Drift(t, host_ns, most=CAMERA_OFF, moved=False):
 	"""
 	A camera's times (s, its own clock) on the computer's clock (s): along a line at its clock's rate (Pace; a RatCam's: ClockMap),
 	and with the earliest arrival of each minute, for clocks whose rates wander over hours. host_ns can stop short of the
-	times. most: no clock of its kind is further off than this share.
+	times. most: no clock of its kind is further off than this share. moved (ClockMoved): then neither
+	the two ends nor the minutes beside one say what its clock does, and its times follow the computer's.
 	"""
 	t = np.asarray(t, float)
 	n = min(len(t), len(host_ns))
 	line = ClockMap(t[:n], host_ns[:n])
 	rate = float(line(1.0) - line(0.0))
-	if most <= CAMERA_OFF:
+	if most <= CAMERA_OFF and not moved:
 		usual = float(np.median(np.diff(t[:n]))) if n > 2 else 0.0
 		pace = Pace(t[:n], np.asarray(host_ns[:n]), usual) if usual > 0 else None
 		if pace is None:
@@ -411,7 +440,7 @@ def Drift(t, host_ns, most=CAMERA_OFF):
 		i = np.searchsorted(good, t[at])
 		beside = np.minimum(t[at] - good[i - 1], good[i] - t[at]) <= 2 * DRIFT_S
 		at, least = at[many | ~beside], least[many | ~beside]
-	if most <= CAMERA_OFF:
+	if most <= CAMERA_OFF and not moved:
 		# A minute of which all frames came late is later than the ones beside it by more than two clocks part in that time
 		x = t[at] * CLOCKS * 1e9
 		least = np.minimum(np.minimum.accumulate(least - x) + x, np.minimum.accumulate((least + x)[::-1])[::-1] - x)
@@ -490,7 +519,7 @@ def SeriesOf(cam, shared):
 	"""A camera's count (a RatCam's, its pulses'), on the computer's clock if shared, else on its own from its first."""
 	t, k = (cam["pulse_t"], cam["q"]) if cam["ratcam"] else (cam["t"], cam["k"])
 	host = cam["pulse_host_ns"] if cam["ratcam"] else cam.get("host_ns")
-	at = Drift(t, host, EYE_OFF if cam["ratcam"] else CAMERA_OFF) if shared else np.asarray(t, float) - t[0]
+	at = Drift(t, host, EYE_OFF if cam["ratcam"] else CAMERA_OFF, cam.get("clock_moved", False)) if shared else np.asarray(t, float) - t[0]
 	period = cam["period"]
 	if cam["ratcam"] and shared: # on the computer's clock, as the cameras' nearly are
 		period *= (at[-1] - at[0]) / (t[-1] - t[0])
@@ -753,7 +782,7 @@ def AgainstBouts(cams, record, shared):
 	frames fit the bouts.
 	"""
 	period, runs = record.period_s, record.runs
-	times = [Drift(c["t"], c["host_ns"]) if shared else np.asarray(c["t"], float) - c["t"][0] for c in cams]
+	times = [Drift(c["t"], c["host_ns"], moved=c.get("clock_moved", False)) if shared else np.asarray(c["t"], float) - c["t"][0] for c in cams]
 	# First guess: the first frame of any camera is a bout's first pulse, the first bout's unless a later one fits better;
 	# the clocks' rates by the cameras' own periods. Then each bout is found from the one before
 	begin = min(float(at[0]) for at in times)
