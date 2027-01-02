@@ -31,6 +31,17 @@ def without(root):
 	return run(root)
 
 
+def late_or_missed(places, pulses, bouts, last):
+	"""
+	Whether a camera went in one of the Pico's bouts of which it lacks the first pulse, 80 minutes or more after its last frame before that.
+	It missed the pulse, or those frames came a period late: another camera's frames look the same beside both, and by then its
+	own clock can be half a period off.
+	"""
+	begins = max((int(b) for b in np.cumsum([1] + [n for n, _ in bouts or ()]) if b <= last), default=1)
+	before = places[places < begins]
+	return begins not in places and len(before) > 0 and pulses[begins - 1] - pulses[before[-1] - 1] > 4800
+
+
 @pytest.mark.parametrize("record", RECORDS)
 @given(data=st.data(), n=st.integers(0, 3), twice=st.booleans(), say=st.sampled_from([True, True, True, False]))
 def test_a_replugged_camera_is_on_its_pulses_or_said(data, record, n, twice, say):
@@ -67,7 +78,9 @@ def test_a_replugged_camera_is_on_its_pulses_or_said(data, record, n, twice, say
 			ends = [(places[places <= a][-1], places[places >= b][0]) for a, b in gone]
 			spells = np.split(pulses[places - 1], np.searchsorted(places, [b for _, b in gone]))
 			parts = [p for x, y in zip(spells, spells[1:]) for p in (x[x > x[-1] - 5], y[y < y[0] + 5])] # within 5 s of each time gone
-			beside = all(any(k[0][a - 1] and k[0][b - 1] for k, _, _, _ in cams) for a, b in ends)
+			# One in doubt itself (with a Pico, when no camera has any bout whole) says nothing of another
+			beside = all(any(k[0][a - 1] and k[0][b - 1] and said[name]["trigger_check"] == "passed" for name, (k, _, _, _) in zip(names, cams))
+				for a, b in ends) and not any(late_or_missed(places, pulses, bouts, a) for a, _ in ends)
 			assert not beside or min(p[-1] - p[0] for p in parts) < 1.2 or "unplugged" not in back["trigger_check_why"], back
 		for i, name in enumerate(names):
 			c = said[name]
