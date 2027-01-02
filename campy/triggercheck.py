@@ -856,11 +856,11 @@ def AgainstBouts(cams, record, shared):
 			if a == 0 and settled[i]:
 				c["first_pulse"] = number + late
 		c["k"] = k + moved - (k[0] + moved[0])
-	_Borne(cams, found, times, runs, period, early)
+	_Borne(cams, found, times, runs, period, early, settled)
 	return True
 
 
-def _Borne(cams, found, times, runs, period, early):
+def _Borne(cams, found, times, runs, period, early, settled):
 	"""
 	Whether what the clock says of a camera that was unplugged is borne out. From one time it was plugged in to the next only the
 	computer's clock ties its frames to the Pico's log, and how fast that runs is told by two moments. Where all frames of one of
@@ -869,10 +869,16 @@ def _Borne(cams, found, times, runs, period, early):
 	frames are, in the part of a bout just before it was unplugged and in the one just after: that the part ends at the bout's last
 	pulse, as it does for a camera that is left plugged in; or that it begins at the first, and the camera was plugged in before; or
 	the camera's own clock, from another part that is borne out; or, once it was plugged back in, another camera's frames of
-	then (Same). Else it is unconfirmed (Replugged). early: see AgainstBouts.
+	then (Same). Else it is unconfirmed (Replugged). early, settled: see AgainstBouts.
 	"""
 	backs = [[j["row"] for j in c.get("joins", ())] for c in cams]
-	pulse = lambda i, j, row: int(cams[i]["k"][row] - cams[i]["k"][found[i][j][0]]) + found[i][j][2] # of the bout, by where it was put
+	aside = [0] * len(cams)
+	pulse = lambda i, j, row: int(cams[i]["k"][row] - cams[i]["k"][found[i][j][0]]) + found[i][j][2] + aside[i] # of the bout, by where it was put
+	for i in (i for i in range(len(cams)) if not settled[i]):
+		# Its frames take longer to arrive than another camera's, or less, by a part of a period: all of them can be one pulse aside
+		ends = [(pulse(i, j, a), runs[j][0] - 1 - pulse(i, j, b - 1)) for j, (a, b, _) in enumerate(found[i]) if b > a]
+		before, after = (min(side) for side in zip(*ends)) if ends else (0, 0)
+		aside[i] = 1 if before == -1 and after > 0 else -1 if after == -1 and before > 0 else 0
 	parts, borne, outside = {}, set(), set() # (camera, bout, how often it had been plugged back in): its first and last row
 	for i, c in enumerate(cams):
 		edges = [0] + backs[i] + [len(c["t"])]
@@ -889,13 +895,13 @@ def _Borne(cams, found, times, runs, period, early):
 				if c["k"][last] - c["k"][row] == runs[j][0] - 1 or (i, j) not in early and (begins or ends): # with every pulse, no clock is needed
 					borne.add((i, j, x))
 
-	def ByItself(i, j, x): # by the camera's own clock, as far as that goes (_PartsOfBouts)
+	def ByItself(i, j, x): # by the camera's own clock. It needn't say which pulse (_PartsOfBouts), only that it isn't the one before or after
 		c, row = cams[i], parts[i, j, x][0]
 		for _, other, _ in (part for part in borne if part[0] == i and part[2] == x and c["steady"]):
 			since = parts[i, other, x][0]
 			own = float(c["t"][row] - c["t"][since]) / c["period"]
 			apart = (runs[j][1] - runs[other][1]) / period + pulse(i, j, row) - pulse(i, other, since)
-			if abs(own - apart) + abs(own) * (c["period_error"] + WANDER) < UNSURE:
+			if abs(own - apart) + abs(own) * (c["period_error"] + WANDER) < 1 - UNSURE:
 				return True
 		return False
 	borne |= {part for part in parts.keys() - borne - outside if ByItself(*part)}
