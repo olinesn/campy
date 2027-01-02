@@ -892,16 +892,20 @@ def _PartsOfBouts(cam, bouts, runs, period):
 	known = [(bouts[i][0], runs[i][1] + bouts[i][2] * period) for i in came]
 	placed |= {i for i in parts if i not in placed and i not in came and Place(i, known)}
 	first, said = any(bouts[i][0] == 0 for i in placed), []
-	for i in parts:
+	for i in (i for i, (a, b, _) in enumerate(bouts) if b > a):
 		(a, b, _), start = bouts[i], runs[i][1]
+		if i not in parts: # which pulses a whole one is of is sure
+			said.append((a, spell(a), start, True))
+			continue
 		if i not in placed and i not in came:
 			_Say(cam, UNCONFIRMED, "it has only some frames of a bout, and all of those reached the computer late, so nothing says to the "
 				"pulse where they are", int(cam["frame"][a]))
-		said += [(row, spell(row), start + (int(k[row] - k[a]) + bouts[i][2]) * period) for row in [a] + [r for r in back if a < r < b]]
-	for (row, one, s), (after, other, its_s) in zip(said, said[1:]):
+		said += [(row, spell(row), start + (int(k[row] - k[a]) + bouts[i][2]) * period, False) for row in [a] + [r for r in back if
+			a < r < b]]
+	for (row, one, s, sure), (after, other, its_s, its_sure) in zip(said, said[1:]):
 		own = float(t[after] - t[row]) / cam["period"]
 		apart = abs((its_s - s) / period - own)
-		if one == other and steady and apart > 0.5 + off(own):
+		if one == other and steady and not (sure and its_sure) and apart > 0.5 + off(own):
 			_Say(cam, UNCONFIRMED, "its own clock puts two bouts {:.0f} pulses further apart, or nearer, than when their frames reached "
 				"the computer does, so nothing says to the pulse where they begin".format(apart), int(cam["frame"][after]))
 	return first

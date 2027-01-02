@@ -307,3 +307,38 @@ def test_first_frames_dropped_beside_a_camera_that_places_nobody(tmp_path, kind,
 	cams = run(tmp_path)
 	assert {c: cams[c]["trigger_check"] for c in names} == dict.fromkeys(names, "passed"), ("good cameras doubted for nothing (C2, C7)", checks(cams))
 	assert {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items()} == dict.fromkeys(names, [0])
+
+
+# ------------------------------------------------------------------ found by the random search, after the attack
+
+def test_a_bout_read_late_an_hour_after_a_whole_one_is_not_put_down_to_the_clocks(tmp_path):
+	# 0.25 s late in an hour is 69 millionths, as far as two clocks can be apart; the camera's own clock says 15 triggers
+	bouts = [(120, 5.0), (120, 3607.0), (120, 3612.0)]
+	pulses = record(tmp_path, "pico", bouts, ())
+	places = replugged(tmp_path, "CamB", pulses, [(152, 241)], others=False, pc_ppm=0.0, ppm=0.0)
+	path = tmp_path / "CamB" / "hosttimes.npy"
+	h = np.load(path)
+	h[120:152] += 250_000_000
+	np.save(path, h)
+	closed(tmp_path, "CamB")
+	cams = run(tmp_path)
+	got = off(tmp_path, "CamB", places, {i: int(k) + 1 for i, k in enumerate(np.rint(pulses * made.FPS), 1)})
+	assert cams["CamB"]["trigger_check"] == "unconfirmed" or got == [0], (got, checks(cams), cams["CamB"]["unplugged"])
+
+
+def test_a_camera_that_may_have_been_gone_itself_does_not_say_that_another_was(tmp_path):
+	# Killed, and the whole computer 1.5 s late for good from CamB's frame 58 on, whose step is campy's by chance. CamC lacks the frames
+	# before it, and has that number there. CamB passed, 45 triggers off
+	pulses = np.arange(300) / 30
+	places = {"CamA": np.arange(1, 301), "CamB": np.arange(1, 301), "CamC": np.r_[1, 58:301]}
+	for i, (c, p) in enumerate(places.items()):
+		made.camera(tmp_path, c, pulses, ppm=0.0, jitter_s=1e-6, seed=i, fps=30, pc_ppm=PC_PPM)
+		t, h = np.load(tmp_path / c / "frametimes.npy"), np.load(tmp_path / c / "hosttimes.npy")
+		h[57:] += 1_500_000_000
+		if c == "CamB":
+			t[1, 57:] += t[1, 56] + 1 / 30 - t[1, 57]
+		np.save(tmp_path / c / "frametimes.npy", t[:, p - 1])
+		np.save(tmp_path / c / "hosttimes.npy", h[p - 1])
+	cams, true = run(tmp_path), timeline(pulses)
+	wrong = {c: off(tmp_path, c, p, true) for c, p in places.items() if cams[c]["trigger_check"] == "passed"}
+	assert set(map(tuple, wrong.values())) <= {(0,)}, (wrong, checks(cams), cams["CamB"].get("unplugged"))

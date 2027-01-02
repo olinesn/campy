@@ -166,7 +166,8 @@ def _Gone(cam, before, after, others):
 			return UNSEEN # the trigger's next pause is where it is for a camera that was never gone
 		behind = int(o["frame"][j[0]] - cam["frame"][row])
 		if i is None or abs(i[1] - a) * rate > later / 4: # it had no frame as this one went, but can be whose number this one got
-			numbered |= behind <= later / 2
+			back = j[1] + o["t"][Rows(o)] - o["t"][j[0]] # when it was back itself, or may have been
+			numbered |= behind <= later / 2 and not np.any((Rows(o) <= j[0]) & (back >= a))
 			continue
 		if i[0] == j[0] or np.any((Rows(o) > i[0]) & (Rows(o) <= j[0])): # gone itself, or it may have been
 			continue

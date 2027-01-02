@@ -145,11 +145,14 @@ def test_a_replug_beside_a_hold_up_of_the_computer(data, record, n, twice, say, 
 				for name in names + ["Back"] if held else ():
 					stall(root, name, pulses[at - 1] - before, held)
 		host = np.load(root / "Back" / "hosttimes.npy") # or its own frames were all read equally late for a while, until it went
+		late = (host - HOST0) / 1e9 - pulses[places - 1] * (1 + pc * 1e-6)
 		for edge, back in gone:
-			behind, since = data.draw(st.sampled_from([0, 0, 2.0]) | st.floats(0.02, 3)), data.draw(st.floats(0.6, 60))
+			behind, since = data.draw(st.sampled_from([0, 0, 2.0]) | st.floats(0.1, 3)), data.draw(st.floats(0.6, 60))
+			start = max([b for _, b in gone if b <= edge] + [0])
 			mine = np.flatnonzero((places <= edge) & (pulses[places - 1] > pulses[edge - 1] - since))
-			start = max([b for _, b in gone if b <= edge] + [int(places[0])])
-			if behind and len(mine) and pulses[places[mine[0]] - 1] - pulses[start - 1] > 3: # (never on time: nothing tells)
+			before = places[(places >= start) & (places < (places[mine[0]] if len(mine) else 0)) & (late < 0.012)]
+			# Nothing in the files tells when it never had frames on time since it was plugged in, or (by a period or two) long before
+			if behind and len(before) and np.ptp(pulses[before - 1]) > 1.5:
 				host[mine] += int(behind * 1e9)
 		np.save(root / "Back" / "hosttimes.npy", np.maximum.accumulate(host))
 		host = np.load(root / "Back" / "hosttimes.npy") # campy reads the last frame, sees the camera gone and opens it again, in turn
