@@ -172,6 +172,30 @@ def test_a_good_camera_is_never_refused_nor_doubted(data, record, n):
 			assert len({a[pulse] - b[pulse] for pulse in a.keys() & b.keys()}) <= 1
 
 
+@given(late=st.dictionaries(st.integers(1, 73).map(lambda at: 12 * at), st.floats(0.05, 0.95), max_size=12), n=st.integers(2, 4),
+	lost=st.sampled_from([0, 0.01, 0.05]), pause=st.none() | st.integers(3, 60).map(lambda whole: whole + 0.5))
+def test_a_pulse_that_came_late_is_one_pulse(late, n, lost, pause):
+	# A trigger timed by a program: now and then a pulse comes late, and the next one is on the beat again
+	pulses = np.arange(900) * PERIOD
+	if pause:
+		pulses[450:] += (pause - 1) * PERIOD
+	for at, by in late.items():
+		pulses[at] += by * PERIOD
+	with tempfile.TemporaryDirectory() as folder:
+		root, number = pathlib.Path(folder), []
+		for i in range(n):
+			keep = np.flatnonzero(np.random.default_rng(i).random(900) >= lost)
+			camera(root, "Cam{}".format(i), pulses[keep], ppm=10.0 * i, seed=i)
+			number.append(keep)
+		said = run(root)
+		assert {c["trigger_check"] for c in said.values()} == {"passed"}, said
+		on_time = ~np.isin(np.arange(900), list(late))
+		for name, keep in zip(said, number):
+			off = np.array([int(r["trigger"]) for r in aligned(root, name)]) - keep
+			for part in (keep < 450, keep >= 450): # a pause of half periods can be rounded either way
+				assert len(set(off[part & on_time[keep]])) == 1, (name, off)
+
+
 SLOW = st.floats(0.35, 0.985) | st.sampled_from([2 / 3, 0.4, 0.677, 0.75, 0.9]) | st.floats(1.02, 1.6)
 
 

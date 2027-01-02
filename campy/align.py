@@ -391,21 +391,26 @@ def OnBeat(ratio, clean, own=True):
 	the beat before, where a late one is made up for by the next. clean: how far from whole a step can be for the timestamps
 	alone. own: the steps that are the camera's own (all but those of a replug).
 	"""
-	ratio, off = ratio.copy(), ratio - np.rint(ratio)
-	uneven = own & (np.abs(off) > clean)
+	ratio, uneven = ratio.copy(), own & (np.abs(ratio - np.rint(ratio)) > clean)
 	uneven &= np.convolve(uneven, np.ones(9))[4:4 + len(ratio)] <= 3 # many in a row are a rate of its own
 	pauses = np.zeros(len(ratio), bool)
-	# A pause of 3.5 and its first frame half a period late are 4 and 0.5: a longer step beside an uneven one is in it too
-	rows = np.flatnonzero(uneven | own & (ratio > PAUSED) & (np.convolve(uneven, [1, 0, 1])[1:1 + len(ratio)] > 0))
+	# A pause of 3.5 and its first frame half a period late are 4 and 0.5: a longer step beside such a short one is in it too
+	short = np.convolve(uneven & (ratio <= PAUSED), [1, 0, 1])[1:1 + len(ratio)] > 0
+	rows = np.flatnonzero(uneven | own & (ratio > PAUSED) & short)
 	for run in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1) if len(rows) else ():
-		left = off[run].sum()
-		if np.sum(ratio[run] > PAUSED) < 2: # (two pauses side by side are as long as they are)
-			longest = run[np.argmax(ratio[run])]
-			pauses[longest] = abs(left - np.rint(left)) > clean and (ratio[longest] > PAUSED or 0 < run[0] and run[-1] < len(ratio) - 1)
-			ratio[run] = np.rint(ratio[run]) # (at either end of the recording, nothing says that a short one wasn't a late frame)
-			ratio[longest] += left if pauses[longest] else 0
-		else:
-			pauses[run] = (ratio[run] > PAUSED) & uneven[run]
+		long = run[uneven[run] & (ratio[run] > PAUSED)]
+		if len(long) > 1: # two pauses with a frame between them
+			pauses[long] = True
+			continue
+		after = np.cumsum(ratio[run])
+		left = after[-1] - np.rint(after[-1])
+		itself = run[uneven[run] & (ratio[run] > 1 + UNSETTLED)] # not the whole gap beside it
+		pause = max(itself if len(itself) else run, key=lambda row: ratio[row])
+		# At either end of the recording, nothing says that a short one wasn't a late frame
+		pauses[pause] = abs(left) > clean and (ratio[pause] > PAUSED or 0 < run[0] and run[-1] < len(ratio) - 1)
+		after[run >= pause] -= left # whole again, whichever way the pause itself is rounded
+		ratio[run] = np.diff(np.rint(after), prepend=0) # by where they end: 1.5 and 0.5 are 2 together, never 1 or 3
+		ratio[pause] += left if pauses[pause] else 0
 	return ratio, pauses
 
 
@@ -425,6 +430,7 @@ def Steps(t, period, clean=IRREGULAR, joins=()):
 	own[np.asarray(joins, np.int64) - 1] = False
 	irregular = int(np.sum(own & ((np.abs(ratio - steps) > IRREGULAR) | (steps < 1))))
 	beat, pauses = OnBeat(ratio, clean, own)
+	steps = np.rint(beat).astype(np.int64)
 	steps[pauses] = np.diff(np.rint(np.cumsum(beat[pauses])), prepend=0).astype(np.int64)
 	return np.concatenate([[0], np.cumsum(steps)]), steps, irregular
 

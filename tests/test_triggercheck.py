@@ -921,6 +921,21 @@ def test_a_stretch_of_late_frames_moves_no_camera(tmp_path, pause, periods, bout
 	assert len({x - y for x, y in zip(a, b)}) == 1
 
 
+def test_a_pause_is_the_uneven_step_and_not_the_longer_gap_beside_it(tmp_path):
+	# CamA lacks nine pulses right before the pause of 3.5, and CamB right after it: CamC has frames in both gaps
+	_, kept = paused_cameras(tmp_path, {300: 3.5, 600: 4.5}, {"CamA": [*range(291, 300), *range(592, 600)], "CamB": [*range(302, 311),
+		*range(602, 610)], "CamC": []}, n=900)
+	all_as_one(tmp_path, kept)
+
+
+@pytest.mark.parametrize("between", [1, 2])
+def test_two_pauses_with_a_frame_or_two_between_them_are_two(tmp_path, between):
+	# 24.5 and 70.5 are 95 together: that is no frame that came late. CamB has all the frames between them, CamA the last ones
+	_, kept = paused_cameras(tmp_path, {300: 24.5, 320: 60.5}, {"CamA": range(290, 321 - between), "CamB": [*range(322, 332)],
+		"CamC": []})
+	all_as_one(tmp_path, kept)
+
+
 def test_a_pause_shorter_than_two_periods_is_as_long_for_a_camera_that_missed_a_pulse_beside_it(tmp_path):
 	# 1.6 periods, twice: 2 and 1. CamB lacks the pulse after each, and sees 2.6: once 3, then 2
 	_, kept = paused_cameras(tmp_path, {300: 1.6, 500: 1.6}, {"CamA": [], "CamB": [301, 501]})
