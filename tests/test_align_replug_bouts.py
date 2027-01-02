@@ -18,7 +18,7 @@ from test_align_replug_breaks import closed as totals
 from test_triggercheck import FPS, bout_pulses, camera, pico_record
 
 
-def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078, after=None, closed=False, good_lag_s=0.007, wander=0.0, stalls=()):
+def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078, after=None, closed=False, good_lag_s=0.007, wander=0.0, stalls=(), slow=None):
 	"""
 	A recording with a Pico in which Back was unplugged: gone [(its last frame before, its first back)], places in the pulses.
 	late: (which of those times, for how long before it its frames came late (s), by how much (s)). good: each other camera's places.
@@ -45,6 +45,10 @@ def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=
 		host, edge = np.load(root / "Back" / "hosttimes.npy"), gone[which][0]
 		host[(mine <= edge) & (pulses[mine - 1] > pulses[edge - 1] - since)] += int(by * 1e9)
 		np.save(root / "Back" / "hosttimes.npy", np.maximum.accumulate(host))
+	if slow is not None: # (its first and last place, by how much (s)) its frames took longer to arrive
+		host = np.load(root / "Back" / "hosttimes.npy")
+		host[(mine >= slow[0]) & (mine <= slow[1])] += int(slow[2] * 1e9)
+		np.save(root / "Back" / "hosttimes.npy", host)
 	if after is not None: # (for how long after it was back (s), by how much (s)) its frames came late
 		host, back = np.load(root / "Back" / "hosttimes.npy"), gone[0][1]
 		host[(mine >= back) & (pulses[mine - 1] < pulses[back - 1] + after[0])] += int(after[1] * 1e9)
@@ -140,6 +144,21 @@ def test_a_delay_of_most_of_a_period_that_stays_the_same_is_no_doubt(tmp_path):
 	cams, off = recorded(tmp_path, [(267, 5.0)], [(73, 194)], good=[np.arange(1, 268)] * 3, had=np.arange(1, 268) < 267, lag_s=0.0117,
 		good_lag_s=(0.00195, 0.0078, 0.0078))
 	assert {c["trigger_check"] for c in cams.values()} == {"passed"} and len(off["Back"]) == 1, (off, checks(cams))
+
+
+def test_frames_that_took_longer_only_long_before_the_replug_are_no_doubt(tmp_path):
+	# In the first bout by half a period, in the third as ever, where it was unplugged
+	bouts, places = [(600, 5.0 + 300 * i) for i in range(4)], np.arange(1, 2401)
+	cams, off = recorded(tmp_path, bouts, [(1500, 1900)], good=[places, places], slow=(1, 600, 0.5 / FPS))
+	assert cams["Back"]["trigger_check"] == "passed" and off["Back"] == [0], (off, checks(cams))
+
+
+def test_a_delay_of_half_a_period_is_no_misfit(tmp_path):
+	# It has no whole bout, so it goes by the others' clock, and its frames come half a period after theirs
+	places = np.arange(1, 1801)
+	cams, off = recorded(tmp_path, [(600, 5.0), (600, 7205.0), (600, 7505.0)], [(800, 1300)], good=[places, places], lag_s=0.0137,
+		had=np.isin(places, [300, 1600], invert=True), good_lag_s=0.0055)
+	assert cams["Back"]["trigger_check"] == "passed" and len(off["Back"]) == 1, (off, checks(cams))
 
 
 def test_cameras_in_doubt_themselves_vouch_for_no_other(tmp_path):
