@@ -516,7 +516,7 @@ def test_what_ffmpeg_has_written_already_is_not_asked_for_again(tmp_path, monkey
 	# Two thirds of the first copy are there, and room for half of it is left: enough
 	Three(tmp_path)
 	Aligned(tmp_path)
-	free, real, looks = [1e12], subprocess.Popen, []
+	real, looks = subprocess.Popen, []
 	size = os.path.getsize(tmp_path / "Camera0" / "0.mp4")
 
 	go = tmp_path / "go"
@@ -526,25 +526,22 @@ def test_what_ffmpeg_has_written_already_is_not_asked_for_again(tmp_path, monkey
 			return real(command, **k)
 		looks.append(0)
 		return real([sys.executable, "-c", "import os, subprocess, sys, time\nwith open(sys.argv[-1], 'wb') as f:\n\tf.write(bytes({}))\n"
-			"while not os.path.exists(sys.argv[1]):\n\ttime.sleep(0.01)\nsys.exit(subprocess.call(sys.argv[2:]))".format(size * 2 // 3),
+			"for _ in range(2000):\n\tif not os.path.exists(sys.argv[1]):\n\t\ttime.sleep(0.01)\n"
+			"sys.exit(subprocess.call(sys.argv[2:]))".format(size * 2 // 3),
 			str(go), *command], **k)
 
 	def usage(path):
 		there = tmp_path / match.WRITING / "Camera0" / "0.matched.mp4"
-		if looks and looks[0] < 2 and there.exists() and there.stat().st_size >= size * 2 // 3:
+		if looks and looks[0] < 2 and there.exists() and there.stat().st_size >= size * 2 // 3: # at those two looks only
 			looks[0] += 1
-			free[0] = match.KEEP_FREE_BYTES + size // 2
 			if looks[0] == 2:
 				go.touch()
-		return match.shutil._ntuple_diskusage(1, 1, free[0])
-
-	def log(text):
-		if text.startswith("Camera0: "):
-			free[0] = 1e12
+			return match.shutil._ntuple_diskusage(1, 1, match.KEEP_FREE_BYTES + size // 2)
+		return match.shutil._ntuple_diskusage(1, 1, 1e12)
 	monkeypatch.setattr(match.shutil, "disk_usage", usage)
 	monkeypatch.setattr(match.subprocess, "Popen", popen)
 	monkeypatch.setattr(match, "LOOK_EVERY_S", 0.05)
-	match.Run(str(tmp_path), log=log)
+	Match(tmp_path)
 	assert looks == [2] and Numbers(tmp_path / "matched" / "Camera0" / "0.matched.mp4") == All(30)
 
 
