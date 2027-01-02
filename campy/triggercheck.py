@@ -397,6 +397,10 @@ def Drift(t, host_ns, most=CAMERA_OFF):
 		i = np.searchsorted(good, t[at])
 		beside = np.minimum(t[at] - good[i - 1], good[i] - t[at]) <= 2 * DRIFT_S
 		at, least = at[many | ~beside], least[many | ~beside]
+	if most <= CAMERA_OFF:
+		# A minute of which all frames came late is later than the ones beside it by more than two clocks part in that time
+		x = t[at] * CLOCKS * 1e9
+		least = np.minimum(np.minimum.accumulate(least - x) + x, np.minimum.accumulate((least + x)[::-1])[::-1] - x)
 	return (line(t) + np.interp(t, t[at], least)) / 1e9
 
 

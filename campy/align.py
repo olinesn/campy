@@ -525,9 +525,11 @@ def SharedBy(lead, cam, lead_t, cam_t, theirs, mine, lead_settled, settled):
 	more = ((mine[gaps + 1] - theirs[after]) - (mine[gaps] - theirs[before])) / lead["period"]
 	seen &= np.abs(more - np.rint(more)) < UNSETTLED
 	seen &= np.searchsorted(back, after, side="right") == np.searchsorted(back, before, side="right") # there all along
+	steps, theirs = np.diff(cam["k"]), count[after] - count[before] + np.rint(more).astype(np.int64)
+	# It can round a pause the other way, no more: further apart, this camera's frames beside the gap all came late
+	seen &= np.abs(theirs - own[gaps]) < 1.5 + triggercheck.CLOCKS * own[gaps]
 	settled[gaps[seen]] = True
-	steps = np.diff(cam["k"])
-	steps[gaps[seen]] = (count[after] - count[before] + np.rint(more).astype(np.int64))[seen]
+	steps[gaps[seen]] = theirs[seen]
 	cam["k"] = np.concatenate([[0], np.cumsum(steps)])
 
 
