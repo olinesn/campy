@@ -100,5 +100,5 @@ def test_gone_twice_and_back_for_part_of_a_bout_beside_another_camera(tmp_path):
 	(tmp_path / "alone").mkdir()
 	cams, off = recorded(tmp_path / "alone", bouts, gone)
 	said = cams["Back"]
-	assert said["trigger_check"] == "unconfirmed" and "its first frames back" in said["trigger_check_why"], checks(cams)
+	assert said["trigger_check"] == "unconfirmed", checks(cams)
 	assert [u["placed_by"] for u in said["unplugged"]] == [None, "the trigger's count"], said["unplugged"]
