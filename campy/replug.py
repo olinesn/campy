@@ -104,13 +104,15 @@ def Signs(cam):
 	"""
 	host = _Hosts(cam)
 	n = min(len(host), len(cam["t"]))
-	if n < 2:
-		return []
 	rate = float(cam["meta"]["frameRate"])
-	step = np.diff(cam["t"][:n])
-	numbers = np.diff(cam["frame"][:n])
+	step, numbers = np.diff(cam["t"]), np.diff(cam["frame"])
 	exact = np.abs(step * rate - numbers) < EXACT
 	common = float(exact.mean()) > COMMON
+	# The last second's frames can lack their arrival times, or all can: then by a step of over a second alone
+	blind = [dict(row=row, seconds=None, exact=True, common=common) for row in (np.flatnonzero(exact & (step > 1)) + 1).tolist() if row >= n]
+	if n < 2:
+		return blind
+	step, numbers, exact = step[:n - 1], numbers[:n - 1], exact[:n - 1]
 	late = np.asarray(host[:n] - host[0], float) / 1e9 - (cam["t"][:n] - cam["t"][0])
 	some, rows = max(1, int(STALL_S * rate)), []
 	may = (np.flatnonzero((exact | (numbers > 1)) & (np.diff(host[:n]) > LEAST_S * 1e9)) + 1).tolist()
@@ -118,7 +120,7 @@ def Signs(cam):
 		later = float(late[row:min(after, row + some)].min() - late[max(before, row - some):row].min())
 		if later > LEAP_S or exact[row - 1] and step[row - 1] > 1:
 			rows.append(dict(row=row, seconds=None, exact=bool(exact[row - 1]), common=common))
-	return rows
+	return rows + blind
 
 
 def Unsaid(cam, cams):
@@ -130,7 +132,7 @@ def Unsaid(cam, cams):
 	"""
 	spells, out = _Spells(cam), []
 	for j, before, after in zip(cam["joins"], spells, spells[1:]):
-		said = _Gone(cam, before, after, [o for o in cams if o is not cam])
+		said = _Gone(cam, before, after, [o for o in cams if o is not cam]) if before[1] > before[0] and after[1] > after[0] else UNSEEN
 		if said != LATE:
 			out.append(dict(j, doubt=not j["exact"] or said == UNSEEN or j["common"] and said == EITHER))
 	return out

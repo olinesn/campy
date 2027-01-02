@@ -206,3 +206,27 @@ def test_a_steady_backlog_before_the_replug_is_not_taken_for_frames_on_time(tmp_
 		if cams["CamB"]["trigger_check"] == "passed" and got != [0]:
 			wrong[buffers] = (got, cams["CamB"]["unplugged"][0]["placed_by"], checks(cams))
 	assert not wrong, "CamB passed with frames on other triggers than their own (C1, C3): {}".format(wrong)
+
+
+# ------------------------------------------------------------------ back in the last second before a power cut
+
+# A power cut within a second of a camera's return: hosttimes.npy lacks its last batch (docs/sync.md: "frames in frametimes.npy
+# without arrival times in hosttimes.npy"), and the first frame back is in it. campy's exact step is there in frametimes.npy, but
+# it is only looked for among the frames with arrival times, so the camera passes, its frames since 30 s of triggers early.
+
+@pytest.mark.parametrize("good", [(), ("CamA",), ("CamA", "CamC")], ids=["alone", "two cameras", "three cameras"])
+@pytest.mark.parametrize("kind", ["external", "arduino", "ratcam"])
+def test_back_in_the_last_second_before_a_power_cut(tmp_path, kind, good):
+	# The trigger pauses for 30 s; CamB is unplugged 3 s before the pause, and back 5 s after it, 51 frames before the power cut
+	pulses = record(tmp_path, kind, [(9000, 0.0), (351, (8999 + 1801) * US)], (*good, "CamB"))
+	places = {c: np.arange(1, 9352) for c in good}
+	for i, c in enumerate(good):
+		made.camera(tmp_path, c, pulses, ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM)
+	places["CamB"] = replugged(tmp_path, "CamB", pulses, [(8820, 9301)], say=False)
+	for c in places: # the last batch, about a second, is in frametimes.npy only
+		path = tmp_path / c / "hosttimes.npy"
+		np.save(path, np.load(path)[:-60])
+	cams = run(tmp_path)
+	got = {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items() if cams[c]["aligned"]}
+	assert cams["CamB"]["trigger_check"] == "unconfirmed" or got.get("CamB") == [0], (
+		"CamB passed with frames on other triggers than their own, and no word of a replug (C1, C5)", got, checks(cams), cams["CamB"].get("unplugged"))
