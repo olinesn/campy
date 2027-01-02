@@ -19,7 +19,7 @@ import threading
 import pytest
 
 from campy import calibrate, calibrationstore as store, copycheck, panel, post, session
-from test_calibrationstore import AGAIN, Clock, Make, Names, POSIX, Read, Recorded, calibrat3, share # noqa: F401 (fixtures)
+from test_calibrationstore import AGAIN, Clock, Make, Names, POSIX, Read, Recorded, calibrat3, connected, share # noqa: F401 (fixtures)
 
 NAME = "rig-a_2026-12-29_14-30-05"
 NOT_ROOT = pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
@@ -218,6 +218,7 @@ def test_break_C4_an_older_refusal_does_not_drop_a_newer_good_one_that_waits(tmp
 	assert Good(share) == [NAME]
 
 
+@pytest.mark.usefixtures("connected")
 def test_break_C4_C7_one_refused_on_another_computer_while_it_waited_here_is_not_stored_as_good(tmp_path, calibrat3, share,
 		monkeypatch):
 	folder, clock = Recorded(tmp_path), Clock()
@@ -359,7 +360,9 @@ def test_break_C5_what_waits_for_a_share_that_is_away_is_not_sent_where_another_
 
 @pytest.mark.parametrize("kind", ["store", "refuse"])
 def test_break_what_waits_for_a_share_that_was_found_before_waits_for_that_one_when_the_config_names_another(tmp_path, calibrat3,
-		share, kind):
+		share, monkeypatch, kind):
+	if kind == "refuse":
+		monkeypatch.setattr(store, "OwnDisk", lambda to: False) # a connected share's; the other is on this computer's own disk
 	folder, clock, new = Recorded(tmp_path), Clock(), Folder(tmp_path, "new server")
 	Make(folder, calibrat3, share, clock)
 	os.rename(share.parent, tmp_path / "unplugged")
@@ -596,6 +599,18 @@ def test_on_windows_the_drive_that_campy_is_started_in_says_nothing_of_the_share
 	assert store.OwnDisk(str(tmp_path)) is False and set(asked) == {store.Outbox(), str(tmp_path)}
 
 
+@pytest.mark.usefixtures("connected")
+def test_a_share_that_is_gone_from_beside_others_is_only_away(tmp_path, calibrat3, share):
+	# Its mount point went with it (/media/<user>, /Volumes), and what is beside it is there still
+	clock, new = Clock(), Folder(share.parent, "another")
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	os.rename(share, tmp_path / "away")
+	Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, share, clock)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(new)).Step()
+	assert [i["to"] for i in store.Waiting()] == [str(share)] and Names(new) == []
+
+
 def test_break_C5_one_stored_by_hand_elsewhere_still_goes_to_the_share_it_waits_for(tmp_path, calibrat3, share, capsys):
 	# Also when this computer never found that share yet: its address may be right
 	folder, clock, usb = Recorded(tmp_path), Clock(), Folder(tmp_path)
@@ -665,9 +680,10 @@ def test_break_C8_a_full_disk_here_keeps_nothing_from_a_share_that_is_back(tmp_p
 
 
 def test_break_C5_a_refusal_waits_for_the_folder_that_has_what_was_refused_also_on_this_computers_own_disk(tmp_path, calibrat3,
-		share):
+		share, monkeypatch):
 	# The computer that serves the folder to the others: it is renamed for a while, and the config names another beside it
 	folder, clock, year = Recorded(tmp_path), Clock(), Folder(share.parent, "calibrations 2027")
+	OnItsOwnDisk(monkeypatch, share)
 	Make(folder, calibrat3, share, clock)
 	os.rename(share, share.parent / "calibrations 2026")
 	calibrat3.fails = "too few views"
@@ -762,6 +778,40 @@ def test_a_share_that_an_earlier_campy_stored_in_was_found_too(tmp_path, calibra
 	assert Good(server) == [] and store.Waiting() == []
 
 
+@POSIX
+@pytest.mark.parametrize("then", ["connected", "it is the shared one, by hand", "a good one is stored first"])
+def test_a_first_refusal_waits_when_the_folder_may_be_an_unconnected_shares(tmp_path, calibrat3, monkeypatch, then):
+	# The owner's choice, 1 January 2027: this computer never stored there. The refusal went into the empty folder left in the
+	# share's place, and the calibration that it is about stayed good in the share
+	share, server, left, clock = tmp_path / "calibrations", Folder(tmp_path, "server"), Folder(tmp_path, "left"), Clock()
+	OnItsOwnDisk(monkeypatch, left)
+	os.symlink(server, share)
+	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer 1"))
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer 2"))
+	share.unlink()
+	os.symlink(left, share)
+	calibrat3.fails = "too few views"
+	assert "is the share connected?" in Make(Recorded(tmp_path, where="copy"), calibrat3, share, clock) and Names(left) == []
+	assert store.Lines(str(share))[0][0] == "warn" and store.Known(str(share)) is None
+	if then == "connected":
+		share.unlink()
+		os.symlink(server, share)
+		clock.t += store.RETRY_S
+		store.Watch(now=clock).Step()
+		assert Good(server) == [] and "REFUSED.txt" in Names(server / NAME)
+	elif then.startswith("it is"):
+		Command(store.Waiting()[0]["problem"])
+		assert Names(left) == [NAME] and "REFUSED.txt" in Names(left / NAME)
+	else: # stored, and said, as before: then this folder is the one
+		calibrat3.fails = None
+		Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, share, clock)
+		clock.t += store.RETRY_S
+		store.Watch(now=clock).Step()
+		assert Good(left) == [LATER] and "REFUSED.txt" in Names(left / NAME)
+	assert store.Waiting() == []
+
+
 def test_a_folder_that_is_not_there_is_not_noted_as_found_by_hand(tmp_path, calibrat3, share):
 	os.rename(share.parent, tmp_path / "unplugged")
 	Make(Recorded(tmp_path), calibrat3, share)
@@ -799,6 +849,7 @@ def test_break_C4_two_shared_folders_stored_into_at_once_both_note_it(tmp_path, 
 	assert all(store.Known(str(to)) for to in shares)
 
 
+@pytest.mark.usefixtures("connected")
 def test_break_C4_a_refusal_marks_one_that_is_there_though_noting_it_failed(tmp_path, calibrat3, share, monkeypatch):
 	# This computer's disk was full just as the calibration had been stored; then it is refused, the config naming another folder
 	folder, usb, real = Recorded(tmp_path), Folder(tmp_path), os.fsync
@@ -999,6 +1050,7 @@ def test_break_C1_the_same_calibration_again_from_a_renamed_recording_is_left_as
 	assert Names(share) == [NAME]
 
 
+@pytest.mark.usefixtures("connected")
 def test_break_C4_one_refused_elsewhere_under_another_name_while_it_waited_here_is_not_stored_as_good(tmp_path, calibrat3, share,
 		monkeypatch):
 	clock = Clock()

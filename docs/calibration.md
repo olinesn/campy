@@ -415,6 +415,8 @@ calibrations/
 | The same line | `NOT stored in the shared folder, and it won't be by itself` | This computer couldn't keep it (its disk is full, say). Make room, then store it by hand (below) |
 | The step's line or the checks | `on this computer's own disk: is the share connected?` | The share isn't connected, and its empty folder took the files. Connect it, then store them again (below) |
 
+**A refusal doesn't take an empty folder for the share.** When campy never stored anything in the folder from this computer, and it is empty and on this computer's own disk, the share may only not be connected. A refusal then waits, since the calibration it is about could be in the real share and would stay good there. It goes by itself once the share is connected or a good calibration is stored in the folder. If that empty folder really is the shared one, run the command that the yellow line gives.
+
 #### After a move to a new server
 
 Name the new folder in the config. New calibrations go there from then on. **What already waits for the old folder doesn't move by itself**, because campy can't know whether the old one is gone or only away. The panel's yellow line says what waits for it.

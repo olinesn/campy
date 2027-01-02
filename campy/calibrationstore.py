@@ -77,8 +77,9 @@ by now, if that one is there. But never a refusal of what is stored in it (bound
 
 A share that isn't connected can leave its empty folder behind, on this computer's
 own disk (OwnDisk). The first calibration stored into one is stored, and that is
-said; from then on the note says which folder is the shared one, and another in its
-place is not taken for it (NotTheOne).
+said. A refusal waits instead (the owner's choice, 1 January 2027): what it is about can
+be in the share, and would stay good there. Once a folder was found, the note says which
+one is the shared one, and another in its place is not taken for it (NotTheOne).
 
 Every step here was attacked before it was merged: tests/test_calibrationstore_breaks.py.
 """
@@ -709,8 +710,11 @@ def Deliver(item, now=time.time):
 		raise Away("it isn't there any more: is the share connected?" if there else "it can't be reached from this computer (a "
 			"network share may need opening once in File Explorer, or signing in)")
 	own = OwnDisk(to)
-	if NotTheOne(item, own):
-		raise Away("the share isn't connected: the folder that is there is another one, on this computer. If that is the "
+	if own and item["kind"] == "refuse" and item.get("judged", True) and Known(to) is None and not os.listdir(to):
+		raise OSError("nothing was ever stored in that folder from here, and it is empty and on this computer's own disk: is the share "
+			"connected? If it is the shared folder all the same: {}".format(MoveCommand(to, to)))
+	if NotTheOne(item, own): # (Away: for all that waits for it. Else only this one is in doubt, and holds up no other)
+		raise (Away if Known(to).get("elsewhere") else OSError)("the share isn't connected: the folder that is there is another one, on this computer. If that is the "
 			"right one all the same (made again there, or moved there for good): {}".format(MoveCommand(to, to)))
 	Note(to, own)
 	if not Intact(item):
