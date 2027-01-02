@@ -150,7 +150,7 @@ LATER = {"test_avisoft.py", "test_chronic_control.py", "test_copycheck.py", "tes
 # heavy; those marked alone too run in a third job, one at a time
 INSTALLS = {"test_updater.py"}
 ATTACKS = {"test_update_crashes.py", "test_update_redteam.py", "test_update_redteam2.py", "test_update_redteam3.py", "test_update_redteam4.py",
-	"test_update_redteam5.py"}
+	"test_update_redteam5.py", "test_update_redteam6.py"}
 
 
 def pytest_configure(config):
