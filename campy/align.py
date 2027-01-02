@@ -383,6 +383,31 @@ def LessExposure(cams):
 
 # ------------------------------------------------------------------ triggers
 
+def OnBeat(ratio, clean, own=True):
+	"""
+	Each step between timestamps, in periods, with the frames that came late put back on the beat: a step of 1.6 and one of 0.4
+	are two of 1. And which of them are pauses of no whole number of periods. Such a pause leaves every frame after it off
+	the beat before, where a late one is made up for by the next. clean: how far from whole a step can be for the timestamps
+	alone. own: the steps that are the camera's own (all but those of a replug).
+	"""
+	off = ratio - np.rint(ratio)
+	uneven = own & (np.abs(off) > clean)
+	uneven &= np.convolve(uneven, np.ones(9))[4:4 + len(ratio)] <= 3 # many in a row are a rate of its own
+	long = own & (ratio > PAUSED)
+	beside = np.convolve(uneven, [1, 0, 1])[1:1 + len(ratio)] > 0
+	run = uneven | long & beside # a pause of 3.5, and the first frame after it half a period late: 4 and 0.5
+	ratio = ratio.copy()
+	rows = np.flatnonzero(run)
+	if len(rows):
+		first = np.flatnonzero(np.diff(rows, prepend=-2) > 1) # of each run of such steps
+		which = np.cumsum(np.diff(rows, prepend=-2) > 1) - 1
+		left, pauses = np.add.reduceat(off[rows], first), np.add.reduceat(long[rows].astype(int), first)
+		made_up = np.abs(left - np.rint(left)) <= clean
+		put = (pauses == 1) | (pauses == 0) & made_up
+		ratio[rows] = np.where(put[which], np.rint(ratio[rows]) + np.where(long[rows], left[which], 0), ratio[rows])
+	return ratio, long & run & (np.abs(ratio - np.rint(ratio)) > clean)
+
+
 def Steps(t, period, clean=IRREGULAR, joins=()):
 	"""
 	Trigger number of each timestamp, 0 for the first, and how many steps
@@ -398,11 +423,8 @@ def Steps(t, period, clean=IRREGULAR, joins=()):
 	own = np.ones(len(ratio), bool)
 	own[np.asarray(joins, np.int64) - 1] = False
 	irregular = int(np.sum(own & ((np.abs(ratio - steps) > IRREGULAR) | (steps < 1))))
-	uneven = own & (np.abs(ratio - steps) > clean)
-	pauses = np.flatnonzero(uneven & (ratio > PAUSED) & (np.convolve(uneven, np.ones(9))[4:4 + len(ratio)] <= 3))
-	if len(pauses) > 1: # (more in a row are a camera's own rate)
-		total = np.cumsum(ratio[pauses])
-		steps[pauses] = np.diff(np.rint(total), prepend=0).astype(np.int64)
+	beat, pauses = OnBeat(ratio, clean, own)
+	steps[pauses] = np.diff(np.rint(np.cumsum(beat[pauses])), prepend=0).astype(np.int64)
 	return np.concatenate([[0], np.cumsum(steps)]), steps, irregular
 
 
@@ -499,7 +521,10 @@ def SharePauses(cams, nominal):
 	# steadiest, then the one with the most frames: whose frames the others' are put beside
 	clean = sorted((c for c in clean if not c["ratcam"]), key=lambda c: (round(abs(c["period"] / nominal - 1), 3), round(c[
 		"clean"], 2), -len(c["t"])))
-	breaks = {id(c): Breaks(c) for c in clean}
+	steps, breaks = {}, {}
+	for c in clean:
+		steps[id(c)], breaks[id(c)] = Breaks(c)
+		at[id(c)] = at[id(c)] + np.concatenate([[0], np.cumsum(steps[id(c)] - np.diff(c["t"]) / c["period"])]) * c["period"]
 	near = lambda a, b: abs(a["period"] / b["period"] - 1) < triggercheck.NEAR
 	for c in clean: # two pauses of half periods in one of its gaps are a whole number: where another camera broke, it did too
 		for other in clean:
@@ -507,16 +532,17 @@ def SharePauses(cams, nominal):
 				_Around(c, at[id(c)], breaks[id(c)], at[id(other)], np.flatnonzero(breaks[id(other)] & ~settled[id(other)]))
 	for i, lead in enumerate(clean):
 		beside = [c for c in clean if near(lead, c)]
-		if not any(np.any(breaks[id(c)] & ~settled[id(c)]) for c in (beside if i == 0 else [lead])):
+		if not any(np.any((breaks[id(c)] | (np.diff(c["k"]) != np.rint(steps[id(c)]))) & ~settled[id(c)]) for c in (beside if i == 0
+				else [lead])):
 			continue
 		mine = at[id(lead)]
 		period = lead["period"] * (mine[-1] - mine[0]) / (lead["t"][-1] - lead["t"][0]) # on the computer's clock
 		on = {id(c): at[id(c)] - _Later(at[id(c)], mine, period) for c in cameras if near(lead, c)}
-		beat = Beat([(on[id(c)], np.diff(c["t"]) / c["period"], c["clean"], np.flatnonzero(breaks[id(c)])) for c in [lead] +
-			[c for c in beside if c is not lead]], period)
+		beat = Beat([(on[id(c)], steps[id(c)], c["clean"], np.flatnonzero(breaks[id(c)])) for c in [lead] + [c for c in beside
+			if c is not lead]], period)
 		for c in cameras:
 			if id(c) in on:
-				TakePauses(c, on[id(c)], beat, period, settled[id(c)])
+				TakePauses(c, on[id(c)], steps.get(id(c), np.diff(c["t"]) / c["period"]), beat, period, settled[id(c)])
 
 
 def CountedBy(eye, cam, theirs, mine, settled):
@@ -544,17 +570,13 @@ def _Count(cam, gaps, steps, settled):
 
 def Breaks(cam):
 	"""
-	Which of a camera's steps the trigger's beat may have broken in: those of no whole number of periods, or counted as
-	another number (Steps carries what a pause before was off), and the times it was unplugged.
+	A camera's steps in periods, late frames put back on the beat (OnBeat); and in which of them the trigger's beat may have
+	broken: its pauses of no whole number of periods, and the times it was unplugged.
 	"""
-	x = np.diff(cam["t"]) / cam["period"]
-	back = replug.Rows(cam) - 1
-	uneven = np.abs(x - np.rint(x)) > cam["clean"]
-	uneven[back] = False
-	alone = np.convolve(uneven, np.ones(9))[4:4 + len(x)] <= 3 # many in a row are a rate of its own, not pauses
-	breaks = (x > 1.5) & (uneven & alone | (np.diff(cam["k"]) != np.rint(x)))
-	breaks[back] = True
-	return breaks
+	own = np.ones(len(cam["t"]) - 1, bool)
+	own[replug.Rows(cam) - 1] = False
+	steps, pauses = OnBeat(np.diff(cam["t"]) / cam["period"], cam["clean"], own)
+	return steps, pauses | ~own
 
 
 def _Around(cam, mine, breaks, theirs, rows):
@@ -623,14 +645,14 @@ def _Inside(times, steps, clean, breaks, left, right, period):
 	return [[float(times[i]), float(times[j]), float(steps[i - 1]) if i else 0.0, clean] for i, j in zip(starts, ends)]
 
 
-def TakePauses(cam, times, beat, period, settled):
+def TakePauses(cam, times, own, beat, period, settled):
 	"""
-	A camera's pulses in each of its gaps: the beat's own count of the pauses in it, and the periods around them. Those by when
+	A camera's pulses in each of its gaps: the beat's own count of the pauses in it, and the periods around them. times: its
+	frames', on the beat's clock; own: each step in its own periods (Breaks). Those by when
 	its frames reached the computer; but where its own clock has the gap shorter or longer than that, they came late, and it
 	is its clock that counts.
 	"""
 	start, end, long, pulses = beat
-	own = np.diff(cam["t"]) / cam["period"]
 	gaps = np.flatnonzero((own > 1.5) & ~settled)
 	gaps = gaps[(times[gaps] > start[0] - period / 2) & (times[gaps + 1] < end[-1] + period / 2)]
 	middle = (end[:-1] + start[1:]) / 2
