@@ -136,7 +136,12 @@ def Span(recording, stream, fmt, rate):
 	path = os.path.join(recording, "continuous", stream, "sample_numbers.npy" if fmt == "0.6" else "timestamps.npy")
 	try:
 		samples = np.load(path, mmap_mode="r") # a day's is 20 GB: only its ends are read
-		return ((int(samples[0]) / rate, (int(samples[-1]) + 1) / rate) if len(samples) else None), None
+		if not len(samples):
+			return None, None
+		first, last = int(samples[0]), int(samples[-1])
+		if last - first < len(samples) - 1: # a copy that stopped can leave the file at its full size, and zeros at its end
+			raise ValueError("its last sample number, {}, can't be {:,} samples after its first, {}".format(last, len(samples) - 1, first))
+		return (first / rate, (last + 1) / rate), None
 	except FileNotFoundError:
 		return None, None
 	except (OSError, ValueError, EOFError, TypeError) as e:
