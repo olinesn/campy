@@ -516,7 +516,7 @@ def test_a_wav_copied_only_in_part_is_no_match(rec, capsys):
 	assert run(rec)[2]["audio"]["verdict"] == "meets"
 
 
-@pytest.mark.parametrize("case", ["cut short", "held by another program"])
+@pytest.mark.parametrize("case", ["cut short", "its end zeros", "held by another program"])
 def test_an_open_ephys_stream_whose_sample_numbers_cannot_be_read_is_no_match(rec, monkeypatch, case):
 	# The sync line came out at 60 s of 230. A copy of the continuous data's sample numbers stopped partway: the stream read
 	# "meets", and the note beside it called it a list of times
@@ -532,6 +532,9 @@ def test_an_open_ephys_stream_whose_sample_numbers_cannot_be_read_is_no_match(re
 	if case == "cut short":
 		whole = numbers.read_bytes()
 		numbers.write_bytes(whole[:len(whole) // 2])
+	elif case == "its end zeros": # a copy that gives the new file its full size first, stopped at three quarters
+		whole = numbers.read_bytes()
+		numbers.write_bytes(whole[:len(whole) * 3 // 4] + bytes(len(whole) - len(whole) * 3 // 4))
 	else:
 		load = np.load
 		def held(file, *a, **k):
@@ -541,7 +544,7 @@ def test_an_open_ephys_stream_whose_sample_numbers_cannot_be_read_is_no_match(re
 		monkeypatch.setattr(np, "load", held)
 	_, text, s = run(rec, "--stream", stream)
 	assert s["probeA"]["verdict"] == "no match" and "sample_numbers.npy" in s["probeA"]["recorder_to_board"]["problem"]
-	assert "cut short?" in text and ("Permission denied" in text) == (case != "cut short")
+	assert "cut short?" in text and ("Permission denied" in text) == (case == "held by another program")
 	summary, _ = syncmatch.Run([str(node), "--sync", str(rec / "sync.json")]) # which needs no more than the events
 	assert summary["matched"] == summary["rises"]
 
@@ -558,8 +561,8 @@ def wav_of(path, edges, seconds):
 
 
 @pytest.mark.parametrize("source", ["campy-box's log", "the box's stamps", "a camera"])
-@pytest.mark.parametrize("where", ["after", "before"])
-def test_another_recordings_pulses_in_the_file_mark_nothing_down(rec, where, source):
+@pytest.mark.parametrize("where,pause_s", [("after", 300), ("before", 300), ("after", 3)])
+def test_another_recordings_pulses_in_the_file_mark_nothing_down(rec, where, pause_s, source):
 	# The recorder was left running: the next recording's sync line is in its file too, 5 minutes on, or the last one's before
 	# this one. One in six of those pulses is within 50 ms of a planned one, and was taken for it: the audio, with every
 	# pulse of this recording, read "fails", 36 ms off
@@ -568,7 +571,7 @@ def test_another_recordings_pulses_in_the_file_mark_nothing_down(rec, where, sou
 	said_by(source, rec, sync, board)
 	edges_ = lambda s: np.stack(syncmatch.SyncEdges(s, SECONDS * 1e6), 1) / 1e6
 	own, other = edges_(sync), edges_(dict(sync, seed=sync["seed"] + 1))
-	both = np.concatenate([own, other + SECONDS + 300] if where == "after" else [other, own + SECONDS + 300])
+	both = np.concatenate([own, other + SECONDS + pause_s] if where == "after" else [other, own + SECONDS + pause_s])
 	wav_of(rec / "audio" / "ch1" / "T0000001.wav", both, 2 * SECONDS + 330)
 	out, _, s = run(rec)
 	a = s["audio"]

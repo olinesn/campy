@@ -763,8 +763,8 @@ def EndHoles(span, rec_s, board_us, strays, cmap, ran):
 	if span is None:
 		if board_us[0] < limit and (beside or end is not None and end - last < limit):
 			return [], []
-		return [], ["its file doesn't say when the recorder started and stopped (a list of edge times, or a Record Node's events "
-			"alone): whether its sync line was out before its first pulse (board time {:.1f} s) or after its last ({:.1f} s) can't be "
+		return [], ["its file doesn't say when the recorder started and stopped (a list of edge times, or a Record Node's "
+			"events without the sample numbers of its continuous data): whether its sync line was out before its first pulse (board time {:.1f} s) or after its last ({:.1f} s) can't be "
 			"told".format(board_us[0] / 1e6, last / 1e6)]
 	holes, notes = [], []
 	starts, stops = cmap.ToBoard(np.array(span, np.float64)) * 1e6

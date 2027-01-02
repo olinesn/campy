@@ -242,7 +242,7 @@ def test_a_recorder_started_any_time_in_two_weeks_has_every_pulse_matched(start_
 
 
 @pytest.mark.parametrize("gaps,run", [((200, 1000), 4), ((200, 5000), 4), ((200, 400), 6), ((200, 300), 6), ((500, 600), 6),
-	((100, 300), 6), ((200, 350), 6), ((100, 200), 6), ((40, 60), 9)])
+	((100, 300), 6), ((200, 350), 6), ((100, 200), 6), ((40, 60), 9), ((500, 520), 9), ((200, 210), 12), ((500, 510), 12)])
 def test_a_late_file_is_placed_whatever_the_gaps(gaps, run):
 	# syncGapMs is the user's to set. Four gaps of a narrow range turn up in hours of plan by chance: half an hour from 8 hours
 	# in was placed in the first 6.5 hours, every pulse wrong, and campy-session post's audio step said "done"
@@ -273,14 +273,62 @@ def test_a_slow_recorders_pulses_are_all_matched(hz, gaps, start_h):
 	assert np.array_equal(result["pulse"], np.flatnonzero(own)) and np.nanmax(np.abs(result["residual_us"])) < 1.1e6 / hz
 
 
-def test_pulses_past_the_last_placed_stretch_are_taken_only_near_it():
-	# Ends: near the placed stretch a rise counts as before, however late; further out only on the fit, and in reach of the last
-	t = np.array([-25.0, -12.0, -4.0, 0.0, 1.0, 2.0, 5.0, 9.0, 14.0, 23.0, 40.0])
-	near = np.array([0, 100, 20_000, 0, 0, 0, 0, 30_000, 200, 400, 0], float)
-	ok = syncmatch.Ends(np.ones(11, bool), near, t, 3, 5)
-	assert list(np.flatnonzero(ok)) == [1, 2, 3, 4, 5, 6, 7, 8] # -25 s: out of reach; 23 s: 0.4 ms off; 40 s: out of reach
-	ok = syncmatch.Ends(np.arange(11) != 8, near, t, 3, 5)
-	assert list(np.flatnonzero(ok)) == [1, 2, 3, 4, 5, 6, 7] and list(near[:2]) == [0, 100]
+def test_a_run_of_pulses_outside_the_placed_stretch_counts_when_it_is_off_by_one_amount():
+	# Ends: the placed stretch is rises 3 to 5. What goes straight on from it counts as before; a run after a pause by its own
+	# agreement, however far off it is; and one or two rises by the run before them
+	t = np.array([-9.0, -8.5, -8.0, 0.0, 0.5, 1.0, 1.5, 9.0, 9.5, 10.0, 20.0, 30.0, 30.5, 31.0, 31.5])
+	off = np.array([20_000, -7_000, 33_000, 0, 10, 0, 40_000, 5_000, 5_100, 5_050, 5_200, 900, -20_000, 31_000, 1_000], float)
+	ok = syncmatch.Ends(np.ones(15, bool), off, t, 3, 5, 1.0)
+	assert list(np.flatnonzero(ok)) == [3, 4, 5, 6, 7, 8, 9, 10]
+	off[10] = 6_000 # one on its own, nearly 1 ms from where the run before it was
+	assert list(np.flatnonzero(syncmatch.Ends(np.ones(15, bool), off, t, 3, 5, 1.0))) == [3, 4, 5, 6, 7, 8, 9]
+	off[3:6] = (0, 2_000, -2_000) # a slow recorder's own scatter: twice that is close enough
+	assert syncmatch.Ends(np.ones(15, bool), off, t, 3, 5, 1.0)[10]
+
+
+@pytest.mark.parametrize("seed", range(50, 58))
+@pytest.mark.parametrize("hz,gaps", [(610.3516, (200, 400)), (400, (200, 1000))])
+def test_a_slow_recorder_loses_no_pulse_where_few_gaps_read_as_whole_ms(hz, gaps, seed):
+	# Few stretches of gaps are placed, and a line through one alone was carried on for minutes: a pulse was taken for another
+	sync = dict(SYNC, seed=seed, min_gap_ms=gaps[0], max_gap_ms=gaps[1])
+	up, down = syncmatch.SyncEdges(sync, 1800e6)
+	rec = lambda t: np.ceil(t / 1e6 * (1 + 40e-6) * hz) / hz
+	result = syncmatch.Match(rec(up), sync, rec(down))
+	assert np.array_equal(result["pulse"], np.arange(len(up)))
+
+
+def test_between_the_few_placed_stretches_the_clock_is_followed():
+	# Between: three stretches of seven pulses, each edge up to 1.6 ms off, over ten minutes of a clock 40 ppm fast that gains
+	# 5 ms more by the middle: everywhere within a few ms, where a line through one stretch would be 100s of ms off
+	rng = np.random.default_rng(4)
+	true = lambda us: us / 1e6 * (1 + 40e-6) + 5e-3 * np.sin(np.pi * us / 600e6)
+	placed = np.concatenate([at + np.arange(7) * 300_000 for at in (60_000_000, 290_000_000, 520_000_000)])
+	us = np.arange(0, 600e6, 250_000)
+	found = syncmatch.Between(placed, true(placed) + rng.uniform(0, 1.6e-3, len(placed)), true(us))
+	assert np.abs(found - us).max() < 7000
+
+
+@pytest.mark.parametrize("there", [lambda s: (s < 100) | (s > 237), lambda s: (s < 3) | (s > 140), lambda s: (s < 60) | (s % 15 < 1.5),
+	lambda s: (s < 60) | (s > 239.2)], ids=["back for the last seconds", "out after the first seconds", "comes and goes", "one pulse"])
+def test_the_pulses_beyond_a_hole_are_this_recordings(there):
+	# A few pulses on their own, minutes from the stretch that gaps place, were called ones the board didn't plan, and none of
+	# those that the cable missed was reported
+	up, down = syncmatch.SyncEdges(SYNC, 240e6)
+	there = there(up / 1e6)
+	result = syncmatch.Match(up[there] / 1e6, SYNC, down[there] / 1e6)
+	out = np.flatnonzero(~there[:np.flatnonzero(there)[-1]]) # up to its last pulse: what the recorder saw after that, its edges don't say
+	assert np.array_equal(result["pulse"], np.flatnonzero(there)) and np.array_equal(result["missing"], out)
+
+
+@pytest.mark.parametrize("until_s", [None, 8 * 3600])
+def test_a_late_file_that_runs_on_into_the_next_recording_of_its_seed_is_refused(until_s):
+	# A config that fixes syncSeed: the next recording's train is this one's from its start, which the first 6 hours of plan
+	# hold, and this one's own pulses, from 8 hours in, they don't. They were "extra", and the file was put 8 hours off
+	up, down = (e / 1e6 for e in syncmatch.SyncEdges(SYNC, 8 * 3600e6))
+	own, following = up > 8 * 3600 - 600, up < (300 if until_s is None else 20)
+	rises, falls = (np.r_[e[own] - 8 * 3600 + 600, e[following] + 660] for e in (up, down))
+	with pytest.raises(SystemExit, match="starts over in it"):
+		syncmatch.Match(rises, SYNC, falls, until_s=until_s)
 
 
 def test_a_recorder_of_another_recordings_train_is_placed_nowhere_in_two_weeks():
@@ -332,10 +380,10 @@ def test_a_gap_beyond_the_longest_is_not_read_as_another_place_in_the_plan():
 	# Four gaps read as whole ms make a key, one digit per gap: a gap one past the longest (1001 ms here) must not
 	# carry into the next digit and read as another window of the plan
 	planned, gaps = plan()
-	keys, order = syncmatch.Keys(gaps, SYNC["max_gap_ms"] + 1)
+	keys, order = syncmatch.Keys(gaps, SYNC["min_gap_ms"], SYNC["max_gap_ms"])
 	k = int(np.flatnonzero(gaps[2:] > SYNC["min_gap_ms"])[0]) + 1 # pulse k's second gap can lose 1 ms
 	g = gaps[k + 1:k + 1 + syncmatch.RUN].copy()
-	g[0] += SYNC["max_gap_ms"] + 1
+	g[0] += SYNC["max_gap_ms"] - SYNC["min_gap_ms"] + 1
 	g[1] -= 1
 	rises = np.r_[0, np.cumsum(g)] / 1000.0
 	ri, wi, pk = syncmatch.SearchChunk(rises, keys, order, SYNC["min_gap_ms"], SYNC["max_gap_ms"], np.array([1.0]))
@@ -348,7 +396,7 @@ def test_a_gap_beyond_the_longest_is_not_read_as_another_place_in_the_plan():
 
 def test_a_window_found_in_two_places_in_the_plan_places_nothing():
 	planned, gaps = plan()
-	keys, order = syncmatch.Keys(gaps, SYNC["max_gap_ms"] + 1)
+	keys, order = syncmatch.Keys(gaps, SYNC["min_gap_ms"], SYNC["max_gap_ms"])
 	rises = np.r_[0, np.cumsum(gaps[11:11 + syncmatch.RUN])] / 1000.0
 	twice = np.searchsorted(keys, keys[np.flatnonzero(order == 10)[0]])
 	keys2, order2 = np.insert(keys, twice, keys[twice]), np.insert(order, twice, 999)
@@ -365,6 +413,21 @@ def test_one_window_alone_does_not_place_rises():
 	rises = np.r_[noise, window]
 	pairs, _ = syncmatch.Anchors(rises, planned, gaps, SYNC, 0.03)
 	assert pairs == []
+
+
+def test_one_window_found_at_several_rates_counts_once():
+	# Two windows by chance, far apart in the plan, at one rate: each is found at the rates beside it too. Where three have to
+	# agree (agree), that made three of one. Another recording's pulses were placed 6 days on that way, 1 in 1,200 files
+	planned, gaps = plan()
+	rng = np.random.default_rng(3)
+	rises = np.cumsum(rng.uniform(0.2, 1.0, 40) + 0.0005)
+	for k in (500, 3000):
+		window = rises[-1] + 0.3337 + (planned[k:k + syncmatch.RUN + 1] - planned[k]) / 1e6
+		rises = np.r_[rises, window, window[-1] + 0.2 + np.cumsum(rng.uniform(0.2, 1.0, 10) + 0.0005)]
+	assert len(syncmatch.Anchors(rises, planned, gaps, SYNC, 0.03)[0]) >= syncmatch.RUN + 1
+	assert syncmatch.Anchors(rises, planned, gaps, SYNC, 0.03, agree=2)[0] == []
+	true = (planned[100:140] - planned[100]) / 1e6
+	assert syncmatch.Anchors(true, planned, gaps, SYNC, 0.03, agree=3)[0]
 
 
 def test_a_window_that_disagrees_with_the_rest_is_dropped():
