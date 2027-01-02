@@ -90,6 +90,7 @@ def test_a_version_that_cant_be_installed_again_is_said_before_it_is_left(world)
 
 def test_build_tools_that_are_here_already_arent_kept_twice(world): # noqa: F811
 	world.Env()
+	world.Env("live") # with the same Python: what builds in the one builds in the other
 	trials = []
 	for version in ("99.1.0", "99.2.0"):
 		world.Release(version)
@@ -98,7 +99,7 @@ def test_build_tools_that_are_here_already_arent_kept_twice(world): # noqa: F811
 			trials.append(sum("--prefix" in line and line.startswith("> ") for line in f))
 	kept, = world.Folder("tools").iterdir()
 	assert job["tools"] == {"from": str(kept), "to": str(kept)} and sum(path.suffix == ".whl" for path in kept.iterdir()) == 2
-	assert trials == [2, 1] # the one in use is tried once with them, not each time
+	assert trials == [3, 2] # the one in use is tried once with them, not each time
 	assert not os.path.exists(os.path.join(job["folder"], "other")) # the copy that the one in use was tried from
 
 
@@ -461,8 +462,7 @@ def test_the_way_back_works_after_the_first_folder_was_updated_by_hand(world, pu
 # ---- contract, 5: No, to finishing a switch
 
 @pytest.mark.alone # campy-update looks for every program of campy's on the computer
-@pytest.mark.parametrize("use", ["--back", "--use the new one"])
-def test_no_to_finishing_a_cut_off_switch_doesnt_say_that_a_version_stays_in_use(world, use): # noqa: F811
+def test_no_to_finishing_a_cut_off_switch_doesnt_say_that_a_version_stays_in_use(world): # noqa: F811
 	first, live = world.Env(packages=True), world.Env("live")
 	world.Release("99.1.0")
 	cut_off(world, world.Prepare("99.1.0"), first)
@@ -471,9 +471,9 @@ def test_no_to_finishing_a_cut_off_switch_doesnt_say_that_a_version_stays_in_use
 	elsewhere = world.tmp / "elsewhere"
 	elsewhere.mkdir()
 	print(run(first, "-P", "-m", "campy.update", "--versions", cwd=elsewhere))
-	code, out = run(first, "-P", "-m", "campy.update", *(["--back"] if use == "--back" else ["--use", "99.1.0"]), cwd=elsewhere, ok=False, timeout=600) # nobody says yes
-	print(out)
-	other = "99.1.0" if use == "--back" else OLD
-	assert code == 1 and world.Runs() == ["99.1.0", None], out
-	assert "campy {} stays in use".format(other) not in out, "C2: the environments run {}, no check has passed, and campy-update says: {}".format(
-		world.Runs(), out.strip().splitlines()[-1])
+	for use, other in ((["--back"], "99.1.0"), (["--use", "99.1.0"], OLD)):
+		code, out = run(first, "-P", "-m", "campy.update", *use, cwd=elsewhere, ok=False, timeout=600) # nobody says yes
+		assert code == 1 and world.Runs() == ["99.1.0", None], out
+		assert "campy {} stays in use".format(other) not in out, "C2: the environments run {}, no check has passed, and campy-update says: {}".format(
+			world.Runs(), out.strip().splitlines()[-1])
+		assert "still isn't finished" in out and "campy-update --use {}  (or 99.1.0)".format(OLD) in out

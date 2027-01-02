@@ -1373,11 +1373,14 @@ def Builds(job, envs, run, fresh, say, log):
 	"""
 	side, where, aside = job["side"], os.path.join(Where(job["to"]["folder"]), "tools"), os.path.join(job["folder"], "tools")
 	sets, used, did = Tools(where, aside, run, fresh, say, log), {}, []
-	def tried(version, folder, links):
+	def tried(version, links):
+		folder = version["folder"]
 		for asked in envs:
 			recipe = BuiltBy(version["folder"], asked["python"])
-			if version is other and recipe in (Read(os.path.join(links, "built.json")) or []):
-				continue # it was installed with these once, mostly as it was switched to
+			if version is other:
+				if (links, recipe) in did or recipe in (Read(os.path.join(links, "built.json")) or []):
+					continue # it was built with these once: just now, or as it was switched to
+				folder = CopyOf(version["folder"], os.path.join(job["folder"], "other"))
 			trial = os.path.join(job["folder"], "trial")
 			try: # --ignore-installed: what is there is neither looked at nor taken out
 				Pip(asked["run"], "install", "--ignore-installed", "--no-user", "--prefix", trial, "--no-deps", "-e", ".", log=log, cwd=folder,
@@ -1390,9 +1393,8 @@ def Builds(job, envs, run, fresh, say, log):
 		return None
 	to, other = Goal(job), Other(job)
 	for which, version in ((side, to), ("from" if side == "to" else "to", other)):
-		folder = version["folder"] if which == side or not envs else CopyOf(version["folder"], os.path.join(job["folder"], "other"))
 		for links in sets:
-			error = tried(version, folder, links)
+			error = tried(version, links)
 			if error is None:
 				used[which] = links
 				break
@@ -1447,6 +1449,8 @@ def CopyOf(folder, to):
 		names = []
 	if "setup.py" not in names:
 		return folder
+	if os.path.isdir(to): # for another environment, or other tools
+		return to
 	for name in names:
 		path, there = os.path.join(folder, *name.split("/")), os.path.join(to, *name.split("/"))
 		if os.path.isfile(path):
