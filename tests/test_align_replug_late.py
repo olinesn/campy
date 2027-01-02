@@ -342,3 +342,121 @@ def test_a_camera_that_may_have_been_gone_itself_does_not_say_that_another_was(t
 	cams, true = run(tmp_path), timeline(pulses)
 	wrong = {c: off(tmp_path, c, p, true) for c, p in places.items() if cams[c]["trigger_check"] == "passed"}
 	assert set(map(tuple, wrong.values())) <= {(0,)}, (wrong, checks(cams), cams["CamB"].get("unplugged"))
+
+
+# ------------------------------------------------------------------ frames that take longer to arrive for good, from before the replug
+
+# Frames that take about a period longer to reach the computer from some time on, for good: well before CamB is unplugged, and just as long
+# after it is back, so nothing about its frames changes at the replug. (Not docs/sync.md's known limit, frames that take longer once the
+# camera is back.) triggercheck.OnTime holds the frames beside the replug to ones that came sooner minutes away, so the last frame
+# before it is placed by the quick frames of back then, and the first one back, whose stretch has no quick frames, by itself.
+
+
+def later(root, name, places, pulses, since_s, late_s):
+	"""From since_s on, each of a camera's frames reaches the computer late_s later than it did."""
+	path = root / name / "hosttimes.npy"
+	h = np.load(path)
+	h[pulses[places - 1] >= since_s] += int(late_s * 1e9)
+	np.save(path, np.maximum.accumulate(h))
+
+
+def recording(root, monkeypatch, kind, fps, periods, who, before_s, good):
+	"""Ten minutes; CamB unplugged at 300 s, back at 320 s; who's frames come later from before_s before that, to the end."""
+	monkeypatch.setattr(made, "FPS", fps)
+	if fps == 60:
+		pulses = record(root, kind, [(36000, 0.0)], (*good, "CamB"))
+	else:
+		pulses = np.arange(600 * fps) * 1 / fps
+		if kind == "arduino":
+			made.arduino_record(root, pulses, (*good, "CamB"))
+	places = {c: np.arange(1, len(pulses) + 1) for c in good}
+	for i, c in enumerate(good):
+		made.camera(root, c, pulses, ppm=20 - 15 * i, seed=i, fps=fps, pc_ppm=PC_PPM)
+	places["CamB"] = replugged(root, "CamB", pulses, [(300 * fps, 320 * fps)], fps=fps)
+	closed(root, *places)
+	for c in places if who == "every camera" else [who]:
+		later(root, c, places[c], pulses, 300 - before_s, periods / fps)
+	cams = run(root)
+	return cams, {c: off(root, c, p, timeline(pulses)) for c, p in places.items() if cams[c]["aligned"]}
+
+
+@pytest.mark.parametrize("kind,fps", [("external", 200), ("arduino", 200), ("external", 60), ("arduino", 60), ("box", 60), ("ratcam", 60)])
+@pytest.mark.parametrize("who", ["CamB", "every camera"])
+def test_no_camera_passes_on_other_triggers(tmp_path, monkeypatch, kind, fps, who):
+	wrong = {}
+	for periods in (0.72, 0.85, 1.0, 1.15):
+		for before_s in (20, 60):
+			root = tmp_path / "{} {}".format(periods, before_s)
+			root.mkdir()
+			cams, got = recording(root, monkeypatch, kind, fps, periods, who, before_s, ("CamA", "CamC"))
+			for c, o in got.items():
+				if cams[c]["trigger_check"] == "passed" and o != [0]:
+					wrong[periods, before_s, c] = o, cams[c].get("unplugged")
+	assert not wrong, "passed with frames on other triggers than their own (C1): {}".format(wrong)
+
+
+# ------------------------------------------------------------------ over a second of frames lost, and later from there on, in a recording that was killed
+
+# A recording that was killed, no camera unplugged, at 50, 100 or 200 frames a second with timestamps in whole us. CamB lacks a good second of
+# frames (campy dropped them, or an ffmpeg that stopped lost them), over a step that is a whole number of 1/frameRate, as four in ten of its
+# steps are, and from there on its frames come one or two periods later. Two other cameras had a frame of every pulse. That is taken
+# for a replug that the others settled, and CamB passes one or two triggers late.
+
+
+@pytest.mark.parametrize("good", [("CamA",), ("CamA", "CamC")], ids=["two cameras", "three cameras"])
+@pytest.mark.parametrize("fps", [50, 100, 200])
+@pytest.mark.parametrize("periods", [1.0, 2.0])
+def test_a_camera_that_was_never_gone_is_not_moved(tmp_path, fps, good, periods):
+	n = 300 * fps
+	pulses = np.arange(n) / fps
+	places = {c: np.arange(1, n + 1) for c in (*good, "CamB")}
+	for i, c in enumerate(places):
+		made.camera(tmp_path, c, pulses, ppm=3 - 2 * i, seed=i, fps=fps, pc_ppm=PC_PPM, jitter_s=1e-6)
+		path = tmp_path / c / "frametimes.npy"
+		f = np.load(path)
+		f[1] = np.round(f[1], 6)
+		np.save(path, f)
+	t = f[1] # CamB's
+	last, lost = next((i, d) for i in range(120 * fps, 130 * fps) for d in range(int(1.1 * fps), 2 * fps) if abs((t[i + d] - t[i]) * fps - d) < 1e-6)
+	keep = np.ones(n, bool)
+	keep[last + 1:last + lost] = False
+	h = np.load(tmp_path / "CamB" / "hosttimes.npy")
+	h[last + 1:] += int(periods / fps * 1e9)
+	np.save(tmp_path / "CamB" / "frametimes.npy", f[:, keep])
+	np.save(tmp_path / "CamB" / "hosttimes.npy", h[keep])
+	places["CamB"] = places["CamB"][keep]
+	cams = run(tmp_path)
+	got = {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items() if cams[c]["aligned"]}
+	assert cams["CamB"]["trigger_check"] != "passed" or got["CamB"] == [0], (
+		"a camera that was never unplugged passed on other triggers than its own (C1, C6)", got, checks(cams), cams["CamB"].get("unplugged"))
+
+
+# ------------------------------------------------------------------ back in the last second, and campy dropped the frame beside it
+
+# Back in the last second before a power cut (that batch has no arrival times), and campy dropped the first frame back, or the last one before.
+# The step to the next one is not campy's exactly, so replug.Signs, which has only that to go by there, sees no replug, and the camera passes
+# with its last frames on triggers from before the trigger's pause. docs/sync.md: when campy also dropped such a frame, "it is marked unconfirmed".
+
+
+@pytest.mark.parametrize("good", [(), ("CamA", "CamC")], ids=["alone", "three cameras"])
+@pytest.mark.parametrize("kind", ["external", "arduino", "ratcam"])
+@pytest.mark.parametrize("dropped", ["its first frame back", "its last frame before"])
+def test_it_is_said(tmp_path, kind, good, dropped):
+	# The trigger pauses for 30 s; CamB is unplugged 3 s before the pause, and back 5 s after it, 51 frames before the power cut
+	pulses = record(tmp_path, kind, [(9000, 0.0), (351, (8999 + 1801) * US)], (*good, "CamB"))
+	places = {c: np.arange(1, 9352) for c in good}
+	for i, c in enumerate(good):
+		made.camera(tmp_path, c, pulses, ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM)
+	places["CamB"] = replugged(tmp_path, "CamB", pulses, [(8820, 9301)], say=False)
+	keep = places["CamB"] != (9301 if dropped.startswith("its first") else 8820)
+	for name in ("frametimes.npy", "hosttimes.npy"):
+		path = tmp_path / "CamB" / name
+		np.save(path, np.load(path)[..., keep])
+	places["CamB"] = places["CamB"][keep]
+	for c in places: # the last batch, about a second, is in frametimes.npy only
+		path = tmp_path / c / "hosttimes.npy"
+		np.save(path, np.load(path)[:-60])
+	cams = run(tmp_path)
+	got = {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items() if cams[c]["aligned"]}
+	assert cams["CamB"]["trigger_check"] != "passed" or got["CamB"] == [0], (
+		"CamB passed with frames on other triggers than their own, and no word of a replug (C1, C5)", got, checks(cams))

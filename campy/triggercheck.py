@@ -344,8 +344,9 @@ def OnTime(t, host, rate, off, period, block_s=BLOCK_S):
 		blocks = (away[:some] // block).astype(np.int64)
 		starts = np.flatnonzero(np.concatenate([[True], np.diff(blocks) != 0]))
 		low = np.sort(np.minimum.reduceat(late[:some], starts)[np.diff(np.append(starts, some)) > 1])
-		if len(low) > 1 and low[1] - low[0] < UNSURE / 2 * period and low[0] - soonest < UNSURE * period:
-			return -float(low[0]), True
+		if len(low) > 1 and low[1] - low[0] < UNSURE / 2 * period:
+			# Sooner ones far off don't place it either: they can have been late here, or take longer to arrive for good since
+			return -float(low[0]), low[0] - soonest < UNSURE * period
 		if some == len(t) or reach >= far:
 			break
 	return -float(late.min()), False

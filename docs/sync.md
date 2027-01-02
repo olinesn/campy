@@ -352,7 +352,7 @@ Each camera that was unplugged has `unplugged` in `alignment.json`, one entry fo
 The camera is `unconfirmed` when none can say. The other cameras are not held against it then. That is so when:
 
 - there are no arrival times;
-- its frames just before or just after are too few (about a second is needed), or all of them reached the computer late (it was held up just then);
+- its frames just before or just after are too few (about a second is needed), or all of them reached the computer late (it was held up just then), or later than its frames did earlier, by a third of a period or more, for good;
 - every camera was gone at once, while the trigger paused for no whole number of periods;
 - the only cameras left had no frame for more than 2.5 hours of that time themselves;
 - the recording stopped without closing, and nothing tells a camera that was gone from one whose frames only came late (below).
