@@ -161,6 +161,16 @@ def test_a_delay_of_half_a_period_is_no_misfit(tmp_path):
 	assert cams["Back"]["trigger_check"] == "passed" and len(off["Back"]) == 1, (off, checks(cams))
 
 
+@pytest.mark.parametrize("gone, lag_s, good_lag_s", [((314, 435), 0.00195, 0.0117), ((194, 242), 0.0117, 0.00195)], ids=["sooner", "later"])
+def test_all_its_frames_put_one_pulse_aside_is_no_misfit(tmp_path, gone, lag_s, good_lag_s):
+	# It has no whole bout, and its frames come 0.6 of a period sooner than the other camera's, or later: they were put a pulse aside, then back
+	bouts = [(120, 5.0), (120, 10.0), (268, 7212.0)] if gone[0] > 300 else [(120, 5.0), (120, 7207.0), (120, 7212.0)]
+	places = np.arange(1, sum(n for n, _ in bouts) + 1)
+	cams, off = recorded(tmp_path, bouts, [gone], good=[places], had=np.isin(places, [50, 170] if gone[0] > 300 else [1], invert=True), lag_s=lag_s,
+		good_lag_s=good_lag_s)
+	assert cams["Back"]["trigger_check"] == "passed" and len(off["Back"]) == 1, (off, checks(cams))
+
+
 def test_cameras_in_doubt_themselves_vouch_for_no_other(tmp_path):
 	# None has a whole bout, so nothing says where the second one begins; and Back stopped before the first one's end
 	bouts, places = [(420, 5.0), (182, 302.0)], np.arange(1, 603)
@@ -233,3 +243,35 @@ def test_a_good_camera_is_not_placed_by_how_fast_the_clock_runs_over_a_replug(tm
 	cams, off = recorded(tmp_path, bouts, [(1, 122), (756, 1250)], good=[np.arange(2, 1340)], ppm=7.0, pc_ppm=30.0, closed=True)
 	assert cams["Cam0"]["trigger_check"] == "passed" and len(off["Cam0"]) == 1, (off, checks(cams))
 	right_or_said(cams, off)
+
+
+# ------------------------------------------------------------------ what planted bugs showed to be untested
+
+@pytest.mark.parametrize("sooner", [-0.4, 0.4])
+def test_which_pulse_came_first_is_not_known_by_another_cameras_clock_when_the_frames_take_much_longer_or_less(tmp_path, sooner):
+	# Cam1 has no whole bout, and its frames come 0.4 of a period sooner than Cam0's, or later: that can be rounded either way
+	bouts, places = [(600, 5.0 + 300 * i) for i in range(3)], np.arange(1, 1801)
+	pulses = bout_pulses(bouts)
+	camera(tmp_path, "Cam0", pulses, ppm=0.0, jitter_s=1e-6, lag_s=0.0085, seed=0)
+	camera(tmp_path, "Cam1", pulses[np.setdiff1d(places, [1, 300, 900, 1500]) - 1], ppm=0.0, jitter_s=1e-6, lag_s=0.0085 - sooner / FPS, seed=1)
+	pico_record(tmp_path, bouts)
+	cams = run(tmp_path)
+	assert cams["Cam1"]["trigger_check"] == "passed" and cams["Cam1"]["start_unsure"], cams["Cam1"]
+
+
+def test_two_cameras_that_were_unplugged_together_do_not_vouch_for_each_other(tmp_path):
+	# One hub: both gone and both back with the same pulses of the last bout, before the end of which the recording stopped
+	bouts, places = [(600, 5.0), (600, 305.0)], np.arange(1, 1201)
+	pulses, mine = bout_pulses(bouts), {}
+	for i, name in enumerate(("CamA", "CamB")):
+		mine[name] = replugged(tmp_path, name, pulses, [(700, 900)], ppm=10.0 * i, seed=i, lag_s=0.007, others=False, pc_ppm=0.0, had=places < 1100)
+	pico_record(tmp_path, bouts)
+	totals(tmp_path, *mine)
+	cams = run(tmp_path)
+	assert {c["trigger_check"] for c in cams.values()} == {"unconfirmed"}, checks(cams)
+
+
+def test_a_camera_that_first_comes_in_the_middle_of_a_bout_is_not_placed_by_the_clock_alone(tmp_path):
+	# It may have been unplugged before its first frame, it stopped before the bout's end, and the other camera had stopped before the bout
+	cams, _ = recorded(tmp_path, [(600, 5.0), (600, 20.0)], [(1, 900)], good=[np.arange(1, 601)], begins=900, had=np.arange(1, 1201) < 1100)
+	assert cams["Back"]["trigger_check"] == "unconfirmed", checks(cams)

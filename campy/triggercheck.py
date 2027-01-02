@@ -831,9 +831,10 @@ def AgainstBouts(cams, record, shared):
 		if not ends[i]:
 			part = _Phase(found[i], at, clock, record)
 			settled[i] = part is not None and abs(part) <= UNSURE or settled[i]
-			_Within([(found[i], cams[i]["k"])], record)
 		misfits[i] = {j: (float(at[a]) - float(clock.Offset(start)) - start) / period - (part or 0.0) - late for j, ((a, b, late), (_, start)) in
 			enumerate(zip(found[i], runs)) if b > a}
+		if not ends[i]: # (after that: it moves all of them alike)
+			_Within([(found[i], cams[i]["k"])], record)
 	if not longest and any(w for w, there in zip(whole, stayed) if there):
 		for c in (c for c, w in zip(cams, whole) if not w):
 			_Say(c, UNCONFIRMED, "every bout that some camera has whole reached the computer late, so nothing says to the pulse where this "
