@@ -4,15 +4,17 @@ are, as it always did. The waits on simulated time; then real campy-acquire, cam
 cameras: one whose clip is not there (it fails to open) and one that is ready too late (CAMPY_EMU_FAULTS "1:late@0+16").
 """
 
-import json, multiprocessing, os, queue, re, signal, subprocess, sys, time, types
+import contextlib, json, multiprocessing, os, queue, re, signal, subprocess, sys, time, types
 
 import numpy as np
+import psutil
 import pytest
 import yaml
 
 from campy import box, configurator, endsummary, manifest, newfiles, panel, post, session, status
 from campy.cameras import emu, unicam
 from simboard import SimBoard
+from test_emu import write_clip
 from test_endsummary import texts
 from test_late_camera_and_held_files import Held, Refused, saved, slept # noqa: F401 (slept: a fixture)
 from test_manifest import record
@@ -204,6 +206,47 @@ def test_with_every_camera_ready_it_records_as_ever(tmp_path):
 	assert Json(folder / "session.json")["status"] == "complete" and not (folder / newfiles.NOT_A_RECORDING).exists()
 	assert [len(np.load(str(folder / name / "hosttimes.npy"))) for name in NAMES] == [40, 40]
 	assert manifest.NotStarted(str(folder)) is None and post.NothingRecorded(str(folder)) == ""
+
+
+def test_a_recording_cut_short_is_not_said_to_be_no_recording(tmp_path):
+	# A power cut, or Task Manager's "End task", as it records: the folder keeps its videos, and no NOT_A_RECORDING.txt
+	# (made with the recording's files before every start, until 2.15.0), which says that it can be deleted
+	for name in NAMES:
+		(tmp_path / name).mkdir()
+		write_clip(str(tmp_path / name / "clip.mp4"))
+	config = tmp_path / "config.yaml"
+	config.write_text(yaml.safe_dump({"numCams": 2, "cameraMake": "emu", "cameraNames": NAMES, "videoFolder": tmp_path.as_posix(),
+		"videoFilename": "emuclip.mp4", "frameRate": 20, "recTimeInSec": 600, "displayFrameRate": 0, "pixelFormatInput": "gray",
+		"pixelFormatOutput": "yuv420p", "gpuID": -1, "codec": "h264", "preflight": "off", "alerts": False}))
+	env = dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), PYTHONUNBUFFERED="1")
+	with open(tmp_path / "said.txt", "w") as said:
+		acquire = subprocess.Popen([sys.executable, "-c", "import sys; sys.argv = ['campy-acquire', sys.argv[1]]; from campy.campy "
+			"import Main; Main()", str(config)], cwd=str(tmp_path), env=env, stdout=said, stderr=subprocess.STDOUT)
+		try:
+			t0 = time.monotonic()
+			while sum(path.stat().st_size > 0 for name in ("frametimes.npy", "emuclip.mp4") for path in tmp_path.glob("2*/*/" + name)) < 4:
+				assert acquire.poll() is None and time.monotonic() - t0 < 90, (tmp_path / "said.txt").read_text()
+				time.sleep(0.05)
+		finally: # all of it at once, with no chance to close anything
+			tree = [psutil.Process(acquire.pid)] + psutil.Process(acquire.pid).children(recursive=True) if acquire.poll() is None else []
+			for process in tree:
+				with contextlib.suppress(psutil.Error):
+					process.kill()
+			psutil.wait_procs(tree, 20)
+			acquire.wait()
+	folder, = tmp_path.glob("2*")
+	assert all(len(np.load(str(folder / name / "frametimes.npy"))[0]) for name in NAMES)
+	assert not (folder / newfiles.NOT_A_RECORDING).exists(), sorted(os.listdir(folder))
+
+
+def test_an_earlier_refused_starts_note_stops_the_next_recording_into_that_folder(tmp_path):
+	# Beside a recording it would say that the recording can be deleted. Left empty by an unfinished write, too
+	params = {"videoFolder": str(tmp_path), "numCams": 1, "cameraNames": ["Camera0"], "videoFilename": "0.mp4"}
+	for text in ("This is not a recording.", ""):
+		(tmp_path / newfiles.NOT_A_RECORDING).write_text(text)
+		with pytest.raises(newfiles.WouldOverwrite, match=newfiles.NOT_A_RECORDING):
+			newfiles.Claim(dict(params))
+		assert os.listdir(tmp_path) == [newfiles.NOT_A_RECORDING] and (tmp_path / newfiles.NOT_A_RECORDING).read_text() == text
 
 
 def test_without_the_setting_the_others_record_without_a_camera_that_fails(tmp_path):
