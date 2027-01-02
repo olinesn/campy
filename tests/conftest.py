@@ -147,10 +147,12 @@ LATER = {"test_avisoft.py", "test_chronic_control.py", "test_copycheck.py", "tes
 	"test_labsync_properties.py", "test_recorderkeep.py", "test_triggercheck_properties.py", "test_watch_acquire.py"}
 
 # campy's installer (campy/updater.py): in jobs of their own. Every test of these files makes a real environment, and is marked
-# heavy; those marked alone too run in a third job, one at a time
-INSTALLS = {"test_updater.py"}
+# heavy; those marked alone too run in a third job,
+# one at a time. On Windows, the slowest, the two took 10 and 15 minutes before test_update_redteam6.py was added to the shorter one
+# (1 January 2027; each job is stopped after 20)
+INSTALLS = {"test_updater.py", "test_update_redteam6.py"}
 ATTACKS = {"test_update_crashes.py", "test_update_redteam.py", "test_update_redteam2.py", "test_update_redteam3.py", "test_update_redteam4.py",
-	"test_update_redteam5.py", "test_update_redteam6.py"}
+	"test_update_redteam5.py"}
 
 
 def pytest_configure(config):
