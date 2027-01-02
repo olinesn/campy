@@ -17,11 +17,11 @@ from test_align_replug_breaks import checks, run
 from test_triggercheck import FPS, bout_pulses, camera, pico_record
 
 
-def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None):
+def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078):
 	"""
 	A recording with a Pico in which Back was unplugged: gone [(its last frame before, its first back)], places in the pulses.
 	late: (which of those times, for how long before it its frames came late (s), by how much (s)). good: each other camera's places.
-	had: the places Back took a frame of while plugged in. Returns (the cameras' checks, {camera: how far off each frame's trigger is}).
+	had: whether Back took a frame of each pulse while plugged in. Returns (the cameras' checks, {camera: how far off each frame's trigger is}).
 	"""
 	pulses = bout_pulses(bouts)
 	places = {"Cam{}".format(i): np.asarray(p) for i, p in enumerate(good)}
@@ -30,7 +30,7 @@ def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=
 	had = np.ones(len(pulses), bool) if had is None else had
 	had[:begins - 1] = False
 	number = lambda place: int(np.searchsorted(places["Cam0"], place, side="right")) if places else None
-	places["Back"] = mine = replugged(root, "Back", pulses, gone, ppm=ppm, lag_s=0.0078, others=number, say=False, pc_ppm=pc_ppm, had=had)
+	places["Back"] = mine = replugged(root, "Back", pulses, gone, ppm=ppm, lag_s=lag_s, others=number, say=False, pc_ppm=pc_ppm, had=had)
 	if begins > 1: # numbered as the others' of then
 		frames = np.load(root / "Back" / "frametimes.npy")
 		frames[0] += number(begins) - 1
@@ -88,6 +88,21 @@ def test_what_else_it_passed(tmp_path, bouts, gone, late):
 def test_without_late_frames_the_only_camera_passes(tmp_path, bouts, gone, pc_ppm):
 	cams, off = recorded(tmp_path, bouts, gone, pc_ppm=pc_ppm)
 	assert cams["Back"]["trigger_check"] == "passed" and off["Back"] == [0], (off, checks(cams))
+
+
+@pytest.mark.parametrize("bouts, gone, good, had", [
+	([(267, 5.0), (131, 12.45)], [(73, 194)], [np.arange(1, 399)] * 3, np.arange(1, 399) <= 266),
+	([(268, 5.0)], [(74, 195)], [np.arange(6, 269)], np.arange(1, 269) > 1)], ids=["it stopped before the last pulse", "no camera has every pulse"])
+def test_gone_and_back_in_one_bout_that_another_camera_counted_through(tmp_path, bouts, gone, good, had):
+	# The random search's objection to the first version of this: it lacks the bout's last pulse, and its frames take half a period longer
+	cams, off = recorded(tmp_path, bouts, gone, good=good, had=had, lag_s=0.0137)
+	assert {c["trigger_check"] for c in cams.values()} == {"passed"} and len(off["Back"]) == 1, (off, checks(cams))
+
+
+@pytest.mark.parametrize("by", [0.013, 0.02, 0.5])
+def test_late_before_it_went_in_one_bout_that_another_camera_counted_through(tmp_path, by):
+	# As late as the pulses that are then missing from its count: by the other camera's frames, both before and after look right
+	right_or_said(*recorded(tmp_path, [(120, 5.0), (240, 7207.0)], [(180, 275)], (0, 2.0, by), good=[np.arange(1, 361)]))
 
 
 def test_gone_twice_and_back_for_part_of_a_bout_beside_another_camera(tmp_path):

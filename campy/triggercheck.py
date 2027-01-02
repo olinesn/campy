@@ -78,6 +78,7 @@ UNEVEN = 0.25       # a step this far from a whole number of periods is not a cl
 UNSTEADY = 0.12     # timestamps this far from even (in periods) can miscount pulses
 UNSTEADY_SLOW = 0.1 # so a camera with such timestamps is refused only when it is this much slower, never for its count
 UNSURE = 0.3        # periods: a start this far from a whole number of pulses could be off by one (as align.UNSURE)
+ALIKE = 0.75        # periods: the frames that two cameras take of one pulse arrive this near to each other (_Borne)
 WINDOW = 50         # arrivals per window when fitting a clock to the computer's (ClockMap)
 APART_S = 300.0     # AgainstBouts: two frames this long apart tell two clocks' rates to under a millionth
 BLOCK_S = 0.5       # OnTime: two such blocks of frames have to say the same of how late the frames near one came
@@ -863,52 +864,65 @@ def _Borne(cams, found, times, runs, period, early):
 	"""
 	Whether what the clock says of a camera that was unplugged is borne out. From one time it was plugged in to the next only the
 	computer's clock ties its frames to the Pico's log, and how fast that runs is told by two moments. Where all frames of one of
-	them came late (the last ones before the plug went, often), by 30 ms in 5 minutes or half a second in two hours, that looks
-	the same as a clock that runs a little fast, and the next frames are put on other pulses. So each time it was plugged in, something else
-	has to say where it was: its last frame of a bout is then on that bout's last pulse, as it is for a camera that is left plugged
-	in; or a bout's first pulse has a frame, and it was plugged in before; or another camera's frames of then, of which that is
-	known, put it on the same pulse. Else the camera is unconfirmed (Replugged). early: see AgainstBouts.
+	them came late (the last ones before the plug went, often), by 30 ms in 5 minutes or half a second in two hours, that looks the
+	same as a clock that runs a little fast, and the next frames are put on other pulses. So something else has to say where its
+	frames are, in the part of a bout just before it was unplugged and in the one just after: that the part ends at the bout's last
+	pulse, as it does for a camera that is left plugged in; or that it begins at the first, and the camera was plugged in before; or
+	the camera's own clock, from another part that is borne out; or, once it was plugged back in, another camera's frames of
+	then (Same). Else it is unconfirmed (Replugged). early: see AgainstBouts.
 	"""
-	counts, backs = [np.asarray(c["k"]) for c in cams], [[j["row"] for j in c.get("joins", ())] for c in cams]
-	spell = lambda i, row: sum(r <= row for r in backs[i])
-	first = lambda i, j: found[i][j][2] - counts[i][found[i][j][0]] # a frame's pulse in the bout, less its count
-	there = [[j for j, (a, b, _) in enumerate(bouts) if b > a] for bouts in found]
-	borne, known = [set() for _ in cams], [{} for _ in cams] # the times it was plugged in, and the bouts (True: every pulse) that are
+	backs = [[j["row"] for j in c.get("joins", ())] for c in cams]
+	pulse = lambda i, j, row: int(cams[i]["k"][row] - cams[i]["k"][found[i][j][0]]) + found[i][j][2] # of the bout, by where it was put
+	parts, borne = {}, set() # (camera, bout, how often it had been plugged back in): its first and last row
 	for i, c in enumerate(cams):
-		for j in there[i]:
-			a, b, late = found[i][j]
-			every = counts[i][b - 1] - counts[i][a] == runs[j][0] - 1 # no clock is needed
-			if every or (i, j) not in early and counts[i][b - 1] + first(i, j) == runs[j][0] - 1:
-				known[i][j] = every
-				borne[i] |= set(range(spell(i, a), spell(i, b - 1) + 1))
-			elif (i, j) not in early and late == 0 and (spell(i, a - 1) == spell(i, a) if a else not c.get("begun_late")):
-				known[i][j] = False
-				borne[i].add(spell(i, a))
+		edges = [0] + backs[i] + [len(c["t"])]
+		for j, (a, b, _) in enumerate(found[i]):
+			for x, (start, end) in enumerate(zip(edges, edges[1:])):
+				row, last = max(a, start), min(b, end) - 1
+				if row > last:
+					continue
+				parts[i, j, x] = row, last
+				begins, ends = pulse(i, j, row) == 0 and (row > start or x == 0 and not c.get("begun_late")), pulse(i, j, last) == runs[j][0] - 1
+				if c["k"][last] - c["k"][row] == runs[j][0] - 1 or (i, j) not in early and (begins or ends): # with every pulse, no clock is needed
+					borne.add((i, j, x))
+
+	def ByItself(i, j, x): # by the camera's own clock, as far as that goes (_PartsOfBouts)
+		c, row = cams[i], parts[i, j, x][0]
+		for _, other, _ in (part for part in borne if part[0] == i and part[2] == x and c["steady"]):
+			since = parts[i, other, x][0]
+			own = float(c["t"][row] - c["t"][since]) / c["period"]
+			apart = (runs[j][1] - runs[other][1]) / period + pulse(i, j, row) - pulse(i, other, since)
+			if abs(own - apart) + abs(own) * (c["period_error"] + WANDER) < UNSURE:
+				return True
+		return False
+	borne |= {part for part in parts if part not in borne and ByItself(*part)}
 
 	def Later(i, o, j, row): # how many pulses later camera i's frame came than camera o's nearest one in this bout, but for those between them
 		near = found[o][j][0] + int(np.argmin(np.abs(times[o][slice(*found[o][j][:2])] - times[i][row])))
-		return (times[i][row] - times[o][near]) / period - (counts[i][row] + first(i, j) - counts[o][near] - first(o, j))
+		known = (o, j, sum(r <= near for r in backs[o])) in borne
+		return (times[i][row] - times[o][near]) / period - (pulse(i, j, row) - pulse(o, j, near)), known
 
-	def Same(i, o, j, row): # whether camera o's frames put this frame of camera i on the pulse that the clock put it on
-		# Its frames can take longer to arrive than the other's, or less: as in the bouts that both have every pulse of
-		usual = [Later(i, o, x, found[i][x][0]) for x in known[i] if known[i][x] and known[o].get(x)]
-		return abs(Later(i, o, j, row) - (np.median(usual) if usual else 0.0)) < UNSURE
+	def Same(i, j, x, o): # whether camera o's frames put this part of a bout of camera i's where it was put
+		later, known = Later(i, o, j, parts[i, j, x][0])
+		# Its frames can take longer to arrive than the other's, or less: by as much as where both are known to be right, or as
+		# earlier in this bout, by the other one's own count. But not by a period: then those frames of its own were the late ones
+		usual = [Later(i, o, y, parts[part][0]) + (y,) for part in borne if part[0] == i for y in [part[1]] if found[o][y][1] > found[o][y][0]]
+		usual = [than for than, right, y in usual if right or y == j and not backs[o]]
+		return (known or bool(usual) and not backs[o]) and abs(later) < ALIKE and abs(later - (np.median(usual) if usual else 0.0)) < UNSURE
 
-	for i, c in enumerate(cams):
-		if not backs[i] and not c.get("begun_late"):
+	for i, j, x in sorted(parts.keys() - borne):
+		c, (row, last), there = cams[i], parts[i, j, x], range(len(cams))
+		after, before = x > 0 and row == backs[i][x - 1], x < len(backs[i]) and last == backs[i][x] - 1
+		# Plugged in before this bout and without its first pulse: it missed that, or its frames came late. No other camera's tell those apart
+		if not (after or before or row == 0 and c.get("begun_late")) or (after or row == 0) and any(o != i and found[o][j][1] > found[o][j][0] and cams[o]["check"] ==
+				PASSED and Same(i, j, x, o) for o in there):
 			continue
-		edges = [0] + backs[i] + [len(counts[i])]
-		beside = [(x, j, row) for x, (start, end) in enumerate(zip(edges, edges[1:])) if x not in borne[i] for j in there[i] for row in
-			[max(start, found[i][j][0])] if row < min(end, found[i][j][1])]
-		borne[i] |= {x for x, j, row in beside if any(j in known[o] and cams[o]["check"] == PASSED and Same(i, o, j, row) for o in
-			range(len(cams)) if o != i)}
-		for x in {x for x, _, _ in beside} - borne[i]:
-			if not backs[i]:
-				_Say(c, UNCONFIRMED, "it may have been unplugged before its first frame, and only the computer's clock says where in a bout it "
-					"begins", int(c["frame"][0]))
-			elif c["joins"][max(x - 1, 0)]["sure"]:
-				c["joins"][max(x - 1, 0)].update(sure=False, by=None, why="only the computer's clock says where in a bout its frames {} "
-					"are, and frames that came late look the same as a clock that is a little off".format("after" if x else "before"))
+		if not (after or before):
+			_Say(c, UNCONFIRMED, "it may have been unplugged before its first frame, and only the computer's clock says where in a bout it "
+				"begins", int(c["frame"][0]))
+		elif c["joins"][x - 1 if after else x]["sure"]:
+			c["joins"][x - 1 if after else x].update(sure=False, by=None, why="only the computer's clock says where in a bout its frames {} "
+				"are, and frames that came late look the same as a clock that is a little off".format("after" if after else "before"))
 
 
 def _PartsOfBouts(cam, bouts, runs, period):
