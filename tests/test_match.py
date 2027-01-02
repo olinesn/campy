@@ -1193,6 +1193,55 @@ def test_copies_that_cannot_be_removed_yet_are_still_known_for_ours_later(tmp_pa
 	assert not aside.exists()
 
 
+def test_what_a_person_put_into_a_stopped_runs_folders_is_kept(tmp_path):
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	proc = subprocess.Popen([sys.executable, "-c", "pass"])
+	proc.wait()
+	left, replaced = tmp_path / match.WRITING, tmp_path / match.REPLACED
+	(left / "Camera0").mkdir(parents=True)
+	(left / match.OWNER).write_text(json.dumps({"host": match.platform.node(), "pid": proc.pid, "started": 1.0}))
+	(left / "Camera0" / "0.matched.mp4").write_bytes(b"half a copy")
+	(left / "clip.matched.mp4").write_bytes(b"a person's, cut from a copy")
+	replaced.mkdir()
+	(replaced / "frames.csv").write_bytes(b"scored") # its matched.json went last, so this isn't campy-match's
+	Match(tmp_path, force=True)
+	aside = tmp_path / (match.WRITING + ".left")
+	assert [p.name for p in aside.rglob("*")] == ["clip.matched.mp4"] and [p.name for p in replaced.rglob("*")] == ["frames.csv"]
+
+
+def test_a_stop_as_the_encoder_finishes_its_file_ends_it(tmp_path, monkeypatch):
+	# It moves the whole file once more then: a minute or more for a long one
+	Camera(tmp_path, "Camera0", All(30))
+	Camera(tmp_path, "Camera1", All(30, 11))
+	Aligned(tmp_path)
+	real, read, encoders = subprocess.Popen, tmp_path / "all read", []
+
+	def popen(command, **k):
+		if "pipe:0" not in command:
+			return real(command, **k)
+		encoders.append(real([sys.executable, "-c", "import sys, time\nsys.stdin.buffer.read()\nopen(sys.argv[1], 'w').close()\n"
+			"time.sleep(20)", str(read)], **k))
+		return encoders[-1]
+	monkeypatch.setattr(match.subprocess, "Popen", popen)
+	monkeypatch.setattr(match, "LOOK_EVERY_S", 0.05)
+	with pytest.raises(match.Stopped):
+		Match(tmp_path, stop=read.exists)
+	assert [p.returncode != 0 for p in encoders] == [True]
+
+
+def test_a_disk_that_fails_is_no_verdict_on_the_recording(tmp_path, monkeypatch):
+	Three(tmp_path)
+	Aligned(tmp_path)
+
+	def failed(*a):
+		raise OSError(5, "Input/output error")
+	monkeypatch.setattr(match, "WriteFrames", failed)
+	with pytest.raises(match.NotNow, match="Input/output error"):
+		Match(tmp_path)
+
+
 def test_a_process_that_cannot_be_looked_at_is_not_taken_for_ended(tmp_path, monkeypatch):
 	Three(tmp_path)
 	Aligned(tmp_path)
