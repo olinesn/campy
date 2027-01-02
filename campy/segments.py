@@ -119,7 +119,10 @@ def Write(folder, rows, open_file=None):
 
 
 def Read(folder):
-	"""segments.csv's rows, numbers as int (None where empty); [] when there is none."""
+	"""
+	segments.csv's rows, numbers as int (None where empty); [] when there is none. file: as it is found from folder. A
+	calibration recording's are in its calibration_images (newfiles.VideoFolder), and segments.csv has their names only.
+	"""
 	path = Path(folder)
 	if not os.path.isfile(path):
 		return []
@@ -129,12 +132,16 @@ def Read(folder):
 			for c in ("first_frame", "last_frame", "frames", "lost"):
 				value = (row.get(c) or "").strip()
 				row[c] = int(value) if value else None
+			name = row.get("file") or ""
+			if newfiles.CalibrationNames(name) and not os.path.isfile(os.path.join(folder, name)) and os.path.isdir(
+					os.path.join(folder, newfiles.CALIBRATION_FOLDER)):
+				row["file"] = os.path.join(newfiles.CALIBRATION_FOLDER, name)
 			rows.append(row)
 	return rows
 
 
 def Files(folder):
-	"""The video files segments.csv lists, in order; [] when there is none."""
+	"""The video files segments.csv lists, in order, as found from folder (Read); [] when there is none."""
 	return [row["file"] for row in Read(folder)]
 
 

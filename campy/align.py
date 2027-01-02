@@ -86,6 +86,9 @@ def ReadMetadata(path):
 	with newfiles.ReadMetadataText(path) as f:
 		for row in csv.reader(f):
 			if len(row) == 2:
+				if row[0] == "cameraName": # a name, never a number: "00" is not 0, nor "1_1" 11
+					meta[row[0]] = row[1]
+					continue
 				try:
 					meta[row[0]] = ast.literal_eval(row[1])
 				except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError): # a damaged file's

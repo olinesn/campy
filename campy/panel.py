@@ -768,7 +768,7 @@ def Alerts(folder, keep=200):
 OLDER_CALIBRATION = "older-calibration:" # a check's action: the page's button to choose the older calibration (Panel.OlderCalibration)
 
 
-def CalibrationCheck(where, now=None, cage=None):
+def CalibrationCheck(where, now=None, cage=None, shared=None):
 	"""
 	The check line for live: calibration: which calibration.toml the next recording uses (a folder of calibration
 	recordings: the newest whole one), how old, its cameras' reprojection error, and its cage (cage: post: cage:,
@@ -778,7 +778,7 @@ def CalibrationCheck(where, now=None, cage=None):
 	One that saw too little of the board, with a camera that moved since, or that old (calibrate.Doubt) is a warning here, but
 	the page asks about it at Start and keeps it in a banner too (Panel.CalibrationDoubt): a warning in this list alone gets
 	missed. On 10 and 18 December 2026 a box was tracked with calibrations 31 and 15 days old, two of its cameras moved since,
-	below this list's yellow line.
+	below this list's yellow line. shared: post: store_calibrations:, whose folder is not for live tracking.
 	"""
 	from campy import calibrate
 	try:
@@ -794,8 +794,9 @@ def CalibrationCheck(where, now=None, cage=None):
 		return ("block", "3D calibration: none in {} that campy-calibrate made whole: record a calibration (the "
 			"Calibration experiment) first".format(where) if os.path.isdir(str(where)) else
 			"3D calibration: {} isn't there".format(where))
-	if os.path.isdir(str(where)) and calibrationstore.FromShared(path):
-		return ("block", "3D calibration: " + calibrationstore.NOT_LIVE.format(where))
+	why = calibrationstore.NotLive(str(where), path, shared) if os.path.isdir(str(where)) else ""
+	if why:
+		return ("block", "3D calibration: " + why)
 	age = calibrate.AgeOf(path, summary, now)
 	text = "3D calibration: {} ({})".format(path, calibrate.Describe(summary) if summary else "no summary beside it")
 	over = calibrate.OverLimit(summary)
@@ -1681,6 +1682,9 @@ class Panel:
 					checks.append(("block", problem))
 				else:
 					checks.append(("ok", "campy-live's environment: {} ({})".format(python, where)))
+					other = session.OtherCampy(python, found)
+					if other:
+						checks.append(("warn", other))
 			except session.SessionError as e:
 				checks.append(("block", str(e)))
 		if getattr(self, "picker", None) is not None and live is not None:
@@ -1689,7 +1693,8 @@ class Panel:
 		if animals is not None:
 			checks.append(animals)
 		if live is not None and live.get("calibration"):
-			checks.append(CalibrationCheck(live["calibration"], cage=(self.config.post or {}).get("cage")))
+			checks.append(CalibrationCheck(live["calibration"], cage=(self.config.post or {}).get("cage"),
+				shared=(self.config.post or {}).get("store_calibrations")))
 		trigger = TriggerCheck(self.config.acquire, self.devices.pico if self.devices is not None else None,
 			box=self.config.box)
 		if trigger is not None:
@@ -2500,7 +2505,7 @@ class Panel:
 	def Serve(self):
 		panel = self
 		from campy import panelpage
-		self.tabs = Tabs()
+		self.tabs, self.tickets = Tabs(), updater.Tickets()
 
 		class Handler(http.server.BaseHTTPRequestHandler):
 			def log_message(self, *args):
@@ -2547,6 +2552,8 @@ class Panel:
 				url = urlparse(self.path)
 				query = parse_qs(url.query)
 				why = self.Refused(query)
+				if why == "key" and panel.tickets.Takes(self.path):
+					return updater.ToPage(self, panel.token)
 				if why == "key" and url.path == "/":
 					# A tab from a panel with another key (an old tab the browser restored): a page that says so, not JSON
 					return self.Send(403, panelpage.OLD_KEY.encode(), "text/html; charset=utf-8")
@@ -2555,6 +2562,8 @@ class Panel:
 						"printed" if why == "key" else why})
 				if url.path == "/":
 					return self.Send(200, panelpage.PAGE.encode(), "text/html; charset=utf-8")
+				if url.path == "/ticket": # for a browser that is about to be started (updater.ForBrowser)
+					return self.Send(200, {"ticket": panel.tickets.Give()})
 				if url.path == "/status.json":
 					# A tab's own polls say which tab asked, and whether it was on screen (Tabs)
 					panel.tabs.Seen(query.get("tab", [""])[0], query.get("on", [""])[0] == "1")
@@ -2777,7 +2786,7 @@ class Panel:
 				"anyway, double-click the campy recording icon again.")
 			return False
 		try:
-			webbrowser.open(url)
+			webbrowser.open(updater.ForBrowser(url))
 		except Exception:
 			pass
 		return True
@@ -3014,7 +3023,7 @@ def Main(argv=None):
 		Say("campy's version is being changed: {}".format(installer))
 		if not args.no_browser:
 			try:
-				webbrowser.open(installer)
+				webbrowser.open(updater.ForBrowser(installer))
 			except Exception:
 				pass
 		return 0
@@ -3029,7 +3038,7 @@ def Main(argv=None):
 			# Always a tab, even if one shows the panel (it may be behind other windows): the page's other tabs
 			# give way to the new one, so one is left
 			try:
-				webbrowser.open(running["url"])
+				webbrowser.open(updater.ForBrowser(running["url"]))
 			except Exception:
 				pass
 		return 0

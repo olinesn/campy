@@ -135,7 +135,7 @@ def test_muxer_uses_campys_fragmented_mp4_flags_and_hvc1():
 	assert enc.FRAGMENTED_MP4[1] in argv and after(argv, "-tag:v") == "hvc1"
 
 
-def test_cpu_fallback_commands():
+def test_cpu_fallback_commands(monkeypatch):
 	x264 = enc.ffmpeg_cpu_args("libx264", 1280, 1024, 60, 21, 60, "fast", "o.mp4")
 	assert after(x264, "-pix_fmt") == "gray" and after(x264, "-s") == "1280x1024"
 	assert after(x264, "-c:v") == "libx264" and after(x264, "-qp") == "21" and after(x264, "-g") == "60"
@@ -143,6 +143,11 @@ def test_cpu_fallback_commands():
 	assert "-tag:v" not in x264
 	x265 = enc.ffmpeg_cpu_args("libx265", 1280, 1024, 60, 21, 60, "ultrafast", "o.mp4")
 	assert "qp=21:keyint=60:open-gop=0" in after(x265, "-x265-params")
+	# what campy's own libx265 is given on this kind of computer (writer.X265ArmParams)
+	for machine in ("x86_64", "aarch64"):
+		monkeypatch.setattr(enc.platform, "machine", lambda: machine)
+		x265 = enc.ffmpeg_cpu_args("libx265", 1280, 1024, 60, 21, 60, "ultrafast", "o.mp4")
+		assert ":open-gop=0" + writer.X265ArmParams() + ":log-level" in after(x265, "-x265-params")
 	assert after(x265, "-tag:v") == "hvc1"
 	with pytest.raises(ValueError):
 		enc.ffmpeg_cpu_args("hevc_nvenc", 1, 1, 1, 1, 1, "fast", "o.mp4")

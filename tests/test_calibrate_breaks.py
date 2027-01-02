@@ -256,7 +256,9 @@ def test_held_a_project_saved_in_matched_is_kept(tmp_path, calibrat3):
 	open(project, "w").write("mine")
 	state, text, _ = Step(folder, calibrat3)
 	assert state == "failed" and open(project).read() == "mine", text
-	Refused(folder)
+	# That says nothing of the recording: "refused: can't be mended, record it again" was the wrong advice, and moved a good
+	# calibration made of it before out of use
+	assert "labels.slp" in text and "can't be mended" not in text and not os.path.exists(os.path.join(folder, "calibration.toml"))
 
 
 def test_held_cameras_that_stopped_and_started_apart_and_one_untriggered(tmp_path, calibrat3):

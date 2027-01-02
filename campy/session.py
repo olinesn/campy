@@ -619,11 +619,11 @@ class Config:
 
 # ------------------------------------------------------------------ campy-live's environment
 
-def LiveCalibration(where):
+def LiveCalibration(where, shared=None):
 	"""
 	live: calibration: as campy-live takes it: a calibration.toml as it is; a folder of calibration recordings, the
 	newest one campy-calibrate made whole (campy/calibrate.py). SessionError when that folder has none, and when the newest
-	was refused, failed or never made: an older one isn't used by itself.
+	was refused, failed or never made: an older one isn't used by itself. shared: post: store_calibrations:.
 	"""
 	from campy import calibrate
 	try:
@@ -642,8 +642,9 @@ def LiveCalibration(where):
 			"with calibration.toml and calibration_summary.json saying ok). Record one (videoFilename with "
 			"\"calibration\" in it, post: calibrate: on), or name a calibration.toml.".format(where))
 	from campy import calibrationstore
-	if calibrationstore.FromShared(path):
-		raise SessionError("live: calibration: {}.".format(calibrationstore.NOT_LIVE.format(where)))
+	why = calibrationstore.NotLive(where, path, shared)
+	if why:
+		raise SessionError("live: calibration: {}.".format(why))
 	return path
 
 
@@ -749,6 +750,18 @@ def CheckLiveEnv(python, env=None):
 			"feed code differs. Install the same campy in both (pip install --no-deps -e <campy folder>).".format(
 			python, found["campy"], here))
 	return found
+
+
+def OtherCampy(python, found):
+	"""A line when campy-live's environment (CheckLiveEnv's found) runs the campy of another folder than this one; else None."""
+	from campy import updater
+	here, there = os.path.dirname(FeedCode()[0]), os.path.dirname(found.get("campy") or "")
+	if not there or updater.Same(here, there):
+		return None
+	mine, its = [(updater.About(folder) or {}).get("version") or "?" for folder in (here, there)]
+	return "Live tracking runs campy {} ({}), and recording campy {} ({}): its environment was made from another folder, or left as " \
+		"it was when the version was switched. To have it run this one too:  \"{}\" -m pip install --no-deps -e \"{}\"".format(its, there, mine,
+		here, python, here)
 
 
 def Register(argv=None):
@@ -1212,7 +1225,8 @@ class Session:
 			if not any(str(a) == "--max-instances" or str(a).startswith("--max-instances=") for a in live["args"]):
 				command += ["--max-instances", str(MaxInstancesFor(live["animals"], live["calibration"]))]
 		if live["calibration"]:
-			self.live_calibration = self.live_calibration or LiveCalibration(live["calibration"])
+			self.live_calibration = self.live_calibration or LiveCalibration(live["calibration"], (self.config.post or {}).get(
+				"store_calibrations"))
 			command += ["--calibration", self.live_calibration]
 		shape = live["frame_shape"] or self.FrameShape()
 		if shape and "--frame-shape" not in live["args"]:
@@ -1277,9 +1291,13 @@ class Session:
 			problem = LiveEnvProblem(self.live_python, found, config.live["model"])
 			if problem:
 				raise SessionError(problem)
+			other = OtherCampy(self.live_python, found)
+			if other:
+				Say(other)
 			if config.live["calibration"]: # a refused one stops the start here, with nothing started yet
 				from campy import calibrate
-				self.live_calibration = LiveCalibration(config.live["calibration"])
+				self.live_calibration = LiveCalibration(config.live["calibration"], (config.post or {}).get(
+					"store_calibrations"))
 				self.calibration_doubt = doubt = calibrate.DoubtOf(self.live_calibration, self.calibration_at,
 					by_file=not os.path.isdir(str(config.live["calibration"])))
 				if doubt and self.calibration_ok is not None and not calibrate.SaidYes(self.calibration_ok, doubt):

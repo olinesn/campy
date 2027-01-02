@@ -1,5 +1,5 @@
 """
-CI's test steps (.github/workflows/tests.yml) divide the tests between five jobs by their marks (tests/conftest.py). Each test
+CI's test steps (.github/workflows/tests.yml) divide the tests between six jobs by their marks (tests/conftest.py). Each test
 must be in exactly one step: one in none would never run, and CI would pass all the same.
 """
 
@@ -9,17 +9,17 @@ import conftest
 
 HERE = pathlib.Path(__file__).parent
 WORKFLOW = (HERE.parent / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-MARKS = ("alone", "heavy", "later", "installs", "attacks")
+MARKS = ("alone", "heavy", "later", "installs", "attacks", "newest")
 
 
 def test_every_test_is_in_exactly_one_step_whatever_its_marks():
 	jobs = WORKFLOW[WORKFLOW.index("\n  pytest:"):WORKFLOW.index("\n  aravis:")]
 	steps = re.findall(r'python -m pytest [^\n]* -m "?([^"\n]+?)"? tests$', jobs, re.M)
-	assert len(steps) == jobs.count("python -m pytest ") == 7, steps
+	assert len(steps) == jobs.count("python -m pytest ") == 8, steps
 	assert {word for step in steps for word in step.split()} == {*MARKS, "and", "not"}
 	for has in itertools.product((False, True), repeat=len(MARKS)):
 		marks = dict(zip(MARKS, has))
-		if sum(marks[name] for name in ("later", "installs", "attacks")) > 1:
+		if sum(marks[name] for name in ("later", "installs", "attacks", "newest")) > 1:
 			continue # a file is on one list at most: the next test
 		runs = [step for step in steps if eval(step, {}, marks)] # the marks' names, and, not: checked above
 		assert len(runs) == 1, (marks, runs)
@@ -33,10 +33,10 @@ def test_the_files_moved_to_the_heavy_job_are_there_and_need_nothing_only_the_ma
 
 
 def test_the_installers_files_are_there_and_each_file_is_on_one_list():
-	lists = (conftest.LATER, conftest.INSTALLS, conftest.ATTACKS)
+	lists = (conftest.LATER, conftest.INSTALLS, conftest.ATTACKS, conftest.NEWEST)
 	assert len(set().union(*lists)) == sum(map(len, lists))
 	installer = {path.name for path in HERE.glob("test_update*.py") if "pytest.mark.heavy" in path.read_text(encoding="utf-8")}
-	assert installer == conftest.INSTALLS | conftest.ATTACKS # a new file of them goes on one of the two
+	assert installer == conftest.INSTALLS | conftest.ATTACKS | conftest.NEWEST # a new file of them goes on one of the three
 
 
 class Item:
@@ -54,7 +54,7 @@ class Item:
 
 def test_only_the_moved_files_tests_get_the_mark(monkeypatch):
 	monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
-	lists = {"later": conftest.LATER, "installs": conftest.INSTALLS, "attacks": conftest.ATTACKS}
+	lists = {"later": conftest.LATER, "installs": conftest.INSTALLS, "attacks": conftest.ATTACKS, "newest": conftest.NEWEST}
 	items = [Item(name) for names in lists.values() for name in sorted(names)] + [Item("test_align.py"), Item("test_ci_parts.py")]
 	conftest.pytest_collection_modifyitems(None, items)
 	for mark, names in lists.items():

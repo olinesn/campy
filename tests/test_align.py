@@ -105,8 +105,9 @@ def no_frames(root, name, **settings):
 	params.update(dict(dict(cameraMake="flir", cameraName=name, n_cam=0, videoFolder=str(root), videoFilename="0.mp4",
 		frameRate=60, recTimeInSec=5, cameraTrigger="Line0"), **settings))
 	unicam.WriteMetadata(params) # as it starts grabbing
-	unicam.SaveMetadata(params, unicam.GrabData(params), unicam.Recording()) # as it ends
-	assert (root / name / "metadata.csv").is_file() and not (root / name / "frametimes.npy").exists()
+	unicam.SaveMetadata(params, dict(unicam.GrabData(params), framesGrabbed=0), unicam.Recording()) # as it ends (GrabFrames)
+	assert align.ReadMetadata(str(root / name / "metadata.csv"))["framesWritten"] == 0
+	assert not (root / name / "frametimes.npy").exists()
 
 
 def test_a_camera_that_recorded_no_frame_is_named(tmp_path):

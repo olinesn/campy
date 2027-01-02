@@ -546,6 +546,17 @@ def test_a_log_of_another_recording_is_refused(made, tmp_path):
 		labelpack.Pack(made["sample"], [other], name="x")
 
 
+def test_a_recording_with_a_camera_that_saved_no_frames_is_refused(made, tmp_path):
+	# A package has every camera's frame of each set. campy-live-export goes on with the other cameras; this doesn't
+	folder = os.path.join(str(made["rec"]), CAMERAS[1])
+	for name in ("frametimes.npy", "hosttimes.npy"):
+		os.remove(os.path.join(folder, name))
+	with open(os.path.join(folder, "metadata.csv"), "a") as f:
+		f.write("framesWritten,0\n")
+	with pytest.raises(labelpack.PackError, match="{} saved no frames".format(CAMERAS[1])):
+		pack(made)
+
+
 def test_a_set_that_isnt_its_rows_frame_is_refused(made):
 	sample = json.load(open(made["sample"]))
 	sample["sets"][0]["frame"] = 6
