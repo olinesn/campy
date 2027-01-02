@@ -251,8 +251,13 @@ jobs:
         run: python -m pytest -q -rs -n 4 --dist worksteal --durations=10 -m "attacks and not alone" tests
       - name: Test (the installer, one at a time)
         # It waits until no program of campy's runs on the computer: another test's too. (Every test of these files is heavy)
-        if: matrix.part == 'solo' && needs.changes.outputs.code == 'true'
-        run: python -m pytest -q -rs --durations=10 -m "alone and heavy" tests
+        # On Windows those that aren't attacks follow in the "newest" job: together they took 19.4 of a job's 20 minutes there
+        # (2 January 2027)
+        if: ((matrix.part == 'newest' && matrix.os == 'windows-latest') || (matrix.part == 'solo' && matrix.os != 'windows-latest')) && (success() || failure()) && needs.changes.outputs.code == 'true'
+        run: python -m pytest -q -rs --durations=10 -m "alone and heavy and not attacks" tests
+      - name: Test (attacks on the installer, one at a time)
+        if: matrix.part == 'solo' && (success() || failure()) && needs.changes.outputs.code == 'true'
+        run: python -m pytest -q -rs --durations=10 -m "alone and heavy and attacks" tests
 
   aravis:
     # flirBackend "aravis" through the real Aravis (Ubuntu 24.04's 0.8.30, the EVO-X2's and the Jetson's), against

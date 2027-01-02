@@ -5,6 +5,8 @@ must be in exactly one step: one in none would never run, and CI would pass all 
 
 import itertools, pathlib, re
 
+import yaml
+
 import conftest
 
 HERE = pathlib.Path(__file__).parent
@@ -15,7 +17,7 @@ MARKS = ("alone", "heavy", "later", "installs", "attacks", "newest")
 def test_every_test_is_in_exactly_one_step_whatever_its_marks():
 	jobs = WORKFLOW[WORKFLOW.index("\n  pytest:"):WORKFLOW.index("\n  aravis:")]
 	steps = re.findall(r'python -m pytest [^\n]* -m "?([^"\n]+?)"? tests$', jobs, re.M)
-	assert len(steps) == jobs.count("python -m pytest ") == 8, steps
+	assert len(steps) == jobs.count("python -m pytest ") == 9, steps
 	assert {word for step in steps for word in step.split()} == {*MARKS, "and", "not"}
 	for has in itertools.product((False, True), repeat=len(MARKS)):
 		marks = dict(zip(MARKS, has))
@@ -23,6 +25,23 @@ def test_every_test_is_in_exactly_one_step_whatever_its_marks():
 			continue # a file is on one list at most: the next test
 		runs = [step for step in steps if eval(step, {}, marks)] # the marks' names, and, not: checked above
 		assert len(runs) == 1, (marks, runs)
+
+
+def test_each_step_runs_in_exactly_one_job_of_each_platform():
+	# By the steps' own conditions: one that no job of a platform meets would leave its tests out there, and CI would pass
+	job = yaml.safe_load(WORKFLOW)["jobs"]["pytest"]
+	matrix, steps = job["strategy"]["matrix"], [step for step in job["steps"] if "python -m pytest " in step.get("run", "")]
+	parts = {(matrix["os"][0], python): list(matrix["part"]) for python in matrix["python"]}
+	for more in matrix["include"]:
+		parts.setdefault((more["os"], more["python"]), []).append(more["part"])
+	assert len(parts) == 4 and len(steps) == 9
+	for (os, python), its in parts.items():
+		for step in steps:
+			said = step["if"].replace("needs.changes.outputs.code == 'true'", "True").replace("(success() || failure())", "True")
+			for a, b in (("matrix.os", "os"), ("matrix.part", "part"), ("matrix.python", "python"), ("&&", "and"), ("||", "or")):
+				said = said.replace(a, b)
+			runs = [part for part in its if eval(said, {}, {"os": os, "part": part, "python": python})]
+			assert len(runs) == 1, (os, python, step["name"], runs)
 
 
 def test_the_files_moved_to_the_heavy_job_are_there_and_need_nothing_only_the_main_job_installs():
