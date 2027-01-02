@@ -549,6 +549,8 @@ def SharePauses(cams, nominal):
 		steps[id(c)], breaks[id(c)] = Breaks(c)
 		at[id(c)] = at[id(c)] + np.concatenate([[0], np.cumsum(steps[id(c)] - np.diff(c["t"]) / c["period"])]) * c["period"]
 	near = lambda a, b: abs(a["period"] / b["period"] - 1) < triggercheck.NEAR
+	# Plugged back in while the computer was held up, a camera can be put seconds from where it was, onto the others' pauses
+	clean = [c for c in clean if all(j["why"] is None for j in c.get("joins", ()))]
 	for c in clean: # two pauses of half periods in one of its gaps are a whole number: where another camera broke, it did too
 		for other in clean:
 			if other is not c and near(other, c):
