@@ -822,3 +822,10 @@ def test_lost_frames_in_a_recording_killed_before_its_last_arrival_times(tmp_pat
 	assert cam["frame"].tolist() == kept
 	rows = [i for i, n in enumerate(sorted(b)) if not 100 <= n <= 160]
 	assert np.array_equal(cam["host_ns"], host[rows[:len(cam["host_ns"])]])
+
+
+def test_an_exposure_of_up_to_a_minute_is_a_cameras_own():
+	# A long one most of all: unknown, its frames aren't taken to come that much later, and it is put one trigger late
+	said = lambda us, **more: align.ExposureUs(dict({"cameraMake": "flir", "exposureTimeInUs": us}, **more))
+	assert said("80000") == 80000.0 and said("2000") == 2000.0
+	assert said("0") is None and said("nan") is None and said("60000000") is None and said("80000", cameraMake="basler") is None

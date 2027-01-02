@@ -893,3 +893,17 @@ def test_the_daemon_gives_the_board_up_as_it_stops_and_listeners_hear_all(rig):
 	proc.kill()
 	proc.wait()
 	proc.stdout.close()
+
+
+def test_a_question_without_an_answer_counts_from_when_it_was_asked(monkeypatch):
+	# A board whose answer to one "time" was lost, its pulse lines coming all the while: dated by the end of the wait, nothing would
+	# have come since, and a link that is well would be taken down (Run)
+	board, now = outputs.Board.__new__(outputs.Board), [100.0]
+	monkeypatch.setattr(outputs.time, "monotonic", lambda: now[0])
+
+	def unanswered():
+		now[0] += 2.0 # the whole wait
+		raise outputs.BoardError("no answer to 'time'")
+	board.SyncOnce = unanswered
+	board.SafeSync()
+	assert board.unanswered == 100.0

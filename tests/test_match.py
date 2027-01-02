@@ -6,7 +6,7 @@ hold is read from their pixels, never from the tables that made them. The end-to
 itself, plants one missed trigger in one emulated camera, and runs campy-align and campy-match on what campy wrote.
 """
 
-import csv, json, os, re, shutil, subprocess, sys
+import csv, json, os, re, shutil, subprocess, sys, types
 
 import numpy as np
 import pytest
@@ -1449,3 +1449,53 @@ def test_copies_left_from_an_earlier_recording_stop_the_next_one_in_the_folder(t
 	assert "These files are there:\n  matched{}\n".format(os.sep) in str(e.value)
 	(tmp_path / "matched" / "matched.json").unlink() # a folder of that name that isn't campy-match's
 	newfiles.Check(p)
+
+
+# ------------------------------------------------------------------ what none of the tests noticed: bugs planted before 2.15.0
+
+def test_one_step_between_frames_that_is_no_whole_number_of_periods_is_a_doubt():
+	said = {"aligned": True, "trigger_check": "passed", "start_unsure": False, "frames": 300, "irregular_steps": 0, "frame_times_sha256": "x"}
+	assert match.Doubt(said) is None
+	assert match.Doubt(dict(said, irregular_steps=1)).startswith("1 steps between its frames are not a whole number")
+
+
+def test_two_frames_on_one_trigger_are_refused(tmp_path):
+	from test_align import run, triggered_camera
+	triggered_camera(tmp_path, "CamA", 1, 50)
+	said = run(tmp_path)[0]["cameras"]["CamA"]
+	cam = types.SimpleNamespace(name="CamA", folder=str(tmp_path / "CamA"))
+	match.ReadRows(cam, said)
+	path = tmp_path / "CamA" / "aligned.csv"
+	lines = path.read_text().splitlines()
+	head = lines[0].split(",").index("trigger")
+	row, before = lines[21].split(","), lines[20].split(",")
+	row[head] = before[head]
+	path.write_text("\n".join(lines[:21] + [",".join(row)] + lines[22:]) + "\n")
+	with pytest.raises(match.MatchError, match="two frames on one trigger"):
+		match.ReadRows(cam, said)
+
+
+@pytest.mark.parametrize("off, which", [(1, "after"), (-1, "before"), (0, None)])
+def test_a_copy_one_frame_off_is_noticed_in_a_scene_that_hardly_changes(monkeypatch, off, which):
+	# Each frame is 3 gray levels from the next: one frame off stays within what a re-encoded picture may be off by
+	n, places = 20, np.arange(16)
+	was = np.repeat(np.arange(n)[:, None] * 3 + 50, 16, axis=1).astype(np.uint8)
+	info = types.SimpleNamespace(width=4, height=4, pixfmt="yuv420p")
+
+	class Pixels:
+		def __init__(self, *a):
+			self.left = [was[min(max(i + off, 0), n - 1)].tobytes() for i in range(n)]
+
+		def Next(self):
+			return self.left.pop(0) if self.left else None
+
+		def Close(self):
+			pass
+	monkeypatch.setattr(match, "Pixels", Pixels)
+	monkeypatch.setattr(match.videoread, "VideoInfo", lambda *a: info)
+	check = lambda: match.CheckPictures(None, types.SimpleNamespace(name="CamA"), info, "copy.mp4", was, places)
+	if which is None:
+		assert check()["rms_levels"] == 0
+	else:
+		with pytest.raises(match.MatchError, match="fit the ones just {} better".format(which)):
+			check()

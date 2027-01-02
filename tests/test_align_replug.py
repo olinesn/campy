@@ -454,3 +454,19 @@ def test_gone_for_minutes_between_short_stretches_is_no_uneven_step(tmp_path):
 	summary, got, pulses = recording(tmp_path, "external", [(11400, 0.0)], [(900, 10500)])
 	assert summary["trigger_pauses"] == []
 	all_right(summary, got, pulses)
+
+
+def test_two_cameras_that_counted_differently_make_nothing_sure(monkeypatch):
+	# While one was unplugged for 5 minutes, one of the others counted 18,000 pulses and one 18,001; its own clock can't say which
+	from campy import replug
+	cam, a, b = ({"ratcam": False, "period": 1 / 60} for _ in range(3))
+	counted = {id(a): 18000, id(b): 18001}
+	monkeypatch.setattr(replug, "_By", lambda cam, before, after, lead: (counted[id(lead)], 0.0))
+
+	def asked(leads):
+		join = {"gone_s": 18000.5 / 60, "off_s": 2 / 60, "at": (0.0, 300.0), "why": None, "by": None, "sure": False}
+		return replug._Pulses(cam, join, [(lead,) for lead in leads], None), join
+	n, join = asked([a, b])
+	assert not join["sure"] and "counts of the pulses meanwhile differ" in join["why"]
+	n, join = asked([a])
+	assert n == 18000 and join["sure"] and join["by"] == "the other cameras"
