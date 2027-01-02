@@ -232,7 +232,9 @@ class Log:
 
 # ------------------------------------------------------------------ clean stop
 
-UNCLEAN_KEPT = "kept here: the recording didn't stop cleanly:" # FinishCopy's why, for a recording never deleted
+# FinishCopy's why, for a recording never deleted
+UNCLEAN_KEPT = "kept here: the recording didn't stop cleanly:"
+FRAMELESS_KEPT = "kept here: no frames in the whole recording from"
 # The only files a start that failed before campy-acquire ran leaves (launcher.json, logs/, RECORDER's settings and
 # logs in audio/): a file of any other kind is something recorded (a video, a .wav, SpikeGLX's .bin, campy-live's .npy)
 # .ready and .stop: campy-live's and campy-box's ready files, and the stop files campy-session writes them (campy-box
@@ -366,6 +368,21 @@ def CleanStop(folder):
 			if values.get(key):
 				problems.append("{}: {}".format(name, values[key]))
 	return (not problems), "; ".join(problems)
+
+
+def NoFrames(folder):
+	"""
+	The cameras that closed without having saved a single frame (framesWritten 0): their trigger's cable out, say. Not one
+	whose metadata.csv can't be opened just now: CleanStop, asked first, calls that recording not cleanly stopped.
+	"""
+	empty = []
+	for name, meta in Cameras(folder).items():
+		try:
+			if str(Metadata(meta).get("framesWritten")) == "0":
+				empty.append(name)
+		except OSError:
+			pass
+	return empty
 
 
 def Cameras(folder):
@@ -1907,7 +1924,8 @@ def FinishCopy(folder, details, log, delete=False, busy=None):
 	After a copy that every file of passed (StepCopy's details) and whose result is in post.json: post's own logs
 	copied again and checked (copycheck.CopyFiles); then, with delete, the folder deleted from this computer, its copy
 	being on another disk (copycheck.Delete; busy: why something still wants it, or ""). Returns (local: "deleted", "kept" or "here", what
-	happened). Nothing is deleted when anything isn't so, nor when the recording didn't stop cleanly (CleanStop).
+	happened). Nothing is deleted when anything isn't so, nor when the recording didn't stop cleanly (CleanStop), nor when
+	a camera saved no frames (NoFrames).
 	"""
 	dest = details["dest"]
 	logs = [f for f in POST_OWN if not f.endswith(".tmp")]
@@ -1918,7 +1936,9 @@ def FinishCopy(folder, details, log, delete=False, busy=None):
 		clean, why = CleanStop(folder)
 		if not clean:
 			unclean = "{} {}".format(UNCLEAN_KEPT, why)
-			delete = False
+		elif NoFrames(folder): # the owner's choice (1 January 2027): it is looked at where it was made, too
+			unclean = "{} {}".format(FRAMELESS_KEPT, ", ".join(NoFrames(folder)))
+		delete = unclean is None
 	if delete:
 		text = "every file the same in the copy: deleting {} from this computer once post's logs are copied and " \
 			"checked too".format(folder)
@@ -2172,6 +2192,9 @@ def Steps(folder, settings, live_python, only, force, ffmpeg, stop, out, delete,
 			state["steps"][step] = {"state": "skipped", "message": results[step][1], "time": Stamp()}
 		Save(folder, state)
 		return results
+	for name in NoFrames(folder): # a clean stop all the same: the other cameras' steps run
+		log.Say("WARNING: {} saved no frames in the whole recording (did the trigger reach it?): the steps below are of the "
+			"other cameras.".format(name))
 	# The computer stays awake until the steps have ended (Run lets it go): campy-acquire's request ended with the
 	# recording, and a PC whose sleep timeout isn't Never would otherwise sleep through them (12 December 2026: 21
 	# hours, on a Dell Pro Tower Plus with Modern Standby). The screen too, as while recording: Windows' documents

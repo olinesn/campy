@@ -1427,10 +1427,8 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 			cam_params["cameraReconnects"] = [list(r) for r in grabdata["reconnects"]]
 			cam_params["framesWhileGone"] = grabdata["framesWhileGone"]
 			cam_params["secondsGone"] = round(grabdata["secondsGone"], 3)
-		if not times.count:
+		if not times.count: # its totals go in all the same: without them it reads as a camera that never closed
 			Say("{} saved no frames.".format(name))
-			if not recording.Failures():
-				return
 
 		# The camera's line: what it grabbed, and what its video holds
 		frame_count = grabdata["framesGrabbed"]

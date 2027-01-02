@@ -70,6 +70,33 @@ def ReadSegments(folder):
 		return list(csv.DictReader(f))
 
 
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("decimals", [2, 4])
+def test_frame_times_are_the_videos_at_a_rate_of_more_than_two_decimals(tmp_path, monkeypatch, decimals, restart):
+	# A trigger every 30 ms, and an ffmpeg that stops partway. imageio-ffmpeg 0.6.0 gives ffmpeg the rate to two decimals:
+	# the file couldn't be counted then, and frametimes.npy kept a row for each of the frames lost in that ffmpeg (449 rows
+	# for 407 frames), so with restartFfmpeg every row after them was of another frame than the video's. Both of its ways
+	# are tried here, whichever version is installed
+	write = writer.write_frames
+	monkeypatch.setattr(writer, "write_frames", lambda *a, fps, **k: write(*a, fps=round(fps, decimals), **k))
+	ffmpeg_process, on_frame, found = Killer({450})
+	monkeypatch.setattr(writer, "FfmpegProcess", ffmpeg_process)
+
+	class Camera(FakeCamera):
+		def GetImageArray(self, grab): # over the 8 KB Python buffers for ffmpeg's pipe, as every real frame is
+			return np.full((128, 128), grab % 256, dtype=np.uint8)
+	# The frames come faster than frameRate only to keep the test short: the video's times go by its frameRate
+	run = CameraProcess(monkeypatch, params(tmp_path, frameRate=33.3333, recTimeInSec=18, restartFfmpeg=restart,
+		keyframeInterval=0.5, frameWidth=128, frameHeight=128), Camera(frameRate=150, on_frame=on_frame))
+	run.Run(timeout=60)
+	files = [r["file"] for r in ReadSegments(run.Folder())] if restart else ["0.mp4"]
+	assert len(files) == len(found) == (2 if restart else 1)
+	levels = [level for f in files for level in Levels(os.path.join(run.Folder(), f))]
+	rows = [int(n) for n in run.FrameTimes()[0]]
+	assert len(rows) == len(levels) == int(run.Metadata()["framesWritten"])
+	assert [n for n, level in zip(rows, levels) if not Near(level, n)] == []
+
+
 @pytest.mark.parametrize("keyframes", ["None", 0.5]) # None: libx264's B-frames, fragments cut between keyframes
 def test_a_killed_ffmpeg_is_restarted_and_every_frame_accounted_for(tmp_path, monkeypatch, capsys, keyframes):
 	ffmpeg_process, on_frame, found = Killer({250})
