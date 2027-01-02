@@ -905,15 +905,17 @@ def test_two_uneven_pauses_are_together_as_long_as_they_were(tmp_path):
 	assert int(aligned(tmp_path, "CamA")[-1]["trigger"]) == 1 + round(pulses[-1] / PERIOD)
 
 
-def test_a_stretch_of_late_frames_moves_no_camera(tmp_path):
-	# 10 s of pulses every 5 minutes, and CamB's frames of the third all reached the computer 20 periods late: by them its pause
-	# before is 20 pulses longer than CamA's, which no rounding explains
+@pytest.mark.parametrize("bout", [1, 2, 5])
+@pytest.mark.parametrize("periods", [1, 2, 20, 20.5])
+def test_a_stretch_of_late_frames_moves_no_camera(tmp_path, periods, bout):
+	# 10 s of pulses every 5 minutes, and CamB's frames of one of them all reached the computer late: by them its pause before is
+	# that much longer than CamA's, which its own clock denies
 	_, kept = paused_cameras(tmp_path, {600 * i - 1: 18000.5 for i in range(1, 6)}, {"CamA": [], "CamB": []}, n=3600)
 	late = np.load(tmp_path / "CamB" / "hosttimes.npy")
-	late[1200:1800] += int(20 * PERIOD * 1e9)
+	late[600 * bout:600 * bout + 600] += int(periods * PERIOD * 1e9)
 	np.save(tmp_path / "CamB" / "hosttimes.npy", late)
 	align.Run(str(tmp_path), log=lambda *_: None)
-	assert numbers_apart(tmp_path, kept) <= 1
+	assert numbers_apart(tmp_path, kept) == 0
 
 
 # ------------------------------------------------------------------ the files

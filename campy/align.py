@@ -512,8 +512,8 @@ def SharePauses(cams, nominal):
 		mine = at[id(lead)]
 		period = lead["period"] * (mine[-1] - mine[0]) / (lead["t"][-1] - lead["t"][0]) # on the computer's clock
 		on = {id(c): at[id(c)] - _Later(at[id(c)], mine, period) for c in cameras if near(lead, c)}
-		beat = Beat([(on[id(c)], _Whole(np.diff(c["t"]) / c["period"], c["clean"]), np.flatnonzero(breaks[id(c)])) for c in
-			[lead] + [c for c in beside if c is not lead]], period)
+		beat = Beat([(on[id(c)], np.diff(c["t"]) / c["period"], c["clean"], np.flatnonzero(breaks[id(c)])) for c in [lead] +
+			[c for c in beside if c is not lead]], period)
 		for c in cameras:
 			if id(c) in on:
 				TakePauses(c, on[id(c)], beat, period, settled[id(c)])
@@ -528,25 +528,18 @@ def CountedBy(eye, cam, theirs, mine, settled):
 		return i - (times - theirs[i - 1] < theirs[i] - times)
 	before, after = Nearest(mine[gaps]), Nearest(mine[gaps + 1])
 	more = ((mine[gaps + 1] - theirs[after]) - (mine[gaps] - theirs[before])) / eye["period"]
-	seen = (after > before) & (np.abs(more - np.rint(more)) < UNSETTLED)
-	_Count(cam, gaps[seen], (eye["q"][after] - eye["q"][before] + np.rint(more).astype(np.int64))[seen], settled)
+	steps, own = eye["q"][after] - eye["q"][before] + np.rint(more).astype(np.int64), np.diff(cam["t"])[gaps] / cam["period"]
+	# It can round a pause the other way, no more: further apart, the camera's frames beside the gap all came late
+	seen = (after > before) & (np.abs(more - np.rint(more)) < UNSETTLED) & (np.abs(steps - own) < 1.5 + triggercheck.CLOCKS * own)
+	_Count(cam, gaps[seen], steps[seen], settled)
 
 
 def _Count(cam, gaps, steps, settled):
-	# A camera's pulses in these of its gaps, settled. Its own clock can round a pause the other way, no more: further apart,
-	# the frames that placed the gap reached the computer late, and its own count stays
-	own = np.diff(cam["t"])[gaps] / cam["period"]
-	likely = np.abs(steps - own) < 1.5 + triggercheck.CLOCKS * own
-	gaps, steps = gaps[likely], steps[likely]
+	# A camera's pulses in these of its gaps, settled
 	every = np.diff(cam["k"])
 	every[gaps] = steps
 	cam["k"] = np.concatenate([[0], np.cumsum(every)])
 	settled[gaps] = True
-
-
-def _Whole(x, off):
-	# Periods, as whole where they are this near to it: only a pause off the beat leaves something to carry to the next
-	return np.where(np.abs(x - np.rint(x)) > off, x, np.rint(x))
 
 
 def Breaks(cam):
@@ -587,33 +580,36 @@ def _Later(mine, theirs, period):
 
 def Beat(cameras, period):
 	"""
-	The trigger's beat as these cameras' frames show it together: [[from, to, pulses since the stretch before]], in time. Between
-	two stretches no camera has a frame: a pause, or pulses they all missed. What one is rounded by is carried to the next, as
-	in Steps. cameras: [(times on one clock, each step in its own periods, after which frames the beat may have broken)]; each
-	one after the first fills what those before it left open.
+	The trigger's beat as these cameras' frames show it together, in time: [(from, to, periods, pulses)], the last two since the
+	stretch before. Between two stretches no camera has a frame: a pause, or pulses they all missed. What an uneven one is
+	rounded by is carried to the next, as in Steps. cameras: [(times on one clock, each step in its own periods, how far from
+	whole one can be that is, after which frames the beat may have broken)]; each one after the first fills what those before
+	it left open.
 	"""
 	beat = []
-	for times, steps, breaks in cameras:
+	for times, steps, clean, breaks in cameras:
 		before, beat = beat, []
 		for stretch in before + [None]:
 			left, right = beat[-1][1] if beat else None, stretch[0] if stretch else None
-			inside = _Inside(times, steps, breaks, left, right, period)
+			inside = _Inside(times, steps, clean, breaks, left, right, period)
 			for new in inside + ([stretch] if stretch else []):
 				if inside and beat and (new is inside[0] or new is stretch): # no camera's own step: from one's frame to another's
-					new[2] = float(_Whole((new[0] - beat[-1][1]) / period, UNSETTLED / 2))
+					new[2:] = [(new[0] - beat[-1][1]) / period, UNSETTLED / 2]
 				if beat and new[0] - beat[-1][1] < 1.5 * period:
 					beat[-1][1] = max(beat[-1][1], new[1]) # the next pulse: the beat went on
 				else:
 					beat.append(new)
-	pulses = np.diff(np.floor(np.cumsum([0.0] + [b[2] for b in beat[1:]]) + 0.5), prepend=0).astype(np.int64)
-	return [[a, b, int(n)] for (a, b, _), n in zip(beat, pulses)]
+	start, end, long, clean = np.array(beat).T
+	long[0] = 0
+	uneven = np.where(np.abs(long - np.rint(long)) > clean, long, np.rint(long))
+	return start, end, long, np.diff(np.floor(np.cumsum(uneven) + 0.5), prepend=0).astype(np.int64)
 
 
-def _Inside(times, steps, breaks, left, right, period):
+def _Inside(times, steps, clean, breaks, left, right, period):
 	"""
-	A camera's stretches between two of the beat's (None: before the first, after the last), each with the periods since its
-	one before. None of them when one begins or ends nearer to those than a period: a camera on a clock of its own, with
-	frames all through a pause.
+	A camera's stretches between two of the beat's (None: before the first, after the last): [[from, to, periods since the one
+	before, how near to whole those are if they are]]. None of them when one begins or ends nearer to those than a period: a
+	camera on a clock of its own, with frames all through a pause.
 	"""
 	a = 0 if left is None else int(np.searchsorted(times, left + period / 2))
 	b = len(times) if right is None else int(np.searchsorted(times, right - period / 2))
@@ -624,22 +620,31 @@ def _Inside(times, steps, breaks, left, right, period):
 			return []
 	ends = breaks[np.searchsorted(breaks, a):np.searchsorted(breaks, b - 1)].tolist() + [b - 1]
 	starts = [a] + [i + 1 for i in ends[:-1]]
-	return [[float(times[i]), float(times[j]), float(steps[i - 1]) if i > a else 0.0] for i, j in zip(starts, ends)]
+	return [[float(times[i]), float(times[j]), float(steps[i - 1]) if i else 0.0, clean] for i, j in zip(starts, ends)]
 
 
 def TakePauses(cam, times, beat, period, settled):
-	"""A camera's pulses in each of its gaps: the beat's own count of the pauses in it, and the periods around them."""
-	start = np.array([a[1] for a in beat[:-1]])
-	end = np.array([b[0] for b in beat[1:]])
-	gaps = np.flatnonzero((np.diff(cam["t"]) / cam["period"] > 1.5) & ~settled)
-	gaps = gaps[(times[gaps] > beat[0][0] - period / 2) & (times[gaps + 1] < beat[-1][1] + period / 2)]
-	first = np.searchsorted(start, times[gaps] - period / 2)
-	last = np.maximum(first, np.searchsorted(end, times[gaps + 1] + period / 2))
-	paused = np.concatenate([[0], np.cumsum(end - start)])
-	pulses = np.concatenate([[0], np.cumsum([b[2] for b in beat[1:]])]).astype(np.int64)
-	around = (times[gaps + 1] - times[gaps] - (paused[last] - paused[first])) / period
+	"""
+	A camera's pulses in each of its gaps: the beat's own count of the pauses in it, and the periods around them. Those by when
+	its frames reached the computer; but where its own clock has the gap shorter or longer than that, they came late, and it
+	is its clock that counts.
+	"""
+	start, end, long, pulses = beat
+	own = np.diff(cam["t"]) / cam["period"]
+	gaps = np.flatnonzero((own > 1.5) & ~settled)
+	gaps = gaps[(times[gaps] > start[0] - period / 2) & (times[gaps + 1] < end[-1] + period / 2)]
+	middle = (end[:-1] + start[1:]) / 2
+	first, last = np.searchsorted(middle, times[gaps]), np.searchsorted(middle, times[gaps + 1])
+
+	def Within(each): # of each pause, those in each gap together
+		total = np.concatenate([[0], np.cumsum(each)])
+		return total[last] - total[first]
+	around = (times[gaps + 1] - times[gaps] - Within(start[1:] - end[:-1])) / period
+	by_clock = own[gaps] - Within(long[1:])
+	late = np.abs(around - by_clock) > 0.5 + triggercheck.CLOCKS / 10 * own[gaps] # two cameras' clocks part by less, once compared
+	around = np.where(late, by_clock, around)
 	sure = np.abs(around - np.rint(around)) < UNSETTLED
-	_Count(cam, gaps[sure], (np.rint(around).astype(np.int64) + pulses[last] - pulses[first])[sure], settled)
+	_Count(cam, gaps[sure], (np.rint(around).astype(np.int64) + Within(pulses[1:]))[sure], settled)
 
 
 # ------------------------------------------------------------------ starts
