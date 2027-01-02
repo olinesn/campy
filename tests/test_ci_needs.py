@@ -50,7 +50,7 @@ def test_what_can_affect_the_installer_runs_its_jobs(files):
 
 
 @pytest.mark.parametrize("files", [["campy/align.py", "tests/test_align.py", "docs/sync.md"], ["campy/writer.py"], ["tests/test_match.py"],
-	["tools/ci_time.py"], ["bench/bench_3d.py"], ["docs/quickstart.md"]])
+	["tools/ci_time.py"], ["bench/bench_3d.py"], ["docs/quickstart.md"], ["docs/getting-started.md"]])
 def test_what_cannot_does_not(files):
 	assert ci_needs.Needs(files)[:2] == (True, ["main", "heavy"])
 
