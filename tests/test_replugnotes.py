@@ -62,6 +62,10 @@ def test_no_file_is_no_sign(tmp_path):
 
 # ------------------------------------------------------------------ the promise, whatever the disk does
 
+class Broken(BaseException):
+	"""The promise doesn't hold. No Exception: it is raised within campy's own writes, which take any of those for a disk that failed."""
+
+
 class Recording:
 	"""A camera's frame times and notes, made in order on this thread: what each step leaves is held against the promise."""
 
@@ -93,8 +97,9 @@ class Recording:
 		for content in self.disk.left():
 			got = said(self.folder + "-left", content)
 			if got is not None:
-				assert not got.damaged and [r[0] for r in got.replugs][:len(need)] == need, (content, need, self.disk.log)
-				assert all(r[1] in (None, b) for r, (_, b) in zip(got.replugs, self.replugs)), (content, self.replugs)
+				if got.damaged or [r[0] for r in got.replugs][:len(need)] != need or any(r[1] not in (None, b) for r, (_, b) in
+						zip(got.replugs, self.replugs)):
+					raise Broken(content, self.replugs, last, self.disk.log)
 			self.checked += 1
 
 	def Frames(self, count):
@@ -119,7 +124,7 @@ class Recording:
 		self.times.Close(tell=Tell)
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=int(os.environ.get("REPLUG_EXAMPLES", 300)), deadline=None)
 @given(data=st.data())
 def test_a_file_with_its_sign_never_lacks_a_replug(tmp_path_factory, data):
 	# Whatever fails, and however often: and the recording loses no frame time by it
@@ -196,8 +201,12 @@ def test_a_note_that_cannot_be_written_takes_the_sign_with_it(tmp_path, monkeypa
 	r.Frames(10)
 	assert r.disk.flushed == b"" and replugnotes.Read(r.folder) is None
 	assert np.load(tmp_path / "Camera0" / "frametimes.npy").shape == (2, 20)
+	# For good: the disk takes writes again by the next one, and a sign beside that one alone would say that this one never was
+	r.Gone()
+	r.Back(3)
+	r.Frames(10)
 	r.Close()
-	assert sum("left empty" in line for line in r.lines) == 1 and r.disk.flushed == b""
+	assert sum("left empty" in line for line in r.lines) == 1 and r.disk.flushed == r.disk.Now() == b""
 
 
 def test_notes_are_whole_again_after_the_sign_could_only_half_be_taken_back(tmp_path, monkeypatch):
@@ -278,6 +287,50 @@ def test_a_disk_that_flushes_nothing_costs_no_frame_times(tmp_path, monkeypatch,
 	assert recording.frameTimesError is None and np.load(path.parent / "frametimes.npy").shape[1] == 40
 	with open(path.parent / "metadata.csv", newline="") as f:
 		assert dict(csv.reader(f))["cameraReconnects"] == "[[10, 31, 2.0, 0.25]]"
+
+
+def test_frame_times_are_held_back_when_no_file_can_say_that_it_was_unplugged(tmp_path, monkeypatch):
+	# replugs.csv can be neither written nor emptied, and metadata.csv can't be written as the recording ends: the frame times from
+	# after the replug are missing then, and said to be, not there beside a sign that says it never was
+	now = {"away": False}
+	path = tmp_path / "Camera0" / "replugs.csv"
+	PowerCut(monkeypatch, replugnotes, path, iter(lambda: "fails" if now["away"] else None, 0))
+	monkeypatch.setattr(frametimes, "CLOSE_WAIT_S", 0)
+	p = dict(configurator.DefaultParams(), cameraName="Camera0", cameraMake="emu", videoFolder=str(tmp_path), frameRate=10)
+	path.parent.mkdir()
+	grabdata = unicam.GrabData(p)
+	times = grabdata["frameTimes"]
+	unicam.WriteMetadata(p)
+	times.Begin()
+	for n in range(1, 11):
+		times.Add(n, n / 10, n * 10 ** 8)
+	times.Wait()
+	now["away"] = True
+	times.Gone(10)
+	grabdata["reconnects"].append([10, 31, 2.0, 0.25])
+	times.Back(*grabdata["reconnects"][-1])
+	for n in range(31, 61):
+		times.Add(n, n / 10, n * 10 ** 8)
+	def Refused(cam_params):
+		raise OSError(28, "No space left on device")
+	monkeypatch.setattr(unicam, "WriteMetadata", Refused)
+	grabdata["framesGrabbed"] = 40
+	recording = unicam.Recording()
+	unicam.SaveMetadata(p, grabdata, recording)
+	assert replugnotes.Read(path.parent) == ([], None) and np.load(path.parent / "frametimes.npy").shape[1] == 10
+	assert "10 of the video's 40 frames" in recording.frameTimesError
+
+
+def test_a_file_is_on_the_disk_once_its_name_is(tmp_path, monkeypatch):
+	# Moved into place, a file is the one before it again after a power cut, until its folder is flushed too (Windows flushes none)
+	path, flushed, fsync = tmp_path / "metadata.csv", [], os.fsync
+	path.write_bytes(b"cameraReconnects")
+	def Fsync(fd):
+		flushed.append(os.fstat(fd).st_ino)
+		fsync(fd)
+	monkeypatch.setattr(os, "fsync", Fsync)
+	newfiles.OnDisk(str(path))
+	assert flushed == [os.stat(at).st_ino for at in ((path,) if os.name == "nt" else (path, tmp_path))]
 
 
 def test_a_camera_gone_again_before_it_sent_a_frame_is_gone_once(tmp_path, monkeypatch):
