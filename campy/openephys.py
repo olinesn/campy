@@ -127,13 +127,35 @@ def Pick(path, stream=None):
 	return (recording,) + folders[0]
 
 
+def Span(recording, stream, fmt, rate):
+	"""
+	When a stream's recording started and ended, s on its own clock (sample number / rate): from the first and last sample
+	numbers of its continuous data, and why they can't be read, each None without one: (span, unread). Neither when the
+	Record Node saved no continuous data, or it wasn't copied.
+	"""
+	path = os.path.join(recording, "continuous", stream, "sample_numbers.npy" if fmt == "0.6" else "timestamps.npy")
+	try:
+		samples = np.load(path, mmap_mode="r") # a day's is 20 GB: only its ends are read
+		if not len(samples):
+			return None, None
+		first, last = int(samples[0]), int(samples[-1])
+		if last - first < len(samples) - 1: # a copy that stopped can leave the file at its full size, and zeros at its end
+			raise ValueError("its last sample number, {}, can't be {:,} samples after its first, {}".format(last, len(samples) - 1, first))
+		return (first / rate, (last + 1) / rate), None
+	except FileNotFoundError:
+		return None, None
+	except (OSError, ValueError, EOFError, TypeError) as e:
+		return None, "{}: {}".format(os.path.relpath(path, recording), e.strerror or e if isinstance(e, OSError) else e)
+
+
 def ReadTtl(path, line=1, stream=None, sample_rate=None):
 	"""
 	(rises_s, falls_s, info): line's rises and falls, seconds on the stream's own clock (sample number / its rate),
 	each fall the one after its rise. A fall before the first rise (the recording started in a pulse) and a last rise
 	with no fall (it ended in one) are left out; a rise whose fall the file lacks gets NaN (campy-syncmatch then
 	sets it aside as not the sync pulse's width). info: the recording, folder, stream, format, sample rate, line,
-	first and last sample numbers of the line's edges.
+	first and last sample numbers of the line's edges, and span_s and span_unread, when the stream started and ended on that
+	clock, or why that can't be read (Span).
 	"""
 	recording, folder, name, fmt = Pick(path, stream)
 	if fmt == "0.6":
@@ -169,9 +191,10 @@ def ReadTtl(path, line=1, stream=None, sample_rate=None):
 	fall[has & ~(fall < limit)] = np.nan
 	if np.isnan(fall[-1]):
 		up, fall = up[:-1], fall[:-1]
+	span, unread = Span(recording, name, fmt, rate)
 	info = dict(recording=recording, folder=folder, stream=name, format=fmt, sample_rate=rate, line=int(line),
 		lines=lines, rises=int(len(up)), first_sample=int(up[0]) if len(up) else None,
-		last_sample=int(up[-1]) if len(up) else None)
+		last_sample=int(up[-1]) if len(up) else None, span_s=span, span_unread=unread)
 	return up / rate, fall / rate, info
 
 
