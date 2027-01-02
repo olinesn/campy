@@ -1921,7 +1921,7 @@ def test_a_copy_holding_the_lock_says_how_far_it_has_got(tmp_path, monkeypatch, 
 	try:
 		assert in_check.wait(30)
 		t0, progress = time.monotonic(), {}
-		while not progress.get("count") and time.monotonic() - t0 < 10:
+		while (progress.get("count") or 0) < 300000 and time.monotonic() - t0 < 10: # an early look finds a part of it
 			time.sleep(0.1)
 			progress = post.CopyLock(folder).Read()[1]
 		assert progress.get("pid") == os.getpid() and progress["count"] >= 300000, progress
