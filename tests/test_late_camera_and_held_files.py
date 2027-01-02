@@ -18,7 +18,7 @@ import pytest
 from campy import configurator, endsummary, notify, post, session, status, watch
 from campy.cameras import unicam
 
-from test_endsummary import closed, texts
+from test_endsummary import UNTOLD, closed, texts
 from test_watch import Rig
 
 NAMES = ["Camera{}".format(c) for c in range(8)]
@@ -332,9 +332,10 @@ def test_the_card_reads_a_held_log_and_launcher_again(tmp_path, monkeypatch):
 	two = tmp_path / "two"
 	two.mkdir()
 	(two / "launcher.json").write_text(json.dumps({"video": False, "no_video_end": {"clean": True, "text": "Video off"}}))
-	for where, name in ((one, endsummary.ACQUIRE_LOG), (str(two), "launcher.json")):
+	for where, name, level, said in ((one, endsummary.ACQUIRE_LOG, "bad", UNTOLD.format("Camera0")), (str(two), "launcher.json",
+			"ok", "Video off")):
 		right, cache = endsummary.Summary(where), endsummary.Cache()
-		assert right["level"] == "ok"
+		assert right["level"] == level and texts(right) == [said]
 		held = Held(monkeypatch, os.path.join(where, name))
 		card = cache.Get(where)
 		assert card["level"] == "warn" and "{} can't be read just now".format(name) in texts(card)[0], card
