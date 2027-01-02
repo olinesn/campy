@@ -376,11 +376,16 @@ def Queue(folder, summary, options, now, recording=True):
 		sha = Sha256(os.path.join(folder, calibrate.CALIBRATION))
 		same = [i for i in waiting if i["kind"] == "store" and i["calibration_sha256"] == sha and Same(i["to"], options["to"])]
 		for other in same: # (what waits for another folder goes on waiting for that one)
-			if Intact(other):
+			if Intact(other) and not Later(about["made"], other["made"]):
 				return [other] # waiting already
+		for other in same: # made again since, with the same result: as of now, or a refusal made between would keep it out
+			about["queued"] = other["queued"]
+			if Intact(other): # its recording too, should that be gone from folder by now
+				videos = {**videos, **{n[len(RECORDING) + 1:]: os.path.join(other["path"], "files", *n.split("/")) for n in
+					other["files"] if n.startswith(RECORDING + "/")}}
 		items = [Put(dict(about, kind="store", to=options["to"], calibration_sha256=sha), {n: os.path.join(folder, n) for n in
 			FILES if os.path.isfile(os.path.join(folder, n))}, {STORED: dict(stored, calibration_sha256=sha)}, now, videos)]
-		gone = same # damaged
+		gone = same # damaged, or older
 	elif summary.get("judged") is False:
 		about.update(why=summary["why"], refused=False, judged=False)
 		old = os.path.join(folder, calibrate.CALIBRATION)
@@ -678,7 +683,7 @@ def PushTo(to, now=time.time, instead=None, decided=False):
 				Record({"kind": item["kind"], "folder": item["folder"], "recording": RecordingId(item), "calibration_sha256":
 					item["calibration_sha256"], "to": to, "where": where, "noted": item.get("noted", False), "judged": item.get("judged", True),
 					"without": item.get("without"), "closed": item.get("closed"), "at": post.Stamp(now()),
-					"own_disk": OwnDisk(to)})
+					"own_disk": OwnDisk(to), "rig": item["rig"]})
 				Done(item)
 				continue
 			except Away as e:
@@ -925,9 +930,31 @@ def OwnDisk(to):
 	return False
 
 
-def FromShared(path):
-	"""Whether a calibration.toml is one of a shared folder's (Queue's stored.json is beside it)."""
-	return os.path.isfile(os.path.join(os.path.dirname(path), STORED))
+def NotLive(where, path, setting=None):
+	"""
+	Why live tracking doesn't start with the folder where, whose newest calibration is path, or "". A shared folder has every rig's
+	in it, known by the notes of those found here (Known), or by a newest one that is of another rig. One of this rig's own, copied
+	back from there into its own folder (a new disk, say), is as good as any. setting: post: store_calibrations:, for its rig.
+	"""
+	try:
+		said = ReadJson(os.path.join(os.path.dirname(path), STORED))
+		if said is None:
+			return "" # made here
+		there = os.stat(where)
+		try:
+			found = Ledger()["found"]
+		except OSError:
+			found = {}
+		if Key(where) in found or any((f.get("disk"), f.get("id")) == (there.st_dev, there.st_ino) for f in found.values()):
+			return NOT_LIVE.format(where)
+	except OSError as e:
+		return "{} can't be looked into: {}".format(where, e)
+	try:
+		mine = (Options(setting) or {}).get("rig")
+	except ValueError:
+		mine = None # the config's own check has said so
+	rigs = {Clean(mine or platform.node())} | {e["rig"] for e in Stored() if e.get("rig")} # (what was stored from here)
+	return "" if said.get("rig") in rigs else "{} (its newest is {}'s)".format(NOT_LIVE.format(where), said.get("rig"))
 
 
 NOT_LIVE = "{} is a shared folder with every rig's calibrations (post: store_calibrations:), so live tracking could take " \
@@ -937,6 +964,7 @@ NOT_LIVE = "{} is a shared folder with every rig's calibrations (post: store_cal
 # ------------------------------------------------------------------ what calls it, and what is said
 
 LOST = "NOT stored in the shared folder" # Keep's, for one that doesn't even wait
+NOT_GOOD = "not stored in the shared folder, as it isn't good enough" # Said's, also of one refused since on another computer
 
 
 def Quoted(path):
@@ -1022,8 +1050,7 @@ def Said(folder, now=False):
 			return "{} yet. {}: {}. It waits on this computer, and is stored by itself once that works".format("stored in {}, and "
 				"not in the other shared folder".format(", ".join(other["where"])) if other else "not in the shared folder",
 				item["to"], why)
-		return "not stored in the shared folder, as it isn't good enough. {}: {}. Once that works, it is said there " \
-			"too".format(item["to"], why)
+		return NOT_GOOD + ". {}: {}. Once that works, it is said there too".format(item["to"], why)
 	entry = next((e for e in reversed(Stored()) if Same(e["folder"], folder)), None)
 	if entry is None or not (now or Current(entry)):
 		return ""
@@ -1034,7 +1061,7 @@ def Said(folder, now=False):
 			"this one".format(where, own, without)
 	if entry["kind"] == "store":
 		return "stored in the shared folder too, as {}{}{}".format(where, own, without)
-	return "not stored in the shared folder, as it isn't good enough" + ("; {} says so there{}".format(where, own) if
+	return NOT_GOOD + ("; {} says so there{}".format(where, own) if
 		entry.get("noted") else ". The one stored before from this recording is marked as refused there: {}{}".format(where, own)
 		if where else "") + ("; not looked into there, as this user may not: {}".format(", ".join(entry["closed"])) if entry.get(
 		"closed") else "")
@@ -1262,7 +1289,7 @@ def Again(place, calibrat3, say=print, **options):
 					": the good one of this recording there, {}, stays as it is".format(good[-1]) if good else ""))
 				return False
 		text = Keep(folder, summary, {"to": to, "rig": said.get("rig")}, say=say, wait_s=HAND_WAIT_S, recording=False)
-		return summary["ok"] is True and bool(text) and not text.startswith(LOST)
+		return summary["ok"] is True and bool(text) and not text.startswith((LOST, NOT_GOOD))
 
 
 def ByHand(folder, setting, summary=None):
@@ -1291,4 +1318,4 @@ def ByHand(folder, setting, summary=None):
 	if not text and fine:
 		print("Not stored in a shared folder: this recording's config names none (post: store_calibrations:). To store it: "
 			"--store-only --store <the shared folder>")
-	return fine and bool(text) and not text.startswith(LOST)
+	return fine and bool(text) and not text.startswith((LOST, NOT_GOOD))

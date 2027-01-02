@@ -768,7 +768,7 @@ def Alerts(folder, keep=200):
 OLDER_CALIBRATION = "older-calibration:" # a check's action: the page's button to choose the older calibration (Panel.OlderCalibration)
 
 
-def CalibrationCheck(where, now=None, cage=None):
+def CalibrationCheck(where, now=None, cage=None, shared=None):
 	"""
 	The check line for live: calibration: which calibration.toml the next recording uses (a folder of calibration
 	recordings: the newest whole one), how old, its cameras' reprojection error, and its cage (cage: post: cage:,
@@ -778,7 +778,7 @@ def CalibrationCheck(where, now=None, cage=None):
 	One that saw too little of the board, with a camera that moved since, or that old (calibrate.Doubt) is a warning here, but
 	the page asks about it at Start and keeps it in a banner too (Panel.CalibrationDoubt): a warning in this list alone gets
 	missed. On 10 and 18 December 2026 a box was tracked with calibrations 31 and 15 days old, two of its cameras moved since,
-	below this list's yellow line.
+	below this list's yellow line. shared: post: store_calibrations:, whose folder is not for live tracking.
 	"""
 	from campy import calibrate
 	try:
@@ -794,8 +794,9 @@ def CalibrationCheck(where, now=None, cage=None):
 		return ("block", "3D calibration: none in {} that campy-calibrate made whole: record a calibration (the "
 			"Calibration experiment) first".format(where) if os.path.isdir(str(where)) else
 			"3D calibration: {} isn't there".format(where))
-	if os.path.isdir(str(where)) and calibrationstore.FromShared(path):
-		return ("block", "3D calibration: " + calibrationstore.NOT_LIVE.format(where))
+	why = calibrationstore.NotLive(str(where), path, shared) if os.path.isdir(str(where)) else ""
+	if why:
+		return ("block", "3D calibration: " + why)
 	age = calibrate.AgeOf(path, summary, now)
 	text = "3D calibration: {} ({})".format(path, calibrate.Describe(summary) if summary else "no summary beside it")
 	over = calibrate.OverLimit(summary)
@@ -1692,7 +1693,8 @@ class Panel:
 		if animals is not None:
 			checks.append(animals)
 		if live is not None and live.get("calibration"):
-			checks.append(CalibrationCheck(live["calibration"], cage=(self.config.post or {}).get("cage")))
+			checks.append(CalibrationCheck(live["calibration"], cage=(self.config.post or {}).get("cage"),
+				shared=(self.config.post or {}).get("store_calibrations")))
 		trigger = TriggerCheck(self.config.acquire, self.devices.pico if self.devices is not None else None,
 			box=self.config.box)
 		if trigger is not None:

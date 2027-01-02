@@ -1030,6 +1030,89 @@ def test_held_a_ledger_that_cannot_be_read_moves_nothing(tmp_path, calibrat3, sh
 	assert Good(share) == [NAME, LATER] and Names(new) == []
 
 
+# The smaller ones of 30 December 2026
+
+def Live(tmp_path, where, setting=None):
+	"""What the panel says of live: calibration: where, and the calibration that live tracking would use, or why none."""
+	shown = panel.CalibrationCheck(str(where), shared=setting)
+	try:
+		return shown[0], session.LiveCalibration(str(where), setting)
+	except session.SessionError as e:
+		assert str(e).replace("live: calibration: ", "").rstrip(".") in shown[1] + "." # the same reason in both
+		return shown[0], str(e)
+
+
+@pytest.mark.parametrize("known_by", ["what was stored from here", "the config's name for it", "the computer's name"])
+def test_a_rigs_own_calibration_copied_back_from_the_share_can_be_used(tmp_path, calibrat3, share, monkeypatch, known_by):
+	# Its disk was replaced, say. The rig's own folder was then "a shared folder with every rig's calibrations"
+	own, setting = Folder(tmp_path, "rig's own"), None
+	Make(Recorded(tmp_path), calibrat3, share)
+	shutil.copytree(share / NAME, own / NAME)
+	if known_by != "what was stored from here": # (a new disk: no notes)
+		monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "new disk"))
+		assert Live(tmp_path, own)[0] == "block"
+		if known_by == "the config's name for it":
+			setting = {"to": str(share), "rig": "rig-a"}
+		else:
+			monkeypatch.setattr(store.platform, "node", lambda: "rig-a")
+	level, used = Live(tmp_path, own, setting)
+	assert level != "block" and used == str(own / NAME / "calibration.toml")
+
+
+def test_another_rigs_calibration_is_never_taken_by_itself_from_a_folder_nobody_here_knows(tmp_path, calibrat3, share, monkeypatch):
+	# The shared folder, on a computer that never stored in it, and whose config doesn't name it as that
+	Make(Recorded(tmp_path, host="rig-b", seed=3), calibrat3, share)
+	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "another computer"))
+	monkeypatch.setattr(store.platform, "node", lambda: "rig-a")
+	level, why = Live(tmp_path, share)
+	assert level == "block" and "a shared folder with every rig's calibrations" in why and "its newest is rig-b's" in why
+
+
+def test_the_same_calibration_made_again_after_a_refusal_elsewhere_is_stored(tmp_path, calibrat3, share, monkeypatch):
+	# It waited here, was refused on another computer, and was made again here, with the same result: what waited kept its old
+	# time, older than the refusal, and was never stored
+	folder, clock = Recorded(tmp_path), Clock()
+
+	def At(computer, hour):
+		monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer {}".format(computer)))
+		monkeypatch.setattr(calibrate, "Stamp", lambda: "2026-12-29T{}:00:00-05:00".format(hour))
+	At(1, 15)
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(folder, calibrat3, share, clock)
+	(first,) = store.Waiting()
+	os.rename(tmp_path / "unplugged", share.parent)
+	monkeypatch.setattr(store, "OwnDisk", lambda to: False) # a connected share's
+	At(2, 16)
+	calibrat3.fails = "too few views"
+	Make(Recorded(tmp_path, where="copy"), calibrat3, share, clock)
+	assert Good(share) == []
+	At(1, 17)
+	calibrat3.fails = None
+	os.rename(share.parent, tmp_path / "unplugged")
+	clock.t += 60
+	summary = calibrate.Calibrate(folder, calibrat3.folder, say=lambda t: None, force=True)
+	shutil.rmtree(os.path.join(folder, "Camera0", "calibration_images")) # its videos are gone from there; they waited already
+	store.Keep(folder, summary, str(share), lambda t: None, now=clock)
+	(item,) = store.Waiting()
+	assert item["made"][11:13] == "17" and item["queued"] == first["queued"] # it waits since then still
+	assert "recording/Camera0/calibration_images/calibration.mp4" in item["files"] and store.Intact(item)
+	Back(share, clock)
+	assert Good(share) == [NAME + "_2"] and store.Waiting() == []
+
+
+def test_store_only_says_by_its_exit_code_that_a_refusal_elsewhere_kept_one_out(tmp_path, calibrat3, share, monkeypatch, capsys):
+	folder = Recorded(tmp_path)
+	monkeypatch.setattr(store, "OwnDisk", lambda to: False)
+	monkeypatch.setattr(calibrate, "Stamp", lambda: "2026-12-29T15:00:00-05:00")
+	calibrate.Calibrate(folder, calibrat3.folder, say=lambda t: None)
+	monkeypatch.setattr(calibrate, "Stamp", lambda: "2026-12-29T16:00:00-05:00")
+	calibrat3.fails = "too few views"
+	Make(Recorded(tmp_path, where="copy"), calibrat3, share)
+	capsys.readouterr()
+	assert calibrate.Main([folder, "--store-only", "--store", str(share)]) == 1
+	assert "Not stored in the shared folder, as it isn't good enough" in capsys.readouterr().out
+
+
 # A recording's folder can be renamed: it is known by its frames' times, when it is stored again too
 
 def Renamed(folder, name="calibration_december"):
