@@ -280,3 +280,30 @@ def test_a_replug_that_the_others_counted_is_settled_at_every_frame_rate(tmp_pat
 	cams = run(tmp_path)
 	assert {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items()} == dict.fromkeys(places, [0])
 	assert cams["CamB"]["trigger_check"] == "passed", ("a good camera doubted for nothing (C2, C6)", checks(cams), cams["CamB"]["unplugged"])
+
+
+# ------------------------------------------------------------------ first frames dropped, beside a camera that places nobody
+
+# A recording that was killed, no camera unplugged, whose cameras' first saved frame is number 31 (campy dropped the first ones, or
+# they were lost in an ffmpeg that stopped), beside one more "camera" that has a frame 1 but can't place anybody: not triggered, a
+# RatCam without the trigger on its SYNC input, or one that stopped after two frames. Every good camera is then taken to have
+# been unplugged before its first frame, none is left to place them by, and all are unconfirmed.
+
+@pytest.mark.parametrize("kind", ["external", "arduino"])
+@pytest.mark.parametrize("other", ["none", "not triggered", "a RatCam without the trigger line", "stopped after two frames"])
+def test_first_frames_dropped_beside_a_camera_that_places_nobody(tmp_path, kind, other):
+	names = ("CamA", "CamB", "CamC")
+	pulses = record(tmp_path, kind, [(18000, 0.0)], names)
+	places = dict.fromkeys(names, np.arange(31, 18001))
+	for i, (c, p) in enumerate(places.items()):
+		made.camera(tmp_path, c, pulses[p - 1], ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM, first=31)
+	if other == "not triggered":
+		made.camera(tmp_path, "Room", np.arange(0, 299, 1 / 30), seed=7, pc_ppm=PC_PPM)
+		write_meta(tmp_path / "Room", cameraName="Room", cameraMake="flir", frameRate=30, cameraTrigger="None")
+	elif other.startswith("a RatCam"):
+		ratcam(tmp_path, "Eye", 1, 0, duration_s=299, pulse_times=[])
+	elif other.startswith("stopped"):
+		made.camera(tmp_path, "CamD", pulses[:2], seed=8, pc_ppm=PC_PPM)
+	cams = run(tmp_path)
+	assert {c: cams[c]["trigger_check"] for c in names} == dict.fromkeys(names, "passed"), ("good cameras doubted for nothing (C2, C7)", checks(cams))
+	assert {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items()} == dict.fromkeys(names, [0])

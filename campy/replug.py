@@ -78,7 +78,8 @@ def Join(cams):
 	for c, joins in [(c, Unsaid(c, cams)) for c in killed]: # each by what the others' files show, not by what is made of it here
 		c["joins"] = joins
 	for c in killed: # numbered by the frames another one had before it, or by its own that campy dropped: its number doesn't say
-		c["begun_late"] = len(_Hosts(c)) > 0 and any(len(o["frame"]) and o["frame"][0] < c["frame"][0] for o in everyone)
+		c["begun_late"] = len(_Hosts(c)) > 0 and c["frame"][0] > 1 and any(len(o["pulse_t"]) > 2 if o["ratcam"] else o["triggered"] and len(o["frame"]) > 2 and
+			o["frame"][0] < c["frame"][0] for o in everyone if o is not c) # (one that can place it: Begin)
 	for c in cams:
 		c.pop("pace", None) # (by what may have been joins)
 	for c in cams:
