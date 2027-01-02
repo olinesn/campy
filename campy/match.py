@@ -61,6 +61,7 @@ WORST_LEVELS = 12.0    # a copy's frame further than this from its original (rms
 KEEP_FREE_BYTES = 3 * 1000 ** 3 # left on the disk, always: a recording on it stops itself at 2 GB (watch.py)
 LOOK_EVERY_S = 2.0     # at the disk's free space, while the copies are written: a recording may be filling it meanwhile
 SAID_EVERY_S = 10.0
+LOOKS = 5              # at who is writing in WRITING, when that can't be read
 # Bytes per pixel of the pixel formats an 8-bit H.264, H.265 or AV1 video decodes to (the brightness plane comes first)
 BYTES = {"yuv420p": 1.5, "yuvj420p": 1.5, "yuv422p": 2, "yuvj422p": 2, "yuv444p": 3, "yuvj444p": 3}
 
@@ -832,11 +833,16 @@ class Claim:
 		Whether the folder is still the one this run made. A person at another computer, where no campy-match is seen running, can
 		have deleted it, as they are told to when one was stopped, and started another.
 		"""
-		try:
-			with open(os.path.join(self.path, OWNER)) as f:
-				return strictjson.load(f) == self.owner
-		except (OSError, ValueError):
-			return False
+		for attempt in range(LOOKS):
+			try:
+				with open(os.path.join(self.path, OWNER)) as f:
+					return strictjson.load(f) == self.owner
+			except (FileNotFoundError, NotADirectoryError, ValueError):
+				return False
+			except OSError: # a virus scanner has it open, a share didn't answer just then: no reason to give up hours of work
+				if attempt < LOOKS - 1:
+					time.sleep(0.5)
+		return False
 
 	def Check(self):
 		if not self.Mine():
@@ -926,8 +932,8 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 		free = shutil.disk_usage(folder).free # once what stopped runs left is gone
 		if free < need:
 			raise NoRoom("not enough free space: about {:.1f} GB needed, {:.0f} of them to stay free, and {:.1f} GB "
-				"free{}".format(need / 1e9, KEEP_FREE_BYTES / 1e9, free / 1e9, ". {}, copies from before, takes some of it: it goes once "
-				"new ones are made, or delete it".format(left[0]) if (left := Replaced(folder)) else ""))
+				"free{}".format(need / 1e9, KEEP_FREE_BYTES / 1e9, free / 1e9, ". {} takes some of it: copies from before, which go once new "
+				"ones are made. Look what else is in it before you delete it".format(left[0]) if (left := Replaced(folder)) else ""))
 
 		def Room(coming):
 			# Looked at again all along, with what is still to be written: a recording can fill the disk meanwhile

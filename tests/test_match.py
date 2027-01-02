@@ -813,6 +813,22 @@ def test_a_run_whose_folder_was_taken_away_writes_nothing_more(tmp_path, since):
 		assert not (tmp_path / "matched").exists()
 
 
+def test_a_folder_that_cannot_be_read_for_a_moment_is_still_this_runs(tmp_path, monkeypatch):
+	Three(tmp_path)
+	Aligned(tmp_path)
+	real, refused = match.strictjson.load, []
+
+	def load(f, **k):
+		if os.path.basename(str(getattr(f, "name", ""))) == match.OWNER and len(refused) < 3:
+			refused.append(1)
+			raise PermissionError(13, "in use")
+		return real(f, **k)
+	monkeypatch.setattr(match.strictjson, "load", load)
+	monkeypatch.setattr(match.time, "sleep", lambda s: None)
+	Match(tmp_path)
+	assert len(refused) == 3
+
+
 def test_the_table_of_a_set_that_does_not_say_what_it_was_stops_it(tmp_path):
 	# One made on dev between 29 December 2026 and 2 January 2027: whether somebody wrote into it isn't known
 	Three(tmp_path)
