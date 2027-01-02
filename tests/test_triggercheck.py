@@ -496,9 +496,10 @@ def slip(pulses, at, frames, periods):
 PERIOD = 16666e-6
 
 
-@pytest.mark.parametrize("frames,said", [(1, "passed"), (3, "unconfirmed"), (9, "refused")])
+@pytest.mark.parametrize("frames,said", [(1, "passed"), (3, "passed"), (4, "unconfirmed"), (9, "refused")])
 def test_how_far_a_count_may_be_from_the_boxes(tmp_path, frames, said):
-	# Each frame of 1.34 periods is counted as one: 9 of them are 3 pulses too few, 3 are one, and one is a late frame
+	# Each frame of 1.34 periods is counted as one: 9 of them are 3 pulses too few, and 4 are one. 3 took four pulses, and are
+	# counted as that (align.OnBeat), and one is a late frame
 	camera(tmp_path, "CamA", slip(STEADY, 1000, frames, 1.34))
 	box_record(tmp_path, STEADY, ["CamA"])
 	c = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]["CamA"]
