@@ -516,7 +516,7 @@ def test_a_wav_copied_only_in_part_is_no_match(rec, capsys):
 	assert run(rec)[2]["audio"]["verdict"] == "meets"
 
 
-@pytest.mark.parametrize("case", ["cut short", "its end zeros", "held by another program"])
+@pytest.mark.parametrize("case", ["cut short", "its end zeros", "its end zeros, from sample 0", "held by another program"])
 def test_an_open_ephys_stream_whose_sample_numbers_cannot_be_read_is_no_match(rec, monkeypatch, case):
 	# The sync line came out at 60 s of 230. A copy of the continuous data's sample numbers stopped partway: the stream read
 	# "meets", and the note beside it called it a list of times
@@ -525,14 +525,15 @@ def test_an_open_ephys_stream_whose_sample_numbers_cannot_be_read_is_no_match(re
 	clock(rec, sync, board)
 	session(rec, board)
 	box_log(rec, sync)
-	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS - 10)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS - 10, first=0 if case.endswith("sample 0") else
+		1_234_567)
 	(numbers,) = node.glob("experiment1/recording1/continuous/*/sample_numbers.npy")
 	stream = "openephys:probeA={}".format(node)
 	assert run(rec, "--stream", stream)[2]["probeA"]["verdict"] == "meets"
 	if case == "cut short":
 		whole = numbers.read_bytes()
 		numbers.write_bytes(whole[:len(whole) // 2])
-	elif case == "its end zeros": # a copy that gives the new file its full size first, stopped at three quarters
+	elif case.startswith("its end zeros"): # a copy that gives the new file its full size first, stopped at three quarters
 		whole = numbers.read_bytes()
 		numbers.write_bytes(whole[:len(whole) * 3 // 4] + bytes(len(whole) - len(whole) * 3 // 4))
 	else:
@@ -656,6 +657,47 @@ def test_two_recorders_on_one_sync_cable_do_not_vouch_for_each_other(rec):
 	for name, other in (("audio", "probeA"), ("probeA", "audio")):
 		assert s[name]["verdict"] == "not verified" and "{} has its pulses to board time 1".format(other) in s[name][
 			"not_verified"][0]["why"]
+
+
+def test_a_recorder_says_the_trigger_ran_by_its_own_pulses_only(rec):
+	# A second recorder was left running into the next recording. The pulses it has of that one are no sign that this
+	# recording's trigger still ran, so they don't mark down the audio, which recorded on without them
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	audio(rec, sync, seconds=SECONDS + 400, unplug=(SECONDS, SECONDS + 400))
+	edges_ = lambda s: np.stack(syncmatch.SyncEdges(s, SECONDS * 1e6), 1) / 1e6
+	np.save(rec.parent / "mic2.npy", np.concatenate([edges_(sync), edges_(dict(sync, seed=sync["seed"] + 1)) + SECONDS + 60]))
+	_, _, s = run(rec, "--stream", "audio:mic2={}".format(rec.parent / "mic2.npy"))
+	assert s["mic2"]["recorder_to_board"]["extra"] > 300 and s["audio"]["verdict"] == s["mic2"]["verdict"] == "meets", s["audio"]
+
+
+def test_an_aligned_csv_that_alignment_json_does_not_describe_says_nothing_of_the_trigger(rec):
+	# As many frames, from the same first trigger, and another last one: of another run of campy-align, or another recording
+	sync = start(rec)
+	board = Board()
+	pps_clock(rec, sync, board, SECONDS + 100)
+	session(rec, board)
+	cameras(rec)
+	path = rec / "CamA" / "aligned.csv"
+	lines = path.read_text().splitlines()
+	frame, trigger, *rest = lines[-1].split(",")
+	path.write_text("\n".join(lines[:-1] + [",".join([frame, str(290 * 60), *rest])]) + "\n")
+	audio(rec, sync, seconds=SECONDS + 60, unplug=(SECONDS, SECONDS + 60))
+	_, text, s = run(rec)
+	assert s["audio"]["verdict"] == "not verified" and "no camera or other recorder shows it" in text and "CamA has frames" not in text
+
+
+def test_a_hole_at_a_files_end_goes_no_further_than_the_file(rec):
+	# The recorder stopped at 200 s of the trigger's 240, its cable out from 100 s
+	sync = start(rec)
+	board = Board()
+	said_by("campy-box's log", rec, sync, board)
+	audio(rec, sync, seconds=200, unplug=(100, 200))
+	(hole,) = run(rec)[2]["audio"]["not_verified"]
+	assert hole["to_recorder_s"] == pytest.approx(200, abs=0.02) and "no pulse in the last 100." in hole["why"]
+	assert hole["to_lab_ns"] == pytest.approx(int(board.Lab([200_000_000])[0]), abs=2e7)
 
 
 @pytest.mark.parametrize("source", ["a camera to the end", "a camera lost early", "the box's stamps"])
