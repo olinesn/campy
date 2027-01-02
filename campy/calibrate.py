@@ -714,18 +714,24 @@ def Frames(folder, videos):
 
 
 def Matched(folder, videos, say, stop=None, ffmpeg=None):
-	"""{camera: its copy} by campy-match, frame i the same trigger in all of them. CantMatch when they can't be made."""
+	"""
+	{camera: its copy} by campy-match, frame i the same trigger in all of them. CantMatch when they can't be made of this
+	recording; CalibrateError when they can't just now (no room, stopped): that is nothing against it, nor against a calibration
+	made of it before.
+	"""
 	from campy import match
 	options = dict(log=say, progress=lambda text, fraction: say(text), stop=stop, ffmpeg=ffmpeg)
 	try:
 		try:
 			_, made = match.Run(folder, **options)
-		except match.Stopped as e:
-			raise CalibrateError(str(e)) from None
+		except match.NotNow:
+			raise
 		except match.MatchError:
 			if not os.path.isdir(os.path.join(folder, match.MATCHED)):
 				raise
 			_, made = match.Run(folder, force=True, **options) # there already, with other cameras or settings
+	except match.NotNow as e:
+		raise CalibrateError(str(e)) from None
 	except (match.MatchError, OSError) as e:
 		raise CantMatch(str(e)) from None
 	copies = {c["file"].split("/")[0]: os.path.join(folder, match.MATCHED, *c["file"].split("/")) for c in
