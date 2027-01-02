@@ -280,8 +280,11 @@ def test_a_run_of_pulses_outside_the_placed_stretch_counts_when_it_is_off_by_one
 	off = np.array([20_000, -7_000, 33_000, 0, 10, 0, 40_000, 5_000, 5_100, 5_050, 5_200, 900, -20_000, 31_000, 1_000], float)
 	ok = syncmatch.Ends(np.ones(15, bool), off, t, 3, 5, 1.0)
 	assert list(np.flatnonzero(ok)) == [3, 4, 5, 6, 7, 8, 9, 10]
-	off[10] = 6_000 # one on its own, nearly 1 ms from where the run before it was
+	off[10] = 6_000 # one on its own, nearly 1 ms from where the run before it was: more than a clock wanders in the 10 s between
 	assert list(np.flatnonzero(syncmatch.Ends(np.ones(15, bool), off, t, 3, 5, 1.0))) == [3, 4, 5, 6, 7, 8, 9]
+	t[10:] += 15 # in 25 s, it can
+	assert syncmatch.Ends(np.ones(15, bool), off, t, 3, 5, 1.0)[10]
+	t[10:] -= 15
 	off[3:6] = (0, 2_000, -2_000) # a slow recorder's own scatter: twice that is close enough
 	assert syncmatch.Ends(np.ones(15, bool), off, t, 3, 5, 1.0)[10]
 
@@ -318,6 +321,27 @@ def test_the_pulses_beyond_a_hole_are_this_recordings(there):
 	result = syncmatch.Match(up[there] / 1e6, SYNC, down[there] / 1e6)
 	out = np.flatnonzero(~there[:np.flatnonzero(there)[-1]]) # up to its last pulse: what the recorder saw after that, its edges don't say
 	assert np.array_equal(result["pulse"], np.flatnonzero(there)) and np.array_equal(result["missing"], out)
+
+
+@pytest.mark.parametrize("start_h,own_s,next_s", [(0, 80, 90), (0, 90, 80), (10, 80, 90), (10, 90, 80), (0, 600, 20), (10, 20, 600)])
+def test_a_short_file_with_two_recordings_of_one_seed_is_refused(start_h, own_s, next_s):
+	# Both are in one stretch of rises that is searched together: only the one with more pulses was placed, and the other's were
+	# "extra", whichever of them was this recording
+	up, down = (e / 1e6 - start_h * 3600 for e in syncmatch.SyncEdges(SYNC, (start_h * 3600 + max(own_s, next_s)) * 1e6))
+	own = (up > 0) & (up < own_s)
+	first = tuple(e / 1e6 for e in syncmatch.SyncEdges(SYNC, next_s * 1e6))
+	with pytest.raises(SystemExit, match="starts over in it"):
+		syncmatch.Match(np.r_[up[own], first[0] + own_s + 30], SYNC, np.r_[down[own], first[1] + own_s + 30])
+
+
+def test_one_pulse_after_a_long_hole_is_matched_though_the_clock_wandered():
+	# Two contacts of a pulse or two, minutes after the last, on a clock that gained 3 ms on its own line meanwhile
+	up, down = syncmatch.SyncEdges(SYNC, 900e6)
+	s = up / 1e6
+	there = (s < 300) | (s > 640) & (s < 641) | (s > 898.8)
+	rec = lambda us: us / 1e6 + 3e-3 * np.clip((us / 1e6 - 300) / 340, 0, 1)
+	result = syncmatch.Match(rec(up[there]), SYNC, rec(down[there]))
+	assert np.array_equal(result["pulse"], np.flatnonzero(there))
 
 
 @pytest.mark.parametrize("until_s", [None, 8 * 3600])

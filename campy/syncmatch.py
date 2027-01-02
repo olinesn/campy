@@ -76,6 +76,7 @@ FURTHEST_PULSES = 6_100_000 # or as far as so many of the shortest gaps reach, i
 # Pulses outside the stretch that gaps place in the plan are this recording's when a run of them is off its planned ones by one
 # amount (Ends): to this, or twice what the placed stretch itself scatters by, when a slow recorder's samples make that more
 CLOSE_US = 300.0
+WANDER_PPM, WANDER_US = 50.0, 10_000.0 # and one or two pulses on their own, to what a clock wanders in the hole before them, at most
 BACK_S = 10.0 # a recorder whose pulses go back this far in the plan holds two recordings of one seed
 # trigger.ino's hold: a sync edge due within GUARD us before a camera edge, or on it, waits until AFTER us after it
 HOLD_GUARD_US = 50
@@ -609,6 +610,18 @@ def Nearest(planned, board):
 	return k, board - planned[k]
 
 
+def StartsOver(rises, planned_us):
+	"""
+	Refuses (SystemExit) a file whose pulses (rises, in time order, and the planned time of each) go back in the plan: it holds
+	two recordings of one seed, and nothing in it says which of them is this one.
+	"""
+	back = np.maximum.accumulate(planned_us) - planned_us
+	if back.max() > BACK_S * 1e6:
+		raise SystemExit("This sync line starts over in it, by {:.1f} s: two recordings with one sync seed (syncSeed set in the "
+			"config) in one file, and nothing says which of them is this one. Cut the file between them, and match the part that is "
+			"this recording's.".format(rises[np.argmax(back > BACK_S * 1e6)]))
+
+
 def Between(placed_us, placed_s, rises):
 	"""
 	About where in board time (us) each rise is, from the few that gaps placed (at placed_us, their rises placed_s): straight
@@ -630,8 +643,8 @@ def Ends(ok, off_us, rises, first, last, max_gap_s):
 	pulses too, and before its start the last one's: one in six of those is within 50 ms of some planned pulse, by chance.
 	This recording's are all off theirs by one amount. So of the rises outside the stretch that gaps placed (first to last:
 	Anchors) and what goes straight on from it, each run, with no gap longer than the plan's, counts when most of it is off by
-	the same; one or two rises on their own, when that is what the run before them was off by. off_us: how far each rise is from
-	its planned pulse.
+	the same; one or two rises on their own, when that is about what the run before them was off by (a clock wanders: WANDER_PPM
+	of the time between them). off_us: how far each rise is from its planned pulse.
 	"""
 	ok = ok.copy()
 	placed = np.arange(first, last + 1)[ok[first:last + 1]]
@@ -641,15 +654,16 @@ def Ends(ok, off_us, rises, first, last, max_gap_s):
 			continue
 		apart = np.abs(np.diff(rises[np.r_[edge, side]])) > 1.5 * max_gap_s # side[i] is that far from the rise before it
 		near = placed[:5] if edge == first else placed[-5:]
-		off = float(np.median(off_us[near])) if len(near) else 0.0
+		off, at = float(np.median(off_us[near])) if len(near) else 0.0, rises[edge]
 		for run in np.split(side, np.flatnonzero(apart[1:]) + 1):
 			if run[0] != side[0] or apart[0]:
-				by = float(np.median(off_us[run])) if len(run) > 2 else off
-				if 2 * (np.abs(off_us[run] - by) <= close).sum() <= len(run):
+				by, to = (float(np.median(off_us[run])), close) if len(run) > 2 else (off, close + min(WANDER_US, WANDER_PPM * abs(
+					rises[run[0]] - at)))
+				if 2 * (np.abs(off_us[run] - by) <= to).sum() <= len(run):
 					ok[run] = False
 					continue
 			if ok[run].any():
-				off = float(np.median(off_us[run[ok[run]]]))
+				off, at = float(np.median(off_us[run[ok[run]]])), rises[run[-1]]
 	return ok
 
 
@@ -677,9 +691,11 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 		good = np.ones(len(rises), bool)
 	use = np.flatnonzero(good)
 
-	def Place(planned, agree=1):
+	furthest_us = min(FURTHEST_S * 1e6, FURTHEST_PULSES * sync["min_gap_ms"] * 1000)
+
+	def Place(planned, agree=1, of=None):
 		gaps = Gaps(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], len(planned)) # gaps[k]: the one that ends at pulse k
-		return Anchors(rises[use], planned, gaps, sync, max_rate_error, agree)
+		return Anchors(rises[use] if of is None else of, planned, gaps, sync, max_rate_error, agree)
 
 	def Reach(planned, pairs, rates): # about when the recorder's last pulse fell, board us, and a second more
 		i, k = pairs[0]
@@ -691,18 +707,11 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	planned, _ = SyncEdges(sync, until_us)
 	pairs, rates = Place(planned)
 	if not said:
-		at, furthest_us = planned, min(FURTHEST_S * 1e6, FURTHEST_PULSES * sync["min_gap_ms"] * 1000)
+		at = planned
 		if not pairs: # nowhere in it. So far on, chance alone can place a window or two: three must agree
 			at = PlannedRises(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], furthest_us)
 			pairs, rates = Place(at, agree=3)
-		elif pairs[0][0] + len(use) - 1 - pairs[-1][0] > 2 * Window(int(sync["min_gap_ms"]), int(sync["max_gap_ms"])):
-			# More on the line than what the plan places: another recording's pulses, or this train's from further on, as in a late
-			# file of a recorder left running into the next recording of the same seed
-			far = PlannedRises(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], furthest_us)
-			more, more_rates = Place(far, agree=3)
-			if more and far[max(k for _, k in more)] > until_us:
-				at, pairs, rates = far, more, more_rates
-		needed = max(Reach(at, pairs, rates), at[max(k for _, k in pairs)] + 1e6) if pairs else 0
+		needed = Reach(at, pairs, rates) if pairs else 0
 		if needed > until_us: # the plan ended before the recorder's pulses did
 			planned, _ = SyncEdges(sync, needed)
 			pairs, rates = Place(planned)
@@ -714,11 +723,7 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	idx = np.array([use[i] for i, k in pairs])
 	pk = np.array([k for i, k in pairs])
 	first, last = pairs[0][0], pairs[-1][0] # of the rises used, the ones at either end that gaps placed
-	back = np.maximum.accumulate(planned[pk]) - planned[pk]
-	if back.max() > BACK_S * 1e6:
-		raise SystemExit("This sync line starts over in it, by {:.1f} s: two recordings with one sync seed (syncSeed set in the "
-			"config) in one file, and nothing says which of them is this one. Cut the file between them, and match the part that is "
-			"this recording's.".format(rises[idx[np.argmax(back > BACK_S * 1e6)]]))
+	StartsOver(rises[idx], planned[pk])
 	tol_us = sync["min_gap_ms"] * 1000 / 4
 	line_us = 100.0 if line_us is None else float(line_us)
 
@@ -750,10 +755,21 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 				pulse[best[pulse[i]]] = -1
 			best[pulse[i]] = i
 		m = pulse >= 0
+		if m.sum() <= run:
+			raise SystemExit("Too few sync pulses to match: only {} of its {} fit the plan (seed {}).".format(int(m.sum()), len(use),
+				sync["seed"]))
 		board_s, rec_s = planned[pulse[m]] / 1e6, rises[use][m]
 		if round_ == 0:
 			seg = Fits(board_s, rec_s)
 		cmap = ClockMap.Fit(board_s, rec_s, seg)
+	left = use[pulse < 0]
+	if len(left) > 2 * run: # more on the line than this recording's. This train again, from further on or from its start?
+		whole = planned if said else PlannedRises(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], furthest_us)
+		again, _ = Place(whole, agree=3, of=rises[left])
+		if again:
+			at = np.r_[rises[use][m], rises[left][[i for i, _ in again]]]
+			order = np.argsort(at, kind="stable")
+			StartsOver(at[order], np.r_[planned[pulse[m]], whole[[k for _, k in again]]][order])
 	mode = "line" if seg is None else "segments"
 	all_pulse = np.full(len(rises), -1, np.int64)
 	all_pulse[use] = pulse
