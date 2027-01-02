@@ -1217,6 +1217,10 @@ def test_a_camera_ready_after_the_timeout_joins_the_pulses_and_is_placed_where_i
 	ev = [json.loads(l) for l in open(out + ".events.jsonl")]
 	assert len([e for e in ev if e["kind"] == "cameras_start"]) == 1
 	assert [e["frames"] for e in ev if e["kind"] == "cameras_end"] == [frames]
+	# Where the pulses ended, as campy-labsync reads it from this log: a recorder's pulses are due until then, and no longer
+	from campy import labsync
+	sync = dict(t0_board_us=cams["t0_board_us"], frame_period_us=cams["period_us"])
+	assert labsync.TriggerRan(str(folder), sync, None)["end"] == frames * cams["period_us"]
 	assert [key for key, _, _ in alerts] == ["session/campy-box-cameras"]
 	# The task with the first pulse, as with every camera (frame 2 on a very busy test computer)
 	assert [e for e in ev if e["kind"] == "state"][0]["first_frame"] in (1, 2)
