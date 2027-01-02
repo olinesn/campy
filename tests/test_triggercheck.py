@@ -906,17 +906,25 @@ def test_two_uneven_pauses_are_together_as_long_as_they_were(tmp_path):
 
 
 @pytest.mark.parametrize("bout", [1, 2, 5])
-@pytest.mark.parametrize("periods", [1, 2, 20, 20.5])
-def test_a_stretch_of_late_frames_moves_no_camera(tmp_path, periods, bout):
-	# 10 s of pulses every 5 minutes, and CamB's frames of one of them all reached the computer late: by them its pause before is
-	# that much longer than CamA's, which its own clock denies. (Where such frames put its first one is another matter.)
-	paused_cameras(tmp_path, {600 * i - 1: 18000.5 for i in range(1, 6)}, {"CamA": [], "CamB": []}, n=3600)
+@pytest.mark.parametrize("periods", [0.3, 0.7, 0.85, 1, 1.3, 2, 20, 20.5])
+@pytest.mark.parametrize("pause", [18000.5, 216000.3])
+def test_a_stretch_of_late_frames_moves_no_camera(tmp_path, pause, periods, bout):
+	# 10 s of pulses every 5 minutes, or every hour, and CamB's frames of one of them all reached the computer late: by them its
+	# pause before is that much longer than CamA's, which its own clock denies. (Where such frames put its first one is another
+	# matter.)
+	paused_cameras(tmp_path, {600 * i - 1: pause for i in range(1, 6)}, {"CamA": [], "CamB": []}, n=3600)
 	late = np.load(tmp_path / "CamB" / "hosttimes.npy")
 	late[600 * bout:600 * bout + 600] += int(periods * PERIOD * 1e9)
 	np.save(tmp_path / "CamB" / "hosttimes.npy", late)
 	align.Run(str(tmp_path), log=lambda *_: None)
 	a, b = ([int(r["trigger"]) for r in aligned(tmp_path, name)] for name in ("CamA", "CamB"))
 	assert len({x - y for x, y in zip(a, b)}) == 1
+
+
+def test_a_pause_shorter_than_two_periods_is_as_long_for_a_camera_that_missed_a_pulse_beside_it(tmp_path):
+	# 1.6 periods, twice: 2 and 1. CamB lacks the pulse after each, and sees 2.6: once 3, then 2
+	_, kept = paused_cameras(tmp_path, {300: 1.6, 500: 1.6}, {"CamA": [], "CamB": [301, 501]})
+	all_as_one(tmp_path, kept)
 
 
 # ------------------------------------------------------------------ the files
