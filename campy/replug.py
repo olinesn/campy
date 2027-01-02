@@ -113,8 +113,9 @@ def Signs(cam):
 	common = float(exact.mean()) > COMMON
 	late = np.asarray(host[:n] - host[0], float) / 1e9 - (cam["t"][:n] - cam["t"][0])
 	some, rows = max(1, int(STALL_S * rate)), []
-	for row in (np.flatnonzero((exact | (numbers > 1)) & (np.diff(host[:n]) > LEAST_S * 1e9)) + 1).tolist():
-		later = float(late[row:row + some].min() - late[max(0, row - some):row].min())
+	may = (np.flatnonzero((exact | (numbers > 1)) & (np.diff(host[:n]) > LEAST_S * 1e9)) + 1).tolist()
+	for before, row, after in zip([0] + may, may, may[1:] + [n]):
+		later = float(late[row:min(after, row + some)].min() - late[max(before, row - some):row].min())
 		if later > LEAP_S or exact[row - 1] and step[row - 1] > 1:
 			rows.append(dict(row=row, seconds=None, exact=bool(exact[row - 1]), common=common))
 	return rows

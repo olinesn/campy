@@ -672,8 +672,10 @@ def _Counted(cam, s, x, d, record, row, clocks=0.0, slack=0.0):
 	at = int(np.searchsorted(s.at, x[int(np.argmax(np.abs(d) >= min(most, SLIP + more)))]))
 	first = int(cam["frame"][min(row + at, len(cam["frame"]) - 1)])
 	what = "its own count of the pulses and that of {} come {:.0f} apart".format(record.by, max(abs(end), most))
-	by_itself = (s.own[-1] - s.own[0]) / record.period_s - counted # by its own clock alone, arrivals aside
-	if min(abs(end), abs(by_itself)) >= APART + CLOCKS * counted + slack and s.steady:
+	# By its own clock alone, arrivals aside; and not across a time it was unplugged whose pulses nothing could count (Replugged)
+	edges = [0] + [j["row"] - row for j in cam.get("joins", ()) if not j["sure"] and 0 < j["row"] - row < len(s.k)] + [len(s.k)]
+	by_itself = max(abs((s.own[b - 1] - s.own[a]) / record.period_s - (s.k[b - 1] - s.k[a])) for a, b in zip(edges, edges[1:]))
+	if min(abs(end), by_itself) >= APART + CLOCKS * counted + slack and s.steady:
 		_Say(cam, REFUSED, "{}: {}".format(_Rates(cam, record.period_s, record.by), what), first)
 	else:
 		_Say(cam, UNCONFIRMED, what, first)

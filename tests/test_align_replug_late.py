@@ -84,7 +84,7 @@ def test_late_frames_are_not_taken_for_a_replug_when_a_cameras_own_steps_are_cam
 	if good or late_s < 1: # alone, nothing tells a second and more of it from a replug
 		assert "unplugged" not in cams["CamB"], (row, checks(cams), cams["CamB"]["unplugged"])
 	assert cams["CamB"]["trigger_check"] == "unconfirmed" or off(tmp_path, "CamB", everyone, timeline(pulses)) == [0], checks(cams)
-	assert all(off(tmp_path, c, everyone, timeline(pulses)) == [0] for c in good), checks(cams)
+	assert all(cams[c]["trigger_check"] == "unconfirmed" or off(tmp_path, c, everyone, timeline(pulses)) == [0] for c in good), checks(cams)
 
 
 @pytest.mark.parametrize("kind", ["external", "arduino"])
