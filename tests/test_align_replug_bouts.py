@@ -18,7 +18,7 @@ from test_align_replug_breaks import closed as totals
 from test_triggercheck import FPS, bout_pulses, camera, pico_record
 
 
-def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078, after=None, closed=False):
+def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078, after=None, closed=False, good_lag_s=0.007):
 	"""
 	A recording with a Pico in which Back was unplugged: gone [(its last frame before, its first back)], places in the pulses.
 	late: (which of those times, for how long before it its frames came late (s), by how much (s)). good: each other camera's places.
@@ -27,7 +27,7 @@ def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=
 	pulses = bout_pulses(bouts)
 	places = {"Cam{}".format(i): np.asarray(p) for i, p in enumerate(good)}
 	for i, (name, p) in enumerate(places.items()):
-		camera(root, name, pulses[p - 1], ppm=0.0, jitter_s=1e-6, lag_s=0.007, seed=i, pc_ppm=pc_ppm)
+		camera(root, name, pulses[p - 1], ppm=0.0, jitter_s=1e-6, lag_s=good_lag_s, seed=i, pc_ppm=pc_ppm)
 	had = np.ones(len(pulses), bool) if had is None else had
 	had[:begins - 1] = False
 	number = lambda place: int(np.searchsorted(places["Cam0"], place, side="right")) if places else None
@@ -104,9 +104,10 @@ def test_without_late_frames_the_only_camera_passes(tmp_path, bouts, gone, pc_pp
 	([(120, 5.0), (120, 10.0), (279, 15.0)], [(326, 447)], [np.arange(1, 520)], np.isin(np.arange(1, 520), np.r_[1, 50:251], invert=True)),
 	([(120, 5.0), (120, 10.0)], [(75, 122)], [np.arange(1, 241)], np.isin(np.arange(1, 241), [1, 240], invert=True))],
 	ids=["it stopped before the last pulse", "no camera has every pulse", "it lacks the first and the last pulse", "it lacks 200 more", "into the next bout"])
-def test_another_camera_that_counted_all_through_is_enough(tmp_path, bouts, gone, good, had):
+@pytest.mark.parametrize("lag_s, good_lag_s", [(0.0137, 0.007), (0.0118, 0.002)])
+def test_another_camera_that_counted_all_through_is_enough(tmp_path, bouts, gone, good, had, lag_s, good_lag_s):
 	# What the random search found doubted for nothing: its frames take half a period longer, and it lacks the pulse that would say where it is
-	cams, off = recorded(tmp_path, bouts, gone, good=good, had=had, lag_s=0.0137)
+	cams, off = recorded(tmp_path, bouts, gone, good=good, had=had, lag_s=lag_s, good_lag_s=good_lag_s)
 	assert {c["trigger_check"] for c in cams.values()} == {"passed"} and len(off["Back"]) == 1, (off, checks(cams))
 
 

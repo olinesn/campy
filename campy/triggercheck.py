@@ -942,7 +942,8 @@ def _Borne(cams, found, times, runs, period, early, settled):
 				seen = [Later(i, o, part[1], r) for r in range(row, last + 1, max(1, (last - row) // 20))]
 				beside += [min((than for than, known in seen if known), key=abs, default=None)]
 			if None not in beside and max(map(abs, beside)) < BRIEF:
-				said.append(abs(beside[0] - beside[1]) >= UNSURE or max(map(abs, beside)) >= ALIKE)
+				# Put a pulse aside to make up for it, they seem to have moved by less: then one of the two is most of a period
+				said.append(abs(beside[0] - beside[1]) >= (UNSURE if max(map(abs, beside)) < ALIKE else ARRIVALS_S / period))
 		return sum(said) > len(said) / 2
 
 	for i, c in enumerate(cams):
