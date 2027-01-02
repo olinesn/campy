@@ -107,8 +107,10 @@ def Signs(cam):
 	step, numbers = np.diff(cam["t"]), np.diff(cam["frame"])
 	exact = np.abs(step * rate - numbers) < EXACT
 	common = float(exact.mean()) > COMMON
-	# The last second's frames can lack their arrival times, or all can: then by a step of over a second alone
-	blind = [dict(row=row, seconds=None, exact=True, common=common) for row in (np.flatnonzero(exact & (step > 1)) + 1).tolist() if row >= n]
+	# The last second's frames can lack their arrival times, or all can: then by a step of over a second alone, or one over frames
+	# that campy dropped. Either is in doubt (Unsaid)
+	blind = [dict(row=row, seconds=None, exact=bool(exact[row - 1]), common=common) for row in (np.flatnonzero((exact | (numbers > 1)) &
+		(step > 1)) + 1).tolist() if row >= n]
 	if n < 2:
 		return blind
 	step, numbers, exact = step[:n - 1], numbers[:n - 1], exact[:n - 1]
@@ -152,8 +154,8 @@ def _Gone(cam, before, after, others):
 	later = (b - a - float(t[row] - t[row - 1])) * rate # frames
 	if not (left and back):
 		return UNSEEN
-	if later < TOLD_BY:
-		return GONE # or not: it comes to the same triggers
+	if later < TOLD_BY: # too few frames to tell by; but under half of one, it comes to the same triggers
+		return GONE if later < WHOLE else EITHER
 	pause = row + int(np.argmax(np.append(np.diff(t[row:after[1]]) * rate > max(SHORT, later / 4), True))) # its first long step since
 	said, numbered = [], False
 	for o in others:
