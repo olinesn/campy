@@ -180,6 +180,26 @@ ffmpeg -i 0.mp4 -c copy -tag:v hvc1 0-hvc1.mp4
 ```
 A copy of a libx265 video keeps its open GOPs: QuickTime still refuses it, Safari's engine showed a broken picture for the frame before a keyframe, and MATLAB reads it in order but, asked for that frame, gives the keyframe.
 
+## H.265 on an ARM computer's CPU
+This is about `codec: "h265"` with `gpuID: -1` on a computer with an ARM processor (`uname -m` says `aarch64` or `arm64`). It isn't about `gpuMake: "jetson"`, which uses the Jetson's own video encoder, or about `h264`.
+
+x265 4.3, which imageio-ffmpeg's ffmpeg 9.0.2 for ARM Linux has, can leave a small block of the picture as it was. An 8x8 block that goes from black to white, or back, stays as it was a frame before, and nothing reports an error. It happens in x265's *early skip*, a shortcut that takes a block for unchanged. campy turns that off on ARM (`early-skip=0`), at every preset.
+
+| `preset` | Wrong blocks before, of 1,536,000 | With `early-skip=0` | Encoding speed | File size |
+|---|---|---|---|---|
+| `fast` (campy's default) | 0 | 0 | the same | the same |
+| `ultrafast` | 500 | 0 | −19% | +7 to 9% |
+| `superfast` | 550 | 0 | −20% | +11 to 13% |
+| `veryfast` | 666 | 0 | −26 to 27% | +5 to 6% |
+| `faster` | 762 | 0 | −28 to 29% | +6 to 7% |
+| `medium` | 123 | 0 | −25% | +0 to 2% |
+
+Measured on a Jetson AGX Orin on 1 January 2027. The wrong blocks are from a harsh test pattern: 8 clips of 150 frames full of black and white blocks that flash. Speed and size are from real footage of mice (2 cameras, 300 frames of 1280x1024 each, quality 21).
+
+- **Recordings made before this.** With the default preset nothing changes: its video is the same, pixel for pixel. With another preset, footage of mice had no wrong block in 600 frames. What could have one is something small that jumps by about 160 gray levels or more from one frame to the next, such as an LED that flashes.
+- **`campy-encode-sweep` measured earlier** on an ARM computer, for `libx265` at a preset other than `fast`, says the computer keeps up with more cameras than it now does. Run it again.
+- **Not tested:** a Mac with an Apple chip (campy turns early skip off there too), x265 versions other than 4.3, and presets slower than `medium`.
+
 ## Scaling the number of cameras
 Change `numCams`; nothing else in a config has to depend on it. A setting can be one value for every camera, or a list with one value per camera. A list longer than `numCams` uses its first items, so a config written for 8 cameras also runs 4. `configs/campy_config_flir_usb3.yaml` is an example.
 
