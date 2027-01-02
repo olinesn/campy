@@ -563,7 +563,11 @@ def Known(to):
 	What this computer noted of the shared folder to when it last found it (Seen), and elsewhere when it ever was. None: never
 	found, as far as is known.
 	"""
-	return Ledger()["found"].get(Key(to))
+	ledger = Ledger()
+	if Key(to) in ledger["found"]:
+		return ledger["found"][Key(to)]
+	before = [e for e in ledger["stored"] if Same(e["to"], to)] # stored there by a campy that kept no such notes yet
+	return {"elsewhere": any(not e.get("own_disk", True) for e in before)} if before else None
 
 
 def Free(to):
@@ -1135,7 +1139,8 @@ def MoveWaiting(old, new, now=time.time, say=print):
 		entry = next((e for e in reversed(stored) if Same(e["to"], new) and e.get("recording") == RecordingId(item) and e.get(
 			"calibration_sha256") == item["calibration_sha256"]), None)
 		say("{}: {}".format(item["name"], "waits for {}: {}".format(waits["to"], Why(waits)) if waits else "done" if entry is None else
-			"{} {}".format("stored in" if entry["kind"] == "store" else "not good enough, and said so in", ", ".join(entry["where"]) or new)))
+			"{} {}".format("stored in" if entry["kind"] == "store" else "not good enough, and said so in", (", ".join(entry["where"]) or new) + (
+			OWN_DISK if entry.get("own_disk") else ""))))
 	stuck = not Same(old, new) and any(Same(i["to"], old) for i in left.values())
 	if stuck or failed:
 		say("Not {}: {}. Then run this again".format("all moved" if stuck else "all done", "; ".join("{}: {}".format(type(e).__name__,

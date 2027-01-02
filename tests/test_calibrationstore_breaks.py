@@ -406,8 +406,8 @@ def test_after_a_move_to_a_new_server_the_panels_command_sends_what_waits_there(
 	capsys.readouterr()
 	Command(text)
 	said = capsys.readouterr().out
-	assert "{}: stored in {}\n".format(LATER, new / LATER) in said and "{}: not good enough, and said so in {}\n".format(NAME, new /
-		NAME) in said
+	assert "{}: stored in {} (which is on this computer's own disk: is the share connected?)\n".format(LATER, new / LATER) in said
+	assert "{}: not good enough, and said so in {} (which".format(NAME, new / NAME) in said
 	assert Good(new) == [LATER] and store.Waiting() == [] and store.Lines(str(new))[0][0] != "warn" or "own disk" in store.Lines(
 		str(new))[0][1]
 	assert calibrate.Main([str(share), "--move-waiting-to", str(new)]) == 1 # nothing waits for it any more
@@ -734,6 +734,32 @@ def test_a_whole_copy_takes_a_damaged_ones_place_in_the_outbox(tmp_path, calibra
 		pass
 	Make(folder, calibrat3, share)
 	assert [store.Intact(i) for i in store.Waiting()] == [True]
+
+
+@POSIX
+@pytest.mark.parametrize("now", ["away", "its empty folder is left"])
+def test_a_share_that_an_earlier_campy_stored_in_was_found_too(tmp_path, calibrat3, monkeypatch, now):
+	# Its ledger has what was stored, and no notes of the folders (found by the architect's review, 1 January 2027)
+	share, server, left, new = tmp_path / "calibrations", Folder(tmp_path, "server"), Folder(tmp_path, "left"), Folder(tmp_path, "new")
+	clock, folder = Clock(), Recorded(tmp_path)
+	OnItsOwnDisk(monkeypatch, left)
+	os.symlink(server, share)
+	Make(folder, calibrat3, share, clock)
+	store.Write(store.LedgerFile(), {"schema": 1, "stored": store.Stored()})
+	share.unlink()
+	if now != "away":
+		os.symlink(left, share)
+	calibrat3.fails = "too few views"
+	Make(folder, calibrat3, share, clock)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(new)).Step()
+	assert [i["to"] for i in store.Waiting()] == [str(share)] and Names(new) == Names(left) == []
+	if now != "away":
+		share.unlink()
+	os.symlink(server, share)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(new)).Step()
+	assert Good(server) == [] and store.Waiting() == []
 
 
 def test_a_folder_that_is_not_there_is_not_noted_as_found_by_hand(tmp_path, calibrat3, share):
