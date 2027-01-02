@@ -1276,6 +1276,50 @@ def test_the_command(tmp_path, capsys):
 	assert match.Main([str(tmp_path)]) == 0 and "frame i the same trigger in all" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("names", [("00", "01", "02"), ("1_1", "1_2", "1_10"), ("0x1", "1e3", "007")])
+def test_a_cameras_name_is_never_taken_for_a_number(tmp_path, names):
+	# "00" became 0: that camera was said to have recorded nothing, and with --leave-out 00 it was matched all the same, while
+	# matched.json said that it was left out (red team, 30 December 2026)
+	for name in names:
+		Camera(tmp_path, name, All(30))
+	(tmp_path / "session.json").write_text(json.dumps({"schema": 1, "cameras": [{"name": n} for n in names]}))
+	assert sorted(Aligned(tmp_path)["cameras"]) == sorted(names)
+	assert sorted(Match(tmp_path)[1]["cameras"]) == sorted(names)
+	_, made, _ = Match(tmp_path, leave_out=[names[0]], force=True)
+	assert sorted(made["cameras"]) == sorted(names[1:]) and list(made["cameras_not_matched"]) == [names[0]]
+	assert not (tmp_path / "matched" / names[0]).exists()
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_a_calibration_video_in_two_files_is_matched_once_joined_as_told(tmp_path, closed):
+	# Its ffmpeg was restarted. The files are in calibration_images/, and segments.csv, in the camera's folder, has their names
+	# only: the join that campy-match told people to run never found them (red team, 30 December 2026)
+	root = tmp_path / "rec"
+	for name in ("Camera0", "Camera1"):
+		folder = Camera(root, name, All(30), video="0-calibration.mp4", encode=False, **({} if closed else {"framesWritten": None}))
+		images = folder / "calibration_images"
+		images.mkdir()
+		parts = [All(30)] if name == "Camera0" else [All(15), All(30)[15:]]
+		for k, part in enumerate(parts):
+			Encode(images / ("0-calibration.mp4" if not k else "0-calibration.part2.mp4"), [Picture(n) for n in part])
+	segments.Write(str(root / "Camera1"), [dict(file="0-calibration.mp4", first_frame=1, last_frame=15, frames=15, lost=0,
+		ended="ffmpeg stopped"), dict(file="0-calibration.part2.mp4", first_frame=16, last_frame=30, frames=15 if closed else None,
+		lost=0, ended="the recording ended")])
+	Aligned(root)
+	if closed:
+		with pytest.raises(match.MatchError, match="--only join"):
+			Match(root)
+	assert post.Run(str(root), {}, only=["join"], force=not closed, keep_awake=False)["join"][0] == "done" # as it says
+	joined = root / "Camera1" / "calibration_images" / "0-calibration.joined.mp4"
+	assert Numbers(joined) == All(30)
+	from campy import calibrate, videoread
+	assert calibrate.CalibrationVideos(str(root))["Camera1"] == str(joined)
+	assert videoread.FindVideos([str(root / "Camera1")]) == [str(joined)] # not its parts beside it
+	if closed:
+		Match(root)
+		assert Numbers(root / "matched" / "Camera1" / "0-calibration.matched.mp4") == All(30)
+
+
 # ------------------------------------------------------------------ the step after a recording
 
 def test_the_step_is_off_unless_asked_and_its_copies_go_with_the_recording(tmp_path):
