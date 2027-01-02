@@ -17,7 +17,7 @@ from test_align_replug_breaks import checks, run
 from test_triggercheck import FPS, bout_pulses, camera, pico_record
 
 
-def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078):
+def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078, after=None):
 	"""
 	A recording with a Pico in which Back was unplugged: gone [(its last frame before, its first back)], places in the pulses.
 	late: (which of those times, for how long before it its frames came late (s), by how much (s)). good: each other camera's places.
@@ -40,6 +40,10 @@ def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=
 		host, edge = np.load(root / "Back" / "hosttimes.npy"), gone[which][0]
 		host[(mine <= edge) & (pulses[mine - 1] > pulses[edge - 1] - since)] += int(by * 1e9)
 		np.save(root / "Back" / "hosttimes.npy", np.maximum.accumulate(host))
+	if after is not None: # (for how long after it was back (s), by how much (s)) its frames came late
+		host, back = np.load(root / "Back" / "hosttimes.npy"), gone[0][1]
+		host[(mine >= back) & (pulses[mine - 1] < pulses[back - 1] + after[0])] += int(after[1] * 1e9)
+		np.save(root / "Back" / "hosttimes.npy", host)
 	pico_record(root, bouts)
 	cams = run(root)
 	true = np.rint(pulses * FPS).astype(int) + 1
@@ -103,6 +107,13 @@ def test_gone_and_back_in_one_bout_that_another_camera_counted_through(tmp_path,
 def test_late_before_it_went_in_one_bout_that_another_camera_counted_through(tmp_path, by):
 	# As late as the pulses that are then missing from its count: by the other camera's frames, both before and after look right
 	right_or_said(*recorded(tmp_path, [(120, 5.0), (240, 7207.0)], [(180, 275)], (0, 2.0, by), good=[np.arange(1, 361)]))
+
+
+def test_put_past_the_last_pulse_of_its_bout_it_is_not_borne_out(tmp_path):
+	# Once it was back its frames took 20 ms longer for a while, more than a period: one pulse too far, and the last of them past the bout's end
+	bouts = [(300, 5.0), (600, 310.0), (300, 7520.0)]
+	cams, off = recorded(tmp_path, bouts, [(128, 365)], good=[np.arange(1, 1201)], after=(20.0, 0.02))
+	assert cams["Back"]["trigger_check"] == "unconfirmed", (off, checks(cams))
 
 
 def test_gone_twice_and_back_for_part_of_a_bout_beside_another_camera(tmp_path):
