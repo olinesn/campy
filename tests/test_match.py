@@ -508,7 +508,7 @@ def test_the_disk_is_looked_at_while_a_whole_video_is_read_too(tmp_path, monkeyp
 	monkeypatch.setattr(match, "LOOK_EVERY_S", 0.05)
 	with pytest.raises(match.MatchError, match="less than 3 GB free: nothing kept"):
 		Match(tmp_path)
-	assert len(started) == 1 and started[0].wait(10) is not None # ended
+	assert len(started) == 1 and started[0].wait(10) != 0 # at once: ended before its read was done
 	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json"]
 
 
@@ -727,7 +727,7 @@ def test_a_table_that_a_person_wrote_into_is_never_deleted(tmp_path, monkeypatch
 	monkeypatch.setattr(post.os, "replace", replace)
 	text, _, said = Match(tmp_path, force=True)
 	assert (tmp_path / match.REPLACED / "frames.csv").read_bytes() == scored
-	assert "frames.csv (changed since)" in text and any("kept there" in s for s in said)
+	assert "frames.csv (changed since" in text and any("kept there" in s for s in said)
 
 
 @pytest.mark.skipif(sys.platform == "win32" or getattr(os, "geteuid", lambda: 0)() == 0, reason="a folder it can't list")
@@ -779,6 +779,120 @@ def test_what_gets_the_name_is_the_set_this_run_made(tmp_path, what):
 	finally:
 		for p in second:
 			p.communicate("\n\n", timeout=60)
+
+
+@pytest.mark.parametrize("since", ["deleted", "another run's", "another run's, and one of this run's copies got in"])
+def test_a_run_whose_folder_was_taken_away_writes_nothing_more(tmp_path, since):
+	# It made the folder again, or put its copies among the other's; and that one named them matched with its own (red team, 1
+	# January 2027)
+	Three(tmp_path)
+	Aligned(tmp_path)
+	writing = tmp_path / match.WRITING
+
+	def log(text):
+		if text.startswith("Camera1: "):
+			shutil.rmtree(writing)
+			if since != "deleted": # by a campy-match at another computer, with two of the cameras
+				writing.mkdir()
+				(writing / match.OWNER).write_text(json.dumps({"host": "another"}))
+	with pytest.raises(match.MatchError, match="isn't the folder this run made any more"):
+		match.Run(str(tmp_path), log=log)
+	assert writing.exists() == (since != "deleted")
+	if since == "deleted":
+		return
+	assert sorted(p.name for p in writing.iterdir()) == [match.OWNER]
+	if since.endswith("got in"):
+		shutil.rmtree(writing)
+
+		def late(text):
+			if text.startswith("Camera1: "):
+				(writing / "Camera2").mkdir()
+				(writing / "Camera2" / "0.matched.mp4").write_bytes(b"another run's")
+		with pytest.raises(match.MatchError, match="didn't make .Camera2/0.matched.mp4"):
+			match.Run(str(tmp_path), leave_out=["Camera2"], log=late)
+		assert not (tmp_path / "matched").exists()
+
+
+def test_the_table_of_a_set_that_does_not_say_what_it_was_stops_it(tmp_path):
+	# One made on dev between 29 December 2026 and 2 January 2027: whether somebody wrote into it isn't known
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	path = tmp_path / "matched" / "matched.json"
+	made = json.loads(path.read_text())
+	del made["frames_csv_sha256"]
+	path.write_text(json.dumps(made))
+	with pytest.raises(match.MatchError, match="didn't make .frames.csv"):
+		Match(tmp_path, force=True)
+
+
+def test_a_disk_that_is_full_as_it_begins_leaves_nothing_behind(tmp_path, monkeypatch):
+	Three(tmp_path)
+	Aligned(tmp_path)
+
+	def full(content, f, **k):
+		if isinstance(content, dict) and "run" in content:
+			raise OSError(28, "No space left on device")
+		return dump(content, f, **k)
+	dump = match.strictjson.dump
+	with monkeypatch.context() as m:
+		m.setattr(match.strictjson, "dump", full)
+		with pytest.raises(match.MatchError, match="No space left"):
+			Match(tmp_path)
+	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json"]
+	Match(tmp_path)
+
+
+def test_something_else_called_matched_as_the_copies_are_replaced_is_said_with_where_they_are(tmp_path, monkeypatch):
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	real = os.replace
+
+	def replace(src, dst):
+		if os.path.basename(src) == match.WRITING:
+			(tmp_path / "matched").mkdir()
+			(tmp_path / "matched" / "notes.txt").write_text("mine")
+			raise OSError(39, "Directory not empty", str(dst))
+		real(src, dst)
+	monkeypatch.setattr(post.os, "replace", replace)
+	with pytest.raises(match.MatchError, match="they are in .*" + re.escape(match.REPLACED)):
+		Match(tmp_path, force=True)
+	assert (tmp_path / match.REPLACED / "Camera0" / "0.matched.mp4").exists() and (tmp_path / "matched" / "notes.txt").exists()
+
+
+@pytest.mark.parametrize("words", ["No space left on device", "Disk quota exceeded"])
+def test_no_room_by_ffmpegs_own_word_is_that_and_no_reason_to_re_encode(tmp_path, monkeypatch, words):
+	# A quota, say, which the disk's free space doesn't show
+	Three(tmp_path)
+	Aligned(tmp_path)
+	real = subprocess.Popen
+
+	def popen(command, **k):
+		if "+faststart" in command:
+			command = [sys.executable, "-c", "import sys; sys.exit('av_interleaved_write_frame(): {}')".format(words)]
+		return real(command, **k)
+	monkeypatch.setattr(match.subprocess, "Popen", popen)
+	said = []
+	with pytest.raises(match.NoRoom, match=words):
+		match.Run(str(tmp_path), log=said.append)
+	assert not any("re-encoding" in s for s in said)
+
+
+def test_every_ffmpeg_is_started_by_the_thread_that_called(tmp_path, monkeypatch):
+	# One started in another waited for good, when a Ctrl-C had come just as the main thread started one (red team)
+	import threading
+	Three(tmp_path)
+	Camera(tmp_path, "Camera3", All(30, 11))
+	Aligned(tmp_path)
+	real, threads = subprocess.Popen, set()
+
+	def popen(*a, **k):
+		threads.add(threading.current_thread())
+		return real(*a, **k)
+	monkeypatch.setattr(subprocess, "Popen", popen)
+	Match(tmp_path)
+	assert threads == {threading.current_thread()}
 
 
 def test_ctrl_c_as_the_new_copies_wait_for_their_name_keeps_the_earlier_set(tmp_path, monkeypatch):

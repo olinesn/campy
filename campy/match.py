@@ -40,7 +40,7 @@ SAMPLES of its pixels. The folder gets its name only once every camera's copy ha
 writes it (Claim), and --force replaces only what campy-match itself made (Strangers, Clear).
 """
 
-import argparse, csv, glob, hashlib, os, platform, shutil, subprocess, sys, tempfile, threading, time, uuid
+import argparse, csv, glob, hashlib, os, platform, re, shutil, subprocess, sys, tempfile, threading, time, uuid
 
 import numpy as np
 import psutil
@@ -311,35 +311,48 @@ def Wait(proc, tick):
 def Watched(read, path, tick):
 	"""
 	read()'s result: it has an ffmpeg read the whole video path, which takes minutes for a long one. tick() is asked every
-	LOOK_EVERY_S meanwhile, and ends that ffmpeg when it raises.
+	LOOK_EVERY_S meanwhile, in a thread of its own, and ends that ffmpeg when it raises. (Every ffmpeg is started in the calling
+	thread: a Ctrl-C as one is, is lost in Python's own locks, and would leave one started in another thread waiting for good.)
 	"""
-	out, failed = [], []
+	done, failed = threading.Event(), []
 
-	def run():
-		try:
-			out.append(read())
-		except Exception as e:
-			failed.append(e)
-	thread = threading.Thread(target=run, name="campy-match reading", daemon=True)
-	thread.start()
-	try:
-		while thread.is_alive():
-			thread.join(max(LOOK_EVERY_S, 0.01))
-			if thread.is_alive():
-				tick()
-	except BaseException:
-		while thread.is_alive(): # (the ffmpeg may be just about to start)
-			for child in psutil.Process().children(recursive=True):
+	def watch():
+		while not done.wait(max(LOOK_EVERY_S, 0.01)):
+			try:
+				if not failed:
+					tick()
+					continue
+			except Exception as e:
+				failed.append(e)
+			for child in psutil.Process().children(recursive=True): # again, should it be just about to start
 				try:
 					if path in child.cmdline():
 						child.kill()
 				except psutil.Error:
 					pass
-			thread.join(0.05)
+	thread = threading.Thread(target=watch, name="campy-match watching", daemon=True)
+	thread.start()
+	try:
+		out = read()
+	except Exception:
+		done.set()
+		thread.join()
+		if failed: # it read no further because it was ended
+			raise failed[0] from None
 		raise
+	finally:
+		done.set()
+		thread.join()
 	if failed:
 		raise failed[0]
-	return out[0]
+	return out
+
+
+def Unwritten(text, errors):
+	"""What to raise when an ffmpeg couldn't write: no room is nothing against the video (a quota, which the free space doesn't show)."""
+	said = Tail(errors)
+	full = re.search("no space left|not enough space|quota exceeded", said, re.I)
+	return (NoRoom if full else MatchError)("{}: {}".format(text, said))
 
 
 def Packets(ffmpeg, path):
@@ -397,7 +410,7 @@ def CopyFirst(ffmpeg, source, packets, frames, dst, tick=lambda done, coming=Non
 		finally:
 			End(proc)
 		if proc.returncode != 0:
-			raise MatchError("ffmpeg could not copy {}: {}".format(source, Tail(errors)))
+			raise Unwritten("ffmpeg could not copy {}".format(source), errors)
 	header, pts, digest = Watched(lambda: Packets(ffmpeg, dst), dst, lambda: tick(frames))
 	if header != packets[0] or not np.array_equal(digest, packets[2][:frames]):
 		raise MatchError("the copy of {} doesn't hold the same packets".format(source))
@@ -527,7 +540,7 @@ def Reencode(ffmpeg, cam, info, rate, dst, crf=CRF, tick=lambda done: None):
 					encoder.stdin.write(picture)
 				except OSError:
 					encoder.wait()
-					raise MatchError("ffmpeg could not write {}: {}".format(dst, Tail(errors))) from None
+					raise Unwritten("ffmpeg could not write {}".format(dst), errors) from None
 				was[put] = np.frombuffer(picture, np.uint8)[places]
 				put += 1
 			at += 1
@@ -539,7 +552,7 @@ def Reencode(ffmpeg, cam, info, rate, dst, crf=CRF, tick=lambda done: None):
 		except OSError:
 			pass # it ended before it took the last of them: its exit code says so
 		if Wait(encoder, lambda: tick(at)) != 0: # (it moves the whole file by its index once more)
-			raise MatchError("ffmpeg could not write {}: {}".format(dst, Tail(errors)))
+			raise Unwritten("ffmpeg could not write {}".format(dst), errors)
 	finally:
 		source.Close()
 		if encoder is not None:
@@ -646,14 +659,15 @@ def Sha256(path):
 def Ours(path, made):
 	"""
 	Which files of the finished set in path are campy-match's, by its matched.json (made): a function of a file's path in there,
-	"/" between. Not a frames.csv that was changed since: somebody can have scored behaviour in it.
+	"/" between. Not a frames.csv that was changed since, or can have been, in a set that doesn't say what it was (made before 2
+	January 2027): somebody can have scored behaviour in it.
 	"""
 	names = {FRAMES_CSV, MATCHED_JSON, OWNER} | {c.get("file") for c in made.get("cameras", {}).values()}
 
 	def ours(name):
-		if name == FRAMES_CSV and made.get("frames_csv_sha256"):
+		if name == FRAMES_CSV:
 			try:
-				return Sha256(os.path.join(path, name)) == made["frames_csv_sha256"]
+				return Sha256(os.path.join(path, name)) == made.get("frames_csv_sha256")
 			except FileNotFoundError:
 				return True
 			except OSError:
@@ -689,7 +703,7 @@ def Strangers(path, made):
 
 
 def Few(names):
-	names = [n + " (changed since)" if n == FRAMES_CSV else n for n in names]
+	names = [n + " (changed since, as far as is known)" if n == FRAMES_CSV else n for n in names]
 	return ", ".join(names[:5]) + (", and {} more".format(len(names) - 5) if len(names) > 5 else "")
 
 
@@ -730,9 +744,13 @@ def Unfinished(name):
 	return name in (OWNER, FRAMES_CSV, MATCHED_JSON) or name.count("/") == 1 and name.endswith(".matched.mp4")
 
 
+def Replaced(folder):
+	return sorted(glob.glob(glob.escape(os.path.join(folder, REPLACED)) + "*"))
+
+
 def ClearReplaced(folder, log):
 	"""The sets that a run stopped as it replaced them left (PutInPlace): what campy-match made of them."""
-	for path in glob.glob(glob.escape(os.path.join(folder, REPLACED)) + "*"):
+	for path in Replaced(folder):
 		try:
 			with open(os.path.join(path, MATCHED_JSON)) as f:
 				ours = Ours(path, strictjson.load(f))
@@ -773,10 +791,11 @@ class Claim:
 				except FileNotFoundError:
 					continue # deleted just now
 				Clear(aside, Unfinished, log)
-			self.owner = {"host": platform.node(), "pid": os.getpid(), "started": psutil.Process().create_time(),
+			owner = {"host": platform.node(), "pid": os.getpid(), "started": psutil.Process().create_time(),
 				"lock": self.lock.path, "run": uuid.uuid4().hex}
 			with open(os.path.join(self.path, OWNER), "w") as f:
-				strictjson.dump(self.owner, f)
+				strictjson.dump(owner, f)
+			self.owner = owner # (there, whole: until then the folder is known for this run's without)
 		except BaseException:
 			self.Leave()
 			raise
@@ -818,6 +837,11 @@ class Claim:
 				return strictjson.load(f) == self.owner
 		except (OSError, ValueError):
 			return False
+
+	def Check(self):
+		if not self.Mine():
+			raise NotNow("{} isn't the folder this run made any more: it was deleted, or another campy-match, on another computer maybe, "
+				"has it now. Nothing kept of this run".format(self.path))
 
 	def Leave(self):
 		if self.made and not self.placed and (self.owner is None or self.Mine()):
@@ -902,11 +926,13 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 		free = shutil.disk_usage(folder).free # once what stopped runs left is gone
 		if free < need:
 			raise NoRoom("not enough free space: about {:.1f} GB needed, {:.0f} of them to stay free, and {:.1f} GB "
-				"free".format(need / 1e9, KEEP_FREE_BYTES / 1e9, free / 1e9))
+				"free{}".format(need / 1e9, KEEP_FREE_BYTES / 1e9, free / 1e9, ". {}, copies from before, takes some of it: it goes once "
+				"new ones are made, or delete it".format(left[0]) if (left := Replaced(folder)) else ""))
 
 		def Room(coming):
 			# Looked at again all along, with what is still to be written: a recording can fill the disk meanwhile
 			looked[0] = time.monotonic()
+			claim.Check()
 			if shutil.disk_usage(folder).free - coming < KEEP_FREE_BYTES:
 				raise NoRoom("stopped, as the disk {} less than {:.0f} GB free: nothing kept".format("would have" if coming else
 					"has", KEEP_FREE_BYTES / 1e9))
@@ -920,8 +946,9 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 					said[0] = time.monotonic()
 					progress("matching {}: {:.0f} %".format(cam.name, 100 * done / (len(cam.trigger) + n)), (did[0] + done) / whole)
 			tick(0)
+			claim.Check()
 			where = os.path.join(writing, os.path.basename(cam.folder))
-			os.makedirs(where)
+			os.mkdir(where) # (never the folder it is in: that is there, or this run has none any more)
 			stem = os.path.splitext(os.path.basename(cam.video))[0]
 			name = (stem[:-len(".joined")] if stem.endswith(".joined") else stem) + ".matched.mp4"
 			record = {"file": os.path.basename(cam.folder) + "/" + name, "recorded_frames": len(cam.trigger),
@@ -974,17 +1001,20 @@ def PutInPlace(folder, claim, before, made, log):
 			Strangers(matched, before) # saved there while the copies were made
 			post.ReplaceRetry(matched, replaced) # (refused on Windows while a program has a file in it open, and tried for 5 s)
 			Strangers(replaced, before) # and during those
-		if not claim.Mine():
-			raise NotNow("{} isn't the folder this run made any more: another campy-match, on another computer maybe, has it now. "
-				"Nothing kept of this run".format(claim.path))
-		lacks = Lacks(claim.path, made)
+		claim.Check()
+		lacks, ours = Lacks(claim.path, made), Ours(claim.path, made)
 		if lacks:
 			raise NotNow("{} was deleted from {} before all was done: nothing kept".format(Few(lacks), claim.path))
+		others = [n for n in Files(claim.path)[0] if not ours(n)]
+		if others: # another run's copy, say, which began there and didn't see in time that it is this one's now
+			raise NotNow("{} holds files that this run didn't make ({}): nothing kept".format(claim.path, Few(others)))
 		post.ReplaceRetry(claim.path, matched)
 		claim.placed = True
 	except BaseException as e: # Ctrl-C too
-		if before is not None and os.path.lexists(replaced) and not os.path.lexists(matched):
+		if before is not None and os.path.lexists(replaced):
 			try:
+				if os.path.lexists(matched):
+					raise OSError("something else has it by now")
 				post.ReplaceRetry(replaced, matched)
 			except OSError as back:
 				raise NotNow("{}. And the earlier copies could not get their name back ({}): they are in {}, with everything else "
