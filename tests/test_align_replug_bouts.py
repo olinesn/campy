@@ -1,0 +1,104 @@
+"""
+A camera unplugged in one of the Pico's bouts and plugged back in during another, whose last frames before it went were all read
+late by about the same. Between two bouts far apart, such frames and a computer's clock that runs a little fast look the same:
+campy-align took them for the clock, put the frames that came back on other pulses, and passed the camera. The first three are what
+the random search found on 2 January 2027 (test_align_replug_properties.py, explore), written out; the others are the same
+fault in other shapes, up to 30 triggers off.
+
+Now what the clock says of a camera that came back has to be borne out (triggercheck._Borne): by its last frame on a bout's last
+pulse, by a bout that began while it was plugged in, or by another camera's frames of then. Else it is unconfirmed.
+"""
+
+import numpy as np
+import pytest
+
+from test_align_replug import replugged, triggers
+from test_align_replug_breaks import checks, run
+from test_triggercheck import FPS, bout_pulses, camera, pico_record
+
+
+def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None):
+	"""
+	A recording with a Pico in which Back was unplugged: gone [(its last frame before, its first back)], places in the pulses.
+	late: (which of those times, for how long before it its frames came late (s), by how much (s)). good: each other camera's places.
+	had: the places Back took a frame of while plugged in. Returns (the cameras' checks, {camera: how far off each frame's trigger is}).
+	"""
+	pulses = bout_pulses(bouts)
+	places = {"Cam{}".format(i): np.asarray(p) for i, p in enumerate(good)}
+	for i, (name, p) in enumerate(places.items()):
+		camera(root, name, pulses[p - 1], ppm=0.0, jitter_s=1e-6, lag_s=0.007, seed=i, pc_ppm=pc_ppm)
+	had = np.ones(len(pulses), bool) if had is None else had
+	had[:begins - 1] = False
+	number = lambda place: int(np.searchsorted(places["Cam0"], place, side="right")) if places else None
+	places["Back"] = mine = replugged(root, "Back", pulses, gone, ppm=ppm, lag_s=0.0078, others=number, say=False, pc_ppm=pc_ppm, had=had)
+	if begins > 1: # numbered as the others' of then
+		frames = np.load(root / "Back" / "frametimes.npy")
+		frames[0] += number(begins) - 1
+		np.save(root / "Back" / "frametimes.npy", frames)
+	if late is not None:
+		which, since, by = late
+		host, edge = np.load(root / "Back" / "hosttimes.npy"), gone[which][0]
+		host[(mine <= edge) & (pulses[mine - 1] > pulses[edge - 1] - since)] += int(by * 1e9)
+		np.save(root / "Back" / "hosttimes.npy", np.maximum.accumulate(host))
+	pico_record(root, bouts)
+	cams = run(root)
+	true = np.rint(pulses * FPS).astype(int) + 1
+	return cams, {c: sorted({g - int(true[p - 1]) for p, g in triggers(root, c, p).items()}) for c, p in places.items() if cams[c]["aligned"]}
+
+
+def right_or_said(cams, off):
+	# From its first frame: which trigger that one is of is said apart (start_unsure)
+	assert cams["Back"]["trigger_check"] == "unconfirmed" or len(off["Back"]) == 1, (off, checks(cams), cams["Back"].get("unplugged"))
+
+
+FIRST = [(120, 5.0), (120, 7207.0), (120, 7212.0), (120, 7217.0)] # (pulses, start): one bout, and two hours later the others
+
+
+def test_back_at_the_second_pulse_of_the_last_bout(tmp_path):
+	right_or_said(*recorded(tmp_path, FIRST, [(152, 362)], (0, 1.0, 0.5)))
+
+
+def test_back_at_the_second_pulse_of_the_next_bout(tmp_path):
+	right_or_said(*recorded(tmp_path, FIRST[:3], [(152, 242)], (0, 1.0, 0.5)))
+
+
+@pytest.mark.parametrize("missed", [(12, 151, 197, 270, 404), (21, 167, 187, 321, 473), (6, 15, 196, 219, 351)])
+def test_beside_a_camera_that_has_no_bout_whole(tmp_path, missed):
+	right_or_said(*recorded(tmp_path, [(120, 5.0), (120, 10.0), (120, 3612.0), (120, 3617.0)], [(1, 121), (272, 362)], (1, 1.0, 0.25),
+		good=[np.setdiff1d(np.arange(1, 481), missed)], ppm=30.0, begins=121))
+
+
+# ------------------------------------------------------------------ the same fault in other shapes
+
+@pytest.mark.parametrize("bouts, gone, late", [
+	(FIRST[:3], [(152, 271)], (0, 1.0, 0.5)), # as late as the pulses it missed of its bout: placed on the first, 30 off
+	([(120, 5.0), (240, 7207.0)], [(180, 275)], (0, 2.0, 0.5)), # gone and back in one bout
+	(FIRST, [(272, 391)], (0, 20.0, 0.5)), # a whole bout came late too
+	([(600, 5.0 + 300 * i) for i in range(4)], [(660, 1830)], (0, 2.0, 0.03)), # a bout every 5 minutes, and two periods late
+], ids=["as late as the pulses missed", "in one bout", "a whole bout late", "every 5 minutes"])
+def test_what_else_it_passed(tmp_path, bouts, gone, late):
+	right_or_said(*recorded(tmp_path, bouts, gone, late))
+
+
+# ------------------------------------------------------------------ and what is still told
+
+@pytest.mark.parametrize("pc_ppm", [-50.0, 0.0, 69.4])
+@pytest.mark.parametrize("bouts, gone", [(FIRST, [(152, 362)]), (FIRST[:3], [(152, 271)]), ([(600, 5.0 + 300 * i) for i in range(4)], [(660, 1830)]),
+	(FIRST, [(152, 240)])], ids=["the second pulse", "half a second in", "every 5 minutes", "a bout's last pulse, and on"])
+def test_without_late_frames_the_only_camera_passes(tmp_path, bouts, gone, pc_ppm):
+	cams, off = recorded(tmp_path, bouts, gone, pc_ppm=pc_ppm)
+	assert cams["Back"]["trigger_check"] == "passed" and off["Back"] == [0], (off, checks(cams))
+
+
+def test_gone_twice_and_back_for_part_of_a_bout_beside_another_camera(tmp_path):
+	# Its stretch in the third bout has neither end of it: the other camera's frames of then say where it is
+	bouts = [(600, 5.0 + 300 * i) for i in range(5)]
+	gone = [(700, 1400), (1700, 2500)]
+	(tmp_path / "two").mkdir()
+	cams, off = recorded(tmp_path / "two", bouts, gone, good=[np.arange(1, 3001)])
+	assert {c["trigger_check"] for c in cams.values()} == {"passed"} and off == {"Cam0": [0], "Back": [0]}, (off, checks(cams))
+	(tmp_path / "alone").mkdir()
+	cams, off = recorded(tmp_path / "alone", bouts, gone)
+	said = cams["Back"]
+	assert said["trigger_check"] == "unconfirmed" and "its first frames back" in said["trigger_check_why"], checks(cams)
+	assert [u["placed_by"] for u in said["unplugged"]] == [None, "the trigger's count"], said["unplugged"]
