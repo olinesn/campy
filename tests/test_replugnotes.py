@@ -8,7 +8,7 @@ says of every replug that has a frame after it in frametimes.npy.
 import csv
 import os
 import threading
-import time
+import types
 
 import numpy as np
 import pytest
@@ -197,6 +197,20 @@ def test_a_note_that_cannot_be_written_takes_the_sign_with_it(tmp_path, monkeypa
 	assert sum("left empty" in line for line in r.lines) == 1 and r.disk.flushed == b""
 
 
+def test_notes_are_whole_again_after_the_sign_could_only_half_be_taken_back(tmp_path, monkeypatch):
+	# The file was emptied, and that could not be flushed: what it holds is not known, so the next try writes all of it again
+	again = ["fails", None, "fails"]
+	r = Recording(tmp_path / "Camera0", monkeypatch, [None] * 3 + ["fails"] + again + again + [None, "fails"])
+	r.Frames(5)
+	r.Gone()
+	r.Back(10)
+	r.Frames(10)
+	assert r.disk.Now() == b"" and np.load(tmp_path / "Camera0" / "frametimes.npy").shape == (2, 5)
+	r.Frames(10)
+	assert r.disk.flushed == SIGN + b"gone,5\nback,5,16,1.5,0.25\n"
+	assert np.load(tmp_path / "Camera0" / "frametimes.npy").shape == (2, 25)
+
+
 @pytest.mark.parametrize("tell", [True, False])
 def test_frame_times_wait_while_the_sign_can_neither_be_kept_nor_taken_back(tmp_path, monkeypatch, tell):
 	r = Recording(tmp_path / "Camera0", monkeypatch, [None] * 3 + ["fails"] * 1000, tell)
@@ -242,8 +256,19 @@ def test_the_sign_is_on_the_disk_before_the_camera_is_ready(tmp_path, monkeypatc
 	assert ready == [(True, SIGN)] and disk.flushed == SIGN
 
 
+def test_a_note_is_tried_again_at_each_look_for_the_camera(monkeypatch):
+	# WaitForCamera looks for it every second: with each look, FrameTimes.Away
+	away = []
+	back = iter([None, None, None, "camera"])
+	cam = types.SimpleNamespace(Reopen=lambda cam_params, camera: next(back), StartGrabbing=lambda camera: True)
+	grabdata = {"frameTimes": types.SimpleNamespace(Away=lambda: away.append(1))}
+	monkeypatch.setattr(unicam, "RECONNECT_EVERY_S", 0)
+	monkeypatch.setattr(status, "This", lambda: types.SimpleNamespace(OthersGoOn=lambda: True))
+	assert unicam.WaitForCamera(cam, {"cameraName": "Camera0", "recTimeInSec": 10}, None, grabdata, []) == "camera"
+	assert len(away) == 3
+
+
 def test_a_camera_that_does_not_start_has_no_sign(tmp_path, monkeypatch):
-	import types
 	p = dict(configurator.DefaultParams(), cameraName="Camera0", videoFolder=str(tmp_path))
 	times = frametimes.FrameTimes(str(tmp_path / "Camera0"), 100)
 	assert not unicam.StartGrabbing(None, p, types.SimpleNamespace(StartGrabbing=lambda camera: False), times)
