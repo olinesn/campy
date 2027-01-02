@@ -15,6 +15,7 @@ from test_calibration_doubt import SHORT, rig # noqa: F401 (rig: a fixture)
 from test_moved_cameras import NAMES, SAME_DAY, Blind, Calibrations, Changed, Later, Note, Recording, Rig, Rows, Toml, Turned, Walks
 from test_moved_cameras import calibration # noqa: F401 (a fixture)
 from test_panel import home # noqa: F401 (home: a fixture)
+from test_pose3d import animal
 
 
 def Found(path, day, place=(), moved=(), one_of=(), n=4, hour=10):
@@ -334,6 +335,46 @@ def test_a_wall_between_two_mice_moves_no_camera(n, high):
 def test_nor_does_it_hide_one_that_moved(n, high):
 	found = Walled(n, high, {2: lambda c: Turned(c, 1.0)})
 	assert found["moved"] == ["Camera2"], found
+
+
+def Roams(sets, seed, low=(-180, -180), high=(180, 180)):
+	"""An animal's body points (sets, 1, 15, 3), walking from one random place between low and high (mm) to the next."""
+	rng, out = np.random.default_rng(seed), np.empty((sets, 1, 15, 3))
+	at, to = rng.uniform(low, high), rng.uniform(low, high)
+	for s in range(sets):
+		if np.linalg.norm(to - at) < 8:
+			to = rng.uniform(low, high)
+		step = to - at
+		at = at + step * min(1, rng.uniform(2, 14) / max(np.linalg.norm(step), 1e-9))
+		out[s, 0] = animal(np.array([*at, rng.uniform(0, 5)]), np.arctan2(step[1], step[0]))
+	return out
+
+
+def Housed(n, v, wide, high, moves=None, roaming=1, sets=500):
+	"""An opaque house in the corner nearest to camera v, its open side to it: an animal in it that v alone sees, the others round it."""
+	cameras, half = Changed(Rig(n), moves or {}), wide / 2
+	mid = np.sign(Rig(n)[v].center[:2]) * (200 - half)
+	X = np.concatenate([Roams(sets, i) for i in range(roaming)] + [Roams(sets, 9, mid - half + 25, mid + half - 25)], 1)
+	X = X[~(np.abs(X[:, :roaming, :, :2].mean(2) - mid) < half + 20).all(2).any(1)]
+	behind = Blocked(cameras, (*(mid - half), 0), (*(mid + half), high))
+	sees = lambda c, x: c == v if (np.abs(x[:, :2].mean(0) - mid) < half).all() else behind(c, x)
+	return movedcameras.Checked(Filmed(cameras, X, sees), Rig(n))
+
+
+@pytest.mark.parametrize("n, v, wide, high, roaming", [(4, 2, 200, 130, 1), (4, 0, 200, 200, 1), (6, 2, 200, 200, 1), (8, 5, 200, 200, 1),
+	(8, 6, 200, 130, 1), (6, 4, 250, 200, 1), (8, 2, 200, 200, 2)])
+def test_an_animal_in_a_house_isnt_taken_for_the_one_that_the_house_hides(n, v, wide, high, roaming):
+	# Camera v sees the one in the house, which has no place in 3D (no other camera does), where it can't see the other: it was
+	# said to have moved, by 6 to 127 px. Too seldom in sight of the other, and it isn't judged
+	found = Housed(n, v, wide, high, roaming=roaming)
+	assert found["told"] and not found["moved"] and not found["one_of"], (found["moved"], found["one_of"], found["cameras"][NAMES[v]])
+	assert found["cameras"][NAMES[v]]["moved"] is False or found["cameras"][NAMES[v]]["views"] < movedcameras.MIN_VIEWS
+
+
+@pytest.mark.parametrize("n, v", [(4, 2), (6, 4), (8, 5)])
+@pytest.mark.parametrize("degrees", [1, 5])
+def test_nor_does_the_house_hide_a_camera_that_moved(n, v, degrees):
+	assert Housed(n, v, 200, 130, {v: lambda c: Turned(c, degrees)}, sets=1000)["moved"] == [NAMES[v]]
 
 
 @pytest.mark.parametrize("known, by_file", [(True, True), (True, False), (False, True)])

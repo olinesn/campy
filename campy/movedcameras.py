@@ -25,7 +25,8 @@ What they promise
   be. One that found next to none of the animals that should be in its
   picture is named (blind): knocked right away, or something is in front.
 - An animal that a camera can't see, behind a wall or a house, isn't taken for
-  another one that it can.
+  another one that it can, also when no other camera sees that one. Where it
+  leaves too little to judge the camera by, it isn't judged.
 - Everything is compared where the camera sees it, in its own picture's
   pixels, lens centre and bend included (pose3d.Camera.Project). Leaving the
   lens centre out gave wrong shifts.
@@ -40,6 +41,9 @@ What they can't tell
   bumped late in a recording shows only in the next one.
 - Compared, with 3 cameras: a move of 1 to 2 px, which the overlay can share
   out between the three.
+- Three animals or more, one of them in a house that only one camera looks
+  into, and the others nearly always hidden from that camera by the house:
+  Checked can say that it moved (8 of 216 made-up layouts; 0 of 216 with two).
 - Checked calls a camera moved too when the calibration was wrong about it
   from the start: its 3D is wrong either way, and a new calibration mends it.
 - That a limit fits another rig: CALIBRATIONS_PX and ANIMALS_PX say what each
@@ -83,6 +87,10 @@ LOOKED, VIEWS = 3000, 600 # Checked: how many sets are looked through for animal
 PLACE, PER_PLACE = 0.05, 20
 MIN_VIEWS = 100 # a camera with fewer animals to judge it by can't be told; with PER_PLACE, they were in 5 places at least
 BLIND = 0.05 # Checked: a camera that found an animal in fewer than this share of the pictures that should show one is blind
+# Checked: what a camera finds far from where the animal should be is that animal, seen by a camera that moved, when it goes along
+# with it by this share or more (Going). Made-up animals on random paths: 0.63 to 1.1 with a camera turned by 1 to 50 degrees; up to
+# 0.45 for another animal. Asked where MIN_LONE views or more can tell
+FOLLOWS, MIN_LONE = 0.5, 10
 MIN_POINTS = 20 # Compared: likewise, of the 125 points where the cameras look
 
 FILE = "moved_cameras.json" # Checked's result, in the recording's folder
@@ -362,15 +370,23 @@ class _Animals:
 		# Whose each found animal is, going by where live tracking has all of the set's animals: the nearest one's, whoever it
 		# counted it as. One that the camera can't see, behind a wall, is then not compared with the one on this side of it
 		self.own = np.ones(self.found.shape[:3], bool) # (animals, cameras, the camera's animals)
-		if members.shape[1] > 1 and len(s):
+		# Where one find is left once those in the place of an animal of the set are taken out: how many of the animals are (else
+		# 0). With one of each, whether they are the same can be asked (Going); with more, the nearest is often another one
+		self.left = np.zeros(self.found.shape[:2], int) # (animals, cameras)
+		if len(s):
 			points = np.asarray(rows["points3d"][at[s]], float) # (animals, the set's animals, body points, 3)
-			points[(members[s] >= 0).sum(-1) < 2] = np.nan # (what isn't an animal of this set)
+			there = (members[s] >= 0).sum(-1) >= 2
+			points[~there] = np.nan # (what isn't an animal of this set)
 			for v, camera in enumerate(cams):
 				p, seen = Seen(camera, points)
 				p[~seen] = np.nan
 				away = np.nanmedian(np.linalg.norm(self.found[:, v, :, None] - p[:, None], axis=-1), axis=-1)
 				away = np.where(np.isfinite(away), away, np.inf) # (animals, the camera's animals, the set's animals)
-				self.own[:, v] = away[n, :, a] <= away.min(-1)
+				if members.shape[1] > 1:
+					self.own[:, v] = away[n, :, a] <= away.min(-1)
+				near = away <= DROP_PX
+				finds = np.isfinite(self.found[:, v]).any((-1, -2)) & ~near.any(2)
+				self.left[:, v] = np.where(finds.sum(1) == 1, (there & ~near.any(1)).sum(1), 0)
 
 	def Offset(self, use, v):
 		"""
@@ -389,8 +405,19 @@ class _Animals:
 		there = np.isfinite(away).any(1)
 		if not there.any():
 			return nothing
-		nearest = np.where(np.isfinite(away), away, np.inf).argmin(1)
-		x, y = np.nanmedian(d[np.arange(len(s)), nearest][there].reshape(-1, 2), axis=0)
+		each, nearest = np.arange(len(s)), np.where(np.isfinite(away), away, np.inf).argmin(1)
+		d, away = d[each, nearest], away[each, nearest]
+		x, y = np.nanmedian(d[there].reshape(-1, 2), axis=0)
+		if math.hypot(x, y) > ANIMALS_PX:
+			# It moved, or what it finds there is another animal, in a house that only it looks into: with one camera to see it,
+			# that one has no place in 3D for own to go by. Then no single find far from the others' animals says anything of v
+			far, left = there & (away > DROP_PX), self.left[s, v]
+			lone = far & (left == 1)
+			if lone.sum() >= MIN_LONE and Going(self.found[s, v][each, nearest][lone], d[lone]) < FOLLOWS:
+				there &= ~(far & (left >= 1))
+				if not there.any():
+					return nothing
+				x, y = np.nanmedian(d[there].reshape(-1, 2), axis=0)
 		return {"views": int(there.sum()), "px": round(math.hypot(x, y), 2), "x": round(float(x), 2), "y": round(float(y), 2)}
 
 	def Projected(self, rest, v, s):
@@ -426,6 +453,20 @@ class _Animals:
 					off = (self.Offset(group, v) for v in group) # (those left out first: they show soonest that it doesn't)
 					if all(o["views"] >= MIN_VIEWS and o["px"] <= ANIMALS_PX for o in off):
 						yield group
+
+
+def Going(found, d):
+	"""
+	How far what a camera found (found: animals, body points, 2; d: how far that is from where the animal should be) goes along with
+	the animal, from one place to another: about 1 for the same animal, wherever the camera points now; about 0 for another one.
+	"""
+	at, should = np.nanmedian(np.where(np.isfinite(d), found, np.nan), axis=1), np.nanmedian(found - d, axis=1)
+	some = np.unique(np.linspace(0, len(at) - 1, min(len(at), 100)).astype(int))
+	i, j = np.triu_indices(len(some), 1)
+	went, goes = at[some[i]] - at[some[j]], should[some[i]] - should[some[j]]
+	far = (goes ** 2).sum(1)
+	wide = far >= np.median(far) # not two that are in one place
+	return float(np.median((went * goes).sum(1)[wide] / np.maximum(far[wide], 1e-9)))
 
 
 def Spread(places, most):
