@@ -44,7 +44,9 @@ folder:
 With post: store_calibrations: in the config that recorded it, or --store, the
 calibration is stored in a shared folder too, with its recording
 (campy/calibrationstore.py). Given a folder in there, campy-calibrate calibrates
-that recording again and stores the result beside it.
+that recording again and stores the result beside it. What waits on this computer
+for a shared folder that is gone for good: campy-calibrate <that folder>
+--move-waiting-to <the new one>.
 
 campy-session runs it as the post step "calibrate" (post: calibrate:
 {calibrat3: <checkout>}), after remux and align. A live: calibration: that
@@ -1057,12 +1059,22 @@ def Main(argv=None):
 		"store_calibrations: of the config that recorded it)")
 	p.add_argument("--store-only", action="store_true", help="make nothing: store the calibration that is there already, with its "
 		"videos; one that campy never checked is stored as that, to be calibrated from there")
+	p.add_argument("--move-waiting-to", default=None, metavar="SHARED FOLDER", help="make nothing: folder is a shared folder that is "
+		"gone for good, and all calibrations that wait on this computer for it go to this one")
 	p.add_argument("--rig", default=None, help="with --store: the rig's name to store it under (default: the config's, else the "
 		"computer's that recorded it)")
 	args = p.parse_args(argv)
 	if args.set_aside:
 		return SetAsideMain(os.path.abspath(args.folder))
 	from campy import calibrationstore
+	if args.move_waiting_to is not None:
+		try:
+			to = calibrationstore.Options(args.move_waiting_to)
+		except ValueError as e:
+			p.error("--move-waiting-to: {}".format(e))
+		if to is None:
+			p.error("--move-waiting-to: name the shared folder that they go to")
+		return 0 if calibrationstore.MoveWaiting(args.folder, to["to"]) else 1
 	try:
 		store = calibrationstore.SettingOf(args.folder, args.store, args.rig)
 		calibrationstore.Options(store)

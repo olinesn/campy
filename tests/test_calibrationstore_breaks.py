@@ -1,21 +1,29 @@
 """
 What a red team found in campy/calibrationstore.py on 29 December 2026, before it was merged: each test_break_* failed then,
 where a promise of its docstring or of docs/calibration.md ("Stored for everyone: one shared folder") didn't hold, and is fixed
-since; each test_held_* is an attack that it withstood.
+since; each test_held_* is an attack that it withstood. And what a second one found in those fixes on 30 December ("Which
+folder, and is it there?").
 """
 
 import errno
+import glob
 import json
 import multiprocessing
 import os
+import shlex
+import shutil
+import subprocess
+import sys
 import threading
 
 import pytest
 
 from campy import calibrate, calibrationstore as store, copycheck, panel, post, session
-from test_calibrationstore import AGAIN, Clock, Make, Names, POSIX, Read, Recorded, calibrat3, share # noqa: F401 (fixtures)
+from test_calibrationstore import AGAIN, Clock, Make, Names, POSIX, Read, Recorded, calibrat3, connected, share # noqa: F401 (fixtures)
 
 NAME = "rig-a_2026-12-29_14-30-05"
+NOT_ROOT = pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+	reason="permission bits, which root passes over")
 
 
 def Good(share):
@@ -62,7 +70,10 @@ def test_break_C5_a_mistyped_share_cannot_be_put_right_with_store_only_either(tm
 	Make(folder, calibrat3, wrong)
 	assert calibrate.Main([folder, "--store-only", "--store", str(share)]) == 0 # the way that works: named by hand
 	assert Good(share) == [NAME]
-	assert store.Waiting() == [], store.Lines(str(share)) # and the panel goes on warning of it, for good
+	# It waited for the wrong one still, and the panel went on warning of it for good. Whether that one is wrong, or a share that
+	# was never connected yet, campy can't tell (30 December 2026): the config says it, or the person
+	store.Watch(now=Clock(store.time.time() + store.RETRY_S), setting=lambda: str(share)).Step()
+	assert store.Waiting() == [], store.Lines(str(share))
 
 
 def test_break_C4_a_refusal_while_the_share_is_not_mounted_still_marks_it_once_it_is(tmp_path, calibrat3, share):
@@ -207,6 +218,7 @@ def test_break_C4_an_older_refusal_does_not_drop_a_newer_good_one_that_waits(tmp
 	assert Good(share) == [NAME]
 
 
+@pytest.mark.usefixtures("connected")
 def test_break_C4_C7_one_refused_on_another_computer_while_it_waited_here_is_not_stored_as_good(tmp_path, calibrat3, share,
 		monkeypatch):
 	folder, clock = Recorded(tmp_path), Clock()
@@ -301,6 +313,759 @@ def test_break_C6_one_that_waits_already_from_another_folder_is_said_to_wait(tmp
 	code = calibrate.Main([folder + "_good", "--store-only", "--store", str(share)])
 	out = capsys.readouterr().out
 	assert "not in the shared folder yet" in out.lower(), (code, out)
+
+
+# ------------------------------------------------------------------ which folder, and is it there? (30 December 2026)
+
+LATER, OTHER = "rig-a_2026-12-30_09-00-00", "rig-a_2026-12-28_09-00-00"
+
+
+def Ended():
+	for t in threading.enumerate():
+		if t.name == "campy shared calibrations":
+			t.join(60)
+
+
+def Back(share, clock, setting=None):
+	"""The share is connected again, and the panel, its config naming setting, tries what waits."""
+	Ended()
+	os.rename(share.parent.parent / "unplugged", share.parent)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(setting or share)).Step()
+
+
+def Folder(tmp_path, name="usb"):
+	(tmp_path / name).mkdir()
+	return tmp_path / name
+
+
+def OnItsOwnDisk(monkeypatch, *folders):
+	"""The shared folder is on this computer's own disk only where it leads to one of folders (a link stands for a mount)."""
+	monkeypatch.setattr(store, "OwnDisk", lambda to: os.path.realpath(to) in [os.path.realpath(f) for f in folders])
+
+
+def test_break_C5_what_waits_for_a_share_that_is_away_is_not_sent_where_another_is_stored_by_hand(tmp_path, calibrat3, share):
+	clock, usb = Clock(), Folder(tmp_path)
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	os.rename(share.parent, tmp_path / "unplugged")
+	calibrat3.toml = "second"
+	Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, share, clock)
+	calibrat3.toml = "third"
+	other = Recorded(tmp_path, name="2026-11-01_09-00-00_calibration", seed=2, where="old")
+	calibrate.Calibrate(other, calibrat3.folder, say=lambda t: None)
+	assert calibrate.Main([other, "--store-only", "--store", str(usb)]) == 0
+	Back(share, clock)
+	assert Good(share) == [NAME, LATER] and Good(usb) == ["rig-a_2026-11-01_09-00-00"] and store.Waiting() == []
+
+
+@pytest.mark.parametrize("kind", ["store", "refuse"])
+def test_break_what_waits_for_a_share_that_was_found_before_waits_for_that_one_when_the_config_names_another(tmp_path, calibrat3,
+		share, monkeypatch, kind):
+	if kind == "refuse":
+		monkeypatch.setattr(store, "OwnDisk", lambda to: False) # a connected share's; the other is on this computer's own disk
+	folder, clock, new = Recorded(tmp_path), Clock(), Folder(tmp_path, "new server")
+	Make(folder, calibrat3, share, clock)
+	os.rename(share.parent, tmp_path / "unplugged")
+	if kind == "store":
+		calibrat3.toml = "second"
+		Make(folder, calibrat3, share, clock)
+	else: # of the one that is stored in the first share
+		calibrat3.fails = "too few views"
+		Make(folder, calibrat3, new, clock)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(new)).Step() # the panel's config names the new one
+	(item,) = store.Waiting()
+	assert item["to"] == str(share) and Good(new) == []
+	# That they wait for another one is said, and what to do if it never comes back
+	((level, text),) = store.Lines(str(new))
+	assert level == "warn" and "The config names {} now, and what waits for {} goes on waiting".format(new, share) in text
+	assert "The config names" not in store.Lines(str(share))[0][1]
+	Back(share, clock, setting=new)
+	assert Good(share) == ([NAME, NAME + "_2"] if kind == "store" else []) and store.Waiting() == []
+
+
+def Command(text):
+	"""The campy-calibrate command that campy gives at the end of text, run as it is given."""
+	assert calibrate.Main(shlex.split(text[text.index("campy-calibrate ") + len("campy-calibrate "):], posix=os.sep == "/")) == 0
+
+
+@POSIX
+def test_after_a_move_to_a_new_server_the_panels_command_sends_what_waits_there(tmp_path, calibrat3, share, capsys):
+	# The owner's choice, 1 January 2027: what waits for a folder that campy found before goes on waiting for it, until a
+	# person says that it is gone. One to be stored, and a refusal; the first one's recording is deleted meanwhile
+	folder, clock, new = Recorded(tmp_path), Clock(), Folder(tmp_path, "new server")
+	Make(folder, calibrat3, share, clock)
+	shutil.copytree(share / NAME, new / NAME) # the lab copied everything there
+	os.rename(share.parent, tmp_path / "gone for good")
+	later = Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1)
+	Make(later, calibrat3, share, clock)
+	shutil.rmtree(later)
+	calibrat3.fails = "too few views"
+	Make(folder, calibrat3, share, clock)
+	store.Watch(now=clock, setting=lambda: str(new)).Step()
+	Ended()
+	((level, text),) = store.Lines(str(new))
+	assert level == "warn" and str(share) in text and Good(new) == [NAME] and len(store.Waiting()) == 2
+	capsys.readouterr()
+	Command(text)
+	said = capsys.readouterr().out
+	assert "{}: stored in {} (which is on this computer's own disk: is the share connected?)\n".format(LATER, new / LATER) in said
+	assert "{}: not good enough, and said so in {} (which".format(NAME, new / NAME) in said
+	assert Good(new) == [LATER] and store.Waiting() == [] and store.Lines(str(new))[0][0] != "warn" or "own disk" in store.Lines(
+		str(new))[0][1]
+	assert calibrate.Main([str(share), "--move-waiting-to", str(new)]) == 1 # nothing waits for it any more
+	assert "Nothing waits on this computer for {}".format(share) in capsys.readouterr().out
+	for wrong, said in (("not/a/whole/path", "is not a whole path"), ("", "name the shared folder that they go to")):
+		with pytest.raises(SystemExit):
+			calibrate.Main([str(share), "--move-waiting-to", wrong])
+		assert said in capsys.readouterr().err
+
+
+@POSIX
+@pytest.mark.parametrize("lab", ["R&D", "Smith's", "lab (old)"])
+def test_the_command_given_reaches_campy_whole_in_a_terminal(tmp_path, calibrat3, lab):
+	old, new, clock = tmp_path / lab / "calibrations", Folder(tmp_path, "new"), Clock()
+	old.mkdir(parents=True)
+	Make(Recorded(tmp_path), calibrat3, old, clock)
+	shutil.rmtree(old.parent)
+	Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, old, clock)
+	((_, text),) = store.Lines(str(new))
+	command = text[text.rindex("campy-calibrate "):]
+	said = subprocess.run(["sh", "-c", command.replace("campy-calibrate", "printf '%s\\n'", 1)], capture_output=True, text=True).stdout
+	assert said.splitlines() == [str(old), "--move-waiting-to", str(new)], command
+	Command(text[text.rindex("campy-calibrate "):])
+	assert Good(new) == [LATER] and store.Waiting() == []
+
+
+@pytest.mark.parametrize("platform, path, given", [("win32", "Z:\\", "Z:\\"), ("win32", r"\\server\lab$\cal", r"\\server\lab$\cal"),
+	("win32", "D:\\R&D data\\", '"D:\\R&D data"'), ("win32", "D:\\R&D", '"D:\\R&D"'), ("linux", "/mnt/lab/", "/mnt/lab"),
+	("linux", "/", "/"), ("linux", "/mnt/a b", "'/mnt/a b'")])
+def test_the_command_is_given_as_a_terminal_takes_it(monkeypatch, platform, path, given):
+	monkeypatch.setattr(store.sys, "platform", platform)
+	assert store.MoveCommand(path, "<the right one>") == "campy-calibrate {} --move-waiting-to <the right one>".format(given)
+
+
+def test_a_move_that_a_full_disk_stops_says_so(tmp_path, calibrat3, share, monkeypatch, capsys):
+	usb = Folder(tmp_path)
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share)
+
+	def full(path, content):
+		raise OSError(errno.ENOSPC, "No space left on device")
+	capsys.readouterr()
+	with monkeypatch.context() as m:
+		m.setattr(store, "Write", full)
+		assert calibrate.Main([str(share), "--move-waiting-to", str(usb)]) == 1
+	said = capsys.readouterr().out
+	assert "Not all moved: OSError" in said and "No space left" in said and "Close its panel" not in said
+	assert [i["to"] for i in store.Waiting()] == [str(share)]
+
+
+def test_a_move_while_another_campy_is_at_that_folder_says_so(tmp_path, calibrat3, share, monkeypatch, capsys):
+	usb = Folder(tmp_path)
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share)
+	lock = post.CopyLock(os.path.join(store.Outbox(), store.Digest(str(share)))) # the panel's, held by a share that hangs
+	assert lock.Take("a test")
+	capsys.readouterr()
+	monkeypatch.setattr(store.time, "sleep", lambda s: None)
+	try:
+		assert calibrate.Main([str(share), "--move-waiting-to", str(usb)]) == 1
+	finally:
+		lock.Release()
+	assert "Not all moved: another campy on this computer is trying {} just now: close its panel".format(share) in \
+		capsys.readouterr().out
+	assert [i["to"] for i in store.Waiting()] == [str(share)]
+
+
+def test_what_waits_goes_on_waiting_for_the_new_one_when_that_is_not_there_either(tmp_path, calibrat3, share, capsys):
+	clock, new = Clock(), tmp_path / "new server" / "calibrations"
+	Make(Recorded(tmp_path, seed=3, name="2026-12-01_09-00-00_calibration"), calibrat3, share, clock)
+	os.rename(share.parent, tmp_path / "gone for good")
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	assert calibrate.Main([str(share) + os.sep, "--move-waiting-to", str(new)]) == 0
+	assert "{}: waits for {}: it can't be reached".format(NAME, new) in capsys.readouterr().out
+	new.mkdir(parents=True)
+	clock.t = store.time.time() + store.RETRY_S
+	store.Watch(now=clock).Step()
+	assert Good(new) == [NAME] and store.Waiting() == []
+
+
+def test_a_wrong_folder_on_this_computers_own_disk_that_was_stored_in_traps_nothing(tmp_path, calibrat3, share):
+	# A mistyped address that happened to exist: found, and then deleted. What came after follows the corrected config
+	clock, wrong = Clock(), share.parent / "calibratoins"
+	wrong.mkdir()
+	Make(Recorded(tmp_path), calibrat3, wrong, clock)
+	shutil.rmtree(wrong)
+	assert "there is no such folder" in Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, wrong,
+		clock)
+	assert "The config names" not in store.Lines(str(share))[0][1] # it goes by itself
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(share)).Step()
+	assert Good(share) == [LATER] and store.Waiting() == []
+
+
+@POSIX
+def test_a_shared_folder_made_again_on_this_computers_own_disk_traps_nothing(tmp_path, calibrat3, share):
+	# campy can't tell it from what an unconnected share leaves (test_break_C4_a_refusal_while_the_share_is_not_mounted)
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, share)
+	os.rename(share, tmp_path / "set aside")
+	share.mkdir()
+	calibrat3.toml = "second"
+	text = Make(folder, calibrat3, share)
+	assert "the folder that is there is another one" in text and Good(share) == []
+	((_, line),) = store.Lines(str(share))
+	Command(store.Waiting()[0]["problem"])
+	assert "--move-waiting-to {}".format(share) in line and Good(share) == [NAME] and store.Waiting() == []
+
+
+@POSIX
+def test_a_share_moved_for_good_to_this_computers_own_disk_traps_nothing(tmp_path, calibrat3, monkeypatch):
+	share, server, own = tmp_path / "calibrations", Folder(tmp_path, "server"), Folder(tmp_path, "own")
+	OnItsOwnDisk(monkeypatch, own)
+	os.symlink(server, share)
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, share)
+	shutil.copytree(server, own, dirs_exist_ok=True)
+	os.remove(share)
+	os.symlink(own, share)
+	calibrat3.fails = "too few views"
+	assert "the share isn't connected" in Make(folder, calibrat3, share) and Good(own) == [NAME]
+	Command(store.Waiting()[0]["problem"])
+	assert Good(own) == [] and store.Waiting() == []
+	calibrat3.fails, calibrat3.toml = None, "second"
+	Make(folder, calibrat3, share) # and from then on it is the one
+	assert Good(own) == [NAME + "_2"] and store.Waiting() == []
+
+
+@POSIX
+@pytest.mark.parametrize("what", ["to be stored", "a refusal"])
+@pytest.mark.parametrize("known", ["a share was connected there", "it is another folder, and empty"])
+def test_break_C4_an_unconnected_shares_empty_folder_is_known_whatever_disk_it_is_on(tmp_path, calibrat3, monkeypatch, known, what):
+	# campy took any folder that isn't on ~/.campy's own disk for the share: where /home is a disk of its own, so was /mnt's
+	share, server, left, clock = tmp_path / "calibrations", Folder(tmp_path, "server"), Folder(tmp_path, "mount point"), Clock()
+	monkeypatch.setattr(store, "OwnDisk", lambda to: False)
+	if known.startswith("a share"):
+		real = os.path.ismount
+		monkeypatch.setattr(os.path, "ismount", lambda path: path == os.path.realpath(server) or real(path))
+		(left / "something").mkdir()
+	before = Names(left)
+
+	def Mount(folder):
+		if os.path.lexists(share):
+			os.remove(share)
+		os.symlink(folder, share)
+	Mount(server)
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, share, clock)
+	Mount(left)
+	if what == "a refusal":
+		calibrat3.fails = "too few views"
+	else:
+		calibrat3.toml, folder = "second", Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1)
+	assert "the share isn't connected" in Make(folder, calibrat3, share, clock) and Names(left) == before
+	assert store.Lines(str(share))[0][0] == "warn"
+	Mount(server)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock).Step()
+	assert Good(server) == ([] if what == "a refusal" else [NAME, LATER]) and store.Waiting() == []
+
+
+@POSIX
+def test_held_a_share_emptied_by_a_person_is_still_the_one(tmp_path, calibrat3, share, monkeypatch):
+	monkeypatch.setattr(store, "OwnDisk", lambda to: False)
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, share)
+	shutil.rmtree(share / NAME)
+	Make(folder, calibrat3, share)
+	assert Good(share) == [NAME] and store.Waiting() == []
+
+
+@POSIX
+@pytest.mark.parametrize("disks, own", [({"status": 1, "/": 1, "to": 1}, True), ({"status": 1, "/": 2, "to": 2}, True), ({"status": 1,
+	"/": 2, "to": 3}, False), ({"status": 1, "/": 2, "to": 1}, True)])
+def test_a_mount_point_is_on_this_computers_own_disk_also_when_home_folders_are_on_another(tmp_path, monkeypatch, disks, own):
+	monkeypatch.setattr(copycheck, "Device", lambda path: disks["status" if path == store.Outbox() else "to" if path == str(
+		tmp_path) else "/"])
+	assert store.OwnDisk(str(tmp_path)) is own
+
+
+def test_on_windows_the_drive_that_campy_is_started_in_says_nothing_of_the_share(tmp_path, monkeypatch):
+	# There "\\" is the current drive's root: started in the share's own drive, campy took that for the computer's own disk
+	asked = []
+	monkeypatch.setattr(copycheck, "Device", lambda path: asked.append(str(path)) or len(asked))
+	monkeypatch.setattr(store.sys, "platform", "win32")
+	assert store.OwnDisk(str(tmp_path)) is False and set(asked) == {store.Outbox(), str(tmp_path)}
+
+
+@pytest.mark.usefixtures("connected")
+def test_a_share_that_is_gone_from_beside_others_is_only_away(tmp_path, calibrat3, share):
+	# Its mount point went with it (/media/<user>, /Volumes), and what is beside it is there still
+	clock, new = Clock(), Folder(share.parent, "another")
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	os.rename(share, tmp_path / "away")
+	Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, share, clock)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(new)).Step()
+	assert [i["to"] for i in store.Waiting()] == [str(share)] and Names(new) == []
+
+
+def test_break_C5_one_stored_by_hand_elsewhere_still_goes_to_the_share_it_waits_for(tmp_path, calibrat3, share, capsys):
+	# Also when this computer never found that share yet: its address may be right
+	folder, clock, usb = Recorded(tmp_path), Clock(), Folder(tmp_path)
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(folder, calibrat3, share, clock)
+	assert calibrate.Main([folder, "--store-only", "--store", str(usb)]) == 0
+	said = capsys.readouterr().out
+	assert "Stored in {}, and not in the other shared folder yet. {}: it can't be reached".format(usb / NAME, share) in said
+	assert "; stored in {}, and not in".format(usb / NAME) in Shown(folder)
+	Back(share, clock)
+	assert Good(share) == Good(usb) == [NAME] and store.Waiting() == []
+	assert Shown(folder).endswith("; " + store.Said(folder)) and "yet" not in Shown(folder)
+
+
+def test_break_C5_a_recording_never_checked_stored_by_hand_elsewhere_still_goes_to_the_share_too(tmp_path, calibrat3, share):
+	folder, usb, wrong = Recorded(tmp_path), Folder(tmp_path), share.parent / "calibratoins"
+	assert calibrate.Main([folder, "--store-only", "--store", str(wrong)]) == 0
+	assert [i["to"] for i in store.Waiting()] == [str(wrong)]
+	assert calibrate.Main([str(wrong), "--move-waiting-to", str(usb)]) == 0 # a mistyped one, put right by hand
+	assert store.Waiting() == [] and Names(usb) == [NAME]
+	os.rename(share.parent, tmp_path / "unplugged")
+	for to in (share, usb):
+		assert calibrate.Main([folder, "--store-only", "--store", str(to)]) == 0
+	assert [i["to"] for i in store.Waiting()] == [str(share)]
+	Back(share, Clock(store.time.time()))
+	assert Names(share) == Names(usb) == [NAME] and store.Waiting() == []
+
+
+def test_break_C5_one_stored_by_hand_elsewhere_still_goes_to_a_share_that_was_never_connected_yet(tmp_path, calibrat3):
+	# Its mount point is made as it is connected, beside others (/media/<user>, /Volumes): it only looks mistyped
+	clock, media = Clock(), Folder(tmp_path, "media")
+	usb, to = Folder(media, "usb"), media / "calibrations"
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, to, clock)
+	assert calibrate.Main([folder, "--store-only", "--store", str(usb)]) == 0
+	assert "and not in the other shared folder yet. {}: there is no such folder".format(to) in store.Said(folder)
+	to.mkdir()
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(to)).Step()
+	assert Good(usb) == Good(to) == [NAME] and store.Waiting() == []
+
+
+def Ledgers(fd):
+	return os.fstat(fd).st_ino in [os.stat(path).st_ino for path in glob.glob(glob.escape(store.LedgerFile()) + ".*") if
+		os.path.exists(path)]
+
+
+def test_break_C8_a_full_disk_here_keeps_nothing_from_a_share_that_is_back(tmp_path, calibrat3, share, monkeypatch):
+	clock, real = Clock(), os.fsync
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	mine = os.path.dirname(store.Outbox())
+
+	def fsync(fd): # of what campy writes for itself here
+		if os.fstat(fd).st_ino in [os.stat(p).st_ino for p in glob.glob(glob.escape(mine) + "/**/*.tmp", recursive=True) if
+				os.path.exists(p)]:
+			raise OSError(errno.ENOSPC, "No space left on device")
+		return real(fd)
+	with monkeypatch.context() as m:
+		m.setattr(os, "fsync", fsync)
+		Back(share, clock)
+		Ended()
+		assert Good(share) == [NAME] and len(store.Waiting()) == 1 # (it waits still, as it couldn't be noted)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock).Step()
+	assert Good(share) == Names(share) == [NAME] and store.Waiting() == []
+
+
+def test_break_C5_a_refusal_waits_for_the_folder_that_has_what_was_refused_also_on_this_computers_own_disk(tmp_path, calibrat3,
+		share, monkeypatch):
+	# The computer that serves the folder to the others: it is renamed for a while, and the config names another beside it
+	folder, clock, year = Recorded(tmp_path), Clock(), Folder(share.parent, "calibrations 2027")
+	OnItsOwnDisk(monkeypatch, share)
+	Make(folder, calibrat3, share, clock)
+	os.rename(share, share.parent / "calibrations 2026")
+	calibrat3.fails = "too few views"
+	Make(folder, calibrat3, year, clock)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(year)).Step()
+	((level, text),) = store.Lines(str(year))
+	assert level == "warn" and "1 refusal waits to be said there" in text and "--move-waiting-to" in text
+	(item,) = store.Waiting() # beside one that goes by itself, it still has to be said
+	assert "--move-waiting-to" in store.Elsewhere(str(share), {"to": str(year)}, [item, dict(item, bound=False)])
+	assert store.Elsewhere(str(share), {"to": str(year)}, [dict(item, bound=False)]) == ""
+	os.rename(share.parent / "calibrations 2026", share)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(year)).Step()
+	assert Good(share) == [] and store.Waiting() == []
+
+
+@NOT_ROOT
+@pytest.mark.parametrize("moved", [False, True])
+def test_break_C2_what_was_tried_once_in_a_wrong_folder_is_not_trapped_there(tmp_path, calibrat3, share, moved):
+	# It was there, and this user could not write into it; then it is put right: its name, its rights, and the config
+	clock, wrong = Clock(), Folder(share.parent, "calibratoins")
+	wrong.chmod(0o555)
+	assert "ermission denied" in Make(Recorded(tmp_path), calibrat3, wrong, clock)
+	wrong.chmod(0o755)
+	if moved: # by hand, to one that is mistyped again
+		shutil.rmtree(wrong)
+		assert calibrate.Main([str(wrong), "--move-waiting-to", str(share.parent / "calibrtions")]) == 0
+		assert [i["reached"] for i in store.Waiting()] == [False] # that was the other folder
+		clock.t = store.time.time()
+	else:
+		wrong.rmdir()
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(share)).Step()
+	assert Good(share) == [NAME] and store.Waiting() == []
+
+
+@POSIX
+def test_held_a_new_server_under_the_same_address_is_the_shared_folder_from_then_on(tmp_path, calibrat3, monkeypatch):
+	share, old, new, real = tmp_path / "calibrations", Folder(tmp_path, "old"), Folder(tmp_path, "new"), os.path.ismount
+	OnItsOwnDisk(monkeypatch)
+	monkeypatch.setattr(os.path, "ismount", lambda path: str(path) in (os.path.realpath(old), os.path.realpath(new)) or real(path))
+	os.symlink(old, share)
+	Make(Recorded(tmp_path), calibrat3, share)
+	share.unlink()
+	os.symlink(new, share) # its folder is empty still
+	calibrat3.toml = "second"
+	Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, share)
+	assert Good(new) == [LATER] and store.Waiting() == []
+
+
+def test_an_empty_folder_is_no_proof_that_what_should_be_in_it_does_not_exist(tmp_path):
+	# A share's own, which isn't connected
+	assert not store.Nowhere(str(tmp_path / "calibrations"))
+	(tmp_path / "another").mkdir()
+	assert store.Nowhere(str(tmp_path / "calibrations")) and not store.Nowhere(str(tmp_path / "another"))
+
+
+def test_a_whole_copy_takes_a_damaged_ones_place_in_the_outbox(tmp_path, calibrat3, share):
+	folder = Recorded(tmp_path)
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(folder, calibrat3, share)
+	with open(os.path.join(store.Waiting()[0]["path"], "files", "calibration.toml"), "w"):
+		pass
+	Make(folder, calibrat3, share)
+	assert [store.Intact(i) for i in store.Waiting()] == [True]
+
+
+@POSIX
+@pytest.mark.parametrize("now", ["away", "its empty folder is left"])
+def test_a_share_that_an_earlier_campy_stored_in_was_found_too(tmp_path, calibrat3, monkeypatch, now):
+	# Its ledger has what was stored, and no notes of the folders (found by the architect's review, 1 January 2027)
+	share, server, left, new = tmp_path / "calibrations", Folder(tmp_path, "server"), Folder(tmp_path, "left"), Folder(tmp_path, "new")
+	clock, folder = Clock(), Recorded(tmp_path)
+	OnItsOwnDisk(monkeypatch, left)
+	os.symlink(server, share)
+	Make(folder, calibrat3, share, clock)
+	store.Write(store.LedgerFile(), {"schema": 1, "stored": store.Stored()})
+	share.unlink()
+	if now != "away":
+		os.symlink(left, share)
+	calibrat3.fails = "too few views"
+	Make(folder, calibrat3, share, clock)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(new)).Step()
+	assert [i["to"] for i in store.Waiting()] == [str(share)] and Names(new) == Names(left) == []
+	if now != "away":
+		share.unlink()
+	os.symlink(server, share)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(new)).Step()
+	assert Good(server) == [] and store.Waiting() == []
+
+
+@POSIX
+@pytest.mark.parametrize("then", ["connected", "it is the shared one, by hand", "a good one is stored first"])
+def test_a_first_refusal_waits_when_the_folder_may_be_an_unconnected_shares(tmp_path, calibrat3, monkeypatch, then):
+	# The owner's choice, 1 January 2027: this computer never stored there. The refusal went into the empty folder left in the
+	# share's place, and the calibration that it is about stayed good in the share
+	share, server, left, clock = tmp_path / "calibrations", Folder(tmp_path, "server"), Folder(tmp_path, "left"), Clock()
+	OnItsOwnDisk(monkeypatch, left)
+	os.symlink(server, share)
+	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer 1"))
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer 2"))
+	share.unlink()
+	os.symlink(left, share)
+	calibrat3.fails = "too few views"
+	assert "is the share connected?" in Make(Recorded(tmp_path, where="copy"), calibrat3, share, clock) and Names(left) == []
+	assert store.Lines(str(share))[0][0] == "warn" and store.Known(str(share)) is None
+	if then == "connected":
+		share.unlink()
+		os.symlink(server, share)
+		clock.t += store.RETRY_S
+		store.Watch(now=clock).Step()
+		assert Good(server) == [] and "REFUSED.txt" in Names(server / NAME)
+	elif then.startswith("it is"):
+		Command(store.Waiting()[0]["problem"])
+		assert Names(left) == [NAME] and "REFUSED.txt" in Names(left / NAME)
+	else: # stored, and said, as before: then this folder is the one
+		calibrat3.fails = None
+		Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, share, clock)
+		clock.t += store.RETRY_S
+		store.Watch(now=clock).Step()
+		assert Good(left) == [LATER] and "REFUSED.txt" in Names(left / NAME)
+	assert store.Waiting() == []
+
+
+def test_a_folder_that_is_not_there_is_not_noted_as_found_by_hand(tmp_path, calibrat3, share):
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share)
+	calibrate.Main([str(share), "--move-waiting-to", str(share)])
+	assert store.Known(str(share)) is None and len(store.Waiting()) == 1
+
+
+def test_the_ledger_keeps_the_last_ones(monkeypatch):
+	monkeypatch.setattr(store, "KEEP", 3)
+	for n in range(5):
+		store.Record({"kind": "store", "to": "/share", "at": n})
+	assert [e["at"] for e in store.Stored()] == [2, 3, 4]
+
+
+def test_break_C4_two_shared_folders_stored_into_at_once_both_note_it(tmp_path, calibrat3, monkeypatch):
+	# The ledger's lock was named by its file's id, and each write makes it a new file: two could write at once, and one's note
+	# was lost. What wasn't noted is not marked when its recording is refused later
+	shares, clock, real = [tmp_path / name / "calibrations" for name in ("a", "b")], Clock(), os.fsync
+	for n in range(6):
+		calibrat3.toml = "number {}".format(n)
+		Make(Recorded(tmp_path, name="2026-12-1{}_09-00-00_calibration".format(n), seed=n + 1), calibrat3, shares[n % 2], clock)
+	Ended()
+	for to in shares:
+		to.mkdir(parents=True)
+
+	def fsync(fd): # a busy disk
+		if Ledgers(fd):
+			threading.Event().wait(0.1)
+		return real(fd)
+	monkeypatch.setattr(os, "fsync", fsync)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock).Step()
+	Ended()
+	assert [len(Good(to)) for to in shares] == [3, 3] and store.Waiting() == [] and len(store.Stored()) == 6
+	assert all(store.Known(str(to)) for to in shares)
+
+
+@pytest.mark.usefixtures("connected")
+def test_break_C4_a_refusal_marks_one_that_is_there_though_noting_it_failed(tmp_path, calibrat3, share, monkeypatch):
+	# This computer's disk was full just as the calibration had been stored; then it is refused, the config naming another folder
+	folder, usb, real = Recorded(tmp_path), Folder(tmp_path), os.fsync
+
+	def fsync(fd):
+		if Good(usb) and Ledgers(fd):
+			raise OSError(errno.ENOSPC, "No space left on device")
+		return real(fd)
+	with monkeypatch.context() as m:
+		m.setattr(os, "fsync", fsync)
+		assert "No space left" in Make(folder, calibrat3, usb)
+	assert Good(usb) == [NAME] and len(store.Waiting()) == 1
+	calibrat3.fails = "too few views"
+	Make(folder, calibrat3, share)
+	assert Good(usb) == Good(share) == [] and "REFUSED.txt" in Names(usb / NAME) and store.Waiting() == []
+
+
+@POSIX
+def test_held_an_entry_that_nobody_can_open_does_not_keep_the_others_from_the_share(tmp_path, calibrat3, share):
+	os.symlink(share / "loop", share / "loop")
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, share)
+	assert (share / NAME / "calibration.toml").exists() and store.Waiting() == []
+	calibrat3.fails = "too few views"
+	assert "this user may not: loop" in Make(folder, calibrat3, share) and "REFUSED.txt" in Names(share / NAME)
+
+
+def test_held_a_mistyped_folder_that_was_made_meanwhile_gets_what_waits_for_it(tmp_path, calibrat3, share):
+	# campy said "make it, or correct" the config: it was made, and the same calibration was stored elsewhere by hand
+	folder, made = Recorded(tmp_path), share.parent / "calibrations 2"
+	Make(folder, calibrat3, made)
+	assert store.Waiting()[0]["mistyped"] is True
+	made.mkdir()
+	assert calibrate.Main([folder, "--store-only", "--store", str(share)]) == 0
+	Ended()
+	assert Good(share) == Good(made) == [NAME] and store.Waiting() == []
+
+
+def test_held_an_old_recordings_config_does_not_say_where_what_waits_goes(tmp_path, calibrat3, share, capsys):
+	# Calibrated again by hand, a recording from before the lab's share had its name; the new one was never found yet
+	old, clock = Folder(tmp_path, "old server"), Clock()
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	before = Recorded(tmp_path, name="2026-11-01_09-00-00_calibration", seed=2)
+	os.makedirs(os.path.join(before, "logs"))
+	with open(os.path.join(before, "logs", "session-config.yaml"), "w") as f:
+		f.write("post:\n  store_calibrations: {}\n".format(json.dumps(str(old))))
+	assert calibrate.Main([before, "--calibrat3", calibrat3.folder]) == 0
+	Back(share, clock)
+	assert Good(old) == ["rig-a_2026-11-01_09-00-00"] and Good(share) == [NAME]
+
+
+@pytest.fixture
+def private(share):
+	"""A folder in the share that this user may not open: an ext4 disk's lost+found, or a colleague's own."""
+	made = []
+
+	def make(name):
+		made.append(share / name)
+		made[-1].mkdir()
+		os.chmod(made[-1], 0)
+	yield make
+	for folder in made:
+		os.chmod(folder, 0o700)
+
+
+@NOT_ROOT
+def test_break_C4_a_refusal_marks_the_stored_one_though_another_folder_there_is_private(tmp_path, calibrat3, share, private):
+	folder = Recorded(tmp_path)
+	private("lost+found")
+	Make(folder, calibrat3, share)
+	calibrat3.fails = "too few views"
+	text = Make(folder, calibrat3, share)
+	assert not (share / NAME / "calibration.toml").exists() and "REFUSED.txt" in Names(share / NAME) and store.Waiting() == []
+	assert "is marked as refused there" in text and "not looked into there, as this user may not: lost+found" in text
+
+
+@NOT_ROOT
+def test_held_a_private_folder_that_may_be_this_recordings_keeps_the_refusal_waiting(tmp_path, calibrat3, share, private):
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, share)
+	private(NAME + "_2") # of the same recording, by its name
+	calibrat3.fails = "too few views"
+	text = Make(folder, calibrat3, share)
+	assert not (share / NAME / "calibration.toml").exists() # what can be marked is
+	assert "may not open {}_2".format(NAME) in text and len(store.Waiting()) == 1
+
+
+def test_held_a_mark_needs_no_room_for_the_videos(tmp_path, calibrat3, share, monkeypatch):
+	# Stored without its videos, then refused, with them: a full share has no room for those
+	folder, real = Recorded(tmp_path), store.Copy
+	summary = calibrate.Calibrate(folder, calibrat3.folder, say=lambda t: None)
+	store.Keep(folder, summary, str(share), lambda t: None, recording=False)
+	calibrat3.fails = "too few views"
+
+	def full(*a):
+		raise OSError(errno.ENOSPC, "No space left on device")
+	with monkeypatch.context() as m:
+		m.setattr(store, "Copy", full)
+		text = Make(folder, calibrat3, share)
+	assert Good(share) == [] and "No space" in text and "REFUSED.txt" in Names(share / NAME)
+	monkeypatch.setattr(store, "Copy", real)
+	assert store.Push() and store.Waiting() == []
+	said = Read(share / NAME / "stored.json")
+	assert said["refused"] and said["videos"] == NAME and (share / NAME / "recording").is_dir()
+
+
+@pytest.mark.parametrize("others", [False, True])
+def test_break_C5_a_shared_folder_on_this_computers_own_disk_is_there_after_one_was_deleted(tmp_path, calibrat3, share, others):
+	# The computer that shares the folder itself. A person clears a calibration away, to calibrate that recording again
+	folder = Recorded(tmp_path)
+	if others:
+		Make(Recorded(tmp_path, name="2026-12-28_09-00-00_calibration", seed=5), calibrat3, share)
+	Make(folder, calibrat3, share)
+	shutil.rmtree(share / NAME)
+	calibrat3.toml = "second"
+	text = Make(folder, calibrat3, share)
+	assert Good(share) == ([OTHER] if others else []) + [NAME], text
+
+
+@pytest.mark.parametrize("others", [False, True])
+def test_break_C4_a_refusal_marks_one_that_was_renamed_in_a_shared_folder_on_this_computers_own_disk(tmp_path, calibrat3, share,
+		others):
+	folder = Recorded(tmp_path)
+	if others:
+		Make(Recorded(tmp_path, name="2026-12-28_09-00-00_calibration", seed=5), calibrat3, share)
+	Make(folder, calibrat3, share)
+	os.rename(share / NAME, share / "the best one")
+	calibrat3.fails = "too few views"
+	text = Make(folder, calibrat3, share)
+	assert Good(share) == ([OTHER] if others else []) and "REFUSED.txt" in Names(share / "the best one"), text
+
+
+@POSIX
+def test_held_the_folder_left_in_a_connected_shares_place_is_not_taken_for_it(tmp_path, calibrat3, monkeypatch):
+	# The first is stored into that folder, as the share isn't connected yet; then it is, and isn't again
+	share, server, left, clock = tmp_path / "calibrations", Folder(tmp_path, "server"), Folder(tmp_path, "mount point"), Clock()
+
+	def Mount(folder):
+		if os.path.lexists(share):
+			os.remove(share)
+		os.symlink(folder, share)
+	OnItsOwnDisk(monkeypatch, left)
+	Mount(left)
+	assert "own disk: is the share connected?" in Make(Recorded(tmp_path, seed=5, name="2026-12-28_09-00-00_calibration"), calibrat3,
+		share, clock)
+	Mount(server)
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, share, clock)
+	shutil.copytree(server / NAME, left / NAME) # (stored here too, in the time before)
+	assert Good(server) == [NAME] and Good(left) == [OTHER, NAME]
+	Mount(left)
+	calibrat3.fails = "too few views"
+	assert "the share isn't connected" in Make(folder, calibrat3, share, clock)
+	assert Good(left) == [OTHER, NAME]
+	Mount(server)
+	clock.t += store.RETRY_S
+	store.Watch(now=clock).Step()
+	assert Good(server) == [] and store.Waiting() == []
+
+
+def test_held_a_ledger_that_cannot_be_read_moves_nothing(tmp_path, calibrat3, share, monkeypatch):
+	clock, new, real = Clock(), Folder(tmp_path, "new server"), store.ReadJson
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path, seed=1, name="2026-12-30_09-00-00_calibration"), calibrat3, share, clock)
+
+	def read(path):
+		if path == store.LedgerFile():
+			raise PermissionError(errno.EACCES, "in use", path)
+		return real(path)
+	with monkeypatch.context() as m:
+		m.setattr(store, "ReadJson", read)
+		clock.t += store.RETRY_S
+		store.Watch(now=clock, setting=lambda: str(new)).Step()
+	assert [i["to"] for i in store.Waiting()] == [str(share)]
+	Back(share, clock)
+	assert Good(share) == [NAME, LATER] and Names(new) == []
+
+
+# A recording's folder can be renamed: it is known by its frames' times, when it is stored again too
+
+def Renamed(folder, name="calibration_december"):
+	# (its cameras were ready 2 s after its folder was made: its name by those is another)
+	with open(os.path.join(folder, "session.json")) as f:
+		said = json.load(f)
+	said["written"]["start"] = "2026-12-29T14:30:07-05:00"
+	with open(os.path.join(folder, "session.json"), "w") as f:
+		json.dump(said, f)
+	os.rename(folder, os.path.join(os.path.dirname(folder), name))
+	return os.path.join(os.path.dirname(folder), name)
+
+
+def test_break_C1_the_same_calibration_again_from_a_renamed_recording_is_left_as_it_is(tmp_path, calibrat3, share):
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, share)
+	assert calibrate.Main([Renamed(folder), "--store-only", "--store", str(share)]) == 0
+	assert Names(share) == [NAME]
+
+
+@pytest.mark.usefixtures("connected")
+def test_break_C4_one_refused_elsewhere_under_another_name_while_it_waited_here_is_not_stored_as_good(tmp_path, calibrat3, share,
+		monkeypatch):
+	clock = Clock()
+	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer 1"))
+	monkeypatch.setattr(calibrate, "Stamp", lambda: "2026-12-29T15:00:00-05:00")
+	os.rename(share.parent, tmp_path / "unplugged")
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	os.rename(tmp_path / "unplugged", share.parent)
+	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer 2"))
+	monkeypatch.setattr(calibrate, "Stamp", lambda: "2026-12-29T16:00:00-05:00")
+	calibrat3.fails = "too few views"
+	Make(Renamed(Recorded(tmp_path, where="copy")), calibrat3, share, clock)
+	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer 1"))
+	store.Push(clock)
+	assert Good(share) == []
 
 
 # ------------------------------------------------------------------ held
