@@ -525,12 +525,19 @@ class Watch:
 				# A camera of the group that is over already is still in it: one that joined and came back before the message
 				# went was named nowhere
 				over = [self.Name(k) for k in group.cleared]
-				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras, group.cleared.values()),
+				self.notifier.Problem(group.key, self.GroupText(group.kind, members, cameras, self.Over(group)),
 					max((p.severity for p in members), key=notify.LEVELS.get), remind=any(p.remind for p in members),
 					names=[self.names[c] for c in cameras] + over, wait=now - group.began <= GROUP_S and not final)
 
 	def Name(self, key):
 		return key.rpartition("/")[0]
+
+	def Over(self, group):
+		# What each camera of the group that is over said as it ended; not of one that has the problem again since: lost a second
+		# time, it was said to be back
+		again = {key for key in group.cleared if key in self.problems and self.problems[key].clearSince is None}
+		return ["{}: was over, but is there again (see its own message)".format(self.Name(key)) if key in again else text
+			for key, text in group.cleared.items()]
 
 	def GroupText(self, kind, members, cameras, over=()):
 		# over: what each camera of the group that is over said
@@ -565,7 +572,7 @@ class Watch:
 					if not group.members:
 						self.groups.remove(group)
 						self.notifier.Resolved(group.key, "\n".join(["{} cameras:".format(len(group.cleared))] +
-							["- " + t for t in group.cleared.values()]))
+							["- " + t for t in self.Over(group)]))
 
 	def Open(self):
 		return dict(self.problems)

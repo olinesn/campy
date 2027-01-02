@@ -169,6 +169,47 @@ def test_a_camera_that_starts_after_the_others_has_its_own_10_s(monkeypatch, tmp
 	assert critical(rig) == {"Camera2/no-frames": "Camera2: no frame yet, 50 s after the others' first"}
 
 
+def test_a_camera_lost_again_is_not_said_to_be_back_when_the_group_ends(monkeypatch, tmp_path):
+	# A hub drops two cameras; Camera1 comes back, and its plug is out again before Camera2 is back. The newest message, green,
+	# said "Camera1: back, plugged in again: recording again"
+	def plug(c, state):
+		if state == status.GRABBING:
+			back[c] += 1
+			rig.rows[c].Reconnected(back[c], 0)
+		rig.rows[c].State(state)
+	back = [0, 0, 0]
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	rig.Run(60)
+	plug(1, status.LOST), plug(2, status.LOST)
+	rig.Run(60, cameras=[0])
+	assert "2 cameras at once: their recordings have ended" in rig.Sent()[-1]
+	plug(1, status.GRABBING)
+	rig.Run(300, cameras=[0, 1])
+	plug(1, status.LOST)
+	rig.Run(60, cameras=[0])
+	assert "Camera1: the camera is gone" in rig.Sent()[-1]
+	plug(2, status.GRABBING)
+	rig.Run(60, cameras=[0, 2])
+	last = rig.Sent()[-1]
+	assert "Camera1: was over, but is there again" in last and "Camera2: back" in last and "Camera1: back" not in last
+	assert list(critical(rig)) == ["Camera1/ended"]
+	plug(1, status.GRABBING) # back for good, by its own message
+	rig.Run(10)
+	assert "Camera1: back" in rig.Sent()[-1] and not rig.watch.Open()
+
+
+def test_a_camera_without_frames_again_is_not_said_to_have_them_when_the_group_ends(monkeypatch, tmp_path):
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	rig.Run(60)
+	rig.Run(30, cameras=[0])
+	assert "2 cameras at once: no frames" in rig.Sent()[-1]
+	rig.Run(300, cameras=[0, 1])
+	rig.Run(30, cameras=[0])
+	rig.Run(6, cameras=[0, 2])
+	last, = (text for text in rig.Sent() if "Camera2: frames again" in text)
+	assert "Camera1: was over, but is there again" in last and "Camera1: frames again" not in last
+
+
 @pytest.mark.parametrize("beside", [RATCAM, FREE], ids=["a RatCam", "a free-running camera"])
 def test_waiting_for_an_external_trigger_beside_a_camera_that_free_runs(monkeypatch, tmp_path, beside):
 	# Its frames were taken for the trigger's: after 10 s of waiting, every camera on the trigger was critical
