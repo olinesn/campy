@@ -443,6 +443,73 @@ def test_stopped_or_failed_part_way_nothing_is_left(tmp_path, monkeypatch):
 	assert not (tmp_path / "matched").exists() and not (tmp_path / match.WRITING).exists()
 
 
+def test_copies_made_without_re_encoding_leave_3_gb_free_too(tmp_path, monkeypatch):
+	# A recording writes to the same disk meanwhile: room for only half of the last copy is left above the 3 GB (red team, 30
+	# December 2026)
+	Three(tmp_path)
+	Aligned(tmp_path)
+	videos, written = [os.path.getsize(tmp_path / "Camera{}".format(k) / "0.mp4") for k in range(3)], [0]
+
+	def Used():
+		return sum(p.stat().st_size for p in tmp_path.rglob("*") if p.is_file())
+	size = Used() + match.KEEP_FREE_BYTES + sum(videos) + 10 ** 6
+
+	def Free():
+		return size - Used() - written[0]
+	monkeypatch.setattr(match.shutil, "disk_usage", lambda p: match.shutil._ntuple_diskusage(size, size - Free(), Free()))
+
+	def log(text):
+		if text.startswith("Camera1: "):
+			written[0] += Free() - match.KEEP_FREE_BYTES - videos[2] // 2
+	with pytest.raises(match.MatchError, match="less than 3 GB free: nothing kept"):
+		match.Run(str(tmp_path), log=log)
+	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json"]
+
+
+def test_a_disk_that_fills_while_ffmpeg_copies_a_video_stops_it(tmp_path, monkeypatch):
+	# An hour's video takes minutes to copy. Here ffmpeg has written a third of it when a recording has filled the rest
+	Three(tmp_path)
+	Aligned(tmp_path)
+	free, real, started = [1e12], subprocess.Popen, []
+	size = os.path.getsize(tmp_path / "Camera0" / "0.mp4")
+
+	def popen(command, **k):
+		if "+faststart" not in command:
+			return real(command, **k)
+		free[0] = match.KEEP_FREE_BYTES + size // 2
+		started.append(real([sys.executable, "-c", "import sys, time\nwith open(sys.argv[1], 'wb') as f:\n\tf.write(bytes({}))\n"
+			"time.sleep(600)".format(size // 3), command[-1]], **k))
+		return started[-1]
+	monkeypatch.setattr(match.shutil, "disk_usage", lambda p: match.shutil._ntuple_diskusage(1, 1, free[0]))
+	monkeypatch.setattr(match.subprocess, "Popen", popen)
+	monkeypatch.setattr(match, "LOOK_EVERY_S", 0.05)
+	with pytest.raises(match.MatchError, match="less than 3 GB free: nothing kept"):
+		Match(tmp_path)
+	assert len(started) == 1 and started[0].poll() is not None # ended, and not re-encoded in its place
+	assert not (tmp_path / "matched").exists() and not (tmp_path / match.WRITING).exists()
+
+
+def test_what_a_killed_run_left_does_not_keep_the_next_one_out_of_the_disk(tmp_path, monkeypatch):
+	# Measured before it was removed, 5 GB of a killed run's copies kept every later run out (red team, 30 December 2026)
+	Three(tmp_path)
+	Aligned(tmp_path)
+	proc = subprocess.Popen([sys.executable, "-c", "pass"])
+	proc.wait()
+	left, replaced = tmp_path / match.WRITING, tmp_path / match.REPLACED
+	for folder in (left, replaced):
+		(folder / "Camera0").mkdir(parents=True)
+		(folder / "Camera0" / "0.matched.mp4").write_bytes(b"half")
+	(left / match.OWNER).write_text(json.dumps({"host": match.platform.node(), "pid": proc.pid, "started": 1.0}))
+	(replaced / "matched.json").write_text(json.dumps({"cameras": {"Camera0": {"file": "Camera0/0.matched.mp4"}}}))
+
+	def usage(path):
+		stays = any(p.read_bytes() == b"half" for p in tmp_path.rglob("0.matched.mp4"))
+		return match.shutil._ntuple_diskusage(1, 1, 2e9 if stays else 7e9)
+	monkeypatch.setattr(match.shutil, "disk_usage", usage)
+	Match(tmp_path)
+	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json", "matched"]
+
+
 def test_made_again_only_when_asked(tmp_path):
 	Three(tmp_path)
 	Aligned(tmp_path)
@@ -549,6 +616,164 @@ def test_a_file_saved_beside_the_copies_while_new_ones_are_made(tmp_path):
 	assert (tmp_path / "matched" / "labels.slp").read_bytes() == b"labels" and not (tmp_path / match.WRITING).exists()
 
 
+def Saves(monkeypatch, name, at, folder):
+	"""
+	Another program saves name in folder as campy-match renames its folder at. Before: Windows refuses to rename a folder with an
+	open file in it, post.ReplaceRetry tries for 5 s, and by then the file is saved.
+	"""
+	real, saved = os.replace, []
+
+	def replace(src, dst):
+		if os.path.basename(src) == at and not saved:
+			saved.append(src)
+			(folder / name).write_bytes(b"a week of labels")
+			if os.path.basename(src) == folder.name:
+				raise PermissionError(13, "in use", str(src))
+		real(src, dst)
+	monkeypatch.setattr(post.os, "replace", replace)
+	monkeypatch.setattr(post, "REPLACE_WAIT_S", 0)
+	return saved
+
+
+def test_a_file_saved_beside_the_copies_as_they_are_replaced_stops_it(tmp_path, monkeypatch):
+	# Saved after the last look, it was deleted with the earlier copies (red team, 30 December 2026)
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	before = {p: p.read_bytes() for p in (tmp_path / "matched").rglob("*") if p.is_file()}
+	assert Saves(monkeypatch, "labels.slp", "matched", tmp_path / "matched") == []
+	with pytest.raises(match.MatchError, match="didn't make .labels.slp"):
+		Match(tmp_path, force=True)
+	assert (tmp_path / "matched" / "labels.slp").read_bytes() == b"a week of labels"
+	assert {p: p.read_bytes() for p in before} == before
+	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json", "matched"]
+
+
+def test_a_file_saved_in_the_earlier_copies_once_they_are_moved_aside_is_kept_and_said(tmp_path, monkeypatch):
+	# By a program that has that folder open (it goes along with it)
+	Three(tmp_path)
+	Aligned(tmp_path)
+	Match(tmp_path)
+	aside = tmp_path / match.REPLACED
+	Saves(monkeypatch, "labels.slp", match.WRITING, aside)
+	for run in range(2): # the second run clears what was left: not that file
+		text, _, said = Match(tmp_path, force=True)
+		assert sorted(p.name for p in aside.iterdir()) == ["labels.slp"]
+		assert (aside / "labels.slp").read_bytes() == b"a week of labels"
+		assert any("labels.slp" in s and "kept there" in s and str(aside) in s for s in said)
+		assert ("labels.slp" in text) == (run == 0)
+	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json", "matched", match.REPLACED]
+	assert Numbers(tmp_path / "matched" / "Camera2" / "0.matched.mp4") == All(30)
+
+
+def test_a_folder_that_gets_the_name_while_the_copies_are_made_is_not_removed(tmp_path):
+	Three(tmp_path)
+	Aligned(tmp_path)
+
+	def log(text):
+		if text.startswith("Camera2: "):
+			(tmp_path / "matched").mkdir()
+			(tmp_path / "matched" / "notes.txt").write_text("mine")
+	with pytest.raises(match.MatchError):
+		match.Run(str(tmp_path), log=log)
+	assert (tmp_path / "matched" / "notes.txt").read_text() == "mine" and not (tmp_path / match.WRITING).exists()
+
+
+# A second campy-match, in a process of its own, that this test's first one starts and lets go on. argv: the recording; a
+# number of seconds by which the computer's clock was set since the first began: Linux works out when a process started from the
+# time the computer did, which moves with the clock, so psutil says another start for it than it said itself; whether to wait
+# once it has judged a killed run's folder
+SECOND = """
+import os, sys
+import psutil
+from campy import match, post
+real, start, held = os.replace, psutil.Process.create_time, []
+psutil.Process.create_time = lambda self: start(self) + float(sys.argv[2])
+def replace(src, dst):
+	if sys.argv[3:] and os.path.basename(str(src)) == match.WRITING and not held:
+		held.append(1)
+		print("judged it dead", flush=True)
+		sys.stdin.readline()
+	real(src, dst)
+os.replace = replace
+def stop(): # asked once it has the folder: it is at work until the test says so
+	print("writing", flush=True)
+	sys.stdin.readline()
+	return True
+try:
+	match.Run(sys.argv[1], log=lambda *a: None, stop=stop)
+except match.MatchError as e:
+	print("refused: {}".format(e), flush=True)
+"""
+
+
+def Second(root, *args):
+	return subprocess.Popen([sys.executable, "-c", SECOND, str(root), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+		text=True, env=dict(os.environ, PYTHONPATH=REPO))
+
+
+def test_a_clock_set_during_a_run_does_not_let_a_second_one_take_its_folder(tmp_path):
+	# The second took the first for dead, and the first named the half that it had written since matched, and said that all
+	# was well (red team, 30 December 2026)
+	Three(tmp_path)
+	Aligned(tmp_path)
+	second, said = [], []
+
+	def log(text):
+		if text.startswith("Camera1: "): # two of the three copies are made
+			second.append(Second(tmp_path, "60"))
+			said.append(second[0].stdout.readline())
+	try:
+		match.Run(str(tmp_path), log=log)
+	finally:
+		for p in second:
+			p.communicate("\n\n", timeout=60)
+	assert said == ["refused: another campy-match is making them now (process {})\n".format(os.getpid())]
+	for name in ("Camera0", "Camera1", "Camera2"):
+		assert Numbers(tmp_path / "matched" / name / "0.matched.mp4") == All(30)
+
+
+def test_two_runs_that_take_over_what_a_killed_one_left(tmp_path):
+	# Both found it dead; the slower then moved the faster one's new folder away
+	Three(tmp_path)
+	Aligned(tmp_path)
+	proc = subprocess.Popen([sys.executable, "-c", "pass"])
+	proc.wait()
+	left = tmp_path / match.WRITING
+	left.mkdir()
+	(left / match.OWNER).write_text(json.dumps({"host": match.platform.node(), "pid": proc.pid, "started": 1.0}))
+	slower = Second(tmp_path, "0", "waits")
+	assert slower.stdout.readline() == "judged it dead\n"
+	try:
+		with pytest.raises(match.MatchError, match="another campy-match is making them now"):
+			Match(tmp_path)
+		slower.stdin.write("\n")
+		slower.stdin.flush()
+		assert slower.stdout.readline() == "writing\n"
+	finally:
+		slower.communicate("\n\n", timeout=60)
+	Match(tmp_path)
+	assert sorted(os.listdir(tmp_path)) == ["Camera0", "Camera1", "Camera2", "alignment.json", "matched"]
+
+
+def test_another_users_run_on_this_computer_is_left_alone(tmp_path, monkeypatch):
+	# Their lock is in their own folder, where this one doesn't see it: then a process of that number is enough to refuse
+	Three(tmp_path)
+	Aligned(tmp_path)
+	said = []
+
+	def log(text):
+		if text.startswith("Camera1: "):
+			with monkeypatch.context() as m:
+				m.setenv("CAMPY_STATUS_DIR", str(tmp_path.parent / "another user's"))
+				with pytest.raises(match.MatchError) as e:
+					Match(tmp_path)
+			said.append(str(e.value))
+	match.Run(str(tmp_path), log=log)
+	assert "(process {})".format(os.getpid()) in said[0] and "delete " in said[0]
+	assert sorted(os.listdir(tmp_path / "matched")) == ["Camera0", "Camera1", "Camera2", "frames.csv", "matched.json"]
+
+
 def test_a_second_run_leaves_the_first_ones_copies_alone(tmp_path):
 	# Red team, 28 December 2026: a second run, stopped, took the first one's finished copies away, and the first named
 	# what was left matched
@@ -569,7 +794,7 @@ def test_a_second_run_leaves_the_first_ones_copies_alone(tmp_path):
 
 
 @pytest.mark.parametrize("who, refused", [("a killed run", None), ("another computer", "on another computer"),
-	("nobody known", "delete that folder"), ("a number used again", None)])
+	("nobody known", "delete that folder"), ("a number used again", None), ("a number used again since the lock", None)])
 def test_what_a_stopped_run_left(tmp_path, who, refused):
 	Three(tmp_path)
 	Aligned(tmp_path)
@@ -581,8 +806,10 @@ def test_what_a_stopped_run_left(tmp_path, who, refused):
 	owner = {"host": match.platform.node(), "pid": proc.pid, "started": 1.0}
 	if who == "another computer":
 		owner["host"] = "another"
-	if who == "a number used again":
+	if who.startswith("a number used again"):
 		owner["pid"] = os.getpid()
+	if who.endswith("the lock"): # as campy-match writes it since 1 January 2027: what it held is free, so that run has ended
+		owner.update(lock=post.CopyLockPath(str(tmp_path)) + ".match", started=match.psutil.Process().create_time())
 	if who != "nobody known":
 		(left / match.OWNER).write_text(json.dumps(owner))
 	if refused:
