@@ -7,7 +7,7 @@ calls EncoderArgs() too, so the capacity it measures is for the same ffmpeg
 command a recording runs.
 """
 from imageio_ffmpeg import write_frames
-import os, re, sys, time, shutil, logging, tempfile, weakref, fractions, functools, threading, subprocess, collections
+import os, re, sys, time, shutil, logging, platform, tempfile, weakref, fractions, functools, threading, subprocess, collections
 from campy import newfiles, status, segments, startup
 from campy.cameras import unicam
 from campy.utils.utils import QueueKeyboardInterrupt, Say, ErrorText, ExitCodeText
@@ -74,7 +74,7 @@ def EncoderArgs(cam_params):
 			# and gives the keyframe instead: imageio, PyAV, MATLAB and Chrome,
 			# asked for frame 39, gave 40. Files are about 1% larger with
 			# keyframeInterval 0.5.
-			gpu_params += ["-x265-params", "open-gop=0"]
+			gpu_params += ["-x265-params", "open-gop=0" + X265ArmParams()]
 
 	# GPU compression
 	else:
@@ -321,6 +321,15 @@ def EncoderArgs(cam_params):
 		"device": device,
 		"env": env,
 		}
+
+
+def X265ArmParams():
+	# x265 options an ARM computer's CPU needs (docs/encoding.md, "H.265 on an
+	# ARM computer's CPU"). x265 4.3's ARM assembly can take an 8x8 block that
+	# went from black to white, or back, for unchanged, and leave it as it was,
+	# with no error. That happens in its early-skip check, which every preset
+	# from ultrafast to medium uses except fast, campy's default.
+	return ":early-skip=0" if platform.machine().lower() in ("aarch64", "arm64") else ""
 
 
 RGB_FORMATS = ("rgb0", "bgr0", "rgb24", "bgr24", "rgba", "bgra")
