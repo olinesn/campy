@@ -64,6 +64,7 @@ from campy.triggercheck import ClockMap, OwnPeriod
 IRREGULAR = 0.25   # a step this far from a whole number of periods is not a clean trigger step
 NOT_PERIODIC = 0.2 # more irregular steps than this share: not a periodic trigger
 UNSURE = 0.3       # a start offset this far from a whole number of triggers could be off by one
+IN_A_ROW = 4       # so many uneven steps in a row can be frames that came late; more, a rate of its own
 PAUSED = 2.25      # a step longer than this can be the trigger's pause; a shorter one, a frame that came late
 APART = 1e-6       # two cameras' clocks, each against the trigger, differ by this share of a pause at most (2e-7 on 1,833 real ones)
 UNSETTLED = 0.2    # frames this far (periods) from the trigger's beat beside them are not on it (SharePauses)
@@ -392,13 +393,25 @@ def OnBeat(ratio, clean, own=True):
 	alone. own: the steps that are the camera's own (all but those of a replug).
 	"""
 	ratio, uneven = ratio.copy(), own & (np.abs(ratio - np.rint(ratio)) > clean)
-	uneven &= np.convolve(uneven, np.ones(9))[4:4 + len(ratio)] <= 3 # many in a row are a rate of its own
 	pauses = np.zeros(len(ratio), bool)
+	paused = PAUSED - 1 + max(1, np.median(np.rint(ratio))) if len(ratio) else PAUSED # a camera on every third pulse: 4.25
+	# A few in a row that are whole together are late frames, however near the next ones are
+	ends = np.diff(np.concatenate([[0], uneven, [0]]))
+	first, last = np.flatnonzero(ends > 0), np.flatnonzero(ends < 0) # each run's first step, and the one after it
+	time, long = np.cumsum(np.concatenate([[0], ratio])), np.cumsum(np.concatenate([[0], uneven & (ratio > paused)]))
+	took, many = time[last] - time[first], last - first
+	late = (many <= IN_A_ROW) & (np.abs(took - np.rint(took)) <= clean) & (long[last] - long[first] < 2)
+	rows = np.flatnonzero(uneven)[np.repeat(late, many)]
+	start = np.repeat(time[first[late]], many[late])
+	# By where they end, each at its own pulse or after it, never before: 1.5 and 0.5 are 1 and 1, whatever the jitter
+	ratio[rows] = np.floor(time[rows + 1] - start + clean) - np.floor(time[rows] - start + clean)
+	uneven[rows] = False
+	uneven &= np.convolve(uneven, np.ones(9))[4:4 + len(ratio)] <= 3 # of the rest, many close together are a rate of its own
 	# A pause of 3.5 and its first frame half a period late are 4 and 0.5: a longer step beside such a short one is in it too
-	short = np.convolve(uneven & (ratio <= PAUSED), [1, 0, 1])[1:1 + len(ratio)] > 0
-	rows = np.flatnonzero(uneven | own & (ratio > PAUSED) & short)
+	short = np.convolve(uneven & (ratio <= paused), [1, 0, 1])[1:1 + len(ratio)] > 0
+	rows = np.flatnonzero(uneven | own & (ratio > paused) & short)
 	for run in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1) if len(rows) else ():
-		long = run[uneven[run] & (ratio[run] > PAUSED)]
+		long = run[uneven[run] & (ratio[run] > paused)]
 		if len(long) > 1: # two pauses with a frame between them
 			pauses[long] = True
 			continue
@@ -407,9 +420,9 @@ def OnBeat(ratio, clean, own=True):
 		itself = run[uneven[run] & (ratio[run] > 1 + UNSETTLED)] # not the whole gap beside it
 		pause = max(itself if len(itself) else run, key=lambda row: ratio[row])
 		# At either end of the recording, nothing says that a short one wasn't a late frame
-		pauses[pause] = abs(left) > clean and (ratio[pause] > PAUSED or 0 < run[0] and run[-1] < len(ratio) - 1)
+		pauses[pause] = abs(left) > clean and (ratio[pause] > paused or 0 < run[0] and run[-1] < len(ratio) - 1)
 		after[run >= pause] -= left # whole again, whichever way the pause itself is rounded
-		ratio[run] = np.diff(np.rint(after), prepend=0) # by where they end: 1.5 and 0.5 are 2 together, never 1 or 3
+		ratio[run] = np.diff(np.floor(after + clean), prepend=0)
 		ratio[pause] += left if pauses[pause] else 0
 	return ratio, pauses
 
