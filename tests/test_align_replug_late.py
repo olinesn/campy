@@ -230,3 +230,28 @@ def test_back_in_the_last_second_before_a_power_cut(tmp_path, kind, good):
 	got = {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items() if cams[c]["aligned"]}
 	assert cams["CamB"]["trigger_check"] == "unconfirmed" or got.get("CamB") == [0], (
 		"CamB passed with frames on other triggers than their own, and no word of a replug (C1, C5)", got, checks(cams), cams["CamB"].get("unplugged"))
+
+
+# ------------------------------------------------------------------ a camera that begins late in a long bout of the Pico's
+
+# A camera that begins some pulses into a long bout of the Pico's, and records to its end, beside one that has the whole bout: it
+# passes with every frame one trigger early. triggercheck._Within holds its frames' time, on the computer's clock, to the bout's
+# on the Pico's without the two clocks' rates: 30 millionths of 10 minutes at 60 fps are a pulse, and it is moved "into" the bout.
+
+@pytest.mark.parametrize("first", [6, 41, 3001])
+@pytest.mark.parametrize("how", ["first frames dropped", "unplugged before its first frame", "killed"])
+def test_a_camera_that_begins_late_in_a_long_bout(tmp_path, first, how):
+	n = 36000 + first # so that it has 10 minutes of the bout itself
+	pulses = record(tmp_path, "pico", [(n, 5.0)], ())
+	places = {"CamA": np.arange(1, n + 1), "CamB": np.arange(first, n + 1)}
+	for i, (c, p) in enumerate(places.items()):
+		made.camera(tmp_path, c, pulses[p - 1], ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM, first=int(p[0]))
+	if how.startswith("unplugged"):
+		with open(tmp_path / "CamB" / "metadata.csv", "a", newline="") as f:
+			csv.writer(f, quoting=csv.QUOTE_ALL).writerow(["cameraReconnects", [[0, first, 9.0, 0.0]]])
+	if how != "killed":
+		closed(tmp_path, *places)
+	cams = run(tmp_path)
+	got = {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items() if cams[c]["aligned"]}
+	assert cams["CamB"]["trigger_check"] == "unconfirmed" or cams["CamB"]["start_unsure"] or got.get("CamB") == [0], (
+		"CamB passed, its start sure, with every frame on another trigger than its own (C1, C7, C8)", got, checks(cams))

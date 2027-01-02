@@ -804,14 +804,14 @@ def AgainstBouts(cams, record, shared):
 				found[i] = _Bouts(at, BoutClock(theirs, rate), record)
 			if theirs and not ends[i]:
 				settled[i] = _Phase(found[i], at, BoutClock(theirs, rate), record) or settled[i]
-				_Within([(found[i], at)], record)
+				_Within([(found[i], cams[i]["k"])], record)
 	elif any(whole):
 		for c in (c for c, w in zip(cams, whole) if not w):
 			_Say(c, UNCONFIRMED, "every bout that some camera has whole reached the computer late, so nothing says to the pulse where this "
 				"one's frames are")
 	unknown = [i for i in range(len(cams)) if not (whole[i] or (longest and shared))]
 	for some in ([unknown] if shared else [[i] for i in unknown]) if unknown else ():
-		_Within([(found[i], times[i]) for i in some], record)
+		_Within([(found[i], cams[i]["k"]) for i in some], record)
 	for i, (c, bouts) in enumerate(zip(cams, found)):
 		if c.get("host_ns") is not None and _PartsOfBouts(c, bouts, runs, period):
 			settled[i] = True
@@ -937,13 +937,14 @@ def _Phase(bouts, at, clock, record):
 
 
 def _Within(found, record):
-	# Moves every bout of these cameras (one clock's) by as few whole pulses as put each frame inside its bout
+	# Moves every bout of these cameras (one clock's) by as few whole pulses as put each frame inside its bout. How many pulses a
+	# camera has of one is its own count (k): the time it took, on the computer's clock, is a pulse longer or shorter in ten minutes
 	least, most = -10 ** 9, 10 ** 9
-	for bouts, at in found:
+	for bouts, k in found:
 		for (a, b, late), (n, _) in zip(bouts, record.runs):
 			if b > a:
 				least = max(least, -late)
-				most = min(most, n - 1 - late - int(np.rint((at[b - 1] - at[a]) / record.period_s)))
+				most = min(most, n - 1 - late - int(k[b - 1] - k[a]))
 	move = min(max(0, least), most) if least <= most else 0
 	for bouts, _ in found if move else ():
 		bouts[:] = [(a, b, late + move) if b > a else (a, b, late) for a, b, late in bouts]
