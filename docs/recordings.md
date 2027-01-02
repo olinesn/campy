@@ -86,7 +86,7 @@ Checked in LUC3D (its `main` of 27 December 2026) in Chrome on 29 December 2026,
 | **CRF 14** (the default) | 329 frames/s | 1.1 times | 45.4 dB |
 | CRF 18 | 407 frames/s | 0.35 times | 42.1 dB |
 
-A video that was recorded strongly compressed grows more: in two short AV1 recordings, videos of 2 to 3 MB became 8 to 10 MB (GMKtec EVO-X2, 28 December 2026). `campy-match` always leaves 3 GB free on the disk, and stops, keeping nothing, when the copies would take more.
+A video that was recorded strongly compressed grows more: in two short AV1 recordings, videos of 2 to 3 MB became 8 to 10 MB (GMKtec EVO-X2, 28 December 2026). `campy-match` always leaves 3 GB free on the disk, and stops, keeping nothing, when the copies would take more. It looks again all along, since a recording can be filling the same disk meanwhile.
 
 At CRF 14 an hour at 60 fps is about 11 minutes for each camera, plus reading the copy back to check it. It runs at low priority.
 
@@ -101,7 +101,7 @@ At CRF 14 an hour at 60 fps is about 11 minutes for each camera, plus reading th
 
 `--leave-out Camera3` matches the other cameras without that one. A RatCam is always left out, since it runs on its own clock and has no frame per trigger (its `aligned.csv` places its frames), and so is a camera that wasn't triggered.
 
-**Checks.** The copies are written to `matched.being-written`, and get the name `matched` only when every camera's has passed: as many frames as it should have, evenly timed, and in a re-encoded one every frame decoded again and compared with the frame it came from, by 64 of its pixels. `matched` is in the recording's folder, so the copy step copies, checks and (when you ask for that) deletes it with the rest. To make the copies again, use `--force`. It refuses when `matched` also holds files that `campy-match` didn't make, such as a project saved there, and names them: move them first. One `campy-match` at a time writes in a recording. If it says that `matched.being-written` is there and none is running, delete that folder.
+**Checks.** The copies are written to `matched.being-written`, and get the name `matched` only when every camera's has passed: as many frames as it should have, evenly timed, and in a re-encoded one every frame decoded again and compared with the frame it came from, by 64 of its pixels. `matched` is in the recording's folder, so the copy step copies, checks and (when you ask for that) deletes it with the rest. To make the copies again, use `--force`. It refuses when `matched` also holds files that `campy-match` didn't make, such as a project saved there, and names them: move them first. A file that another program saves there at the very moment the new copies take the folder's place is kept too, in `matched.being-removed`, and `campy-match` says so. One `campy-match` at a time writes in a recording. If it says that `matched.being-written` is there and none is running, delete that folder.
 
 ## Calibration recordings are marked
 
