@@ -1,0 +1,151 @@
+"""
+What a second red team broke in campy-align's placing of a camera that was unplugged and plugged back in (campy/replug.py,
+olinesn/campy#855), on 1 January 2027: each fault kept as the test that proved it. In all of them a camera passed on frames that had reached the computer
+late, or on campy's own frame numbers. Now a frame is placed only by frames near it that came on time (triggercheck.OnTime),
+and in a recording that was killed, the other cameras have to say that one was gone.
+"""
+
+import numpy as np
+import pytest
+
+import test_triggercheck as made
+from test_align_replug import PC_PPM, US, first_of, plan, record, replugged, timeline
+from test_align_replug_breaks import checks, closed, off, run, stall
+
+
+def right_or_said(root, cams, places, true, back="CamB"):
+	"""The other cameras passed with every frame on its pulse; this one too, or it is unconfirmed."""
+	got = {c: off(root, c, p, true) for c, p in places.items() if cams[c]["aligned"]}
+	assert all(cams[c]["trigger_check"] == "passed" and got[c] == [0] for c in places if c != back), (got, checks(cams))
+	assert cams[back]["trigger_check"] == "unconfirmed" or got.get(back) == [0], (got, checks(cams), cams[back].get("unplugged"))
+
+
+@pytest.mark.parametrize("good", [("CamA",), ("CamA", "CamC")], ids=["two cameras", "three cameras"])
+@pytest.mark.parametrize("when", ["unplugged 2 s into a bout", "back 2 s before a bout's end"])
+def test_a_bout_of_the_picos_whose_frames_beside_the_replug_were_all_read_late(tmp_path, monkeypatch, when, good):
+	# The computer held up for 3 s: on-time frames of the next bout placed the replug, but late ones this bout, 20 triggers off
+	monkeypatch.setattr(made, "FPS", 30)
+	bouts = plan(1)
+	pulses = record(tmp_path, "pico", bouts, (*good, "CamB"))
+	places = {c: np.arange(1, len(pulses) + 1) for c in good}
+	for i, c in enumerate(good):
+		made.camera(tmp_path, c, pulses, ppm=20 - 15 * i, seed=i, fps=30, pc_ppm=PC_PPM)
+	f = lambda i: first_of(bouts, i)
+	if when.startswith("unplugged"):
+		gone, held = (f(3) + 59, f(4) + 90), pulses[f(3) - 1] - 0.3 # its last 60 frames, from the bout's first
+	else:
+		gone, held = (f(3) + 90, f(5) - 60), pulses[f(5) - 61] - 0.3 # its first 60 frames back, to the bout's last
+	places["CamB"] = replugged(tmp_path, "CamB", pulses, [gone], fps=30)
+	closed(tmp_path, *places)
+	for c in places:
+		stall(tmp_path, c, held, 3.0)
+	right_or_said(tmp_path, run(tmp_path), places, {i: int(k) + 1 for i, k in enumerate(np.rint(pulses * 30), 1)})
+
+
+@pytest.mark.parametrize("kind", ["ratcam", "external", "arduino"])
+@pytest.mark.parametrize("left_s", [1.5, 2.0])
+def test_how_fast_its_clock_runs_is_not_taken_from_late_frames(tmp_path, kind, left_s):
+	# 10 s of pulses every 5 minutes, unplugged 1.5 or 2 s into one, those frames all read late. Its clock's rate came out
+	# 0.1 % off, and the time it was gone 0.7 s short, "sure": 42 triggers
+	pulses = record(tmp_path, kind, [(600, 5.0 + i * 18000 * US) for i in range(8)], ("CamA", "CamB", "CamC"))
+	places = {c: np.arange(1, len(pulses) + 1) for c in ("CamA", "CamC")}
+	for i, c in enumerate(places):
+		made.camera(tmp_path, c, pulses, ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM)
+	gone = 1800 + int(left_s * 60), 3180
+	places["CamB"] = replugged(tmp_path, "CamB", pulses, [gone])
+	closed(tmp_path, *places)
+	for c in places:
+		stall(tmp_path, c, pulses[1800] - 0.3, left_s + 1)
+	cams, true = run(tmp_path), timeline(pulses)
+	right_or_said(tmp_path, cams, places, true)
+	(was,) = cams["CamB"]["unplugged"]
+	assert was["placed_by"] is None or was["triggers_between"] == true[gone[1]] - true[gone[0]] - 1, was
+
+
+@pytest.mark.parametrize("fps", [50, 80, 100, 200])
+@pytest.mark.parametrize("late_s", [0.2, 1.5])
+@pytest.mark.parametrize("good", [(), ("CamA",), ("CamA", "CamC")], ids=["alone", "two cameras", "three cameras"])
+def test_late_frames_are_not_taken_for_a_replug_when_a_cameras_own_steps_are_campys(tmp_path, fps, late_s, good):
+	# A recording that was killed, in which no camera was unplugged, with timestamps in whole us: at these rates, four in ten of a good
+	# camera's own steps are 1/frameRate exactly, campy's sign of a replug. From one frame on, CamB's come later: 20 triggers off
+	pulses = np.arange(100 * fps) / fps
+	everyone = np.arange(1, len(pulses) + 1)
+	for i, c in enumerate((*good, "CamB")):
+		made.camera(tmp_path, c, pulses, ppm=8 - 6 * i, seed=i, fps=fps, pc_ppm=PC_PPM, jitter_s=1e-6)
+		t = np.load(tmp_path / c / "frametimes.npy")
+		t[1] = np.round(t[1], 6)
+		np.save(tmp_path / c / "frametimes.npy", t)
+	row = int(np.flatnonzero(np.abs(np.diff(t[1]) * fps - 1) < 1e-6)[3000 * fps // 200]) + 1 # a step that is campy's
+	path = tmp_path / "CamB" / "hosttimes.npy"
+	h = np.load(path)
+	h[row:] += int(late_s * 1e9)
+	np.save(path, h)
+	cams = run(tmp_path)
+	if good or late_s < 1: # alone, nothing tells a second and more of it from a replug
+		assert "unplugged" not in cams["CamB"], (row, checks(cams), cams["CamB"]["unplugged"])
+	assert cams["CamB"]["trigger_check"] == "unconfirmed" or off(tmp_path, "CamB", everyone, timeline(pulses)) == [0], checks(cams)
+	assert all(off(tmp_path, c, everyone, timeline(pulses)) == [0] for c in good), checks(cams)
+
+
+@pytest.mark.parametrize("kind", ["external", "arduino"])
+@pytest.mark.parametrize("minutes", [5, 10])
+@pytest.mark.parametrize("pc_ppm", [30.0, -30.0])
+@pytest.mark.parametrize("held", [0, 4.0])
+def test_unplugged_before_its_first_frame_in_a_recording_that_was_killed(tmp_path, kind, minutes, pc_ppm, held):
+	# No cameraReconnects to say so, and its frame number times the period put it 1 or 2 triggers off: placed by the others' frames
+	n, first = 15 * 3600, minutes * 3600
+	pulses = np.arange(n) * US
+	if kind == "arduino":
+		made.arduino_record(tmp_path, pulses, ("CamA", "CamB", "CamC"))
+	places = {c: np.arange(1, n + 1) for c in ("CamA", "CamC")}
+	for i, c in enumerate(places):
+		made.camera(tmp_path, c, pulses, ppm=-pc_ppm + 5 * i, seed=i, pc_ppm=pc_ppm)
+	made.camera(tmp_path, "CamB", pulses[first - 1:], ppm=-pc_ppm, seed=5, pc_ppm=pc_ppm, first=first) # numbered as the others' of then
+	places["CamB"] = np.arange(first, n + 1)
+	for c in places if held else ():
+		stall(tmp_path, c, pulses[first - 1] - 0.3, held)
+	cams = run(tmp_path)
+	right_or_said(tmp_path, cams, places, timeline(pulses))
+	assert cams["CamB"]["trigger_check"] == "passed", checks(cams)
+
+
+def test_first_frames_that_campy_dropped_in_every_camera_leave_them_where_they_were(tmp_path):
+	# The same file names as above, and no replug: each camera's first saved frame has a number of its own
+	pulses = np.arange(18000) * US
+	made.arduino_record(tmp_path, pulses, ("CamA", "CamB", "CamC"))
+	places = {c: np.arange(first, 18001) for c, first in (("CamA", 31), ("CamB", 55), ("CamC", 31))}
+	for i, (c, p) in enumerate(places.items()):
+		made.camera(tmp_path, c, pulses[p - 1], ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM, first=int(p[0]))
+	cams = run(tmp_path)
+	assert {c[0] for c in checks(cams).values()} == {"passed"} and not any(c["start_unsure"] for c in cams.values()), checks(cams)
+	assert {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items()} == dict.fromkeys(places, [0])
+
+
+# ------------------------------------------------------------------ a good camera doubted for nothing
+
+@pytest.mark.parametrize("away_s,rate,n", [(15, 59.94, 18000), (8, 59.88, 18000), (480, 60.0, 54000)],
+	ids=["0.1 % slow", "0.2 % slow", "free-running at 60 beside a board's 60.0024"])
+def test_a_camera_its_own_clock_rules_out_has_no_vote(tmp_path, away_s, rate, n):
+	# CamC runs at a rate of its own, and its count is one short by the time CamB is back: one against one
+	pulses = record(tmp_path, "external", [(n, 0.0)], ())
+	made.camera(tmp_path, "CamA", pulses, seed=1, pc_ppm=PC_PPM)
+	made.camera(tmp_path, "CamC", np.arange(0.003, pulses[-1], 1 / rate), seed=2, pc_ppm=PC_PPM)
+	places = replugged(tmp_path, "CamB", pulses, [(6000, 6000 + away_s * 60)])
+	closed(tmp_path, "CamA", "CamB", "CamC")
+	cams = run(tmp_path)
+	assert cams["CamA"]["trigger_check"] == cams["CamB"]["trigger_check"] == "passed", checks(cams)
+	assert off(tmp_path, "CamB", places, timeline(pulses)) == [0]
+
+
+@pytest.mark.parametrize("fps", [1, 2, 5])
+def test_a_camera_back_after_a_minute_at_a_few_frames_a_second(tmp_path, fps):
+	# No half second has two frames then
+	pulses = np.arange(600 * fps) / fps
+	places = {c: np.arange(1, len(pulses) + 1) for c in ("CamA", "CamC")}
+	for i, c in enumerate(places):
+		made.camera(tmp_path, c, pulses, ppm=20 - 15 * i, seed=i, fps=fps, pc_ppm=PC_PPM)
+	places["CamB"] = replugged(tmp_path, "CamB", pulses, [(240 * fps, 300 * fps)], fps=fps)
+	closed(tmp_path, *places)
+	cams = run(tmp_path)
+	right_or_said(tmp_path, cams, places, timeline(pulses))
+	assert cams["CamB"]["trigger_check"] == "passed", (checks(cams), cams["CamB"]["unplugged"])

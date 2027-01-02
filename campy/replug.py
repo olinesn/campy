@@ -37,7 +37,7 @@ EXACT = 1e-6      # periods: a step this near to campy's own (Unsaid)
 LEAP_S = 0.1      # Unsaid: a step after which the frames come this much later than their times say, and stay so
 STALL_S = 20.0    # for this long: frames that were only held up catch up sooner
 GONE, LATE, EITHER, UNSEEN = "gone", "late", "either", "unseen" # what the other cameras say of such a step (_Gone)
-LEAST_S = 1.0     # campy takes longer to see a camera go and to have it back
+LEAST_S = 1.0     # campy takes longer to have a camera back, from the last frame it read of it
 COMMON = 0.05     # a larger share of a camera's own steps that are campy's to EXACT: one more says nothing of a replug
 TOLD_BY = 3       # frames: when a camera is this many later from a step on, the others' frames tell gone from late
 BESIDE_S = 2.0    # another camera's frames this near the camera's own can say which pulse it was
@@ -96,7 +96,8 @@ def Signs(cam):
 	Where a camera may have come back, in a recording that stopped without closing, as joins: whether its step there is campy's
 	(exact), and whether such steps are common in this camera. campy's step is the frame numbers apart x 1/frameRate, exactly. One in a hundred of
 	a real camera's ordinary steps comes that near, and four in ten at 50, 100 or 200 frames a second of one whose times are
-	in whole us. So it has to be a step of over a second too, or one from which on the frames come LEAP_S or more later than
+	in whole us. So campy has to have waited LEAST_S for that frame too: it reads the last one, sees the camera gone and opens
+	it again, all in turn, however late it does. And it has to be a step of over a second, or one from which on the frames come LEAP_S or more later than
 	their times say (the trigger paused while it was gone). When campy dropped a frame just before or after, the step isn't
 	exact: then only the frames that come later from there on say anything.
 	"""
@@ -110,17 +111,12 @@ def Signs(cam):
 	exact = np.abs(step * rate - numbers) < EXACT
 	common = float(exact.mean()) > COMMON
 	late = np.asarray(host[:n] - host[0], float) / 1e9 - (cam["t"][:n] - cam["t"][0])
-	some, rows = max(1, int(STALL_S * rate)), {}
-	for row in (np.flatnonzero(exact & (step > 1) | (np.diff(late) > LEAP_S)) + 1).tolist():
+	some, rows = max(1, int(STALL_S * rate)), []
+	for row in (np.flatnonzero((exact | (numbers > 1)) & (np.diff(host[:n]) > LEAST_S * 1e9)) + 1).tolist():
 		later = float(late[row:row + some].min() - late[max(0, row - some):row].min())
-		at = row
-		if later > LEAP_S: # its last frames before it was gone can have been held up as well, and read at once: then it is after those
-			while not (exact[at - 1] or numbers[at - 1] > 1) and at + 1 < n and host[at] - host[row] <= (cam["t"][at] - cam["t"][row]) / 2e-9:
-				at += 1
-		if (exact[at - 1] and step[at - 1] > 1 or later > LEAP_S and (exact[at - 1] or numbers[at - 1] > 1)) and step[at - 1] + max(
-				0.0, later) > LEAST_S:
-			rows[at] = dict(row=at, seconds=None, exact=bool(exact[at - 1]) and at == row, common=common)
-	return [rows[at] for at in sorted(rows)]
+		if later > LEAP_S or exact[row - 1] and step[row - 1] > 1:
+			rows.append(dict(row=row, seconds=None, exact=bool(exact[row - 1]), common=common))
+	return rows
 
 
 def Unsaid(cam, cams):
@@ -150,16 +146,23 @@ def _Gone(cam, before, after, others):
 		(slice(*after), 1)))
 	a, b = host[row - 1] / 1e9 - a, host[row] / 1e9 - b
 	later = (b - a - float(t[row] - t[row - 1])) * rate # frames
-	if not (left and back) or later < TOLD_BY: # (not placed, then: _Stretch says so)
+	if not (left and back):
+		return UNSEEN
+	if later < TOLD_BY:
 		return EITHER
-	said = []
+	pause = row + int(np.argmax(np.append(np.diff(t[row:after[1]]) * rate > max(1.5, later / 4), True))) # its first long step since
+	said, numbered = [], False
 	for o in others:
 		i, j = Nearest(o, a), Nearest(o, b)
 		if j is None or abs(j[1] - b) * rate > later / 4:
 			continue
+		same = Nearest(o, a + float(t[pause] - t[row - 1])) if pause + 1 < after[1] else None
+		if same is not None and same[0] + 1 < len(o["t"]) and max(abs(same[1] - a - float(t[pause] - t[row - 1])), abs(float(
+				o["t"][same[0] + 1] - o["t"][same[0]] - t[pause + 1] + t[pause]))) * rate < 1.5:
+			return UNSEEN # the trigger's next pause is where it is for a camera that was never gone
 		behind = int(o["frame"][j[0]] - cam["frame"][row])
 		if i is None or abs(i[1] - a) * rate > later / 4: # it had no frame as this one went, but can be whose number this one got
-			said += [EITHER] if behind <= later / 2 else []
+			numbered |= behind <= later / 2
 			continue
 		if i[0] == j[0] or np.any((Rows(o) > i[0]) & (Rows(o) <= j[0])): # gone itself, or it may have been
 			continue
@@ -171,7 +174,9 @@ def _Gone(cam, before, after, others):
 			said.append(GONE if uncounted <= later / 2 else EITHER) # its numbers were behind already, by about as much
 	if not said:
 		return UNSEEN
-	return said[0] if len(set(said)) == 1 else GONE if set(said) == {GONE, EITHER} else EITHER
+	if set(said) == {LATE}:
+		return EITHER if numbered else LATE
+	return GONE if GONE in said and LATE not in said else EITHER
 
 
 def _Stretch(cam):
@@ -222,7 +227,7 @@ def Pace(cam):
 	"""(how fast a camera's clock runs on the computer's, by what share that can be off): by the longest time it was plugged in that says it."""
 	if "pace" not in cam:
 		cam["pace"] = 1.0, triggercheck.CLOCKS
-		for a, b in sorted(_Spells(cam), key=lambda part: part[1] > part[0] and cam["t"][part[0]] - cam["t"][part[1] - 1]):
+		for a, b in sorted((part for part in _Spells(cam) if part[1] > part[0]), key=lambda part: cam["t"][part[0]] - cam["t"][part[1] - 1]):
 			said = triggercheck.Pace(cam["t"][a:b], _Hosts(cam)[a:b], 1 / float(cam["meta"]["frameRate"]))
 			if said is not None:
 				cam["pace"] = said

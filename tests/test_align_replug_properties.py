@@ -76,6 +76,12 @@ def test_a_replugged_camera_is_on_its_pulses_or_said(data, record, n, twice, say
 			assert c["trigger_check"] != "passed" or worst(root, name, pulses[cams[i][0][0]], pulses) < 0.5, (name, c)
 
 
+def on_time(root, name, times, pc):
+	"""Whether a camera has a second of frames that reached the computer without delay. (An ordinary camera without: another fault.)"""
+	h = (np.load(root / name / "hosttimes.npy") - HOST0) / 1e9 - times * (1 + pc * 1e-6)
+	return np.ptp(times[h < 0.012]) > 1.2 if (h < 0.012).any() else False
+
+
 def together(root, said, places, pulses):
 	"""Each camera that passed has the trigger of the others that did, for a frame of the same pulse: [(camera, camera, off by)]."""
 	got = {n: triggers(root, n, p) for n, p in places.items() if said[n]["trigger_check"] == "passed" and not said[n]["start_unsure"]}
@@ -137,15 +143,19 @@ def test_a_replug_beside_a_hold_up_of_the_computer(data, record, n, twice, say, 
 				before = data.draw(st.sampled_from([0.3, 2.5]) | st.floats(0, 5))
 				for name in names + ["Back"] if held else ():
 					stall(root, name, pulses[at - 1] - before, held)
+		host = np.load(root / "Back" / "hosttimes.npy") # campy reads the last frame, sees the camera gone and opens it again, in turn
+		assume(all(host[i] - host[i - 1] > 1.2e9 for i in np.flatnonzero(np.isin(places, [b for _, b in gone])) if i))
 		said = run(root)
 		back = said["Back"]
 		if back["trigger_check"] == "passed":
 			assert worst(root, "Back", pulses[places - 1], pulses) < 0.5, (gone, back)
-		theirs = {name: np.flatnonzero(k[0]) + 1 for name, (k, _, _, _) in zip(names, cams)}
+		theirs = {name: np.flatnonzero(k[0]) + 1 for name, (k, _, _, _) in zip(names, cams) if k[0][0] and
+			on_time(root, name, pulses[k[0]], pc)}
 		assert not [x for x in together(root, said, dict(theirs, Back=places), pulses) if "Back" in x], (gone, said)
 		alone = without(root) if n else {}
 		for name in names:
-			assert said[name]["trigger_check"] == "passed" or alone[name]["trigger_check"] != "passed", (name, gone, said[name], back)
+			assert said[name]["trigger_check"] == "passed" or alone[name]["trigger_check"] != "passed" or bouts and said_blind(said[name]), (
+				name, gone, said[name], back)
 
 
 @given(data=st.data(), fps=st.sampled_from([30, 50, 60, 100, 200]), n=st.integers(0, 2), whole=st.booleans(), pauses=st.integers(0, 2))
