@@ -623,6 +623,22 @@ def test_a_camera_lost_early_is_not_taken_for_the_triggers_end(rec, witness):
 		assert s["audio_T0000002"]["verdict"] == "meets"
 
 
+@pytest.mark.parametrize("out_s,verdict", [(SECONDS, "meets"), (150, "not verified")])
+def test_a_ratcam_that_films_on_shows_no_trigger_running(rec, out_s, verdict):
+	# The trigger stopped at 240 s, and a RatCam, which times its own frames, filmed on for a minute, as the audio recorded on.
+	# Only its frames between SYNC pulses say that the trigger ran
+	sync, board = start(rec, ready=("Eye",)), Board()
+	pps_clock(rec, sync, board, SECONDS + 100)
+	session(rec, board)
+	rise = syncmatch.FrameRule.Read(sync).RiseUs(np.arange(SECONDS * 60)) / 1e6
+	ratcam(rec, "Eye", 0, 0, start_s=0.1, duration_s=SECONDS + 59.5, pulse_times=list(rise[rise < SECONDS]))
+	align.Run(str(rec), log=lambda *_: None)
+	audio(rec, sync, seconds=SECONDS + 60, unplug=(out_s, SECONDS + 60))
+	_, text, s = run(rec)
+	assert s["Eye"]["frames_far_from_pulses"] > 1000 and s["audio"]["verdict"] == verdict, s["audio"]
+	assert "Eye has frames of its pulses to board time 2" in text and "board time 29" not in text
+
+
 def test_two_recorders_on_one_sync_cable_do_not_vouch_for_each_other(rec):
 	# The cable that carries the sync line to both came out at 150 s. Each one's pulses end where the other's do, and that
 	# doesn't say that the trigger stopped there
