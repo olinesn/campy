@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 
 from campy import align
 from test_align import HOST0
-from test_triggercheck import FPS, aligned, arduino_record, bout_pulses, box_record, camera, frames_of, pico_record, ratcam
+from test_triggercheck import FPS, aligned, arduino_record, bout_pulses, box_record, camera, frames_of, numbers_apart, pico_record, ratcam
 
 RECORDS = ("box", "pico", "ratcam", "arduino", "external")
 PERIOD = 16666e-6
@@ -164,6 +164,9 @@ def test_a_good_camera_is_never_refused_nor_doubted(data, record, n):
 				continue
 			assert said[name]["trigger_check"] == "passed", (name, said[name])
 			assert worst(root, name, pulses[cams[i][0][0]], pulses) < 0.5
+		# A pulse has one number, whichever camera it is read from
+		assert numbers_apart(root, {name: np.isin(np.arange(len(pulses)), np.arange(len(pulses))[cams[i][0][0]]) for i, name in
+			enumerate(names) if said[name]["trigger_check"] == "passed"}) == 0
 
 
 SLOW = st.floats(0.35, 0.985) | st.sampled_from([2 / 3, 0.4, 0.677, 0.75, 0.9]) | st.floats(1.02, 1.6)

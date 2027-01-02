@@ -837,7 +837,7 @@ def numbers_apart(root, kept):
 	for name, keep in kept.items():
 		for pulse, row in zip(np.flatnonzero(keep).tolist(), aligned(root, name)):
 			got.setdefault(pulse, set()).add(int(row["trigger"]))
-	return max(max(x) - min(x) for x in got.values())
+	return max((max(x) - min(x) for x in got.values()), default=0)
 
 
 def paused_cameras(root, pauses, missed, n=601, **how):
@@ -861,11 +861,11 @@ def all_as_one(root, kept):
 	assert numbers_apart(root, kept) == 0
 
 
-@pytest.mark.parametrize("at", [60, 141, 170, 201, 300])
+@pytest.mark.parametrize("at", [147, 171, 195, 210, 300])
 def test_a_camera_that_missed_a_stretch_across_an_uneven_pause_is_as_good_as_the_others(tmp_path, at):
 	# 3.5 periods, which one clock takes for 3 and the next for 4. CamC, with the most frames, lacks 200 pulses around it (from
-	# at on), and had counted the pause for all of them: when it lay far from the middle of its gap, the others didn't find
-	# theirs in it, and CamC was unconfirmed (found by a property test, 30 December 2026)
+	# at on), and had counted the pause for all of them: where the others didn't find theirs in that gap, CamC was unconfirmed
+	# (found by a property test, 30 December 2026)
 	_, kept = paused_cameras(tmp_path, {60: 3.0, 340: 3.5}, {"CamA": [100, 150, 220, *range(401, 601)], "CamB": [0, *range(401, 601)],
 		"CamC": range(at, at + 200)})
 	all_as_one(tmp_path, kept)
@@ -874,13 +874,16 @@ def test_a_camera_that_missed_a_stretch_across_an_uneven_pause_is_as_good_as_the
 def test_a_pause_all_but_whole_after_an_uneven_one_is_one_length(tmp_path):
 	# A camera counts on with what the pause before was off: 207.97 periods were 207 for one and 208 for the next
 	_, kept = paused_cameras(tmp_path, {90: 37.52, 280: 207.97, 400: 15.53, 530: 8.5}, {"CamA": range(401, 515), "CamB": range(88, 265),
-		"CamC": [*range(82, 92), *range(241, 345)], "CamD": range(531, 560)})
+		"CamC": [*range(82, 92), *range(182, 286)], "CamD": range(531, 560)})
 	all_as_one(tmp_path, kept)
 
 
-def test_two_pauses_in_one_cameras_gap_while_another_was_away_are_counted_alike(tmp_path):
-	# No camera sees the first pause itself: CamB comes back only between the two, and CamA after both
-	_, kept = paused_cameras(tmp_path, {300: 40.5, 380: 27.5}, {"CamA": range(290, 390), "CamB": range(250, 320)})
+@pytest.mark.parametrize("at", [235, 250])
+def test_two_pauses_in_one_cameras_gap_are_counted_as_the_other_cameras_counted_them(tmp_path, at):
+	# CamA lacks the first two pauses in one gap, CamB saw only the second of them and CamC only the first. At 235, all three
+	# had passed with their numbers 1 apart
+	_, kept = paused_cameras(tmp_path, {300: 40.5, 380: 27.5, 500: 33.5}, {"CamA": range(290, 390), "CamB": range(at, at + 70),
+		"CamC": range(370, 520)})
 	all_as_one(tmp_path, kept)
 
 

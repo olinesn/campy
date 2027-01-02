@@ -512,8 +512,8 @@ def SharePauses(cams, nominal):
 		mine = at[id(lead)]
 		period = lead["period"] * (mine[-1] - mine[0]) / (lead["t"][-1] - lead["t"][0]) # on the computer's clock
 		on = {id(c): at[id(c)] - _Later(at[id(c)], mine, period) for c in cameras if near(lead, c)}
-		beat = Beat([(on[id(c)], np.diff(c["t"]) / c["period"], np.flatnonzero(breaks[id(c)])) for c in [lead] + [c for c in
-			beside if c is not lead]], period)
+		beat = Beat([(on[id(c)], _Whole(np.diff(c["t"]) / c["period"], c["clean"]), np.flatnonzero(breaks[id(c)])) for c in
+			[lead] + [c for c in beside if c is not lead]], period)
 		for c in cameras:
 			if id(c) in on:
 				TakePauses(c, on[id(c)], beat, period, settled[id(c)])
@@ -542,6 +542,11 @@ def _Count(cam, gaps, steps, settled):
 	every[gaps] = steps
 	cam["k"] = np.concatenate([[0], np.cumsum(every)])
 	settled[gaps] = True
+
+
+def _Whole(x, off):
+	# Periods, as whole where they are this near to it: only a pause off the beat leaves something to carry to the next
+	return np.where(np.abs(x - np.rint(x)) > off, x, np.rint(x))
 
 
 def Breaks(cam):
@@ -595,12 +600,12 @@ def Beat(cameras, period):
 			inside = _Inside(times, steps, breaks, left, right, period)
 			for new in inside + ([stretch] if stretch else []):
 				if inside and beat and (new is inside[0] or new is stretch): # no camera's own step: from one's frame to another's
-					new[2] = (new[0] - beat[-1][1]) / period
+					new[2] = float(_Whole((new[0] - beat[-1][1]) / period, UNSETTLED / 2))
 				if beat and new[0] - beat[-1][1] < 1.5 * period:
 					beat[-1][1] = max(beat[-1][1], new[1]) # the next pulse: the beat went on
 				else:
 					beat.append(new)
-	pulses = np.diff(np.rint(np.cumsum([0.0] + [b[2] for b in beat[1:]])), prepend=0).astype(np.int64)
+	pulses = np.diff(np.floor(np.cumsum([0.0] + [b[2] for b in beat[1:]]) + 0.5), prepend=0).astype(np.int64)
 	return [[a, b, int(n)] for (a, b, _), n in zip(beat, pulses)]
 
 
@@ -623,18 +628,17 @@ def _Inside(times, steps, breaks, left, right, period):
 
 
 def TakePauses(cam, times, beat, period, settled):
-	"""A camera's pulses in each of its gaps that a pause of the beat is in: the beat's own count there, and its periods around it."""
+	"""A camera's pulses in each of its gaps: the beat's own count of the pauses in it, and the periods around them."""
 	start = np.array([a[1] for a in beat[:-1]])
 	end = np.array([b[0] for b in beat[1:]])
 	gaps = np.flatnonzero((np.diff(cam["t"]) / cam["period"] > 1.5) & ~settled)
-	if not len(start) or not len(gaps):
-		return
+	gaps = gaps[(times[gaps] > beat[0][0] - period / 2) & (times[gaps + 1] < beat[-1][1] + period / 2)]
 	first = np.searchsorted(start, times[gaps] - period / 2)
 	last = np.maximum(first, np.searchsorted(end, times[gaps + 1] + period / 2))
 	paused = np.concatenate([[0], np.cumsum(end - start)])
 	pulses = np.concatenate([[0], np.cumsum([b[2] for b in beat[1:]])]).astype(np.int64)
 	around = (times[gaps + 1] - times[gaps] - (paused[last] - paused[first])) / period
-	sure = (last > first) & (np.abs(around - np.rint(around)) < UNSETTLED)
+	sure = np.abs(around - np.rint(around)) < UNSETTLED
 	_Count(cam, gaps[sure], (np.rint(around).astype(np.int64) + pulses[last] - pulses[first])[sure], settled)
 
 
