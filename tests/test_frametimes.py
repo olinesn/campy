@@ -515,6 +515,144 @@ def test_a_write_cut_part_way_is_mended_before_the_next(tmp_path, cut):
 	assert os.path.getsize(tmp_path / "two.npy") == frametimes.HEADER_BYTES + 11 * 16
 
 
+# ------------------------------------------------------------------ a disk that comes back without its last writes
+
+def dropped_out(folder, back=None, last=70):
+	"""
+	FrameTimes' files in folder for frames 1 to last, in batches of 10. With back, their disk drops out after frame 50 (the
+	open files take no more writes) and is there again before the next write, each file on it as back(its name, its bytes
+	after frame 30, its bytes after frame 50) gives them: what the disk had taken, and what was only cached. Found by a
+	red-team pass of 27 December 2026: the rows it had lost came out as zeros, as "every frame so far". Returns the FrameTimes.
+	"""
+	folder.mkdir(exist_ok=True)
+	paths = [folder / name for name in ("frametimes.npy", "hosttimes.npy")]
+	times = frametimes.FrameTimes(str(folder), 10, name="Camera0")
+
+	def Frames(first, last):
+		for n in range(first, last + 1):
+			times.Add(n, 7.5 + n / 10, 10 ** 9 + n)
+		times.Wait()
+
+	Frames(1, 30)
+	at30 = [p.read_bytes() for p in paths]
+	Frames(31, 50)
+	at50 = [p.read_bytes() for p in paths]
+	if back is not None:
+		for f in times.files:
+			dead = os.open(os.devnull, os.O_RDONLY)
+			os.dup2(dead, f.file.fileno())
+			os.close(dead)
+		for p, a, b in zip(paths, at30, at50):
+			p.write_bytes(back(p.name, a, b))
+	Frames(51, last)
+	times.Close()
+	return times
+
+
+def zeros_from(data, row, name):
+	# As long as it was, what the disk never got being zeros: from the row numbered row on (1 = the first)
+	at = frametimes.HEADER_BYTES + (row - 1) * (16 if name == "frametimes.npy" else 8)
+	return data[:at] + bytes(len(data) - at)
+
+
+WRITTEN_AGAIN = "Camera0: frame times written again, after 1 failed write: frametimes.npy and hosttimes.npy have every " \
+	"frame so far{}.\n"
+
+
+@pytest.mark.parametrize("back, restored", [
+	(lambda name, at30, at50: at30, 20),
+	(lambda name, at30, at50: at50[:-3], 1),
+	(lambda name, at30, at50: zeros_from(at50, 31, name), 20),
+	(lambda name, at30, at50: b"", 50),
+	(lambda name, at30, at50: at50 if name == "hosttimes.npy" else at30, 20),
+	(lambda name, at30, at50: at50, 0)],
+	ids=["shorter", "cut in a row", "zeros for the last", "empty", "one file of the two", "whole"])
+def test_a_disk_back_without_its_last_writes_gets_them_again(tmp_path, monkeypatch, capsys, back, restored):
+	# Byte for byte the files of a recording whose disk never went, so nothing that reads them can tell the two apart
+	monkeypatch.setattr(frametimes, "CLOSE_WAIT_S", 0)
+	dropped_out(tmp_path / "never")
+	assert capsys.readouterr().out == ""
+	times = dropped_out(tmp_path / "back", back)
+	assert times.error is None and times.saved == (70, 70) and times.failedWrites == 1
+	for name in ("frametimes.npy", "hosttimes.npy"):
+		assert (tmp_path / "back" / name).read_bytes() == (tmp_path / "never" / name).read_bytes(), name
+	assert capsys.readouterr().out.endswith(WRITTEN_AGAIN.format(
+		" (the disk came back without the last {}: put back from memory)".format(restored) if restored else ""))
+
+
+@pytest.mark.parametrize("back", [lambda name, at30, at50: at30, lambda name, at30, at50: zeros_from(at50, 31, name)],
+	ids=["shorter", "zeros for the last"])
+@pytest.mark.parametrize("one", [False, True], ids=["both files", "frametimes.npy"])
+def test_rows_lost_from_before_those_in_memory_end_the_file_and_fail_the_recording(tmp_path, monkeypatch, capsys, back, one):
+	# Rows 31 to 50 went, and only the last 10 were kept: the file has the video's first 30 frames, one for one, and not the
+	# later ones in the lost ones' place
+	monkeypatch.setattr(frametimes, "CLOSE_WAIT_S", 0)
+	monkeypatch.setattr(frametimes, "KEEP_ROWS", 10)
+	times = dropped_out(tmp_path / "rec", lambda name, at30, at50: at50 if one and name == "hosttimes.npy" else
+		back(name, at30, at50))
+	frames, hosts = np.load(tmp_path / "rec" / "frametimes.npy"), np.load(tmp_path / "rec" / "hosttimes.npy")
+	assert list(frames[0]) == list(range(1, 31)) and np.allclose(frames[1], np.arange(30) / 10)
+	assert list(hosts) == [10 ** 9 + n for n in range(1, 71 if one else 31)]
+	why = "its disk came back without rows 31 to 50, and only the last 10 were still in memory"
+	assert times.error == "could not write all its frame times: {} 30 of the video's 70 frames (frametimes.npy: {}, 1 " \
+		"failed write)".format("frametimes.npy has" if one else "frametimes.npy and hosttimes.npy have", why)
+	out = capsys.readouterr().out
+	assert "Camera0: frametimes.npy ({}) lost frame times: {}. It keeps the first 30 frames' rows, and takes no more.\n" \
+		.format(tmp_path / "rec", why) in out
+	assert out.count("lost frame times") == (1 if one else 2) # said once, not at every batch
+	assert ("hosttimes.npy has every frame so far.\n" in out) == one and "frametimes.npy has every frame so far" not in out
+
+
+def test_a_disk_that_goes_again_as_the_lost_rows_are_put_back_gets_them_the_next_time(tmp_path, monkeypatch):
+	two = frametimes.GrowingNpy(str(tmp_path / "two.npy"), np.float64, rows=2, keep=100)
+	two.Append([(n, n / 10) for n in range(1, 11)])
+	two.Append([(n, n / 10) for n in range(11, 21)])
+	two.file.close()
+	two.broken = True
+	with open(tmp_path / "two.npy", "r+b") as f:
+		f.truncate(frametimes.HEADER_BYTES + 12 * 16)
+	opened = []
+	def Open(path, mode):
+		opened.append(open(path, mode))
+		return CutFile(opened[-1], part=40) if len(opened) == 1 else opened[-1]
+	monkeypatch.setattr(frametimes, "open", Open, raising=False)
+	with pytest.raises(OSError):
+		two.Append([(21, 2.1)])
+	assert two.count == 20 and two.broken and two.restored == 0
+	two.Append([(21, 2.1)])
+	two.Close()
+	assert two.restored == 6 # the first try had put 2.5 of the 8 back
+	frames = np.load(tmp_path / "two.npy")
+	assert list(frames[0]) == list(range(1, 22)) and np.allclose(frames[1], np.arange(1, 22) / 10)
+
+
+def test_a_file_that_keeps_nothing_in_memory_is_never_lengthened_with_zeros(tmp_path):
+	# campy-live's and campy-rules' logs: no value in them that campy didn't write
+	one = frametimes.GrowingNpy(str(tmp_path / "one.npy"), np.int64)
+	one.Append([7, 8, 9])
+	one.file.close()
+	one.broken = True
+	os.truncate(tmp_path / "one.npy", frametimes.HEADER_BYTES + 8)
+	for _ in range(2):
+		with pytest.raises(frametimes.RowsLost, match="without rows 2 to 3"):
+			one.Append([10])
+	one.Close()
+	assert list(np.load(tmp_path / "one.npy")) == [7]
+
+
+def test_the_rows_kept_in_memory_do_not_grow_with_the_recording(tmp_path, monkeypatch):
+	monkeypatch.setattr(frametimes, "KEEP_ROWS", 100)
+	times = frametimes.FrameTimes(str(tmp_path), 30)
+	for n in range(1, 2001):
+		times.Add(n, n / 10, 10 ** 9 + n)
+	times.Wait()
+	for f in times.files:
+		kept = np.concatenate(f.kept)
+		assert f.keptCount == len(kept) and 100 <= len(kept) < 130
+	assert list(np.concatenate(times.files[1].kept)) == [10 ** 9 + n for n in range(1980 - len(kept) + 1, 1981)]
+	times.Close()
+
+
 class Hold:
 	"""
 	Holds the camera thread as it grabs frame `at` + 1, until go is set: what
