@@ -350,11 +350,12 @@ def Roams(sets, seed, low=(-180, -180), high=(180, 180)):
 	return out
 
 
-def Housed(n, v, wide, high, moves=None, roaming=1, sets=500):
-	"""An opaque house in the corner nearest to camera v, its open side to it: an animal in it that v alone sees, the others round it."""
+def Housed(n, v, wide, high, moves=None, roaming=1, sets=500, inside=1, seed=0):
+	"""An opaque house in the corner nearest to camera v, its open side to it: animals in it that v alone sees, the others round it."""
 	cameras, half = Changed(Rig(n), moves or {}), wide / 2
 	mid = np.sign(Rig(n)[v].center[:2]) * (200 - half)
-	X = np.concatenate([Roams(sets, i) for i in range(roaming)] + [Roams(sets, 9, mid - half + 25, mid + half - 25)], 1)
+	X = np.concatenate([Roams(sets, seed + i) for i in range(roaming)] + [Roams(sets, seed + 9 + i, mid - half + 25, mid + half - 25) for i in
+		range(inside)], 1)
 	X = X[~(np.abs(X[:, :roaming, :, :2].mean(2) - mid) < half + 20).all(2).any(1)]
 	behind = Blocked(cameras, (*(mid - half), 0), (*(mid + half), high))
 	sees = lambda c, x: c == v if (np.abs(x[:, :2].mean(0) - mid) < half).all() else behind(c, x)
@@ -371,10 +372,43 @@ def test_an_animal_in_a_house_isnt_taken_for_the_one_that_the_house_hides(n, v, 
 	assert found["cameras"][NAMES[v]]["moved"] is False or found["cameras"][NAMES[v]]["views"] < movedcameras.MIN_VIEWS
 
 
+@pytest.mark.parametrize("n, v, wide, seed", [(4, 2, 200, 0), (6, 2, 160, 1), (8, 5, 200, 2), (5, 0, 250, 3)])
+def test_nor_is_one_of_two_in_the_house(n, v, wide, seed):
+	# With two finds the nearer one seemed to go along with the animal outside
+	found = Housed(n, v, wide, 200, inside=2, sets=700, seed=100 * seed)
+	assert found["told"] and not found["moved"] and not found["one_of"], (found["moved"], found["one_of"], found["cameras"][NAMES[v]])
+
+
+def Placed(c, at): # camera c with its own lens, on the mount of camera at
+	return pose3d.Camera(c.name, c.K, c.dist, at.R, at.t, c.size)
+
+
+def Round(c, degrees): # carried round the box's middle, looking at it as before
+	turn = pose3d.Rodrigues(np.radians(degrees) * np.array([0, 0, 1.0]))
+	return pose3d.Camera(c.name, c.K, c.dist, c.R @ turn.T, c.t, c.size)
+
+
+@pytest.mark.parametrize("there", [lambda c: Turned(Turned(c, 90, (0, 0, 1)), 5), lambda c: Turned(Turned(c, 180, (0, 0, 1)), 5),
+	lambda c: Round(c, 90), lambda c: Round(c, 180)], ids=["a quarter turn round on its mount", "upside down", "carried a quarter round",
+	"on the other side"])
+def test_a_camera_put_back_another_way_round_has_moved(there):
+	# What it finds goes another way in its picture than the animal should: that was taken for another animal
+	assert movedcameras.Checked(Rows(Changed(Rig(4), {2: there}), Roams(500, 1)), Rig(4))["moved"] == ["Camera2"]
+
+
+@pytest.mark.parametrize("n, a, b", [(5, 0, 2), (6, 3, 0), (8, 4, 0)])
+def test_two_cameras_that_changed_places_have_moved(n, a, b):
+	was = Rig(n)
+	found = movedcameras.Checked(Rows(Changed(was, {a: lambda c: Placed(c, was[b]), b: lambda c: Placed(c, was[a])}), Roams(500, 1)), was)
+	assert {NAMES[a], NAMES[b]} <= set(found["moved"]) | set(found["one_of"]), found
+
+
 @pytest.mark.parametrize("n, v", [(4, 2), (6, 4), (8, 5)])
 @pytest.mark.parametrize("degrees", [1, 5])
 def test_nor_does_the_house_hide_a_camera_that_moved(n, v, degrees):
-	assert Housed(n, v, 200, 130, {v: lambda c: Turned(c, degrees)}, sets=1000)["moved"] == [NAMES[v]]
+	# (on paths on which it sees the other animal often enough to be judged: in MIN_VIEWS places)
+	found = Housed(n, v, 200, 130, {v: lambda c: Turned(c, degrees)}, sets=1000, seed=50)
+	assert found["moved"] == [NAMES[v]] and found["cameras"][NAMES[v]]["views"] >= movedcameras.MIN_VIEWS
 
 
 @pytest.mark.parametrize("known, by_file", [(True, True), (True, False), (False, True)])

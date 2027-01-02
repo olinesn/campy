@@ -41,9 +41,12 @@ What they can't tell
   bumped late in a recording shows only in the next one.
 - Compared, with 3 cameras: a move of 1 to 2 px, which the overlay can share
   out between the three.
-- Three animals or more, one of them in a house that only one camera looks
-  into, and the others nearly always hidden from that camera by the house:
-  Checked can say that it moved (8 of 216 made-up layouts; 0 of 216 with two).
+- An animal in a house that only one camera looks into, when it goes along
+  with the one outside, or the house nearly always hides two others from that
+  camera: Checked can say that it moved (6 of 400 made-up recordings, most
+  with such a house; 129 when a find there was taken for the nearest animal).
+- A camera that moved, when a house hides the animals from it most of the
+  time: in a short recording too few are left to judge it by, and it isn't.
 - Checked calls a camera moved too when the calibration was wrong about it
   from the start: its 3D is wrong either way, and a new calibration mends it.
 - That a limit fits another rig: CALIBRATIONS_PX and ANIMALS_PX say what each
@@ -88,9 +91,10 @@ PLACE, PER_PLACE = 0.05, 20
 MIN_VIEWS = 100 # a camera with fewer animals to judge it by can't be told; with PER_PLACE, they were in 5 places at least
 BLIND = 0.05 # Checked: a camera that found an animal in fewer than this share of the pictures that should show one is blind
 # Checked: what a camera finds far from where the animal should be is that animal, seen by a camera that moved, when it goes along
-# with it by this share or more (Going). Made-up animals on random paths: 0.63 to 1.1 with a camera turned by 1 to 50 degrees; up to
-# 0.45 for another animal. Asked where MIN_LONE views or more can tell
-FOLLOWS, MIN_LONE = 0.5, 10
+# with it by this share or more (Going), on a straight line to within FITS of how far it goes. Made-up animals on random paths, 1,000
+# recordings: a moved camera's finds keep to the line to within 0.25 or better nearly always, whichever way round it is; another
+# animal's hardly ever do. Asked where MIN_LONE views or more can tell
+FOLLOWS, FITS, MIN_LONE = 0.5, 0.3, 10
 MIN_POINTS = 20 # Compared: likewise, of the 125 points where the cameras look
 
 FILE = "moved_cameras.json" # Checked's result, in the recording's folder
@@ -370,8 +374,10 @@ class _Animals:
 		# Whose each found animal is, going by where live tracking has all of the set's animals: the nearest one's, whoever it
 		# counted it as. One that the camera can't see, behind a wall, is then not compared with the one on this side of it
 		self.own = np.ones(self.found.shape[:3], bool) # (animals, cameras, the camera's animals)
-		# Where one find is left once those in the place of an animal of the set are taken out: how many of the animals are (else
-		# 0). With one of each, whether they are the same can be asked (Going); with more, the nearest is often another one
+		# What is left once each find in the place of an animal of the set is taken out, and that animal: which finds, and how
+		# many of the set's animals. With one animal left, whether a find is that one can be asked (Going); with more, the nearest
+		# find is often another one's
+		self.free = np.zeros(self.found.shape[:3], bool) # (animals, cameras, the camera's animals)
 		self.left = np.zeros(self.found.shape[:2], int) # (animals, cameras)
 		if len(s):
 			points = np.asarray(rows["points3d"][at[s]], float) # (animals, the set's animals, body points, 3)
@@ -385,8 +391,8 @@ class _Animals:
 				if members.shape[1] > 1:
 					self.own[:, v] = away[n, :, a] <= away.min(-1)
 				near = away <= DROP_PX
-				finds = np.isfinite(self.found[:, v]).any((-1, -2)) & ~near.any(2)
-				self.left[:, v] = np.where(finds.sum(1) == 1, (there & ~near.any(1)).sum(1), 0)
+				self.free[:, v] = np.isfinite(self.found[:, v]).any((-1, -2)) & ~near.any(2)
+				self.left[:, v] = (there & ~near.any(1)).sum(1)
 
 	def Offset(self, use, v):
 		"""
@@ -399,7 +405,8 @@ class _Animals:
 		nothing = {"views": 0, "px": None, "x": None, "y": None}
 		if not len(s):
 			return nothing
-		d = self.found[s, v] - self.Projected(rest, v, s)[:, None] # (animals, the camera's animals, body points, 2)
+		should = self.Projected(rest, v, s)
+		d = self.found[s, v] - should[:, None] # (animals, the camera's animals, body points, 2)
 		away = np.nanmedian(np.linalg.norm(d, axis=-1), axis=-1)
 		away[~self.own[s, v]] = np.nan
 		there = np.isfinite(away).any(1)
@@ -410,14 +417,16 @@ class _Animals:
 		x, y = np.nanmedian(d[there].reshape(-1, 2), axis=0)
 		if math.hypot(x, y) > ANIMALS_PX:
 			# It moved, or what it finds there is another animal, in a house that only it looks into: with one camera to see it,
-			# that one has no place in 3D for own to go by. Then no single find far from the others' animals says anything of v
-			far, left = there & (away > DROP_PX), self.left[s, v]
-			lone = far & (left == 1)
-			if lone.sum() >= MIN_LONE and Going(self.found[s, v][each, nearest][lone], d[lone]) < FOLLOWS:
-				there &= ~(far & (left >= 1))
-				if not there.any():
-					return nothing
-				x, y = np.nanmedian(d[there].reshape(-1, 2), axis=0)
+			# that one has no place in 3D for own to go by. Then no find of that kind, far from the others' animals, says anything
+			# of v. Asked of one find by itself, and of several: a camera that moved can see the house's animal beside its own
+			far, free, left = there & (away > DROP_PX), self.free[s, v], self.left[s, v]
+			for these in (far & (free.sum(1) == 1), far & (free.sum(1) > 1)):
+				lone = these & (left == 1)
+				if lone.sum() >= MIN_LONE and Going(np.where(free[lone][..., None, None], self.found[s[lone], v], np.nan), should[lone]) < FOLLOWS:
+					there &= ~these
+			if not there.any():
+				return nothing
+			x, y = np.nanmedian(d[there].reshape(-1, 2), axis=0)
 		return {"views": int(there.sum()), "px": round(math.hypot(x, y), 2), "x": round(float(x), 2), "y": round(float(y), 2)}
 
 	def Projected(self, rest, v, s):
@@ -455,18 +464,35 @@ class _Animals:
 						yield group
 
 
-def Going(found, d):
+def Going(found, should):
 	"""
-	How far what a camera found (found: animals, body points, 2; d: how far that is from where the animal should be) goes along with
-	the animal, from one place to another: about 1 for the same animal, wherever the camera points now; about 0 for another one.
+	How far what a camera found (found: places, its finds, body points, 2) goes for each pixel that the animal goes (should: places,
+	body points, 2), over all the places: about 1 for the same animal, whichever way round the camera is now and wherever it looks
+	from; little for another one, in a house. 0 where the finds don't keep to one straight line from the animal's places (FITS), and
+	for a mirror image: a wall's reflection of the animal. Where there are several finds, by those that do keep to one.
 	"""
-	at, should = np.nanmedian(np.where(np.isfinite(d), found, np.nan), axis=1), np.nanmedian(found - d, axis=1)
-	some = np.unique(np.linspace(0, len(at) - 1, min(len(at), 100)).astype(int))
-	i, j = np.triu_indices(len(some), 1)
-	went, goes = at[some[i]] - at[some[j]], should[some[i]] - should[some[j]]
-	far = (goes ** 2).sum(1)
-	wide = far >= np.median(far) # not two that are in one place
-	return float(np.median((went * goes).sum(1)[wide] / np.maximum(far[wide], 1e-9)))
+	at, should = np.nanmedian(found, axis=2), np.nanmedian(should, axis=1)
+	each, one = np.arange(len(at)), np.ones(len(at))
+	away = lambda places: np.where(np.isfinite(at).all(2), np.linalg.norm(at - places[:, None], axis=2), np.inf)
+	nearest = at[each, away(should).argmin(1)]
+	best = 0.0
+	for places in (should, should + np.median(nearest - should, axis=0)): # from where it should be, and as if all were moved alike
+		for _ in range(6):
+			pick = at[each, away(places).argmin(1)]
+			use = np.ones(len(at), bool)
+			for _ in range(3): # less what is far off the line
+				middle = should[use].mean(0)
+				line = np.linalg.lstsq(np.c_[should[use] - middle, one[use]], pick[use], rcond=None)[0]
+				places = np.c_[should - middle, one] @ line
+				off = np.linalg.norm(pick - places, axis=1)
+				use = off <= 3 * np.median(off[use]) + 1e-9
+		went = should[use] - should[use].mean(0)
+		spread = went.T @ went
+		mirrored = np.linalg.det(line[:2]) * math.sqrt(max(np.linalg.det(spread), 0)) < -0.2 * np.trace(spread) / 2
+		along = math.sqrt(((went @ line[:2]) ** 2).sum() / max(len(went), 1)) # how far they go, by that line
+		if not mirrored and np.median(off) <= FITS * along:
+			best = max(best, along / math.sqrt(max(np.trace(spread) / max(len(went), 1), 1e-9)))
+	return best
 
 
 def Spread(places, most):
