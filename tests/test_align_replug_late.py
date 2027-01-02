@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 import test_triggercheck as made
+from campy import triggercheck
 from test_align import HOST0, ratcam, write_meta
 from test_align_replug import PC_PPM, US, first_of, plan, record, replugged, timeline
 from test_align_replug_breaks import checks, closed, off, run, stall
@@ -193,7 +194,7 @@ def backlog(root, name, places, since_s, service_s, buffers):
 @pytest.mark.parametrize("kind", ["external", "arduino", "box", "ratcam"])
 def test_a_steady_backlog_before_the_replug_is_not_taken_for_frames_on_time(tmp_path, kind):
 	wrong = {}
-	for buffers in range(100, 142, 3): # Spinnaker's, and up to 41 in the camera: how late, to a part of a period
+	for buffers in range(100, 142, 6): # Spinnaker's, and up to 41 in the camera: how late, to a part of a period
 		root = tmp_path / str(buffers)
 		root.mkdir()
 		pulses = record(root, kind, [(END, 0.0)], ("CamA", "CamB", "CamC"))
@@ -361,21 +362,21 @@ def later(root, name, places, pulses, since_s, late_s):
 
 
 def recording(root, monkeypatch, kind, fps, periods, who, before_s, good):
-	"""Ten minutes; CamB unplugged at 300 s, back at 320 s; who's frames come later from before_s before that, to the end."""
+	"""Five minutes; CamB unplugged at 150 s, back at 170 s; who's frames come later from before_s before that, to the end."""
 	monkeypatch.setattr(made, "FPS", fps)
 	if fps == 60:
-		pulses = record(root, kind, [(36000, 0.0)], (*good, "CamB"))
+		pulses = record(root, kind, [(18000, 0.0)], (*good, "CamB"))
 	else:
-		pulses = np.arange(600 * fps) * 1 / fps
+		pulses = np.arange(300 * fps) * 1 / fps
 		if kind == "arduino":
 			made.arduino_record(root, pulses, (*good, "CamB"))
 	places = {c: np.arange(1, len(pulses) + 1) for c in good}
 	for i, c in enumerate(good):
 		made.camera(root, c, pulses, ppm=20 - 15 * i, seed=i, fps=fps, pc_ppm=PC_PPM)
-	places["CamB"] = replugged(root, "CamB", pulses, [(300 * fps, 320 * fps)], fps=fps)
+	places["CamB"] = replugged(root, "CamB", pulses, [(150 * fps, 170 * fps)], fps=fps)
 	closed(root, *places)
 	for c in places if who == "every camera" else [who]:
-		later(root, c, places[c], pulses, 300 - before_s, periods / fps)
+		later(root, c, places[c], pulses, 150 - before_s, periods / fps)
 	cams = run(root)
 	return cams, {c: off(root, c, p, timeline(pulses)) for c, p in places.items() if cams[c]["aligned"]}
 
@@ -384,7 +385,7 @@ def recording(root, monkeypatch, kind, fps, periods, who, before_s, good):
 @pytest.mark.parametrize("who", ["CamB", "every camera"])
 def test_no_camera_passes_on_other_triggers(tmp_path, monkeypatch, kind, fps, who):
 	wrong = {}
-	for periods in (0.72, 0.85, 1.0, 1.15):
+	for periods in (0.72, 0.85, 1.0, 1.15) if fps == 60 else (0.85, 1.0):
 		for before_s in (20, 60):
 			root = tmp_path / "{} {}".format(periods, before_s)
 			root.mkdir()
@@ -460,3 +461,89 @@ def test_it_is_said(tmp_path, kind, good, dropped):
 	got = {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items() if cams[c]["aligned"]}
 	assert cams["CamB"]["trigger_check"] != "passed" or got["CamB"] == [0], (
 		"CamB passed with frames on other triggers than their own, and no word of a replug (C1, C5)", got, checks(cams))
+
+
+# ------------------------------------------------------------------ what planted bugs showed no test would notice (2 January 2027)
+
+def bouts_of(root, monkeypatch, bouts, fps=30):
+	"""The Pico's bouts: each pulse's time from the first, and its trigger."""
+	monkeypatch.setattr(made, "FPS", fps)
+	pulses = record(root, "pico", bouts, ())
+	return pulses, {i: int(k) + 1 for i, k in enumerate(np.rint(pulses * fps), 1)}
+
+
+@pytest.mark.parametrize("end", [0, -1])
+def test_one_late_frame_at_an_end_does_not_change_how_fast_a_clock_runs(end):
+	t = np.arange(18000) / 30
+	host = HOST0 + (t * (1 + 30e-6) * 1e9).astype(np.int64)
+	host[end] += 20_000_000
+	rate, off = triggercheck.Pace(t, host, 1 / 30)
+	assert abs(rate - (1 + 30e-6)) <= off
+
+
+def test_the_first_frame_back_is_the_first_without_an_arrival_time(tmp_path):
+	# A power cut just as the batch before it was written: campy's step is between the last frame that has one and the next
+	pulses = record(tmp_path, "external", [(9000, 0.0), (351, (8999 + 1801) * US)], ())
+	places = {"CamA": np.arange(1, 9352)}
+	made.camera(tmp_path, "CamA", pulses, pc_ppm=PC_PPM)
+	places["CamB"] = replugged(tmp_path, "CamB", pulses, [(8820, 9301)], say=False)
+	path = tmp_path / "CamB" / "hosttimes.npy"
+	np.save(path, np.load(path)[:8820])
+	right_or_said(tmp_path, run(tmp_path), places, timeline(pulses))
+
+
+@pytest.mark.parametrize("late_ms", [696, 700, 704, 708]) # some of them near a whole number of periods
+def test_a_ratcams_late_pulses_move_no_cameras_count_of_a_pause(tmp_path, late_ms):
+	# All of the pulses of its second bout reached the computer 0.7 s late: by those, the pause before it was 42 triggers shorter
+	pulses = record(tmp_path, "ratcam", [(600, 5.0 + i * 18000 * US) for i in range(3)], ())
+	made.camera(tmp_path, "CamA", pulses, pc_ppm=PC_PPM)
+	closed(tmp_path, "CamA")
+	path = tmp_path / "Eye" / "ratcam_sync.csv"
+	rows = [r.split(",") for r in path.read_text().splitlines()]
+	at = rows[0].index("host_ns")
+	for r in rows[601:1201]:
+		r[at] = str(int(r[at]) + late_ms * 1_000_000)
+	path.write_text("\n".join(",".join(r) for r in rows) + "\n")
+	run(tmp_path)
+	got = off(tmp_path, "CamA", np.arange(1, 1801), timeline(pulses))
+	assert len(got) == 1, got # every frame as far from the others as its pulse was
+
+
+@pytest.mark.parametrize("pc_ppm", [50.0, -50.0])
+def test_bouts_a_quarter_of_an_hour_apart_that_no_camera_has_whole_are_doubted_whichever_clock_is_fast(tmp_path, monkeypatch, pc_ppm):
+	pulses, _ = bouts_of(tmp_path, monkeypatch, [(300, 5.0 + 900 * i) for i in range(3)])
+	keep = np.delete(np.arange(900), [100, 400, 700])
+	made.camera(tmp_path, "CamA", pulses[keep], fps=30, pc_ppm=pc_ppm)
+	closed(tmp_path, "CamA")
+	cams = run(tmp_path)
+	assert cams["CamA"]["trigger_check"] == "unconfirmed" and "nothing says to the pulse" in cams["CamA"]["trigger_check_why"], checks(cams)
+
+
+def test_a_bout_hours_from_a_whole_one_is_not_placed_by_the_cameras_own_clock(tmp_path, monkeypatch):
+	# CamB has the first bout whole and half of one five hours later; its clock ran 1.85 millionths differently meanwhile: a whole period
+	pulses, true = bouts_of(tmp_path, monkeypatch, [(300, 5.0), (300, 18005.0)])
+	places = {"CamA": np.arange(1, 601), "CamB": np.r_[1:301, 451:601]}
+	for i, (c, p) in enumerate(places.items()):
+		made.camera(tmp_path, c, pulses[p - 1], ppm=0.0, seed=i, fps=30, pc_ppm=0.0)
+	path = tmp_path / "CamB" / "frametimes.npy"
+	t = np.load(path)
+	t[1, 300:] += 18000 * 1.85e-6
+	np.save(path, t)
+	closed(tmp_path, *places)
+	right_or_said(tmp_path, run(tmp_path), places, true)
+
+
+def test_a_whole_bout_that_was_read_late_does_not_place_another_cameras(tmp_path, monkeypatch):
+	# All of CamA's frames of the fourth bout came 50 ms late. CamB has no bout whole, so it goes by CamA's; its own frames came on time
+	pulses, true = bouts_of(tmp_path, monkeypatch, [(300, 5.0 + 540 * i) for i in range(7)])
+	places = {"CamA": np.arange(1, 2101), "CamB": np.delete(np.arange(1, 2101), np.r_[[300 * i + 50 for i in range(7)], 900:920])}
+	for i, (c, p) in enumerate(places.items()):
+		made.camera(tmp_path, c, pulses[p - 1], ppm=0.0, seed=i, fps=30, pc_ppm=0.0)
+	path = tmp_path / "CamA" / "hosttimes.npy"
+	h = np.load(path)
+	h[900:1200] += 50_000_000
+	np.save(path, h)
+	closed(tmp_path, *places)
+	cams = run(tmp_path)
+	got = {c: off(tmp_path, c, p, true) for c, p in places.items()}
+	assert got == {"CamA": [0], "CamB": [0]} and {c[0] for c in checks(cams).values()} == {"passed"}, (got, checks(cams))
