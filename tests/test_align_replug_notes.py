@@ -216,6 +216,32 @@ def test_notes_that_cannot_be_read_doubt_their_camera_alone(tmp_path, monkeypatc
 	passed(tmp_path, cams, {c: places[c] for c in ("CamA", "CamC")}, pulses)
 
 
+def test_a_camera_with_damaged_notes_says_nothing_of_another_ones_replug(tmp_path):
+	# It may have been gone itself: the pulses that CamB missed are counted by its own clock then
+	pulses = record(tmp_path, "external", [(18000, 5.0)], ())
+	made.camera(tmp_path, "CamA", pulses, seed=1, pc_ppm=PC_PPM)
+	note(tmp_path, "CamA")
+	places = replugged(tmp_path, "CamB", pulses, [(6000, 6900)], say=False, notes=True)
+	assert [u["placed_by"] for u in run(tmp_path)["CamB"]["unplugged"]] == ["the other cameras"]
+	tail(tmp_path, "CamA", add=b"?\n")
+	cams = run(tmp_path)
+	assert [u["placed_by"] for u in cams["CamB"]["unplugged"]] == ["its own clock"], cams["CamB"]
+	assert cams["CamA"]["trigger_check"] == "unconfirmed" and off(tmp_path, "CamB", places, timeline(pulses)) == [0]
+
+
+def test_a_good_camera_is_not_held_against_one_with_damaged_notes(tmp_path):
+	# CamB was gone while the trigger paused, and the line that said so can't be read: its count is off by the whole pause, and with
+	# only two cameras, nothing else would say which of them is right
+	pulses = record(tmp_path, "external", [(9000, 5.0), (9000, 5.0 + 9000 * US + 20.0)], ())
+	made.camera(tmp_path, "CamA", pulses, seed=1, pc_ppm=PC_PPM)
+	note(tmp_path, "CamA")
+	replugged(tmp_path, "CamB", pulses, [(8700, 9300)], say=False, notes=True)
+	(tmp_path / "CamB" / newfiles.REPLUGS_FILE).write_bytes((replugnotes.SIGN + "\n?\n").encode())
+	cams = run(tmp_path)
+	assert cams["CamB"]["trigger_check"] == "unconfirmed" and "replugs.csv" in cams["CamB"]["trigger_check_why"], checks(cams)
+	passed(tmp_path, cams, {"CamA": np.arange(1, 18001)}, pulses)
+
+
 @pytest.mark.parametrize("left", [b"", b"campy replu"], ids=["emptied", "no whole sign"])
 def test_without_the_sign_a_recording_is_judged_as_before(tmp_path, left):
 	# A file that campy emptied because the disk would take no note, or never finished: as with no file at all

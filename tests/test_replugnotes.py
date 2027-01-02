@@ -42,6 +42,7 @@ def said(folder, content):
 	(SIGN + b"gone,1200\nback,1200,1382,6.067,45.25\n", [(1200, 1382, 6.067, 45.25)], False),
 	(SIGN + b"gone,0\nback,0,31,1.5,0.0\ngone,40\nback,40,90,2.0,-3.5\ngone,90\n", [(0, 31, 1.5, 0.0), (40, 90, 2.0, -3.5), (90, None, None,
 		None)], False),
+	(SIGN + b"gone,10\nback,10,20,3.0,0.5\ngone,19\n", [(10, 20, 3.0, 0.5), (19, None, None, None)], False), # gone again before frame 20 was counted
 	(SIGN + b"gone,1200\nback,1200,1382,6.067,4", [(1200, None, None, None)], False), # cut short, though it reads as whole
 	(SIGN + b"gone,12", [], False), (SIGN + b"\0\0\0\0", [], False), # never finished
 	(SIGN.replace(b"\n", b"\r\n") + b"gone,7\r\n", [(7, None, None, None)], False), # saved again by another program
