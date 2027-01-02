@@ -4,7 +4,7 @@ team found (29 December 2026) that campy-session post took for this recording's,
 and damaged files, which campy-session post and campy-labsync never end in a traceback on.
 """
 
-import io, json, os, shutil
+import io, json, os, shutil, types
 
 import pytest
 
@@ -265,6 +265,26 @@ def test_frame_times_held_leave_the_align_step_done(tmp_path, monkeypatch):
 	finally:
 		held.chmod(0o644)
 	assert post.Load(str(folder))["steps"]["align"]["state"] == "done", "align was done, and is now {}".format(result)
+
+
+def test_an_align_step_stays_done_while_the_frame_times_cant_be_read(tmp_path, monkeypatch):
+	# Asked after they could be read a moment before (ThisRecordings): else the step runs again, over what it made
+	folder = recording(tmp_path)
+	assert not post.AlignedNow(str(folder)) # not done: there is no alignment.json
+	(folder / "alignment.json").write_text("{}")
+
+	def held(*a):
+		raise PermissionError(13, "Access is denied")
+	monkeypatch.setattr(align, "OtherTimes", held)
+	assert post.AlignedNow(str(folder))
+
+
+def test_a_post_json_with_an_id_and_no_step_is_not_said_to_be_this_recordings(tmp_path):
+	# An earlier recording's, whose steps never ran: its id names that one's copy, so this one's frame times aren't put beside it
+	folder, said = recording(tmp_path), []
+	post.Save(str(folder), {"schema": 1, "id": "an earlier one's", "steps": {}})
+	state, why = post.ThisRecordings(str(folder), post.Load(str(folder)), types.SimpleNamespace(Say=said.append))
+	assert said == [post.UNSAID] and "frame_times_sha256" not in state and why is None
 
 
 # ------------------------------------------------------------------ damaged files, post
