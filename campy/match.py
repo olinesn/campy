@@ -40,7 +40,7 @@ SAMPLES of its pixels. The folder gets its name only once every camera's copy ha
 writes it (Claim), and --force replaces only what campy-match itself made (Strangers, Clear).
 """
 
-import argparse, csv, glob, hashlib, os, platform, shutil, subprocess, sys, tempfile, time
+import argparse, csv, glob, hashlib, os, platform, shutil, subprocess, sys, tempfile, threading, time, uuid
 
 import numpy as np
 import psutil
@@ -67,6 +67,10 @@ BYTES = {"yuv420p": 1.5, "yuvj420p": 1.5, "yuv422p": 2, "yuvj422p": 2, "yuv444p"
 
 class MatchError(Exception):
 	"""Not matched, and why."""
+
+
+class NotNow(MatchError):
+	"""Not matched now, for a reason that says nothing of the recording: no room, stopped, another run at it."""
 
 
 class NothingToMatch(MatchError):
@@ -287,12 +291,55 @@ class Plan:
 
 # ------------------------------------------------------------------ the copies
 
-class Stopped(MatchError):
+class Stopped(NotNow):
 	pass
 
 
-class NoRoom(MatchError):
+class NoRoom(NotNow):
 	pass
+
+
+def Wait(proc, tick):
+	"""Until proc ends, tick() asked every LOOK_EVERY_S."""
+	while True:
+		try:
+			return proc.wait(max(LOOK_EVERY_S, 0.01))
+		except subprocess.TimeoutExpired:
+			tick()
+
+
+def Watched(read, path, tick):
+	"""
+	read()'s result: it has an ffmpeg read the whole video path, which takes minutes for a long one. tick() is asked every
+	LOOK_EVERY_S meanwhile, and ends that ffmpeg when it raises.
+	"""
+	out, failed = [], []
+
+	def run():
+		try:
+			out.append(read())
+		except Exception as e:
+			failed.append(e)
+	thread = threading.Thread(target=run, name="campy-match reading", daemon=True)
+	thread.start()
+	try:
+		while thread.is_alive():
+			thread.join(max(LOOK_EVERY_S, 0.01))
+			if thread.is_alive():
+				tick()
+	except BaseException:
+		while thread.is_alive(): # (the ffmpeg may be just about to start)
+			for child in psutil.Process().children(recursive=True):
+				try:
+					if path in child.cmdline():
+						child.kill()
+				except psutil.Error:
+					pass
+			thread.join(0.05)
+		raise
+	if failed:
+		raise failed[0]
+	return out[0]
 
 
 def Packets(ffmpeg, path):
@@ -319,17 +366,17 @@ def Tail(errors):
 	return errors.read()[-500:].decode("utf-8", "replace").strip()
 
 
-def EvenlyTimed(ffmpeg, path, rate, frames):
+def EvenlyTimed(ffmpeg, path, rate, frames, tick=lambda: None):
 	"""MatchError unless the video at path has exactly frames frames, one every 1/rate s from 0."""
 	try:
-		held = segments.CountFrames(path, rate, frames, ffmpeg=ffmpeg, timeout=3600)
+		held = Watched(lambda: segments.CountFrames(path, rate, frames, ffmpeg=ffmpeg, timeout=3600), path, tick)
 	except segments.Uncounted as e:
 		raise MatchError("the copy's frames are not the ones it should have ({})".format(e)) from None
 	if len(held) != frames or not all(held):
 		raise MatchError("the copy {} lacks {} of its {} frames".format(path, frames - sum(held), frames))
 
 
-def CopyFirst(ffmpeg, source, packets, frames, dst, tick=lambda done, coming: None):
+def CopyFirst(ffmpeg, source, packets, frames, dst, tick=lambda done, coming=None: None):
 	"""
 	The video's first frames frames into dst, without re-encoding, checked packet by packet. tick(frames written so far, about;
 	how many bytes are still to come), before it begins and every LOOK_EVERY_S.
@@ -342,19 +389,16 @@ def CopyFirst(ffmpeg, source, packets, frames, dst, tick=lambda done, coming: No
 	with tempfile.TemporaryFile() as errors:
 		proc = subprocess.Popen(command + ["-movflags", "+faststart", "-f", "mp4", dst], stdin=subprocess.DEVNULL,
 			stdout=subprocess.DEVNULL, stderr=errors, **segments.LowPriority())
+		def look():
+			put = min(size, Taken(dst))
+			tick(int(frames * put / max(size, 1)), size - put)
 		try:
-			while True:
-				try:
-					proc.wait(max(LOOK_EVERY_S, 0.01))
-					break
-				except subprocess.TimeoutExpired:
-					put = min(size, Taken(dst))
-					tick(int(frames * put / max(size, 1)), size - put)
+			Wait(proc, look)
 		finally:
 			End(proc)
 		if proc.returncode != 0:
 			raise MatchError("ffmpeg could not copy {}: {}".format(source, Tail(errors)))
-	header, pts, digest = Packets(ffmpeg, dst)
+	header, pts, digest = Watched(lambda: Packets(ffmpeg, dst), dst, lambda: tick(frames))
 	if header != packets[0] or not np.array_equal(digest, packets[2][:frames]):
 		raise MatchError("the copy of {} doesn't hold the same packets".format(source))
 
@@ -494,7 +538,7 @@ def Reencode(ffmpeg, cam, info, rate, dst, crf=CRF, tick=lambda done: None):
 			encoder.stdin.close()
 		except OSError:
 			pass # it ended before it took the last of them: its exit code says so
-		if encoder.wait() != 0:
+		if Wait(encoder, lambda: tick(at)) != 0: # (it moves the whole file by its index once more)
 			raise MatchError("ffmpeg could not write {}: {}".format(dst, Tail(errors)))
 	finally:
 		source.Close()
@@ -575,39 +619,77 @@ def Existing(folder):
 	return made
 
 
-def Whole(folder, made):
-	"""Whether matched/ still has every copy its matched.json names, each of its size."""
+def Lacks(path, made):
+	"""Which files of a finished set its folder lacks, by its matched.json (made): every copy, each of its size, and frames.csv."""
+	lacks = [] if os.path.isfile(os.path.join(path, FRAMES_CSV)) else [FRAMES_CSV]
+	for c in made["cameras"].values():
+		try:
+			if os.path.getsize(os.path.join(path, c["file"])) != c["bytes"]:
+				lacks.append(c["file"])
+		except OSError:
+			lacks.append(c["file"])
+	return lacks
+
+
+def Whole(path, made):
 	try:
-		return all(os.path.getsize(os.path.join(folder, MATCHED, c["file"])) == c["bytes"] for c in made["cameras"].values()) \
-			and os.path.isfile(os.path.join(folder, MATCHED, FRAMES_CSV))
-	except (OSError, KeyError, TypeError, AttributeError):
+		return not Lacks(path, made)
+	except (KeyError, TypeError, AttributeError):
 		return False
 
 
-def Ours(made):
-	"""The files of a finished set, by its matched.json: {their paths in it, "/" between}."""
-	return {FRAMES_CSV, MATCHED_JSON} | {c.get("file") for c in made.get("cameras", {}).values()}
+def Sha256(path):
+	with open(path, "rb") as f:
+		return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def Ours(path, made):
+	"""
+	Which files of the finished set in path are campy-match's, by its matched.json (made): a function of a file's path in there,
+	"/" between. Not a frames.csv that was changed since: somebody can have scored behaviour in it.
+	"""
+	names = {FRAMES_CSV, MATCHED_JSON, OWNER} | {c.get("file") for c in made.get("cameras", {}).values()}
+
+	def ours(name):
+		if name == FRAMES_CSV and made.get("frames_csv_sha256"):
+			try:
+				return Sha256(os.path.join(path, name)) == made["frames_csv_sha256"]
+			except FileNotFoundError:
+				return True
+			except OSError:
+				return False
+		return name in names
+	return ours
 
 
 def Files(path):
-	"""(what is in the folder path, "/" between; and what macOS and Windows left there by themselves)."""
+	"""
+	(what is in the folder path, "/" between; and what macOS and Windows left there by themselves). A folder that can't be looked
+	into, or a link to one, is in it by its own name.
+	"""
 	found, litter = [], []
-	for root, _, names in os.walk(path):
+
+	def Name(full):
+		return os.path.relpath(full, path).replace(os.sep, "/")
+	for root, folders, names in os.walk(path, onerror=lambda e: found.append(Name(e.filename))):
+		found += [Name(os.path.join(root, n)) for n in folders if os.path.islink(os.path.join(root, n)) or os.path.isjunction(
+			os.path.join(root, n))]
 		for n in names:
-			(litter if n.lower() in LITTER or n.startswith("._") else found).append(os.path.relpath(os.path.join(root, n),
-				path).replace(os.sep, "/"))
+			(litter if n.lower() in LITTER or n.startswith("._") else found).append(Name(os.path.join(root, n)))
 	return sorted(found), litter
 
 
 def Strangers(path, made):
 	"""MatchError when the set in path holds anything campy-match didn't make (a project saved there): it is never removed."""
-	others = [n for n in Files(path)[0] if n not in Ours(made)]
+	ours = Ours(path, made)
+	others = [n for n in Files(path)[0] if not ours(n)]
 	if others:
 		raise MatchError("matched/ also holds files that campy-match didn't make ({}), and making the copies again would "
 			"remove them: move them elsewhere first".format(Few(others)))
 
 
 def Few(names):
+	names = [n + " (changed since)" if n == FRAMES_CSV else n for n in names]
 	return ", ".join(names[:5]) + (", and {} more".format(len(names) - 5) if len(names) > 5 else "")
 
 
@@ -653,10 +735,10 @@ def ClearReplaced(folder, log):
 	for path in glob.glob(glob.escape(os.path.join(folder, REPLACED)) + "*"):
 		try:
 			with open(os.path.join(path, MATCHED_JSON)) as f:
-				ours = Ours(strictjson.load(f))
+				ours = Ours(path, strictjson.load(f))
 		except (OSError, ValueError, AttributeError):
-			ours = () # it goes last: what is still there isn't campy-match's
-		Clear(path, lambda name: name in ours, log)
+			ours = lambda name: False # it goes last: what is still there isn't campy-match's # noqa: E731
+		Clear(path, ours, log)
 
 
 class Claim:
@@ -671,12 +753,13 @@ class Claim:
 		from campy import post
 		self.path, self.log = os.path.join(folder, WRITING), log
 		self.made = self.placed = False # the folder is there, and ours; it has got its name, matched
+		self.owner = None # what OWNER says in it, once it does
 		self.lock = post.CopyLock(folder)
 		self.lock.path += ".match" # one of its own beside that of the recording's copies: a copy can run meanwhile
-		if not self.lock.Take("campy-match", stop=lambda: True):
-			pid = self.lock.Read()[1].get("pid")
-			raise MatchError("another campy-match is making them now{}".format(" (process {})".format(pid) if pid else ""))
 		try:
+			if not self.lock.Take("campy-match", stop=lambda: True):
+				pid = self.lock.Read()[1].get("pid")
+				raise NotNow("another campy-match is making them now{}".format(" (process {})".format(pid) if pid else ""))
 			while True:
 				try:
 					os.mkdir(self.path)
@@ -690,9 +773,10 @@ class Claim:
 				except FileNotFoundError:
 					continue # deleted just now
 				Clear(aside, Unfinished, log)
+			self.owner = {"host": platform.node(), "pid": os.getpid(), "started": psutil.Process().create_time(),
+				"lock": self.lock.path, "run": uuid.uuid4().hex}
 			with open(os.path.join(self.path, OWNER), "w") as f:
-				strictjson.dump({"host": platform.node(), "pid": os.getpid(), "started": psutil.Process().create_time(),
-					"lock": self.lock.path}, f)
+				strictjson.dump(self.owner, f)
 		except BaseException:
 			self.Leave()
 			raise
@@ -710,7 +794,7 @@ class Claim:
 		except (OSError, ValueError, KeyError, TypeError, AttributeError):
 			host = None
 		if host != platform.node():
-			raise MatchError("{} is there: another campy-match is writing it{}, or was stopped as it did. If none is running, "
+			raise NotNow("{} is there: another campy-match is writing it{}, or was stopped as it did. If none is running, "
 				"delete that folder".format(self.path, " on another computer" if host else ""))
 		if lock == self.lock.path:
 			return
@@ -721,11 +805,22 @@ class Claim:
 		except psutil.Error:
 			running = True
 		if running:
-			raise MatchError("another campy-match is making them now (process {}). If that process is another program by now, "
+			raise NotNow("another campy-match is making them now (process {}). If that process is another program by now, "
 				"delete {}".format(pid, self.path))
 
+	def Mine(self):
+		"""
+		Whether the folder is still the one this run made. A person at another computer, where no campy-match is seen running, can
+		have deleted it, as they are told to when one was stopped, and started another.
+		"""
+		try:
+			with open(os.path.join(self.path, OWNER)) as f:
+				return strictjson.load(f) == self.owner
+		except (OSError, ValueError):
+			return False
+
 	def Leave(self):
-		if self.made and not self.placed:
+		if self.made and not self.placed and (self.owner is None or self.Mine()):
 			Clear(self.path, Unfinished, self.log)
 		self.lock.Release()
 
@@ -762,7 +857,8 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 	plan.Check(period, max_lost)
 	made_from = MadeFrom(cams)
 	if before is not None and not force:
-		if before.get("made_from") == made_from and before.get("crf") == crf and Whole(folder, before):
+		if before.get("made_from") == made_from and before.get("crf") == crf and Whole(os.path.join(folder, MATCHED),
+				before):
 			return "matched already ({:,} frames in each of {} cameras)".format(len(plan.trigger), len(cams)), before
 		raise MatchError("matched/ is there already, made from other videos, cameras or settings, or lacks a copy: --force "
 			"makes it again in its place")
@@ -800,8 +896,9 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 		claim = Claim(folder, log)
 		writing = claim.path
 		if Existing(folder) != before:
-			raise MatchError("another campy-match has just made matched/")
-		ClearReplaced(folder, log)
+			raise NotNow("another campy-match has just made matched/")
+		if before is not None: # (else what is there can be the only whole set: until this one is)
+			ClearReplaced(folder, log)
 		free = shutil.disk_usage(folder).free # once what stopped runs left is gone
 		if free < need:
 			raise NoRoom("not enough free space: about {:.1f} GB needed, {:.0f} of them to stay free, and {:.1f} GB "
@@ -841,11 +938,18 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 		Room(table)
 		made["seconds"] = round(time.monotonic() - t0, 1)
 		WriteFrames(os.path.join(writing, FRAMES_CSV), cams, plan)
+		made["frames_csv_sha256"] = Sha256(os.path.join(writing, FRAMES_CSV))
 		with open(os.path.join(writing, MATCHED_JSON), "w") as f:
 			strictjson.dump(made, f, indent=1)
-		kept = PutInPlace(folder, claim, before, log)
+		kept = PutInPlace(folder, claim, before, made, log)
 	except OSError as e:
-		raise MatchError("{}: {}".format(type(e).__name__, e)) from e
+		raise NotNow("{}: {}".format(type(e).__name__, e)) from e
+	except NotNow:
+		raise
+	except MatchError as e: # in a terminal Ctrl-C reaches ffmpeg too, and ends it first
+		if stop and stop():
+			raise Stopped("stopped (Ctrl-C): nothing kept") from e
+		raise
 	finally:
 		if claim is not None:
 			claim.Leave()
@@ -856,57 +960,65 @@ def Run(folder, leave_out=(), max_lost=None, crf=CRF, force=False, log=print, pr
 		"copies' folder as it was replaced, and kept: {}".format(Few(kept[1]), kept[0]) if kept else ""), made
 
 
-def PutInPlace(folder, claim, before, log):
+def PutInPlace(folder, claim, before, made, log):
 	"""
-	The finished folder takes the name matched. An earlier set (before: its matched.json) is moved aside first, whole, and cleared
-	last, so matched is at every moment one whole set or not there; it is moved back when the new one can't take its name, and
-	when another program has saved a file in it since. (where, what) such a file was still saved there after that, and is kept.
+	The finished folder takes the name matched, once it is seen to be this run's still, and whole (made: its matched.json). An
+	earlier set (before: its) is moved aside first, whole, and cleared last, so matched is at every moment one whole set or not
+	there; it is moved back when the new one doesn't get its name, whatever the reason, and when another program has saved a
+	file in it since. (where, what) such a file was still saved there after that, and is kept.
 	"""
 	from campy import post
 	matched, replaced = os.path.join(folder, MATCHED), Free(os.path.join(folder, REPLACED))
-	os.remove(os.path.join(claim.path, OWNER))
-	if before is not None:
-		Strangers(matched, before) # saved there while the copies were made
-		post.ReplaceRetry(matched, replaced) # (refused on Windows while a program has a file in it open, and tried for 5 s)
 	try:
 		if before is not None:
+			Strangers(matched, before) # saved there while the copies were made
+			post.ReplaceRetry(matched, replaced) # (refused on Windows while a program has a file in it open, and tried for 5 s)
 			Strangers(replaced, before) # and during those
+		if not claim.Mine():
+			raise NotNow("{} isn't the folder this run made any more: another campy-match, on another computer maybe, has it now. "
+				"Nothing kept of this run".format(claim.path))
+		lacks = Lacks(claim.path, made)
+		if lacks:
+			raise NotNow("{} was deleted from {} before all was done: nothing kept".format(Few(lacks), claim.path))
 		post.ReplaceRetry(claim.path, matched)
 		claim.placed = True
-	except (OSError, MatchError) as e:
-		if before is not None:
+	except BaseException as e: # Ctrl-C too
+		if before is not None and os.path.lexists(replaced) and not os.path.lexists(matched):
 			try:
 				post.ReplaceRetry(replaced, matched)
 			except OSError as back:
-				raise MatchError("{}. And the earlier copies could not get their name back ({}): they are in {}, with "
-					"everything else that was in matched/".format(e, back, replaced)) from e
+				raise NotNow("{}. And the earlier copies could not get their name back ({}): they are in {}, with everything else "
+					"that was in matched/".format(str(e) or type(e).__name__, back, replaced)) from e
 		raise
-	if before is not None:
-		ours = Ours(before)
-		kept = Clear(replaced, lambda name: name in ours, log)
-		if kept:
-			return replaced, kept
-	return None
+	try:
+		os.remove(os.path.join(matched, OWNER))
+	except OSError:
+		pass # it is known for campy-match's (Ours)
+	if before is None:
+		ClearReplaced(folder, log)
+		return None
+	kept = Clear(replaced, Ours(replaced, before), log)
+	return (replaced, kept) if kept else None
 
 
 def MakeCopy(ffmpeg, cam, rate, n, dst, crf, tick, log):
 	"""One camera's copy, checked; how it was made, for matched.json."""
-	packets = Packets(ffmpeg, cam.video)
+	packets = Watched(lambda: Packets(ffmpeg, cam.video), cam.video, lambda: tick(0))
 	if len(packets[1]) != len(cam.trigger):
 		raise MatchError("{}: its video has {} frames, and aligned.csv has {} rows".format(cam.name, len(packets[1]),
 			len(cam.trigger)))
 	if cam.first and CutsClean(packets[1], n):
 		try:
 			CopyFirst(ffmpeg, cam.video, packets, n, dst, tick)
-			EvenlyTimed(ffmpeg, dst, rate, n)
+			EvenlyTimed(ffmpeg, dst, rate, n, lambda: tick(n))
 			return {"how": "copied"}
-		except (Stopped, NoRoom):
+		except NotNow:
 			raise
 		except MatchError as e: # a container or codec an MP4 doesn't take as it is
 			log("{}: not copied as it is ({}): re-encoding it".format(cam.name, e))
 	info = videoread.VideoInfo(cam.video, ffmpeg)
 	how = Reencode(ffmpeg, cam, info, rate, dst, crf, tick)
-	EvenlyTimed(ffmpeg, dst, rate, n)
+	EvenlyTimed(ffmpeg, dst, rate, n, lambda: tick(len(cam.trigger) + n))
 	return dict(how, how="re-encoded", encoder="libx264 {} crf {}".format(PRESET, crf))
 
 
