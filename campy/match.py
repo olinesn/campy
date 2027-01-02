@@ -71,7 +71,7 @@ class MatchError(Exception):
 
 
 class NotNow(MatchError):
-	"""Not matched now, for a reason that says nothing of the recording: no room, stopped, another run at it."""
+	"""Not matched now, for a reason that says nothing of the recording: no room, stopped, another run at it, a file in the way."""
 
 
 class NothingToMatch(MatchError):
@@ -699,7 +699,7 @@ def Strangers(path, made):
 	ours = Ours(path, made)
 	others = [n for n in Files(path)[0] if not ours(n)]
 	if others:
-		raise MatchError("matched/ also holds files that campy-match didn't make ({}), and making the copies again would "
+		raise NotNow("matched/ also holds files that campy-match didn't make ({}), and making the copies again would "
 			"remove them: move them elsewhere first".format(Few(others)))
 
 

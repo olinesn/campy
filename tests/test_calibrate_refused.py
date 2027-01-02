@@ -183,7 +183,7 @@ def test_copies_made_before_are_used_or_made_again(tmp_path, calibrat3):
 # ------------------------------------------------------------------ what can't be mended
 
 @pytest.mark.parametrize("why, said", [("stopped", "stopped (Ctrl-C)"), ("stopped, and ffmpeg first", "stopped (Ctrl-C)"),
-	("a full disk", "not enough free space")])
+	("a full disk", "not enough free space"), ("a table of an earlier campy's", "frames.csv")])
 def test_copies_that_cannot_be_made_just_now_are_nothing_against_the_recording(tmp_path, calibrat3, monkeypatch, why, said):
 	# Each was written down as "refused: can't be mended", and the good calibration.toml made before moved out of use (red team,
 	# 1 January 2027)
@@ -204,6 +204,13 @@ def test_copies_that_cannot_be_made_just_now_are_nothing_against_the_recording(t
 		options["stop"] = lambda: os.path.isdir(writing) and (asked.append(1) or len(asked) > 1)
 	if why == "a full disk":
 		monkeypatch.setattr(match.shutil, "disk_usage", lambda p: match.shutil._ntuple_diskusage(1, 1, 1e9))
+	if why.startswith("a table"): # whether somebody wrote into it isn't known
+		path = os.path.join(folder, "matched", "matched.json")
+		with open(path) as f:
+			made = json.load(f)
+		del made["frames_csv_sha256"]
+		with open(path, "w") as f:
+			json.dump(made, f)
 	state, text, _ = Step(folder, calibrat3, **options)
 	assert state == "failed" and said in text and "can't be mended" not in text, text
 	assert calibrate.Stands(folder)
