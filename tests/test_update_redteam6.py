@@ -196,6 +196,7 @@ def test_a_package_that_a_power_cut_emptied_is_put_right_as_the_switch_is_finish
 	# No internet from now on: the wheel is on the disk. campy-update --use 99.1.0, which is also the page's "Finish switching"
 	world.patch.setenv("PIP_FIND_LINKS", str(world.tmp / "nowhere"))
 	half = updater.Unfinished(str(world.clone)) is not None
+	assert half is (lost != "control: nothing") # the old campy is whole in every case, and the package isn't
 	try:
 		job = world.Prepare(folder=world.Folder("99.1.0"))
 	except updater.Refused as e:

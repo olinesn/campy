@@ -68,6 +68,7 @@ one than its own says so, or passes it over, instead of guessing (docs/developme
 
 import ast, base64, csv, hashlib, http.server, os, re, secrets, shutil, signal, socket, subprocess, sys, sysconfig, tempfile, threading, time, webbrowser, zipfile
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from urllib.request import url2pathname
 import urllib.request
@@ -1150,12 +1151,17 @@ def Name(requirement):
 PIPS_OWN = "originates from a subprocess|subprocess-exited-with-error|failed-wheel-build|Failed building|Failed to build|did not run successfully"
 
 
-def Pip(pip, *args, log=None, timeout=1800, cwd=None):
-	"""Runs pip; its output, or Failed with its last lines."""
-	env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", "PYTHONHOME")}
-	command = pip + [args[0], "--disable-pip-version-check", "--no-input"] + list(args[1:])
+def Pip(pip, *args, log=None, timeout=1800, cwd=None, links=None):
+	"""
+	Runs pip; its output, or Failed with its last lines. links: the one folder that it takes packages from. As a variable, which
+	takes the place of any find-links in the user's own settings: next to --find-links pip would look there too, and take the newest.
+	"""
+	env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", "PYTHONHOME") + (("PIP_FIND_LINKS",) if links else ())}
+	command = pip + [args[0], "--disable-pip-version-check", "--no-input"] + (["--no-index"] if links else []) + list(args[1:])
+	if links:
+		env["PIP_FIND_LINKS"] = Path(links).as_uri() # (an address: pip parts a variable at its spaces)
 	if log:
-		log("> " + " ".join(command))
+		log("> " + " ".join(command) + (" (from {})".format(links) if links else ""))
 	try:
 		r = subprocess.run(command, cwd=cwd or tempfile.gettempdir(), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
 			stderr=subprocess.STDOUT, timeout=timeout, creationflags=NO_WINDOW)
@@ -1374,7 +1380,8 @@ def Builds(job, envs, run, fresh, say, log):
 				continue # it was installed with these once, mostly as it was switched to
 			trial = os.path.join(job["folder"], "trial")
 			try: # --ignore-installed: what is there is neither looked at nor taken out
-				Pip(asked["run"], "install", "--ignore-installed", "--no-user", "--prefix", trial, *Offline(links), "-e", ".", log=log, cwd=folder)
+				Pip(asked["run"], "install", "--ignore-installed", "--no-user", "--prefix", trial, "--no-deps", "-e", ".", log=log, cwd=folder,
+					links=links)
 			except Failed as e:
 				return "campy {} can't be installed in {} (Python {})".format(version["version"], asked["label"], asked["python"]), e
 			finally:
@@ -1490,10 +1497,6 @@ def Sound(wheel):
 			return z.testzip() is None
 	except (OSError, zipfile.BadZipFile, EOFError, NotImplementedError):
 		return False
-
-
-def Offline(tools):
-	return ["--no-deps", "--no-index", "--find-links", tools]
 
 
 def Entries():
@@ -2056,15 +2059,15 @@ class Work:
 				if clashes:
 					raise Failed("{} would get in front of a package that {} has now: {}".format(Listed(sorted(missing)), env["label"], Listed(clashes, 3)))
 				Adding(adds["wheels"], missing)
-				Pip(env["pip"], "install", "--no-deps", "--no-index", "--find-links", adds["wheels"],
-					*["{}=={}".format(name, version) for name, version in missing.items()], log=self.Log)
+				Pip(env["pip"], "install", "--no-deps", *["{}=={}".format(name, version) for name, version in missing.items()], log=self.Log,
+					links=adds["wheels"])
 			Leftovers(env["site"])
 			if self.Has(env, want): # as it was before a step failed elsewhere: pip may fail here too, with nothing wrong here
 				self.Log("{} has campy {} already.".format(env["label"], want["version"]))
 			else: # from the folder itself, by ".": its own name may be one that pip reads as something else (campy[rig2])
 				aside = Aside(env["scripts"]) if sys.platform == "win32" else {} # (not before Has and Leftovers: a file is missing then)
 				try:
-					Pip(env["pip"], "install", *Offline(self.job["tools"][side]), "-e", ".", log=self.Log, cwd=want["folder"])
+					Pip(env["pip"], "install", "--no-deps", "-e", ".", log=self.Log, cwd=want["folder"], links=self.job["tools"][side])
 				except Failed:
 					for path, old in aside.items(): # pip left all as it was: so is this
 						if not os.path.exists(path):
