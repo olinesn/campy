@@ -80,6 +80,7 @@ import argparse
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import statistics
@@ -220,8 +221,9 @@ def ffmpeg_cpu_args(codec, width, height, fps, qp, iframe_interval, preset, out,
     if codec == "libx264":
         args += ["-qp", str(qp)]
     else:
-        # closed GOP, as campy's libx265 (writer.py)
-        args += ["-x265-params", "qp=%d:keyint=%d:open-gop=0:log-level=error" % (qp, iframe_interval)]
+        # closed GOP, and on ARM no early skip, as campy's libx265 (writer.py, X265ArmParams)
+        arm = ":early-skip=0" if platform.machine().lower() in ("aarch64", "arm64") else ""
+        args += ["-x265-params", "qp=%d:keyint=%d:open-gop=0%s:log-level=error" % (qp, iframe_interval, arm)]
     args += FRAGMENTED_MP4
     if codec == "libx265":
         args += HVC1
