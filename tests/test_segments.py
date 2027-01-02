@@ -215,6 +215,28 @@ def test_the_frames_of_a_whole_video_are_counted(tmp_path, name, rate):
 	assert list(segments.CountFrames(path, rate, 60)) == [1] * 60
 
 
+@pytest.mark.parametrize("name", ["0.mp4", "0.mkv"])
+@pytest.mark.parametrize("rate,given_to_ffmpeg", [(33.3333, "33.33"), (33.3333, "33.3333"), (16.6667, "16.67"), (66.6667, "66.6667"),
+	(59.94, "59.94"), (1000 / 30, "33.33")])
+def test_every_frame_is_counted_at_a_rate_of_more_than_two_decimals(tmp_path, name, rate, given_to_ffmpeg):
+	# imageio-ffmpeg 0.6.0 gives ffmpeg the config's frameRate to two decimals, 0.8.2 all of it. A whole file of the first
+	# kind was refused from about its 100th frame on ("not a whole frame"), and its frames could not be counted
+	path = str(tmp_path / name)
+	subprocess.run([segments.FfmpegExe(), "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "16x16", "-r", given_to_ffmpeg,
+		"-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", path], input=bytes(16 * 16 * 1200), check=True)
+	assert segments.CountFrames(path, rate, 1200) == bytearray(b"\x01" * 1200)
+	beyond = []
+	assert segments.CountFrames(path, rate, 1000, beyond=beyond) == bytearray(b"\x01" * 1000) and sorted(beyond) == list(range(1000,
+		1200))
+
+
+def test_a_video_at_another_rate_is_still_refused(tmp_path):
+	# Only the config's rate to two decimals is taken for it: a file 0.03% off it isn't this recording's as it was written
+	path = written(tmp_path, "0.mp4", 33.32, 600)
+	with pytest.raises(segments.Uncounted, match="is not a whole frame"):
+		segments.CountFrames(path, 33.3333, 600)
+
+
 def test_a_whole_avi_video_is_uncounted_and_says_why(tmp_path):
 	path = written(tmp_path, "0.avi", 60, 60)
 	with pytest.raises(segments.Uncounted, match="no timestamps") as e:

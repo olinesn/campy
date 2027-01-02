@@ -23,7 +23,7 @@ import imageio_ffmpeg
 import multiprocessing as mp
 from scipy import io as sio
 
-from campy import configurator, frametimes, writer
+from campy import configurator, endsummary, frametimes, post, writer
 from campy.cameras import unicam
 from campy.utils import utils
 
@@ -1658,6 +1658,20 @@ def test_a_frame_whose_timestamp_cannot_be_read_is_counted_as_dropped(tmp_path, 
 	assert gaps == dropped == 1 and total - dropped - written == 0
 	assert "Camera0: could not read frame 20's timestamp (chunk data not available): dropped" in out
 	assert "dropped 1 frame whose timestamp could not be read" in out and "encoder fell" not in out
+
+
+def test_a_camera_that_got_no_frame_closes_with_totals_of_none(tmp_path, monkeypatch, capsys):
+	# Its trigger's cable was out for the whole recording, which was then stopped as always. Its metadata.csv got no totals,
+	# so campy-session post and the panel's summary both said that it "stopped without closing"
+	camera = FakeCamera(stall=(0, 600))
+	run = CameraProcess(monkeypatch, params(tmp_path, recTimeInSec=60), camera)
+	run.Run(stop_after=0.5)
+	assert camera.closed and not run.recording.Failures()
+	assert "Camera0 saved no frames." in capsys.readouterr().out
+	meta = run.Metadata()
+	assert [meta[k] for k in ("totalFrames", "framesWritten", "framesDropped", "totalTime")] == ["0"] * 4
+	assert post.CleanStop(str(tmp_path)) == (True, "") and post.NoFrames(str(tmp_path)) == ["Camera0"]
+	assert endsummary.CameraLines(endsummary.Cameras(str(tmp_path))) == [("bad", "Camera0 saved no frames")]
 
 
 def test_a_video_that_holds_nothing_is_not_said_to_be_readable(tmp_path, monkeypatch, capsys):
