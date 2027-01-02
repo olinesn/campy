@@ -11,7 +11,7 @@ of its samples, from the real sync.json's plan, and campy-labsync reads it with 
 simulated time: nothing waits.
 """
 
-import builtins, csv, errno, json, os, shutil, unicodedata, wave
+import builtins, csv, errno, json, os, re, shutil, unicodedata, wave
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -341,6 +341,403 @@ def test_pulses_that_match_nothing_in_the_plan_are_not_verified_and_another_reco
 	assert mic["verdict"] == "not verified" and "gap" in to_next and any("in a row match nothing in the plan" in w for w in why)
 	mic, to_next = verdict(other, edges + 20) # an earlier recording's pulses in the same file, before all of this one's
 	assert mic["verdict"] == "meets" and mic["recorder_to_board"]["extra"] >= 5 and "gap" not in to_next
+
+
+def box_log(folder, sync, seconds=SECONDS):
+	"""campy-box's record of the camera pulses' end, as its Event writes it (test_box.py checks the real one is read)."""
+	period = syncmatch.FrameRule.Read(sync).MeanPeriodUs()
+	frames = int(seconds * 1e6 // period)
+	(folder / "box").mkdir()
+	(folder / "box" / "campy-box.events.jsonl").write_text('{"kind":"cameras_start","fps":60}\n' + json.dumps(dict(
+		kind="cameras_end", frames=frames, board_us=int(sync["t0_board_us"] + frames * period), host_ns=HOST0), separators=(
+		",", ":")) + "\n")
+
+
+def pps_clock(folder, sync, board, seconds=SECONDS):
+	"""iobox-clock.json by route b: its PPS says how long the box ran, not how long the trigger did."""
+	pps, heard = board.Pps(seconds, t0_board_us=T0)
+	clockfile.Write(str(folder), "rig-box", {"b": clockfile.FitRouteB(pps, heard, t0_board_us=T0)}, "b", recording={
+		"sync_seed": sync["seed"], "t0_board_us": T0, "folder": folder.name}, **GOOD)
+
+
+UNSURE = "a camera unsure of its first trigger" # it wasn't grabbing before the trigger started, as far as anyone knows
+
+
+def said_by(source, rec, sync, board):
+	"""The recording's files with one thing in them that says how long the trigger ran (240 s), or none."""
+	if source == "the box's stamps":
+		clock(rec, sync, board)
+	else:
+		pps_clock(rec, sync, board, SECONDS + 100) # the box ran on
+	if source == "campy-box's log":
+		box_log(rec, sync)
+	if source in ("a camera", UNSURE):
+		cameras(rec)
+	session(rec, board)
+
+
+@pytest.mark.parametrize("source", ["campy-box's log", "the box's stamps", "a camera", UNSURE])
+@pytest.mark.parametrize("unplug", [(60, SECONDS), (0, 180)], ids=["out-to-the-end", "in-late"])
+def test_a_sync_line_out_at_an_end_of_a_recorders_file_is_not_verified(rec, unplug, source):
+	# The audio's sync cable came out at 60 s and stayed out, or went in at 180 s. Holes were looked for only between two
+	# matched pulses, so the audio read "meets" over the whole stream, and nothing named the 180 s without one
+	sync = start(rec, ready=() if source == UNSURE else ("CamA",))
+	board = Board()
+	said_by(source, rec, sync, board)
+	audio(rec, sync, unplug=unplug)
+	out, text, s = run(rec)
+	a = s["audio"]
+	assert a["recorder_to_board"]["matched"] < 110 and a["verdict"] == "not verified" and out["status"] == "not verified"
+	(hole,) = a["not_verified"]
+	assert "no pulse in the {} 1".format("last" if unplug[0] else "first") in hole["why"] and hole["why"] in text
+	assert hole["from_recorder_s"] == pytest.approx(unplug[0], abs=1.1) and hole["to_recorder_s"] == pytest.approx(unplug[1],
+		abs=1.1)
+	ends = [int(x) for x in board.Lab([int(unplug[0] * 1e6), int(unplug[1] * 1e6)])]
+	assert [hole["from_lab_ns"], hole["to_lab_ns"]] == pytest.approx(ends, abs=1.1e9)
+	if unplug[0]:
+		assert {"campy-box's log": "campy-box's log has its end", "the box's stamps": "the box stamped", "a camera":
+			"CamA has frames", UNSURE: "CamA has frames"}[source] in hole["why"]
+
+
+@pytest.mark.parametrize("source", ["campy-box's log", "the box's stamps", "a camera", UNSURE])
+def test_a_recorder_that_starts_before_the_trigger_and_ends_after_it_misses_no_pulse(rec, source):
+	# 30 s before the trigger's first pulse and 60 s after its last, none is due: the trigger stopped at 240 s
+	sync = start(rec, ready=() if source == UNSURE else ("CamA",))
+	board = Board()
+	said_by(source, rec, sync, board)
+	path = audio(rec, sync, seconds=SECONDS + 60, start_s=-30.0, unplug=(SECONDS, SECONDS + 60))
+	with wave.open(str(path)) as w:
+		assert w.getnframes() / w.getframerate() == pytest.approx(SECONDS + 90, abs=0.1)
+	out, text, s = run(rec)
+	assert s["audio"]["verdict"] == "meets" and s["audio"]["not_verified"] == [] and out["status"] == ("ok" if source != UNSURE else
+		"not verified") # the camera itself
+	# Only campy-box's log has the trigger's very end: by the others it ran at least that long, which is said
+	assert any("runs on for" in n for n in s["audio"]["notes"]) == (source != "campy-box's log")
+
+
+@pytest.mark.parametrize("runs_on,verdict", [(60, "not verified"), (0, "meets")])
+def test_a_file_that_runs_on_with_nothing_to_say_the_trigger_had_stopped_is_not_verified(rec, runs_on, verdict):
+	# No log of campy-box's, no stamps of the sync line, no camera: a pulled cable and a stopped trigger look the same
+	sync = start(rec)
+	board = Board()
+	said_by(None, rec, sync, board)
+	audio(rec, sync, seconds=SECONDS + runs_on, unplug=(SECONDS, SECONDS + runs_on))
+	_, text, s = run(rec)
+	assert s["audio"]["verdict"] == verdict
+	assert ("nothing says whether the trigger had stopped" in text) == bool(runs_on)
+
+
+def test_a_sync_line_dead_at_its_source_is_seen_by_the_cameras(rec):
+	# Every copy of the sync line ends at 60 s together, the box's own stamps of it too. The cameras went on to 240 s
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board, seconds=60)
+	cameras(rec)
+	audio(rec, sync, unplug=(60, SECONDS))
+	session(rec, board)
+	_, _, s = run(rec)
+	(hole,) = s["audio"]["not_verified"]
+	assert s["audio"]["verdict"] == "not verified" and "CamA has frames of its pulses to board time 2" in hole["why"]
+	assert hole["from_lab_ns"] is not None and hole["to_lab_ns"] is None # past the box's fit: no lab time there
+
+
+def test_another_recordings_box_log_says_nothing_of_this_trigger(rec):
+	sync = start(rec)
+	box_log(rec, sync, 600)
+	log = rec / "box" / "campy-box.events.jsonl"
+	assert labsync.TriggerRan(str(rec), sync, None)["end"] == pytest.approx(600e6, abs=2e4)
+	assert labsync.TriggerRan(str(rec), dict(sync, t0_board_us=T0 - 900_000_000), None)["end"] is None # it began 15 minutes later
+	log.write_text(log.read_text()[:-30]) # cut short
+	assert labsync.TriggerRan(str(rec), sync, None) == dict(end=None, log="campy-box's log doesn't have its end", seen=[])
+
+
+def test_an_open_ephys_sync_line_out_to_the_recordings_end_is_not_verified(rec):
+	# The Record Node's continuous data says how long it recorded; its TTL events stop at 60 s
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS - 10)
+	(ttl,) = node.glob("experiment1/recording1/events/*/TTL")
+	arrays = {name: np.load(ttl / name) for name in ("states.npy", "sample_numbers.npy")}
+	keep = arrays["sample_numbers.npy"] < 1_234_567 + 64 * 30_000 # board time 0 is 4 s in
+	for name, values in arrays.items():
+		np.save(ttl / name, values[keep])
+	_, _, s = run(rec, "--stream", "openephys:probeA={}".format(node))
+	p = s["probeA"]
+	assert p["verdict"] == "not verified" and "no pulse in the last 1" in p["not_verified"][0]["why"]
+	# Without its continuous data nothing says so, and that is said
+	(rec.parent / "gone").mkdir()
+	shutil.move(str(node / "experiment1" / "recording1" / "continuous"), str(rec.parent / "gone"))
+	_, text, s = run(rec, "--stream", "openephys:probeA={}".format(node))
+	assert s["probeA"]["not_verified"] == [] and "doesn't say when the recorder started and stopped" in text and "list of edge times, or" in text
+
+
+LONG_H = 9 # hours
+
+
+@pytest.mark.parametrize("start_h", [5.0, 7.0, 7.5])
+def test_an_hour_from_late_in_a_long_recording_is_all_put_on_lab_time(rec, start_h):
+	# A long recording's later files start hours in. The sync line was planned for the file's own length and 6 hours: the
+	# file from 7 h got lab times for its first 2 minutes and still read "meets", and the one from 7.5 h read "no match"
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board, seconds=LONG_H * 3600)
+	session(rec, board)
+	up, down = (e / 1e6 for e in syncmatch.SyncEdges(sync, (start_h + 1) * 3600e6))
+	own = up > start_h * 3600
+	edges_ = np.c_[up[own], down[own]] - start_h * 3600
+	np.save(rec.parent / "T0000008.npy", np.ceil(edges_ * (1 + 40e-6) * FS) / FS)
+	_, _, s = run(rec, "--stream", "audio:T0000008={}".format(rec.parent / "T0000008.npy"))
+	a = s["T0000008"]
+	assert a["verdict"] == "meets" and a["recorder_to_board"]["matched"] == a["recorder_to_board"]["rises"] == len(edges_)
+	lab = np.array([int(r["lab_ns"]) for r in rows(rec, "T0000008")], np.int64)
+	assert np.abs(lab - board.Lab((up[own] * 1e6).astype(np.int64))).max() < 50_000 # a sample is 40 us
+
+
+def test_a_wav_copied_only_in_part_is_no_match(rec, capsys):
+	# Its header says 240 s, and it holds 60: a network share dropped out. It read "meets" over the whole stream, with nothing
+	# said, and campy-session post's audio step said "done"
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	box_log(rec, sync)
+	path = audio(rec, sync)
+	whole = path.read_bytes()
+	path.write_bytes(whole[:len(whole) // 4])
+	assert labsync.Main([str(rec)]) == 1
+	_, _, s = run(rec)
+	assert s["audio"]["verdict"] == "no match" and "cut short: it holds 60.0 s, and its header says 240.0 s" in s["audio"][
+		"recorder_to_board"]["problem"]
+	with pytest.raises(SystemExit, match="cut short"):
+		syncmatch.Run([str(path), "--sync", str(rec / "sync.json")])
+	path.write_bytes(whole) # copied again
+	assert run(rec)[2]["audio"]["verdict"] == "meets"
+
+
+@pytest.mark.parametrize("case", ["cut short", "its end zeros", "its end zeros, from sample 0", "held by another program"])
+def test_an_open_ephys_stream_whose_sample_numbers_cannot_be_read_is_no_match(rec, monkeypatch, case):
+	# The sync line came out at 60 s of 230. A copy of the continuous data's sample numbers stopped partway: the stream read
+	# "meets", and the note beside it called it a list of times
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	box_log(rec, sync)
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS - 10, first=0 if case.endswith("sample 0") else
+		1_234_567)
+	(numbers,) = node.glob("experiment1/recording1/continuous/*/sample_numbers.npy")
+	stream = "openephys:probeA={}".format(node)
+	assert run(rec, "--stream", stream)[2]["probeA"]["verdict"] == "meets"
+	if case == "cut short":
+		whole = numbers.read_bytes()
+		numbers.write_bytes(whole[:len(whole) // 2])
+	elif case.startswith("its end zeros"): # a copy that gives the new file its full size first, stopped at three quarters
+		whole = numbers.read_bytes()
+		numbers.write_bytes(whole[:len(whole) * 3 // 4] + bytes(len(whole) - len(whole) * 3 // 4))
+	else:
+		load = np.load
+		def held(file, *a, **k):
+			if str(file) == str(numbers):
+				raise PermissionError(errno.EACCES, "Permission denied", str(file))
+			return load(file, *a, **k)
+		monkeypatch.setattr(np, "load", held)
+	_, text, s = run(rec, "--stream", stream)
+	assert s["probeA"]["verdict"] == "no match" and "sample_numbers.npy" in s["probeA"]["recorder_to_board"]["problem"]
+	assert "cut short?" in text and ("Permission denied" in text) == (case == "held by another program")
+	summary, _ = syncmatch.Run([str(node), "--sync", str(rec / "sync.json")]) # which needs no more than the events
+	assert summary["matched"] == summary["rises"]
+
+
+def wav_of(path, edges, seconds):
+	"""A sync channel's .wav with these (rise, fall) times, s, on its line."""
+	level = np.zeros(int(seconds * FS), "<i2")
+	for a, b in np.ceil(edges * FS).astype(np.int64):
+		level[a:b] = 1
+	path.parent.mkdir(parents=True, exist_ok=True)
+	with wave.open(str(path), "wb") as w:
+		w.setparams((1, 2, FS, 0, "NONE", None))
+		w.writeframes(level.tobytes())
+
+
+@pytest.mark.parametrize("source", ["campy-box's log", "the box's stamps", "a camera"])
+@pytest.mark.parametrize("where,pause_s", [("after", 300), ("before", 300), ("after", 3)])
+def test_another_recordings_pulses_in_the_file_mark_nothing_down(rec, where, pause_s, source):
+	# The recorder was left running: the next recording's sync line is in its file too, 5 minutes on, or the last one's before
+	# this one. One in six of those pulses is within 50 ms of a planned one, and was taken for it: the audio, with every
+	# pulse of this recording, read "fails", 36 ms off
+	sync = start(rec)
+	board = Board()
+	said_by(source, rec, sync, board)
+	edges_ = lambda s: np.stack(syncmatch.SyncEdges(s, SECONDS * 1e6), 1) / 1e6
+	own, other = edges_(sync), edges_(dict(sync, seed=sync["seed"] + 1))
+	both = np.concatenate([own, other + SECONDS + pause_s] if where == "after" else [other, own + SECONDS + pause_s])
+	wav_of(rec / "audio" / "ch1" / "T0000001.wav", both, 2 * SECONDS + 330)
+	out, _, s = run(rec)
+	a = s["audio"]
+	assert a["verdict"] == "meets" and out["status"] == "ok", (a["not_verified"], a.get("worst_stretch"))
+	m = a["recorder_to_board"]
+	assert (m["matched"], m["missing"], m["extra"]) == (len(own), 0, len(other)) and m["residual_max_us"] < 50
+	assert len(rows(rec, "audio")) == len(own)
+
+
+def test_two_recordings_of_one_seed_in_a_file_are_said(rec):
+	# A rig whose config fixes syncSeed: nothing in the file says which of the two is this recording
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	own = np.stack(syncmatch.SyncEdges(sync, SECONDS * 1e6), 1) / 1e6
+	wav_of(rec / "audio" / "ch1" / "T0000001.wav", np.concatenate([own, own + SECONDS + 300]), 2 * SECONDS + 330)
+	a = run(rec)[2]["audio"]
+	said = re.search(r"starts over in it, by ([0-9.]+) s", a["recorder_to_board"]["problem"])
+	assert a["verdict"] == "no match" and SECONDS + 300 <= float(said[1]) < SECONDS + 400
+
+
+@pytest.mark.parametrize("witness", ["another recorder", "its own next file", "none"])
+def test_a_camera_lost_early_is_not_taken_for_the_triggers_end(rec, witness):
+	# CamA was unplugged at 60 s, and the audio's sync cable came out at 150 s of 240. Nothing says when the trigger stopped.
+	# The camera's last frame was taken for it, so the audio read "meets": without any camera it read "not verified"
+	sync = start(rec)
+	board = Board()
+	pps_clock(rec, sync, board, SECONDS + 100)
+	session(rec, board)
+	cameras(rec, 60)
+	path = audio(rec, sync, unplug=(150, SECONDS))
+	more = ()
+	if witness == "another recorder":
+		node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS)
+		more = ("--stream", "openephys:probeA={}".format(node))
+	if witness == "its own next file": # RECORDER closed the first at 240 s; by then the cable was in again
+		later = np.stack(syncmatch.SyncEdges(sync, 330e6), 1) / 1e6
+		wav_of(path.with_name("T0000002.wav"), later[later[:, 0] > SECONDS + 1] - SECONDS, 91)
+	_, text, s = run(rec, *more)
+	a = s["audio" if witness != "its own next file" else "audio_T0000001"]
+	(hole,) = a["not_verified"]
+	assert a["verdict"] == "not verified" and hole["from_recorder_s"] == pytest.approx(150, abs=1.1)
+	assert {"another recorder": "probeA has its pulses to board time 2", "its own next file": "audio_T0000002 has its pulses to "
+		"board time 329", "none": "nothing shows it running any later (CamA has frames"}[witness] in hole["why"]
+	if witness == "another recorder":
+		assert s["probeA"]["verdict"] == "meets"
+	if witness == "its own next file":
+		assert s["audio_T0000002"]["verdict"] == "meets"
+
+
+@pytest.mark.parametrize("out_s,verdict", [(SECONDS, "meets"), (150, "not verified")])
+def test_a_ratcam_that_films_on_shows_no_trigger_running(rec, out_s, verdict):
+	# The trigger stopped at 240 s, and a RatCam, which times its own frames, filmed on for a minute, as the audio recorded on.
+	# Only its frames between SYNC pulses say that the trigger ran
+	sync, board = start(rec, ready=("Eye",)), Board()
+	pps_clock(rec, sync, board, SECONDS + 100)
+	session(rec, board)
+	rise = syncmatch.FrameRule.Read(sync).RiseUs(np.arange(SECONDS * 60)) / 1e6
+	ratcam(rec, "Eye", 0, 0, start_s=0.1, duration_s=SECONDS + 59.5, pulse_times=list(rise[rise < SECONDS]))
+	align.Run(str(rec), log=lambda *_: None)
+	audio(rec, sync, seconds=SECONDS + 60, unplug=(out_s, SECONDS + 60))
+	_, text, s = run(rec)
+	assert s["Eye"]["frames_far_from_pulses"] > 1000 and s["audio"]["verdict"] == verdict, s["audio"]
+	assert "Eye has frames of its pulses to board time 2" in text and "board time 29" not in text
+
+
+def test_two_recorders_on_one_sync_cable_do_not_vouch_for_each_other(rec):
+	# The cable that carries the sync line to both came out at 150 s. Each one's pulses end where the other's do, and that
+	# doesn't say that the trigger stopped there
+	sync = start(rec)
+	board = Board()
+	pps_clock(rec, sync, board, SECONDS + 100)
+	session(rec, board)
+	audio(rec, sync, unplug=(150, SECONDS))
+	node, _ = record_node(rec.parent, str(rec / "sync.json"), seconds=SECONDS)
+	(ttl,) = node.glob("experiment1/recording1/events/*/TTL")
+	arrays = {name: np.load(ttl / name) for name in ("states.npy", "sample_numbers.npy")}
+	for name, values in arrays.items():
+		np.save(ttl / name, values[arrays["sample_numbers.npy"] < 1_234_567 + 154 * 30_000])
+	_, _, s = run(rec, "--stream", "openephys:probeA={}".format(node))
+	for name, other in (("audio", "probeA"), ("probeA", "audio")):
+		assert s[name]["verdict"] == "not verified" and "{} has its pulses to board time 1".format(other) in s[name][
+			"not_verified"][0]["why"]
+
+
+def test_a_recorder_says_the_trigger_ran_by_its_own_pulses_only(rec):
+	# A second recorder was left running into the next recording. The pulses it has of that one are no sign that this
+	# recording's trigger still ran, so they don't mark down the audio, which recorded on without them
+	sync = start(rec)
+	board = Board()
+	clock(rec, sync, board)
+	session(rec, board)
+	audio(rec, sync, seconds=SECONDS + 400, unplug=(SECONDS, SECONDS + 400))
+	edges_ = lambda s: np.stack(syncmatch.SyncEdges(s, SECONDS * 1e6), 1) / 1e6
+	np.save(rec.parent / "mic2.npy", np.concatenate([edges_(sync), edges_(dict(sync, seed=sync["seed"] + 1)) + SECONDS + 60]))
+	_, _, s = run(rec, "--stream", "audio:mic2={}".format(rec.parent / "mic2.npy"))
+	assert s["mic2"]["recorder_to_board"]["extra"] > 300 and s["audio"]["verdict"] == s["mic2"]["verdict"] == "meets", s["audio"]
+
+
+def test_an_aligned_csv_that_alignment_json_does_not_describe_says_nothing_of_the_trigger(rec):
+	# As many frames, from the same first trigger, and another last one: of another run of campy-align, or another recording
+	sync = start(rec)
+	board = Board()
+	pps_clock(rec, sync, board, SECONDS + 100)
+	session(rec, board)
+	cameras(rec)
+	path = rec / "CamA" / "aligned.csv"
+	lines = path.read_text().splitlines()
+	frame, trigger, *rest = lines[-1].split(",")
+	path.write_text("\n".join(lines[:-1] + [",".join([frame, str(290 * 60), *rest])]) + "\n")
+	audio(rec, sync, seconds=SECONDS + 60, unplug=(SECONDS, SECONDS + 60))
+	_, text, s = run(rec)
+	assert s["audio"]["verdict"] == "not verified" and "no camera or other recorder shows it" in text and "CamA has frames" not in text
+
+
+def test_a_hole_at_a_files_end_goes_no_further_than_the_file(rec):
+	# The recorder stopped at 200 s of the trigger's 240, its cable out from 100 s
+	sync = start(rec)
+	board = Board()
+	said_by("campy-box's log", rec, sync, board)
+	audio(rec, sync, seconds=200, unplug=(100, 200))
+	(hole,) = run(rec)[2]["audio"]["not_verified"]
+	assert hole["to_recorder_s"] == pytest.approx(200, abs=0.02) and "no pulse in the last 100." in hole["why"]
+	assert hole["to_lab_ns"] == pytest.approx(int(board.Lab([200_000_000])[0]), abs=2e7)
+
+
+@pytest.mark.parametrize("source", ["a camera to the end", "a camera lost early", "the box's stamps"])
+def test_a_box_log_that_cannot_be_opened_is_said(rec, monkeypatch, source):
+	# The log has the trigger's end, and another program holds it (Windows), or this user may not read it. It was taken for
+	# one that doesn't say, and with a camera lost early the audio, its cable out from 150 s, read "meets"
+	sync = start(rec)
+	board = Board()
+	said_by("the box's stamps" if source == "the box's stamps" else None, rec, sync, board)
+	if source != "the box's stamps":
+		cameras(rec, SECONDS if source == "a camera to the end" else 60)
+	box_log(rec, sync)
+	audio(rec, sync, seconds=SECONDS + 60, unplug=(150 if source == "a camera lost early" else SECONDS, SECONDS + 60))
+	before = run(rec)[2]["audio"]["verdict"]
+	real = builtins.open
+	def held(file, *a, **k):
+		if str(file).endswith("campy-box.events.jsonl"):
+			raise PermissionError(errno.EACCES, "Permission denied", str(file))
+		return real(file, *a, **k)
+	monkeypatch.setattr(builtins, "open", held)
+	_, text, s = run(rec)
+	assert s["audio"]["verdict"] == before == ("not verified" if source == "a camera lost early" else "meets")
+	assert "campy-box's log can't be read just now (Permission denied" in text and "doesn't have its end" not in text
+
+
+@pytest.mark.parametrize("out_s", [97, 150])
+def test_a_holdover_to_the_end_hides_no_sync_line_that_was_out(rec, out_s):
+	# The box stamped every pulse to 240 s, but lost its time source at 100 s, so its fit ends there, and that was taken for how
+	# long it had stamped: with the audio's cable out at 97 s, it read "meets" with 143 s missing
+	sync = start(rec)
+	board = Board()
+	fit = clock(rec, sync, board, holdover=[dict(from_tai_ns=int(board.Lab([100_000_000])[0]), to_tai_ns=LAB0_NS + 400 * 10**9,
+		state="holdover")])
+	assert fit["segments"][-1]["to_board_us"] < 101e6 and fit["inputs"]["matched"] == fit["inputs"]["edges"] > 390
+	audio(rec, sync, unplug=(out_s, SECONDS))
+	session(rec, board)
+	a = run(rec)[2]["audio"]
+	hole = a["not_verified"][-1]
+	assert a["verdict"] == "not verified" and "the box stamped its sync pulses to board time 23" in hole["why"]
+	assert hole["from_recorder_s"] == pytest.approx(out_s, abs=1.1) and hole["to_recorder_s"] > SECONDS - 2
 
 
 def test_box_holdover_is_named_and_what_falls_in_it_is_not_verified(rec):

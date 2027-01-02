@@ -23,7 +23,7 @@ def record_node(root, sync, streams=((STREAM, 30000.0),), seconds=120.0, offset_
 		fmt="0.6", camera_line=2, sync_line=1, experiments=1, start_in_pulse=True):
 	"""
 	A Record Node folder as the Open Ephys GUI writes one (binary format): for each stream, structure.oebin's entries,
-	continuous/<stream>/sample_numbers.npy, and events/<stream>/TTL/ with the sync line on sync_line and the camera
+	continuous/<stream>/sample_numbers.npy (0.5.x's timestamps.npy, sample numbers too), and events/<stream>/TTL/ with the sync line on sync_line and the camera
 	trigger (60 fps) on camera_line, on a clock running `rate` s per board s, board time 0 offset_s into the
 	recording, sample numbers from first (acquisition started before recording). The line starts in a pulse that
 	isn't the sync line's. Returns the sync pulses' (rises, falls) on the recorder (s) of the first stream.
@@ -50,7 +50,7 @@ def record_node(root, sync, streams=((STREAM, 30000.0),), seconds=120.0, offset_
 			states = np.array([v for _, v in events], np.int16)
 			cont = rec / "continuous" / name
 			cont.mkdir(parents=True)
-			np.save(cont / "sample_numbers.npy", np.arange(first, first + int(seconds * hz) + int(offset_s * hz) + 10,
+			np.save(cont / ("sample_numbers.npy" if fmt == "0.6" else "timestamps.npy"), np.arange(first, first + int(seconds * hz) + int(offset_s * hz) + 10,
 				dtype=np.int64))
 			oebin["continuous"].append({"folder_name": name + "/", "sample_rate": hz, "stream_name": name.split(".")[-1],
 				"source_processor_name": name.split("-")[0], "num_channels": 16})
@@ -72,6 +72,15 @@ def record_node(root, sync, streams=((STREAM, 30000.0),), seconds=120.0, offset_
 		(rec / "structure.oebin").write_text(json.dumps(oebin, indent=2))
 	(node / "settings.xml").write_text("<SETTINGS/>")
 	return node, out
+
+
+@pytest.mark.parametrize("fmt", ["0.6", "0.5"])
+def test_when_a_stream_started_and_ended_is_read_from_its_own_sample_numbers(tmp_path, fmt):
+	# Acquisition had run for a while before the recording started, so neither is counted from 0
+	node, _ = record_node(tmp_path, real_sync_json(tmp_path), seconds=60.0, first=3_000_000, fmt=fmt)
+	info = openephys.ReadTtl(str(node))[2]
+	samples = 60 * 30_000 + 4 * 30_000 + 10 # as record_node writes them
+	assert info["span_s"] == (3_000_000 / 30_000, (3_000_000 + samples) / 30_000) and info["span_unread"] is None
 
 
 def test_the_sync_line_on_ttl_1_matches_to_the_sample(tmp_path):

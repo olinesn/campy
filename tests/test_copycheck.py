@@ -141,6 +141,29 @@ def test_a_recording_that_didnt_stop_cleanly_is_copied_and_checked_but_kept_here
 	assert "kept on this computer" in sent[0][1] and sent[0][1].count("delete it by hand") == 1
 
 
+def test_a_recording_with_a_camera_that_saved_no_frames_is_copied_and_checked_but_kept_here(tmp_path):
+	# One camera's trigger cable was out for the whole recording. It stopped cleanly, but it is to be looked at on the rig
+	# (the owner's choice, 1 January 2027): by the page's copy and by hand
+	share = tmp_path / "share"
+	share.mkdir()
+	folder = recording(tmp_path, "2027-01-01_13-01-57")
+	with open(os.path.join(folder, "Camera1", "metadata.csv"), "w") as f:
+		f.write("totalFrames,0\nframesWritten,0\n")
+	before = contents(folder)
+	assert post.CleanStop(folder) == (True, "") and post.NoFrames(folder) == ["Camera1"]
+	sent = []
+	queue = queue_with(sent)
+	queue.Add(folder, str(share), delete=True)
+	job = finished(queue)
+	assert job["state"] == "done" and job["verified"] == len(before) and job["mismatched"] == 0, job
+	assert "kept here: no frames in the whole recording from Camera1" in job["message"]
+	assert contents(folder) == before == contents(str(share / "2027-01-01_13-01-57"))
+	assert len(sent) == 1 and "no frames in the whole recording from Camera1" in sent[0][1] and "trigger cable" in sent[0][1], sent
+	assert "didn't stop cleanly" not in sent[0][1]
+	code = post.Main([folder, "--only", "copy", "--to", str(share), "--delete-after-verify", "--force"])
+	assert code == 1 and contents(folder) == before
+
+
 def test_post_by_hand_never_deletes_a_recording_that_didnt_stop_cleanly(tmp_path):
 	share = tmp_path / "share"
 	share.mkdir()

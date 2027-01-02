@@ -41,7 +41,7 @@ What it does:
   FrameRule); with trigger.ino, each edge that it held back from a camera edge
   (Hold) where it was made;
 - finds the board's clock rate first: any four gaps in a row (each one of 801
-  values) say where in the plan they are, read at rates within
+  values; more gaps of a narrower range) say where in the plan they are, read at rates within
   --max-rate-error of nominal (3% by default: a board run from a ceramic
   resonator, 0.5%, or an internal oscillator, 1-2%, as well as a crystal);
 - fits recorder time = a + b x board time through every matched pulse: one
@@ -65,11 +65,19 @@ import numpy as np
 from campy import strictjson
 
 GAMMA = np.uint64(0x9E3779B97F4A7C15)
-RUN = 4 # gaps in a row that place a stretch of pulses in the plan
+RUN = 4 # gaps in a row that place a stretch of pulses in the plan: of the default's 801 values (200 to 1000 ms) each (Window)
 GAP_TOLERANCE_MS = 0.3 # how far from a whole millisecond a gap may read
 RATE_STEP = 1e-4 # the rate search's step: 0.05 ms at most on a 1 s gap
 CHUNK = 256 # rises searched together
 SEGMENT_S = 30.0 # a line per this many board seconds, when one line does not fit
+PLAN_PAST_S = 6 * 3600 # planned at first: the recorder's own length and this much more, as it may have started late
+FURTHEST_S = 14 * 86400 # a recorder that isn't in that plan is looked for this far into the train (Match)
+FURTHEST_PULSES = 6_100_000 # or as far as so many of the shortest gaps reach, if that is less: 14 days at 200 ms, 7 at 100
+# Pulses outside the stretch that gaps place in the plan are this recording's when a run of them is off its planned ones by one
+# amount (Ends): to this, or twice what the placed stretch itself scatters by, when a slow recorder's samples make that more
+CLOSE_US = 300.0
+WANDER_PPM, WANDER_US = 50.0, 10_000.0 # and one or two pulses on their own, to what a clock wanders in the hole before them, at most
+BACK_S = 10.0 # a recorder whose pulses go back this far in the plan holds two recordings of one seed
 # trigger.ino's hold: a sync edge due within GUARD us before a camera edge, or on it, waits until AFTER us after it
 HOLD_GUARD_US = 50
 HOLD_AFTER_US = 10
@@ -311,6 +319,11 @@ def ReadWavBit(path, channel=1, bit=0):
 	and back, read a piece at a time. Each fall belongs to the rise before it: a fall before the first rise (the
 	file started in a pulse) and a rise with no fall (it ended in one) are left out.
 	"""
+	return _ReadWavBit(path, channel, bit)[:3]
+
+
+def _ReadWavBit(path, channel, bit):
+	"""ReadWavBit's, and how many samples the file holds. A copy cut short, which holds fewer than its header says, is refused."""
 	try:
 		f = wave.open(path, "rb")
 	except (wave.Error, EOFError) as e:
@@ -339,6 +352,9 @@ def ReadWavBit(path, channel=1, bit=0):
 			falls.append(np.flatnonzero(step == -1) + base)
 			changes += len(rises[-1]) + len(falls[-1])
 			prev, at = level[-1], at + n
+	if at < total:
+		raise SystemExit("{}: cut short: it holds {:.1f} s, and its header says {:.1f} s. Did a copy of it stop partway? Copy it "
+			"again.".format(path, at / rate, total / rate))
 	rises = np.concatenate(rises) if rises else np.zeros(0, np.int64)
 	falls = np.concatenate(falls) if falls else np.zeros(0, np.int64)
 	if len(falls) and (not len(rises) or falls[0] < rises[0]):
@@ -349,13 +365,13 @@ def ReadWavBit(path, channel=1, bit=0):
 			"only a pulse cut by the file's start or end")
 		raise SystemExit("{}: bit {} of channel {} has no whole pulse ({}). Is the sync line wired to that channel's "
 			"digital input? An unwired UltraSoundGate DIN reads 1 throughout.".format(path, bit, channel, said))
-	return rises, falls, rate
+	return rises, falls, rate, at
 
 
 def ReadEdges(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream=None):
 	"""(rises, falls or None), in seconds, sorted: from a .npy array, a csv/txt file, a .wav file's bit or an Open Ephys
 	recording's TTL line (see the top of this file). A sampled line's edges are its first samples on the new level."""
-	rises, falls, _, _ = _Read(path, sample_rate, wav_channel, wav_bit, oe_line, oe_stream)
+	rises, falls = _Read(path, sample_rate, wav_channel, wav_bit, oe_line, oe_stream)[:2]
 	return rises, falls
 
 
@@ -364,7 +380,9 @@ def ReadSync(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_str
 	(rises, falls or None, recorder): ReadEdges's edges, as recorded, and what is known of the recorder:
 	{"sample_rate_hz": its own rate (a .wav's, an Open Ephys stream's), else None; "edge_rounding_s": how late its samples
 	show an edge on average, for Match to take off; "edge_rounding_from": where that comes from, in words; "data_delay_us":
-	None, since no recorder's is measured (NO_DATA_DELAY); and for Open Ephys "stream"}. campy-syncmatch and
+	None, since no recorder's is measured (NO_DATA_DELAY); "span_s": when the recording started and ended, on the edges' own
+	clock (s), or None where the file doesn't say (a list of edge times); "span_unread": why a file that says it can't be
+	read (a copy cut short), or None; and for Open Ephys "stream"}. campy-syncmatch and
 	campy-labsync both read a recorder here, so both take off the same rounding.
 
 	A sampled line (a .wav's bit, an Open Ephys TTL line) is read once per sample, so it shows each edge at its first
@@ -372,25 +390,29 @@ def ReadSync(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_str
 	Edges given in seconds, or as sample numbers with --sample-rate, get none: campy can't tell first samples from times
 	already corrected.
 	"""
-	rises, falls, rate, stream = _Read(path, sample_rate, wav_channel, wav_bit, oe_line, oe_stream)
+	rises, falls, rate, stream, span, unread = _Read(path, sample_rate, wav_channel, wav_bit, oe_line, oe_stream)
 	recorder = dict(sample_rate_hz=float(rate) if rate else None, edge_rounding_s=EDGE_ROUNDING_SAMPLES / float(rate) if
-		rate else 0.0, edge_rounding_from=SAID_ROUNDING if rate else SAID_NO_ROUNDING, data_delay_us=None)
+		rate else 0.0, edge_rounding_from=SAID_ROUNDING if rate else SAID_NO_ROUNDING, data_delay_us=None, span_s=span,
+		span_unread=unread)
 	if stream is not None:
 		recorder["stream"] = stream
 	return rises, falls, recorder
 
 
 def _Read(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream=None):
-	"""(rises, falls or None, the recorder's own sample rate or None, an Open Ephys stream's name or None)."""
+	"""
+	(rises, falls or None, the recorder's own sample rate or None, an Open Ephys stream's name or None, when it started
+	and ended or None, why that can't be read or None).
+	"""
 	from campy import openephys
 	if openephys.IsOpenEphys(path):
 		rises, falls, info = openephys.ReadTtl(path, oe_line, oe_stream, sample_rate)
-		return rises, falls, info["sample_rate"], info["stream"]
+		return rises, falls, info["sample_rate"], info["stream"], info["span_s"], info["span_unread"]
 	if path.lower().endswith(".wav"):
-		rises, falls, rate = ReadWavBit(path, wav_channel, wav_bit)
+		rises, falls, rate, samples = _ReadWavBit(path, wav_channel, wav_bit)
 		if sample_rate and float(sample_rate) != rate:
 			raise SystemExit("{}: its samples are {:g} a second, not --sample-rate {:g}".format(path, rate, sample_rate))
-		return rises / float(rate), falls / float(rate), rate, None
+		return rises / float(rate), falls / float(rate), rate, None, (0.0, samples / float(rate)), None
 	if path.lower().endswith(".npy"):
 		data = np.asarray(np.load(path), np.float64)
 	else:
@@ -422,39 +444,51 @@ def _Read(path, sample_rate=None, wav_channel=1, wav_bit=0, oe_line=1, oe_stream
 		rises = rises / float(sample_rate)
 		falls = None if falls is None else falls / float(sample_rate)
 	order = np.argsort(rises, kind="stable")
-	return rises[order], (None if falls is None else falls[order]), None, None
+	return rises[order], (None if falls is None else falls[order]), None, None, None, None
 
 
 # ------------------------------------------------------------------ matching
 
-def Keys(gaps, base):
-	"""The plan's keys: key k encodes the RUN gaps from pulse k on (gaps[k+1..k+RUN], gaps[0] being pulse 0's)."""
-	n = len(gaps) - RUN
+def Window(min_ms, max_ms):
+	"""
+	How many gaps in a row place a stretch of pulses in the plan. RUN gaps of the default range have 801**4 values, which days
+	of plan come nowhere near using up. Of a narrower range (syncGapMs), more are needed to say as much: four gaps of 200 to
+	300 ms turn up in 7 hours of plan by chance at one rate or another, and placed a file hours off.
+	"""
+	run, values = RUN, max_ms - min_ms + 1
+	while 1 < values and values ** run < 801 ** RUN:
+		run += 1
+	return run
+
+
+def Keys(gaps, min_ms, max_ms, run=RUN):
+	"""The plan's keys: key k encodes the run gaps from pulse k on (gaps[k+1..k+run], gaps[0] being pulse 0's), each less min_ms."""
+	n = len(gaps) - run
 	keys = np.zeros(max(n, 0), np.int64)
-	for j in range(RUN - 1, -1, -1):
-		keys = keys * base + gaps[1 + j:1 + j + n]
+	for j in range(run - 1, -1, -1):
+		keys = keys * (max_ms - min_ms + 1) + gaps[1 + j:1 + j + n] - min_ms
 	order = np.argsort(keys, kind="stable")
 	return keys[order], order
 
 
-def SearchChunk(rises, keys, order, min_ms, max_ms, rates):
+def SearchChunk(rises, keys, order, min_ms, max_ms, rates, run=RUN):
 	"""
-	Anchors in one stretch of rises: for each rate tried, the windows of RUN
+	Anchors in one stretch of rises: for each rate tried, the windows of run
 	gaps that read as whole ms and match one place in the plan. Returns
 	(rate index, first rise index, pulse) arrays.
 	"""
 	d = np.diff(rises) * 1000 # recorder ms
-	if len(d) < RUN:
+	if len(d) < run:
 		return np.zeros(0, int), np.zeros(0, int), np.zeros(0, int)
 	ms = d[None, :] / rates[:, None]
 	whole = np.round(ms).astype(np.int64)
 	usable = (np.abs(ms - whole) < GAP_TOLERANCE_MS) & (whole >= min_ms) & (whole <= max_ms)
-	base = max_ms + 1
-	m = len(d) - RUN + 1
+	base = max_ms - min_ms + 1
+	m = len(d) - run + 1
 	key = np.zeros((len(rates), m), np.int64)
 	ok = np.ones((len(rates), m), bool)
-	for j in range(RUN - 1, -1, -1):
-		key = key * base + np.where(usable[:, j:j + m], whole[:, j:j + m], 0)
+	for j in range(run - 1, -1, -1):
+		key = key * base + np.where(usable[:, j:j + m], whole[:, j:j + m] - min_ms, 0)
 		ok &= usable[:, j:j + m]
 	ri, wi = np.nonzero(ok)
 	k = key[ri, wi]
@@ -463,24 +497,26 @@ def SearchChunk(rises, keys, order, min_ms, max_ms, rates):
 	return ri[one], wi[one], order[lo[one]]
 
 
-def Anchors(rises, planned_us, gaps, sync, max_rate_error):
+def Anchors(rises, planned_us, gaps, sync, max_rate_error, agree=1):
 	"""
 	(rise index, pulse) pairs that place the recorder's rises in the plan, and
 	the rate the search found in each stretch (recorder s per board s). Each
 	stretch tries the rate before it first (a clock's rate moves slowly), then
-	every rate within max_rate_error.
+	every rate within max_rate_error. agree: how many windows must name one and
+	the same stretch of the plan for it to count.
 	"""
 	min_ms, max_ms = int(sync["min_gap_ms"]), int(sync["max_gap_ms"])
-	if (max_ms + 1) ** RUN >= 2 ** 62:
+	run = Window(min_ms, max_ms)
+	if (max_ms - min_ms + 1) ** run >= 2 ** 62:
 		raise SystemExit("max_gap_ms {} is too large to match on".format(max_ms))
-	keys, order = Keys(gaps, max_ms + 1)
+	keys, order = Keys(gaps, min_ms, max_ms, run)
 	steps = int(np.ceil(max_rate_error / RATE_STEP))
 	every = 1 + RATE_STEP * np.arange(-steps, steps + 1)
 	pairs, found_rates, last = [], [], None
-	for start in range(0, max(len(rises) - RUN, 0), CHUNK - RUN):
+	for start in range(0, max(len(rises) - run, 0), CHUNK - run):
 		chunk = rises[start:start + CHUNK]
 		for rates in ([last + RATE_STEP * np.arange(-10, 11)] if last else []) + [every]:
-			ri, wi, k = SearchChunk(chunk, keys, order, min_ms, max_ms, rates)
+			ri, wi, k = SearchChunk(chunk, keys, order, min_ms, max_ms, rates, run)
 			if len(ri) == 0:
 				continue
 			# The true rate gives the most windows; a window that matches by chance is a lone one
@@ -499,8 +535,10 @@ def Anchors(rises, planned_us, gaps, sync, max_rate_error):
 			dt_plan = (planned_us[kk] - planned_us[kk[ref]]) / 1e6
 			dt_rec = chunk[w] - chunk[w[ref]]
 			keep = np.abs(dt_rec - rate * dt_plan) < 0.002 + 3 * RATE_STEP * np.abs(dt_plan)
+			if len(np.unique(w[keep])) < agree: # one window is found at several rates side by side: it counts once
+				continue
 			for w, kk in zip(w[keep], kk[keep]):
-				pairs += [(start + int(w) + j, int(kk) + j) for j in range(RUN + 1)]
+				pairs += [(start + int(w) + j, int(kk) + j) for j in range(run + 1)]
 			found_rates.append(float(rate))
 			last = float(rate)
 			break
@@ -572,6 +610,63 @@ def Nearest(planned, board):
 	return k, board - planned[k]
 
 
+def StartsOver(rises, planned_us):
+	"""
+	Refuses (SystemExit) a file whose pulses (rises, in time order, and the planned time of each) go back in the plan: it holds
+	two recordings of one seed, and nothing in it says which of them is this one.
+	"""
+	back = np.maximum.accumulate(planned_us) - planned_us
+	if back.max() > BACK_S * 1e6:
+		raise SystemExit("This sync line starts over in it, by {:.1f} s: two recordings with one sync seed (syncSeed set in the "
+			"config) in one file, and nothing says which of them is this one. Cut the file between them, and match the part that is "
+			"this recording's.".format(rises[np.argmax(back > BACK_S * 1e6)]))
+
+
+def Between(placed_us, placed_s, rises):
+	"""
+	About where in board time (us) each rise is, from the few that gaps placed (at placed_us, their rises placed_s): straight
+	from each stretch of them to the next, and on past the ends at the rate of them all. For a slow recorder: its samples put
+	each edge up to a ms or two off, so a stretch of six gaps hardly ever reads as whole ms, and a line through one alone is
+	tens of ms off half a minute on.
+	"""
+	placed_s, first = np.unique(placed_s, return_index=True)
+	placed_us = placed_us[first].astype(np.float64)
+	slope = np.polyfit(placed_s - placed_s[0], placed_us - placed_us[0], 1)[0]
+	cut = np.flatnonzero(np.diff(placed_s) > SEGMENT_S / 10) + 1
+	s, us = (np.array([part.mean() for part in np.split(x, cut)]) for x in (placed_s, placed_us))
+	return np.interp(rises, s, us) + slope * (np.minimum(rises - s[0], 0) + np.maximum(rises - s[-1], 0))
+
+
+def Ends(ok, off_us, rises, first, last, max_gap_s):
+	"""
+	ok (which rises are near a planned pulse), less another recording's. A recorder left running takes the next recording's
+	pulses too, and before its start the last one's: one in six of those is within 50 ms of some planned pulse, by chance.
+	This recording's are all off theirs by one amount. So of the rises outside the stretch that gaps placed (first to last:
+	Anchors) and what goes straight on from it, each run, with no gap longer than the plan's, counts when most of it is off by
+	the same; one or two rises on their own, when that is about what the run before them was off by (a clock wanders: WANDER_PPM
+	of the time between them). off_us: how far each rise is from its planned pulse.
+	"""
+	ok = ok.copy()
+	placed = np.arange(first, last + 1)[ok[first:last + 1]]
+	close = max(CLOSE_US, 2 * float(np.percentile(np.abs(off_us[placed]), 95))) if len(placed) else CLOSE_US
+	for side, edge in ((np.arange(first - 1, -1, -1), first), (np.arange(last + 1, len(ok)), last)):
+		if not len(side):
+			continue
+		apart = np.abs(np.diff(rises[np.r_[edge, side]])) > 1.5 * max_gap_s # side[i] is that far from the rise before it
+		near = placed[:5] if edge == first else placed[-5:]
+		off, at = float(np.median(off_us[near])) if len(near) else 0.0, rises[edge]
+		for run in np.split(side, np.flatnonzero(apart[1:]) + 1):
+			if run[0] != side[0] or apart[0]:
+				by, to = (float(np.median(off_us[run])), close) if len(run) > 2 else (off, close + min(WANDER_US, WANDER_PPM * abs(
+					rises[run[0]] - at)))
+				if 2 * (np.abs(off_us[run] - by) <= to).sum() <= len(run):
+					ok[run] = False
+					continue
+			if ok[run].any():
+				off, at = float(np.median(off_us[run[ok[run]]])), rises[run[-1]]
+	return ok
+
+
 def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line_us=None, until_s=None, rounding_s=0.0):
 	"""
 	The recorder's rises (seconds) matched to the board's plan. segment_s: None
@@ -581,7 +676,10 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	of the right width), the planned rises (board us), and the summary numbers.
 	rounding_s: how late the recorder's samples show an edge (ReadSync's edge_rounding_s):
 	the map is from board time to when the edge itself fell on the recorder's
-	clock, so the residuals are of rises_s less rounding_s.
+	clock, so the residuals are of rises_s less rounding_s. until_s: how far into
+	the train to plan. By default as far as the recorder's pulses go: its own
+	length and PLAN_PAST_S more, and further when it started later than that (one
+	of the later files of a long recording), up to FURTHEST_S into the train (FURTHEST_PULSES).
 	"""
 	rises = np.asarray(rises_s, np.float64) - rounding_s
 	falls_s = None if falls_s is None else np.asarray(falls_s, np.float64) - rounding_s
@@ -592,19 +690,40 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	else:
 		good = np.ones(len(rises), bool)
 	use = np.flatnonzero(good)
-	if until_s is None:
-		span = (rises[-1] - rises[0]) if len(rises) else 0
-		until_s = span * (1 + max_rate_error) + 6 * 3600 # the recorder may have started hours after the trigger
-	until_us = sync.get("ends_us") or until_s * 1e6
+
+	furthest_us = min(FURTHEST_S * 1e6, FURTHEST_PULSES * sync["min_gap_ms"] * 1000)
+
+	def Place(planned, agree=1, of=None):
+		gaps = Gaps(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], len(planned)) # gaps[k]: the one that ends at pulse k
+		return Anchors(rises[use] if of is None else of, planned, gaps, sync, max_rate_error, agree)
+
+	def Reach(planned, pairs, rates): # about when the recorder's last pulse fell, board us, and a second more
+		i, k = pairs[0]
+		return planned[k] + (rises[use[-1]] - rises[use[i]]) / rates[0] * (1 + 10 * RATE_STEP) * 1e6 + 1e6
+
+	said = sync.get("ends_us") or (None if until_s is None else until_s * 1e6)
+	span = (rises[-1] - rises[0]) if len(rises) else 0
+	until_us = said or (span * (1 + max_rate_error) + PLAN_PAST_S) * 1e6
 	planned, _ = SyncEdges(sync, until_us)
-	gaps = Gaps(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], len(planned)) # gaps[k]: the one that ends at pulse k
-	pairs, rates = Anchors(rises[use], planned, gaps, sync, max_rate_error)
-	if len(pairs) < RUN + 1:
+	pairs, rates = Place(planned)
+	if not said:
+		at = planned
+		if not pairs: # nowhere in it. So far on, chance alone can place a window or two: three must agree
+			at = PlannedRises(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], furthest_us)
+			pairs, rates = Place(at, agree=3)
+		needed = Reach(at, pairs, rates) if pairs else 0
+		if needed > until_us: # the plan ended before the recorder's pulses did
+			planned, _ = SyncEdges(sync, needed)
+			pairs, rates = Place(planned)
+	run = Window(int(sync["min_gap_ms"]), int(sync["max_gap_ms"]))
+	if len(pairs) < run + 1:
 		raise SystemExit("Too few sync pulses to match: no stretch of {} gaps in a row fits the plan at any rate within "
-			"{:g}%. Is this the sync line, and is that its sync.json (seed {})?".format(RUN, max_rate_error * 100,
+			"{:g}%. Is this the sync line, and is that its sync.json (seed {})?".format(run, max_rate_error * 100,
 			sync["seed"]))
 	idx = np.array([use[i] for i, k in pairs])
 	pk = np.array([k for i, k in pairs])
+	first, last = pairs[0][0], pairs[-1][0] # of the rises used, the ones at either end that gaps placed
+	StartsOver(rises[idx], planned[pk])
 	tol_us = sync["min_gap_ms"] * 1000 / 4
 	line_us = 100.0 if line_us is None else float(line_us)
 
@@ -621,8 +740,10 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	cmap = ClockMap.Fit(planned[pk] / 1e6, rises[idx], seg)
 	for round_ in range(4):
 		board = cmap.ToBoard(rises[use]) * 1e6
+		if round_ == 0 and 2 * len(np.unique(idx)) < len(use):
+			board = Between(planned[pk], rises[idx], rises[use]) # few placed: too few in most segments for a line of their own
 		k, d = Nearest(planned, board)
-		ok = np.abs(d) < tol_us
+		ok = Ends(np.abs(d) < tol_us, d, rises[use], first, last, sync["max_gap_ms"] / 1000)
 		pulse = np.where(ok, k, -1)
 		# Two rises on one planned pulse: the nearer one is it
 		best = {}
@@ -634,10 +755,21 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 				pulse[best[pulse[i]]] = -1
 			best[pulse[i]] = i
 		m = pulse >= 0
+		if m.sum() <= run:
+			raise SystemExit("Too few sync pulses to match: only {} of its {} fit the plan (seed {}).".format(int(m.sum()), len(use),
+				sync["seed"]))
 		board_s, rec_s = planned[pulse[m]] / 1e6, rises[use][m]
 		if round_ == 0:
 			seg = Fits(board_s, rec_s)
 		cmap = ClockMap.Fit(board_s, rec_s, seg)
+	left = use[pulse < 0]
+	if len(left) > 2 * run: # more on the line than this recording's. This train again, from further on or from its start?
+		whole = planned if said else PlannedRises(sync["seed"], sync["min_gap_ms"], sync["max_gap_ms"], furthest_us)
+		again, _ = Place(whole, agree=3, of=rises[left])
+		if again:
+			at = np.r_[rises[use][m], rises[left][[i for i, _ in again]]]
+			order = np.argsort(at, kind="stable")
+			StartsOver(at[order], np.r_[planned[pulse[m]], whole[[k for _, k in again]]][order])
 	mode = "line" if seg is None else "segments"
 	all_pulse = np.full(len(rises), -1, np.int64)
 	all_pulse[use] = pulse
@@ -645,7 +777,7 @@ def Match(rises_s, sync, falls_s=None, max_rate_error=0.03, segment_s=None, line
 	residual = np.full(len(rises), np.nan)
 	residual[matched] = (rises[matched] - cmap.ToRecorder(planned[all_pulse[matched]] / 1e6)) * 1e6
 	# Planned pulses within the recorder's stretch of the train that it doesn't have
-	lo_b, hi_b = cmap.ToBoard(rises[[0, -1]]) * 1e6
+	lo_b, hi_b = cmap.ToBoard(rises[matched][[0, -1]]) * 1e6
 	inside = np.flatnonzero((planned > lo_b + tol_us) & (planned < hi_b - tol_us))
 	missing = np.setdiff1d(inside, all_pulse[matched])
 	rate = cmap.Rate()
@@ -704,8 +836,9 @@ def Run(argv=None):
 		help="one line per this many seconds of board time; 0: one line for all (default: one line if it fits to "
 		"--line-us, else 30)")
 	parser.add_argument("--line-us", type=float, default=100, help="how close one line must fit (default 100 us)")
-	parser.add_argument("--until-s", type=float, help="how far into the board's train to plan (default: the edges' span "
-		"plus 6 hours, for a recorder started after the trigger)")
+	parser.add_argument("--until-s", type=float, help="how far into the board's train to plan (default: as far as the "
+		"edges go; a recorder that started more than {:g} days after the trigger needs it, fewer with sync gaps under 200 "
+		"ms)".format(FURTHEST_S / 86400))
 	parser.add_argument("--frames", type=int, help="also write the first N camera frames' trigger times on the recorder's clock")
 	parser.add_argument("--out", help="where the files go, and their name's start (default: next to the edges file)")
 	parser.add_argument("--wav-channel", type=int, default=1, help="a .wav file's channel with the sync line (default 1)")

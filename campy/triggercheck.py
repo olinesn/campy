@@ -142,6 +142,28 @@ def _Json(folder, path):
 	return record if isinstance(record, dict) else None
 
 
+def CamerasEnd(folder, unread=None):
+	"""
+	campy-box's record of the camera pulses' end ({frames, board_us, host_ns, ...}), or None without one. unread: a list for the
+	error, when the log is there and can't be read: that isn't a log without an end.
+	"""
+	end = None
+	try:
+		with open(os.path.join(folder, *BOX_EVENTS.split("/")), encoding="utf-8", errors="replace") as f:
+			for line in f: # its last line can be cut short, or be what a power cut left there
+				if '"cameras_end"' in line:
+					try:
+						end = strictjson.loads(line)
+					except ValueError:
+						pass # cut short
+	except FileNotFoundError:
+		pass
+	except OSError as e:
+		if unread is not None:
+			unread.append(e)
+	return end
+
+
 def BoxRecord(folder):
 	"""The operant box's board (triggerController: box): its count, or the rate it was set to; None if it made no pulses."""
 	record = _Json(folder, BOX_RECORD)
@@ -153,18 +175,7 @@ def BoxRecord(folder):
 		rule = None # said by campy-align (ReadFrameRule)
 	if rule is None:
 		return None
-	by, period = "the operant box's board", rule.MeanPeriodUs() / 1e6
-	end = None
-	try:
-		with open(os.path.join(folder, *BOX_EVENTS.split("/")), encoding="utf-8", errors="replace") as f:
-			for line in f: # its last line can be cut short, or be what a power cut left there
-				if '"cameras_end"' in line:
-					try:
-						end = strictjson.loads(line)
-					except ValueError:
-						pass # cut short
-	except OSError:
-		pass
+	by, period, end = "the operant box's board", rule.MeanPeriodUs() / 1e6, CamerasEnd(folder)
 	why = "campy-box didn't write how many pulses the board made (did it stop first?)"
 	try:
 		n, b0, b1 = int(end["frames"]), int(record["t0_board_us"]), int(end["board_us"])
