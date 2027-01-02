@@ -624,7 +624,12 @@ def MovedSince(folder):
 
 
 def MovedText(since):
-	"""What is said of MovedSince's result, in the calibrate step's line; "" when no camera moved, or that can't be told."""
+	"""What is said of MovedSince's result, in the calibrate step's line; "" when no camera moved, or there was too little to go by."""
+	if since and since.get("apart"): # it can't be told which, but not that all is well either
+		return "Since the calibration of {} several cameras have moved, or one of the two calibrations is wrong{}: no more than {} of the " \
+			"{} cameras agree with each other. If somebody moved them on purpose, that is why. If nobody did, tell the person in charge of the " \
+			"rig, who checks the cameras' mounts, and record the calibration again before relying on the 3D".format(When(since["made"]),
+			" ({})".format(" and ".join(since["doubts"])) if since["doubts"] else "", *since["apart"])
 	if not since or not (since["moved"] or since["one_of"]):
 		return ""
 	from campy import movedcameras

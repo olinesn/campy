@@ -397,6 +397,18 @@ def test_the_calibrate_step_keeps_and_says_which_camera_moved(tmp_path, calibrat
 	assert any("whether a camera moved since the calibration before it can't be told: KeyError" in line for line in log.said)
 
 
+@pytest.mark.parametrize("n, moved", [(4, (1, 2)), (5, (0, 1, 3)), (8, (0, 2, 4, 6))], ids=["2 of 4", "3 of 5", "4 of 8"])
+def test_the_calibrate_step_isnt_green_when_half_of_the_cameras_moved(tmp_path, calibrat3, n, moved): # noqa: F811
+	# It can't be told which, and only logs/post.log said so: with one camera that moved the line was yellow, with four green
+	how = [lambda c: Turned(c, 2), lambda c: Pushed(c, 30), lambda c: Turned(c, -3, (1, 0, 0)), lambda c: Turned(c, 1.5, (1, 1, 0))]
+	root = Calibrations(tmp_path / "calibrations", ("2026-11-24_17-07-20", Rig(n), {"coverage": SHORT}))
+	folder = Recorded(root / "2026-12-03_09-00-00_calibration", {name: All(20) for name in NAMES[:n]})
+	calibrat3.toml, details = Toml(Elsewhere(Remade(Changed(Rig(n), {c: how[i] for i, c in enumerate(moved)})))), {}
+	state, text = post.StepCalibrate(folder, {"calibrate": {"calibrat3": calibrat3.folder}}, Log(), details=details)
+	assert state == "done" and details == {"level": "warn"} and "several cameras have moved, or one of the two calibrations is wrong" in text
+	assert "no more than {} of the {} cameras agree".format(n - len(moved), n) in text and "the earlier one may have seen too little" in text
+
+
 def test_the_first_calibration_says_nothing_of_the_one_before_it(tmp_path, calibrat3): # noqa: F811
 	# There is none: one that can't be read (KeyError here) isn't "can't be told whether a camera moved" since it
 	folder = Recorded(tmp_path / "data" / "2026-12-03_09-00-00_calibration", {name: All(20) for name in NAMES[:3]})

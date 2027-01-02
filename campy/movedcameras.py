@@ -140,7 +140,7 @@ def Compared(new, old):
 	two worlds are laid over each other by the cameras that agree, then each camera's shift is where it now sees the places it
 	looks at, against where it saw them. {told, why (it couldn't be), moved: [names], one_of: [names] (one or more of these
 	moved, and it can't be said which), cameras: {name: {moved: true, false or null (not judged), px, x, y}}, scale (of new's
-	world to old's), limit_px}.
+	world to old's), limit_px}, and, where no more than half agree with each other, apart: [how many do, of how many].
 	"""
 	new, old = ({c.name: c for c in Cameras(which)} for which in (new, old))
 	names = [name for name in old if name in new]
@@ -168,8 +168,8 @@ def Compared(new, old):
 			break
 	most = max(map(len, groups), default=0)
 	if 2 * most <= len(names):
-		return dict(out, why="no more than {} of the {} cameras agree with each other: either several moved, or one of the two "
-			"calibrations is wrong".format(max(most, 1), len(names)))
+		return dict(out, apart=[max(most, 1), len(names)], why="no more than {} of the {} cameras agree with each other: either "
+			"several moved, or one of the two calibrations is wrong".format(max(most, 1), len(names)))
 	best = [group for group in groups if len(group) == most]
 	place = np.array(min(groups[group] for group in best)[1])
 	sure = frozenset.intersection(*best)

@@ -150,6 +150,8 @@ If the box also says `A new calibration alone won't end this message`, a new cal
 
 **After each new calibration,** campy compares it with the one before in the same folder. When a camera has moved in between, the line **Calibration (calibrat3)** has the yellow tag too, and says, for example, `Camera1_topC has moved since the calibration of 24 Nov 5:07 PM (6.8 px)`. The new calibration is right about that camera, so no box comes up. (If the new one saw too little of the board, it may itself be the wrong one: the line then says to record it again.) But the recordings tracked with the older calibration since then may be affected, and a mount that moved once may be loose: tell the person in charge of the rig. **If you tighten or move it now, record the calibration again.**
 
+When half of the cameras or more don't agree with the calibration before, campy can't tell which ones moved. The same line is then yellow and says that `several cameras have moved, or one of the two calibrations is wrong`. If you moved cameras on purpose, that is why, and there is nothing to do. If nobody did, tell the person in charge of the rig, who checks the cameras' mounts; then record the calibration again.
+
 **What this can't see:**
 
 - All cameras moved together, for example when the whole frame was pushed. The 3D stays right then, but the [cage](live-tracking.md#the-cage-3d-outside-it-is-not-found---cage) no longer fits.
