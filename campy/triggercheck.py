@@ -758,7 +758,9 @@ def AgainstBouts(cams, record, shared):
 	# First guess: the first frame of any camera is a bout's first pulse, the first bout's unless a later one fits better;
 	# the clocks' rates by the cameras' own periods. Then each bout is found from the one before
 	begin = min(float(at[0]) for at in times)
-	paces = [Pace(c["t"][:len(c["host_ns"])], c["host_ns"][:len(c["t"])], c["period"]) if shared else (1.0, 0.0) for c in cams]
+	# While a camera was unplugged its times are the computer's. Where those couldn't be read, by one time it was plugged in (replug.Pace)
+	paces = [(1.0, 0.0) if not shared else c["pace"] if any(j["at"] is None or j["unplaced"] for j in c.get("joins", ())) else Pace(c["t"][
+		:len(c["host_ns"])], c["host_ns"][:len(c["t"])], c["period"]) for c in cams]
 	rates = [c["period"] / period * pace[0] - 1 if pace else 0.0 for c, pace in zip(cams, paces)]
 	# How well each says so. Over the time a camera was unplugged, its times are the computer's, and say nothing of its clock
 	errors = [max(c["period_error"], sum(j["off_s"] or CLOCKS * j["gone_s"] for j in c.get("joins", ())) / max(at[-1] - at[0],
@@ -790,7 +792,11 @@ def AgainstBouts(cams, record, shared):
 		cams, found, times)]
 	# All of a whole bout's frames can have come late: which pulse each is of is known all the same, but not how the clocks compare
 	ends = whole if not shared else [[x for x in w if _CameThen(c, at, x, pace)] for c, at, w, pace in zip(cams, times, whole, paces)]
-	longest = max(ends, key=lambda w: w[-1][0] - w[0][0] if w else -1.0)
+	# For the others, by one time that a camera was plugged in: its frames can take longer to arrive since it was back
+	apart = [[j["row"] for j in c.get("joins", ())] for c in cams]
+	spells = [[x for x in w if sum(float(at[r]) <= x[0] + x[1] + period / 2 for r in rows) == n] for at, w, rows in zip(times, ends, apart) for n in
+		range(len(rows) + 1)]
+	longest = max(spells, key=lambda w: w[-1][0] - w[0][0] if w else -1.0)
 	settled = [bool(w) for w in whole] # whose first pulse is known
 	early = set() # (camera, bout): by the clock its frames began before the bout did, so the clock is wrong there
 	if longest:
@@ -869,7 +875,8 @@ def _Borne(cams, found, times, runs, period, early, settled):
 	frames are, in the part of a bout just before it was unplugged and in the one just after: that the part ends at the bout's last
 	pulse, as it does for a camera that is left plugged in; or that it begins at the first, and the camera was plugged in before; or
 	the camera's own clock, from another part that is borne out; or, once it was plugged back in, another camera's frames of
-	then (Same). Else it is unconfirmed (Replugged). early, settled: see AgainstBouts.
+	then (Same). Else it is unconfirmed (Replugged). So it is when its frames take longer to arrive since it was back, beside the other cameras' (Moved).
+	early, settled: see AgainstBouts.
 	"""
 	backs = [[j["row"] for j in c.get("joins", ())] for c in cams]
 	aside = [0] * len(cams)
@@ -925,6 +932,25 @@ def _Borne(cams, found, times, runs, period, early, settled):
 	borne |= {(i, j, x) for i, j, x in parts.keys() - borne - outside if parts[i, j, x][0] == ([0] + backs[i])[x] and any(o != i and
 		found[o][j][1] > found[o][j][0] and cams[o]["check"] == PASSED and Same(i, j, x, o) for o in range(len(cams)))}
 	borne |= {part for part in parts.keys() - borne - outside if ByItself(*part)}
+	def Moved(i, one, other): # whether most of the good cameras say that this one's frames moved against theirs from one part to another
+		said = []
+		for o in (o for o in range(len(cams)) if o != i and cams[o]["check"] == PASSED and all(found[o][j][1] > found[o][j][0] for j in (one[1],
+				other[1]))):
+			beside = []
+			for part in (one, other): # by the frames of it that came soonest: late ones moved nothing
+				row, last = parts[part]
+				seen = [Later(i, o, part[1], r) for r in range(row, last + 1, max(1, (last - row) // 20))]
+				beside += [min((than for than, known in seen if known), key=abs, default=None)]
+			if None not in beside and max(map(abs, beside)) < BRIEF:
+				said.append(abs(beside[0] - beside[1]) >= UNSURE or max(map(abs, beside)) >= ALIKE)
+		return sum(said) > len(said) / 2
+
+	for i, c in enumerate(cams):
+		for x, j in enumerate(c.get("joins", ())):
+			before, after = (sorted(part for part in parts if part[0] == i and part[2] == side) for side in (x, x + 1))
+			if before and after and j["sure"] and Moved(i, before[-1], after[0]):
+				j.update(sure=False, by=None, why="beside the other cameras' its frames came by a part of a period later, or sooner, than before it was "
+					"unplugged")
 	for i, j, x in sorted(parts.keys() - borne):
 		c, (row, last) = cams[i], parts[i, j, x]
 		after, before = x > 0 and row == backs[i][x - 1], x < len(backs[i]) and last == backs[i][x] - 1
@@ -933,9 +959,10 @@ def _Borne(cams, found, times, runs, period, early, settled):
 		if not (after or before):
 			_Say(c, UNCONFIRMED, "it may have been unplugged before its first frame, and only the computer's clock says where in a bout it "
 				"begins", int(c["frame"][0]))
-		elif c["joins"][x - 1 if after else x]["sure"]:
-			c["joins"][x - 1 if after else x].update(sure=False, by=None, why="only the computer's clock says where in a bout its frames {} "
-				"are, and frames that came late look the same as a clock that is a little off".format("after" if after else "before"))
+		for n, side in [(x - 1, "after")] * after + [(x, "before")] * before:
+			if c["joins"][n]["sure"]:
+				c["joins"][n].update(sure=False, by=None, why="only the computer's clock says where in a bout its frames {} are, and frames that "
+					"came late look the same as a clock that is a little off".format(side))
 
 
 def _PartsOfBouts(cam, bouts, runs, period):
@@ -1034,6 +1061,8 @@ def _Within(found, record):
 			if b > a:
 				least = max(least, -late)
 				most = min(most, n - 1 - late - int(k[b - 1] - k[a]))
+	if len(found) > 1 and least == most + 1 > 0:
+		most = least # one camera's frames take longer to arrive than another's: by itself it can be a pulse past the end (_Borne)
 	move = min(max(0, least), most) if least <= most else 0
 	for bouts, _ in found if move else ():
 		bouts[:] = [(a, b, late + move) if b > a else (a, b, late) for a, b, late in bouts]

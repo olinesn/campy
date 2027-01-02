@@ -14,10 +14,11 @@ import pytest
 
 from test_align_replug import replugged, triggers
 from test_align_replug_breaks import checks, run
+from test_align_replug_breaks import closed as totals
 from test_triggercheck import FPS, bout_pulses, camera, pico_record
 
 
-def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078, after=None):
+def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=1, had=None, lag_s=0.0078, after=None, closed=False):
 	"""
 	A recording with a Pico in which Back was unplugged: gone [(its last frame before, its first back)], places in the pulses.
 	late: (which of those times, for how long before it its frames came late (s), by how much (s)). good: each other camera's places.
@@ -30,7 +31,7 @@ def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=
 	had = np.ones(len(pulses), bool) if had is None else had
 	had[:begins - 1] = False
 	number = lambda place: int(np.searchsorted(places["Cam0"], place, side="right")) if places else None
-	places["Back"] = mine = replugged(root, "Back", pulses, gone, ppm=ppm, lag_s=lag_s, others=number, say=False, pc_ppm=pc_ppm, had=had)
+	places["Back"] = mine = replugged(root, "Back", pulses, gone, ppm=ppm, lag_s=lag_s, others=number, say=closed, pc_ppm=pc_ppm, had=had)
 	if begins > 1: # numbered as the others' of then
 		frames = np.load(root / "Back" / "frametimes.npy")
 		frames[0] += number(begins) - 1
@@ -45,6 +46,8 @@ def recorded(root, bouts, gone, late=None, good=(), ppm=0.0, pc_ppm=0.0, begins=
 		host[(mine >= back) & (pulses[mine - 1] < pulses[back - 1] + after[0])] += int(after[1] * 1e9)
 		np.save(root / "Back" / "hosttimes.npy", host)
 	pico_record(root, bouts)
+	if closed: # else it was killed, and metadata.csv doesn't say when it was unplugged
+		totals(root, *places)
 	cams = run(root)
 	true = np.rint(pulses * FPS).astype(int) + 1
 	return cams, {c: sorted({g - int(true[p - 1]) for p, g in triggers(root, c, p).items()}) for c, p in places.items() if cams[c]["aligned"]}
@@ -131,4 +134,13 @@ def test_gone_twice_and_back_for_part_of_a_bout_beside_another_camera(tmp_path):
 	cams, off = recorded(tmp_path / "alone", bouts, gone)
 	said = cams["Back"]
 	assert said["trigger_check"] == "unconfirmed", checks(cams)
-	assert [u["placed_by"] for u in said["unplugged"]] == [None, "the trigger's count"], said["unplugged"]
+	assert [u["placed_by"] for u in said["unplugged"]] == [None, None], said["unplugged"]
+
+
+def test_a_good_camera_is_not_placed_by_how_fast_the_clock_runs_over_a_replug(tmp_path):
+	# While Back was unplugged its times are the computer's: over that, the computer's clock seemed to run as Back's does, 23 millionths
+	# off, and said so more surely than Cam0. Cam0 passed with its first bout, an hour before its first whole one, a trigger off
+	bouts = [(725, 5.0), (121, 3617.083333), (403, 3622.1), (120, 3631.816667)]
+	cams, off = recorded(tmp_path, bouts, [(1, 122), (756, 1250)], good=[np.arange(2, 1340)], ppm=7.0, pc_ppm=30.0, closed=True)
+	assert cams["Cam0"]["trigger_check"] == "passed" and len(off["Cam0"]) == 1, (off, checks(cams))
+	right_or_said(cams, off)
