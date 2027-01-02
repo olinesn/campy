@@ -9,6 +9,7 @@ import errno
 import json
 import multiprocessing
 import os
+import shlex
 import shutil
 import sys
 import threading
@@ -367,10 +368,113 @@ def test_break_what_waits_for_a_share_that_was_found_before_waits_for_that_one_w
 	assert item["to"] == str(share) and Good(new) == []
 	# That they wait for another one is said, and what to do if it never comes back
 	((level, text),) = store.Lines(str(new))
-	assert level == "warn" and "The config names {} now".format(store.Quoted(new)) in text and item["path"] in text
+	assert level == "warn" and "The config names {} now, and what waits for {} goes on waiting".format(new, share) in text
 	assert "The config names" not in store.Lines(str(share))[0][1]
 	Back(share, clock, setting=new)
 	assert Good(share) == ([NAME, NAME + "_2"] if kind == "store" else []) and store.Waiting() == []
+
+
+def Command(text):
+	"""The campy-calibrate command that campy gives at the end of text, run as it is given."""
+	assert calibrate.Main(shlex.split(text[text.index("campy-calibrate ") + len("campy-calibrate "):], posix=os.sep == "/")) == 0
+
+
+@POSIX
+def test_after_a_move_to_a_new_server_the_panels_command_sends_what_waits_there(tmp_path, calibrat3, share, capsys):
+	# The owner's choice, 1 January 2027: what waits for a folder that campy found before goes on waiting for it, until a
+	# person says that it is gone. One to be stored, and a refusal; the first one's recording is deleted meanwhile
+	folder, clock, new = Recorded(tmp_path), Clock(), Folder(tmp_path, "new server")
+	Make(folder, calibrat3, share, clock)
+	shutil.copytree(share / NAME, new / NAME) # the lab copied everything there
+	os.rename(share.parent, tmp_path / "gone for good")
+	later = Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1)
+	Make(later, calibrat3, share, clock)
+	shutil.rmtree(later)
+	calibrat3.fails = "too few views"
+	Make(folder, calibrat3, share, clock)
+	store.Watch(now=clock, setting=lambda: str(new)).Step()
+	Ended()
+	((level, text),) = store.Lines(str(new))
+	assert level == "warn" and str(share) in text and Good(new) == [NAME] and len(store.Waiting()) == 2
+	capsys.readouterr()
+	Command(text)
+	said = capsys.readouterr().out
+	assert "{}: stored in the shared folder too, as {}".format(LATER, new / LATER) in said and "marked as refused there" in said
+	assert Good(new) == [LATER] and store.Waiting() == [] and store.Lines(str(new))[0][0] != "warn" or "own disk" in store.Lines(
+		str(new))[0][1]
+	assert calibrate.Main([str(share), "--move-waiting-to", str(new)]) == 1 # nothing waits for it any more
+	assert "Nothing waits on this computer for {}".format(share) in capsys.readouterr().out
+	with pytest.raises(SystemExit):
+		calibrate.Main([str(share), "--move-waiting-to", "not/a/whole/path"])
+
+
+def test_what_waits_goes_on_waiting_for_the_new_one_when_that_is_not_there_either(tmp_path, calibrat3, share, capsys):
+	clock, new = Clock(), tmp_path / "new server" / "calibrations"
+	Make(Recorded(tmp_path, seed=3, name="2026-12-01_09-00-00_calibration"), calibrat3, share, clock)
+	os.rename(share.parent, tmp_path / "gone for good")
+	Make(Recorded(tmp_path), calibrat3, share, clock)
+	assert calibrate.Main([str(share) + os.sep, "--move-waiting-to", str(new)]) == 0
+	assert "{}: waits for {}: it can't be reached".format(NAME, new) in capsys.readouterr().out
+	new.mkdir(parents=True)
+	clock.t = store.time.time() + store.RETRY_S
+	store.Watch(now=clock).Step()
+	assert Good(new) == [NAME] and store.Waiting() == []
+
+
+def test_a_wrong_folder_on_this_computers_own_disk_that_was_stored_in_traps_nothing(tmp_path, calibrat3, share):
+	# A mistyped address that happened to exist: found, and then deleted. What came after follows the corrected config
+	clock, wrong = Clock(), share.parent / "calibratoins"
+	wrong.mkdir()
+	Make(Recorded(tmp_path), calibrat3, wrong, clock)
+	shutil.rmtree(wrong)
+	assert "there is no such folder" in Make(Recorded(tmp_path, name="2026-12-30_09-00-00_calibration", seed=1), calibrat3, wrong,
+		clock)
+	assert "move-waiting" not in store.Lines(str(share))[0][1] # it goes by itself
+	clock.t += store.RETRY_S
+	store.Watch(now=clock, setting=lambda: str(share)).Step()
+	assert Good(share) == [LATER] and store.Waiting() == []
+
+
+@POSIX
+def test_a_shared_folder_made_again_on_this_computers_own_disk_traps_nothing(tmp_path, calibrat3, share):
+	# campy can't tell it from what an unconnected share leaves (test_break_C4_a_refusal_while_the_share_is_not_mounted)
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, share)
+	os.rename(share, tmp_path / "set aside")
+	share.mkdir()
+	calibrat3.toml = "second"
+	text = Make(folder, calibrat3, share)
+	assert "the folder that is there is another one" in text and Good(share) == []
+	((_, line),) = store.Lines(str(share))
+	Command(store.Waiting()[0]["problem"])
+	assert "--move-waiting-to {}".format(share) in line and Good(share) == [NAME] and store.Waiting() == []
+
+
+@POSIX
+def test_a_share_moved_for_good_to_this_computers_own_disk_traps_nothing(tmp_path, calibrat3, monkeypatch):
+	share, server, own = tmp_path / "calibrations", Folder(tmp_path, "server"), Folder(tmp_path, "own")
+	OnItsOwnDisk(monkeypatch, own)
+	os.symlink(server, share)
+	folder = Recorded(tmp_path)
+	Make(folder, calibrat3, share)
+	shutil.copytree(server, own, dirs_exist_ok=True)
+	os.remove(share)
+	os.symlink(own, share)
+	calibrat3.fails = "too few views"
+	assert "the share isn't connected" in Make(folder, calibrat3, share) and Good(own) == [NAME]
+	Command(store.Waiting()[0]["problem"])
+	assert Good(own) == [] and store.Waiting() == []
+	calibrat3.fails, calibrat3.toml = None, "second"
+	Make(folder, calibrat3, share) # and from then on it is the one
+	assert Good(own) == [NAME + "_2"] and store.Waiting() == []
+
+
+@pytest.mark.parametrize("disks, own", [({"status": 1, "/": 1, "to": 1}, True), ({"status": 1, "/": 2, "to": 2}, True), ({"status": 1,
+	"/": 2, "to": 3}, False), ({"status": 1, "/": 2, "to": 1}, True)])
+def test_a_mount_point_is_on_this_computers_own_disk_also_when_home_folders_are_on_another(tmp_path, monkeypatch, disks, own):
+	monkeypatch.setattr(copycheck, "Device", lambda path: disks["status" if path == store.Outbox() else "to" if path == str(
+		tmp_path) else "/"])
+	assert store.OwnDisk(str(tmp_path)) is own
 
 
 def test_break_C5_one_stored_by_hand_elsewhere_still_goes_to_the_share_it_waits_for(tmp_path, calibrat3, share, capsys):

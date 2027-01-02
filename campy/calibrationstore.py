@@ -67,9 +67,13 @@ shared folder (post.CopyLock), so nothing is stored twice.
 
 Which folder, and is it there? campy keeps a note of every shared folder that it has
 found once (Known, in LEDGER). What waits for one of those waits for that one, however
-long it is away and whatever else is named meanwhile. Only a folder that it has never
-found can be a mistyped address: what waits for one goes to the folder that the
-panel's config names by now, if that one is there.
+long it is away and whatever the config names meanwhile, also after the lab moved to a
+new server (the owner's choice, 1 January 2027): campy can't know that the old one is
+gone for good. A person can, and then sends what waits to the new one (MoveWaiting, a
+command that the panel's line gives). Only a folder that it has never found can be a
+mistyped address, or one that was found only on this computer's own disk and is gone
+from there (Free): what waits for one goes to the folder that the panel's config names
+by now, if that one is there.
 
 A share that isn't connected can leave its empty folder behind, on this computer's
 own disk (OwnDisk). The first calibration stored into one is stored, and that is
@@ -107,7 +111,7 @@ STAMP = re.compile(r"(\d{4})-?(\d\d)-?(\d\d)_(\d\d)-?(\d\d)-?(\d\d)") # 2026-12-
 
 
 class Away(Exception):
-	"""The shared folder can't be reached now. mistyped: there is surely no such folder, and there never was."""
+	"""The shared folder can't be reached now. mistyped: there is surely no such folder, nor a share away (Free)."""
 
 	def __init__(self, text, mistyped=False):
 		super().__init__(text)
@@ -557,10 +561,30 @@ def Known(to):
 	return Ledger()["found"].get(Key(to))
 
 
-def NeverFound(to):
+def Free(to):
+	"""
+	Whether what waits for the shared folder to, which isn't there, needn't wait for that one: it was never found. Or it was found
+	on this computer's own disk only, which is never away, and is gone from there: a wrong one that happened to exist, say.
+	"""
 	try:
-		return Known(to) is None
+		known = Known(to)
 	except OSError: # then it isn't known: it may be away
+		return False
+	return known is None or not known.get("elsewhere") and Nowhere(to)
+
+
+def Nowhere(to):
+	# Whether there is surely no such folder: the one that it would be in is there, with something in it (an empty one can be a
+	# share's that isn't connected)
+	from campy import copyqueue
+	return copyqueue.Creatable(to) and Holds(os.path.dirname(to.rstrip("\\/")))
+
+
+def Holds(folder):
+	# Whether there is anything in it, as far as can be seen
+	try:
+		return bool(os.listdir(folder))
+	except OSError:
 		return False
 
 
@@ -603,17 +627,18 @@ def Push(now=time.time, instead=None):
 	return all([PushTo(to, now, instead) for to in sorted({i["to"] for i in Waiting()})])
 
 
-def PushTo(to, now=time.time, instead=None):
+def PushTo(to, now=time.time, instead=None, decided=False):
 	"""
 	Tries what waits for the shared folder to, once. False when another campy on this computer is at it just now. instead: the
-	folder the panel's config names now: when to was never found, and isn't there, and that one is, it all goes to that one.
+	folder the panel's config names now: when to isn't there and needn't be waited for (Free), and that one is, it all goes to
+	that one. decided: a person said that it does, whatever is there (MoveWaiting).
 	"""
 	from campy import post
 	lock, moved = post.CopyLock(os.path.join(Outbox(), Digest(to))), False # one for each folder: one that hangs holds up no other
 	if not lock.Take("storing calibrations in the shared folder", stop=lambda: True):
 		return False
 	try:
-		if instead and not Same(instead, to) and not os.path.isdir(to) and os.path.isdir(instead) and NeverFound(to):
+		if instead and not Same(instead, to) and (decided or not os.path.isdir(to) and os.path.isdir(instead) and Free(to)):
 			for item in Waiting():
 				if item["to"] == to:
 					moved = True
@@ -670,15 +695,15 @@ def Deliver(item, now=time.time):
 	from campy import copyqueue, post
 	to = item["to"]
 	if not os.path.isdir(to):
-		beside = copyqueue.Creatable(to) # the folder that it would be in is there
-		if beside and Known(to) is None:
-			raise Away("there is no such folder: make it, or correct post: store_calibrations: in the config", mistyped=Holds(
-				os.path.dirname(to.rstrip("\\/")))) # (an empty one can be a share's that isn't connected)
-		raise Away("it isn't there any more: is the share connected?" if beside else "it can't be reached from this computer (a "
+		there, known = copyqueue.Creatable(to), Known(to) # there: the folder that it would be in
+		if there and not (known and known.get("elsewhere")):
+			raise Away("there is no such folder: make it, or correct post: store_calibrations: in the config", mistyped=Nowhere(to))
+		raise Away("it isn't there any more: is the share connected?" if there else "it can't be reached from this computer (a "
 			"network share may need opening once in File Explorer, or signing in)")
 	own = OwnDisk(to)
 	if own and NotTheOne(item):
-		raise Away("the share isn't connected: the folder that is there is another one, on this computer's own disk")
+		raise Away("the share isn't connected: the folder that is there is another one, on this computer's own disk. If that is the "
+			"right one all the same (made again there, or moved there for good): {}".format(MoveCommand(to, to)))
 	Note(to, own)
 	if not Intact(item):
 		raise OSError("what this computer kept of it is damaged (a power cut?). Store it again: campy-calibrate {} "
@@ -693,14 +718,6 @@ def Deliver(item, now=time.time):
 		if not os.path.isdir(to):
 			raise Away("it went away part way through ({})".format(e))
 		raise
-
-
-def Holds(folder):
-	# Whether there is anything in it, as far as can be seen
-	try:
-		return bool(os.listdir(folder))
-	except OSError:
-		return False
 
 
 def OfRecording(item):
@@ -879,11 +896,17 @@ def Refuse(item):
 
 
 def OwnDisk(to):
-	"""Whether the shared folder is on this computer's own disk: a share's empty mount point, the share not mounted."""
-	try:
-		return copycheck.SameDisk(Outbox(), to)
-	except OSError:
-		return False
+	"""
+	Whether the shared folder is on this computer's own disk: a share's empty mount point, the share not mounted. That is where
+	campy keeps its status, or the system's: home folders can be on a disk of their own, and mount points aren't there.
+	"""
+	for own in (Outbox(), os.path.abspath(os.sep)):
+		try:
+			if copycheck.SameDisk(own, to):
+				return True
+		except OSError:
+			pass
+	return False
 
 
 def FromShared(path):
@@ -939,13 +962,13 @@ def Keep(folder, summary, setting, say=print, wait_s=WAIT_S, now=time.time, reco
 	return text
 
 
-def Pushing(to, now, instead=None):
+def Pushing(to, now, instead=None, decided=False):
 	"""PushTo in a thread that ends with the program: a share that doesn't answer can hold it for minutes, or for ever."""
 	def push():
 		copycheck.Background() # out of tracking's way: the videos of a calibration, maybe beside a recording
 		try:
 			for _ in range(50): # another campy at it just now may not have seen what was put there since: up to 10 s
-				if PushTo(to, now, instead):
+				if PushTo(to, now, instead, decided):
 					return
 				time.sleep(0.2)
 		except Exception as e: # it waits in the outbox
@@ -1056,12 +1079,48 @@ def Lines(setting):
 
 
 def Elsewhere(to, options, items):
-	"""For Lines: what to do when the config names another folder by now than the one that these wait for, and it was found before."""
-	if options is None or Same(to, options["to"]) or NeverFound(to): # never found: they go to the config's by themselves
+	"""For Lines: what to do when the config names another folder by now than the one that these wait for (Free: nothing)."""
+	try:
+		if options is None or Same(to, options["to"]) or Known(to) is None or items[-1]["mistyped"]:
+			return ""
+	except OSError:
 		return ""
-	return ". The config names {0} now. They still go to the folder they wait for, once it is back. If it is gone for good: " \
-		"campy-calibrate <each one's recording> --store-only --store {0}. Then delete {1}".format(Quoted(options["to"]), " and ".join(
-		Quoted(i["path"]) for i in items))
+	return ". The config names {0} now, and what waits for {1} goes on waiting for that one. If {1} is gone for good (a new " \
+		"server, say), send it all to the new one: {2}".format(options["to"], to, MoveCommand(to, options["to"]))
+
+
+def MoveCommand(old, new):
+	# (a \\ just before the closing quote would take the quote with it, in Windows' consoles)
+	return "campy-calibrate {} --move-waiting-to {}".format(*(Quoted(p.rstrip("\\/") or p) for p in (old, new)))
+
+
+def MoveWaiting(old, new, now=time.time, say=print):
+	"""
+	campy-calibrate <old> --move-waiting-to <new>: all that waits on this computer for the shared folder old goes to new, for good.
+	A person's word: old is gone. Or, new being old, the folder that is there now is the shared one, whatever campy noted of it
+	(NotTheOne). Whether nothing waits for old any more but for new to be reached.
+	"""
+	those = [i for i in Waiting() if Same(i["to"], old)]
+	if not those:
+		others = sorted({i["to"] for i in Waiting()})
+		say("Nothing waits on this computer for {}{}".format(old, ". What waits is for {}".format(" and ".join(others)) if others
+			else ""))
+		return False
+	if Same(old, new) and os.path.isdir(new):
+		own = OwnDisk(new)
+		Record(found={Key(new): {"elsewhere": not own, "id": FolderId(new) if own else None}})
+	deadline = time.monotonic() + HAND_WAIT_S
+	for thread in [Pushing(to, now, new, decided=True) for to in sorted({i["to"] for i in those})]:
+		thread.join(max(0, deadline - time.monotonic()))
+	left = {i["id"]: i for i in Waiting()}
+	for item in those:
+		waits = left.get(item["id"])
+		say("{}: {}".format(item["name"], "waits for {}: {}".format(waits["to"], Why(waits)) if waits else Said(item["folder"],
+			now=True) or "done"))
+	stuck = not Same(old, new) and any(Same(i["to"], old) for i in left.values())
+	if stuck:
+		say("Not moved: another campy on this computer is trying {} just now. Close its panel, then run this again".format(old))
+	return not stuck
 
 
 def Count(n, what):

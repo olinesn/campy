@@ -369,7 +369,7 @@ post:
 ```
 
 - **Make the folder first.** campy doesn't make it, so that a wrong address is noticed. Once the address is put right in the config, what waited for the wrong one goes to the right one when the panel opens.
-- **Only an address that campy has never found counts as a wrong one.** What waits for a folder that it has found before waits for that one, however long it is away, also when the config names another by then or you store something elsewhere by hand.
+- **Only an address that campy has never found counts as a wrong one.** What waits for a folder that it has found before waits for that one, however long it is away. That holds also when the config names another by then, or you store something elsewhere by hand. After a move to a new server, see [below](#after-a-move-to-a-new-server).
 - **It can't be the folder that `live: calibration:` names.** The shared one holds every rig's calibrations, and live tracking could take another rig's, so it doesn't start with it. It can use one `calibration.toml` in there that you name.
 
 **What is stored:** one folder for each calibration, named by the rig and by the recording's date and time.
@@ -410,10 +410,23 @@ calibrations/
 | The same line | `not stored in the shared folder, as it isn't good enough` | Record the calibration again |
 | The same line | `not in the shared folder yet`, and why | Nothing at once. The line changes by itself once it is stored |
 | The checks, **Shared calibrations** (yellow) | How many wait, since when, and why | If it stays for more than a day, see whether you can open the shared folder on that computer. On Windows, open it once in File Explorer |
-| The same line | `The config names ... now. They still go to the folder they wait for, once it is back` | Nothing, if that folder comes back. If it is gone for good (the lab has a new server), store each one in the new folder by hand (below), then delete the folders that the line names |
-| The same line | `the share isn't connected: the folder that is there is another one` | Connect the share. What waits is stored by itself then |
+| The same line | `The config names ... now, and what waits for ... goes on waiting for that one` | Nothing, if that folder comes back. If it is gone for good, run the command that the line gives ([below](#after-a-move-to-a-new-server)) |
+| The same line | `the share isn't connected: the folder that is there is another one` | Connect the share. What waits is stored by itself then. If that folder is the right one all the same, run the command that the line gives |
 | The same line | `NOT stored in the shared folder, and it won't be by itself` | This computer couldn't keep it (its disk is full, say). Make room, then store it by hand (below) |
 | The step's line or the checks | `on this computer's own disk: is the share connected?` | The share isn't connected, and its empty folder took the files. Connect it, then store them again (below) |
+
+#### After a move to a new server
+
+Name the new folder in the config. New calibrations go there from then on. **What already waits for the old folder doesn't move by itself**, because campy can't know whether the old one is gone or only away. The panel's yellow line says what waits for it.
+
+- **If the old folder comes back,** do nothing: what waits is stored there.
+- **If it is gone for good,** run the command that the yellow line gives, in a terminal on that computer, with campy's environment active. It sends all that waits for the old folder to the new one, also when the recordings themselves are deleted by now:
+
+```
+campy-calibrate \\oldserver\lab\calibrations --move-waiting-to \\server\lab\calibrations
+```
+
+Refusals go along. When a calibration that was refused is in the new folder too, because the old folder's content was copied there, it is marked there.
 
 #### Calibrating again, from the shared folder
 
