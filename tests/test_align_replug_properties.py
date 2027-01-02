@@ -144,6 +144,14 @@ def test_a_replug_beside_a_hold_up_of_the_computer(data, record, n, twice, say, 
 				before = data.draw(st.sampled_from([0.3, 2.5]) | st.floats(0, 5))
 				for name in names + ["Back"] if held else ():
 					stall(root, name, pulses[at - 1] - before, held)
+		host = np.load(root / "Back" / "hosttimes.npy") # or its own frames were all read equally late for a while, until it went
+		for edge, back in gone:
+			behind, since = data.draw(st.sampled_from([0, 0, 2.0]) | st.floats(0.02, 3)), data.draw(st.floats(0.6, 60))
+			mine = np.flatnonzero((places <= edge) & (pulses[places - 1] > pulses[edge - 1] - since))
+			start = max([b for _, b in gone if b <= edge] + [int(places[0])])
+			if behind and len(mine) and pulses[places[mine[0]] - 1] - pulses[start - 1] > 3: # (never on time: nothing tells)
+				host[mine] += int(behind * 1e9)
+		np.save(root / "Back" / "hosttimes.npy", np.maximum.accumulate(host))
 		host = np.load(root / "Back" / "hosttimes.npy") # campy reads the last frame, sees the camera gone and opens it again, in turn
 		assume(all(host[i] - host[i - 1] > 1.2e9 for i in np.flatnonzero(np.isin(places, [b for _, b in gone])) if i))
 		said = run(root)
