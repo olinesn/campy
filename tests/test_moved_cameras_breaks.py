@@ -396,6 +396,24 @@ def test_a_camera_put_back_another_way_round_has_moved(there):
 	assert movedcameras.Checked(Rows(Changed(Rig(4), {2: there}), Roams(500, 1)), Rig(4))["moved"] == ["Camera2"]
 
 
+def test_two_animals_arent_mixed_up_in_a_camera_that_moved_a_little():
+	# Moved by about as much as a find may be off its animal's place (DROP_PX): of two animals, one is often taken to be in its place
+	# and the other not. The one in its place was then held against the other's find: two of 1,000 random rigs lost a camera so
+	x = np.concatenate([Roams(500, 1), Roams(500, 2)], 1)
+	for degrees in (1.0, 1.15, 1.3):
+		found = movedcameras.Checked(Rows(Changed(Rig(6), {4: lambda c: Turned(c, degrees)}), x), Rig(6))
+		assert found["moved"] == ["Camera4"] and found["cameras"]["Camera4"]["views"] > 400, (degrees, found["cameras"]["Camera4"])
+
+
+@pytest.mark.parametrize("round", [False, True], ids=["turned by a degree", "upside down too"])
+def test_a_few_finds_far_off_dont_hide_a_camera_that_moved(round):
+	# What a few false finds, or the lens's formula far outside the picture, put thousands of pixels away pulled the line to them
+	there = lambda c: Turned(Turned(c, 180, (0, 0, 1)) if round else c, 1.5)
+	rows = Rows(Changed(Rig(4), {2: there}), Roams(500, 1))
+	rows["keypoints"][::40, 2] *= 50
+	assert movedcameras.Checked(rows, Rig(4))["moved"] == ["Camera2"]
+
+
 @pytest.mark.parametrize("n, a, b", [(5, 0, 2), (6, 3, 0), (8, 4, 0)])
 def test_two_cameras_that_changed_places_have_moved(n, a, b):
 	was = Rig(n)

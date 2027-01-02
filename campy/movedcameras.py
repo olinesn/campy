@@ -375,8 +375,8 @@ class _Animals:
 		# counted it as. One that the camera can't see, behind a wall, is then not compared with the one on this side of it
 		self.own = np.ones(self.found.shape[:3], bool) # (animals, cameras, the camera's animals)
 		# What is left once each find in the place of an animal of the set is taken out, and that animal: which finds, and how
-		# many of the set's animals. With one animal left, whether a find is that one can be asked (Going); with more, the nearest
-		# find is often another one's
+		# many of the set's animals, if this one is among them (else 0). When it is the only one left, whether a find is this one can
+		# be asked (Going); with more, the nearest find is often another one's
 		self.free = np.zeros(self.found.shape[:3], bool) # (animals, cameras, the camera's animals)
 		self.left = np.zeros(self.found.shape[:2], int) # (animals, cameras)
 		if len(s):
@@ -392,7 +392,8 @@ class _Animals:
 					self.own[:, v] = away[n, :, a] <= away.min(-1)
 				near = away <= DROP_PX
 				self.free[:, v] = np.isfinite(self.found[:, v]).any((-1, -2)) & ~near.any(2)
-				self.left[:, v] = (there & ~near.any(1)).sum(1)
+				left = there & ~near.any(1)
+				self.left[:, v] = np.where(left[n, a], left.sum(1), 0)
 
 	def Offset(self, use, v):
 		"""
@@ -420,6 +421,7 @@ class _Animals:
 			# that one has no place in 3D for own to go by. Then no find of that kind, far from the others' animals, says anything
 			# of v. Asked of one find by itself, and of several: a camera that moved can see the house's animal beside its own
 			far, free, left = there & (away > DROP_PX), self.free[s, v], self.left[s, v]
+			far &= left >= 1
 			for these in (far & (free.sum(1) == 1), far & (free.sum(1) > 1)):
 				lone = these & (left == 1)
 				if lone.sum() >= MIN_LONE and Going(np.where(free[lone][..., None, None], self.found[s[lone], v], np.nan), should[lone]) < FOLLOWS:
@@ -479,13 +481,13 @@ def Going(found, should):
 	for places in (should, should + np.median(nearest - should, axis=0)): # from where it should be, and as if all were moved alike
 		for _ in range(6):
 			pick = at[each, away(places).argmin(1)]
-			use = np.ones(len(at), bool)
-			for _ in range(3): # less what is far off the line
+			for _ in range(3): # less what is far off: a few finds of something else would pull the line to them
+				off = np.linalg.norm(pick - places, axis=1)
+				use = off <= 3 * np.median(off) + 1e-9
 				middle = should[use].mean(0)
 				line = np.linalg.lstsq(np.c_[should[use] - middle, one[use]], pick[use], rcond=None)[0]
 				places = np.c_[should - middle, one] @ line
-				off = np.linalg.norm(pick - places, axis=1)
-				use = off <= 3 * np.median(off[use]) + 1e-9
+			off = np.linalg.norm(pick - places, axis=1)
 		went = should[use] - should[use].mean(0)
 		spread = went.T @ went
 		mirrored = np.linalg.det(line[:2]) * math.sqrt(max(np.linalg.det(spread), 0)) < -0.2 * np.trace(spread) / 2
