@@ -47,6 +47,42 @@ def test_an_older_recording_checked_again_doesnt_bring_back_one_of(tmp_path):
 	assert Moved(path) is None, "the older recording, checked again, overruled the newer one: " + Moved(path)
 
 
+def test_which_recording_is_the_later_one_goes_by_the_time_not_by_its_text(calibration): # noqa: F811
+	# The night the clocks went back: 2:10 by winter time is after 2:50 by summer time
+	def kept(recorded, moved):
+		result = movedcameras.Untold(NAMES[:3], movedcameras.ANIMALS_PX)
+		for name in NAMES[:3]:
+			result["cameras"][name].update(px=12.0 if name in moved else 1.0, moved=name in moved)
+		result.update(told=True, moved=moved, one_of=[], recording=recorded, recorded=recorded, sha256=manifest.Sha256(str(calibration)))
+		movedcameras.Keep(str(calibration), result)
+		with open(movedcameras.Path(calibration)) as f:
+			return json.load(f)["cameras"]["Camera1"]["moved"]
+	assert kept("2026-10-25T02:50:00+02:00", ["Camera1"]) is True
+	assert kept("2026-10-25T02:10:00+01:00", []) is False # the later one found it in place
+	assert kept("2026-10-25T02:55:00+02:00", ["Camera1"]) is False # an older one, checked again, changes nothing
+
+
+def test_of_a_tracking_that_was_restarted_the_longest_log_is_checked(tmp_path, calibration, monkeypatch): # noqa: F811
+	folder, checked = Recording(tmp_path, calibration), []
+	rows = np.load(folder / "campy-live.npy")
+	np.save(folder / "campy-live.part2.npy", rows[:5]) # started again just before the end
+	real = movedcameras.Checked
+	monkeypatch.setattr(movedcameras, "Checked", lambda log, *a, **k: checked.append(os.path.basename(str(log))) or real(log, *a, **k))
+	assert movedcameras.CheckRecording(folder, keep=False)["told"] and checked == ["campy-live.npy"]
+
+
+@pytest.mark.parametrize("a, b", [(1, 3), (0, 4)])
+def test_two_that_moved_are_each_measured_by_the_cameras_that_didnt(a, b):
+	# Each moved less than what leaves a view out of the 3D (DROP_PX): judged by each other too, each pulls the other's 3D along
+	was, there = Rig(5), lambda c: Turned(c, 0.8)
+	now, x = Changed(was, {a: there, b: there}), Roams(400, 1)
+	found = movedcameras.Checked(Rows(now, x, noise=1.0), was)
+	assert found["moved"] == [NAMES[a], NAMES[b]], found
+	for c in (a, b):
+		true = np.hypot(*np.median((now[c].Project(x[::10].reshape(-1, 3)) - was[c].Project(x[::10].reshape(-1, 3))), axis=0))
+		assert abs(found["cameras"][NAMES[c]]["px"] - true) < 0.5, (NAMES[c], found["cameras"][NAMES[c]], true)
+
+
 def test_a_camera_among_one_of_stays_until_something_finds_it_in_place(calibration): # noqa: F811
 	Found(calibration, 10, one_of=NAMES[:6], n=6)
 	Found(calibration, 11, one_of=NAMES[:5], n=6) # Camera5 had too few animals

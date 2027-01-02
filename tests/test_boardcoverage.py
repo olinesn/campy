@@ -263,6 +263,38 @@ def test_groups_that_overlap_are_not_each_asked_for():
 	assert len(named) == 4 and set.union(*map(set, named)) == set("abcdefgh")
 
 
+def test_how_far_the_board_moved_goes_by_the_pictures_width():
+	# A picture 1280 wide and 1024 high: 2% of its width is 25.6 px, of its height 20.5
+	coverage = boardcoverage.Coverage(["Camera0"], [(1024, 1280)], None)
+	corners = np.array([[x, y] for x in (100, 200, 300) for y in (100, 200, 300)], float)
+	at = lambda px: boardcoverage.View(range(9), corners + [px, 0], (1024, 1280))
+	assert not coverage.Moved(at(0), at(23), 0) and coverage.Moved(at(0), at(26), 0)
+
+
+def test_a_frame_that_comes_between_the_two_readings_of_a_look_is_not_a_lost_one():
+	# The feed's count is read before its newest frame's number: a frame in between makes that look, and no other, one short
+	slips = boardcoverage.Slips(2, rate=30, slots=8)
+	for k, between in enumerate((0, 0, 1, 0, 1, 1, 0, 0)):
+		slips.Written(0, 10 * k + 1, 10 * k + 1 + between)
+	assert slips.lost == {}
+	for k in range(8, 8 + boardcoverage.SLIPPED_SETS): # short in every look: lost
+		slips.Written(0, 10 * k, 10 * k + 2)
+	assert slips.lost[0][0] == 2
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_window_closed_before_the_recordings_end_says_that_it_counted_a_part(monkeypatch, ended):
+	watcher, partial = boardcoverage.Watcher.__new__(boardcoverage.Watcher), [] # no feed, and no board to look for
+	watcher.stopping, watcher.readers, watcher.clock = threading.Event(), [], time.monotonic
+	watcher.sleep, watcher.say = (lambda seconds: watcher.stopping.set()), print
+	monkeypatch.setattr(watcher, "Open", lambda: None)
+	monkeypatch.setattr(watcher, "Look", lambda: False)
+	monkeypatch.setattr(watcher, "Over", lambda: ended and watcher.stopping.is_set())
+	monkeypatch.setattr(watcher, "Write", lambda last=False: partial.append(watcher.partial) if last else None)
+	watcher.Run() # looks once; then Stop is asked for, as the recording ends or while it goes on
+	assert partial == [None if ended else "it stopped before the recording ended"] and not getattr(watcher, "failed", None)
+
+
 def test_a_board_held_still_is_one_view_however_long(tour):
 	judged = Over(["Camera0", "Camera1"], [[tour[0], tour[0]]] * 200).Judge()
 	camera = judged["cameras"][0]
