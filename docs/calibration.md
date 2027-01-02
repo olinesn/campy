@@ -368,7 +368,8 @@ post:
   # store_calibrations: {to: '\\server\lab\calibrations', rig: rig-a}
 ```
 
-- **Make the folder first.** campy doesn't make it, so that a wrong address is noticed. Once the address is put right in the config, what waited for the wrong one goes to the right one.
+- **Make the folder first.** campy doesn't make it, so that a wrong address is noticed. Once the address is put right in the config, what waited for the wrong one goes to the right one when the panel opens.
+- **Only an address that campy has never found counts as a wrong one.** What waits for a folder that it has found before waits for that one, however long it is away, also when the config names another by then or you store something elsewhere by hand.
 - **It can't be the folder that `live: calibration:` names.** The shared one holds every rig's calibrations, and live tracking could take another rig's, so it doesn't start with it. It can use one `calibration.toml` in there that you name.
 
 **What is stored:** one folder for each calibration, named by the rig and by the recording's date and time.
@@ -392,7 +393,8 @@ calibrations/
 
 **One that isn't good enough is not stored, but the folder says so.** That is a calibration that was [refused](#when-a-camera-lost-a-frame-and-when-a-calibration-is-refused), or lacks a camera, or could not be made. If it were only missing there, people would take the rig's older one for its newest.
 - **Nothing was stored from that recording before:** it gets a folder of its own with `REFUSED.txt` (why, in words), `calibration_summary.json` (`"ok": false` and why), `stored.json` (when and why, under `refused`) and the recording, and no calibration.
-- **One was stored from that recording before** (it was calibrated again, and then refused): that one is marked. Its `calibration.toml` becomes `calibration.refused.toml`, and the same three files say why.
+- **One was stored from that recording before** (it was calibrated again, and then refused): that one is marked. Its `calibration.toml` becomes `calibration.refused.toml`, and the same three files say why. campy finds it by its frames' times, so also when its folder was renamed.
+- **A folder in there that you may not open** is passed over, and the line names it. If its name has the recording's date and time, the refusal waits until you may open it.
 
 **For a program that reads the folder:**
 - Use a calibration only when `calibration.toml` is there and `calibration_summary.json` says `"ok": true`.
@@ -408,6 +410,8 @@ calibrations/
 | The same line | `not stored in the shared folder, as it isn't good enough` | Record the calibration again |
 | The same line | `not in the shared folder yet`, and why | Nothing at once. The line changes by itself once it is stored |
 | The checks, **Shared calibrations** (yellow) | How many wait, since when, and why | If it stays for more than a day, see whether you can open the shared folder on that computer. On Windows, open it once in File Explorer |
+| The same line | `The config names ... now. They still go to the folder they wait for, once it is back` | Nothing, if that folder comes back. If it is gone for good (the lab has a new server), store each one in the new folder by hand (below), then delete the folders that the line names |
+| The same line | `the share isn't connected: the folder that is there is another one` | Connect the share. What waits is stored by itself then |
 | The same line | `NOT stored in the shared folder, and it won't be by itself` | This computer couldn't keep it (its disk is full, say). Make room, then store it by hand (below) |
 | The step's line or the checks | `on this computer's own disk: is the share connected?` | The share isn't connected, and its empty folder took the files. Connect it, then store them again (below) |
 

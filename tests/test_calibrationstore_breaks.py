@@ -389,9 +389,8 @@ def test_break_C5_one_stored_by_hand_elsewhere_still_goes_to_the_share_it_waits_
 
 def test_break_C5_a_recording_never_checked_stored_by_hand_elsewhere_still_goes_to_the_share_too(tmp_path, calibrat3, share):
 	folder, usb, wrong = Recorded(tmp_path), Folder(tmp_path), share.parent / "calibratoins"
-	assert calibrate.Main([folder, "--store-only", "--store", str(wrong)]) == 0 # it waits for a mistyped one, until put right
+	store.Keep(folder, store.Unchecked(folder), str(wrong), lambda t: None, now=Clock()) # it waits for a mistyped one, until put right
 	assert [i["to"] for i in store.Waiting()] == [str(wrong)]
-	store.time.sleep(1.1) # (the ledger's times are whole seconds)
 	assert calibrate.Main([folder, "--store-only", "--store", str(usb)]) == 0
 	assert store.Waiting() == [] and Names(usb) == [NAME]
 	os.rename(share.parent, tmp_path / "unplugged")
