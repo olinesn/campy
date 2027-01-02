@@ -96,9 +96,8 @@ def test_first_frames_that_campy_dropped_are_no_replug(tmp_path, kind, names, ot
 	passed(tmp_path, run(tmp_path), places, pulses)
 
 
-@pytest.mark.parametrize("dropped", [0, 90])
 @pytest.mark.parametrize("signed", [True, False])
-def test_an_only_camera_whose_frames_came_late_was_never_unplugged(tmp_path, signed, dropped):
+def test_an_only_camera_whose_frames_came_late_was_never_unplugged(tmp_path, signed):
 	# At 200 frames a second, a camera's own steps can be campy's exactly; here one is, over 1.5 s that nothing was read, and its
 	# frames come 0.15 s later from there on. By its frame times alone that is a replug as well as not
 	n, step = 12000, 1 / 200
