@@ -328,6 +328,7 @@ class Watch:
 		self.restartsSaid = collections.defaultdict(int) # camera: ffmpeg restarts said
 		self.writeFrom = {} # camera: (when frames were first seen going to its ffmpeg, that ffmpeg's restarts count)
 		self.countedSaid = collections.defaultdict(int) # camera: stopped ffmpegs' files counted, as said
+		self.opening = set() # cameras said to be still opening, that still are
 		self.lostSaid = collections.defaultdict(int) # camera: frames lost in them, as said
 		self.missedSaid = collections.defaultdict(int) # camera: trigger pulses without a frame, as said
 		self.pauses = [] # the trigger's pauses: (pulses, the frame after)
@@ -600,8 +601,8 @@ class Watch:
 			if row["grabbed"] > 0:
 				gaps[c] = ((ns - row["frameNs"]) / 1e9, row["frameNs"])
 				if gaps[c][0] <= self.noFramesSec:
-					self.Clear("{}/no-frames".format(name), "{}: frames again (frame {})".format(name, row["grabbed"]),
-						now)
+					self.Clear("{}/no-frames".format(name), "{}: {} (frame {})".format(name, "ready after all, and recording"
+						if c in self.opening else "frames again", row["grabbed"]), now)
 			self.CheckDrops(c, name, row, now)
 			self.CheckQueue(c, name, row, now, c in gaps and gaps[c][0] > self.noFramesSec)
 		self.CheckQuiet(rows, gaps, now)
@@ -1161,6 +1162,22 @@ class Watch:
 			self.Clear("trigger/first", "The first frames came", now)
 		elif any(c in self.pulsed for c in waiting):
 			self.NoFirstFrame(now - started)
+		failures = self.Failures()
+		for c, row in enumerate(rows):
+			# Still opening: campy had waited for it (readyTimeoutSec) before this watch began, and records without it. Once it is
+			# ready that is over, and it has its own FIRST_FRAME_S, as any other (below)
+			key, name = "{}/no-frames".format(self.names[c]), self.names[c]
+			if row["state"] == camstatus.WAITING and name not in failures:
+				if now - started >= FIRST_FRAME_S:
+					self.opening.add(c)
+					self.Raise(key, notify.CRITICAL, "{}: still not ready, {:.0f} s after campy stopped waiting for it "
+						"(readyTimeoutSec). It is opening, or stuck in its driver, and records nothing; the other cameras go on.".format(
+						name, now - started))
+			elif c in self.opening:
+				self.opening.discard(c)
+				self.Clear(key, "{}: ready after all, {:.0f} s after campy stopped waiting for it".format(name,
+					now - started) if row["state"] == camstatus.GRABBING else "{}: no longer opening (see its own message)".format(
+					name), now)
 		for c in waiting:
 			key, name = "{}/no-frames".format(self.names[c]), self.names[c]
 			if c not in self.pulsed:

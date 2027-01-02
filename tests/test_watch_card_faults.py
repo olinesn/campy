@@ -169,6 +169,33 @@ def test_a_camera_that_starts_after_the_others_has_its_own_10_s(monkeypatch, tmp
 	assert critical(rig) == {"Camera2/no-frames": "Camera2: no frame yet, 50 s after the others' first"}
 
 
+@pytest.mark.parametrize("frames_at_once", [True, False])
+def test_a_camera_stuck_as_it_opens_is_said(monkeypatch, tmp_path, frames_at_once):
+	# campy names it once on the console, when readyTimeoutSec is over, and records without it. Slack counted it in ("started: 3
+	# cameras"), and said nothing more however long the others recorded
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	rig.rows[2].State(status.WAITING)
+	rig.Run(watch.FIRST_FRAME_S - 2, cameras=[0, 1])
+	assert not rig.watch.Open()
+	rig.Run(1800, cameras=[0, 1])
+	assert list(critical(rig)) == ["Camera2/no-frames"]
+	assert "Camera2: still not ready, 10 s after campy stopped waiting for it (readyTimeoutSec)" in rig.Sent()[1]
+	rig.rows[2].State(status.GRABBING) # its first frame comes at once, or only later
+	rig.Run(20, cameras=None if frames_at_once else [0, 1])
+	assert "Camera2: ready after all, " + ("and recording (frame 60)" if frames_at_once else "1810 s after") in rig.Sent()[2]
+	assert list(critical(rig)) == ([] if frames_at_once else ["Camera2/no-frames"]) # it then has 10 s of its own
+
+
+def test_a_camera_that_fails_as_it_opens_is_not_said_to_be_ready(monkeypatch, tmp_path):
+	rig = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR)
+	rig.rows[2].State(status.WAITING)
+	rig.Run(60, cameras=[0, 1])
+	rig.rows[2].State(status.NOT_STARTED)
+	rig.Run(10, cameras=[0, 1])
+	assert list(critical(rig)) == ["Camera2/ended"]
+	assert not any("ready after all" in text for text in rig.Sent())
+
+
 def test_a_camera_lost_again_is_not_said_to_be_back_when_the_group_ends(monkeypatch, tmp_path):
 	# A hub drops two cameras; Camera1 comes back, and its plug is out again before Camera2 is back. The newest message, green,
 	# said "Camera1: back, plugged in again: recording again"
