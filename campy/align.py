@@ -530,6 +530,7 @@ def SharePauses(cams, nominal):
 		for other in clean:
 			if other is not c and near(other, c):
 				_Around(c, at[id(c)], breaks[id(c)], at[id(other)], np.flatnonzero(breaks[id(other)] & ~settled[id(other)]))
+	clean = [c for c in clean if not RanThrough(c, [other for other in clean if other is not c and near(other, c)], at, breaks)]
 	for i, lead in enumerate(clean):
 		beside = [c for c in clean if near(lead, c)]
 		if not any(np.any((breaks[id(c)] | (np.diff(c["k"]) != np.rint(steps[id(c)]))) & ~settled[id(c)]) for c in (beside if i == 0
@@ -537,7 +538,8 @@ def SharePauses(cams, nominal):
 			continue
 		mine = at[id(lead)]
 		period = lead["period"] * (mine[-1] - mine[0]) / (lead["t"][-1] - lead["t"][0]) # on the computer's clock
-		on = {id(c): at[id(c)] - _Later(at[id(c)], mine, period) for c in cameras if near(lead, c)}
+		on = {id(c): at[id(c)] - _Later(at[id(c)], mine, period) for c in cameras if near(lead, c) and (c in beside or id(c) not
+			in breaks)}
 		beat = Beat([(on[id(c)], steps[id(c)], c["clean"], np.flatnonzero(breaks[id(c)])) for c in [lead] + [c for c in beside
 			if c is not lead]], period)
 		for c in cameras:
@@ -588,6 +590,23 @@ def _Around(cam, mine, breaks, theirs, rows):
 	breaks[own[(i < len(rows)) & (theirs[rows + 1][np.minimum(i, len(rows) - 1)] <= mine[own + 1] + cam["period"] / 2)]] = True
 
 
+def RanThrough(cam, others, at, breaks):
+	"""
+	Whether a camera had frames all through the other cameras' pauses, more often than it paused with them: it isn't on this
+	trigger, whatever its rate, and says nothing about its beat. A frame missed is no pause: that leaves the next on the beat.
+	"""
+	mine, rows, half = at[id(cam)], np.flatnonzero(breaks[id(cam)]), cam["period"] / 2
+	through = paused = 0
+	for other in others:
+		theirs = np.setdiff1d(np.flatnonzero(breaks[id(other)]), replug.Rows(other) - 1)
+		start, end = at[id(other)][theirs] + half, at[id(other)][theirs + 1] - half
+		there = (mine[0] < start) & (mine[-1] > end)
+		broke = np.searchsorted(mine[rows], end) > np.searchsorted(mine[rows + 1], start, side="right")
+		paused += int(np.sum(there & broke))
+		through += int(np.sum(there & ~broke & (np.searchsorted(mine, end) > np.searchsorted(mine, start))))
+	return through > paused
+
+
 def _Later(mine, theirs, period):
 	"""
 	How much later than another camera's a camera's frames of one pulse reached the computer (s), to within whole periods: one
@@ -630,16 +649,12 @@ def Beat(cameras, period):
 def _Inside(times, steps, clean, breaks, left, right, period):
 	"""
 	A camera's stretches between two of the beat's (None: before the first, after the last): [[from, to, periods since the one
-	before, how near to whole those are if they are]]. None of them when one begins or ends nearer to those than a period: a
-	camera on a clock of its own, with frames all through a pause.
+	before, how near to whole those are if they are]].
 	"""
 	a = 0 if left is None else int(np.searchsorted(times, left + period / 2))
 	b = len(times) if right is None else int(np.searchsorted(times, right - period / 2))
 	if a >= b:
 		return []
-	for off in ([] if left is None else [times[a] - left]) + ([] if right is None else [right - times[b - 1]]):
-		if off < (1 - UNSETTLED) * period or (1 + UNSETTLED) * period < off < 1.5 * period:
-			return []
 	ends = breaks[np.searchsorted(breaks, a):np.searchsorted(breaks, b - 1)].tolist() + [b - 1]
 	starts = [a] + [i + 1 for i in ends[:-1]]
 	return [[float(times[i]), float(times[j]), float(steps[i - 1]) if i else 0.0, clean] for i, j in zip(starts, ends)]
