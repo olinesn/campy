@@ -282,6 +282,7 @@ def test_an_align_step_stays_done_while_the_frame_times_cant_be_read(tmp_path, m
 def test_a_post_json_with_an_id_and_no_step_is_not_said_to_be_this_recordings(tmp_path):
 	# An earlier recording's, whose steps never ran: its id names that one's copy, so this one's frame times aren't put beside it
 	folder, said = recording(tmp_path), []
+	(folder / "logs").mkdir()
 	post.Save(str(folder), {"schema": 1, "id": "an earlier one's", "steps": {}})
 	state, why = post.ThisRecordings(str(folder), post.Load(str(folder)), types.SimpleNamespace(Say=said.append))
 	assert said == [post.UNSAID] and "frame_times_sha256" not in state and why is None

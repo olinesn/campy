@@ -429,6 +429,17 @@ def test_a_refused_starts_last_state_is_written_though_the_file_was_held(monkeyp
 	assert session.WatchState(rig.watch.folder) == "failed" and not [t for t in rig.said if "could not write" in t]
 
 
+def test_a_refused_starts_status_says_why_and_its_alert_is_waited_for(monkeypatch, tmp_path):
+	# campy-acquire ends right after it: an alert that is still being sent would go with it
+	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "status"))
+	rig, did = Rig(monkeypatch, tmp_path), []
+	monkeypatch.setattr(rig.notifier, "Finish", lambda timeout, program: did.append((timeout, program)))
+	rig.watch.NotStarted(WHY["why"], timeout=7)
+	data = Json(tmp_path / "status" / "recording.json")
+	assert data["state"] == "failed" and data["last_error"]["text"] == WHY["why"]
+	assert did == [(7, "campy-acquire")] and "did not start. " + WHY["why"] in rig.Sent()[-1]
+
+
 # ------------------------------------------------------------------ campy-session
 
 def one_camera_gone(clips):

@@ -146,6 +146,17 @@ def test_a_camera_that_recorded_no_frame_is_named(tmp_path):
 	assert labsync.Unplaced(str(tmp_path), alignment)["CamB"].startswith("campy-align could not align it: it recorded no frame")
 
 
+def test_the_align_step_doesnt_say_that_all_is_well_beside_a_camera_without_frames(monkeypatch):
+	# No pause, and no pulse that the others missed: "no trigger pulse without a frame" is then true of them alone
+	from campy import post
+	cams = {"CamA": {"aligned": True, "frames": 300}, "CamB": {"aligned": False, "frames": 0}}
+	monkeypatch.setattr(align, "Run", lambda folder, log: {"cameras": cams})
+	state, said = post.StepAlign("", {}, None)
+	assert state == "done" and said.endswith("; recorded no frame: CamB") and "without a frame" not in said
+	cams["CamB"] = {"aligned": True, "frames": 300}
+	assert post.StepAlign("", {}, None)[1].endswith("; no trigger pulse without a frame")
+
+
 def test_a_camera_without_frames_hides_none_of_the_same_name(tmp_path):
 	# An older folder of the camera, renamed by hand, or a metadata.csv nobody can read: the others are aligned as before
 	triggered_camera(tmp_path, "CamA", 1, 300)
