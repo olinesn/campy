@@ -12,7 +12,7 @@ import psutil
 
 import pytest
 
-from campy import avisoft, devices, post, session, spikeglx
+from campy import avisoft, devices, post, session, spikeglx, syncmatch
 from test_session import BOX_TASK, emu_session, start, the_folder, write_config, home # noqa: F401 (home: a fixture)
 from test_syncmatch import SYNC, wav_with_sync
 from campy import panel, recorderkeep
@@ -2292,6 +2292,26 @@ def test_the_audio_step_puts_every_frame_on_the_audios_clock(tmp_path):
 	assert len(rows) == 100 # alignment.json's last trigger
 	assert abs(float(rows[10]["recorder_s"]) - (2.0 + 1.0001 * 0.105)) < 1 / 25000 # frame 10: trigger 11, at 105 ms
 	assert any("matched to the board's plan" in line for line in log.lines)
+
+
+def test_the_audio_step_matches_a_file_from_7_hours_into_a_recording(tmp_path):
+	# RECORDER splits a long recording into files. The ones that start over 6 hours in were matched for their first minutes
+	# only, or not at all: the sync line was planned no further
+	folder, first, _ = a_recording(tmp_path)
+	late = first.with_name("audio_00008.wav")
+	up, down = (e / 1e6 - 7 * 3600 for e in syncmatch.SyncEdges(SYNC, (7 * 3600 + 600) * 1e6))
+	level = np.zeros(600 * 2000, "<i2")
+	for a, b in zip(np.ceil(up[up > 0] * 2000).astype(int), np.ceil(down[up > 0] * 2000).astype(int)):
+		level[a:b] = 1
+	with wave.open(str(late), "wb") as w:
+		w.setparams((1, 2, 2000, 0, "NONE", None))
+		w.writeframes(level.tobytes())
+	state, text = post.StepAudio(str(folder), {}, Log())
+	n = int((up > 0).sum())
+	assert state == "done" and "audio_00008.wav: {0} of {0} pulses matched".format(n) in text, text
+	with open(str(late)[:-4] + "_syncmatch.csv") as f:
+		pulses = [int(r["pulse"]) for r in csv.DictReader(f)]
+	assert pulses == list(range(int((up <= 0).sum()), len(up)))
 
 
 def killed_recording(tmp_path):

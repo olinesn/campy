@@ -32,6 +32,7 @@ What it works out, for every camera:
 - for a RatCam, each frame's fractional trigger, between the pulses around it;
 - where a camera was unplugged and plugged back in: how many triggers went by
   while it was gone (campy/replug.py). Its own timestamps don't say;
+- which cameras recorded no frame: named, and not aligned (NoFrames);
 - where the camera started. When campy starts the trigger itself
   (startArduino), it waits until every camera is grabbing, and trigger.json
   says which were: each of those starts at trigger 1. So does each camera
@@ -326,6 +327,25 @@ def LoadRecording(folder):
 		raise AlignError("no camera folders (with metadata.csv and frametimes.npy) in {}".format(folder))
 	LessExposure(cams)
 	replug.Join(cams)
+	return cams
+
+
+def NoFrames(folder):
+	"""
+	The recording's cameras without a frame, as LoadRecording's cameras have it: one that opened and never got a frame (its
+	trigger cable out, say) has its metadata.csv, and no frametimes.npy, which comes with the first frames. Nothing puts
+	them on the trigger, and they say nothing of the others: they are only named, not left out without a word.
+	"""
+	cams = []
+	for name in sorted(os.listdir(folder)):
+		path = os.path.join(folder, name)
+		if os.path.isfile(os.path.join(path, "metadata.csv")) and not os.path.isfile(os.path.join(path, "frametimes.npy")):
+			try:
+				meta = ReadMetadata(os.path.join(path, "metadata.csv"))
+			except (OSError, ValueError, csv.Error): # the other cameras are aligned all the same
+				meta = {}
+			cams.append({"name": str(meta.get("cameraName", name)), "folder": path, "make": str(meta.get("cameraMake", "")),
+				"frame": [], "usable": False, "warnings": ["it recorded no frame (it has no frametimes.npy)"]})
 	return cams
 
 
@@ -850,6 +870,8 @@ def SetAside(c):
 
 def Describe(c):
 	if not c["usable"]:
+		if not len(c["frame"]):
+			return "no frames: not aligned"
 		return "not aligned" + (": it did not keep to the trigger" if c.get("check") == triggercheck.REFUSED else "")
 	if c["ratcam"] and not len(c["frame"]):
 		text = "no frames; {} pulses".format(len(c["pulse_t"]))
@@ -882,6 +904,12 @@ def Run(folder, log=print):
 	for c in cams:
 		if c["usable"] and not c["ratcam"]:
 			c["uneven"] = Uneven(c, pauses)
+	# Only now: how the others are placed doesn't go by these
+	cams = sorted(cams + NoFrames(folder), key=lambda c: c["folder"])
+	cameras = {}
+	for c in cams:
+		if c["usable"] or len(c["frame"]) or c["name"] not in cameras: # (two folders of one name: the one with frames)
+			cameras[c["name"]] = CameraSummary(c)
 	summary = {
 		"trigger_period_s": period,
 		"trigger_rate_hz": 1.0 / period,
@@ -891,7 +919,7 @@ def Run(folder, log=print):
 		"starts_from": ref["name"] if ref else None,
 		"trigger_pauses": [{"first_trigger": a, "triggers": b - a + 1, "seconds": round((b - a + 1) * period, 6),
 			"at_s": round((a - 1) * period, 6)} for a, b in pauses],
-		"cameras": {c["name"]: CameraSummary(c) for c in cams},
+		"cameras": cameras,
 		}
 	if rule is not None and rule.rule == syncmatch.EXACT:
 		# Only for the exact rule: a recording by the floor rule (every one before it) reads as it always did
