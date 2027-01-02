@@ -8,10 +8,13 @@ Which of CI's test jobs a pull request needs: the "Changes" job of .github/workf
 it doesn't start them. Everything runs on a push to dev or master, by hand, on a pull request to master, when the version
 changes (setup.py), and when the changed files can't be listed. So a break that this misses is found on dev, before a release.
 
-What can affect it, of campy's own modules: the installer itself and what it imports, the programs that ask it something
-(campy-acquire, campy-live, campy-session, the panel), and the check of the configs, which it runs with a new version. The
-others are named below, in LOADED_ONLY and IN_A_PROGRAM. A file that none of the rules here knows counts as one that can: a new
-module too, until it is named there. That costs time, never a test.
+What can affect it, of campy's own modules: the installer itself and what it imports directly, the programs that ask it
+something (campy-acquire, campy-live, campy-session, the panel), and the check of the configs, which it runs with a new
+version. The others are named below, in LOADED_ONLY and IN_A_PROGRAM. What is only imported further down isn't counted, nor are
+test files that the installer's tests only load: if one no longer loads, the main jobs fail too, and every round has those.
+
+A file that none of the rules here knows counts as one that can: a new module too, until it is named there. That costs time,
+never a test.
 
 To ask it about the files of a branch: git diff --name-only origin/dev... | python tools/ci_needs.py --files
 Only Python's standard library.
