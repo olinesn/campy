@@ -104,11 +104,12 @@ class Devices:
 		# itself while the recording ran: said at once), "stopped" (by campy, at the end)
 		self.audio = None
 		self.audio_end = None # how RECORDER ended by itself during the recording, as said
-		self.audio_written = None # (how far RECORDER had written: avisoft.Written, when that last changed: monotonic)
-		self.audio_still = None # while RECORDER writes nothing for longer than still_s: (since: monotonic, time.time())
+		self.audio_written = None # (how far RECORDER had written: avisoft.Written, when that last grew: monotonic)
+		self.audio_still = None # while RECORDER writes nothing for longer than still_s: (since: monotonic, time.time(),
+		# seen: False when its folder couldn't be read, so campy can't tell that it wrote nothing, only that it saw nothing)
 		self.audio_still_text = None # what was said of it then
 		self.audio_still_over = None # and once it wrote again (or ended)
-		self.audio_stills = [] # [(since: time.time(), seconds)]: each time it wrote nothing for longer than still_s
+		self.audio_stills = [] # [(since: time.time(), seconds, seen)]: each time it wrote nothing for longer than still_s
 		self.audio_still_count = 0 # how many times it has so far, the one going on too: the devices' watch alerts each,
 		# even one over before its next read (it reads every 2 s, WatchAudio looks every AUDIO_LOOK_S)
 		self.audio_dialog = None # the last dialog RECORDER showed while it recorded (its text)
@@ -405,7 +406,8 @@ class Devices:
 		at once (the Audio step red, its exit code and any dialog it had shown,
 		a problem; its end written into avisoft.json), as is a RECORDER that
 		still runs but has written nothing for avisoft.still_s (it may hang),
-		until it writes again. Its dialogs are read at each call (campy-
+		until it writes again; also when campy can't read its audio folder for
+		that long (its disk or share dropped out). Its dialogs are read at each call (campy-
 		session's waits call it every 0.1 s, its loop every 0.2 s), those
 		Windows keeps hidden too (avisoft.Dialogs), so that one RECORDER shows
 		just before it closes is named. The devices' watch sends both as alerts
@@ -445,23 +447,28 @@ class Devices:
 		if still_s <= 0 or now - self.audio_looked < AUDIO_LOOK_S:
 			return
 		self.audio_looked = now
+		# None: no .wav file to be found, though Start saw one grow. Its disk or share has dropped out: nothing is seen to
+		# grow for as long as that lasts, and RECORDER may hang in a write to it. Before January 2027 that was taken as
+		# nothing to tell by yet, and never said
 		written = a.Written()
-		if written is None:
-			return # nothing to tell by yet
-		if self.audio_written is None or written != self.audio_written[0]:
+		last, since = self.audio_written or (None, None)
+		if since is None or written is not None and (last is None or written[0] != last[0] or written[1] > last[1]):
 			self.audio_written = (written, now)
 			if self.audio_still is not None:
 				self.StillOver(now, "again")
 				self.Step("Audio", "done", self.audio_still_over)
 			return
-		if self.audio_still is None and now - self.audio_written[1] >= still_s:
-			since = self.audio_written[1]
-			self.audio_still = (since, time.time() - (now - since))
+		if written is not None:
+			self.audio_written = (written, since) # fewer bytes, on a disk back without its last writes, are no new audio
+		if self.audio_still is None and now - since >= still_s:
+			seen = written is not None
+			self.audio_still = (since, time.time() - (now - since), seen)
 			self.audio_still_count += 1
-			self.audio_still_text = "RECORDER USGH has written no audio since {} ({}), though it still runs{}: it may " \
-				"hang. {}".format(Clock(self.audio_still[1]), "its ring buffer's pointer stands still" if written[0] ==
-				"ring" else "its .wav files don't grow", "; it shows a dialog: {}".format(self.audio_dialog) if
-				self.audio_dialog else "", self.GoesOn(starting))
+			self.audio_still_text = "RECORDER USGH has written no audio {}since {} ({}), though it still runs{}: it may " \
+				"hang. {}".format("" if seen else "that campy can see ", Clock(self.audio_still[1]), "campy can't read its "
+				"files in {}: check that its disk or share is still connected".format(a.folder) if not seen else
+				"its ring buffer's pointer stands still" if written[0] == "ring" else "its .wav files don't grow",
+				"; it shows a dialog: {}".format(self.audio_dialog) if self.audio_dialog else "", self.GoesOn(starting))
 			self.Step("Audio", "failed", self.audio_still_text)
 			s.Problem(self.audio_still_text)
 
@@ -469,22 +476,24 @@ class Devices:
 		# A time RECORDER wrote nothing is over: it writes again ("again"), or it has ended ("ended")
 		if self.audio_still is None:
 			return
-		since, at = self.audio_still
-		self.audio_stills.append((at, now - since))
+		since, at, seen = self.audio_still
+		self.audio_stills.append((at, now - since, seen))
 		self.audio_still = None
-		self.audio_still_over = "RECORDER USGH writes audio again, after {} with none (from {})".format(
-			notify.Duration(now - since), Clock(at)) if how == "again" else "RECORDER USGH has ended, {} after it " \
-			"last wrote audio".format(notify.Duration(now - since))
+		self.audio_still_over = "RECORDER USGH writes audio again, after {} {} (from {})".format(
+			notify.Duration(now - since), "with none" if seen else "in which campy saw none", Clock(at)) if how == "again" \
+			else "RECORDER USGH has ended, {} after {}".format(notify.Duration(now - since), "it last wrote audio" if seen
+			else "campy last saw it write audio")
 
 	def StillsText(self):
 		# The times RECORDER wrote nothing for longer than still_s, for the Audio step's last text: "" when none
 		if not self.audio_stills:
 			return ""
+		wrote = "it wrote" if all(seen for _, _, seen in self.audio_stills) else "campy saw it write"
 		if len(self.audio_stills) == 1:
-			at, seconds = self.audio_stills[0]
-			return "; it wrote no audio for {} during the recording, from {}".format(notify.Duration(seconds), Clock(at))
-		return "; it wrote no audio {} times during the recording, for {} at most (the first from {})".format(
-			len(self.audio_stills), notify.Duration(max(seconds for _, seconds in self.audio_stills)),
+			at, seconds, _ = self.audio_stills[0]
+			return "; {} no audio for {} during the recording, from {}".format(wrote, notify.Duration(seconds), Clock(at))
+		return "; {} no audio {} times during the recording, for {} at most (the first from {})".format(wrote,
+			len(self.audio_stills), notify.Duration(max(seconds for _, seconds, _ in self.audio_stills)),
 			Clock(self.audio_stills[0][0]))
 
 	def GoesOn(self, starting=False, ended=False):

@@ -1353,6 +1353,84 @@ def test_recorder_writing_nothing_while_campy_live_starts_is_said(tmp_path, home
 	d.After(s, 1)
 
 
+@pytest.mark.skipif(WINDOWS, reason="moves a folder that holds a file another program has open")
+@pytest.mark.parametrize("hangs", [True, False], ids=["hangs", "records on"])
+@pytest.mark.parametrize("ring", [False, True], ids=["wav files", "ring buffer"])
+def test_a_recorder_whose_disk_went_is_said_to_write_nothing(tmp_path, home, ring, hangs):
+	# The recording's disk or share drops out while RECORDER runs: its files can't be found, which was taken as nothing to
+	# tell by yet, so the step stayed green and no alert went out (found by a red-team pass of 27 December 2026). The files
+	# are a real stand-in's; the looks are on campy's clock (WatchAudio's now)
+	d, s, problems = the_devices(tmp_path, ring=ring, still_s=10)
+	d.Before(s)
+	pid = d.avisoft.proc.pid
+	try:
+		d.WatchAudio(s, now=100.0)
+		assert d.audio_written[0] is not None and d.audio_written[1] == 100.0
+		if hangs:
+			os.kill(pid, signal.SIGSTOP) # in its write to the disk that went
+			d.WatchAudio(s, now=101.0) # the last it wrote
+		os.rename(tmp_path / "rec", tmp_path / "gone")
+		for now in range(102, 110):
+			d.WatchAudio(s, now=float(now))
+		assert audio_step(d)["state"] == "done" and problems == [], "said before still_s"
+		d.WatchAudio(s, now=111.5)
+		text = audio_step(d)["text"]
+		assert audio_step(d)["state"] == "failed" and problems == [text] and d.Status()["audio"]["still"] == text
+		assert re.fullmatch(r"RECORDER USGH has written no audio that campy can see since {} \(campy can't read its files in "
+			r"{}: check that its disk or share is still connected\), though it still runs: it may hang\. The cameras record "
+			r"on\.".format(CLOCK, re.escape(str(tmp_path / "rec" / "audio"))), text), text
+		# The disk is back. A RECORDER that hangs is still said; one that wrote on has new audio at the next look
+		os.rename(tmp_path / "gone", tmp_path / "rec")
+		if not hangs:
+			time.sleep(0.5) # the stand-in writes every 0.1 s
+		d.WatchAudio(s, now=113.0)
+		if hangs:
+			assert audio_step(d)["text"] == text and d.Status()["audio"]["still"] == text
+		else:
+			assert audio_step(d)["state"] == "done" and d.Status()["audio"]["still"] is None
+			assert re.fullmatch(r"RECORDER USGH writes audio again, after 13 s in which campy saw none \(from {}\)".format(
+				CLOCK), audio_step(d)["text"]), audio_step(d)["text"]
+	finally:
+		if (tmp_path / "gone").exists():
+			os.rename(tmp_path / "gone", tmp_path / "rec")
+		os.kill(pid, signal.SIGCONT)
+		d.After(s, 0)
+	assert "; campy saw it write no audio for " in audio_step(d)["text"] and problems == [text]
+
+
+def looks(d, s, written, first=100):
+	# WatchAudio once a second from now = first on, Written giving each of these in turn: the Audio step's state after each
+	states = []
+	for k, value in enumerate(written):
+		d.avisoft.Written = lambda value=value: value
+		d.WatchAudio(s, now=float(first + k))
+		states.append(audio_step(d)["state"])
+	return states
+
+
+@pytest.mark.parametrize("written", [
+	[("wav", 1000), None, None, None, ("wav", 5000), ("wav", 6000)], # away for 3 s, and RECORDER wrote on
+	[None, None, None, ("wav", 1000), ("wav", 2000), ("wav", 3000)], # only just started: no file to be found yet
+	[("wav", 1000), None, None, ("wav", 900), ("wav", 1900), None, None, None, ("wav", 2900)], # back, and away again
+	], ids=["away for a moment", "no file yet", "away twice"])
+def test_a_folder_away_for_less_than_still_s_is_not_said(tmp_path, home, written):
+	d, s, problems = the_devices(tmp_path, still_s=4)
+	d.Before(s)
+	assert set(looks(d, s, written)) == {"done"} and problems == [] and d.audio_stills == []
+	d.After(s, 0)
+	assert audio_step(d)["state"] == "done" and "no audio" not in audio_step(d)["text"]
+
+
+def test_a_disk_back_without_recorders_last_writes_is_no_new_audio(tmp_path, home):
+	# The file is shorter than it was, and RECORDER still hangs: that was "writes audio again"
+	d, s, problems = the_devices(tmp_path, still_s=3)
+	d.Before(s)
+	assert looks(d, s, [("wav", 5000), None, None, None, ("wav", 3000), ("wav", 3000), ("wav", 4000)]) == \
+		["done"] * 3 + ["failed"] * 3 + ["done"] # and what it adds to the shorter file is new
+	assert len(problems) == 1 and [(seconds, seen) for _, seconds, seen in d.audio_stills] == [(6.0, False)]
+	d.After(s, 0)
+
+
 @pytest.mark.parametrize("ring", [True, False])
 def test_a_recorder_that_writes_nothing_while_it_runs_is_said(tmp_path, home, ring):
 	# Running, but writing nothing for avisoft.still_s: with the ring buffer on, its pointer stands still; without
