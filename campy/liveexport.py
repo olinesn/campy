@@ -75,6 +75,16 @@ frames. hosttimes.npy confirms the match: each
 row's host_ns is the same clock reading as the frame's in hosttimes.npy, so a
 log of another recording is refused.
 
+A camera that saved no frames (its trigger's cable was out, say) has nothing to
+put its 2D on: the files are of the other cameras, without its video and
+without a .slp in its folder, and campy-live-export says so. Its calibration
+is kept, which LUC3D takes without a video. So is that of a camera whose video
+holds none of its frames (its encoder never opened), whose 2D are left out.
+Its metadata.csv says it saved none (framesWritten 0). Without those totals
+(campy was killed, or is 2.14.0 or earlier, which wrote none for such a
+camera), a camera without a frametimes.npy is taken for one only when
+campy-live had no frame of it in any set; else the export is refused.
+
 The log and its summary
 -----------------------
 The summary (<log>.json) says the cameras, the nodes and edges, the
@@ -132,6 +142,14 @@ VIDEO_EXTENSIONS = (".mp4", ".avi", ".mkv", ".mov", ".webm")
 
 class ExportError(Exception):
 	pass
+
+
+class NoFrames(ExportError):
+	"""A camera whose video holds no frame: Export writes the others' files all the same."""
+
+
+class NoTimes(ExportError):
+	"""A camera without its frametimes.npy, and nothing in its folder that says it saved no frames."""
 
 
 def Say(text):
@@ -225,6 +243,13 @@ class Camera:
 		meta = {}
 		if os.path.isfile(os.path.join(self.folder, "metadata.csv")):
 			meta = ReadMetadata(os.path.join(self.folder, "metadata.csv"))
+		# Closed without having saved a frame (post.NoFrames): its trigger's cable was out, or its encoder never opened. Its
+		# video is a header alone, or not there
+		if str(meta.get("framesWritten")) == "0":
+			raise NoFrames("{} saved no frames".format(name))
+		times = os.path.join(self.folder, "frametimes.npy")
+		if not os.path.isfile(times):
+			raise NoTimes("{} has no frametimes.npy: campy's frame numbers of its video".format(self.folder))
 		video = str(meta.get("videoFilename", ""))
 		if not video or not os.path.isfile(os.path.join(self.folder, video)):
 			videos = sorted(f for f in os.listdir(self.folder) if f.lower().endswith(VIDEO_EXTENSIONS) and
@@ -239,10 +264,7 @@ class Camera:
 			self.video = segments.VideoFor(self.folder, video)
 		except segments.NeedsJoin as e:
 			raise ExportError(str(e))
-		path = os.path.join(self.folder, "frametimes.npy")
-		if not os.path.isfile(path):
-			raise ExportError("{} has no frametimes.npy: campy's frame numbers of its video".format(self.folder))
-		self.frames = np.load(path)[0].astype(np.int64) # campy's frame number of each video frame
+		self.frames = np.load(times)[0].astype(np.int64) # campy's frame number of each video frame
 		path = os.path.join(self.folder, "hosttimes.npy")
 		self.host = np.load(path).astype(np.int64) if os.path.isfile(path) else None
 		# Frames lost in a stopped ffmpeg still have rows when campy was cut
@@ -273,14 +295,54 @@ class Camera:
 			self.frames = self.frames[keep]
 			if self.host is not None and len(self.host) == len(keep):
 				self.host = self.host[keep]
+		if not len(self.frames): # campy was killed before its ffmpeg had written any
+			raise NoFrames("{}'s video holds no frames".format(name))
 
 	def Index(self, frames):
 		"""The video frame of each of campy's frames, -1 where the video lacks it."""
 		frames = np.asarray(frames, np.int64)
+		if not len(self.frames):
+			return np.full(frames.shape, -1)
 		i = np.searchsorted(self.frames, frames)
 		inside = i < len(self.frames)
 		i = np.where(inside, i, 0)
 		return np.where(inside & (self.frames[i] == frames), i, -1)
+
+
+class NoVideo(Camera):
+	"""
+	A camera whose video holds no frame (NoFrames), for Export: none of campy's frames is in it, and video is None. It
+	keeps its place among the log's cameras, and its calibration in the files, which LUC3D takes without a video: the
+	cage, and campy-live's 3D, were made with every camera of the calibration.
+	"""
+
+	def __init__(self, recording, name):
+		self.name, self.folder = name, os.path.join(recording, name)
+		self.video = self.host = self.held = None
+		self.frames = np.zeros(0, np.int64)
+
+
+def Cameras(recording, names, rows):
+	"""
+	Each camera's Camera, a NoVideo (said) for one whose video holds no frame. rows: the whole log, which says so for a
+	camera whose folder doesn't (NoTimes). ExportError when none holds any.
+	"""
+	out = []
+	for c, name in enumerate(names):
+		try:
+			out.append(Camera(recording, name))
+			continue
+		except NoFrames as e:
+			why = str(e)
+		except NoTimes:
+			if "cam_frame" not in rows.dtype.names or not (rows["cam_frame"][:, c] == -1).all():
+				raise # it had frames, and which of them its video holds is not known
+			why = "{} has no frame times, and campy-live had no frame of it".format(name)
+		Say("{}: the files are of the other cameras. Its calibration is kept, without a video.".format(why))
+		out.append(NoVideo(recording, name))
+	if all(c.video is None for c in out):
+		raise ExportError("{}: no camera's video holds a frame".format(recording))
+	return out
 
 
 def ReadCalibration(path, names, cameras):
@@ -324,6 +386,7 @@ class Placement:
 			own = np.where(given != 0, given, own)
 		self.video = np.stack([np.where(own[:, c] >= 0, camera.Index(np.maximum(own[:, c], 0)), -1)
 			for c, camera in enumerate(cameras)], axis=1) # rows x cameras
+		self.without = own < 0 # the sets campy-live made without the camera: no frame of its video is missing for those
 		# How many cameras' videos agree with each camera's; the group goes on
 		# the frame most agree on (a tie: the first camera's)
 		have = self.video >= 0
@@ -352,7 +415,15 @@ class Placement:
 		# What did not land, and which videos run behind the others
 		n = len(self.frames)
 		for c, camera in enumerate(cameras):
-			lost = int(np.sum(self.video[:, c] < 0))
+			without = int(np.sum(self.without[:, c]))
+			lost = int(np.sum(self.video[:, c] < 0)) - without
+			if camera.video is None: # said already that its video holds no frame (Cameras)
+				if lost:
+					Say("{}: campy-live had its frames, so its 2D of {} sets are left out with its video.".format(
+						camera.name, lost))
+				continue
+			if without:
+				Say("{}: campy-live had no frame of it in {} of {} sets: no 2D of it there.".format(camera.name, without, n))
 			if lost:
 				Say("{}: {} of {} sets are frames its video lacks (campy's writer dropped them); "
 					"that camera's 2D of those sets are left out.".format(camera.name, lost, n))
@@ -481,7 +552,7 @@ def StartSlp(path, labels, frames, instances, nodes, groups=None):
 def Write2D(rows, place, layout, files):
 	"""Each camera's frames, its detections as predicted instances and their
 	points, into files: for each camera, (open .slp, its first frame there,
-	its first instance there, its video there)."""
+	its first instance there, its video there); none for one without a video."""
 	nodes, done_frames, done_instances = layout.nodes, [0] * layout.cameras, [0] * layout.cameras
 	for a, block in Blocks(rows):
 		b = a + len(block)
@@ -572,6 +643,7 @@ def Export(recording, log, calibration=None, skeleton=None, cameras=None, frames
 	import sleap_io as sio
 
 	rows, summary = ReadLog(log)
+	whole = rows # not only the part that frames gives
 	numbers = np.asarray(rows["frame"])
 	if len(numbers) > 1 and not np.all(np.diff(numbers) > 0):
 		r = int(np.argmin(np.diff(numbers) > 0))
@@ -611,11 +683,12 @@ def Export(recording, log, calibration=None, skeleton=None, cameras=None, frames
 
 	recording = os.path.abspath(recording)
 	provenance = Provenance(recording, log, cal_path if with3d else None)
-	cams = [Camera(recording, n) for n in names]
+	cams = Cameras(recording, names, whole)
+	filmed = [c for c, cam in enumerate(cams) if cam.video is not None] # the files' videos, in this order
 	place = Placement(rows, cams)
 
 	out = {"slp": os.path.join(recording, SLP),
-		"camera_slps": [os.path.join(c.folder, SLP) for c in cams],
+		"camera_slps": [os.path.join(cams[c].folder, SLP) for c in filmed],
 		"skeleton": os.path.join(recording, SKELETON)}
 	cage = None
 	if with3d:
@@ -642,8 +715,8 @@ def Export(recording, log, calibration=None, skeleton=None, cameras=None, frames
 	animals = rows["points3d"].shape[1] if with3d else 0
 	tracks = [sio.Track(name=AnimalName(k)) for k in range(animals)]
 	identities = [sio.Identity(name=AnimalName(k)) for k in range(animals)]
-	videos = [sio.Video(filename=os.path.join(c.name, c.video).replace(os.sep, "/"), open_backend=False)
-		for c in cams]
+	videos = [sio.Video(filename=os.path.join(cams[c].name, cams[c].video).replace(os.sep, "/"), open_backend=False)
+		for c in filmed]
 	layout = Layout(rows, place, animals)
 
 	sessions = []
@@ -652,8 +725,8 @@ def Export(recording, log, calibration=None, skeleton=None, cameras=None, frames
 			dist=np.asarray(c.get("distortions", [0] * 5), float), size=tuple(c["size"]) if c.get("size") else None,
 			rvec=np.asarray(c["rotation"], float), tvec=np.asarray(c["translation"], float)) for c in calib]
 		session = sio.RecordingSession(camera_group=sio.CameraGroup(cameras=sio_cams))
-		for video, cam in zip(videos, sio_cams):
-			session.add_video(video, cam)
+		for video, c in zip(videos, filmed):
+			session.add_video(video, sio_cams[c])
 		sessions = [session]
 
 	place.Report(cams)
@@ -670,12 +743,13 @@ def Export(recording, log, calibration=None, skeleton=None, cameras=None, frames
 	try:
 		files.append(StartSlp(out["slp"], labels, int(layout.frames.sum()), int(layout.instances.sum()), n,
 			(len(layout.kept), layout.groups, layout.members) if with3d else None))
-		for c, cam in enumerate(cams):
-			own = sio.Labels(videos=[sio.Video(filename=cam.video, open_backend=False)], skeletons=[skel],
+		targets = [[] for _ in cams] # for each camera, where its 2D go (Write2D)
+		for v, c in enumerate(filmed):
+			own = sio.Labels(videos=[sio.Video(filename=cams[c].video, open_backend=False)], skeletons=[skel],
 				tracks=tracks)
-			files.append(StartSlp(out["camera_slps"][c], own, int(layout.frames[c]), int(layout.instances[c]), n))
-		Write2D(rows, place, layout, [[(files[0], layout.first_frame[c], layout.first_instance[c], c),
-			(files[c + 1], 0, 0, 0)] for c in range(len(cams))])
+			files.append(StartSlp(out["camera_slps"][v], own, int(layout.frames[c]), int(layout.instances[c]), n))
+			targets[c] = [(files[0], layout.first_frame[c], layout.first_instance[c], v), (files[-1], 0, 0, 0)]
+		Write2D(rows, place, layout, targets)
 		if with3d and len(layout.kept):
 			Write3D(files[0], rows, place, layout)
 		if cage is not None: # LUC3D draws it in its 3D view, as Define Planes nodes and planes (cagefile)

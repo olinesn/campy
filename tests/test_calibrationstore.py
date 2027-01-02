@@ -109,6 +109,12 @@ def share(tmp_path):
 	return folder
 
 
+@pytest.fixture
+def connected(monkeypatch):
+	"""The shared folder is a connected share's: these tests' are on this computer's own disk, where a first refusal waits."""
+	monkeypatch.setattr(store, "OwnDisk", lambda to: False)
+
+
 def Recorded(tmp_path, name="2026-12-29_14-30-05_calibration", host="rig-a", seed=0, where="data"):
 	"""A calibration recording's folder, its videos empty (calibrat3's stand-in doesn't look at them)."""
 	folder = tmp_path / where / name
@@ -357,6 +363,7 @@ def test_one_that_is_not_good_enough_is_not_stored_but_said(tmp_path, calibrat3,
 	assert Newest(share, "rig-a") == (there.name + "_2", True)
 
 
+@pytest.mark.usefixtures("connected")
 def test_one_the_step_could_not_make_is_said_there_too(tmp_path, calibrat3, share):
 	folder = Recorded(tmp_path)
 	log = types.SimpleNamespace(Say=lambda text: None, Progress=lambda text, fraction: None)
@@ -410,6 +417,7 @@ def test_one_over_campys_limit_is_refused_there_as_in_its_own_folder(tmp_path, c
 		calibrate.Newest(str(there / "calibration.toml"))
 
 
+@pytest.mark.usefixtures("connected")
 def test_one_from_before_the_limit_is_not_stored_when_it_is_over_it(tmp_path, calibrat3, share, monkeypatch, capsys):
 	calibrat3.px = 7.2
 	with monkeypatch.context() as m:
@@ -441,6 +449,7 @@ def test_a_mark_cut_short_is_finished_at_the_next_try(tmp_path, calibrat3, share
 	assert (there / "REFUSED.txt").exists() and Read(there / "calibration_summary.json")["ok"] is False
 
 
+@pytest.mark.usefixtures("connected")
 def test_one_refused_while_it_waits_is_never_stored(tmp_path, calibrat3, share):
 	folder, clock = Recorded(tmp_path), Clock()
 	os.rename(share.parent, tmp_path / "unplugged")
@@ -454,6 +463,7 @@ def test_one_refused_while_it_waits_is_never_stored(tmp_path, calibrat3, share):
 	assert [Names(p) for p in share.iterdir()] == [NOTE] and store.Waiting() == []
 
 
+@pytest.mark.usefixtures("connected")
 def test_one_refused_while_it_waits_for_another_folder_is_never_stored_there(tmp_path, calibrat3, share):
 	folder, clock, old = Recorded(tmp_path), Clock(), tmp_path / "old server" / "calibrations"
 	Make(folder, calibrat3, old, clock)
@@ -476,7 +486,8 @@ def test_a_late_refusal_does_not_mark_a_better_one_made_since(tmp_path, calibrat
 	monkeypatch.setattr(calibrate, "Stamp", lambda: "2026-12-29T16:00:00-05:00")
 	monkeypatch.setenv("CAMPY_STATUS_DIR", str(tmp_path / "computer 2"))
 	Make(folder, calibrat3, share, clock)
-	assert store.Refuse(dict(item, to=str(share))) == [] and Names(share) == ["rig-a_2026-12-29_14-30-05"]
+	late = dict(item, to=str(share))
+	assert store.Refuse(late) == [] and Names(share) == ["rig-a_2026-12-29_14-30-05"] and late["noted"] is False # nothing says it
 	assert Names(share / "rig-a_2026-12-29_14-30-05") == FOUR
 	assert store.Refuse(dict(item, to=str(share), made="2026-12-29T17:00:00-05:00")) # a later one does
 
@@ -654,6 +665,7 @@ def test_calibrated_again_and_not_good_enough_takes_nothing_away(tmp_path, calib
 	assert Files(share) == before and store.Waiting() == []
 
 
+@pytest.mark.usefixtures("connected")
 def test_one_refused_then_can_be_good_with_better_software(tmp_path, calibrat3, share):
 	calibrat3.px = 7.2
 	folder, there = Recorded(tmp_path), share / "rig-a_2026-12-29_14-30-05"
