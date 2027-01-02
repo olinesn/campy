@@ -19,7 +19,8 @@ The work is in two halves:
 
 One record for each switch: its job.json. It holds the two versions, "from", which was in use and worked, and "to", the other
 one, and both keep their places for as long as the switch isn't finished, however often it is tried and in whichever
-direction (side): "from" is always the one that is safe to go back to. Nothing rewrites it once the switch has begun. What an
+direction (side): "from" is always the one that is safe to go back to. What differs with the direction is there for both: the notes
+(notes, turned), and the tools that pip built each version with (tools). Nothing rewrites it once the switch has begun. What an
 environment has now is read from what pip wrote there (Whole). (Until 1 January 2027 the way back was a job of its own, with
 the two changed about: the version whose check had failed was then taken for the one that had worked.)
 
@@ -292,14 +293,17 @@ def Finished(job):
 	"""
 	Every environment has a whole campy again. What pip wrote is on the disk itself before the note goes: a power cut in the next
 	seconds would else leave empty files, and nothing that says so. (A file taken away: that works on a full disk too.)
+	Whether there was one, and it was this that took it away.
 	"""
 	path = UnfinishedFile(job["to"]["folder"])
 	if os.path.exists(path):
 		Settle(job)
 		try:
 			os.remove(path)
+			return True
 		except FileNotFoundError:
 			pass
+	return False
 
 
 def Settle(job):
@@ -322,8 +326,16 @@ def Unfinished(root):
 	job = Noted(UnfinishedFile(root))
 	if job is None or Updating():
 		return job
-	if Whole(job) in ("from", "other"): # the version that worked before it began; or somebody has mended it by hand
-		Finished(job)
+	side = Whole(job)
+	if side in ("from", "other"): # the version that worked before it began; or somebody has mended it by hand
+		gone = Absent(job)
+		if Finished(job) and gone: # its switch ends without it: that is said, once
+			try:
+				folder = job["from"]["folder"] if side == "from" else Runs(next(env for env in job["envs"] if env not in gone)["site"])
+				Record(job, {"ok": side == job["side"], "why": CUT_OFF["why"], "at": (About(folder) or job["from"])["version"], "sure": True, "lost": []},
+					folder)
+			except OSError:
+				pass
 		NoIcons()
 		return None
 	return job # also with the new version everywhere: whether it works was never found out, or it was found not to
@@ -343,15 +355,36 @@ def Noted(path):
 		for folder in reversed(Inside(Folder())):
 			job = Read(os.path.join(folder, "job.json"))
 			if isinstance(job, dict) and "to" in job and Known(job) and UnfinishedFile(job["to"]["folder"]) == path:
-				return job
+				return Renewed(job)
 		return None
-	return job
+	return job and Renewed(job)
+
+
+def Renewed(job):
+	"""A switch's record, each of its two versions with the number that its folder has now: after a git pull there, pip gives that one."""
+	return dict(job, **{side: dict(job[side], version=(About(job[side]["folder"]) or job[side])["version"]) for side in ("from", "to")})
+
+
+def Absent(job):
+	"""The environments of a switch that aren't there now: deleted, or on a disk that isn't connected, which nobody can tell apart."""
+	return [env for env in job["envs"] if not os.path.isfile(env["python"])]
+
+
+def AbsentNote(env, folder):
+	asked = {"exe": env["python"], "pip": env["pip"][:1] == [env["python"]]}
+	return "{} isn't there now ({}), so it was left as it is. If it is on a disk that isn't connected, type this once it is:  {}".format(
+		env["label"], env["python"], Command(asked, folder))
+
+
+def AbsentNotes(job, result):
+	return [AbsentNote(env, (Goal(job) if result["ok"] else job["from"])["folder"]) for env in Absent(job)]
 
 
 def Whole(job):
 	"""
 	Which version the job's environments all have, whole: "to", "from" or "other"; None when they don't have the same one, or
-	one has none. Read from what pip wrote there, its list of files last: cheap, since the page asks each second.
+	one has none, or they have one that an earlier switch left without its check having passed (doubted). Read from what pip wrote
+	there, its list of files last: cheap, since the page asks each second.
 	"""
 	envs = [env for env in job["envs"] if os.path.isfile(env["python"])]
 	if any(HalfThere(env, wheel) for env in envs for wheel in Added(env)):
@@ -359,7 +392,8 @@ def Whole(job):
 	runs = [Runs(env["site"]) for env in envs]
 	if None in runs or not runs or any(not Same(runs[0], folder) for folder in runs):
 		return None
-	return next((side for side in ("to", "from") if Same(runs[0], job[side]["folder"])), "other")
+	side = next((side for side in ("to", "from") if Same(runs[0], job[side]["folder"])), "other")
+	return None if side == "other" and any(Same(runs[0], folder) for folder in job.get("doubted", [])) else side
 
 
 def Runs(site):
@@ -385,9 +419,21 @@ def Rows(record):
 		return None
 
 
+HASHES = {} # {a file: (its size and time, its sha256)}: an added package can be large, and the page asks each second
+
+
+def Hash(path):
+	told = os.stat(path)
+	told = (told.st_size, told.st_mtime_ns)
+	if HASHES.get(path, (None,))[0] != told:
+		with open(path, "rb") as f:
+			HASHES[path] = told, base64.urlsafe_b64encode(hashlib.sha256(f.read()).digest()).decode().rstrip("=")
+	return HASHES[path][1]
+
+
 def Installed(record):
 	"""
-	The files that pip says it installed with a campy, when all of them are there, as it wrote them; None when they aren't, or the
+	The files that pip says it installed with a package (campy, or one that a switch added), when all of them are there, as it wrote them; None when they aren't, or the
 	list isn't whole: pip writes it last, and removes what is on it first of all, so a stop in either leaves one of the two. A
 	power cut can leave a file that is there, and empty: so each is held against its hash on the list.
 	"""
@@ -400,13 +446,11 @@ def Installed(record):
 	for name, told, _ in rows:
 		if name.endswith(".pyc"):
 			continue
-		try:
-			with open(os.path.join(site, *name.split("/")), "rb") as f:
-				data = f.read()
-		except OSError:
-			return None
 		kind, _, digest = told.partition("=")
-		if kind == "sha256" and base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=") != digest.rstrip("="):
+		try:
+			if Hash(name if os.path.isabs(name) else os.path.join(site, *name.split("/"))) != digest.rstrip("=") and kind == "sha256":
+				return None
+		except OSError:
 			return None
 	return [name for name, _, _ in rows]
 
@@ -972,14 +1016,21 @@ def Label(asked, live=()):
 	return ("the live-tracking environment, {}" if any(SamePython(asked["exe"], p) for p in live) else "the environment {}").format(name)
 
 
-def Environments(root, live=(), others=(), half=None, goal=None):
+def Said(left, goal):
+	"""
+	The notes on what a switch leaves as it is, for somebody who then uses the version goal. left: [a text, or what gives it for a
+	version, or None]: a command to type is another one when the same switch is taken back.
+	"""
+	return [text for text in (note(goal) if callable(note) else note for note in left) if text]
+
+
+def Environments(root, live=(), others=(), half=None):
 	"""
 	Every environment whose campy is this folder, this program's own first: [asked, with label]; and what else was named
-	(live, others: the registered and the configs' pythons), or runs another of the versions here: [text]. half: the job of a
-	switch that didn't finish: its environments too, whichever of the versions they have now, or none. goal: the version that is
-	wanted, for the command that takes the live-tracking environment along.
+	(live, others: the registered and the configs' pythons), or runs another of the versions here: the notes for Said. half: the
+	job of a switch that didn't finish: its environments too, whichever of the versions they have now, or none.
 	"""
-	found, notes, seen, here = [], [], [], Versions(root)
+	found, left, seen, here = [], [], [], Versions(root)
 	folders = [v["folder"] for v in here]
 	begun = [env["python"] for env in half["envs"]] if half else []
 	for python in [sys.executable] + list(live) + list(others) + begun + Pythons(folders):
@@ -991,7 +1042,9 @@ def Environments(root, live=(), others=(), half=None, goal=None):
 			prefix = os.path.dirname(python)
 			prefix = os.path.dirname(prefix) if os.path.basename(prefix).lower() in ("bin", "scripts") else prefix
 			if named and os.path.exists(python) or Names(prefix, folders):
-				notes.append("{} doesn't answer: left as it is.".format(python))
+				left.append("{} doesn't answer: left as it is.".format(python))
+			elif python in begun:
+				left.append(lambda goal, env=half["envs"][begun.index(python)]: AbsentNote(env, goal["folder"]))
 			continue
 		if any(Same(asked["prefix"], f["prefix"]) for f in found):
 			continue
@@ -1004,21 +1057,21 @@ def Environments(root, live=(), others=(), half=None, goal=None):
 			asked["label"] = label
 			found.append(asked)
 		elif runs is not None and not Same(Loads(asked) or "", runs["folder"]):
-			notes.append("{} has campy {} installed, and Python loads another one there, from {}: left as it is.".format(label, runs["version"],
+			left.append("{} has campy {} installed, and Python loads another one there, from {}: left as it is.".format(label, runs["version"],
 				Loads(asked)))
 		elif runs is not None and Same(runs["folder"], root):
 			asked["label"] = label
 			found.append(asked)
 		elif runs is not None: # somebody chose that
-			notes.append("{} runs another version, campy {}: left as it is.".format(label, runs["version"]) + (" If live tracking is to run campy "
-				"{} too, type this once the switch is done:  {}".format(goal["version"], Command(asked, goal["folder"])) if goal and python in live and
-				not Same(runs["folder"], goal["folder"]) else ""))
+			left.append(lambda goal, asked=asked, label=label, runs=runs, also=python in live: "{} runs another version, campy {}: left as it is.".format(
+				label, runs["version"]) + (" If live tracking is to run campy {} too, type this once the switch is done:  {}".format(goal["version"],
+				Command(asked, goal["folder"])) if goal and also and not Same(runs["folder"], goal["folder"]) else ""))
 		elif any(Copied(asked, folder) for folder in folders):
-			notes.append("{} has a copy of its own, made by pip install without -e: left as it is.".format(label))
+			left.append("{} has a copy of its own, made by pip install without -e: left as it is.".format(label))
 		elif named:
-			notes.append("{} runs {}, not this one: left as it is.".format(python, "another copy of campy" if asked["campy"] else
+			left.append("{} runs {}, not this one: left as it is.".format(python, "another copy of campy" if asked["campy"] else
 				"no installed campy"))
-	return found, notes
+	return found, left
 
 
 def Modules(folder):
@@ -1176,26 +1229,32 @@ def Prepare(root, version=None, folder=None, live=(), others=(), configs=(), say
 		here, to = About(root), About(folder)
 		if to is None:
 			raise Refused("There is no campy in {} any more.".format(folder))
-	side = "to"
+	side, known, doubted = "to", False, []
 	if half is not None: # the one that worked before it stays the one to go back to, whichever is asked for now
 		here = half["from"]
 		if Same(here["folder"], to["folder"]):
 			side, to = "from", half["to"]
+		known = Same(half["to"]["folder"], to["folder"])
+		# A version whose check never passed isn't one that somebody chose, when an environment has it still (Whole)
+		doubted = [f for f in half.get("doubted", []) + [half["to"]["folder"]] if not Same(f, to["folder"]) and not Same(f, here["folder"])]
 	elif Same(here["folder"], to["folder"]):
 		raise Refused("campy {} is the one in use.".format(to["version"]))
 	goal = to if side == "to" else here
 	say("Looking for the environments that run it")
-	envs, notes = Environments(root, live, others, half, goal)
+	envs, left = Environments(root, live, others, half)
 	if not envs:
 		raise Refused("No Python environment runs campy from {}: install it first (pip install -e . there).".format(root))
 	for path in (os.environ.get(USERS_PATH) or ("" if USERS_PATH in os.environ else os.environ.get("PYTHONPATH", ""))).split(os.pathsep):
 		if path and About(path):
-			notes.append("PYTHONPATH on this computer names {}, a campy folder: what is started with it goes on running that one.".format(path))
-	job = {"format": FORMAT, "from": here, "to": to, "side": side, "half": half is not None, "notes": notes, "envs": [], "live": list(live),
-		"others": list(others), "tools": os.path.join(Where(root), "tools")}
-	job.update(kind=Kind(job), folder=NewFolder("{}-to-{}".format(Other(job)["version"], goal["version"])))
+			left.append("PYTHONPATH on this computer names {}, a campy folder: what is started with it goes on running that one.".format(path))
+	job = {"format": FORMAT, "from": here, "to": to, "side": side, "half": half is not None, "doubted": doubted, "envs": [], "live": list(live),
+		"others": list(others)}
+	# strict: what worked before must work with it, or it goes back. Not when somebody finishes a switch, or asks for an older one
+	# turned: the notes for somebody who takes it back
+	job.update(kind=Kind(job), strict=Kind(job) == "update" and not known, notes=Said(left, goal), turned=Said(left, Other(job)),
+		folder=NewFolder("{}-to-{}".format(Other(job)["version"], goal["version"])))
 	try:
-		return Fill(job, envs, half, configs, folder is None, say)
+		return Fill(job, envs, half, known, configs, folder is None, say)
 	except BaseException:
 		shutil.rmtree(job["folder"], ignore_errors=True)
 		raise
@@ -1208,7 +1267,7 @@ def Later(a, b):
 		return False
 
 
-def Fill(job, envs, half, configs, fresh, say):
+def Fill(job, envs, half, known, configs, fresh, say):
 	here, to, folder, notes, update = Other(job), Goal(job), job["folder"], job["notes"], job["kind"] == "update"
 	def log(text):
 		with open(os.path.join(folder, "log.txt"), "a", encoding="utf-8") as f:
@@ -1217,8 +1276,10 @@ def Fill(job, envs, half, configs, fresh, say):
 	for asked in list(envs):
 		asked["run"] = FindPip(asked, envs)
 		if asked["run"] is None or not Writable(asked["site"]):
-			notes.append("{} can't be changed from here ({}): once this is done, type  {}".format(asked["label"],
-				"no pip" if asked["run"] is None else "you can't write to it", Command(asked, to["folder"])))
+			for version, said in ((to, notes), (here, job["turned"])): # taken back, it is to have the other one: most often it has
+				if not Uses(asked, version["folder"]):
+					said.append("{} can't be changed from here ({}): once this is done, type  {}".format(asked["label"],
+						"no pip" if asked["run"] is None else "you can't write to it", Command(asked, version["folder"])))
 			envs.remove(asked)
 	if not envs:
 		raise Refused("campy {} is on this computer, but can't be used from here. ".format(to["version"]) + " ".join(notes))
@@ -1230,8 +1291,10 @@ def Fill(job, envs, half, configs, fresh, say):
 	modules, new = Modules(was["folder"]), Modules(to["folder"])
 	# Both versions of a switch that is finished or taken back were tried when it was prepared: what fails now would only keep somebody from
 	# the way back
-	known = half is not None and Same(half["to"]["folder"], job["to"]["folder"])
-	Builds(job, [] if known else envs, envs[0]["run"], fresh and not known, say, log)
+	if known and all(Complete(links) for links in half["tools"].values()):
+		job["tools"] = half["tools"]
+	else:
+		Builds(job, [] if known else envs, envs[0]["run"], fresh and not known, say, log)
 	coming = []
 	for asked in envs:
 		say("Trying campy {} in {}".format(to["version"], asked["label"]))
@@ -1261,7 +1324,8 @@ def Fill(job, envs, half, configs, fresh, say):
 			lines = [line for line in changed if lost or all_of_it or Name(line) in asked["have"]]
 			if lines:
 				env["adds"] = Adds(asked, lines, to, os.path.join(folder, "packages-{}".format(len(job["envs"]) + 1)), log)
-		comes = [name for name in env["adds"]["packages"] if name not in asked["have"]] if job["side"] == "to" else []
+		broken = {NameOf(wheel) for wheel in Added(env) if HalfThere(env, wheel)} # (those are written again)
+		comes = [name for name in env["adds"]["packages"] if name not in asked["have"] or name in broken] if job["side"] == "to" else []
 		if not job["envs"]:
 			coming = comes # the configs are tried in the first one
 		if lost and update and not comes: # with new packages, what it lost may be theirs: told once they are in
@@ -1296,44 +1360,93 @@ def Text(folder, *name):
 
 def Builds(job, envs, run, fresh, say, log):
 	"""
-	Gets what pip builds campy with, and tries the step that a switch is made of, in every environment: pip install -e, all of it, but into a folder of its own, which is
-	then deleted. (pip's --dry-run doesn't build: a version that can't be was found out once the panel had closed.) Unfit when it fails.
+	Gets what pip builds campy with, and tries the step that a switch is made of, in every environment: pip install -e, all of it,
+	but into a folder of its own, which is then deleted. (pip's --dry-run doesn't build: a version that can't be was found out once
+	the panel had closed.) Unfit when it fails. So with both versions: each is later installed with the tools that did it here
+	(job["tools"]), since the newest ones may do for the new version and no longer for the one before, which is the way back.
 	"""
-	to, trial, error = Goal(job), os.path.join(job["folder"], "trial"), None
-	for links in Tools(job["tools"], os.path.join(job["folder"], "tools"), run, fresh, say, log):
+	side, where, aside = job["side"], os.path.join(Where(job["to"]["folder"]), "tools"), os.path.join(job["folder"], "tools")
+	sets, used = Tools(where, aside, run, fresh, say, log), {}
+	def tried(version, folder, links):
 		for asked in envs:
+			trial = os.path.join(job["folder"], "trial")
 			try: # --ignore-installed: what is there is neither looked at nor taken out
-				Pip(asked["run"], "install", "--ignore-installed", "--no-user", "--prefix", trial, *Offline(links), "-e", ".", log=log, cwd=to["folder"])
+				Pip(asked["run"], "install", "--ignore-installed", "--no-user", "--prefix", trial, *Offline(links), "-e", ".", log=log, cwd=folder)
 			except Failed as e:
-				error = Unfit("campy {} can't be installed in {} (Python {}), and nothing was changed. {}".format(to["version"],
-					asked["label"], asked["python"], e))
-				break
+				return "campy {} can't be installed in {} (Python {})".format(version["version"], asked["label"], asked["python"]), e
 			finally:
 				shutil.rmtree(trial, ignore_errors=True)
+		return None
+	to, other = Goal(job), Other(job)
+	for which, version in ((side, to), ("from" if side == "to" else "to", other)):
+		folder = version["folder"] if which == side or not envs else CopyOf(version["folder"], os.path.join(job["folder"], "other"))
+		for links in sets:
+			error = tried(version, folder, links)
+			if error is None:
+				used[which] = links
+				break
 		else:
-			if links != job["tools"]: # the newer ones did it: every later switch's, from now on
-				for path in Inside(links): # (in one step: it may be another disk)
-					there = os.path.join(job["tools"], os.path.basename(path))
-					shutil.copyfile(path, there + ".part")
-					Lasting(there + ".part")
-					os.replace(there + ".part", there)
-			return
-	raise error
+			if which == side:
+				raise Unfit("{}, and nothing was changed. {}".format(*error))
+			if job["kind"] == "update":
+				raise Refused("{} again, with what there is now to install it with: there would be no way back to it, so nothing was changed. To use campy "
+					"{} all the same, close campy's programs and type  \"{}\" -m pip install -e \"{}\"  yourself. {}".format(error[0], to["version"],
+					envs[0]["exe"], to["folder"], error[1]))
+			job["notes"].append("{} again, with what there is now to install it with: there may be no way back to it. {}".format(*error))
+			used[which] = sets[0]
+	shutil.rmtree(os.path.join(job["folder"], "other"), ignore_errors=True)
+	if aside in used.values(): # the newer ones did it: they are kept, for every later switch
+		keep = os.path.join(where, SetOf(aside))
+		os.makedirs(keep, exist_ok=True)
+		for path in Inside(aside): # (in one step: it may be another disk)
+			there = os.path.join(keep, os.path.basename(path))
+			shutil.copyfile(path, there + ".part")
+			Lasting(there + ".part")
+			os.replace(there + ".part", there)
+		used = {which: keep if links == aside else links for which, links in used.items()}
+	job["tools"] = used
+
+
+def CopyOf(folder, to):
+	"""
+	What a campy is installed from, copied: pip writes into the folder it builds in, and the one in use is only read. (Without
+	git's list of its files, the folder itself: going back to it does the same.)
+	"""
+	try:
+		names = [name for name in Git(folder, "ls-files", "-z").split("\0") if name and not name.startswith(("docs/", "tests/"))]
+	except Failed:
+		names = []
+	if "setup.py" not in names:
+		return folder
+	for name in names:
+		path, there = os.path.join(folder, *name.split("/")), os.path.join(to, *name.split("/"))
+		if os.path.isfile(path):
+			os.makedirs(os.path.dirname(there), exist_ok=True)
+			shutil.copyfile(path, there)
+	return to
+
+
+def SetOf(links):
+	"""The name of a set of build tools: setuptools-80.9.0_wheel-0.45.1."""
+	return "_".join("-".join(os.path.basename(path).split("-")[:2]) for path in Inside(links))
+
+
+def Complete(links):
+	"""Whether a folder holds what pip makes an editable install with, whole."""
+	have = [os.path.basename(path) for path in Inside(links) if path.endswith(".whl") and Sound(path)]
+	return all(any(name.startswith(tool + "-") for name in have) for tool in ("setuptools", "wheel"))
 
 
 def Tools(tools, aside, run, fresh, say, log):
 	"""
 	What pip makes an editable install with (setuptools, wheel), kept beside the versions: it would fetch them each time, and so
-	neither a switch nor the way back needs the internet. The folders to try, in turn. fresh: newer ones are looked for too, and come
-	into a folder aside, so that neither half a file, nor ones that this campy can't be built with, get among those that work.
+	neither a switch nor the way back needs the internet. The sets to try, the newest first, each in a folder of its own: one
+	that a version was installed with is never changed. fresh: newer ones are looked for too, and come into a folder aside, so that
+	neither half a file, nor ones that this campy can't be built with, get among those that work.
 	"""
-	for path in Inside(tools):
-		if path.endswith(".whl") and not Sound(path):
-			os.remove(path) # half a file: pip would take it for the newest
-	have = [os.path.basename(path) for path in Inside(tools)]
-	whole = all(any(name.startswith(tool + "-") and name.endswith(".whl") for name in have) for tool in ("setuptools", "wheel"))
-	if whole and not fresh:
-		return [tools]
+	have = sorted((path for path in Inside(tools) if Complete(path)), key=os.path.getmtime, reverse=True)
+	if have and not fresh:
+		return have
 	say("Downloading what installing it needs")
 	try:
 		Pip(run, "download", "--no-deps", "-d", aside, "setuptools", "wheel", log=log)
@@ -1342,10 +1455,11 @@ def Tools(tools, aside, run, fresh, say, log):
 				raise Failed("{} didn't arrive whole".format(os.path.basename(path)))
 		os.makedirs(tools, exist_ok=True)
 	except (Failed, OSError) as e:
-		if not whole:
+		if not have:
 			raise Refused("What installing campy needs could not be downloaded, and nothing was changed. {}".format(e)) from None
-		return [tools]
-	return [aside, tools] if whole else [aside]
+		return have
+	same = os.path.join(tools, SetOf(aside)) # mostly nothing newer is out
+	return [same if same in have else aside] + [path for path in have if path != same]
 
 
 def Sound(wheel):
@@ -1510,37 +1624,62 @@ def Files(env, wheel):
 	return out
 
 
-def Added(env):
-	# The wheels of the packages that a switch adds to an environment, or that an earlier one had begun to
-	return [wheel for wheels in WheelsOf(env) for wheel in Inside(wheels) if wheel.endswith(".whl")]
+def NameOf(wheel):
+	return Name(os.path.basename(wheel).split("-")[0])
+
+
+def BegunFile(wheels):
+	return os.path.join(os.path.dirname(wheels), "begun.json")
+
+
+def Adding(wheels, names):
+	"""
+	Written down, and on the disk, before pip adds these packages to an environment: only of these can a pip that was stopped have
+	left a part. Whatever else is there, half or whole, is somebody's own. (Three rounds of attacks found a package of the
+	user's that was taken for such a part by the look of its files.)
+	"""
+	Write(BegunFile(wheels), sorted(set(Read(BegunFile(wheels)) or []) | set(names)), lasting=True)
+
+
+def Added(env, of=None):
+	"""The wheels of the packages that pip had begun to add to an environment: in this switch, or in one that it took over. of: one's folder."""
+	return [wheel for wheels in (WheelsOf(env) if of is None else [of]) for begun in [Read(BegunFile(wheels)) or []] for wheel in Inside(wheels)
+		if wheel.endswith(".whl") and NameOf(wheel) in begun]
 
 
 def HalfThere(env, wheel):
-	"""Whether a pip that was stopped has left a part of a package it was adding: files that are on no package's list."""
+	"""
+	Whether a package that a switch had begun to add (Added) isn't whole: a pip that was stopped has left a part of it, or a
+	power cut its files empty. Not when somebody has installed it in another way since.
+	"""
 	with zipfile.ZipFile(wheel) as z:
 		names = [name for name in z.namelist() if not name.endswith("/") and not re.match(r"[^/]+\.data/", name)]
 	info = next(name.split("/")[0] for name in names if name.endswith(".dist-info/METADATA"))
-	if os.path.isfile(os.path.join(env["site"], info, "RECORD")) and os.path.getsize(os.path.join(env["site"], info, "RECORD")):
+	if Installed(os.path.join(env["site"], info)) is not None or any(path.endswith(".egg-info") and Name(os.path.basename(path)[:-9].split("-")[0]) ==
+			NameOf(wheel) for path in Inside(env["site"])):
 		return False
 	there = [path for path in (os.path.join(env["site"], *name.split("/")) for name in names) if os.path.isfile(path)]
-	return bool(there) and not {os.path.normcase(os.path.normpath(path)) for path in there} <= Owned(env["site"])
+	return bool(there) and not {os.path.normcase(os.path.normpath(path)) for path in there} <= Owned(env["site"], info)
 
 
-def Owned(site):
-	"""Every file that is on the list of some package installed there."""
+def Owned(site, but):
+	"""Every file that is on the list of some package installed there, other than this one's (but: its .dist-info)."""
 	out = set()
 	for record in Inside(site):
-		if record.endswith(".dist-info"):
+		if os.path.basename(record) == but:
+			continue
+		# setup.py install leaves an .egg-info, with its source's list: the same names, when they lie there as they do here
+		for name, base in (("RECORD", site), ("SOURCES.txt", site), ("installed-files.txt", record)) if record.endswith((".dist-info", ".egg-info")) else ():
 			try:
-				with open(os.path.join(record, "RECORD"), encoding="utf-8", errors="replace", newline="") as f:
-					out |= {os.path.normcase(os.path.normpath(os.path.join(site, *row[0].split("/")))) for row in csv.reader(f) if row}
+				with open(os.path.join(record, name), encoding="utf-8", errors="replace", newline="") as f:
+					out |= {os.path.normcase(os.path.normpath(os.path.join(base, *row[0].split("/")))) for row in csv.reader(f) if row}
 			except (OSError, csv.Error):
 				pass
 	return out
 
 
 def Its(path, data, how):
-	"""Whether the file there is what pip wrote for this wheel, or the beginning of it: pip was stopped."""
+	"""Whether the file there is what pip wrote for this wheel, or the beginning of it: pip was stopped, or the power (the rest is zeros then)."""
 	try:
 		with open(path, "rb") as f:
 			there = f.read()
@@ -1550,7 +1689,7 @@ def Its(path, data, how):
 		return data in there
 	if how == "script":
 		there, data = there.partition(b"\n")[2], data.partition(b"\n")[2]
-	return data.startswith(there)
+	return data.startswith(there) or data.startswith(there.rstrip(b"\0"))
 
 
 def Clashes(asked, wheels, only=None):
@@ -1585,17 +1724,16 @@ def Clashes(asked, wheels, only=None):
 
 def Cleared(env, wheels):
 	"""
-	Takes away what a pip that was stopped had written of packages it was adding (wheels): files without the list that pip
-	writes last, which nobody's program expects, and which weren't there before (Clashes). A package that is whole stays.
+	Takes away what a pip that was stopped had written of packages it was adding (wheels), or a power cut has left of them: files
+	which weren't there before (Clashes), and are on no other package's list. A package that is whole stays.
 	"""
-	for wheel in Inside(wheels) if wheels else []:
-		if not wheel.endswith(".whl") or not HalfThere(env, wheel):
+	for wheel in Added(env, wheels):
+		if not HalfThere(env, wheel):
 			continue
-		theirs = Owned(env["site"]) # somebody may have installed another version of it since, or one with the same files
-		files = [(path, data, how) for path, data, how in Files(env, wheel) if os.path.normcase(os.path.normpath(path)) not in theirs]
-		info = next(os.path.dirname(path) for path, _, _ in files if path.endswith(os.path.join(".dist-info", "METADATA")))
-		if os.path.isfile(os.path.join(info, "RECORD")):
-			continue
+		places = Files(env, wheel)
+		info = next(os.path.dirname(path) for path, _, _ in places if path.endswith(os.path.join(".dist-info", "METADATA")))
+		theirs = Owned(env["site"], os.path.basename(info)) # somebody may have installed another version of it since, or one with the same files
+		files = [(path, data, how) for path, data, how in places if os.path.normcase(os.path.normpath(path)) not in theirs]
 		folders = set()
 		for path, data, how in files:
 			if os.path.isfile(path) and Its(path, data, how):
@@ -1646,7 +1784,7 @@ def Launch(job, panel=None, rig=None):
 	os.makedirs(run, exist_ok=True)
 	back = os.path.dirname(BackFile())
 	os.makedirs(back, exist_ok=True)
-	for name in ("updater.py", "installerpage.py", "strictjson.py", "children.py"):
+	for name in ("updater.py", "installerpage.py", "strictjson.py", "children.py", "shortcut.py"):
 		for folder in (run, back):
 			if not Same(here, folder): # back/ is where this may be running from
 				shutil.copyfile(os.path.join(here, name), os.path.join(folder, name))
@@ -1667,10 +1805,14 @@ def Icons():
 	The way out for somebody whose computer goes off in the middle of it: an icon on the desktop that opens the installer
 	again. Its files; [] where none can be made, or there is no desktop: that keeps nobody from switching.
 	"""
-	if not __package__: # the way back by itself: it may have no campy to make one with, and there is one already
-		return [path for path in ((Read(os.path.join(Folder(), "icons.json")) or [])) if os.path.exists(path)]
-	from campy import shortcut
 	try:
+		if __package__:
+			from campy import shortcut
+		else: # the way back by itself: there may be no campy, and there may be an icon already
+			there = [path for path in Read(os.path.join(Folder(), "icons.json")) or [] if os.path.exists(path)]
+			if there:
+				return there
+			import shortcut
 		desktop = shortcut.Desktop()
 		if not os.path.isdir(desktop):
 			return []
@@ -1814,7 +1956,7 @@ class Work:
 			return Untouched(job, "Nothing was changed: {}.".format(e))
 		if job["side"] == "to" and not why:
 			try:
-				lost = self.Go("to", job["kind"] == "update" and not job["half"])
+				lost = self.Go("to", job["strict"])
 				self.NoMoreStop()
 				return self.Ends({"ok": True, "why": None, "at": job["to"]["version"], "sure": True, "lost": lost})
 			except Exception as e: # whatever it was: back
@@ -1891,6 +2033,7 @@ class Work:
 				clashes = Clashes(dict(env, exe=env["python"]), adds["wheels"], missing)
 				if clashes:
 					raise Failed("{} would get in front of a package that {} has now: {}".format(Listed(sorted(missing)), env["label"], Listed(clashes, 3)))
+				Adding(adds["wheels"], missing)
 				Pip(env["pip"], "install", "--no-deps", "--no-index", "--find-links", adds["wheels"],
 					*["{}=={}".format(name, version) for name, version in missing.items()], log=self.Log)
 			Leftovers(env["site"])
@@ -1899,7 +2042,7 @@ class Work:
 			else: # from the folder itself, by ".": its own name may be one that pip reads as something else (campy[rig2])
 				aside = Aside(env["scripts"]) if sys.platform == "win32" else {} # (not before Has and Leftovers: a file is missing then)
 				try:
-					Pip(env["pip"], "install", *Offline(self.job["tools"]), "-e", ".", log=self.Log, cwd=want["folder"])
+					Pip(env["pip"], "install", *Offline(self.job["tools"][side]), "-e", ".", log=self.Log, cwd=want["folder"])
 				except Failed:
 					for path, old in aside.items(): # pip left all as it was: so is this
 						if not os.path.exists(path):
@@ -2158,10 +2301,12 @@ def Open():
 		return None
 
 
-def Record(job, result):
-	"""The switch's end, for the page, and for campy-update --back: history.json's newest entry."""
+def Record(job, result, folder=None):
+	"""The switch's end, for the page, and for campy-update --back: history.json's newest entry. folder: what is in use, when it is neither's."""
+	folder = folder or (Goal(job) if result["ok"] else job["from"])["folder"]
+	notes = job["notes"] if result["ok"] or job["side"] == "from" else job["turned"] # those for the version that is in use now
 	entry = {"format": FORMAT, "kind": job["kind"], "from": Other(job), "to": Goal(job), "where": Place(job["to"]["folder"]), "ended": Stamp(),
-		"log": os.path.join(job["folder"], "log.txt"), "notes": job["notes"], "seen": False}
+		"log": os.path.join(job["folder"], "log.txt"), "notes": notes + [AbsentNote(env, folder) for env in Absent(job)], "seen": False}
 	if job["side"] == "from": # the version it went back from was never in use, as far as anybody knows: not one to go back to (Before)
 		entry["undone"] = True
 	entry.update(result)
@@ -2189,7 +2334,7 @@ def Attempt(job, installer=None, back=None):
 	back. What differs from one try to the next is on its command line: nothing is written for it, which a full disk would refuse.
 	"""
 	folder, rig = job["folder"], job.get("rig")
-	told = strictjson.dumps({"side": job["side"], "half": job["half"] or back is not None, "back": back, "installer": os.getpid()})
+	told = strictjson.dumps({"side": job["side"], "strict": job["strict"], "half": job["half"] or back is not None, "back": back, "installer": os.getpid()})
 	stopped = lambda: installer is not None and installer.stopped is not None
 	for attempt in range(24): # what the closed panel left is still ending
 		p = subprocess.Popen((rig + ["--"] if rig else []) + [sys.executable, os.path.abspath(__file__), os.path.join(folder, "job.json"),
@@ -2235,10 +2380,17 @@ def EndWork(folder):
 		pass
 
 
+def Turned(job, side):
+	"""A switch's record as it is for one of its two directions: with the notes, and the kind, of that one."""
+	new = dict(Renewed(job), side=side)
+	if side != job["side"]:
+		new.update(notes=job["turned"], turned=job["notes"])
+	return dict(new, kind=Kind(new))
+
+
 def Toward(job, side):
 	"""A switch that didn't finish, tried again in one of its two directions, whichever version each environment has now."""
-	new = dict(job, side=side, half=True, defaults=None)
-	return dict(new, kind=Kind(new))
+	return dict(Turned(job, side), half=True, strict=False, defaults=None)
 
 
 def Switch(job, installer=None):
@@ -2292,6 +2444,8 @@ def Told(job, result):
 		result["why"]))
 	if result["lost"]:
 		Print("This worked before and doesn't now: {}".format(Listed(result["lost"])))
+	for note in AbsentNotes(job, result) if result["sure"] else []:
+		Print("Note: " + note)
 	if result["ok"]:
 		Print("campy {0} is still here: campy-update --use {0} {1} it.".format(Other(job)["version"], "goes back to" if job["side"] == "to" else
 			"switches to"))
@@ -2418,7 +2572,8 @@ def ByItself(argv):
 			raise Refused("There is more than one campy on this computer. Say which goes back:\n" + "\n".join("  " + BackCommand(root) for root, _, _
 				in ways))
 		root, folder, _ = ways[0]
-		job = Prepare(root, folder=folder, live=LastEnvironments(root), say=lambda text: print(text + " ...", flush=True))
+		live, others = LastEnvironments(root)
+		job = Prepare(root, folder=folder, live=live, others=others, say=lambda text: print(text + " ...", flush=True))
 		print("campy goes back to {} ({}), in {}.".format(Goal(job)["version"], folder, Listed([env["label"] for env in job["envs"]])))
 		for note in job["notes"]:
 			print("  Note: " + note)
@@ -2437,10 +2592,10 @@ def ByItself(argv):
 
 
 def LastEnvironments(root):
-	# The pythons of the newest switch: campy's own lists of them can't be asked here
+	# The pythons of the newest switch, live tracking's and the others: campy's own lists of them can't be asked here
 	half, last = Unfinished(root), Last(root)
 	job = half or Read(os.path.join(os.path.dirname((last or {}).get("log") or ""), "job.json")) or {}
-	return list(dict.fromkeys(job.get("live", []) + job.get("others", []) + [env["python"] for env in job.get("envs", [])]))
+	return job.get("live", []), job.get("others", []) + [env["python"] for env in job.get("envs", [])]
 
 
 def ByIcon(argv):
@@ -2460,6 +2615,8 @@ def ByIcon(argv):
 	Browse(installer.url, argv)
 	try:
 		try:
+			halves = [Noted(path) for path in Inside(Folder()) if UNFINISHED.fullmatch(os.path.basename(path))]
+			gone = [(half, env) for half in halves if half for env in Absent(half)] # (before Ways, which may find them finished)
 			job = next((Unfinished(root) for root, _, half in Ways() if half), None)
 		except TooNew as e:
 			installer.Shows("done", "The switch can't be finished from here", text=str(e), bad=True)
@@ -2467,7 +2624,8 @@ def ByIcon(argv):
 			return 1
 		if job is None:
 			NoIcons()
-			installer.Shows("done", "There is nothing to finish", text="Every Python environment has a whole campy. Open the panel with its own icon.")
+			installer.Shows("done", "There is nothing to finish", text="Every Python environment{} has a whole campy. Open the panel with its own "
+				"icon.".format(" that is there now" if gone else ""), notes=[AbsentNote(env, half["from"]["folder"]) for half, env in gone])
 			installer.Wait(IDLE_S)
 			return 0
 		installer.Keeps(job["folder"])
@@ -2479,8 +2637,10 @@ def ByIcon(argv):
 			if result["sure"]:
 				break
 		again = job.get("panel")
-		installer.Shows("done", "campy {} is in use".format(result["at"]), why=None if result["ok"] else result["why"], notes=result["lost"],
-			text="Every Python environment has a whole campy again. This worked before the switch, and doesn't now:" if result["lost"] else
+		gone = AbsentNotes(job, result)
+		installer.Shows("done", "campy {} is in use".format(result["at"]), why=None if result["ok"] else result["why"], notes=gone + result["lost"],
+			text="Every Python environment{} has a whole campy again. This worked before the switch, and doesn't now:".format(" that is there now" if gone
+			else "") if result["lost"] else "Every Python environment that is there now has a whole campy again." if gone else
 			"Everything is in order again.", opens=bool(again))
 		if installer.Wait(IDLE_S) == "open" and again:
 			installer.Close()
@@ -2522,7 +2682,8 @@ def Main(argv):
 	Deaf()
 	job = Read(path)
 	if "--inside" in argv: # the work itself, in a process of its own (Attempt)
-		job = dict(job, **strictjson.loads(argv[argv.index("--inside") + 1]))
+		told = strictjson.loads(argv[argv.index("--inside") + 1])
+		job = dict(Turned(job, told["side"]), **told)
 		try:
 			if sys.platform != "win32":
 				os.setpgrp() # EndWork ends it with all it started

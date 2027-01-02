@@ -577,7 +577,8 @@ def test_a_preparation_that_was_cut_off_as_it_downloaded_leaves_the_way_back(wor
 		said = str(e)
 	finally:
 		resource.setrlimit(resource.RLIMIT_FSIZE, limits)
-	tools = {name: os.path.getsize(os.path.join(job["tools"], name)) for name in sorted(os.listdir(job["tools"]))}
+	kept = os.path.dirname(job["tools"]["to"]) # a folder for each set of them
+	tools = {os.path.basename(path): os.path.getsize(path) for links in updater.Inside(kept) for path in updater.Inside(links)}
 	print("99.2.0:", said, "\ntools:", tools, "whole:", new.stat().st_size)
 	assert tools.get(new.name) == (new.stat().st_size if room else None) # whole, or not there
 	# There is room again. campy 99.1.0 doesn't please: back, with the guide's command, which needs no internet

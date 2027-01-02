@@ -690,7 +690,9 @@ def Update(yes=False, use=None, back=False, hand=None):
 		print("  A default is different: {}, {} instead of {}, for a config that doesn't set it. {}".format(d["key"], d["now"], d["was"],
 			d["effect"]))
 	print("Configs, profiles, calibrations and models stay as they are.")
-	later = "campy {} stays in use. To use {} later:  campy-update --use {}".format(what["from"], what["to"], what["to"])
+	later = "campy {} stays in use. To use {} later:  campy-update --use {}".format(what["from"], what["to"], what["to"]) if not job["half"] else \
+		"Nothing was changed, so the last switch still isn't finished, and an environment may be without campy. To finish it:  campy-update --use {}  " \
+		"(or {})".format(job["from"]["version"], job["to"]["version"])
 	if not yes:
 		try:
 			if input("Use campy {} now? [y/N] ".format(what["to"])).strip().lower() not in ("y", "yes"):

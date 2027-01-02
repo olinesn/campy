@@ -360,7 +360,7 @@ def test_the_live_tracking_environment_is_told_from_one_made_with_the_same_pytho
 		os.link(str(rec), str(live))
 	assert os.path.samefile(str(rec), str(live))
 	envs, notes = updater.Environments(str(world.clone), live=[str(live)], others=[str(rec)])
-	assert sorted(e["label"] for e in envs) == ["the environment recording", "the live-tracking environment, live"] and notes == []
+	assert sorted(e["label"] for e in envs) == ["the environment recording", "the live-tracking environment, live"] and updater.Said(notes, None) == []
 
 
 @pytest.mark.parametrize("copy", ["dev", "a tag"])
