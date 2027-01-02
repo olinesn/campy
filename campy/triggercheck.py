@@ -315,17 +315,17 @@ def ClockMap(dev_s, host_ns):
 	return lambda x: np.asarray(x, float) * (1e9 + slope) + offset
 
 
-def OnTime(t, host, rate, off, period):
+def OnTime(t, host, rate, off, period, block_s=BLOCK_S):
 	"""
 	(how much later (s) the first of these frames reached the computer than it would have without delay, whether that is
 	sure). A frame is only ever late, so the ones that came soonest after they were taken say it: two half seconds of them have
 	to say the same. While the computer is held up they don't: it reads all of those frames at once, so each is less late than
 	the one before it. Looked for as far on as the two clocks allow (rate: the camera's on the computer's, off: by what
-	share that can be off). t, host: from the frame outward, either way or both.
+	share that can be off). t, host: from the frame outward, either way or both. block_s: shorter than the half seconds.
 	"""
 	away = np.abs(t - t[0])
 	late = np.asarray(host - host[0], float) / 1e9 - (t - t[0]) * rate
-	block, far = max(BLOCK_S, BLOCK * period), UNSURE / 2 * period / off
+	block, far = max(block_s, BLOCK * period), UNSURE / 2 * period / off
 	for reach in REACHES_S:
 		some = int(np.searchsorted(away, min(max(reach, 2 * block), far), side="right"))
 		blocks = (away[:some] // block).astype(np.int64)
@@ -859,8 +859,9 @@ def _PartsOfBouts(cam, bouts, runs, period):
 	def Came(i): # whether frames near the bout came on time, so that it was placed by those
 		a, b = bouts[i][:2]
 		begin, end = max([r for r in back if r <= a] + [0]), min([r for r in back if r > a] + [n_host])
-		return a >= end or any(OnTime(t[part], host[part], 1.0, CLOCKS, cam["period"])[1] for part in (slice(a, end), slice(min(b, end) - 1,
-			begin - 1 if begin else None, -1)))
+		short = BLOCK_S if back else 0.0 # a camera never unplugged can have half a second of a bout, and no hold-up beside it
+		return a >= end or any(OnTime(t[part], host[part], 1.0, CLOCKS, cam["period"], short)[1] for part in (slice(a, end), slice(
+			min(b, end) - 1, begin - 1 if begin else None, -1)))
 
 	def Place(i, known): # by its own clock from the nearest of those bouts
 		(a, b, _), (n, start) = bouts[i], runs[i]

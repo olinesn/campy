@@ -94,13 +94,13 @@ def _Hosts(cam):
 
 def Signs(cam):
 	"""
-	Where a camera may have come back, in a recording that stopped without closing, as joins: whether its step there is campy's
-	(exact), and whether such steps are common in this camera. campy's step is the frame numbers apart x 1/frameRate, exactly. One in a hundred of
-	a real camera's ordinary steps comes that near, and four in ten at 50, 100 or 200 frames a second of one whose times are
-	in whole us. So campy has to have waited LEAST_S for that frame too: it reads the last one, sees the camera gone and opens
-	it again, all in turn, however late it does. And it has to be a step of over a second, or one from which on the frames come LEAP_S or more later than
-	their times say (the trigger paused while it was gone). When campy dropped a frame just before or after, the step isn't
-	exact: then only the frames that come later from there on say anything.
+	Where a camera may have come back, in a recording that stopped without closing, as joins: whether its step there is
+	campy's (exact), and whether such steps are common in this camera. campy's step is the frame numbers apart x 1/frameRate,
+	exactly. One in a hundred of a real camera's ordinary steps comes that near, and four in ten at 50, 100 or 200 frames a
+	second of one whose times are in whole us. So campy has to have waited LEAST_S for that frame too: it reads the last one,
+	sees the camera gone and opens it again, all in turn, however late it does. And it has to be a step of over a second, or
+	one from which on the frames come LEAP_S or more later than their times say (the trigger paused while it was gone). When
+	campy dropped a frame just before or after, the step isn't exact: then only the frames that come later say anything.
 	"""
 	host = _Hosts(cam)
 	n = min(len(host), len(cam["t"]))
@@ -138,10 +138,11 @@ def Unsaid(cam, cams):
 
 def _Gone(cam, before, after, others):
 	"""
-	Whether a camera was GONE between two stretches of its rows, or its frames only came LATE from there on, by the other cameras: EITHER when both
-	fit, or come to the same; UNSEEN when no other camera was there to say. Its numbers go on as the others' do while it is gone. So when the others had far more frames in
-	that time than it counted, and it isn't at the number they had come to either, it was never gone. Nor was it when theirs
-	came later from there on as well: that was the computer.
+	Whether a camera was GONE between two stretches of its rows, or its frames only came LATE from there on, by the other
+	cameras: EITHER when both fit, or come to the same; UNSEEN when no other camera was there to say. Its numbers go on as the
+	others' do while it is gone. So when the others had far more frames in that time than it counted, and it isn't at the
+	number they had come to either, it was never gone. Nor was it when theirs came later from there on as well: that was the
+	computer.
 	"""
 	t, host, rate, row = cam["t"], _Hosts(cam), float(cam["meta"]["frameRate"]), after[0]
 	(a, left), (b, back) = (triggercheck.OnTime(t[part][::way], host[part][::way], *Pace(cam), 1 / rate) for part, way in ((slice(*before), -1),
@@ -228,7 +229,7 @@ def _Spells(cam):
 
 
 def Pace(cam):
-	"""(how fast a camera's clock runs on the computer's, by what share that can be off): by the longest time it was plugged in that says it."""
+	"""triggercheck.Pace of a camera, by the longest time it was plugged in that says it; else the two are within CLOCKS."""
 	if "pace" not in cam:
 		cam["pace"] = 1.0, triggercheck.CLOCKS
 		for a, b in sorted((part for part in _Spells(cam) if part[1] > part[0]), key=lambda part: cam["t"][part[0]] - cam["t"][part[1] - 1]):
@@ -241,8 +242,8 @@ def Pace(cam):
 
 def Nearest(cam, x):
 	"""
-	(the row of a camera's frame nearest to a time x (s, the computer's clock), when that frame would have reached the computer without
-	delay), or None: no frame within BESIDE_S of it, or none near that came on time.
+	(the row of a camera's frame nearest to a time x (s, the computer's clock), when that frame would have reached the
+	computer without delay), or None: no frame within BESIDE_S of it, or none near that came on time.
 	"""
 	host = _Hosts(cam)
 	n = min(len(host), len(cam["t"]))
