@@ -907,18 +907,22 @@ def _Borne(cams, found, times, runs, period, early):
 
 	def Same(i, j, x, o): # whether camera o's frames put this part of a bout of camera i's where it was put
 		later, known = Later(i, o, j, parts[i, j, x][0])
-		# Its frames can take longer to arrive than the other's, or less: by as much as where both are known to be right, or as
-		# earlier in this bout, by the other one's own count. But not by a period: then those frames of its own were the late ones
-		usual = [Later(i, o, y, parts[part][0]) + (y,) for part in borne if part[0] == i for y in [part[1]] if found[o][y][1] > found[o][y][0]]
-		usual = [than for than, right, y in usual if right or y == j and not backs[o]]
+		# Its frames can take longer to arrive than the other's, or less: by as much as in its other parts of bouts, those that are borne
+		# out if there are any. But not by a period: then those frames of its own were the late ones
+		others = [part for part in parts.keys() - outside - {(i, j, x)} if part[0] == i and found[o][part[1]][1] > found[o][part[1]][0]]
+		usual = [than for than, right in (Later(i, o, part[1], parts[part][0]) for part in [part for part in others if part in borne] or others)
+			if right or not backs[o]]
 		return (known or bool(usual) and not backs[o]) and abs(later) < ALIKE and abs(later - (np.median(usual) if usual else 0.0)) < UNSURE
 
+	# Only where it had just been plugged in. In a bout that began before, without the first pulse: it missed that, or its frames came late, and
+	# beside another camera's those look the same
+	borne |= {(i, j, x) for i, j, x in parts.keys() - borne - outside if parts[i, j, x][0] == ([0] + backs[i])[x] and any(o != i and
+		found[o][j][1] > found[o][j][0] and cams[o]["check"] == PASSED and Same(i, j, x, o) for o in range(len(cams)))}
+	borne |= {part for part in parts.keys() - borne - outside if ByItself(*part)}
 	for i, j, x in sorted(parts.keys() - borne):
-		c, (row, last), there = cams[i], parts[i, j, x], range(len(cams))
+		c, (row, last) = cams[i], parts[i, j, x]
 		after, before = x > 0 and row == backs[i][x - 1], x < len(backs[i]) and last == backs[i][x] - 1
-		# Plugged in before this bout and without its first pulse: it missed that, or its frames came late. No other camera's tell those apart
-		if not (after or before or row == 0 and c.get("begun_late")) or (after or row == 0) and (i, j, x) not in outside and any(o != i and found[o][j][1] > found[o][j][0] and cams[o]["check"] ==
-				PASSED and Same(i, j, x, o) for o in there):
+		if not (after or before or row == 0 and c.get("begun_late")):
 			continue
 		if not (after or before):
 			_Say(c, UNCONFIRMED, "it may have been unplugged before its first frame, and only the computer's clock says where in a bout it "

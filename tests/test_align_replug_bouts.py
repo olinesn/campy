@@ -96,9 +96,13 @@ def test_without_late_frames_the_only_camera_passes(tmp_path, bouts, gone, pc_pp
 
 @pytest.mark.parametrize("bouts, gone, good, had", [
 	([(267, 5.0), (131, 12.45)], [(73, 194)], [np.arange(1, 399)] * 3, np.arange(1, 399) <= 266),
-	([(268, 5.0)], [(74, 195)], [np.arange(6, 269)], np.arange(1, 269) > 1)], ids=["it stopped before the last pulse", "no camera has every pulse"])
-def test_gone_and_back_in_one_bout_that_another_camera_counted_through(tmp_path, bouts, gone, good, had):
-	# The random search's objection to the first version of this: it lacks the bout's last pulse, and its frames take half a period longer
+	([(268, 5.0)], [(74, 195)], [np.arange(6, 269)], np.arange(1, 269) > 1),
+	([(269, 5.0)], [(75, 196)], [np.arange(1, 270)], np.isin(np.arange(1, 270), [1, 269], invert=True)),
+	([(120, 5.0), (120, 10.0), (279, 15.0)], [(326, 447)], [np.arange(1, 520)], np.isin(np.arange(1, 520), np.r_[1, 50:251], invert=True)),
+	([(120, 5.0), (120, 10.0)], [(75, 122)], [np.arange(1, 241)], np.isin(np.arange(1, 241), [1, 240], invert=True))],
+	ids=["it stopped before the last pulse", "no camera has every pulse", "it lacks the first and the last pulse", "it lacks 200 more", "into the next bout"])
+def test_another_camera_that_counted_all_through_is_enough(tmp_path, bouts, gone, good, had):
+	# What the random search found doubted for nothing: its frames take half a period longer, and it lacks the pulse that would say where it is
 	cams, off = recorded(tmp_path, bouts, gone, good=good, had=had, lag_s=0.0137)
 	assert {c["trigger_check"] for c in cams.values()} == {"passed"} and len(off["Back"]) == 1, (off, checks(cams))
 
