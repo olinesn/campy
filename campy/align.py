@@ -576,9 +576,10 @@ def Starts(cams, period, ready=None):
 		c["ahead"] = 0 if c["ratcam"] or not len(c["frame"]) else max(0, int(c["frame"][0]) - 1)
 		if "anchor_ns" in c and not c.get("begun_late"):
 			c["anchor_ns"] -= c["ahead"] * period * 1e9
-	for c in cams:
-		if c.get("begun_late") and "anchor_ns" in c:
-			replug.Begin(c, cams, period)
+	known = [c for c in cams if not c.get("begun_late")]
+	for c in sorted((c for c in cams if c.get("begun_late") and "anchor_ns" in c), key=lambda c: c["anchor_ns"]):
+		replug.Begin(c, known, period)
+		known += [c] if c.get("begin_doubt") is None else []
 
 	anchored = [c for c in cams if "anchor_ns" in c]
 	armed = [c for c in anchored if c["ready"]]
