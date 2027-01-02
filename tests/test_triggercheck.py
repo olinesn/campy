@@ -496,9 +496,10 @@ def slip(pulses, at, frames, periods):
 PERIOD = 16666e-6
 
 
-@pytest.mark.parametrize("frames,said", [(1, "passed"), (3, "unconfirmed"), (9, "refused")])
+@pytest.mark.parametrize("frames,said", [(1, "passed"), (3, "passed"), (4, "unconfirmed"), (9, "refused")])
 def test_how_far_a_count_may_be_from_the_boxes(tmp_path, frames, said):
-	# Each frame of 1.34 periods is counted as one: 9 of them are 3 pulses too few, 3 are one, and one is a late frame
+	# Each frame of 1.34 periods is counted as one: 9 of them are 3 pulses too few, and 4 are one. 3 took four pulses, and are
+	# counted as that (align.OnBeat), and one is a late frame
 	camera(tmp_path, "CamA", slip(STEADY, 1000, frames, 1.34))
 	box_record(tmp_path, STEADY, ["CamA"])
 	c = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]["CamA"]
@@ -829,6 +830,117 @@ def test_two_pauses_of_half_periods_are_as_long_for_a_camera_that_saw_neither_en
 	camera(tmp_path, "CamB", np.delete(pulses, np.arange(300, 330)), seed=2)
 	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
 	assert [(c["trigger_check"], c["last_trigger"]) for c in cams.values()] == [("passed", 606.0)] * 2
+
+
+def numbers_apart(root, kept):
+	"""How far apart the cameras' trigger numbers of one pulse are at most. kept: {camera: which pulses it has a frame for}."""
+	got = {}
+	for name, keep in kept.items():
+		for pulse, row in zip(np.flatnonzero(keep).tolist(), aligned(root, name)):
+			got.setdefault(pulse, set()).add(int(row["trigger"]))
+	return max((max(x) - min(x) for x in got.values()), default=0)
+
+
+def paused_cameras(root, pauses, missed, n=601, **how):
+	"""Cameras on a trigger paused for so many periods after a pulse ({place from 0: periods}), each lacking these pulses."""
+	gaps = np.ones(n - 1)
+	for at, periods in pauses.items():
+		gaps[at] = periods
+	pulses = np.concatenate([[0], np.cumsum(gaps)]) * PERIOD
+	kept = {}
+	for i, (name, lost) in enumerate(missed.items()):
+		kept[name] = np.ones(n, bool)
+		kept[name][np.r_[lost].astype(int)] = False
+		camera(root, name, pulses[kept[name]], ppm=0.0, lag_s=0.0078 if i % 2 else 0.006, seed=i, **how)
+	return pulses, kept
+
+
+def all_as_one(root, kept):
+	s = align.Run(str(root), log=lambda *_: None)
+	assert {c["trigger_check"] for c in s["cameras"].values()} == {"passed"}, {n: c.get("trigger_check_why") for n, c in
+		s["cameras"].items()}
+	assert numbers_apart(root, kept) == 0
+
+
+@pytest.mark.parametrize("at", [147, 171, 195, 210, 300])
+def test_a_camera_that_missed_a_stretch_across_an_uneven_pause_is_as_good_as_the_others(tmp_path, at):
+	# 3.5 periods, which one clock takes for 3 and the next for 4. CamC, with the most frames, lacks 200 pulses around it (from
+	# at on), and had counted the pause for all of them: where the others didn't find theirs in that gap, CamC was unconfirmed
+	# (found by a property test, 30 December 2026)
+	_, kept = paused_cameras(tmp_path, {60: 3.0, 340: 3.5}, {"CamA": [100, 150, 220, *range(401, 601)], "CamB": [0, *range(401, 601)],
+		"CamC": range(at, at + 200)})
+	all_as_one(tmp_path, kept)
+
+
+def test_a_pause_all_but_whole_after_an_uneven_one_is_one_length(tmp_path):
+	# A camera counts on with what the pause before was off: 207.97 periods were 207 for one and 208 for the next
+	_, kept = paused_cameras(tmp_path, {90: 37.52, 280: 207.97, 400: 15.53, 530: 8.5}, {"CamA": range(401, 515), "CamB": range(88, 265),
+		"CamC": [*range(82, 92), *range(182, 286)], "CamD": range(531, 560)})
+	all_as_one(tmp_path, kept)
+
+
+@pytest.mark.parametrize("at", [235, 250])
+def test_two_pauses_in_one_cameras_gap_are_counted_as_the_other_cameras_counted_them(tmp_path, at):
+	# CamA lacks the first two pauses in one gap, CamB saw only the second of them and CamC only the first. At 235, all three
+	# had passed with their numbers 1 apart
+	_, kept = paused_cameras(tmp_path, {300: 40.5, 380: 27.5, 500: 33.5}, {"CamA": range(290, 390), "CamB": range(at, at + 70),
+		"CamC": range(370, 520)})
+	all_as_one(tmp_path, kept)
+
+
+def test_a_camera_on_a_clock_of_its_own_fills_no_pause(tmp_path):
+	# As fast as the trigger to 0.3 %, and with frames all through its pauses: the other cameras still count those alike
+	pulses, kept = paused_cameras(tmp_path, {150: 40.5, 300: 33.5, 450: 21.5}, {"CamA": range(140, 180), "CamB": range(430, 452),
+		"CamC": []})
+	camera(tmp_path, "Free", np.arange(0.004, pulses[-1], PERIOD * 1.003), seed=9)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert [cams[n]["trigger_check"] for n in kept] == ["passed"] * 3 and cams["Free"]["trigger_check"] != "passed", cams
+	assert numbers_apart(tmp_path, kept) == 0
+
+
+def test_two_uneven_pauses_are_together_as_long_as_they_were(tmp_path):
+	# 67.5 and 77.94: 145.44 periods, 145 pulses. Each rounded for itself, they were 144: CamA's frame before the first, and
+	# CamB's after it, are no one camera's step
+	pulses, kept = paused_cameras(tmp_path, {110: 67.5, 900: 77.94}, {"CamA": range(111, 120), "CamB": range(2, 111)}, n=1350)
+	all_as_one(tmp_path, kept)
+	assert int(aligned(tmp_path, "CamA")[-1]["trigger"]) == 1 + round(pulses[-1] / PERIOD)
+
+
+@pytest.mark.parametrize("bout", [1, 2, 5])
+@pytest.mark.parametrize("periods", [0.3, 0.7, 0.85, 1, 1.3, 2, 20, 20.5])
+@pytest.mark.parametrize("pause", [18000.5, 216000.3])
+def test_a_stretch_of_late_frames_moves_no_camera(tmp_path, pause, periods, bout):
+	# 10 s of pulses every 5 minutes, or every hour, and CamB's frames of one of them all reached the computer late: by them its
+	# pause before is that much longer than CamA's, which its own clock denies. (Where such frames put its first one is another
+	# matter.)
+	paused_cameras(tmp_path, {600 * i - 1: pause for i in range(1, 6)}, {"CamA": [], "CamB": []}, n=3600)
+	late = np.load(tmp_path / "CamB" / "hosttimes.npy")
+	late[600 * bout:600 * bout + 600] += int(periods * PERIOD * 1e9)
+	np.save(tmp_path / "CamB" / "hosttimes.npy", late)
+	align.Run(str(tmp_path), log=lambda *_: None)
+	a, b = ([int(r["trigger"]) for r in aligned(tmp_path, name)] for name in ("CamA", "CamB"))
+	assert len({x - y for x, y in zip(a, b)}) == 1
+
+
+def test_a_pause_is_the_uneven_step_and_not_the_longer_gap_beside_it(tmp_path):
+	# CamA lacks nine pulses right before the pause of 3.5, and CamB right after it: CamC has frames in both gaps
+	_, kept = paused_cameras(tmp_path, {300: 3.5, 600: 4.5}, {"CamA": [*range(291, 300), *range(592, 600)], "CamB": [*range(302, 311),
+		*range(602, 610)], "CamC": []}, n=900)
+	all_as_one(tmp_path, kept)
+
+
+@pytest.mark.parametrize("between", [1, 2])
+def test_two_pauses_with_a_frame_or_two_between_them_are_two(tmp_path, between):
+	# 24.5 and 70.5 are 95 together: that is no frame that came late. CamB has all the frames between them, CamA the last ones
+	_, kept = paused_cameras(tmp_path, {300: 24.5, 320: 60.5}, {"CamA": range(290, 321 - between), "CamB": [*range(322, 332)],
+		"CamC": []})
+	all_as_one(tmp_path, kept)
+
+
+def test_a_pause_shorter_than_two_periods_is_as_long_for_a_camera_that_missed_a_pulse_beside_it(tmp_path):
+	# 1.6 periods, twice: 2 and 1. CamB lacks the pulse after each, and sees 2.6: once 3, then 2
+	_, kept = paused_cameras(tmp_path, {300: 1.6, 500: 1.6}, {"CamA": [], "CamB": [301, 501]})
+	all_as_one(tmp_path, kept)
 
 
 # ------------------------------------------------------------------ the files

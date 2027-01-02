@@ -6,11 +6,11 @@ it; and a camera whose count can be held against the trigger's own never passes 
 with HYPOTHESIS_PROFILE=explore for many more (docs/development.md).
 """
 
-import csv, pathlib, tempfile
+import csv, itertools, pathlib, tempfile
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from campy import align
@@ -41,7 +41,8 @@ def pulses_of(draw, record):
 	steps = np.ones(draw(st.integers(600, 3000)))
 	if record in ("external", "ratcam"): # it can stop and start again, not on the beat
 		for i in draw(st.lists(st.integers(6, len(steps) // 10 - 6), max_size=5, unique=True)):
-			steps[10 * i] = draw(st.floats(3, 900)) # ten pulses apart at least (docs/sync.md: What it can't see)
+			# ten pulses apart at least (docs/sync.md: What it can't see); of half periods, which two clocks round apart, on purpose
+			steps[10 * i] = draw(st.floats(3, 900) | st.integers(3, 60).map(lambda whole: whole + 0.5))
 	return Pulses((np.concatenate([[0], np.cumsum(steps)]) * PERIOD, None))
 
 
@@ -163,6 +164,49 @@ def test_a_good_camera_is_never_refused_nor_doubted(data, record, n):
 				continue
 			assert said[name]["trigger_check"] == "passed", (name, said[name])
 			assert worst(root, name, pulses[cams[i][0][0]], pulses) < 0.5
+		# As many pulses between two of them in every camera. (Which one the first frame is on goes by when it reached the
+		# computer: with cameras as far apart as here, one late starter can be a pulse off, and that isn't this rule's.)
+		number = [dict(zip(np.arange(len(pulses))[cams[i][0][0]].tolist(), (int(r["trigger"]) for r in aligned(root, name)))) for
+			i, name in enumerate(names) if said[name]["trigger_check"] == "passed"]
+		for a, b in itertools.combinations(number, 2):
+			assert len({a[pulse] - b[pulse] for pulse in a.keys() & b.keys()}) <= 1
+
+
+# Left out: half a period late to within 6 %, which can be counted either way, and then the cameras can be said to be doubtful
+# (the examples have two that are right), and several late within a few frames of each other or of a pause, which can still be
+# miscounted
+LATE = st.floats(0.05, 0.44) | st.floats(0.56, 0.95)
+
+
+@given(late=st.dictionaries(st.integers(2, 898), LATE, max_size=12), n=st.integers(2, 4),
+	lost=st.sampled_from([0, 0.01, 0.05]), pause=st.none() | st.integers(3, 60).map(lambda whole: whole + 0.5), eye=st.booleans())
+@example(late={300: 0.3, 304: 0.7}, n=2, lost=0, pause=None, eye=False)
+@example(late={300: 0.5, 600: 0.5}, n=3, lost=0.01, pause=None, eye=False)
+@example(late={300: 0.5, 600: 0.5}, n=3, lost=0.01, pause=20.5, eye=False)
+@example(late={70 * i: 0.9 for i in range(1, 13)}, n=2, lost=0, pause=None, eye=True)
+def test_a_pulse_that_came_late_is_one_pulse(late, n, lost, pause, eye):
+	# A trigger timed by a program: now and then a pulse comes late, and the next one is on the beat again
+	late = {at: by for at, by in late.items() if abs(at - 450) > 8 and not any(0 < at - other < 4 for other in late)}
+	pulses = np.arange(900) * PERIOD
+	if pause:
+		pulses[450:] += (pause - 1) * PERIOD
+	for at, by in late.items():
+		pulses[at] += by * PERIOD
+	with tempfile.TemporaryDirectory() as folder:
+		root, number = pathlib.Path(folder), []
+		for i in range(n):
+			keep = np.flatnonzero(np.random.default_rng(i).random(900) >= lost)
+			camera(root, "Cam{}".format(i), pulses[keep], ppm=10.0 * i, seed=i)
+			number.append(keep)
+		if eye:
+			ratcam(root, "Eye", 1, 900, duration_s=pulses[-1] + 1, pulse_times=list(pulses))
+		said = run(root)
+		assert {c["trigger_check"] for c in said.values()} == {"passed"}, said
+		on_time = ~np.isin(np.arange(900), list(late))
+		for name, keep in zip(said, number):
+			off = np.array([int(r["trigger"]) for r in aligned(root, name)]) - keep
+			for part in (keep < 450, keep >= 450): # a pause of half periods can be rounded either way
+				assert len(set(off[part & on_time[keep]])) == 1, (name, off)
 
 
 SLOW = st.floats(0.35, 0.985) | st.sampled_from([2 / 3, 0.4, 0.677, 0.75, 0.9]) | st.floats(1.02, 1.6)

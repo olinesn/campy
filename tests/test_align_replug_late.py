@@ -665,3 +665,20 @@ def test_a_camera_whose_own_beginning_is_in_doubt_places_no_other(tmp_path):
 	cams = run(tmp_path)
 	assert {c: v[0] for c, v in checks(cams).items()} == {"CamA": "passed", "CamB": "unconfirmed", "CamC": "passed"}, checks(cams)
 	assert off(tmp_path, "CamC", places["CamC"], timeline(pulses)) == [0]
+
+
+@pytest.mark.parametrize("gone, pause", [([(1, 320), (376, 552)], 3.5), ([(1, 320), (376, 552)], 20.5), ([(100, 320), (370, 700)], 3.5)])
+def test_a_camera_that_cannot_be_placed_hides_no_pause_from_the_others(tmp_path, gone, pause):
+	# Back for a second while the computer was held up, all its frames of then are put where those arrived, 2 s too late: inside
+	# a pause that the good cameras saw. They then counted it each by its own clock, 3 and 4, and one was doubted
+	steps = np.ones(2680)
+	steps[480] = pause
+	pulses = np.concatenate([[0], np.cumsum(steps)]) * US
+	for i in range(4):
+		made.camera(tmp_path, "Cam{}".format(i), pulses, ppm=0.0, jitter_s=1e-6, lag_s=0.006, seed=i)
+	replugged(tmp_path, "Back", pulses, gone, ppm=0.0, lag_s=0.006, pc_ppm=0.0, others=True, say=False)
+	for name in ("Cam0", "Cam1", "Cam2", "Cam3", "Back"):
+		stall(tmp_path, name, pulses[gone[0][1] - 1] - 0.3, 3.0)
+	said = run(tmp_path)
+	assert {name: c["trigger_check"] for name, c in said.items() if name != "Back"} == dict.fromkeys(("Cam0", "Cam1", "Cam2", "Cam3"), "passed")
+	assert len({tuple(triggers(tmp_path, "Cam{}".format(i), np.arange(1, 2682)).values()) for i in range(4)}) == 1

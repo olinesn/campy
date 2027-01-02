@@ -447,6 +447,26 @@ def test_an_uneven_pause_that_a_good_camera_missed_pulses_around_is_still_one_le
 	assert {its[p] - mine[p] for p in its if p in mine} == {0}
 
 
+@pytest.mark.parametrize("at", [141, 170, 201])
+def test_a_replug_just_before_an_uneven_pause_makes_no_other_camera_doubtful(tmp_path, at):
+	# The recording Hypothesis found on 30 December 2026: Back's second frame is the last before a pause of 3.5 periods, and
+	# Cam2 lacks 200 pulses across it
+	steps = np.ones(600)
+	steps[60], steps[340] = 3.0, 3.5
+	pulses = np.concatenate([[0], np.cumsum(steps)]) * US
+	kept = [np.arange(601) < 401, (np.arange(601) > 0) & (np.arange(601) < 401), ~np.isin(np.arange(601), np.arange(at, at + 200))]
+	kept[0][[100, 150, 220]] = False
+	for i, keep in enumerate(kept):
+		made.camera(tmp_path, "Cam{}".format(i), pulses[keep], ppm=0.0, jitter_s=1e-6, lag_s=1 / 128, seed=i)
+	places = replugged(tmp_path, "Back", pulses, [(62, 340)], ppm=0.0, lag_s=1 / 128, pc_ppm=0.0, others=lambda place: next((int(
+		k[:place].sum()) for k in kept if k[place - 1]), None))
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert {c["trigger_check"] for c in cams.values()} == {"passed"}, cams
+	got = [triggers(tmp_path, "Cam{}".format(i), np.flatnonzero(k) + 1) for i, k in enumerate(kept)] + [triggers(tmp_path, "Back",
+		places)]
+	assert all(len({g[p] for g in got if p in g}) == 1 for p in range(1, 602) if any(p in g for g in got))
+
+
 def test_gone_for_minutes_between_short_stretches_is_no_uneven_step(tmp_path):
 	# 160 s away between two stretches of 15 s, too short to measure its clock on: 45 ppm between the two clocks is 0.4 of a period
 	# by then. The other cameras say how many pulses that was, and it passed, but the step counted as one off the trigger's beat,
