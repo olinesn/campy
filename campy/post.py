@@ -246,13 +246,14 @@ def ReadHeld(read, path, left=None):
 	"""
 	read(path). A file that can't be opened for a moment (Windows: an antivirus scanner or a copy program holds it) is tried
 	again, for ~5 s; left: [the tries left], shared by several files. The steps after a recording were skipped for one held as
-	it ended.
+	it ended. One that isn't there is not waited for, nor one "in" a plain file (FrameTimes asks for session.json/frametimes.npy
+	too, which Linux and macOS call NotADirectoryError, Windows FileNotFoundError).
 	"""
 	left = [REPLACE_TRIES] if left is None else left
 	while True:
 		try:
 			return read(path)
-		except FileNotFoundError:
+		except (FileNotFoundError, NotADirectoryError):
 			raise
 		except OSError:
 			left[0] -= 1

@@ -4,12 +4,14 @@ a clean stop only, and again by hand (campy-session post).
 """
 
 import csv
+import functools
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 
@@ -32,11 +34,19 @@ def ffmpeg():
 
 def fragmented_clip(path, frames=12):
 	# As campy writes them (writer.EncoderArgs): fragmented, an empty moov
-	plain = str(path) + ".plain.mp4"
-	write_clip(plain, frames=frames)
-	subprocess.run([ffmpeg(), "-v", "error", "-y", "-i", plain, "-c", "copy", "-movflags",
-		"+frag_keyframe+empty_moov+delay_moov+default_base_moof", "-frag_duration", "200000", str(path)], check=True)
-	os.remove(plain)
+	with open(str(path), "wb") as f:
+		f.write(fragmented_bytes(frames, os.path.splitext(str(path))[1]))
+
+
+@functools.lru_cache(maxsize=None)
+def fragmented_bytes(frames, ext): # made once for each length, as test_emu.clip_bytes
+	with tempfile.TemporaryDirectory() as folder:
+		plain, path = os.path.join(folder, "plain.mp4"), os.path.join(folder, "clip" + ext)
+		write_clip(plain, frames=frames)
+		subprocess.run([ffmpeg(), "-v", "error", "-y", "-i", plain, "-c", "copy", "-movflags",
+			"+frag_keyframe+empty_moov+delay_moov+default_base_moof", "-frag_duration", "200000", path], check=True)
+		with open(path, "rb") as f:
+			return f.read()
 
 
 def write_metadata(path, **values):
@@ -1181,6 +1191,19 @@ def test_a_camera_deleted_from_a_recording_leaves_it_the_same_recording(tmp_path
 	post.Run(str(folder), {"run": ["exit 0"]}, only=["run"])
 	shutil.rmtree(folder / "Camera1")
 	assert post.Run(str(folder), {"run": ["exit 0"]}, only=["run"])["run"][1].startswith("done already")
+
+
+def test_the_plain_files_beside_the_cameras_are_not_waited_for(tmp_path, monkeypatch):
+	# Every recording has some (session.json). Linux and macOS call session.json/frametimes.npy NotADirectoryError, which was
+	# tried again for 5 s as if another program held it: at the start of the steps after every recording, and of its copy
+	folder = recording(tmp_path)
+	triggered(folder)
+	for name in ("session.json", "trigger.json"):
+		(folder / name).write_text("{}")
+	slept = []
+	monkeypatch.setattr(post.time, "sleep", slept.append)
+	assert sorted(post.FrameTimes(str(folder))) == sorted(p.parent.name for p in folder.glob("*/frametimes.npy")) != []
+	assert slept == []
 
 
 def test_frame_times_held_by_another_program_run_no_step_and_change_nothing(tmp_path, monkeypatch):

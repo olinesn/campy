@@ -50,6 +50,9 @@ from campy.utils.utils import ExitCodeText
 
 STATUS_EVERY_S = 2.0
 GATE_FILE_S = 10.0 # how long SpikeGLX has to open a file for the gate's blink
+# SpikeGLX closes a file its margin (1 s) after the gate falls: its run is stopped this long after the Pico's last gate. The
+# tests' stand-in closes it at once, and they shorten this (CAMPY_TEST_SGLX_CLOSE_S; tests/conftest.py); nothing else sets it
+SGLX_CLOSE_S = float(os.environ.get("CAMPY_TEST_SGLX_CLOSE_S") or 3.0)
 AUDIO_LOOK_S = 1.0 # while it records, how often RECORDER's writing is looked at (avisoft.still_s). Its dialogs are
 # read at each WatchAudio, 0.1-0.2 s apart, to say with its end
 
@@ -667,7 +670,7 @@ class Devices:
 		elif self.pico is not None and self.start_at:
 			self.Step("Pico", "skipped", "campy ended before the Pico's start")
 		if self.sglx_started:
-			time.sleep(3.0) # SpikeGLX closes a file its margin (1 s) after the gate falls
+			time.sleep(SGLX_CLOSE_S)
 			self.StopSpikeGLX()
 		elif self.audio == "recording":
 			time.sleep(1.0) # the trigger's last sync pulse (10 ms) into the audio
