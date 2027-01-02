@@ -36,7 +36,11 @@ if os.path.exists(stop):
 	print("Stopped (the stop file).")
 	sys.exit(0)
 while True: # an empty file is the writer between creating and writing it: not yet
-	text = open(end).read()
+	try:
+		with open(end) as f:
+			text = f.read()
+	except PermissionError: # Windows, for the moment the file is replaced: not yet
+		text = ""
 	if text or os.path.exists(stop):
 		break
 	time.sleep(0.05)
@@ -74,7 +78,14 @@ def standin(tmp_path, monkeypatch):
 		def end(code):
 			# whole or not there: a stand-in that polls between create and write would read ''
 			(here / "end.tmp").write_text(str(code))
-			(here / "end.tmp").replace(here / "end")
+			deadline = time.monotonic() + 10
+			while True:
+				try:
+					return os.replace(here / "end.tmp", here / "end")
+				except PermissionError: # Windows, while the stand-in has the file open to read it
+					if time.monotonic() > deadline:
+						raise
+					time.sleep(0.02)
 
 	return Standin
 
@@ -113,6 +124,64 @@ def test_the_standin_waits_for_an_end_file_that_is_still_empty(tmp_path, standin
 		if p.poll() is None:
 			p.kill()
 	assert p.returncode == 0, out
+
+
+# Put before the stand-in's text: its first reads of the end file (or all of them) are refused, as on Windows
+REFUSED = r"""
+import builtins, os
+def open(path, *args):
+	refused = os.path.join(os.environ["AIM_STANDIN"], "refused")
+	if os.path.basename(path) == "end":
+		with builtins.open(refused, "a") as f:
+			f.write("x")
+		if os.path.getsize(refused) <= {}:
+			raise PermissionError(13, "Permission denied", path)
+	return builtins.open(path, *args)
+"""
+
+
+@pytest.mark.parametrize("ends", ["the end file", "the stop file"])
+def test_the_standin_waits_for_an_end_file_it_may_not_open_yet(tmp_path, standin, ends):
+	# The Windows CI flake of 2 January: opening the end file while it is replaced was a PermissionError, exit code 1
+	stop, refused = tmp_path / "stop", standin.folder / "refused"
+	script = standin.folder / "aim.py"
+	script.write_text(REFUSED.format(3 if ends == "the end file" else 10**9) + STANDIN)
+	standin.end(7)
+	p = subprocess.Popen([sys.executable, str(script), str(stop), "c.yaml"], stdout=subprocess.PIPE,
+		stderr=subprocess.STDOUT, text=True)
+	try:
+		if ends == "the stop file":
+			wait_for(lambda: p.poll() is not None or refused.exists() and refused.stat().st_size >= 3)
+			stop.write_text("")
+		out, _ = p.communicate(timeout=30)
+	finally:
+		if p.poll() is None:
+			p.kill()
+	assert p.returncode == (7 if ends == "the end file" else 0), out
+	assert refused.stat().st_size >= 4 if ends == "the end file" else "Stopped (the stop file)." in out
+
+
+def test_the_end_file_is_replaced_once_its_reader_lets_go(standin, monkeypatch):
+	# The same race from the other side: on Windows a file that is open to be read can't be replaced. There the refusals
+	# are Windows's own (the file is held open here); elsewhere they are raised
+	standin.end(1)
+	held, replace, refused = open(standin.folder / "end"), os.replace, []
+	def Replace(src, dst):
+		try:
+			if os.name != "nt" and not held.closed:
+				raise PermissionError(13, "Permission denied", str(dst))
+			replace(src, dst)
+		except PermissionError:
+			refused.append(dst)
+			if len(refused) == 3:
+				held.close()
+			raise
+	monkeypatch.setattr(os, "replace", Replace)
+	try:
+		standin.end(0)
+	finally:
+		held.close()
+	assert len(refused) == 3 and (standin.folder / "end").read_text() == "0"
 
 
 def test_the_reason_is_campy_aims_not_opened_lines_and_its_last():

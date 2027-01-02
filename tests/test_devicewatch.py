@@ -362,12 +362,14 @@ def test_recorder_writing_nothing_then_closed_by_itself(tmp_path):
 
 
 @pytest.mark.usefixtures("home") # ~/.campy of the test's own
-def test_a_hang_found_and_over_between_two_checks_is_alerted(tmp_path):
+@pytest.mark.parametrize("away", [False, True], ids=["stands still", "its disk went"])
+def test_a_hang_found_and_over_between_two_checks_is_alerted(tmp_path, away):
 	# Devices.WatchAudio looks at RECORDER's writing every AUDIO_LOOK_S (1 s); the watch reads what it found every
 	# EVERY_S (2 s), each in campy-session's loop (Session.Watch: devices.Watch, then the watch's Check). A stall a
 	# little longer than still_s is a hang at one look and over at the next: before, it could fall between two of the
 	# watch's reads, and no alert went out, though the Audio step turned red and it was said as a problem. Here the
-	# real Devices, with the stand-in RECORDER running (tests/test_avisoft.py), its writing and every clock simulated
+	# real Devices, with the stand-in RECORDER running (tests/test_avisoft.py), its writing and every clock simulated.
+	# away: its files can't be found meanwhile (Written's None), which was no hang at all
 	d, s, problems = the_devices(tmp_path, still_s=3)
 	d.Before(s)
 	try:
@@ -382,6 +384,8 @@ def test_a_hang_found_and_over_between_two_checks_is_alerted(tmp_path):
 			clock.now = 100.0 + i * 0.25
 			if clock.now <= 102 or clock.now >= 106: # it writes nothing from 102 s to 106 s
 				written[0] = ("wav", 1000 + i)
+			elif away:
+				written[0] = None
 			d.WatchAudio(s, now=clock.now) # a hang at its look at 105 s, over at 106 s
 			watch.Check(now=clock.now) # the watch's reads at 104 s and 106 s
 		assert audio_step(d)["state"] == "done" and len(d.audio_stills) == 1 and len(problems) == 1, (d.steps, problems)
@@ -393,7 +397,8 @@ def test_a_hang_found_and_over_between_two_checks_is_alerted(tmp_path):
 			("resolved", "avisoft/still", "critical")], events
 		assert events[0]["text"] == problems[0] # as the page said it
 		assert events[1]["text"] == "resolved, after 0 s: " + d.audio_still_over, events[1]["text"]
-		assert re.fullmatch(r"RECORDER USGH writes audio again, after 4 s with none \(from .+\)", d.audio_still_over)
+		assert re.fullmatch(r"RECORDER USGH writes audio again, after 4 s {} \(from .+\)".format("in which campy saw none" if
+			away else "with none"), d.audio_still_over)
 		assert watch.criticals == [problems[0]] # and in the end summary (Video off)
 	finally:
 		d.After(s, 0)

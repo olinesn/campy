@@ -36,6 +36,22 @@ time.sleep(60)
 LINUX = sys.platform.startswith("linux")
 
 
+@pytest.fixture(autouse=True)
+def campys_own_wait(monkeypatch):
+	# The other tests don't wait to see whether the command is refused (tests/conftest.py): these do, as campy does
+	monkeypatch.delenv("CAMPY_TEST_AWAKE_S", raising=False)
+	monkeypatch.setattr(keepawake, "REFUSED_S", 0.5)
+
+
+def test_the_waits_the_tests_shorten_are_whole_without_them(monkeypatch):
+	# A campy that no test started: how long a refusal is waited for, and SpikeGLX to close its last file
+	monkeypatch.delenv("CAMPY_TEST_SGLX_CLOSE_S", raising=False)
+	code = "from campy import devices, keepawake; print(keepawake.REFUSED_S, devices.SGLX_CLOSE_S)"
+	out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(
+		os.path.abspath(__file__))))
+	assert out.stdout.split() == ["0.5", "3.0"], out.stderr
+
+
 def Alive(pid, linux=LINUX, opener=open):
 	if linux:
 		# Its /proc stat, to tell a zombie (ended, not yet reaped) from a running process. A process that ends between

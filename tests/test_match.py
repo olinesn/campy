@@ -6,7 +6,7 @@ hold is read from their pixels, never from the tables that made them. The end-to
 itself, plants one missed trigger in one emulated camera, and runs campy-align and campy-match on what campy wrote.
 """
 
-import csv, json, os, re, shutil, subprocess, sys, types
+import csv, functools, json, os, re, shutil, subprocess, sys, tempfile, types
 
 import numpy as np
 import pytest
@@ -74,13 +74,23 @@ def Camera(root, name, triggers, args=GPU, video="0.mp4", lag_ms=6.0, seed=0, en
 	np.save(folder / "frametimes.npy", np.array([np.arange(1, len(t) + 1), t - t[0]]))
 	np.save(folder / "hosttimes.npy", (1e18 + t * 1e9 + lag_ms * 1e6).astype(np.int64))
 	if encode:
-		Encode(folder / video, [Picture(k, seed=seed) for k in triggers], *args)
+		(folder / video).write_bytes(Encoded(tuple(triggers), seed, tuple(args), os.path.splitext(video)[1]))
 	values = dict(cameraName=name, cameraMake="flir", frameRate=FPS, cameraTrigger="Line0", videoFilename=video,
 		keyframeInterval=0.5, framesWritten=len(t))
 	values.update(meta)
 	with open(folder / "metadata.csv", "w", newline="") as f:
 		csv.writer(f, quoting=csv.QUOTE_ALL).writerows((k, v) for k, v in values.items() if v is not None)
 	return folder
+
+
+@functools.lru_cache(maxsize=32)
+def Encoded(triggers, seed, args, ext):
+	# A camera's video of these triggers, made once: most of these recordings have the same cameras, and differ in one
+	with tempfile.TemporaryDirectory() as folder:
+		path = os.path.join(folder, "0" + ext)
+		Encode(path, [Picture(k, seed=seed) for k in triggers], *args)
+		with open(path, "rb") as f:
+			return f.read()
 
 
 def All(n, *without):

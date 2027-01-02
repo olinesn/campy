@@ -29,11 +29,14 @@ jobs:
       - run: ruff check --output-format github .
 
   changes:
-    # Whether a pull request changes anything the tests run on. One that only changes docs/ or Markdown files (a run
-    # book update, a rig result) doesn't: its test jobs still run, so the required checks report under their names,
-    # but skip every step after the checkout. docs/config-reference.md is not docs-only: test_configcheck.py checks
-    # it against campy/configschema.py. Nor is docs/quickstart.md: test_quickstart_retest.py reads its commands.
-    # A push to dev, a manual run, or any doubt here: the tests run in full
+    # Which of the jobs below a pull request needs (tools/ci_needs.py, whose lists say what counts as what):
+    # - code: whether it changes anything the tests run on. One that only changes docs/ or Markdown files (a run book
+    #   update, a rig result) doesn't: its test jobs still run, so the required checks report under their names, but skip
+    #   every step after the checkout
+    # - parts: the jobs of each platform. Those of campy's installer, 13 of the 21, are left out when nothing it changes can
+    #   affect them: they never start, so they take no place in GitHub's queue, and no check by their names is there to pass
+    #   for a run. None of them is a required check
+    # A push to dev or master, a manual run, a pull request to master, a release's (setup.py), or any doubt here: every test
     name: Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -42,29 +45,21 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.files.outputs.code }}
+      parts: ${{ steps.files.outputs.parts }}
     steps:
+      - uses: actions/checkout@v4
       - id: files
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
           PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          # Every file the pull request touches, and a renamed file's old name too
-          if ! files=$(gh api "repos/${{ github.repository }}/pulls/$PR/files?per_page=100" --paginate \
-              --jq '.[] | .filename, (.previous_filename // empty)'); then
-            echo "Could not list the pull request's files: running every test"
-            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Not docs only: any file outside docs/ that isn't Markdown, or a docs file a test reads (grep finding
-          # nothing is not an error here)
-          code=$( { printf '%s\n' "$files" | grep -v '^$' | grep -Ev '^docs/|\.md$' || true; \
-            printf '%s\n' "$files" | grep -x -e 'docs/config-reference.md' -e 'docs/quickstart.md' || true; } )
-          if [ -z "$files" ] || [ -n "$code" ]; then
+          if ! python3 tools/ci_needs.py; then
+            echo "tools/ci_needs.py failed: running every test"
             echo "code=true" >> "$GITHUB_OUTPUT"
-            printf 'Files the tests run on:\n%s\n' "${code:-(none listed)}"
-          else
-            echo "code=false" >> "$GITHUB_OUTPUT"
-            printf 'Docs only: the test jobs skip their steps. Files:\n%s\n' "$files"
+            echo 'parts=["main", "heavy", "installs", "attacks", "newest", "solo"]' >> "$GITHUB_OUTPUT"
           fi
 
   pytest:
@@ -75,8 +70,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Ubuntu 24.04, the Ubuntu the EVO-X2 and the Jetson (JetPack 7) run
-        os: [ubuntu-24.04]
+        # Ubuntu 24.04, the Ubuntu the EVO-X2 and the Jetson (JetPack 7) run. Windows rigs, at the Python docs/install.md
+        # installs. ARM64 (as on an NVIDIA Jetson), where the CPU may reorder memory: the live feed's fences
+        # (campy/livefeed.py) are tested there
+        os: [ubuntu-24.04, windows-latest, ubuntu-24.04-arm]
         # 3.12: the oldest campy supports (setup.py), docs/install.md's, PySpin's (Spinnaker 4.4)
         # and every rig's. 3.13: the inference copy on the computing cluster runs on it.
         python: ["3.12", "3.13"]
@@ -88,45 +85,13 @@ jobs:
         # environment and runs git and pip in it several times. In the heavy job they took it past its 20 minutes
         # (30 December 2026). "newest": the newest of the attacks (NEWEST), which took each of those two past it on Windows, where
         # they have a job of their own; elsewhere they follow in the "installs" one (1 January 2027). "solo": those of all three
-        # that need the computer to themselves
-        part: [main, heavy, installs, attacks, solo]
-        include:
-          # Windows rigs, at the Python docs/install.md installs
-          - os: windows-latest
-            python: "3.12"
-            part: main
-          - os: windows-latest
-            python: "3.12"
-            part: heavy
-          - os: windows-latest
-            python: "3.12"
-            part: installs
-          - os: windows-latest
-            python: "3.12"
-            part: attacks
-          - os: windows-latest
-            python: "3.12"
-            part: newest
-          - os: windows-latest
-            python: "3.12"
-            part: solo
-          # ARM64 (as on an NVIDIA Jetson), where the CPU may reorder memory: the live
-          # feed's fences (campy/livefeed.py) are tested there
-          - os: ubuntu-24.04-arm
-            python: "3.12"
-            part: main
-          - os: ubuntu-24.04-arm
-            python: "3.12"
-            part: heavy
-          - os: ubuntu-24.04-arm
-            python: "3.12"
-            part: installs
-          - os: ubuntu-24.04-arm
-            python: "3.12"
-            part: attacks
-          - os: ubuntu-24.04-arm
-            python: "3.12"
-            part: solo
+        # that need the computer to themselves. A pull request that can't affect the installer has only the first two ("changes")
+        part: ${{ fromJSON(needs.changes.outputs.parts) }}
+        exclude:
+          - {os: windows-latest, python: "3.13"}
+          - {os: ubuntu-24.04-arm, python: "3.13"}
+          - {os: ubuntu-24.04, part: newest}
+          - {os: ubuntu-24.04-arm, part: newest}
     defaults:
       run:
         # Git Bash on Windows too, so ${NIREYECAM_TOKEN} below expands the same way
@@ -251,8 +216,13 @@ jobs:
         run: python -m pytest -q -rs -n 4 --dist worksteal --durations=10 -m "attacks and not alone" tests
       - name: Test (the installer, one at a time)
         # It waits until no program of campy's runs on the computer: another test's too. (Every test of these files is heavy)
-        if: matrix.part == 'solo' && needs.changes.outputs.code == 'true'
-        run: python -m pytest -q -rs --durations=10 -m "alone and heavy" tests
+        # On Windows those that aren't attacks follow in the "newest" job: together they took 19.4 of a job's 20 minutes there
+        # (2 January 2027)
+        if: ((matrix.part == 'newest' && matrix.os == 'windows-latest') || (matrix.part == 'solo' && matrix.os != 'windows-latest')) && (success() || failure()) && needs.changes.outputs.code == 'true'
+        run: python -m pytest -q -rs --durations=10 -m "alone and heavy and not attacks" tests
+      - name: Test (attacks on the installer, one at a time)
+        if: matrix.part == 'solo' && (success() || failure()) && needs.changes.outputs.code == 'true'
+        run: python -m pytest -q -rs --durations=10 -m "alone and heavy and attacks" tests
 
   aravis:
     # flirBackend "aravis" through the real Aravis (Ubuntu 24.04's 0.8.30, the EVO-X2's and the Jetson's), against

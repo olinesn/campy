@@ -15,7 +15,7 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from campy import configurator, endsummary, notify, status, watch
 from campy.cameras import unicam
 
-from test_endsummary import closed, metadata, texts
+from test_endsummary import UNTOLD, closed, metadata, texts
 from test_watch import Rig, alerts, paced
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -572,7 +572,7 @@ def test_a_camera_that_came_back_without_its_totals_did_not_save_every_frame(tmp
 	end_line(folder, "Camera0", 2655, 2655, gone=630)
 	s = endsummary.Summary(folder)
 	assert s["level"] == "bad" and texts(s) == ["1 of 1 camera lost frames while unplugged, before being plugged back in: "
-		"Camera0 630 in 10 s"]
+		"Camera0 630 in 10 s", UNTOLD.format("Camera0")]
 
 
 @pytest.mark.parametrize("held, dropped, said", [
@@ -584,7 +584,7 @@ def test_a_camera_whose_ffmpeg_stopped_without_its_totals_did_not_save_every_fra
 	folder = str(tmp_path)
 	end_line(folder, "Camera0", 3285, held, error="its ffmpeg exited with code 1", dropped=dropped)
 	s = endsummary.Summary(folder)
-	assert s["level"] == "bad" and texts(s) == said
+	assert s["level"] == "bad" and texts(s) == said + [UNTOLD.format("Camera0")]
 
 
 @pytest.mark.parametrize("level", [None, notify.CRITICAL], ids=["no channel", "a channel for critical ones only"])
