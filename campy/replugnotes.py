@@ -19,6 +19,8 @@ With the sign and no note, a camera was never unplugged, so the file must never 
   the handle it has open. Not deleted: a power cut can undo that, and Windows deletes no open file. Emptying needs no room on
   a full disk. campy-align then works it out as for a recording from before this file.
 - When that fails too, the frame times wait in memory (FrameTimes.Flush), until one of these works.
+- A disk that refuses to flush at all (some network and virtual machine shares) can keep none of this: asked while the file is
+  still empty, and then it never gets its sign.
 
 A line counts once it has its newline: one cut short can read as whole ("back,1200,1382,6.067,4"). What follows the last
 newline is a note that was never finished, and no frame after it was written.
@@ -81,6 +83,15 @@ class Notes:
 		try:
 			if self.file is None:
 				self.file = newfiles.Open(self.path, "w+b", buffering=0) # no buffer: what a failed write held would go in later
+				try:
+					os.fsync(self.file.fileno())
+				except OSError as e:
+					self.signed = False
+					self.pending.clear()
+					Say("{}: the disk doesn't say when a file is surely on it ({}), so {} stays empty. The recording goes on. Should it be "
+						"cut short, campy-align works out from the frame times where the camera was unplugged.".format(self.name, ErrorText(e),
+						newfiles.REPLUGS_FILE))
+					return
 			if self.broken:
 				self.Cut(self.good)
 			self.file.seek(self.good)

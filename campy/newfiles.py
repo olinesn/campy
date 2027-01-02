@@ -48,7 +48,7 @@ There is no setting to turn this off: a new recording goes into a new
 videoFolder, or the old one is moved away first.
 """
 
-import contextlib, glob, io, os, re, time
+import contextlib, errno, glob, io, os, re, time
 
 # metadata.csv is written as UTF-8, whatever the computer's own encoding, so that a path or name with
 # é, ü or µ in it reads back the same on every computer. One written before that, on Windows, is in
@@ -490,13 +490,21 @@ def Replace(path, mode="w", **kwargs):
 		raise
 
 
+# What os.fsync says on a file system that can't flush a file, or a folder (some network and virtual machine shares)
+NO_FLUSH = {errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
 def OnDisk(path):
 	"""Has a file that was written and closed, and its name in its folder, on the disk itself, for a power cut. (Windows writes
-	a folder's list of names by itself, and opens none.) Raises OSError when it can't."""
+	a folder's list of names by itself, and opens none.) Raises OSError when it can't; not on a file system that has no such thing
+	(NO_FLUSH): the file is written there all the same."""
 	for at in (path,) if os.name == "nt" else (path, os.path.dirname(os.path.abspath(path))):
 		handle = os.open(at, os.O_RDWR if os.name == "nt" else os.O_RDONLY)
 		try:
 			os.fsync(handle)
+		except OSError as e:
+			if e.errno not in NO_FLUSH:
+				raise
 		finally:
 			os.close(handle)
 

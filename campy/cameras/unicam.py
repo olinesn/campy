@@ -1412,7 +1412,7 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 			newfiles.OnDisk(os.path.join(full_folder_name, "metadata.csv"))
 			return True
 		except Exception as e:
-			Say("{}: could not write when it was unplugged into metadata.csv either: {}".format(name, ErrorText(e)))
+			Say("{}: could not have metadata.csv say on the disk when it was unplugged either: {}".format(name, ErrorText(e)))
 			return False
 
 	try:

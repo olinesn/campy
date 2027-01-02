@@ -6,7 +6,9 @@ says of every replug that has a frame after it in frametimes.npy.
 """
 
 import csv
+import errno
 import os
+import stat
 import threading
 import types
 
@@ -149,12 +151,12 @@ def test_with_a_disk_that_works_each_note_is_flushed_before_a_frame_after_it(tmp
 	assert r.disk.flushed == SIGN + b"gone,25\nback,25,100,1.5,0.25\n"
 	r.Frames(12)
 	r.Close()
-	assert r.lines == [] and r.disk.log == [("open", None)] + [("write", None), ("flush", None)] * 3
+	assert r.lines == [] and r.disk.log == [("open", None), ("flush", None)] + [("write", None), ("flush", None)] * 3
 
 
 def test_back_that_cannot_be_written_holds_up_no_frame_times(tmp_path, monkeypatch):
 	# "gone" says where it was: the sign stays, and "back" goes in once the disk takes it
-	r = Recording(tmp_path / "Camera0", monkeypatch, [None] * 5 + ["fails"] * 4)
+	r = Recording(tmp_path / "Camera0", monkeypatch, [None] * 6 + ["fails"] * 4)
 	r.Frames(5)
 	r.Gone()
 	r.Back(10)
@@ -168,7 +170,7 @@ def test_back_that_cannot_be_written_holds_up_no_frame_times(tmp_path, monkeypat
 
 
 def test_gone_is_tried_again_while_the_camera_is_away(tmp_path, monkeypatch):
-	r = Recording(tmp_path / "Camera0", monkeypatch, [None] * 3 + ["part", "fails", "fails"])
+	r = Recording(tmp_path / "Camera0", monkeypatch, [None] * 4 + ["part", "fails", "fails"])
 	r.Frames(5)
 	r.Gone()
 	r.times.Away()
@@ -182,7 +184,7 @@ def test_a_note_that_cannot_be_written_takes_the_sign_with_it(tmp_path, monkeypa
 	# Neither "gone" nor "back": emptied, before the first frame after it is in frametimes.npy. Its older note goes too
 	# (each try: the cut of what the last one left, twice, with the file opened again between; then the cut to nothing)
 	again = ["fails", None, "fails"]
-	full = [None] * 7 + ["fails"] + again + again
+	full = [None] * 8 + ["fails"] + again + again
 	r = Recording(tmp_path / "Camera0", monkeypatch, full)
 	r.Frames(5)
 	r.Gone()
@@ -200,7 +202,7 @@ def test_a_note_that_cannot_be_written_takes_the_sign_with_it(tmp_path, monkeypa
 def test_notes_are_whole_again_after_the_sign_could_only_half_be_taken_back(tmp_path, monkeypatch):
 	# The file was emptied, and that could not be flushed: what it holds is not known, so the next try writes all of it again
 	again = ["fails", None, "fails"]
-	r = Recording(tmp_path / "Camera0", monkeypatch, [None] * 3 + ["fails"] + again + again + [None, "fails"])
+	r = Recording(tmp_path / "Camera0", monkeypatch, [None] * 4 + ["fails"] + again + again + [None, "fails"])
 	r.Frames(5)
 	r.Gone()
 	r.Back(10)
@@ -213,7 +215,7 @@ def test_notes_are_whole_again_after_the_sign_could_only_half_be_taken_back(tmp_
 
 @pytest.mark.parametrize("tell", [True, False])
 def test_frame_times_wait_while_the_sign_can_neither_be_kept_nor_taken_back(tmp_path, monkeypatch, tell):
-	r = Recording(tmp_path / "Camera0", monkeypatch, [None] * 3 + ["fails"] * 1000, tell)
+	r = Recording(tmp_path / "Camera0", monkeypatch, [None] * 4 + ["fails"] * 1000, tell)
 	r.Frames(5)
 	r.Gone()
 	r.Back(10)
@@ -235,6 +237,46 @@ def test_a_sign_that_cannot_be_written_stops_nothing(tmp_path, monkeypatch):
 	r.Frames(30)
 	r.Close()
 	assert r.times.error is None and r.times.saved == (60, 60) and replugnotes.Read(r.folder) is None
+
+
+@pytest.mark.parametrize("refused", ["always", "after the start", "folders"])
+def test_a_disk_that_flushes_nothing_costs_no_frame_times(tmp_path, monkeypatch, refused):
+	# os.fsync answers "invalid argument", as some shares do, and every write works. Asked at the start, the file gets no sign, and
+	# nothing waits for it; later on, or when replugs.csv takes nothing and only folders can't be flushed, metadata.csv has it
+	fsync, now = os.fsync, {"refused": refused == "always"}
+	def Fsync(fd):
+		if now["refused"] and (refused != "folders" or stat.S_ISDIR(os.fstat(fd).st_mode)):
+			raise OSError(errno.EINVAL, "Invalid argument")
+		return fsync(fd)
+	monkeypatch.setattr(os, "fsync", Fsync)
+	monkeypatch.setattr(frametimes, "CLOSE_WAIT_S", 0)
+	path = tmp_path / "Camera0" / "replugs.csv"
+	if refused == "folders":
+		PowerCut(monkeypatch, replugnotes, path, iter(lambda: "fails" if now["refused"] else None, 0))
+	p = dict(configurator.DefaultParams(), cameraName="Camera0", cameraMake="emu", videoFolder=str(tmp_path), frameRate=10)
+	(tmp_path / "Camera0").mkdir()
+	grabdata = unicam.GrabData(p)
+	times = grabdata["frameTimes"]
+	unicam.WriteMetadata(p)
+	times.Begin()
+	assert (replugnotes.Read(path.parent) is None) == (refused == "always")
+	for n in range(1, 11):
+		times.Add(n, n / 10, n * 10 ** 8)
+	times.Wait()
+	now["refused"] = True
+	times.Gone(10)
+	grabdata["reconnects"].append([10, 31, 2.0, 0.25])
+	times.Back(*grabdata["reconnects"][-1])
+	for n in range(31, 61):
+		times.Add(n, n / 10, n * 10 ** 8)
+	times.Wait()
+	assert np.load(path.parent / "frametimes.npy").shape[1] == (40 if refused == "always" else 10) # a killed one has them too
+	grabdata["framesGrabbed"] = 40
+	recording = unicam.Recording()
+	unicam.SaveMetadata(p, grabdata, recording)
+	assert recording.frameTimesError is None and np.load(path.parent / "frametimes.npy").shape[1] == 40
+	with open(path.parent / "metadata.csv", newline="") as f:
+		assert dict(csv.reader(f))["cameraReconnects"] == "[[10, 31, 2.0, 0.25]]"
 
 
 def test_a_camera_gone_again_before_it_sent_a_frame_is_gone_once(tmp_path, monkeypatch):
