@@ -13,7 +13,7 @@ import pytest
 import test_triggercheck as made
 from campy import triggercheck
 from test_align import HOST0, ratcam, write_meta
-from test_align_replug import PC_PPM, US, first_of, plan, record, replugged, timeline
+from test_align_replug import PC_PPM, US, first_of, plan, record, replugged, timeline, triggers
 from test_align_replug_breaks import checks, closed, off, run, stall
 
 
@@ -547,3 +547,121 @@ def test_a_whole_bout_that_was_read_late_does_not_place_another_cameras(tmp_path
 	cams = run(tmp_path)
 	got = {c: off(tmp_path, c, p, true) for c, p in places.items()}
 	assert got == {"CamA": [0], "CamB": [0]} and {c[0] for c in checks(cams).values()} == {"passed"}, (got, checks(cams))
+
+
+# ------------------------------------------------------------------ what a second batch of planted bugs showed (2 January 2027)
+
+@pytest.mark.parametrize("late", ["first", "last"])
+def test_a_minute_of_late_frames_at_an_end_moves_no_start(tmp_path, monkeypatch, late):
+	# Every frame of CamB's first minute, or of its last, came 60 ms late: nearly two periods. The minutes beside it say so
+	monkeypatch.setattr(made, "FPS", 30)
+	pulses = np.arange(5400) / 30
+	places = {c: np.arange(1, 5401) for c in ("CamA", "CamB")}
+	for i, c in enumerate(places):
+		made.camera(tmp_path, c, pulses, ppm=20 - 15 * i, seed=i, fps=30, pc_ppm=PC_PPM)
+	path = tmp_path / "CamB" / "hosttimes.npy"
+	h = np.load(path)
+	h[slice(0, 1800) if late == "first" else slice(3600, None)] += 60_000_000
+	np.save(path, np.maximum.accumulate(h))
+	closed(tmp_path, *places)
+	cams = run(tmp_path)
+	assert {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items()} == dict.fromkeys(places, [0]), checks(cams)
+
+
+def test_bouts_whose_last_frame_would_be_past_the_last_pulse_are_moved_back(tmp_path, monkeypatch):
+	# CamB has the first and the last pulse of every bout and lacks one between, and its frames take 1.1 periods longer than CamA's
+	pulses, true = bouts_of(tmp_path, monkeypatch, [(300, 5.0 + 60 * i) for i in range(4)])
+	places = {"CamA": np.arange(1, 1201), "CamB": np.delete(np.arange(1, 1201), [300 * i + 150 for i in range(4)])}
+	for i, (c, p) in enumerate(places.items()):
+		made.camera(tmp_path, c, pulses[p - 1], ppm=20 - 15 * i, seed=i, fps=30, lag_s=0.006 + i * 1.1 / 30, pc_ppm=PC_PPM)
+	closed(tmp_path, *places)
+	cams = run(tmp_path)
+	assert {c: off(tmp_path, c, p, true) for c, p in places.items()} == dict.fromkeys(places, [0]), checks(cams)
+
+
+def test_a_camera_that_is_slow_since_its_replug_is_refused_though_nothing_settled_that(tmp_path):
+	# Its 3 s before the replug were all read late, so nothing says for how long it was gone. Since then it ran at 59 frames a second, not at
+	# the trigger's pulses: 230 too few by the end, by its own clock as well
+	pulses = record(tmp_path, "box", [(18000, 0.0)], ("CamA", "CamB", "CamC"))
+	for i, c in enumerate(("CamA", "CamC")):
+		made.camera(tmp_path, c, pulses, ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM)
+	its = np.concatenate([pulses[:780], np.arange(pulses[780], pulses[-1], 1 / 59)])
+	replugged(tmp_path, "CamB", its, [(180, 781)])
+	stall(tmp_path, "CamB", -0.3, 4.0)
+	closed(tmp_path, "CamA", "CamB", "CamC")
+	cams = run(tmp_path)
+	assert cams["CamB"]["unplugged"][0]["placed_by"] is None, cams["CamB"]["unplugged"]
+	assert {c: v[0] for c, v in checks(cams).items()} == {"CamA": "passed", "CamB": "refused", "CamC": "passed"}, checks(cams)
+
+
+@pytest.mark.parametrize("good", [(), ("CamA", "CamC")], ids=["alone", "three cameras"])
+def test_a_short_hold_up_before_a_replug_does_not_hide_it(tmp_path, good):
+	# Killed; gone for 2 s, 0.3 s of them a pause of the trigger's, and campy dropped the first frame back. Five seconds before, the
+	# computer was held up for a quarter of a second
+	pulses = record(tmp_path, "external", [(9000, 0.0), (9000, (8999 + 19) * US)], ())
+	places = {c: np.arange(1, 18001) for c in good}
+	for i, c in enumerate(good):
+		made.camera(tmp_path, c, pulses, ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM)
+	places["CamB"] = replugged(tmp_path, "CamB", pulses, [(8940, 9060)], say=False)
+	keep = places["CamB"] != 9060
+	for name in ("frametimes.npy", "hosttimes.npy"):
+		path = tmp_path / "CamB" / name
+		np.save(path, np.load(path)[..., keep])
+	places["CamB"] = places["CamB"][keep]
+	stall(tmp_path, "CamB", pulses[8939] - 5, 0.25)
+	cams = run(tmp_path)
+	right_or_said(tmp_path, cams, places, timeline(pulses))
+	assert "unplugged" in cams["CamB"], checks(cams)
+
+
+def test_most_of_the_other_cameras_say_how_many_pulses_went_by(tmp_path):
+	# A pause of 60.55 periods, and one of 60.8 while CamB was gone: together 1.35 over, so CamA and CamC, which saw both, counted one pulse more
+	# in the first and none in the second. CamB's own clock says one in the second, and so does CamD, which ran on through both
+	pulses = record(tmp_path, "external", [(3000, 0.0), (3000, (2999 + 60.55) * US), (6300, (5998 + 60.55 + 60.8) * US)], ())
+	places = {c: np.arange(1, 12301) for c in ("CamA", "CamC")}
+	for i, c in enumerate(places):
+		made.camera(tmp_path, c, pulses, ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM)
+	made.camera(tmp_path, "CamD", np.arange(0, pulses[-1], US), seed=7, pc_ppm=PC_PPM)
+	places["CamB"] = replugged(tmp_path, "CamB", pulses, [(5900, 6400)])
+	closed(tmp_path, *places, "CamD")
+	cams, theirs = run(tmp_path), triggers(tmp_path, "CamA", places["CamA"]) # the same pulse, the same trigger
+	got = {c: off(tmp_path, c, p, theirs) for c, p in places.items()}
+	assert got == dict.fromkeys(places, [0]) and checks(cams)["CamB"][0] == "passed", (got, checks(cams), cams["CamB"]["unplugged"])
+
+
+@pytest.mark.parametrize("more", [0, 2], ids=["the last bout", "two more bouts"])
+def test_a_whole_bout_that_begins_with_the_first_frame_back_stays_whole(tmp_path, monkeypatch, more):
+	# Unplugged in the pause before it. All of that bout's frames came 0.2 s late: six pulses, by its clock across the replug
+	pulses, true = bouts_of(tmp_path, monkeypatch, [(300, 5.0 + 60 * i) for i in range(2 + more)])
+	places = {"CamA": np.arange(1, len(pulses) + 1)}
+	made.camera(tmp_path, "CamA", pulses, fps=30, pc_ppm=PC_PPM)
+	places["CamB"] = replugged(tmp_path, "CamB", pulses, [(300, 301)], fps=30)
+	path = tmp_path / "CamB" / "hosttimes.npy"
+	h = np.load(path)
+	h[300:600] += 200_000_000
+	np.save(path, h)
+	closed(tmp_path, *places)
+	cams = run(tmp_path)
+	got = {c: off(tmp_path, c, p, true) for c, p in places.items()}
+	assert got == dict.fromkeys(places, [0]), (got, checks(cams), cams["CamB"]["unplugged"])
+	# With later bouts on time, its first frames back are seen to be late, and that is said
+	assert checks(cams)["CamB"][0] == ("unconfirmed" if more else "passed"), checks(cams)
+
+
+def test_a_camera_whose_own_beginning_is_in_doubt_places_no_other(tmp_path):
+	# Two cameras unplugged before their first frame. CamB's first 10 s came 50 ms late; CamC is back 20 s after it, its frames on time
+	pulses = record(tmp_path, "external", [(18000, 0.0)], ())
+	places = {"CamA": np.arange(1, 18001), "CamB": np.arange(3600, 18001), "CamC": np.arange(4800, 18001)}
+	for i, (c, p) in enumerate(places.items()):
+		made.camera(tmp_path, c, pulses[p - 1], ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM, first=int(p[0]))
+		if p[0] > 1:
+			with open(tmp_path / c / "metadata.csv", "a", newline="") as f:
+				csv.writer(f, quoting=csv.QUOTE_ALL).writerow(["cameraReconnects", [[0, int(p[0]), 9.0, 0.0]]])
+	path = tmp_path / "CamB" / "hosttimes.npy"
+	h = np.load(path)
+	h[:600] += 50_000_000
+	np.save(path, np.maximum.accumulate(h))
+	closed(tmp_path, *places)
+	cams = run(tmp_path)
+	assert {c: v[0] for c, v in checks(cams).items()} == {"CamA": "passed", "CamB": "unconfirmed", "CamC": "passed"}, checks(cams)
+	assert off(tmp_path, "CamC", places["CamC"], timeline(pulses)) == [0]
