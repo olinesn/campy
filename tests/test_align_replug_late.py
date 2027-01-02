@@ -255,3 +255,28 @@ def test_a_camera_that_begins_late_in_a_long_bout(tmp_path, first, how):
 	got = {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items() if cams[c]["aligned"]}
 	assert cams["CamB"]["trigger_check"] == "unconfirmed" or cams["CamB"]["start_unsure"] or got.get("CamB") == [0], (
 		"CamB passed, its start sure, with every frame on another trigger than its own (C1, C7, C8)", got, checks(cams))
+
+
+# ------------------------------------------------------------------ a replug that the others counted, in a recording that was killed
+
+# A replug in a recording that was killed, no pause of the trigger, a camera whose times are in whole us at 50, 100 or 200 fps: its
+# step is campy's exactly and seconds long, its frames come no later from there on, and two other cameras counted every pulse. docs/sync.md
+# asks the others to agree only "when the camera's frames also come later from there on". It is unconfirmed all the same, and
+# the reason given ("its frames came later from there on") isn't so.
+
+@pytest.mark.parametrize("good", [("CamA",), ("CamA", "CamC")], ids=["two cameras", "three cameras"])
+@pytest.mark.parametrize("fps", [50, 100, 200])
+def test_a_replug_that_the_others_counted_is_settled_at_every_frame_rate(tmp_path, fps, good):
+	pulses = np.arange(300 * fps) / fps
+	places = {c: np.arange(1, len(pulses) + 1) for c in good}
+	for i, c in enumerate(good):
+		made.camera(tmp_path, c, pulses, ppm=20 - 15 * i, seed=i, fps=fps, pc_ppm=PC_PPM)
+	places["CamB"] = replugged(tmp_path, "CamB", pulses, [(100 * fps, 120 * fps)], ppm=-8.0, fps=fps, say=False)
+	for c in places: # a camera's clock in whole us
+		path = tmp_path / c / "frametimes.npy"
+		f = np.load(path)
+		f[1] = np.round(f[1], 6)
+		np.save(path, f)
+	cams = run(tmp_path)
+	assert {c: off(tmp_path, c, p, timeline(pulses)) for c, p in places.items()} == dict.fromkeys(places, [0])
+	assert cams["CamB"]["trigger_check"] == "passed", ("a good camera doubted for nothing (C2, C6)", checks(cams), cams["CamB"]["unplugged"])

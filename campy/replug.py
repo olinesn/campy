@@ -75,14 +75,12 @@ def Join(cams):
 	killed = [c for c in cams if not Told(c["meta"]) and "totalFrames" not in c["meta"]]
 	for c in killed:
 		c["joins"] = Signs(c)
-	for c in cams:
-		c["pace"] = 1.0, triggercheck.CLOCKS # until it is known where each was gone
 	for c, joins in [(c, Unsaid(c, cams)) for c in killed]: # each by what the others' files show, not by what is made of it here
 		c["joins"] = joins
 	for c in killed: # numbered by the frames another one had before it, or by its own that campy dropped: its number doesn't say
 		c["begun_late"] = len(_Hosts(c)) > 0 and any(len(o["frame"]) and o["frame"][0] < c["frame"][0] for o in everyone)
 	for c in cams:
-		del c["pace"]
+		c.pop("pace", None) # (by what may have been joins)
 	for c in cams:
 		if c["joins"]:
 			_Stretch(c)
@@ -141,7 +139,7 @@ def Unsaid(cam, cams):
 def _Gone(cam, before, after, others):
 	"""
 	Whether a camera was GONE between two stretches of its rows, or its frames only came LATE from there on, by the other
-	cameras: EITHER when both fit, or come to the same; UNSEEN when no other camera was there to say. Its numbers go on as the
+	cameras: EITHER when both fit; UNSEEN when no other camera was there to say. Its numbers go on as the
 	others' do while it is gone. So when the others had far more frames in that time than it counted, and it isn't at the
 	number they had come to either, it was never gone. Nor was it when theirs came later from there on as well: that was the
 	computer.
@@ -154,7 +152,7 @@ def _Gone(cam, before, after, others):
 	if not (left and back):
 		return UNSEEN
 	if later < TOLD_BY:
-		return EITHER
+		return GONE # or not: it comes to the same triggers
 	pause = row + int(np.argmax(np.append(np.diff(t[row:after[1]]) * rate > max(SHORT, later / 4), True))) # its first long step since
 	said, numbered = [], False
 	for o in others:
