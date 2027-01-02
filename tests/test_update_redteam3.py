@@ -4,6 +4,8 @@ from version to version, and put packages back, broke one of them. Most came fro
 and no package ever replaced, took their place; these tests hold the same promises there.
 """
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -263,7 +265,8 @@ def package(world, version, files): # noqa: F811
 	with zipfile.ZipFile(str(folder / "campydep-{}-py3-none-any.whl".format(version)), "w") as z:
 		for name, text in files.items():
 			z.writestr(name, text)
-		z.writestr(info + "/RECORD", "".join(name + ",,\n" for name in list(files) + [info + "/RECORD"]))
+		z.writestr(info + "/RECORD", "".join("{},sha256={},{}\n".format(name, base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).decode()
+			.rstrip("="), len(text.encode())) for name, text in files.items()) + info + "/RECORD,,\n") # as any real wheel's
 	world.patch.setenv("PIP_FIND_LINKS", "{} {}".format(world.wheels, folder))
 
 

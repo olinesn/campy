@@ -513,9 +513,9 @@ def test_the_icon_opens_the_panel_after_a_way_back_that_was_cut_off_too(world): 
 	job = world.Prepare("99.1.0")
 	cut_off(world, job, python)
 	opened = world.tmp / "panel-opened.txt"
-	back = updater.Toward(dict(job, rig=None, icons=[], panel={"port": 1, "key": "k", "cwd": str(world.home), "command": [str(python), "-c",
-		"open({!r}, 'w').close()".format(str(opened))]}), "from")
-	updater.Begin(back)
+	updater.Write(os.path.join(job["folder"], "job.json"), dict(job, rig=None, icons=[], panel={"port": 1, "key": "k", "cwd": str(world.home),
+		"command": [str(python), "-c", "open({!r}, 'w').close()".format(str(opened))]})) # as Launch does for a panel
+	updater.Begin(updater.Toward(job, "from"))
 	p = subprocess.Popen([str(python), updater.BackFile(), "--installer", "--no-browser"], cwd=str(world.home), stdout=subprocess.DEVNULL,
 		stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
 	try:

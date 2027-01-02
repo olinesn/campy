@@ -228,7 +228,7 @@ def test_the_panels_key_stays_its_users_own(home): # noqa: F811
 	before = os.umask(0o022)
 	try:
 		folder = updater.NewFolder("1-to-2")
-		updater.Launch({"folder": folder, "from": {"folder": str(home)}, "to": {"folder": str(home), "version": "2"}}, panel={"port": 1, "key": "the-panels-key", "command": [], "cwd": "/"})
+		updater.Launch({"folder": folder, "from": {"folder": str(home)}, "to": {"folder": str(home), "version": "2"}, "side": "to"}, panel={"port": 1, "key": "the-panels-key", "command": [], "cwd": "/"})
 	finally:
 		os.umask(before)
 	open_to_all = []

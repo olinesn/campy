@@ -6,7 +6,7 @@ the others'. campy-live logged the sets of every frame but those divisible by
 5 (the ones it skipped), with 3 animals whose true 3D is known.
 """
 
-import csv, json, os
+import csv, io, json, os, pathlib, shutil, sys, types
 
 import numpy as np
 import pytest
@@ -15,8 +15,9 @@ sio = pytest.importorskip("sleap_io")
 h5py = pytest.importorskip("h5py")
 from scipy.spatial.transform import Rotation
 
-from campy import live, liveexport, pose3d
+from campy import live, liveexport, pose3d, post
 import test_pose3d as scene3d
+from test_align import no_frames
 
 CAMERAS = ["Camera0", "Camera1", "Camera2"]
 CALIBRATION_NAMES = ["top", "left", "right"]  # the same cameras, as the calibration names them
@@ -496,3 +497,173 @@ def test_each_cameras_own_frame_of_a_set_is_placed():
 	# A log whose rows leave cam_frame 0 (unfilled): each camera's frame is the set's
 	rows["cam_frame"] = 0
 	assert liveexport.Placement(rows, cams).video[:, 1].tolist() == (numbers - 1).tolist()
+
+
+# ---------------------------------------------------------------- a camera that saved no frames
+
+def silence(rec, log, name, totals=True):
+	"""
+	The recording as it is when `name`'s trigger cable was out all along: the camera's folder as campy itself leaves it
+	(no_frames), with the video file its ffmpeg opened and wrote nothing into, and the log as campy-live itself writes it
+	(live.Log), which tracked on with the other cameras. totals False: its metadata.csv as campy 2.14.0 left it, without them.
+	"""
+	c = CAMERAS.index(name)
+	shutil.rmtree(os.path.join(rec, name))
+	no_frames(pathlib.Path(rec), name)
+	with open(os.path.join(rec, name, "0.mp4"), "wb") as f:
+		f.write(bytes(803)) # as ffmpeg left one: its header, and no frame
+	if not totals:
+		meta = os.path.join(rec, name, "metadata.csv")
+		with open(meta, newline="") as f:
+			kept = [r for r in csv.reader(f) if r[0] not in ("totalFrames", "totalTime", "framesWritten", "framesDropped")]
+		with open(meta, "w", newline="") as f:
+			csv.writer(f).writerows(kept)
+	rows = np.load(log)
+	os.remove(log)
+	out = live.Log(log, len(CAMERAS), rows["keypoints"].shape[2], len(NODES), 60, animals3d=ANIMALS)
+	for row in rows:
+		frames = live.FrameSet([None if i == c else types.SimpleNamespace(hostTime=int(row["host_ns"][i]),
+			frameNumber=int(row["frame"]), written=int(row["host_ns"][i]), timeStamp=0.0) for i in range(len(CAMERAS))])
+		frames.number = int(row["frame"])
+		members = row["members"].copy()
+		members[:, c] = -1
+		at = int(row["host_ns"].max())
+		out.Add(out.Row(frames, 0, at, at + 1, {k: row[k] for k in ("centroids", "centroid_vals", "keypoints",
+			"peak_vals")}), frames, pose3d.Poses(ANIMALS, row["points3d"], members, np.full(ANIMALS, 2), row["reproj_px"]), at + 2)
+	out.Close()
+	rows = np.load(log)
+	assert (rows["cam_frame"][:, c] == -1).all() and np.isnan(rows["keypoints"][:, c]).all()
+	return rows
+
+
+@pytest.mark.parametrize("silent", CAMERAS)
+def test_a_camera_that_saved_no_frames_leaves_the_others_files_whole(recording, silent, capsys):
+	# One camera's trigger cable out: nothing of the recording opened in LUC3D, as the export stopped at that camera's
+	# missing frametimes.npy. Whichever camera it is, the others' 2D, and the groups', stay on their own videos
+	rec, log, truth = recording
+	rows = silence(rec, log, silent)
+	others = [n for n in CAMERAS if n != silent]
+	out = liveexport.Export(rec, log)
+	assert "{} saved no frames".format(silent) in capsys.readouterr().out
+	assert stored_videos(out["slp"]) == [n + "/0.mp4" for n in others] # not its video, which nothing can open
+	assert out["camera_slps"] == [os.path.join(rec, n, "campy-live.slp") for n in others]
+	assert not os.path.exists(os.path.join(rec, silent, "campy-live.slp"))
+	labels = sio.load_slp(out["slp"])
+	for v, name in enumerate(others):
+		own = sio.load_slp(os.path.join(rec, name, "campy-live.slp"))
+		for source, video in ((labels, labels.videos[v]), (own, own.videos[0])):
+			got = {lf.frame_idx: np.stack([i.numpy() for i in lf.instances]) for lf in source.find(video)}
+			want = {video_index(name, int(r["frame"])): r["keypoints"][CAMERAS.index(name)] for r in rows
+				if video_index(name, int(r["frame"])) is not None}
+			assert sorted(got) == sorted(want)
+			for f, k in want.items():
+				assert np.allclose(got[f], k[~np.isnan(k).all(axis=(1, 2))], atol=1e-4)
+	# Its calibration stays: LUC3D takes a camera without a video, and the cage was measured against every camera
+	session = labels.sessions[0]
+	assert [c.name for c in session.camera_group.cameras] == CAMERAS
+	assert [c.name for c in pose3d.LoadCalibration(os.path.join(rec, "calibration.toml"))] == CAMERAS
+	assert {c.name: session.get_video(c).filename.replace(os.sep, "/").split("/")[-2] for c in session.cameras} == \
+		{n: n for n in others}
+	assert len(session.frame_groups) == len(rows)
+	for f, fg in session.frame_groups.items():
+		for k, g in enumerate(fg.instance_groups):
+			assert g.identity.name == "animal {}".format(k) and silent not in [c.name for c in g.cameras] and g.cameras
+			n = next(n for n in range(1, FRAMES + 1) if video_index(others[0], n) == f)
+			assert np.allclose(g.points, truth[n - 1, k], atol=1e-3)
+			for cam, inst in g.instance_by_camera.items():
+				assert np.allclose(inst.numpy(), pose3d.LoadCalibration(os.path.join(rec, "calibration.toml"))[
+					CAMERAS.index(cam.name)].Project(g.points), atol=1e-2)
+	with h5py.File(out["points3d"], "r") as f:
+		assert np.allclose(f["points_3d"][:], truth[rows["frame"] - 1], atol=1e-3)
+
+
+@pytest.mark.parametrize("totals, said", [(True, "Camera1 saved no frames: the files are of the other cameras"),
+	(False, "Camera1 has no frame times, and campy-live had no frame of it: the files are of the other cameras")])
+def test_campy_session_post_exports_the_other_cameras(recording, totals, said):
+	# The export step, as campy-session post runs it, ended with "failed ... exit code 1". totals False: a recording of campy
+	# 2.14.0 or earlier, which reads as not cleanly stopped, so its steps need --force
+	rec, log, _ = recording
+	silence(rec, log, "Camera1", totals)
+	for ending in (".npy", ".json"):
+		shutil.move(log[:-4] + ending, os.path.join(rec, "campy-live" + ending))
+	assert post.CleanStop(rec)[0] == totals
+	out = io.StringIO()
+	results = post.Run(rec, {}, live_python=sys.executable, only=["export"], force=not totals, out=out, keep_awake=False)
+	assert results == {"export": ("done", "LUC3D's files written (campy-live.slp)")}, out.getvalue()
+	assert said in out.getvalue()
+	assert stored_videos(os.path.join(rec, "campy-live.slp")) == ["Camera0/0.mp4", "Camera2/0.mp4"]
+
+
+def test_a_part_of_the_log_does_not_say_that_a_camera_had_no_frames(recording):
+	# --frames over a stretch without Camera1, whose frametimes.npy is gone: the rest of the log has its frames
+	rec, log, _ = recording
+	rows = np.load(log)
+	rows["cam_frame"] = rows["frame"][:, None]
+	rows["cam_frame"][:8, 1] = -1
+	np.save(log, rows)
+	os.remove(os.path.join(rec, "Camera1", "frametimes.npy"))
+	with pytest.raises(liveexport.ExportError, match="Camera1 has no frametimes.npy"):
+		liveexport.Export(rec, log, frames=(1, int(rows["frame"][7])))
+
+
+@pytest.mark.parametrize("case", ["no encoder", "no encoder, its frame times not cut", "killed"])
+def test_a_video_that_holds_none_of_its_frames_is_left_out_with_its_2d(recording, case, capsys):
+	# campy-live had its frames, its video has none: its encoder never opened, or campy was killed before its ffmpeg had
+	# written any (campy-session post --force). The export ended in an IndexError. Its frame times are cut to what the video
+	# holds; when that failed (frametimes.py's "could not cut"), the rows left are of no frame in it
+	killed = case == "killed"
+	rec, log, _ = recording
+	folder = os.path.join(rec, "Camera1")
+	with open(os.path.join(folder, "metadata.csv"), "w") as f:
+		f.write("videoFilename,0.mp4\nframeRate,60\n" + ("" if killed else "totalFrames,40\nframesWritten,0\n"))
+	if not killed: # the file still empty is removed
+		os.remove(os.path.join(folder, "0.mp4"))
+	if case == "no encoder":
+		np.save(os.path.join(folder, "frametimes.npy"), np.zeros((2, 0)))
+		np.save(os.path.join(folder, "hosttimes.npy"), np.zeros(0, np.int64))
+	labels = sio.load_slp(liveexport.Export(rec, log)["slp"])
+	said = capsys.readouterr().out
+	assert ("Camera1's video holds no frames" if killed else "Camera1 saved no frames") in said and "its 2D of {} sets".format(len(np.load(log))) in said
+	assert "campy's writer dropped" not in "".join(line for line in said.splitlines() if "Camera1" in line)
+	assert stored_videos(os.path.join(rec, "campy-live.slp")) == ["Camera0/0.mp4", "Camera2/0.mp4"]
+	assert {c.name for fg in labels.sessions[0].frame_groups.values() for g in fg.instance_groups for c in g.cameras} == \
+		{"Camera0", "Camera2"}
+
+
+def test_a_recording_in_which_no_camera_saved_a_frame_is_refused(recording):
+	rec, log, _ = recording
+	for name in CAMERAS:
+		shutil.rmtree(os.path.join(rec, name))
+		no_frames(pathlib.Path(rec), name)
+	with pytest.raises(liveexport.ExportError, match="no camera's video holds a frame"):
+		liveexport.Export(rec, log)
+	assert sorted(os.listdir(rec)) == CAMERAS
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_a_camera_whose_frame_times_are_gone_is_not_passed_over(recording, closed):
+	# It has frames (or nobody can say, campy killed): without its frametimes.npy they can't be placed, which is refused,
+	# not left out as if it had saved none
+	rec, log, _ = recording
+	os.remove(os.path.join(rec, "Camera1", "frametimes.npy"))
+	if not closed:
+		with open(os.path.join(rec, "Camera1", "metadata.csv"), "w") as f:
+			f.write("videoFilename,0.mp4\n")
+	with pytest.raises(liveexport.ExportError, match="Camera1 has no frametimes.npy"):
+		liveexport.Export(rec, log)
+	assert not os.path.exists(os.path.join(rec, "campy-live.slp"))
+
+
+def test_sets_without_a_camera_are_not_called_dropped_frames(recording, capsys):
+	# Camera1 was left out of 4 sets (campy-live had no frame of it): its video lacks nothing
+	rec, log, _ = recording
+	rows = np.load(log)
+	rows["cam_frame"] = rows["frame"][:, None]
+	rows["cam_frame"][10:14, 1] = -1
+	rows["host_ns"][10:14, 1] = 0
+	np.save(log, rows)
+	liveexport.Export(rec, log)
+	said = capsys.readouterr().out
+	assert "Camera1: campy-live had no frame of it in 4 of 32 sets" in said
+	assert "Camera1: 4 of 32 sets are frames its video lacks" not in said
+	assert "Camera2: 2 of 32 sets are frames its video lacks" in said

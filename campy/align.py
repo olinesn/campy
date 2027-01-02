@@ -88,6 +88,9 @@ def ReadMetadata(path):
 	with newfiles.ReadMetadataText(path) as f:
 		for row in csv.reader(f):
 			if len(row) == 2:
+				if row[0] == "cameraName": # a name, never a number: "00" is not 0, nor "1_1" 11
+					meta[row[0]] = row[1]
+					continue
 				try:
 					meta[row[0]] = ast.literal_eval(row[1])
 				except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError): # a damaged file's
@@ -760,9 +763,10 @@ def Starts(cams, period, ready=None):
 		c["ahead"] = 0 if c["ratcam"] or not len(c["frame"]) else max(0, int(c["frame"][0]) - 1)
 		if "anchor_ns" in c and not c.get("begun_late"):
 			c["anchor_ns"] -= c["ahead"] * period * 1e9
-	for c in cams:
-		if c.get("begun_late") and "anchor_ns" in c:
-			replug.Begin(c, cams, period)
+	known = [c for c in cams if not c.get("begun_late")]
+	for c in sorted((c for c in cams if c.get("begun_late") and "anchor_ns" in c), key=lambda c: c["anchor_ns"]):
+		replug.Begin(c, known, period)
+		known += [c] if c.get("begin_doubt") is None else []
 
 	anchored = [c for c in cams if "anchor_ns" in c]
 	armed = [c for c in anchored if c["ready"]]

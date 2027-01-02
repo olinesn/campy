@@ -352,15 +352,20 @@ Each camera that was unplugged has `unplugged` in `alignment.json`, one entry fo
 The camera is `unconfirmed` when none can say. The other cameras are not held against it then. That is so when:
 
 - there are no arrival times;
-- its frames just before or just after are too few (about a second is needed), or all of them reached the computer late (it was held up just then);
+- its frames just before or just after are too few (about a second is needed), or all of them reached the computer late (it was held up just then), or later than its frames did earlier, by a third of a period or more, for good or for some seconds just then;
 - every camera was gone at once, while the trigger paused for no whole number of periods;
-- the only cameras left had no frame for more than 2.5 hours of that time themselves.
+- the only cameras left had no frame for more than 2.5 hours of that time themselves;
+- the recording stopped without closing, and nothing tells a camera that was gone from one whose frames only came late (below).
+
+Every time in this is taken from frames that reached the computer on time. A frame is only ever late, never early, so two half seconds of frames that were equally quick say when the ones near them were taken. Frames that are seen to have been late place nothing: not the camera that was gone, nor another one by it, nor how fast a camera's clock runs.
 
 A camera that was unplugged before its first frame is placed the same way, by the frames the other cameras had when it came back.
 
-**What it can't see:** frames that take longer to arrive once the camera is back, by about a whole period (16.7 ms at 60 fps, 5 ms at 200), as from a slower USB port. They look like frames of the next pulse, and the camera passes one trigger off. Plug it back into the port it came from.
+**What it can't see:** frames that take longer to arrive once the camera is back, by about a whole period (16.7 ms at 60 fps, 5 ms at 200), as from a slower USB port. They look like frames of the next pulse, and the camera passes one trigger off. Plug it back into the port it came from. The same goes for any stretch between two replugs in which every frame came equally late, and for frames that came a period or two late in the last minutes before the camera was unplugged, when it had few on time before those.
 
-A recording that stopped without closing (a power cut) doesn't say in `metadata.csv` that a camera was unplugged. `campy-align` still sees it: the step that campy put into the camera's timestamps is a whole number of 1/`frameRate`, exactly, and a camera's own clock never makes one that exact. When campy also dropped the camera's last frames before it was gone or its first ones after, that sign is lost. The camera's frames then come later from there on if the trigger paused meanwhile, and it is marked `unconfirmed`.
+A recording that stopped without closing (a power cut) doesn't say in `metadata.csv` that a camera was unplugged. `campy-align` still sees it: the step that campy put into the camera's timestamps is a whole number of 1/`frameRate`, exactly, and a camera's own clock seldom makes one that exact. At 50, 80, 100 or 200 frames a second it can do so often. So when the camera's frames also come later from there on, the other cameras have to agree that it was gone: they had few frames meanwhile, as the trigger paused, or its frame number went on as theirs did. If they had frames all along that its number doesn't count, it was never gone, and its frames only came late. The only camera of such a recording is `unconfirmed` then. When campy also dropped the camera's last frames before it was gone or its first ones after, that sign is lost. The camera's frames then come later from there on if the trigger paused meanwhile, and it is marked `unconfirmed`.
+
+In such a recording, a camera whose first frame isn't number 1, while another camera's has a lower number, is placed by when its frames came too: it may have been unplugged before it.
 
 A recording aligned by campy 2.14.0 or older, with a camera that was unplugged while the trigger paused or for minutes: run `campy-align` on it again.
 
