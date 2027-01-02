@@ -331,18 +331,20 @@ def OnTime(t, host, rate, off, period, block_s=BLOCK_S):
 	(how much later (s) the first of these frames reached the computer than it would have without delay, whether that is
 	sure). A frame is only ever late, so the ones that came soonest after they were taken say it: two half seconds of them have
 	to say the same. While the computer is held up they don't: it reads all of those frames at once, so each is less late than
-	the one before it. Looked for as far on as the two clocks allow (rate: the camera's on the computer's, off: by what
+	the one before it. Nor do they when others of these frames came sooner by more than the clocks can have parted since: campy
+	can read every frame equally late, for as long as its buffers are full. Looked for as far on as the two clocks allow (rate: the camera's on the computer's, off: by what
 	share that can be off). t, host: from the frame outward, either way or both. block_s: shorter than the half seconds.
 	"""
 	away = np.abs(t - t[0])
 	late = np.asarray(host - host[0], float) / 1e9 - (t - t[0]) * rate
 	block, far = max(block_s, BLOCK * period), UNSURE / 2 * period / off
+	soonest = float((late + max(off, 5 * WANDER) * away).min())
 	for reach in REACHES_S:
 		some = int(np.searchsorted(away, min(max(reach, 2 * block), far), side="right"))
 		blocks = (away[:some] // block).astype(np.int64)
 		starts = np.flatnonzero(np.concatenate([[True], np.diff(blocks) != 0]))
 		low = np.sort(np.minimum.reduceat(late[:some], starts)[np.diff(np.append(starts, some)) > 1])
-		if len(low) > 1 and low[1] - low[0] < UNSURE / 2 * period:
+		if len(low) > 1 and low[1] - low[0] < UNSURE / 2 * period and low[0] - soonest < UNSURE * period:
 			return -float(low[0]), True
 		if some == len(t) or reach >= far:
 			break

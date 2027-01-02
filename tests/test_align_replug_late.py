@@ -5,10 +5,13 @@ late, or on campy's own frame numbers. Now a frame is placed only by frames near
 and in a recording that was killed, the other cameras have to say that one was gone.
 """
 
+import csv
+
 import numpy as np
 import pytest
 
 import test_triggercheck as made
+from test_align import HOST0, ratcam, write_meta
 from test_align_replug import PC_PPM, US, first_of, plan, record, replugged, timeline
 from test_align_replug_breaks import checks, closed, off, run, stall
 
@@ -149,3 +152,57 @@ def test_a_camera_back_after_a_minute_at_a_few_frames_a_second(tmp_path, fps):
 	cams = run(tmp_path)
 	right_or_said(tmp_path, cams, places, timeline(pulses))
 	assert cams["CamB"]["trigger_check"] == "passed", (checks(cams), cams["CamB"]["unplugged"])
+
+
+# ------------------------------------------------------------------ a backlog that lasts
+
+# A camera thread slower than its camera for a minute: Spinnaker's buffers fill (bufferSize, 100), and from then on every frame is
+# read about as late as the last, the rest lost on the camera (campy/cameras/flir.py, above CAMERA_COUNTERS). Then the camera is
+# unplugged, and is back half a minute before the recording ends. Two half seconds of equally late frames are taken for frames
+# on time, so campy-align puts every frame after the replug some 120 triggers early.
+
+GONE, BACK, END = 18000, 18900, 20700 # places in the pulses: 5 min in, 15 s, 30 s
+
+
+def backlog(root, name, places, since_s, service_s, buffers):
+	"""From since_s until it is unplugged, campy takes service_s for each frame: read late, and lost when no buffer is free. Its places left."""
+	rng = np.random.default_rng(3)
+	f, h = np.load(root / name / "frametimes.npy"), np.load(root / name / "hosttimes.npy")
+	keep, waiting, free, back = np.zeros(len(h), bool), [], 0, int(np.searchsorted(places, BACK))
+	for i, came in enumerate(h.tolist()):
+		waiting = [read for read in waiting if read > came]
+		if len(waiting) >= buffers:
+			continue
+		h[i], keep[i] = max(came, free), True
+		busy = since_s <= (came - HOST0) / 1e9 and i < back
+		free = int(h[i] + (service_s + rng.exponential(5e-4) if busy else 2e-4) * 1e9)
+		waiting.append(int(h[i]))
+	# campy numbers the frames it reads, and the first one back as the other cameras' of then; its step there is the numbers apart
+	last = int(np.flatnonzero(keep[:back])[-1])
+	f[0, :back] = np.cumsum(keep[:back])
+	f[1, back:] += f[1, last] + (f[0, back] - f[0, last]) / 60 - f[1, back]
+	assert h[back] - h[last] > 1.2e9 # campy read its last frame, saw that it was gone, and opened it again
+	meta = [row for row in (root / name / "metadata.csv").read_text().splitlines() if "cameraReconnects" not in row]
+	meta.append('"cameraReconnects","[[{}, {}, 12.5, 0.0]]"'.format(int(f[0, last]), int(f[0, back])))
+	(root / name / "metadata.csv").write_text("\n".join(meta) + "\n")
+	np.save(root / name / "frametimes.npy", f[:, keep])
+	np.save(root / name / "hosttimes.npy", h[keep])
+	return places[keep]
+
+
+@pytest.mark.parametrize("kind", ["external", "arduino", "box", "ratcam"])
+def test_a_steady_backlog_before_the_replug_is_not_taken_for_frames_on_time(tmp_path, kind):
+	wrong = {}
+	for buffers in range(100, 142, 3): # Spinnaker's, and up to 41 in the camera: how late, to a part of a period
+		root = tmp_path / str(buffers)
+		root.mkdir()
+		pulses = record(root, kind, [(END, 0.0)], ("CamA", "CamB", "CamC"))
+		for i, c in enumerate(("CamA", "CamC")):
+			made.camera(root, c, pulses, ppm=20 - 15 * i, seed=i, pc_ppm=PC_PPM)
+		places = backlog(root, "CamB", replugged(root, "CamB", pulses, [(GONE, BACK)]), 240.0, 1.2 / 60, buffers)
+		closed(root, "CamA", "CamB", "CamC")
+		cams = run(root)
+		got = off(root, "CamB", places, timeline(pulses)) if cams["CamB"]["aligned"] else None
+		if cams["CamB"]["trigger_check"] == "passed" and got != [0]:
+			wrong[buffers] = (got, cams["CamB"]["unplugged"][0]["placed_by"], checks(cams))
+	assert not wrong, "CamB passed with frames on other triggers than their own (C1, C3): {}".format(wrong)
