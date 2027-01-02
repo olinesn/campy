@@ -894,6 +894,18 @@ def test_a_camera_on_a_clock_of_its_own_fills_no_pause(tmp_path):
 	assert numbers_apart(tmp_path, kept) == 0
 
 
+def test_minutes_of_late_frames_before_a_pause_move_no_camera(tmp_path):
+	# CamB's frames of the three minutes before the pause all reached the computer 30 periods late: by them, its pause is 30
+	# pulses shorter than CamA's, which no rounding explains
+	pulses, kept = paused_cameras(tmp_path, {12000: 40.5}, {"CamA": [], "CamB": []}, n=24000)
+	late = np.load(tmp_path / "CamB" / "hosttimes.npy")
+	late[1200:12001] += int(30 * PERIOD * 1e9)
+	np.save(tmp_path / "CamB" / "hosttimes.npy", late)
+	cams = align.Run(str(tmp_path), log=lambda *_: None)["cameras"]
+	assert {c["trigger_check"] for c in cams.values()} <= {"passed", "unconfirmed"}, cams
+	assert numbers_apart(tmp_path, kept) <= (0 if cams["CamB"]["trigger_check"] == "passed" else 1)
+
+
 # ------------------------------------------------------------------ the files
 
 def test_an_earlier_aligned_csv_of_a_refused_camera_is_set_aside(tmp_path):
