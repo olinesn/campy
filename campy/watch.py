@@ -534,11 +534,18 @@ class Watch:
 		return key.rpartition("/")[0]
 
 	def Over(self, group):
-		# What each camera of the group that is over said as it ended; not of one that has the problem again since: lost a second
-		# time, it was said to be back
-		again = {key for key in group.cleared if key in self.problems and self.problems[key].clearSince is None}
-		return ["{}: was over, but is there again (see its own message)".format(self.Name(key)) if key in again else text
-			for key, text in group.cleared.items()]
+		# What each camera of the group that is over said as it ended; not of one that has the problem again since, or that by now
+		# records nothing for another reason: lost a second time, it was said to be back, and unplugged, to have frames again
+		isopen = lambda key: key in self.problems and self.problems[key].clearSince is None
+		said = []
+		for key, text in group.cleared.items():
+			name = self.Name(key)
+			if isopen(key):
+				text = "{}: was over, but is there again (see its own message)".format(name)
+			elif isopen(name + "/ended") or isopen(name + "/no-frames"):
+				text = "{}: was over, but it records nothing now (see its own message)".format(name)
+			said.append(text)
+		return said
 
 	def GroupText(self, kind, members, cameras, over=()):
 		# over: what each camera of the group that is over said

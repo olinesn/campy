@@ -237,6 +237,35 @@ def test_a_camera_without_frames_again_is_not_said_to_have_them_when_the_group_e
 	assert "Camera1: was over, but is there again" in last and "Camera1: frames again" not in last
 
 
+@pytest.mark.parametrize("first, then", [("frames", "plug"), ("plug", "frames")], ids=["unplugged, after it had none", "without frames, after it was back"])
+def test_a_camera_with_another_problem_by_then_is_not_said_to_record_when_the_group_ends(monkeypatch, tmp_path, first, then):
+	# Camera1's frames were back, and its plug came out as somebody saw to the hub: the message said "Camera1: frames again"
+	rig, back = made(monkeypatch, tmp_path, FLIR, FLIR, FLIR), [0, 0, 0]
+
+	def plug(c, state):
+		back[c] += state == status.GRABBING
+		rig.rows[c].Reconnected(back[c], 0)
+		rig.rows[c].State(state)
+	rig.Run(60)
+	if first == "plug":
+		plug(1, status.LOST), plug(2, status.LOST)
+	rig.Run(60, cameras=[0]) # the hub takes both
+	assert "2 cameras at once: " in rig.Sent()[-1]
+	if first == "plug":
+		plug(1, status.GRABBING)
+	rig.Run(300, cameras=[0, 1])
+	if then == "plug":
+		plug(1, status.LOST)
+	rig.Run(60, cameras=[0])
+	if first == "plug":
+		plug(2, status.GRABBING)
+	rig.Run(60, cameras=[0, 2])
+	last, = (text for text in rig.Sent() if "resolved" in text and "Camera2: " in text)
+	assert "Camera1: was over, but it records nothing now (see its own message)" in last
+	assert "Camera2: " + ("back" if first == "plug" else "frames again") in last
+	assert list(critical(rig)) == ["Camera1/ended" if then == "plug" else "Camera1/no-frames"]
+
+
 @pytest.mark.parametrize("beside", [RATCAM, FREE], ids=["a RatCam", "a free-running camera"])
 def test_waiting_for_an_external_trigger_beside_a_camera_that_free_runs(monkeypatch, tmp_path, beside):
 	# Its frames were taken for the trigger's: after 10 s of waiting, every camera on the trigger was critical
