@@ -322,9 +322,7 @@ def _Pulses(cam, j, leads, record):
 			else:
 				j["why"] = j["why"] or "the other cameras' counts of the pulses meanwhile differ"
 			return max(1, votes[0][0])
-	if cam.get("clock_moved"):
-		j["why"] = j["why"] or "the computer's own clock was put right as the cameras recorded, so when its frames came doesn't say"
-	elif j["off_s"] / cam["period"] < WHOLE / 2 and abs(own - guess) < WHOLE:
+	if j["off_s"] / cam["period"] < WHOLE / 2 and abs(own - guess) < WHOLE:
 		Sure("its own clock")
 	else:
 		j["why"] = j["why"] or "no other camera recorded all the while, and its own clock doesn't say to the pulse"
@@ -336,8 +334,7 @@ def _Clock(cam):
 	times, host = (cam["pulse_t"], cam["pulse_host_ns"]) if cam["ratcam"] else (cam["t"], _Hosts(cam))
 	if not len(host) or cam["ratcam"] and len(host) != len(times):
 		return None
-	return triggercheck.Drift(times, host, triggercheck.EYE_OFF if cam["ratcam"] else triggercheck.CAMERA_OFF,
-		cam.get("clock_moved", False))
+	return triggercheck.Drift(times, host, triggercheck.EYE_OFF if cam["ratcam"] else triggercheck.CAMERA_OFF)
 
 
 def _Beside(lead, at, x):

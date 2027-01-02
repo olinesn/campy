@@ -491,7 +491,7 @@ def SharePauses(cams, nominal):
 	known = all(len(c["pulse_host_ns"]) == len(c["pulse_t"]) if c["ratcam"] else c.get("host_ns") is not None and
 		len(c["host_ns"]) for c in cams)
 	at = {id(c): (triggercheck.Drift(Times(c), c["pulse_host_ns"], triggercheck.EYE_OFF) if c["ratcam"] else
-		triggercheck.Drift(Times(c), c["host_ns"], moved=c.get("clock_moved", False))) if known else Times(c) - Times(c)[0] for c in cams}
+		triggercheck.Drift(Times(c), c["host_ns"])) if known else Times(c) - Times(c)[0] for c in cams}
 	clean = [c for c in cams if c["irregular"] <= 0.1 * len(Times(c))]
 	settled = {id(c): np.zeros(len(Times(c)) - 1, bool) for c in cams}
 	for c in cams: # the time a camera was unplugged is no pause: settled apart (replug.Settle)
@@ -577,7 +577,7 @@ def Starts(cams, period, ready=None):
 			c["anchor_ns"] = 1e9 * float(triggercheck.Drift(c["pulse_t"], c["pulse_host_ns"], triggercheck.EYE_OFF)[0])
 		elif not c["ratcam"] and c.get("host_ns") is not None and len(c["host_ns"]):
 			# host_ns can stop short of the frames (LoadCamera): those it has
-			c["anchor_ns"] = 1e9 * float(triggercheck.Drift(c["t"], c["host_ns"], moved=c.get("clock_moved", False))[0])
+			c["anchor_ns"] = 1e9 * float(triggercheck.Drift(c["t"], c["host_ns"])[0])
 		c["ahead"] = 0 if c["ratcam"] or not len(c["frame"]) else max(0, int(c["frame"][0]) - 1)
 		if "anchor_ns" in c and not c.get("begun_late"):
 			c["anchor_ns"] -= c["ahead"] * period * 1e9
@@ -665,9 +665,6 @@ def Align(cams, ready=None, rule=None, record=None):
 				c["warnings"].append("not triggered, and not a RatCam: nothing ties it to the trigger")
 
 	counted = [c for c in cams if c["usable"]]
-	moved = triggercheck.ClockMoved(counted)
-	for c in counted:
-		c["clock_moved"] = moved
 	if record is None or record.evidence != triggercheck.COUNT: # a count says itself how long a pause was
 		SharePauses(counted, nominal)
 	replug.Settle(counted, record)
