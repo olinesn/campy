@@ -188,7 +188,7 @@ x265 4.3, which imageio-ffmpeg's ffmpeg 9.0.2 for ARM Linux has, can leave a sma
 | `preset` | Wrong blocks before, of 1,536,000 | With `early-skip=0` | Encoding speed | File size |
 |---|---|---|---|---|
 | `fast` (campy's default) | 0 | 0 | the same | the same |
-| `ultrafast` | 500 | 0 | not measured | not measured |
+| `ultrafast` | 500 | 0 | −19% | +7 to 9% |
 | `superfast` | 550 | 0 | −20% | +11 to 13% |
 | `veryfast` | 666 | 0 | −26 to 27% | +5 to 6% |
 | `faster` | 762 | 0 | −28 to 29% | +6 to 7% |
