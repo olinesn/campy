@@ -398,11 +398,11 @@ def test_a_camera_put_back_another_way_round_has_moved(there):
 
 def test_two_animals_arent_mixed_up_in_a_camera_that_moved_a_little():
 	# Moved by about as much as a find may be off its animal's place (DROP_PX): of two animals, one is often taken to be in its place
-	# and the other not. The one in its place was then held against the other's find: two of 1,000 random rigs lost a camera so
-	x = np.concatenate([Roams(500, 1), Roams(500, 2)], 1)
-	for degrees in (1.0, 1.15, 1.3):
-		found = movedcameras.Checked(Rows(Changed(Rig(6), {4: lambda c: Turned(c, degrees)}), x), Rig(6))
-		assert found["moved"] == ["Camera4"] and found["cameras"]["Camera4"]["views"] > 400, (degrees, found["cameras"]["Camera4"])
+	# and the other not. The one in its place was then held against the other's find, and nearly half of the views were thrown away
+	# (319 left of these 577). Of 1,000 random rigs, two lost a camera that had moved so
+	x = np.concatenate([Roams(300, 1), Roams(300, 2)], 1)
+	found = movedcameras.Checked(Rows(Changed(Rig(6), {1: lambda c: Turned(c, 1.3)}), x), Rig(6))
+	assert found["moved"] == ["Camera1"] and found["cameras"]["Camera1"]["views"] > 500, found["cameras"]["Camera1"]
 
 
 @pytest.mark.parametrize("round", [False, True], ids=["turned by a degree", "upside down too"])
