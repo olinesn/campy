@@ -1203,11 +1203,10 @@ def test_a_process_that_cannot_be_looked_at_is_not_taken_for_ended(tmp_path, mon
 	left.mkdir()
 	(left / match.OWNER).write_text(json.dumps({"host": match.platform.node(), "pid": os.getpid(), "started": 1.0}))
 
-	def denied(pid):
-		raise match.psutil.AccessDenied(pid)
+	def denied(self):
+		raise match.psutil.AccessDenied(self.pid)
 	with monkeypatch.context() as m:
-		m.setattr(match, "psutil", type("psutil", (), {"Process": staticmethod(denied), "Error": match.psutil.Error,
-			"NoSuchProcess": match.psutil.NoSuchProcess, "pid_exists": staticmethod(match.psutil.pid_exists)}))
+		m.setattr(match.psutil.Process, "create_time", denied)
 		with pytest.raises(match.MatchError, match="another campy-match is making them now"):
 			Match(tmp_path)
 	assert (left / match.OWNER).exists()
