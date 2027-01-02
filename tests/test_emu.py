@@ -4,11 +4,13 @@ real ones in live tests: gray frames with one channel, one start shared by
 every camera of a run, and a clip that loops without a pause.
 """
 
+import functools
 import multiprocessing as mp
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import types
 from collections import deque
@@ -25,15 +27,26 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def write_clip(path, frames=10, size=(64, 48)):
 	# Frame i: red 10 * i, green and blue 0 (in gray, its luma), so each frame
 	# says which it is
+	with open(path, "wb") as f:
+		f.write(clip_bytes(frames, tuple(size), os.path.splitext(path)[1]))
+
+
+@functools.lru_cache(maxsize=None)
+def clip_bytes(frames, size, ext):
+	# Made once for each length and size: hundreds of tests want the same few clips, and each used to start an ffmpeg for its own
 	import imageio_ffmpeg
-	w = imageio_ffmpeg.write_frames(path, size, fps=20, pix_fmt_in="rgb24", macro_block_size=16,
-		ffmpeg_log_level="error")
-	w.send(None)
-	for i in range(frames):
-		img = np.zeros((size[1], size[0], 3), np.uint8)
-		img[:, :, 0] = 20 * i
-		w.send(img)
-	w.close()
+	with tempfile.TemporaryDirectory() as folder:
+		path = os.path.join(folder, "clip" + ext)
+		w = imageio_ffmpeg.write_frames(path, size, fps=20, pix_fmt_in="rgb24", macro_block_size=16,
+			ffmpeg_log_level="error")
+		w.send(None)
+		for i in range(frames):
+			img = np.zeros((size[1], size[0], 3), np.uint8)
+			img[:, :, 0] = 20 * i
+			w.send(img)
+		w.close()
+		with open(path, "rb") as f:
+			return f.read()
 
 
 @pytest.fixture

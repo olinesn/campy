@@ -4,12 +4,14 @@ a clean stop only, and again by hand (campy-session post).
 """
 
 import csv
+import functools
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 
@@ -32,11 +34,19 @@ def ffmpeg():
 
 def fragmented_clip(path, frames=12):
 	# As campy writes them (writer.EncoderArgs): fragmented, an empty moov
-	plain = str(path) + ".plain.mp4"
-	write_clip(plain, frames=frames)
-	subprocess.run([ffmpeg(), "-v", "error", "-y", "-i", plain, "-c", "copy", "-movflags",
-		"+frag_keyframe+empty_moov+delay_moov+default_base_moof", "-frag_duration", "200000", str(path)], check=True)
-	os.remove(plain)
+	with open(str(path), "wb") as f:
+		f.write(fragmented_bytes(frames, os.path.splitext(str(path))[1]))
+
+
+@functools.lru_cache(maxsize=None)
+def fragmented_bytes(frames, ext): # made once for each length, as test_emu.clip_bytes
+	with tempfile.TemporaryDirectory() as folder:
+		plain, path = os.path.join(folder, "plain.mp4"), os.path.join(folder, "clip" + ext)
+		write_clip(plain, frames=frames)
+		subprocess.run([ffmpeg(), "-v", "error", "-y", "-i", plain, "-c", "copy", "-movflags",
+			"+frag_keyframe+empty_moov+delay_moov+default_base_moof", "-frag_duration", "200000", path], check=True)
+		with open(path, "rb") as f:
+			return f.read()
 
 
 def write_metadata(path, **values):
