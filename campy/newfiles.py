@@ -17,8 +17,8 @@ and sleap-anipose look for a camera's calibration video. The camera's other
 files stay in <cameraName>/.
 
 A recording writes, for each camera, into <videoFolder>/<cameraName>/: its
-video (videoFilename), frametimes.npy, hosttimes.npy, frametimes.mat and
-metadata.csv, and for a RatCam ratcam_frames.csv and ratcam_sync.csv; after
+video (videoFilename), frametimes.npy, hosttimes.npy, frametimes.mat,
+metadata.csv and replugs.csv (campy/replugnotes.py), and for a RatCam ratcam_frames.csv and ratcam_sync.csv; after
 an ffmpeg restart (restartFfmpeg) also segments.csv and the video's later
 parts (0.part2.mp4, ...: campy/segments.py); and trigger.json, session.json
 (campy/manifest.py) and alerts.log (campy/watch.py) into videoFolder.
@@ -92,6 +92,7 @@ NOT_A_RECORDING = "NOT_A_RECORDING.txt"
 ALERTS_FILE = "alerts.log" # what the recording watch found: watch.Watch. Its alone: campy-session's devices' watch writes
 # alerts-devices.log (devicewatch.LOG) and campy-watch alerts-live.log, which are no files of the recording's
 RATCAM_FILES = ("ratcam_frames.csv", "ratcam_sync.csv") # ratcam.Logs
+REPLUGS_FILE = "replugs.csv" # each time the camera was unplugged, as it happens: replugnotes.Notes
 SEGMENTS_FILE = "segments.csv" # segments.SEGMENTS_FILE (segments imports this module, so not the other way)
 # campy-box's logs in a recording's folder, as campy-session starts it (its --out): <BOX_LOGS>.events.jsonl,
 # .json, .cameras.json (the camera pulses' start, which campy-align reads), ...
@@ -155,7 +156,7 @@ def VideoPath(cam_params):
 
 def CameraFiles(cam_params):
 	# Every file one camera's recording writes
-	names = ["frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv"]
+	names = ["frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv", REPLUGS_FILE]
 	if cam_params.get("cameraMake") == "ratcam":
 		names += list(RATCAM_FILES)
 	return [VideoPath(cam_params)] + [os.path.join(CameraFolder(cam_params), name) for name in names]
@@ -487,6 +488,17 @@ def Replace(path, mode="w", **kwargs):
 		except OSError:
 			pass
 		raise
+
+
+def OnDisk(path):
+	"""Has a file that was written and closed, and its name in its folder, on the disk itself, for a power cut. (Windows writes
+	a folder's list of names by itself, and opens none.) Raises OSError when it can't."""
+	for at in (path,) if os.name == "nt" else (path, os.path.dirname(os.path.abspath(path))):
+		handle = os.open(at, os.O_RDWR if os.name == "nt" else os.O_RDONLY)
+		try:
+			os.fsync(handle)
+		finally:
+			os.close(handle)
 
 
 def Take(path):

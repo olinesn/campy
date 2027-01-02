@@ -170,7 +170,7 @@ def test_a_calibration_video_goes_into_calibration_images():
 		videoFilename="0-calibration.mp4")
 	assert newfiles.VideoPath(p) == os.path.join("data", "test", "Camera0", "calibration_images", "0-calibration.mp4")
 	assert newfiles.CameraFiles(p)[1:] == [os.path.join("data", "test", "Camera0", name)
-		for name in ("frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv")]
+		for name in ("frametimes.npy", "hosttimes.npy", "frametimes.mat", "metadata.csv", "replugs.csv")]
 	# A folder named calibration does not make one
 	p.update(videoFolder=os.path.join("data", "calibration"), videoFilename="0.mp4")
 	assert newfiles.VideoPath(p) == os.path.join("data", "calibration", "Camera0", "0.mp4")

@@ -757,7 +757,8 @@ def UnstampedFrame(grabdata, frameNumber, error):
 		status.This().Dropped(grabdata["framesDropped"])
 
 
-def StartGrabbing(camera, cam_params, cam):
+def StartGrabbing(camera, cam_params, cam, times=None):
+	# times: its frame times (frametimes.FrameTimes), which note each time it is unplugged from here on
 	grabbing = cam.StartGrabbing(camera)
 	if grabbing:
 		# The camera's settings into metadata.csv before campy is told it is
@@ -770,6 +771,8 @@ def StartGrabbing(camera, cam_params, cam):
 		except Exception as e:
 			SignalReady(cam_params, False, "could not write metadata.csv: {}".format(e))
 			raise
+		if times is not None:
+			times.Begin() # replugs.csv's sign, on the disk before the camera is ready
 		# One line: the camera, its settings and its video (campy/startup.py)
 		startup.Ready(cam_params)
 	else:
@@ -1075,6 +1078,7 @@ def WaitForCamera(cam, cam_params, camera, grabdata, stopReadQueue):
 			said = now
 			Say("{}: still gone after {:.0f} s; waiting for it to be plugged back in{}.".format(name, now - lost,
 				" (last try: {})".format(ErrorText(error)) if error else ""))
+		grabdata["frameTimes"].Away()
 		time.sleep(RECONNECT_EVERY_S)
 	return None
 
@@ -1122,7 +1126,7 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 		feed.Prepare(cam_params)
 
 		# Start grabbing frames from the camera (and save its settings: StartGrabbing)
-		grabbing = StartGrabbing(camera, cam_params, cam)
+		grabbing = StartGrabbing(camera, cam_params, cam, grabdata["frameTimes"])
 		mine.State(status.GRABBING if grabbing else status.NOT_STARTED)
 		if not grabbing:
 			recording.cameraError = "did not start grabbing"
@@ -1152,6 +1156,7 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 					"on.".format(cam_params["cameraName"], gone))
 				feed.Lost()
 				lostAt = time.monotonic()
+				grabdata["frameTimes"].Gone(frameNumber) # on the disk while it is away (replugs.csv)
 				back = WaitForCamera(cam, cam_params, camera, grabdata, stopReadQueue)
 				if back is None:
 					recording.cameraError = gone + "; it was not plugged back in before the recording ended"
@@ -1195,6 +1200,8 @@ def GrabFrames(cam_params, writeQueue, stopReadQueue, stopWriteQueue, openQueue=
 				missed = number - resume.lastFrame - 1
 				seconds = time.monotonic() - resume.lostAt
 				grabdata["reconnects"].append([resume.lastFrame, number, round(seconds, 3), round(stampOffset, 9)])
+				# In replugs.csv too, on the disk before frametimes.npy has a frame after it
+				grabdata["frameTimes"].Back(*grabdata["reconnects"][-1])
 				grabdata["framesWhileGone"] += missed
 				grabdata["secondsGone"] += seconds
 				mine.Reconnected(len(grabdata["reconnects"]), grabdata["framesWhileGone"])
@@ -1396,8 +1403,20 @@ def SaveMetadata(cam_params, grabdata, recording=None):
 	keep = recording.keepRows
 	if keep is None and recording.videoError:
 		keep = recording.framesSent # its ffmpeg did not start: the frames it took
+
+	def Tell():
+		# Frame times that wait because replugs.csv takes no note: metadata.csv says each time it was unplugged first, without
+		# the totals. (Written the other way round, a recording killed in between says that it never was.)
+		try:
+			WriteMetadata(dict(cam_params, cameraReconnects=[list(r) for r in grabdata["reconnects"]]))
+			newfiles.OnDisk(os.path.join(full_folder_name, "metadata.csv"))
+			return True
+		except Exception as e:
+			Say("{}: could not write when it was unplugged into metadata.csv either: {}".format(name, ErrorText(e)))
+			return False
+
 	try:
-		times.Close(keep=keep, drop=recording.lostRows)
+		times.Close(keep=keep, drop=recording.lostRows, tell=Tell)
 	except Exception as e: # Close says what went wrong in times.error; anything else, here
 		times.error = times.error or "could not close its frame times: {}".format(ErrorText(e))
 	if times.error:
