@@ -4,8 +4,8 @@ import pytest
 from hypothesis import HealthCheck, Phase, settings
 
 # Hypothesis's profiles, for the property tests (tests/test_*_properties.py; docs/development.md).
-# ci (default): the same inputs every run, so a required check never goes red at random; no per-example deadline,
-# so a slow runner can't fail an example; no database, since CI runners start empty anyway
+# ci (default): the same inputs every run, so a required check never goes red at random (SameInputs, below); no per-example
+# deadline, so a slow runner can't fail an example; no database, since CI runners start empty anyway
 settings.register_profile("ci", max_examples=100, derandomize=True, deadline=None, database=None,
 	suppress_health_check=[HealthCheck.too_slow])
 # explore: new random inputs every run, many more of them: on request only, never in CI. derandomize=False said
@@ -16,7 +16,25 @@ settings.register_profile("explore", max_examples=5000, derandomize=False, deadl
 # mutation: ci without shrinking, for measuring the properties against planted bugs (the fuzz and mutation plugins):
 # the same inputs as ci, so the same verdicts, sooner
 settings.register_profile("mutation", parent=settings.get_profile("ci"), phases=set(Phase) - {Phase.shrink})
-settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
+PROFILE = os.environ.get("HYPOTHESIS_PROFILE", "ci")
+settings.load_profile(PROFILE)
+
+
+def SameInputs():
+	"""
+	derandomize alone doesn't give the same inputs every run: Hypothesis also draws numbers and words that it finds in the
+	source of the local modules loaded so far. So which test files shared a process, or a number changed anywhere in campy,
+	changed every property's inputs (30 December 2026: a property failed in one grouping of the files and passed in others).
+	Left out here, for the profiles that say "the same inputs"; explore keeps them, since they find things. Hypothesis has no
+	setting for it, so one of its own functions is replaced; tests/test_same_inputs.py notices when that no longer does it.
+	"""
+	from hypothesis.internal.conjecture import providers
+	none = providers.Constants()
+	providers._get_local_constants = lambda: none
+
+
+if PROFILE != "explore":
+	SameInputs()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKETCH = os.path.join(os.path.dirname(HERE), "campy", "trigger", "trigger.ino")

@@ -531,7 +531,11 @@ def CountedBy(eye, cam, theirs, mine, settled):
 
 
 def _Count(cam, gaps, steps, settled):
-	# A camera's pulses in these of its gaps, settled
+	# A camera's pulses in these of its gaps, settled. Its own clock can round a pause the other way, no more: further apart,
+	# the frames that placed the gap reached the computer late, and its own count stays
+	own = np.diff(cam["t"])[gaps] / cam["period"]
+	likely = np.abs(steps - own) < 1.5 + triggercheck.CLOCKS * own
+	gaps, steps = gaps[likely], steps[likely]
 	every = np.diff(cam["k"])
 	every[gaps] = steps
 	cam["k"] = np.concatenate([[0], np.cumsum(every)])
