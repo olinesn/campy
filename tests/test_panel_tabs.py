@@ -51,7 +51,10 @@ def test_a_tab_on_screen_is_seen_and_one_out_of_sight_or_with_another_key_is_not
 
 def test_a_panel_opens_a_tab_only_when_none_on_screen_shows_it(monkeypatch):
 	opened = []
-	monkeypatch.setattr(panel.webbrowser, "open", lambda url: opened.append(url))
+	def browser(url): # it goes where the address leads (updater.ForBrowser)
+		with urllib.request.urlopen(url, timeout=10) as r:
+			opened.append(r.url)
+	monkeypatch.setattr(panel.webbrowser, "open", browser)
 	panels = []
 	try:
 		# No tab asks: one is opened once the wait is over
@@ -114,7 +117,10 @@ def test_a_panel_started_again_shows_itself_in_the_tab_left_open(tmp_path, home)
 	# start opened a tab, which is how they piled up
 	config, clips = emu_session(tmp_path, home, 5)
 	browser, opened = tmp_path / "browser.sh", tmp_path / "opened.txt"
-	browser.write_text('#!/bin/sh\necho "$1" >> "{}"\n'.format(opened))
+	follow = tmp_path / "browser.py" # it goes where the address leads (updater.ForBrowser)
+	follow.write_text("import sys, urllib.request\nwith urllib.request.urlopen(sys.argv[1], timeout=10) as r, open({!r}, 'a') as f:\n"
+		"\tf.write(r.url + '\\n')\n".format(str(opened)))
+	browser.write_text('#!/bin/sh\nexec "{}" "{}" "$1"\n'.format(sys.executable, follow))
 	browser.chmod(0o755)
 	env = dict(os.environ, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", HOME=str(home), USERPROFILE=str(home),
 		CAMPY_STATUS_DIR=str(home / "status"), BROWSER=str(browser))

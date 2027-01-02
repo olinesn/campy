@@ -1681,6 +1681,9 @@ class Panel:
 					checks.append(("block", problem))
 				else:
 					checks.append(("ok", "campy-live's environment: {} ({})".format(python, where)))
+					other = session.OtherCampy(python, found)
+					if other:
+						checks.append(("warn", other))
 			except session.SessionError as e:
 				checks.append(("block", str(e)))
 		if getattr(self, "picker", None) is not None and live is not None:
@@ -2500,7 +2503,7 @@ class Panel:
 	def Serve(self):
 		panel = self
 		from campy import panelpage
-		self.tabs = Tabs()
+		self.tabs, self.tickets = Tabs(), updater.Tickets()
 
 		class Handler(http.server.BaseHTTPRequestHandler):
 			def log_message(self, *args):
@@ -2547,6 +2550,8 @@ class Panel:
 				url = urlparse(self.path)
 				query = parse_qs(url.query)
 				why = self.Refused(query)
+				if why == "key" and panel.tickets.Takes(self.path):
+					return updater.ToPage(self, panel.token)
 				if why == "key" and url.path == "/":
 					# A tab from a panel with another key (an old tab the browser restored): a page that says so, not JSON
 					return self.Send(403, panelpage.OLD_KEY.encode(), "text/html; charset=utf-8")
@@ -2555,6 +2560,8 @@ class Panel:
 						"printed" if why == "key" else why})
 				if url.path == "/":
 					return self.Send(200, panelpage.PAGE.encode(), "text/html; charset=utf-8")
+				if url.path == "/ticket": # for a browser that is about to be started (updater.ForBrowser)
+					return self.Send(200, {"ticket": panel.tickets.Give()})
 				if url.path == "/status.json":
 					# A tab's own polls say which tab asked, and whether it was on screen (Tabs)
 					panel.tabs.Seen(query.get("tab", [""])[0], query.get("on", [""])[0] == "1")
@@ -2777,7 +2784,7 @@ class Panel:
 				"anyway, double-click the campy recording icon again.")
 			return False
 		try:
-			webbrowser.open(url)
+			webbrowser.open(updater.ForBrowser(url))
 		except Exception:
 			pass
 		return True
@@ -3014,7 +3021,7 @@ def Main(argv=None):
 		Say("campy's version is being changed: {}".format(installer))
 		if not args.no_browser:
 			try:
-				webbrowser.open(installer)
+				webbrowser.open(updater.ForBrowser(installer))
 			except Exception:
 				pass
 		return 0
@@ -3029,7 +3036,7 @@ def Main(argv=None):
 			# Always a tab, even if one shows the panel (it may be behind other windows): the page's other tabs
 			# give way to the new one, so one is left
 			try:
-				webbrowser.open(running["url"])
+				webbrowser.open(updater.ForBrowser(running["url"]))
 			except Exception:
 				pass
 		return 0

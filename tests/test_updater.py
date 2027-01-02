@@ -193,7 +193,7 @@ class World:
 		assert updater.Updating() is None # whatever came of it, campy's programs can start again
 		last = updater.Last(str(self.clone))
 		if last["ok"]:
-			self.now = job["to"]["folder"]
+			self.now = updater.Goal(job)["folder"]
 		return code, last
 
 	def Wheel(self, name, version, folder=None):
@@ -360,7 +360,7 @@ def test_the_live_tracking_environment_is_told_from_one_made_with_the_same_pytho
 		os.link(str(rec), str(live))
 	assert os.path.samefile(str(rec), str(live))
 	envs, notes = updater.Environments(str(world.clone), live=[str(live)], others=[str(rec)])
-	assert sorted(e["label"] for e in envs) == ["the environment recording", "the live-tracking environment, live"] and notes == []
+	assert sorted(e["label"] for e in envs) == ["the environment recording", "the live-tracking environment, live"] and updater.Said(notes, None) == []
 
 
 @pytest.mark.parametrize("copy", ["dev", "a tag"])
@@ -469,10 +469,10 @@ def test_only_campys_own_address_is_official(url, ours):
 
 # ------------------------------------------------------------------ what goes wrong, and is put back
 
-def editable_only(folder):
-	# pip accepts it, and then can't install it: a pip step that fails after campy's folder has moved
+def editable_only(folder, when=""):
+	# pip accepts it, and then can't install it
 	path = folder / "setup.py"
-	path.write_text("import sys\nif 'editable_wheel' in sys.argv:\n\traise SystemExit('error: the made-up failure')\n" +
+	path.write_text("import os, sys\nif 'editable_wheel' in sys.argv" + when + ":\n\traise SystemExit('error: the made-up failure')\n" +
 		path.read_text(encoding="utf-8"), encoding="utf-8")
 
 
@@ -510,14 +510,19 @@ def broken_once_installed(folder):
 		f.write(INSTALLED + "import nothing_like_this\n")
 
 
+def editable_later(folder): # only once it has been tried: a pip step that fails as it is switched
+	editable_only(folder, " and os.path.exists('../it-fails-now')")
+
+
 @pytest.mark.parametrize("change, why", [
 	(broken_once_installed, "campy.bookmarks (ModuleNotFoundError: No module named 'nothing_like_this')"),
-	(editable_only, "the made-up failure")], ids=["a broken module", "pip"])
+	(editable_later, "the made-up failure")], ids=["a broken module", "pip"])
 def test_a_step_that_fails_takes_everything_back_without_the_internet(world, change, why):
 	world.Env()
 	world.Env("live")
 	world.Release("99.1.0", change)
 	job = world.Prepare("99.1.0")
+	world.Folder("it-fails-now").touch()
 	shutil.rmtree(str(world.github), onerror=writable) # the internet goes once it is under way
 	world.patch.setenv("PIP_FIND_LINKS", str(world.tmp / "nowhere"))
 	code, last = world.Run(job)
@@ -1258,7 +1263,10 @@ def test_the_desktop_icon_finishes_what_a_power_cut_left(world, choice):
 def test_the_panels_icon_opens_an_installer_that_runs(home, tmp_path, monkeypatch, capsys): # noqa: F811
 	from campy import panel
 	opened = []
-	monkeypatch.setattr(panel.webbrowser, "open", opened.append)
+	def browser(url): # it goes where the address leads (updater.ForBrowser)
+		with urllib.request.urlopen(url, timeout=10) as r:
+			opened.append(r.url)
+	monkeypatch.setattr(panel.webbrowser, "open", browser)
 	it = updater.Installer()
 	try:
 		assert panel.Main([str(tmp_path / "rig.yaml")]) == 0 and opened == [it.url]
